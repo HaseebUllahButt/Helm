@@ -46,6 +46,11 @@ Start with a quick chat on the Fake agent (see [README](README.md)).
   Put technical text behind Details on failed tasks. Log each distinct error once.
   Retry an unconfirmed send with its original
   ID, text, images and chat references.
+- **Recovery:** Check connection tries to read a surviving agent again. It
+  holds waiting messages and sends no prompt. When the agent may have
+  received a message, Continue releases waiting messages and leaves the
+  uncertain message in the chat. After a limit or missing folder refuses
+  a queued message before delivery, recovery sends that message first.
 - **Tests:** `test/web-errors`; `test/browser/chat-cycle`, `send-v2`, `send-entry-points`,
   `failed-send`, `composer-card`, `composer-streaming`, `composer-handoff`; `test/message-delivery`, `user-message`,
   `stream`, `session-driver`.

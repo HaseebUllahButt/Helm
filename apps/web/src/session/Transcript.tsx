@@ -8,7 +8,7 @@ import { Icon, toolKind, type IconName } from '../Icon';
 import { userMessage } from './userMessage';
 import { splitAgentMessage, helperMessages } from './agentMessage';
 import { stripBrief } from '@helm/protocol/brief';
-import { plainError } from './problem';
+import { canResendProblem, plainError } from './problem';
 import { VisualReply, Visuals, type VisualReader } from './VisualReply';
 import { ContextCard } from './ContextCard';
 import { TodoCard, isTodoItem, parseTodos } from './Todos';
@@ -582,7 +582,11 @@ function ItemContent({ item, byParent, commandOutput }: { item: Item; byParent: 
     case 'command': return <CommandItem item={item} />;
     case 'edit': return <EditItem item={item} />;
     case 'subagent': return <SubagentItem item={item} byParent={byParent} />;
-    case 'error': return <ErrorLine text={item.text ?? ''} />;
+    case 'error': return item.retrying
+      ? <div className="act"><span className="aicon"><Icon name="refresh" size={15} /></span><span className="alabel wrap">
+        {/^reconnecting/i.test(item.text) ? item.status === 'streaming' ? 'The agent is reconnecting.' : 'The agent tried to reconnect.' : item.text}
+      </span></div>
+      : <ErrorLine text={item.text ?? ''} />;
     default: return null;
   }
 }
@@ -703,7 +707,8 @@ const TurnView = memo(function TurnView({ turn, items, head = true, tail = true,
   // Any turn that ended in an error - whether the message never reached the
   // agent or the turn it became died - is worth offering again: the words
   // are already written, retyping them is the part nobody wants.
-  const failed = d?.status === 'error' && !!turn.text;
+  const failed = d?.status === 'error' && !!turn.text
+    && canResendProblem(d.error ?? [...turn.items].reverse().find(it => it.kind === 'error' && !it.retrying)?.text ?? '');
   // Subagent children hang off their spawn card; a missing parent renders flat.
   const list = items ?? turn.items;
   const ids = new Set(list.map((i) => i.id));
@@ -856,7 +861,7 @@ const TurnView = memo(function TurnView({ turn, items, head = true, tail = true,
             // The error line says why; this only marks the turn, unless
             // nothing else says anything. A bare error turn needs neither.
             !turn.text && turn.items.some((it) => it.kind === 'error') ? null : <div className="turn-meta bad">
-              {saidBelow || turn.items.some((it) => it.kind === 'error') || !d.error ? 'Failed' : plainError(d.error)}
+              {saidBelow || turn.items.some((it) => it.kind === 'error' && !it.retrying) || !d.error ? 'Failed' : plainError(d.error)}
               {failed && onResend && (
                 // A message that never reached the agent deserves a way to
                 // try again that does not start with retyping it.

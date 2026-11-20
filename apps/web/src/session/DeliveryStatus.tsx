@@ -25,6 +25,7 @@ export function DeliveryStatus({ client, env, id, machine }: { client: Client; e
   const [slow, setSlow] = useState(false);
   const retry = useRef(() => {});
   const [retrying, setRetrying] = useState(false);
+  const [lastCheck, setLastCheck] = useState(0);
   const [resending, setResending] = useState<Set<string>>(() => new Set());
   useEffect(() => {
     let mounted = true;
@@ -47,7 +48,7 @@ export function DeliveryStatus({ client, env, id, machine }: { client: Client; e
       // Keep the original action number. A lost reply must not send twice.
       Promise.resolve().then(() => client.resumeActions(env, id)).catch(() => {}).finally(() => {
         running = false;
-        if (mounted) { setRetrying(false); refresh(); }
+        if (mounted) { setRetrying(false); setLastCheck(Date.now()); refresh(); }
       });
     };
     retry.current = resume;
@@ -89,6 +90,7 @@ export function DeliveryStatus({ client, env, id, machine }: { client: Client; e
   const messages = pending.filter(action => action.method === 'session.deliver' && typeof action.params.data === 'string');
   const others = pending.filter(action => !messages.includes(action));
   const note = slow ? `${machine ? `${machine}'s` : 'The'} link is slow. Your message waits to send.` : `Sending to ${name}…`;
+  const checked = lastCheck ? `Last check ${new Date(lastCheck).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}` : '';
   const retryFailed = (action: any) => {
     setResending(current => new Set(current).add(action.actionId));
     // The failed words may also be back in the box. Clear them there, so one
@@ -104,11 +106,12 @@ export function DeliveryStatus({ client, env, id, machine }: { client: Client; e
         <p className="failed-send-text">{action.params.data}</p>
         {action.params.attachments?.length > 0 && <p>{action.params.attachments.length === 1 ? '1 attached file' : `${action.params.attachments.length} attached files`}</p>}
         <p className="sending-note"><span className="sending-dot" aria-hidden="true" />{note}</p>
+        {checked && <p>{checked}</p>}
       </div>
       <button disabled={retrying} onClick={() => retry.current()}>Check again</button>
     </div>)}
     {others.length > 0 && <div className="thread-recovery" role="status">
-      <span>{others.some(action => action.method === 'session.answer-deliver') ? `Sending your answer to ${name}…` : 'Checking delivery…'}</span>
+      <span>{others.some(action => action.method === 'session.answer-deliver') ? `Sending your answer to ${name}…` : 'Checking delivery…'}{checked && <small> · {checked}</small>}</span>
       <button disabled={retrying} onClick={() => retry.current()}>Check again</button>
     </div>}
     {problem && <div className="thread-recovery" role="alert">{problem}</div>}

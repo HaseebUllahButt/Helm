@@ -29,7 +29,7 @@ import { deferredScreen } from './deferredScreen';
 import { loadAuthSync, loadAuthDurable, saveAuth, clearAuth } from './store';
 import { loadBrains, saveBrain, forgetBrain, type RememberedBrain } from './brainStore';
 import { brainHost } from '@helm/protocol/brain-host';
-import { Client, LOOPBACK_HOST, type Environment, type Session, type Project, type NativeAgent } from './client';
+import { Client, LOOPBACK_HOST, chatFolder, type Environment, type Session, type Project, type NativeAgent } from './client';
 import { busyWord, needsAttention, runningThread, settledThread, unknownThread, listedThread } from './format';
 import { saveWorkspace, forgetWorkspace, workspaceScope } from './workspaceCache';
 import { sameSession, useWorkspaceData } from './useWorkspaceData';
@@ -1792,6 +1792,8 @@ function Shell({ client, conn, onSignOut }: {
               ? undefined : () => push({ kind: 'transfer', cwd: view.session.cwd, session: view.session })}
             onSendFolder={view.session.quick || !view.session.cwd ? undefined : () => push({ kind: 'transfer', cwd: view.session.cwd })}
             onMove={viewSession && canMove(env, viewSession) ? () => setMoveChat({ envId: env.id, s: viewSession }) : undefined}
+            onNewChat={pickFolder => setNewChat({ envId: env.id, quick: !pickFolder && view.session.quick,
+              folder: pickFolder || view.session.quick ? undefined : chatFolder(view.session) })}
             session={(sessions[env.id] ?? []).find((s) => s.id === view.session.id) ?? view.session}
             onBack={back}
             onSettings={() => navigate([{ kind: 'brain' }], env.id)}

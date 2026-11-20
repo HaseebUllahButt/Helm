@@ -92,6 +92,7 @@ export interface Item {
   cwd?: string;
   changes?: Change[];
   status: ItemStatus;
+  retrying?: boolean;
   output?: string;
   exitCode?: number;
   error?: string;
@@ -489,7 +490,7 @@ export function apply(state: LogState, e: HelmEvent): void {
         // printing it twice reads like two things went wrong. Keep the item,
         // which sits where it happened, and let the footer say only that the
         // turn failed.
-        const shown = turn.items.some((it) => it.kind === 'error' && it.text === e.error);
+        const shown = turn.items.some((it) => it.kind === 'error' && !it.retrying && it.text === e.error);
         // A waiting message that failed - refused by the CLI, or lost when
         // it exited - leaves the queue for the transcript, where its error
         // and a resend can be seen, instead of vanishing from both.
@@ -520,9 +521,14 @@ export function apply(state: LogState, e: HelmEvent): void {
       return;
     case 'error': {
       const turn = state.turns[state.turns.length - 1];
-      const item: Item = { id: `err-${e.seq}`, kind: 'error', text: e.message ?? 'error', status: 'error', startedAt: e.at };
+      const retrying = e.kind === 'retrying';
+      const text = e.message ?? 'error';
+      if (retrying && /^reconnecting/i.test(text) && turn && !turn.done
+        && turn.items.some(it => it.retrying && /^reconnecting/i.test(it.text))) return;
+      const status = retrying ? (turn && !turn.done ? 'streaming' : 'ok') : 'error';
+      const item: Item = { id: `err-${e.seq}`, kind: 'error', text, retrying, status, startedAt: e.at };
       if (turn && !turn.done) { turn.items.push(item); turn.revision = e.seq; }
-      else state.turns.push({ id: `sys-${e.seq}`, revision: e.seq, text: '', at: e.at, items: [item], done: { status: 'error' } });
+      else state.turns.push({ id: `sys-${e.seq}`, revision: e.seq, text: '', at: e.at, items: [item], done: { status: retrying ? 'ok' : 'error' } });
       return;
     }
     default:

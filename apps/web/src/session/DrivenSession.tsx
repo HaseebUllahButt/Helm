@@ -9,6 +9,7 @@ import { PermissionSheet, type QuestionHandle } from './PermissionSheet';
 import { TodoStrip, stripTodos } from './Todos';
 import { DeliveryStatus } from './DeliveryStatus';
 import { RecoveryCard } from './RecoveryCard';
+import { plainProblem } from './problem';
 import { Controls, trayPrefs, type Kind } from './Controls';
 import { Transcript, splitNote, isCompaction } from './Transcript';
 import { helperMessage, helperMessages } from './agentMessage';
@@ -46,6 +47,7 @@ import { Canvas, chatPages, useCanvas } from './Canvas';
 import { CanvasContext, type VisualReader, visualPart } from './VisualReply';
 import { addSample, streamedChars, tokensPerSecond, type Sample } from './tokenRate';
 import { MovedNotice } from './MoveChat';
+import { MachineWakeRow } from '../MachineWakeRow';
 
 const ENGINE_LABEL: Record<string, string> = {
   claude: 'Claude Code', codex: 'Codex', opencode: 'opencode', opencode2: 'OpenCode 2', devin: 'Devin',
@@ -81,7 +83,7 @@ function lastEditedDir(turns: Turn[]): string {
   return '';
 }
 
-export function DrivenSession({ client, env, machines, session, conn, onBack, onClosed, onArchived, onSession, onTranscribe, onSettings, onOpenSession, onSendTask, onSendFolder, onMove, onOpenMachineSession, onOpenNative, reviewChildren }: {
+export function DrivenSession({ client, env, machines, session, conn, onBack, onClosed, onArchived, onSession, onTranscribe, onSettings, onOpenSession, onSendTask, onSendFolder, onMove, onNewChat, onOpenMachineSession, onOpenNative, reviewChildren }: {
   client: Client; env: Environment; session: Session;
   /** Every machine, for settings that belong to the account and so apply on all of them. */
   machines?: Environment[];
@@ -101,6 +103,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   onSendTask?: () => void;
   /** Move this chat, with its conversation, to another machine. */
   onMove?: () => void;
+  onNewChat?: (pickFolder: boolean) => void;
   onSendFolder?: () => void;
   onOpenMachineSession?: (machineId: string, session: Session) => void;
 }) {
@@ -190,7 +193,9 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const status = log.loaded ? log.status : session.status;
   // Starting is work in progress too: Stop is the useful button, and a
   // stale problem card from the last run is not.
-  const childrenWorking = !!session.team?.working || team.some(({ session: child }) => ['working', 'starting'].includes(child.delegation?.status ?? child.status));
+  const workingChildren = team.filter(({ session: child }) => ['working', 'starting'].includes(child.delegation?.status ?? child.status));
+  const offlineWorking = workingChildren.filter(({ session: child }) => child.offline).length;
+  const childrenWorking = (session.team?.working ?? 0) > offlineWorking || workingChildren.length > offlineWorking;
   // A repo still coming down is not the agent at work: nothing to stop
   // yet, and the chat reads as a new one you can already write in.
   const settingUp = session.chatWorktree?.setup === 'running';
@@ -214,7 +219,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     permissionBox.current?.scrollIntoView({ block: 'nearest' });
     permissionBox.current?.querySelector<HTMLElement>('button:not(:disabled), input, textarea')?.focus({ preventScroll: true });
   }, [reviewingRequest, pending?.requestId]);
-  const childrenWaiting = team.filter(({ session: child }) => (child.delegation?.status ?? child.status) === 'blocked' || !!child.pending);
+  const childrenWaiting = team.filter(({ session: child }) => !child.offline && ((child.delegation?.status ?? child.status) === 'blocked' || !!child.pending));
   useEffect(() => {
     if (!reviewNative) return;
     if (logError) { setError(logError); setReviewNative(false); return; }
@@ -521,8 +526,12 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   // A failed turn is sent again as it was written; anything else (a pause,
   // a limit, a stop) carries on from the saved conversation.
   // The last message's turn, past a bare turn holding only the error line.
-  const lastTurn = [...transcriptTurns].reverse().find((turn) => turn.text?.trim());
-  const retry = session.recovery?.kind === 'error' && lastTurn?.done?.status === 'error'
+  const recovery = session.recovery;
+  const lastTurn = recovery?.turnId
+    ? transcriptTurns.find((turn) => turn.id === recovery.turnId)
+    : [...transcriptTurns].reverse().find((turn) => turn.text?.trim());
+  const retry = recovery?.kind === 'error' && !recovery.retryTurnId
+    && plainProblem(recovery.kind, recovery.message).action === 'Try again' && lastTurn?.done?.status === 'error'
     ? () => resend(lastTurn)
     : () => void call(() => client.rpc(env.id, 'session.recover', { id: session.id }));
 
@@ -821,9 +830,11 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const where = [env.name, session.quick ? 'sketch' : chatFolder(session), session.nativeCodex ? 'Live agent program' : '',
     session.brain ? engine : '', money(session.costUsd)].filter(Boolean).join(' · ');
   // Only a state that needs a look gets a line under the title.
-  const barNotice = log.loaded && (logError || (!env.online && syncing))
+  const barNotice = !env.online ? <MachineWakeRow client={client} env={env} machines={machines ?? []}>
+      <span className="offline" role="status">{log.loaded ? 'Machine offline · Saved chat' : 'Machine offline'}</span>
+    </MachineWakeRow>
+    : log.loaded && logError
     ? <span className="offline" role="status">Saved chat · reconnecting…</span>
-    : !env.online && !log.loaded ? <span className="offline">Machine offline</span>
     : env.online && conn && !conn.online && !logError ? <span className="offline">Live updates reconnecting…</span>
     : syncing && !(cameUpEmpty && !log.loaded) ? <span role="status">Syncing chat…</span>
     : null;
@@ -984,8 +995,12 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         {/* A reply you stopped already says so in the chat ("You stopped
             after…"); a card asking to continue it was one more thing to dismiss. */}
         {session.recovery && session.recovery.kind !== 'interrupted' && !working && !pending && (
-          <RecoveryCard key={session.recovery.at} recovery={session.recovery} busy={busy} offline={!env.online} onRetry={retry} autoResume={session.autoResumeLimited}
-            onAutoResume={on => { void client.rpc(env.id, 'session.auto-resume', { id: session.id, on }).catch((e: any) => setError(errorMessage(e))); }} />
+          <RecoveryCard key={session.recovery.at} recovery={session.recovery} folder={session.cwd} busy={busy} offline={!env.online} onRetry={retry} autoResume={session.autoResumeLimited}
+            onChangeModel={controls.canChooseModel ? () => controls.show('model') : undefined}
+            onNewChat={onNewChat}
+            onAutoResume={session.driver && !session.external && !session.delegation && !session.nativeChat && !session.nativeCli ? on => {
+              void client.rpc(env.id, 'session.auto-resume', { id: session.id, on }).catch((e: any) => setError(errorMessage(e)));
+            } : undefined} />
         )}
         {childrenWaiting.length > 0 && <div className="child-requests" role="group" aria-label="Helpers need your answer">
           {childrenWaiting.map(({ session: child, envId }) => <button key={child.id} disabled={!onOpenSession} onClick={() => onOpenSession?.(child, envId)}>

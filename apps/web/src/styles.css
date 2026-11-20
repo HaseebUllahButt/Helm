@@ -3090,7 +3090,8 @@ button.newchat-twisty:hover { background: var(--hover); color: var(--text); }
   margin: 0; padding: 9px 11px; font: 12px/1.5 var(--mono); white-space: pre-wrap; overflow-wrap: anywhere;
   background: var(--code-bg); border: 1px solid var(--line); border-radius: 9px; color: var(--text-dim); max-height: 24dvh; overflow: auto;
 }
-.recovery-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.recovery-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.recovery-folder { overflow-wrap: anywhere; }
 .recovery-actions button { width: auto; margin: 0; min-height: 38px; padding: 6px 16px; border-radius: 10px; font-size: var(--t-meta); font-weight: 600; }
 .recovery-actions button.primary { min-width: 110px; }
 

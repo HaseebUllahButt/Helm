@@ -115,6 +115,8 @@ export interface Session {
   engine: string;
   profileId: string;
   status: Status;
+  /** The last saved state of a helper whose machine did not answer. */
+  offline?: boolean;
   alive?: boolean;
   /** Set on the last update of a chat that was deleted, from any device. */
   deleted?: boolean;
@@ -128,7 +130,8 @@ export interface Session {
   /** Claude Code's own subagents (its Agent/Task tool), read from its files; no Helm session behind them. */
   nativeCards?: NativeAgent[];
   autoResumeLimited?: boolean;
-  recovery?: { kind: 'limited' | 'error' | 'interrupted' | 'restart'; message: string; at: number; resetAt?: number | null; autoResumeError?: string; autoResumeCancelled?: boolean };
+  recovery?: { kind: 'limited' | 'error' | 'interrupted' | 'restart'; message: string; at: number; turnId?: string;
+    retryTurnId?: string; resetAt?: number | null; autoResumeError?: string; autoResumeCancelled?: boolean };
   /** How full the conversation's context is after its latest reply (Claude, Codex). */
   context?: { used: number; window: number; at: number; /** The model that replied (`claude-opus-5-5`). */ model?: string; /** The model's whole window, before the account's "compact at" size cuts it down. */ full?: number; /** Just compacted; the new size comes with the next reply. */ compacted?: boolean; /** How long Claude keeps it cached, in ms. */ ttl?: number };
   /** The machine can compact a big, cold Claude history before a send. */

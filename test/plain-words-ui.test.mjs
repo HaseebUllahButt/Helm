@@ -12,15 +12,17 @@ const load = async (path) => {
     : await transform(source, { loader: 'ts', format: 'esm' });
   return import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 };
-const { plainProblem, plainError } = await load('../apps/web/src/session/problem.ts');
+const { canResendProblem, plainProblem, plainError } = await load('../apps/web/src/session/problem.ts');
+const { apply, emptyLog } = await load('../apps/web/src/session/types.ts');
 const { isBrowserKey } = await load('../apps/web/src/browserKeys.ts');
 
 test('a CLI failure keeps the original text for Details', () => {
   const raw = 'claude exited with code 1: No conversation found with session ID: c11b0faa-9520-4551-a2b0-6dd8c3971a7f';
   const p = plainProblem('error', raw);
-  assert.equal(p.title, 'Task failed');
-  assert.equal(p.action, 'Try again');
-  assert.match(p.text, /no longer has the chat history/);
+  assert.equal(p.title, 'Saved chat missing');
+  assert.equal(p.action, undefined);
+  assert.match(p.text, /Start a new chat/);
+  assert.equal(canResendProblem(raw), false);
   assert.equal(p.raw, raw);
   assert.match(plainError('Error: 401 Unauthorized'), /signed out/);
   assert.match(plainError('API Error: 529 Overloaded'), /busy/);
@@ -37,7 +39,9 @@ test('a safety block says so in the title and the text', () => {
   const raw = 'This content was flagged for possible cybersecurity risk. If this seems wrong, try rephrasing your request. If you’re doing authorized security work that requires more cyber permissive safeguards, apply for Daybreak access via https://platform.openai.com/settings/organization/status-and-access before retrying.';
   const p = plainProblem('error', raw);
   assert.equal(p.title, 'Blocked for safety');
-  assert.match(p.text, /blocked this chat for safety/);
+  assert.match(p.text, /blocked this reply for safety/);
+  assert.equal(p.action, undefined);
+  assert.equal(canResendProblem(raw), false);
   assert.equal(p.raw, raw);
   assert.match(plainError('API Error: Claude Code is unable to respond to this request, which appears to violate our Usage Policy'), /for safety/);
 });
@@ -56,7 +60,35 @@ test('provider internal errors and rejected models explain how to recover', () =
   assert.match(plainProblem('error', internal).text, /AI service.*Select another model/);
   assert.equal(plainProblem('error', internal).raw, internal);
   assert.match(plainProblem('error', unavailable).text, /account cannot use this model/);
+  assert.equal(plainProblem('error', unavailable).changeModel, true);
   assert.equal(plainProblem('error', unavailable).raw, unavailable);
+});
+
+test('a reconnect or an unknown send offers a safe next step', () => {
+  const reconnect = plainProblem('error', 'Helm did not reconnect to the agent: connection timed out');
+  assert.equal(reconnect.action, 'Check connection');
+  assert.match(reconnect.text, /holds new messages/);
+  const unknown = plainProblem('error', "Helm could not confirm delivery. Check the agent's work before sending this again.");
+  assert.equal(unknown.action, 'Continue');
+  assert.match(unknown.text, /release any waiting messages/);
+  assert.equal(canResendProblem('Helm could not confirm delivery.'), false);
+  const folder = plainProblem('error', 'the folder /tmp/one does not exist on this machine');
+  assert.equal(folder.title, 'Chat folder missing');
+  assert.match(folder.text, /Restore this folder/);
+  assert.equal(folder.newChat, 'folder');
+  assert.equal(plainProblem('limited', 'Free usage limit reached').changeModel, true);
+});
+
+test('reconnect notices stay separate from the result of the reply', () => {
+  const state = emptyLog();
+  apply(state, { seq: 1, at: 1, type: 'turn.start', turnId: 'a', text: 'Answer me' });
+  apply(state, { seq: 2, at: 2, type: 'error', kind: 'retrying', message: 'Reconnecting... 1/5' });
+  apply(state, { seq: 3, at: 3, type: 'error', kind: 'retrying', message: 'Reconnecting... 2/5' });
+  assert.equal(state.turns[0].items.length, 1);
+  assert.equal(state.turns[0].items[0].status, 'streaming');
+  apply(state, { seq: 4, at: 4, type: 'turn.done', turnId: 'a', status: 'error', error: 'The service did not answer.' });
+  assert.equal(state.turns[0].items[0].status, 'ok');
+  assert.equal(state.turns[0].done.error, 'The service did not answer.');
 });
 
 test('browser keys are caught; editing and finding keys are not', () => {

@@ -1,7 +1,7 @@
 import { errorMessage, SAFETY_BLOCK } from '../errors';
 
 /** A task outcome, with a safe message and a way to continue. */
-export interface Problem { title: string; text: string; action: string; raw?: string }
+export interface Problem { title: string; text: string; action?: string; changeModel?: boolean; newChat?: 'account' | 'folder' | 'chat'; raw?: string }
 type Kind = 'limited' | 'error' | 'interrupted' | 'restart';
 
 function tidy(message: string): string {
@@ -26,11 +26,19 @@ export function plainError(message: string): string {
   return errorMessage(message, { fallback: 'The agent stopped before the task finished. Try again.' });
 }
 
+const UNKNOWN_SEND = /could not confirm delivery|the agent may have received this message/i;
+const SAVED_CHAT_MISSING = /No conversation found with session ID/i;
+
+export function canResendProblem(message: string) {
+  return !SAFETY_BLOCK.test(message) && !UNKNOWN_SEND.test(message) && !SAVED_CHAT_MISSING.test(message);
+}
+
 export function plainProblem(kind: Kind, message: string): Problem {
   const raw = message?.trim() || undefined;
   if (kind === 'restart') return {
     title: 'Response interrupted', action: 'Continue',
-    text: 'The agent stopped before this reply finished. Continue from the saved chat.',
+    text: /memory/i.test(message) ? plainError(message) : 'The agent stopped before this reply finished. Continue from the saved chat.',
+    raw,
   };
   if (kind === 'interrupted') return {
     title: 'Task stopped', action: 'Continue',
@@ -40,10 +48,39 @@ export function plainProblem(kind: Kind, message: string): Problem {
     const when = resetTime(message ?? '');
     return {
       title: 'Usage limit reached', action: 'Resume',
+      changeModel: /free usage limit/i.test(message),
+      newChat: 'account',
       raw,
-      text: when ? `This account’s limit resets at ${when}. Waiting messages stay until you continue.` : 'This account reached its usage limit. Waiting messages stay until you continue.',
+      text: when ? `This account’s limit resets at ${when}. Waiting messages stay until you resume.`
+        : /free usage limit/i.test(message) ? 'The free model reached its limit. Choose another model or try again later.'
+          : 'Wait for the limit to reset, or start a chat with another account. Waiting messages stay here.',
     };
   }
-  if (SAFETY_BLOCK.test(message ?? '')) return { title: 'Blocked for safety', action: 'Try again', text: plainError(message), raw };
+  if (SAFETY_BLOCK.test(message ?? '')) return { title: 'Blocked for safety', text: plainError(message), raw };
+  if (/^(?:Helm did not reconnect|Could not reconnect) to the agent:/i.test(message)) return {
+    title: 'Helm lost its link to the agent', action: 'Check connection',
+    text: 'The agent may still be working. Helm holds new messages until it can check the agent.', raw,
+  };
+  if (UNKNOWN_SEND.test(message)) return {
+    title: 'Message delivery unknown', action: 'Continue',
+    text: 'Check the agent’s work before you send the message again. Continue to release any waiting messages.', raw,
+  };
+  if (/helper process (?:exited|after restart)|lost contact with the helper process/i.test(message)) return {
+    title: 'Helper stopped', action: 'Continue',
+    text: 'The helper stopped before it finished. Continue from its saved chat.', raw,
+  };
+  if (/folder .*does not exist|could not rebuild this chat.s worktree|can.t access working directory/i.test(message)) return {
+    title: 'Chat folder missing', action: 'Try again', newChat: 'folder',
+    text: 'Restore this folder and try again, or choose a folder for a new chat.', raw,
+  };
+  if (SAVED_CHAT_MISSING.test(message)) return {
+    title: 'Saved chat missing', newChat: 'chat', text: plainError(message), raw,
+  };
+  if (/\b401\b|unauthori[sz]ed|authentication required|not logged in|missing api key|no api key found/i.test(message)) return {
+    title: 'Account needs attention', action: 'Try again', newChat: 'account', text: plainError(message), raw,
+  };
+  if (/model.*(?:not supported|not enabled|not available|unavailable|at capacity)|does not offer/i.test(message)) return {
+    title: 'Model unavailable', action: 'Try again', changeModel: true, text: plainError(message), raw,
+  };
   return { title: 'Task failed', action: 'Try again', text: plainError(message ?? ''), raw };
 }

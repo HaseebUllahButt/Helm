@@ -30,7 +30,7 @@ const TAIL = 1500;
 const touch = typeof matchMedia === 'function' && matchMedia('(pointer: coarse)').matches;
 const stateOf = helperState;
 /** A helper on a machine that did not answer: only its last state is known. */
-const offline = (task: Session) => (task as Session & { offline?: boolean }).offline === true;
+const offline = (task: Session) => task.offline === true;
 /**
  * The accounts new chats offer on this machine, plus the one this chat runs
  * as in place of its account's usual row. An older machine does not say
@@ -472,7 +472,7 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
     const open = selected === child.id;
     const nested = sessions.filter((s) => !s.archived && s.delegation?.parentId === child.id);
     const unfolded = expanded.has(child.id);
-    const label = STATUS[state] || state;
+    const label = `${offline(child) ? 'Last seen: ' : ''}${STATUS[state] || state}`;
     const toggle = () => select(open ? '' : child.id);
     return <li key={child.id} className={`delegation-branch${open ? ' selected' : ''}`}>
       <div className="delegation-row">
@@ -483,7 +483,7 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
           <span className="grow"><b>{child.title}</b>{nested.length > 0 && <small>{nested.length} {nested.length === 1 ? 'helper' : 'helpers'} <Icon name={unfolded ? 'up' : 'down'} size={12} /></small>}<small>{offline(child) ? `${nameOf(where ?? '')} is offline`
             : [child.profileId, child.model || child.engineModel || 'Agent default', where && `on ${nameOf(where)}`].filter(Boolean).join(' · ')}</small></span>
         </button>
-        <button type="button" className={`delegation-status state-${state}`} data-task={child.id} aria-label={`${label}, details`}
+        <button type="button" className={`delegation-status state-${offline(child) ? 'idle' : state}`} data-task={child.id} aria-label={`${label}, details`}
           aria-expanded={open} aria-controls={`task-detail-${child.id}`} onClick={toggle}>
           <i aria-hidden="true" />{label}<Icon name={open ? 'up' : 'down'} size={14} />
         </button>
