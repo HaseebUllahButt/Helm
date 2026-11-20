@@ -2,6 +2,7 @@ import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { M, E } from '@helm/protocol';
+import { inputDeliveryNote, reliableInput } from '@helm/protocol/reliable-input';
 import { parseAgentArgs, chooseAgent } from './delegation.js';
 
 const HELP = '\n/allow [request] · /always [request] · /deny [request]\n/answer [request] <question number> <choice number or text>\n/stop: Stop the current step. · /detach: Leave the agent running. · /end: Delete the Helm chat.\nOther text and commands that start with / go to the agent.\n';
@@ -160,7 +161,10 @@ export class ManagedChat {
       await this.connection.rpc(M.SESSION_ANSWER, { id: this.id, requestId: request.requestId, decision: { option: 'allow', answers } });
       return;
     }
-    if (text.trim()) await this.connection.rpc(M.SESSION_INPUT, { id: this.id, data: text });
+    if (text.trim()) {
+      const result = await reliableInput(this.connection.rpc.bind(this.connection), { id: this.id, data: text });
+      if (result.queued) this.write(`\n${inputDeliveryNote(result)}\n`);
+    }
   }
   close() { this.#closed = true; this.connection.off('event', this.onEvent); }
 }

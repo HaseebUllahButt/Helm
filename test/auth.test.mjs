@@ -127,3 +127,19 @@ test('Codex sign-in and sign-out replace the cached answer immediately', async (
   rmSync(file);
   assert.deepEqual(await usableProfiles([p]), []);
 });
+
+test('a slow fresh sign-out result can decide the next launch', async () => {
+  const { authStatuses } = await import('../packages/connect/src/auth.js');
+  const { execFileSync } = await import('node:child_process');
+  const gate = join(dir, 'signed-out-probe');
+  const cmd = cli('claude-confirm-signed-out', 'if [ -e "$GATE" ]; then read _ < "$GATE"; fi; echo \'{"loggedIn":false}\'');
+  const p = profile('claude-confirm-signed-out', 'claude', cmd, { env: { GATE: gate } });
+  assert.equal((await authStatuses([p])).get(p.id), 'unauthenticated');
+  execFileSync('mkfifo', [gate]);
+  assert.equal((await authStatuses([p], { retrySignedOut: true, waitMs: 1 })).get(p.id), 'checking');
+  writeFileSync(gate, '\n');
+  await authStatuses([p], { refresh: true });
+  const second = (await authStatuses([p], { retrySignedOut: true, waitMs: 1 })).get(p.id);
+  if (second === 'checking') writeFileSync(gate, '\n');
+  assert.equal(second, 'unauthenticated');
+});

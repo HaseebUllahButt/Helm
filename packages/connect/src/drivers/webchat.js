@@ -131,7 +131,7 @@ export class WebchatDriver extends Driver {
         if (turn) {
           this.#turn = null;
           const error = this.#stopping ? undefined : `The web chat worker stopped${stderr ? `: ${stderr}` : ''}.`;
-          this.#finish(turn, this.#stopping ? 'interrupted' : 'error', error);
+          this.#finish(turn, this.#stopping ? 'interrupted' : 'error', error, true);
         }
         this.#stopping = false;
         if (!this.killed) this.push('status', { status: 'exited', code, signal });
@@ -149,11 +149,11 @@ export class WebchatDriver extends Driver {
     this.push('status', { status: this.#turn ? 'working' : 'idle' });
   }
 
-  async send(text) {
+  async send(text, { inputId, beforeWrite } = {}) {
     const turnId = `turn-${randomUUID().slice(0, 8)}`;
-    this.push('turn.start', { turnId, text, tentative: true });
+    this.push('turn.start', { turnId, text, inputId, tentative: true });
     this.push('status', { status: 'working' });
-    this.#queue.push({ turnId, text: siteText(text) });
+    this.#queue.push({ turnId, text: siteText(text), beforeWrite });
     await this.#next();
   }
 
@@ -166,6 +166,7 @@ export class WebchatDriver extends Driver {
     }
     if (this.#turn || !this.#queue.length || !this.#pipe) return;
     const q = this.#queue.shift();
+    q.beforeWrite?.();
     this.#turn = { turnId: q.turnId, item: null, streamed: '' };
     const conversation = conversationOf(this.engineSessionId);
     const history = conversation === 'temporary' ? this.#history(q.turnId) : [];
@@ -237,10 +238,10 @@ export class WebchatDriver extends Driver {
     turn.streamed = text;
   }
 
-  #finish(turn, status, error) {
+  #finish(turn, status, error, deliveryUncertain = false) {
     this.#stopping = false;
     if (turn.item) this.push('item.done', { id: turn.item, status: status === 'ok' ? 'ok' : 'error' });
-    this.push('turn.done', { turnId: turn.turnId, status, ...(error ? { error } : {}) });
+    this.push('turn.done', { turnId: turn.turnId, status, ...(error ? { error } : {}), ...(deliveryUncertain ? { deliveryUncertain: true } : {}) });
     if (!this.#turn && !this.#queue.length) this.push('status', { status: 'idle' });
   }
 

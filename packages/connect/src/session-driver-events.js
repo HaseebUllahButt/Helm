@@ -72,7 +72,8 @@ export class DriverEvents {
     // of a message the CLI refused before it echoed it.)
     if (e.type === 'turn.done' && !e.turnId && e.status === 'ok' && !card && !this.#sessions.events.activeTurn(s.id)) return;
     if (!card) trackDelegationReply(s, e);
-    let forwarded = e, confirmedAfterAppend = null, receiptTurnId = null;
+    let forwarded = e;
+    const ledger = this.#sessions.inputDelivery;
     // A helper started: from now on this chat's log is one place its
     // subagents are found, whatever CLI it is.
     if (e.type === 'item.start' && e.kind === 'subagent' && !s.spawned) { s.spawned = true; this.#core.save(); }
@@ -159,7 +160,11 @@ export class DriverEvents {
       if (helmCard) forwarded = { ...forwarded, status };
       if (s.delegation && !s.stoppedAt && ['working', 'blocked'].includes(status)) s.delegation.status = status;
       if (s.delegation) this.#core.delegation.updateTeam(s);
-      if (e.status === 'exited' && this.#core.drivers.get(s.id) === d) { this.#core.drivers.delete(s.id); this.#core.deliveryState.clearAwaitingEcho(s.id); }
+      if (e.status === 'exited' && this.#core.drivers.get(s.id) === d) {
+        this.#core.drivers.delete(s.id);
+        this.#core.deliveryState.clearAwaitingEcho(s.id);
+        ledger?.processExited(s.id, 'The agent stopped before finishing.', ['codex', 'claude'].includes(s.engine));
+      }
       // An idle ACP connection does not own a chat resumed in O2's service.
       if (s.external && s.engine === 'opencode2') return;
       if (e.status === 'exited' && s.shared) this.#sessions.emit('session', { ...s, alive: false });
@@ -186,16 +191,19 @@ export class DriverEvents {
     }
     // The CLI used a message handed to it mid-turn: from here it is part of
     // the conversation, at this point in it.
-    if (e.type === 'input.consumed') return this.#core.delivery.consumed(s, e.text, e.inputId);
-    if (e.type === 'input.receipt') return this.#core.delivery.providerReceipt(s, e.turnId);
+    if (e.type === 'input.consumed') return this.#core.delivery.consumed(s, e.inputId);
+    if (e.type === 'input.receipt') return this.#core.delivery.providerReceipt(s, e.turnId, e.inputId);
+    if (e.type === 'input.local-result') return ledger?.completeLocal(s.id, e.inputId);
+    if (e.type === 'input.finished') return ledger?.finish(s.id, e.turnId, e.error, { uncertain: e.deliveryUncertain });
     if (e.type === 'input.observed') {
-      const recovered = this.#core.delivery.matchUnconfirmed(s, null, e.clientId);
-      if (recovered) this.#core.delivery.confirmUnconfirmed(s, recovered);
+      const ticket = ledger?.observed(s.id, e.clientId) ?? this.#core.delivery.matchUnconfirmed(s, undefined, e.clientId);
+      if (ticket) this.#core.delivery.consumed(s, ticket);
       return;
     }
-    // The CLI refused or lost a message handed to it mid-turn. It fails as
-    // its own bubble rather than leaving it "sent" with nothing behind it.
-    if (e.type === 'input.failed') return this.#core.delivery.consumed(s, e.text, e.inputId, e.error || 'The CLI did not take this message.');
+    if (e.type === 'input.failed') {
+      const ticket = e.inputId ?? ledger?.ticket(s.id, e.turnId);
+      return this.#core.delivery.consumed(s, ticket, e.error || 'The agent did not take this message.', e.deliveryUncertain);
+    }
     // Compacting is part of where the thread stands - its row, its chip and
     // the bar over the composer say so, for every CLI - from the compaction
     // item's start until it ends, the agent takes its next step, or the CLI
@@ -216,38 +224,29 @@ export class DriverEvents {
     }
     if (e.type === 'item.done') this.#core.deliveryState.removeStep(s.id, e.id);
     if (e.type === 'turn.done') this.#core.deliveryState.clearSteps(s.id);
-    // A wordless command card is an answer, not the echo of anything sent.
-    if (e.type === 'turn.start' && !e.wake && !(e.local && !e.text)) {
-      // The echo of a message sent as a new turn carries its ticket's id.
-      // A driver that knows it says so; otherwise the oldest matching text
-      // sent through this driver claims it.
-      const awaiting = this.#core.deliveryState.awaitingEcho(s.id);
-      const echo = (e.text ?? '').trim();
-      const index = awaiting?.findIndex((entry) => entry.driver === d && (e.inputId != null
-        ? entry.turnId === e.inputId
-        : entry.text === echo || (entry.text && echo.startsWith(`${entry.text}\n`)))) ?? -1;
-      if (index >= 0) {
-        const entry = awaiting[index];
-        if (!e.tentative) entry.accept?.();
-        this.#core.deliveryState.removeAwaitingEcho(s.id, entry.turnId, d);
-        if (!e.tentative) receiptTurnId = entry.turnId;
-        forwarded = { ...forwarded, inputId: entry.turnId, ...(entry.source === 'agent' ? { source: 'agent' } : {}), ...(entry.checkpoint ? { checkpoint: entry.checkpoint } : {}) };
-      }
-      // Handed over too late for the turn it was typed into, the CLI runs
-      // it as the next one instead; the echo is the client's cue.
-      const steered = this.#core.deliveryState.steered(s.id);
-      const i = steered?.findIndex((x) => forwarded.inputId != null ? x.turnId === forwarded.inputId : x.text.trim() === echo) ?? -1;
-      if (i >= 0) {
-        this.#core.deliveryState.removeSteered(s.id, steered[i].turnId);
-        if (!e.tentative) receiptTurnId = steered[i].turnId;
-      }
-      if (index < 0 && i < 0 && !e.tentative) {
-        const recovered = this.#core.delivery.matchUnconfirmed(s, forwarded.inputId, forwarded.turnId);
-        if (recovered) {
-          forwarded = { ...forwarded, inputId: recovered };
-          confirmedAfterAppend = recovered;
+    if (e.type === 'turn.start' && !e.wake) {
+      const ticket = e.inputId ?? ledger?.observed(s.id, e.clientId)
+        ?? this.#core.delivery.matchUnconfirmed(s, undefined, e.clientId ?? e.turnId);
+      if (ticket) {
+        const awaiting = this.#core.deliveryState.awaitingEcho(s.id);
+        const entry = awaiting?.find(x => x.driver === d && x.turnId === ticket);
+        this.#core.deliveryState.removeAwaitingEcho(s.id, ticket, d);
+        this.#core.deliveryState.removeSteered(s.id, ticket);
+        ledger?.bind(s.id, ticket, e.turnId);
+        if (!e.tentative) {
+          entry?.accept();
+          this.#core.delivery.recordReceipt(s, ticket, e.turnId);
+          this.#core.delivery.confirmUnconfirmed(s, ticket, true);
         }
+        forwarded = { ...e, inputId: ticket, ...(entry?.source === 'agent' ? { source: 'agent' } : {}),
+          ...(entry?.ownerText !== undefined ? { ownerText: entry.ownerText } : {}),
+          ...(entry?.checkpoint ? { checkpoint: entry.checkpoint } : {}) };
       }
+    }
+    if (e.type === 'turn.done' && e.turnId) {
+      ledger?.finish(s.id, e.turnId, e.status === 'ok' ? undefined : e.error || 'The agent stopped before finishing.', {
+        uncertain: e.deliveryUncertain || e.status === 'interrupted', canCheck: !!d.checkDelivery,
+      });
     }
     if (e.type === 'title') return this.#core.titles.titled(s, e.title, 'agent');
     // Every turn has always said what it cost and nothing added them up.
@@ -336,11 +335,9 @@ export class DriverEvents {
       });
       return;
     }
-    if (receiptTurnId) this.#core.delivery.recordReceipt(s, receiptTurnId);
     const event = this.#sessions.events.append(s.id, forwarded);
     s.lastSeq = event.seq;
     this.#sessions.emit('event', { id: s.id, event });
-    if (confirmedAfterAppend) this.#core.delivery.confirmUnconfirmed(s, confirmedAfterAppend, true);
     if (e.type === 'subagent.status' && e.status === 'idle' && s.delegation && !this.#sessions.hasActiveDelegations(s.id)
       && !['working', 'blocked', 'starting'].includes(s.status)) {
       const done = this.#sessions.events.tail(s.id, 500).findLast(entry => entry.type === 'turn.done');

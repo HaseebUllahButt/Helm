@@ -42,14 +42,14 @@ class FakeDriver extends EventEmitter {
   constructor(opts) { super(); Object.assign(this, opts); this.engineSessionId ??= `provider-${FakeDriver.made.length}`; this.status = 'idle'; this.pending = new Map(); FakeDriver.made.push(this); }
   async start() {}
   push(type, payload) { if (type === 'status') this.status = payload.status; this.emit('event', { type, ...payload }); }
-  async send(text) {
+  async send(text, { inputId } = {}) {
     this.push('status', { status: 'working' });
     this.turnId = `turn-${FakeDriver.made.indexOf(this)}-${(this.count = (this.count ?? 0) + 1)}`;
-    this.push('turn.start', { turnId: this.turnId, text });
+    this.push('turn.start', { turnId: this.turnId, text, inputId });
     this.push('turn.done', { turnId: this.turnId, status: 'ok', resumeAt: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' });
     this.push('status', { status: 'idle' });
   }
-  async sendWithAttachments(text) { return this.send(text); }
+  async sendWithAttachments(text, _attachments, identity) { return this.send(text, identity); }
   async prepareRewind(boundary) { this.boundary = boundary; if (this.fail) throw new Error('provider failed'); await this.pause; return { engineSessionId: `rewound-${this.engineSessionId}`, transcript: null, unsent: boundary.first }; }
   async validateRewind() { if (FakeDriver.failValidation) throw new Error('candidate failed'); }
   async kill() { this.killed = true; }

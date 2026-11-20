@@ -98,6 +98,8 @@ export class SessionResume {
     const waiting = new Set((this.#core.deliveryState.queue(id) ?? []).map((item) => item.turnId));
     for (const e of tail) {
       if (e.type !== 'turn.start' || closed.has(e.turnId) || waiting.has(e.turnId)) continue;
+      const state = this.#sessions.inputDelivery?.state(id, e.turnId);
+      if (state === 'queued' || state === 'claimed' || state === 'sent') continue;
       const attempt = delivered.get(e.turnId);
       // An exit can arrive before resume has rebuilt the in-memory queue.
       if ((e.queued === true || e.messageId) && (!attempt || attempt.requeued)) continue;
@@ -118,6 +120,7 @@ export class SessionResume {
     for (const p of this.#sessions.events.pending(id)) {
       this.#sessions.events.append(id, { type: 'permission.resolved', requestId: p.requestId, decision: 'cancelled' });
     }
+    this.#sessions.inputDelivery?.processExited(id, 'The agent stopped before finishing.', ['codex', 'claude'].includes(s.engine));
     this.#core.settled(id);
     if (s.recovery && s.status === 'idle') {
       this.#core.save();
@@ -195,35 +198,32 @@ export class SessionResume {
       // A queued ticket under a caller-chosen id is still a ticket.
       const local = String(e.turnId).startsWith('local-') || e.queued === true;
       const attempt = delivered.get(e.turnId);
-      const mine = (e.text ?? '').trim();
-      const echoIndex = local ? echoes.findIndex((x) => x.seq > e.seq && (x.inputId != null
-        ? x.inputId === e.turnId
-        : attempt && !attempt.requeued ? !!attempt.clientId && x.turnId === attempt.clientId
-        : (x.text ?? '').trim() === mine || (mine && (x.text ?? '').trim().startsWith(mine + '\n'))
-      )) : -1;
-      const echoed = echoIndex >= 0;
-      if (echoed) echoes.splice(echoIndex, 1);
-
-      const hasReceipt = e.messageId ? receipts.has(e.turnId) : accepted.has(e.turnId);
-      if (local && (hasReceipt || attempt && !attempt.requeued && echoed)) {
-        if (echoed) this.#core.delivery.recordReceipt(s, e.turnId);
+      const state = this.#sessions.inputDelivery?.state(s.id, e.turnId);
+      const echoed = local && echoes.some(x => x.seq > e.seq && (x.inputId === e.turnId
+        || !attempt?.requeued && attempt?.clientId && (x.clientId ?? x.turnId) === attempt.clientId));
+      const hasReceipt = state ? state === 'accepted' || state === 'done'
+        : e.messageId ? receipts.has(e.turnId) : accepted.has(e.turnId) || echoed;
+      if (local && hasReceipt) {
         settle(e.turnId, 'ok', null, { ends: false });
         continue;
       }
-      if (local && attempt && !attempt.requeued) {
-        // The CLI may have received it, but a send attempt is not a receipt.
-        // Keep a live agent's ticket open; a dead one needs an honest result.
-        if (!processAlive) {
+      if (local && state === 'failed') {
+        settle(e.turnId, 'error', 'Helm could not send this message.', { ends: false });
+        continue;
+      }
+      if (local && (state === 'sent' || !state && attempt && !attempt.requeued)) {
+        // Only the original driver can confirm this message. Keep the
+        // original number even when the process is gone.
+        if (!state && !processAlive) {
           settle(e.turnId, 'error', DELIVERY_UNKNOWN, { ends: false, deliveryUncertain: true });
           if (!s.delegation) {
             s.recovery = { kind: 'error', message: DELIVERY_UNKNOWN, at: Date.now(), deliveryUncertain: true };
             s.queuePaused = true;
           }
-        }
-        else unconfirmed.push({ turnId: e.turnId, clientId: attempt.clientId });
+        } else unconfirmed.push({ turnId: e.turnId, clientId: attempt?.clientId });
         continue;
       }
-      if (local && (e.queued === true || e.messageId && (!attempt || attempt.requeued)) && !echoed) {
+      if (local && (state === 'queued' || state === 'claimed' || !state && (e.queued === true || e.messageId && (!attempt || attempt.requeued))) && !echoed) {
         // A result ticket drops the results the parent read since.
         const kept = { text: e.text ?? '' };
         if (this.#core.delegation.discardConsumedResult(s, e.turnId, kept)) continue;

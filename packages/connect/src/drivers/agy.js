@@ -220,7 +220,7 @@ export class AgyDriver extends Driver {
             ? undefined
             : memory ? MEMORY_STOP : (this.#initError ?? `${this.engine} exited${stderr ? `: ${stderr}` : ''}`);
           if (error) this.push('error', { message: error, kind: 'exit' });
-          this.#settleTurn(turnId, status, error);
+          this.#settleTurn(turnId, status, error, undefined, true);
         }
         this.#interrupting = false;
         for (const id of this.#open.values()) this.push('item.done', { id, status: 'error' });
@@ -290,12 +290,17 @@ export class AgyDriver extends Driver {
       if (this.#dead) return;
     }
     if (!this.#pipe || this.#turnQueue.length || !this.#outbox.length) return;
-    const { turnId, text } = this.#outbox.shift();
+    const { turnId, text, beforeWrite } = this.#outbox.shift();
+    beforeWrite?.();
     this.#turnQueue.push(turnId);
     this.#streamed = false;
     if (!this.#write({ event: 'user', message: { content: text } })) {
-      // Could not write; keep the turn queued for the respawned process.
       this.#turnQueue.pop();
+      if (beforeWrite) {
+        this.#settleTurn(turnId, 'error', 'Antigravity did not confirm this message.', undefined, true);
+        return;
+      }
+      // Older sends remain queued for the respawned process.
       this.#outbox.unshift({ turnId, text });
       this.#dead = true;
       await this.start();
@@ -310,9 +315,9 @@ export class AgyDriver extends Driver {
    * app already hides from the owner's bubble (userMessage). The chat shows
    * what the owner wrote; only the agent sees the note.
    */
-  async sendWithAttachments(text, attachments) {
+  async sendWithAttachments(text, attachments, identity) {
     const images = (attachments ?? []).filter((a) => a?.data && String(a.mime ?? '').toLowerCase().startsWith('image/'));
-    if (!images.length) return this.send(text);
+    if (!images.length) return this.send(text, identity);
     if (images.some((a) => !IMAGE_EXTENSIONS[String(a.mime).toLowerCase()])) throw new Error('Antigravity needs JPEG, PNG, WebP or GIF images.');
     const dir = join(this.imageDir ?? join(HELM_DIR, 'native-images'), randomBytes(12).toString('hex'));
     mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -322,10 +327,10 @@ export class AgyDriver extends Driver {
       return `[Image #${index + 1}]: ${JSON.stringify(path)}`;
     });
     const body = String(text ?? '').trim();
-    return this.send(text, `${body}${body ? '\n\n' : ''}Read the attached image files before answering:\n${refs.join('\n')}`);
+    return this.send(text, identity, `${body}${body ? '\n\n' : ''}Read the attached image files before answering:\n${refs.join('\n')}`);
   }
 
-  async send(text, prompt = text) {
+  async send(text, { inputId, beforeWrite } = {}, prompt = text) {
     // Starting agy is part of answering: working from the spawn on, and
     // back to idle if it never comes up.
     if (this.#dead || this.#spawning) this.push('status', { status: 'working' });
@@ -339,8 +344,8 @@ export class AgyDriver extends Driver {
     // prompt belongs on the fresh one, not the one being torn down.
     if (this.#restartJob) await this.#restartJob;
     const turnId = `turn-${randomUUID().slice(0, 8)}`;
-    this.#outbox.push({ turnId, text: prompt });
-    this.push('turn.start', { turnId, text, tentative: true });
+    this.#outbox.push({ turnId, text: prompt, beforeWrite });
+    this.push('turn.start', { turnId, text, inputId, tentative: true });
     this.push('status', { status: 'working' });
     await this.#pump();
   }
@@ -568,15 +573,15 @@ export class AgyDriver extends Driver {
     const interrupted = this.#interrupting || status === 'CANCELLED' || status === 'INTERRUPTED' || status === 'ABORTED';
     this.#interrupting = false;
     const turnStatus = interrupted ? 'interrupted' : ok ? 'ok' : 'error';
-    this.#settleTurn(turnId, turnStatus, ok || interrupted ? undefined : (r.error || 'agy reported an error'), usage);
+    this.#settleTurn(turnId, turnStatus, ok || interrupted ? undefined : (r.error || 'agy reported an error'), usage, !ok && this.#streamed);
 
     if (this.#wantRespawn) return this.#restartForArgs();
     this.#pump();
   }
 
-  #settleTurn(turnId, status, error, usage) {
+  #settleTurn(turnId, status, error, usage, deliveryUncertain = false) {
     this.flush();
-    this.push('turn.done', { turnId, status, error, usage });
+    this.push('turn.done', { turnId, status, error, usage, ...(deliveryUncertain ? { deliveryUncertain: true } : {}) });
     if (!this.#turnQueue.length && !this.#outbox.length && !this.pending.size) {
       this.push('status', { status: 'idle' });
     }

@@ -1,179 +1,320 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HELM_DIR } from './paths.js';
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const failure = (message, code) => Object.assign(new Error(message), { code });
+const validMessage = id => typeof id === 'string' && /^[a-f0-9]{32}$/.test(id);
+const keyOfTicket = ticket => /^local-message-([a-f0-9]{64})$/.exec(ticket ?? '')?.[1];
+const ticketOf = key => `local-message-${key}`;
+const settled = new Set(['done', 'failed']);
 
-/** Durable acceptance and receipts, independent of the daemon's sockets. */
+// Claude and Codex use UUIDs on their wire. Derive the same one before any
+// write so a replacement daemon can check it even if no reply came back.
+export function driverMessageId(ticket) {
+  const id = hash(ticket);
+  return `${id.slice(0, 8)}-${id.slice(8, 12)}-4${id.slice(13, 16)}-8${id.slice(17, 20)}-${id.slice(20, 32)}`;
+}
+
+const publicState = row => ({
+  messageId: row.messageId,
+  state: row.state,
+  accepted: !!row.acceptedAt,
+  revision: row.revision ?? 0,
+  ...(row.handledLocally ? { handledLocally: true } : {}),
+  ...(row.reason ? { reason: row.reason } : {}),
+  ...(row.state === 'failed' ? { safeToRetry: row.safeToRetry === true } : {}),
+});
+
+/** One durable record decides whether a message can be sent or accepted. */
 export class InputDelivery {
   #active = new Map();
+  #checks = new Map();
+  #providers = new Map();
+  #clients = new Map();
+  #lease = randomUUID();
   #stopped = false;
+
   constructor(sessions, { dir = join(HELM_DIR, 'input-delivery'), log = () => {} } = {}) {
     this.sessions = sessions;
     this.dir = dir;
     this.log = log;
+    sessions.inputDelivery = this;
   }
-  #read(path) {
-    // A damaged receipt must never be treated as permission to send again.
+
+  #read(folder, key) {
+    const path = join(this.dir, folder, `${key}.json`);
     return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null;
   }
-  #write(path, record) {
-    const temporary = `${path}.${process.pid}.${randomBytes(6).toString('hex')}.tmp`;
+
+  #save(row) {
+    row = { ...row, revision: (row.revision ?? 0) + 1 };
+    const folder = join(this.dir, 'records');
+    const path = join(folder, `${row.key}.json`);
+    const temp = `${path}.${randomUUID()}.tmp`;
+    mkdirSync(folder, { recursive: true, mode: 0o700 });
     try {
-      writeFileSync(temporary, JSON.stringify(record), { mode: 0o600, flag: 'wx' });
-      renameSync(temporary, path);
-    } finally { rmSync(temporary, { force: true }); }
+      writeFileSync(temp, JSON.stringify(row), { mode: 0o600, flag: 'wx' });
+      renameSync(temp, path);
+    } finally { rmSync(temp, { force: true }); }
+    this.#index(row);
+    if (row.id && row.messageId) this.sessions.emit?.('input-delivery', { id: row.id, delivery: publicState(row) });
+    return row;
   }
-  #paths(key) {
-    return { pending: join(this.dir, 'pending', `${key}.json`), receipt: join(this.dir, 'receipts', `${key}.json`) };
-  }
-  #result(receipt) {
-    if (receipt.error) throw failure(receipt.error.message, receipt.error.code);
-    return receipt.result;
-  }
-  receipt(messageId, caller = 'local') {
-    this.status(messageId, caller);
-    const key = hash([caller, messageId]);
-    return this.#read(this.#paths(key).receipt);
-  }
-  status(messageId, caller = 'local') {
-    if (!/^[a-f0-9]{32}$/.test(messageId ?? '')) throw failure('Choose a valid message number.', 'invalid_argument');
-    const key = hash([caller, messageId]);
-    const paths = this.#paths(key);
-    const receipt = this.#read(paths.receipt);
-    if (receipt) return { state: 'done', ...receipt };
-    const pending = this.#read(paths.pending);
-    if (!pending) return { state: 'missing' };
-    if (!this.#active.has(key) && pending.digest === hash(pending.request)) {
-      // A read can find an echo that arrived after the first RPC failed.
-      // Finalize that receipt here without calling the agent again.
-      const turn = this.sessions.turnState(pending.request.id, `local-message-${key}`, { confirmDelivery: true });
-      if (turn === 'done') {
-        const saved = { digest: pending.digest, result: { ok: true, duplicate: true } };
-        this.#saveReceipt(paths, saved);
-        return { state: 'done', ...saved };
-      }
-      if (turn === 'failed' || turn === 'removed') {
-        const saved = { digest: pending.digest, error: this.#refused(turn) };
-        this.#saveReceipt(paths, saved);
-        return { state: 'done', ...saved };
-      }
+
+  #index(row) {
+    if (row.providerTurnId) {
+      const key = JSON.stringify([row.id, row.providerTurnId]);
+      if (settled.has(row.state)) this.#providers.delete(key);
+      else this.#providers.set(key, ticketOf(row.key));
     }
-    return { state: 'checking' };
+    if (row.clientId) {
+      const key = JSON.stringify([row.id, row.clientId]);
+      if (row.state === 'sent') this.#clients.set(key, ticketOf(row.key));
+      else this.#clients.delete(key);
+    }
   }
-  /** Reading an agent's inbox in a tool replaces its still-waiting prompt. */
+
+  #get(key) {
+    const row = this.#read('records', key);
+    if (row) { this.#index(row); return row; }
+    // Older releases wrote the prompt and its result to separate files. Their
+    // success flag could mean queued, so it cannot migrate as acceptance.
+    const pending = this.#read('pending', key), old = this.#read('receipts', key);
+    if (!pending && !old) return null;
+    const id = pending?.request?.id;
+    const known = id && this.sessions.turnState?.(id, ticketOf(key), { confirmDelivery: true });
+    const state = old?.error || ['failed', 'removed'].includes(known) ? 'failed'
+      : old || known === 'done' || known === 'unconfirmed' ? 'sent' : 'queued';
+    const reason = old?.error?.message ?? (state === 'failed' ? 'Helm could not send this message.' : undefined);
+    const migrated = this.#save({ ...pending, id, key, digest: old?.digest ?? pending.digest, state,
+      ...(reason ? { reason, code: old?.error?.code ?? 'delivery_failed' } : {}) });
+    for (const folder of ['pending', 'receipts']) rmSync(join(this.dir, folder, `${key}.json`), { force: true });
+    return migrated;
+  }
+
+  #byTicket(id, ticket) {
+    const key = keyOfTicket(ticket);
+    if (!key) return null;
+    const row = this.#get(key);
+    return row?.id === id ? row : null;
+  }
+
+  state(id, ticket) { return this.#byTicket(id, ticket)?.state; }
+
+  claim(id, ticket) {
+    const row = this.#byTicket(id, ticket);
+    if (!row) return true;
+    if (this.#stopped || row.state !== 'queued' && !(row.state === 'claimed' && row.lease !== this.#lease)) return false;
+    this.#save({ ...row, state: 'claimed', lease: this.#lease });
+    return true;
+  }
+
+  sent(id, ticket, providerConversationId) {
+    const row = this.#byTicket(id, ticket);
+    if (!row) return true;
+    if (this.#stopped || row.state !== 'claimed' || row.lease !== this.#lease) return false;
+    this.#save({ ...row, state: 'sent', clientId: driverMessageId(ticket), providerConversationId });
+    return true;
+  }
+
+  release(id, ticket, { refusedBeforeWrite = false } = {}) {
+    const row = this.#byTicket(id, ticket);
+    if (row?.state === 'claimed' || refusedBeforeWrite && row?.state === 'sent') {
+      if (row.providerTurnId) this.#providers.delete(JSON.stringify([row.id, row.providerTurnId]));
+      this.#save({ ...row, state: 'queued', lease: undefined, providerTurnId: undefined });
+    }
+  }
+
+  bind(id, ticket, providerTurnId) {
+    const row = this.#byTicket(id, ticket);
+    if (!row || !['claimed', 'sent'].includes(row.state) || !providerTurnId) return;
+    if (row.providerTurnId && row.providerTurnId !== providerTurnId) return;
+    if (!row.providerTurnId) this.#save({ ...row, providerTurnId });
+  }
+
+  ticket(id, providerTurnId) { return this.#providers.get(JSON.stringify([id, providerTurnId])); }
+
+  observed(id, clientId) { return this.#clients.get(JSON.stringify([id, clientId])); }
+
+  accept(id, ticket, providerTurnId, { inbox = false, complete = false } = {}) {
+    const row = this.#byTicket(id, ticket);
+    if (!row) return null;
+    if (row.state !== 'sent' && !(inbox && row.state === 'queued')) return null;
+    if (providerTurnId && row.providerTurnId && row.providerTurnId !== providerTurnId) return null;
+    const next = { ...row, state: inbox || complete ? 'done' : 'accepted', acceptedAt: Date.now() || 1,
+      providerTurnId: providerTurnId ?? row.providerTurnId, request: undefined, reason: undefined, lease: undefined };
+    return publicState(this.#save(next));
+  }
+
+  completeLocal(id, ticket) {
+    const row = this.#byTicket(id, ticket);
+    if (!row || settled.has(row.state)) return;
+    this.#save({ ...row, state: 'done', handledLocally: true, request: undefined, lease: undefined });
+  }
+
+  finish(id, providerTurnId, error, { uncertain = false, canCheck = true } = {}) {
+    const ticket = this.ticket(id, providerTurnId);
+    const row = this.#byTicket(id, ticket);
+    if (!row) return;
+    if (error && uncertain && canCheck && row.state === 'sent') {
+      this.#save({ ...row, reason: String(error) });
+      return;
+    }
+    if (error) return this.fail(id, ticket, error, ['claimed', 'sent'].includes(row.state) && !uncertain);
+    if (row.state === 'accepted') this.#save({ ...row, state: 'done' });
+    else if (row.state === 'sent') this.fail(id, ticket, 'The agent ended without confirming this message.', false);
+  }
+
+  fail(id, ticket, error, safeToRetry) {
+    if (this.#stopped) return;
+    const row = this.#byTicket(id, ticket);
+    if (!row || settled.has(row.state)) return;
+    this.#save({ ...row, state: 'failed', reason: String(error?.message ?? error),
+      code: error?.code ?? 'delivery_failed', safeToRetry, request: undefined, lease: undefined });
+  }
+
+  unknown(id, ticket, reason) {
+    const row = this.#byTicket(id, ticket);
+    if (row?.state === 'sent' && row.reason !== reason) this.#save({ ...row, reason });
+  }
+
+  processExited(id, reason, canCheck) {
+    const entries = [...this.#clients, ...this.#providers];
+    const tickets = new Set(entries.filter(([key]) => JSON.parse(key)[0] === id).map(([, ticket]) => ticket));
+    for (const ticket of tickets) {
+      const state = this.state(id, ticket);
+      if (state === 'sent' && canCheck) this.unknown(id, ticket, reason);
+      else if (state) this.fail(id, ticket, reason, state === 'claimed');
+    }
+  }
+
+  #reply(row, extra = {}) {
+    const delivery = publicState(row);
+    if (row.state === 'failed' && !row.acceptedAt) {
+      return { state: 'done', delivery, error: { message: row.reason, code: row.code } };
+    }
+    if (row.acceptedAt || row.handledLocally) return { state: 'done', delivery, result: { ...extra, ok: true, delivery } };
+    return { state: 'checking', delivery, result: { ...extra, ok: true, queued: true, delivery } };
+  }
+
+  status(messageId, caller = 'local') {
+    if (!validMessage(messageId)) throw failure('Choose a valid message number.', 'invalid_argument');
+    const row = this.#get(hash([caller, messageId]));
+    return row ? this.#reply({ ...row, messageId }) : { state: 'missing' };
+  }
+
+  async check(messageId, caller = 'local') {
+    if (!validMessage(messageId)) return this.status(messageId, caller);
+    const key = hash([caller, messageId]);
+    const row = this.#get(key);
+    if (row?.state !== 'sent' || !row.id || !this.sessions.checkInputDelivery) return this.status(messageId, caller);
+    if (!this.#checks.has(key)) {
+      const check = Promise.resolve(this.sessions.checkInputDelivery(row.id, ticketOf(key), row))
+        .catch(() => {}).finally(() => this.#checks.delete(key));
+      this.#checks.set(key, check);
+    }
+    await this.#checks.get(key);
+    return this.status(messageId, caller);
+  }
+
+  receipt(messageId, caller = 'local') {
+    const status = this.status(messageId, caller);
+    return status.state === 'done' ? status : null;
+  }
+
   async acknowledge(id, messageId, caller) {
     const key = hash([caller, messageId]);
-    // Acceptance can still be writing its ticket. Never remove a different
-    // message, or interrupt one the driver has already taken.
     await this.#active.get(key);
-    const paths = this.#paths(key);
-    const receipt = this.#read(paths.receipt), pending = this.#read(paths.pending);
-    if (!(pending?.request.id === id || receipt && !receipt.error)) return false;
-    return this.sessions.dequeue(id, `local-message-${key}`, { agentRead: true }).found;
+    if (this.#get(key)?.id !== id) return false;
+    return this.sessions.dequeue(id, ticketOf(key), { agentRead: true }).found;
   }
+
   async deliver(params, caller = 'local') {
-    if (this.#stopped) throw failure('Helm is restarting', 'delivery_pending');
+    if (this.#stopped) throw failure('Helm is restarting. Delivery is pending.', 'delivery_pending');
     const { id, messageId, data, attachments = [], references = [], delivery = 'auto' } = params;
-    if (typeof messageId !== 'string' || !/^[a-f0-9]{32}$/.test(messageId) || typeof id !== 'string' || typeof data !== 'string'
+    if (!validMessage(messageId) || typeof id !== 'string' || typeof data !== 'string'
         || params.raw || !Array.isArray(attachments) || !Array.isArray(references)) {
       throw failure('invalid reliable message', 'invalid_argument');
     }
     const source = params.source === 'agent' ? 'agent' : 'user';
-    // 'compact' or 'full': what to do with a big history whose cache expired.
     const history = ['compact', 'full'].includes(params.history) ? params.history : undefined;
     const request = { id, data, attachments, references, delivery, ...(source === 'agent' ? { source } : {}), ...(history ? { history } : {}) };
-    const digest = hash(request);
-    // Bind an ID to both its sender and its original target/content.
-    const key = hash([caller, messageId]);
-    const paths = this.#paths(key);
-    const receipt = this.#read(paths.receipt);
-    const pending = receipt ?? this.#read(paths.pending);
-    if (pending && pending.digest !== digest) throw failure('messageId already belongs to a different message', 'delivery_conflict');
-    if (receipt) return this.#result(receipt);
-    if (!pending) {
+    const digest = hash(request), key = hash([caller, messageId]);
+    let row = this.#get(key);
+    if (row && row.digest !== digest) throw failure('messageId already belongs to a different message', 'delivery_conflict');
+    if (!row) {
       const session = this.sessions.get(id);
       if (!session.driver || session.external || session.nativeChat || session.nativeCli) {
         throw failure('this session uses terminal input', 'delivery_unsupported');
       }
-      // The record outlives a crash, so the chat it names must as well.
       this.sessions.flush?.();
-      for (const folder of ['pending', 'receipts']) mkdirSync(join(this.dir, folder), { recursive: true, mode: 0o700 });
-      this.#write(paths.pending, { key, digest, request, messageId, generation: session.stopGeneration ?? 0 });
+      row = this.#save({ key, id, digest, request, messageId, generation: session.stopGeneration ?? 0, state: 'queued' });
     }
-    return this.#apply(pending ?? this.#read(paths.pending));
+    return this.#apply(row);
   }
-  #apply(record) {
-    if (this.#active.has(record.key)) return this.#active.get(record.key);
-    const paths = this.#paths(record.key);
-    // Register before running input: concurrent retries share this promise.
+
+  #apply(row) {
+    const { key } = row;
+    if (this.#active.has(key)) return this.#active.get(key);
     const running = Promise.resolve().then(async () => {
-      if (record.digest !== hash(record.request)) throw failure('the saved message is damaged; it was not delivered', 'delivery_failed');
-      const receipt = this.#read(paths.receipt);
-      if (receipt) { rmSync(paths.pending, { force: true }); return this.#result(receipt); }
-      if (this.#stopped) throw failure('Helm is restarting; delivery is pending', 'delivery_pending');
-      const { id, data, ...options } = record.request;
-      const turnId = `local-message-${record.key}`;
-      const turnState = () => this.sessions.turnState(id, turnId, { confirmDelivery: true });
-      let result, error;
-      try {
-        const state = turnState();
-        if (state === 'unconfirmed') throw failure('The agent may have received this message. Check its work before sending again.', 'delivery_pending');
-        const session = this.sessions.get(id);
-        if (!state && (session.stopGeneration ?? 0) !== record.generation) {
-          throw failure('message cancelled because the thread was stopped', 'delivery_cancelled');
-        }
-        if (state === 'done') result = { ok: true, duplicate: true };
-        else if (state === 'queued') return { ok: true, queued: true };
-        else if (state === 'failed' || state === 'removed') error = this.#refused(state);
-        else {
-          if (!session.driver || session.external || session.nativeChat || session.nativeCli) {
-            throw failure('the accepted message no longer has its original driven session', 'delivery_failed');
+      let current = this.#get(key);
+      let extra;
+      if (current.state === 'queued' && !this.#stopped) {
+        const { id, request, messageId, generation } = current, ticket = ticketOf(key);
+        try {
+          const session = this.sessions.get(id);
+          if (request == null) throw failure('The saved message is missing.', 'delivery_failed');
+          if (hash(request) !== current.digest) throw failure('The saved message changed on disk. Helm did not send it.', 'delivery_failed');
+          if ((session.stopGeneration ?? 0) !== generation) {
+            throw failure('Helm stopped the chat before sending this message.', 'delivery_cancelled');
           }
-          result = await this.sessions.input(id, data, { ...options, turnId, ...(record.messageId ? { messageId: record.messageId } : {}) });
-          const after = turnState();
-          if (after === 'failed' || after === 'removed') error = this.#refused(after);
-          else if (after !== 'done') return { ...result, ok: true, queued: true };
+          if (!session.driver || session.external || session.nativeChat || session.nativeCli) {
+            throw failure('The chat can no longer take this saved message.', 'delivery_failed');
+          }
+          if (!this.sessions.turnState?.(id, ticket)) {
+            const { data, id: _id, ...options } = request;
+            extra = await this.sessions.input(id, data, { ...options, turnId: ticket, messageId });
+          }
+        } catch (error) {
+          if (!this.#stopped && error.code !== 'delivery_pending') {
+            const state = this.state(id, ticket);
+            if (state !== 'accepted' && state !== 'done') this.fail(id, ticket, error, state !== 'sent' || error.deliveryNotSent === true);
+          }
         }
-      } catch (err) {
-        // Shutdown can detach a writer mid-await. Keep the pending record;
-        // the next daemon checks the durable turn before doing anything.
-        if (this.#stopped) throw failure('Helm is restarting; delivery is pending', 'delivery_pending');
-        if (turnState() === 'done') result = { ok: true };
-        else {
-          if (err.code === 'delivery_pending') throw err;
-          error = { message: String(err.message ?? err), code: err.code ?? 'delivery_failed' };
-        }
+        current = this.#get(key);
       }
-      const saved = { digest: record.digest, ...(error ? { error } : { result }) };
-      this.#saveReceipt(paths, saved);
-      return this.#result(saved);
-    }).finally(() => this.#active.delete(record.key));
-    this.#active.set(record.key, running);
+      if (this.#stopped) throw failure('Helm is restarting. Delivery is pending.', 'delivery_pending');
+      const status = this.#reply(current, extra);
+      if (status.error) throw failure(status.error.message, status.error.code);
+      return status.result;
+    }).finally(() => this.#active.delete(key));
+    this.#active.set(key, running);
     return running;
   }
-  #refused(state) {
-    return state === 'removed' ? { code: 'delivery_cancelled', message: 'Helm removed the message before the agent read it.' }
-      : { code: 'delivery_failed', message: 'The agent could not take this message. Check the chat for details.' };
-  }
-  #saveReceipt(paths, saved) {
-    this.sessions.flush?.();
-    this.#write(paths.receipt, saved);
-    rmSync(paths.pending, { force: true });
-  }
+
   resume() {
-    const dir = join(this.dir, 'pending');
-    if (!existsSync(dir)) return;
-    for (const name of readdirSync(dir)) {
-      if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
+    const keys = new Set();
+    for (const folder of ['records', 'pending']) {
+      const dir = join(this.dir, folder);
+      if (existsSync(dir)) for (const name of readdirSync(dir)) if (/^[a-f0-9]{64}\.json$/.test(name)) keys.add(name.slice(0, -5));
+    }
+    for (const key of keys) {
       try {
-        const record = this.#read(join(dir, name));
-        if (record.key !== name.slice(0, -5)) throw new Error('invalid delivery record');
-        void this.#apply(record).catch(error => this.log(`message recovery: ${error.message}`));
+        let row = this.#get(key);
+        if (row.state === 'claimed' && row.lease !== this.#lease) row = this.#save({ ...row, state: 'queued', lease: undefined });
+        this.#index(row);
+        if (row.state === 'queued') void this.#apply(row).catch(error => this.log(`message recovery: ${error.message}`));
+        if (row.state === 'sent' && row.id) void this.#checkSaved(row);
       } catch (error) { this.log(`message recovery: ${error.message}`); }
     }
   }
+
+  async #checkSaved(row) {
+    try { await this.sessions.checkInputDelivery?.(row.id, ticketOf(row.key), row); }
+    catch { /* The owner can check again without sending another copy. */ }
+  }
+
   stop() { this.#stopped = true; }
 }

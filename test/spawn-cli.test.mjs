@@ -14,7 +14,7 @@ function fixture({ folders = ['/home', '/home/vm', '/home/vm/project'], agents, 
     if (method === M.FS_LIST) { if (!dirs.has(p.path)) throw Error('ENOENT: no such file or directory'); return { entries: [] }; }
     if (method === M.FS_MKDIR) { const path = `${p.path}/${p.name}`; assert.ok(dirs.has(p.path)); dirs.add(path); return { path }; }
     if (method === M.SESSION_START) return { session: { id: 'remote-task', title: 'Project', status: 'starting', cwd: p.cwd } };
-    if (method === M.SESSION_INPUT) return {};
+    if (method === M.SESSION_DELIVER) return { ok: true, delivery: { messageId: p.messageId, accepted: true, state: 'done' } };
     if (method === M.SESSION_EVENTS) return histories.shift() ?? { session: { status: 'working' }, events: [] };
     throw Error(`Unexpected RPC: ${method}`);
   };
@@ -36,6 +36,7 @@ test('spawn preflights the target folder and requires --mkdir before creating it
   assert.equal(start.cwd, '/home/vm/project/deeper');
   assert.equal(start.profileId, 'codexp');
   assert.equal(start.model, undefined); assert.equal(start.mode, undefined); assert.equal(start.effort, undefined);
+  assert.match(f.calls.find(c => c.method === M.SESSION_DELIVER).p.messageId, /^[a-f0-9]{32}$/);
 });
 
 test('spawn account aliases resolve uniquely and unsigned-in accounts cannot start or create folders', async () => {
@@ -71,7 +72,7 @@ test('spawn --wait reports blocked, failed and timed out tasks without interrupt
 test('spawn validates options and names a started session when prompting fails', async () => {
   for (const args of [ ['VM', 'relative', 'codex'], ['VM', '~/a', 'codex', '--wait'], ['VM', '~/a', 'codex', '--timeout', 'NaN'], ['VM', '~/a', 'codex', '--typo'] ]) assert.throws(() => parseSpawnArgs(args));
   const f = fixture(), rpc = f.deps.rpc;
-  f.deps.rpc = async (method, p) => { if (method === M.SESSION_INPUT) throw Error('reply lost'); return rpc(method, p); };
+  f.deps.rpc = async (method, p) => { if (method === M.SESSION_DELIVER) throw Error('reply lost'); return rpc(method, p); };
   await assert.rejects(spawnAgent(['VM', '~/project', 'codex', 'hi'], f.deps), /session remote-task was started.*before retrying/);
 });
 

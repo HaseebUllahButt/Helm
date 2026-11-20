@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 const root = mkdtempSync(join(tmpdir(), 'helm-input-delivery-tests-'));
@@ -18,7 +18,12 @@ function setup(t, input) {
   const turns = new Map();
   const sessions = { get: () => session, turnState: (_id, turn) => turns.get(turn), async input(id, text, options) {
     const result = await input(id, text, options);
-    if (!turns.has(options.turnId)) turns.set(options.turnId, 'done');
+    if (!turns.has(options.turnId)) {
+      const ledger = sessions.inputDelivery;
+      ledger.claim(id, options.turnId);
+      ledger.sent(id, options.turnId);
+      ledger.accept(id, options.turnId, undefined, { complete: true });
+    }
     return result;
   } };
   return { dir, session, turns, sessions, inbox: new InputDelivery(sessions, { dir }) };
@@ -33,24 +38,25 @@ test('concurrent retries and a new daemon share one persisted receipt, even afte
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(calls, 1);
   finish();
-  assert.deepEqual(await first, { ok: true });
+  assert.equal((await first).delivery.accepted, true);
   await second;
   const restarted = new InputDelivery(fixture.sessions, { dir: fixture.dir });
-  assert.deepEqual(await restarted.deliver(request, 'sender'), { ok: true });
+  assert.equal((await restarted.deliver(request, 'sender')).delivery.accepted, true);
   assert.equal(calls, 1);
   await assert.rejects(restarted.deliver({ ...request, data: 'different' }, 'sender'), { code: 'delivery_conflict' });
   await assert.rejects(restarted.deliver({ ...request, id: 'another-helper' }, 'sender'), { code: 'delivery_conflict' });
-  assert.deepEqual(readdirSync(join(fixture.dir, 'pending')), []);
-  const saved = JSON.parse(readFileSync(join(fixture.dir, 'receipts', readdirSync(join(fixture.dir, 'receipts'))[0])));
+  const saved = JSON.parse(readFileSync(join(fixture.dir, 'records', readdirSync(join(fixture.dir, 'records'))[0])));
   assert.equal(JSON.stringify(saved).includes('change of plan'), false, 'completed receipts retain no prompt or image bytes');
 });
 
 test('a real receipt wins over an error that arrives after the agent accepted the message', async t => {
   const f = setup(t, async (_id, _text, { turnId }) => {
-    f.turns.set(turnId, 'done');
+    f.inbox.claim(request.id, turnId);
+    f.inbox.sent(request.id, turnId);
+    f.inbox.accept(request.id, turnId, undefined, { complete: true });
     throw new Error('The connection closed after acceptance.');
   });
-  assert.deepEqual(await f.inbox.deliver(request), { ok: true });
+  assert.equal((await f.inbox.deliver(request)).delivery.accepted, true);
   assert.equal(f.inbox.status(request.messageId).result.ok, true);
 });
 
@@ -62,14 +68,21 @@ test('a crash before input resumes the pending message without a waiting caller'
   f.inbox.stop(); fail(new Error('disconnected'));
   await assert.rejects(first, { code: 'delivery_pending' });
   let received;
-  f.sessions.input = async (_id, data, opts) => { received = { data, opts }; f.turns.set(opts.turnId, 'done'); return { ok: true }; };
+  f.sessions.input = async (id, data, opts) => {
+    received = { data, opts };
+    const ledger = f.sessions.inputDelivery;
+    ledger.claim(id, opts.turnId);
+    ledger.sent(id, opts.turnId);
+    ledger.accept(id, opts.turnId, undefined, { complete: true });
+    return { ok: true };
+  };
   const restarted = new InputDelivery(f.sessions, { dir: f.dir });
   restarted.resume();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(received.data, request.data);
   assert.equal(received.opts.messageId, request.messageId, 'restart preserves the confirmation identity');
   assert.match(received.opts.turnId, /^local-message-[a-f0-9]{64}$/);
-  assert.deepEqual(await restarted.deliver(request), { ok: true });
+  assert.equal((await restarted.deliver(request)).delivery.accepted, true);
 });
 
 test('shutdown before the input microtask leaves a pending message for the replacement daemon', async t => {
@@ -88,14 +101,15 @@ test('recovery removes a leftover pending file when its receipt was committed be
   const f = setup(t, () => new Promise(resolve => { finish = resolve; }));
   const first = f.inbox.deliver(request);
   await new Promise(resolve => setImmediate(resolve));
-  const pending = join(f.dir, 'pending', readdirSync(join(f.dir, 'pending'))[0]);
-  const record = readFileSync(pending);
+  const recordName = readdirSync(join(f.dir, 'records'))[0];
+  const pending = join(f.dir, 'pending', recordName);
+  const record = readFileSync(join(f.dir, 'records', recordName));
   finish({ ok: true }); await first;
-  writeFileSync(pending, record);
+  mkdirSync(join(f.dir, 'pending')); writeFileSync(pending, record);
   f.sessions.input = () => assert.fail('a committed receipt must not be replayed');
-  new InputDelivery(f.sessions, { dir: f.dir }).resume();
-  await new Promise(resolve => setImmediate(resolve));
-  assert.deepEqual(readdirSync(join(f.dir, 'pending')), []);
+  const restarted = new InputDelivery(f.sessions, { dir: f.dir });
+  restarted.resume();
+  assert.equal(restarted.status(request.messageId).delivery.accepted, true);
 });
 
 test('a Stop during restart cancels an unaccepted delivery instead of reviving the helper', async t => {
@@ -113,7 +127,7 @@ test('a damaged pending message fails closed instead of sending changed words', 
   const f = setup(t, () => assert.fail('no message may be sent'));
   const first = f.inbox.deliver(request); f.inbox.stop();
   await assert.rejects(first, { code: 'delivery_pending' });
-  const path = join(f.dir, 'pending', readdirSync(join(f.dir, 'pending'))[0]);
+  const path = join(f.dir, 'records', readdirSync(join(f.dir, 'records'))[0]);
   const saved = JSON.parse(readFileSync(path)); saved.request.data = 'changed on disk';
   writeFileSync(path, JSON.stringify(saved));
   await assert.rejects(new InputDelivery(f.sessions, { dir: f.dir }).deliver(request), { code: 'delivery_failed' });
@@ -130,7 +144,7 @@ test('a crash after the queue ticket is written cannot deliver it again before t
   await new Promise(resolve => setImmediate(resolve));
   f.inbox.stop(); fail(new Error('socket closed')); await assert.rejects(first);
   const restarted = new InputDelivery(f.sessions, { dir: f.dir });
-  assert.deepEqual(await restarted.deliver(request), { ok: true, queued: true });
+  assert.equal((await restarted.deliver(request)).delivery.state, 'queued');
   assert.equal(restarted.status(request.messageId).state, 'checking');
   assert.equal(calls, 1);
 });
@@ -156,7 +170,8 @@ test('the sender retries the same immutable message across disconnects', async (
     if (method === 'session.action-status') return { state: 'missing' };
     return { ok: true };
   }, params, { messageId: 'b'.repeat(32), sleep: async () => {} });
-  assert.deepEqual(result, { ok: true });
+  assert.deepEqual(result, { ok: true, queued: true,
+    delivery: { messageId: 'b'.repeat(32), state: 'sent', accepted: false } });
   assert.equal(calls[1].method, 'session.action-status');
   assert.deepEqual(calls[0], calls[2]);
   assert.equal(calls[2].request.data, 'original');
@@ -170,10 +185,31 @@ test('a lost reply reads its receipt before any resend', async () => {
       assert.equal(methods.length, 1, 'do not send again');
       throw new Error('disconnected');
     }
-    return { state: 'done', result: { ok: true, accepted: 1 } };
-  }, request, { sleep: async () => {} });
-  assert.deepEqual(result, { ok: true, accepted: 1 });
+    return { state: 'done', result: { ok: true }, delivery: { messageId: request.messageId, accepted: true, state: 'done' } };
+  }, request, { messageId: request.messageId, sleep: async () => {} });
+  assert.deepEqual(result, { ok: true, queued: false,
+    delivery: { messageId: request.messageId, accepted: true, state: 'done' } });
   assert.deepEqual(methods, ['session.deliver', 'session.action-status']);
+});
+
+test('a local command completes without an agent receipt', async t => {
+  const f = setup(t, (id, _text, { turnId }) => f.inbox.completeLocal(id, turnId));
+  const { delivery } = await f.inbox.deliver(request);
+  assert.equal(delivery.state, 'done');
+  assert.equal(delivery.handledLocally, true);
+  assert.equal(delivery.accepted, false);
+});
+
+test('a CLI uses the same send number when an older machine returns success without a receipt', async () => {
+  const messageId = '9'.repeat(32), calls = [];
+  const result = await reliableInput(async (method, params) => {
+    calls.push({ method, params });
+    if (method === 'session.deliver') throw Object.assign(new Error('Old machine'), { code: 'unknown_method' });
+    return { ok: true };
+  }, { id: request.id, data: request.data }, { messageId });
+  assert.equal(calls[0].params.messageId, messageId);
+  assert.equal(calls[1].method, 'session.input');
+  assert.deepEqual(result.delivery, { messageId, state: 'sent', accepted: false });
 });
 
 test('older daemons fall back once, and ambiguous legacy input is never replayed', async () => {
@@ -194,9 +230,9 @@ test('an application rejection is not retried merely because its text mentions a
 
 test('inbox acknowledgement waits for acceptance and removes only its queued ticket; retries stay accepted',async t=>{
   let finish, ticket, sends=0;
-  const f=setup(t,async(_id,_text,opts)=>{sends++;ticket=opts.turnId;await new Promise(r=>finish=r);return {ok:true};});
+  const f=setup(t,async(_id,_text,opts)=>{sends++;ticket=opts.turnId;f.turns.set(ticket, 'queued');await new Promise(r=>finish=r);return {ok:true};});
   const removed=[];
-  f.sessions.dequeue=(id,turnId)=>{removed.push({id,turnId});return {found:true};};
+  f.sessions.dequeue=(id,turnId)=>{removed.push({id,turnId});f.inbox.accept(id,turnId,undefined,{inbox:true});return {found:true};};
   const send=f.inbox.deliver(request,'agent:local:reviewer');
   await new Promise(r=>setImmediate(r));
   const read=f.inbox.acknowledge(request.id,request.messageId,'agent:local:reviewer');
@@ -217,8 +253,10 @@ test('pending records from older daemons still recover without a confirmation id
   await started;
   f.inbox.stop(); rejectInput(new Error('disconnected'));
   await assert.rejects(sending, { code: 'delivery_pending' });
-  const path = join(f.dir, 'pending', readdirSync(join(f.dir, 'pending'))[0]);
-  const old = JSON.parse(readFileSync(path)); delete old.messageId; writeFileSync(path, JSON.stringify(old));
+  const path = join(f.dir, 'records', readdirSync(join(f.dir, 'records'))[0]);
+  const old = JSON.parse(readFileSync(path)); delete old.messageId; rmSync(path);
+  mkdirSync(join(f.dir, 'pending'));
+  writeFileSync(join(f.dir, 'pending', `${old.key}.json`), JSON.stringify(old));
   let received;
   f.sessions.input = async (_id, _text, opts) => { received = opts; return { ok: true }; };
   const restarted = new InputDelivery(f.sessions, { dir: f.dir });

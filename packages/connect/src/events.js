@@ -149,7 +149,7 @@ export function compactEvents(events) {
     const { seq: _seq, from, at: _at, text: _text, replace: _replace, ...rest } = first;
     joined.set(pieces.at(-1), {
       seq: last.seq, from: Math.min(from ?? first.seq, first.seq), at: last.at, ...rest, replace: true,
-      text: pieces.map(i => events[i].text ?? '').join(''),
+      text: pieces.reduce((text, i) => (events[i].replace ? '' : text) + (events[i].text ?? ''), ''),
     });
     for (const i of pieces.slice(0, -1)) drop.add(i);
   }
@@ -210,31 +210,13 @@ const isTurn = (e) => typeof e?.type === 'string' && e.type.startsWith('turn.');
 const TURN_CONTEXT = new Set(['turn.start', 'turn.edit', 'turn.images', 'turn.deliver', 'turn.accept', 'turn.receipt', 'turn.done', 'turn.remove', 'turn.recover']);
 
 function pendingTickets(events) {
-  const pending = new Map();
-  const uncertain = new Set();
-  for (const event of events) {
-    if (event.type === 'turn.start' && event.queued) pending.set(event.turnId, event.text ?? '');
-    else if (event.type === 'turn.edit' && pending.has(event.turnId)) pending.set(event.turnId, event.text ?? '');
-    // A delivery attempt alone is not proof that the agent read the ticket.
-    else if (event.type === 'turn.deliver') {
-      if (event.requeued) uncertain.delete(event.turnId);
-      else uncertain.add(event.turnId);
-    }
-    else if (['turn.accept', 'turn.receipt', 'turn.done', 'turn.remove'].includes(event.type)) {
-      pending.delete(event.turnId); uncertain.delete(event.turnId);
-    }
-    else if (event.type === 'turn.start' && !event.wake && !event.tentative && !String(event.turnId).startsWith('local-')) {
-      // An echo that names its ticket settles exactly that one.
-      if (event.inputId != null) { pending.delete(event.inputId); uncertain.delete(event.inputId); continue; }
-      const echo = (event.text ?? '').trim();
-      for (const [turnId, text] of pending) {
-        if (uncertain.has(turnId)) continue;
-        const prefix = text.trim();
-        if (echo === prefix || (prefix && echo.startsWith(`${prefix}\n`))) { pending.delete(turnId); break; }
-      }
-    }
+  const pending = new Set();
+  for (const e of events) {
+    if (e.type === 'turn.start' && e.queued) pending.add(e.turnId);
+    else if (['turn.accept', 'turn.receipt', 'turn.done', 'turn.remove'].includes(e.type)) pending.delete(e.turnId);
+    else if (e.type === 'turn.start' && !e.tentative && e.inputId) pending.delete(e.inputId);
   }
-  return new Set(pending.keys());
+  return pending;
 }
 
 /** Small identities outside the contiguous tail, never old tool payloads. */
@@ -1032,9 +1014,6 @@ export function activeTurnFromEvents(events) {
   return [...events].reverse().find((e) => {
     if (e.type !== 'turn.start' || e.local || closed.has(e.turnId) || e.queued === true) return false;
     if (latest && latest.seq > e.seq) return false;
-    const text = (e.text ?? '').trim();
-    return !real.some((echo) => echo.seq > e.seq && (
-      (echo.text ?? '').trim() === text || (text && (echo.text ?? '').trim().startsWith(text + '\n'))
-    ));
+    return !real.some(echo => echo.seq > e.seq && echo.inputId === e.turnId);
   }) ?? null;
 }

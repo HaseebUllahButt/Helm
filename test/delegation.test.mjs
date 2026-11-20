@@ -33,10 +33,10 @@ class FakeDriver extends EventEmitter {
   constructor(opts) { super(); Object.assign(this, opts); this.engineSessionId = opts.engineSessionId ?? randomUUID(); this.status = 'idle'; }
   async start() {}
   push(type, extra = {}) { if (type === 'status') this.status = extra.status; this.emit('event', { type, ...extra }); }
-  async send(text) {
+  async send(text, { inputId } = {}) {
     this.sent = text;
     this.push('status', { status: 'working' });
-    this.push('turn.start', { turnId: this.engineSessionId, text });
+    this.push('turn.start', { turnId: this.engineSessionId, text, inputId });
     this.push('item.start', { id: 'reply', kind: 'text', turnId: this.engineSessionId });
     this.push('item.delta', { id: 'reply', text: 'Opus reviewed the task.' });
   }

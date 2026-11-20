@@ -1273,19 +1273,19 @@ test('a received message confirms delivery while its receipt is still lost', asy
   const done = h.client.input('pc', { id: 'chat', data: 'once' }, 120000, actionId).then(value => { result = value; });
   await h.advance(1600);
   assert.equal(h.client.pendingActions().length, 1);
-  h.sockets[0].message({ t: 'event', env: 'pc', kind: 'session.event', payload: {
-    id: 'wrong-chat', events: [{ type: 'turn.receipt', messageId: actionId }],
+  h.sockets[0].message({ t: 'event', env: 'pc', kind: 'session.delivery', payload: {
+    id: 'wrong-chat', delivery: { messageId: actionId, state: 'accepted', accepted: true },
   } });
   assert.equal(h.client.pendingActions().length, 1, 'proof must belong to this chat');
   h.sockets[0].message({ t: 'event', env: 'pc', kind: 'session.event', payload: {
     id: 'chat', events: [{ type: 'turn.start', messageId: actionId }],
   } });
   assert.equal(h.client.pendingActions().length, 1, 'a queue ticket is not a receipt');
-  h.sockets[0].message({ t: 'event', env: 'pc', kind: 'session.event', payload: {
-    id: 'chat', events: [{ type: 'turn.receipt', messageId: actionId }],
+  h.sockets[0].message({ t: 'event', env: 'pc', kind: 'session.delivery', payload: {
+    id: 'chat', delivery: { messageId: actionId, state: 'accepted', accepted: true },
   } });
   await done;
-  assert.equal(result.confirmed, 'log');
+  assert.equal(result.confirmed, 'receipt');
   assert.equal(h.client.pendingActions().length, 0);
   const writes = h.sockets[0].frames.filter(frame => frame.method === 'session.deliver').length;
   const requests = h.requests.filter(req => req.url.endsWith('/api/action')).length;
@@ -1304,7 +1304,7 @@ test('saved delivery checks use a working direct link without another send', asy
   const done = h.client.resumeActions('pc', 'chat');
   const frame = peer.channel.frames.find(frame => frame.method === 'session.action-status');
   assert.ok(frame);
-  peer.message({ t: 'rpcResult', id: frame.id, ok: true, result: { state: 'done', result: { ok: true } } });
+  peer.message({ t: 'rpcResult', id: frame.id, ok: true, result: { state: 'done', result: { ok: true, delivery: { messageId: actionId, state: 'done', accepted: true } } } });
   await done;
   assert.equal(h.client.pendingActions().length, 0);
   assert.equal(peer.channel.frames.some(frame => frame.method === 'session.deliver'), false);
@@ -1582,7 +1582,7 @@ test('a message to a removed chat ends as a failure, and Retry sends it once und
   const again = frames.at(-1);
   assert.notEqual(again.params.messageId, actionId);
   assert.equal(again.params.data, 'keep me');
-  h.sockets[0].message({ t: 'rpcResult', id: again.id, ok: true, result: { ok: true } });
+  h.sockets[0].message({ t: 'rpcResult', id: again.id, ok: true, result: { ok: true, delivery: { messageId: again.params.messageId, state: 'done', accepted: true } } });
   await retry;
   assert.equal(h.client.holdsDelivery('pc', 'chat'), false);
   h.client.close();
@@ -1600,4 +1600,169 @@ test('resuming every unconfirmed send skips machines that are offline', async ()
   const checks = h.sockets[0].frames.filter(frame => frame.method === 'session.action-status');
   assert.deepEqual(checks.map(frame => frame.env), ['pc'], 'a saved send asks for its receipt before it sends again');
   h.client.close();
+});
+
+test('managed sends use one receipt rule through all delivery paths', { timeout: 20000 }, async t => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
+  const { StartReceipts } = await import('../packages/connect/src/start-receipts.js');
+  const { savedChatSummary } = await import('../packages/connect/src/session-text.js');
+  const { launchAccount } = await import('../packages/connect/src/session-launch.js');
+
+  for (const path of ['browser', 'two tabs', 'server', 'restart', 'reconnect', 'account fallback',
+    'fresh-chat fallback', 'folder change', 'older machine', 'early reject']) {
+    await t.test(path, async row => {
+      const dir = mkdtempSync(join(tmpdir(), 'helm-delivery-path-'));
+      row.after(() => rmSync(dir, { recursive: true, force: true }));
+      const messageId = 'c'.repeat(32), id = 'chat', data = 'Same words';
+      let writes = 0, ticket, account, originalText, prepared;
+      let resume;
+      const sessions = {
+        get: () => ({ driver: 'fake' }),
+        async input(chat, text, options) {
+          ticket = options.turnId;
+          const server = this.inputDelivery;
+          assert.equal(server.claim(chat, ticket), true);
+          if (path === 'restart' && !resume) {
+            prepared();
+            await new Promise(resolve => { resume = resolve; });
+            assert.equal(server.sent(chat, ticket), false, 'the old lease cannot send after restart');
+            return;
+          }
+          if (path === 'account fallback') {
+            const wanted = { id: 'test-work', engine: 'codex', cmd: 'codex', env: { CODEX_HOME: join(dir, 'work') } };
+            const backup = { ...wanted, id: 'test-backup', env: { CODEX_HOME: join(dir, 'backup') } };
+            const signIn = new Map([[wanted.id, 'unauthenticated'], [backup.id, 'authenticated']]);
+            account = launchAccount(wanted, [backup], signIn, () => []).profile.id;
+          }
+          if (path === 'fresh-chat fallback') {
+            originalText = savedChatSummary([{ type: 'turn.start', seq: 1, turnId: 'agent-history',
+              ownerText: text, text: 'Old context\n\nCurrent user request:\n' + text }], 1);
+          }
+          assert.equal(server.sent(chat, ticket), true);
+          writes++;
+          server.bind(chat, ticket, 'agent-turn');
+          if (path === 'early reject') server.finish(chat, 'agent-turn', 'The agent refused this message.');
+          return { ok: true };
+        },
+        async checkInputDelivery(chat, input, record) {
+          if (path === 'reconnect') {
+            assert.equal(record.providerTurnId, 'agent-turn');
+            assert.equal(input, ticket);
+            this.inputDelivery.accept(chat, input, record.providerTurnId);
+            this.inputDelivery.finish(chat, record.providerTurnId);
+          }
+        },
+      };
+      let ledger = new InputDelivery(sessions, { dir });
+      const request = { id, data, messageId };
+      const h = harness({ delays: { 'https://good/api/action': Infinity } });
+      h.start(); await h.advance(200);
+      row.after(() => h.client.close());
+      const send = h.client.input('pc', { id, data }, 20000, messageId);
+      void send.catch(() => {});
+      await h.advance(20);
+      const frame = h.sockets[0].frames.find(frame => frame.method === 'session.deliver');
+      assert.equal(frame.params.messageId, messageId);
+      const receive = () => ledger.deliver(request, 'phone');
+      const response = result => h.sockets[0].message({ t: 'rpcResult', id: frame.id, ok: true, result });
+      const stateEvent = delivery => h.sockets[0].message({ t: 'event', kind: 'session.delivery', env: 'pc', payload: { id, delivery } });
+      let other;
+
+      if (path === 'folder change') {
+        let canStart = false;
+        const starter = new StartReceipts({
+          get() { throw new Error('No existing chat'); },
+          async start({ reservedSessionId }) {
+            if (!canStart) throw Object.assign(new Error('Folder missing'), { code: 'chat_folder_missing', startRetrySafe: true });
+            return { id: reservedSessionId };
+          },
+        }, join(dir, 'starts'));
+        const startId = 'd'.repeat(32), replacementId = 'e'.repeat(32);
+        await assert.rejects(starter.start({ startId, cwd: '/before' }, 'phone'), { code: 'chat_folder_missing' });
+        assert.equal(starter.replace(startId, replacementId, 'phone').ok, true);
+        canStart = true;
+        await assert.rejects(starter.start({ startId, cwd: '/before' }, 'phone'), { code: 'start_replaced' });
+        await starter.start({ startId: replacementId, cwd: '/after' }, 'phone');
+      }
+      if (path === 'older machine') {
+        response({ ok: true });
+        assert.equal((await send).delivery.state, 'sent');
+        assert.equal(h.client.pendingActions().length, 1);
+        await h.advance(50);
+        const checking = h.client.resumeActions('pc', id, true);
+        await h.advance(20);
+        const probe = h.sockets[0].frames.find(frame => frame.method === 'session.action-status');
+        assert.equal(probe.params.actionId, messageId);
+        h.sockets[0].message({ t: 'rpcResult', id: probe.id, ok: true, result: { state: 'done', result: { ok: true } } });
+        await checking;
+        assert.equal(h.client.pendingActions().length, 1);
+        assert.equal(h.sockets[0].frames.filter(frame => frame.method === 'session.deliver').length, 1);
+        return;
+      }
+      if (path === 'early reject') {
+        await assert.rejects(receive(), { code: 'delivery_failed' });
+        stateEvent(ledger.status(messageId, 'phone').delivery);
+        assert.equal(h.client.failedActions().length, 1);
+        assert.equal(ledger.status(messageId, 'phone').delivery.accepted, false);
+        await assert.rejects(receive(), { code: 'delivery_failed' });
+        assert.equal(writes, 1);
+        return;
+      }
+      if (path === 'restart') {
+        const claimed = new Promise(resolve => { prepared = resolve; });
+        const interrupted = receive();
+        await claimed;
+        assert.equal(ledger.status(messageId, 'phone').delivery.state, 'claimed');
+        ledger.stop();
+        const release = resume;
+        ledger = new InputDelivery(sessions, { dir });
+        ledger.resume();
+        release();
+        await assert.rejects(interrupted, { code: 'delivery_pending' });
+        response(await receive());
+      } else if (path === 'two tabs') {
+        other = harness({ delays: { 'https://good/api/action': Infinity } });
+        other.start(); await other.advance(200);
+        row.after(() => other.client.close());
+        const retried = other.client.input('pc', { id, data }, 20000, messageId);
+        await other.advance(20);
+        const otherFrame = other.sockets[0].frames.find(frame => frame.method === 'session.deliver');
+        assert.equal(otherFrame.params.messageId, messageId);
+        const first = receive(), second = ledger.deliver(otherFrame.params, 'phone');
+        const [left, right] = await Promise.all([first, second]);
+        assert.deepEqual(left.delivery, right.delivery);
+        response(left);
+        other.sockets[0].message({ t: 'rpcResult', id: otherFrame.id, ok: true, result: right });
+        assert.equal((await retried).delivery.accepted, false);
+      } else {
+        response(await receive());
+      }
+      assert.equal((await send).delivery.accepted, false);
+      assert.equal(h.client.pendingActions().length, 1);
+      assert.equal(ledger.accept(id, 'different-message', 'agent-turn'), null);
+      assert.equal(ledger.accept(id, ticket, 'another-agent-turn'), null);
+      stateEvent({ messageId: 'f'.repeat(32), state: 'accepted', accepted: true, revision: 10 });
+      assert.equal(h.client.pendingActions().length, 1);
+      if (path === 'reconnect') await ledger.check(messageId, 'phone');
+      else {
+        assert.equal(ledger.accept(id, ticket, 'agent-turn').accepted, true);
+        ledger.finish(id, 'agent-turn');
+      }
+      const result = await receive();
+      assert.equal(result.delivery.state, 'done');
+      assert.equal(result.delivery.messageId, messageId);
+      assert.equal(writes, 1);
+      stateEvent(result.delivery);
+      assert.equal(h.client.pendingActions().length, 0);
+      if (other) {
+        other.sockets[0].message({ t: 'event', kind: 'session.delivery', env: 'pc', payload: { id, delivery: result.delivery } });
+        assert.equal(other.client.pendingActions().length, 0);
+      }
+      if (path === 'account fallback') assert.equal(account, 'test-backup');
+      if (path === 'fresh-chat fallback') assert.equal(originalText, 'Owner: Same words');
+    });
+  }
 });

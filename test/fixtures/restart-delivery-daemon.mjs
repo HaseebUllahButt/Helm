@@ -15,11 +15,12 @@ class Runtime extends EventEmitter {
 }
 const net = requireNetwork();
 const sessions = new Sessions(new Runtime(), { nativeDiscovery: false, log: text => process.stderr.write(text + '\n') });
+const inputDelivery = new InputDelivery(sessions);
 await sessions.adoptTerminals();
 await sessions.resume();
 const daemon = new Daemon({ port: net.port, advertiseLan: false });
 daemon.sessions = sessions;
-daemon.inputDelivery = new InputDelivery(sessions);
+daemon.inputDelivery = inputDelivery;
 daemon.inputDelivery.resume();
 daemon.describe = async () => ({ name: 'restart-test' });
 let drop = false;

@@ -18,8 +18,10 @@ export function AgentMessages({ client, envId, parent, children }: { client: Cli
   useEffect(() => client.on((env, kind, payload: any) => {
     // Back after a drop: messages sent meanwhile were missed. The connection
     // event names no machine.
-    if ((kind === 'connection' && payload?.online) || (env === envId && kind === 'agent.message'
-      && payload?.sessionIds?.some((id: string) => id === parent.id || children.some(c => c.id === id)))) setRevision(n => n + 1);
+    const relevant = (id: string) => id === parent.id || children.some(c => c.id === id);
+    if ((kind === 'connection' && payload?.online) || (env === envId &&
+      (kind === 'agent.message' && payload?.sessionIds?.some(relevant)
+        || kind === 'session.delivery' && relevant(payload?.id)))) setRevision(n => n + 1);
   }), [client, envId, parent.id, children]);
   useEffect(() => {
     if (!open) return;
@@ -44,7 +46,7 @@ export function AgentMessages({ client, envId, parent, children }: { client: Cli
       {!listing.messages.length && !error && <p className="note">This chat has no messages.</p>}
       <ol className="agent-exchange-list">{listing.messages.map(message => <li key={message.id}>
         <b>{message.asUser ? 'You' : `${message.from.title} (${message.from.engine})`} → {message.to.title} ({message.to.engine})</b>
-        <small>{new Date(message.at).toLocaleString()} · {message.status === 'delivered' ? 'Delivered' : message.status === 'queued' ? 'Waiting for the agent' : message.status === 'sending' ? 'Sending' : 'Not confirmed'}{message.replyTo ? ' · Reply' : ''}</small>
+        <small>{new Date(message.at).toLocaleString()} · {message.status === 'delivered' ? 'Delivered' : message.status === 'queued' ? 'Waiting for the agent' : message.status === 'sending' ? 'Sending' : message.status === 'failed' ? 'Send failed' : 'Not confirmed'}{message.replyTo ? ' · Reply' : ''}</small>
         {message.replyTo && <details><summary>In reply to</summary><p>{listing.messages.find(m => m.id === message.replyTo)?.text ?? `Load earlier messages to see message ${message.replyTo}.`}</p></details>}
         <Markdown text={message.text} />
         {message.error && <p className="error">{errorMessage(message.error)}</p>}

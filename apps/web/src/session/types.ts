@@ -123,7 +123,6 @@ export interface TurnEnd {
 export interface Turn {
   /** Stable identity of the owner's send, also kept when the CLI echoes it. */
   messageId?: string;
-  received?: boolean;
   checkpoint?: string;
   id: string;
   /** Last event that changed this turn; items are mutated while streaming. */
@@ -305,41 +304,14 @@ export function apply(state: LogState, e: HelmEvent): void {
     case 'turn.start': {
       const id = e.turnId ?? String(e.seq);
       if (hiddenCopy(state.turns, e)) { (state.hidden ??= new Set()).add(id); return; }
-      // helm posts the owner's message the moment it is sent, so it shows
-      // at once instead of when the agent gets round to echoing it - a
-      // message queued behind a running turn can wait minutes for that.
-      // The agent then announces the same turn under its own id, without
-      // the attachment. Adopting the local turn rather than pushing a
-      // second one is what keeps a message from showing up twice.
-      //
-      // The scan is backwards and not just at the tail: with two queued
-      // messages the first echo arrives while the second is still the last
-      // turn, so only looking at the end duplicated every queued send.
-      // The oldest still-open match takes it, so two identical queued
-      // messages stay in the order they were sent.
-      // Claude echoes a command in its own markup; it is matched as typed.
-      const echo = commandText(e.text ?? '').trim();
-      let open: Turn | undefined;
-      // A turn the agent began by itself echoes nothing the owner sent, and
-      // helm's own ticket is a message of its own: two identical waiting
-      // messages are two rows, not one.
-      for (let i = 0; !e.wake && !id.startsWith('local-') && i < state.turns.length; i++) {
-        const t = state.turns[i];
-        if (t.done || t.steered) continue;
-        // A fast review can arrive before the provider echoes its turn.
-        if (t.items.length && !t.items.every(it => it.turnId === id)) continue;
-        // An echo that names its message is that message, whatever it says.
-        if (e.inputId != null) { if (t.id === e.inputId) { open = t; break; } continue; }
-        // Matching words alone cannot prove which delivered message was read.
-        if (t.delivered) continue;
-        if (!t.id.startsWith('local-')) continue;
-        // Compared trimmed: helm strips the trailing newline off what it
-        // sends, and the CLI echoes the prompt back with it still attached.
-        // A prefix match covers the one case where the text sent and the
-        // text echoed differ on purpose: an agent that cannot see images
-        // gets their names appended before the send.
-        const mine = t.text.trim();
-        if (mine === echo || (mine && echo.startsWith(mine + '\n'))) { open = t; break; }
+      // Agent and Helm turns are joined only by their message number.
+      const open = !e.wake && e.inputId ? state.turns.find(t => t.id === e.inputId && !t.done && !t.steered) : undefined;
+      const duplicate = state.turns.find(t => t.id === id);
+      if (duplicate && duplicate !== open) {
+        if (!open) return;
+        open.items.push(...duplicate.items);
+        if (duplicate.done) open.done = duplicate.done;
+        state.turns = state.turns.filter(t => t !== duplicate);
       }
       // A helm-answered turn is complete on arrival. If another turn is
       // still streaming, appending it would put every later item of that
@@ -464,11 +436,6 @@ export function apply(state: LogState, e: HelmEvent): void {
         turn.insideOf = host.id;
         turn.insideAt = host.items.length;
       }
-      return;
-    }
-    case 'turn.receipt': {
-      const turn = state.turns.find(t => t.messageId === e.messageId);
-      if (turn) { turn.received = true; turn.revision = e.seq; }
       return;
     }
     case 'turn.done': {

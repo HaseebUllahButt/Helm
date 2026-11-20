@@ -382,11 +382,11 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
   // whole output and acts. The owner presses it; Helm never sends it alone.
   const askLead = (child: Session, reason: string) => act('ask', async () => {
     const where = envOf(child.id) !== env.id ? ` on ${nameOf(envOf(child.id))}` : '';
-    await client.rpc(env.id, 'session.input', { id: parent.id, data: [
+    const result = await client.input(env.id, { id: parent.id, data: [
       `Your helper "${child.title}" (${child.id}${where}) failed: ${reason}`,
       `Read its output with \`helm delegate-result ${child.id}\`. Find the cause. Then fix it and run the task again, or tell me what you need.`,
     ].join('\n') }, 30_000);
-    setNotice('Sent to this chat. Its reply shows in the chat.');
+    setNotice(result.delivery?.accepted ? 'The agent accepted the message.' : 'Check delivery in the chat.');
   });
   const hide = (child: Session) => act('hide', async () => {
     await client.rpc(envOf(child.id), 'session.archive', { id: child.id, archived: true });

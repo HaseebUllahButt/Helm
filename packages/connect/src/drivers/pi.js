@@ -296,14 +296,14 @@ class PiRpcDriver extends Driver {
         this.#inFlight.clear();
         this.#promptCalls.clear();
         for (const { text, inputId } of this.#steers.splice(0)) {
-          this.push('input.failed', { text, inputId, error: `${this.spec.label} exited before reading this message.` });
+          this.push('input.failed', { text, inputId, error: `${this.spec.label} stopped before confirming this message.`, deliveryUncertain: true });
         }
         if (this.#compacting) {
           this.push('item.done', { id: this.#compacting, status: 'error' });
           this.#compacting = null;
         }
         for (const turnId of open) {
-          this.push('turn.done', { turnId, status: 'error', error: `${this.engine} exited` });
+          this.push('turn.done', { turnId, status: 'error', error: `${this.engine} exited`, deliveryUncertain: true });
         }
         this.push('status', { status: 'exited', code, signal, ...(memory ? { memory: true } : {}) });
         resolve({ code });
@@ -393,16 +393,16 @@ class PiRpcDriver extends Driver {
 
   // ----------------------------------------------------------------- verbs
 
-  async send(text) {
+  async send(text, { inputId, beforeWrite } = {}) {
     await this.#bringUp();
-    return this.#prompt(text, { message: text });
+    return this.#prompt(text, { message: text }, inputId, beforeWrite);
   }
 
-  async sendWithAttachments(text, attachments) {
+  async sendWithAttachments(text, attachments, { inputId, beforeWrite } = {}) {
     const images = imagesOf(attachments);
-    if (!images.length) return this.send(text || '(empty message)');
+    if (!images.length) return this.send(text || '(empty message)', { inputId, beforeWrite });
     await this.#bringUp();
-    return this.#prompt(text, { message: text || '', images });
+    return this.#prompt(text, { message: text || '', images }, inputId, beforeWrite);
   }
 
   /** Starting the agent is part of answering: working from here, idle again if it fails. */
@@ -424,7 +424,8 @@ class PiRpcDriver extends Driver {
     this.push('turn.start', { turnId, text: '', wake: true });
   }
 
-  async #prompt(text, fields) {
+  async #prompt(text, fields, inputId, beforeWrite) {
+    beforeWrite?.();
     const turnId = `turn-${randomUUID().slice(0, 8)}`;
     const id = `helm-${++this.#seq}`;
     this.#turnQueue.push(turnId);
@@ -432,7 +433,7 @@ class PiRpcDriver extends Driver {
     // Only a fresh cycle clears the counters; a followUp queued behind a
     // live turn must not zero the usage that turn is still accumulating.
     if (!this.#working) this.#usage = null;
-    this.push('turn.start', { turnId, text, tentative: true });
+    this.push('turn.start', { turnId, text, inputId, tentative: true });
     if (!this.pending.size) this.push('status', { status: 'working' });
     this.#inFlight.add(turnId);
     this.#promptCalls.set(id, turnId);
@@ -470,10 +471,10 @@ class PiRpcDriver extends Driver {
    * A message for the reply in flight, read after the current step (see
    * the header). It goes as a prompt with streamingBehavior 'steer', not
    * as the `steer` command: if the reply ends first, the prompt starts a
-   * cycle of its own instead of waiting unread for the next prompt. Read
-   * when the agent echoes it; failed if the agent refuses it or exits.
+   * cycle of its own instead of waiting unread for the next prompt. The
+   * response to that request identifies which message the agent took.
    */
-  async steer(text, attachments = [], { inputId } = {}) {
+  async steer(text, attachments = [], { inputId, beforeWrite } = {}) {
     if (!this.#pipe || !this.#working) {
       throw Object.assign(new Error(`${this.spec.label} has no reply to add this message to.`), { deliveryNotSent: true });
     }
@@ -482,6 +483,7 @@ class PiRpcDriver extends Driver {
     const callId = `helm-${++this.#seq}`;
     // Recorded before the call: the echo can come before the answer.
     const entry = { text: message, inputId, callId, sent: null, taken: false };
+    beforeWrite?.();
     this.#steers.push(entry);
     entry.sent = this.#call('prompt', {
       message, ...(images.length ? { images } : {}), streamingBehavior: 'steer',
@@ -504,14 +506,6 @@ class PiRpcDriver extends Driver {
     if (at < 0) return;
     this.#steers.splice(at, 1);
     this.push('input.consumed', { text: entry.text, inputId: entry.inputId });
-  }
-
-  /** The echo of a steered message - the oldest one with this text. */
-  #onUserMessage(message) {
-    if (!this.#steers.length) return;
-    const text = (typeof message?.content === 'string' ? message.content : contentText(message?.content)).trim();
-    const entry = this.#steers.find((e) => e.text.trim() === text);
-    if (entry) this.#steerRead(entry);
   }
 
   /**
@@ -577,21 +571,15 @@ class PiRpcDriver extends Driver {
   }
 
   /**
-   * Take the unread steered messages back from Pi before an abort. What
-   * clear_queue returns was still unread; anything else steered was read
-   * before it (Pi answers commands in order) even if no echo matched.
+   * Take the unread steered messages back from Pi before an abort.
+   * clear_queue lists words, so its reply cannot confirm any message number.
    */
   async #dropSteers() {
     await Promise.all(this.#steers.map((e) => e.sent));
     if (!this.#steers.length || !this.#pipe) return;
     const r = await this.#call('clear_queue');
     if (!r?.success) return;
-    const unread = [...(r.data?.steering ?? [])].map((t) => String(t).trim());
-    for (const entry of [...this.#steers]) {
-      const at = unread.indexOf(entry.text.trim());
-      if (at >= 0) { unread.splice(at, 1); this.#steers.splice(this.#steers.indexOf(entry), 1); }
-      else this.#steerRead(entry);
-    }
+    this.#steers = [];
   }
 
   #takeState(d) {
@@ -641,8 +629,9 @@ class PiRpcDriver extends Driver {
    * the session is working for as long as the command runs - a long
    * history takes well over a minute to summarise.
    */
-  async compact(hint) {
+  async compact(hint, { beforeWrite } = {}) {
     await this.#bringUp();
+    beforeWrite?.();
     this.#manualCompact = true;
     if (!this.pending.size) this.push('status', { status: 'working' });
     let r;
@@ -695,6 +684,11 @@ class PiRpcDriver extends Driver {
           const turnId = this.#promptCalls.get(m.id);
           this.#inFlight.delete(turnId);
           if (turnId) this.push('input.receipt', { turnId });
+          const steered = this.#steers.find(entry => entry.callId === m.id);
+          if (steered) {
+            steered.taken = true;
+            if (m.data?.disposition === 'handled') this.#steerRead(steered);
+          }
         }
         this.#calls.delete(m.id);
         resolve(m);
@@ -747,7 +741,6 @@ class PiRpcDriver extends Driver {
       case 'turn_start': case 'turn_end':
         return; // the model+tool loop inside one agent cycle
       case 'message_start':
-        if (m.message?.role === 'user') this.#onUserMessage(m.message);
         this.#msgSeq += 1;
         this.#blocks = new Map();
         this.#seen = new Set();

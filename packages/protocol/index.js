@@ -379,6 +379,7 @@ export const E = {
   // A headless session did something; `events` are in sequence order and
   // only flow to clients that called session.watch recently.
   SESSION_EVENT: 'session.event',   // { id, events[] }
+  SESSION_DELIVERY: 'session.delivery', // { id, delivery }  state from the machine that owns the send
 };
 
 export const frame = (t, extra = {}) => JSON.stringify({ t, ...extra });

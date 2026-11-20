@@ -18,7 +18,13 @@ test('blocked live connections recover lost chat and approval replies, including
   const received = new Set();
   const sessions = {
     get: () => ({ driver: 'fake' }), turnState: (_id, turnId) => received.has(turnId) ? 'done' : null,
-    input: async (_id, _text, { turnId }) => { inputs++; received.add(turnId); return { ok: true }; },
+    async input(id, _text, { turnId }) {
+      inputs++; received.add(turnId);
+      this.inputDelivery.claim(id, turnId);
+      this.inputDelivery.sent(id, turnId);
+      this.inputDelivery.accept(id, turnId, undefined, { complete: true });
+      return { ok: true };
+    },
     answer: async () => {
       answers++;
       if (checking) { entered(); await finish; }

@@ -53,11 +53,11 @@ class FakeDriver extends EventEmitter {
       status: this.openTurn?.() ? 'working' : 'idle',
     });
   }
-  async send(text) {
+  async send(text, { inputId } = {}) {
     if (this.failSend) { this.failSend = false; throw new Error('send refused'); }
     this.sent = (this.sent ?? []).concat(text);
     this.push('status', { status: 'working' });
-    this.push('turn.start', { turnId: 't1', text });
+    this.push('turn.start', { turnId: 't1', text, inputId });
     this.push('item.start', { id: 'i1', kind: 'text', turnId: 't1' });
     this.push('item.delta', { id: 'i1', text: 'hello' });
   }
@@ -736,9 +736,9 @@ for (const accepted of [false, true]) test(`hosted Codex exit ${accepted ? 'afte
   const sessions = new Sessions(new StubRuntime(), {
     events: new EventLog(join(process.env.HELM_DIR, `exit-receipt-${accepted}`)),
     makeDriver: (engine, opts) => Object.assign(new FakeDriver({ engine, ...opts }), {
-      async send(text) {
+      async send(text, { inputId } = {}) {
         sends++;
-        if (accepted) this.push('turn.start', { turnId: 'real-turn', text });
+        if (accepted) this.push('turn.start', { turnId: 'real-turn', text, inputId });
         this.push('status', { status: 'exited' });
         throw Object.assign(new Error('Codex exited'), { deliveryUncertain: true });
       },
@@ -752,12 +752,12 @@ for (const accepted of [false, true]) test(`hosted Codex exit ${accepted ? 'afte
     await delivery.deliver(request);
     assert.equal(delivery.status(request.messageId).state, 'done');
   } else {
-    await assert.rejects(delivery.deliver(request), { code: 'delivery_pending' });
+    assert.equal((await delivery.deliver(request)).delivery.state, 'sent');
     assert.equal(delivery.status(request.messageId).state, 'checking');
-    await assert.rejects(delivery.deliver(request), { code: 'delivery_pending' });
+    assert.equal((await delivery.deliver(request)).delivery.state, 'sent');
     assert.equal(s.queuePaused, true);
     const ticket = sessions.history(s.id).events.find(e => e.type === 'turn.start' && e.messageId === request.messageId);
-    sessions.events.append(s.id, { type: 'turn.receipt', turnId: ticket.turnId, messageId: request.messageId });
+    delivery.accept(s.id, ticket.turnId, 'real-turn');
     assert.equal(delivery.status(request.messageId).state, 'done', 'the check finds the later echo without sending');
   }
   assert.equal(sends, 1);
@@ -1032,7 +1032,7 @@ test('a reply that finishes during reattachment releases the waiting messages', 
       this.push('turn.done', { turnId: this.openTurn(), status: 'ok' });
       this.push('status', { status: 'idle' });
     }
-    async send(text) { sent(text); await super.send(text); }
+    async send(text, identity) { sent(text); await super.send(text, identity); }
   }
   const restarted = new Sessions(new StubRuntime(), {
     events: new EventLog(dir), makeDriver: (engine, opts) => new ReattachingDriver({ engine, ...opts }), procHost: host,
@@ -1814,7 +1814,7 @@ test('messages sent mid-turn queue in order; stop and withdraw take theirs with 
   // the transcript only when the CLI says it read it.
   assert.ok(sessions.history(s.id).events.some((e) => e.type === 'turn.deliver' && e.turnId === rushId));
   assert.ok(!sessions.history(s.id).events.some((e) => e.type === 'turn.accept' && e.turnId === rushId));
-  d.push('input.consumed', { text: 'rush this now' });
+  d.push('input.consumed', { inputId: rushId });
   assert.ok(sessions.history(s.id).events.some((e) => e.type === 'turn.accept' && e.turnId === rushId));
   assert.deepEqual(await sessions.sendNow(s.id, rushId), { ok: true, found: false, sent: false });
 
@@ -1891,8 +1891,8 @@ test('a message typed mid-turn is held until a step runs, then handed over like 
 
   // The CLI reads them after the step: each joins the transcript there.
   d.push('item.done', { id: 'cmd1', status: 'ok' });
-  d.push('input.consumed', { text: 'also check the tests' });
-  d.push('input.consumed', { text: 'and the docs' });
+  d.push('input.consumed', { inputId: id });
+  d.push('input.consumed', { inputId: ticket('and the docs') });
   const accepted = log().filter((e) => e.type === 'turn.accept').map((e) => e.turnId);
   assert.deepEqual(accepted, [id, ticket('and the docs')]);
   assert.ok(!log().some((e) => e.type === 'input.consumed'), 'the driver signal is not itself logged');
@@ -1927,10 +1927,10 @@ test('a message sent while the agent looked idle but was mid-turn joins that tur
   await tick(); await tick();
   assert.deepEqual(d.sent, ['what is taking so long?']);
   const id = log().find((e) => e.type === 'turn.start' && e.text === 'what is taking so long?').turnId;
-  d.push('input.consumed', { text: 'what is taking so long?' });
+  d.push('input.consumed', { inputId: id });
   assert.ok(log().some((e) => e.type === 'turn.accept' && e.turnId === id), 'the bubble joins the running turn');
   // Said again, it accepts nothing twice.
-  d.push('input.consumed', { text: 'what is taking so long?' });
+  d.push('input.consumed', { inputId: id });
   assert.equal(log().filter((e) => e.type === 'turn.accept').length, 1);
 });
 
@@ -1982,12 +1982,12 @@ class IdleFirstDriver extends FakeDriver {
     if (type === 'status' && payload.status === this.status) return;
     super.push(type, payload);
   }
-  async send(text) {
+  async send(text, { inputId } = {}) {
     this.sent = [...(this.sent ?? []), text];
     this.turnNumber = (this.turnNumber ?? 0) + 1;
     this.turn = `codex-${this.turnNumber}`;
     this.push('status', { status: 'working' });
-    this.push('turn.start', { turnId: this.turn, text });
+    this.push('turn.start', { turnId: this.turn, text, inputId });
   }
   async finish({ done = true } = {}) {
     const turnId = this.turn;

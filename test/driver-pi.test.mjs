@@ -478,17 +478,17 @@ test('pi: a cycle the agent starts by itself is its own turn, open through a qui
 //
 // Pi (1.5.2, core/agent-session.js) and OMP queue a prompt sent with
 // streamingBehavior 'steer' and read it after the tool calls of the
-// current step, before the next model call, echoing it as a user
-// message_start. That echo is the read.
+// current step, before the next model call. The command response has the
+// request ID. A text echo without that ID cannot identify the message.
 
-test('pi: a steered message goes in as a steer and is read when the agent echoes it', async (t) => {
+test('pi: a steered message goes in as a steer and reports its numbered receipt', async (t) => {
   const { driver, log } = livePi(t, 'steer');
   await driver.send('long task');
   await log.until((e) => e.type === 'item.start' && e.id === 't1');
   await driver.steer('also check the docs', [], { inputId: 'local-1' });
   const read = await log.until((e) => e.type === 'input.consumed');
   assert.deepEqual(read, { type: 'input.consumed', text: 'also check the docs', inputId: 'local-1' });
-  // Read after the step's tool is done, and before the answer that follows it.
+  // Pi confirms the numbered request after it drains the running turn.
   const order = log.events.map((e) => e.type === 'item.done' && e.id === 't1' ? 'tool.done' : e.type);
   assert.ok(order.indexOf('tool.done') < order.indexOf('input.consumed'));
   const done = await log.until((e) => e.type === 'turn.done');
@@ -517,7 +517,8 @@ test('pi: a steered message fails by name when the agent exits before reading it
   await driver.steer('one more thing', [], { inputId: 'local-3' }).catch(() => {});
   const failed = await log.until((e) => e.type === 'input.failed');
   assert.equal(failed.inputId, 'local-3');
-  assert.match(failed.error, /Pi exited before reading this message/);
+  assert.match(failed.error, /Pi stopped before confirming this message/);
+  assert.equal(failed.deliveryUncertain, true);
   assert.equal(log.of('input.failed').length, 1);
 });
 

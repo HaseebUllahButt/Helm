@@ -15,7 +15,7 @@ import { M, CONTROLLER_WORDS, CONTROLLER_REFUSAL } from '@helm/protocol';
 import { brainHost } from '@helm/protocol/brain-host';
 import { hubRpc, hubBroadcastRpc, mergeQueueReceipts } from '../src/hub-client.js';
 import { USAGE, OVERVIEW, commandHelp, wantsHelp } from '../src/help.js';
-import { reliableInput } from '@helm/protocol/reliable-input';
+import { inputDeliveryNote, reliableInput } from '@helm/protocol/reliable-input';
 import {
   render, shortId, readThread, readSnapshot, writeSnapshot, mergeSnapshot, findNetworkSession,
 } from '../src/brain.js';
@@ -690,9 +690,10 @@ async function dictate() {
 
     if (to) {
       const { env, machine, session } = await findSession(to);
-      await brainRpc(env, M.SESSION_INPUT, { id: session.id, data: text });
-      notify(`sent to ${session.title}: ${text}`);
-      console.log(`${machine} ${shortId(session.id)} (${session.title}) <- ${text}`);
+      const delivery = await reliableInput((method, params, timeout) => brainRpc(env, method, params, timeout),
+        { id: session.id, data: text });
+      notify(`${session.title}\n${inputDeliveryNote(delivery)}`);
+      console.log(`${machine} ${shortId(session.id)} (${session.title})\n${inputDeliveryNote(delivery)}`);
       return;
     }
     // No destination: the clipboard, which is what the owner's own script
@@ -893,7 +894,7 @@ async function say() {
   const delivery = await reliableInput((method, params, timeout) => hubRpc(requireNetwork(), env, method, params,
     { timeout, budget: timeout }), { id: session.id, data: text }, { onRetry: () => waitingFor(machine) });
   const chat = `${machine} ${shortId(session.id)} (${session.title})`;
-  console.log(delivery?.queued ? `The message is waiting for the agent in ${chat}.` : `Sent to ${chat}.`);
+  console.log(`${chat}\n${inputDeliveryNote(delivery)}`);
 }
 
 async function deleteChat() {

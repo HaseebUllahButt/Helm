@@ -16,6 +16,7 @@ import { DRIVERS, wire } from './session-wire.js';
 import { staleHistory } from '@helm/usage/idle-history';
 import { acceptAttachments, acceptImages, driverTakesImages, saveUploads } from './session-attachments.js';
 import { savedChatSummary } from './session-text.js';
+import { driverMessageId } from './input-delivery.js';
 
 /**
  * Sending messages to an agent: what `input` accepts, the queue a message
@@ -386,6 +387,18 @@ export class SessionDelivery {
   async #deliver(s, item, d = null) {
     this.#core.rewinder.assertRewindUnlocked(s.id);
     if (this.#core.delegation.discardConsumedResult(s, item.turnId, item)) return;
+    const ledger = this.#sessions.inputDelivery;
+    if (ledger?.claim(s.id, item.turnId) === false) return;
+    const clientId = driverMessageId(item.turnId);
+    const mark = (forced = false) => {
+      this.#checkDelivery(s, item);
+      if (forced || item.queued || s.engine === 'codex' || ledger?.state(s.id, item.turnId)) {
+        if (!this.#markDelivery(s, item.turnId, false, clientId)) {
+          throw Object.assign(new Error('This message already has a sender.'), { code: 'delivery_pending', deliveryNotSent: true });
+        }
+      }
+    };
+    const identity = { inputId: item.turnId, clientId, beforeWrite: () => mark() };
     if (this.#core.retiring.has(s.id)) d = null;
     let echo = null, sending = false;
     try {
@@ -401,12 +414,12 @@ export class SessionDelivery {
         throw new Error('message cancelled because the thread was stopped');
       }
       if (item.compact != null) {
-        if (item.queued || item.turnId.startsWith('local-message-')) this.#markDelivery(s, item.turnId);
-        echo = this.#expectEcho(s, d, item, item.text);
-        const result = await d.compact(item.compact);
+        if (!d.recordsInputAtWrite) mark(true);
+        echo = this.#expectEcho(s, d, item);
+        const result = await d.compact(item.compact, identity);
         if (result?.accepted) {
           this.#core.deliveryState.removeAwaitingEcho(s.id, echo.turnId, d);
-          this.recordReceipt(s, item.turnId);
+          this.recordReceipt(s, item.turnId, undefined, { complete: true });
         }
         const done = this.#sessions.events.append(s.id, { type: 'turn.done', turnId: item.turnId, status: 'ok' });
         s.lastSeq = done.seq;
@@ -446,11 +459,11 @@ export class SessionDelivery {
       const prompt = context.length ? `${context.join('\n\n')}\n\nCurrent user request:\n${request}` : request;
       // A crash after the CLI call starts cannot prove that it did not read
       // this ticket. Record that boundary before either send method runs.
-      if (item.queued || s.engine === 'codex' || item.turnId.startsWith('local-message-')) this.#markDelivery(s, item.turnId);
+      if (!d.recordsInputAtWrite) mark();
       sending = item.queued;
       if (item.images.length && driverTakesImages(d)) {
-        echo = this.#expectEcho(s, d, item, prompt);
-        await d.sendWithAttachments(prompt, item.images);
+        echo = this.#expectEcho(s, d, item);
+        await d.sendWithAttachments(prompt, item.images, identity);
       } else {
         let msg = prompt;
         if (item.images.length) {
@@ -463,8 +476,8 @@ export class SessionDelivery {
               : `${s.engine} cannot receive images. Helm sent ${item.images.length} attachment names without the images.`,
           });
         }
-        echo = this.#expectEcho(s, d, item, msg);
-        await d.send(msg);
+        echo = this.#expectEcho(s, d, item);
+        await d.send(msg, identity);
       }
       if (returnedContext && s.taskReturnContext === returnedContext) {
         delete s.taskReturnContext;
@@ -479,7 +492,7 @@ export class SessionDelivery {
       const echoed = echo?.accepted;
       if (echo && (!sending && !err?.deliveryUncertain || err?.deliveryNotSent || echoed)) this.#core.deliveryState.removeAwaitingEcho(s.id, echo.turnId, echo.driver);
       if (!this.#core.index.has(s.id)) throw err;
-      if ((sending || err?.deliveryUncertain) && !err?.deliveryNotSent) {
+      if ((err?.deliveryUncertain || sending && !ledger?.state(s.id, item.turnId)) && !err?.deliveryNotSent) {
         if (echoed) return;
         this.#unknownDelivery(s, item.turnId, err);
         if (err?.deliveryUncertain) throw Object.assign(err, { code: 'delivery_pending' });
@@ -498,16 +511,23 @@ export class SessionDelivery {
       // the owner wrote - but it closes failed rather than hanging as a
       // message that looks merely unanswered, and the error travels back
       // to the client so the draft is offered again.
-      const failed = this.#sessions.events.append(s.id, {
-        type: 'turn.done', turnId: item.turnId, status: 'error',
-        error: String(err?.message || err),
-        ...(err?.code === 'external_busy' ? { undelivered: true } : {}),
-      });
-      s.lastSeq = failed.seq;
       const limited = isUsageLimit(err);
+      const state = ledger?.state(s.id, item.turnId);
+      const heldForFolder = item.queued && err?.code === 'chat_folder_missing' && state === 'claimed';
+      let failed;
+      if (heldForFolder) {
+        ledger.release(s.id, item.turnId);
+        this.#core.deliveryState.restoreQueue(s.id, [item, ...(this.#core.deliveryState.queue(s.id) ?? [])]);
+        failed = this.#sessions.events.append(s.id, { type: 'error', kind: 'folder', message: String(err.message) });
+      } else {
+        ledger?.fail(s.id, item.turnId, err, state !== 'sent' || err?.deliveryNotSent === true);
+        failed = this.#sessions.events.append(s.id, { type: 'turn.done', turnId: item.turnId, status: 'error',
+          error: String(err?.message || err), ...(err?.code === 'external_busy' ? { undelivered: true } : {}) });
+      }
+      s.lastSeq = failed.seq;
       if (!s.stoppedAt && (limited || item.queued && err?.code === 'chat_folder_missing')) {
-        s.recovery = { kind: limited ? 'limited' : 'error', message: failed.error, at: failed.at,
-          turnId: item.turnId, retryTurnId: item.turnId,
+        s.recovery = { kind: limited ? 'limited' : 'error', message: failed.error ?? failed.message, at: failed.at,
+          turnId: item.turnId, ...(!ledger?.state(s.id, item.turnId) ? { retryTurnId: item.turnId } : {}),
           ...(limited ? { resetAt: usageResetAt(err, s.lastLimits, failed.at) } : {}) };
         s.queuePaused = true;
         this.#core.save(); this.#sessions.emit('session', s);
@@ -586,8 +606,8 @@ export class SessionDelivery {
   }
 
   /** Remember a message sent as a new turn until its echo names it. */
-  #expectEcho(s, driver, item, text) {
-    const entry = { turnId: item.turnId, text: text.trim(), driver, checkpoint: item.checkpoint, source: item.source,
+  #expectEcho(s, driver, item) {
+    const entry = { turnId: item.turnId, driver, ownerText: item.text, checkpoint: item.checkpoint, source: item.source,
       accept: () => { entry.accepted = true; } };
     // A CLI that never echoes must not grow this without end.
     this.#core.deliveryState.addAwaitingEcho(s.id, entry);
@@ -602,14 +622,19 @@ export class SessionDelivery {
   }
 
   #markDelivery(s, turnId, requeued = false, clientId = null) {
+    const ledger = this.#sessions.inputDelivery;
+    if (requeued) ledger?.release(s.id, turnId, { refusedBeforeWrite: true });
+    else if (ledger?.sent(s.id, turnId, s.engineSessionId) === false) return false;
     const event = this.#sessions.events.append(s.id, { type: 'turn.deliver', turnId,
       ...(requeued ? { requeued: true } : {}), ...(clientId ? { clientId } : {}) });
     s.lastSeq = event.seq;
     this.#sessions.emit('event', { id: s.id, event });
+    return true;
   }
 
   #unknownDelivery(s, turnId, err) {
     this.#sessions.log(`[${s.id}] message delivery is unknown: ${err.message}`);
+    this.#sessions.inputDelivery?.unknown(s.id, turnId, 'The agent may have received this message. Check its work before sending again.');
     s.queuePaused = true;
     s.recovery = { kind: 'error', message: 'The agent may have received this message. Check its work before sending again.', at: Date.now(), deliveryTurnId: turnId };
     this.#core.save();
@@ -630,11 +655,12 @@ export class SessionDelivery {
   }
 
   /** Persist an agent's acknowledgement separately from the send attempt. */
-  recordReceipt(s, turnId) {
+  recordReceipt(s, turnId, providerTurnId, options) {
     if (!turnId) return;
     const events = this.#sessions.events.tail(s.id, 0);
     const ticket = events.find(e => e.type === 'turn.start' && e.turnId === turnId && e.messageId);
-    if (ticket && this.#sessions.events.turnState(s.id, turnId, { confirmDelivery: true }) !== 'done') {
+    const receipt = this.#sessions.inputDelivery?.accept(s.id, turnId, providerTurnId, options);
+    if (ticket && receipt) {
       const event = this.#sessions.events.append(s.id, { type: 'turn.receipt', turnId, messageId: ticket.messageId });
       s.lastSeq = event.seq;
       this.#sessions.emit('event', { id: s.id, event });
@@ -642,12 +668,11 @@ export class SessionDelivery {
     this.confirmed(s, turnId);
   }
 
-  providerReceipt(s, providerTurnId) {
-    const echo = this.#sessions.events.tail(s.id, 0).findLast(e => e.type === 'turn.start' && e.turnId === providerTurnId && e.inputId);
-    if (!echo) return;
-    const recovered = this.matchUnconfirmed(s, echo.inputId);
-    if (recovered) this.confirmUnconfirmed(s, recovered, true);
-    else this.recordReceipt(s, echo.inputId);
+  providerReceipt(s, providerTurnId, inputId) {
+    const ticket = inputId ?? this.#sessions.inputDelivery?.ticket(s.id, providerTurnId);
+    if (!ticket) return;
+    this.recordReceipt(s, ticket, providerTurnId);
+    this.confirmUnconfirmed(s, ticket, true);
   }
 
   restoreUnconfirmed(s, items) {
@@ -682,7 +707,8 @@ export class SessionDelivery {
       : echoed ? { type: 'turn.done', turnId, status: 'ok' } : { type: 'turn.accept', turnId });
     s.lastSeq = event.seq;
     this.#sessions.emit('event', { id: s.id, event });
-    if (!error) this.recordReceipt(s, turnId);
+    if (error) this.#sessions.inputDelivery?.fail(s.id, turnId, error, true);
+    else this.recordReceipt(s, turnId, undefined, { complete: !echoed });
     if (!left.length && s.recovery?.deliveryPending) {
       delete s.recovery;
       s.queuePaused = false;
@@ -723,7 +749,8 @@ export class SessionDelivery {
       return { ok: true, found: false };
     }
     const item = this.#core.deliveryState.removeTicket(id, turnId);
-    if (agentRead) this.recordReceipt(s, turnId);
+    if (agentRead) this.recordReceipt(s, turnId, undefined, { inbox: true });
+    else this.#sessions.inputDelivery?.fail(id, turnId, 'Helm removed the message before the agent read it.', true);
     const event = this.#sessions.events.append(id, { type: 'turn.remove', turnId });
     s.lastSeq = event.seq;
     this.#sessions.emit('event', { id, event });
@@ -875,7 +902,7 @@ export class SessionDelivery {
     if (!['working', 'blocked'].includes(s.status)) return null;
     const handed = this.#core.deliveryState.steered(id) ?? [];
     // A CLI that keeps a handed message after its reply is stopped would run it twice.
-    if (handed.length && !d.dropsHandedOnInterrupt) return null;
+    if (handed.length && (!d.dropsHandedOnInterrupt || handed.some(item => this.#sessions.inputDelivery?.state(id, item.turnId) === 'sent'))) return null;
     if (!handed.length && !this.#core.deliveryState.queue(id)?.length) return null;
     // Held so no handover or pump can take the line while the reply stops.
     this.#core.deliveryState.setSending(id);
@@ -1019,17 +1046,26 @@ export class SessionDelivery {
     const before = new Set(q.slice(0, index).map((entry) => entry.turnId));
     const after = new Set(q.slice(index + 1).map((entry) => entry.turnId));
     const prompt = this.#promptOf(s, d, item);
-    const clientId = randomUUID();
-    this.#markDelivery(s, item.turnId, false, clientId);
+    const clientId = driverMessageId(item.turnId);
+    const ledger = this.#sessions.inputDelivery;
+    if (ledger?.claim(s.id, item.turnId) === false) return;
+    const beforeWrite = () => {
+      this.#checkDelivery(s, item);
+      if (!this.#markDelivery(s, item.turnId, false, clientId)) {
+        throw Object.assign(new Error('This message already has a sender.'), { code: 'delivery_pending', deliveryNotSent: true });
+      }
+    };
     const ticket = this.#core.deliveryState.removeTicket(s.id, item.turnId);
     if (!ticket) return;
     // The ticket rides along so a Stop can put it back in line.
     const entry = { turnId: item.turnId, text: prompt, item: ticket };
     this.#core.deliveryState.addSteered(s.id, entry);
     try {
-      await d.steer(prompt, item.images, { inputId: item.turnId, clientId, now: item.source !== 'agent' });
+      if (!d.recordsInputAtWrite) beforeWrite();
+      await d.steer(prompt, item.images, { inputId: item.turnId, clientId, beforeWrite, now: item.source !== 'agent' });
     } catch (err) {
-      const currentTicket = err?.deliveryNotSent ? this.#core.deliveryState.steeredTicket(s.id, item.turnId) : null;
+      const notSent = err?.deliveryNotSent || ledger?.state(s.id, item.turnId) === 'claimed';
+      const currentTicket = notSent ? this.#core.deliveryState.steeredTicket(s.id, item.turnId) : null;
       // A Stop while the call was out has already removed the ticket.
       const current = !s.stoppedAt && this.#core.index.has(s.id)
         && (item.stopGeneration == null || item.stopGeneration === (s.stopGeneration ?? 0));
@@ -1042,7 +1078,7 @@ export class SessionDelivery {
         currentTicket.item.nativeRejected = true;
         rest.splice(next >= 0 ? next : previous + 1, 0, currentTicket.item);
         this.#core.deliveryState.restoreQueue(s.id, rest);
-      } else if (!err?.deliveryNotSent && current && this.#core.deliveryState.steeredTicket(s.id, item.turnId)) {
+      } else if (!notSent && current && this.#core.deliveryState.steeredTicket(s.id, item.turnId)) {
         this.#unknownDelivery(s, item.turnId, err);
       }
       throw err;
@@ -1052,58 +1088,34 @@ export class SessionDelivery {
   /**
    * The CLI used a handed-over message, and its bubble joins the transcript
    * here - or refused it, and it ends failed so it can be sent again.
-   * Matched by the ticket id the driver was given; text only for a driver
-   * that cannot say. Nothing is matched by position: guessing would put a
-   * refusal on the wrong message.
+   * Match the ticket number the driver was given.
    */
-  consumed(s, text, inputId, error = null) {
+  consumed(s, inputId, error = null, uncertain = false) {
+    if (!inputId) return;
     const steered = this.#core.deliveryState.steered(s.id);
-    if (!steered.length) {
+    const held = steered.find(x => x.turnId === inputId);
+    const awaiting = this.#core.deliveryState.awaitingEcho(s.id).find(x => x.turnId === inputId);
+    if (!held && !awaiting) {
       const recovered = this.matchUnconfirmed(s, inputId);
       if (recovered) return this.confirmUnconfirmed(s, recovered, false, error);
-      if (inputId != null) return;
-      return this.#absorbed(s, text);
+      if (this.#sessions.inputDelivery?.state(s.id, inputId) !== 'sent') return;
     }
-    const want = String(text ?? '').trim();
-    const i = steered.findIndex((x) => inputId != null ? x.turnId === inputId : x.text.trim() === want);
-    if (i < 0) {
-      const recovered = this.matchUnconfirmed(s, inputId);
-      if (recovered) this.confirmUnconfirmed(s, recovered, false, error);
-      return;
+    if (held) this.#core.deliveryState.removeSteered(s.id, inputId);
+    if (awaiting) {
+      if (!error) awaiting.accept();
+      this.#core.deliveryState.removeAwaitingEcho(s.id, inputId, awaiting.driver);
     }
-    const { turnId } = this.#core.deliveryState.removeSteered(s.id, steered[i].turnId);
+    const turnId = inputId;
     const event = this.#sessions.events.append(s.id, error
       ? { type: 'turn.done', turnId, status: 'error', error: String(error) }
       : { type: 'turn.accept', turnId });
     s.lastSeq = event.seq;
     this.#sessions.emit('event', { id: s.id, event });
-    if (!error) this.recordReceipt(s, turnId);
-    else this.confirmed(s, turnId);
-  }
-
-  /**
-   * A message sent as a normal turn that the CLI read inside a turn it was
-   * already running (one it started by itself). It echoes no turn of its
-   * own, so nothing would ever close its bubble: accept it into that turn.
-   */
-  #absorbed(s, text) {
-    const want = String(text ?? '').trim();
-    if (!want) return;
-    const tail = this.#sessions.events.tail(s.id, 0);
-    const settled = new Set(tail.filter((e) => ['turn.done', 'turn.remove', 'turn.accept'].includes(e.type)).map((e) => e.turnId));
-    const waiting = new Set((this.#core.deliveryState.queue(s.id) ?? []).map((item) => item.turnId));
-    const unconfirmed = new Set((this.#unconfirmed.get(s.id) ?? []).map(item => item.turnId));
-    const said = (e) => String(e.text ?? '').trim();
-    // An echo after it means the CLI ran it as a turn of its own.
-    const echoed = (e) => tail.some((x) => x.type === 'turn.start' && x.seq > e.seq
-      && !String(x.turnId).startsWith('local-') && said(x) === said(e));
-    const sent = tail.find((e) => e.type === 'turn.start' && String(e.turnId).startsWith('local-') && !e.local
-      && said(e) === want && !settled.has(e.turnId) && !waiting.has(e.turnId) && !unconfirmed.has(e.turnId) && !echoed(e));
-    if (!sent) return;
-    const event = this.#sessions.events.append(s.id, { type: 'turn.accept', turnId: sent.turnId });
-    s.lastSeq = event.seq;
-    this.#sessions.emit('event', { id: s.id, event });
-    this.recordReceipt(s, sent.turnId);
+    if (!error) this.recordReceipt(s, turnId, undefined, { complete: true });
+    else {
+      this.#sessions.inputDelivery?.fail(s.id, turnId, error, !uncertain);
+      this.confirmed(s, turnId);
+    }
   }
 
   /** A turn helm itself speaks: appended and pushed like any driver event. */
@@ -1122,7 +1134,7 @@ export class SessionDelivery {
       s.lastSeq = event.seq;
       this.#sessions.emit('event', { id: s.id, event });
     }
-    if (messageId) this.recordReceipt(s, turnId);
+    if (messageId) this.#sessions.inputDelivery?.completeLocal(s.id, turnId);
     const done = this.#sessions.events.append(s.id, { type: 'turn.done', turnId, status: 'ok' });
     s.lastSeq = done.seq;
     this.#sessions.emit('event', { id: s.id, event: done });

@@ -42,9 +42,12 @@ async function fixture(t) {
   const approvals = new ActionDelivery({ answer: async () => { throw new Error('no pending request closed-request'); } }, {dir:join(dir, 'answers')});
   const turns = new Map();
   const delivery = new InputDelivery({ get: () => ({ driver: 'fake' }), turnState: (_id, turnId) => turns.get(turnId),
-    input: async (_id, _text, { turnId }) => {
+    async input(id, _text, { turnId }) {
       state.inputs++; if (state.reject) throw Object.assign(new Error('The service refused this message.'), { code: 'delivery_failed' });
-      turns.set(turnId, state.awaitAgent ? 'unconfirmed' : 'done');
+      turns.set(turnId, 'open');
+      this.inputDelivery.claim(id, turnId);
+      this.inputDelivery.sent(id, turnId);
+      if (!state.awaitAgent) this.inputDelivery.accept(id, turnId, undefined, { complete: true });
       return { ok: true };
     },
   }, { dir });
@@ -129,7 +132,7 @@ test('the browser keeps a send pending after the optimistic turn and clears it o
   assert.equal(pendingAfterStart, 1);
   await page.evaluate(() => {
     const [{ actionId }] = window.client.pendingActions();
-    window.client.deliver('pc', 'session.event', { id: 'chat', events: [{ type: 'turn.receipt', messageId: actionId, turnId: 'local-ticket', seq: 3 }] });
+    window.client.deliver('pc', 'session.delivery', { id: 'chat', delivery: { messageId: actionId, state: 'accepted', accepted: true, revision: 4 } });
   });
   await page.waitForFunction(() => window.client.pendingActions().length === 0);
 });
@@ -202,10 +205,12 @@ test('a late live turn still reaches the chat when saved receipt cleanup fails',
       return original.call(this, key);
     };
     const payload = { id: 'chat', events: [{ type: 'turn.receipt', messageId: saved.actionId }] };
-    window.client.deliver('pc', 'session.event', payload, 'late-receipt');
-    window.client.deliver('pc', 'session.event', payload, 'late-receipt');
+    window.client.deliver('pc', 'session.event', payload, 'late-turn');
+    const delivery = { id: 'chat', delivery: { messageId: saved.actionId, state: 'accepted', accepted: true, revision: 4 } };
+    window.client.deliver('pc', 'session.delivery', delivery, 'late-receipt');
+    window.client.deliver('pc', 'session.delivery', delivery, 'late-receipt');
   }, saved);
-  assert.equal((await page.evaluate(() => window.delivery)).confirmed, 'log');
+  assert.equal((await page.evaluate(() => window.delivery)).confirmed, 'receipt');
   assert.equal(await page.evaluate(() => window.received.length), 1);
   assert.equal(await page.evaluate(() => window.client.pendingActions().length), 0);
   assert.equal(await page.evaluate(saved => JSON.parse(localStorage.getItem('helm.pending-actions.phone.' + saved.actionId)).params.data, saved), 'Keep these words');
@@ -292,7 +297,7 @@ test('a late turn clears a final failure held only in memory', async t => {
     window.mount(true);
   }, saved);
   await page.locator('.failed-delivery').waitFor();
-  await page.evaluate(saved => window.client.deliver('pc', 'session.event', { id:'chat', events:[{type:'turn.receipt',messageId:saved.actionId}] }, 'late-memory'), saved);
+  await page.evaluate(saved => window.client.deliver('pc', 'session.delivery', { id:'chat', delivery:{ messageId:saved.actionId,state:'accepted',accepted:true,revision:4 } }, 'late-memory'), saved);
   await page.locator('.failed-delivery').waitFor({ state:'detached' });
   assert.equal(await page.evaluate(() => window.client.failedActions().length), 0);
   assert.equal(await page.evaluate(() => window.client.pendingActions().length), 0);

@@ -377,22 +377,9 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     window.addEventListener('helm:retried-send', retried);
     return () => { window.removeEventListener('helm:restore-draft', restore); window.removeEventListener('helm:retried-send', retried); };
   }, [env.id, session.id]);
-  const turnsNow = useRef(log.turns);
-  turnsNow.current = log.turns;
-  const arrived = (messageId: string) => turnsNow.current.some((turn) => turn.received && turn.messageId === messageId);
   const stillSending = (messageId: string) => {
     try { return client.pendingActions().some(action => action.actionId === messageId); } catch { return false; }
   };
-  useEffect(() => {
-    try {
-      const pending = new Set(client.pendingActions().filter(action => action.env === env.id
-        && action.params.id === session.id && action.method === 'session.deliver').map(action => action.actionId));
-      if (!pending.size) return;
-      for (const turn of log.turns) {
-        if (turn.received && turn.messageId && pending.has(turn.messageId)) client.confirmDelivered(env.id, session.id, turn.messageId);
-      }
-    } catch (error) { setError(errorMessage(error)); }
-  }, [client, env.id, session.id, log.last]);
   const sendText = async (body: string, atts: Attachment[], sentReferences = references) => {
     // A big, cold history: compact it first, or keep it as the owner chose.
     const history = staleHistoryNow && !body.startsWith('/') ? (keepFullHistory ? 'full' as const : 'compact' as const) : undefined;
@@ -414,14 +401,6 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       }
     }
     catch (e: any) {
-      if (!rejectedDelivery(e) && arrived(messageId)) {
-        retryDeliveryIds.current.delete(fingerprint);
-        if (atts.length) {
-          if (editRevision.current === clearedAt) setDraft('');
-          await setAttachments(current => current.filter(image => !atts.includes(image)));
-        }
-        return;
-      }
       // Still saved as on its way: the app keeps sending it and the chat
       // shows it with a note. Putting the words back too would invite a
       // second copy.
@@ -459,21 +438,6 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   };
   // The log mutates its turns in place. Its sequence changes when a late
   // confirmation arrives, even when the turns array stays the same.
-  useEffect(() => {
-    const confirmed = failedSends.filter((failed) => arrived(failed.messageId));
-    if (!confirmed.length) return;
-    const ids = new Set(confirmed.map((failed) => failed.messageId));
-    for (const [fingerprint, messageId] of retryDeliveryIds.current) {
-      if (ids.has(messageId)) retryDeliveryIds.current.delete(fingerprint);
-    }
-    if (confirmed.some((failed) => failed.restoredRevision === editRevision.current)) {
-      setDraft(''); setReferences([]);
-    }
-    const sentImages = new Set(confirmed.flatMap((failed) => failed.attachments));
-    if (sentImages.size) void setAttachments(current => current.filter(image => !sentImages.has(image)));
-    setFailedSends((current) => current.filter((failed) => !ids.has(failed.messageId)));
-    setError((current) => confirmed.some((failed) => failed.error === current) ? '' : current);
-  }, [log.last, failedSends]);
   /** Sends exactly what failed - never whatever is in the composer now. */
   const retryFailedSend = async (failed: FailedSend) => {
     if (retryingSends.current.has(failed.id)) return;

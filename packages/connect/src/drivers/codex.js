@@ -691,25 +691,32 @@ const TURN_OUTCOME = { completed: 'ok', interrupted: 'interrupted', failed: 'err
  * The rollout is Codex's own record, so it can settle a turn that ended
  * while nothing was listening.
  */
-export async function codexTurnOutcome(path, turnId) {
+async function codexTurnRecord(path, turnId) {
   if (!path || !turnId) return null;
   // A rollout can be hundreds of megabytes. Streamed, the scan yields
   // between chunks instead of holding the file and stalling other chats.
   const input = createReadStream(path, { encoding: 'utf8' });
   const lines = createInterface({ input, crlfDelay: Infinity });
-  let outcome = null;
+  let outcome = null, reply = '';
   try {
     for await (const line of lines) {
       if (!line.includes(turnId)) continue;
       let p;
       try { p = JSON.parse(line)?.payload; } catch { continue; }
       if (p?.turn_id !== turnId) continue;
-      if (['task_complete', 'task_completed', 'turn_complete'].includes(p.type)) outcome = 'ok';
+      if (['task_complete', 'task_completed', 'turn_complete'].includes(p.type)) {
+        outcome = 'ok';
+        if (typeof p.last_agent_message === 'string') reply = p.last_agent_message;
+      } else if (p.type === 'agent_message' && typeof p.message === 'string') reply = p.message;
       else if (p.type === 'turn_aborted') outcome = 'interrupted';
       else if (['task_started', 'turn_started'].includes(p.type)) outcome ??= 'running';
     }
   } catch { return null; } finally { lines.close(); input.destroy(); }
-  return outcome;
+  return { outcome, reply };
+}
+
+export async function codexTurnOutcome(path, turnId) {
+  return (await codexTurnRecord(path, turnId))?.outcome ?? null;
 }
 
 // -------------------------------------------------------------- the driver
@@ -1131,9 +1138,11 @@ export class CodexDriver extends Driver {
     }
     const provider = [...this.#shownTurns].findLast(([, shown]) => shown === saved)?.[0] ?? saved;
     const known = turns?.find((turn) => turn.id === provider);
-    const outcome = known ? TURN_OUTCOME[known.status] ?? null : await codexTurnOutcome(this.transcript, provider);
+    const savedRecord = known ? null : await codexTurnRecord(this.transcript, provider);
+    const outcome = known ? TURN_OUTCOME[known.status] ?? null : savedRecord?.outcome;
     if (!outcome || outcome === 'running') return saved;
     if (revision !== this.#turnStateRevision) return null;
+    this.#restoreSavedReply(saved, known?.items, savedRecord?.reply);
     this.#closedTurns.add(saved);
     this.#closedTurns.add(saved.replace(/^wake-/, ''));
     this.push('turn.done', { turnId: saved, status: outcome,
@@ -1156,16 +1165,17 @@ export class CodexDriver extends Driver {
    * idle thread without loading it ("notLoaded"), and then refuses work on
    * it as "thread not found". The thread is loaded once and the call retried.
    */
-  async #callThread(method, params) {
+  async #callThread(method, params, beforeWrite) {
     let server;
     try { server = await this.#link(); }
     catch (error) { throw Object.assign(error, { deliveryNotSent: true }); }
+    beforeWrite?.();
     let res = await server.call(method, params);
-    if (res.error?.deliveryUncertain && method === 'turn/start' && params.clientUserMessageId && server.nativeSocket) {
+    if (res.error?.deliveryUncertain && method === 'turn/start' && params.clientUserMessageId) {
       // Match the original message number. Equal words do not prove this send arrived.
       let state;
       try {
-        if (!server.nativeConnected) {
+        if (server.nativeSocket && !server.nativeConnected) {
           // Rejoin only to read. Starting or resuming a thread here could change
           // the context while the original message is still running.
           await server.ensure();
@@ -1284,15 +1294,15 @@ export class CodexDriver extends Driver {
 
   // ----------------------------------------------------------------- verbs
 
-  async send(text) {
+  async send(text, identity) {
     const command = slashCommand(text);
-    if (command) return this.#runSlash(text, command, { sideband: sidebandCommand(command) });
+    if (command) return this.#runSlash(text, command, { sideband: sidebandCommand(command), ...identity });
     this.#helperSending++;
-    try { await this.prepareSend(); return await this.#sendText(text); }
+    try { await this.prepareSend(); return await this.#sendText(text, identity); }
     finally { this.#helperSending--; }
   }
 
-  async #sendText(text) {
+  async #sendText(text, { inputId, clientId = randomUUID(), beforeWrite } = {}) {
     // Per-turn overrides stick to the thread, so a mode or model changed
     // mid-session takes effect on the next message - the sandbox included,
     // which is the half that makes "act without asking" true rather than
@@ -1301,7 +1311,7 @@ export class CodexDriver extends Driver {
     const params = {
       threadId: this.threadId,
       input: this.#helperInput([{ type: 'text', text, text_elements: [] }]),
-      clientUserMessageId: randomUUID(),
+      clientUserMessageId: clientId,
       approvalPolicy: policy.approvalPolicy, approvalsReviewer: policy.approvalsReviewer,
       sandboxPolicy: policy.sandboxPolicy,
       ...(this.model ? { model: this.model } : {}),
@@ -1313,7 +1323,7 @@ export class CodexDriver extends Driver {
     if (!this.pending.size) this.push('status', { status: 'working' });
     this.#opening++;
     let res;
-    try { res = await this.#callThread('turn/start', params); } finally { this.#opening--; }
+    try { res = await this.#callThread('turn/start', params, beforeWrite); } finally { this.#opening--; }
     if (res.error) {
       this.push('error', { message: res.error.message, kind: 'turn' });
       // Only unwind the status this call set: when a turn was already
@@ -1339,28 +1349,62 @@ export class CodexDriver extends Driver {
       if (this.#turnId) this.#nativeTurnStarts.add(this.#turnId);
       return;
     }
-    await this.#subscribeNative();
-    if (!this.nativeSocket || !this.#nativeTurnStarts.has(this.#turnId)) {
-      this.push('turn.start', { turnId: this.#turnId, text });
-      if (this.nativeSocket) this.#nativeTurnStarts.add(this.#turnId);
-    }
-    if (res.receiptRead) this.#settleReadReceipt(res.result.turn);
+    await this.#linkSend(res, text, inputId);
   }
 
-  #settleReadReceipt(turn) {
-    if (!['completed', 'interrupted', 'failed'].includes(turn.status)) return;
-    const known = new Set((this.resumeEvents?.() ?? []).filter(e => e.type === 'item.start').map(e => e.id));
-    for (const item of turn.items ?? []) {
+  async #linkSend(res, text, inputId) {
+    const turn = res.result.turn, turnId = turn.id;
+    if (!this.nativeSocket || !this.#nativeTurnStarts.has(turnId)) {
+      this.push('turn.start', { turnId, text, inputId });
+      if (this.nativeSocket) this.#nativeTurnStarts.add(turnId);
+    } else if (inputId) {
+      this.push('turn.start', { turnId, text, inputId });
+    }
+    if (res.receiptRead) this.#settleReadReceipt(turn);
+    else if (inputId && this.#closedTurns.has(turnId)) this.push('input.finished', { turnId });
+    await this.#subscribeNative();
+  }
+
+  async checkDelivery({ clientId, providerTurnId, inputId, text }) {
+    if (!this.threadId) return;
+    const server = await this.#connectOnly();
+    const res = await server.call('thread/read', { threadId: this.threadId, includeTurns: true });
+    const turn = res.result?.thread?.turns?.find(t => t.id === providerTurnId || t.items?.some(item =>
+      item.type === 'userMessage' && (item.clientUserMessageId ?? item.clientId) === clientId));
+    if (!turn) return;
+    // A steer can be part of a turn opened by a different message.
+    const user = turn.items?.find(item => item.type === 'userMessage');
+    if (turn.id !== providerTurnId && (user?.clientUserMessageId ?? user?.clientId) !== clientId) {
+      this.push('input.consumed', { inputId });
+      return;
+    }
+    this.push('turn.start', { turnId: turn.id, text, inputId });
+    this.#settleReadReceipt(turn);
+  }
+
+  #restoreSavedReply(turnId, items, savedText) {
+    const events = this.resumeEvents?.() ?? [];
+    const known = new Set(events.filter(e => e.type === 'item.start').map(e => e.id));
+    const lastText = events.findLast(e => e.type === 'item.start' && e.turnId === turnId && e.kind === 'text' && !e.parentId)?.id;
+    const contents = items ?? (savedText ? [{ type: 'agentMessage', id: lastText ?? `saved-reply-${turnId}`, text: savedText }] : []);
+    for (const item of contents) {
       if (item.type !== 'agentMessage' || typeof item.text !== 'string' || !item.text) continue;
-      if (!known.has(item.id) && !this.#items.has(item.id)) this.#onItemStarted(item, turn.id);
+      if (!known.has(item.id) && !this.#items.has(item.id)) {
+        this.push('item.start', { id: item.id, turnId, kind: 'text' });
+      }
       this.push('item.delta', { id: item.id, text: item.text, replace: true });
       this.push('item.done', { id: item.id, status: 'ok' });
       this.#items.delete(item.id);
     }
+  }
+
+  #settleReadReceipt(turn) {
+    if (!['completed', 'interrupted', 'failed'].includes(turn.status)) return;
+    this.#restoreSavedReply(this.#shownTurns.get(turn.id) ?? turn.id, turn.items);
     if (!this.#closedTurns.has(turn.id)) this.onNotification('turn/completed', { threadId: this.threadId, turn });
-    else if (this.#turnId === turn.id) {
-      this.#turnId = null;
-      this.push('status', { status: 'idle' });
+    else {
+      this.push('input.finished', { turnId: turn.id, ...(turn.status === 'completed' ? {} : { error: turn.error?.message || 'Codex stopped before finishing.' }) });
+      if (this.#turnId === turn.id) { this.#turnId = null; this.push('status', { status: 'idle' }); }
     }
   }
 
@@ -1402,10 +1446,10 @@ export class CodexDriver extends Driver {
   }
 
   /** Native compaction, rather than sending the string `/compact` as a prompt. */
-  async compact() {
+  async compact(_hint, { beforeWrite } = {}) {
     await this.start();
     this.#compactUntil = Date.now() + 30_000;
-    const res = await this.#callThread('thread/compact/start', { threadId: this.threadId });
+    const res = await this.#callThread('thread/compact/start', { threadId: this.threadId }, beforeWrite);
     if (res.error) { this.#compactUntil = 0; throw new Error(res.error.message); }
     return { accepted: true };
   }
@@ -1416,15 +1460,16 @@ export class CodexDriver extends Driver {
    * duplicated. /review is special: it starts a real app-server turn, whose
    * subsequent item and completion notifications finish this visible turn.
    */
-  async #runSlash(text, { name, args }, { sideband = false } = {}) {
+  async #runSlash(text, { name, args }, { sideband = false, inputId, beforeWrite } = {}) {
     if (this.monitorOnly && sideband) await this.#connectOnly();
     else await this.start();
+    if (name !== 'review') beforeWrite?.();
     const commandTurn = `command-${randomUUID()}`;
     if (!sideband) this.push('status', { status: 'working' });
     // A sideband answer is complete on arrival (local): it renders inside a
     // turn still streaming, not pinned after it. /review is a real turn and
     // keeps the ordinary shape.
-    this.push('turn.start', { turnId: commandTurn, text, tentative: true, ...(sideband ? { local: true } : {}) });
+    this.push('turn.start', { turnId: commandTurn, text, inputId, tentative: true, ...(sideband ? { local: true } : {}) });
 
     if (name === 'review') {
       const target = args ? { type: 'custom', instructions: args } : { type: 'uncommittedChanges' };
@@ -1435,7 +1480,7 @@ export class CodexDriver extends Driver {
       if (this.nativeSocket) this.#nativeTurnStarts.add(commandTurn);
       this.#opening++;
       let res;
-      try { res = await this.#callThread('review/start', { threadId: this.threadId, target }); }
+      try { res = await this.#callThread('review/start', { threadId: this.threadId, target }, beforeWrite); }
       finally { this.#opening--; this.#pendingReview = null; }
       if (res.error) {
         this.push('turn.done', { turnId: commandTurn, status: 'error', error: res.error.message });
@@ -1451,7 +1496,7 @@ export class CodexDriver extends Driver {
 
     try {
       const body = await this.#slashResult(name, args);
-      this.push('input.receipt', { turnId: commandTurn });
+      if (inputId) this.push('input.local-result', { inputId });
       const itemId = `command-result-${randomUUID()}`;
       this.push('item.start', { id: itemId, turnId: commandTurn, kind: 'text' });
       this.push('item.delta', { id: itemId, text: body || 'Done.' });
@@ -1629,7 +1674,7 @@ export class CodexDriver extends Driver {
    * the model API rejects `file://`, so bytes go inline as a data URL).
    * Anything without image bytes is skipped.
    */
-  async sendWithAttachments(text, attachments) {
+  async sendWithAttachments(text, attachments, { inputId, clientId = randomUUID(), beforeWrite } = {}) {
     await this.prepareSend();
     const policy = this.#policy();
     const input = text ? [{ type: 'text', text, text_elements: [] }] : [];
@@ -1640,11 +1685,11 @@ export class CodexDriver extends Driver {
       input.push({ type: 'text', text: `[Image #${++n}]`, text_elements: [] });
       input.push({ type: 'image', url: `data:${a.mime};base64,${a.data}` });
     }
-    if (!input.length) return this.send('(empty message)');
+    if (!input.length) return this.send('(empty message)', { inputId, clientId, beforeWrite });
     const params = {
       threadId: this.threadId,
       input,
-      clientUserMessageId: randomUUID(),
+      clientUserMessageId: clientId,
       approvalPolicy: policy.approvalPolicy, approvalsReviewer: policy.approvalsReviewer,
       sandboxPolicy: policy.sandboxPolicy,
       ...(this.model ? { model: this.model } : {}),
@@ -1656,7 +1701,7 @@ export class CodexDriver extends Driver {
     if (!this.pending.size) this.push('status', { status: 'working' });
     this.#opening++;
     let res;
-    try { res = await this.#callThread('turn/start', params); } finally { this.#opening--; }
+    try { res = await this.#callThread('turn/start', params, beforeWrite); } finally { this.#opening--; }
     if (res.error) {
       this.push('error', { message: res.error.message, kind: 'turn' });
       if (!wasWorking) this.push('status', { status: 'idle' });
@@ -1666,12 +1711,7 @@ export class CodexDriver extends Driver {
     }
     this.#turnId = res.result.turn.id;
     this.#knownTurns.add(this.#turnId);
-    await this.#subscribeNative();
-    if (!this.nativeSocket || !this.#nativeTurnStarts.has(this.#turnId)) {
-      this.push('turn.start', { turnId: this.#turnId, text });
-      if (this.nativeSocket) this.#nativeTurnStarts.add(this.#turnId);
-    }
-    if (res.receiptRead) this.#settleReadReceipt(res.result.turn);
+    await this.#linkSend(res, text, inputId);
   }
 
   /**
@@ -1685,11 +1725,11 @@ export class CodexDriver extends Driver {
    * the tool call in flight returns, so a long command wait would hold it.
    * Then Helm moves the turn on (`#moveOn`); the command keeps running.
    */
-  async steer(text, attachments = [], { inputId, clientId, now = false } = {}) {
+  async steer(text, attachments = [], { inputId, clientId, beforeWrite, now = false } = {}) {
     await this.start();
     // A message sent while the turn is moved on goes to the next one.
     await this.#moving?.catch(() => {});
-    if (!this.#turnId) throw new Error('codex has no active turn to steer');
+    if (!this.#turnId) throw Object.assign(new Error('Codex has no active turn to receive this message.'), { deliveryNotSent: true });
     const input = text ? [{ type: 'text', text, text_elements: [] }] : [];
     // Labelled in order, so "[Image #2]" in the message names this one.
     let n = 0;
@@ -1704,6 +1744,7 @@ export class CodexDriver extends Driver {
       clientId: clientId ?? randomUUID(), inputId, turnId: this.#turnId, input, now,
       text: input.filter((b) => b.type === 'text').map((b) => b.text).join('\n'),
     };
+    beforeWrite?.();
     this.#steers.push(entry);
     const res = await this.#server.call('turn/steer', {
       threadId: this.threadId,
@@ -1714,9 +1755,9 @@ export class CodexDriver extends Driver {
     if (res.error) {
       const index = this.#steers.indexOf(entry);
       if (index >= 0) this.#steers.splice(index, 1);
-      throw new Error(res.error.message);
+      throw Object.assign(new Error(res.error.message), { deliveryNotSent: !res.error.deliveryUncertain, deliveryUncertain: !!res.error.deliveryUncertain });
     }
-    if (now) void this.#readSoon(entry.turnId);
+    if (now && !beforeWrite) void this.#readSoon(entry.turnId);
   }
 
   /**
@@ -2319,18 +2360,14 @@ export class CodexDriver extends Driver {
       case 'userMessage': {
         if (parentId) return;
         const text = (item.content ?? []).filter((b) => b?.type === 'text').map((b) => b.text).join('\n');
-        // By the id it was sent under where Codex reports one; otherwise
-        // the oldest identical text steered into this turn.
+        // A native prompt can use the same words as a Helm send.
         const clientId = item.clientId ?? item.clientUserMessageId;
-        const i = this.#steers.findIndex((entry) => clientId != null
-          ? entry.clientId === clientId
-          : entry.text === text && (!turnId || entry.turnId === turnId));
+        const i = clientId == null ? -1 : this.#steers.findIndex(entry => entry.clientId === clientId);
         if (i < 0) {
-          if (clientId != null) this.push('input.observed', { clientId });
           if (this.nativeSocket && !this.helperFork && base.turnId && !this.#nativeTurnStarts.has(base.turnId)) {
             this.#nativeTurnStarts.add(base.turnId);
-            this.push('turn.start', { turnId: base.turnId, text });
-          }
+            this.push('turn.start', { turnId: base.turnId, text, clientId });
+          } else if (clientId != null) this.push('input.observed', { clientId, turnId: base.turnId });
           return;
         }
         const [entry] = this.#steers.splice(i, 1);

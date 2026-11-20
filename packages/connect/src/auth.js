@@ -132,20 +132,24 @@ function save() {
   } catch { /* the in-memory answer still stands */ }
 }
 
-function check(profile) {
+function check(profile, forLaunch = false) {
   const key = keyOf(profile);
   const hit = cache.get(key);
-  if (hit?.pending) return hit.pending;
+  if (hit?.pending) {
+    if (forLaunch) hit.forLaunch = true;
+    return hit.pending;
+  }
   const stamp = loginStamp(profile);
-  const pending = probeAuth(profile)
+  const entry = { status: hit?.status, at: hit?.at ?? 0, stamp: hit?.stamp, forLaunch };
+  entry.pending = probeAuth(profile)
     .catch(() => 'unknown')
     .then((status) => {
-      cache.set(key, { status, at: Date.now(), stamp });
+      cache.set(key, { status, at: Date.now(), stamp, freshForLaunch: entry.forLaunch });
       save();
       return status;
     });
-  cache.set(key, { status: hit?.status, at: hit?.at ?? 0, stamp: hit?.stamp, pending });
-  return pending;
+  cache.set(key, entry);
+  return entry.pending;
 }
 
 /**
@@ -162,9 +166,10 @@ export async function authStatuses(profiles, { refresh = false, retrySignedOut =
   for (const p of profiles) {
     const hit = cache.get(keyOf(p));
     const known = hit && typeof hit.status === 'string' && hit.stamp === loginStamp(p);
-    const checkLogin = retrySignedOut && hit?.status === 'unauthenticated';
+    const recentCheck = known && hit.freshForLaunch && Date.now() - hit.at < PROBE_TIMEOUT_MS;
+    const checkLogin = retrySignedOut && hit?.status === 'unauthenticated' && !recentCheck;
     if (refresh || checkLogin || !known || Date.now() - hit.at >= TTL_MS) {
-      const job = check(p);
+      const job = check(p, checkLogin);
       if (refresh || checkLogin || !known) waitFor.push(job);
     }
   }
@@ -179,6 +184,7 @@ export async function authStatuses(profiles, { refresh = false, retrySignedOut =
   return new Map(profiles.map(p => {
     const hit = cache.get(keyOf(p));
     const waiting = retrySignedOut && hit?.status === 'unauthenticated' && hit.pending;
+    if (retrySignedOut && hit && !hit.pending) hit.freshForLaunch = false;
     return [p.id, waiting ? 'checking' : hit?.status ?? 'unknown'];
   }));
 }

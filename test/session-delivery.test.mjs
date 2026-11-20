@@ -21,8 +21,8 @@ class Runtime extends EventEmitter {
 class Driver extends EventEmitter {
   constructor(opts) { super(); Object.assign(this, opts); this.status = 'idle'; this.pending = new Map(); this.engineSessionId = 'fake'; }
   async start() {}
-  async send(text) {
-    this.emit('event', { type: 'turn.start', turnId: 'native', text });
+  async send(text, { inputId } = {}) {
+    this.emit('event', { type: 'turn.start', turnId: 'native', text, inputId });
     this.status = 'working'; this.emit('event', { type: 'status', status: 'working' });
   }
   async kill() {}
@@ -58,9 +58,9 @@ test('the receipt rule holds through a restart before send, tentative echo, and 
     prepareSend() { entered(); return new Promise(() => {}); },
     send() { assert.fail('the first daemon never reaches the agent'); },
   } : {
-    async send(text) {
+    async send(text, { inputId } = {}) {
       sends++;
-      this.emit('event', { type: 'turn.start', turnId: 'provider-turn', text, tentative: true });
+      this.emit('event', { type: 'turn.start', turnId: 'provider-turn', text, inputId, tentative: true });
       accepted = () => this.emit('event', { type: 'input.receipt', turnId: 'provider-turn' });
       started();
     },
@@ -74,6 +74,8 @@ test('the receipt rule holds through a restart before send, tentative echo, and 
   const ticket = before.history(chat.id).events.find(e => e.messageId === request.messageId);
   assert.equal(ticket.queued, false);
   assert.equal(inbox.status(request.messageId).state, 'checking');
+  before.events.append(chat.id, { type: 'turn.start', turnId: 'native-prompt', text: request.data });
+  before.events.append(chat.id, { type: 'turn.done', turnId: 'native-prompt', status: 'ok' });
   inbox.stop();
   await before.stop();
   const after = new Sessions(new Runtime(), options(false)); t.after(() => after.stop());
@@ -91,6 +93,7 @@ test('the receipt rule holds through a restart before send, tentative echo, and 
 test('a second history loss keeps the latest owner request ahead of old summaries and replies', async () => {
   const { savedChatSummary } = await import('../packages/connect/src/session-text.js');
   const events = [{ seq: 1, type: 'turn.start', turnId: 'last-owner',
+    ownerText: 'Use the test account only.\n\nCurrent user request:\nQuoted heading.',
     text: `The agent lost the earlier conversation. Use these recent excerpts as context. Do not repeat work already done.\n${'Old summary. '.repeat(60)}\n\nCurrent user request:\nUse the test account only.` }];
   for (let i = 0; i < 7; i++) {
     events.push({ seq: events.length + 1, type: 'item.start', id: `reply-${i}`, kind: 'text' });

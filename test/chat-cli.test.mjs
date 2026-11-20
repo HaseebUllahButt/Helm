@@ -19,15 +19,17 @@ const { M, E } = await import('@helm/protocol');
 const { Driver } = await import('../packages/connect/src/drivers/index.js');
 const { Sessions } = await import('../packages/connect/src/sessions.js');
 const { EventLog } = await import('../packages/connect/src/events.js');
+const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
 const { ManagedChat, openChat, runChat } = await import('../packages/connect/src/chat-cli.js');
 const { HubConnection } = await import('../packages/connect/src/hub-client.js');
 
 class Provider extends Driver {
   constructor(options) { super(options); this.engineSessionId ||= randomUUID(); this.answers = []; this.starts = 0; }
   async start() { this.starts++; await delay(1); }
-  async send(text) {
+  async send(text, { inputId, beforeWrite } = {}) {
+    beforeWrite?.();
     this.text = text;
-    this.push('turn.start', { turnId: randomUUID(), text });
+    this.push('turn.start', { turnId: randomUUID(), text, inputId });
     this.push('status', { status: 'working' });
   }
   ask(request) { this.push('status', { status: 'blocked' }); this.push('permission.request', request); }
@@ -47,6 +49,7 @@ function backend() {
     events: new EventLog(join(process.env.HELM_DIR, randomUUID())),
     makeDriver: (engine, options) => { const driver = new Provider({ engine, ...options }); drivers.push(driver); return driver; },
   });
+  const delivery = new InputDelivery(sessions);
   class Connection extends EventEmitter {
     constructor() {
       super(); this.calls = [];
@@ -60,6 +63,7 @@ function backend() {
         case M.SESSION_START: return { session: await sessions.start(p) };
         case M.SESSION_CONNECT: return { session: await sessions.connect(p.id) };
         case M.SESSION_INPUT: return sessions.input(p.id, p.data);
+        case M.SESSION_DELIVER: return delivery.deliver(p);
         case M.SESSION_EVENTS: return sessions.history(p.id, p);
         case M.SESSION_WATCH: return sessions.watch(p.id, p.watchId);
         case M.SESSION_UNWATCH: return sessions.unwatch(p.id, p.watchId);
@@ -93,6 +97,9 @@ for (const engine of ['claude', 'codex']) test(`${engine}: terminal and app answ
   await app.rpc(M.SESSION_WATCH, { id: session.id, watchId: 'phone' });
   await chat.sync();
   await chat.line('First message');
+  const send = terminal.calls.find(call => call.method === M.SESSION_DELIVER);
+  assert.match(send.params.messageId, /^[a-f0-9]{32}$/);
+  assert.equal(sessions.inputDelivery.status(send.params.messageId).delivery.accepted, true);
   const requestId = `native-${engine}-approval`;
   provider.ask({ requestId, kind: 'command', title: 'Run this', detail: 'echo test', options: [{ id: 'allow' }, { id: 'deny' }] });
   assert.match(output, /echo test/);

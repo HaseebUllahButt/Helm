@@ -125,10 +125,17 @@ async function launchSaved(client: Client, chat: StartingChat) {
     // failed start. Leave the original draft in storage until it agrees.
     await client.rpc(envId, 'session.start-replace', { startId, replacementId: chat.id });
     const saved = JSON.parse(localStorage.getItem(key) ?? 'null') as StartingChat | null;
-    const moved = saved?.owner === chat.owner ? [saved?.message, saved?.draft] : [];
-    const next = { ...chat, draft: [...moved, chat.draft].filter(Boolean).join('\n\n'), replacement: undefined };
-    persist(next);
-    Object.assign(chat, next);
+    const stored = JSON.parse(localStorage.getItem(storageKey + chat.id) ?? 'null') as StartingChat | null;
+    const target = stored?.id === chat.id && stored.owner === chat.owner ? stored : null;
+    if (target && !target.replacement) {
+      Object.assign(chat, target);
+    } else {
+      if (!saved) throw new Error('Cannot find the message for this folder change. Open the chat in the other tab.');
+      const moved = saved.owner === chat.owner ? [saved.message, saved.draft] : [];
+      const next = { ...chat, ...target, draft: [...moved, target?.draft ?? chat.draft].filter(Boolean).join('\n\n'), replacement: undefined };
+      persist(next);
+      Object.assign(chat, next);
+    }
     removeSaved(startId);
     forgetChat(startId);
     origins.delete(startId);

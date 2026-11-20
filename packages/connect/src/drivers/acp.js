@@ -108,6 +108,7 @@ export class AcpDriver extends Driver {
   #itemSeq = 0;
   #turnId = null;
   #receivedTurn = null;
+  #promptMadeProgress = false;
   /**
    * The request id of the open turn's session/prompt. A daemon that adopts
    * the process mid-turn did not make that call, so its response - result
@@ -656,17 +657,17 @@ export class AcpDriver extends Driver {
         const adopted = this.#turnId && !(this.#promptId != null && this.#calls.has(this.#promptId)) ? this.#turnId : null;
         // Messages sent into the run die with it, said once each, before
         // the run itself ends below.
-        for (const { text, inputId } of this.#injections) this.push('input.failed', { text, inputId, error: `${this.engine} exited before reading this message.` });
+        for (const { text, inputId } of this.#injections) this.push('input.failed', { text, inputId, error: `${this.engine} stopped before confirming this message.`, deliveryUncertain: true });
         this.#injections.clear();
         const held = this.#turnResult;
         this.#turnResult = null;
-        for (const resolve of this.#calls.values()) resolve({ error: { message: `${this.engine} exited` } });
+        for (const resolve of this.#calls.values()) resolve({ error: { message: `${this.engine} exited`, deliveryUncertain: true } });
         if (held) this.#turnDone(held.turnId, held.res);
         this.#calls.clear();
         for (const requestId of [...this.pending.keys()]) {
           this.push('permission.resolved', { requestId, decision: 'cancelled' });
         }
-        if (adopted) this.#turnDone(adopted, { error: { message: `${this.engine} exited` } });
+        if (adopted) this.#turnDone(adopted, { error: { message: `${this.engine} exited`, deliveryUncertain: true } });
         if (memory) this.push('error', { message: MEMORY_STOP, kind: 'exit' });
         else if (code && code !== 0 && !this.killed) {
           this.push('error', { message: `${this.engine} exited with code ${code}${stderr ? `: ${stderr}` : ''}`, kind: 'exit' });
@@ -771,23 +772,23 @@ export class AcpDriver extends Driver {
 
   // ----------------------------------------------------------------- verbs
 
-  async send(text) {
+  async send(text, { inputId, beforeWrite } = {}) {
     const local = this.spec.localCommand?.(this, text);
-    if (local) return this.#localCommand(text, local);
-    if (!(await this.#ready())) return;
+    if (local) return this.#localCommand(text, local, inputId, beforeWrite);
+    if (!(await this.#ready())) throw Object.assign(new Error('The agent could not start this chat.'), { deliveryNotSent: true });
     // A spec alias rewrites only the wire text - devin's /usage goes out as
     // /session-stats - while the turn keeps the spelling the owner typed,
     // so the bubble and the optimistic echo match what was sent for them.
     const promptText = this.spec.mapPrompt?.(text) ?? text;
-    this.#prompt(text, [{ type: 'text', text: promptText }]);
+    this.#prompt(text, [{ type: 'text', text: promptText }], inputId, beforeWrite);
   }
 
   /**
    * ACP has no word for compaction, so the /compact prompt's own turn is
    * the compaction: it is open until the agent answers that prompt.
    */
-  async compact(hint) {
-    await this.send('/compact' + (hint ? ` ${hint}` : ''));
+  async compact(hint, identity) {
+    await this.send('/compact' + (hint ? ` ${hint}` : ''), identity);
     if (this.#turnId) this.compactionStarted(this.#turnId);
   }
 
@@ -820,12 +821,14 @@ export class AcpDriver extends Driver {
   }
 
   /** Open a turn and send its prompt; the response is the turn's end. */
-  #prompt(text, prompt) {
+  #prompt(text, prompt, inputId, beforeWrite) {
+    beforeWrite?.();
     const turnId = `turn-${randomUUID().slice(0, 8)}`;
     const promptId = this.#nextId();
     this.#turnId = turnId;
     this.#promptId = promptId;
-    this.push('turn.start', { turnId, text, acpPromptId: promptId, tentative: true });
+    this.#promptMadeProgress = false;
+    this.push('turn.start', { turnId, text, inputId, acpPromptId: promptId, tentative: true });
     if (!this.pending.size) this.push('status', { status: 'working' });
     // The response only arrives when the turn ends - which may be a
     // permission answer away - so it cannot be awaited here.
@@ -839,7 +842,7 @@ export class AcpDriver extends Driver {
    */
   #awaitPrompt(turnId, promptId, prompt) {
     this.#call('session/prompt', { sessionId: this.engineSessionId, prompt }, promptId).then(async (res) => {
-      if (res.error && this.spec.retry && this.#turnId === turnId && !this.#interrupting) {
+      if (res.error && this.spec.retry && this.#turnId === turnId && !this.#promptMadeProgress && !this.#interrupting && !res.error.deliveryUncertain) {
         const next = await this.spec.retry(this, res.error).catch(() => null);
         if (next && this.#turnId === turnId && !this.#interrupting && this.#pipe) {
           const again = this.#nextId();
@@ -858,18 +861,19 @@ export class AcpDriver extends Driver {
    * and it never starts or touches the agent process - a session that has
    * not spun up yet can still show its quota.
    */
-  async #localCommand(text, run) {
+  async #localCommand(text, run, inputId, beforeWrite) {
+    beforeWrite?.();
     const turnId = `command-${randomUUID()}`;
     // local: the answer is complete on arrival, so the app renders it inside
     // whatever turn is still streaming rather than pinned after it.
-    this.push('turn.start', { turnId, text, local: true, tentative: true });
+    this.push('turn.start', { turnId, text, inputId, local: true, tentative: true });
     try {
       const body = await run();
       const itemId = `command-result-${randomUUID()}`;
       this.push('item.start', { id: itemId, turnId, kind: 'text' });
       this.push('item.delta', { id: itemId, text: body || 'Done.' });
       this.push('item.done', { id: itemId, status: 'ok' });
-      this.push('input.receipt', { turnId });
+      if (inputId) this.push('input.local-result', { inputId });
       this.push('turn.done', { turnId, status: 'ok' });
     } catch (err) {
       const message = String(err?.message || err);
@@ -893,10 +897,10 @@ export class AcpDriver extends Driver {
    * base64 inline - so nothing has to be written to a file the agent might
    * not be allowed to read. Anything without image bytes is skipped.
    */
-  async sendWithAttachments(text, attachments) {
+  async sendWithAttachments(text, attachments, { inputId, beforeWrite } = {}) {
     const local = this.spec.localCommand?.(this, text);
-    if (local) return this.#localCommand(text, local);
-    if (!(await this.#ready())) return;
+    if (local) return this.#localCommand(text, local, inputId, beforeWrite);
+    if (!(await this.#ready())) throw Object.assign(new Error('The agent could not start this chat.'), { deliveryNotSent: true });
     const prompt = text ? [{ type: 'text', text }] : [];
     // Labelled in order, so "[Image #2]" in the message names this one.
     let n = 0;
@@ -905,8 +909,8 @@ export class AcpDriver extends Driver {
       prompt.push({ type: 'text', text: `[Image #${++n}]` });
       prompt.push({ type: 'image', mimeType: a.mime, data: a.data });
     }
-    if (!prompt.length) return this.send('(empty message)');
-    this.#prompt(text, prompt);
+    if (!prompt.length) return this.send('(empty message)', { inputId, beforeWrite });
+    this.#prompt(text, prompt, inputId, beforeWrite);
   }
 
   /**
@@ -915,7 +919,7 @@ export class AcpDriver extends Driver {
    * answer comes when the run ends, which is when it is known to have been
    * read - or refused. The run is not over until both have answered.
    */
-  async sendDuringTurn(text, attachments = [], { inputId } = {}) {
+  async sendDuringTurn(text, attachments = [], { inputId, beforeWrite } = {}) {
     if (!this.spec.promptWhileBusy || !this.#pipe || !this.#turnId || !this.engineSessionId) {
       throw new Error(`${this.engine} has no active turn to steer`);
     }
@@ -930,12 +934,13 @@ export class AcpDriver extends Driver {
     }
     if (!prompt.length) prompt.push({ type: 'text', text: '(empty message)' });
     const entry = { turnId: this.#turnId, text: text || '(empty message)', inputId };
+    beforeWrite?.();
     this.#injections.add(entry);
     this.#call('session/prompt', { sessionId: this.engineSessionId, prompt }).then((res) => {
       if (!this.#injections.delete(entry)) return;
       const stop = res.result?.stopReason;
       const error = res.error?.message || (stop && stop !== 'end_turn' ? `stopped: ${stop}` : null);
-      this.push(error ? 'input.failed' : 'input.consumed', { text: entry.text, inputId, ...(error ? { error } : {}) });
+      this.push(error ? 'input.failed' : 'input.consumed', { text: entry.text, inputId, ...(error ? { error, deliveryUncertain: res.error?.deliveryUncertain } : {}) });
       const held = this.#turnResult;
       if (held && ![...this.#injections].some((input) => input.turnId === held.turnId)) {
         this.#turnResult = null;
@@ -985,7 +990,8 @@ export class AcpDriver extends Driver {
         ...(typeof data?.['cognition.ai/retryable'] === 'boolean' ? { retryable: data['cognition.ai/retryable'] } : {}),
       };
       this.push('error', { message: res.error.message, kind: 'turn', ...details });
-      this.push('turn.done', { turnId, status: 'error', error: res.error.message, ...details });
+      this.push('turn.done', { turnId, status: 'error', error: res.error.message, ...details,
+        ...(res.error.deliveryUncertain || this.#promptMadeProgress ? { deliveryUncertain: true } : {}) });
       this.push('status', { status: 'idle' });
       return;
     }
@@ -1151,8 +1157,10 @@ export class AcpDriver extends Driver {
       if (u.sessionUpdate === 'config_option_update') this.#takeOptions(u);
       return;
     }
-    if (p.sessionId === this.engineSessionId && ['user_message_chunk', 'agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'plan'].includes(u.sessionUpdate)) {
-      this.#receipt(this.#turnId);
+    // Activity without a prompt number cannot confirm delivery. It does
+    // make another write unsafe if this prompt later fails.
+    if (this.#turnId && ['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'plan'].includes(u.sessionUpdate)) {
+      this.#promptMadeProgress = true;
     }
     switch (u.sessionUpdate) {
       case 'agent_message_chunk': return this.#chunk('text', u.content);

@@ -2091,12 +2091,14 @@ export class Sessions extends EventEmitter {
     // actual turn in flight ends as interrupted and earns a "stopped" line.
     const queued = this.#deliveryState.removeQueue(id);
     for (const item of queued) {
+      this.inputDelivery?.fail(id, item.turnId, Object.assign(new Error('Helm stopped this chat before the agent read the message.'), { code: 'delivery_cancelled' }), true);
       const event = this.events.append(id, { type: 'turn.remove', turnId: item.turnId });
       this.emit('event', { id, event });
     }
     const handed = this.#deliveryState.steered(id);
     this.#deliveryState.restoreSteered(id, []);
     for (const item of handed) {
+      this.inputDelivery?.fail(id, item.turnId, 'Helm stopped this chat before the agent confirmed the message.', false);
       const event = this.events.append(id, { type: 'turn.remove', turnId: item.turnId });
       this.emit('event', { id, event });
     }
@@ -2364,6 +2366,14 @@ export class Sessions extends EventEmitter {
     return this.events.turnState(id, turnId, options);
   }
 
+  async checkInputDelivery(id, inputId, record) {
+    const chat = this.get(id);
+    if (!['codex', 'claude'].includes(chat.engine) || record.providerConversationId && chat.engineSessionId !== record.providerConversationId) return;
+    const driver = await this.#driver(chat);
+    if (record.providerConversationId && driver.engineSessionId !== record.providerConversationId) return;
+    await driver.checkDelivery?.({ inputId, clientId: record.clientId, providerTurnId: record.providerTurnId, text: record.request?.data });
+  }
+
   // Sending messages (session-delivery.js)
   async input(id, text, options) {
     const s = this.#index.get(id);
@@ -2427,6 +2437,9 @@ export class Sessions extends EventEmitter {
       // deliberately untouched; its inventory row can be opened again.
       const d = this.#drivers.get(id);
       this.#drivers.delete(id);
+      for (const item of this.#deliveryState.queue(id) ?? []) {
+        this.inputDelivery?.fail(id, item.turnId, 'Helm closed this chat before sending this message.', true);
+      }
       await d?.kill?.();
       this.#forgetSession(id);
       this.#save();

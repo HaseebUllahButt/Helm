@@ -30,18 +30,14 @@ export const missingClaudeConversation = (error, sessionId) => {
 
 export function savedChatSummary(events, before) {
   const open = new Map(), waiting = new Map(), received = new Set(), owners = [], replies = [];
-  const owner = text => {
-    const request = '\n\nCurrent user request:\n';
-    const start = text.startsWith('The agent lost the earlier conversation. Use these recent excerpts as context.') ? text.lastIndexOf(request) : -1;
-    owners.push(clip(stripBrief(start >= 0 ? text.slice(start + request.length) : text).trim(), 400));
-  };
+  const owner = text => owners.push(clip(stripBrief(text).trim(), 400));
   for (const event of events) {
     if (event.seq > before) break;
     if (event.type === 'turn.start' && !event.wake && !event.local && event.source !== 'agent' && event.text) {
       if (event.queued || String(event.turnId).startsWith('local-')) {
         waiting.set(event.turnId, { text: event.text, reliable: !!event.messageId });
       } else if (!received.has(event.inputId) && !(event.tentative && waiting.get(event.inputId)?.reliable)) {
-        owner(waiting.get(event.inputId)?.text ?? event.text);
+        owner(event.ownerText ?? waiting.get(event.inputId)?.text ?? event.text);
         waiting.delete(event.inputId);
       }
     }
@@ -61,7 +57,7 @@ export function savedChatSummary(events, before) {
     }
     if (event.type === 'item.delta' && open.has(event.id)) {
       const reply = open.get(event.id);
-      reply.text = clip(reply.text + event.text, 400);
+      reply.text = clip((event.replace ? '' : reply.text) + event.text, 400);
     }
     if (event.type === 'item.done') open.delete(event.id);
   }

@@ -725,6 +725,7 @@ export class Daemon {
     this.sessions.on('data', (delta) => this.#emit(E.SESSION_DATA, delta));
     this.sessions.on('exit', (e) => this.#emit(E.SESSION_EXIT, e));
     this.sessions.on('transcript', (ref) => this.#emit(E.SESSION_TRANSCRIPT, ref));
+    this.sessions.on('input-delivery', (payload) => this.#emit(E.SESSION_DELIVERY, payload));
     this.sessions.on('status', ({ session, from, to }) => {
       this.#updates.push({ session: wire(session), transition: { from, to } });
       // The bell rings when the thread settles back to idle, not when it
@@ -2520,7 +2521,7 @@ export class Daemon {
         await this.sessionRecovery;
         if (p.kind === 'input') {
           this.inputDelivery ??= new InputDelivery(this.sessions);
-          return this.inputDelivery.status(p.actionId, caller);
+          return p.check === true ? this.inputDelivery.check(p.actionId, caller) : this.inputDelivery.status(p.actionId, caller);
         }
         if (p.kind === 'native') {
           this.nativeMessageDelivery ??= new NativeMessageDelivery(this.sessions);

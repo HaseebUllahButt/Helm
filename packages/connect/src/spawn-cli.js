@@ -1,5 +1,6 @@
 import { posix } from 'node:path';
 import { M } from '@helm/protocol';
+import { inputDeliveryNote, reliableInput } from '@helm/protocol/reliable-input';
 import { chooseAgent, delegationOutput, parseAgentArgs } from './delegation.js';
 
 export function parseSpawnArgs(args) {
@@ -66,9 +67,10 @@ export async function spawnAgent(args, { rpc, wake, authorize, write = () => {},
     model: options.model, mode: options.mode, effort: options.effort, title: options.title }, 60_000);
   write(`${session.launchNotice ? `${session.launchNotice}\n` : ''}${session.id}  ${session.title}  (${agent.engine} on ${machine}, ${quick ? 'sketch' : cwd})\n`);
   if (!text) return { session };
-  try { await call(M.SESSION_INPUT, { id: session.id, data: text }); }
+  let delivery;
+  try { delivery = await reliableInput(rpc, { id: session.id, data: text }); }
   catch (error) { throw new Error(`${error.message}; session ${session.id} was started. Read it with helm thread ${session.id} before retrying`); }
-  if (!options.wait) { write('prompted.\n'); return { session }; }
+  if (!options.wait) { write(`${inputDeliveryNote(delivery)}\n`); return { session }; }
 
   const deadline = now() + timeout;
   while (now() < deadline) {

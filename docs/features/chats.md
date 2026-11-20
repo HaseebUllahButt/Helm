@@ -27,10 +27,9 @@ Start with a quick chat on the Fake agent (see [README](README.md)).
   a wrapper on `WebSocket.prototype.send`, `RTCDataChannel.prototype.send`
   and `fetch('/api/action')` that holds `session.deliver` and
   `session.action-status`; send; the note shows; release it; the note goes.
-  Only an agent receipt confirms delivery. The machine saves it in the
-  chat log with the message number. A queue entry, send attempt or closed
-  turn leaves delivery unconfirmed. The browser, restart and retry use
-  the saved receipt. Live replies stay visible
+  Only an agent receipt for the message number confirms delivery. The
+  chat's machine saves each state in its [delivery record](message-delivery.md).
+  Reconnect, restart and retry use that record. Live replies stay visible
   while a history read waits. A final failed receipt keeps the full request
   until the owner dismisses its visible failure. It cannot replay as pending.
   Receipt checks must work when browser storage is full. Storage cleanup must

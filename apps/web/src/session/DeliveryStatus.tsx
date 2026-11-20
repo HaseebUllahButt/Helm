@@ -23,7 +23,7 @@ export function DeliveryStatus({ client, env, id, machine }: { client: Client; e
   const [problem, setProblem] = useState('');
   const [now, setNow] = useState(() => Date.now());
   const [slow, setSlow] = useState(false);
-  const retry = useRef(() => {});
+  const retry = useRef((_check?: boolean) => {});
   const [retrying, setRetrying] = useState(false);
   const [lastCheck, setLastCheck] = useState(0);
   const [resending, setResending] = useState<Set<string>>(() => new Set());
@@ -41,12 +41,12 @@ export function DeliveryStatus({ client, env, id, machine }: { client: Client; e
         return false;
       }
     };
-    const resume = () => {
+    const resume = (check = false) => {
       if (running || !refresh()) return;
       running = true;
       setRetrying(true);
       // Keep the original action number. A lost reply must not send twice.
-      Promise.resolve().then(() => client.resumeActions(env, id)).catch(() => {}).finally(() => {
+      Promise.resolve().then(() => client.resumeActions(env, id, check)).catch(() => {}).finally(() => {
         running = false;
         if (mounted) { setRetrying(false); setLastCheck(Date.now()); refresh(); }
       });
@@ -61,14 +61,14 @@ export function DeliveryStatus({ client, env, id, machine }: { client: Client; e
     });
     const visible = () => { if (!document.hidden) resume(); };
     document.addEventListener('visibilitychange', visible);
-    window.addEventListener('online', resume);
+    window.addEventListener('online', visible);
     resume();
     return () => {
       mounted = false;
       retry.current = () => {};
       off();
       document.removeEventListener('visibilitychange', visible);
-      window.removeEventListener('online', resume);
+      window.removeEventListener('online', visible);
     };
   }, [client, env, id]);
 
@@ -105,10 +105,13 @@ export function DeliveryStatus({ client, env, id, machine }: { client: Client; e
       <div>
         <p className="failed-send-text">{action.params.data}</p>
         {action.params.attachments?.length > 0 && <p>{action.params.attachments.length === 1 ? '1 attached file' : `${action.params.attachments.length} attached files`}</p>}
-        <p className="sending-note"><span className="sending-dot" aria-hidden="true" />{note}</p>
+        <p className="sending-note"><span className="sending-dot" aria-hidden="true" />{
+          action.delivery?.reason || (action.delivery?.state === 'sent' ? 'The agent has not confirmed this message.'
+            : action.delivery?.state === 'queued' ? 'Waiting for the agent.' : note)
+        }</p>
         {checked && <p>{checked}</p>}
       </div>
-      <button disabled={retrying} onClick={() => retry.current()}>Check again</button>
+      <button disabled={retrying} onClick={() => retry.current(true)}>Check again</button>
     </div>)}
     {others.length > 0 && <div className="thread-recovery" role="status">
       <span>{others.some(action => action.method === 'session.answer-deliver') ? `Sending your answer to ${name}…` : 'Checking delivery…'}{checked && <small> · {checked}</small>}</span>
@@ -123,7 +126,7 @@ export function DeliveryStatus({ client, env, id, machine }: { client: Client; e
         <p>{errorMessage(action.failure, { machine })}</p>
       </div>
       <span className="failed-send-actions">
-        {action.method === 'session.deliver' && typeof action.params.data === 'string'
+        {action.method === 'session.deliver' && typeof action.params.data === 'string' && action.failure.safeToRetry !== false
           && <button disabled={resending.has(action.actionId)} onClick={() => retryFailed(action)}>{resending.has(action.actionId) ? 'Sending…' : 'Retry'}</button>}
         <button disabled={resending.has(action.actionId)} onClick={() => {
           try { client.dismissFailedAction(action.actionId); }

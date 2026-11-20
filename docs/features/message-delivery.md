@@ -1,0 +1,27 @@
+# Managed chat message delivery
+
+The machine that runs the chat owns each send. It stores the message number,
+content, state and driver turn number in one record. The browser and CLI ask
+that machine for the state. Chat history shows the result without deciding it.
+
+| State | What the machine knows |
+| --- | --- |
+| Queued | The machine saved the message. |
+| Claimed | One driver holds the right to send it. |
+| Sent | The machine recorded the send before it called the agent. |
+| Accepted | The driver confirmed this message number or its assigned turn number. |
+| Done | The agent ended the accepted turn, or Helm finished a local command. |
+| Failed | The machine has a reason the message could not proceed or be confirmed. |
+
+Record the send before writing to the agent. After a restart, release claims
+that never sent. For a sent message, check the agent by number. Show
+**Check again** if the agent cannot confirm it. Keep the original number on
+each check. A machine that returns only a success flag proves no acceptance.
+Send now gives Codex the message once. It can wait for the current step to
+finish before Codex reads it.
+
+Match receipts by message or driver turn number. Identical words can belong to
+different sends. A local command records its result without an agent receipt.
+A folder change can claim a refused start once. Account or
+history recovery keeps the same message number and records the chosen account
+or the new conversation separately from the owner's words.

@@ -448,13 +448,16 @@ test('a native turn that finished while Helm was down closes from the thread, wi
   const s = (await first.list()).find((row) => row.engineSessionId === nativeId);
   first.events.append(s.id, { type: 'turn.start', turnId: 'finished-while-away', text: 'Terminal work' });
   await first.stop();
-  extraTurns = [{ id: 'finished-while-away', status: 'completed', items: [] }];
+  extraTurns = [{ id: 'finished-while-away', status: 'completed', items: [
+    { id: 'saved-answer', type: 'agentMessage', text: 'Full reply from Codex.' },
+  ] }];
   const second = createSessions();
   t.after(() => second.stop());
   t.after(() => second.kill(s.id));
   await second.resume();
   const done = second.history(s.id).events.filter((e) => e.type === 'turn.done' && e.turnId === 'finished-while-away');
   assert.deepEqual(done.map((e) => [e.status, e.error]), [['ok', undefined]]);
+  assert.ok(second.history(s.id).events.some(e => e.type === 'item.delta' && e.text === 'Full reply from Codex.'));
   assert.equal(second.get(s.id).status, 'idle');
   assert.equal(second.get(s.id).recovery, undefined);
 });

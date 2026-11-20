@@ -16,8 +16,23 @@ function setup(t) {
   const rows=new Map(['parent','one','two','other'].map(id=>[id,{id,title:id,driver:'claude',engine:'claude',model:'opus',status:'idle',
     ...(id==='one'||id==='two'?{delegation:{parentId:'parent'}}:{})}]));
   const sessions={ get:id=>{if(!rows.has(id))throw Error('No such chat');return rows.get(id);},list:async()=>[...rows.values()],
-    turnState:(_id,turnId)=>queued.has(turnId)?'done':null, input:async(id,text,options)=>{sent.push({id,text,options});queued.set(options.turnId,{id,text});return {ok:true};},
-    dequeue:(id,turnId)=>({ok:true,found:queued.get(turnId)?.id===id && queued.delete(turnId)}) };
+    turnState: (_id, turnId) => queued.has(turnId) ? 'open' : null,
+    async input(id, text, options) {
+      const ticket = options.turnId;
+      sent.push({ id, text, options }); queued.set(ticket, { id, text });
+      if (!sessions.waiting) {
+        sessions.inputDelivery.claim(id, ticket);
+        sessions.inputDelivery.sent(id, ticket);
+        sessions.inputDelivery.accept(id, ticket, undefined, { complete: true });
+      }
+      return { ok: true };
+    },
+    dequeue(id, turnId) {
+      const found = queued.get(turnId)?.id === id && queued.delete(turnId);
+      if (found) sessions.inputDelivery.accept(id, turnId, undefined, { inbox: true });
+      return { ok: true, found };
+    },
+  };
   const delivery=new InputDelivery(sessions,{dir:join(dir,'delivery')});
   const make=()=>new AgentMessages({sessions,delivery,self:'local',dir:join(dir,'messages'),rpc:()=>assert.fail('unexpected remote'),emit:p=>updates.push(p)});
   return {service:make(),make,dir,rows,sent,updates,sessions,delivery,queued};
@@ -136,18 +151,19 @@ test('collecting a helper result returns every unread reply and removes its queu
   assert.equal(f.queued.size,1,'stale result collectors cannot clear new work');
 });
 
-test('identical replies with new IDs deliver once, while changed answers and different questions survive',async t=>{
+test('identical replies use their own receipts, and retry with the same number sends once',async t=>{
   const f=setup(t);
   await f.service.send({id:'parent',to:{env:'local',id:'one'},text:'Status?',messageId:mid(1)});
   const reply={id:'one',replyTo:mid(1),text:'All checks passed.'};
-  const results=await Promise.all([2,3,4,5,6].map(n=>f.service.send({...reply,messageId:mid(n)})));
-  assert.equal(f.sent.length,2,'one question and one reply');
-  assert.equal(new Set(results.map(r=>r.message.id)).size,1);
-  assert.equal((await f.make().send({...reply,messageId:mid(7)})).duplicate,true);
+  const results=await Promise.all([2,2,3].map(n=>f.service.send({...reply,messageId:mid(n)})));
+  assert.equal(f.sent.length,3,'one question and two distinct replies');
+  assert.deepEqual(results.map(r=>r.message.id),[mid(2),mid(2),mid(3)]);
+  assert.ok(results.every(r=>r.message.accepted));
+  assert.equal((await f.make().send({...reply,messageId:mid(2)})).message.id,mid(2));
   await f.service.send({...reply,text:'One check now fails.',messageId:mid(8)});
   await f.service.send({id:'parent',to:{env:'local',id:'one'},text:'Status?',messageId:mid(9)});
   await f.service.send({...reply,replyTo:mid(9),messageId:mid(10)});
-  assert.equal(f.sent.length,5);
+  assert.equal(f.sent.length,6);
 });
 
 test('CLI inbox reads acknowledge only its own chat, with the native caller identity',async()=>{
@@ -160,7 +176,7 @@ test('CLI inbox reads acknowledge only its own chat, with the native caller iden
   assert.deepEqual(calls[1].p,{id:'other'});
 });
 
-test('a reply retried with a fresh ID after a lost remote acknowledgement reuses the original delivery',async t=>{
+test('a reply retried with its number after a lost remote receipt sends once',async t=>{
  const f=setup(t),g=setup(t);let loseReply=true;
  const local=new AgentMessages({sessions:f.sessions,delivery:f.delivery,self:'local',dir:join(f.dir,'local'),rpc:async(_env,method,p)=>method==='session.agent-address'?{address:remote.address(p.id)}:remote.receive(p.message,'local')});
  const remote=new AgentMessages({sessions:g.sessions,delivery:g.delivery,self:'remote',dir:join(g.dir,'remote'),rpc:async(_env,method,p)=>{
@@ -171,25 +187,23 @@ test('a reply retried with a fresh ID after a lost remote acknowledgement reuses
  await local.send({id:'one',to:{env:'remote',id:'two'},text:'Status?',messageId:mid(1)});
  const reply={id:'two',replyTo:mid(1),text:'All passed.'};
  await assert.rejects(remote.send({...reply,messageId:mid(2)}),/unconfirmed/);
- await remote.send({...reply,messageId:mid(3)});
+ await remote.send({...reply,messageId:mid(2)});
  assert.equal(f.sent.length,1);
  assert.equal((await remote.list('two')).messages.find(m=>m.replyTo)?.id,mid(2));
 });
 
-test('a deduplicated CLI reply prints the original usable reply ID',async()=>{
+test('a legacy reply to another message number supplies no receipt',async()=>{
  const lines=[];
  await runMessageCommand('reply',[mid(1),'--message-id',mid(9),'--','Same answer'],{
   self:'local',senderId:'one',callerThreadId:undefined,write:s=>lines.push(s),
   rpc:async()=>({duplicate:true,message:{id:mid(2),to:{title:'Parent'}}})
  });
- assert.match(lines[0],new RegExp(`Message ${mid(2)} already delivered`));
- assert.ok(!lines[0].includes(mid(9)));
+ assert.match(lines[0],new RegExp(`Message ${mid(9)} has no receipt from the agent`));
 });
 
 test('a queued agent message stays waiting in the CLI until the agent receives it', async t => {
   const f = setup(t), lines = [];
-  let received = false;
-  f.sessions.turnState = (_id, turnId) => f.queued.has(turnId) ? received ? 'done' : 'queued' : null;
+  f.sessions.waiting = true;
   const deps = {
     self: 'local', senderId: 'one', callerThreadId: undefined, write: line => lines.push(line),
     findSession: async id => ({ env: 'local', session: { id } }),
@@ -200,8 +214,28 @@ test('a queued agent message stays waiting in the CLI until the agent receives i
   await send();
   assert.ok(lines.every(line => line.includes('is waiting for the agent')));
   assert.equal(f.sent.length, 1);
-  received = true;
+  const ticket = f.sent[0].options.turnId;
+  f.delivery.claim('two', ticket);
+  f.delivery.sent('two', ticket);
+  f.delivery.accept('two', ticket, undefined, { complete: true });
   await send();
   assert.match(lines.at(-1), /delivered to two/);
+  assert.equal(f.sent.length, 1);
+});
+
+test('a helper message refused after queueing shows the refusal and stays failed', async t => {
+  const f = setup(t);
+  f.sessions.waiting = true;
+  const request = { id: 'one', to: { env: 'local', id: 'two' }, text: 'Check this', messageId: mid(20) };
+  assert.equal((await f.service.send(request)).queued, true);
+  const ticket = f.sent[0].options.turnId;
+  f.delivery.claim('two', ticket);
+  f.delivery.sent('two', ticket);
+  f.delivery.bind('two', ticket, 'provider-turn');
+  f.delivery.finish('two', 'provider-turn', 'OpenCode refused the prompt.');
+  await assert.rejects(f.service.send(request), /OpenCode refused the prompt/);
+  const [message] = (await f.service.list('parent')).messages;
+  assert.equal(message.status, 'failed');
+  assert.equal(message.error, 'OpenCode refused the prompt.');
   assert.equal(f.sent.length, 1);
 });

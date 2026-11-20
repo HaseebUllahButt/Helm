@@ -209,28 +209,24 @@ test('retry keeps a replacement file and its caption in the draft', async t => {
   assert.deepEqual(await p.evaluate(() => window.sends[1].attachments), await p.evaluate(() => window.sends[0].attachments));
 });
 
-for (const when of ['before', 'after']) test(`a matching delivery ${when} a lost reply confirms that send only`, async t => {
+test('even a matching history receipt cannot clear a failed send', async t => {
   const p = await browser.newPage(); t.after(() => p.close());
   await p.route('http://helm.test/**', r => r.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
   await p.goto('http://helm.test/'); await p.addScriptTag({ content: script });
-  const box = p.locator('textarea');
-  await box.fill('continue');
+  await p.locator('textarea').fill('continue');
   await p.getByRole('button', { name: 'send', exact: true }).click();
   await p.waitForFunction(() => window.sends.length === 1);
-  const confirm = async () => {
-    await p.evaluate(() => window.emitTurn({ text: 'continue', messageId: window.deliveryIds[0] }, true));
-    await p.locator('.queued-row').waitFor();
-  };
-  if (when === 'before') await confirm();
   await p.evaluate(() => window.answers[0].reject(Object.assign(new Error('reply lost'), { code: 'timeout' })));
-  if (when === 'after') { await p.locator('.failed-send').waitFor(); await confirm(); }
-  await p.locator('.failed-send').waitFor({ state: 'detached' });
-  await p.waitForFunction(() => document.querySelector('textarea').value === '');
-  await box.fill('continue');
-  await p.getByRole('button', { name: 'send', exact: true }).click();
+  const card = p.locator('.failed-send');
+  await card.waitFor();
+  await p.evaluate(() => window.emitTurn({ text: 'continue', messageId: window.deliveryIds[0] }, true));
+  await p.locator('.queued-row').waitFor();
+  assert.equal(await card.count(), 1);
+  await card.getByRole('button', { name: 'Retry send' }).click();
   await p.waitForFunction(() => window.sends.length === 2);
-  assert.notEqual(...await p.evaluate(() => window.deliveryIds), 'an intentional repeat gets a new identity');
+  assert.equal(new Set(await p.evaluate(() => window.deliveryIds)).size, 1);
   await p.evaluate(() => window.answers[1].resolve({ ok: true }));
+  await card.waitFor({ state: 'detached' });
 });
 
 for (const identified of [true, false]) test(`another device's matching words cannot confirm a failed send (identified: ${identified})`, async t => {
@@ -253,7 +249,7 @@ for (const identified of [true, false]) test(`another device's matching words ca
   await card.waitFor({ state: 'detached' });
 });
 
-test('a late attached-message confirmation keeps newer writing and removes the sent image draft', async t => {
+test('a matching history entry leaves the failed message and its image draft available', async t => {
   const p = await browser.newPage(); t.after(() => p.close());
   await p.route('http://helm.test/**', r => r.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
   await p.goto('http://helm.test/'); await p.addScriptTag({ content: script });
@@ -271,8 +267,8 @@ test('a late attached-message confirmation keeps newer writing and removes the s
   await p.evaluate(() => window.answers[0].reject(Object.assign(new Error('reply lost'), { code: 'timeout' })));
   await p.locator('.failed-send').waitFor(); await box.fill('keep this newer draft [Image #1]');
   await p.evaluate(() => window.emitTurn({ text: window.sends[0].data, messageId: window.deliveryIds[0], attachments: window.sends[0].attachments }, true));
-  await p.locator('.queued-row').waitFor(); await p.locator('.failed-send').waitFor({ state: 'detached' });
-  await p.locator('.slab .attach-preview').waitFor({ state: 'detached' });
+  await p.locator('.queued-row').waitFor();
+  assert.equal(await p.locator('.failed-send').count(), 1);
   assert.equal(await box.inputValue(), 'keep this newer draft [Image #1]');
 });
 

@@ -1,6 +1,8 @@
 import { MEMORY_STOP } from '../cgroup-scope.js';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { createReadStream } from 'node:fs';
+import { createInterface } from 'node:readline';
 import { Driver, checkVersion, assertFolder, waitForExit } from './index.js';
 import { MADE_WAY_NOTE } from '@helm/protocol/brief';
 import { modeFor } from '../modes.js';
@@ -473,16 +475,29 @@ export class ClaudeDriver extends Driver {
 
   // ----------------------------------------------------------------- verbs
 
-  async send(text) {
+  async send(text, identity) {
     await this.start();
-    this.#lastSent = text;
-    this.#write({
-      type: 'user', session_id: '', parent_tool_use_id: null, uuid: randomUUID(),
-      message: { role: 'user', content: [{ type: 'text', text }] },
-    });
+    this.#sendUser(text, [{ type: 'text', text }], identity);
     // A message sent while a prompt is open is queued behind it; the agent
     // is still waiting on the person until that prompt is answered.
     if (!this.pending.size) this.push('status', { status: 'working' });
+  }
+
+  async checkDelivery({ inputId, clientId }) {
+    if (!this.transcript || !clientId) return;
+    const file = createReadStream(this.transcript, { encoding: 'utf8' });
+    const lines = createInterface({ input: file, crlfDelay: Infinity });
+    try {
+      for await (const line of lines) {
+        if (!line.includes(clientId)) continue;
+        let event;
+        try { event = JSON.parse(line); } catch { continue; }
+        if (event.type === 'user' && event.uuid === clientId) {
+          this.push('input.consumed', { inputId });
+          return;
+        }
+      }
+    } finally { lines.close(); file.destroy(); }
   }
 
   /**
@@ -492,7 +507,7 @@ export class ClaudeDriver extends Driver {
    *
    * `now`: the owner wants it read at once (`steersNow`).
    */
-  async steer(text, attachments = [], { inputId, clientId, now = false } = {}) {
+  async steer(text, attachments = [], { inputId, clientId, beforeWrite, now = false } = {}) {
     if (!this.#pipe || !this.#inTurn) throw new Error('claude has no active turn to steer');
     // Where Claude cannot move the running command to the background, Send
     // now stops the step (owner, 2026-11-20: "interrupt chat and then send
@@ -512,6 +527,7 @@ export class ClaudeDriver extends Driver {
     // The replay names this uuid, which is how its read is matched to the
     // right waiting message even when two say the same thing.
     const uuid = clientId ?? randomUUID();
+    beforeWrite?.();
     this.#inputs.set(uuid, { text: resultText(content), inputId });
     try {
       this.#write({
@@ -560,7 +576,7 @@ export class ClaudeDriver extends Driver {
    * image (or has no bytes) is skipped rather than sent as a placeholder
    * the model would try to read as words.
    */
-  async sendWithAttachments(text, attachments) {
+  async sendWithAttachments(text, attachments, identity) {
     await this.start();
     const content = [];
     if (text) content.push({ type: 'text', text });
@@ -571,13 +587,22 @@ export class ClaudeDriver extends Driver {
       content.push({ type: 'text', text: `[Image #${++n}]` });
       content.push({ type: 'image', source: { type: 'base64', media_type: a.mime, data: a.data } });
     }
-    if (!content.length) return this.send('(empty message)');
-    this.#lastSent = text ?? '';
-    this.#write({
-      type: 'user', session_id: '', parent_tool_use_id: null, uuid: randomUUID(),
-      message: { role: 'user', content },
-    });
+    if (!content.length) return this.send('(empty message)', identity);
+    this.#sendUser(text ?? '', content, identity);
     if (!this.pending.size) this.push('status', { status: 'working' });
+  }
+
+  #sendUser(text, content, { inputId, clientId = randomUUID(), beforeWrite } = {}) {
+    this.#lastSent = text;
+    if (inputId) this.#inputs.set(clientId, { text, inputId });
+    try {
+      beforeWrite?.();
+      this.#write({ type: 'user', session_id: '', parent_tool_use_id: null, uuid: clientId,
+        message: { role: 'user', content } });
+    } catch (error) {
+      this.#inputs.delete(clientId);
+      throw error;
+    }
   }
 
   /**
@@ -912,8 +937,7 @@ export class ClaudeDriver extends Driver {
       // under a uuid helm never wrote is not one of its waiting messages.
       if (this.#inTurn) {
         if (input) this.push('input.consumed', input);
-        else if (!m.uuid) this.push('input.consumed', { text });
-        else this.push('input.observed', { clientId: m.uuid });
+        else if (m.uuid) this.push('input.observed', { clientId: m.uuid });
         return;
       }
       // The CLI accepted our message; this uuid is the turn. A steer that
@@ -921,7 +945,7 @@ export class ClaudeDriver extends Driver {
       this.#turnId = m.uuid;
       this.#inTurn = true;
       this.#lastSent = '';
-      this.push('turn.start', { turnId: m.uuid, text, ...(input?.inputId ? { inputId: input.inputId } : {}) });
+      this.push('turn.start', { turnId: m.uuid, text, clientId: m.uuid, ...(input?.inputId ? { inputId: input.inputId } : {}) });
       this.#flushCommandOutput();
       return;
     }

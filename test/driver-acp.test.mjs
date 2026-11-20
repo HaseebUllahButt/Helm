@@ -619,8 +619,12 @@ test('opencode: a paid model, or no free model left, still fails with the provid
   assert.equal(done.status, 'error');
   assert.match(done.error, /Free usage limit reached/);
   const paid = freeAgent(t, 'opencode/paid', 'opencode/paid');
-  await paid.driver.send('Do the task');
+  let writes = 0;
+  await paid.driver.send('Do the task', { inputId: 'numbered-message', beforeWrite: () => writes++ });
   const failed = await paid.log.until((e) => e.type === 'turn.done');
   assert.equal(failed.status, 'error');
+  assert.equal(paid.log.of('turn.start').at(-1).inputId, 'numbered-message');
+  assert.equal(paid.log.of('input.receipt').length, 0);
+  assert.equal(writes, 1);
   assert.equal(paid.sent().filter((l) => l.method === 'session/prompt').length, 1, 'a paid model never moves');
 });

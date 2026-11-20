@@ -127,6 +127,7 @@ export class Driver extends EventEmitter {
   // No default sendWithAttachments on purpose: sessions checks for its
   // presence to decide whether the driver can carry image bytes, and a
   // default that quietly dropped them made every attachment vanish.
+  get recordsInputAtWrite() { return true; }
   async start() { throw new Error('not implemented'); }
   async send(_text) { throw new Error('not implemented'); }
   /** True for client-side reads that do not start or alter an agent turn. */
@@ -135,7 +136,7 @@ export class Driver extends EventEmitter {
   async availableCommands() { return []; }
   // Summarise the conversation so far into a fresh context window. The
   // default speaks the /compact both CLIs understand as user text.
-  async compact(hint) { return this.send('/compact' + (hint ? ` ${hint}` : '')); }
+  async compact(hint, identity) { return this.send('/compact' + (hint ? ` ${hint}` : ''), identity); }
   async answer(_requestId, _decision) { throw new Error('not implemented'); }
   /**
    * Stop the reply in flight. `background`: the owner pressed Stop, so the
