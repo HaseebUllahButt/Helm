@@ -486,10 +486,25 @@ export class SessionResume {
       // The active turn died with the old daemon. Unsent queued tickets are
       // different: `#restoreOpenTurns` puts them back into the outbox rather
       // than closing them as though the agent had already seen them.
-      // The process host's record says when and how it ended (agent-stops.js).
-      const stop = procId ? lastStop(procId) : null;
-      const recent = stop && Date.now() - stop.at < 7 * 24 * 3600_000 ? ` ${describeStop(stop)}` : '';
-      this.#core.delegation.processGone(s, { reason: `Helm cannot find the helper process after restart.${recent}` });
+      if (s.delegation && ['working', 'blocked', 'starting'].includes(s.delegation.status)) {
+        const task = seen.turns.findLast(e => e.type === 'turn.start' && !e.local && !e.wake
+          && e.queued !== true && !String(e.turnId).startsWith('local-'));
+        const done = task && seen.turns.findLast(e => e.type === 'turn.done' && e.turnId === task.turnId && e.seq > task.seq);
+        if (done && !seen.pending.length && !activeTurnFromEvents(seen.turns)) {
+          // The final event reached disk before the updated helper record.
+          // Keep that result and let the normal parent receipt deliver it.
+          const status = done.status === 'ok' ? 'done' : done.status;
+          Object.assign(s.delegation, { status, settledStatus: status, finishedAt: done.at });
+          if (status !== 'done' && done.error) {
+            s.delegation.summary = done.error.slice(-500);
+            s.recovery ??= { kind: status, message: done.error, at: done.at, turnId: done.turnId };
+          }
+        } else {
+          const stop = procId ? lastStop(procId) : null;
+          const recent = stop && Date.now() - stop.at < 7 * 24 * 3600_000 ? ` ${describeStop(stop)}` : '';
+          this.#core.delegation.processGone(s, { reason: `Helm cannot find the helper process after restart.${recent}` });
+        }
+      }
       this.#restoreOpenTurns(s, s.delegation ? this.#sessions.events.glance(s.id).turns : seen.turns, false);
       // The process a failed reconnect was about is gone; so is the mark.
       // Anything it was doing is settled just above, as "restart" if need be.

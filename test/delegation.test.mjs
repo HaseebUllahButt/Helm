@@ -1715,7 +1715,7 @@ test('an exited helper fails once, keeps its history, and tells its parent', { t
   assert.equal(sessions.history(parent.id).events.filter(e => e.type === 'turn.start' && String(e.turnId).startsWith('local-result-')).length, 1);
 });
 
-test('restart fails a helper marked working even without an open turn', async t => {
+test('restart keeps a finished helper result when its saved status still says working', async t => {
   const { sessions } = setup(t);
   const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'codex-main' });
   const { session: child } = await sessions.delegate({ id: parent.id, profileId: 'claude-main', task: 'Review' });
@@ -1724,9 +1724,9 @@ test('restart fails a helper marked working even without an open turn', async t 
   const restarted = new Sessions(new EventEmitter(), { makeDriver: () => new FakeDriver({}) });
   t.after(() => restarted.stop());
   await restarted.resume();
-  assert.equal(restarted.delegationResult(child.id).status, 'error');
-  assert.match(restarted.get(child.id).recovery.message, /cannot find.*after restart/);
-  assert.equal(restarted.get(child.id).delegation.status, 'error');
+  assert.equal(restarted.delegationResult(child.id).status, 'done');
+  assert.equal(restarted.get(child.id).recovery, undefined);
+  assert.equal(restarted.get(child.id).delegation.status, 'done');
 });
 
 
