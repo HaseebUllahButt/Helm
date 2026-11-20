@@ -16,9 +16,22 @@ export async function reliableInput(rpc, params, { messageId = newMessageId(), t
   // Freeze the request once: editing a draft during reconnect cannot change
   // what this delivery ID means, including its images and context threads.
   const request = JSON.parse(JSON.stringify({ ...params, messageId }));
+  let checking = false;
   for (let delay = 250; ; delay = Math.min(delay * 2, 2000)) {
+    const budget = () => Math.max(1, Math.min(10_000, deadline - Date.now()));
+    if (checking) {
+      let receipt;
+      try { receipt = await rpc('session.action-status', { kind: 'input', actionId: messageId }, budget()); }
+      catch { /* Older daemons can still check the same delivery number. */ }
+      if (receipt?.state === 'done') {
+        if (receipt.error) throw Object.assign(new Error(receipt.error.message), { code: receipt.error.code });
+        return receipt.result;
+      }
+      // The same message number is safe if the server cannot read a receipt yet.
+      // A daemon that was restarting may also need this call to resume its record.
+    }
     try {
-      return await rpc('session.deliver', request, Math.max(1, Math.min(10_000, deadline - Date.now())));
+      return await rpc('session.deliver', request, budget());
     } catch (error) {
       if (['unknown_method', 'delivery_unsupported'].includes(error?.code)
           || /^unknown method: session\.deliver$/.test(error?.message ?? '')) {
@@ -31,6 +44,7 @@ export async function reliableInput(rpc, params, { messageId = newMessageId(), t
         throw error;
       }
       onRetry(messageId);
+      checking = true;
       await sleep(delay);
     }
   }

@@ -14,9 +14,11 @@ mkdirSync(process.env.HELM_DIR, { recursive: true });
 writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({ version: 1, profiles: [{ id: 'fake', engine: 'claude', cmd: 'claude', env: { CLAUDE_CONFIG_DIR: process.env.HELM_DIR } }] }));
 class Provider extends Driver {
   sent = [];
+  images = [];
   constructor(options) { super(options); this.engineSessionId ||= randomUUID(); }
   async start() {}
   async send(text) { if (this.refuse) { const error = this.refuse; this.refuse = null; throw error; } this.sent.push(text); this.turn = randomUUID(); this.push('turn.start', { turnId: this.turn, text }); this.push('status', { status: 'working' }); }
+  async sendWithAttachments(text, images) { await this.send(text); this.images.push(images); }
   fail(resetAt) { this.push('turn.done', { turnId: this.turn, status: 'error', error: 'usage limit reached', resetAt }); this.push('status', { status: 'idle' }); }
   async interrupt() {}
   async kill() {}
@@ -83,7 +85,13 @@ test('a queued send refused before launch waits for the folder and keeps its pla
   const f = backend(); t.after(() => f.sessions.stop());
   const s = await f.sessions.start({ cwd: process.env.HELM_DIR, profileId: 'fake' });
   await f.sessions.input(s.id, 'First request');
-  await f.sessions.input(s.id, 'Wait for its folder', { delivery: 'queue' });
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==';
+  const original = { filename: 'original.png', mime: 'image/png', data: png };
+  const replacement = { ...original, filename: 'replacement.png' };
+  await f.sessions.input(s.id, 'Wait for its folder', { delivery: 'queue', attachments: [original] });
+  const ticket = f.sessions.events.tail(s.id, 0).find(e => e.type === 'turn.start' && e.text === 'Wait for its folder');
+  f.sessions.editQueued(s.id, ticket.turnId, 'Edit the picture', [replacement]);
+  f.sessions.editQueued(s.id, ticket.turnId, 'Use the current picture');
   await f.sessions.input(s.id, 'Last request', { delivery: 'queue' });
   f.drivers[0].refuse = Object.assign(new Error('the folder /tmp/project does not exist on this machine'),
     { code: 'chat_folder_missing', deliveryNotSent: true });
@@ -94,11 +102,22 @@ test('a queued send refused before launch waits for the folder and keeps its pla
   assert.deepEqual(f.drivers[0].sent, ['First request']);
   await f.sessions.recover(s.id);
   await until(() => f.drivers[0].sent.length === 2);
-  assert.deepEqual(f.drivers[0].sent, ['First request', 'Wait for its folder']);
+  assert.deepEqual(f.drivers[0].sent, ['First request', 'Use the current picture']);
+  assert.deepEqual(f.drivers[0].images, [[replacement]]);
   f.drivers[0].push('turn.done', { turnId: f.drivers[0].turn, status: 'ok' });
   f.drivers[0].push('status', { status: 'idle' });
   await until(() => f.drivers[0].sent.length === 3);
   assert.equal(f.drivers[0].sent[2], 'Last request');
+});
+
+test('a stale Check connection does not send a continuation or clear a new warning', async t => {
+  const f = backend(); t.after(() => f.sessions.stop());
+  const s = await f.sessions.start({ cwd: process.env.HELM_DIR, profileId: 'fake' });
+  assert.deepEqual(await f.sessions.recover(s.id, { recoveryAt: 1, reconnect: true }), { skipped: true });
+  assert.deepEqual(f.drivers[0].sent, []);
+  s.recovery = { kind: 'error', message: 'Provider failed', at: 2 };
+  assert.deepEqual(await f.sessions.recover(s.id, { recoveryAt: 1, reconnect: true }), { skipped: true });
+  assert.equal(s.recovery.at, 2);
 });
 
 test('continuing after an unconfirmed send does not send a new prompt', async t => {

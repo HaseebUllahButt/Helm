@@ -9,7 +9,7 @@ import { modelPrefs, startPrefs, subagentPrefs } from './settings.js';
 import { codexHelperFork, delegationMode, delegationOutput, isWakeTurn, resultNotice, turnOf } from './delegation.js';
 import { nativeCodexSocket } from './drivers/codex.js';
 import { makeHelperWorktree } from './chat-worktree.js';
-import { authStatuses } from './auth.js';
+import { checkChatFolder } from './session-launch.js';
 import { wire } from './session-wire.js';
 import { clip } from './session-text.js';
 import { acceptAttachments } from './session-attachments.js';
@@ -216,6 +216,7 @@ export class SessionDelegation {
     // parent's checkout); otherwise the child works where its parent does.
     let folder = cwd ?? parent?.cwd ?? (remoteParent ? remoteHelperFolder(remoteParent) : undefined);
     if (typeof folder !== 'string' || !folder.trim()) throw new Error('delegation needs a working folder');
+    checkChatFolder(folder);
     // No depth cap (the owner's rule: no hidden limits on agents). Depth is
     // still counted for display, and a chain that leads back to itself - a
     // damaged index, never a real request - stops the walk.
@@ -227,19 +228,22 @@ export class SessionDelegation {
       ancestor = this.#core.index.get(ancestor.delegation.parentId);
     }
     const profiles = await getProfiles();
-    const profile = profiles.find((p) => p.id === profileId && !p.disabled);
+    const prepared = await this.#sessions.prepareLaunch(profileId, model, { pinned: !!keyPermit });
+    const { profile } = prepared;
+    profileId = profile.id;
     if (!profile || !ENGINES[profile.engine]?.driver) throw new Error('choose a CLI account with a headless driver');
     if (['plan', 'readonly', 'read'].includes(parentMode) && (profile.args ?? []).some((arg) => /^--(?:dangerously-skip-permissions|dangerously-bypass-approvals-and-sandbox|yolo)(?:=|$)/.test(arg))) {
       throw new Error('that CLI profile bypasses permissions; choose a profile without bypass flags');
     }
-    const auth = (await authStatuses([profile])).get(profile.id);
-    if (auth === 'unauthenticated') throw new Error(`${profile.id} is signed out; log in through its CLI first`);
     // Keep the parent's model on the same engine so eligible forks can
     // reuse its cache. Explicit and saved helper choices still win.
     // Another engine uses its own account default.
     const defaults = subagentPrefs(profile);
-    model ||= defaults.model || (profile.source !== 'local-model' && parentEngine === profile.engine
+    const explicitModel = model;
+    model = (explicitModel ? prepared.model : null) || defaults.model || (profile.source !== 'local-model' && parentEngine === profile.engine
       ? (parent ? parent.engineModel || parent.model : remoteParent.model) : null) || undefined;
+    const selection = !explicitModel && model ? await this.#sessions.prepareLaunchModel(profile, model) : null;
+    if (selection) model = selection.model;
     effort ||= defaults.effort;
     const selectedMode = delegationMode(profile.engine, parentMode, mode, defaults.mode || startPrefs(profile)?.mode, parentEngine);
     // `--worktree`: the child gets its own checkout of the same repository
@@ -260,6 +264,7 @@ export class SessionDelegation {
       ...(checkout ? { worktree: { path: checkout.path, branch: checkout.branch, base: checkout.base, repo: checkout.repo } } : {}),
       ...(hidden && !parent ? { hidden: true } : {}) };
     const child = await this.#sessions.start({ cwd: folder, profileId, model, effort, mode: selectedMode,
+      launchNotice: [prepared.notice, selection?.notice].filter(Boolean).join(' '),
       title: clip(task.trim().split('\n')[0], 80), delegation, helperWorktree: checkout, keyPermit, keySource });
     if (parent && (parent.stopGeneration ?? 0) !== parentGeneration) {
       await this.#sessions.kill(child.id);

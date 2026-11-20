@@ -1,4 +1,5 @@
 /** Small text checks the session parts share. */
+import { stripBrief } from '@helm/protocol/brief';
 
 /** A title cut to fit, with the cut said out loud. */
 export const clip = (text, max) => (text.length > max ? text.slice(0, max - 1) + '…' : text);
@@ -26,3 +27,25 @@ export const missingClaudeConversation = (error, sessionId) => {
   const missing = /No conversation found with session ID:\s*(\S+)/i.exec(error);
   return missing?.[1] === sessionId;
 };
+
+export function savedChatSummary(events, before) {
+  const open = new Map(), messages = [];
+  for (const event of events) {
+    if (event.seq > before) break;
+    if (event.type === 'turn.start' && !event.wake && !event.local && !event.queued && event.source !== 'agent'
+      && !String(event.turnId).startsWith('local-') && event.text) {
+      messages.push({ who: 'Owner', text: clip(stripBrief(event.text).trim(), 400) });
+    }
+    if (event.type === 'item.start' && event.kind === 'text' && !event.parentId) {
+      const reply = { who: 'Agent', text: '' };
+      open.set(event.id, reply);
+      messages.push(reply);
+    }
+    if (event.type === 'item.delta' && open.has(event.id)) {
+      const reply = open.get(event.id);
+      reply.text = clip(reply.text + event.text, 400);
+    }
+    if (event.type === 'item.done') open.delete(event.id);
+  }
+  return messages.filter(entry => entry.text).slice(-6).map(entry => `${entry.who}: ${entry.text}`).join('\n');
+}

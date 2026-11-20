@@ -139,11 +139,27 @@ test('the sender retries the same immutable message across disconnects', async (
   const result = await reliableInput(async (method, request) => {
     calls.push({ method, request: structuredClone(request) });
     if (calls.length === 1) { params.data = 'edited'; params.attachments[0].data = 'different'; throw new Error('disconnected'); }
+    if (method === 'session.action-status') return { state: 'missing' };
     return { ok: true };
   }, params, { messageId: 'b'.repeat(32), sleep: async () => {} });
   assert.deepEqual(result, { ok: true });
-  assert.deepEqual(calls[0], calls[1]);
-  assert.equal(calls[1].request.data, 'original');
+  assert.equal(calls[1].method, 'session.action-status');
+  assert.deepEqual(calls[0], calls[2]);
+  assert.equal(calls[2].request.data, 'original');
+});
+
+test('a lost reply reads its receipt before any resend', async () => {
+  const methods = [];
+  const result = await reliableInput(async method => {
+    methods.push(method);
+    if (method === 'session.deliver') {
+      assert.equal(methods.length, 1, 'do not send again');
+      throw new Error('disconnected');
+    }
+    return { state: 'done', result: { ok: true, accepted: 1 } };
+  }, request, { sleep: async () => {} });
+  assert.deepEqual(result, { ok: true, accepted: 1 });
+  assert.deepEqual(methods, ['session.deliver', 'session.action-status']);
 });
 
 test('older daemons fall back once, and ambiguous legacy input is never replayed', async () => {

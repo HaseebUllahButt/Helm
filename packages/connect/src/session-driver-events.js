@@ -125,7 +125,7 @@ export class DriverEvents {
       // composer offers the original text for resend.
       const open = this.#sessions.events.openTurn(s.id);
       if (!e.turnId && open) forwarded = { ...e, turnId: open.turnId };
-      s.engineSessionId = null;
+      this.#sessions.restartSavedChat(s);
       d.engineSessionId = null;
       d.resume = false;
       this.#core.save();
@@ -272,7 +272,9 @@ export class DriverEvents {
     }
     if (e.type === 'turn.done' && s.forkFrom) delete s.forkFrom;
     if (e.type === 'turn.done' && card) this.#core.commandCards.get(s.id)?.delete(e.turnId);
+    const reconnected = e.type === 'turn.done' && this.#core.index.has(s.id) && !card && this.#core.resumer.unreachable(s);
     if (e.type === 'turn.done' && this.#core.index.has(s.id) && !card) {
+      if (reconnected) this.#core.resumer.reconnected(s);
       // Work the agent began by itself (a background task finishing) after it
       // had reported: it is not a new run of the task. The task keeps the
       // outcome it reported, and the wake-up is not a prompt answered.
@@ -346,6 +348,7 @@ export class DriverEvents {
     if (e.type === 'status' && e.status === 'working') void this.#core.delivery.handOver(s);
     if (e.type === 'turn.done') {
       this.#sessions.emit('session', s);
+      if (reconnected && s.status === 'idle') this.#core.delivery.pump(s);
       if (s.delegation && !card) void this.#core.delegation.notifyParent(s, event);
       if (this.#core.deliveryState.hasSettling(s.id) && !this.#finishing(s)) {
         this.#core.settled(s.id);

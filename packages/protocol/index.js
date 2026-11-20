@@ -236,6 +236,7 @@ export const M = {
   SESSION_QUEUE_EDIT: 'session.queue-edit',
   SESSION_QUEUE_REORDER: 'session.queue-reorder',
   SESSION_RECOVER: 'session.recover',
+  SESSION_SIGN_IN: 'session.sign-in',
   SESSION_AUTO_RESUME: 'session.auto-resume', // { id, on } -> persisted usage-reset continuation choice
   SCHEDULE_LIST: 'schedule.list',
   SCHEDULE_SAVE: 'schedule.save',

@@ -686,7 +686,14 @@ class PiRpcDriver extends Driver {
     // A command response, correlated by id.
     if (m.type === 'response') {
       const resolve = m.id !== undefined ? this.#calls.get(m.id) : null;
-      if (resolve) { this.#calls.delete(m.id); resolve(m); return; }
+      if (resolve) {
+        // Settlement can arrive in the same read as the prompt response.
+        // Record acceptance before the next event, not when the caller resumes.
+        if (m.success && m.command === 'prompt') this.#inFlight.delete(this.#promptCalls.get(m.id));
+        this.#calls.delete(m.id);
+        resolve(m);
+        return;
+      }
       // omp answers a prompt at once and reports a later failure as a
       // second response under the same id.
       const steer = m.success === false && m.id !== undefined ? this.#steers.find((e) => e.callId === m.id) : null;

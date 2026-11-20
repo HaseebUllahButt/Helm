@@ -105,10 +105,13 @@ export class LimitRecovery {
       let prompt = 'Continue the previous task from the saved conversation. Check what already finished before taking further action.';
       let attachments = [];
       if (recovery.retryTurnId) {
-        const failed = this.#sessions.events.tail(id, 0).findLast(e => e.type === 'turn.start' && e.turnId === recovery.retryTurnId);
+        const history = this.#sessions.events.tail(id, 0);
+        const failed = history.findLast(e => e.type === 'turn.start' && e.turnId === recovery.retryTurnId);
         if (!failed) throw new Error('The refused message is no longer available. Resume manually.');
-        prompt = `${failed.text}${failed.referenceContext ? `\n\n${failed.referenceContext}` : ''}`;
-        attachments = (failed.attachments || []).map(a => ({ mime: a.mime, filename: a.filename, data: a.data || this.#sessions.events.attachment(id, a.ref) }));
+        const edit = history.findLast(e => e.type === 'turn.edit' && e.turnId === recovery.retryTurnId);
+        const imageEdit = history.findLast(e => e.type === 'turn.edit' && e.turnId === recovery.retryTurnId && e.attachments);
+        prompt = `${edit?.text ?? failed.text}${failed.referenceContext ? `\n\n${failed.referenceContext}` : ''}`;
+        attachments = (imageEdit?.attachments ?? failed.attachments ?? []).map(a => ({ mime: a.mime, filename: a.filename, data: a.data || this.#sessions.events.attachment(id, a.ref) }));
         if (attachments.some(a => !a.data)) throw new Error('A refused attachment is no longer available. Resume manually.');
       }
       await this.#sessions.input(id, prompt, { turnId, attachments, delivery: 'queue', source: 'usage-reset' });

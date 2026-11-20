@@ -336,7 +336,7 @@ export class SessionResume {
       if (!this.#core.index.has(s.id)) return;
       this.#sessions.log(`[${s.id}] could not reattach surviving agent: ${err.message}`);
       this.#core.drivers.delete(s.id);
-      const busy = this.#inFlight(s) || this.unreachable(s);
+      const busy = this.#inFlight(s);
       if (busy && attempt < 3) {
         const timer = setTimeout(() => { this.#core.reapers.delete(`reattach:${s.id}`); void this.#reattach(s, attempt + 1); }, this.#sessions.reattachRetryMs);
         timer.unref?.();
@@ -348,7 +348,7 @@ export class SessionResume {
       s.status = 'idle';
       if (busy) {
         s.queuePaused = true;
-        s.recovery = { kind: 'error', message: `${RECONNECT_FAILED} ${err.message}`, at: Date.now() };
+        s.recovery = { kind: 'error', message: `${RECONNECT_FAILED} ${err.message}`, at: this.unreachable(s) ? s.recovery.at : Date.now() };
       } else if (this.unreachable(s)) {
         // A mark left by an earlier restart, on a thread with nothing to hold.
         delete s.recovery; s.queuePaused = false;

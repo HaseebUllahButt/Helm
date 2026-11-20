@@ -15,6 +15,7 @@ import { MADE_WAY_NOTE, stripBrief, withReminder } from '@helm/protocol/brief';
 import { DRIVERS, wire } from './session-wire.js';
 import { staleHistory } from '@helm/usage/idle-history';
 import { acceptAttachments, acceptImages, driverTakesImages, saveUploads } from './session-attachments.js';
+import { savedChatSummary } from './session-text.js';
 
 /**
  * Sending messages to an agent: what `input` accepts, the queue a message
@@ -413,7 +414,7 @@ export class SessionDelivery {
       }
       // ACP reports image support only after initialize. Start it before
       // checking capabilities so queued images are restored faithfully too.
-      if (item.images.length) await d.start?.();
+      if (item.images.length && !d.prepareSend) await d.start?.();
       if (s.stoppedAt || (item.stopGeneration != null && item.stopGeneration !== (s.stopGeneration ?? 0)) || !this.#core.index.has(s.id)) throw new Error('message cancelled because the thread was stopped');
       if (!item.text.trimStart().startsWith('/') && DRIVERS[s.driver]?.canRewind && d.status === 'idle' && !s.nativeSocket && !s.external) {
         let root = null, filesReason = null;
@@ -430,14 +431,22 @@ export class SessionDelivery {
         s.lastSeq = event.seq;
         this.#sessions.emit('event', { id: s.id, event });
       }
-      const returnedContext = !item.text.trimStart().startsWith('/') ? s.taskReturnContext : null;
+      const ordinary = !item.text.trimStart().startsWith('/');
+      if (ordinary && d.prepareSend) await d.prepareSend();
+      if (s.stoppedAt || (item.stopGeneration != null && item.stopGeneration !== (s.stopGeneration ?? 0)) || !this.#core.index.has(s.id)) {
+        throw new Error('Helm stopped this chat before it sent the message.');
+      }
+      const returnedContext = ordinary ? s.taskReturnContext : null;
+      const historyBefore = ordinary ? s.savedHistoryBefore : null;
+      const summary = historyBefore != null ? savedChatSummary(this.#sessions.events.tail(s.id, 0), historyBefore) : '';
       const request = this.#promptOf(s, d, item);
-      const prompt = returnedContext
-        ? `This task ran on another machine and its finished changes have returned to this project. Here is the result for context:\n${returnedContext}\n\nCurrent user request:\n${request}`
-        : request;
+      const context = [summary && `The agent lost the earlier conversation. Use these recent excerpts as context. Do not repeat work already done.\n${summary}`,
+        returnedContext && `This task ran on another machine and its finished changes have returned to this project. Here is the result for context:\n${returnedContext}`].filter(Boolean);
+      const prompt = context.length ? `${context.join('\n\n')}\n\nCurrent user request:\n${request}` : request;
       // A crash after the CLI call starts cannot prove that it did not read
       // this ticket. Record that boundary before either send method runs.
-      if (item.queued) { this.#markDelivery(s, item.turnId); sending = true; }
+      if (item.queued || s.engine === 'codex') this.#markDelivery(s, item.turnId);
+      sending = item.queued;
       if (item.images.length && driverTakesImages(d)) {
         echo = this.#expectEcho(s, d, item, prompt);
         await d.sendWithAttachments(prompt, item.images);
@@ -460,14 +469,19 @@ export class SessionDelivery {
         delete s.taskReturnContext;
         this.#core.save();
       }
+      if (historyBefore != null && s.savedHistoryBefore === historyBefore) {
+        delete s.savedHistoryBefore;
+        this.#core.save();
+      }
       if (s.unsent) { delete s.unsent; this.#core.save(); }
     } catch (err) {
       const echoed = echo && !this.#core.deliveryState.awaitingEcho(s.id).some(e => e.turnId === echo.turnId && e.driver === echo.driver);
-      if (echo && (!sending || err?.deliveryNotSent || echoed)) this.#core.deliveryState.removeAwaitingEcho(s.id, echo.turnId, echo.driver);
+      if (echo && (!sending && !err?.deliveryUncertain || err?.deliveryNotSent || echoed)) this.#core.deliveryState.removeAwaitingEcho(s.id, echo.turnId, echo.driver);
       if (!this.#core.index.has(s.id)) throw err;
-      if (sending && !err?.deliveryNotSent) {
+      if ((sending || err?.deliveryUncertain) && !err?.deliveryNotSent) {
         if (echoed) return;
         this.#unknownDelivery(s, item.turnId, err);
+        if (err?.deliveryUncertain) return;
         throw err;
       }
       // A message that never reached a finished helper is not the helper

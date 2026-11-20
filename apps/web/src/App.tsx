@@ -1716,7 +1716,9 @@ function Shell({ client, conn, onSignOut }: {
         ) : view.kind === 'integrations' ? (
           <IntegrationsView key={env.id} client={client} env={env} onBack={back} onOpenSession={(s) => openSession(env.id, s)} />
         ) : view.kind === 'starting' ? (
-          <StartingChatView key={view.startId} client={client} env={env} startId={view.startId} onBack={back} />
+          <StartingChatView key={view.startId} client={client} env={env} startId={view.startId} onBack={back}
+            onOpen={session => push({ kind: 'session', session })} onChooseFolder={draft => setNewChat({ envId: env.id, draft })}
+            onSwitchAccount={(folder, draft) => setNewChat({ envId: env.id, folder: folder ?? undefined, quick: !folder, draft })} />
         ) : view.kind === 'terminal-opening' ? (
           <StartingTerminalView key={view.openId} client={client} env={env} openId={view.openId} onBack={back} />
         ) : view.kind === 'native-agent' ? (

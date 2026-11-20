@@ -50,6 +50,38 @@ async function newestFile(dir, filter, since = 0) {
 /** Claude names a project directory after the working directory. */
 const claudeProject = (cwd) => expand(cwd).replace(/\//g, '-');
 
+/** Look for this exact conversation. A nearby file may belong to another chat. */
+export async function savedChatTranscript(engine, id, env, previous) {
+  if (!/^[0-9a-f-]{36}$/i.test(id ?? '') || !['claude', 'codex'].includes(engine)) return {};
+  async function hasHistory(path) {
+    try { const file = await stat(path); return file.isFile() && file.size > 0; }
+    catch (error) {
+      if (['ENOENT', 'ENOTDIR'].includes(error.code)) return false;
+      throw error;
+    }
+  }
+  try {
+    if (previous && await hasHistory(expand(previous))) return { path: previous };
+    const home = env.HOME ?? HOME;
+    const root = engine === 'claude' ? env.CLAUDE_CONFIG_DIR ?? join(home, '.claude') : env.CODEX_HOME ?? join(home, '.codex');
+    for (const folder of engine === 'claude' ? ['projects'] : ['sessions', 'archived_sessions']) {
+      const dir = join(expand(root), folder);
+      let files;
+      try { files = await readdir(dir, { recursive: true }); }
+      catch (error) {
+        if (error.code === 'ENOENT') continue;
+        throw error;
+      }
+      const name = files.find(file => engine === 'claude' ? basename(file) === `${id}.jsonl` : file.endsWith(`-${id}.jsonl`));
+      if (name && await hasHistory(join(dir, name))) return { path: join(dir, name) };
+    }
+    return { missing: true };
+  } catch {
+    // An unreadable or moving directory is not proof that history is gone.
+    return {};
+  }
+}
+
 /** Grok names a project directory the URL-encoded working directory. */
 const grokProject = (cwd) => encodeURIComponent(expand(cwd));
 

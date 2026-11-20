@@ -194,8 +194,14 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   // Starting is work in progress too: Stop is the useful button, and a
   // stale problem card from the last run is not.
   const workingChildren = team.filter(({ session: child }) => ['working', 'starting'].includes(child.delegation?.status ?? child.status));
-  const offlineWorking = workingChildren.filter(({ session: child }) => child.offline).length;
-  const childrenWorking = (session.team?.working ?? 0) > offlineWorking || workingChildren.length > offlineWorking;
+  const offlineWorking = (session.remoteHelpers ?? []).reduce((count, helper) => {
+    const host = machines?.find(machine => machine.id === helper.machine);
+    const saved = team.find(({ session: child }) => child.id === helper.id)?.session;
+    return !helper.archived && (host?.online === false || saved?.offline)
+      ? count + Number(['working', 'starting'].includes(helper.status ?? '')) + (helper.team?.working ?? 0) : count;
+  }, 0);
+  const childrenWorking = (session.team?.working ?? 0) > offlineWorking || workingChildren.some(({ session: child, envId }) =>
+    !child.offline && machines?.find(machine => machine.id === envId)?.online !== false);
   // A repo still coming down is not the agent at work: nothing to stop
   // yet, and the chat reads as a new one you can already write in.
   const settingUp = session.chatWorktree?.setup === 'running';
@@ -527,13 +533,14 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   // a limit, a stop) carries on from the saved conversation.
   // The last message's turn, past a bare turn holding only the error line.
   const recovery = session.recovery;
+  const reconnecting = !!recovery && plainProblem(recovery.kind, recovery.message).action === 'Check connection';
   const lastTurn = recovery?.turnId
     ? transcriptTurns.find((turn) => turn.id === recovery.turnId)
     : [...transcriptTurns].reverse().find((turn) => turn.text?.trim());
   const retry = recovery?.kind === 'error' && !recovery.retryTurnId
     && plainProblem(recovery.kind, recovery.message).action === 'Try again' && lastTurn?.done?.status === 'error'
     ? () => resend(lastTurn)
-    : () => void call(() => client.rpc(env.id, 'session.recover', { id: session.id }));
+    : () => void call(() => client.rpc(env.id, 'session.recover', { id: session.id, recoveryAt: recovery?.at, reconnect: reconnecting }));
 
   // A queue action in flight, by ticket: the daemon's events are the source
   // of truth for what left the queue, so the button just waits it out.
@@ -986,6 +993,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         {/* Above the input, not under it: below the composer it landed in
             the home-bar zone and pushed the input up. A tap dismisses it. */}
         {(error || (!log.loaded && logError)) && <div className="error floating" role="alert" onClick={() => setError('')}>{error || logError}</div>}
+        {session.launchNotice && !error && <div className="notice" role="status">{session.launchNotice}</div>}
         {notice && !error && <div className="notice floating" role="status" onClick={() => setNotice('')}><Icon name="check" size={14} />{notice}</div>}
         {controls.sheet}
         {session.clone && session.clone.state !== 'done' && (
@@ -994,7 +1002,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         )}
         {/* A reply you stopped already says so in the chat ("You stopped
             after…"); a card asking to continue it was one more thing to dismiss. */}
-        {session.recovery && session.recovery.kind !== 'interrupted' && !working && !pending && (
+        {session.recovery && session.recovery.kind !== 'interrupted' && (reconnecting || !working && !pending) && (
           <RecoveryCard key={session.recovery.at} recovery={session.recovery} folder={session.cwd} busy={busy} offline={!env.online} onRetry={retry} autoResume={session.autoResumeLimited}
             onChangeModel={controls.canChooseModel ? () => controls.show('model') : undefined}
             onNewChat={onNewChat}

@@ -33,7 +33,9 @@ export async function spawnAgent(args, { rpc, wake, authorize, write = () => {},
   let agent;
   try { agent = chooseAgent(agents, account); }
   catch (error) { throw new Error(`${error.message} on ${machine}; accounts: ${agents.map((a) => a.id).join(', ')}`); }
-  if (!agent.available) throw new Error(`account "${agent.id}" is not signed in on ${machine}; sign in there before spawning a task`);
+  if (!agent.available && (options.key || !agents.some(a => a.id !== agent.id && a.engine === agent.engine && a.available))) {
+    throw new Error(`account "${agent.id}" is not signed in on ${machine}; sign in there before spawning a task`);
+  }
 
   let cwd = null;
   if (!quick) {
@@ -62,7 +64,7 @@ export async function spawnAgent(args, { rpc, wake, authorize, write = () => {},
   const { session } = await call(keyPermit ? 'keys.start' : M.SESSION_START, {
     ...(keyPermit ? { keyPermit, startId: keyPermit } : {}), ...(quick ? { quick: true } : { cwd }), profileId: agent.id,
     model: options.model, mode: options.mode, effort: options.effort, title: options.title }, 60_000);
-  write(`${session.id}  ${session.title}  (${agent.engine} on ${machine}, ${quick ? 'sketch' : cwd})\n`);
+  write(`${session.launchNotice ? `${session.launchNotice}\n` : ''}${session.id}  ${session.title}  (${agent.engine} on ${machine}, ${quick ? 'sketch' : cwd})\n`);
   if (!text) return { session };
   try { await call(M.SESSION_INPUT, { id: session.id, data: text }); }
   catch (error) { throw new Error(`${error.message}; session ${session.id} was started. Read it with helm thread ${session.id} before retrying`); }

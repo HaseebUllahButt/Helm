@@ -14,7 +14,8 @@ import { Driver, readJsonLines, checkVersion } from './index.js';
 import { reportedMode } from '../native-settings.js';
 import { modeFor } from '../modes.js';
 import { HELM_DIR, expand } from '../paths.js';
-import { codexSessionState } from '../transcript.js';
+import { codexSessionState, savedChatTranscript } from '../transcript.js';
+import { setTimeout as delay } from 'node:timers/promises';
 import { formatReset, planName, quotaBar, windowLabel } from '../quota.js';
 import { resetCredits } from '../codex-limits.js';
 import { codexHelperHistory } from '../delegation.js';
@@ -458,7 +459,7 @@ export class CodexServer {
         ws.on('close', () => {
           if (this.#socket !== ws) return;
           this.#socket = null;
-          for (const resolve of this.#calls.values()) resolve({ error: { message: 'Codex native connection closed' } });
+          for (const resolve of this.#calls.values()) resolve({ error: { message: 'Codex native connection closed', deliveryUncertain: true } });
           this.#calls.clear();
           const drivers = [...this.#drivers.values()];
           for (const d of drivers) d.serverExited(null, 'local daemon connection closed');
@@ -525,7 +526,7 @@ export class CodexServer {
         const finish = (code, detail = stderr, message = 'codex exited') => {
           if (this.#child !== child) return;
           this.#child = null;
-          for (const resolve of this.#calls.values()) resolve({ error: { message } });
+          for (const resolve of this.#calls.values()) resolve({ error: { message, deliveryUncertain: true } });
           this.#calls.clear();
           for (const d of this.#drivers.values()) d.serverExited(code, detail);
         };
@@ -578,11 +579,11 @@ export class CodexServer {
       this.#calls.set(id, (message) => { clearTimeout(timer); resolve(message); });
       if (timeout != null) timer = setTimeout(() => {
         if (!this.#calls.delete(id)) return;
-        resolve({ error: { message: `Codex ${this.nativeSocket ? 'native ' : ''}${method} timed out` } });
+        resolve({ error: { message: `Codex ${this.nativeSocket ? 'native ' : ''}${method} timed out`, deliveryUncertain: true } });
       }, timeout);
       timer?.unref?.();
       try { this.write({ jsonrpc: '2.0', id, method, params }); }
-      catch (e) { clearTimeout(timer); this.#calls.delete(id); resolve({ error: { message: e.message } }); }
+      catch (e) { clearTimeout(timer); this.#calls.delete(id); resolve({ error: { message: e.message, deliveryNotSent: true } }); }
     });
   }
 
@@ -595,7 +596,7 @@ export class CodexServer {
     pipe.onExit(({ code, signal, stderr, memory }) => {
       this.#pipe = null;
       this.#forgetHeld();
-      for (const resolve of this.#calls.values()) resolve({ error: { message: 'codex exited' } });
+      for (const resolve of this.#calls.values()) resolve({ error: { message: 'codex exited', deliveryUncertain: true } });
       this.#calls.clear();
       for (const d of this.#drivers.values()) d.serverExited(code, stderr, signal, memory);
     });
@@ -834,6 +835,7 @@ export class CodexDriver extends Driver {
     super({ engine: 'codex', ...opts });
     this.threadId = this.engineSessionId ?? null;
     this.monitorOnly = !!opts.monitorOnly;
+    this.nativeManaged = !!opts.nativeManaged;
     this.helperFork = opts.helperFork || null;
     this.helperHistory = opts.helperHistory || null;
     this.nativeSocket = opts.nativeSocket || this.helperFork?.nativeSocket || null;
@@ -884,6 +886,23 @@ export class CodexDriver extends Driver {
     return this.#connectOnly();
   }
 
+  async prepareSend() {
+    for (const wait of [0, 150, 300]) {
+      if (wait) await delay(wait);
+      if (this.nativeSocket && this.#server && !this.#server.nativeConnected) {
+        this.#server = null;
+        this.#started = false;
+        this.#nativeSubscribed = false;
+      }
+      try { await this.start(); return; }
+      catch (error) {
+        const transient = ['ENOENT', 'ECONNREFUSED', 'ECONNRESET', 'ETIMEDOUT'].includes(error.code)
+          || /native daemon connection timed out|native connection closed/i.test(error.message);
+        if (!transient || wait === 300) throw Object.assign(error, { deliveryNotSent: true });
+      }
+    }
+  }
+
   async start() {
     if (this.#starting) return this.#starting;
     this.#starting = this.#start();
@@ -892,7 +911,7 @@ export class CodexDriver extends Driver {
   }
 
   async #start() {
-    if (this.#started && (!this.nativeSocket || this.#nativeSubscribed)) return;
+    if (this.#started && this.#server && (!this.nativeSocket || this.#nativeSubscribed)) return;
     const server = await this.#connectOnly();
     const startRevision = this.#turnStateRevision;
     if (this.#serverAdopted && this.threadId) {
@@ -1008,6 +1027,7 @@ export class CodexDriver extends Driver {
     if (res.error) throw new Error(`codex ${this.threadId ? 'resume' : 'start'} failed: ${res.error.message}`);
     this.threadId = res.result.thread.id;
     this.engineSessionId = this.threadId;
+    this.transcript = res.result.thread.path ?? this.transcript;
     server.attach(this);
     this.#rolloutState = await codexSessionState(this.transcript);
     this.#usage = this.#rolloutState.usage ?? this.#usage;
@@ -1125,16 +1145,26 @@ export class CodexDriver extends Driver {
    * it as "thread not found". The thread is loaded once and the call retried.
    */
   async #callThread(method, params) {
-    const res = await (await this.#link()).call(method, params);
+    let server;
+    try { server = await this.#link(); }
+    catch (error) { throw Object.assign(error, { deliveryNotSent: true }); }
+    let res = await server.call(method, params);
+    if (res.error?.deliveryUncertain && method === 'turn/start' && params.clientUserMessageId && server.nativeConnected) {
+      // Match the original message number. Equal words do not prove this send arrived.
+      const state = await server.call('thread/read', { threadId: params.threadId, includeTurns: true });
+      const turn = state.result?.thread?.turns?.find(entry => entry.items?.some(item =>
+        item.type === 'userMessage' && (item.clientUserMessageId ?? item.clientId) === params.clientUserMessageId));
+      if (turn) res = { result: { turn }, receiptRead: true };
+    }
     if (res.error && this.helperFork && method === 'turn/start' && this.#helperMissing(res.error)) {
       this.#started = false;
       await this.#start();
-      return this.#server.call(method, { ...params, threadId: this.threadId, input: this.#helperInput(params.input) });
+      return (await this.#link()).call(method, { ...params, threadId: this.threadId, input: this.#helperInput(params.input) });
     }
     if (!res.error || this.nativeSocket || !/thread not found/i.test(res.error.message)) return res;
-    const resumed = await this.#server.call('thread/resume', { threadId: this.threadId, excludeTurns: true, ...this.#threadParams() });
+    const resumed = await (await this.#link()).call('thread/resume', { threadId: this.threadId, excludeTurns: true, ...this.#threadParams() });
     if (resumed.error) return res;
-    return this.#server.call(method, params);
+    return (await this.#link()).call(method, params);
   }
 
   /** Initialize app-server for account reads without resuming the thread. */
@@ -1151,6 +1181,19 @@ export class CodexDriver extends Driver {
       this.#server = server;
     } catch (err) {
       server.detach(this, { stop: false });
+      const open = this.openTurn?.();
+      if (this.nativeManaged && this.nativeSocket && !this.monitorOnly && !this.#turnId && !this.pending.size
+        && (!open || open.startsWith('local-')) && ['ECONNREFUSED', 'ENOENT'].includes(err.code)) {
+        this.nativeSocket = null;
+        this.#nativeSubscribed = false;
+        const history = await savedChatTranscript('codex', this.threadId, this.env, this.transcript);
+        if (history.path) this.transcript = history.path;
+        if (history.missing) {
+          this.threadId = this.engineSessionId = this.transcript = null;
+          this.emit('historyMissing');
+        }
+        return this.#connectOnly();
+      }
       if (this.helperFork && this.nativeSocket && (!this.threadId || !existsSync(this.nativeSocket)
         || ['ECONNREFUSED', 'ENOENT'].includes(err.code))) {
         this.nativeSocket = null;
@@ -1223,7 +1266,7 @@ export class CodexDriver extends Driver {
     const command = slashCommand(text);
     if (command) return this.#runSlash(text, command, { sideband: sidebandCommand(command) });
     this.#helperSending++;
-    try { await this.start(); return await this.#sendText(text); }
+    try { await this.prepareSend(); return await this.#sendText(text); }
     finally { this.#helperSending--; }
   }
 
@@ -1257,7 +1300,9 @@ export class CodexDriver extends Driver {
       if (!wasWorking) this.push('status', { status: 'idle' });
       // The send failed, and the caller's optimistic turn has to know it:
       // returning quietly leaves a message that looks sent but was not.
-      throw new Error(res.error.message);
+      throw Object.assign(new Error(res.error.message), {
+        deliveryUncertain: !!res.error.deliveryUncertain, deliveryNotSent: !res.error.deliveryUncertain,
+      });
     }
     this.#turnId = res.result.turn.id;
     this.#knownTurns.add(this.#turnId);
@@ -1276,6 +1321,16 @@ export class CodexDriver extends Driver {
     if (!this.nativeSocket || !this.#nativeTurnStarts.has(this.#turnId)) {
       this.push('turn.start', { turnId: this.#turnId, text });
       if (this.nativeSocket) this.#nativeTurnStarts.add(this.#turnId);
+    }
+    if (res.receiptRead) this.#settleReadReceipt(res.result.turn);
+  }
+
+  #settleReadReceipt(turn) {
+    if (!['completed', 'interrupted', 'failed'].includes(turn.status)) return;
+    if (!this.#closedTurns.has(turn.id)) this.onNotification('turn/completed', { threadId: this.threadId, turn });
+    else if (this.#turnId === turn.id) {
+      this.#turnId = null;
+      this.push('status', { status: 'idle' });
     }
   }
 
@@ -1542,7 +1597,7 @@ export class CodexDriver extends Driver {
    * Anything without image bytes is skipped.
    */
   async sendWithAttachments(text, attachments) {
-    await this.start();
+    await this.prepareSend();
     const policy = this.#policy();
     const input = text ? [{ type: 'text', text, text_elements: [] }] : [];
     // Labelled in order, so "[Image #2]" in the message names this one.
@@ -1572,7 +1627,9 @@ export class CodexDriver extends Driver {
     if (res.error) {
       this.push('error', { message: res.error.message, kind: 'turn' });
       if (!wasWorking) this.push('status', { status: 'idle' });
-      throw new Error(res.error.message);
+      throw Object.assign(new Error(res.error.message), {
+        deliveryUncertain: !!res.error.deliveryUncertain, deliveryNotSent: !res.error.deliveryUncertain,
+      });
     }
     this.#turnId = res.result.turn.id;
     this.#knownTurns.add(this.#turnId);
@@ -1581,6 +1638,7 @@ export class CodexDriver extends Driver {
       this.push('turn.start', { turnId: this.#turnId, text });
       if (this.nativeSocket) this.#nativeTurnStarts.add(this.#turnId);
     }
+    if (res.receiptRead) this.#settleReadReceipt(res.result.turn);
   }
 
   /**

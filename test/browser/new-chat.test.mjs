@@ -46,6 +46,7 @@ before(async () => {
           if(method==='project.list') return {projects:[]};
           if(method==='profile.list' && window.profileFailure) throw new Error('Machine check failed');
           if(method==='profile.list') return window.profileList ?? {profiles:[{id:'claude',engine:'claude',cmd:'claude'}]};
+          if(method==='session.sign-in') return {session:{...session,id:'sign-in',engine:'shell',title:'Sign in to Claude'}};
           if(method==='session.start' && window.startGate) await window.startGate(params);
           if(method==='session.start') return {session:{...session,id:'fresh',cwd:params.quick?'/home/test/.helm/quick/fresh':params.cwd,quick:params.quick,nativeCli:false,pty:false,...window.startAs}};
           return {};
@@ -240,6 +241,36 @@ test('an agent that fails to start says why, keeps what you wrote, and can be tr
   // Never sent, so it becomes the chat's own draft.
   assert.equal(await page.evaluate(()=>localStorage.getItem('helm-draft:vm:fresh')),'keep me');
   assert.equal(await page.evaluate(()=>window.calls.some(c=>c.method==='session.input')),false);
+});
+
+test('a missing folder opens the picker and keeps the draft for the new folder', async t => {
+  const page = await pageFor(t);
+  await page.evaluate(() => { window.startGate = () => { throw Object.assign(new Error('Helm cannot find the chat folder: /work/project.'), { code: 'chat_folder_missing' }); }; });
+  await folderStep(page);
+  await page.getByRole('option').filter({ hasText: 'project' }).click();
+  await page.getByRole('combobox', { name: 'Search agents' }).waitFor();
+  await page.keyboard.press('Enter');
+  await page.getByRole('alert').filter({ hasText: 'Helm cannot find the chat folder' }).getByText('/work/project', { exact: true }).waitFor();
+  const box = page.getByRole('textbox', { name: /^Message / });
+  await box.fill('Keep these words');
+  await page.evaluate(() => { delete window.startGate; });
+  await page.getByRole('button', { name: 'Choose folder' }).click();
+  await page.getByRole('option').filter({ hasText: 'project' }).click();
+  await page.getByRole('combobox', { name: 'Search agents' }).waitFor();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => localStorage.getItem('helm-draft:vm:fresh') === 'Keep these words');
+});
+
+test('a signed-out account offers one-tap sign-in and another account', async t => {
+  const page = await pageFor(t);
+  await page.evaluate(() => { window.startGate = () => { throw Object.assign(new Error('This account is signed out.'), { code: 'account_sign_in' }); }; });
+  await folderStep(page);
+  await page.getByRole('option').filter({ hasText: 'project' }).click();
+  await page.getByRole('combobox', { name: 'Search agents' }).waitFor();
+  await page.keyboard.press('Enter');
+  await page.getByRole('button', { name: 'Switch account' }).waitFor();
+  await page.getByRole('button', { name: 'Sign in', exact: true }).click();
+  await page.waitForFunction(() => window.calls.some(c => c.method === 'session.sign-in' && c.params.profileId === 'claude'));
 });
 
 test('the folder step starts with a quick-chat row, and Enter on it skips the folder',async t=>{

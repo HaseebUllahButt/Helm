@@ -84,23 +84,25 @@ async function fixture(t) {
 const action = (id = 'a'.repeat(32)) => ({ env: 'pc', method: 'session.deliver', actionId: id, started: true,
   params: { id: 'chat', data: 'Keep these words', references: [], attachments: [], messageId: id } });
 
-test('real Client retries text with the original request after losing every receipt', async t => {
+test('the browser checks the original message after losing every receipt', async t => {
   const { page, state } = await fixture(t);
   state.drop = true;
   await page.evaluate(() => { window.sendTimeout = 600; window.mount(); });
   const box = page.locator('textarea'); await box.fill('Send exactly once');
   await page.getByRole('button', { name: 'send', exact: true }).click();
-  const retry = page.locator('.failed-send').getByRole('button', { name: 'Retry send' });
+  const pending = page.locator('.sending-message');
+  const retry = pending.getByRole('button', { name: 'Check again' });
   await retry.waitFor();
   const id = await page.evaluate(() => window.client.pendingActions()[0].actionId);
   state.drop = false;
   await page.evaluate(() => { window.sendTimeout = 120000; });
   await retry.click();
-  await page.locator('.failed-send').waitFor({ state: 'detached' });
+  await pending.waitFor({ state: 'detached' });
   assert.equal(await box.inputValue(), '');
   assert.equal(await page.evaluate(() => window.client.pendingActions().length), 0);
   assert.equal(state.inputs, 1);
   assert.equal(new Set(state.calls.filter(call => call.method === 'session.deliver').map(call => call.params.messageId)).size, 1);
+  assert.ok(state.calls.some(call => call.method === 'session.action-status' && call.params.actionId === id));
   assert.match(id, /^[a-f0-9]{32}$/);
 });
 

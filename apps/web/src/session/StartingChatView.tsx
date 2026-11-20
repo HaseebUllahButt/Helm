@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { useNow } from '../useNow';
-import type { Client, Environment } from '../client';
+import type { Client, Environment, Session } from '../client';
+import { errorMessage } from '../errors';
 import { EngineMark } from '../EngineMark';
 import { BackIcon, Icon } from '../Icon';
 import { Route } from '../Route';
@@ -19,10 +20,13 @@ import { useAccountLimits } from './useAccountLimits';
  * sent and goes in the moment the agent is ready. If it cannot start, the
  * reason shows here with a way to try again, and nothing typed is lost.
  */
-export function StartingChatView({ client, env, startId, onBack }: {
-  client: Client; env: Environment; startId: string; onBack: () => void;
+export function StartingChatView({ client, env, startId, onBack, onOpen, onChooseFolder, onSwitchAccount }: {
+  client: Client; env: Environment; startId: string; onBack: () => void; onOpen?: (session: Session) => void;
+  onChooseFolder?: (draft: string) => void;
+  onSwitchAccount?: (folder: string | null, draft: string) => void;
 }) {
   const [saveError, setSaveError] = useState('');
+  const [signingIn, setSigningIn] = useState(false);
   const safely = (run: () => void) => { try { run(); setSaveError(''); } catch { setSaveError('Cannot save this chat. Keep your text and try again.'); } };
   const [, redraw] = useState(0);
   const chat = startingChat(startId);
@@ -59,6 +63,7 @@ export function StartingChatView({ client, env, startId, onBack }: {
   const failed = chat.state === 'failed';
   const waited = Math.floor((now - chat.since) / 1000);
   const setDraft = (text: string) => { setDraftRaw(text); safely(() => draftChat(startId, text)); };
+  const savedText = () => [chat.message, chat.draft].filter(Boolean).join('\n\n');
 
   return (
     <>
@@ -81,8 +86,20 @@ export function StartingChatView({ client, env, startId, onBack }: {
       {failed && (
         <div className="starting-failed" role="alert">
           <p><b>The agent did not start.</b> {chat.error}</p>
+          {chat.errorCode === 'chat_folder_missing' && chat.folder && <p className="recovery-folder">{chat.folder}</p>}
           <div className="starting-actions">
             <button className="primary" onClick={() => retryChat(client, startId)}><Icon name="refresh" size={14} />Try again</button>
+            {chat.errorCode === 'account_sign_in' && ['claude', 'codex', 'devin', 'pi'].includes(chat.engine) && onOpen &&
+              <button className="ghost" disabled={signingIn || !env.online} onClick={() => {
+                setSigningIn(true);
+                void client.rpc<{ session: Session }>(env.id, 'session.sign-in', { profileId: chat.profileId })
+                  .then(({ session }) => onOpen(session)).catch(error => setSaveError(errorMessage(error)))
+                  .finally(() => setSigningIn(false));
+              }}>Sign in</button>}
+            {['account_sign_in', 'account_limit'].includes(chat.errorCode ?? '') && onSwitchAccount &&
+              <button className="ghost" onClick={() => onSwitchAccount(chat.folder, savedText())}>Switch account</button>}
+            {chat.errorCode === 'chat_folder_missing' && onChooseFolder &&
+              <button className="ghost" onClick={() => onChooseFolder(savedText())}>Choose folder</button>}
             <button className="ghost" onClick={onBack}>Close</button>
           </div>
         </div>

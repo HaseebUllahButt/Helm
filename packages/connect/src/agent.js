@@ -2485,7 +2485,7 @@ export class Daemon {
       case 'keys.start':
       case M.SESSION_START: {
         if (p.brain) throw new Error('Use brain.open to start the single Helm brain on the VM.');
-        const { originHandoffId: _originHandoffId, delegation: _delegation, reservedSessionId: _reservedSessionId, keyPermit, keySource: _keySource, attach, ...start } = p;
+        const { originHandoffId: _originHandoffId, delegation: _delegation, reservedSessionId: _reservedSessionId, launchNotice: _launchNotice, keyPermit, keySource: _keySource, attach, ...start } = p;
         if (method === 'keys.start') {
           start.keySource = this.#pairedCaller(caller);
           if (!validToken(keyPermit)) throw new Error('This chat needs a shared key grant.');
@@ -2578,7 +2578,8 @@ export class Daemon {
       case M.SESSION_SEND_NOW: return this.sessions.sendNow(p.id, p.turnId);
       case M.SESSION_QUEUE_EDIT: return this.sessions.editQueued(p.id, p.turnId, p.text, p.attachments);
       case M.SESSION_QUEUE_REORDER: return this.sessions.reorderQueue(p.id, p.turnIds);
-      case M.SESSION_RECOVER: return this.sessions.recover(p.id);
+      case M.SESSION_RECOVER: return this.sessions.recover(p.id, { recoveryAt: p.recoveryAt, reconnect: p.reconnect === true });
+      case M.SESSION_SIGN_IN: return { session: await this.sessions.signIn(p.profileId) };
       case M.SESSION_AUTO_RESUME: return this.sessions.setAutoResumeLimited(p.id, p.on);
       case M.SCHEDULE_LIST:
       case M.SCHEDULE_SAVE:

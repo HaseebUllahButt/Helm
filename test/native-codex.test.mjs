@@ -29,7 +29,8 @@ const { CodexDriver } = await import('../packages/connect/src/drivers/codex.js')
 const { UNUSED_MS } = await import('../packages/connect/src/session-worktrees.js');
 class Runtime extends EventEmitter { async listLive() { return new Map(); } }
 class OfflineHost extends EventEmitter { async ensure() { return false; } has() { return false; } hasProc() { return false; } nativeSessions() { return []; } detach() {} }
-const createSessions = () => new Sessions(new Runtime(), { terminals: new OfflineHost(), nativeHost: new OfflineHost(), procHost: new OfflineHost(), nativeDiscovery: true });
+const createSessions = () => new Sessions(new Runtime(), { terminals: new OfflineHost(), nativeHost: new OfflineHost(), procHost: new OfflineHost(),
+  nativeDiscovery: true, launchAuth: async () => new Map(), launchModels: async () => null });
 const http = createServer();
 const wsServer = new WebSocketServer({ server: http });
 const seen = [];
@@ -46,6 +47,7 @@ let extraTurns = [];
 let listFails = false;
 let readFails = false;
 let dropAfterResume = false;
+let loseTurnReply = false;
 const status = () => approved ? { type: 'idle' } : { type: 'active', activeFlags: ['waitingOnApproval'] };
 const thread = () => ({ id: nativeId, path: emptyThread ? join(home, 'not-created-yet.jsonl') : path, cwd: root, name: 'Native terminal task', canAcceptDirectInput: true, createdAt: 1, updatedAt: 2, status: activeTurn ? {type:'active',activeFlags:[]} : status(), turns: [...extraTurns, ...(activeTurn ? [{id:activeTurn,status:'inProgress',items:[]}] : [])] });
 const broadcast = (method, params) => { for (const c of wsServer.clients) c.send(JSON.stringify({ method, params })); };
@@ -73,6 +75,11 @@ wsServer.on('connection', (ws) => ws.on('message', (raw) => {
     case 'turn/start':
       emptyThread = false;
       if (approveFirstTurn) approved = false;
+      if (loseTurnReply) {
+        extraTurns = [{ id: 'accepted-once', status: 'completed', items: [{ type: 'userMessage', clientUserMessageId: m.params.clientUserMessageId }] }];
+        ws.send(JSON.stringify({ id: m.id, error: { message: 'turn/start timed out', deliveryUncertain: true } }));
+        return;
+      }
       result = { turn: { id: 'native-next-turn' } }; break;
   }
   ws.send(JSON.stringify({ id: m.id, result }));
@@ -83,6 +90,44 @@ wsServer.on('connection', (ws) => ws.on('message', (raw) => {
   } }));
 }));
 await new Promise((resolve) => http.listen(socket, resolve));
+
+test('a lost turn reply reads the original message number and closes it without sending again', async t => {
+  approved = true;
+  loseTurnReply = true;
+  const driver = new CodexDriver({ cmd: 'test-codex-receipts', cwd: root, env: { CODEX_HOME: home },
+    nativeSocket: socket, nativeManaged: true, engineSessionId: threadId, transcript: path });
+  const log = collect(driver);
+  t.after(async () => { loseTurnReply = false; approved = false; extraTurns = []; await driver.suspend(); });
+  const before = seen.length;
+  await driver.send('This message arrived once');
+  assert.equal(seen.slice(before).filter(row => row.method === 'turn/start').length, 1);
+  assert.ok(seen.slice(before).some(row => row.method === 'thread/read' && row.params.includeTurns));
+  assert.equal(log.of('turn.done').find(e => e.turnId === 'accepted-once')?.status, 'ok');
+  assert.equal(driver.status, 'idle');
+});
+
+test('an idle Helm Codex chat uses its saved conversation when the shared socket is gone', async t => {
+  const calls = [];
+  let receive;
+  const pipe = {
+    onData(fn) { receive = fn; }, onExit() {}, detach() {},
+    write(raw) {
+      const request = JSON.parse(raw);
+      if (request.id == null) return;
+      calls.push(request.method);
+      const result = request.method === 'thread/resume' ? { thread: { id: threadId, path, status: { type: 'idle' } } }
+        : request.method === 'turn/start' ? { turn: { id: 'saved-turn' } } : {};
+      receive(JSON.stringify({ id: request.id, result }) + '\n');
+    },
+  };
+  const procHost = { hasProc: () => false, async openProc() {}, procPipe: () => pipe };
+  const driver = new CodexDriver({ cmd: 'test-codex-daemon', cwd: root, env: { CODEX_HOME: home }, procHost,
+    nativeSocket: join(home, 'absent.sock'), nativeManaged: true, engineSessionId: threadId, transcript: path });
+  t.after(() => driver.suspend());
+  await driver.send('Continue the saved task');
+  assert.equal(driver.nativeSocket, null);
+  assert.deepEqual(calls, ['initialize', 'thread/resume', 'turn/start']);
+});
 
 test('ordinary Codex daemon sessions join the same live request without spawning, changing policy or taking a second writer', async () => {
   const first = createSessions();

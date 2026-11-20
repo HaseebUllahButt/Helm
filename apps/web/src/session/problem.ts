@@ -69,7 +69,7 @@ export function plainProblem(kind: Kind, message: string): Problem {
     title: 'Helper stopped', action: 'Continue',
     text: 'The helper stopped before it finished. Continue from its saved chat.', raw,
   };
-  if (/folder .*does not exist|could not rebuild this chat.s worktree|can.t access working directory/i.test(message)) return {
+  if (/folder .*does not exist|could not rebuild this chat.s worktree|cannot find the (?:chat|project) folder|can.t access working directory/i.test(message)) return {
     title: 'Chat folder missing', action: 'Try again', newChat: 'folder',
     text: 'Restore this folder and try again, or choose a folder for a new chat.', raw,
   };

@@ -88,8 +88,10 @@ const modelsKey = (engine, home, launcher) => {
 };
 
 /** The held answer for an account, if there is one - never spawns anything. */
-export function peekModels(engine, home, launcher = null) {
-  return cache.get(modelsKey(engine, home, launcher))?.value ?? null;
+export function peekModels(engine, home, launcher = null, { fresh = false } = {}) {
+  const found = cache.get(modelsKey(engine, home, launcher));
+  if (fresh && found && Date.now() - found.at >= CACHE_MS) return null;
+  return found?.value ?? null;
 }
 
 // Only the CLIs whose model names say what replaces what. An aggregator
@@ -149,7 +151,7 @@ function refreshModels(key, engine, home, environment, launcher, hit) {
       }
       else if (engine === 'devin') value = await devinModels(root, environment);
       else if (engine === 'grok') value = await grokModels(root, environment);
-      else if (engine === 'pi' || engine === 'omp') value = await piModels(engine, root, environment);
+      else if (engine === 'pi' || engine === 'omp') value = await piModels(engine, root, environment, launcher);
       else if (engine === 'cursor') value = await cursorModels(environment);
       else if (engine === 'gemini') value = await geminiModels();
       else if (engine === 'agy') value = await agyModels(root, environment, launcher);
@@ -242,6 +244,7 @@ function codexValue(catalog, def = null, effort = null) {
   return {
     default: def ?? parsed.default ?? null,
     models,
+    selectableModels: parsed.models,
     labels: parsed.labels,
     effort,
     efforts: parsed.efforts,
@@ -988,7 +991,7 @@ export function parsePiModelList(stdout) {
  * (<home>/models.json, models-store.json). omp answers `omp models --json`
  * with the same rows plus an explicit per-model thinking ladder and input list.
  */
-async function piModels(engine, root, environment = {}) {
+async function piModels(engine, root, environment = {}, launcher = null) {
   let def = null;
   let effort = null;
   if (engine === 'omp') {
@@ -1037,11 +1040,11 @@ async function piModels(engine, root, environment = {}) {
   if (engine === 'pi') {
     let listed = null;
     try {
-      const { stdout } = await exec(ENGINES.pi?.bin ?? 'pi', ['--list-models'], {
+      const { stdout } = await exec(launcher?.cmd ?? ENGINES.pi?.bin ?? 'pi', [...(launcher?.args ?? []), '--list-models'], {
         timeout: 20_000, maxBuffer: 8 << 20,
         env: { ...process.env, PI_CODING_AGENT_DIR: root, ...environment },
       });
-      listed = parsePiModelList(stdout);
+      if (/^\s*provider\s+model\s/im.test(stdout) || /No models available\. Use \/login/i.test(stdout)) listed = parsePiModelList(stdout);
     } catch { /* older pi or no binary: fall back to the catalogs on disk */ }
     if (listed) {
       const known = {};
@@ -1070,6 +1073,7 @@ async function piModels(engine, root, environment = {}) {
       // picker is the truth, not the catalog.
       return {
         default: models.includes(def) ? def : (models[0] ?? null), models, labels, effort,
+        selectableModels: models,
         efforts: [...new Set(Object.values(effortsByModel).flat())],
         effortsByModel, images: Object.values(imagesByModel).some(Boolean), imagesByModel,
       };

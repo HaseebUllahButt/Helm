@@ -160,7 +160,7 @@ test('native images are stored on the thread host and referenced in the same ser
     await sessions.hooks;
     await Promise.all([
       sessions.input('native-test', 'look at [Image #1]', { attachments: [{ filename: '../../remote.png', mime: 'image/png', data }] }),
-      sessions.input('native-test', '' , { attachments: [{ filename: 'second.jpg', mime: 'image/jpeg', data }] }),
+      sessions.input('native-test', '' , { attachments: [{ filename: 'second.png', mime: 'image/png', data }] }),
     ]);
     assert.equal(host.writes.length, 4);
     for (const index of [0, 2]) {

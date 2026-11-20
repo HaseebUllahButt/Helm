@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { addWorktree, worktreeBase } from './git.js';
 import { collapse, expand } from './paths.js';
 import { processStart } from './procinfo.js';
+import { worktreeHome } from './git-head.js';
 
 /**
  * Every chat in an opted-in repo works in its own git worktree.
@@ -341,6 +342,11 @@ export async function dropMergedBranch(record) {
  */
 export async function restoreChatWorktree(record) {
   const dir = expand(record.path);
+  if (!record.repo) {
+    const repo = existsSync(join(dir, '.git')) ? worktreeHome(dir) : null;
+    if (repo && real(repo) !== real(dir)) return { ...record, repo: collapse(repo) };
+    throw Object.assign(new Error('Helm cannot find the project folder for this old worktree. Choose the project folder for a new chat.'), { code: 'chat_folder_missing', deliveryNotSent: true });
+  }
   if (existsSync(dir)) return null;
   const repo = expand(record.repo);
   await git(repo, ['worktree', 'prune']).catch(() => {});

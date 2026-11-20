@@ -449,25 +449,34 @@ test('idle child cleanup waits for nested work and unfinished replies', async t 
 });
 
 test('a follow-up arriving during child release waits for the old process to exit', async t => {
-  let release;
+  let release, markReleasing, first;
+  const releasing = new Promise(resolve => { markReleasing = resolve; });
   const { sessions, drivers } = setup(t, opts => {
     const driver = new FakeDriver(opts);
-    driver.kill = async () => { await new Promise(resolve => { release = resolve; }); driver.push('status', {status:'exited'}); };
+    if (!first) {
+      first = driver;
+      driver.kill = async () => {
+        if (!release) await new Promise(resolve => { release = resolve; markReleasing(); });
+        driver.push('status', { status: 'exited' });
+      };
+    }
     return driver;
   }, { delegationIdleMs: 10 });
   const { session: child } = await sessions.delegate({ cwd: process.env.HELM_DIR, profileId: 'claude-main', task: 'Inspect' });
   const original = drivers.get(child.id); original.finish();
-  await new Promise(resolve => setTimeout(resolve, 25));
-  assert.equal(typeof release, 'function');
+  // The reaper only runs while the daemon keeps a handle open. The event is
+  // the assertion boundary, so a slow machine does not race a fixed delay.
+  const keepAlive = setTimeout(() => {}, 1000);
+  try { await releasing; } finally { clearTimeout(keepAlive); }
   const follow = sessions.input(child.id, 'Follow up');
-  await new Promise(resolve => setTimeout(resolve, 10));
-  assert.equal(drivers.get(child.id), original);
-  release(); await follow;
-  await new Promise(resolve => setTimeout(resolve, 10));
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(drivers.get(child.id), original);
+  } finally { release(); }
+  await follow;
   const resumed = drivers.get(child.id); assert.notEqual(resumed, original);
   assert.equal(resumed.engineSessionId, original.engineSessionId);
   assert.equal(resumed.sent, 'Follow up');
-  resumed.kill = async () => resumed.push('status', {status:'exited'});
 });
 
 test('team attention updates after archive, restore and deletion', async (context) => {
@@ -1026,6 +1035,7 @@ test('a child works in the folder the caller names, else where its parent does',
   const { sessions } = setup(t);
   const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'codex-main' });
   const elsewhere = `${process.env.HELM_DIR}/worktree`;
+  mkdirSync(elsewhere);
   const { session: child } = await sessions.delegate({ id: parent.id, cwd: elsewhere, profileId: 'claude-main', task: 'Review there' });
   assert.equal(child.cwd, elsewhere);
   const { session: here } = await sessions.delegate({ id: parent.id, profileId: 'claude-main', task: 'Review here' });

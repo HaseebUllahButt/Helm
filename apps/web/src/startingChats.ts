@@ -32,6 +32,7 @@ export interface StartingChat extends StartInfo {
   owner?: string;
   state: 'starting' | 'failed' | 'started';
   error?: string;
+  errorCode?: string;
   session?: Session;
   /** What was sent before the agent was ready; goes in once it is. */
   messageId?: string;
@@ -195,6 +196,7 @@ function attempt(client: Client, chat: StartingChat) {
     },
   ).catch((e) => {
     active.delete(chat.id); chat.state = 'failed'; chat.error = errorMessage(e);
+    chat.errorCode = typeof e?.code === 'string' ? e.code : undefined;
     try { persist(chat); } catch { /* Keep the last saved copy. */ }
     notify(chat);
   });

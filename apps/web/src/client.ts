@@ -114,6 +114,7 @@ export interface Session {
   canvas?: { requestId: string; path?: string; visual?: import('./session/types').Visual; closed?: boolean };
   engine: string;
   profileId: string;
+  launchNotice?: string;
   status: Status;
   /** The last saved state of a helper whose machine did not answer. */
   offline?: boolean;
