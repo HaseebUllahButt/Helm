@@ -210,7 +210,7 @@ export function assertFolder(driver) {
   if (ok) return;
   const message = `the folder ${driver.cwd} does not exist on this machine`;
   driver.push('error', { message, kind: 'spawn' });
-  throw new Error(message);
+  throw Object.assign(new Error(message), { code: 'chat_folder_missing', deliveryNotSent: true });
 }
 
 /**

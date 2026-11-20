@@ -82,7 +82,9 @@ and a project copy nobody kept. A helper can run on another machine
   Helm keeps its history and tells its parent once. Startup checks also close
   helpers marked working when their process is gone. Exit codes and signals
   stay on the helper record when the process host reports them. A remote
-  network change does not stop local helpers.
+  network change does not stop local helpers. When a startup check cannot
+  read a surviving helper, its task stays open and Helm holds new messages.
+  Check connection tries again without sending a prompt.
 - **One result per task:** once the parent has the result, a helper that
   wakes by itself later (a background watcher timing out) never gives the
   parent another turn. Those relays were nearly all "stale watcher, nothing

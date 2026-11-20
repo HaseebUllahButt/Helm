@@ -350,7 +350,11 @@ export class Sessions extends EventEmitter {
   cancelLimitContinuation(session) { return this.#limitRecovery.cancelLimitContinuation(session); }
   startLimitRecovery() { return this.#limitRecovery.startLimitRecovery(); }
   tickLimitRecovery(now) { return this.#limitRecovery.tickLimitRecovery(now); }
-  recover(id, options) { return this.#limitRecovery.recover(id, options); }
+  recover(id, options) {
+    const s = this.get(id);
+    if (!options?.automatic && this.#resumer.unreachable(s)) return this.#resumer.reconnect(s);
+    return this.#limitRecovery.recover(id, options);
+  }
 
   /** How full a conversation is: kept on its record, sent to clients as a session update. */
   #setContext(s, used, window, model, full, compacted = false, ttl) {

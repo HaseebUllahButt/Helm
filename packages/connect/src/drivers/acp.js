@@ -203,7 +203,6 @@ export class AcpDriver extends Driver {
   }
 
   async #start() {
-    assertFolder(this);
     if (this.spec.min) void checkVersion(this.engine, this.cmd, this.env, this.spec.min, this.log);
     await this.spec.prepare?.(this);
 
@@ -215,6 +214,7 @@ export class AcpDriver extends Driver {
       if (pipe) return this.#adoptPipe(pipe);
     }
 
+    assertFolder(this);
     let pipe = null;
     if (this.procId && this.procHost) {
       await this.procHost.openProc(this.procId, {

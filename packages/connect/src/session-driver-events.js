@@ -292,13 +292,12 @@ export class DriverEvents {
         // A stop the owner asked for already says so (and whether helpers
         // were stopped too); the driver's own end-of-turn keeps those words.
         const stopped = e.status === 'interrupted' && s.recovery?.kind === 'interrupted' ? s.recovery.message : 'The task was stopped.';
-        s.recovery = { kind: limited ? 'limited' : e.status, message: e.error || stopped, at: Date.now() };
+        s.recovery = { kind: limited ? 'limited' : e.status, message: e.error || stopped, at: Date.now(), turnId: e.turnId };
         for (const key of ['errorCode', 'errorKind', 'retryable']) {
           if (Object.hasOwn(e, key)) s.recovery[key] = e[key];
         }
         if (limited) {
           s.recovery.resetAt = usageResetAt(e, s.lastLimits, s.recovery.at);
-          s.recovery.turnId = e.turnId;
           s.queuePaused = true;
         }
       } else if (!deliveryPending && !wake && !s.stoppedAt) delete s.recovery;

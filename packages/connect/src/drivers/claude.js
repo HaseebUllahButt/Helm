@@ -267,8 +267,6 @@ export class ClaudeDriver extends Driver {
 
   async #start() {
     if (this.#pipe) return;
-    assertFolder(this);
-    void checkVersion('claude', this.cmd, this.env, CLAUDE_MIN_VERSION, this.log);
     if (this.procId && this.procHost?.hasProc(this.procId)) {
       const pipe = this.procHost.procPipe(this.procId);
       if (pipe) {
@@ -278,6 +276,8 @@ export class ClaudeDriver extends Driver {
       }
     }
 
+    assertFolder(this);
+    void checkVersion('claude', this.cmd, this.env, CLAUDE_MIN_VERSION, this.log);
     let pipe = null;
     if (this.procId && this.procHost) {
       // No fallback to a child of the daemon: it would die with the next

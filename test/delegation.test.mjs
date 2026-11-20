@@ -1744,6 +1744,30 @@ test('a helper lost in a restart names its recorded stop', async t => {
     /cannot find the helper process after restart\. Its process stopped at .* with code 143\. Helm was restarting\./);
 });
 
+test('a live helper survives a failed check and reports only when it finishes', async t => {
+  const { sessions } = setup(t, opts => Object.assign(new FakeDriver(opts), { async suspend() {} }));
+  const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'codex-main' });
+  const { session: child } = await sessions.delegate({ id: parent.id, profileId: 'claude-main', task: 'Review' });
+  await sessions.stop();
+  let reachable = false;
+  class ReattachingDriver extends FakeDriver {
+    async start() {
+      if (!reachable) throw new Error('The agent did not answer.');
+      this.push('status', { status: 'working' });
+    }
+  }
+  const { sessions: restarted, drivers } = setup(t, opts => new ReattachingDriver(opts), {
+    procHost: Object.assign(new EventEmitter(), { hasProc: id => id === child.id, detach() {} }),
+  });
+  await restarted.resume();
+  assert.equal(restarted.get(child.id).delegation.status, 'working');
+  assert.equal(restarted.history(child.id).events.some(e => e.type === 'turn.done' && e.status === 'error'), false);
+  reachable = true;
+  assert.deepEqual(await restarted.recover(child.id), { ok: true });
+  drivers.get(child.id).finish();
+  assert.equal(restarted.delegationResult(child.id).status, 'done');
+});
+
 test('loss of the process host fails an active helper without deleting its chat', async t => {
   const host = new EventEmitter();
   host.detach = () => {};

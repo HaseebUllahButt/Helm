@@ -35,7 +35,7 @@ test('pi-family releases read timers after immediate replies', async t => {
     },
     end() { exited({ code: 0 }); }, kill() { exited({ code: 0 }); },
   };
-  const driver = new OmpDriver({ cmd: 'unused', cwd: '/tmp', procId: 'kept',
+  const driver = new OmpDriver({ cmd: 'unused', cwd: join(tmpdir(), 'missing-project', 'removed'), procId: 'kept',
     procHost: { hasProc: () => true, procPipe: () => pipe } });
   try {
     await driver.start();
@@ -249,6 +249,11 @@ async function onMessage(m) {
     out({ type: 'agent_start' });
     text('retried');
     out({ type: 'agent_end', messages: [], willRetry: false });
+  } else if (scenario === 'retry-exhausted' || scenario === 'omp-provider-error') {
+    const message = { role: 'assistant', stopReason: 'error', content: [],
+      ...(scenario === 'omp-provider-error' ? { errorMessage: 'The model is at capacity.' } : {}) };
+    out({ type: 'agent_end', messages: [message], willRetry: false });
+    if (scenario === 'retry-exhausted') out({ type: 'auto_retry_end', success: false, finalError: 'Too many requests' });
   } else {
     text('answer');
     out({ type: 'agent_end', messages: [], willRetry: false });
@@ -322,6 +327,18 @@ test('pi: an overflow compaction and its retry stay inside the one turn', async 
   const retried = log.of('item.start').find((e) => e.kind === 'text');
   assert.equal(retried.turnId, done.turnId, 'the retried answer belongs to the turn');
   assert.deepEqual(log.of('status').map((e) => e.status), ['working', 'idle']);
+});
+
+for (const [scenario, cls, error] of [
+  ['retry-exhausted', PiDriver, 'Too many requests'],
+  ['omp-provider-error', OmpDriver, 'The model is at capacity.'],
+]) test(`${scenario} ends the reply as failed with the original cause`, async t => {
+  const { driver, log } = livePi(t, scenario, { cls });
+  await driver.send('Answer me');
+  const done = await log.until(e => e.type === 'turn.done');
+  assert.equal(done.status, 'error');
+  assert.equal(done.error, error);
+  assert.equal(log.of('turn.done').length, 1);
 });
 
 test('omp: auto compaction after the turn reads as working, then idle', async (t) => {

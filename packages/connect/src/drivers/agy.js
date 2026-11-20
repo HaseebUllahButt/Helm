@@ -126,14 +126,13 @@ export class AgyDriver extends Driver {
 
   async #spawn() {
     if (this.#pipe && !this.#dead) return;
-    assertFolder(this);
-    void checkVersion(this.engine, this.cmd, this.env, AGY_MIN_VERSION, this.log);
-
     if (this.procId && this.procHost?.hasProc(this.procId)) {
       const pipe = this.procHost.procPipe(this.procId);
       if (pipe) return this.#adoptPipe(pipe);
     }
 
+    assertFolder(this);
+    void checkVersion(this.engine, this.cmd, this.env, AGY_MIN_VERSION, this.log);
     let pipe = null;
     if (this.procId && this.procHost) {
       await this.procHost.openProc(this.procId, {

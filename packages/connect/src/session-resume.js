@@ -10,6 +10,7 @@ import { expand } from './paths.js';
 const RECONNECT_FAILED = 'Helm did not reconnect to the agent:';
 /** What a held native Codex thread says while Helm waits for its daemon. */
 const NATIVE_WAIT = 'Codex did not answer. Helm checks again until it answers, and holds new messages until then.';
+const DELIVERY_UNKNOWN = 'Helm could not confirm delivery. Check the agent\'s work before sending this again.';
 
 /** Run async jobs at most `n` at a time: `slot(() => work())` returns the job's promise. */
 const limiter = (n) => {
@@ -35,6 +36,7 @@ const lastTaskResult = (tail) => {
 export class SessionResume {
   #sessions;
   #core;
+  #reattaching = new Map();
   constructor(sessions, core) {
     this.#sessions = sessions;
     this.#core = core;
@@ -82,6 +84,10 @@ export class SessionResume {
   }
 
   #settleGone(s, exit) {
+    if (this.unreachable(s)) {
+      delete s.recovery;
+      s.queuePaused = false;
+    }
     this.#core.delegation.processGone(s, exit);
     const id = s.id;
     const tail = this.#sessions.events.tail(id, 0);
@@ -97,13 +103,25 @@ export class SessionResume {
       if (e.queued === true && (!attempt || attempt.requeued)) continue;
       closed.add(e.turnId);
       const uncertain = attempt && !attempt.requeued;
-      this.#sessions.events.append(id, { type: 'turn.done', turnId: e.turnId, status: uncertain ? 'error' : 'interrupted',
-        error: exit.memory ? MEMORY_STOP : uncertain ? 'Helm could not confirm delivery. Check the agent\'s work before sending this again.' : 'agent exited' });
+      const error = uncertain ? DELIVERY_UNKNOWN : exit.memory ? MEMORY_STOP : 'The agent stopped before the reply finished.';
+      const event = this.#sessions.events.append(id, { type: 'turn.done', turnId: e.turnId, status: uncertain ? 'error' : 'interrupted', error });
+      s.lastSeq = event.seq;
+      this.#sessions.emit('event', { id, event });
+      if (uncertain && !s.delegation) {
+        s.recovery = { kind: 'error', message: error, at: event.at, deliveryUncertain: true };
+        s.queuePaused = true;
+      } else if (!s.stoppedAt && !s.delegation && !s.recovery) {
+        s.recovery = { kind: 'restart', message: error, at: event.at };
+      }
     }
     for (const p of this.#sessions.events.pending(id)) {
       this.#sessions.events.append(id, { type: 'permission.resolved', requestId: p.requestId, decision: 'cancelled' });
     }
     this.#core.settled(id);
+    if (s.recovery && s.status === 'idle') {
+      this.#core.save();
+      this.#sessions.emit('session', s);
+    }
     if (s.status !== 'idle') {
       s.status = 'idle';
       s.updatedAt = Date.now();
@@ -127,6 +145,7 @@ export class SessionResume {
     if (!this.unreachable(s)) return;
     delete s.recovery;
     s.queuePaused = false;
+    this.#core.delivery.resumeUnconfirmed?.(s);
     this.#core.save();
     this.#sessions.emit('session', s);
   }
@@ -189,7 +208,13 @@ export class SessionResume {
       if (local && attempt && !attempt.requeued) {
         // The CLI may have received it, but a send attempt is not a receipt.
         // Keep a live agent's ticket open; a dead one needs an honest result.
-        if (!processAlive) settle(e.turnId, 'error', 'Helm could not confirm delivery. Check the agent\'s work before sending this again.', { ends: false });
+        if (!processAlive) {
+          settle(e.turnId, 'error', DELIVERY_UNKNOWN, { ends: false });
+          if (!s.delegation) {
+            s.recovery = { kind: 'error', message: DELIVERY_UNKNOWN, at: Date.now(), deliveryUncertain: true };
+            s.queuePaused = true;
+          }
+        }
         else unconfirmed.push({ turnId: e.turnId, clientId: attempt.clientId });
         continue;
       }
@@ -238,7 +263,7 @@ export class SessionResume {
       // stop it; the daemon check settles those turns from Codex's record.
       // An echoed ticket is a leftover; the echo is the turn that counts.
       settle(e.turnId, echoed ? 'ok' : 'interrupted', echoed ? null : s.nativeSocket ? 'Codex is no longer running this turn.' : 'helm restarted', { ends: !echoed });
-      if (!echoed && !processAlive && !s.nativeSocket) s.recovery = { kind: 'restart', message: 'The agent stopped. Resume from the saved conversation.', at: Date.now() };
+      if (!echoed && !processAlive && !s.nativeSocket && !s.recovery?.deliveryUncertain) s.recovery = { kind: 'restart', message: 'The agent stopped. Resume from the saved conversation.', at: Date.now() };
     }
     if (finished && !(processAlive && active) && s.delegation && !['done', 'error', 'interrupted'].includes(s.delegation.status)) {
       s.delegation.status = finished === 'ok' ? 'done' : finished;
@@ -272,7 +297,32 @@ export class SessionResume {
    * (three, ninety seconds apart) reaches it - a machine busy enough to time
    * out a read is usually fine a minute later.
    */
-  async #reattach(s, attempt) {
+  #reattach(s, attempt) {
+    const pending = this.#reattaching.get(s.id);
+    if (pending) return pending;
+    const retryKey = `reattach:${s.id}`;
+    clearTimeout(this.#core.reapers.get(retryKey));
+    this.#core.reapers.delete(retryKey);
+    const result = this.#tryReattach(s, attempt).finally(() => this.#reattaching.delete(s.id));
+    this.#reattaching.set(s.id, result);
+    return result;
+  }
+
+  async reconnect(s) {
+    if (s.nativeSocket && this.#core.natives.nativeUnknown.has(s.profileId)) {
+      await this.#core.natives.discoverNativeCodex(loadProfiles()?.profiles ?? []);
+      if (this.#core.natives.nativeUnknown.has(s.profileId)) return { ok: false };
+      if (!this.#core.natives.nativeLoaded.has(s.engineSessionId)) {
+        this.reconnected(s);
+        this.#core.delivery.pump(s);
+        return { ok: true };
+      }
+    }
+    await this.#reattach(s, 0);
+    return { ok: !this.unreachable(s) };
+  }
+
+  async #tryReattach(s, attempt) {
     try {
       const d = await this.#core.driver(s);
       // Drivers start idle and suppress duplicate status events. Seed the
@@ -286,7 +336,7 @@ export class SessionResume {
       if (!this.#core.index.has(s.id)) return;
       this.#sessions.log(`[${s.id}] could not reattach surviving agent: ${err.message}`);
       this.#core.drivers.delete(s.id);
-      const busy = this.#inFlight(s);
+      const busy = this.#inFlight(s) || this.unreachable(s);
       if (busy && attempt < 3) {
         const timer = setTimeout(() => { this.#core.reapers.delete(`reattach:${s.id}`); void this.#reattach(s, attempt + 1); }, this.#sessions.reattachRetryMs);
         timer.unref?.();
@@ -297,7 +347,6 @@ export class SessionResume {
       // be running, and say so - but only when there is work to hold.
       s.status = 'idle';
       if (busy) {
-        this.#core.delegation.processGone(s, { reason: `${RECONNECT_FAILED} ${err.message}` });
         s.queuePaused = true;
         s.recovery = { kind: 'error', message: `${RECONNECT_FAILED} ${err.message}`, at: Date.now() };
       } else if (this.unreachable(s)) {

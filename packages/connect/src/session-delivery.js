@@ -127,7 +127,7 @@ export class SessionDelivery {
         );
       }
     }
-    if (source === 'user') {
+    if (source === 'user' && !this.#core.resumer.unreachable(s)) {
       delete s.stoppedAt;
       delete s.recovery;
       s.queuePaused = false;
@@ -489,9 +489,11 @@ export class SessionDelivery {
         ...(err?.code === 'external_busy' ? { undelivered: true } : {}),
       });
       s.lastSeq = failed.seq;
-      if (!s.stoppedAt && isUsageLimit(err)) {
-        s.recovery = { kind: 'limited', message: failed.error, at: failed.at, resetAt: usageResetAt(err, s.lastLimits, failed.at),
-          turnId: item.turnId, retryTurnId: item.turnId };
+      const limited = isUsageLimit(err);
+      if (!s.stoppedAt && (limited || item.queued && err?.code === 'chat_folder_missing')) {
+        s.recovery = { kind: limited ? 'limited' : 'error', message: failed.error, at: failed.at,
+          turnId: item.turnId, retryTurnId: item.turnId,
+          ...(limited ? { resetAt: usageResetAt(err, s.lastLimits, failed.at) } : {}) };
         s.queuePaused = true;
         this.#core.save(); this.#sessions.emit('session', s);
       }
@@ -618,6 +620,11 @@ export class SessionDelivery {
     s.recovery = { kind: 'error', message: 'The agent may have received this message. Check its work before sending again.',
       at: Date.now(), deliveryPending: true };
     this.#sessions.emit('session', s);
+  }
+
+  resumeUnconfirmed(s) {
+    const items = this.#unconfirmed.get(s.id);
+    if (items?.length) this.restoreUnconfirmed(s, items);
   }
 
   matchUnconfirmed(s, inputId, clientId) {
@@ -773,6 +780,7 @@ export class SessionDelivery {
     const s = this.#sessions.get(id);
     const item = (this.#core.deliveryState.queue(id) ?? []).find((x) => x.turnId === turnId);
     if (!item) return { ok: true, found: false, sent: false };
+    if (this.#core.resumer.unreachable(s)) throw new Error('Helm must reconnect to the agent before it can send this message.');
     if (this.#core.preparing(s)) throw new Error(s.chatWorktree?.setup === 'running' ? 'This goes to the agent once its worktree is set up.' : 'This goes to the agent once the repo is cloned.');
     if (this.#core.deliveryState.isSending(s.id)) throw new Error('message is already being sent');
     this.#core.deliveryState.setSending(s.id);

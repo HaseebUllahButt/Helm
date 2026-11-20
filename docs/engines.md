@@ -102,7 +102,8 @@ A new tool, or a feature for "every tool", must look at each of these:
 - **Grok:** flags go between `agent` and `stdio`, and `--no-leader` must
   stay. Without it Helm steers a shared Grok backend.
 - **Pi:** when the version sends `agent_settled`, `agent_end` is not the
-  end: compaction runs after it.
+  end: compaction runs after it. Use the final provider error when retries
+  end. A retry that succeeds or an owner stop clears the earlier error.
 - **Pi, OMP mid-reply messages:** a `prompt` with `streamingBehavior:
   'steer'`, read after every tool call of the current step; the user
   `message_start` echo is the read. Pi keeps an unread steer through an

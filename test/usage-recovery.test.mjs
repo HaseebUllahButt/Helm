@@ -42,6 +42,7 @@ test('reset inference accepts absolute timestamps, chooses exhausted windows and
   assert.equal(usageResetAt({ resetAt: at - 1 }, null, at), null);
   assert.equal(usageResetAt({ error: 'resets 5pm' }, null, at), null);
   assert.equal(isUsageLimit({ error: "You've hit your limit |1234567890" }), true);
+  assert.equal(isUsageLimit({ error: "You've hit your 5-hour limit · resets 3:50am (Asia/Karachi)" }), true);
   const windows = mergeUsageLimits(mergeUsageLimits(null, { claude: { rateLimitType: 'seven_day', utilization: 1, resetsAt: (at + 120000) / 1000 } }),
     { claude: { rateLimitType: 'five_hour', utilization: 1, resetsAt: (at + 60000) / 1000 } });
   assert.equal(usageResetAt({}, windows, at), at + 120000);
@@ -61,6 +62,54 @@ test('auto-continuation is opt-in, persists provider reset and resumes once when
   await f.sessions.tickLimitRecovery(resetAt + 1); assert.equal(f.drivers[0].sent.length, 2); assert.equal(s.recovery, undefined);
   const tickets = f.sessions.events.tail(s.id, 0).filter(e => e.type === 'turn.start' && e.turnId.startsWith('local-limit-'));
   assert.equal(tickets.length, 1);
+});
+
+test('manual resume sends the refused request before waiting messages, once', async t => {
+  const f = backend(); t.after(() => f.sessions.stop());
+  const s = await f.sessions.start({ cwd: process.env.HELM_DIR, profileId: 'fake' });
+  f.drivers[0].refuse = new Error('Free usage limit reached');
+  await assert.rejects(f.sessions.input(s.id, 'The original request'), /usage limit/);
+  await f.sessions.input(s.id, 'Later request', { source: 'schedule', delivery: 'queue' });
+  await Promise.all([f.sessions.recover(s.id), f.sessions.recover(s.id)]);
+  await until(() => f.drivers[0].sent.length === 1);
+  assert.deepEqual(f.drivers[0].sent, ['The original request']);
+  f.drivers[0].push('turn.done', { turnId: f.drivers[0].turn, status: 'ok' });
+  f.drivers[0].push('status', { status: 'idle' });
+  await until(() => f.drivers[0].sent.length === 2);
+  assert.deepEqual(f.drivers[0].sent, ['The original request', 'Later request']);
+});
+
+test('a queued send refused before launch waits for the folder and keeps its place', async t => {
+  const f = backend(); t.after(() => f.sessions.stop());
+  const s = await f.sessions.start({ cwd: process.env.HELM_DIR, profileId: 'fake' });
+  await f.sessions.input(s.id, 'First request');
+  await f.sessions.input(s.id, 'Wait for its folder', { delivery: 'queue' });
+  await f.sessions.input(s.id, 'Last request', { delivery: 'queue' });
+  f.drivers[0].refuse = Object.assign(new Error('the folder /tmp/project does not exist on this machine'),
+    { code: 'chat_folder_missing', deliveryNotSent: true });
+  f.drivers[0].push('turn.done', { turnId: f.drivers[0].turn, status: 'ok' });
+  f.drivers[0].push('status', { status: 'idle' });
+  await until(() => !!s.recovery?.retryTurnId);
+  assert.equal(s.queuePaused, true);
+  assert.deepEqual(f.drivers[0].sent, ['First request']);
+  await f.sessions.recover(s.id);
+  await until(() => f.drivers[0].sent.length === 2);
+  assert.deepEqual(f.drivers[0].sent, ['First request', 'Wait for its folder']);
+  f.drivers[0].push('turn.done', { turnId: f.drivers[0].turn, status: 'ok' });
+  f.drivers[0].push('status', { status: 'idle' });
+  await until(() => f.drivers[0].sent.length === 3);
+  assert.equal(f.drivers[0].sent[2], 'Last request');
+});
+
+test('continuing after an unconfirmed send does not send a new prompt', async t => {
+  const f = backend(); t.after(() => f.sessions.stop());
+  const s = await f.sessions.start({ cwd: process.env.HELM_DIR, profileId: 'fake' });
+  s.queuePaused = true;
+  s.recovery = { kind: 'error', at: Date.now(), message: 'Helm could not confirm delivery.', deliveryUncertain: true };
+  await f.sessions.recover(s.id);
+  assert.deepEqual(f.drivers[0].sent, []);
+  assert.equal(s.queuePaused, false);
+  assert.equal(s.recovery, undefined);
 });
 
 test('working, blocked, pending approvals, archive and stop prevent automatic continuation', async t => {

@@ -792,8 +792,12 @@ test('a failed hosted reattachment surfaces recovery and holds queued work inste
   const s = await original.start({ cwd: '/tmp', profileId: 'codex' });
   await original.input(s.id, 'Live task');
   await original.input(s.id, 'Unsent next task');
+  let linkIsBack = false;
   class UnreachableDriver extends FakeDriver {
-    async start() { throw new Error('live thread read timed out'); }
+    async start() {
+      if (!linkIsBack) throw new Error('live thread read timed out');
+      await super.start();
+    }
   }
   const restarted = new Sessions(new StubRuntime(), {
     events: new EventLog(dir), makeDriver: (engine, opts) => new UnreachableDriver({ engine, ...opts }), procHost: host,
@@ -807,6 +811,16 @@ test('a failed hosted reattachment surfaces recovery and holds queued work inste
   assert.match(session.recovery.message, /live thread read timed out/);
   assert.equal(FakeDriver.made.at(-1).sent, undefined, 'a failed read cannot replay either task');
   assert.ok(restarted.history(s.id).events.some((e) => e.queued && e.text === 'Unsent next task'));
+  await restarted.input(s.id, 'Keep this message too');
+  const waiting = restarted.history(s.id).events.find(e => e.type === 'turn.start' && e.text === 'Keep this message too');
+  assert.equal(waiting.queued, true);
+  await assert.rejects(restarted.sendNow(s.id, waiting.turnId), /must reconnect/);
+  linkIsBack = true;
+  assert.deepEqual(await restarted.recover(s.id), { ok: true });
+  assert.equal(session.status, 'working');
+  assert.equal(session.recovery, undefined);
+  assert.equal(session.queuePaused, false);
+  assert.equal(FakeDriver.made.at(-1).sent, undefined, 'Check connection sends nothing into the current reply');
   const reconnected = new Sessions(new StubRuntime(), {
     events: new EventLog(dir), makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }), procHost: host,
   });
