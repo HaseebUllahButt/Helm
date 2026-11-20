@@ -227,6 +227,7 @@ export class DriverEvents {
         : entry.text === echo || (entry.text && echo.startsWith(`${entry.text}\n`)))) ?? -1;
       if (index >= 0) {
         const entry = awaiting[index];
+        entry.accept?.();
         this.#core.deliveryState.removeAwaitingEcho(s.id, entry.turnId, d);
         this.#core.delivery.confirmed(s, entry.turnId);
         forwarded = { ...forwarded, inputId: entry.turnId, ...(entry.source === 'agent' ? { source: 'agent' } : {}), ...(entry.checkpoint ? { checkpoint: entry.checkpoint } : {}) };

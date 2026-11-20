@@ -153,17 +153,19 @@ function check(profile) {
  * the picker is waiting, so this answers from what is already known and
  * re-probes anything older than the TTL behind the answer. It waits - at
  * most `waitMs` - only for a profile never probed before, or for all of them
- * when the caller asked for a refresh.
+ * when the caller asked for a refresh. A launch can also check a saved
+ * signed-out result again, since the owner may have just signed in.
  */
-export async function authStatuses(profiles, { refresh = false, waitMs = 4000 } = {}) {
+export async function authStatuses(profiles, { refresh = false, retrySignedOut = false, waitMs = 4000 } = {}) {
   load();
   const waitFor = [];
   for (const p of profiles) {
     const hit = cache.get(keyOf(p));
     const known = hit && typeof hit.status === 'string' && hit.stamp === loginStamp(p);
-    if (refresh || !known || Date.now() - hit.at >= TTL_MS) {
+    const checkLogin = retrySignedOut && hit?.status === 'unauthenticated';
+    if (refresh || checkLogin || !known || Date.now() - hit.at >= TTL_MS) {
       const job = check(p);
-      if (refresh || !known) waitFor.push(job);
+      if (refresh || checkLogin || !known) waitFor.push(job);
     }
   }
   if (waitFor.length) {

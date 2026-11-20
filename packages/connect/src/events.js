@@ -258,6 +258,7 @@ function anchor(event) {
   }
   if (type === 'turn.done') {
     if (event.error) result.error = String(event.error).slice(0, 8000);
+    if (event.deliveryUncertain) result.deliveryUncertain = true;
     if (event.costUsd != null) result.costUsd = event.costUsd;
     if (event.durationMs != null) result.durationMs = event.durationMs;
   }
@@ -931,8 +932,9 @@ export class EventLog {
    * A retried operation needs more than existence: a turn.start that was
    * withdrawn or failed is a turn that never reached the agent, and only a
    * turn still in flight or finished may dedupe into a no-op.
+   * Receipt callers also distinguish 'unconfirmed' from an accepted turn.
    */
-  turnState(id, turnId) {
+  turnState(id, turnId, { confirmDelivery = false } = {}) {
     const events = this.#open(id).events;
     const start = events.find((e) => e.type === 'turn.start' && e.turnId === turnId);
     if (!start) return null;
@@ -941,6 +943,15 @@ export class EventLog {
     );
     if (later('turn.remove')) return 'removed';
     const done = later('turn.done');
+    if (confirmDelivery) {
+      const sent = events.findLast(e => e.type === 'turn.deliver' && e.turnId === turnId && e.seq > start.seq);
+      const uncertain = done?.deliveryUncertain || done?.error === 'Helm could not confirm delivery. Check the agent\'s work before sending this again.';
+      if (uncertain || !done && sent && !sent.requeued) {
+        const accepted = later('turn.accept') || events.some(e => e.type === 'turn.start' && e.inputId === turnId && e.seq > start.seq);
+        if (!accepted) return 'unconfirmed';
+        if (uncertain) return 'done';
+      }
+    }
     if (done) return done.status === 'error' ? 'failed' : 'done';
     return 'open';
   }

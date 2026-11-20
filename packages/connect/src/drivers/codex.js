@@ -838,6 +838,7 @@ export class CodexDriver extends Driver {
     this.nativeManaged = !!opts.nativeManaged;
     this.helperFork = opts.helperFork || null;
     this.helperHistory = opts.helperHistory || null;
+    this.readSavedHistory = opts.readSavedHistory;
     this.nativeSocket = opts.nativeSocket || this.helperFork?.nativeSocket || null;
     this.instructions = opts.instructions || null;
     for (const event of this.helperFork ? this.resumeEvents?.() ?? [] : []) {
@@ -929,6 +930,7 @@ export class CodexDriver extends Driver {
         this.#serverAdopted = false;
         return this.#start();
       }
+      if (state.error && await this.#replaceMissingHistory(state.error)) return this.#start();
       if (state.error) throw new Error(`codex live thread read failed: ${state.error.message}`);
       const thread = state.result.thread;
       if (this.helperFork && thread.status?.type === 'notLoaded') {
@@ -1024,6 +1026,7 @@ export class CodexDriver extends Driver {
       this.#requests.clear();
       res = await server.call('thread/start', common);
     }
+    if (res.error && await this.#replaceMissingHistory(res.error)) return this.#start();
     if (res.error) throw new Error(`codex ${this.threadId ? 'resume' : 'start'} failed: ${res.error.message}`);
     this.threadId = res.result.thread.id;
     this.engineSessionId = this.threadId;
@@ -1083,6 +1086,15 @@ export class CodexDriver extends Driver {
   }
 
   #helperMissing(error) { return /(?:no rollout found|thread not found|thread not loaded|unknown thread)/i.test(error?.message ?? ''); }
+
+  async #replaceMissingHistory(error) {
+    if (this.nativeSocket || this.monitorOnly || !this.threadId || !this.readSavedHistory || !this.#helperMissing(error)) return false;
+    const history = await this.readSavedHistory(this.threadId, this.transcript);
+    if (!history.missing) return false;
+    this.threadId = this.engineSessionId = this.transcript = null;
+    this.emit('historyMissing');
+    return true;
+  }
 
   #helperTurns(turns) {
     if (!this.helperFork) return turns;
@@ -1149,13 +1161,23 @@ export class CodexDriver extends Driver {
     try { server = await this.#link(); }
     catch (error) { throw Object.assign(error, { deliveryNotSent: true }); }
     let res = await server.call(method, params);
-    if (res.error?.deliveryUncertain && method === 'turn/start' && params.clientUserMessageId && server.nativeConnected) {
+    if (res.error?.deliveryUncertain && method === 'turn/start' && params.clientUserMessageId && server.nativeSocket) {
       // Match the original message number. Equal words do not prove this send arrived.
-      const state = await server.call('thread/read', { threadId: params.threadId, includeTurns: true });
-      const turn = state.result?.thread?.turns?.find(entry => entry.items?.some(item =>
+      let state;
+      try {
+        if (!server.nativeConnected) {
+          // Rejoin only to read. Starting or resuming a thread here could change
+          // the context while the original message is still running.
+          await server.ensure();
+          this.#server = server;
+        }
+        state = await server.call('thread/read', { threadId: params.threadId, includeTurns: true });
+      } catch { /* Delivery stays unknown if the original server cannot answer. */ }
+      const turn = state?.result?.thread?.turns?.find(entry => entry.items?.some(item =>
         item.type === 'userMessage' && (item.clientUserMessageId ?? item.clientId) === params.clientUserMessageId));
       if (turn) res = { result: { turn }, receiptRead: true };
     }
+    if (res.error?.deliveryUncertain) return res;
     if (res.error && this.helperFork && method === 'turn/start' && this.#helperMissing(res.error)) {
       this.#started = false;
       await this.#start();

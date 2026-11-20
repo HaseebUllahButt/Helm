@@ -837,7 +837,8 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const where = [env.name, session.quick ? 'sketch' : chatFolder(session), session.nativeCodex ? 'Live agent program' : '',
     session.brain ? engine : '', money(session.costUsd)].filter(Boolean).join(' · ');
   // Only a state that needs a look gets a line under the title.
-  const barNotice = !env.online ? <MachineWakeRow client={client} env={env} machines={machines ?? []}>
+  const barNotice = log.loaded && conn?.reachable === false ? <span className="offline" role="status">Saved chat · reconnecting…</span>
+    : !env.online ? <MachineWakeRow client={client} env={env} machines={machines ?? []}>
       <span className="offline" role="status">{log.loaded ? 'Machine offline · Saved chat' : 'Machine offline'}</span>
     </MachineWakeRow>
     : log.loaded && logError

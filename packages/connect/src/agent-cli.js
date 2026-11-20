@@ -103,6 +103,7 @@ export async function runAgentCommand(command, args, { rpc, self, wake, machine:
         : `${session.launchNotice ? `${session.launchNotice}\n` : ''}Started ${id} (${session.engine}${session.model ? ` / ${session.model}` : ''})${away ? ` on ${options.machine}` : ''}${where ? ` in ${where.path} on branch ${where.branch}` : ''}. Helm messages this chat when it ends: end your turn or do other work, and do not check it. If you cannot go on without it, run helm delegate-result ${id} --wait once.`);
       return 0;
     }
+    if (!options.json && session.launchNotice) write(session.launchNotice);
   } else {
     if (words.length !== 1) throw new Error('helm delegate-result <id> [--wait] [--json]');
     id = words[0];

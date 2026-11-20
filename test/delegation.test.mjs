@@ -1335,6 +1335,17 @@ test('CLI --wait waits past five minutes and marks a timed-out reply as unfinish
   assert.match(written.join('\n'), /child is still working\. Helm messages this chat when it ends; do not check again\./);
 });
 
+test('CLI --wait names the replacement account in its plain text output', async () => {
+  const output = [], notice = 'Helm used claude-backup because claude-main reached its limit.';
+  const rpc = async (_self, method) => method === M.AGENT_LIST ? { agents: [{ id: 'claude-main', engine: 'claude', available: true }] }
+    : method === M.SESSION_DELEGATE ? { session: { id: 'child', engine: 'claude', launchNotice: notice } }
+      : { status: 'done', complete: true, output: 'Reviewed.' };
+  assert.equal(await runAgentCommand('delegate', ['claude-main', '--wait', '--', 'Review'], {
+    rpc, self: 'self', parentId: 'parent', callerThreadId: '', write: line => output.push(line),
+  }), 0);
+  assert.deepEqual(output, [notice, 'child: done', 'Reviewed.']);
+});
+
 test('the real CLI discovers accounts and delegates through an authenticated relay', async (t) => {
   process.env.HELM_DB = join(process.env.HELM_DIR, 'relay.sqlite');
   const { startRelay } = await import('../apps/relay/src/server.js');

@@ -29,12 +29,19 @@ export const missingClaudeConversation = (error, sessionId) => {
 };
 
 export function savedChatSummary(events, before) {
-  const open = new Map(), messages = [];
+  const open = new Map(), waiting = new Map(), messages = [];
+  const owner = text => messages.push({ who: 'Owner', text: clip(stripBrief(text).trim(), 400) });
   for (const event of events) {
     if (event.seq > before) break;
-    if (event.type === 'turn.start' && !event.wake && !event.local && !event.queued && event.source !== 'agent'
-      && !String(event.turnId).startsWith('local-') && event.text) {
-      messages.push({ who: 'Owner', text: clip(stripBrief(event.text).trim(), 400) });
+    if (event.type === 'turn.start' && !event.wake && !event.local && event.source !== 'agent' && event.text) {
+      if (event.queued || String(event.turnId).startsWith('local-')) waiting.set(event.turnId, event.text);
+      else { waiting.delete(event.inputId); owner(event.text); }
+    }
+    if (event.type === 'turn.edit' && waiting.has(event.turnId)) waiting.set(event.turnId, event.text);
+    if (event.type === 'turn.accept') {
+      const text = waiting.get(event.turnId);
+      if (text) owner(text);
+      waiting.delete(event.turnId);
     }
     if (event.type === 'item.start' && event.kind === 'text' && !event.parentId) {
       const reply = { who: 'Agent', text: '' };

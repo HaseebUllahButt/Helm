@@ -104,7 +104,8 @@ export class SessionResume {
       closed.add(e.turnId);
       const uncertain = attempt && !attempt.requeued;
       const error = uncertain ? DELIVERY_UNKNOWN : exit.memory ? MEMORY_STOP : 'The agent stopped before the reply finished.';
-      const event = this.#sessions.events.append(id, { type: 'turn.done', turnId: e.turnId, status: uncertain ? 'error' : 'interrupted', error });
+      const event = this.#sessions.events.append(id, { type: 'turn.done', turnId: e.turnId, status: uncertain ? 'error' : 'interrupted', error,
+        ...(uncertain ? { deliveryUncertain: true } : {}) });
       s.lastSeq = event.seq;
       this.#sessions.emit('event', { id, event });
       if (uncertain && !s.delegation) {
@@ -177,9 +178,10 @@ export class SessionResume {
     // old card happens to be tidied first - and not at all while its live
     // turn is being kept.
     let finished = null;
-    const settle = (turnId, status, error, { ends = true } = {}) => {
+    const settle = (turnId, status, error, { ends = true, deliveryUncertain = false } = {}) => {
       if (ends) finished = status;
-      const event = this.#sessions.events.append(s.id, { type: 'turn.done', turnId, status, ...(error ? { error } : {}) });
+      const event = this.#sessions.events.append(s.id, { type: 'turn.done', turnId, status, ...(error ? { error } : {}),
+        ...(deliveryUncertain ? { deliveryUncertain: true } : {}) });
       s.lastSeq = event.seq;
       this.#sessions.emit('event', { id: s.id, event });
     };
@@ -209,7 +211,7 @@ export class SessionResume {
         // The CLI may have received it, but a send attempt is not a receipt.
         // Keep a live agent's ticket open; a dead one needs an honest result.
         if (!processAlive) {
-          settle(e.turnId, 'error', DELIVERY_UNKNOWN, { ends: false });
+          settle(e.turnId, 'error', DELIVERY_UNKNOWN, { ends: false, deliveryUncertain: true });
           if (!s.delegation) {
             s.recovery = { kind: 'error', message: DELIVERY_UNKNOWN, at: Date.now(), deliveryUncertain: true };
             s.queuePaused = true;

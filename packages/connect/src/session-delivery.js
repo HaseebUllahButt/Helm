@@ -475,13 +475,13 @@ export class SessionDelivery {
       }
       if (s.unsent) { delete s.unsent; this.#core.save(); }
     } catch (err) {
-      const echoed = echo && !this.#core.deliveryState.awaitingEcho(s.id).some(e => e.turnId === echo.turnId && e.driver === echo.driver);
+      const echoed = echo?.accepted;
       if (echo && (!sending && !err?.deliveryUncertain || err?.deliveryNotSent || echoed)) this.#core.deliveryState.removeAwaitingEcho(s.id, echo.turnId, echo.driver);
       if (!this.#core.index.has(s.id)) throw err;
       if ((sending || err?.deliveryUncertain) && !err?.deliveryNotSent) {
         if (echoed) return;
         this.#unknownDelivery(s, item.turnId, err);
-        if (err?.deliveryUncertain) return;
+        if (err?.deliveryUncertain) throw Object.assign(err, { code: 'delivery_pending' });
         throw err;
       }
       // A message that never reached a finished helper is not the helper
@@ -586,7 +586,8 @@ export class SessionDelivery {
 
   /** Remember a message sent as a new turn until its echo names it. */
   #expectEcho(s, driver, item, text) {
-    const entry = { turnId: item.turnId, text: text.trim(), driver, checkpoint: item.checkpoint, source: item.source };
+    const entry = { turnId: item.turnId, text: text.trim(), driver, checkpoint: item.checkpoint, source: item.source,
+      accept: () => { entry.accepted = true; } };
     // A CLI that never echoes must not grow this without end.
     this.#core.deliveryState.addAwaitingEcho(s.id, entry);
     return entry;

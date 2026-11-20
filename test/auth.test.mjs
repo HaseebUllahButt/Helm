@@ -75,6 +75,16 @@ test('a known answer comes back at once, even when due for a re-check', async ()
   assert.ok(Date.now() - started < 500);
 });
 
+test('a launch retry rechecks a signed-out Claude account after sign-in', async () => {
+  const { authStatuses } = await import('../packages/connect/src/auth.js');
+  const proof = join(dir, 'login-complete');
+  const cmd = cli('claude-login', 'if [ -f "$FAKE_LOGIN_FILE" ]; then echo \'{"loggedIn":true}\'; else echo \'{"loggedIn":false}\'; fi');
+  const p = profile('claude-login', 'claude', cmd, { env: { FAKE_LOGIN_FILE: proof } });
+  assert.equal((await authStatuses([p])).get(p.id), 'unauthenticated');
+  writeFileSync(proof, '');
+  assert.equal((await authStatuses([p], { retrySignedOut: true })).get(p.id), 'authenticated');
+});
+
 test("the agy check hands its model list to the picker, so it isn't fetched twice", async () => {
   _resetAuthCache();
   const count = join(dir, 'agy-count');

@@ -22,8 +22,8 @@ import { useAccountLimits } from './useAccountLimits';
  */
 export function StartingChatView({ client, env, startId, onBack, onOpen, onChooseFolder, onSwitchAccount }: {
   client: Client; env: Environment; startId: string; onBack: () => void; onOpen?: (session: Session) => void;
-  onChooseFolder?: (draft: string) => void;
-  onSwitchAccount?: (folder: string | null, draft: string) => void;
+  onChooseFolder?: () => void;
+  onSwitchAccount?: (folder: string | null) => void;
 }) {
   const [saveError, setSaveError] = useState('');
   const [signingIn, setSigningIn] = useState(false);
@@ -63,7 +63,6 @@ export function StartingChatView({ client, env, startId, onBack, onOpen, onChoos
   const failed = chat.state === 'failed';
   const waited = Math.floor((now - chat.since) / 1000);
   const setDraft = (text: string) => { setDraftRaw(text); safely(() => draftChat(startId, text)); };
-  const savedText = () => [chat.message, chat.draft].filter(Boolean).join('\n\n');
 
   return (
     <>
@@ -88,7 +87,7 @@ export function StartingChatView({ client, env, startId, onBack, onOpen, onChoos
           <p><b>The agent did not start.</b> {chat.error}</p>
           {chat.errorCode === 'chat_folder_missing' && chat.folder && <p className="recovery-folder">{chat.folder}</p>}
           <div className="starting-actions">
-            <button className="primary" onClick={() => retryChat(client, startId)}><Icon name="refresh" size={14} />Try again</button>
+            <button className="primary" onClick={() => safely(() => retryChat(client, startId))}><Icon name="refresh" size={14} />Try again</button>
             {chat.errorCode === 'account_sign_in' && ['claude', 'codex', 'devin', 'pi'].includes(chat.engine) && onOpen &&
               <button className="ghost" disabled={signingIn || !env.online} onClick={() => {
                 setSigningIn(true);
@@ -97,9 +96,9 @@ export function StartingChatView({ client, env, startId, onBack, onOpen, onChoos
                   .finally(() => setSigningIn(false));
               }}>Sign in</button>}
             {['account_sign_in', 'account_limit'].includes(chat.errorCode ?? '') && onSwitchAccount &&
-              <button className="ghost" onClick={() => onSwitchAccount(chat.folder, savedText())}>Switch account</button>}
+              <button className="ghost" onClick={() => onSwitchAccount(chat.folder)}>Switch account</button>}
             {chat.errorCode === 'chat_folder_missing' && onChooseFolder &&
-              <button className="ghost" onClick={() => onChooseFolder(savedText())}>Choose folder</button>}
+              <button className="ghost" onClick={onChooseFolder}>Choose folder</button>}
             <button className="ghost" onClick={onBack}>Close</button>
           </div>
         </div>

@@ -81,7 +81,9 @@ export function restoreStartingChats(client: Client, online: string[]) {
     runs.set(chat.id, () => client.rpc<{ session: Session }>(chat.envId, 'session.start',
       { ...chat.startParams, startId: chat.id }, 120_000).then(r => r.session));
     restored.push(chat);
-    attempt(client, chat);
+    // A saved refusal needs an owner action. In particular, repairing an old
+    // folder must not deliver its draft while the owner chooses a new folder.
+    if (chat.state !== 'failed' || !canReplaceStart(chat)) attempt(client, chat);
   }
   return restored;
 }
@@ -112,11 +114,23 @@ export function onStartingChat(listener: (chat: StartingChat) => void) {
 }
 
 /** Start a chat in the background and return its placeholder at once. */
-export function beginChat(client: Client, info: StartInfo, run: () => Promise<Session>, draft = ''): StartingChat {
+const canReplaceStart = (chat: StartingChat) => chat.state === 'failed' && !chat.session
+  && ['chat_folder_missing', 'account_sign_in', 'account_limit'].includes(chat.errorCode ?? '');
+
+export function beginChat(client: Client, info: StartInfo, run: () => Promise<Session>, draft = '', replaces?: string): StartingChat {
   const identity = owner(client);
   if (!identity) throw new Error('Cannot check this device. Sign in again.');
+  const source = replaces ? chats.get(replaces) : undefined;
+  if (replaces && (!source || source.owner !== identity || !canReplaceStart(source))) throw new Error('This chat can no longer be replaced.');
+  if (source) draft = [source.message, source.draft].filter(Boolean).join('\n\n');
   const chat: StartingChat = { ...info, owner: identity, id: newMessageId(), state: 'starting', message: '', draft, since: Date.now() };
   persist(chat);
+  if (source) {
+    try { removeSaved(source.id); }
+    catch (error) { removeSaved(chat.id); throw error; }
+    forgetChat(source.id);
+    origins.delete(source.id);
+  }
   chats.set(chat.id, chat);
   runs.set(chat.id, info.startParams
     ? () => client.rpc<{ session: Session }>(info.envId, 'session.start', { ...info.startParams, startId: chat.id }, 120_000).then(r => r.session)
@@ -204,7 +218,7 @@ function attempt(client: Client, chat: StartingChat) {
 
 export function retryChat(client: Client, id: string) {
   const chat = chats.get(id);
-  if (chat?.state === 'failed') attempt(client, chat);
+  if (chat?.state === 'failed' && (!canReplaceStart(chat) || localStorage.getItem(storageKey + id))) attempt(client, chat);
 }
 
 /** Queue a message for when the agent is ready. */

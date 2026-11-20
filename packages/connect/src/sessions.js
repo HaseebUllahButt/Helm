@@ -16,7 +16,7 @@ import { ENGINES, conversationKey } from './engines.js';
 import { localDigest, pathWithShim } from './brain.js';
 import { forWire } from './events.js';
 import { optionArgs, peekModels, listModels, followNewModels } from './models.js';
-import { modelPrefs, startPrefs, saveModelPrefs, accountKey } from './settings.js';
+import { modelPrefs, startPrefs, saveModelPrefs, accountKey, pickerPrefs } from './settings.js';
 import { EventLog } from './events.js';
 import { nativeCodexSocket } from './drivers/codex.js';
 import { defaultMode, modeFromAuto } from './modes.js';
@@ -1398,18 +1398,24 @@ export class Sessions extends EventEmitter {
     const wanted = await this.#profileFor(profileId);
     if (!wanted || wanted.disabled) throw new Error(`unknown profile: ${profileId}`);
     const windows = profile => this.limits.windows(profile);
-    const auth = await this.launchAuth([wanted]);
+    const auth = await this.launchAuth([wanted], { retrySignedOut: true });
     const signedOut = auth.get(wanted.id) === 'unauthenticated';
     const limited = isOut(windows(wanted));
     let profile = wanted, notice;
+    const candidatesForTool = async () => {
+      if (pinned) return [];
+      const hidden = new Set(pickerPrefs().hidden);
+      return (await getProfiles()).filter(p => p.engine === wanted.engine && p.id !== wanted.id && !p.disabled && !hidden.has(accountKey(p)));
+    };
     if (signedOut || limited) {
-      const candidates = pinned ? [] : (await getProfiles()).filter(p => p.engine === wanted.engine && !p.disabled);
-      const statuses = candidates.length ? await this.launchAuth(candidates) : auth;
+      const candidates = await candidatesForTool();
+      const statuses = candidates.length ? await this.launchAuth(candidates) : new Map();
+      statuses.set(wanted.id, auth.get(wanted.id));
       ({ profile, notice } = launchAccount(wanted, candidates, statuses, windows));
     }
     let pick = await this.prepareLaunchModel(profile, model);
     if (pick.signedOut && !pinned && profile === wanted) {
-      const alternatives = (await getProfiles()).filter(p => p.engine === profile.engine && p.id !== profile.id && !p.disabled);
+      const alternatives = await candidatesForTool();
       const choices = await Promise.all(alternatives.map(async p => [p, await this.prepareLaunchModel(p, model)]));
       const statuses = new Map([[wanted.id, 'unauthenticated'], ...choices.map(([p, candidate]) =>
         [p.id, candidate.signedOut ? 'unauthenticated' : candidate.available ? 'authenticated' : 'unknown'])]);
@@ -1541,6 +1547,8 @@ export class Sessions extends EventEmitter {
       helperFork: s.delegation?.codexFork,
       helperHistory: s.delegation?.codexFork ? () => readCodexHelperHistory(join(this.events.dir, `${s.id}.jsonl`)) : null,
       transcript: s.transcript,
+      ...(s.hasInput && !s.external && !s.forkFrom && !s.delegation?.codexFork && s.engine === 'codex'
+        ? { readSavedHistory: (id, path) => this.findSavedHistory('codex', id, spec.env, path) } : {}),
       monitorOnly: !!s.external,
       delegated: !!s.delegation,
       // Held on the proc host, the process outlives this daemon. The
@@ -2351,8 +2359,8 @@ export class Sessions extends EventEmitter {
   }
 
   /** What the retained log says about a caller-chosen turn id. */
-  turnState(id, turnId) {
-    return this.events.turnState(id, turnId);
+  turnState(id, turnId, options) {
+    return this.events.turnState(id, turnId, options);
   }
 
   // Sending messages (session-delivery.js)

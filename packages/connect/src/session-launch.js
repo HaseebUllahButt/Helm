@@ -1,7 +1,8 @@
 import { statSync } from 'node:fs';
 import { isOut, pickRoomiest, roomLeft } from '@helm/protocol/balance';
-import { accountKey } from './settings.js';
+import { accountKey, pickerPrefs } from './settings.js';
 import { expand } from './paths.js';
+import { markShown } from './delegation.js';
 
 export function checkChatFolder(cwd) {
   const path = expand(cwd);
@@ -18,7 +19,9 @@ export function launchAccount(wanted, profiles, statuses, windows, now = Date.no
   const signedOut = statuses.get(wanted.id) === 'unauthenticated';
   const limited = isOut(windows(wanted), now);
   if (!signedOut && !limited) return { profile: wanted };
-  const candidates = profiles.filter(profile => !profile.disabled && profile.engine === wanted.engine
+  const shown = new Set(markShown(profiles.map(profile => ({ id: profile.id, available: statuses.get(profile.id) !== 'unauthenticated' })), profiles, pickerPrefs().hidden)
+    .filter(row => row.shown).map(row => row.id));
+  const candidates = profiles.filter(profile => shown.has(profile.id) && !profile.disabled && profile.engine === wanted.engine
     && accountKey(profile) !== accountKey(wanted) && statuses.get(profile.id) === 'authenticated'
     && !isOut(windows(profile), now) && (!limited || roomLeft(windows(profile), now) > 0));
   const rows = candidates.map(profile => ({ key: profile.id, engine: profile.engine, windows: windows(profile) }));

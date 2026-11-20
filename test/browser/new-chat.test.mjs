@@ -41,7 +41,7 @@ before(async () => {
           if(method==='session.attach') return {pty:true,text:'Ready'};
           if(method==='session.messages') return {messages:[]};
           if(method==='fs.list') return params.path==='~'
-            ? {path:'/home/test',entries:[{name:'project',path:'/work/project',isDir:true}]}
+            ? {path:'/home/test',entries:[{name:'project',path:'/work/project',isDir:true}, ...(window.replacementFolder?[{name:'replacement',path:'/work/replacement',isDir:true}]:[])]}
             : {path:params.path,entries:[{name:'existing',path:params.path+'/existing',isDir:true}]};
           if(method==='project.list') return {projects:[]};
           if(method==='profile.list' && window.profileFailure) throw new Error('Machine check failed');
@@ -271,6 +271,33 @@ test('a signed-out account offers one-tap sign-in and another account', async t 
   await page.getByRole('button', { name: 'Switch account' }).waitFor();
   await page.getByRole('button', { name: 'Sign in', exact: true }).click();
   await page.waitForFunction(() => window.calls.some(c => c.method === 'session.sign-in' && c.params.profileId === 'claude'));
+});
+
+test('choosing a new folder moves the first message and prevents replay in the old folder', async t => {
+  const page = await pageFor(t);
+  await page.evaluate(() => { window.startGate = () => new Promise((_, reject) => { window.refuse = reject; }); });
+  await folderStep(page);
+  await page.getByRole('option').filter({ hasText: 'project' }).click();
+  await page.getByRole('combobox', { name: 'Search agents' }).waitFor();
+  await page.keyboard.press('Enter');
+  const box = page.getByRole('textbox', { name: /^Message / });
+  await box.fill('Send in the new folder');
+  await page.getByRole('button', { name: 'send', exact: true }).click();
+  const old = await page.evaluate(() => Object.keys(localStorage).find(key => key.startsWith('helm.startingChat.v1:')));
+  await page.evaluate(() => window.refuse(Object.assign(new Error('Folder is missing'), { code: 'chat_folder_missing' })));
+  await page.evaluate(() => { delete window.startGate; window.replacementFolder = true; });
+  await page.getByRole('button', { name: 'Choose folder' }).click();
+  await page.getByRole('option').filter({ hasText: 'replacement' }).click();
+  await page.getByRole('combobox', { name: 'Search agents' }).waitFor();
+  await page.keyboard.press('Enter');
+  await page.waitForFunction(() => localStorage.getItem('helm-draft:vm:fresh') === 'Send in the new folder');
+  assert.equal(await page.evaluate(() => window.calls.filter(call => call.method === 'session.start').at(-1).params.cwd), '/work/replacement');
+  assert.equal(await page.evaluate(key => localStorage.getItem(key), old), null);
+  await page.reload();
+  await page.addScriptTag({ content: script });
+  await page.evaluate(() => window.mount());
+  await page.locator('.sidebar').waitFor();
+  assert.equal(await page.evaluate(() => window.calls.some(call => call.method === 'session.input')), false);
 });
 
 test('the folder step starts with a quick-chat row, and Enter on it skips the folder',async t=>{

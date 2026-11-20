@@ -39,10 +39,23 @@ export class InputDelivery {
   }
   status(messageId, caller = 'local') {
     if (!/^[a-f0-9]{32}$/.test(messageId ?? '')) throw failure('Choose a valid message number.', 'invalid_argument');
-    const paths = this.#paths(hash([caller, messageId]));
+    const key = hash([caller, messageId]);
+    const paths = this.#paths(key);
     const receipt = this.#read(paths.receipt);
     if (receipt) return { state: 'done', ...receipt };
-    return { state: this.#read(paths.pending) ? 'checking' : 'missing' };
+    const pending = this.#read(paths.pending);
+    if (!pending) return { state: 'missing' };
+    if (!this.#active.has(key) && pending.digest === hash(pending.request)) {
+      // A read can find an echo that arrived after the first RPC failed.
+      // Finalize that receipt here without calling the agent again.
+      const turn = this.sessions.turnState(pending.request.id, `local-message-${key}`, { confirmDelivery: true });
+      if (turn === 'open' || turn === 'done') {
+        const saved = { digest: pending.digest, result: { ok: true, duplicate: true } };
+        this.#saveReceipt(paths, saved);
+        return { state: 'done', ...saved };
+      }
+    }
+    return { state: 'checking' };
   }
   /** Reading an agent's inbox in a tool replaces its still-waiting prompt. */
   async acknowledge(id, messageId, caller) {
@@ -98,7 +111,8 @@ export class InputDelivery {
       try {
         const { id, data, ...options } = record.request;
         const turnId = `local-message-${record.key}`;
-        const state = this.sessions.turnState(id, turnId);
+        const state = this.sessions.turnState(id, turnId, { confirmDelivery: true });
+        if (state === 'unconfirmed') throw failure('The agent may have received this message. Check its work before sending again.', 'delivery_pending');
         const session = this.sessions.get(id);
         if (!state && (session.stopGeneration ?? 0) !== record.generation) {
           throw failure('message cancelled because the thread was stopped', 'delivery_cancelled');
@@ -114,16 +128,20 @@ export class InputDelivery {
         // Shutdown can detach a writer mid-await. Keep the pending record;
         // the next daemon checks the durable turn before doing anything.
         if (this.#stopped) throw failure('Helm is restarting; delivery is pending', 'delivery_pending');
+        if (err.code === 'delivery_pending') throw err;
         error = { message: String(err.message ?? err), code: err.code ?? 'delivery_failed' };
       }
       const saved = { digest: record.digest, ...(error ? { error } : { result }) };
-      this.sessions.flush?.();
-      this.#write(paths.receipt, saved);
-      rmSync(paths.pending, { force: true });
+      this.#saveReceipt(paths, saved);
       return this.#result(saved);
     }).finally(() => this.#active.delete(record.key));
     this.#active.set(record.key, running);
     return running;
+  }
+  #saveReceipt(paths, saved) {
+    this.sessions.flush?.();
+    this.#write(paths.receipt, saved);
+    rmSync(paths.pending, { force: true });
   }
   resume() {
     const dir = join(this.dir, 'pending');

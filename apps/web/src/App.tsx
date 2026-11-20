@@ -241,7 +241,7 @@ function Shell({ client, conn, onSignOut }: {
   const [islandPick, setIslandPick] = useState<IslandCall | null>(null);
   const [palette, setPalette] = useState(false);
   /** The keyboard new-chat box; a folder skips straight to the agent picker. */
-  const [newChat, setNewChat] = useState<{ envId?: string; folder?: string; quick?: boolean; draft?: string } | null>(null);
+  const [newChat, setNewChat] = useState<{ envId?: string; folder?: string; quick?: boolean; draft?: string; replaces?: string } | null>(null);
   const [lastFolder, setLastFolder] = useState<{ envId: string; folder: string } | null>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(`helm.last-folder:${scope}`) || 'null');
@@ -1717,8 +1717,8 @@ function Shell({ client, conn, onSignOut }: {
           <IntegrationsView key={env.id} client={client} env={env} onBack={back} onOpenSession={(s) => openSession(env.id, s)} />
         ) : view.kind === 'starting' ? (
           <StartingChatView key={view.startId} client={client} env={env} startId={view.startId} onBack={back}
-            onOpen={session => push({ kind: 'session', session })} onChooseFolder={draft => setNewChat({ envId: env.id, draft })}
-            onSwitchAccount={(folder, draft) => setNewChat({ envId: env.id, folder: folder ?? undefined, quick: !folder, draft })} />
+            onOpen={session => push({ kind: 'session', session })} onChooseFolder={() => setNewChat({ envId: env.id, replaces: view.startId })}
+            onSwitchAccount={folder => setNewChat({ envId: env.id, folder: folder ?? undefined, quick: !folder, replaces: view.startId })} />
         ) : view.kind === 'terminal-opening' ? (
           <StartingTerminalView key={view.openId} client={client} env={env} openId={view.openId} onBack={back} />
         ) : view.kind === 'native-agent' ? (
@@ -1898,7 +1898,7 @@ function Shell({ client, conn, onSignOut }: {
           client={client} envs={envs} envId={newChat.envId} initialFolder={newChat.folder} quick={newChat.quick} near={selected} engineOf={engineOf}
           onFolder={rememberChatFolder}
           onClose={() => setNewChat(null)}
-          onStarting={(info, run) => { const chat = beginChat(client, info, run, newChat.draft); navigate([{ kind: 'env' }, { kind: 'starting', startId: chat.id }], info.envId); }}
+          onStarting={(info, run) => { const chat = beginChat(client, info, run, newChat.draft, newChat.replaces); navigate([{ kind: 'env' }, { kind: 'starting', startId: chat.id }], info.envId); }}
         />
       )}
       {help && <ShortcutsHelp onClose={() => setHelp(false)} />}

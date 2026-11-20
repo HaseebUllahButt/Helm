@@ -650,6 +650,10 @@ test('a missing provider transcript is replaced before resume and the next promp
   const s = await sessions.start({ cwd: project, profileId: 'claudea' });
   await sessions.input(s.id, 'Keep the tests in this folder');
   FakeDriver.made.at(-1).push('turn.done', { turnId: 't1', status: 'ok' });
+  sessions.events.append(s.id, { type: 'turn.start', turnId: 'local-urgent', queued: true, text: 'Try the test environment.' });
+  sessions.events.append(s.id, { type: 'turn.edit', turnId: 'local-urgent', text: 'Stay out of production.' });
+  sessions.events.append(s.id, { type: 'turn.accept', turnId: 'local-urgent' });
+  sessions.events.append(s.id, { type: 'turn.start', turnId: 'local-waiting', queued: true, text: 'Still in the queue.' });
   s.engineSessionId = 'bebecafe-1700-4000-8000-000000000001';
   s.transcript = join(process.env.HELM_DIR, 'deleted.jsonl');
   await sessions.release(s.id);
@@ -657,6 +661,8 @@ test('a missing provider transcript is replaced before resume and the next promp
   const current = FakeDriver.made.at(-1);
   assert.equal(current.engineSessionId, 'engine-1');
   assert.match(current.sent[0], /Owner: Keep the tests in this folder[\s\S]+Current user request:\nContinue the changes$/);
+  assert.match(current.sent[0], /Owner: Stay out of production\./);
+  assert.doesNotMatch(current.sent[0], /Try the test environment|Still in the queue/);
   assert.match(s.launchNotice, /fresh conversation/);
 });
 
@@ -691,6 +697,70 @@ test('launch finds a signed-in account with known limit and falls back to its li
   const helper = (await sessions.delegate({ id: s.id, profileId: old.id, task: 'Check the change' })).session;
   assert.equal(helper.profileId, ready.id);
   assert.match(helper.launchNotice, /signed out/);
+});
+
+test('the picker blocks all aliases of a hidden account from automatic fallback', async t => {
+  const { Sessions } = await import('../packages/connect/src/sessions.js');
+  const { accountKey, savePickerPrefs } = await import('../packages/connect/src/settings.js');
+  const { CONFIG_FILE } = await import('../packages/connect/src/paths.js');
+  const path = join(process.env.HELM_DIR, 'profiles.json');
+  const before = readFileSync(path, 'utf8'), originalConfig = existsSync(CONFIG_FILE) ? readFileSync(CONFIG_FILE) : null;
+  const saved = JSON.parse(before);
+  const account = id => ({ id, engine: 'codex', cmd: 'fake-codex', env: { CODEX_HOME: join(process.env.HELM_DIR, id) } });
+  const work = account('work-only'), personal = account('hide-personal');
+  const alias = { ...personal, id: 'hide-personal-alias', args: ['--model', 'sonnet'] };
+  saved.profiles.push(work, personal, alias);
+  writeFileSync(path, JSON.stringify(saved));
+  savePickerPrefs({ hidden: [accountKey(personal)] });
+  t.after(() => {
+    writeFileSync(path, before);
+    if (originalConfig) writeFileSync(CONFIG_FILE, originalConfig);
+    else rmSync(CONFIG_FILE, { force: true });
+  });
+  const sessions = new Sessions(new StubRuntime(), {
+    makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
+    launchAuth: async profiles => new Map(profiles.map(p => [p.id, [work.id, personal.id, alias.id].includes(p.id) ? 'authenticated' : 'unknown'])),
+  });
+  t.after(() => sessions.stop());
+  const resetsAt = Math.floor(Date.now() / 1000) + 60;
+  sessions.limits.record(accountKey(work), { codex: { primary: { usedPercent: 100, windowDurationMins: 300, resetsAt } } });
+  sessions.limits.record(accountKey(personal), { codex: { primary: { usedPercent: 12, windowDurationMins: 300, resetsAt } } });
+  await assert.rejects(sessions.start({ cwd: project, profileId: work.id }), { code: 'account_limit' });
+});
+
+for (const accepted of [false, true]) test(`hosted Codex exit ${accepted ? 'after' : 'before'} an echo requires evidence for a receipt`, async t => {
+  const { Sessions } = await import('../packages/connect/src/sessions.js');
+  const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
+  const { EventLog } = await import('../packages/connect/src/events.js');
+  let sends = 0;
+  const sessions = new Sessions(new StubRuntime(), {
+    events: new EventLog(join(process.env.HELM_DIR, `exit-receipt-${accepted}`)),
+    makeDriver: (engine, opts) => Object.assign(new FakeDriver({ engine, ...opts }), {
+      async send(text) {
+        sends++;
+        if (accepted) this.push('turn.start', { turnId: 'real-turn', text });
+        this.push('status', { status: 'exited' });
+        throw Object.assign(new Error('Codex exited'), { deliveryUncertain: true });
+      },
+    }),
+  });
+  t.after(() => sessions.stop());
+  const s = await sessions.start({ cwd: project, profileId: 'codex' });
+  const delivery = new InputDelivery(sessions, { dir: join(process.env.HELM_DIR, `receipt-store-${accepted}`) });
+  const request = { id: s.id, messageId: 'a'.repeat(32), data: 'Check the change' };
+  if (accepted) {
+    await delivery.deliver(request);
+    assert.equal(delivery.status(request.messageId).state, 'done');
+  } else {
+    await assert.rejects(delivery.deliver(request), { code: 'delivery_pending' });
+    assert.equal(delivery.status(request.messageId).state, 'checking');
+    await assert.rejects(delivery.deliver(request), { code: 'delivery_pending' });
+    assert.equal(s.queuePaused, true);
+    const ticket = sessions.history(s.id).events.find(e => e.type === 'turn.start' && e.messageId === request.messageId);
+    sessions.events.append(s.id, { type: 'turn.accept', turnId: ticket.turnId });
+    assert.equal(delivery.status(request.messageId).state, 'done', 'the check finds the later echo without sending');
+  }
+  assert.equal(sends, 1);
 });
 
 test('Pi launch uses an account with an available provider and stops when none is signed in', async t => {

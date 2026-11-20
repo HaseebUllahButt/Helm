@@ -53,8 +53,8 @@ Start with a quick chat on the Fake agent (see [README](README.md)).
   a queued message before delivery, recovery sends that message first.
   A stale button cannot continue an older failure. When Claude or Codex
   cannot find its saved history, a fresh conversation uses recent messages
-  from the same Helm chat. The owner sees a note. A surviving process still
-  uses its own conversation.
+  from the same Helm chat, including messages the agent read during a reply.
+  The owner sees a note. A surviving conversation continues in its process.
 - **Tests:** `test/web-errors`; `test/browser/chat-cycle`, `send-v2`, `send-entry-points`,
   `failed-send`, `composer-card`, `composer-streaming`, `composer-handoff`; `test/message-delivery`, `user-message`,
   `stream`, `session-driver`.
