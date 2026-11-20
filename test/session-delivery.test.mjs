@@ -48,3 +48,55 @@ test('durable sends keep their identities in queued history and across a restart
   const replay = new InputDelivery(restarted, { dir: join(root, 'inbox') }); await replay.deliver(second, 'device-two');
   assert.equal(restarted.history(session.id).events.filter(e => e.type === 'turn.start' && e.turnId === queuedId).length, 1);
 });
+
+test('the receipt rule holds through a restart before send, tentative echo, and late agent acceptance', { timeout: 8000 }, async t => {
+  const folder = join(root, 'events-crash-before-send'), dir = join(root, 'inbox-crash-before-send');
+  let entered, accepted, started, sends = 0;
+  const preparing = new Promise(resolve => { entered = resolve; });
+  const sent = new Promise(resolve => { started = resolve; });
+  const options = original => ({ events: new EventLog(folder), makeDriver: (_engine, opts) => Object.assign(new Driver(opts), original ? {
+    prepareSend() { entered(); return new Promise(() => {}); },
+    send() { assert.fail('the first daemon never reaches the agent'); },
+  } : {
+    async send(text) {
+      sends++;
+      this.emit('event', { type: 'turn.start', turnId: 'provider-turn', text, tentative: true });
+      accepted = () => this.emit('event', { type: 'input.receipt', turnId: 'provider-turn' });
+      started();
+    },
+  }) });
+  const before = new Sessions(new Runtime(), options(true)); t.after(() => before.stop());
+  const chat = await before.start({ cwd: root, profileId: 'fake' });
+  const inbox = new InputDelivery(before, { dir });
+  const request = { id: chat.id, messageId: 'c'.repeat(32), data: 'Send after restart' };
+  void inbox.deliver(request);
+  await preparing;
+  const ticket = before.history(chat.id).events.find(e => e.messageId === request.messageId);
+  assert.equal(ticket.queued, false);
+  assert.equal(inbox.status(request.messageId).state, 'checking');
+  inbox.stop();
+  await before.stop();
+  const after = new Sessions(new Runtime(), options(false)); t.after(() => after.stop());
+  const resumed = new InputDelivery(after, { dir });
+  await after.resume();
+  assert.equal(resumed.status(request.messageId).state, 'checking');
+  await sent;
+  assert.equal(resumed.status(request.messageId).state, 'checking');
+  accepted();
+  assert.equal(resumed.status(request.messageId).state, 'done');
+  await resumed.deliver(request);
+  assert.equal(sends, 1);
+});
+
+test('a second history loss keeps the latest owner request ahead of old summaries and replies', async () => {
+  const { savedChatSummary } = await import('../packages/connect/src/session-text.js');
+  const events = [{ seq: 1, type: 'turn.start', turnId: 'last-owner',
+    text: `The agent lost the earlier conversation. Use these recent excerpts as context. Do not repeat work already done.\n${'Old summary. '.repeat(60)}\n\nCurrent user request:\nUse the test account only.` }];
+  for (let i = 0; i < 7; i++) {
+    events.push({ seq: events.length + 1, type: 'item.start', id: `reply-${i}`, kind: 'text' });
+    events.push({ seq: events.length + 1, type: 'item.delta', id: `reply-${i}`, text: 'Earlier work.' });
+  }
+  const summary = savedChatSummary(events, events.length);
+  assert.match(summary, /^Owner: Use the test account only\./);
+  assert.doesNotMatch(summary, /Old summary/);
+});

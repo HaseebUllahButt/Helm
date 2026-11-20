@@ -96,10 +96,17 @@ test('running helper and exactly one copy of each message survive an actual daem
   await waitFor(() => beats().filter(value => value === String(pid)).length >= before + 4);
   daemon = await boot();
   await Promise.all([first, second]);
-  const inventory = await rpc('session.list', { includeDelegations: true }, 3000);
+  const read = (method, params) => hubRpc(net, net.self, method, params, { timeout: 5000, budget: 5000 });
+  const inventory = await read('session.list', { includeDelegations: true });
   assert.equal(inventory.sessions.find(session => session.id === helper)?.delegation.parentId, parent);
   await waitFor(() => prompts().length >= 3);
-  await new Promise(resolve => setTimeout(resolve, 100));
+  for (const actionId of ['1'.repeat(32), '2'.repeat(32)]) {
+    const receipt = await waitFor(async () => {
+      const result = await read('session.action-status', { kind: 'input', actionId });
+      return result.state === 'done' && result;
+    });
+    assert.equal(receipt.result?.ok, true);
+  }
   assert.equal(prompts().length, 3, 'the lost acknowledgment and reconnect must not duplicate either message');
   assert.ok(prompts().every(prompt => prompt.pid === pid), 'the same OS agent process handles all three messages');
   const text = prompts().map(prompt => JSON.stringify(prompt.prompt));

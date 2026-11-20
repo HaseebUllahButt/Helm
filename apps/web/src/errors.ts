@@ -26,6 +26,7 @@ export function errorMessage(error: unknown, { machine, fallback = 'Helm cannot 
   const name = typeof value.name === 'string' ? value.name : '';
   const text = `${code} ${status} ${name} ${message}`;
   const where = machine || 'This machine';
+  if (code === 'account_check_pending' || code === 'start_in_use' || code === 'start_replaced') return message || fallback;
   const report = message || text;
   if (!reportedErrors.has(report)) {
     // Errors can name chats and requests, so the texts never repeat. Forget

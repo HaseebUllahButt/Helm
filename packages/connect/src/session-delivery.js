@@ -107,13 +107,8 @@ export class SessionDelivery {
     if (s.driver && !raw && /^\s*\/(?:plan|plan-mode)(?:\s|$)/i.test(text)) {
       throw new Error('plan mode is not supported; dispatch the task directly');
     }
-    // A caller-chosen turn id is how a retried operation (code handoff)
-    // delivers its first prompt exactly once: the id is deterministic, and
-    // the durable turn.start written below is the dedupe marker. An open
-    // or finished turn under it means the message was accepted before -
-    // answer success without prompting the agent a second time. A failed
-    // or removed turn never reached the agent, so answering success for
-    // it would lie: the caller has to move on to the next id.
+    // The durable turn.start stops a repeated operation from creating a
+    // second ticket. Reliable sends check for the agent's receipt separately.
     if (requestedTurnId !== null) {
       if (raw || !s.driver) throw new Error('a caller-chosen turnId only applies to driven sessions');
       if (!/^[A-Za-z0-9._:-]{1,120}$/.test(requestedTurnId)) {
@@ -186,8 +181,8 @@ export class SessionDelivery {
     if (!raw && !attachments.length && s.externalSource) {
       const body = await this.#providerInfo(s, text, false);
       if (body) {
-        const turnId = `local-${randomBytes(6).toString('hex')}`;
-        this.emitLocal(s, turnId, text.trim(), body);
+        const turnId = requestedTurnId ?? `local-${randomBytes(6).toString('hex')}`;
+        this.emitLocal(s, turnId, text.trim(), body, messageId);
         return { ok: true };
       }
     }
@@ -406,7 +401,13 @@ export class SessionDelivery {
         throw new Error('message cancelled because the thread was stopped');
       }
       if (item.compact != null) {
-        await d.compact(item.compact);
+        if (item.queued || item.turnId.startsWith('local-message-')) this.#markDelivery(s, item.turnId);
+        echo = this.#expectEcho(s, d, item, item.text);
+        const result = await d.compact(item.compact);
+        if (result?.accepted) {
+          this.#core.deliveryState.removeAwaitingEcho(s.id, echo.turnId, d);
+          this.recordReceipt(s, item.turnId);
+        }
         const done = this.#sessions.events.append(s.id, { type: 'turn.done', turnId: item.turnId, status: 'ok' });
         s.lastSeq = done.seq;
         this.#sessions.emit('event', { id: s.id, event: done });
@@ -445,7 +446,7 @@ export class SessionDelivery {
       const prompt = context.length ? `${context.join('\n\n')}\n\nCurrent user request:\n${request}` : request;
       // A crash after the CLI call starts cannot prove that it did not read
       // this ticket. Record that boundary before either send method runs.
-      if (item.queued || s.engine === 'codex') this.#markDelivery(s, item.turnId);
+      if (item.queued || s.engine === 'codex' || item.turnId.startsWith('local-message-')) this.#markDelivery(s, item.turnId);
       sending = item.queued;
       if (item.images.length && driverTakesImages(d)) {
         echo = this.#expectEcho(s, d, item, prompt);
@@ -628,6 +629,27 @@ export class SessionDelivery {
     });
   }
 
+  /** Persist an agent's acknowledgement separately from the send attempt. */
+  recordReceipt(s, turnId) {
+    if (!turnId) return;
+    const events = this.#sessions.events.tail(s.id, 0);
+    const ticket = events.find(e => e.type === 'turn.start' && e.turnId === turnId && e.messageId);
+    if (ticket && this.#sessions.events.turnState(s.id, turnId, { confirmDelivery: true }) !== 'done') {
+      const event = this.#sessions.events.append(s.id, { type: 'turn.receipt', turnId, messageId: ticket.messageId });
+      s.lastSeq = event.seq;
+      this.#sessions.emit('event', { id: s.id, event });
+    }
+    this.confirmed(s, turnId);
+  }
+
+  providerReceipt(s, providerTurnId) {
+    const echo = this.#sessions.events.tail(s.id, 0).findLast(e => e.type === 'turn.start' && e.turnId === providerTurnId && e.inputId);
+    if (!echo) return;
+    const recovered = this.matchUnconfirmed(s, echo.inputId);
+    if (recovered) this.confirmUnconfirmed(s, recovered, true);
+    else this.recordReceipt(s, echo.inputId);
+  }
+
   restoreUnconfirmed(s, items) {
     if (!items.length) return;
     this.#unconfirmed.set(s.id, items);
@@ -660,6 +682,7 @@ export class SessionDelivery {
       : echoed ? { type: 'turn.done', turnId, status: 'ok' } : { type: 'turn.accept', turnId });
     s.lastSeq = event.seq;
     this.#sessions.emit('event', { id: s.id, event });
+    if (!error) this.recordReceipt(s, turnId);
     if (!left.length && s.recovery?.deliveryPending) {
       delete s.recovery;
       s.queuePaused = false;
@@ -682,7 +705,7 @@ export class SessionDelivery {
    * draft. A turnId the queue no longer holds already went out, so that is
    * `found: false` rather than an error.
    */
-  dequeue(id, turnId) {
+  dequeue(id, turnId, { agentRead = false } = {}) {
     this.#core.rewinder.assertRewindUnlocked(id);
     const s = this.#sessions.get(id);
     // Send now has reserved it: it is on its way, not waiting.
@@ -700,6 +723,7 @@ export class SessionDelivery {
       return { ok: true, found: false };
     }
     const item = this.#core.deliveryState.removeTicket(id, turnId);
+    if (agentRead) this.recordReceipt(s, turnId);
     const event = this.#sessions.events.append(id, { type: 'turn.remove', turnId });
     s.lastSeq = event.seq;
     this.#sessions.emit('event', { id, event });
@@ -718,7 +742,7 @@ export class SessionDelivery {
     if (held(this.#core.deliveryState.awaitingEcho(id)) && this.#sessions.get(id)?.status === 'working') return false;
     const tail = this.#sessions.events.tail(id, 0);
     return tail.some((e) => e.type === 'turn.start' && e.turnId === turnId && e.queued)
-      && !tail.some((e) => e.turnId === turnId && ['turn.done', 'turn.remove', 'turn.accept'].includes(e.type));
+      && !tail.some((e) => e.turnId === turnId && ['turn.done', 'turn.remove', 'turn.accept', 'turn.receipt'].includes(e.type));
   }
 
   /** `attachments`, when given, replaces the message's images: added, kept or removed. */
@@ -1053,7 +1077,8 @@ export class SessionDelivery {
       : { type: 'turn.accept', turnId });
     s.lastSeq = event.seq;
     this.#sessions.emit('event', { id: s.id, event });
-    this.confirmed(s, turnId);
+    if (!error) this.recordReceipt(s, turnId);
+    else this.confirmed(s, turnId);
   }
 
   /**
@@ -1078,25 +1103,28 @@ export class SessionDelivery {
     const event = this.#sessions.events.append(s.id, { type: 'turn.accept', turnId: sent.turnId });
     s.lastSeq = event.seq;
     this.#sessions.emit('event', { id: s.id, event });
-    this.confirmed(s, sent.turnId);
+    this.recordReceipt(s, sent.turnId);
   }
 
   /** A turn helm itself speaks: appended and pushed like any driver event. */
-  emitLocal(s, turnId, text, body = null) {
+  emitLocal(s, turnId, text, body = null, messageId = null) {
     const itemId = `local-${turnId}`;
     const evs = [
-      { type: 'turn.start', turnId, text, local: true },
+      { type: 'turn.start', turnId, text, local: true, ...(messageId ? { messageId } : {}) },
       ...(body == null ? [] : [
         { type: 'item.start', id: itemId, kind: 'text', turnId },
         { type: 'item.delta', id: itemId, text: body },
         { type: 'item.done', id: itemId, status: 'ok' },
       ]),
-      { type: 'turn.done', turnId, status: 'ok' },
     ];
     for (const e of evs) {
       const event = this.#sessions.events.append(s.id, e);
       s.lastSeq = event.seq;
       this.#sessions.emit('event', { id: s.id, event });
     }
+    if (messageId) this.recordReceipt(s, turnId);
+    const done = this.#sessions.events.append(s.id, { type: 'turn.done', turnId, status: 'ok' });
+    s.lastSeq = done.seq;
+    this.#sessions.emit('event', { id: s.id, event: done });
   }
 }

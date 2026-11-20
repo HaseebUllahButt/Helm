@@ -14,7 +14,10 @@ before(async () => {
       window.sends=[]; window.answers=[]; window.deliveryIds=[]; window.savedActions=[];
       const listeners=new Set();
       window.checkDelivery=(checking)=>{window.savedActions=checking?[{env:'laptop',params:{id:'failed-send-test'}}]:[];listeners.forEach(fn=>fn('laptop','delivery',{}));};
-      window.emitTurn=(turn)=>listeners.forEach(fn=>fn('laptop','session.event',{id:'failed-send-test',events:[{seq:1,at:Date.now(),type:'turn.start',turnId:'local-confirmed',queued:true,...turn}]}));
+      window.emitTurn=(turn,received=false)=>listeners.forEach(fn=>fn('laptop','session.event',{id:'failed-send-test',events:[
+        {seq:1,at:Date.now(),type:'turn.start',turnId:'local-confirmed',queued:true,...turn},
+        ...(received?[{seq:2,at:Date.now(),type:'turn.receipt',turnId:'local-confirmed',messageId:turn.messageId}]:[]),
+      ]}));
       const client={pendingActions:()=>window.savedActions,resumeActions:async()=>[],input:(env,params,_timeout,messageId)=>{window.deliveryIds.push(messageId);return client.rpc(env,'session.input',params);},on:fn=>{listeners.add(fn);return()=>listeners.delete(fn)},subscribe:()=>()=>{},rpc:async(env,method,params)=>{
         if(method==='session.messages')return {messages:[],status:'idle'};
         if(method==='session.events')return {events:[],pending:[],last:0,session:{status:'idle'}};
@@ -215,7 +218,7 @@ for (const when of ['before', 'after']) test(`a matching delivery ${when} a lost
   await p.getByRole('button', { name: 'send', exact: true }).click();
   await p.waitForFunction(() => window.sends.length === 1);
   const confirm = async () => {
-    await p.evaluate(() => window.emitTurn({ text: 'continue', messageId: window.deliveryIds[0] }));
+    await p.evaluate(() => window.emitTurn({ text: 'continue', messageId: window.deliveryIds[0] }, true));
     await p.locator('.queued-row').waitFor();
   };
   if (when === 'before') await confirm();
@@ -267,7 +270,7 @@ test('a late attached-message confirmation keeps newer writing and removes the s
   await p.waitForFunction(() => window.sends.length === 1);
   await p.evaluate(() => window.answers[0].reject(Object.assign(new Error('reply lost'), { code: 'timeout' })));
   await p.locator('.failed-send').waitFor(); await box.fill('keep this newer draft [Image #1]');
-  await p.evaluate(() => window.emitTurn({ text: window.sends[0].data, messageId: window.deliveryIds[0], attachments: window.sends[0].attachments }));
+  await p.evaluate(() => window.emitTurn({ text: window.sends[0].data, messageId: window.deliveryIds[0], attachments: window.sends[0].attachments }, true));
   await p.locator('.queued-row').waitFor(); await p.locator('.failed-send').waitFor({ state: 'detached' });
   await p.locator('.slab .attach-preview').waitFor({ state: 'detached' });
   assert.equal(await box.inputValue(), 'keep this newer draft [Image #1]');

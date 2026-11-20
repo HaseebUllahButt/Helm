@@ -340,7 +340,7 @@ export class AgyDriver extends Driver {
     if (this.#restartJob) await this.#restartJob;
     const turnId = `turn-${randomUUID().slice(0, 8)}`;
     this.#outbox.push({ turnId, text: prompt });
-    this.push('turn.start', { turnId, text });
+    this.push('turn.start', { turnId, text, tentative: true });
     this.push('status', { status: 'working' });
     await this.#pump();
   }
@@ -414,7 +414,7 @@ export class AgyDriver extends Driver {
    * session), and there is no context-window compaction verb to call.
    */
   async compact() {
-    this.push('error', { message: 'agy has no compaction over stream-json; continuing the conversation is the only shrink', kind: 'settings' });
+    throw Object.assign(new Error('Antigravity cannot compact this chat. Start a new chat.'), { deliveryNotSent: true });
   }
 
   async availableCommands() { return []; }
@@ -540,6 +540,7 @@ export class AgyDriver extends Driver {
       }
       return;
     }
+    if (ok || r.response) this.push('input.receipt', { turnId });
 
     // A model that answered without streaming still leaves its text on the
     // result; only emit it when nothing arrived as text_delta.

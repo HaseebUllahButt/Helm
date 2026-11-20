@@ -890,9 +890,10 @@ async function say() {
   const text = words.join(' ');
   if (!text) die('Enter a message with `helm say <id> <text>`.');
   const { env, machine, session } = await findSession(id);
-  await reliableInput((method, params, timeout) => hubRpc(requireNetwork(), env, method, params,
+  const delivery = await reliableInput((method, params, timeout) => hubRpc(requireNetwork(), env, method, params,
     { timeout, budget: timeout }), { id: session.id, data: text }, { onRetry: () => waitingFor(machine) });
-  console.log(`Sent to ${machine} ${shortId(session.id)} (${session.title}).`);
+  const chat = `${machine} ${shortId(session.id)} (${session.title})`;
+  console.log(delivery?.queued ? `The message is waiting for the agent in ${chat}.` : `Sent to ${chat}.`);
 }
 
 async function deleteChat() {

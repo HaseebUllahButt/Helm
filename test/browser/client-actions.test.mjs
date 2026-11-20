@@ -15,9 +15,10 @@ test('blocked live connections recover lost chat and approval replies, including
   let release, entered;
   const started = new Promise(resolve => { entered = resolve; });
   const finish = new Promise(resolve => { release = resolve; });
+  const received = new Set();
   const sessions = {
-    get: () => ({ driver: 'fake' }), turnState: () => null,
-    input: async () => { inputs++; return { ok: true }; },
+    get: () => ({ driver: 'fake' }), turnState: (_id, turnId) => received.has(turnId) ? 'done' : null,
+    input: async (_id, _text, { turnId }) => { inputs++; received.add(turnId); return { ok: true }; },
     answer: async () => {
       answers++;
       if (checking) { entered(); await finish; }
@@ -58,7 +59,7 @@ test('blocked live connections recover lost chat and approval replies, including
     await page.evaluate(() => { window.client = new window.Client([location.origin], 'phone'); });
   };
   await load();
-  assert.deepEqual(await page.evaluate(() => window.client.input('pc', { id: 'chat', data: 'once' })), { ok: true });
+  assert.equal((await page.evaluate(() => window.client.input('pc', { id: 'chat', data: 'once' }))).ok, true);
   assert.equal(inputs, 1);
   drop = true;
   assert.deepEqual(await page.evaluate(() => window.client.rpc('pc', 'session.answer', { id: 'chat', requestId: 'first', decision: { option: 'allow' } })), { ok: true });

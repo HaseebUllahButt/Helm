@@ -1349,6 +1349,14 @@ export class CodexDriver extends Driver {
 
   #settleReadReceipt(turn) {
     if (!['completed', 'interrupted', 'failed'].includes(turn.status)) return;
+    const known = new Set((this.resumeEvents?.() ?? []).filter(e => e.type === 'item.start').map(e => e.id));
+    for (const item of turn.items ?? []) {
+      if (item.type !== 'agentMessage' || typeof item.text !== 'string' || !item.text) continue;
+      if (!known.has(item.id) && !this.#items.has(item.id)) this.#onItemStarted(item, turn.id);
+      this.push('item.delta', { id: item.id, text: item.text, replace: true });
+      this.push('item.done', { id: item.id, status: 'ok' });
+      this.#items.delete(item.id);
+    }
     if (!this.#closedTurns.has(turn.id)) this.onNotification('turn/completed', { threadId: this.threadId, turn });
     else if (this.#turnId === turn.id) {
       this.#turnId = null;
@@ -1399,6 +1407,7 @@ export class CodexDriver extends Driver {
     this.#compactUntil = Date.now() + 30_000;
     const res = await this.#callThread('thread/compact/start', { threadId: this.threadId });
     if (res.error) { this.#compactUntil = 0; throw new Error(res.error.message); }
+    return { accepted: true };
   }
 
   /**
@@ -1415,7 +1424,7 @@ export class CodexDriver extends Driver {
     // A sideband answer is complete on arrival (local): it renders inside a
     // turn still streaming, not pinned after it. /review is a real turn and
     // keeps the ordinary shape.
-    this.push('turn.start', { turnId: commandTurn, text, ...(sideband ? { local: true } : {}) });
+    this.push('turn.start', { turnId: commandTurn, text, tentative: true, ...(sideband ? { local: true } : {}) });
 
     if (name === 'review') {
       const target = args ? { type: 'custom', instructions: args } : { type: 'uncommittedChanges' };
@@ -1436,11 +1445,13 @@ export class CodexDriver extends Driver {
       this.#shownTurns.set(res.result.turn.id, commandTurn);
       this.#knownTurns.add(res.result.turn.id);
       this.#turnId = res.result.turn.id;
+      this.push('input.receipt', { turnId: commandTurn });
       return;
     }
 
     try {
       const body = await this.#slashResult(name, args);
+      this.push('input.receipt', { turnId: commandTurn });
       const itemId = `command-result-${randomUUID()}`;
       this.push('item.start', { id: itemId, turnId: commandTurn, kind: 'text' });
       this.push('item.delta', { id: itemId, text: body || 'Done.' });

@@ -1274,11 +1274,15 @@ test('a received message confirms delivery while its receipt is still lost', asy
   await h.advance(1600);
   assert.equal(h.client.pendingActions().length, 1);
   h.sockets[0].message({ t: 'event', env: 'pc', kind: 'session.event', payload: {
-    id: 'wrong-chat', events: [{ type: 'turn.start', messageId: actionId }],
+    id: 'wrong-chat', events: [{ type: 'turn.receipt', messageId: actionId }],
   } });
   assert.equal(h.client.pendingActions().length, 1, 'proof must belong to this chat');
   h.sockets[0].message({ t: 'event', env: 'pc', kind: 'session.event', payload: {
     id: 'chat', events: [{ type: 'turn.start', messageId: actionId }],
+  } });
+  assert.equal(h.client.pendingActions().length, 1, 'a queue ticket is not a receipt');
+  h.sockets[0].message({ t: 'event', env: 'pc', kind: 'session.event', payload: {
+    id: 'chat', events: [{ type: 'turn.receipt', messageId: actionId }],
   } });
   await done;
   assert.equal(result.confirmed, 'log');

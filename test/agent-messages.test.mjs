@@ -16,7 +16,7 @@ function setup(t) {
   const rows=new Map(['parent','one','two','other'].map(id=>[id,{id,title:id,driver:'claude',engine:'claude',model:'opus',status:'idle',
     ...(id==='one'||id==='two'?{delegation:{parentId:'parent'}}:{})}]));
   const sessions={ get:id=>{if(!rows.has(id))throw Error('No such chat');return rows.get(id);},list:async()=>[...rows.values()],
-    turnState:()=>null, input:async(id,text,options)=>{sent.push({id,text,options});queued.set(options.turnId,{id,text});return {ok:true};},
+    turnState:(_id,turnId)=>queued.has(turnId)?'done':null, input:async(id,text,options)=>{sent.push({id,text,options});queued.set(options.turnId,{id,text});return {ok:true};},
     dequeue:(id,turnId)=>({ok:true,found:queued.get(turnId)?.id===id && queued.delete(turnId)}) };
   const delivery=new InputDelivery(sessions,{dir:join(dir,'delivery')});
   const make=()=>new AgentMessages({sessions,delivery,self:'local',dir:join(dir,'messages'),rpc:()=>assert.fail('unexpected remote'),emit:p=>updates.push(p)});
@@ -184,4 +184,24 @@ test('a deduplicated CLI reply prints the original usable reply ID',async()=>{
  });
  assert.match(lines[0],new RegExp(`Message ${mid(2)} already delivered`));
  assert.ok(!lines[0].includes(mid(9)));
+});
+
+test('a queued agent message stays waiting in the CLI until the agent receives it', async t => {
+  const f = setup(t), lines = [];
+  let received = false;
+  f.sessions.turnState = (_id, turnId) => f.queued.has(turnId) ? received ? 'done' : 'queued' : null;
+  const deps = {
+    self: 'local', senderId: 'one', callerThreadId: undefined, write: line => lines.push(line),
+    findSession: async id => ({ env: 'local', session: { id } }),
+    rpc: (_env, _method, params) => f.service.send(params),
+  };
+  const send = () => runMessageCommand('say', ['two', '--message-id', mid(10), '--', 'Check this'], deps);
+  await send();
+  await send();
+  assert.ok(lines.every(line => line.includes('is waiting for the agent')));
+  assert.equal(f.sent.length, 1);
+  received = true;
+  await send();
+  assert.match(lines.at(-1), /delivered to two/);
+  assert.equal(f.sent.length, 1);
 });

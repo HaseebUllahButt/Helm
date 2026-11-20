@@ -757,7 +757,7 @@ for (const accepted of [false, true]) test(`hosted Codex exit ${accepted ? 'afte
     await assert.rejects(delivery.deliver(request), { code: 'delivery_pending' });
     assert.equal(s.queuePaused, true);
     const ticket = sessions.history(s.id).events.find(e => e.type === 'turn.start' && e.messageId === request.messageId);
-    sessions.events.append(s.id, { type: 'turn.accept', turnId: ticket.turnId });
+    sessions.events.append(s.id, { type: 'turn.receipt', turnId: ticket.turnId, messageId: request.messageId });
     assert.equal(delivery.status(request.messageId).state, 'done', 'the check finds the later echo without sending');
   }
   assert.equal(sends, 1);

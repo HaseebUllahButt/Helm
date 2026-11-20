@@ -16,7 +16,11 @@ function setup(t, input) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const session = { driver: 'devin', stopGeneration: 0 };
   const turns = new Map();
-  const sessions = { get: () => session, turnState: (_id, turn) => turns.get(turn), input };
+  const sessions = { get: () => session, turnState: (_id, turn) => turns.get(turn), async input(id, text, options) {
+    const result = await input(id, text, options);
+    if (!turns.has(options.turnId)) turns.set(options.turnId, 'done');
+    return result;
+  } };
   return { dir, session, turns, sessions, inbox: new InputDelivery(sessions, { dir }) };
 }
 const request = { id: 'helper', data: 'change of plan', messageId: 'a'.repeat(32) };
@@ -41,6 +45,15 @@ test('concurrent retries and a new daemon share one persisted receipt, even afte
   assert.equal(JSON.stringify(saved).includes('change of plan'), false, 'completed receipts retain no prompt or image bytes');
 });
 
+test('a real receipt wins over an error that arrives after the agent accepted the message', async t => {
+  const f = setup(t, async (_id, _text, { turnId }) => {
+    f.turns.set(turnId, 'done');
+    throw new Error('The connection closed after acceptance.');
+  });
+  assert.deepEqual(await f.inbox.deliver(request), { ok: true });
+  assert.equal(f.inbox.status(request.messageId).result.ok, true);
+});
+
 test('a crash before input resumes the pending message without a waiting caller', async t => {
   let fail;
   const f = setup(t, () => new Promise((_resolve, reject) => { fail = reject; }));
@@ -49,7 +62,7 @@ test('a crash before input resumes the pending message without a waiting caller'
   f.inbox.stop(); fail(new Error('disconnected'));
   await assert.rejects(first, { code: 'delivery_pending' });
   let received;
-  f.sessions.input = async (_id, data, opts) => { received = { data, opts }; return { ok: true }; };
+  f.sessions.input = async (_id, data, opts) => { received = { data, opts }; f.turns.set(opts.turnId, 'done'); return { ok: true }; };
   const restarted = new InputDelivery(f.sessions, { dir: f.dir });
   restarted.resume();
   await new Promise(resolve => setImmediate(resolve));
@@ -110,14 +123,15 @@ test('a damaged pending message fails closed instead of sending changed words', 
 test('a crash after the queue ticket is written cannot deliver it again before the receipt is saved', async t => {
   let fail, calls = 0;
   const f = setup(t, async (_id, _text, options) => {
-    calls++; f.turns.set(options.turnId, 'open');
+    calls++; f.turns.set(options.turnId, 'queued');
     await new Promise((_resolve, reject) => { fail = reject; });
   });
   const first = f.inbox.deliver(request);
   await new Promise(resolve => setImmediate(resolve));
   f.inbox.stop(); fail(new Error('socket closed')); await assert.rejects(first);
   const restarted = new InputDelivery(f.sessions, { dir: f.dir });
-  assert.deepEqual(await restarted.deliver(request), { ok: true, duplicate: true });
+  assert.deepEqual(await restarted.deliver(request), { ok: true, queued: true });
+  assert.equal(restarted.status(request.messageId).state, 'checking');
   assert.equal(calls, 1);
 });
 

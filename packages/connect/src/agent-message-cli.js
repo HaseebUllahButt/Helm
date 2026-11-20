@@ -39,5 +39,8 @@ export async function runMessageCommand(command, args, { rpc, self, findSession,
   const compacted = result.compacted > 0
     ? ` Its chat was idle with ${historySize(result.compacted)} tokens of history, so Claude compacts that history first. Add --full-history to keep all of it.`
     : '';
-  write(options.json ? JSON.stringify(result) : `Message ${result.message.id ?? messageId} ${result.duplicate ? 'already delivered' : 'delivered'} to ${result.message.to.title}. The receiving agent reads it after its current step.${compacted}`);
+  const status = result.queued || result.message.status === 'queued'
+    ? `is waiting for the agent in ${result.message.to.title}`
+    : `${result.duplicate ? 'already delivered' : 'delivered'} to ${result.message.to.title}`;
+  write(options.json ? JSON.stringify(result) : `Message ${result.message.id ?? messageId} ${status}.${compacted}`);
 }

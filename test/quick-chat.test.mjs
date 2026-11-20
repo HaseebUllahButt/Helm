@@ -192,3 +192,40 @@ test('a failed driver setup cannot repeat through its saved start receipt', asyn
     assert.equal(attempts,1);
   } finally { await sessions.stop(); }
 });
+
+for (const winner of ['retry', 'replacement']) test(`two tabs cannot claim the same refused start when ${winner} wins`, async t => {
+  const { StartReceipts } = await import('../packages/connect/src/start-receipts.js');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(join(tmpdir(), 'helm-start-claim-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let release, starts = 0;
+  const gate = new Promise(resolve => { release = resolve; });
+  const sessions = {
+    get() { throw new Error('No saved chat'); },
+    async start() {
+      if (++starts === 1) throw Object.assign(new Error('Folder missing'), { code: 'chat_folder_missing', startRetrySafe: true });
+      return gate;
+    },
+  };
+  const original = { startId: '1'.repeat(32), cwd: '/old' }, replacementId = '2'.repeat(32);
+  const receipt = new StartReceipts(sessions, dir);
+  await assert.rejects(receipt.start(original, 'device'), { code: 'chat_folder_missing' });
+  if (winner === 'retry') {
+    const old = receipt.start(original, 'device');
+    try { assert.throws(() => receipt.replace(original.startId, replacementId, 'device'), { code: 'start_in_use' }); }
+    finally { release({ id: 'old-chat' }); }
+    assert.equal((await old).id, 'old-chat');
+    assert.throws(() => receipt.replace(original.startId, replacementId, 'device'), { code: 'start_in_use' });
+    assert.equal(starts, 2);
+  } else {
+    assert.deepEqual(receipt.replace(original.startId, replacementId, 'device'), { ok: true });
+    const restarted = new StartReceipts(sessions, dir);
+    assert.deepEqual(restarted.replace(original.startId, replacementId, 'device'), { ok: true });
+    assert.throws(() => restarted.replace(original.startId, '3'.repeat(32), 'device'), { code: 'start_in_use' });
+    const retry = restarted.start(original, 'device');
+    release({ id: 'should-not-exist' });
+    await assert.rejects(retry, { code: 'start_replaced' });
+    assert.equal(starts, 1);
+  }
+});

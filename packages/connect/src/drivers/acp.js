@@ -107,6 +107,7 @@ export class AcpDriver extends Driver {
   #stream = null;
   #itemSeq = 0;
   #turnId = null;
+  #receivedTurn = null;
   /**
    * The request id of the open turn's session/prompt. A daemon that adopts
    * the process mid-turn did not make that call, so its response - result
@@ -824,7 +825,7 @@ export class AcpDriver extends Driver {
     const promptId = this.#nextId();
     this.#turnId = turnId;
     this.#promptId = promptId;
-    this.push('turn.start', { turnId, text, acpPromptId: promptId });
+    this.push('turn.start', { turnId, text, acpPromptId: promptId, tentative: true });
     if (!this.pending.size) this.push('status', { status: 'working' });
     // The response only arrives when the turn ends - which may be a
     // permission answer away - so it cannot be awaited here.
@@ -861,13 +862,14 @@ export class AcpDriver extends Driver {
     const turnId = `command-${randomUUID()}`;
     // local: the answer is complete on arrival, so the app renders it inside
     // whatever turn is still streaming rather than pinned after it.
-    this.push('turn.start', { turnId, text, local: true });
+    this.push('turn.start', { turnId, text, local: true, tentative: true });
     try {
       const body = await run();
       const itemId = `command-result-${randomUUID()}`;
       this.push('item.start', { id: itemId, turnId, kind: 'text' });
       this.push('item.delta', { id: itemId, text: body || 'Done.' });
       this.push('item.done', { id: itemId, status: 'ok' });
+      this.push('input.receipt', { turnId });
       this.push('turn.done', { turnId, status: 'ok' });
     } catch (err) {
       const message = String(err?.message || err);
@@ -945,6 +947,7 @@ export class AcpDriver extends Driver {
   /** The prompt response: the turn is over, one way or another. */
   #turnDone(turnId, res) {
     if (this.#turnId !== turnId) return;
+    if (!res.error && res.result && res.result.stopReason !== 'cancelled') this.#receipt(turnId);
     // A message sent into this run is still being worked on - unless the
     // run was cancelled or failed, when nothing more will come of it.
     const waiting = [...this.#injections].filter((input) => input.turnId === turnId);
@@ -1148,6 +1151,9 @@ export class AcpDriver extends Driver {
       if (u.sessionUpdate === 'config_option_update') this.#takeOptions(u);
       return;
     }
+    if (p.sessionId === this.engineSessionId && ['user_message_chunk', 'agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'plan'].includes(u.sessionUpdate)) {
+      this.#receipt(this.#turnId);
+    }
     switch (u.sessionUpdate) {
       case 'agent_message_chunk': return this.#chunk('text', u.content);
       case 'agent_thought_chunk': return this.#chunk('thinking', u.content);
@@ -1171,6 +1177,12 @@ export class AcpDriver extends Driver {
       }
       default: return; // user_message_chunk and friends
     }
+  }
+
+  #receipt(turnId) {
+    if (!turnId || this.#receivedTurn === turnId) return;
+    this.#receivedTurn = turnId;
+    this.push('input.receipt', { turnId });
   }
 
   /**

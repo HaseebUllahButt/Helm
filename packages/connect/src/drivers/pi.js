@@ -432,7 +432,7 @@ class PiRpcDriver extends Driver {
     // Only a fresh cycle clears the counters; a followUp queued behind a
     // live turn must not zero the usage that turn is still accumulating.
     if (!this.#working) this.#usage = null;
-    this.push('turn.start', { turnId, text });
+    this.push('turn.start', { turnId, text, tentative: true });
     if (!this.pending.size) this.push('status', { status: 'working' });
     this.#inFlight.add(turnId);
     this.#promptCalls.set(id, turnId);
@@ -653,6 +653,8 @@ class PiRpcDriver extends Driver {
     }
     if (r && !r.success) this.push('error', { message: r.error ?? `${this.engine} could not compact`, kind: 'compact' });
     this.#maybeIdle();
+    if (!r?.success) throw new Error(r?.error ?? 'Pi could not compact this chat.');
+    return { accepted: true };
   }
 
   async kill() {
@@ -689,7 +691,11 @@ class PiRpcDriver extends Driver {
       if (resolve) {
         // Settlement can arrive in the same read as the prompt response.
         // Record acceptance before the next event, not when the caller resumes.
-        if (m.success && m.command === 'prompt') this.#inFlight.delete(this.#promptCalls.get(m.id));
+        if (m.success && m.command === 'prompt') {
+          const turnId = this.#promptCalls.get(m.id);
+          this.#inFlight.delete(turnId);
+          if (turnId) this.push('input.receipt', { turnId });
+        }
         this.#calls.delete(m.id);
         resolve(m);
         return;

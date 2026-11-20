@@ -91,7 +91,7 @@ export class SessionResume {
     this.#core.delegation.processGone(s, exit);
     const id = s.id;
     const tail = this.#sessions.events.tail(id, 0);
-    const closed = new Set(tail.filter((e) => ['turn.done', 'turn.remove', 'turn.accept'].includes(e.type)).map((e) => e.turnId));
+    const closed = new Set(tail.filter((e) => ['turn.done', 'turn.remove', 'turn.accept', 'turn.receipt'].includes(e.type)).map((e) => e.turnId));
     const delivered = new Map(tail.filter(e => e.type === 'turn.deliver').map(e => [e.turnId, e]));
     // A message still waiting in the queue never reached the dead process:
     // it stays queued, and goes to the next one.
@@ -100,7 +100,7 @@ export class SessionResume {
       if (e.type !== 'turn.start' || closed.has(e.turnId) || waiting.has(e.turnId)) continue;
       const attempt = delivered.get(e.turnId);
       // An exit can arrive before resume has rebuilt the in-memory queue.
-      if (e.queued === true && (!attempt || attempt.requeued)) continue;
+      if ((e.queued === true || e.messageId) && (!attempt || attempt.requeued)) continue;
       closed.add(e.turnId);
       const uncertain = attempt && !attempt.requeued;
       const error = uncertain ? DELIVERY_UNKNOWN : exit.memory ? MEMORY_STOP : 'The agent stopped before the reply finished.';
@@ -160,10 +160,11 @@ export class SessionResume {
     });
     const closed = new Set(tail.filter((e) => e.type === 'turn.done').map((e) => e.turnId));
     const removed = new Set(tail.filter((e) => e.type === 'turn.remove').map((e) => e.turnId));
-    const accepted = new Set(tail.filter((e) => e.type === 'turn.accept').map((e) => e.turnId));
+    const accepted = new Set(tail.filter(e => e.type === 'turn.accept' || e.type === 'turn.receipt').map(e => e.turnId));
+    const receipts = new Set(tail.filter(e => e.type === 'turn.receipt').map(e => e.turnId));
     const delivered = new Map(tail.filter((e) => e.type === 'turn.deliver').map((e) => [e.turnId, e]));
     const echoes = tail.filter((e) => e.type === 'turn.start'
-      && !e.wake && !String(e.turnId).startsWith('local-') && e.queued !== true);
+      && !e.wake && !e.tentative && !String(e.turnId).startsWith('local-') && e.queued !== true);
     const open = tail.filter((e) => e.type === 'turn.start'
       && !closed.has(e.turnId) && !removed.has(e.turnId));
     // A hosted process may still be in its current real turn. Queued local
@@ -190,7 +191,7 @@ export class SessionResume {
       // A local status card is not work held by the surviving CLI. Older
       // logs can contain an unfinished card; settle it without manufacturing
       // either an active provider turn or a restart recovery warning.
-      if (e.local === true) { settle(e.turnId, 'ok', null, { ends: false }); continue; }
+      if (e.local === true && !e.messageId) { settle(e.turnId, 'ok', null, { ends: false }); continue; }
       // A queued ticket under a caller-chosen id is still a ticket.
       const local = String(e.turnId).startsWith('local-') || e.queued === true;
       const attempt = delivered.get(e.turnId);
@@ -203,7 +204,9 @@ export class SessionResume {
       const echoed = echoIndex >= 0;
       if (echoed) echoes.splice(echoIndex, 1);
 
-      if (local && (accepted.has(e.turnId) || attempt && !attempt.requeued && echoed)) {
+      const hasReceipt = e.messageId ? receipts.has(e.turnId) : accepted.has(e.turnId);
+      if (local && (hasReceipt || attempt && !attempt.requeued && echoed)) {
+        if (echoed) this.#core.delivery.recordReceipt(s, e.turnId);
         settle(e.turnId, 'ok', null, { ends: false });
         continue;
       }
@@ -220,7 +223,7 @@ export class SessionResume {
         else unconfirmed.push({ turnId: e.turnId, clientId: attempt.clientId });
         continue;
       }
-      if (local && e.queued === true && !echoed) {
+      if (local && (e.queued === true || e.messageId && (!attempt || attempt.requeued)) && !echoed) {
         // A result ticket drops the results the parent read since.
         const kept = { text: e.text ?? '' };
         if (this.#core.delegation.discardConsumedResult(s, e.turnId, kept)) continue;

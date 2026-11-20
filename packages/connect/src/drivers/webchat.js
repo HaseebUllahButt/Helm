@@ -151,7 +151,7 @@ export class WebchatDriver extends Driver {
 
   async send(text) {
     const turnId = `turn-${randomUUID().slice(0, 8)}`;
-    this.push('turn.start', { turnId, text });
+    this.push('turn.start', { turnId, text, tentative: true });
     this.push('status', { status: 'working' });
     this.#queue.push({ turnId, text: siteText(text) });
     await this.#next();
@@ -190,6 +190,10 @@ export class WebchatDriver extends Driver {
   #onMessage(m) {
     const turn = this.#turn;
     if (!turn || m.turnId !== turn.turnId) return;
+    if (!turn.received && (m.type === 'answer' || m.type === 'progress' && m.text)) {
+      turn.received = true;
+      this.push('input.receipt', { turnId: turn.turnId });
+    }
     if (m.type === 'sent') { this.#tab = m.tab ?? this.#tab; if (m.restarted) turn.note = RESTARTED; return; }
     if (m.type === 'progress') return this.#stream(turn, m.text);
     if (m.type === 'answer') {
@@ -253,7 +257,9 @@ export class WebchatDriver extends Driver {
   async setModel(model) { this.model = model || null; }
   async setEffort() { return { applied: false }; }
   async setMode(mode) { this.mode = mode; }
-  async compact() { this.push('error', { message: 'A web chat cannot compact its conversation. Start a new chat instead.', kind: 'settings' }); }
+  async compact() {
+    throw Object.assign(new Error('A web chat cannot compact its conversation. Start a new chat.'), { deliveryNotSent: true });
+  }
   async availableCommands() { return []; }
   catalog() { return null; }
 

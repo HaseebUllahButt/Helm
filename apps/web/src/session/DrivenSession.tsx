@@ -379,7 +379,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   }, [env.id, session.id]);
   const turnsNow = useRef(log.turns);
   turnsNow.current = log.turns;
-  const arrived = (messageId: string) => turnsNow.current.some((turn) => turn.messageId === messageId);
+  const arrived = (messageId: string) => turnsNow.current.some((turn) => turn.received && turn.messageId === messageId);
   const stillSending = (messageId: string) => {
     try { return client.pendingActions().some(action => action.actionId === messageId); } catch { return false; }
   };
@@ -389,7 +389,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         && action.params.id === session.id && action.method === 'session.deliver').map(action => action.actionId));
       if (!pending.size) return;
       for (const turn of log.turns) {
-        if (turn.messageId && pending.has(turn.messageId)) client.confirmDelivered(env.id, session.id, turn.messageId);
+        if (turn.received && turn.messageId && pending.has(turn.messageId)) client.confirmDelivered(env.id, session.id, turn.messageId);
       }
     } catch (error) { setError(errorMessage(error)); }
   }, [client, env.id, session.id, log.last]);

@@ -176,7 +176,11 @@ export async function authStatuses(profiles, { refresh = false, retrySignedOut =
     ]);
     clearTimeout(timer);
   }
-  return new Map(profiles.map((p) => [p.id, cache.get(keyOf(p))?.status ?? 'unknown']));
+  return new Map(profiles.map(p => {
+    const hit = cache.get(keyOf(p));
+    const waiting = retrySignedOut && hit?.status === 'unauthenticated' && hit.pending;
+    return [p.id, waiting ? 'checking' : hit?.status ?? 'unknown'];
+  }));
 }
 
 /** The profiles worth offering: everything the CLI didn't say is signed out. */

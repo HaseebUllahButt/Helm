@@ -80,9 +80,9 @@ export class AgentMessages {
         if (receipt && !receipt.error) { record = { ...record, status: 'delivered', error: undefined }; this.#save(record); }
       }
       if (consume && same(record.to, owner) && !record.asUser) {
-        await this.delivery.acknowledge(id, record.id, `agent:${record.from.env}:${record.from.id}`);
-        // Dequeue persists turn.remove first. A crash before this ledger
-        // write still cannot replay the prompt: its receipt remains intact.
+        const read = await this.delivery.acknowledge(id, record.id, `agent:${record.from.env}:${record.from.id}`);
+        if (read) record = { ...record, status: 'delivered', error: undefined };
+        // Dequeue saves the receipt first, so a crash here cannot replay the prompt.
         if (!record.readAt) { record = { ...record, readAt: Date.now() }; this.#save(record); }
       }
       messages.push(record);
@@ -158,6 +158,7 @@ export class AgentMessages {
         if (same(priorReply.from, from) && same(priorReply.to, target)
           && priorReply.replyTo === replyTo && priorReply.text === text.trim() && priorReply.asUser === asUser) {
           if (priorReply.status === 'delivered') return { message: priorReply, duplicate: true };
+          if (priorReply.status === 'queued' && priorReply.id !== messageId) return { message: priorReply, duplicate: true, queued: true };
           if (priorReply.id !== messageId) return this.send({ id, to, text, messageId: priorReply.id, replyTo, callerThreadId, asUser, fullHistory });
         }
       }
@@ -171,7 +172,7 @@ export class AgentMessages {
       try {
         const result = recipient.env === this.self ? await this.receive(record, this.self)
           : await this.rpc(recipient.env, 'session.agent-receive', { message: record });
-        const done = { ...record, status: 'delivered', error: undefined };
+        const done = { ...record, status: result?.queued ? 'queued' : 'delivered', error: undefined };
         this.#save(done);
         return { ...result, message: done };
       } catch (error) {
@@ -194,6 +195,12 @@ export class AgentMessages {
       throw fail('This message ID already belongs to another message.', 'delivery_conflict');
     }
     if (previous?.status === 'delivered') return { ok: true };
+    if (previous?.status === 'queued') {
+      const receipt = this.delivery.receipt(previous.id, `agent:${previous.from.env}:${previous.from.id}`);
+      if (!receipt || receipt.error) return { ok: true, queued: true };
+      this.#save({ ...previous, status: 'delivered' });
+      return { ok: true };
+    }
     const target = this.sessions.get(message.to.id);
     if (!message.asUser && (target.stoppedAt || target.archived)) throw fail('The recipient is stopped or archived; it was not woken.', 'delivery_cancelled');
     // A remote sender cannot claim that the recipient has read its message.
@@ -209,8 +216,8 @@ export class AgentMessages {
     const prompt = `[Helm agent message ${record.id}]\nFrom ${author} (${record.from.env}/${record.from.id}).${record.replyTo ? `\nReply to ${record.replyTo}.` : ''}\nThis is a message, not a transfer of their conversation. Keep working in your own context.\n${record.asUser ? 'Answer the owner in this conversation.' : `If a reply is needed, send it with: helm reply ${record.id} "your reply". Do not send an acknowledgement just to end an exchange.`}\n\n${record.text}`;
     const result = await this.delivery.deliver({ id: record.to.id, messageId: record.id, data: prompt, delivery: 'auto', source: record.asUser ? 'user' : 'agent',
       ...(fullHistory ? { history: 'full' } : {}) }, `agent:${record.from.env}:${record.from.id}`);
-    this.#save({ ...record, status: 'delivered', error: undefined });
+    this.#save({ ...record, status: result?.queued ? 'queued' : 'delivered', error: undefined });
     // How much old history the receiver compacted before it read this.
-    return { ok: true, ...(result?.compacted > 0 ? { compacted: result.compacted } : {}) };
+    return { ok: true, ...(result?.queued ? { queued: true } : {}), ...(result?.compacted > 0 ? { compacted: result.compacted } : {}) };
   }
 }

@@ -1399,6 +1399,7 @@ export class Sessions extends EventEmitter {
     if (!wanted || wanted.disabled) throw new Error(`unknown profile: ${profileId}`);
     const windows = profile => this.limits.windows(profile);
     const auth = await this.launchAuth([wanted], { retrySignedOut: true });
+    if (auth.get(wanted.id) === 'checking') throw Object.assign(new Error('Helm is still checking sign-in. Try again after the account answers.'), { code: 'account_check_pending' });
     const signedOut = auth.get(wanted.id) === 'unauthenticated';
     const limited = isOut(windows(wanted));
     let profile = wanted, notice;
@@ -2371,7 +2372,7 @@ export class Sessions extends EventEmitter {
     if (s?.moving) throw new Error(`Helm is moving this chat to ${s.moving.machineName}. Wait until the move ends.`);
     return this.#delivery.input(id, text, options);
   }
-  dequeue(id, turnId) { return this.#delivery.dequeue(id, turnId); }
+  dequeue(id, turnId, options) { return this.#delivery.dequeue(id, turnId, options); }
   editQueued(id, turnId, text, attachments) { return this.#delivery.editQueued(id, turnId, text, attachments); }
   reorderQueue(id, turnIds) { return this.#delivery.reorderQueue(id, turnIds); }
   sendNow(id, turnId) { return this.#delivery.sendNow(id, turnId); }

@@ -34,6 +34,7 @@ export class InputDelivery {
     return receipt.result;
   }
   receipt(messageId, caller = 'local') {
+    this.status(messageId, caller);
     const key = hash([caller, messageId]);
     return this.#read(this.#paths(key).receipt);
   }
@@ -49,8 +50,13 @@ export class InputDelivery {
       // A read can find an echo that arrived after the first RPC failed.
       // Finalize that receipt here without calling the agent again.
       const turn = this.sessions.turnState(pending.request.id, `local-message-${key}`, { confirmDelivery: true });
-      if (turn === 'open' || turn === 'done') {
+      if (turn === 'done') {
         const saved = { digest: pending.digest, result: { ok: true, duplicate: true } };
+        this.#saveReceipt(paths, saved);
+        return { state: 'done', ...saved };
+      }
+      if (turn === 'failed' || turn === 'removed') {
+        const saved = { digest: pending.digest, error: this.#refused(turn) };
         this.#saveReceipt(paths, saved);
         return { state: 'done', ...saved };
       }
@@ -63,9 +69,10 @@ export class InputDelivery {
     // Acceptance can still be writing its ticket. Never remove a different
     // message, or interrupt one the driver has already taken.
     await this.#active.get(key);
-    const receipt = this.#read(this.#paths(key).receipt);
-    if (!receipt || receipt.error) return false;
-    return this.sessions.dequeue(id, `local-message-${key}`).found;
+    const paths = this.#paths(key);
+    const receipt = this.#read(paths.receipt), pending = this.#read(paths.pending);
+    if (!(pending?.request.id === id || receipt && !receipt.error)) return false;
+    return this.sessions.dequeue(id, `local-message-${key}`, { agentRead: true }).found;
   }
   async deliver(params, caller = 'local') {
     if (this.#stopped) throw failure('Helm is restarting', 'delivery_pending');
@@ -107,29 +114,38 @@ export class InputDelivery {
       const receipt = this.#read(paths.receipt);
       if (receipt) { rmSync(paths.pending, { force: true }); return this.#result(receipt); }
       if (this.#stopped) throw failure('Helm is restarting; delivery is pending', 'delivery_pending');
+      const { id, data, ...options } = record.request;
+      const turnId = `local-message-${record.key}`;
+      const turnState = () => this.sessions.turnState(id, turnId, { confirmDelivery: true });
       let result, error;
       try {
-        const { id, data, ...options } = record.request;
-        const turnId = `local-message-${record.key}`;
-        const state = this.sessions.turnState(id, turnId, { confirmDelivery: true });
+        const state = turnState();
         if (state === 'unconfirmed') throw failure('The agent may have received this message. Check its work before sending again.', 'delivery_pending');
         const session = this.sessions.get(id);
         if (!state && (session.stopGeneration ?? 0) !== record.generation) {
           throw failure('message cancelled because the thread was stopped', 'delivery_cancelled');
         }
-        if (state === 'open' || state === 'done') result = { ok: true, duplicate: true };
+        if (state === 'done') result = { ok: true, duplicate: true };
+        else if (state === 'queued') return { ok: true, queued: true };
+        else if (state === 'failed' || state === 'removed') error = this.#refused(state);
         else {
           if (!session.driver || session.external || session.nativeChat || session.nativeCli) {
             throw failure('the accepted message no longer has its original driven session', 'delivery_failed');
           }
           result = await this.sessions.input(id, data, { ...options, turnId, ...(record.messageId ? { messageId: record.messageId } : {}) });
+          const after = turnState();
+          if (after === 'failed' || after === 'removed') error = this.#refused(after);
+          else if (after !== 'done') return { ...result, ok: true, queued: true };
         }
       } catch (err) {
         // Shutdown can detach a writer mid-await. Keep the pending record;
         // the next daemon checks the durable turn before doing anything.
         if (this.#stopped) throw failure('Helm is restarting; delivery is pending', 'delivery_pending');
-        if (err.code === 'delivery_pending') throw err;
-        error = { message: String(err.message ?? err), code: err.code ?? 'delivery_failed' };
+        if (turnState() === 'done') result = { ok: true };
+        else {
+          if (err.code === 'delivery_pending') throw err;
+          error = { message: String(err.message ?? err), code: err.code ?? 'delivery_failed' };
+        }
       }
       const saved = { digest: record.digest, ...(error ? { error } : { result }) };
       this.#saveReceipt(paths, saved);
@@ -137,6 +153,10 @@ export class InputDelivery {
     }).finally(() => this.#active.delete(record.key));
     this.#active.set(record.key, running);
     return running;
+  }
+  #refused(state) {
+    return state === 'removed' ? { code: 'delivery_cancelled', message: 'Helm removed the message before the agent read it.' }
+      : { code: 'delivery_failed', message: 'The agent could not take this message. Check the chat for details.' };
   }
   #saveReceipt(paths, saved) {
     this.sessions.flush?.();

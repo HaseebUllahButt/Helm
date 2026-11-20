@@ -40,8 +40,13 @@ async function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'helm-delivery-ui-'));
   const state = { drop: false, reject: false, writeError: null, approvalError: null, inputs: 0, calls: [] };
   const approvals = new ActionDelivery({ answer: async () => { throw new Error('no pending request closed-request'); } }, {dir:join(dir, 'answers')});
-  const delivery = new InputDelivery({ get: () => ({ driver: 'fake' }), turnState: () => null,
-    input: async () => { state.inputs++; if (state.reject) throw Object.assign(new Error('The service refused this message.'), { code: 'delivery_failed' }); return { ok: true }; },
+  const turns = new Map();
+  const delivery = new InputDelivery({ get: () => ({ driver: 'fake' }), turnState: (_id, turnId) => turns.get(turnId),
+    input: async (_id, _text, { turnId }) => {
+      state.inputs++; if (state.reject) throw Object.assign(new Error('The service refused this message.'), { code: 'delivery_failed' });
+      turns.set(turnId, state.awaitAgent ? 'unconfirmed' : 'done');
+      return { ok: true };
+    },
   }, { dir });
   const server = createServer(async (req, res) => {
     if (!req.url.startsWith('/api/')) { res.end('<div id="root"></div>'); return; }
@@ -104,6 +109,29 @@ test('the browser checks the original message after losing every receipt', async
   assert.equal(new Set(state.calls.filter(call => call.method === 'session.deliver').map(call => call.params.messageId)).size, 1);
   assert.ok(state.calls.some(call => call.method === 'session.action-status' && call.params.actionId === id));
   assert.match(id, /^[a-f0-9]{32}$/);
+});
+
+test('the browser keeps a send pending after the optimistic turn and clears it on the agent receipt', async t => {
+  const { page, state } = await fixture(t);
+  state.awaitAgent = true;
+  await page.evaluate(() => window.mount());
+  await page.locator('textarea').fill('Wait for the agent');
+  await page.getByRole('button', { name: 'send', exact: true }).click();
+  await page.waitForFunction(() => window.client.pendingActions().length === 1);
+  const pendingAfterStart = await page.evaluate(() => {
+    const [{ actionId }] = window.client.pendingActions();
+    window.client.deliver('pc', 'session.event', { id: 'chat', events: [
+      { type: 'turn.start', turnId: 'local-ticket', text: 'Wait for the agent', messageId: actionId, seq: 1, at: Date.now() },
+      { type: 'status', status: 'exited', seq: 2, at: Date.now() },
+    ] });
+    return window.client.pendingActions().length;
+  });
+  assert.equal(pendingAfterStart, 1);
+  await page.evaluate(() => {
+    const [{ actionId }] = window.client.pendingActions();
+    window.client.deliver('pc', 'session.event', { id: 'chat', events: [{ type: 'turn.receipt', messageId: actionId, turnId: 'local-ticket', seq: 3 }] });
+  });
+  await page.waitForFunction(() => window.client.pendingActions().length === 0);
 });
 
 test('a final receipt after reload keeps the full failed message visible until dismissed', async t => {
@@ -173,7 +201,7 @@ test('a late live turn still reaches the chat when saved receipt cleanup fails',
       if (key.startsWith('helm.pending-actions.')) throw new DOMException('Denied', 'SecurityError');
       return original.call(this, key);
     };
-    const payload = { id: 'chat', events: [{ type: 'turn.start', messageId: saved.actionId, text: 'Keep these words' }] };
+    const payload = { id: 'chat', events: [{ type: 'turn.receipt', messageId: saved.actionId }] };
     window.client.deliver('pc', 'session.event', payload, 'late-receipt');
     window.client.deliver('pc', 'session.event', payload, 'late-receipt');
   }, saved);
@@ -264,7 +292,7 @@ test('a late turn clears a final failure held only in memory', async t => {
     window.mount(true);
   }, saved);
   await page.locator('.failed-delivery').waitFor();
-  await page.evaluate(saved => window.client.deliver('pc', 'session.event', { id:'chat', events:[{type:'turn.start',messageId:saved.actionId}] }, 'late-memory'), saved);
+  await page.evaluate(saved => window.client.deliver('pc', 'session.event', { id:'chat', events:[{type:'turn.receipt',messageId:saved.actionId}] }, 'late-memory'), saved);
   await page.locator('.failed-delivery').waitFor({ state:'detached' });
   assert.equal(await page.evaluate(() => window.client.failedActions().length), 0);
   assert.equal(await page.evaluate(() => window.client.pendingActions().length), 0);

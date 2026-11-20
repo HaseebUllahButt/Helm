@@ -77,7 +77,8 @@ wsServer.on('connection', (ws) => ws.on('message', (raw) => {
       emptyThread = false;
       if (approveFirstTurn) approved = false;
       if (loseTurnReply) {
-        extraTurns = [{ id: 'accepted-once', status: 'completed', items: [{ type: 'userMessage', clientUserMessageId: m.params.clientUserMessageId }] }];
+        extraTurns = [{ id: 'accepted-once', status: 'completed', items: [{ type: 'userMessage', clientUserMessageId: m.params.clientUserMessageId },
+          { id: 'saved-reply', type: 'agentMessage', text: 'Finished while Helm was disconnected.' }] }];
         if (loseTurnReply === 'disconnect') ws.terminate();
         else ws.send(JSON.stringify({ id: m.id, error: { message: 'turn/start timed out', deliveryUncertain: true } }));
         return;
@@ -105,6 +106,7 @@ for (const loss of ['timeout', 'disconnect']) test(`a lost turn reply after ${lo
   assert.equal(seen.slice(before).filter(row => row.method === 'turn/start').length, 1);
   assert.ok(seen.slice(before).some(row => row.method === 'thread/read' && row.params.includeTurns));
   assert.equal(log.of('turn.done').find(e => e.turnId === 'accepted-once')?.status, 'ok');
+  assert.equal(log.of('item.delta').find(e => e.id === 'saved-reply')?.text, 'Finished while Helm was disconnected.');
   assert.equal(driver.status, 'idle');
 });
 

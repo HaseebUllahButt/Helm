@@ -207,7 +207,7 @@ function turnStartFor(events, from) {
 
 const isTurn = (e) => typeof e?.type === 'string' && e.type.startsWith('turn.');
 
-const TURN_CONTEXT = new Set(['turn.start', 'turn.edit', 'turn.images', 'turn.deliver', 'turn.accept', 'turn.done', 'turn.remove', 'turn.recover']);
+const TURN_CONTEXT = new Set(['turn.start', 'turn.edit', 'turn.images', 'turn.deliver', 'turn.accept', 'turn.receipt', 'turn.done', 'turn.remove', 'turn.recover']);
 
 function pendingTickets(events) {
   const pending = new Map();
@@ -220,10 +220,10 @@ function pendingTickets(events) {
       if (event.requeued) uncertain.delete(event.turnId);
       else uncertain.add(event.turnId);
     }
-    else if (['turn.accept', 'turn.done', 'turn.remove'].includes(event.type)) {
+    else if (['turn.accept', 'turn.receipt', 'turn.done', 'turn.remove'].includes(event.type)) {
       pending.delete(event.turnId); uncertain.delete(event.turnId);
     }
-    else if (event.type === 'turn.start' && !event.wake && !String(event.turnId).startsWith('local-')) {
+    else if (event.type === 'turn.start' && !event.wake && !event.tentative && !String(event.turnId).startsWith('local-')) {
       // An echo that names its ticket settles exactly that one.
       if (event.inputId != null) { pending.delete(event.inputId); uncertain.delete(event.inputId); continue; }
       const echo = (event.text ?? '').trim();
@@ -244,6 +244,8 @@ function anchor(event) {
   if (type === 'turn.recover') result.providerTurnId = event.providerTurnId;
   if (type === 'turn.deliver' && event.requeued) result.requeued = true;
   if (type === 'turn.deliver' && event.clientId) result.clientId = event.clientId;
+  if (type === 'turn.receipt' && event.messageId) result.messageId = event.messageId;
+  if (type === 'turn.start' && event.tentative) result.tentative = true;
   if (kind === 'visual' && event.visual) result.visual = event.visual;
   if (type === 'turn.start' || type === 'turn.edit' || type === 'turn.images') {
     if (event.messageId) result.messageId = event.messageId;
@@ -716,9 +718,9 @@ export class EventLog {
     if (!file) this.#files.set(id, file = new EventFile(this.#file(id), event => {
       // Exact text is needed to settle queued messages against provider echoes.
       if (isTurn(event)) {
-        const { seq, at, type, turnId, inputId, local, wake, cause, queued, text, providerTurnId, messageId, requeued, clientId } = event;
+        const { seq, at, type, turnId, inputId, local, wake, cause, queued, text, providerTurnId, messageId, requeued, clientId, tentative } = event;
         return { seq, at, type, turnId, inputId, local, wake, cause, queued, text, providerTurnId, ...(messageId ? { messageId } : {}),
-          ...(requeued ? { requeued } : {}), ...(clientId ? { clientId } : {}) };
+          ...(requeued ? { requeued } : {}), ...(clientId ? { clientId } : {}), ...(tentative ? { tentative } : {}) };
       }
       return anchor(event);
     }));
@@ -941,16 +943,15 @@ export class EventLog {
     const later = (type) => events.find(
       (e) => e.type === type && e.turnId === turnId && e.seq > start.seq,
     );
+    if (confirmDelivery && later('turn.receipt')) return 'done';
     if (later('turn.remove')) return 'removed';
     const done = later('turn.done');
     if (confirmDelivery) {
       const sent = events.findLast(e => e.type === 'turn.deliver' && e.turnId === turnId && e.seq > start.seq);
       const uncertain = done?.deliveryUncertain || done?.error === 'Helm could not confirm delivery. Check the agent\'s work before sending this again.';
-      if (uncertain || !done && sent && !sent.requeued) {
-        const accepted = later('turn.accept') || events.some(e => e.type === 'turn.start' && e.inputId === turnId && e.seq > start.seq);
-        if (!accepted) return 'unconfirmed';
-        if (uncertain) return 'done';
-      }
+      if (uncertain || done?.status === 'interrupted' || done?.status === 'ok') return 'unconfirmed';
+      if (done?.status === 'error') return 'failed';
+      return sent && !sent.requeued ? 'unconfirmed' : 'queued';
     }
     if (done) return done.status === 'error' ? 'failed' : 'done';
     return 'open';

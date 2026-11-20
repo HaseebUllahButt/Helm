@@ -123,6 +123,7 @@ export interface TurnEnd {
 export interface Turn {
   /** Stable identity of the owner's send, also kept when the CLI echoes it. */
   messageId?: string;
+  received?: boolean;
   checkpoint?: string;
   id: string;
   /** Last event that changed this turn; items are mutated while streaming. */
@@ -463,6 +464,11 @@ export function apply(state: LogState, e: HelmEvent): void {
         turn.insideOf = host.id;
         turn.insideAt = host.items.length;
       }
+      return;
+    }
+    case 'turn.receipt': {
+      const turn = state.turns.find(t => t.messageId === e.messageId);
+      if (turn) { turn.received = true; turn.revision = e.seq; }
       return;
     }
     case 'turn.done': {

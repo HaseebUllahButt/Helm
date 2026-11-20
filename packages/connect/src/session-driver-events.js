@@ -72,7 +72,7 @@ export class DriverEvents {
     // of a message the CLI refused before it echoed it.)
     if (e.type === 'turn.done' && !e.turnId && e.status === 'ok' && !card && !this.#sessions.events.activeTurn(s.id)) return;
     if (!card) trackDelegationReply(s, e);
-    let forwarded = e, confirmedAfterAppend = null;
+    let forwarded = e, confirmedAfterAppend = null, receiptTurnId = null;
     // A helper started: from now on this chat's log is one place its
     // subagents are found, whatever CLI it is.
     if (e.type === 'item.start' && e.kind === 'subagent' && !s.spawned) { s.spawned = true; this.#core.save(); }
@@ -187,6 +187,7 @@ export class DriverEvents {
     // The CLI used a message handed to it mid-turn: from here it is part of
     // the conversation, at this point in it.
     if (e.type === 'input.consumed') return this.#core.delivery.consumed(s, e.text, e.inputId);
+    if (e.type === 'input.receipt') return this.#core.delivery.providerReceipt(s, e.turnId);
     if (e.type === 'input.observed') {
       const recovered = this.#core.delivery.matchUnconfirmed(s, null, e.clientId);
       if (recovered) this.#core.delivery.confirmUnconfirmed(s, recovered);
@@ -227,9 +228,9 @@ export class DriverEvents {
         : entry.text === echo || (entry.text && echo.startsWith(`${entry.text}\n`)))) ?? -1;
       if (index >= 0) {
         const entry = awaiting[index];
-        entry.accept?.();
+        if (!e.tentative) entry.accept?.();
         this.#core.deliveryState.removeAwaitingEcho(s.id, entry.turnId, d);
-        this.#core.delivery.confirmed(s, entry.turnId);
+        if (!e.tentative) receiptTurnId = entry.turnId;
         forwarded = { ...forwarded, inputId: entry.turnId, ...(entry.source === 'agent' ? { source: 'agent' } : {}), ...(entry.checkpoint ? { checkpoint: entry.checkpoint } : {}) };
       }
       // Handed over too late for the turn it was typed into, the CLI runs
@@ -238,9 +239,9 @@ export class DriverEvents {
       const i = steered?.findIndex((x) => forwarded.inputId != null ? x.turnId === forwarded.inputId : x.text.trim() === echo) ?? -1;
       if (i >= 0) {
         this.#core.deliveryState.removeSteered(s.id, steered[i].turnId);
-        this.#core.delivery.confirmed(s, steered[i].turnId);
+        if (!e.tentative) receiptTurnId = steered[i].turnId;
       }
-      if (index < 0 && i < 0) {
+      if (index < 0 && i < 0 && !e.tentative) {
         const recovered = this.#core.delivery.matchUnconfirmed(s, forwarded.inputId, forwarded.turnId);
         if (recovered) {
           forwarded = { ...forwarded, inputId: recovered };
@@ -335,6 +336,7 @@ export class DriverEvents {
       });
       return;
     }
+    if (receiptTurnId) this.#core.delivery.recordReceipt(s, receiptTurnId);
     const event = this.#sessions.events.append(s.id, forwarded);
     s.lastSeq = event.seq;
     this.#sessions.emit('event', { id: s.id, event });

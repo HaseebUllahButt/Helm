@@ -2503,6 +2503,9 @@ export class Daemon {
           : null;
         return first ? { session, attach: { text: first.text, position: first.position, pty: true } } : { session };
       }
+      case M.SESSION_START_REPLACE:
+        this.startReceipts ??= new StartReceipts(this.sessions);
+        return this.startReceipts.replace(p.startId, p.replacementId, caller);
       case M.SESSION_LINK:    return this.sessions.linkChild(p.id, p.child);
       // Attaching starts a push stream of the screen (E.SESSION_DATA); the
       // reply carries the current screen so the viewer has something at once.

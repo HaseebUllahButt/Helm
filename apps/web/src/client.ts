@@ -1827,6 +1827,7 @@ export class Client {
           } catch (error: any) {
             throw error.errors?.find((item: any) => item.code) ?? error.errors?.[0] ?? error;
           } finally { clearTimeout(timer); backup.abort(); }
+          if (method === 'session.deliver' && result?.queued === true) return result;
           if (method === 'session.deliver' || result.state === 'done') {
             if (method !== 'session.deliver' && result.error) {
               finalFailure = true;
@@ -2392,7 +2393,7 @@ export class Client {
     }
     if (kind === 'session.event') {
       for (const event of payload?.events ?? []) {
-        if (event.type === 'turn.start' && event.messageId) this.confirmDelivered(env, payload.id, event.messageId);
+        if (event.type === 'turn.receipt' && event.messageId) this.confirmDelivered(env, payload.id, event.messageId);
       }
     }
     this.emit(env, kind, payload);
