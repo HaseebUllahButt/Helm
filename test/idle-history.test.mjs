@@ -120,7 +120,7 @@ test('helm say reports the compaction, and --full-history keeps the history', as
   const messages = new AgentMessages({ sessions: f.sessions, delivery: f.inbox, self: 'local', dir: join(root, `messages-${f.session.id}`),
     rpc: () => assert.fail('unexpected remote') });
   const lines = [];
-  const deps = { self: 'local', senderId: other.id, findSession: async () => ({ env: 'local', session: { id: f.session.id } }),
+  const deps = { self: 'local', senderId: other.id, callerThreadId: null, findSession: async () => ({ env: 'local', session: { id: f.session.id } }),
     rpc: async (_env, method, p) => { assert.equal(method, 'session.agent-send'); return messages.send(p); }, write: (s) => lines.push(s) };
   await runMessageCommand('say', [f.session.id, '--', 'Please check the build'], deps);
   assert.match(lines[0], /idle with 510k tokens of history, so Claude compacts that history first\. Add --full-history/);

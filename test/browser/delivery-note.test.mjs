@@ -53,11 +53,11 @@ test('an unconfirmed message gets a note after 3 s, and loses it when confirmed'
   await p.waitForFunction(() => window.watching === 0);
 });
 
-test('a failed message offers Retry, which clears the same words from the box', async t => {
+test('Retry names the failed send by number', async t => {
   const p = await page(t);
   await p.evaluate((m) => { window.failed = [{ ...m, failure: { message: 'unknown session: chat' } }]; window.fire('delivery'); }, message(1));
   await p.getByText('Laptop no longer has this chat. Your message did not send. Start a new chat.').waitFor();
   await p.getByRole('button', { name: 'Retry' }).click();
   await p.waitForFunction(() => window.retried.length === 1);
-  assert.deepEqual(await p.evaluate(() => window.retryEvents), [{ env: 'laptop', id: 'chat', text: 'first words' }]);
+  assert.deepEqual(await p.evaluate(() => window.retryEvents), [{ env: 'laptop', id: 'chat', messageId: 'a'.repeat(32) }]);
 });
