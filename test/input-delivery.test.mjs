@@ -149,13 +149,19 @@ test('a crash after the queue ticket is written cannot deliver it again before t
   assert.equal(calls, 1);
 });
 
-test('terminal input is rejected before acceptance; failed sends remain failed on retry', async t => {
+test('two clients and a restart share one terminal write without an acceptance receipt', async t => {
+  let calls = 0;
+  const f = setup(t, async () => { calls++; return { ok: true }; });
+  f.session.nativeCli = true;
+  const results = await Promise.all([f.inbox.deliver(request), f.inbox.deliver(request)]);
+  const result = await new InputDelivery(f.sessions, { dir: f.dir }).deliver(request);
+  assert.equal(calls, 1);
+  assert.ok([...results, result].every(r => r.delivery.state === 'sent' && !r.delivery.accepted));
+});
+
+test('a failed send remains failed on retry', async t => {
   let calls = 0;
   const f = setup(t, async () => { calls++; throw new Error('invalid image'); });
-  f.session.nativeCli = true;
-  await assert.rejects(f.inbox.deliver(request), { code: 'delivery_unsupported' });
-  assert.equal(calls, 0);
-  delete f.session.nativeCli;
   await assert.rejects(f.inbox.deliver(request), /invalid image/);
   await assert.rejects(new InputDelivery(f.sessions, { dir: f.dir }).deliver(request), /invalid image/);
   assert.equal(calls, 1);
@@ -204,22 +210,46 @@ test('a CLI uses the same send number when an older machine returns success with
   const messageId = '9'.repeat(32), calls = [];
   const result = await reliableInput(async (method, params) => {
     calls.push({ method, params });
-    if (method === 'session.deliver') throw Object.assign(new Error('Old machine'), { code: 'unknown_method' });
     return { ok: true };
   }, { id: request.id, data: request.data }, { messageId });
   assert.equal(calls[0].params.messageId, messageId);
-  assert.equal(calls[1].method, 'session.input');
+  assert.deepEqual(calls.map(call => call.method), ['session.deliver']);
   assert.deepEqual(result.delivery, { messageId, state: 'sent', accepted: false });
 });
 
-test('older daemons fall back once, and ambiguous legacy input is never replayed', async () => {
+test('a daemon with no claim method never receives an unnumbered terminal write', async () => {
   const calls = [];
   await assert.rejects(reliableInput(async method => {
     calls.push(method);
     throw Object.assign(new Error(method === 'session.deliver' ? 'unknown method: session.deliver' : 'disconnected'),
       { code: method === 'session.deliver' ? 'unknown_method' : 'disconnected' });
-  }, request, { sleep: () => assert.fail('legacy input must never retry') }), /disconnected/);
-  assert.deepEqual(calls, ['session.deliver', 'session.input']);
+  }, request, { sleep: () => assert.fail('a daemon without claims must not retry') }), /unknown method/);
+  assert.deepEqual(calls, ['session.deliver']);
+});
+
+test('the watchdog releases an unwritten claim, checks a silent write, and records a dead agent', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000 });
+  let ticket;
+  const f = setup(t, async (_id, _text, { turnId }) => { ticket = turnId; f.turns.set(ticket, 'queued'); return {}; });
+  const inbox = new InputDelivery(f.sessions, { dir: f.dir, claimMs: 20, receiptMs: 30 });
+  await inbox.deliver(request);
+  assert.equal(inbox.claim(request.id, ticket), true);
+  const first = inbox.lease(request.id, ticket);
+  let restored = false;
+  const waiting = inbox.guard(request.id, ticket, () => new Promise(() => {}), () => { restored = true; });
+  t.mock.timers.tick(20);
+  await waiting;
+  assert.equal(restored, true);
+  assert.equal(inbox.state(request.id, ticket), 'queued');
+  assert.equal(inbox.claim(request.id, ticket), true);
+  assert.equal(inbox.sent(request.id, ticket, undefined, first), false);
+  assert.equal(inbox.sent(request.id, ticket, undefined, inbox.lease(request.id, ticket)), true);
+  t.mock.timers.tick(30);
+  assert.equal(inbox.status(request.messageId).delivery.state, 'uncertain');
+  assert.match(inbox.status(request.messageId).delivery.reason, /Check again/);
+  inbox.processExited(request.id, 'The agent process exited.');
+  assert.equal(inbox.status(request.messageId).error.message, 'The agent process exited.');
+  assert.equal(inbox.status(request.messageId).delivery.accepted, false);
 });
 
 test('an application rejection is not retried merely because its text mentions a socket', async () => {

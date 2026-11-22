@@ -5,6 +5,7 @@ import WebSocket from 'ws';
 import { Sessions } from '../../packages/connect/src/sessions.js';
 import { Daemon } from '../../packages/connect/src/agent.js';
 import { InputDelivery } from '../../packages/connect/src/input-delivery.js';
+import { AgentMessages } from '../../packages/connect/src/agent-messages.js';
 import { requireNetwork, machineToken } from '@helm/protocol/network';
 import { M, T } from '@helm/protocol';
 
@@ -14,13 +15,15 @@ class Runtime extends EventEmitter {
   watch() {}
 }
 const net = requireNetwork();
-const sessions = new Sessions(new Runtime(), { nativeDiscovery: false, log: text => process.stderr.write(text + '\n') });
+const sessions = new Sessions(new Runtime(), { nativeDiscovery: false, log: text => process.stderr.write(text + '\n'),
+  launchAuth: async profiles => new Map(profiles.map(p => [p.id, p.id === 'slow' ? 'checking' : 'authenticated'])) });
 const inputDelivery = new InputDelivery(sessions);
 await sessions.adoptTerminals();
 await sessions.resume();
 const daemon = new Daemon({ port: net.port, advertiseLan: false });
 daemon.sessions = sessions;
 daemon.inputDelivery = inputDelivery;
+daemon.agentMessages = new AgentMessages({ sessions, delivery: inputDelivery, self: net.self });
 daemon.inputDelivery.resume();
 daemon.describe = async () => ({ name: 'restart-test' });
 let drop = false;
@@ -47,11 +50,11 @@ ws.on('message', async raw => {
 process.on('message', async command => {
   if (command === 'drop') { drop = true; process.send({ dropping: true }); }
   if (command === 'setup') {
-    const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'test' });
+    const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'slow' });
     const helper = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'test' });
     sessions.get(helper.id).delegation = { parentId: parent.id, status: 'working' };
     sessions.rename(helper.id, 'Restart test helper');
-    process.send({ helper: helper.id, parent: parent.id });
+    process.send({ helper: helper.id, parent: parent.id, account: parent.profileId, launchNotice: parent.launchNotice });
   }
 });
 process.on('SIGTERM', async () => {

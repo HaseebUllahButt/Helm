@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 const root = mkdtempSync(join(tmpdir(), 'helm-agent-messages-'));
+delete process.env.CODEX_THREAD_ID;
 Object.assign(process.env, { HELM_DIR: root, HELM_DB: join(root,'db'), HELM_SSH_DIR: join(root,'ssh'),
   HELM_PROCS_SOCKET: join(root,'procs'), HELM_NATIVE_SOCKET: join(root,'native'), HELM_TERMINALS_SOCKET: join(root,'terms'), HELM_NO_SERVICE:'1' });
 test.after(() => rmSync(root,{recursive:true,force:true}));
@@ -37,6 +38,45 @@ function setup(t) {
   const make=()=>new AgentMessages({sessions,delivery,self:'local',dir:join(dir,'messages'),rpc:()=>assert.fail('unexpected remote'),emit:p=>updates.push(p)});
   return {service:make(),make,dir,rows,sent,updates,sessions,delivery,queued};
 }
+
+test('a remote helper refusal reaches the sender after it queued the message', async t => {
+  const f = setup(t), g = setup(t);
+  g.sessions.waiting = true;
+  const remote = new AgentMessages({ sessions: g.sessions, delivery: g.delivery, self: 'remote', dir: join(g.dir, 'remote') });
+  const local = new AgentMessages({ sessions: f.sessions, delivery: f.delivery, self: 'local', dir: join(f.dir, 'local'), rpc: async (_env, method, p) => {
+    if (method === 'session.agent-address') return { address: remote.address(p.id) };
+    if (method === 'session.agent-receipts') return remote.receipts(p.batch, 'local');
+    return remote.receive(p.message, 'local');
+  } });
+  const sent = await local.send({ id: 'one', to: { env: 'remote', id: 'two' }, text: 'Check this', messageId: mid(1) });
+  assert.equal(sent.message.status, 'queued');
+  const ticket = g.sent[0].options.turnId;
+  g.delivery.fail('two', ticket, 'The helper refused this prompt.', true);
+  assert.deepEqual(remote.receipts([{ from: 'one', to: 'two', id: mid(1) }], 'stranger'), {});
+  const [row] = (await local.list('one')).messages;
+  assert.equal(row.status, 'failed');
+  assert.equal(row.error, 'The helper refused this prompt.');
+  assert.equal(g.sent.length, 1);
+});
+
+test('a remote refusal pushed before its initial reply stays failed', async t => {
+  const f = setup(t), g = setup(t);
+  g.sessions.waiting = true;
+  const remote = new AgentMessages({ sessions: g.sessions, delivery: g.delivery, self: 'remote', dir: join(g.dir, 'remote'),
+    rpc: async (_env, method, params) => { assert.equal(method, 'session.agent-receipt'); local.receiveReceipt(params, 'remote'); } });
+  const local = new AgentMessages({ sessions: f.sessions, delivery: f.delivery, self: 'local', dir: join(f.dir, 'local'), rpc: async (_env, method, p) => {
+    if (method === 'session.agent-address') return { address: remote.address(p.id) };
+    if (method === 'session.agent-receipts') throw new Error('Offline');
+    const result = await remote.receive(p.message, 'local');
+    g.delivery.fail('two', g.sent[0].options.turnId, 'The helper refused the message.', false);
+    await remote.reportReceipt('two', g.delivery.status(mid(2), 'agent:local:one').delivery);
+    return result;
+  } });
+  await assert.rejects(local.send({ id: 'one', to: { env: 'remote', id: 'two' }, text: 'Check this', messageId: mid(2) }), /helper refused/);
+  const [saved] = (await local.list('one')).messages;
+  assert.equal(saved.status, 'failed');
+  assert.equal(saved.error, 'The helper refused the message.');
+});
 test('siblings exchange short named messages and replies; parent sees each once, unrelated chats see none',async t=>{
   const f=setup(t);
   await f.service.send({id:'one',to:{env:'local',id:'two'},text:'Does the test pass?',messageId:mid(1)});

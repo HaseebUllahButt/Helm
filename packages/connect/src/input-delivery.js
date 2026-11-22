@@ -9,6 +9,7 @@ const validMessage = id => typeof id === 'string' && /^[a-f0-9]{32}$/.test(id);
 const keyOfTicket = ticket => /^local-message-([a-f0-9]{64})$/.exec(ticket ?? '')?.[1];
 const ticketOf = key => `local-message-${key}`;
 const settled = new Set(['done', 'failed']);
+const handed = new Set(['sent', 'uncertain']);
 
 // Claude and Codex use UUIDs on their wire. Derive the same one before any
 // write so a replacement daemon can check it even if no reply came back.
@@ -33,13 +34,18 @@ export class InputDelivery {
   #checks = new Map();
   #providers = new Map();
   #clients = new Map();
+  #inProgress = new Map();
+  #deadlines = new Map();
+  #guards = new Map();
   #lease = randomUUID();
   #stopped = false;
 
-  constructor(sessions, { dir = join(HELM_DIR, 'input-delivery'), log = () => {} } = {}) {
+  constructor(sessions, { dir = join(HELM_DIR, 'input-delivery'), log = () => {}, claimMs = 30_000, receiptMs = 60_000 } = {}) {
     this.sessions = sessions;
     this.dir = dir;
     this.log = log;
+    this.claimMs = claimMs;
+    this.receiptMs = receiptMs;
     sessions.inputDelivery = this;
   }
 
@@ -59,11 +65,17 @@ export class InputDelivery {
       renameSync(temp, path);
     } finally { rmSync(temp, { force: true }); }
     this.#index(row);
+    this.#arm(row);
     if (row.id && row.messageId) this.sessions.emit?.('input-delivery', { id: row.id, delivery: publicState(row) });
     return row;
   }
 
   #index(row) {
+    const inChat = this.#inProgress.get(row.id) ?? new Set();
+    if (['claimed', 'sent', 'uncertain', 'accepted'].includes(row.state)) inChat.add(ticketOf(row.key));
+    else inChat.delete(ticketOf(row.key));
+    if (inChat.size) this.#inProgress.set(row.id, inChat);
+    else this.#inProgress.delete(row.id);
     if (row.providerTurnId) {
       const key = JSON.stringify([row.id, row.providerTurnId]);
       if (settled.has(row.state)) this.#providers.delete(key);
@@ -71,7 +83,7 @@ export class InputDelivery {
     }
     if (row.clientId) {
       const key = JSON.stringify([row.id, row.clientId]);
-      if (row.state === 'sent') this.#clients.set(key, ticketOf(row.key));
+      if (handed.has(row.state)) this.#clients.set(key, ticketOf(row.key));
       else this.#clients.delete(key);
     }
   }
@@ -106,16 +118,18 @@ export class InputDelivery {
   claim(id, ticket) {
     const row = this.#byTicket(id, ticket);
     if (!row) return true;
-    if (this.#stopped || row.state !== 'queued' && !(row.state === 'claimed' && row.lease !== this.#lease)) return false;
-    this.#save({ ...row, state: 'claimed', lease: this.#lease });
+    if (this.#stopped || row.state !== 'queued' && !(row.state === 'claimed' && row.boot !== this.#lease)) return false;
+    this.#save({ ...row, state: 'claimed', boot: this.#lease, lease: randomUUID(), due: Date.now() + this.claimMs });
     return true;
   }
 
-  sent(id, ticket, providerConversationId) {
+  lease(id, ticket) { return this.#byTicket(id, ticket)?.lease; }
+
+  sent(id, ticket, providerConversationId, lease) {
     const row = this.#byTicket(id, ticket);
     if (!row) return true;
-    if (this.#stopped || row.state !== 'claimed' || row.lease !== this.#lease) return false;
-    this.#save({ ...row, state: 'sent', clientId: driverMessageId(ticket), providerConversationId });
+    if (this.#stopped || row.state !== 'claimed' || row.boot !== this.#lease || lease && row.lease !== lease) return false;
+    this.#save({ ...row, state: 'sent', clientId: driverMessageId(ticket), providerConversationId, due: Date.now() + this.receiptMs });
     return true;
   }
 
@@ -123,13 +137,43 @@ export class InputDelivery {
     const row = this.#byTicket(id, ticket);
     if (row?.state === 'claimed' || refusedBeforeWrite && row?.state === 'sent') {
       if (row.providerTurnId) this.#providers.delete(JSON.stringify([row.id, row.providerTurnId]));
-      this.#save({ ...row, state: 'queued', lease: undefined, providerTurnId: undefined });
+      this.#save({ ...row, state: 'queued', lease: undefined, due: undefined, providerTurnId: undefined });
     }
+  }
+
+  guard(id, ticket, operation, requeue) {
+    const row = this.#byTicket(id, ticket);
+    if (!row) return operation();
+    const wait = new Promise(resolve => this.#guards.set(row.key, { resolve, requeue }));
+    return Promise.race([wait, operation()]);
+  }
+
+  #arm(row) {
+    clearTimeout(this.#deadlines.get(row.key));
+    this.#deadlines.delete(row.key);
+    if (!['claimed', 'sent'].includes(row.state)) {
+      this.#guards.delete(row.key);
+      return;
+    }
+    if (this.#stopped || !row.due) return;
+    const timer = setTimeout(() => {
+      const current = this.#get(row.key);
+      if (current?.state !== row.state || current?.lease !== row.lease) return;
+      const ticket = ticketOf(row.key);
+      const guard = this.#guards.get(row.key);
+      if (row.state === 'claimed') {
+        this.release(row.id, ticket);
+        guard?.requeue?.(current);
+      } else this.unknown(row.id, ticket, 'The agent has not confirmed this message. Check again.');
+      guard?.resolve();
+    }, Math.max(0, row.due - Date.now()));
+    timer.unref();
+    this.#deadlines.set(row.key, timer);
   }
 
   bind(id, ticket, providerTurnId) {
     const row = this.#byTicket(id, ticket);
-    if (!row || !['claimed', 'sent'].includes(row.state) || !providerTurnId) return;
+    if (!row || !['claimed', ...handed].includes(row.state) || !providerTurnId) return;
     if (row.providerTurnId && row.providerTurnId !== providerTurnId) return;
     if (!row.providerTurnId) this.#save({ ...row, providerTurnId });
   }
@@ -141,7 +185,7 @@ export class InputDelivery {
   accept(id, ticket, providerTurnId, { inbox = false, complete = false } = {}) {
     const row = this.#byTicket(id, ticket);
     if (!row) return null;
-    if (row.state !== 'sent' && !(inbox && row.state === 'queued')) return null;
+    if (!handed.has(row.state) && !(inbox && row.state === 'queued')) return null;
     if (providerTurnId && row.providerTurnId && row.providerTurnId !== providerTurnId) return null;
     const next = { ...row, state: inbox || complete ? 'done' : 'accepted', acceptedAt: Date.now() || 1,
       providerTurnId: providerTurnId ?? row.providerTurnId, request: undefined, reason: undefined, lease: undefined };
@@ -158,35 +202,35 @@ export class InputDelivery {
     const ticket = this.ticket(id, providerTurnId);
     const row = this.#byTicket(id, ticket);
     if (!row) return;
-    if (error && uncertain && canCheck && row.state === 'sent') {
-      this.#save({ ...row, reason: String(error) });
+    if (error && uncertain && canCheck && handed.has(row.state)) {
+      this.unknown(id, ticket, String(error));
       return;
     }
-    if (error) return this.fail(id, ticket, error, ['claimed', 'sent'].includes(row.state) && !uncertain);
+    if (error) return this.fail(id, ticket, error, row.state === 'claimed' || handed.has(row.state) && !uncertain);
     if (row.state === 'accepted') this.#save({ ...row, state: 'done' });
-    else if (row.state === 'sent') this.fail(id, ticket, 'The agent ended without confirming this message.', false);
+    else if (handed.has(row.state)) this.fail(id, ticket, 'The agent ended without confirming this message.', false);
   }
 
   fail(id, ticket, error, safeToRetry) {
     if (this.#stopped) return;
     const row = this.#byTicket(id, ticket);
     if (!row || settled.has(row.state)) return;
+    const guard = this.#guards.get(row.key);
     this.#save({ ...row, state: 'failed', reason: String(error?.message ?? error),
       code: error?.code ?? 'delivery_failed', safeToRetry, request: undefined, lease: undefined });
+    guard?.resolve();
   }
 
   unknown(id, ticket, reason) {
     const row = this.#byTicket(id, ticket);
-    if (row?.state === 'sent' && row.reason !== reason) this.#save({ ...row, reason });
+    if (row && handed.has(row.state) && (row.state !== 'uncertain' || row.reason !== reason)) this.#save({ ...row, state: 'uncertain', reason });
   }
 
-  processExited(id, reason, canCheck) {
-    const entries = [...this.#clients, ...this.#providers];
-    const tickets = new Set(entries.filter(([key]) => JSON.parse(key)[0] === id).map(([, ticket]) => ticket));
-    for (const ticket of tickets) {
+  processExited(id, reason) {
+    for (const ticket of this.#inProgress.get(id) ?? []) {
       const state = this.state(id, ticket);
-      if (state === 'sent' && canCheck) this.unknown(id, ticket, reason);
-      else if (state) this.fail(id, ticket, reason, state === 'claimed');
+      if (!state || state === 'queued') continue;
+      this.fail(id, ticket, reason, state === 'claimed');
     }
   }
 
@@ -209,7 +253,7 @@ export class InputDelivery {
     if (!validMessage(messageId)) return this.status(messageId, caller);
     const key = hash([caller, messageId]);
     const row = this.#get(key);
-    if (row?.state !== 'sent' || !row.id || !this.sessions.checkInputDelivery) return this.status(messageId, caller);
+    if (!row || row.terminal || !handed.has(row.state) || !row.id || !this.sessions.checkInputDelivery) return this.status(messageId, caller);
     if (!this.#checks.has(key)) {
       const check = Promise.resolve(this.sessions.checkInputDelivery(row.id, ticketOf(key), row))
         .catch(() => {}).finally(() => this.#checks.delete(key));
@@ -246,11 +290,9 @@ export class InputDelivery {
     if (row && row.digest !== digest) throw failure('messageId already belongs to a different message', 'delivery_conflict');
     if (!row) {
       const session = this.sessions.get(id);
-      if (!session.driver || session.external || session.nativeChat || session.nativeCli) {
-        throw failure('this session uses terminal input', 'delivery_unsupported');
-      }
+      const terminal = !session.driver || session.external || session.nativeChat || session.nativeCli;
       this.sessions.flush?.();
-      row = this.#save({ key, id, digest, request, messageId, generation: session.stopGeneration ?? 0, state: 'queued' });
+      row = this.#save({ key, id, digest, request, messageId, generation: session.stopGeneration ?? 0, state: 'queued', ...(terminal ? { terminal: true } : {}) });
     }
     return this.#apply(row);
   }
@@ -270,17 +312,20 @@ export class InputDelivery {
           if ((session.stopGeneration ?? 0) !== generation) {
             throw failure('Helm stopped the chat before sending this message.', 'delivery_cancelled');
           }
-          if (!session.driver || session.external || session.nativeChat || session.nativeCli) {
+          if (current.terminal) {
+            if (!this.claim(id, ticket) || !this.sent(id, ticket)) throw failure('Helm is checking this message.', 'delivery_pending');
+            const { data, id: _id, ...options } = request;
+            extra = await this.guard(id, ticket, () => this.sessions.input(id, data, options));
+          } else if (!session.driver || session.external || session.nativeChat || session.nativeCli) {
             throw failure('The chat can no longer take this saved message.', 'delivery_failed');
-          }
-          if (!this.sessions.turnState?.(id, ticket)) {
+          } else if (!this.sessions.turnState?.(id, ticket)) {
             const { data, id: _id, ...options } = request;
             extra = await this.sessions.input(id, data, { ...options, turnId: ticket, messageId });
           }
         } catch (error) {
           if (!this.#stopped && error.code !== 'delivery_pending') {
             const state = this.state(id, ticket);
-            if (state !== 'accepted' && state !== 'done') this.fail(id, ticket, error, state !== 'sent' || error.deliveryNotSent === true);
+            if (state !== 'accepted' && state !== 'done') this.fail(id, ticket, error, !handed.has(state) || error.deliveryNotSent === true);
           }
         }
         current = this.#get(key);
@@ -303,10 +348,11 @@ export class InputDelivery {
     for (const key of keys) {
       try {
         let row = this.#get(key);
-        if (row.state === 'claimed' && row.lease !== this.#lease) row = this.#save({ ...row, state: 'queued', lease: undefined });
+        if (row.state === 'claimed' && row.boot !== this.#lease) row = this.#save({ ...row, state: 'queued', lease: undefined });
         this.#index(row);
+        if (row.state === 'sent' && row.due) this.#arm(row);
         if (row.state === 'queued') void this.#apply(row).catch(error => this.log(`message recovery: ${error.message}`));
-        if (row.state === 'sent' && row.id) void this.#checkSaved(row);
+        if (handed.has(row.state) && row.id && !row.terminal) void this.#checkSaved(row);
       } catch (error) { this.log(`message recovery: ${error.message}`); }
     }
   }
@@ -316,5 +362,11 @@ export class InputDelivery {
     catch { /* The owner can check again without sending another copy. */ }
   }
 
-  stop() { this.#stopped = true; }
+  stop() {
+    this.#stopped = true;
+    for (const timer of this.#deadlines.values()) clearTimeout(timer);
+    this.#deadlines.clear();
+    for (const guard of this.#guards.values()) guard.resolve();
+    this.#guards.clear();
+  }
 }

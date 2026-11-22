@@ -577,7 +577,7 @@ export class Daemon {
     this.sessions.sharedKeys = this.sharedKeys;
     this.inputDelivery = new InputDelivery(this.sessions, { log: m => console.error(`[helm] ${m}`) });
     this.agentMessages = new AgentMessages({ sessions: this.sessions, delivery: this.inputDelivery, self: this.id,
-      rpc: (env, method, params) => hubRpc(loadNetwork() ?? this.net, env, method, params, { timeout: 30_000 }),
+      rpc: (env, method, params, timeout = 30_000) => hubRpc(loadNetwork() ?? this.net, env, method, params, { timeout }),
       emit: payload => this.#emit('agent.message', payload) });
     this.sessions.sentAgentMessage = (from, to, since) => this.agentMessages.sentSince(from, to, since);
     // Helpers on other machines report to their chat's machine through these.
@@ -725,7 +725,10 @@ export class Daemon {
     this.sessions.on('data', (delta) => this.#emit(E.SESSION_DATA, delta));
     this.sessions.on('exit', (e) => this.#emit(E.SESSION_EXIT, e));
     this.sessions.on('transcript', (ref) => this.#emit(E.SESSION_TRANSCRIPT, ref));
-    this.sessions.on('input-delivery', (payload) => this.#emit(E.SESSION_DELIVERY, payload));
+    this.sessions.on('input-delivery', (payload) => {
+      this.#emit(E.SESSION_DELIVERY, payload);
+      void this.agentMessages.reportReceipt(payload.id, payload.delivery).catch(() => {});
+    });
     this.sessions.on('status', ({ session, from, to }) => {
       this.#updates.push({ session: wire(session), transition: { from, to } });
       // The bell rings when the thread settles back to idle, not when it
@@ -2432,6 +2435,10 @@ export class Daemon {
         await this.sessionRecovery;
         if (!(loadNetwork() ?? this.net).machines?.[caller]) throw new Error('Agent messages must come from a paired machine.');
         return this.agentMessages.receive(p.message, caller);
+      case 'session.agent-receipts':
+        return this.agentMessages.receipts(p.batch, this.#pairedCaller(caller));
+      case 'session.agent-receipt':
+        return this.agentMessages.receiveReceipt(p, this.#pairedCaller(caller));
       // Only the keeper starts a hidden helper; one asked for from outside is
       // always a card in its chat, where the owner can see it. A helper with
       // no chat had no card and no one to read its result.

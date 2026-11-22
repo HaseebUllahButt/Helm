@@ -12,6 +12,7 @@ import { WRITING_REMINDER } from '../packages/protocol/brief.js';
 
 process.env.HELM_DIR = mkdtempSync(join(tmpdir(), 'helm-delegation-'));
 process.env.HELM_NO_SERVICE = '1';
+delete process.env.CODEX_THREAD_ID;
 process.env.HELM_SSH_DIR = join(process.env.HELM_DIR, 'ssh');
 process.env.HELM_DB = join(process.env.HELM_DIR, 'hub.sqlite');
 process.env.HELM_PROCS_SOCKET = join(process.env.HELM_DIR, 'procs.sock');
@@ -1268,12 +1269,12 @@ test('--model cheap resolves to the account\'s small model, and fails plainly wi
   };
   const written = [];
   assert.equal(await runAgentCommand('delegate', ['claude-main', '--model', 'cheap', '--json', '--', 'Grep'], {
-    rpc, self: 'self', write: (s) => written.push(s), sleep: async () => {},
+    rpc, self: 'self', parentId: 'parent', callerThreadId: null, write: (s) => written.push(s), sleep: async () => {},
   }), 0);
   assert.equal(calls[0].params.models, true);
   assert.equal(calls[1].params.model, 'claude-haiku-5-5');
   await assert.rejects(() => runAgentCommand('delegate', ['codex-main', '--model', 'cheap', '--', 'Grep'], {
-    rpc, self: 'self', write: () => {}, sleep: async () => {},
+    rpc, self: 'self', parentId: 'parent', callerThreadId: null, write: () => {}, sleep: async () => {},
   }), /no small model; choose one from: gpt-6.1-sol/);
 });
 

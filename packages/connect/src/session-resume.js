@@ -99,7 +99,7 @@ export class SessionResume {
     for (const e of tail) {
       if (e.type !== 'turn.start' || closed.has(e.turnId) || waiting.has(e.turnId)) continue;
       const state = this.#sessions.inputDelivery?.state(id, e.turnId);
-      if (state === 'queued' || state === 'claimed' || state === 'sent') continue;
+      if (['queued', 'claimed', 'sent', 'uncertain'].includes(state)) continue;
       const attempt = delivered.get(e.turnId);
       // An exit can arrive before resume has rebuilt the in-memory queue.
       if ((e.queued === true || e.messageId) && (!attempt || attempt.requeued)) continue;
@@ -120,7 +120,7 @@ export class SessionResume {
     for (const p of this.#sessions.events.pending(id)) {
       this.#sessions.events.append(id, { type: 'permission.resolved', requestId: p.requestId, decision: 'cancelled' });
     }
-    this.#sessions.inputDelivery?.processExited(id, 'The agent stopped before finishing.', ['codex', 'claude'].includes(s.engine));
+    this.#sessions.inputDelivery?.processExited(id, 'The agent stopped before finishing.');
     this.#core.settled(id);
     if (s.recovery && s.status === 'idle') {
       this.#core.save();
@@ -199,6 +199,10 @@ export class SessionResume {
       const local = String(e.turnId).startsWith('local-') || e.queued === true;
       const attempt = delivered.get(e.turnId);
       const state = this.#sessions.inputDelivery?.state(s.id, e.turnId);
+      if (e.tentative && e.inputId && ['queued', 'claimed'].includes(this.#sessions.inputDelivery?.state(s.id, e.inputId))) {
+        settle(e.turnId, 'interrupted', null, { ends: false });
+        continue;
+      }
       const echoed = local && echoes.some(x => x.seq > e.seq && (x.inputId === e.turnId
         || !attempt?.requeued && attempt?.clientId && (x.clientId ?? x.turnId) === attempt.clientId));
       const hasReceipt = state ? state === 'accepted' || state === 'done'
@@ -211,7 +215,7 @@ export class SessionResume {
         settle(e.turnId, 'error', 'Helm could not send this message.', { ends: false });
         continue;
       }
-      if (local && (state === 'sent' || !state && attempt && !attempt.requeued)) {
+      if (local && (['sent', 'uncertain'].includes(state) || !state && attempt && !attempt.requeued)) {
         // Only the original driver can confirm this message. Keep the
         // original number even when the process is gone.
         if (!state && !processAlive) {

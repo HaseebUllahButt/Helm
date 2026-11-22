@@ -16,6 +16,22 @@ const make = (name, opts = {}) => {
   return { fake, driver, log: collect(driver) };
 };
 
+test('a Claude refusal before the echo fails the outstanding numbered send', async t => {
+  const { fake, driver, log } = make('plain');
+  const script = join(fake.dir, 'refuse.mjs');
+  writeFileSync(script, `import { createInterface } from 'node:readline';
+    console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'refusal' }));
+    for await (const line of createInterface({ input: process.stdin })) {
+      if (JSON.parse(line).type === 'user') console.log(JSON.stringify({ type: 'result', is_error: true, errors: ['This request was refused.'] }));
+    }`);
+  writeFileSync(fake.cmd, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo 2.1.302; exit; fi\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)}\n`);
+  t.after(async () => { await driver.kill(); rmSync(fake.dir, { recursive: true, force: true }); });
+  await driver.send('This request', { inputId: 'one-number' });
+  await log.until(e => e.type === 'turn.done');
+  assert.deepEqual(log.of('input.failed').map(e => [e.inputId, e.error]), [['one-number', 'This request was refused.']]);
+  assert.deepEqual(log.of('input.consumed'), []);
+});
+
 test('Claude finishes a failed process start and permits a later retry', { timeout: 5000 }, async () => {
   const { fake, driver, log } = make('plain');
   const script = readFileSync(fake.cmd, 'utf8');
@@ -1074,7 +1090,7 @@ test('a command Claude answers itself shows its answer under the command, not an
 
   // Claude echoes /cost as /usage; the message is still the one sent.
   events.length = 0;
-  await driver.send('/cost');
+  await driver.send('/cost', { inputId: 'cost-command', clientId: 'echo-2' });
   synthetic('Total cost: $0.0000');
   say({ type: 'user', isReplay: true, parent_tool_use_id: null, uuid: 'echo-2',
     message: { role: 'user', content: '<command-name>/usage</command-name><command-message>usage</command-message><command-args></command-args>' } });

@@ -95,7 +95,7 @@ export function DeliveryStatus({ client, env, id, machine }: { client: Client; e
     setResending(current => new Set(current).add(action.actionId));
     // The failed words may also be back in the box. Clear them there, so one
     // tap does not become two sends.
-    window.dispatchEvent(new CustomEvent('helm:retried-send', { detail: { env, id, text: action.params.data } }));
+    window.dispatchEvent(new CustomEvent('helm:retried-send', { detail: { env, id, messageId: action.actionId } }));
     Promise.resolve().then(() => client.retryFailedAction(action.actionId))
       .catch((failure) => setProblem(errorMessage(failure, { machine })))
       .finally(() => setResending(current => { const next = new Set(current); next.delete(action.actionId); return next; }));

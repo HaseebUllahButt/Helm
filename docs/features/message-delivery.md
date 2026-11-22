@@ -9,16 +9,22 @@ that machine for the state. Chat history shows the result without deciding it.
 | Queued | The machine saved the message. |
 | Claimed | One driver holds the right to send it. |
 | Sent | The machine recorded the send before it called the agent. |
+| Uncertain | The agent has not confirmed the write. Helm can check it by number. |
 | Accepted | The driver confirmed this message number or its assigned turn number. |
 | Done | The agent ended the accepted turn, or Helm finished a local command. |
 | Failed | The machine has a reason the message could not proceed or be confirmed. |
 
-Record the send before writing to the agent. After a restart, release claims
-that never sent. For a sent message, check the agent by number. Show
-**Check again** if the agent cannot confirm it. Keep the original number on
-each check. A machine that returns only a success flag proves no acceptance.
+Record the send before writing to the agent. After 30 seconds or a restart,
+release claims that never wrote. After 60 seconds without a receipt, show
+**Check again**. A check keeps the same number and makes no new write. A
+dead agent fails its open sends. A terminal write uses the same claim, and
+its success flag leaves the send unconfirmed.
 Send now gives Codex the message once. It can wait for the current step to
 finish before Codex reads it.
+
+Check an unconfirmed CLI send with `helm say <chat> --check <number>` or
+`/check <number>` in `helm chat`. Use `--send-new` or `/send-new` when you
+want to send another message before the previous one is confirmed.
 
 Match receipts by message or driver turn number. Identical words can belong to
 different sends. A local command records its result without an agent receipt.

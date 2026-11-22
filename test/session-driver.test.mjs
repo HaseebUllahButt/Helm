@@ -728,6 +728,29 @@ test('the picker blocks all aliases of a hidden account from automatic fallback'
   await assert.rejects(sessions.start({ cwd: project, profileId: work.id }), { code: 'account_limit' });
 });
 
+test('a slow sign-in check releases a chat and a helper to a ready visible account', { timeout: 5_000 }, async t => {
+  const { Sessions } = await import('../packages/connect/src/sessions.js');
+  const path = join(process.env.HELM_DIR, 'profiles.json');
+  const before = readFileSync(path, 'utf8');
+  const saved = JSON.parse(before);
+  const slow = { id: 'slow-codex', engine: 'codex', cmd: 'codex', env: { CODEX_HOME: join(project, 'slow') }, source: 'custom' };
+  const ready = { ...slow, id: 'ready-codex', env: { CODEX_HOME: join(project, 'ready') } };
+  saved.profiles.push(slow, ready);
+  writeFileSync(path, JSON.stringify(saved));
+  t.after(() => writeFileSync(path, before));
+  const sessions = new Sessions(new StubRuntime(), {
+    makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }), launchAuthWaitMs: 5,
+    launchAuth: async ([profile]) => profile.id === slow.id ? new Promise(() => {})
+      : new Map([[profile.id, profile.id === ready.id ? 'authenticated' : 'unknown']]),
+  });
+  t.after(() => sessions.stop());
+  const chat = await sessions.start({ cwd: project, profileId: slow.id });
+  assert.equal(chat.profileId, ready.id);
+  const helper = (await sessions.delegate({ id: chat.id, profileId: slow.id, task: 'Review this' })).session;
+  assert.equal(helper.profileId, ready.id);
+  assert.match(helper.launchNotice, /did not confirm sign-in in time/);
+});
+
 for (const accepted of [false, true]) test(`hosted Codex exit ${accepted ? 'after' : 'before'} an echo requires evidence for a receipt`, async t => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
@@ -752,13 +775,11 @@ for (const accepted of [false, true]) test(`hosted Codex exit ${accepted ? 'afte
     await delivery.deliver(request);
     assert.equal(delivery.status(request.messageId).state, 'done');
   } else {
-    assert.equal((await delivery.deliver(request)).delivery.state, 'sent');
-    assert.equal(delivery.status(request.messageId).state, 'checking');
-    assert.equal((await delivery.deliver(request)).delivery.state, 'sent');
-    assert.equal(s.queuePaused, true);
-    const ticket = sessions.history(s.id).events.find(e => e.type === 'turn.start' && e.messageId === request.messageId);
-    delivery.accept(s.id, ticket.turnId, 'real-turn');
-    assert.equal(delivery.status(request.messageId).state, 'done', 'the check finds the later echo without sending');
+    await assert.rejects(delivery.deliver(request), /agent stopped/i);
+    const status = delivery.status(request.messageId);
+    assert.equal(status.delivery.state, 'failed');
+    assert.equal(status.delivery.accepted, false);
+    assert.equal(status.delivery.safeToRetry, false);
   }
   assert.equal(sends, 1);
 });

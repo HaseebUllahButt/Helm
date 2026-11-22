@@ -166,7 +166,11 @@ export class WebchatDriver extends Driver {
     }
     if (this.#turn || !this.#queue.length || !this.#pipe) return;
     const q = this.#queue.shift();
-    q.beforeWrite?.();
+    try { q.beforeWrite?.(); }
+    catch (error) {
+      if (error.code !== 'delivery_pending') throw error;
+      return this.#next();
+    }
     this.#turn = { turnId: q.turnId, item: null, streamed: '' };
     const conversation = conversationOf(this.engineSessionId);
     const history = conversation === 'temporary' ? this.#history(q.turnId) : [];

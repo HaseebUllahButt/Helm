@@ -608,7 +608,7 @@ test('opencode: a free model out of limit moves to the next free model and the t
   assert.equal(log.of('error').at(-1).kind, 'retrying');
   const prompts = sent().filter((l) => l.method === 'session/prompt');
   assert.equal(prompts.length, 3);
-  assert.match(prompts[2].params.prompt[0].text, /Continue the task/);
+  assert.deepEqual(prompts.map(frame => frame.params.prompt), Array(3).fill([{ type: 'text', text: 'Do the task' }]));
 });
 
 test('opencode: a paid model, or no free model left, still fails with the provider words', async (t) => {

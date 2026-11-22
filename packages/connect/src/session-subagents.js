@@ -1,7 +1,8 @@
 import { getProfiles } from './profiles.js';
 import { messages as readMessages } from './transcript.js';
 import { findSubagentsDir, nativeAgentFile, nativeSubagent, nativeSubagents, subagentsDir } from './native-subagents.js';
-import { codexSubagents, codexChildMessages, cursorMessages, cursorSubagents, eventSubagents, opencodeSubagents, relayToSubagent, unwrapCoordinator, SUBAGENT_ENGINES } from './cli-subagents.js';
+import { codexSubagents, codexChildMessages, cursorMessages, cursorSubagents, eventSubagents, opencodeSubagents, relayToSubagent, unwrapHelperMessage, SUBAGENT_ENGINES } from './cli-subagents.js';
+import { newMessageId } from '@helm/protocol/reliable-input';
 import { ENGINES } from './engines.js';
 import { transcriptEvents } from './session-transcript-events.js';
 import { createHash, randomBytes } from 'node:crypto';
@@ -27,8 +28,16 @@ export class NativeMessageDelivery {
     try { writeFileSync(temp, JSON.stringify(record), { mode: 0o600, flag: 'wx' }); renameSync(temp, path); }
     finally { rmSync(temp, { force: true }); }
   }
-  status(actionId, caller) {
-    const record = this.read(this.path(actionId, caller));
+  async status(actionId, caller) {
+    const path = this.path(actionId, caller);
+    let record = this.read(path);
+    if (record?.state === 'checking' && record.relay) {
+      const checked = await this.sessions.checkNativeDelivery?.(record.relay, actionId);
+      if (checked?.error || checked?.result) {
+        record = { ...record, ...checked, state: 'done' };
+        this.save(path, record);
+      }
+    }
     return record ? { state: record.state, result: record.result, error: record.error } : { state: 'missing' };
   }
   async deliver({ actionId, id, agentId, data }, caller) {
@@ -44,8 +53,9 @@ export class NativeMessageDelivery {
     this.save(path, { digest: stamp, state: 'checking' });
     const running = Promise.resolve().then(async () => {
       try {
-        const result = await this.sessions.messageNative(id, agentId, data);
-        this.save(path, { digest: stamp, state: 'done', result });
+        const result = await this.sessions.messageNative(id, agentId, data, actionId);
+        if (result?.queued) this.save(path, { digest: stamp, state: 'checking', relay: { id, agentId } });
+        else this.save(path, { digest: stamp, state: 'done', result });
       } catch (error) {
         if (error?.deliveryNotSent === true) {
           this.save(path, { digest: stamp, state: 'done', error: { message: String(error.message ?? error), code: error.code ?? 'delivery_failed' } });
@@ -274,21 +284,20 @@ export class SessionSubagents {
       const path = await nativeAgentFile(this.native.get(s.id)?.dir, agentId);
       if (!path) throw new Error('no such subagent');
       found = (await readMessages({ engine: 'claude', path, all: true, sidechain: true }))
-        .map((m) => m.role === 'user' ? { ...m, text: unwrapCoordinator(m.text) } : m);
+        .map(unwrapHelperMessage);
     } else if (s.engine === 'codex') {
-      found = await codexChildMessages(raw.path, { sent });
+      found = (await codexChildMessages(raw.path)).map(unwrapHelperMessage);
     } else if (s.engine === 'cursor') {
       found = await cursorMessages(raw.path);
     } else {
       found = (await readMessages({ engine: s.engine, path: raw.path, sessionId: agentId, all: true }))
-        .map((m) => m.role === 'user' ? { ...m, text: unwrapCoordinator(m.text) } : m);
+        .map(unwrapHelperMessage);
     }
     // A message sent since its record last moved is on its way through the
     // parent: it shows as sent now, and the record's own copy replaces it.
-    const newest = Math.max(0, ...found.map((m) => Date.parse(m.at ?? '') || 0));
     for (const m of sent) {
-      if (m.at > newest && !found.some((f) => f.role === 'user' && f.text?.trim() === m.text.trim())) {
-        found.push({ role: 'user', text: m.text, tools: [], at: new Date(m.at).toISOString() });
+      if (m.id && !found.some(f => f.messageId === m.id)) {
+        found.push({ role: 'user', text: m.text, tools: [], messageId: m.id, tentative: !m.accepted, at: new Date(m.at).toISOString() });
       }
     }
     limit = Math.max(1, Math.floor(Number(limit) || NATIVE_MESSAGES));
@@ -341,7 +350,7 @@ export class SessionSubagents {
    * helper picks up where it was, with everything it knew; its own record
    * shows the reply.
    */
-  async messageNative(id, agentId, text) {
+  async messageNative(id, agentId, text, messageId = newMessageId()) {
     let s, body, card, d;
     try {
       s = this.#sessions.get(id);
@@ -369,12 +378,27 @@ export class SessionSubagents {
     // way; the rest are asked to pass it on.
     let result = {};
     if (s.engine === 'codex') {
-      await d.messageSubagent(card.id, body);
+      result = await d.messageSubagent(card.id, body, messageId);
       void this.refreshNative(s, { force: true });
-    } else result = await this.#sessions.input(id, relayToSubagent(s.engine, card, body));
+    } else {
+      const data = relayToSubagent(s.engine, card, body, messageId);
+      if (this.#sessions.inputDelivery) await this.#sessions.inputDelivery.deliver({ id, data, messageId }, `native-relay:${id}`);
+      else await this.#sessions.input(id, data);
+      result = { queued: true };
+    }
     s.nativeSent ??= {};
-    s.nativeSent[agentId] = [...(s.nativeSent[agentId] ?? []), { text: body, at: Date.now() }].slice(-20);
+    s.nativeSent[agentId] = [...(s.nativeSent[agentId] ?? []), { id: messageId, text: body, accepted: result?.accepted === true, at: Date.now() }].slice(-20);
     this.#core.save();
-    return { ok: true, ...result };
+    return { ok: true, queued: result?.accepted !== true, ...result };
+  }
+
+  async checkNativeDelivery({ id, agentId }, messageId) {
+    const parent = this.#sessions.inputDelivery?.status(messageId, `native-relay:${id}`);
+    const history = await this.nativeAgent(id, agentId, { full: true }).catch(() => null);
+    if (history?.events.some(e => e.messageId === messageId && !e.tentative)) return { result: { ok: true, accepted: true } };
+    if (parent?.error) return { error: parent.error };
+    if (parent?.delivery?.state === 'failed') {
+      return { error: { message: parent.delivery.reason || 'The main chat stopped before the helper confirmed this message.', code: 'delivery_failed' } };
+    }
   }
 }

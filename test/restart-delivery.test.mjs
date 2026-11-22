@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { fork } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -18,6 +18,8 @@ const { createNetwork } = await import('@helm/protocol/network');
 const { hubRpc } = await import('../packages/connect/src/hub-client.js');
 const { reliableInput } = await import('../packages/protocol/reliable-input.js');
 const { TerminalHost } = await import('../packages/connect/src/terminals.js');
+const { ManagedChat } = await import('../packages/connect/src/chat-cli.js');
+const { runMessageCommand } = await import('../packages/connect/src/agent-message-cli.js');
 
 const waitFor = async (fn, timeout = 15_000) => {
   const until = Date.now() + timeout;
@@ -31,7 +33,7 @@ const notice = (child, predicate) => new Promise((resolve, reject) => {
   child.on('message', message); child.on('exit', exit);
 });
 
-test('running helper and exactly one copy of each message survive an actual daemon replacement', { timeout: 45_000 }, async t => {
+test('real CLI sends, account fallback and reconnect share numbered receipts across daemon replacement', { timeout: 65_000 }, async t => {
   const hub = await startRelay({ port: 0, host: '127.0.0.1', openLogin: false });
   const sockets = new Set();
   hub.server.on('connection', socket => { sockets.add(socket); socket.once('close', () => sockets.delete(socket)); });
@@ -45,6 +47,7 @@ test('running helper and exactly one copy of each message survive an actual daem
   writeFileSync(command, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(agent)} "$@"\n`, { mode: 0o700 });
   writeFileSync(join(root, 'profiles.json'), JSON.stringify({ version: 1, profiles: [
     { id: 'test', engine: 'devin', cmd: command, args: [], env: { FAKE_TURN_MS: '2000' }, source: 'alias' },
+    { id: 'slow', engine: 'devin', cmd: command, args: [], env: { DEVIN_HOME: join(root, 'other-devin') }, source: 'alias' },
   ] }));
   const children = [];
   const boot = async () => {
@@ -77,7 +80,9 @@ test('running helper and exactly one copy of each message survive an actual daem
   });
   let daemon = await boot();
   let ready = notice(daemon, value => value.helper); daemon.send('setup');
-  const { helper, parent } = await ready;
+  const { helper, parent, account, launchNotice } = await ready;
+  assert.equal(account, 'test');
+  assert.match(launchNotice, /did not confirm sign-in in time/);
   const rpc = (method, params, timeout = 300) => hubRpc(net, net.self, method, params, { timeout: Math.min(timeout, 300), budget: Math.min(timeout, 300) });
   await hubRpc(net, net.self, 'session.input', { id: helper, data: 'original task' }, { timeout: 5000, budget: 5000 });
   const prompts = () => { try { return readFileSync(join(root, 'prompts'), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse); } catch { return []; } };
@@ -116,5 +121,19 @@ test('running helper and exactly one copy of each message survive an actual daem
   daemon = await boot();
   await reliableInput(rpc, { id: helper, data: 'change of plan' }, { messageId: '1'.repeat(32) });
   assert.equal(prompts().length, 3);
-  t.diagnostic(`Helper ${helper}, PID ${pid}: survived SIGKILL and SIGTERM; lost-ack and downtime messages each arrived once.`);
+
+  const connection = Object.assign(new EventEmitter(), { rpc: read });
+  const chat = new ManagedChat(connection, helper, { write() {} });
+  t.after(() => chat.close());
+  await chat.line('Prompt from helm chat');
+  const say = '3'.repeat(32), reply = '4'.repeat(32);
+  const cli = (senderId) => ({ self: net.self, senderId, callerThreadId: null, rpc: (_env, method, params) => read(method, params),
+    findSession: async id => ({ env: net.self, session: { id } }), write() {} });
+  await runMessageCommand('say', [helper, '--message-id', say, '--', 'Prompt from helm say'], cli(parent));
+  await runMessageCommand('reply', [say, '--message-id', reply, '--', 'Prompt from helm reply'], cli(helper));
+  await waitFor(() => prompts().length === 6);
+  await waitFor(async () => (await read('session.agent-messages', { id: parent })).messages.filter(m => m.accepted).length === 2);
+  for (const expected of ['Prompt from helm chat', 'Prompt from helm say', 'Prompt from helm reply']) {
+    assert.equal(prompts().filter(row => JSON.stringify(row.prompt).includes(expected)).length, 1);
+  }
 });

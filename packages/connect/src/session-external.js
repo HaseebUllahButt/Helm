@@ -126,8 +126,7 @@ export class ExternalSessions {
     let events;
     new EventFile(join(log.dir, `${s.id}.jsonl`), e => ({ seq: e.seq }))
       .refresh(file => { events = [...file.view()]; });
-    // Old imported logs have no source fields. Match their owner prompts
-    // in order, then match retained text items to their current replies.
+    // Old imported logs have no source fields. Locate their turns in file order.
     const textByItem = new Map();
     for (const e of events) if (e.type === 'item.delta' && String(e.id).startsWith('imported-') && e.text)
       textByItem.set(e.id, (textByItem.get(e.id) ?? '') + e.text);
@@ -143,7 +142,7 @@ export class ExternalSessions {
       const tool = e.type === 'item.start' && e.kind === 'tool' && String(e.id).startsWith('imported-');
       if (!prompt && !text && !tool) continue;
       const index = messages.findIndex((m, at) => at >= (tool ? Math.max(0, cursor - 1) : cursor) && (prompt
-        ? m.role === 'user' && m.text === e.text
+        ? m.role === 'user'
         : tool ? m.role === 'assistant' && m.tools?.some(t => t.name === e.name && JSON.stringify(externalInput(t)) === JSON.stringify(e.input))
           : m.role === 'assistant' && m.text && (m.text.startsWith(text) || text.startsWith(m.text))));
       if (index < 0) continue;

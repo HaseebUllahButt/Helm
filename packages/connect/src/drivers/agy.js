@@ -291,7 +291,11 @@ export class AgyDriver extends Driver {
     }
     if (!this.#pipe || this.#turnQueue.length || !this.#outbox.length) return;
     const { turnId, text, beforeWrite } = this.#outbox.shift();
-    beforeWrite?.();
+    try { beforeWrite?.(); }
+    catch (error) {
+      if (error.code !== 'delivery_pending') throw error;
+      return this.#pump();
+    }
     this.#turnQueue.push(turnId);
     this.#streamed = false;
     if (!this.#write({ event: 'user', message: { content: text } })) {

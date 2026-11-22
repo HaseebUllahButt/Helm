@@ -1008,11 +1008,13 @@ export class EventLog {
  */
 export function activeTurnFromEvents(events) {
   const closed = new Set(events.filter((e) => ['turn.done', 'turn.remove', 'turn.accept'].includes(e.type)).map((e) => e.turnId));
-  const real = events.filter((e) => e.type === 'turn.start' && !String(e.turnId).startsWith('local-'));
+  const writes = new Map(events.filter(e => e.type === 'turn.deliver').map(e => [e.turnId, !e.requeued]));
+  const canBeActive = e => (!e.tentative || !e.inputId || writes.get(e.inputId)) && (!e.messageId || writes.get(e.turnId));
+  const real = events.filter((e) => e.type === 'turn.start' && !String(e.turnId).startsWith('local-') && canBeActive(e));
   const latest = real.findLast((e) => !e.local && e.queued !== true);
   if (latest && !closed.has(latest.turnId)) return latest;
   return [...events].reverse().find((e) => {
-    if (e.type !== 'turn.start' || e.local || closed.has(e.turnId) || e.queued === true) return false;
+    if (e.type !== 'turn.start' || e.local || closed.has(e.turnId) || e.queued === true || !canBeActive(e)) return false;
     if (latest && latest.seq > e.seq) return false;
     return !real.some(echo => echo.seq > e.seq && echo.inputId === e.turnId);
   }) ?? null;

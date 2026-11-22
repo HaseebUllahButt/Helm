@@ -389,11 +389,35 @@ export class SessionDelivery {
     if (this.#core.delegation.discardConsumedResult(s, item.turnId, item)) return;
     const ledger = this.#sessions.inputDelivery;
     if (ledger?.claim(s.id, item.turnId) === false) return;
+    const lease = ledger?.lease(s.id, item.turnId);
+    const run = () => this.#writeDelivery(s, item, d, ledger, lease);
+    return lease ? ledger.guard(s.id, item.turnId, run, row => this.#returnUnwritten(s, item, row)) : run();
+  }
+
+  #returnUnwritten(s, item, row) {
+    if (!this.#core.index.has(s.id) || s.stoppedAt) return;
+    this.#core.deliveryState.removeSteered(s.id, item.turnId);
+    this.#core.deliveryState.removeAwaitingEcho(s.id, item.turnId);
+    this.#core.deliveryState.restoreQueue(s.id, [{ ...item, queued: true }, ...(this.#core.deliveryState.queue(s.id) ?? [])]);
+    if (row.providerTurnId) {
+      const event = this.#sessions.events.append(s.id, { type: 'turn.done', turnId: row.providerTurnId, status: 'interrupted' });
+      s.lastSeq = event.seq;
+      this.#sessions.emit('event', { id: s.id, event });
+    }
+    if (s.status === 'working' && !this.#sessions.events.activeTurn(s.id)) {
+      s.status = 'idle';
+      this.#core.save();
+      this.#sessions.emit('session', s);
+    }
+    this.pump(s);
+  }
+
+  async #writeDelivery(s, item, d, ledger, lease) {
     const clientId = driverMessageId(item.turnId);
     const mark = (forced = false) => {
       this.#checkDelivery(s, item);
       if (forced || item.queued || s.engine === 'codex' || ledger?.state(s.id, item.turnId)) {
-        if (!this.#markDelivery(s, item.turnId, false, clientId)) {
+        if (!this.#markDelivery(s, item.turnId, false, clientId, lease)) {
           throw Object.assign(new Error('This message already has a sender.'), { code: 'delivery_pending', deliveryNotSent: true });
         }
       }
@@ -409,6 +433,7 @@ export class SessionDelivery {
         if (opencodeServiceActive(s.engineSessionId)) throw Object.assign(new Error('This OpenCode 2 chat is still running. Wait for its current step to finish, then send here.'), { code: 'external_busy' });
       }
       d ??= await this.#core.driver(s);
+      if (lease && ledger.lease(s.id, item.turnId) !== lease) return;
       if (this.#core.delegation.discardConsumedResult(s, item.turnId, item)) return;
       if (s.stoppedAt || (item.stopGeneration != null && item.stopGeneration !== (s.stopGeneration ?? 0))) {
         throw new Error('message cancelled because the thread was stopped');
@@ -447,6 +472,7 @@ export class SessionDelivery {
       }
       const ordinary = !item.text.trimStart().startsWith('/');
       if (ordinary && d.prepareSend) await d.prepareSend();
+      if (lease && ledger.lease(s.id, item.turnId) !== lease) return;
       if (s.stoppedAt || (item.stopGeneration != null && item.stopGeneration !== (s.stopGeneration ?? 0)) || !this.#core.index.has(s.id)) {
         throw new Error('Helm stopped this chat before it sent the message.');
       }
@@ -489,6 +515,7 @@ export class SessionDelivery {
       }
       if (s.unsent) { delete s.unsent; this.#core.save(); }
     } catch (err) {
+      if (lease && ledger.lease(s.id, item.turnId) !== lease && !echo?.accepted) return;
       const echoed = echo?.accepted;
       if (echo && (!sending && !err?.deliveryUncertain || err?.deliveryNotSent || echoed)) this.#core.deliveryState.removeAwaitingEcho(s.id, echo.turnId, echo.driver);
       if (!this.#core.index.has(s.id)) throw err;
@@ -520,7 +547,7 @@ export class SessionDelivery {
         this.#core.deliveryState.restoreQueue(s.id, [item, ...(this.#core.deliveryState.queue(s.id) ?? [])]);
         failed = this.#sessions.events.append(s.id, { type: 'error', kind: 'folder', message: String(err.message) });
       } else {
-        ledger?.fail(s.id, item.turnId, err, state !== 'sent' || err?.deliveryNotSent === true);
+        ledger?.fail(s.id, item.turnId, err, !['sent', 'uncertain'].includes(state) || err?.deliveryNotSent === true);
         failed = this.#sessions.events.append(s.id, { type: 'turn.done', turnId: item.turnId, status: 'error',
           error: String(err?.message || err), ...(err?.code === 'external_busy' ? { undelivered: true } : {}) });
       }
@@ -621,10 +648,10 @@ export class SessionDelivery {
     if (s.status === 'working') void this.handOver(s);
   }
 
-  #markDelivery(s, turnId, requeued = false, clientId = null) {
+  #markDelivery(s, turnId, requeued = false, clientId = null, lease) {
     const ledger = this.#sessions.inputDelivery;
     if (requeued) ledger?.release(s.id, turnId, { refusedBeforeWrite: true });
-    else if (ledger?.sent(s.id, turnId, s.engineSessionId) === false) return false;
+    else if (ledger?.sent(s.id, turnId, s.engineSessionId, lease) === false) return false;
     const event = this.#sessions.events.append(s.id, { type: 'turn.deliver', turnId,
       ...(requeued ? { requeued: true } : {}), ...(clientId ? { clientId } : {}) });
     s.lastSeq = event.seq;
@@ -902,7 +929,7 @@ export class SessionDelivery {
     if (!['working', 'blocked'].includes(s.status)) return null;
     const handed = this.#core.deliveryState.steered(id) ?? [];
     // A CLI that keeps a handed message after its reply is stopped would run it twice.
-    if (handed.length && (!d.dropsHandedOnInterrupt || handed.some(item => this.#sessions.inputDelivery?.state(id, item.turnId) === 'sent'))) return null;
+    if (handed.length && (!d.dropsHandedOnInterrupt || handed.some(item => ['sent', 'uncertain'].includes(this.#sessions.inputDelivery?.state(id, item.turnId))))) return null;
     if (!handed.length && !this.#core.deliveryState.queue(id)?.length) return null;
     // Held so no handover or pump can take the line while the reply stops.
     this.#core.deliveryState.setSending(id);
@@ -1049,9 +1076,10 @@ export class SessionDelivery {
     const clientId = driverMessageId(item.turnId);
     const ledger = this.#sessions.inputDelivery;
     if (ledger?.claim(s.id, item.turnId) === false) return;
+    const lease = ledger?.lease(s.id, item.turnId);
     const beforeWrite = () => {
       this.#checkDelivery(s, item);
-      if (!this.#markDelivery(s, item.turnId, false, clientId)) {
+      if (!this.#markDelivery(s, item.turnId, false, clientId, lease)) {
         throw Object.assign(new Error('This message already has a sender.'), { code: 'delivery_pending', deliveryNotSent: true });
       }
     };
@@ -1060,10 +1088,14 @@ export class SessionDelivery {
     // The ticket rides along so a Stop can put it back in line.
     const entry = { turnId: item.turnId, text: prompt, item: ticket };
     this.#core.deliveryState.addSteered(s.id, entry);
-    try {
+    const run = async () => {
       if (!d.recordsInputAtWrite) beforeWrite();
       await d.steer(prompt, item.images, { inputId: item.turnId, clientId, beforeWrite, now: item.source !== 'agent' });
+    };
+    try {
+      await (lease ? ledger.guard(s.id, item.turnId, run, row => this.#returnUnwritten(s, item, row)) : run());
     } catch (err) {
+      if (lease && ledger.lease(s.id, item.turnId) !== lease) return;
       const notSent = err?.deliveryNotSent || ledger?.state(s.id, item.turnId) === 'claimed';
       const currentTicket = notSent ? this.#core.deliveryState.steeredTicket(s.id, item.turnId) : null;
       // A Stop while the call was out has already removed the ticket.
@@ -1098,7 +1130,7 @@ export class SessionDelivery {
     if (!held && !awaiting) {
       const recovered = this.matchUnconfirmed(s, inputId);
       if (recovered) return this.confirmUnconfirmed(s, recovered, false, error);
-      if (this.#sessions.inputDelivery?.state(s.id, inputId) !== 'sent') return;
+      if (!['sent', 'uncertain'].includes(this.#sessions.inputDelivery?.state(s.id, inputId))) return;
     }
     if (held) this.#core.deliveryState.removeSteered(s.id, inputId);
     if (awaiting) {

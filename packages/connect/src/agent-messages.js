@@ -43,8 +43,10 @@ export class AgentMessages {
       const folder = this.#folder(id);
       mkdirSync(folder, { recursive: true, mode: 0o700 });
       const file = join(folder, `${String(record.at).padStart(16, '0')}-${record.id}.json`), temp = `${file}.${randomBytes(6).toString('hex')}.tmp`;
-      const readAt = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')).readAt : undefined;
-      try { writeFileSync(temp, JSON.stringify({ ...record, ...(readAt ? { readAt } : {}) }), { mode: 0o600, flag: 'wx' }); renameSync(temp, file); }
+      const previous = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
+      const written = (previous?.accepted || previous?.status === 'failed') && !record.accepted && record.status !== 'failed' ? previous : record;
+      const readAt = written.readAt ?? previous?.readAt;
+      try { writeFileSync(temp, JSON.stringify({ ...written, ...(readAt ? { readAt } : {}) }), { mode: 0o600, flag: 'wx' }); renameSync(temp, file); }
       finally { rmSync(temp, { force: true }); }
     }
     this.emit({ sessionIds: [...local] }); // Text stays in the requested history, not every device's event stream.
@@ -91,7 +93,59 @@ export class AgentMessages {
       }
       messages.push(record.status === 'delivered' && !record.accepted ? { ...record, status: 'unconfirmed' } : record);
     }
-    return { messages, next: more ? key(messages.at(-1)) : null };
+    const remote = new Map();
+    for (const record of messages) {
+      if (record.from.env !== this.self || record.to.env === this.self || record.accepted || record.status === 'failed') continue;
+      const batch = remote.get(record.to.env) ?? [];
+      batch.push({ from: record.from.id, to: record.to.id, id: record.id });
+      remote.set(record.to.env, batch);
+    }
+    const receipts = new Map(await Promise.all([...remote].map(async ([env, batch]) => {
+      try { return [env, await this.rpc(env, 'session.agent-receipts', { batch }, 2_000)]; }
+      catch { return [env, {}]; }
+    })));
+    const resolved = messages.map(record => {
+      const receipt = receipts.get(record.to.env)?.[record.id];
+      if (receipt?.delivery?.messageId !== record.id) return record;
+      if (receipt.delivery.accepted !== true && !receipt.error) return record;
+      const next = { ...record, status: receipt.error ? 'failed' : 'delivered', accepted: !receipt.error, error: receipt.error?.message };
+      this.#save(next);
+      return next;
+    });
+    return { messages: resolved, next: more ? key(messages.at(-1)) : null };
+  }
+
+  receipts(batch, caller) {
+    if (!Array.isArray(batch) || batch.length > 50) throw fail('Choose at most 50 message numbers.');
+    const out = {};
+    for (const item of batch) {
+      const { id, from, to } = item ?? {};
+      if (!validId(id) || typeof from !== 'string' || typeof to !== 'string') continue;
+      let record;
+      try { record = this.#read(to, id); } catch { continue; }
+      if (record?.from.env !== caller || record.from.id !== from || record.to.id !== to) continue;
+      const receipt = this.delivery.receipt(id, `agent:${caller}:${from}`);
+      if (receipt) out[id] = { delivery: receipt.delivery, error: receipt.error };
+    }
+    return out;
+  }
+
+  async reportReceipt(id, delivery) {
+    if (delivery.state !== 'failed' && !delivery.accepted) return;
+    const record = this.#read(id, delivery.messageId);
+    if (!record || record.from.env === this.self || record.to.id !== id) return;
+    const receipt = this.delivery.receipt(record.id, `agent:${record.from.env}:${record.from.id}`);
+    if (!receipt) return;
+    await this.rpc(record.from.env, 'session.agent-receipt', { id: record.id, from: record.from.id, to: id,
+      delivery: receipt.delivery, error: receipt.error }, 2_000);
+  }
+
+  receiveReceipt({ id, from, to, delivery, error }, caller) {
+    const record = this.#read(from, id);
+    if (!record || record.from.env !== this.self || record.to.env !== caller || record.to.id !== to || delivery?.messageId !== id) return;
+    const refused = delivery.state === 'failed' && delivery.accepted === false && typeof error?.message === 'string';
+    if (!refused && delivery.accepted !== true) return;
+    this.#save({ ...record, status: refused ? 'failed' : 'delivered', accepted: !refused, error: refused ? error.message : undefined });
   }
 
   /** Whether chat `from` wrote to chat `to` at or after `since` (ms). */
@@ -161,9 +215,10 @@ export class AgentMessages {
         const result = recipient.env === this.self ? await this.receive(record, this.self)
           : await this.rpc(recipient.env, 'session.agent-receive', { message: record });
         const accepted = result?.delivery?.messageId === messageId && result.delivery.accepted === true;
-        const done = { ...record, status: accepted ? 'delivered' : 'queued', accepted, error: undefined };
-        this.#save(done);
-        return { ...result, ...(accepted ? {} : { queued: true }), message: done };
+        this.#save({ ...record, status: accepted ? 'delivered' : 'queued', accepted, error: undefined });
+        const saved = this.#read(id, messageId);
+        if (saved?.status === 'failed') throw fail(saved.error, 'delivery_failed');
+        return { ...result, queued: !saved?.accepted, message: saved };
       } catch (error) {
         if (refusals.has(error.code)) {
           this.#save({ ...record, status: 'failed', error: String(error.message) });

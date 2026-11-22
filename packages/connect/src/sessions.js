@@ -165,6 +165,7 @@ export class Sessions extends EventEmitter {
   #commandCards = new Map();
 
   constructor(runtime, { events = new EventLog(), makeDriver = null, launchAuth = makeDriver ? async () => new Map() : authStatuses,
+    launchAuthWaitMs = 4_000,
     launchModels = makeDriver ? async () => null : listModels, findSavedHistory = makeDriver ? async () => ({}) : savedChatTranscript,
     log = () => {}, terminals = new TerminalHost(), procHost = null, nativeHost = null, nativeDiscovery = !process.env.HELM_NO_SERVICE, turnSettleMs = 1500, waiterGraceMs = 3000, delegationIdleMs = DELEGATION_IDLE_MS, reattachRetryMs = 90_000, reattachConcurrency = 4, nativeRetryMs = 2500 } = {}) {
     super();
@@ -182,6 +183,7 @@ export class Sessions extends EventEmitter {
     this.nativeDiscovery = nativeDiscovery;
     this.makeDriver = makeDriver ?? ((engine, opts) => new DRIVERS[engine](opts));
     this.launchAuth = launchAuth;
+    this.launchAuthWaitMs = launchAuthWaitMs;
     this.launchModels = launchModels;
     this.findSavedHistory = findSavedHistory;
     this.terminals = terminals;
@@ -894,7 +896,8 @@ export class Sessions extends EventEmitter {
 
   // A CLI's own subagents (session-subagents.js)
   nativeAgent(id, agentId, options) { return this.#subagents.nativeAgent(id, agentId, options); }
-  messageNative(id, agentId, text) { return this.#subagents.messageNative(id, agentId, text); }
+  messageNative(id, agentId, text, messageId) { return this.#subagents.messageNative(id, agentId, text, messageId); }
+  checkNativeDelivery(relay, messageId) { return this.#subagents.checkNativeDelivery(relay, messageId); }
 
   canReturnTask(id) {
     return ['idle', 'done'].includes(this.get(id).status)
@@ -1398,9 +1401,16 @@ export class Sessions extends EventEmitter {
     const wanted = await this.#profileFor(profileId);
     if (!wanted || wanted.disabled) throw new Error(`unknown profile: ${profileId}`);
     const windows = profile => this.limits.windows(profile);
-    const auth = await this.launchAuth([wanted], { retrySignedOut: true });
-    if (auth.get(wanted.id) === 'checking') throw Object.assign(new Error('Helm is still checking sign-in. Try again after the account answers.'), { code: 'account_check_pending' });
+    const checkAuth = async (profiles, options) => {
+      let timer;
+      try {
+        return await Promise.race([this.launchAuth(profiles, { waitMs: this.launchAuthWaitMs, ...options }),
+          new Promise(resolve => { timer = setTimeout(() => resolve(new Map(profiles.map(p => [p.id, 'checking']))), this.launchAuthWaitMs); })]);
+      } finally { clearTimeout(timer); }
+    };
+    const auth = await checkAuth([wanted], { retrySignedOut: true });
     const signedOut = auth.get(wanted.id) === 'unauthenticated';
+    const unchecked = auth.get(wanted.id) === 'checking';
     const limited = isOut(windows(wanted));
     let profile = wanted, notice;
     const candidatesForTool = async () => {
@@ -1408,9 +1418,9 @@ export class Sessions extends EventEmitter {
       const hidden = new Set(pickerPrefs().hidden);
       return (await getProfiles()).filter(p => p.engine === wanted.engine && p.id !== wanted.id && !p.disabled && !hidden.has(accountKey(p)));
     };
-    if (signedOut || limited) {
+    if (signedOut || limited || unchecked) {
       const candidates = await candidatesForTool();
-      const statuses = candidates.length ? await this.launchAuth(candidates) : new Map();
+      const statuses = new Map(await Promise.all(candidates.map(async p => [p.id, (await checkAuth([p])).get(p.id)])));
       statuses.set(wanted.id, auth.get(wanted.id));
       ({ profile, notice } = launchAccount(wanted, candidates, statuses, windows));
     }

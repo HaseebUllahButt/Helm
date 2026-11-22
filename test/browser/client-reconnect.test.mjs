@@ -4,6 +4,10 @@ import { createServer } from 'node:http';
 import { WebSocketServer } from 'ws';
 import { chromium } from 'playwright';
 import { build } from 'esbuild';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { InputDelivery } from '../../packages/connect/src/input-delivery.js';
 
 let browser, script;
 before(async () => {
@@ -291,20 +295,23 @@ test('a live connection can send when ordinary web requests do not answer', asyn
   await page.evaluate(() => window.client.close());
 });
 
-test('an uncertain terminal write is never repeated with the saved message number', async context => {
+test('two browser tabs claim the same terminal write on the server once', async context => {
   const home = await hub(context);
+  const dir = mkdtempSync(join(tmpdir(), 'helm-terminal-claim-'));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
   let terminalWrites = 0;
-  home.onRpc = ({ socket, frame }) => {
-    if (frame.method === 'session.deliver') socket.send(JSON.stringify({ t: 'rpcResult', id: frame.id, ok: false,
-      error: { error: 'Use terminal input.', message: 'Use terminal input.', code: 'delivery_unsupported' } }));
-    else { assert.equal(frame.method, 'session.input'); terminalWrites++; socket.terminate(); }
+  const delivery = new InputDelivery({ get: () => ({ pty: true }), async input() { terminalWrites++; } }, { dir });
+  context.after(() => delivery.stop());
+  home.onRpc = async ({ socket, frame }) => {
+    assert.equal(frame.method, 'session.deliver');
+    const result = await delivery.deliver(frame.params, 'phone');
+    socket.send(JSON.stringify({ t: 'rpcResult', id: frame.id, ok: true, result }));
   };
-  const page = await pageFor(context, home);
-  await page.evaluate(() => window.client.input('pc', { id: 'terminal', data: 'once' }, 5000, 'd'.repeat(32)).catch(() => {}));
+  const tabs = await Promise.all([pageFor(context, home), pageFor(context, home)]);
+  const replies = await Promise.all(tabs.map(page => page.evaluate(() => window.client.input('pc', { id: 'terminal', data: 'once' }, 5000, 'd'.repeat(32)))));
+  assert.ok(replies.every(reply => reply.delivery.state === 'sent' && reply.delivery.accepted === false));
   assert.equal(terminalWrites, 1);
-  assert.equal(await page.evaluate(() => window.client.input('pc', { id: 'terminal', data: 'once' }, 5000, 'd'.repeat(32)).catch(error => error.code)), 'delivery_pending');
-  assert.equal(terminalWrites, 1);
-  await page.evaluate(() => window.client.close());
+  await Promise.all(tabs.map(page => page.evaluate(() => window.client.close())));
 });
 
 

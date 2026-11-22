@@ -110,6 +110,18 @@ for (const loss of ['timeout', 'disconnect']) test(`a lost turn reply after ${lo
   assert.equal(driver.status, 'idle');
 });
 
+test('a migrated send cannot use an old Codex prompt with no message number', async t => {
+  extraTurns = [{ id: 'old-unmarked-turn', status: 'completed', items: [{ type: 'userMessage' }] }];
+  const driver = new CodexDriver({ cmd: 'test-codex-migrated', cwd: root, env: { CODEX_HOME: home }, nativeSocket: socket,
+    nativeManaged: true, engineSessionId: threadId, transcript: path });
+  t.after(async () => { extraTurns = []; await driver.suspend(); });
+  const log = collect(driver);
+  await driver.start();
+  await driver.checkDelivery({ inputId: 'migrated-ticket', text: 'Old prompt' });
+  assert.equal(log.of('turn.start').some(e => e.inputId === 'migrated-ticket'), false);
+  assert.deepEqual(log.of('input.consumed'), []);
+});
+
 test('a shared hosted Codex server replaces a lost rollout without replacing the other chat', async t => {
   const live = 'live-thread', fresh = 'fresh-thread';
   const calls = [];

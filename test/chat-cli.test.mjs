@@ -20,6 +20,7 @@ const { Driver } = await import('../packages/connect/src/drivers/index.js');
 const { Sessions } = await import('../packages/connect/src/sessions.js');
 const { EventLog } = await import('../packages/connect/src/events.js');
 const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
+const { CliInput } = await import('../packages/connect/src/cli-input.js');
 const { ManagedChat, openChat, runChat } = await import('../packages/connect/src/chat-cli.js');
 const { HubConnection } = await import('../packages/connect/src/hub-client.js');
 
@@ -81,6 +82,28 @@ const question = (requestId) => ({ requestId, kind: 'question', title: 'Choose',
   { id: 'direction', question: 'Which direction?', options: [{ label: 'Left' }, { label: 'Right' }] },
   { id: 'color', question: 'Which color?', options: [{ label: 'Blue' }, { label: 'Green' }] },
 ] });
+
+test('CLI timeout saves the number and retyping must check it or choose a new send', async () => {
+  const calls = [];
+  const rpc = async (method, params) => {
+    calls.push({ method, params });
+    if (method === M.SESSION_DELIVER) throw Object.assign(new Error('The link closed'), { code: 'disconnected' });
+    return { state: 'done', delivery: { messageId: params.actionId, accepted: true, state: 'done' } };
+  };
+  const first = new CliInput(rpc, 'cli-timeout', { timeout: 1, note: id => `Use /check ${id}.` });
+  let number;
+  await assert.rejects(first.send('Same words'), error => {
+    number = calls[0].params.messageId;
+    assert.match(error.message, new RegExp(`/check ${number}`));
+    return true;
+  });
+  const again = new CliInput(rpc, 'cli-timeout', { timeout: 1, note: id => `Use /check ${id}.` });
+  await assert.rejects(again.send('Same words'), new RegExp(number));
+  assert.equal(calls.length, 1);
+  assert.match(await again.check(number), /accepted/);
+  assert.equal(calls[1].params.check, true);
+  assert.equal(again.pending(), undefined);
+});
 
 for (const engine of ['claude', 'codex']) test(`${engine}: terminal and app answer the same provider; reconnect keeps pending prompts`, async () => {
   const { sessions, drivers, Connection } = backend();

@@ -2,10 +2,11 @@ import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { M, E } from '@helm/protocol';
-import { inputDeliveryNote, reliableInput } from '@helm/protocol/reliable-input';
+import { inputDeliveryNote } from '@helm/protocol/reliable-input';
+import { CliInput } from './cli-input.js';
 import { parseAgentArgs, chooseAgent } from './delegation.js';
 
-const HELP = '\n/allow [request] · /always [request] · /deny [request]\n/answer [request] <question number> <choice number or text>\n/stop: Stop the current step. · /detach: Leave the agent running. · /end: Delete the Helm chat.\nOther text and commands that start with / go to the agent.\n';
+const HELP = '\n/allow [request] · /always [request] · /deny [request]\n/answer [request] <question number> <choice number or text>\n/check [message number] · /send-new <message>\n/stop: Stop the current step. · /detach: Leave the agent running. · /end: Delete the Helm chat.\nOther text and commands that start with / go to the agent.\n';
 // Provider text is data, not terminal escape sequences.
 const safe = (value) => String(value ?? '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
 
@@ -21,6 +22,8 @@ export class ManagedChat {
   #closed = false;
   constructor(connection, id, { write = (text) => process.stdout.write(text), detach = () => {} } = {}) {
     Object.assign(this, { connection, id, write, detach });
+    this.input = new CliInput(connection.rpc.bind(connection), id,
+      { note: number => `Use /check ${number} or /send-new <message>.` });
     this.onEvent = (kind, payload) => {
       if (kind !== E.SESSION_EVENT || payload?.id !== id) return;
       if (!this.#ready || this.#syncing) this.#buffer.push(...payload.events);
@@ -134,6 +137,7 @@ export class ManagedChat {
     }
     if (command === 'stop') { await this.connection.rpc(M.SESSION_INTERRUPT, { id: this.id }); return; }
     if (command === 'chat-help') { this.write(HELP); return; }
+    if (command === 'check') { this.write(`\n${await this.input.check(rest || undefined)}\n`); return; }
     if (['allow', 'always', 'deny'].includes(command)) {
       const request = this.#request(rest);
       if (!(request.options ?? []).some((option) => option.id === command)) throw new Error('that decision is not offered by this request');
@@ -161,9 +165,10 @@ export class ManagedChat {
       await this.connection.rpc(M.SESSION_ANSWER, { id: this.id, requestId: request.requestId, decision: { option: 'allow', answers } });
       return;
     }
-    if (text.trim()) {
-      const result = await reliableInput(this.connection.rpc.bind(this.connection), { id: this.id, data: text });
-      if (result.queued) this.write(`\n${inputDeliveryNote(result)}\n`);
+    const body = command === 'send-new' ? rest : text;
+    if (body.trim()) {
+      const result = await this.input.send(body, { startNew: command === 'send-new' });
+      if (result.queued) this.write(`\n${inputDeliveryNote(result)} ${this.input.note(result.delivery.messageId)}\n`);
     }
   }
   close() { this.#closed = true; this.connection.off('event', this.onEvent); }

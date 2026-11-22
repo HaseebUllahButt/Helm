@@ -1,6 +1,6 @@
 // The delivery ID belongs to the message, not to a socket or an RPC attempt.
-// Only the receipt-backed method is retried. Older daemons and terminal
-// keystrokes retain their one-attempt semantics.
+// Only the receipt-backed method is retried. A daemon without that method
+// cannot claim a typed message. Raw terminal keys use a separate route.
 export const newMessageId = () => Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),
   byte => byte.toString(16).padStart(2, '0')).join('');
 
@@ -45,14 +45,8 @@ export async function reliableInput(rpc, params, { messageId = newMessageId(), t
     try {
       return withDelivery(await rpc('session.deliver', request, budget()));
     } catch (error) {
-      if (['unknown_method', 'delivery_unsupported'].includes(error?.code)
-          || /^unknown method: session\.deliver$/.test(error?.message ?? '')) {
-        // An explicit rejection means this operation did nothing. Never
-        // replay legacy input after a timeout or an ambiguous disconnect.
-        return withDelivery(await rpc('session.input', params, Math.max(1, deadline - Date.now())));
-      }
       if (!retryableDelivery(error) || Date.now() + delay >= deadline) {
-        if (retryableDelivery(error)) error.message += `; message ${messageId} is still unconfirmed - retry with the same delivery ID`;
+        if (retryableDelivery(error)) error.message += `. Check message ${messageId} before sending again.`;
         throw error;
       }
       onRetry(messageId);

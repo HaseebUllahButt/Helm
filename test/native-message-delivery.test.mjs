@@ -23,7 +23,23 @@ test('lost replies and concurrent retries send one native helper message',async 
   assert.equal((await restarted.deliver(request,'phone')).state,'done');
   assert.equal(f.calls(),1);
   await assert.rejects(restarted.deliver({...request,data:'other'},'phone'),{code:'delivery_conflict'});
-  assert.equal(restarted.status(request.actionId,'other').state,'missing');
+  assert.equal((await restarted.status(request.actionId,'other')).state,'missing');
+});
+
+test('a queued relay needs a receipt for its own message number', async t => {
+  const f = fixture(t);
+  let receipt;
+  f.sessions.messageNative = async (_id, _agent, _data, messageId) => {
+    assert.equal(messageId, request.actionId);
+    return { ok: true, queued: true };
+  };
+  f.sessions.checkNativeDelivery = async (_target, messageId) => receipt === messageId ? { result: { ok: true, accepted: true } } : undefined;
+  const d = f.make();
+  assert.equal((await d.deliver(request, 'phone')).state, 'checking');
+  receipt = 'b'.repeat(32);
+  assert.equal((await d.status(request.actionId, 'phone')).state, 'checking');
+  receipt = request.actionId;
+  assert.equal((await f.make().status(request.actionId, 'phone')).result.accepted, true);
 });
 
 test('a crash during native delivery stays uncertain and does not resend',async t=>{

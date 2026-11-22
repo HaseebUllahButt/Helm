@@ -159,7 +159,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const [failedSends, setFailedSends] = useState<FailedSend[]>([]);
   const failedSendSeq = useRef(0);
   const retryingSends = useRef(new Set<string>());
-  const retryDeliveryIds = useRef(new Map<string, string>());
+  const retryDraft = useRef<{ revision: number; messageId: string; from: string } | null>(null);
   const team = useThreadTeam(client, env.id, session.id, session.remoteHelpers);
   // The CLI's own subagents have no Helm session, so they ride on this one.
   const agentCount = team.length + (session.nativeCards?.length ?? 0);
@@ -370,8 +370,9 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       if (machine === env.id && id === session.id) setDraft([text, live.get()].filter(Boolean).join('\n\n'));
     };
     const retried = (event: Event) => {
-      const { env: machine, id, text } = (event as CustomEvent).detail;
-      if (machine === env.id && id === session.id && live.get().trim() === String(text).trim()) setDraft('');
+      const { env: machine, id, messageId } = (event as CustomEvent).detail;
+      const held = retryDraft.current;
+      if (machine === env.id && id === session.id && held && held.from === messageId && held.revision === editRevision.current) setDraft('');
     };
     window.addEventListener('helm:restore-draft', restore);
     window.addEventListener('helm:retried-send', retried);
@@ -383,8 +384,9 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const sendText = async (body: string, atts: Attachment[], sentReferences = references) => {
     // A big, cold history: compact it first, or keep it as the owner chose.
     const history = staleHistoryNow && !body.startsWith('/') ? (keepFullHistory ? 'full' as const : 'compact' as const) : undefined;
-    const fingerprint = JSON.stringify([env.id, session.id, body, atts.map(a => [a.name, a.mime, a.data]), sentReferences.map(item => item.id), history ?? null]);
-    const messageId = retryDeliveryIds.current.get(fingerprint) ?? newMessageId();
+    const held = retryDraft.current;
+    const messageId = held?.revision === editRevision.current ? held.messageId : newMessageId();
+    retryDraft.current = null;
     setSentFirst(true);
     setReferences([]);
     if (!atts.length) setDraft('');
@@ -393,7 +395,6 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     try {
       await client.input(env.id, { id: session.id, data: body, references: sentReferences.map((item) => item.id), attachments: atts.map(a => ({ filename: a.name, mime: a.mime, data: a.data })), ...(history ? { history } : {}) }, 120_000, messageId);
       if (history) setKeepFullHistory(false);
-      retryDeliveryIds.current.delete(fingerprint);
       setFailedSends(current => current.filter(item => item.messageId !== messageId));
       if (atts.length) {
         if (editRevision.current === clearedAt) setDraft('');
@@ -414,7 +415,6 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       // An explicit rejection can start a new attempt on the owner's next
       // send. An unknown result must retain its original identity.
       const retryId = rejectedDelivery(e) ? newMessageId() : messageId;
-      retryDeliveryIds.current.set(fingerprint, retryId);
       const problem = errorMessage(e, { machine: env.name });
       setError(rejectedDelivery(e) ? problem : '');
       setSentFirst(false);
@@ -426,6 +426,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       if (restore) {
         setDraft(body);
         setReferences(sentReferences);
+        retryDraft.current = { revision: editRevision.current, messageId: retryId, from: messageId };
       }
       if (!rejectedDelivery(e) || !restore) {
         // Keep the complete request, even if the owner edits the restored
@@ -445,24 +446,16 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     setFailedSends((current) => current.map((item) => item.id === failed.id ? { ...item, retrying: true } : item));
     try {
       const revision = editRevision.current;
-      const restoredDraft = live.get() === failed.body
-        && attachments.length === failed.attachments.length
-        && attachments.every((image, i) => image === failed.attachments[i])
-        && references.length === failed.references.length
-        && references.every((item, i) => item.id === failed.references[i]);
+      const restoredDraft = failed.restoredRevision === revision;
       await client.input(env.id, { id: session.id, data: failed.body, references: failed.references,
         attachments: failed.attachments.map(a => ({ filename: a.name, mime: a.mime, data: a.data })), ...(failed.history ? { history: failed.history } : {}) }, 120_000, failed.messageId);
       if (restoredDraft && editRevision.current === revision) { setDraft(''); setReferences([]); }
       if (failed.attachments.length) await setAttachments(current => current.filter(image => !failed.attachments.includes(image)));
-      for (const [fingerprint, messageId] of retryDeliveryIds.current) {
-        if (messageId === failed.messageId) retryDeliveryIds.current.delete(fingerprint);
-      }
+      if (retryDraft.current?.messageId === failed.messageId) retryDraft.current = null;
       setFailedSends((current) => current.filter((item) => item.id !== failed.id));
     } catch (e: any) {
       const messageId = rejectedDelivery(e) ? newMessageId() : failed.messageId;
-      for (const [fingerprint, previous] of retryDeliveryIds.current) {
-        if (previous === failed.messageId) retryDeliveryIds.current.set(fingerprint, messageId);
-      }
+      if (retryDraft.current?.messageId === failed.messageId) retryDraft.current.messageId = messageId;
       setFailedSends((current) => current.map((item) => item.id === failed.id ? { ...item, messageId, error: errorMessage(e, { machine: env.name }), retrying: false } : item));
     } finally { retryingSends.current.delete(failed.id); }
   };

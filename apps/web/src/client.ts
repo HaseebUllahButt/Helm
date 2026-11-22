@@ -1839,7 +1839,7 @@ export class Client {
         }
         if (status.state === 'missing') {
           // A previous success from an older machine means only sent.
-          if (method === 'session.deliver' && action.delivery?.state === 'sent') {
+          if (method === 'session.deliver' && ['sent', 'uncertain'].includes(action.delivery?.state)) {
             return { ok: true, queued: true, delivery: action.delivery };
           }
           // Both routes use the receiver's saved action ID. Give the web
@@ -1880,14 +1880,7 @@ export class Client {
       } catch (error: any) {
         if (signal.aborted) return;
         if (method === 'session.deliver' && error?.code === 'delivery_unsupported') {
-          // This explicit refusal means no durable input was accepted.
-          // Legacy terminal writes get one attempt, retained as uncertain if its reply is lost.
-          this.saveAction({ ...action, legacy: true });
-          const result = await this.call(env, 'session.input', Object.fromEntries(
-            Object.entries(params).filter(([key]) => key !== 'messageId')), Math.max(1, deadline - Date.now()));
-          const delivery = { messageId: actionId, state: 'sent', accepted: false };
-          this.saveAction({ ...action, legacy: true, delivery });
-          return { ...result, queued: true, delivery };
+          finalFailure = true;
         }
         if (method === 'session.native-message-deliver' && error?.code === 'unknown_method') {
           this.saveAction(action, true);

@@ -20,6 +20,8 @@ import { formatReset, planName, quotaBar, windowLabel } from '../quota.js';
 import { resetCredits } from '../codex-limits.js';
 import { codexHelperHistory } from '../delegation.js';
 import { parse as parseToml } from 'smol-toml';
+import { tagHelperMessage } from '../cli-subagents.js';
+import { driverMessageId } from '../input-delivery.js';
 
 /**
  * Codex, headless.
@@ -1366,10 +1368,10 @@ export class CodexDriver extends Driver {
   }
 
   async checkDelivery({ clientId, providerTurnId, inputId, text }) {
-    if (!this.threadId) return;
+    if (!this.threadId || (!clientId && !providerTurnId)) return;
     const server = await this.#connectOnly();
     const res = await server.call('thread/read', { threadId: this.threadId, includeTurns: true });
-    const turn = res.result?.thread?.turns?.find(t => t.id === providerTurnId || t.items?.some(item =>
+    const turn = res.result?.thread?.turns?.find(t => providerTurnId && t.id === providerTurnId || clientId && t.items?.some(item =>
       item.type === 'userMessage' && (item.clientUserMessageId ?? item.clientId) === clientId));
     if (!turn) return;
     // A steer can be part of a turn opened by a different message.
@@ -1415,26 +1417,29 @@ export class CodexDriver extends Driver {
    * because that one holds the child - another process is refused as a
    * second writer. A child it does not hold (after a restart) is resumed.
    */
-  async messageSubagent(threadId, text) {
+  async messageSubagent(threadId, text, messageId) {
     await this.start();
-    const input = [{ type: 'text', text, text_elements: [] }];
+    const input = [{ type: 'text', text: messageId ? tagHelperMessage(messageId, text) : text, text_elements: [] }];
     const policy = this.#policy();
-    const params = { threadId, input, clientUserMessageId: randomUUID(), approvalPolicy: policy.approvalPolicy, approvalsReviewer: policy.approvalsReviewer, sandboxPolicy: policy.sandboxPolicy };
+    const params = { threadId, input, clientUserMessageId: messageId ? driverMessageId(messageId) : randomUUID(), approvalPolicy: policy.approvalPolicy, approvalsReviewer: policy.approvalsReviewer, sandboxPolicy: policy.sandboxPolicy };
     let res = await this.#server.call('turn/start', params);
     if (res.error && /thread not found/i.test(res.error.message)) {
       const resumed = await this.#server.call('thread/resume', { threadId, excludeTurns: true });
       if (resumed.error) throw new Error(resumed.error.message);
       res = await this.#server.call('turn/start', params);
     }
+    if (res.error?.deliveryUncertain) throw new Error(res.error.message);
+    const accepted = !!res.result?.turn?.id;
     if (res.error) {
       // Busy: what it is doing now takes the message, as a typed-in steer would.
       const read = await this.#server.call('thread/read', { threadId, includeTurns: true }, 10_000);
       const turn = [...(read.result?.thread?.turns ?? [])].reverse().find((t) => t.status === 'inProgress');
       if (!turn) throw new Error(res.error.message);
-      const steer = await this.#server.call('turn/steer', { threadId, expectedTurnId: turn.id, input, clientUserMessageId: randomUUID() });
+      const steer = await this.#server.call('turn/steer', { threadId, expectedTurnId: turn.id, input, clientUserMessageId: params.clientUserMessageId });
       if (steer.error) throw new Error(steer.error.message);
     }
     this.#server.alias(threadId, this);
+    return { accepted, queued: !accepted };
   }
 
   /** app-server does not advertise these: they are client-side in Codex TUI. */

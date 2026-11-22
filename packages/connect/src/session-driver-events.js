@@ -163,7 +163,7 @@ export class DriverEvents {
       if (e.status === 'exited' && this.#core.drivers.get(s.id) === d) {
         this.#core.drivers.delete(s.id);
         this.#core.deliveryState.clearAwaitingEcho(s.id);
-        ledger?.processExited(s.id, 'The agent stopped before finishing.', ['codex', 'claude'].includes(s.engine));
+        ledger?.processExited(s.id, 'The agent stopped before finishing.');
       }
       // An idle ACP connection does not own a chat resumed in O2's service.
       if (s.external && s.engine === 'opencode2') return;

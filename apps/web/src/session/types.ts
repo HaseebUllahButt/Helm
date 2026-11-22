@@ -264,7 +264,7 @@ const hiddenCopy = (turns: Turn[], e: HelmEvent): boolean => {
   if (!e.imported) return false;
   const text = String(e.text ?? '').trim();
   if (CODEX_CONTEXT.test(text)) return true;
-  return !!text && turns.some((t) => !t.done && !t.queued && t.text.trim() === text);
+  return !!e.messageId && turns.some(t => !t.done && !t.queued && t.messageId === e.messageId);
 };
 
 const turnFor = (turns: Turn[], turnId?: string): Turn | undefined =>

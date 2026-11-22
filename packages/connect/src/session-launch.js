@@ -14,11 +14,12 @@ export function checkChatFolder(cwd) {
     { code: 'chat_folder_missing', deliveryNotSent: true });
 }
 
-/** Pick another login only when Helm knows why the requested one cannot run. */
+/** Pick another visible login with a known sign-in and room to work. */
 export function launchAccount(wanted, profiles, statuses, windows, now = Date.now()) {
   const signedOut = statuses.get(wanted.id) === 'unauthenticated';
+  const unchecked = statuses.get(wanted.id) === 'checking';
   const limited = isOut(windows(wanted), now);
-  if (!signedOut && !limited) return { profile: wanted };
+  if (!signedOut && !limited && !unchecked) return { profile: wanted };
   const shown = new Set(markShown(profiles.map(profile => ({ id: profile.id, available: statuses.get(profile.id) !== 'unauthenticated' })), profiles, pickerPrefs().hidden)
     .filter(row => row.shown).map(row => row.id));
   const candidates = profiles.filter(profile => shown.has(profile.id) && !profile.disabled && profile.engine === wanted.engine
@@ -28,7 +29,9 @@ export function launchAccount(wanted, profiles, statuses, windows, now = Date.no
   const chosen = candidates.find(profile => profile.id === pickRoomiest(rows, now)?.key);
   if (chosen) return { profile: chosen, notice: signedOut
     ? `Helm used ${chosen.id} because ${wanted.id} is signed out.`
-    : `Helm used ${chosen.id} because ${wanted.id} reached its limit.` };
+    : limited ? `Helm used ${chosen.id} because ${wanted.id} reached its limit.`
+      : `Helm used ${chosen.id} because ${wanted.id} did not confirm sign-in in time.` };
+  if (unchecked && !limited) throw Object.assign(new Error('Helm is still checking sign-in. Try again after the account answers.'), { code: 'account_check_pending' });
   throw Object.assign(new Error(signedOut
     ? `${wanted.id} is signed out. Sign in on this machine and try again.`
     : `${wanted.id} reached its usage limit. Wait for it to reset, or choose another account.`),

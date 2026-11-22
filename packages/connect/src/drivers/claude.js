@@ -927,10 +927,10 @@ export class ClaudeDriver extends Driver {
         if (!this.#inTurn && record.text) this.#commandCard(m.uuid ?? randomUUID(), record.text);
         return;
       }
-      // Claude echoes some commands under another name (/cost as /usage).
-      // The words the owner sent are the ones their message is matched by.
-      if (record?.kind === 'command') text = !this.#inTurn && this.#lastSent.trim().startsWith('/') ? this.#lastSent.trim() : record.text;
       const input = this.#inputs.get(m.uuid);
+      // Claude can echo a command under a different name. Keep the words
+      // sent under this number when they are available.
+      if (record?.kind === 'command') text = input?.text?.trim() || record.text;
       if (input) this.#inputs.delete(m.uuid);
       // A message written while a turn runs is read at the end of the step
       // in flight and joins that turn - the turn keeps its id. A replay
@@ -1115,6 +1115,11 @@ export class ClaudeDriver extends Driver {
     this.#windowFrom(m);
     this.#pushContext();
     this.#askWindow();
+    if (m.is_error && !this.#inTurn && !this.compacting && this.#inputs.size === 1) {
+      const [clientId, input] = this.#inputs.entries().next().value;
+      this.#inputs.delete(clientId);
+      this.push('input.failed', { inputId: input.inputId, error: m.errors?.join('; ') || m.result || m.subtype || 'Claude refused this message.' });
+    }
     if (this.compacting) this.compactionEnded(m.is_error ? 'error' : 'ok');
     // A command answered with no echo ("/status isn't available here"):
     // its answer opens the turn under the words that asked for it.

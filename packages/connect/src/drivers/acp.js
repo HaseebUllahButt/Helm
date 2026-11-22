@@ -847,7 +847,7 @@ export class AcpDriver extends Driver {
         if (next && this.#turnId === turnId && !this.#interrupting && this.#pipe) {
           const again = this.#nextId();
           this.#promptId = again;
-          this.#awaitPrompt(turnId, again, next);
+          this.#awaitPrompt(turnId, again, prompt);
           return;
         }
       }
