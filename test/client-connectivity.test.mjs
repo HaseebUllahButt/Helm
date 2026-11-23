@@ -761,6 +761,24 @@ test('a transcript resend checks the old number before it can start another repl
   assert.equal(h.sockets[0].frames.filter(f => f.method === 'session.deliver').length, 0);
 });
 
+test('an older failure flag alone cannot give a retry a new message number', async t => {
+  const h = harness(); h.start(); await h.advance(200);
+  t.after(() => h.client.close());
+  const actionId = 'e'.repeat(32);
+  h.client.saveAction({ env: 'pc', method: 'session.deliver', actionId,
+    params: { id: 'chat', data: 'The same request', messageId: actionId },
+    failure: { code: 'delivery_failed', message: 'Old refusal', safeToRetry: true } });
+  const retry = h.client.retryFailedAction(actionId);
+  await h.advance(2);
+  const socket = h.sockets[0];
+  const sent = socket.frames.find(f => f.method === 'session.deliver');
+  assert.equal(sent.params.messageId, actionId);
+  socket.message({ t: 'rpcResult', id: sent.id, ok: true, result: {
+    delivery: { messageId: actionId, state: 'done', accepted: true },
+  } });
+  await retry;
+});
+
 test('resuming every unconfirmed send skips machines that are offline', async () => {
   const h = harness({ delays: { 'https://good/api/action': Infinity } }); h.start(); await h.advance(200);
   for (const [env, letter] of [['pc', 'd'], ['away', 'e']]) {

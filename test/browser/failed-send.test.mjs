@@ -119,7 +119,7 @@ test('a refusal before any write allows a new attempt, while unknown results kee
   const send = () => p.getByRole('button', { name: 'send', exact: true }).click();
   await box.fill('repeat these words'); await send();
   await p.waitForFunction(() => window.sends.length === 1);
-  await p.evaluate(() => window.answers[0].reject(Object.assign(new Error('provider rejected it before launch'), { code: 'provider_busy', safeToRetry: true })));
+  await p.evaluate(() => window.answers[0].reject(Object.assign(new Error('provider rejected it before launch'), { code: 'provider_busy', safeToRetry: true, noWrite: true })));
   await p.waitForFunction(() => document.querySelector('textarea').value === 'repeat these words');
   await send(); await p.waitForFunction(() => window.sends.length === 2);
   assert.notEqual(...await p.evaluate(() => window.deliveryIds.slice(0, 2)), 'a rejected request can make a fresh attempt');

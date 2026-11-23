@@ -1680,7 +1680,8 @@ export class Client {
   }
   private failAction(action: any, error: any) {
     // Keep the complete message until the owner can read and dismiss its failure.
-    const failed = { ...action, failure: { message: String(error.message ?? error), code: error.code, safeToRetry: error.safeToRetry } };
+    const failed = { ...action, failure: { message: String(error.message ?? error), code: error.code,
+      safeToRetry: error.safeToRetry, noWrite: error.noWrite === true } };
     this.failedDeliveryActions.set(action.actionId, failed);
     try {
       this.saveAction(failed);
@@ -1725,7 +1726,7 @@ export class Client {
     if (!action || action.method !== 'session.deliver' || action.failure.safeToRetry === false) {
       return Promise.reject(new Error('Helm cannot safely send this message again.'));
     }
-    if (action.failure.code === 'delivery_not_found' || action.failure.safeToRetry !== true) {
+    if (action.failure.noWrite !== true) {
       const { failure: _failure, started: _started, ...retry } = action;
       this.saveAction(retry);
       this.failedDeliveryActions.delete(actionId);
@@ -1745,7 +1746,7 @@ export class Client {
     const status = await this.call<any>(env, 'session.action-status', { actionId: messageId, kind: 'input', check: true });
     if (status.delivery?.messageId === messageId) {
       if (status.delivery.accepted) throw new Error('The agent already read this message. Check its work before sending a new message.');
-      if (status.delivery.state === 'failed' && status.delivery.safeToRetry === true) {
+      if (status.delivery.state === 'failed' && status.delivery.noWrite === true) {
         return this.input(env, params);
       }
     }
@@ -1801,7 +1802,7 @@ export class Client {
       this.finishAction(action, { ok: true, delivery });
     } else if (delivery.state === 'failed') {
       this.failAction(saved, { message: delivery.reason ?? 'The agent could not take this message.', code: 'delivery_failed',
-        safeToRetry: delivery.safeToRetry });
+        safeToRetry: delivery.safeToRetry, noWrite: delivery.noWrite });
     } else if (JSON.stringify(saved.delivery) !== JSON.stringify(delivery)) {
       try { this.saveAction({ ...saved, delivery }); }
       catch { this.deliveryStorageError = 'Cannot save the message state. Keep this chat open.'; }
@@ -1848,7 +1849,7 @@ export class Client {
           if (status.error) {
             finalFailure = true;
             throw Object.assign(new Error(typeof status.error === 'string' ? status.error : status.error.message),
-              { code: status.error.code ?? 'delivery_failed', safeToRetry: status.delivery?.safeToRetry });
+              { code: status.error.code ?? 'delivery_failed', safeToRetry: status.delivery?.safeToRetry, noWrite: status.delivery?.noWrite });
           }
           if (method === 'session.deliver') {
             const delivery = status.delivery ?? status.result?.delivery ?? { messageId: actionId, state: 'sent', accepted: false };

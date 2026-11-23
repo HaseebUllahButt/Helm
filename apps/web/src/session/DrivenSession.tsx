@@ -418,7 +418,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       }
       // An explicit rejection can start a new attempt on the owner's next
       // send. An unknown result must retain its original identity.
-      const retryId = e?.safeToRetry === true ? newMessageId() : messageId;
+      const retryId = e?.noWrite === true ? newMessageId() : messageId;
       const problem = errorMessage(e, { machine: env.name });
       setError(rejectedDelivery(e) ? problem : '');
       setSentFirst(false);
@@ -458,7 +458,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       if (retryDraft.current?.messageId === failed.messageId) retryDraft.current = null;
       setFailedSends((current) => current.filter((item) => item.id !== failed.id));
     } catch (e: any) {
-      const messageId = e?.safeToRetry === true ? newMessageId() : failed.messageId;
+      const messageId = e?.noWrite === true ? newMessageId() : failed.messageId;
       if (retryDraft.current?.messageId === failed.messageId) retryDraft.current.messageId = messageId;
       setFailedSends((current) => current.map((item) => item.id === failed.id ? { ...item, messageId, error: errorMessage(e, { machine: env.name }), retrying: false } : item));
     } finally { retryingSends.current.delete(failed.id); }
