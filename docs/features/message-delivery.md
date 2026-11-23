@@ -22,6 +22,12 @@ its success flag leaves the send unconfirmed.
 Send now gives Codex the message once. It can wait for the current step to
 finish before Codex reads it.
 
+If **Check again** finds no record and the owner chooses **Send**, keep the
+same number. A delayed request can still reach the machine. Pi's process host
+keeps numbered prompt results outside the output buffer during a restart.
+For a helper message that goes through the main chat, check the helper's
+own record. If the main chat has finished without passing it on, show why.
+
 Check an unconfirmed CLI send with `helm say <chat> --check <number>` or
 `/check <number>` in `helm chat`. Use `--send-new` or `/send-new` when you
 want to send another message before the previous one is confirmed.

@@ -11,6 +11,7 @@ const ticketOf = key => `local-message-${key}`;
 const settled = new Set(['done', 'failed']);
 const handed = new Set(['sent', 'uncertain']);
 const canAccept = row => handed.has(row.state) || (row.state === 'failed' && row.clientId && !row.acceptedAt);
+export const INPUT_RECEIPT_MS = 60_000;
 
 // Claude and Codex use UUIDs on their wire. Derive the same one before any
 // write so a replacement daemon can check it even if no reply came back.
@@ -41,7 +42,7 @@ export class InputDelivery {
   #lease = randomUUID();
   #stopped = false;
 
-  constructor(sessions, { dir = join(HELM_DIR, 'input-delivery'), log = () => {}, claimMs = 30_000, receiptMs = 60_000 } = {}) {
+  constructor(sessions, { dir = join(HELM_DIR, 'input-delivery'), log = () => {}, claimMs = 30_000, receiptMs = INPUT_RECEIPT_MS } = {}) {
     this.sessions = sessions;
     this.dir = dir;
     this.log = log;

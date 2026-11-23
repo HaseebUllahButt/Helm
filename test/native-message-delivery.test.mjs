@@ -75,6 +75,36 @@ test('restart before a helper write keeps the same number and sends once', async
   assert.equal(writes, 1);
 });
 
+test('a restored relay expires and a check reports that the parent did not pass it on', async t => {
+  const { SessionSubagents } = await import('../packages/connect/src/session-subagents.js');
+  const f = fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  const parent = { id: request.id, engine: 'claude', status: 'idle' };
+  f.sessions.get = () => parent;
+  f.sessions.events = { activeTurn: () => null };
+  f.sessions.inputDelivery = { status: () => ({ delivery: { state: 'done', accepted: true } }) };
+  const helpers = new SessionSubagents(f.sessions, {});
+  helpers.nativeAgent = async () => ({ events: [{ messageId: 'b'.repeat(32) }] });
+  f.sessions.checkNativeDelivery = (...args) => helpers.checkNativeDelivery(...args);
+  let writes = 0;
+  f.sessions.messageNative = async (_id, _agent, _text, _number, beforeWrite) => {
+    beforeWrite();
+    writes++;
+    return { queued: true };
+  };
+  const first = new NativeMessageDelivery(f.sessions, { dir: f.dir, receiptMs: 60_000 });
+  assert.equal((await first.deliver(request, 'phone')).state, 'checking');
+  first.stop();
+  t.mock.timers.setTime(61_000);
+  const restored = new NativeMessageDelivery(f.sessions, { dir: f.dir, receiptMs: 60_000 });
+  restored.resume();
+  assert.equal((await restored.status(request.actionId, 'phone')).state, 'uncertain');
+  const checked = await restored.status(request.actionId, 'phone', { check: true });
+  assert.equal(checked.state, 'done');
+  assert.match(checked.error.message, /did not pass this message to the helper/);
+  assert.equal(writes, 1);
+});
+
 test('an invalid native message is refused before delivery',async t=>{
   const f=fixture(t), d=f.make();
   await assert.rejects(d.deliver({...request,actionId:'bad'},'phone'),{code:'invalid_argument'});

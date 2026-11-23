@@ -904,7 +904,7 @@ export class Sessions extends EventEmitter {
   // A CLI's own subagents (session-subagents.js)
   nativeAgent(id, agentId, options) { return this.#subagents.nativeAgent(id, agentId, options); }
   messageNative(id, agentId, text, messageId, beforeWrite) { return this.#subagents.messageNative(id, agentId, text, messageId, beforeWrite); }
-  checkNativeDelivery(relay, messageId) { return this.#subagents.checkNativeDelivery(relay, messageId); }
+  checkNativeDelivery(relay, messageId, options) { return this.#subagents.checkNativeDelivery(relay, messageId, options); }
 
   canReturnTask(id) {
     return ['idle', 'done'].includes(this.get(id).status)

@@ -1458,6 +1458,29 @@ test('a lost native helper reply checks the same receipt before any retry', asyn
   h.client.close();
 });
 
+test('Check again reads an uncertain helper send without writing it again', async t => {
+  const h = harness(); h.start(); await h.advance(200);
+  t.after(() => h.client.close());
+  const socket = h.sockets[0];
+  const sending = h.client.rpc('pc', 'session.native-message', { id: 'parent', agentId: 'helper', data: 'once' });
+  const pending = assert.rejects(sending, /helper has not confirmed/);
+  await h.advance(1);
+  const write = socket.frames.find(frame => frame.method === 'session.native-message-deliver');
+  socket.message({ t: 'rpcResult', id: write.id, ok: true, result: { state: 'uncertain' } });
+  await pending;
+  const [held] = h.client.nativeMessageActions('pc', 'parent', 'helper');
+  const checking = h.client.resumeNativeMessage(held, 1000, true);
+  const failed = assert.rejects(checking, /did not pass this message to the helper/);
+  await h.advance(1);
+  const check = socket.frames.find(frame => frame.method === 'session.action-status');
+  assert.deepEqual(check.params, { actionId: write.params.actionId, kind: 'native', check: true });
+  socket.message({ t: 'rpcResult', id: check.id, ok: true,
+    result: { state: 'done', error: { code: 'delivery_failed', message: 'The main chat did not pass this message to the helper.' } } });
+  await failed;
+  assert.equal(socket.frames.filter(frame => frame.method === 'session.native-message-deliver').length, 1);
+  assert.equal(h.client.nativeMessageActions('pc', 'parent', 'helper').length, 0);
+});
+
 test('an older machine is asked to update without using an unsafe send', async () => {
   const h=harness(); h.start(); await h.advance(200);
   const sending=h.client.rpc('pc','session.native-message',{id:'parent',agentId:'helper',data:'once'},30000);

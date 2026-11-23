@@ -2615,7 +2615,7 @@ export class Daemon {
         }
         if (p.kind === 'native') {
           this.nativeMessageDelivery ??= new NativeMessageDelivery(this.sessions);
-          return this.nativeMessageDelivery.status(p.actionId, caller);
+          return this.nativeMessageDelivery.status(p.actionId, caller, { check: p.check === true });
         }
         this.actionDelivery ??= new ActionDelivery(this.sessions);
         return this.actionDelivery.status(p.actionId, caller);

@@ -1762,8 +1762,8 @@ export class Client {
     if (this.delivering.has(actionId)) throw new Error('Helm is still checking this message. Try again after it stops.');
     this.saveAction(action, true);
   }
-  resumeNativeMessage(action: any, timeout = 70_000): Promise<any> {
-    const done = action.confirmed ? Promise.resolve(action.result) : this.deliverAction(action, timeout);
+  resumeNativeMessage(action: any, timeout = 70_000, check = false): Promise<any> {
+    const done = action.confirmed ? Promise.resolve(action.result) : this.deliverAction(action, timeout, check);
     return done.then(result => ({ ...result, actionId: action.actionId }));
   }
   private delivering = new Map<string, Promise<any>>();
@@ -1819,14 +1819,19 @@ export class Client {
     if (firstAttempt) { action.started = true; this.saveAction(action); }
     const deadline = Date.now() + timeout;
     let finalFailure = false;
+    const native = method === 'session.native-message-deliver';
+    const helperUncertain = () => Object.assign(new Error('The helper has not confirmed this message. Check again.'), {
+      code: 'helper_delivery_uncertain',
+    });
     while (!this.closed && !signal.aborted && Date.now() < deadline) {
       try {
         const wait = Math.max(1, Math.min(10_000, deadline - Date.now()));
         const status = firstAttempt ? { state: 'missing' } : await this.call<any>(env, 'session.action-status',
           { actionId, kind: method === 'session.deliver' ? 'input' : method === 'session.native-message-deliver' ? 'native' : 'answer',
-            ...(manualCheck && method === 'session.deliver' ? { check: true } : {}) }, wait);
+            ...(manualCheck && (method === 'session.deliver' || native) ? { check: true } : {}) }, wait);
         if (signal.aborted) return;
         firstAttempt = false;
+        if (native && status.state === 'uncertain') throw helperUncertain();
         if (status.state === 'done') {
           if (status.error) {
             finalFailure = true;
@@ -1847,6 +1852,7 @@ export class Client {
         }
         if (status.state === 'missing') {
           if (manualCheck) {
+            if (native) throw helperUncertain();
             finalFailure = true;
             throw Object.assign(new Error(method === 'session.deliver' ? 'Message not found on this machine.' : 'Answer not found on this machine.'),
               { code: 'delivery_not_found', safeToRetry: !action.delivery });
@@ -1880,6 +1886,7 @@ export class Client {
             this.storeDelivery(action, delivery);
             return { ...result, ok: true, queued: !delivery.accepted && !delivery.handledLocally, delivery };
           }
+          if (native && result.state === 'uncertain') throw helperUncertain();
           if (result.state === 'done') {
             if (result.error) {
               finalFailure = true;
@@ -1892,6 +1899,7 @@ export class Client {
         }
       } catch (error: any) {
         if (signal.aborted) return;
+        if (native && error?.code === 'helper_delivery_uncertain') throw error;
         if (method === 'session.deliver' && error?.code === 'delivery_unsupported') {
           finalFailure = true;
         }
