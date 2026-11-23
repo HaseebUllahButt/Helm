@@ -1,8 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
-import { fork } from 'node:child_process';
-import { EventEmitter, once } from 'node:events';
+import { fork, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -10,6 +10,7 @@ import { fileURLToPath } from 'node:url';
 // All selectors are set before any Helm import, in this process and its
 // children. This test never connects to the owner's network or services.
 const root = mkdtempSync(join(tmpdir(), 'helm-restart-delivery-'));
+delete process.env.CODEX_THREAD_ID;
 Object.assign(process.env, { HELM_DIR: root, HELM_DB: join(root, 'hub.sqlite'), HELM_SSH_DIR: join(root, 'ssh'),
   HELM_PROCS_SOCKET: join(root, 'procs.sock'), HELM_TERMINALS_SOCKET: join(root, 'terms.sock'), HELM_NATIVE_SOCKET: join(root, 'native.sock'),
   HELM_NO_SERVICE: '1', HELM_NO_SYSTEMD_RUN: '1', HELM_NO_UPDATE: '1' });
@@ -18,8 +19,7 @@ const { createNetwork } = await import('@helm/protocol/network');
 const { hubRpc } = await import('../packages/connect/src/hub-client.js');
 const { reliableInput } = await import('../packages/protocol/reliable-input.js');
 const { TerminalHost } = await import('../packages/connect/src/terminals.js');
-const { ManagedChat } = await import('../packages/connect/src/chat-cli.js');
-const { runMessageCommand } = await import('../packages/connect/src/agent-message-cli.js');
+const { ownNode } = await import('../packages/connect/src/own-node.js');
 
 const waitFor = async (fn, timeout = 15_000) => {
   const until = Date.now() + timeout;
@@ -33,7 +33,7 @@ const notice = (child, predicate) => new Promise((resolve, reject) => {
   child.on('message', message); child.on('exit', exit);
 });
 
-test('real CLI sends, account fallback and reconnect share numbered receipts across daemon replacement', { timeout: 65_000 }, async t => {
+test('real CLI sends, account fallback and reconnect share numbered receipts across daemon replacement', { timeout: 95_000 }, async t => {
   const hub = await startRelay({ port: 0, host: '127.0.0.1', openLogin: false });
   const sockets = new Set();
   hub.server.on('connection', socket => { sockets.add(socket); socket.once('close', () => sockets.delete(socket)); });
@@ -138,15 +138,24 @@ test('real CLI sends, account fallback and reconnect share numbered receipts acr
   await reliableInput(rpc, { id: helper, data: 'change of plan' }, { messageId: '1'.repeat(32) });
   assert.equal(prompts().length, 3);
 
-  const connection = Object.assign(new EventEmitter(), { rpc: read });
-  const chat = new ManagedChat(connection, helper, { write() {} });
-  t.after(() => chat.close());
-  await chat.line('Prompt from helm chat');
+  const cli = async (args, { sender = '', input = '' } = {}) => {
+    const bin = fileURLToPath(new URL('../packages/connect/bin/helm.js', import.meta.url));
+    const command = spawn(ownNode(), [bin, ...args], {
+      env: { ...process.env, HELM_SESSION_ID: sender }, signal: AbortSignal.timeout(25_000),
+    });
+    let text = '', errors = '';
+    command.stdout.on('data', chunk => { text += chunk; });
+    command.stderr.on('data', chunk => { errors += chunk; });
+    command.stdin.end(input);
+    const [code] = await once(command, 'close');
+    assert.equal(code, 0, errors);
+    return text;
+  };
+  const chat = await cli(['chat', '--attach', helper], { input: 'Prompt from helm chat\n' });
+  assert.ok(chat.includes(`Helm ${helper}`), chat);
   const say = '3'.repeat(32), reply = '4'.repeat(32);
-  const cli = (senderId) => ({ self: net.self, senderId, callerThreadId: null, rpc: (_env, method, params) => read(method, params),
-    findSession: async id => ({ env: net.self, session: { id } }), write() {} });
-  await runMessageCommand('say', [helper, '--message-id', say, '--', 'Prompt from helm say'], cli(parent));
-  await runMessageCommand('reply', [say, '--message-id', reply, '--', 'Prompt from helm reply'], cli(helper));
+  assert.match(await cli(['say', helper, '--message-id', say, '--', 'Prompt from helm say'], { sender: parent }), new RegExp(say));
+  assert.match(await cli(['reply', say, '--message-id', reply, '--', 'Prompt from helm reply'], { sender: helper }), new RegExp(reply));
   await waitFor(() => prompts().length === 6);
   await waitFor(async () => (await read('session.agent-messages', { id: parent })).messages.filter(m => m.accepted).length === 2);
   for (const expected of ['Prompt from helm chat', 'Prompt from helm say', 'Prompt from helm reply']) {
