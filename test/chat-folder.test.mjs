@@ -38,7 +38,12 @@ class StubRuntime extends EventEmitter {
 class FakeDriver extends EventEmitter {
   constructor(opts) { super(); Object.assign(this, opts); this.engineSessionId ??= randomUUID(); this.pending = new Map(); this.status = 'idle'; }
   async start() { this.started = true; }
-  async send(text) { this.sent = (this.sent ?? []).concat(text); }
+  get recordsInputAtWrite() { return true; }
+  async send(text, { beforeWrite } = {}) {
+    if (this.refusal) throw this.refusal;
+    beforeWrite?.();
+    this.sent = (this.sent ?? []).concat(text);
+  }
   async kill() { this.killed = true; }
 }
 
@@ -173,7 +178,7 @@ test('folder renamed: the chat finds it by inode, and Claude resumes there from 
   await next.stop();
 });
 
-test('folder deleted: the send waits for a real folder and the chat keeps its history', async () => {
+test('folder deleted: the chat continues in a private empty folder and keeps its history', async () => {
   const h = helm();
   const first = h.make();
   const gone = join(work(), 'deleted-project');
@@ -184,17 +189,19 @@ test('folder deleted: the send waits for a real folder and the chat keeps its hi
   rmSync(gone, { recursive: true });
 
   const next = h.make();
-  await assert.rejects(next.input(s.id, 'a helper result'), { code: 'chat_folder_missing' });
-  await assert.rejects(next.input(s.id, 'a second attempt'), { code: 'chat_folder_missing' });
-  assert.deepEqual(h.of(s.id).sent, ['first']);
+  await next.input(s.id, 'a helper result');
+  const temporary = join(process.env.HELM_DIR, 'folder-missing', s.id);
+  assert.equal(h.of(s.id).cwd, temporary);
+  assert.deepEqual(h.of(s.id).sent, ['a helper result']);
   const lost = next.get(s.id).folderLost;
   assert.ok(lost && lost.path.endsWith('deleted-project'), 'the app can show the missing folder');
   const said = messages(h.events, s.id);
   assert.equal(said.length, 1);
-  assert.match(said[0].message, /deleted-project is missing, and Helm could not find where it went\./);
+  assert.match(said[0].message, /works in an empty folder for now/);
   assert.notEqual(said[0].tone, 'note');
   const chosen = join(work(), 'chosen-project');
   mkdirSync(chosen);
+  finish(h, next, s.id);
   await next.changeFolder(s.id, chosen);
   assert.equal(next.get(s.id).folderLost, undefined);
   await next.input(s.id, 'a helper result');
@@ -222,9 +229,15 @@ test('picking a shared folder releases every waiting numbered message once', asy
   await delivery.deliver({ id: chat.id, data: 'wait for the folder', delivery: 'queue', messageId });
   await delivery.deliver({ id: other.id, data: 'wait here too', delivery: 'queue', messageId: otherId });
   rmSync(gone, { recursive: true });
+  // A saved queue can contain an earlier refusal by a driver that could
+  // not start in a missing folder. The owner can still move both holds.
+  original.refusal = otherOriginal.refusal = Object.assign(new Error(`The folder ${gone} does not exist on this machine.`), {
+    code: 'chat_folder_missing', deliveryNotSent: true,
+  });
   original.emit('event', { type: 'status', status: 'idle' });
   otherOriginal.emit('event', { type: 'status', status: 'idle' });
   await until(() => [chat, other].every(item => sessions.get(item.id).queuePaused));
+  await new Promise(setImmediate);
   assert.equal(delivery.status(messageId).delivery.state, 'queued');
   assert.deepEqual(original.sent, ['first']);
   await sessions.changeFolder(chat.id, chosen);

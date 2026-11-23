@@ -1,4 +1,4 @@
-import { existsSync, statSync } from 'node:fs';
+import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { collapse, expand, isQuickDir } from './paths.js';
 import { ENGINES } from './engines.js';
@@ -16,8 +16,9 @@ const BUSY = new Set(['starting', 'working', 'blocked']);
 /**
  * A chat's folder over its life (chat-folder.js): what identifies it, kept
  * when the agent starts there; where it went when it is missing; and a
- * change of folder on purpose. When the folder cannot be found, the chat
- * says why and the app offers to pick the folder before any message is sent.
+ * change of folder on purpose. A chat never dies of its folder. When the
+ * folder cannot be found the agent starts in an empty folder of Helm's,
+ * the chat says why, and the app offers to pick the folder.
  */
 export class SessionFolders {
   #sessions;
@@ -91,6 +92,8 @@ export class SessionFolders {
       this.history(s, profile, now);
       return now;
     }
+    const waiting = waitingFolder(s.id);
+    mkdirSync(waiting, { recursive: true, mode: 0o700 });
     const candidates = search.candidates.map(collapse);
     const fresh = s.folderLost?.path !== collapse(dir);
     if (fresh || JSON.stringify(s.folderLost.candidates ?? []) !== JSON.stringify(candidates)) {
@@ -99,9 +102,11 @@ export class SessionFolders {
       this.#sessions.emit('session', s);
     }
     if (fresh) {
-      this.say(s, `The folder ${collapse(dir)} is missing, and Helm could not find where it went. Pick the folder to continue there.`);
+      this.say(s, `The folder ${collapse(dir)} is missing, and Helm could not find where it went. `
+        + 'This chat works in an empty folder for now. Pick the folder to continue there.');
     }
-    return dir;
+    this.history(s, profile, waiting);
+    return waiting;
   }
 
   /** Where `dir` went, searched once for every chat that was in it. */

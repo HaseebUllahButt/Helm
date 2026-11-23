@@ -178,8 +178,8 @@ Start with a quick chat on the Fake agent (see [README](README.md)).
 - **What the owner sees:** a chat never fails because its folder moved. Found
   again (renamed, moved, a symlink removed, a fresh clone): one quiet line,
   "The folder ~/a is missing. Helm found it at ~/b, so this chat works there
-  now." If Helm cannot find the folder, it stops the send before the agent
-  reads it. The "Folder missing" card offers "Pick folder" and any repo
+  now." If Helm cannot find the folder, it starts the agent in a private
+  empty folder. The "Folder missing" card offers "Pick folder" and any repo
   that looks like it. "Change folder" is in the chat's ⋯ menu and the
   sidebar row's ⋯ menu; agents use `helm chat-folder <id> <folder>`.
 - **Rules:** the record keeps the real path (symlinks resolved), the folder's

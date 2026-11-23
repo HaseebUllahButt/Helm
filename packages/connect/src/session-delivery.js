@@ -17,7 +17,6 @@ import { staleHistory } from '@helm/usage/idle-history';
 import { acceptAttachments, acceptImages, driverTakesImages, saveUploads } from './session-attachments.js';
 import { savedChatSummary } from './session-text.js';
 import { driverMessageId } from './input-delivery.js';
-import { checkChatFolder } from './session-launch.js';
 
 /**
  * Sending messages to an agent: what `input` accepts, the queue a message
@@ -556,6 +555,7 @@ export class SessionDelivery {
       s.lastSeq = failed.seq;
       if (!s.stoppedAt && (limited || item.queued && err?.code === 'chat_folder_missing')) {
         s.recovery = { kind: limited ? 'limited' : 'error', message: failed.error ?? failed.message, at: failed.at,
+          ...(err?.code ? { errorCode: err.code } : {}),
           turnId: item.turnId, ...(!ledger?.state(s.id, item.turnId) ? { retryTurnId: item.turnId } : {}),
           ...(limited ? { resetAt: usageResetAt(err, s.lastLimits, failed.at) } : {}) };
         s.queuePaused = true;
@@ -982,7 +982,6 @@ export class SessionDelivery {
     if (s.stoppedAt || !this.#core.index.has(s.id) || (item.stopGeneration != null && item.stopGeneration !== (s.stopGeneration ?? 0))) {
       throw new Error('message cancelled because the thread was stopped');
     }
-    if (!s.nativeSocket && !s.external && s.cwd) checkChatFolder(s.cwd);
   }
 
   /** Whether this message can join the running turn instead of waiting for it. */

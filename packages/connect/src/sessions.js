@@ -66,7 +66,8 @@ export { priceTurn } from './session-driver-events.js';
 
 const INDEX_FILE = join(HELM_DIR, 'sessions.json');
 const waitingForFolder = s => s.queuePaused && s.recovery?.kind === 'error'
-  && /cannot find the chat folder|could not rebuild this chat.s worktree/i.test(s.recovery.message);
+  && (s.recovery.errorCode === 'chat_folder_missing'
+    || /cannot find the chat folder|could not rebuild this chat.s worktree/i.test(s.recovery.message));
 /**
  * Changes to the index are written at most this often. The file is a couple
  * of megabytes on a busy machine and took ~15 ms to write, and it was written
