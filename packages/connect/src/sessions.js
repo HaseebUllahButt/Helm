@@ -56,7 +56,7 @@ import { projectKeysFor } from './project-key.js';
 import { authStatuses } from './auth.js';
 import { isOut } from '@helm/protocol/balance';
 import { checkChatFolder, launchAccount, launchModel } from './session-launch.js';
-import { savedChatTranscript } from './transcript.js';
+import { messages as readTranscript, savedChatTranscript } from './transcript.js';
 import { hostedProcId } from './hosted-process.js';
 
 export { DRIVERS, wire } from './session-wire.js';
@@ -2460,6 +2460,15 @@ export class Sessions extends EventEmitter {
 
   async checkInputDelivery(id, inputId, record) {
     const chat = this.get(id);
+    if (record.terminal) {
+      if (chat.nativeChat && chat.engine === 'claude' && record.clientId) {
+        const messages = await readTranscript({ engine: 'claude', path: chat.transcript });
+        if (messages.some(message => message.role === 'user' && message.clientId === record.clientId)) {
+          this.inputDelivery?.terminalReceipt(id, record.clientId);
+        }
+      }
+      return;
+    }
     if (!['codex', 'claude'].includes(chat.engine) || record.providerConversationId && chat.engineSessionId !== record.providerConversationId) return;
     const driver = await this.#driver(chat);
     if (record.providerConversationId && driver.engineSessionId !== record.providerConversationId) return;

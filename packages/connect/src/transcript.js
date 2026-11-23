@@ -5,6 +5,7 @@ import { join, basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { offThread } from '@helm/usage/off-thread';
+import { stripTerminalPromptNumber, terminalPromptNumber } from '@helm/protocol/brief';
 import { expand, HOME } from './paths.js';
 import { ENGINES } from './engines.js';
 import { readUsageMessages } from './usage-native.js';
@@ -582,7 +583,9 @@ function claudeParser(sidechain = false) {
     const msg = rec.message;
     if (!msg) return;
 
-    const { text, tools, thinking } = blocks(msg.content);
+    const { text: raw, tools, thinking } = blocks(msg.content);
+    const clientId = rec.type === 'user' ? terminalPromptNumber(raw) : undefined;
+    const text = clientId ? stripTerminalPromptNumber(raw) : raw;
     if (!text && !tools.length) return;
     // Tool results arrive as user turns; they are not something you said.
     if (rec.type === 'user' && !text) return;
@@ -590,7 +593,7 @@ function claudeParser(sidechain = false) {
 
     const message = {
       role: rec.type, text: clip(text), tools,
-      thinking, at: rec.timestamp, sourceId: msg.id ?? rec.uuid,
+      thinking, at: rec.timestamp, sourceId: msg.id ?? rec.uuid, ...(clientId ? { clientId } : {}),
     };
     const at = message.sourceId ? byId.get(message.sourceId) : null;
     changedFrom = Math.min(changedFrom, at ?? out.length);

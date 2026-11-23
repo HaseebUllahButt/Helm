@@ -13,6 +13,7 @@ import { MODES } from './modes.js';
 import { ModeFooter, MODE_LABELS, MODE_FROM_LABEL, claudeBox } from './native-mode.js';
 import { claudeLiveSessions, claudeLiveStatus, descendsFrom } from './external-process.js';
 import { WORTH_SAYING } from '@helm/usage/recache';
+import { terminalPromptNumber } from '@helm/protocol/brief';
 import { readProcess } from './takeover.js';
 import { pendingSummary, wire } from './session-wire.js';
 
@@ -72,6 +73,10 @@ export class NativeSessions {
     const s = this.#core.index.get(native);
     if (!s?.nativeCli) return reply(null);
     const name = event.hook_event_name;
+    this.#sessions.inputDelivery?.activity(s.id);
+    if (name === 'UserPromptSubmit' && s.engine === 'claude') {
+      this.#sessions.inputDelivery?.terminalReceipt(s.id, terminalPromptNumber(event.prompt));
+    }
     if (name === 'HelmSettings' && s.engine === 'pi') {
       reply(null);
       this.nativeSettings(s, event);

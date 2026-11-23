@@ -11,7 +11,7 @@ import { defaultMode } from './modes.js';
 import { opencodeServiceSessions, opencodeServiceActive } from './opencode-service.js';
 import { hostedProcId } from './hosted-process.js';
 import { messageDelivery } from '@helm/protocol/message-delivery';
-import { MADE_WAY_NOTE, stripBrief, withReminder } from '@helm/protocol/brief';
+import { MADE_WAY_NOTE, numberTerminalPrompt, stripBrief, withReminder } from '@helm/protocol/brief';
 import { DRIVERS, wire } from './session-wire.js';
 import { staleHistory } from '@helm/usage/idle-history';
 import { acceptAttachments, acceptImages, driverTakesImages, saveUploads } from './session-attachments.js';
@@ -39,7 +39,7 @@ export class SessionDelivery {
    * a bare newline - has to reach the pane untouched, whereas the chat view
    * wants a whole message handed to the agent as a prompt.
    */
-  async input(id, text, { raw = false, attachments = [], turnId: requestedTurnId = null, messageId, delivery = 'auto', references = [], source = 'user', history } = {}) {
+  async input(id, text, { raw = false, attachments = [], turnId: requestedTurnId = null, messageId, delivery = 'auto', references = [], source = 'user', history, terminalNumber } = {}) {
     this.#core.rewinder.assertRewindUnlocked(id);
     const s = this.#sessions.get(id);
     const stopGeneration = s.stopGeneration ?? 0;
@@ -78,7 +78,8 @@ export class SessionDelivery {
         }
         if (files.length) prompt = `${prompt}${prompt ? '\n\n' : ''}${saveUploads(id, files)}`;
         await this.#core.natives.clearClaudeBox(s);
-        await this.#sessions.nativeTerminals.write(id, `\x1b[200~${prompt}\x1b[201~`);
+        const typed = terminalNumber && !body.startsWith('/') ? numberTerminalPrompt(prompt, terminalNumber) : prompt;
+        await this.#sessions.nativeTerminals.write(id, `\x1b[200~${typed}\x1b[201~`);
         await new Promise((r) => setTimeout(r, 60));
         await this.#sessions.nativeTerminals.write(id, '\r');
         if (images.length) this.#sessions.events.append(id, { type: 'native.images', prompt, text: body,

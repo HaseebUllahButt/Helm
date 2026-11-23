@@ -194,9 +194,9 @@ export class InputDelivery {
     }
     const due = row.state === 'uncertain' ? row.failAt : row.due;
     if (this.#stopped || !due) return;
-    const timer = setTimeout(() => {
+    const expire = () => {
       const current = this.#get(row.key);
-      if (current?.state !== row.state || current?.lease !== row.lease) return;
+      if (this.#stopped || current?.revision !== row.revision) return;
       const ticket = rowTicket(row);
       const guard = this.#guards.get(row.key);
       if (handed.has(row.state)) {
@@ -220,6 +220,11 @@ export class InputDelivery {
         this.sessions.deliveryExpired?.(row.id, ticket, reason);
       }
       guard?.resolve();
+    };
+    const timer = setTimeout(() => {
+      if (handed.has(row.state) && this.#isTerminalClaude(row) && this.sessions.checkInputDelivery) {
+        void this.#checkSaved(row).finally(expire);
+      } else expire();
     }, Math.max(0, due - Date.now()));
     timer.unref();
     this.#deadlines.set(row.key, timer);
@@ -246,6 +251,13 @@ export class InputDelivery {
   ticket(id, providerTurnId) { return this.#providers.get(JSON.stringify([id, providerTurnId])); }
 
   observed(id, clientId) { return this.#clients.get(JSON.stringify([id, clientId])); }
+
+  terminalReceipt(id, clientId) {
+    if (!clientId) return;
+    const ticket = this.observed(id, clientId);
+    const row = this.#byTicket(id, ticket);
+    if (row && this.#isTerminalClaude(row)) return this.accept(id, ticket, undefined, { complete: true });
+  }
 
   accept(id, ticket, providerTurnId, { inbox = false, complete = false } = {}) {
     const row = this.#byTicket(id, ticket);
@@ -290,11 +302,7 @@ export class InputDelivery {
   unknown(id, ticket, reason) {
     const row = this.#byTicket(id, ticket);
     if (!row || !handed.has(row.state)) return;
-    // The native terminal can show a reply without providing a numbered
-    // echo. Only an exit can settle that case as failed.
-    const terminalClaude = this.#isTerminalClaude(row);
-    const failAt = terminalClaude ? undefined : row.failAt ?? Date.now() + this.receiptMs;
-    if (terminalClaude) reason = 'Helm cannot confirm which message Claude read. Check the chat.';
+    const failAt = row.failAt ?? Date.now() + this.receiptMs;
     if (row.state !== 'uncertain' || row.reason !== reason || row.failAt !== failAt) this.#save({ ...row, state: 'uncertain', reason, failAt });
   }
 
@@ -340,7 +348,7 @@ export class InputDelivery {
   async check(messageId, caller = 'local', id) {
     if (!validMessage(messageId)) return this.status(messageId, caller, id);
     const row = this.#find(messageId, caller, id);
-    if (!row || row.terminal || !handed.has(row.state) || !row.id || !this.sessions.checkInputDelivery) return this.status(messageId, caller, id);
+    if (!row || row.terminal && !this.#isTerminalClaude(row) || !handed.has(row.state) || !row.id || !this.sessions.checkInputDelivery) return this.status(messageId, caller, id);
     const { key } = row;
     if (!this.#checks.has(key)) {
       const check = Promise.resolve(this.sessions.checkInputDelivery(row.id, rowTicket(row), row))
@@ -421,7 +429,8 @@ export class InputDelivery {
           if (current.terminal) {
             if (!this.claim(id, ticket) || !this.sent(id, ticket)) throw failure('Helm is checking this message.', 'delivery_pending');
             const { data, id: _id, ...options } = request;
-            extra = await this.guard(id, ticket, () => this.sessions.input(id, data, options));
+            const terminalNumber = current.terminalClaude ? driverMessageId(ticket) : undefined;
+            extra = await this.guard(id, ticket, () => this.sessions.input(id, data, { ...options, terminalNumber }));
           } else if (!session.driver && !session.external || session.nativeChat || session.nativeCli) {
             throw failure('The chat can no longer take this saved message.', 'delivery_failed');
           } else if (!this.sessions.turnState?.(id, ticket)) {
@@ -456,11 +465,11 @@ export class InputDelivery {
         let row = this.#get(key);
         if (row.state === 'claimed' && row.boot !== this.#lease) row = this.#save({ ...row, state: 'queued', lease: undefined });
         this.#index(row);
-        if (row.state === 'uncertain' && (!row.failAt || this.#isTerminalClaude(row))) {
+        if (row.state === 'uncertain' && !row.failAt) {
           this.unknown(row.id, rowTicket(row), row.reason ?? 'The agent has not confirmed this message. Check again.');
         } else if (timed(row)) this.#arm(row);
         if (row.state === 'queued') void this.#apply(row).catch(error => this.log(`message recovery: ${error.message}`));
-        if (handed.has(row.state) && row.id && !row.terminal) void this.#checkSaved(row);
+        if (handed.has(row.state) && row.id && (!row.terminal || this.#isTerminalClaude(row))) void this.#checkSaved(row);
       } catch (error) { this.log(`message recovery: ${error.message}`); }
     }
   }
