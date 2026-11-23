@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HELM_DIR } from './paths.js';
+import { missingFolderNote } from '@helm/protocol/reliable-input';
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const failure = (message, code) => Object.assign(new Error(message), { code });
@@ -325,6 +326,11 @@ export class InputDelivery {
 
   #reply(row, extra = {}) {
     const delivery = publicState(row);
+    if (row.id) {
+      let path;
+      try { path = this.sessions.get(row.id).folderLost?.path; } catch { /* chat was removed */ }
+      if (path) delivery.folderNotice = missingFolderNote(path);
+    }
     if (row.state === 'failed' && !row.acceptedAt) {
       return { state: 'done', delivery, error: { message: row.reason, code: row.code } };
     }

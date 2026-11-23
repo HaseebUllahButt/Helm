@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { missingFolderNote } from '@helm/protocol/reliable-input';
 import type { Session } from '../client';
 import { Icon } from '../Icon';
 import { shortPath } from '../screens/common';
@@ -24,7 +25,7 @@ export function FolderCard({ lost, busy, offline, onUse, onPick }: {
         <span className="recovery-icon"><Icon name="folder" size={16} /></span>
         <div className="recovery-copy">
           <b>Folder missing</b>
-          <p>The folder {lost.path} is missing. This chat works in an empty folder for now. Pick where the folder went.</p>
+          <p>{missingFolderNote(lost.path)} Pick the folder to continue there.</p>
         </div>
         <button className="recovery-x" aria-label="Hide" onClick={() => setHiddenAt(lost.at)}><Icon name="close" size={14} /></button>
       </div>

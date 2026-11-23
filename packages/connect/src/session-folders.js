@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, statSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { collapse, expand, isQuickDir } from './paths.js';
 import { ENGINES } from './engines.js';
+import { missingFolderNote } from '@helm/protocol/reliable-input';
 import { projectKeysFor } from './project-key.js';
 import { indexedFolders } from './fs.js';
 import { listProjects, removeProject, saveProject } from './settings.js';
@@ -102,8 +103,7 @@ export class SessionFolders {
       this.#sessions.emit('session', s);
     }
     if (fresh) {
-      this.say(s, `The folder ${collapse(dir)} is missing, and Helm could not find where it went. `
-        + 'This chat works in an empty folder for now. Pick the folder to continue there.');
+      this.say(s, `${missingFolderNote(collapse(dir))} Pick the folder to continue there.`);
     }
     this.history(s, profile, waiting);
     return waiting;

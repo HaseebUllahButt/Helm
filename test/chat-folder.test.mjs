@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { inputDeliveryNote } from '../packages/protocol/reliable-input.js';
 
 // A chat lives in its folder and must not die of it: a symlink removed, a
 // folder renamed, a folder deleted, or a folder changed on purpose.
@@ -197,7 +198,7 @@ test('folder deleted: the chat continues in a private empty folder and keeps its
   assert.ok(lost && lost.path.endsWith('deleted-project'), 'the app can show the missing folder');
   const said = messages(h.events, s.id);
   assert.equal(said.length, 1);
-  assert.match(said[0].message, /works in an empty folder for now/);
+  assert.match(said[0].message, /The agent now works in an empty folder/);
   assert.notEqual(said[0].tone, 'note');
   const chosen = join(work(), 'chosen-project');
   mkdirSync(chosen);
@@ -221,9 +222,13 @@ test('a shared Codex process does not keep a closed chat tied to a deleted folde
 
   const next = h.make(() => true);
   t.after(() => next.stop());
-  await next.input(chat.id, 'keep working');
+  const inbox = new InputDelivery(next, { dir: join(root, 'codex-folder-input') });
+  t.after(() => inbox.stop());
+  const result = await inbox.deliver({ id: chat.id, messageId: 'a'.repeat(32), data: 'keep working' });
   assert.equal(h.of(chat.id).cwd, join(process.env.HELM_DIR, 'folder-missing', chat.id));
   assert.match(next.get(chat.id).folderLost?.path ?? '', /codex-project$/);
+  assert.ok(inputDeliveryNote(result).includes(`The folder ${cwd} is gone. The agent now works in an empty folder.`));
+  assert.ok(messages(h.events, chat.id).some(event => event.message.includes('The agent now works in an empty folder.')));
 });
 
 test('picking a shared folder releases every waiting numbered message once', async t => {

@@ -4,11 +4,14 @@
 export const newMessageId = () => Array.from(globalThis.crypto.getRandomValues(new Uint8Array(16)),
   byte => byte.toString(16).padStart(2, '0')).join('');
 
+export const missingFolderNote = path => `The folder ${path} is gone. The agent now works in an empty folder.`;
+
 export function inputDeliveryNote({ delivery }) {
-  if (delivery.accepted) return 'The agent accepted your message.';
-  if (delivery.handledLocally) return 'Helm handled your command.';
-  if (['queued', 'claimed'].includes(delivery.state)) return 'Your message is waiting for the agent.';
-  return `The agent has not confirmed message ${delivery.messageId}.`;
+  let status = `The agent has not confirmed message ${delivery.messageId}.`;
+  if (delivery.accepted) status = 'The agent accepted your message.';
+  else if (delivery.handledLocally) status = 'Helm handled your command.';
+  else if (['queued', 'claimed'].includes(delivery.state)) status = 'Your message is waiting for the agent.';
+  return delivery.folderNotice ? `${delivery.folderNotice}\n${status}` : status;
 }
 
 export function retryableDelivery(error) {
