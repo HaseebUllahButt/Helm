@@ -697,10 +697,10 @@ export class SessionDelivery {
     this.confirmed(s, turnId);
   }
 
-  providerReceipt(s, providerTurnId, inputId) {
+  providerReceipt(s, providerTurnId, inputId, options) {
     const ticket = inputId ?? this.#sessions.inputDelivery?.ticket(s.id, providerTurnId);
     if (!ticket) return;
-    this.recordReceipt(s, ticket, providerTurnId);
+    this.recordReceipt(s, ticket, providerTurnId, options);
     this.confirmUnconfirmed(s, ticket, true);
   }
 

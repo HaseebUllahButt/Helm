@@ -192,7 +192,7 @@ export class DriverEvents {
     // The CLI used a message handed to it mid-turn: from here it is part of
     // the conversation, at this point in it.
     if (e.type === 'input.consumed') return this.#core.delivery.consumed(s, e.inputId);
-    if (e.type === 'input.receipt') return this.#core.delivery.providerReceipt(s, e.turnId, e.inputId);
+    if (e.type === 'input.receipt') return this.#core.delivery.providerReceipt(s, e.turnId, e.inputId, { complete: e.complete });
     if (e.type === 'input.local-result') return ledger?.completeLocal(s.id, e.inputId);
     if (e.type === 'input.finished') return ledger?.finish(s.id, e.turnId, e.error, { uncertain: e.deliveryUncertain });
     if (e.type === 'input.observed') {

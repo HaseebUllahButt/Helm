@@ -73,8 +73,23 @@ setInterval(() => {
 }, Math.min(60_000, NATIVE_ABANDONED_MS)).unref?.();
 
 function procOut(id, data) {
+  const p = procs.get(id);
+  // Keep the agent's numbered reply outside the scrollback. A long answer
+  // can fill the scrollback while the daemon is away.
+  if (p?.receipts?.size) {
+    p.receiptLines.write(data);
+    let line;
+    while ((line = p.receiptLines.read()) !== null) {
+      if (!line.includes('helm-input-')) continue;
+      let m;
+      try { m = JSON.parse(line); } catch { continue; }
+      if (m.type !== 'response' || m.command !== 'prompt' || typeof m.success !== 'boolean'
+        || p.receipts.get(m.id) !== null) continue;
+      p.receipts.set(m.id, { id: m.id, type: m.type, command: m.command, success: m.success,
+        ...(typeof m.error === 'string' ? { error: m.error.slice(0, 2000) } : {}) });
+    }
+  }
   if (clients.size === 0) {
-    const p = procs.get(id);
     if (p) p.backlog.append(data);
     return;
   }
@@ -215,7 +230,22 @@ async function handle(msg, viewer) {
 
     // Pipe-stdio processes, held on the same terms as the ptys.
     case 'proc.open':  return procOpen(msg);
-    case 'proc.write': procs.get(msg.id)?.child.stdin.write(msg.data); return { ok: true };
+    case 'proc.write': {
+      const proc = procs.get(msg.id);
+      if (proc && /^helm-input-[a-f0-9-]{36}$/.test(msg.receiptId ?? '')) {
+        if (!proc.receipts?.size) proc.receiptLines = new LineBuffer();
+        proc.receipts ??= new Map();
+        if (!proc.receipts.has(msg.receiptId)) proc.receipts.set(msg.receiptId, null);
+      }
+      proc?.child.stdin.write(msg.data);
+      return { ok: true };
+    }
+    case 'proc.receipt': {
+      const proc = procs.get(msg.id);
+      const response = proc?.receipts?.get(msg.receiptId);
+      if (msg.seen && response) proc.receipts.delete(msg.receiptId);
+      return response ?? null;
+    }
     case 'proc.end':   procEnding(msg.id)?.child.stdin.end(); return { ok: true };
     case 'proc.kill':  procEnding(msg.id)?.child.kill(msg.signal || 'SIGTERM'); return { ok: true };
     case 'proc.list':  return { ids: [...procs.keys()] };

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, chmodSync, existsSync, readdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, chmodSync, existsSync, readdirSync, readFileSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -114,6 +115,75 @@ test('a proc survives the daemon that started it, backlog intact', async (t) => 
 
   pipe2.kill('SIGTERM');
   await until(() => !second.hasProc('p1'), 4000);
+});
+
+test('a surviving Pi receipt releases the queue even after its output buffer rolls over', async t => {
+  const { Sessions } = await import('../packages/connect/src/sessions.js');
+  const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
+  const project = mkdtempSync(join(dir, 'pi-'));
+  const script = join(project, 'pi.mjs');
+  const command = join(project, 'pi');
+  const prompts = join(project, 'prompts');
+  const firstSeen = join(project, 'first-seen');
+  const release = join(project, 'release');
+  const finished = join(project, 'finished');
+  writeFileSync(script, `import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+    import { createInterface } from 'node:readline';
+    const emit = value => console.log(JSON.stringify(value));
+    let writes = 0;
+    for await (const line of createInterface({ input: process.stdin })) {
+      const m = JSON.parse(line);
+      if (m.type !== 'prompt') {
+        emit({ type: 'response', id: m.id, command: m.type, success: true, data: { sessionId: 'kept' } });
+        continue;
+      }
+      appendFileSync(${JSON.stringify(prompts)}, m.message + '\\n');
+      if (++writes === 1) {
+        writeFileSync(${JSON.stringify(firstSeen)}, '');
+        while (!existsSync(${JSON.stringify(release)})) await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      emit({ type: 'response', id: m.id, command: 'prompt', success: true });
+      if (writes === 1) await new Promise(resolve => process.stdout.write(' '.repeat(300_000) + '\\n', resolve));
+      emit({ type: 'agent_start' });
+      emit({ type: 'agent_end', messages: [] });
+      emit({ type: 'agent_settled' });
+      if (writes === 1) writeFileSync(${JSON.stringify(finished)}, '');
+    }`);
+  writeFileSync(command, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo 0.75.0; exit; fi\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o700 });
+  const profiles = join(dir, 'profiles.json');
+  writeFileSync(profiles, JSON.stringify({ version: 1, profiles: [{ id: 'pi-test', cmd: command, engine: 'pi', env: { PI_CODING_AGENT_DIR: project } }] }));
+  t.after(() => rmSync(profiles, { force: true }));
+  const make = host => {
+    const runtime = new EventEmitter();
+    runtime.watch = () => {};
+    const sessions = new Sessions(runtime, { procHost: host, nativeDiscovery: false,
+      launchAuth: async () => new Map([['pi-test', 'authenticated']]), launchModels: async () => null });
+    const inbox = new InputDelivery(sessions);
+    t.after(async () => { inbox.stop(); await sessions.stop(); });
+    return { sessions, inbox };
+  };
+  const host1 = procHost();
+  const first = make(host1);
+  const chat = await first.sessions.start({ cwd: project, profileId: 'pi-test' });
+  const id = '1'.repeat(32), nextId = '2'.repeat(32);
+  const sending = first.inbox.deliver({ id: chat.id, data: 'First request', messageId: id });
+  void sending.catch(() => {});
+  await until(() => existsSync(firstSeen));
+  await first.inbox.deliver({ id: chat.id, data: 'Next request', messageId: nextId, delivery: 'queue' });
+  assert.equal(first.inbox.status(id).delivery.state, 'sent');
+  first.inbox.stop();
+  await first.sessions.stop();
+  writeFileSync(release, '');
+  await until(() => existsSync(finished));
+  const host2 = procHost();
+  assert.equal(await host2.ensure(), true);
+  const second = make(host2);
+  await second.sessions.resume();
+  second.inbox.resume();
+  assert.equal(second.inbox.status(id).delivery.accepted, true);
+  await until(() => second.inbox.status(nextId).delivery.accepted);
+  assert.equal(readFileSync(prompts, 'utf8'), 'First request\nNext request\n');
+  await second.sessions.kill(chat.id);
 });
 
 test('a turn still running across a restart reports its end', async (t) => {

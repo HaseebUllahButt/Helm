@@ -85,6 +85,7 @@ class PiRpcDriver extends Driver {
   #inFlight = new Set();
   /** prompt call id -> turnId, for omp's prompt_result */
   #promptCalls = new Map();
+  #recoveredPrompts = new Map();
   /** messages steered into the running reply and not read yet, oldest first */
   #steers = [];
   /** clear_queue drops queued messages (pi >= spec.clearQueueSince) */
@@ -345,19 +346,27 @@ class PiRpcDriver extends Driver {
    */
   async #adoptPipe(pipe) {
     this.#hosted = true;
-    this.#bindPipe(pipe);
+    const events = this.resumeEvents?.() ?? [];
     const open = this.openTurn?.() ?? null;
     if (open && !isDriverTurn(open)) {
       // helm's own ticket, never echoed: the echo goes out before the
       // prompt is written, so this message never reached the agent. A
       // /compact ticket is the exception - compact() writes no echo.
-      const ticket = (this.resumeEvents?.() ?? []).findLast((e) => e.type === 'turn.start' && e.turnId === open);
+      const ticket = events.findLast((e) => e.type === 'turn.start' && e.turnId === open);
       if (ticket?.compact == null) {
         this.push('turn.done', { turnId: open, status: 'interrupted', error: 'helm restarted before this message reached the agent' });
       }
     }
     this.#turnId = open && isDriverTurn(open) ? open : null;
     if (this.#turnId) { this.#working = true; this.#turnQueue = [this.#turnId]; }
+    const closed = new Set(events.filter(e => ['turn.receipt', 'turn.done', 'turn.accept', 'turn.remove'].includes(e.type)).map(e => e.turnId));
+    const writes = new Map(events.filter(e => e.type === 'turn.deliver').map(e => [e.turnId, e]));
+    const prompts = new Map(events.filter(e => e.type === 'turn.start' && e.tentative && e.inputId).map(e => [e.inputId, e.turnId]));
+    for (const [inputId, e] of writes) {
+      if (e.requeued || !e.clientId || closed.has(inputId)) continue;
+      this.#recoveredPrompts.set(`helm-input-${e.clientId}`, { inputId, turnId: prompts.get(inputId) });
+    }
+    this.#bindPipe(pipe);
     for (const e of this.pendingEvents?.() ?? []) {
       this.#requests.set(e.requestId, { id: e.requestId, method: e.dialogMethod });
       this.pending.set(e.requestId, e);
@@ -367,6 +376,10 @@ class PiRpcDriver extends Driver {
     // the record's remembered status may be stale either way.
     const state = await this.#call('get_state');
     if (!state?.success || !this.#pipe) return;
+    await Promise.all([...this.#recoveredPrompts.keys()].map(async id => {
+      const receipt = await pipe.receipt?.(id);
+      if (receipt) this.#recoverPrompt(receipt);
+    }));
     const d = state.data ?? {};
     this.#takeState(d);
     if (d.isStreaming || d.isCompacting) {
@@ -382,9 +395,9 @@ class PiRpcDriver extends Driver {
     else this.push('status', { status: 'idle' });
   }
 
-  #write(obj) {
+  #write(obj, receiptId) {
     if (!this.#pipe) throw new Error(`${this.engine} is not running`);
-    this.#pipe.write(JSON.stringify(obj) + '\n');
+    this.#pipe.write(JSON.stringify(obj) + '\n', receiptId);
   }
 
   /**
@@ -392,28 +405,28 @@ class PiRpcDriver extends Driver {
    * answer can wait behind a pre-prompt compaction) and a compaction are
    * work, so they wait as long as the work does - or until the exit.
    */
-  #call(type, fields = {}, { timeout = 20_000, id = `helm-${++this.#seq}` } = {}) {
+  #call(type, fields = {}, { timeout = 20_000, id = `helm-${++this.#seq}`, receiptId } = {}) {
     return new Promise((resolve) => {
       const timer = timeout ? setTimeout(() => { if (this.#calls.delete(id)) resolve(null); }, timeout) : null;
       timer?.unref?.();
       this.#calls.set(id, response => { clearTimeout(timer); resolve(response); });
-      try { this.#write({ id, type, ...fields }); }
+      try { this.#write({ id, type, ...fields }, receiptId); }
       catch (e) { clearTimeout(timer); this.#calls.delete(id); resolve(null); }
     });
   }
 
   // ----------------------------------------------------------------- verbs
 
-  async send(text, { inputId, beforeWrite } = {}) {
+  async send(text, { inputId, clientId, beforeWrite } = {}) {
     await this.#bringUp();
-    return this.#prompt(text, { message: text }, inputId, beforeWrite);
+    return this.#prompt(text, { message: text }, { inputId, clientId, beforeWrite });
   }
 
-  async sendWithAttachments(text, attachments, { inputId, beforeWrite } = {}) {
+  async sendWithAttachments(text, attachments, identity = {}) {
     const images = imagesOf(attachments);
-    if (!images.length) return this.send(text || '(empty message)', { inputId, beforeWrite });
+    if (!images.length) return this.send(text || '(empty message)', identity);
     await this.#bringUp();
-    return this.#prompt(text, { message: text || '', images }, inputId, beforeWrite);
+    return this.#prompt(text, { message: text || '', images }, identity);
   }
 
   /** Starting the agent is part of answering: working from here, idle again if it fails. */
@@ -435,10 +448,11 @@ class PiRpcDriver extends Driver {
     this.push('turn.start', { turnId, text: '', wake: true });
   }
 
-  async #prompt(text, fields, inputId, beforeWrite) {
+  async #prompt(text, fields, { inputId, clientId, beforeWrite }) {
     beforeWrite?.();
     const turnId = `turn-${randomUUID().slice(0, 8)}`;
-    const id = `helm-${++this.#seq}`;
+    const receiptId = clientId && `helm-input-${clientId}`;
+    const id = receiptId || `helm-${++this.#seq}`;
     this.#turnQueue.push(turnId);
     this.#turnId ??= turnId;
     this.#replyPrompts.add(turnId);
@@ -456,12 +470,13 @@ class PiRpcDriver extends Driver {
     const r = await this.#call('prompt', {
       ...fields,
       ...(this.#working ? { streamingBehavior: 'followUp' } : {}),
-    }, { timeout: 0, id });
+    }, { timeout: 0, id, receiptId });
     this.#inFlight.delete(turnId);
     if (r && !r.success) {
       this.#promptCalls.delete(id);
       this.push('error', { message: r.error ?? `${this.engine} refused the prompt`, kind: 'turn' });
       this.#turnDone('error', r.error, turnId);
+      if (receiptId) void this.#pipe?.receipt?.(receiptId, true);
       return;
     }
     // Accepted. Usually the model is already running it; an extension
@@ -486,20 +501,21 @@ class PiRpcDriver extends Driver {
    * cycle of its own instead of waiting unread for the next prompt. The
    * response to that request identifies which message the agent took.
    */
-  async steer(text, attachments = [], { inputId, beforeWrite } = {}) {
+  async steer(text, attachments = [], { inputId, clientId, beforeWrite } = {}) {
     if (!this.#pipe || !this.#working) {
       throw Object.assign(new Error(`${this.spec.label} has no reply to add this message to.`), { deliveryNotSent: true });
     }
     const images = imagesOf(attachments);
     const message = text || (images.length ? '' : '(empty message)');
-    const callId = `helm-${++this.#seq}`;
+    const receiptId = clientId && `helm-input-${clientId}`;
+    const callId = receiptId || `helm-${++this.#seq}`;
     // Recorded before the call: the echo can come before the answer.
-    const entry = { text: message, inputId, callId, sent: null, taken: false };
+    const entry = { text: message, inputId, callId, receiptId, sent: null, taken: false };
     beforeWrite?.();
     this.#steers.push(entry);
     entry.sent = this.#call('prompt', {
       message, ...(images.length ? { images } : {}), streamingBehavior: 'steer',
-    }, { timeout: 0, id: callId });
+    }, { timeout: 0, id: callId, receiptId });
     const r = await entry.sent;
     if (!this.#steers.includes(entry)) return; // read already, or failed with the exit
     if (r?.success) {
@@ -509,6 +525,7 @@ class PiRpcDriver extends Driver {
       return;
     }
     this.#steers.splice(this.#steers.indexOf(entry), 1);
+    if (r && receiptId) await this.#pipe?.receipt?.(receiptId, true);
     throw Object.assign(new Error(r?.error ?? `${this.spec.label} did not take the message.`), { deliveryNotSent: !!r });
   }
 
@@ -518,6 +535,7 @@ class PiRpcDriver extends Driver {
     if (at < 0) return;
     this.#steers.splice(at, 1);
     this.push('input.consumed', { text: entry.text, inputId: entry.inputId });
+    if (entry.receiptId) void this.#pipe?.receipt?.(entry.receiptId, true);
   }
 
   /** Track the reply that owns diagnostics. User echoes are never receipts. */
@@ -698,6 +716,26 @@ class PiRpcDriver extends Driver {
 
   // ------------------------------------------------------------- the stream
 
+  #recoverPrompt(m) {
+    const prompt = this.#recoveredPrompts.get(m.id);
+    if (!prompt || m.command !== 'prompt' || typeof m.success !== 'boolean') return;
+    this.#recoveredPrompts.delete(m.id);
+    const { inputId, turnId } = prompt;
+    if (!m.success) this.push('input.failed', { inputId, error: m.error || `${this.spec.label} did not take the message.` });
+    else if (turnId) this.push('input.receipt', { turnId, inputId, complete: !this.#turnQueue.includes(turnId) });
+    else this.push('input.consumed', { inputId });
+    void this.#pipe?.receipt?.(m.id, true);
+  }
+
+  async checkDelivery({ inputId, clientId, providerTurnId }) {
+    if (!this.#pipe || !clientId) return;
+    const id = `helm-input-${clientId}`;
+    const receipt = await this.#pipe.receipt?.(id);
+    if (receipt?.id !== id) return;
+    this.#recoveredPrompts.set(id, { inputId, turnId: providerTurnId });
+    this.#recoverPrompt(receipt);
+  }
+
   #onMessage(m) {
     // A command response, correlated by id.
     if (m.type === 'response') {
@@ -708,7 +746,10 @@ class PiRpcDriver extends Driver {
         if (m.success && m.command === 'prompt') {
           const turnId = this.#promptCalls.get(m.id);
           this.#inFlight.delete(turnId);
-          if (turnId) this.push('input.receipt', { turnId });
+          if (turnId) {
+            this.push('input.receipt', { turnId });
+            if (m.id.startsWith('helm-input-')) void this.#pipe?.receipt?.(m.id, true);
+          }
           const steered = this.#steers.find(entry => entry.callId === m.id);
           if (steered) {
             steered.taken = true;
@@ -719,6 +760,7 @@ class PiRpcDriver extends Driver {
         resolve(m);
         return;
       }
+      this.#recoverPrompt(m);
       // omp answers a prompt at once and reports a later failure as a
       // second response under the same id.
       const steer = m.success === false && m.id !== undefined ? this.#steers.find((e) => e.callId === m.id) : null;
