@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { webcrypto } from 'node:crypto';
 import vm from 'node:vm';
 import { build } from 'esbuild';
 
@@ -20,10 +21,11 @@ function fixture(saved = new Map(), agentId = 'helper', parentId = 'parent', env
   const Composer = function Composer() {};
   const Confirm = function Confirm() {};
   const modules = { react, 'react/jsx-runtime': jsx, './Composer': { Composer }, './Transcript': { Transcript() {} }, '../EngineMark': { EngineMark() {} }, '../Icon': { BackIcon() {} }, '../Modal': { Confirm } };
-  const storage = { getItem: key => saved.get(key) ?? null, setItem: (key, value) => { if (controls.denyWrite) throw Error('denied'); saved.set(key, value); }, removeItem: key => { if (denyClear) throw Error('denied'); return saved.delete(key); } };
+  const storage = { getItem: key => saved.get(key) ?? null, setItem: (key, value) => { if (controls.denyWrite) throw Error('denied'); saved.set(key, value); },
+    removeItem: key => { if (denyClear && key.startsWith('helm-draft:')) throw Error('denied'); return saved.delete(key); } };
   const module = { exports: {} };
   const handlers = new Map();
-  vm.runInNewContext(bundle.outputFiles[0].text, { module, exports: module.exports, require: name => modules[name] ?? {}, localStorage: storage,
+  vm.runInNewContext(bundle.outputFiles[0].text, { module, exports: module.exports, require: name => modules[name] ?? {}, localStorage: storage, crypto: webcrypto,
     window: { addEventListener: (name, fn) => handlers.set(name, fn), removeEventListener: name => handlers.delete(name), dispatchEvent: event => handlers.get(event.type)?.(event) },
     CustomEvent: class { constructor(type, opts) { this.type=type; this.detail=opts.detail; } }, setTimeout, clearTimeout });
   const client = { nativeMessageActions: () => actions, ackNativeMessage: id => { if (actions.some(action => action.actionId===id)) { acknowledged.push(id); actions.splice(0,actions.length); } },
@@ -47,7 +49,8 @@ function fixture(saved = new Map(), agentId = 'helper', parentId = 'parent', env
     if (node.type===type && (label===undefined || node.props?.children===label)) return node;
     return element(type,label,node.props?.children);
   }
-  return { render, sent, acknowledged, abandoned, Confirm, element: (type, label) => element(type, label, tree), resolveSend: () => resolveSend({ ok: true, actionId: 'message' }), unmount: () => cleanups.forEach(fn => fn?.()) };
+  return { render, sent, acknowledged, abandoned, Confirm, element: (type, label) => element(type, label, tree),
+    resolveSend: () => resolveSend({ ok: true, actionId: sent.at(-1).actionId }), unmount: () => cleanups.forEach(fn => fn?.()) };
 }
 
 test('a late helper send reply keeps newer typed words', async () => {
@@ -83,22 +86,45 @@ test('a send that finishes after leaving keeps its receipt and draft', async () 
 
 test('returning to a confirmed send clears only its unchanged draft', async () => {
   const saved=new Map(), original=fixture(saved);
-  original.render().setDraft('first'); original.unmount();
-  const action={actionId:'message',confirmed:true,params:{data:'first'}};
+  original.render().setDraft('first'); original.render().onSend(); original.unmount();
+  const action={actionId:original.sent[0].actionId,confirmed:true,params:{data:'first'}};
   const returned=fixture(saved,'helper','parent','pc',[action]); returned.render();
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(returned.render().draft,'');
-  assert.deepEqual(returned.acknowledged,['message']);
+  assert.deepEqual(returned.acknowledged,[action.actionId]);
+  returned.unmount();
+});
+
+test('a receipt leaves a fresh draft with the same words', async () => {
+  const saved = new Map(), original = fixture(saved);
+  original.render().setDraft('first'); original.render().onSend(); original.unmount();
+  const action = { actionId: original.sent[0].actionId, confirmed: true, params: { data: 'first' } };
+  const next = fixture(saved);
+  next.render().setDraft('first'); next.unmount();
+  const returned = fixture(saved, 'helper', 'parent', 'pc', [action]);
+  returned.render();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(returned.render().draft, 'first');
+  assert.deepEqual(returned.acknowledged, [action.actionId]);
   returned.unmount();
 });
 
 test('a failed draft clear keeps the confirmed receipt for the next visit', async () => {
-  const saved=new Map(), view=fixture(saved,'helper','parent','pc',[],true);
-  view.render().setDraft('first'); view.render().onSend(); view.resolveSend();
+  const saved=new Map(), actions=[], view=fixture(saved,'helper','parent','pc',actions,true);
+  view.render().setDraft('first'); view.render().onSend();
+  const action={actionId:view.sent[0].actionId,confirmed:true,params:{data:'first'}};
+  actions.push(action);
+  view.resolveSend();
   await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(view.acknowledged,[]);
   assert.equal(fixture(saved).render().draft,'first');
   view.unmount();
+  const returned=fixture(saved,'helper','parent','pc',actions);
+  returned.render();
+  await new Promise(resolve=>setImmediate(resolve));
+  assert.equal(returned.render().draft,'');
+  assert.deepEqual(returned.acknowledged,[action.actionId]);
+  returned.unmount();
 });
 
 test('an unsaved newer draft keeps its receipt until the words can be saved', async () => {
@@ -106,12 +132,13 @@ test('an unsaved newer draft keeps its receipt until the words can be saved', as
   const view=fixture(saved,'helper','parent','pc',actions,false,controls);
   view.render().setDraft('first'); view.render().onSend();
   controls.denyWrite=true; view.render().setDraft('new words');
-  actions.push({actionId:'message',confirmed:true,params:{data:'first'}});
+  const actionId=view.sent[0].actionId;
+  actions.push({actionId,confirmed:true,params:{data:'first'}});
   view.resolveSend(); await new Promise(resolve=>setImmediate(resolve));
   assert.deepEqual(view.acknowledged,[]);
   assert.equal(view.render().draft,'new words');
   controls.denyWrite=false; view.render().setDraft('new words saved');
-  assert.deepEqual(view.acknowledged,['message']);
+  assert.deepEqual(view.acknowledged,[actionId]);
   view.unmount();
 });
 

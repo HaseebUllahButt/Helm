@@ -27,9 +27,15 @@ export function loadDraft(env: string, session: string): string {
 
 export function saveDraft(env: string, session: string, text: string) {
   try {
-    if (session.startsWith('native:')) localStorage.removeItem(OWNER(env, session));
-    if (text) localStorage.setItem(KEY(env, session), text);
-    else localStorage.removeItem(KEY(env, session));
+    const owner = session.startsWith('native:') ? OWNER(env, session) : null;
+    if (text) {
+      if (owner) localStorage.removeItem(owner);
+      localStorage.setItem(KEY(env, session), text);
+    } else {
+      // Keep the number if storage refuses to clear the draft.
+      localStorage.removeItem(KEY(env, session));
+      if (owner) localStorage.removeItem(owner);
+    }
     failures.delete(KEY(env, session));
   } catch {
     throw new Error(text
