@@ -108,10 +108,11 @@ async function scenario(seed, clock) {
   const events = new EventLog(join(place, 'events'));
   const trace = [];
   const peer = {
-    driver: null, active: null, writes: new Map(), receipts: new Set(), running: false, offline: false,
+    driver: null, active: null, writes: new Map(), receipts: new Set(), tickets: new Map(), running: false, offline: false,
     write(inputId, clientId) {
       this.writes.set(inputId, (this.writes.get(inputId) ?? 0) + 1);
       this.active = { inputId, clientId };
+      this.tickets.set(inputId, this.active);
     },
   };
   let sessions, inbox, messages, id;
@@ -194,7 +195,15 @@ async function scenario(seed, clock) {
         if (action === 'send-then-restart') { await restart(); send(request); }
       } else if (action === 'check' && held && !held.relay) await check(held);
       else if (action === 'retry' && held) { if (!held.relay) await check(held); send(held); }
-      else if (action === 'receipt') peer.driver?.settle(true);
+      else if (action === 'receipt') {
+        if (step % 3 === 0 && peer.driver && peer.tickets.size) {
+          const tickets = [...peer.tickets.values()];
+          const ticket = tickets[(step + seed) % tickets.length];
+          peer.receipts.add(ticket.clientId);
+          peer.driver.push('input.receipt', { turnId: ticket.clientId, inputId: ticket.inputId, complete: ticket !== peer.active });
+          trace[trace.length - 1] = 'late-receipt';
+        } else peer.driver?.settle(true);
+      }
       else if (action === 'refuse') peer.driver?.settle(false, 'error');
       else if (action === 'ambiguous') peer.driver?.ambiguous();
       else if (action === 'lose') peer.driver?.settle(false);
@@ -236,8 +245,15 @@ async function scenario(seed, clock) {
       assert.ok(delivery && !['queued', 'claimed', 'sent'].includes(delivery.state),
         `message ${request.messageId} cannot settle: ${delivery?.state ?? refusal?.message}; chat ${sessions.get(id).status}, stopped ${!!sessions.get(id).stoppedAt}, held ${!!sessions.get(id).queuePaused}, recovery ${JSON.stringify(sessions.get(id).recovery)}, RPCs ${pending.size}`);
     }
+    clock.tick(120_000);
+    await advance();
+    invariant();
+    for (const request of tracked.values()) {
+      const { delivery } = inbox.status(request.messageId, request.relay ? 'agent:sender:child' : 'phone');
+      assert.notEqual(delivery?.state, 'uncertain', `message ${request.messageId} missed its confirmation deadline`);
+    }
   } catch (error) {
-    throw new Error(`Seed ${seed} (${engine}). ${error.message}\nSteps: ${trace.join(', ')}. Replay with HELM_DELIVERY_SEED=${seed} npm run test:delivery-model.`, { cause: error });
+    throw new Error(`Seed ${seed} (${engine}). ${error.message}\nSteps: ${trace.join(', ')}. Replay with HELM_DELIVERY_SEED=${seed} npm run test:smart -- test/delivery-model.test.mjs`, { cause: error });
   } finally {
     inbox?.stop();
     await sessions?.stop();
@@ -250,15 +266,18 @@ async function scenario(seed, clock) {
 test('seeded sends keep their identity through queue, RPC and restart', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
   const replay = process.env.HELM_DELIVERY_SEED;
-  const regressions = [199, 472];
-  const count = replay ? 1 : Number(process.env.HELM_DELIVERY_RUNS || 14);
+  const regressions = [199, 472, 742];
+  const count = replay ? 1 : Number(process.env.HELM_DELIVERY_RUNS || 15);
   assert.ok(Number.isSafeInteger(count) && count > 0);
   const start = performance.now();
+  const failures = [];
   let next = 1;
   for (let n = 0; n < count; n++) {
     while (regressions.includes(next)) next++;
     const seed = replay ? Number(replay) : regressions[n] ?? next++;
-    await scenario(seed, t.mock.timers);
+    try { await scenario(seed, t.mock.timers); }
+    catch (error) { failures.push(error); }
   }
   t.diagnostic(`${count} seeds in ${((performance.now() - start) / 1000).toFixed(2)} seconds`);
+  if (failures.length) throw new AggregateError(failures, failures.map(error => error.message).join('\n'));
 });

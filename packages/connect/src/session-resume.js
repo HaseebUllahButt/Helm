@@ -284,7 +284,13 @@ export class SessionResume {
       // stop it; the daemon check settles those turns from Codex's record.
       // An echoed ticket is a leftover; the echo is the turn that counts.
       settle(e.turnId, echoed ? 'ok' : 'interrupted', echoed ? null : s.nativeSocket ? 'Codex is no longer running this turn.' : 'helm restarted', { ends: !echoed });
-      if (!echoed && !processAlive && !s.nativeSocket && !s.recovery?.deliveryUncertain) s.recovery = { kind: 'restart', message: 'The agent stopped. Resume from the saved conversation.', at: Date.now() };
+      const folderHold = s.recovery?.errorCode === 'chat_folder_missing'
+        || /cannot find the chat folder|could not rebuild this chat.s worktree/i.test(s.recovery?.message ?? '');
+      if (!echoed && !processAlive && !s.nativeSocket && !s.stoppedAt && !s.recovery?.deliveryUncertain
+        && !(s.queuePaused && (s.recovery?.kind === 'limited' || folderHold))) {
+        s.recovery = { kind: 'restart', message: 'The agent stopped. Resume from the saved conversation.', at: Date.now() };
+        s.queuePaused = false;
+      }
     }
     if (finished && !(processAlive && active) && s.delegation && !['done', 'error', 'interrupted'].includes(s.delegation.status)) {
       s.delegation.status = finished === 'ok' ? 'done' : finished;
