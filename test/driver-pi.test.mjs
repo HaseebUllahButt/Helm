@@ -602,6 +602,28 @@ test('pi: a steered message goes in as a steer and reports its numbered receipt'
   assert.equal(log.of('input.failed').length, 0);
 });
 
+test('pi: checking a numbered steer leaves it unread so Stop can drop it', async t => {
+  const { cmd, dir, env } = livePi(t, 'steer-stop');
+  const child = spawn(cmd, ['--mode', 'rpc'], { cwd: dir, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+  t.after(() => child.kill());
+  const host = heldBy(child);
+  const attach = host.procPipe.bind(host);
+  const clientId = '11111111-1111-1111-1111-111111111111';
+  host.procPipe = id => ({
+    ...attach(id),
+    receipt: async () => ({ id: `helm-input-${clientId}`, command: 'prompt', success: true, disposition: 'queued' }),
+  });
+  const driver = new PiDriver({ cmd, cwd: dir, env, procHost: host, procId: 'held' });
+  const log = collect(driver);
+  await driver.send('long task');
+  await log.until(e => e.id === 't1');
+  await driver.steer('Wait for approval', [], { inputId: 'queued', clientId });
+  await driver.checkDelivery?.({ inputId: 'queued', clientId });
+  await driver.interrupt();
+  await log.until(e => e.type === 'turn.done');
+  assert.equal(log.of('input.consumed').length, 0);
+});
+
 test('pi: a steer the agent refuses comes back as not sent', async (t) => {
   const { driver, log } = livePi(t, 'steer-refuse');
   await driver.send('long task');

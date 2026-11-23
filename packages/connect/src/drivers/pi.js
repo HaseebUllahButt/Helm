@@ -85,6 +85,7 @@ class PiRpcDriver extends Driver {
   #inFlight = new Set();
   /** prompt call id -> turnId, for omp's prompt_result */
   #promptCalls = new Map();
+  #followUps = new Map();
   #recoveredPrompts = new Map();
   /** messages steered into the running reply and not read yet, oldest first */
   #steers = [];
@@ -303,6 +304,7 @@ class PiRpcDriver extends Driver {
         this.#manualCompact = false;
         this.#inFlight.clear();
         this.#promptCalls.clear();
+        this.#followUps.clear();
         for (const { text, inputId } of this.#steers.splice(0)) {
           this.push('input.failed', { text, inputId, error: `${this.spec.label} stopped before confirming this message.`, deliveryUncertain: true });
         }
@@ -361,10 +363,11 @@ class PiRpcDriver extends Driver {
     if (this.#turnId) { this.#working = true; this.#turnQueue = [this.#turnId]; }
     const closed = new Set(events.filter(e => ['turn.receipt', 'turn.done', 'turn.accept', 'turn.remove'].includes(e.type)).map(e => e.turnId));
     const writes = new Map(events.filter(e => e.type === 'turn.deliver').map(e => [e.turnId, e]));
-    const prompts = new Map(events.filter(e => e.type === 'turn.start' && e.tentative && e.inputId).map(e => [e.inputId, e.turnId]));
+    const prompts = new Map(events.filter(e => e.type === 'turn.start' && e.tentative && e.inputId).map(e => [e.inputId, e]));
     for (const [inputId, e] of writes) {
       if (e.requeued || !e.clientId || closed.has(inputId)) continue;
-      this.#recoveredPrompts.set(`helm-input-${e.clientId}`, { inputId, turnId: prompts.get(inputId) });
+      const prompt = prompts.get(inputId);
+      this.#recoveredPrompts.set(`helm-input-${e.clientId}`, { inputId, turnId: prompt?.turnId, queued: !prompt || prompt.followUp });
     }
     this.#bindPipe(pipe);
     for (const e of this.pendingEvents?.() ?? []) {
@@ -454,23 +457,24 @@ class PiRpcDriver extends Driver {
     const turnId = `turn-${randomUUID().slice(0, 8)}`;
     const receiptId = clientId && `helm-input-${clientId}`;
     const id = receiptId || `helm-${++this.#seq}`;
+    const startedBefore = this.#working;
+    if (startedBefore) this.#followUps.set(turnId, receiptId);
     this.#turnQueue.push(turnId);
     this.#turnId ??= turnId;
     this.#replyPrompts.add(turnId);
     // Only a fresh cycle clears the counters; a followUp queued behind a
     // live turn must not zero the usage that turn is still accumulating.
     if (!this.#working) this.#usage = null;
-    this.push('turn.start', { turnId, text, inputId, tentative: true });
+    this.push('turn.start', { turnId, text, inputId, tentative: true, ...(startedBefore ? { followUp: true } : {}) });
     if (!this.pending.size) this.push('status', { status: 'working' });
     this.#inFlight.add(turnId);
     this.#promptCalls.set(id, turnId);
-    const startedBefore = this.#working;
     // A prompt sent while the agent is running is queued behind the current
     // cycle rather than steering it - followUp is helm's send-while-busy
     // semantics. Commands (/name) execute immediately either way.
     const r = await this.#call('prompt', {
       ...fields,
-      ...(this.#working ? { streamingBehavior: 'followUp' } : {}),
+      ...(startedBefore ? { streamingBehavior: 'followUp' } : {}),
     }, { timeout: 0, id, receiptId });
     this.#inFlight.delete(turnId);
     if (r && !r.success) {
@@ -526,7 +530,11 @@ class PiRpcDriver extends Driver {
       return;
     }
     this.#steers.splice(this.#steers.indexOf(entry), 1);
-    if (r && receiptId) await this.#pipe?.receipt?.(receiptId, true);
+    if (r && receiptId) {
+      void this.#pipe?.receipt?.(receiptId, true);
+      this.push('input.failed', { inputId, error: r.error || `${this.spec.label} did not take the message.` });
+      return;
+    }
     throw Object.assign(new Error(r?.error ?? `${this.spec.label} did not take the message.`), { deliveryNotSent: !!r });
   }
 
@@ -609,7 +617,7 @@ class PiRpcDriver extends Driver {
   async interrupt() {
     if (!this.#pipe) return;
     this.#interrupting = true;
-    if (this.#steers.length && this.#clearsQueue) await this.#dropSteers();
+    if ((this.#steers.length || this.#followUps.size) && this.#clearsQueue) await this.#dropSteers();
     if (!this.#pipe) return;
     this.#write({ type: 'abort' });
   }
@@ -620,7 +628,7 @@ class PiRpcDriver extends Driver {
    */
   async #dropSteers() {
     await Promise.all(this.#steers.map((e) => e.sent));
-    if (!this.#steers.length || !this.#pipe) return;
+    if ((!this.#steers.length && !this.#followUps.size) || !this.#pipe) return;
     const r = await this.#call('clear_queue');
     if (!r?.success) return;
     this.#steers = [];
@@ -720,21 +728,13 @@ class PiRpcDriver extends Driver {
   #recoverPrompt(m) {
     const prompt = this.#recoveredPrompts.get(m.id);
     if (!prompt || m.command !== 'prompt' || typeof m.success !== 'boolean') return;
+    if (m.success && prompt.queued && (m.disposition ?? m.data?.disposition) !== 'handled') return;
     this.#recoveredPrompts.delete(m.id);
     const { inputId, turnId } = prompt;
     if (!m.success) this.push('input.failed', { inputId, error: m.error || `${this.spec.label} did not take the message.` });
     else if (turnId) this.push('input.receipt', { turnId, inputId, complete: !this.#turnQueue.includes(turnId) });
     else this.push('input.consumed', { inputId });
     void this.#pipe?.receipt?.(m.id, true);
-  }
-
-  async checkDelivery({ inputId, clientId, providerTurnId }) {
-    if (!this.#pipe || !clientId) return;
-    const id = `helm-input-${clientId}`;
-    const receipt = await this.#pipe.receipt?.(id);
-    if (receipt?.id !== id) return;
-    this.#recoveredPrompts.set(id, { inputId, turnId: providerTurnId });
-    this.#recoverPrompt(receipt);
   }
 
   #onMessage(m) {
@@ -747,7 +747,8 @@ class PiRpcDriver extends Driver {
         if (m.success && m.command === 'prompt') {
           const turnId = this.#promptCalls.get(m.id);
           this.#inFlight.delete(turnId);
-          if (turnId) {
+          if (turnId && (!this.#followUps.has(turnId) || m.data?.disposition === 'handled')) {
+            this.#followUps.delete(turnId);
             this.push('input.receipt', { turnId });
             if (m.id.startsWith('helm-input-')) void this.#pipe?.receipt?.(m.id, true);
           }
@@ -1107,6 +1108,12 @@ class PiRpcDriver extends Driver {
     const u = this.#usage;
     done.forEach((turnId, i) => {
       this.#replyPrompts.delete(turnId);
+      if (this.#followUps.has(turnId)) {
+        const receiptId = this.#followUps.get(turnId);
+        this.#followUps.delete(turnId);
+        if (status !== 'interrupted' && !this.#inFlight.has(turnId)) this.push('input.receipt', { turnId });
+        if (receiptId) void this.#pipe?.receipt?.(receiptId, true);
+      }
       const error = failures?.get(turnId);
       if (error) this.push('error', { kind: 'provider-reply', turnId, message: error });
       const last = i === done.length - 1;
@@ -1134,6 +1141,7 @@ class PiRpcDriver extends Driver {
   #turnDone(status, error, which = null) {
     const turnId = which ?? this.#turnQueue[0] ?? this.#turnId;
     if (!turnId) return;
+    this.#followUps.delete(turnId);
     this.#replyPrompts.delete(turnId);
     const at = this.#turnQueue.indexOf(turnId);
     if (at >= 0) this.#turnQueue.splice(at, 1);

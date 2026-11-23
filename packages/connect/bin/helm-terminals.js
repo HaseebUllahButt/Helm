@@ -86,6 +86,7 @@ function procOut(id, data) {
       if (m.type !== 'response' || m.command !== 'prompt' || typeof m.success !== 'boolean'
         || p.receipts.get(m.id) !== null) continue;
       p.receipts.set(m.id, { id: m.id, type: m.type, command: m.command, success: m.success,
+        ...(typeof m.data?.disposition === 'string' ? { disposition: m.data.disposition } : {}),
         ...(typeof m.error === 'string' ? { error: m.error.slice(0, 2000) } : {}) });
     }
   }

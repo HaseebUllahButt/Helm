@@ -2443,10 +2443,8 @@ export class Sessions extends EventEmitter {
 
   async checkInputDelivery(id, inputId, record) {
     const chat = this.get(id);
-    if (record.providerConversationId && chat.engineSessionId !== record.providerConversationId) return;
-    const driver = ['pi', 'omp'].includes(chat.engine) ? this.#drivers.get(id)
-      : ['codex', 'claude'].includes(chat.engine) ? await this.#driver(chat) : null;
-    if (!driver) return;
+    if (!['codex', 'claude'].includes(chat.engine) || record.providerConversationId && chat.engineSessionId !== record.providerConversationId) return;
+    const driver = await this.#driver(chat);
     if (record.providerConversationId && driver.engineSessionId !== record.providerConversationId) return;
     await driver.checkDelivery?.({ inputId, clientId: record.clientId, providerTurnId: record.providerTurnId, text: record.request?.data });
   }
