@@ -60,10 +60,10 @@ let n = 0;
 function helm() {
   const events = new EventLog(join(process.env.HELM_DIR, `events-${n++}`));
   const drivers = [];
-  const make = () => {
+  const make = (hasProc = () => false) => {
     const s = new Sessions(new StubRuntime(), {
       events,
-      procHost: Object.assign(new EventEmitter(), { hasProc: () => false }),
+      procHost: Object.assign(new EventEmitter(), { hasProc }),
       makeDriver: (engine, opts) => { const d = new FakeDriver({ engine, ...opts }); drivers.push(d); return d; },
     });
     // Never walk the real home in a test: look only where the test puts folders.
@@ -209,6 +209,21 @@ test('folder deleted: the chat continues in a private empty folder and keeps its
   assert.deepEqual(h.of(s.id).sent, ['a helper result']);
   assert.ok(existsSync(join(claudeHome, 'projects', claudeKey(chosen), `${s.engineSessionId}.jsonl`)));
   await next.stop();
+});
+
+test('a shared Codex process does not keep a closed chat tied to a deleted folder', async t => {
+  const h = helm(), first = h.make();
+  const cwd = join(work(), 'codex-project');
+  mkdirSync(cwd);
+  const chat = await ranChat(h, first, cwd, 'codexa');
+  await first.stop();
+  rmSync(cwd, { recursive: true });
+
+  const next = h.make(() => true);
+  t.after(() => next.stop());
+  await next.input(chat.id, 'keep working');
+  assert.equal(h.of(chat.id).cwd, join(process.env.HELM_DIR, 'folder-missing', chat.id));
+  assert.match(next.get(chat.id).folderLost?.path ?? '', /codex-project$/);
 });
 
 test('picking a shared folder releases every waiting numbered message once', async t => {

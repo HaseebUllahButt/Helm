@@ -1530,7 +1530,9 @@ export class Sessions extends EventEmitter {
         if (existsSync(expand(s.cwd))) throw err;
         this.log(`[${s.id}] ${err.message}`);
       }
-      if (!hosted) {
+      // A shared Codex process can be alive for a different chat. This
+      // chat still needs a usable folder if Codex has to open it again.
+      if (!hosted || s.engine === 'codex') {
         runIn = await this.#folders.prepare(s, profile);
         checkChatFolder(runIn);
       }
