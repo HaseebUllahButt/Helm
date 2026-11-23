@@ -18,6 +18,7 @@ import { changesOf } from './stepWords';
 import { expandPastes } from './pasteStore';
 import { Confirm, TextPrompt, Sheet } from '../Modal';
 import { useDraftStorage } from '../useDraftStorage';
+import { clearDraftSend, draftSend } from '../draftStore';
 import { loadedChat, startedEmpty } from '../startingChats';
 import { useDraftImages } from './useDraftImages';
 import { recacheCost, recacheWarning } from '@helm/usage/recache';
@@ -128,10 +129,10 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const closeOnce = useCallback(() => { if (closed.current) return; closed.current = true; onClosed(); }, [onClosed]);
   useEffect(() => { if (session.deleted) closeOnce(); }, [session.deleted, closeOnce]);
   const editRevision = useRef(0);
-  const setDraft = useCallback((v: string) => {
+  const setDraft = useCallback((v: string, messageId?: string) => {
     editRevision.current += 1;
     live.set(v);
-    storage.save(v);
+    storage.save(v, messageId);
   }, [live, storage.save]);
   const [error, setError] = useState('');
   const { images: attachments, setImages: setAttachmentsRaw, loading: loadingImages, saving: savingImages } = useDraftImages<Attachment>(env.id, session.id, setError);
@@ -163,7 +164,13 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const [confirmResend, setConfirmResend] = useState<Turn | null>(null);
   const failedSendSeq = useRef(0);
   const retryingSends = useRef(new Set<string>());
-  const retryDraft = useRef<{ revision: number; messageId: string; from: string } | null>(null);
+  const [savedRetry] = useState(() => storage.initial ? draftSend(env.id, session.id) : null);
+  const retryDraft = useRef<{ revision: number; messageId: string } | null>(savedRetry ? { revision: 0, messageId: savedRetry } : null);
+  const editDraftParts = () => {
+    retryDraft.current = null;
+    try { clearDraftSend(env.id, session.id); }
+    catch { setError('Cannot save this draft. Keep this chat open to keep your words.'); }
+  };
   const team = useThreadTeam(client, env.id, session.id, session.remoteHelpers);
   // The CLI's own subagents have no Helm session, so they ride on this one.
   const agentCount = team.length + (session.nativeCards?.length ?? 0);
@@ -359,7 +366,10 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         }
       }
       let before = 0;
-      if (next.length) await setAttachments((current) => { before = current.filter(isImageAttachment).length; return [...current, ...next]; });
+      if (next.length) {
+        editDraftParts();
+        await setAttachments((current) => { before = current.filter(isImageAttachment).length; return [...current, ...next]; });
+      }
       if (failures.length) setError(`Not added — ${failures.join('; ')}`);
       return numbered(next, before);
     } finally {
@@ -376,7 +386,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     const retried = (event: Event) => {
       const { env: machine, id, messageId } = (event as CustomEvent).detail;
       const held = retryDraft.current;
-      if (machine === env.id && id === session.id && held && held.from === messageId && held.revision === editRevision.current) setDraft('');
+      if (machine === env.id && id === session.id && held && held.messageId === messageId && held.revision === editRevision.current) setDraft('');
     };
     window.addEventListener('helm:restore-draft', restore);
     window.addEventListener('helm:retried-send', retried);
@@ -389,7 +399,8 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     // A big, cold history: compact it first, or keep it as the owner chose.
     const history = staleHistoryNow && !body.startsWith('/') ? (keepFullHistory ? 'full' as const : 'compact' as const) : undefined;
     const held = retryDraft.current;
-    const messageId = held?.revision === editRevision.current ? held.messageId : newMessageId();
+    const retry = held?.revision === editRevision.current;
+    const messageId = retry ? held.messageId : newMessageId();
     retryDraft.current = null;
     setSentFirst(true);
     setReferences([]);
@@ -397,7 +408,10 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     if (atts.length) setSendingImages(true);
     const clearedAt = editRevision.current;
     try {
-      await client.input(env.id, { id: session.id, data: body, references: sentReferences.map((item) => item.id), attachments: atts.map(a => ({ filename: a.name, mime: a.mime, data: a.data })), ...(history ? { history } : {}) }, 120_000, messageId);
+      const params = { id: session.id, data: body, references: sentReferences.map(item => item.id),
+        attachments: atts.map(a => ({ filename: a.name, mime: a.mime, data: a.data })), ...(history ? { history } : {}) };
+      if (retry) await client.retryDraftInput(env.id, params, messageId);
+      else await client.input(env.id, params, 120_000, messageId);
       if (history) setKeepFullHistory(false);
       setFailedSends(current => current.filter(item => item.messageId !== messageId));
       if (atts.length) {
@@ -416,9 +430,6 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         }
         return;
       }
-      // An explicit rejection can start a new attempt on the owner's next
-      // send. An unknown result must retain its original identity.
-      const retryId = e?.noWrite === true ? newMessageId() : messageId;
       const problem = errorMessage(e, { machine: env.name });
       setError(rejectedDelivery(e) ? problem : '');
       setSentFirst(false);
@@ -428,15 +439,15 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       // must not be overwritten by a late RPC failure.
       const restore = editRevision.current === clearedAt;
       if (restore) {
-        setDraft(body);
+        setDraft(body, messageId);
         setReferences(sentReferences);
-        retryDraft.current = { revision: editRevision.current, messageId: retryId, from: messageId };
+        retryDraft.current = { revision: editRevision.current, messageId };
       }
       if (!rejectedDelivery(e) || !restore) {
         // Keep the complete request, even if the owner edits the restored
         // draft. Retrying an unknown result must use the same identity.
         failedSendSeq.current += 1;
-        const failed = { id: `failed-${failedSendSeq.current}`, messageId: retryId, body, references: sentReferences.map((item) => item.id), attachments: atts, ...(history ? { history } : {}), error: problem, ...(restore ? { restoredRevision: editRevision.current } : {}) };
+        const failed = { id: `failed-${failedSendSeq.current}`, messageId, body, references: sentReferences.map((item) => item.id), attachments: atts, ...(history ? { history } : {}), error: problem, ...(restore ? { restoredRevision: editRevision.current } : {}) };
         setFailedSends((current) => [...current.filter(item => item.messageId !== messageId), failed]);
       }
     } finally { if (atts.length) setSendingImages(false); }
@@ -451,16 +462,14 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     try {
       const revision = editRevision.current;
       const restoredDraft = failed.restoredRevision === revision;
-      await client.input(env.id, { id: session.id, data: failed.body, references: failed.references,
-        attachments: failed.attachments.map(a => ({ filename: a.name, mime: a.mime, data: a.data })), ...(failed.history ? { history: failed.history } : {}) }, 120_000, failed.messageId);
+      await client.retryDraftInput(env.id, { id: session.id, data: failed.body, references: failed.references,
+        attachments: failed.attachments.map(a => ({ filename: a.name, mime: a.mime, data: a.data })), ...(failed.history ? { history: failed.history } : {}) }, failed.messageId);
       if (restoredDraft && editRevision.current === revision) { setDraft(''); setReferences([]); }
       if (failed.attachments.length) await setAttachments(current => current.filter(image => !failed.attachments.includes(image)));
       if (retryDraft.current?.messageId === failed.messageId) retryDraft.current = null;
       setFailedSends((current) => current.filter((item) => item.id !== failed.id));
     } catch (e: any) {
-      const messageId = e?.noWrite === true ? newMessageId() : failed.messageId;
-      if (retryDraft.current?.messageId === failed.messageId) retryDraft.current.messageId = messageId;
-      setFailedSends((current) => current.map((item) => item.id === failed.id ? { ...item, messageId, error: errorMessage(e, { machine: env.name }), retrying: false } : item));
+      setFailedSends((current) => current.map((item) => item.id === failed.id ? { ...item, error: errorMessage(e, { machine: env.name }), retrying: false } : item));
     } finally { retryingSends.current.delete(failed.id); }
   };
   const send = async () => {
@@ -951,12 +960,12 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         beforeSend={staleHistoryNow && <HistoryChoice stale={staleHistoryNow} keepFull={keepFullHistory} onToggle={() => setKeepFullHistory((v) => !v)} />}
         sendLabel={staleHistoryNow ? historySendLabel(keepFullHistory) : undefined}
         foot={controls.chips} statusLine={account || limits.length > 0 || session.context ? <LimitsLine windows={limits} account={account} context={session.context && <ContextLimit client={client} env={env} machines={machines} session={session} />} /> : undefined} canAttach={canAttach} preparing={preparingImages > 0 || loadingImages || savingImages || sendingImages} shrinking={preparingImages > 0}
-        onAttach={onAttach} attachments={attachments} onRemoveAttachment={(i) => setAttachments(a => a.filter((_, j) => j !== i))}
+        onAttach={onAttach} attachments={attachments} onRemoveAttachment={(i) => { editDraftParts(); return setAttachments(a => a.filter((_, j) => j !== i)); }}
         onAttachUnsupported={() => setError(`${engine} cannot receive images in this chat.`)}
         commands={commands}
         referenceOptions={referenceOptions} references={references}
-        onReference={(id) => { const item = referenceOptions.find((option) => option.id === id); if (item) setReferences((current) => [...current, item].slice(0, 3)); }}
-        onRemoveReference={(id) => setReferences((current) => current.filter((item) => item.id !== id))}
+        onReference={(id) => { const item = referenceOptions.find((option) => option.id === id); if (item) { editDraftParts(); setReferences((current) => [...current, item].slice(0, 3)); } }}
+        onRemoveReference={(id) => { editDraftParts(); setReferences((current) => current.filter((item) => item.id !== id)); }}
         helpers={helperTurns.flatMap((turn) => helperMessages(turn.text).map((report, i) => ({ id: i ? `${turn.id}:${i}` : turn.id, ...report })))}
         queued={ownQueued.map((turn) => ({
           turn, text: splitNote(turn.text).text ?? turn.text,

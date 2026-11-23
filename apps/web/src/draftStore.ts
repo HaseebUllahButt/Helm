@@ -25,16 +25,17 @@ export function loadDraft(env: string, session: string): string {
   catch { throw new Error('Cannot read the saved draft. Check browser storage and reload.'); }
 }
 
-export function saveDraft(env: string, session: string, text: string) {
+export function saveDraft(env: string, session: string, text: string, messageId?: string) {
   try {
-    const owner = session.startsWith('native:') ? OWNER(env, session) : null;
+    const owner = OWNER(env, session);
     if (text) {
-      if (owner) localStorage.removeItem(owner);
+      localStorage.removeItem(owner);
       localStorage.setItem(KEY(env, session), text);
+      if (messageId) localStorage.setItem(owner, messageId);
     } else {
       // Keep the number if storage refuses to clear the draft.
       localStorage.removeItem(KEY(env, session));
-      if (owner) localStorage.removeItem(owner);
+      localStorage.removeItem(owner);
     }
     failures.delete(KEY(env, session));
   } catch {
@@ -52,4 +53,8 @@ export function markDraftSend(env: string, session: string, messageId: string) {
 export function draftSend(env: string, session: string) {
   try { return localStorage.getItem(OWNER(env, session)); }
   catch { return null; }
+}
+
+export function clearDraftSend(env: string, session: string) {
+  localStorage.removeItem(OWNER(env, session));
 }

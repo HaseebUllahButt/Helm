@@ -1743,6 +1743,15 @@ export class Client {
     if (this.canRetryInput(status, messageId)) return this.input(env, { ...params, retry: true }, 120_000, messageId);
     throw new Error(this.retryInputProblem(status));
   }
+  async retryDraftInput(env: string, params: any, messageId: string) {
+    if (this.failedActions().some(action => action.env === env && action.params.id === params.id && action.actionId === messageId)) {
+      return this.retryFailedAction(messageId);
+    }
+    const status = await this.checkInput(env, params.id, messageId);
+    if (this.canRetryInput(status, messageId)) return this.input(env, { ...params, retry: true }, 120_000, messageId);
+    if (status.state === 'missing' && status.chatScoped === true) return this.input(env, params, 120_000, messageId);
+    throw new Error(this.retryInputProblem(status));
+  }
   private checkInput(env: string, id: string, actionId: string) {
     return this.call<any>(env, 'session.action-status', { id, actionId, kind: 'input', check: true });
   }

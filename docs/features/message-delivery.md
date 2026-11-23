@@ -28,6 +28,8 @@ finish before Codex reads it.
 If **Check again** finds no record and the owner chooses **Send**, keep the
 same number. A delayed request can still reach the machine. Pi's process host
 keeps numbered prompt results outside the output buffer during a restart.
+**Retry** and **Send again** check the chat's record on the machine. An
+unwritten draft uses the same number for its next attempt on any device.
 For a helper message that goes through the main chat, check the helper's
 own record. If the main chat has finished without passing it on, show why.
 
@@ -43,7 +45,9 @@ A folder change can claim a refused start once. Account or
 history recovery keeps the same message number and records the chosen account
 or the new conversation separately from the owner's words.
 
-`npm run test:delivery-model` runs 2,000 seeded schedules through the server
-and queue with a simulated agent. It also runs the driver and CLI tests with
-fake agent processes and a private browser. To replay one schedule, use
+`npm run test:delivery-model` runs 2,000 seeded schedules with two tabs, a
+phone, the CLI, and a terminal helper. It checks that the app and server
+agree on each send. The schedules simulate the agent and the network. The
+same command also runs the driver and CLI tests with fake agent processes
+and a private browser. To replay one schedule, use
 `HELM_DELIVERY_SEED=<number> npm run test:smart -- test/delivery-model.test.mjs`.

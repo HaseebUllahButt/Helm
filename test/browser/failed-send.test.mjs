@@ -29,6 +29,7 @@ before(async () => {
         }
         return {ok:true,pending:[]};
       }};
+      client.retryDraftInput=(env,params,messageId)=>client.input(env,params,undefined,messageId);
       createRoot(document.getElementById('root')).render(<DrivenSession client={client} env={{id:'laptop',name:'Laptop',online:true}}
         session={{id:'failed-send-test',engine:'codex',driver:'codex',status:'idle',cwd:'/project',title:'Codex'}}
         onBack={()=>{}} onClosed={()=>{}} onArchived={()=>{}} onSession={()=>{}} />);
@@ -110,7 +111,7 @@ test('an unconfirmed timeout keeps the draft and offers a safe retry with the sa
   assert.equal(await box.inputValue(), '');
 });
 
-test('a refusal before any write allows a new attempt, while unknown results keep their identity', async t => {
+test('draft retry keeps the message number even after a refusal before any write', async t => {
   const p = await browser.newPage(); t.after(() => p.close());
   p.setDefaultTimeout(5000);
   await p.route('http://helm.test/**', r => r.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
@@ -119,22 +120,25 @@ test('a refusal before any write allows a new attempt, while unknown results kee
   const send = () => p.getByRole('button', { name: 'send', exact: true }).click();
   await box.fill('repeat these words'); await send();
   await p.waitForFunction(() => window.sends.length === 1);
+  const firstNumber = await p.evaluate(() => window.deliveryIds[0]);
   await p.evaluate(() => window.answers[0].reject(Object.assign(new Error('provider rejected it before launch'), { code: 'provider_busy', safeToRetry: true, noWrite: true })));
   await p.waitForFunction(() => document.querySelector('textarea').value === 'repeat these words');
-  await send(); await p.waitForFunction(() => window.sends.length === 2);
-  assert.notEqual(...await p.evaluate(() => window.deliveryIds.slice(0, 2)), 'a rejected request can make a fresh attempt');
+  await p.reload(); await p.addScriptTag({ content: script });
+  assert.equal(await box.inputValue(), 'repeat these words');
+  await send(); await p.waitForFunction(() => window.sends.length === 1);
+  assert.equal(await p.evaluate(() => window.deliveryIds[0]), firstNumber, 'the restored draft has the same message number');
   await box.fill('a newer draft');
-  await p.evaluate(() => window.answers[1].reject(new Error('unknown result')));
+  await p.evaluate(() => window.answers[0].reject(new Error('unknown result')));
   const card = p.locator('.failed-send'); await card.waitFor();
   await card.getByRole('button', { name: 'Retry send' }).click();
-  await p.waitForFunction(() => window.sends.length === 3);
-  assert.equal(...await p.evaluate(() => window.deliveryIds.slice(1, 3)), 'an uncertain retry retains its ID');
-  await p.evaluate(() => window.answers[2].resolve({ ok: true }));
+  await p.waitForFunction(() => window.sends.length === 2);
+  assert.equal(...await p.evaluate(() => window.deliveryIds.slice(0, 2)), 'an uncertain retry retains its ID');
+  await p.evaluate(() => window.answers[1].resolve({ ok: true }));
   await card.waitFor({ state: 'detached' });
   await box.fill('repeat these words'); await send();
-  await p.waitForFunction(() => window.sends.length === 4);
-  assert.notEqual(...await p.evaluate(() => [window.deliveryIds[2], window.deliveryIds[3]]), 'a later intentional repeat is a new message');
-  await p.evaluate(() => window.answers[3].resolve({ ok: true }));
+  await p.waitForFunction(() => window.sends.length === 3);
+  assert.notEqual(...await p.evaluate(() => [window.deliveryIds[1], window.deliveryIds[2]]), 'a later intentional repeat is a new message');
+  await p.evaluate(() => window.answers[2].resolve({ ok: true }));
 });
 
 test('retry keeps original attachments and leaves a newer draft in place', async t => {
