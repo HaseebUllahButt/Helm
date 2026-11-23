@@ -738,6 +738,7 @@ class PiRpcDriver extends Driver {
   }
 
   #onMessage(m) {
+    this.heartbeat();
     // A command response, correlated by id.
     if (m.type === 'response') {
       const resolve = m.id !== undefined ? this.#calls.get(m.id) : null;

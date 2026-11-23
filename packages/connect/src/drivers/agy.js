@@ -455,6 +455,7 @@ export class AgyDriver extends Driver {
   // ------------------------------------------------------------- the stream
 
   #onEvent(m) {
+    this.heartbeat();
     const event = m.event ?? m.type;
     const payload = m[event] ?? m;
     switch (event) {

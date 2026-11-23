@@ -736,6 +736,7 @@ export class ClaudeDriver extends Driver {
   // ------------------------------------------------------------- the stream
 
   #onMessage(m) {
+    this.heartbeat();
     // A command Claude answers itself replies with a made-up assistant
     // message and no stream. It is not work the CLI started by itself.
     if (m.type === 'assistant' && !m.parent_tool_use_id && !m.error && m.message?.model === '<synthetic>' && !this.#inTurn) {

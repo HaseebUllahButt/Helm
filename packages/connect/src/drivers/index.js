@@ -98,6 +98,9 @@ export class Driver extends EventEmitter {
     this.emit('event', { type, ...payload });
   }
 
+  /** Called only when the agent or its worker speaks. */
+  heartbeat() { this.emit('activity'); }
+
   /** The CLI started compacting; repeats while it runs say nothing new. */
   compactionStarted(turnId) {
     if (this.#compaction) return this.#compaction;

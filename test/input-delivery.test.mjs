@@ -344,6 +344,36 @@ test('the watchdog releases an unwritten claim, checks a silent write, and recor
   assert.equal(inbox.status(request.messageId).delivery.accepted, false);
 });
 
+test('activity and a live tool keep an unconfirmed send from failing', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000 });
+  let ticket, tool = false;
+  const f = setup(t, async (id, _text, { turnId }) => {
+    ticket = turnId;
+    f.turns.set(ticket, 'queued');
+    f.inbox.claim(id, ticket);
+    f.inbox.sent(id, ticket);
+  });
+  f.sessions.inputHasLiveTool = () => tool;
+  f.inbox = new InputDelivery(f.sessions, { dir: f.dir, receiptMs: 30 });
+  t.after(() => f.inbox.stop());
+  await f.inbox.deliver(request);
+  t.mock.timers.tick(30);
+  assert.equal(f.inbox.state(request.id, ticket), 'uncertain');
+  f.inbox.activity(request.id);
+  assert.equal(f.inbox.state(request.id, ticket), 'sent');
+  tool = true;
+  for (let n = 0; n < 6; n++) t.mock.timers.tick(30);
+  assert.equal(f.inbox.state(request.id, ticket), 'sent');
+  tool = false;
+  f.inbox.activity(request.id);
+  t.mock.timers.tick(29);
+  assert.equal(f.inbox.state(request.id, ticket), 'sent');
+  t.mock.timers.tick(1);
+  assert.equal(f.inbox.state(request.id, ticket), 'uncertain');
+  t.mock.timers.tick(30);
+  assert.equal(f.inbox.state(request.id, ticket), 'failed');
+});
+
 test('an ambiguous refusal expires across daemon restart and a later receipt can still win', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000 });
   let ticket;

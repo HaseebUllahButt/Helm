@@ -46,6 +46,8 @@ export class InputDelivery {
   #clients = new Map();
   #messages = new Map();
   #inProgress = new Map();
+  #uncertainChats = new Map();
+  #lastActivity = new Map();
   #deadlines = new Map();
   #guards = new Map();
   #lease = randomUUID();
@@ -95,7 +97,12 @@ export class InputDelivery {
     if (['queued', 'claimed', 'sent', 'uncertain', 'accepted'].includes(row.state)) inChat.add(rowTicket(row));
     else inChat.delete(rowTicket(row));
     if (inChat.size) this.#inProgress.set(row.id, inChat);
-    else this.#inProgress.delete(row.id);
+    else { this.#inProgress.delete(row.id); this.#lastActivity.delete(row.id); }
+    const uncertain = this.#uncertainChats.get(row.id) ?? new Set();
+    if (row.state === 'uncertain') uncertain.add(row.key);
+    else uncertain.delete(row.key);
+    if (uncertain.size) this.#uncertainChats.set(row.id, uncertain);
+    else this.#uncertainChats.delete(row.id);
     if (row.providerTurnId) {
       const key = JSON.stringify([row.id, row.providerTurnId]);
       if (settled.has(row.state) && !canAccept(row)) this.#providers.delete(key);
@@ -192,6 +199,16 @@ export class InputDelivery {
       if (current?.state !== row.state || current?.lease !== row.lease) return;
       const ticket = rowTicket(row);
       const guard = this.#guards.get(row.key);
+      if (handed.has(row.state)) {
+        const now = Date.now();
+        const activeUntil = (this.#lastActivity.get(row.id) ?? -Infinity) + this.receiptMs;
+        const next = this.sessions.inputHasLiveTool?.(row.id) ? now + this.receiptMs : activeUntil;
+        if (next > now) {
+          this.#save({ ...current, state: 'sent', due: next, failAt: undefined, reason: undefined });
+          guard?.resolve();
+          return;
+        }
+      }
       if (row.state === 'claimed') {
         this.release(row.id, ticket);
         guard?.requeue?.(current);
@@ -206,6 +223,17 @@ export class InputDelivery {
     }, Math.max(0, due - Date.now()));
     timer.unref();
     this.#deadlines.set(row.key, timer);
+  }
+
+  /** Agent traffic proves liveness. Only a numbered receipt proves delivery. */
+  activity(id) {
+    if (this.#stopped || !this.#inProgress.has(id)) return;
+    const now = Date.now();
+    this.#lastActivity.set(id, now);
+    for (const key of this.#uncertainChats.get(id) ?? []) {
+      const row = this.#get(key);
+      if (row?.state === 'uncertain') this.#save({ ...row, state: 'sent', reason: undefined, failAt: undefined, due: now + this.receiptMs });
+    }
   }
 
   bind(id, ticket, providerTurnId) {

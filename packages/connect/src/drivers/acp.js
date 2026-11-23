@@ -1112,6 +1112,7 @@ export class AcpDriver extends Driver {
   // ------------------------------------------------------------- the stream
 
   #onMessage(m) {
+    this.heartbeat();
     if (m.id !== undefined && m.method) return this.#onRequest(m);
     if (m.id !== undefined) {
       const resolve = this.#calls.get(m.id);

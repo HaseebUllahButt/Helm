@@ -74,6 +74,7 @@ export class DriverEvents {
     if (!card) trackDelegationReply(s, e);
     let forwarded = e;
     const ledger = this.#sessions.inputDelivery;
+    if (e.type.startsWith('item.') || e.type === 'permission.request' || e.type === 'turn.start' && !e.tentative) ledger?.activity?.(s.id);
     // A helper started: from now on this chat's log is one place its
     // subagents are found, whatever CLI it is.
     if (e.type === 'item.start' && e.kind === 'subagent' && !s.spawned) { s.spawned = true; this.#core.save(); }

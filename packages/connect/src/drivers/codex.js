@@ -2063,6 +2063,7 @@ export class CodexDriver extends Driver {
   // ------------------------------------------------------------- the stream
 
   onNotification(method, p) {
+    this.heartbeat();
     if (REVIEW_NOTIFICATIONS.has(method)) {
       if (p.threadId && p.threadId !== this.threadId && !this.#subagentThreads.has(p.threadId)) return;
       return this.#reviewNotification(method, p);
@@ -2569,6 +2570,7 @@ export class CodexDriver extends Driver {
   }
 
   onServerRequest(m) {
+    this.heartbeat();
     const requestId = String(m.id);
     const p = m.params ?? {};
     if (this.nativeSocket && p.turnId) this.#turnId = p.turnId;

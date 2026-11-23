@@ -193,6 +193,7 @@ export class WebchatDriver extends Driver {
   }
 
   #onMessage(m) {
+    this.heartbeat();
     const turn = this.#turn;
     if (!turn || m.turnId !== turn.turnId) return;
     if (!turn.received && (m.type === 'answer' || m.type === 'progress' && m.text)) {

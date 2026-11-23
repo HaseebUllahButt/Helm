@@ -231,6 +231,7 @@ export class Sessions extends EventEmitter {
     this.procs.on('proc.exit', ({ id, ...exit }) => this.#resumer.procGone(id, exit));
     const footers = new Map();
     this.nativeTerminals.on('data', (d) => {
+      this.inputDelivery?.activity(d.id);
       this.emit('data', d);
       const s = this.#index.get(d.id);
       if (!s?.nativeChat || s.engine !== 'claude') return;
@@ -1600,6 +1601,9 @@ export class Sessions extends EventEmitter {
 
   #bindDriver(s, d, profile) {
     this.#drivers.set(s.id, d);
+    d.on('activity', () => {
+      if (this.#drivers.get(s.id) === d) this.inputDelivery?.activity(s.id);
+    });
     d.on('historyMissing', () => {
       if (this.#drivers.get(s.id) === d) this.restartSavedChat(s);
     });
@@ -2447,6 +2451,11 @@ export class Sessions extends EventEmitter {
     if (!chat) return;
     this.#delivery.consumed(chat, inputId, reason);
     this.#delivery.confirmed(chat, inputId);
+  }
+
+  inputHasLiveTool(id) {
+    const driver = this.#drivers.get(id);
+    return driver && driver.status !== 'exited' && (driver.pending?.size || this.#deliveryState.hasSteps(id));
   }
 
   async checkInputDelivery(id, inputId, record) {
