@@ -128,6 +128,7 @@ test('real CLI sends, account fallback and reconnect share numbered receipts acr
     });
     assert.equal(receipt.result?.ok, true);
   }
+  // A late duplicate is still caught by the count after the restart below.
   assert.equal(prompts().length, 3, 'the lost acknowledgment and reconnect must not duplicate either message');
   assert.ok(prompts().every(prompt => prompt.pid === pid), 'the same OS agent process handles all three messages');
   const text = prompts().map(prompt => JSON.stringify(prompt.prompt));
