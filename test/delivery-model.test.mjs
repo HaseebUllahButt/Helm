@@ -131,6 +131,9 @@ async function scenario(seed, clock) {
       launchAuth: async rows => new Map(rows.map(p => [p.id, p.id.endsWith('-chosen') ? 'unauthenticated' : 'authenticated'])),
     });
     sessions.folderCandidates = async () => [];
+    // Workspace backups have their own tests. Do not race directory copies
+    // on the real disk against the short, simulated delivery lease.
+    sessions.checkpoints.capture = async (_chat, ticket) => ({ id: ticket.turnId });
     inbox = new InputDelivery(sessions, { dir: join(place, 'sends'), claimMs: 10, receiptMs: 30 });
     messages = new AgentMessages({ sessions, delivery: inbox, self: 'receiver', dir: join(place, 'relays') });
   };
@@ -139,9 +142,15 @@ async function scenario(seed, clock) {
     await yieldTurn();
     await yieldTurn();
   };
-  const restart = async () => {
+  const shutdown = async () => {
     inbox.stop();
     await sessions.stop();
+    // A real restart exits the old process. A late folder probe from this
+    // instance must not overwrite the replacement daemon's session index.
+    sessions.flush = () => true;
+  };
+  const restart = async () => {
+    await shutdown();
     boot();
     await sessions.resume();
     inbox.resume();
@@ -255,8 +264,7 @@ async function scenario(seed, clock) {
   } catch (error) {
     throw new Error(`Seed ${seed} (${engine}). ${error.message}\nSteps: ${trace.join(', ')}. Replay with HELM_DELIVERY_SEED=${seed} npm run test:smart -- test/delivery-model.test.mjs`, { cause: error });
   } finally {
-    inbox?.stop();
-    await sessions?.stop();
+    if (sessions && inbox) await shutdown();
     await Promise.allSettled(pending);
     rmSync(join(home, 'sessions.json'), { force: true });
     rmSync(place, { recursive: true, force: true });
@@ -266,7 +274,7 @@ async function scenario(seed, clock) {
 test('seeded sends keep their identity through queue, RPC and restart', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
   const replay = process.env.HELM_DELIVERY_SEED;
-  const regressions = [199, 472, 742];
+  const regressions = [199, 472, 742, 565, 1583, 1584];
   const count = replay ? 1 : Number(process.env.HELM_DELIVERY_RUNS || 15);
   assert.ok(Number.isSafeInteger(count) && count > 0);
   const start = performance.now();
