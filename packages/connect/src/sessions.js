@@ -2436,6 +2436,11 @@ export class Sessions extends EventEmitter {
     return this.events.turnState(id, turnId, options);
   }
 
+  deliveryExpired(id, inputId, reason) {
+    const chat = this.#index.get(id);
+    if (chat) this.#delivery.consumed(chat, inputId, reason);
+  }
+
   async checkInputDelivery(id, inputId, record) {
     const chat = this.get(id);
     if (record.providerConversationId && chat.engineSessionId !== record.providerConversationId) return;

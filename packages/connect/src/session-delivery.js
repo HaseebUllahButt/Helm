@@ -1142,7 +1142,7 @@ export class SessionDelivery {
     if (!inputId) return;
     const ledger = this.#sessions.inputDelivery;
     if (error && uncertain && ledger?.state(s.id, inputId)) {
-      ledger.unknown(s.id, inputId, 'The agent has not confirmed this message. Check again.');
+      ledger.unknown(s.id, inputId, 'The agent has not confirmed this message. Check again.', { expire: true });
       return;
     }
     const steered = this.#core.deliveryState.steered(s.id);

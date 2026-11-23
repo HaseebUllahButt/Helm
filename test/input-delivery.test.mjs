@@ -305,6 +305,32 @@ test('the watchdog releases an unwritten claim, checks a silent write, and recor
   assert.equal(inbox.status(request.messageId).delivery.accepted, false);
 });
 
+test('an ambiguous refusal expires across daemon restart and a later receipt can still win', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000 });
+  let ticket;
+  const f = setup(t, async (id, _data, { turnId }) => {
+    ticket = turnId;
+    f.turns.set(ticket, 'queued');
+    f.inbox.claim(id, ticket);
+    f.inbox.sent(id, ticket);
+  });
+  const first = new InputDelivery(f.sessions, { dir: f.dir, receiptMs: 30 });
+  f.inbox = first;
+  await first.deliver(request);
+  first.unknown(request.id, ticket, 'Claude has not confirmed this message. Check again.', { expire: true });
+  assert.equal(first.status(request.messageId).delivery.state, 'uncertain');
+  first.stop();
+  const next = new InputDelivery(f.sessions, { dir: f.dir, receiptMs: 30 });
+  t.after(() => next.stop());
+  next.resume();
+  t.mock.timers.tick(30);
+  const { delivery } = next.status(request.messageId);
+  assert.equal(delivery.state, 'failed');
+  assert.match(delivery.reason, /Could not confirm|could not confirm/);
+  assert.equal(delivery.safeToRetry, false);
+  assert.equal(next.accept(request.id, ticket, undefined, { complete: true }).accepted, true);
+});
+
 test('an application rejection is not retried merely because its text mentions a socket', async () => {
   await assert.rejects(reliableInput(async () => {
     throw Object.assign(new Error('provider socket refused the message'), { code: 'delivery_failed' });

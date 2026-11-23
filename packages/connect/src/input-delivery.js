@@ -11,6 +11,7 @@ const ticketOf = key => `local-message-${key}`;
 const settled = new Set(['done', 'failed']);
 const handed = new Set(['sent', 'uncertain']);
 const canAccept = row => handed.has(row.state) || (row.state === 'failed' && row.clientId && !row.acceptedAt);
+const timed = row => row.state === 'claimed' || row.state === 'sent' || row.state === 'uncertain' && row.failAt;
 export const INPUT_RECEIPT_MS = 60_000;
 
 // Claude and Codex use UUIDs on their wire. Derive the same one before any
@@ -154,11 +155,12 @@ export class InputDelivery {
   #arm(row) {
     clearTimeout(this.#deadlines.get(row.key));
     this.#deadlines.delete(row.key);
-    if (!['claimed', 'sent'].includes(row.state)) {
+    if (!timed(row)) {
       this.#guards.delete(row.key);
       return;
     }
-    if (this.#stopped || !row.due) return;
+    const due = row.state === 'uncertain' ? row.failAt : row.due;
+    if (this.#stopped || !due) return;
     const timer = setTimeout(() => {
       const current = this.#get(row.key);
       if (current?.state !== row.state || current?.lease !== row.lease) return;
@@ -167,9 +169,15 @@ export class InputDelivery {
       if (row.state === 'claimed') {
         this.release(row.id, ticket);
         guard?.requeue?.(current);
-      } else this.unknown(row.id, ticket, 'The agent has not confirmed this message. Check again.');
+      } else if (row.state === 'sent') {
+        this.unknown(row.id, ticket, 'The agent has not confirmed this message. Check again.');
+      } else {
+        const reason = 'Helm could not confirm that the agent read this message.';
+        this.fail(row.id, ticket, reason, false);
+        this.sessions.deliveryExpired?.(row.id, ticket, reason);
+      }
       guard?.resolve();
-    }, Math.max(0, row.due - Date.now()));
+    }, Math.max(0, due - Date.now()));
     timer.unref();
     this.#deadlines.set(row.key, timer);
   }
@@ -224,9 +232,11 @@ export class InputDelivery {
     guard?.resolve();
   }
 
-  unknown(id, ticket, reason) {
+  unknown(id, ticket, reason, { expire = false } = {}) {
     const row = this.#byTicket(id, ticket);
-    if (row && handed.has(row.state) && (row.state !== 'uncertain' || row.reason !== reason)) this.#save({ ...row, state: 'uncertain', reason });
+    if (!row || !handed.has(row.state)) return;
+    const failAt = row.failAt ?? (expire ? Date.now() + this.receiptMs : undefined);
+    if (row.state !== 'uncertain' || row.reason !== reason || row.failAt !== failAt) this.#save({ ...row, state: 'uncertain', reason, failAt });
   }
 
   processExited(id, reason) {
@@ -353,7 +363,7 @@ export class InputDelivery {
         let row = this.#get(key);
         if (row.state === 'claimed' && row.boot !== this.#lease) row = this.#save({ ...row, state: 'queued', lease: undefined });
         this.#index(row);
-        if (row.state === 'sent' && row.due) this.#arm(row);
+        if (timed(row)) this.#arm(row);
         if (row.state === 'queued') void this.#apply(row).catch(error => this.log(`message recovery: ${error.message}`));
         if (handed.has(row.state) && row.id && !row.terminal) void this.#checkSaved(row);
       } catch (error) { this.log(`message recovery: ${error.message}`); }
