@@ -1603,16 +1603,34 @@ test('resuming every unconfirmed send skips machines that are offline', async ()
   h.client.close();
 });
 
-test('Check again reports a missing message and sends only when the owner chooses Send', async () => {
+test('Send after a missing check reuses the number of a delayed request', async t => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
+  const dir = mkdtempSync(join(tmpdir(), 'helm-delayed-send-'));
+  let writes = 0;
+  const sessions = {
+    get: () => ({ driver: 'fake' }),
+    async input(id, data, { turnId }) {
+      assert.equal(ledger.claim(id, turnId), true);
+      assert.equal(ledger.sent(id, turnId), true);
+      writes++;
+    },
+  };
+  const ledger = new InputDelivery(sessions, { dir });
+  t.after(() => { ledger.stop(); rmSync(dir, { recursive: true, force: true }); });
   const h = harness({ delays: { 'https://good/api/action': Infinity } }); h.start(); await h.advance(200);
+  t.after(() => h.client.close());
   const id = 'e'.repeat(32);
-  h.client.saveAction({ env: 'pc', method: 'session.deliver', started: true, actionId: id, params: { id: 'chat', data: 'Keep these words', messageId: id } });
+  const original = { id: 'chat', data: 'Keep these words', messageId: id };
+  h.client.saveAction({ env: 'pc', method: 'session.deliver', started: true, actionId: id, params: original });
   const checking = h.client.resumeActions('pc', 'chat', true);
   await h.advance(10);
   const socket = h.sockets[0];
   const read = socket.frames.find(frame => frame.method === 'session.action-status');
   assert.equal(read.params.check, true);
-  socket.message({ t: 'rpcResult', id: read.id, ok: true, result: { state: 'missing' } });
+  socket.message({ t: 'rpcResult', id: read.id, ok: true, result: await ledger.check(id) });
   await h.advance(20);
   assert.equal(socket.frames.some(frame => frame.method === 'session.deliver'), false);
   await checking;
@@ -1621,9 +1639,13 @@ test('Check again reports a missing message and sends only when the owner choose
   await h.advance(20);
   const write = socket.frames.find(frame => frame.method === 'session.deliver');
   assert.equal(write.params.data, 'Keep these words');
-  socket.message({ t: 'rpcResult', id: write.id, ok: true, result: { ok: true, delivery: { messageId: write.params.messageId, state: 'accepted', accepted: true } } });
+  const [result] = await Promise.all([ledger.deliver(write.params), ledger.deliver(original)]);
+  assert.equal(writes, 1, 'both requests reach the server, but only one writes to the agent');
+  assert.equal(write.params.messageId, id);
+  socket.message({ t: 'rpcResult', id: write.id, ok: true, result });
   await send;
-  h.client.close();
+  assert.equal(h.client.pendingActions()[0].delivery.state, 'sent');
+  assert.equal(h.client.failedActions().length, 0);
 });
 
 test('managed sends use one receipt rule through all delivery paths', { timeout: 20000 }, async t => {

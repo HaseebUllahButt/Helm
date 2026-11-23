@@ -1719,11 +1719,17 @@ export class Client {
     const mine = (item: any) => item.env === env && item.params?.id === id;
     return this.pendingActions().some(mine) || this.failedActions().some(mine);
   }
-  /** Send a failed message again under a new number. The failure proved the old one did nothing. */
+  /** A missing record can still arrive. Send the saved request with its original number. */
   retryFailedAction(actionId: string) {
     const action = this.failedActions().find(item => item.actionId === actionId);
     if (!action || action.method !== 'session.deliver' || action.failure.safeToRetry === false) {
       return Promise.reject(new Error('Helm cannot safely send this message again.'));
+    }
+    if (action.failure.code === 'delivery_not_found') {
+      const { failure: _failure, started: _started, ...retry } = action;
+      this.saveAction(retry);
+      this.failedDeliveryActions.delete(actionId);
+      return this.deliverAction(retry);
     }
     const { messageId: _old, ...params } = action.params;
     const next = newMessageId();
