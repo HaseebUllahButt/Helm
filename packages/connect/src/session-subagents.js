@@ -6,7 +6,7 @@ import { newMessageId } from '@helm/protocol/reliable-input';
 import { ENGINES } from './engines.js';
 import { transcriptEvents } from './session-transcript-events.js';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HELM_DIR } from './paths.js';
 
@@ -16,6 +16,7 @@ const invalid = (message, code = 'invalid_argument') => Object.assign(new Error(
 /** A native CLI may have accepted a message even when its reply was lost. */
 export class NativeMessageDelivery {
   active = new Map();
+  stopped = false;
   constructor(sessions, { dir = join(HELM_DIR, 'native-message-delivery') } = {}) { this.sessions = sessions; this.dir = dir; }
   path(actionId, caller) {
     if (!/^[a-f0-9]{32}$/.test(actionId ?? '')) throw invalid('Choose a valid message number.');
@@ -38,9 +39,10 @@ export class NativeMessageDelivery {
         this.save(path, record);
       }
     }
-    return record ? { state: record.state, result: record.result, error: record.error } : { state: 'missing' };
+    return record ? { state: record.state === 'queued' ? 'checking' : record.state, result: record.result, error: record.error } : { state: 'missing' };
   }
   async deliver({ actionId, id, agentId, data }, caller) {
+    if (this.stopped) throw invalid('Helm is restarting. Check the helper again.', 'delivery_pending');
     if (typeof id !== 'string' || !id || typeof agentId !== 'string' || !agentId
       || typeof data !== 'string' || !data.trim() || data.length > 32_000) throw invalid('Choose a valid helper message.');
     const path = this.path(actionId, caller);
@@ -48,24 +50,52 @@ export class NativeMessageDelivery {
     const held = this.read(path);
     if (held && held.digest !== stamp) throw invalid('This message number belongs to another message.', 'delivery_conflict');
     if (this.active.has(path)) return this.active.get(path);
-    if (held) return this.status(actionId, caller);
-    // A saved checking record never grants permission to repeat the send.
-    this.save(path, { digest: stamp, state: 'checking' });
+    if (held && held.state !== 'queued') return this.status(actionId, caller);
+    const attempt = randomBytes(16).toString('hex');
+    const queued = { digest: stamp, state: 'queued', request: { actionId, id, agentId, data }, caller, attempt };
+    this.save(path, queued);
+    const beforeWrite = () => {
+      const current = this.read(path);
+      if (this.stopped || current?.state !== 'queued' || current.attempt !== attempt) {
+        throw invalid('Helm is checking this helper message.', 'delivery_pending');
+      }
+      this.save(path, { digest: stamp, state: 'checking', relay: { id, agentId }, attempt });
+    };
     const running = Promise.resolve().then(async () => {
       try {
-        const result = await this.sessions.messageNative(id, agentId, data, actionId);
+        const result = await this.sessions.messageNative(id, agentId, data, actionId, beforeWrite);
+        const current = this.read(path);
+        if (this.stopped || current?.attempt !== attempt || current.state === 'done') return this.status(actionId, caller);
         if (result?.queued) this.save(path, { digest: stamp, state: 'checking', relay: { id, agentId } });
         else this.save(path, { digest: stamp, state: 'done', result });
       } catch (error) {
+        if (this.stopped || this.read(path)?.attempt !== attempt || error?.code === 'delivery_pending') return this.status(actionId, caller);
         if (error?.deliveryNotSent === true) {
           this.save(path, { digest: stamp, state: 'done', error: { message: String(error.message ?? error), code: error.code ?? 'delivery_failed' } });
-        } else this.save(path, { digest: stamp, state: 'checking', error: String(error.message ?? error) });
+        } else this.save(path, { digest: stamp, state: 'checking', relay: { id, agentId }, error: String(error.message ?? error) });
       }
       return this.status(actionId, caller);
     }).finally(() => this.active.delete(path));
     this.active.set(path, running);
     return running;
   }
+
+  resume() {
+    if (!existsSync(this.dir)) return;
+    for (const name of readdirSync(this.dir)) {
+      if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
+      const path = join(this.dir, name);
+      let record;
+      try {
+        record = this.read(path);
+        if (record?.state === 'queued' && record.request && this.path(record.request.actionId, record.caller) === path) {
+          void this.deliver(record.request, record.caller).catch(() => {});
+        }
+      } catch { /* A damaged record cannot start a send. */ }
+    }
+  }
+
+  stop() { this.stopped = true; }
 }
 
 // How often one Claude session's own subagent folder is re-listed at most.
@@ -350,7 +380,7 @@ export class SessionSubagents {
    * helper picks up where it was, with everything it knew; its own record
    * shows the reply.
    */
-  async messageNative(id, agentId, text, messageId = newMessageId()) {
+  async messageNative(id, agentId, text, messageId = newMessageId(), beforeWrite) {
     let s, body, card, d;
     try {
       s = this.#sessions.get(id);
@@ -378,16 +408,16 @@ export class SessionSubagents {
     // way; the rest are asked to pass it on.
     let result = {};
     if (s.engine === 'codex') {
-      result = await d.messageSubagent(card.id, body, messageId);
+      result = await d.messageSubagent(card.id, body, messageId, beforeWrite);
       void this.refreshNative(s, { force: true });
     } else {
       const data = relayToSubagent(s.engine, card, body, messageId);
       if (this.#sessions.inputDelivery) await this.#sessions.inputDelivery.deliver({ id, data, messageId }, `native-relay:${id}`);
-      else await this.#sessions.input(id, data);
+      else { beforeWrite?.(); await this.#sessions.input(id, data); }
       result = { queued: true };
     }
     s.nativeSent ??= {};
-    s.nativeSent[agentId] = [...(s.nativeSent[agentId] ?? []), { id: messageId, text: body, accepted: result?.accepted === true, at: Date.now() }].slice(-20);
+    s.nativeSent[agentId] = [...(s.nativeSent[agentId] ?? []).filter(m => m.id !== messageId), { id: messageId, text: body, accepted: result?.accepted === true, at: Date.now() }].slice(-20);
     this.#core.save();
     return { ok: true, queued: result?.accepted !== true, ...result };
   }

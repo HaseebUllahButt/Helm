@@ -10,7 +10,7 @@ function fixture(t) {
   const dir=mkdtempSync(join(tmpdir(),'helm-native-message-')); t.after(()=>rmSync(dir,{recursive:true,force:true}));
   let calls=0, release, entered; const started=new Promise(resolve=>{entered=resolve;});
   const pending=new Promise(resolve=>{release=resolve;});
-  const sessions={messageNative:async()=>{calls++; entered(); await pending; return {ok:true};}};
+  const sessions={messageNative:async(_id,_agent,_text,_number,beforeWrite)=>{beforeWrite(); calls++; entered(); await pending; return {ok:true};}};
   return {dir,sessions,started,release,calls:()=>calls,make:()=>new NativeMessageDelivery(sessions,{dir})};
 }
 
@@ -47,6 +47,32 @@ test('a crash during native delivery stays uncertain and does not resend',async 
   await f.started;
   assert.equal((await f.make().deliver(request,'phone')).state,'checking');
   assert.equal(f.calls(),1); f.release(); await running;
+});
+
+test('restart before a helper write keeps the same number and sends once', async t => {
+  const f = fixture(t);
+  const first = f.make();
+  let entered, release, restored, attempts = 0, writes = 0;
+  const preparing = new Promise(resolve => { entered = resolve; });
+  const written = new Promise(resolve => { restored = resolve; });
+  f.sessions.messageNative = async (_id, _agent, _data, number, beforeWrite) => {
+    assert.equal(number, request.actionId);
+    if (++attempts === 1) { entered(); await new Promise(resolve => { release = resolve; }); }
+    beforeWrite();
+    writes++;
+    restored();
+    return { ok: true, accepted: true };
+  };
+  const interrupted = first.deliver(request, 'phone');
+  await preparing;
+  first.stop();
+  const restarted = f.make();
+  restarted.resume();
+  await written;
+  release();
+  await interrupted;
+  assert.equal((await restarted.deliver(request, 'phone')).state, 'done');
+  assert.equal(writes, 1);
 });
 
 test('an invalid native message is refused before delivery',async t=>{

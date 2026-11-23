@@ -576,6 +576,7 @@ export class Daemon {
     this.sessions.helmAsks = joinHelmAsks(this.sudo, this.phone, this.sharedKeys);
     this.sessions.sharedKeys = this.sharedKeys;
     this.inputDelivery = new InputDelivery(this.sessions, { log: m => console.error(`[helm] ${m}`) });
+    this.nativeMessageDelivery = new NativeMessageDelivery(this.sessions);
     this.agentMessages = new AgentMessages({ sessions: this.sessions, delivery: this.inputDelivery, self: this.id,
       rpc: (env, method, params, timeout = 30_000) => hubRpc(loadNetwork() ?? this.net, env, method, params, { timeout }),
       emit: payload => this.#emit('agent.message', payload) });
@@ -691,7 +692,7 @@ export class Daemon {
       // Logged here: it can fail after new chats were let through.
       .catch((error) => { console.error(`[helm] session recovery: ${error.message}`); throw Object.assign(error, { logged: true }); });
     this.sessionRecovery = Promise.race([resumed, recordsRestored])
-      .then(() => { if (!this.#stopped) { this.inputDelivery.resume(); this.sharedKeys.restore().catch(() => {}); this.schedules?.start(); this.sessions.startLimitRecovery(); this.chatMoves.start(); } })
+      .then(() => { if (!this.#stopped) { this.inputDelivery.resume(); this.nativeMessageDelivery.resume(); this.sharedKeys.restore().catch(() => {}); this.schedules?.start(); this.sessions.startLimitRecovery(); this.chatMoves.start(); } })
       .catch((error) => { if (!error?.logged) console.error(`[helm] session recovery: ${error?.message}`); });
     // Caches worth having warm, none worth being late for: they start once
     // the links are up. Re-reading the shell's aliases blocks for a moment,
@@ -933,6 +934,7 @@ export class Daemon {
     this.#eventStream.stop();
     this.#updates.stop();
     this.inputDelivery?.stop();
+    this.nativeMessageDelivery?.stop();
     await this.executions.stop();
     await this.browsers?.stop();
     this.sudo?.stop();

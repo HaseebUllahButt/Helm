@@ -1417,11 +1417,12 @@ export class CodexDriver extends Driver {
    * because that one holds the child - another process is refused as a
    * second writer. A child it does not hold (after a restart) is resumed.
    */
-  async messageSubagent(threadId, text, messageId) {
+  async messageSubagent(threadId, text, messageId, beforeWrite) {
     await this.start();
     const input = [{ type: 'text', text: messageId ? tagHelperMessage(messageId, text) : text, text_elements: [] }];
     const policy = this.#policy();
     const params = { threadId, input, clientUserMessageId: messageId ? driverMessageId(messageId) : randomUUID(), approvalPolicy: policy.approvalPolicy, approvalsReviewer: policy.approvalsReviewer, sandboxPolicy: policy.sandboxPolicy };
+    beforeWrite?.();
     let res = await this.#server.call('turn/start', params);
     if (res.error && /thread not found/i.test(res.error.message)) {
       const resumed = await this.#server.call('thread/resume', { threadId, excludeTurns: true });
