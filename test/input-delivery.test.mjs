@@ -374,6 +374,27 @@ test('activity and a live tool keep an unconfirmed send from failing', async t =
   assert.equal(f.inbox.state(request.id, ticket), 'failed');
 });
 
+test('a restart measures a new silence period when recent agent activity could have been lost', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000 });
+  const f = setup(t, async (id, _text, { turnId }) => {
+    f.turns.set(turnId, 'queued');
+    f.inbox.claim(id, turnId);
+    f.inbox.sent(id, turnId);
+  });
+  f.inbox = new InputDelivery(f.sessions, { dir: f.dir, receiptMs: 30 });
+  await f.inbox.deliver(request);
+  t.mock.timers.tick(20);
+  f.inbox.activity(request.id);
+  f.inbox.stop();
+  const next = new InputDelivery(f.sessions, { dir: f.dir, receiptMs: 30 });
+  t.after(() => next.stop());
+  next.resume();
+  t.mock.timers.tick(10);
+  assert.equal(next.status(request.messageId).delivery.state, 'sent');
+  t.mock.timers.tick(20);
+  assert.equal(next.status(request.messageId).delivery.state, 'uncertain');
+});
+
 test('an ambiguous refusal expires across daemon restart and a later receipt can still win', async t => {
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000 });
   let ticket;

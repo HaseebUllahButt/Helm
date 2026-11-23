@@ -473,6 +473,13 @@ export class InputDelivery {
         this.#index(row);
         if (row.state === 'uncertain' && !row.failAt) {
           this.unknown(row.id, rowTicket(row), row.reason ?? 'The agent has not confirmed this message. Check again.');
+        } else if (handed.has(row.state)) {
+          // Activity seen by the old daemon may have been lost. Start a
+          // full silence period before its replacement can expire the send.
+          const deadline = row.state === 'uncertain' ? 'failAt' : 'due';
+          const fresh = Date.now() + this.receiptMs;
+          if ((row[deadline] ?? 0) < fresh) row = this.#save({ ...row, [deadline]: fresh });
+          else this.#arm(row);
         } else if (timed(row)) this.#arm(row);
         if (row.state === 'queued') void this.#apply(row).catch(error => this.log(`message recovery: ${error.message}`));
         if (handed.has(row.state) && row.id && (!row.terminal || this.#isTerminalClaude(row))) void this.#checkSaved(row);

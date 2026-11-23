@@ -318,6 +318,7 @@ export class ClaudeDriver extends Driver {
     child.stderr.setEncoding('utf8');
     let tail = '';
     child.stderr.on('data', (d) => {
+      this.heartbeat();
       tail = (tail + d).slice(-4000);
       if (process.env.HELM_DEBUG_DRIVER) process.stderr.write(d);
     });
@@ -417,6 +418,7 @@ export class ClaudeDriver extends Driver {
     });
     let buf = '';
     pipe.onData((chunk) => {
+      this.heartbeat();
       buf += chunk;
       let i;
       while ((i = buf.indexOf('\n')) >= 0) {
@@ -736,7 +738,6 @@ export class ClaudeDriver extends Driver {
   // ------------------------------------------------------------- the stream
 
   #onMessage(m) {
-    this.heartbeat();
     // A command Claude answers itself replies with a made-up assistant
     // message and no stream. It is not work the CLI started by itself.
     if (m.type === 'assistant' && !m.parent_tool_use_id && !m.error && m.message?.model === '<synthetic>' && !this.#inTurn) {

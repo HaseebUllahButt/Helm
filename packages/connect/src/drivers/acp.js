@@ -619,7 +619,9 @@ export class AcpDriver extends Driver {
     child.stdin.on('error', err => this.push('error', { message: `Could not send input to ${this.engine}: ${err.message}`, kind: 'input' }));
     child.stderr.setEncoding('utf8');
     let tail = '';
-    child.stderr.on('data', (d) => { tail = (tail + d).slice(-4000); if (process.env.HELM_DEBUG_DRIVER) process.stderr.write(d); });
+    child.stderr.on('data', (d) => {
+      this.heartbeat();
+      tail = (tail + d).slice(-4000); if (process.env.HELM_DEBUG_DRIVER) process.stderr.write(d); });
     let exitResult = null;
     let exitHandler = null;
     const finish = (result) => {
@@ -680,6 +682,7 @@ export class AcpDriver extends Driver {
     });
     const lines = new LineBuffer();
     pipe.onData((chunk) => {
+      this.heartbeat();
       lines.write(chunk);
       let line;
       while ((line = lines.read()) !== null) {
@@ -1120,7 +1123,6 @@ export class AcpDriver extends Driver {
   // ------------------------------------------------------------- the stream
 
   #onMessage(m) {
-    this.heartbeat();
     if (m.id !== undefined && m.method) return this.#onRequest(m);
     if (m.id !== undefined) {
       const resolve = this.#calls.get(m.id);

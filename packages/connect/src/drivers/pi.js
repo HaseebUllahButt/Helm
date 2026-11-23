@@ -249,6 +249,7 @@ class PiRpcDriver extends Driver {
     child.stderr.setEncoding('utf8');
     let tail = '';
     child.stderr.on('data', (d) => {
+      this.heartbeat();
       tail = (tail + d).slice(-4000);
       if (process.env.HELM_DEBUG_DRIVER) process.stderr.write(d);
     });
@@ -321,6 +322,7 @@ class PiRpcDriver extends Driver {
     });
     let buf = '';
     pipe.onData((chunk) => {
+      this.heartbeat();
       buf += chunk;
       let i;
       while ((i = buf.indexOf('\n')) >= 0) {
@@ -549,9 +551,12 @@ class PiRpcDriver extends Driver {
 
   /** An echo identifies the next prompt in Pi's queue when no steer can share it. */
   #onUserMessage() {
-    // An unnumbered echo can also be a steer. In that case wait for a
-    // cycle boundary instead of treating it as the next queued prompt.
-    if (this.#steers.length) return;
+    // A single queued steer with its own successful response takes the
+    // echo only when no ordinary prompt is waiting for an echo too.
+    if (this.#steers.length) {
+      if (this.#steers.length === 1 && !this.#replyPrompts.size && this.#steers[0].taken) this.#steerRead(this.#steers[0]);
+      return;
+    }
     const at = Math.max(0, this.#turnQueue.indexOf(this.#replyTurnId ?? this.#turnId));
     const reply = this.#turnQueue.slice(at).find(id => this.#replyPrompts.has(id));
     if (!reply) return;
@@ -747,7 +752,6 @@ class PiRpcDriver extends Driver {
   }
 
   #onMessage(m) {
-    this.heartbeat();
     // A command response, correlated by id.
     if (m.type === 'response') {
       const resolve = m.id !== undefined ? this.#calls.get(m.id) : null;
@@ -857,6 +861,9 @@ class PiRpcDriver extends Driver {
         this.#onAssistantSnapshot(m.message, true);
         return;
       case 'tool_execution_start': {
+        const reply = this.#replyTurnId ?? this.#turnId;
+        this.#replyPrompts.delete(reply);
+        this.#confirmFollowUp(reply);
         const kind = SUBAGENT_TOOLS.has(m.toolName) ? 'subagent' : 'tool';
         this.#toolArgs.delete(m.toolCallId);
         this.push('item.start', {

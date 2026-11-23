@@ -175,6 +175,7 @@ export class AgyDriver extends Driver {
     child.stderr.setEncoding('utf8');
     let tail = '';
     child.stderr.on('data', (d) => {
+      this.heartbeat();
       tail = (tail + d).slice(-4000);
       if (process.env.HELM_DEBUG_DRIVER) process.stderr.write(d);
     });
@@ -233,6 +234,7 @@ export class AgyDriver extends Driver {
     });
     let buf = '';
     pipe.onData((chunk) => {
+      this.heartbeat();
       buf += chunk;
       let i;
       while ((i = buf.indexOf('\n')) >= 0) {
@@ -456,7 +458,6 @@ export class AgyDriver extends Driver {
   // ------------------------------------------------------------- the stream
 
   #onEvent(m) {
-    this.heartbeat();
     const event = m.event ?? m.type;
     const payload = m[event] ?? m;
     switch (event) {

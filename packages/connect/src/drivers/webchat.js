@@ -94,7 +94,9 @@ export class WebchatDriver extends Driver {
   #localPipe(child) {
     let tail = '', result = null, onExit = null;
     child.stderr.setEncoding('utf8');
-    child.stderr.on('data', (d) => { tail = (tail + d).slice(-4000); });
+    child.stderr.on('data', (d) => {
+      this.heartbeat();
+      tail = (tail + d).slice(-4000); });
     const finish = (r) => { if (result) return; result = r; onExit?.(r); };
     child.on('exit', (code, signal) => finish({ code, signal, stderr: tail.trim().split('\n').pop() || null }));
     child.on('error', (err) => finish({ code: -1, signal: null, stderr: err.message }));
@@ -114,6 +116,7 @@ export class WebchatDriver extends Driver {
     this.#ready = new Promise((r) => { readyNow = r; });
     let buf = '';
     pipe.onData((chunk) => {
+      this.heartbeat();
       buf += chunk;
       let i;
       while ((i = buf.indexOf('\n')) >= 0) {
@@ -193,7 +196,6 @@ export class WebchatDriver extends Driver {
   }
 
   #onMessage(m) {
-    this.heartbeat();
     const turn = this.#turn;
     if (!turn || m.turnId !== turn.turnId) return;
     if (!turn.received && (m.type === 'sent' || m.type === 'answer' || m.type === 'progress' && m.text)) {

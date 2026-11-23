@@ -601,6 +601,8 @@ test('pi: a steered message goes in as a steer and reports its numbered receipt'
   const order = log.events.map((e) => e.type === 'item.done' && e.id === 't1' ? 'tool.done' : e.type);
   assert.ok(order.indexOf('tool.done') < order.indexOf('input.consumed'));
   const done = await log.until((e) => e.type === 'turn.done');
+  assert.ok(log.events.indexOf(read) < log.events.findIndex(event => event.type === 'item.start' && event.kind === 'text'),
+    'the single queued steer is confirmed by its echo before the reply');
   assert.equal(done.status, 'ok');
   assert.equal(log.of('turn.start').length, 1, 'a steer is not a turn of its own');
   assert.equal(log.of('input.failed').length, 0);
