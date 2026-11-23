@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, existsSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { webcrypto } from 'node:crypto';
@@ -14,7 +14,7 @@ import { webcrypto } from 'node:crypto';
 const base = mkdtempSync(join(tmpdir(), 'helm-screen-'));
 process.env.HELM_DIR = join(base, 'helm');
 const {
-  packageFamily, screenForwardId, SCREEN_URL, Screens,
+  packageFamily, findDisplay, screenForwardId, SCREEN_URL, Screens,
 } = await import('../packages/connect/src/screen.js');
 test.after(() => rmSync(base, { recursive: true, force: true }));
 
@@ -25,6 +25,27 @@ test('the package tool comes from os-release, its ID or ID_LIKE', () => {
   assert.equal(packageFamily('ID="fedora"\n'), 'dnf');
   assert.equal(packageFamily('ID=alpine\n'), 'apk');
   assert.equal(packageFamily('ID=nixos\n'), null);
+});
+
+test('the display comes from the user manager, which knows the desktop', async () => {
+  const runtime = join(base, 'run');
+  mkdirSync(runtime, { recursive: true });
+  writeFileSync(join(runtime, 'wayland-1'), '');
+  const niri = await findDisplay({ platform: 'linux', env: {}, session: { WAYLAND_DISPLAY: 'wayland-1', XDG_RUNTIME_DIR: runtime, XDG_CURRENT_DESKTOP: 'niri', DISPLAY: ':0' } });
+  assert.deepEqual(niri.env, { WAYLAND_DISPLAY: 'wayland-1', XDG_RUNTIME_DIR: runtime });
+  assert.equal(niri.backend, 'wayland');
+  // A stale WAYLAND_DISPLAY with no socket: the X display is the one there.
+  const x = await findDisplay({ platform: 'linux', env: { XAUTHORITY: '/tmp/a' }, session: { WAYLAND_DISPLAY: 'wayland-9', XDG_RUNTIME_DIR: runtime, DISPLAY: ':1' } });
+  assert.equal(x.backend, 'x11');
+  assert.deepEqual(x.env, { DISPLAY: ':1', XDG_RUNTIME_DIR: runtime, XAUTHORITY: '/tmp/a' });
+  const gnome = await findDisplay({ platform: 'linux', env: {}, session: { WAYLAND_DISPLAY: 'wayland-1', XDG_RUNTIME_DIR: runtime, XDG_CURRENT_DESKTOP: 'ubuntu:GNOME' } });
+  assert.match(gnome.error, /does not let Helm see the screen/);
+  const none = await findDisplay({ platform: 'linux', env: {}, session: {} });
+  assert.match(none.error, /No desktop is open/);
+  assert.equal(none.reason, 'no-desktop');
+  assert.equal(gnome.reason, 'desktop-kind');
+  assert.equal((await findDisplay({ platform: 'darwin' })).reason, 'platform');
+  assert.match((await findDisplay({ platform: 'win32' })).error, /Linux machines only for now.*Windows/);
 });
 
 test('the app and the machine name the same forward', async () => {
