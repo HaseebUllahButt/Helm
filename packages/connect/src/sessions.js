@@ -1410,7 +1410,7 @@ export class Sessions extends EventEmitter {
     };
     const auth = await checkAuth([wanted], { retrySignedOut: true });
     const signedOut = auth.get(wanted.id) === 'unauthenticated';
-    const unchecked = auth.get(wanted.id) === 'checking';
+    const unchecked = ['checking', 'unknown'].includes(auth.get(wanted.id));
     const limited = isOut(windows(wanted));
     let profile = wanted, notice;
     const candidatesForTool = async () => {

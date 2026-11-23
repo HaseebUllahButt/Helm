@@ -728,7 +728,7 @@ test('the picker blocks all aliases of a hidden account from automatic fallback'
   await assert.rejects(sessions.start({ cwd: project, profileId: work.id }), { code: 'account_limit' });
 });
 
-test('a slow sign-in check releases a chat and a helper to a ready visible account', { timeout: 5_000 }, async t => {
+for (const cold of [true, false]) test(`a ${cold ? 'cold' : 'slow'} sign-in check releases a chat and a helper to a ready visible account`, { timeout: 5_000 }, async t => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const path = join(process.env.HELM_DIR, 'profiles.json');
   const before = readFileSync(path, 'utf8');
@@ -740,7 +740,7 @@ test('a slow sign-in check releases a chat and a helper to a ready visible accou
   t.after(() => writeFileSync(path, before));
   const sessions = new Sessions(new StubRuntime(), {
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }), launchAuthWaitMs: 5,
-    launchAuth: async ([profile]) => profile.id === slow.id ? new Promise(() => {})
+    launchAuth: async ([profile]) => profile.id === slow.id ? cold ? new Map([[profile.id, 'unknown']]) : new Promise(() => {})
       : new Map([[profile.id, profile.id === ready.id ? 'authenticated' : 'unknown']]),
   });
   t.after(() => sessions.stop());
