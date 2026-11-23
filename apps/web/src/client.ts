@@ -1721,37 +1721,38 @@ export class Client {
     return this.pendingActions().some(mine) || this.failedActions().some(mine);
   }
   /** A missing record can still arrive. Send the saved request with its original number. */
-  retryFailedAction(actionId: string) {
+  async retryFailedAction(actionId: string) {
     const action = this.failedActions().find(item => item.actionId === actionId);
-    if (!action || action.method !== 'session.deliver' || action.failure.safeToRetry === false) {
-      return Promise.reject(new Error('Helm cannot safely send this message again.'));
-    }
-    if (action.failure.noWrite !== true) {
-      const { failure: _failure, started: _started, ...retry } = action;
-      this.saveAction(retry);
-      this.failedDeliveryActions.delete(actionId);
-      return this.deliverAction(retry);
-    }
-    const { messageId: _old, ...params } = action.params;
-    const next = newMessageId();
-    // Save the new send before clearing the failure, so the words are never only in memory.
-    const frozen = JSON.parse(JSON.stringify({ ...params, messageId: next }));
-    const fresh = { env: action.env, method: 'session.deliver', actionId: next, params: frozen, savedAt: Date.now() };
-    this.saveAction(fresh);
-    this.dismissFailedAction(actionId);
-    return this.deliverAction(fresh);
+    if (!action || action.method !== 'session.deliver') throw new Error('Helm cannot find this message.');
+    const status = await this.checkInput(action.env, action.params.id, actionId);
+    if (status.delivery?.messageId === actionId) this.storeDelivery(action, status.delivery);
+    const retry = this.canRetryInput(status, actionId);
+    const missing = status.state === 'missing' && status.chatScoped === true && action.failure.safeToRetry !== false
+      && !['sent', 'uncertain', 'accepted', 'done'].includes(action.delivery?.state);
+    if (!retry && !missing) throw new Error(this.retryInputProblem(status));
+    const { failure: _failure, started: _started, ...held } = action;
+    const { retry: _oldRetry, ...original } = held.params;
+    const next = { ...held, params: { ...original, ...(retry ? { retry: true } : {}) } };
+    this.saveAction(next);
+    this.failedDeliveryActions.delete(actionId);
+    return this.deliverAction(next);
   }
 
   async retryHistoryInput(env: string, params: any, messageId: string) {
-    const status = await this.call<any>(env, 'session.action-status', { actionId: messageId, kind: 'input', check: true });
-    if (status.delivery?.messageId === messageId) {
-      if (status.delivery.accepted) throw new Error('The agent already read this message. Check its work before sending a new message.');
-      if (status.delivery.state === 'failed' && status.delivery.noWrite === true) {
-        return this.input(env, params);
-      }
-    }
-    if (status.state === 'missing') return this.input(env, params, 120_000, messageId);
-    throw new Error('The agent may have received this message. Check its work before sending again.');
+    const status = await this.checkInput(env, params.id, messageId);
+    if (this.canRetryInput(status, messageId)) return this.input(env, { ...params, retry: true }, 120_000, messageId);
+    throw new Error(this.retryInputProblem(status));
+  }
+  private checkInput(env: string, id: string, actionId: string) {
+    return this.call<any>(env, 'session.action-status', { id, actionId, kind: 'input', check: true });
+  }
+  private canRetryInput(status: any, actionId: string) {
+    return status.delivery?.messageId === actionId && status.delivery.state === 'failed'
+      && status.delivery.noWrite === true && !status.delivery.accepted;
+  }
+  private retryInputProblem(status: any) {
+    return status.delivery?.accepted ? 'The agent already read this message. Check its work before sending a new message.'
+      : 'The agent may have received this message. Check its work before sending again.';
   }
   nativeMessageActions(env: string, id: string, agentId: string): any[] {
     const actions = new Map(this.savedActions().filter(item => item.method === 'session.native-message-deliver'
@@ -1841,6 +1842,7 @@ export class Client {
         const wait = Math.max(1, Math.min(10_000, deadline - Date.now()));
         const status = firstAttempt ? { state: 'missing' } : await this.call<any>(env, 'session.action-status',
           { actionId, kind: method === 'session.deliver' ? 'input' : method === 'session.native-message-deliver' ? 'native' : 'answer',
+            ...(method === 'session.deliver' ? { id: params.id } : {}),
             ...(manualCheck && (method === 'session.deliver' || native) ? { check: true } : {}) }, wait);
         if (signal.aborted) return;
         firstAttempt = false;

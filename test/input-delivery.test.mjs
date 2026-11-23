@@ -60,6 +60,45 @@ test('a real receipt wins over an error that arrives after the agent accepted th
   assert.equal(f.inbox.status(request.messageId).result.ok, true);
 });
 
+test('a phone can read a desktop receipt and cannot resend a prompt that already ran', async t => {
+  let writes = 0;
+  const f = setup(t, async (id, _text, { turnId }) => {
+    writes++;
+    f.turns.set(turnId, 'failed');
+    f.inbox.claim(id, turnId);
+    f.inbox.sent(id, turnId);
+    f.inbox.accept(id, turnId);
+    f.inbox.fail(id, turnId, 'Tool failed after starting.', false);
+  });
+  await f.inbox.deliver(request, 'desktop');
+  f.inbox.stop();
+  const next = new InputDelivery(f.sessions, { dir: f.dir });
+  t.after(() => next.stop());
+  next.resume();
+  assert.equal((await next.check(request.messageId, 'phone', request.id)).delivery?.accepted, true);
+  assert.equal(next.status(request.messageId, 'phone', 'other-chat').state, 'missing');
+  await Promise.all([next.deliver({ ...request, retry: true }, 'phone'), next.deliver(request, 'second-tab')]);
+  assert.equal(writes, 1);
+});
+
+test('two devices retry one unwritten draft with the original message number', async t => {
+  const attempts = [];
+  const f = setup(t, async (id, text, { turnId, messageId }) => {
+    attempts.push({ turnId, messageId, text });
+    if (attempts.length === 1) {
+      f.turns.set(turnId, 'failed');
+      f.inbox.claim(id, turnId);
+      throw Object.assign(new Error('Folder unavailable.'), { deliveryNotSent: true });
+    }
+  });
+  await assert.rejects(f.inbox.deliver(request, 'desktop'), /Folder unavailable/);
+  const draft = { ...request, retry: true };
+  const results = await Promise.all([f.inbox.deliver(draft, 'desktop'), f.inbox.deliver(draft, 'phone')]);
+  assert.deepEqual(attempts.map(item => item.messageId), [request.messageId, request.messageId]);
+  assert.notEqual(attempts[0].turnId, attempts[1].turnId, 'the old failed turn cannot close the new attempt');
+  assert.ok(results.every(result => result.delivery.accepted));
+});
+
 test('an exact agent receipt can correct a failed send, only if it reached the write boundary', async t => {
   const tickets = new Map();
   const f = setup(t, async (id, data, { turnId }) => {

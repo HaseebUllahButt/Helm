@@ -2611,7 +2611,7 @@ export class Daemon {
         await this.sessionRecovery;
         if (p.kind === 'input') {
           this.inputDelivery ??= new InputDelivery(this.sessions);
-          return p.check === true ? this.inputDelivery.check(p.actionId, caller) : this.inputDelivery.status(p.actionId, caller);
+          return p.check === true ? this.inputDelivery.check(p.actionId, caller, p.id) : this.inputDelivery.status(p.actionId, caller, p.id);
         }
         if (p.kind === 'native') {
           this.nativeMessageDelivery ??= new NativeMessageDelivery(this.sessions);

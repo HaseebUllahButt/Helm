@@ -731,6 +731,10 @@ test('Retry keeps the original number when no receipt proves the message did not
   const sent = h.sockets[0].frames.filter(frame => frame.method === 'session.deliver').length;
   const retry = h.client.retryFailedAction(actionId);
   await h.advance(10);
+  const lookup = h.sockets[0].frames.findLast(frame => frame.method === 'session.action-status');
+  assert.equal(lookup.params.id, 'chat');
+  h.sockets[0].message({ t: 'rpcResult', id: lookup.id, ok: true, result: { state: 'missing', chatScoped: true } });
+  await h.advance(10);
   assert.equal(h.client.failedActions().length, 0);
   assert.equal(h.client.pendingActions().length, 1, 'the new send is saved before it goes');
   const frames = h.sockets[0].frames.filter(frame => frame.method === 'session.deliver');
@@ -753,6 +757,7 @@ test('a transcript resend checks the old number before it can start another repl
   await h.advance(1);
   const frame = h.sockets[0].frames.find(f => f.method === 'session.action-status');
   assert.equal(frame.params.actionId, messageId);
+  assert.equal(frame.params.id, 'chat');
   assert.equal(frame.params.check, true);
   h.sockets[0].message({ t: 'rpcResult', id: frame.id, ok: true, result: {
     state: 'done', delivery: { messageId, state: 'failed', accepted: true, safeToRetry: false },
@@ -761,18 +766,25 @@ test('a transcript resend checks the old number before it can start another repl
   assert.equal(h.sockets[0].frames.filter(f => f.method === 'session.deliver').length, 0);
 });
 
-test('an older failure flag alone cannot give a retry a new message number', async t => {
+test('the server can clear an unwritten failure without giving it a new message number', async t => {
   const h = harness(); h.start(); await h.advance(200);
   t.after(() => h.client.close());
   const actionId = 'e'.repeat(32);
   h.client.saveAction({ env: 'pc', method: 'session.deliver', actionId,
     params: { id: 'chat', data: 'The same request', messageId: actionId },
-    failure: { code: 'delivery_failed', message: 'Old refusal', safeToRetry: true } });
+    failure: { code: 'delivery_failed', message: 'Old refusal', noWrite: true, safeToRetry: true } });
   const retry = h.client.retryFailedAction(actionId);
   await h.advance(2);
   const socket = h.sockets[0];
+  const check = socket.frames.find(f => f.method === 'session.action-status');
+  assert.equal(socket.frames.some(f => f.method === 'session.deliver'), false);
+  socket.message({ t: 'rpcResult', id: check.id, ok: true, result: {
+    state: 'done', delivery: { messageId: actionId, state: 'failed', noWrite: true, accepted: false },
+  } });
+  await h.advance(2);
   const sent = socket.frames.find(f => f.method === 'session.deliver');
   assert.equal(sent.params.messageId, actionId);
+  assert.equal(sent.params.retry, true);
   socket.message({ t: 'rpcResult', id: sent.id, ok: true, result: {
     delivery: { messageId: actionId, state: 'done', accepted: true },
   } });
@@ -820,12 +832,15 @@ test('Send after a missing check reuses the number of a delayed request', async 
   const socket = h.sockets[0];
   const read = socket.frames.find(frame => frame.method === 'session.action-status');
   assert.equal(read.params.check, true);
-  socket.message({ t: 'rpcResult', id: read.id, ok: true, result: await ledger.check(id) });
+  socket.message({ t: 'rpcResult', id: read.id, ok: true, result: await ledger.check(id, 'local', original.id) });
   await h.advance(20);
   assert.equal(socket.frames.some(frame => frame.method === 'session.deliver'), false);
   await checking;
   assert.equal(h.client.failedActions()[0].failure.code, 'delivery_not_found');
   const send = h.client.retryFailedAction(id);
+  await h.advance(20);
+  const again = socket.frames.findLast(frame => frame.method === 'session.action-status');
+  socket.message({ t: 'rpcResult', id: again.id, ok: true, result: await ledger.check(id, 'local', original.id) });
   await h.advance(20);
   const write = socket.frames.find(frame => frame.method === 'session.deliver');
   assert.equal(write.params.data, 'Keep these words');

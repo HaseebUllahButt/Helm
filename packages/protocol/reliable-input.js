@@ -32,7 +32,7 @@ export async function reliableInput(rpc, params, { messageId = newMessageId(), t
     const budget = () => Math.max(1, Math.min(10_000, deadline - Date.now()));
     if (checking) {
       let receipt;
-      try { receipt = await rpc('session.action-status', { kind: 'input', actionId: messageId }, budget()); }
+      try { receipt = await rpc('session.action-status', { kind: 'input', actionId: messageId, id: params.id }, budget()); }
       catch { /* Older daemons can still check the same delivery number. */ }
       if (receipt?.state === 'done') {
         if (receipt.error) throw Object.assign(new Error(receipt.error.message), { code: receipt.error.code });
