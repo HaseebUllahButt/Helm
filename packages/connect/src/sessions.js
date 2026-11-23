@@ -1669,15 +1669,18 @@ export class Sessions extends EventEmitter {
 
   /** Point a chat at another folder; `all` moves the other chats of its folder too. */
   async changeFolder(id, folder, options) {
-    const chat = this.get(id);
-    const heldForFolder = waitingForFolder(chat);
     const result = await this.#folders.change(id, folder, options);
-    if (heldForFolder && this.#deliveryState.hasQueue(id)) {
+    const waiting = result.moved.map(chatId => this.get(chatId)).filter(waitingForFolder);
+    for (const chat of waiting) {
       delete chat.recovery;
       chat.queuePaused = false;
+    }
+    if (waiting.length) {
       this.#save();
-      this.emit('session', chat);
-      this.#delivery.pump(chat);
+      for (const chat of waiting) {
+        this.emit('session', chat);
+        this.#delivery.pump(chat);
+      }
     }
     return { ...result, session: wire(result.session) };
   }

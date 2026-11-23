@@ -204,27 +204,36 @@ test('folder deleted: the send waits for a real folder and the chat keeps its hi
   await next.stop();
 });
 
-test('picking a folder releases the original numbered message once', async t => {
+test('picking a shared folder releases every waiting numbered message once', async t => {
   const h = helm();
   const sessions = h.make();
   t.after(() => sessions.stop());
   const gone = work(), chosen = work();
   const chat = await ranChat(h, sessions, gone);
+  const other = await ranChat(h, sessions, gone);
   const original = h.of(chat.id);
+  const otherOriginal = h.of(other.id);
   original.emit('event', { type: 'status', status: 'working' });
+  otherOriginal.emit('event', { type: 'status', status: 'working' });
   const delivery = new InputDelivery(sessions, { dir: join(root, 'folder-delivery') });
   t.after(() => delivery.stop());
   const messageId = '8'.repeat(32);
+  const otherId = '9'.repeat(32);
   await delivery.deliver({ id: chat.id, data: 'wait for the folder', delivery: 'queue', messageId });
+  await delivery.deliver({ id: other.id, data: 'wait here too', delivery: 'queue', messageId: otherId });
   rmSync(gone, { recursive: true });
   original.emit('event', { type: 'status', status: 'idle' });
-  await until(() => sessions.get(chat.id).queuePaused);
+  otherOriginal.emit('event', { type: 'status', status: 'idle' });
+  await until(() => [chat, other].every(item => sessions.get(item.id).queuePaused));
   assert.equal(delivery.status(messageId).delivery.state, 'queued');
   assert.deepEqual(original.sent, ['first']);
   await sessions.changeFolder(chat.id, chosen);
+  assert.equal(sessions.get(other.id).queuePaused, false);
   await until(() => h.of(chat.id).cwd === chosen && h.of(chat.id).sent?.length);
+  await until(() => h.of(other.id).cwd === chosen && h.of(other.id).sent?.length);
   assert.equal(h.of(chat.id).cwd, chosen);
   assert.deepEqual(h.of(chat.id).sent, ['wait for the folder']);
+  assert.deepEqual(h.of(other.id).sent, ['wait here too']);
   assert.equal(delivery.status(messageId).delivery.accepted, false);
 });
 
