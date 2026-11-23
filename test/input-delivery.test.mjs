@@ -387,6 +387,24 @@ test('a terminal write with no possible receipt ends with an unconfirmed failure
   assert.equal(delivery.noWrite, undefined);
 });
 
+test('a live terminal Claude reply leaves input uncertain until an exact receipt or exit', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000 });
+  const f = setup(t, () => ({}));
+  Object.assign(f.session, { engine: 'claude', nativeChat: true, nativeCli: true, status: 'working' });
+  f.sessions.input = async () => ({ ok: true });
+  const inbox = new InputDelivery(f.sessions, { dir: f.dir, receiptMs: 30 });
+  t.after(() => inbox.stop());
+  await inbox.deliver(request);
+  f.session.status = 'idle';
+  t.mock.timers.tick(30);
+  t.mock.timers.tick(30);
+  const { delivery } = await inbox.check(request.messageId);
+  assert.equal(delivery.state, 'uncertain');
+  assert.equal(delivery.accepted, false);
+  inbox.processExited(request.id, 'Claude closed this terminal.');
+  assert.equal(inbox.status(request.messageId).delivery.reason, 'Claude closed this terminal.');
+});
+
 test('an application rejection is not retried merely because its text mentions a socket', async () => {
   await assert.rejects(reliableInput(async () => {
     throw Object.assign(new Error('provider socket refused the message'), { code: 'delivery_failed' });

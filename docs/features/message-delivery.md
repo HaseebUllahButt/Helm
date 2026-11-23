@@ -19,8 +19,9 @@ release claims that never wrote. After 60 seconds without a receipt, show
 **Check again**. A check keeps the same number and makes no new write. If
 the agent still has not confirmed the send after another 60 seconds, show
 why the send failed. A later receipt for the same number still counts. A
-dead agent fails its open sends. A terminal write uses the same claim, and
-its success flag leaves the send unconfirmed.
+dead agent fails its open sends. A terminal write uses the same claim. A
+live Claude terminal can answer without a numbered receipt. Helm keeps its
+send unconfirmed until the terminal closes or Helm can confirm the number.
 Send now gives Codex the message once. It can wait for the current step to
 finish before Codex reads it.
 

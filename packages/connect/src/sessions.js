@@ -248,6 +248,7 @@ export class Sessions extends EventEmitter {
     this.nativeTerminals.on('exit', ({ id, code }) => {
       const s = this.#index.get(id);
       if (!s?.nativeCli) return;
+      this.inputDelivery?.processExited(id, 'The agent closed this terminal.');
       for (const [requestId, ask] of this.#natives.hookAsks) if (ask.id === id) {
         ask.reply(null);
         this.#natives.closeHookAsk(requestId);
