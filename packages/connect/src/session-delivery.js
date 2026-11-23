@@ -738,19 +738,12 @@ export class SessionDelivery {
     return undefined;
   }
 
-  confirmUnconfirmed(s, turnId, echoed = false, error = null) {
+  releaseUnconfirmed(s, turnId) {
     const pending = this.#unconfirmed.get(s.id) ?? [];
     const left = pending.filter(item => item.turnId !== turnId);
-    if (left.length === pending.length) return;
+    if (left.length === pending.length) return false;
     if (left.length) this.#unconfirmed.set(s.id, left);
     else this.#unconfirmed.delete(s.id);
-    const event = this.#sessions.events.append(s.id, error
-      ? { type: 'turn.done', turnId, status: 'error', error: String(error) }
-      : echoed ? { type: 'turn.done', turnId, status: 'ok' } : { type: 'turn.accept', turnId });
-    s.lastSeq = event.seq;
-    this.#sessions.emit('event', { id: s.id, event });
-    if (error) this.#sessions.inputDelivery?.fail(s.id, turnId, error, true);
-    else this.recordReceipt(s, turnId, undefined, { complete: !echoed });
     if (!left.length && s.recovery?.deliveryPending) {
       delete s.recovery;
       s.queuePaused = false;
@@ -762,6 +755,24 @@ export class SessionDelivery {
         if (s.status === 'working') void this.handOver(s);
       });
     }
+    return true;
+  }
+
+  finishUnconfirmed(s, turnId) {
+    this.#sessions.inputDelivery?.unknown(s.id, turnId, 'The agent has not confirmed this message. Check again.');
+    this.releaseUnconfirmed(s, turnId);
+    this.confirmed(s, turnId);
+  }
+
+  confirmUnconfirmed(s, turnId, echoed = false, error = null) {
+    if (!this.releaseUnconfirmed(s, turnId)) return;
+    const event = this.#sessions.events.append(s.id, error
+      ? { type: 'turn.done', turnId, status: 'error', error: String(error) }
+      : echoed ? { type: 'turn.done', turnId, status: 'ok' } : { type: 'turn.accept', turnId });
+    s.lastSeq = event.seq;
+    this.#sessions.emit('event', { id: s.id, event });
+    if (error) this.#sessions.inputDelivery?.fail(s.id, turnId, error, false);
+    else this.recordReceipt(s, turnId, undefined, { complete: !echoed });
   }
 
   /**

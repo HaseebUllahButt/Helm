@@ -391,6 +391,7 @@ class PiRpcDriver extends Driver {
     // Not running, nothing asked, yet a turn is open: it ended while no
     // daemon was listening and its end was lost on the way.
     this.#working = false;
+    for (const { inputId } of this.#recoveredPrompts.values()) this.push('input.unconfirmed', { inputId });
     if (this.#turnQueue.length) this.#settleTurns(this.#turnQueue.length, 'ok');
     else this.push('status', { status: 'idle' });
   }
@@ -1109,8 +1110,14 @@ class PiRpcDriver extends Driver {
       const error = failures?.get(turnId);
       if (error) this.push('error', { kind: 'provider-reply', turnId, message: error });
       const last = i === done.length - 1;
+      // A surviving old host can lose its numbered response when the
+      // output buffer rolls over. An ended reply frees the queue. Only
+      // the numbered result can settle the earlier message as read.
+      const unknown = [...this.#recoveredPrompts.values()].find(prompt => prompt.turnId === turnId);
+      if (unknown) this.push('input.unconfirmed', { inputId: unknown.inputId });
       this.push('turn.done', {
         turnId, status: error ? 'error' : status,
+        ...(unknown ? { receiptUnknown: true } : {}),
         ...(error ? { error, errorKind: 'provider-reply' } : {}),
         usage: last && u ? { input: u.input, output: u.output, cacheRead: u.cacheRead } : undefined,
         costUsd: last ? u?.cost?.total ?? undefined : undefined,

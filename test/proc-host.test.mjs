@@ -117,7 +117,7 @@ test('a proc survives the daemon that started it, backlog intact', async (t) => 
   await until(() => !second.hasProc('p1'), 4000);
 });
 
-test('a surviving Pi receipt releases the queue even after its output buffer rolls over', async t => {
+for (const oldHost of [false, true]) test(`a surviving Pi queue moves after the ${oldHost ? 'old' : 'new'} host's output buffer rolls over`, async t => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
   const project = mkdtempSync(join(dir, 'pi-'));
@@ -162,10 +162,22 @@ test('a surviving Pi receipt releases the queue even after its output buffer rol
     t.after(async () => { inbox.stop(); await sessions.stop(); });
     return { sessions, inbox };
   };
-  const host1 = procHost();
+  const makeHost = () => {
+    const host = procHost();
+    if (oldHost) {
+      const procPipe = host.procPipe.bind(host);
+      host.procPipe = id => {
+        const pipe = procPipe(id);
+        if (pipe) delete pipe.receipt;
+        return pipe;
+      };
+    }
+    return host;
+  };
+  const host1 = makeHost();
   const first = make(host1);
   const chat = await first.sessions.start({ cwd: project, profileId: 'pi-test' });
-  const id = '1'.repeat(32), nextId = '2'.repeat(32);
+  const id = (oldHost ? '3' : '1').repeat(32), nextId = (oldHost ? '4' : '2').repeat(32);
   const sending = first.inbox.deliver({ id: chat.id, data: 'First request', messageId: id });
   void sending.catch(() => {});
   await until(() => existsSync(firstSeen));
@@ -175,12 +187,13 @@ test('a surviving Pi receipt releases the queue even after its output buffer rol
   await first.sessions.stop();
   writeFileSync(release, '');
   await until(() => existsSync(finished));
-  const host2 = procHost();
+  const host2 = makeHost();
   assert.equal(await host2.ensure(), true);
   const second = make(host2);
   await second.sessions.resume();
   second.inbox.resume();
-  assert.equal(second.inbox.status(id).delivery.accepted, true);
+  assert.equal(second.inbox.status(id).delivery.accepted, !oldHost);
+  if (oldHost) assert.equal(second.inbox.status(id).delivery.state, 'uncertain');
   await until(() => second.inbox.status(nextId).delivery.accepted);
   assert.equal(readFileSync(prompts, 'utf8'), 'First request\nNext request\n');
   await second.sessions.kill(chat.id);
