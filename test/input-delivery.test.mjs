@@ -96,6 +96,8 @@ test('two devices retry one unwritten draft with the original message number', a
   const results = await Promise.all([f.inbox.deliver(draft, 'desktop'), f.inbox.deliver(draft, 'phone')]);
   assert.deepEqual(attempts.map(item => item.messageId), [request.messageId, request.messageId]);
   assert.notEqual(attempts[0].turnId, attempts[1].turnId, 'the old failed turn cannot close the new attempt');
+  assert.equal(f.inbox.claim(request.id, attempts[0].turnId), false);
+  assert.equal(f.inbox.sent(request.id, attempts[0].turnId), false);
   assert.ok(results.every(result => result.delivery.accepted));
 });
 

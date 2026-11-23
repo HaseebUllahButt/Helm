@@ -145,7 +145,7 @@ export class InputDelivery {
 
   claim(id, ticket) {
     const row = this.#byTicket(id, ticket);
-    if (!row) return true;
+    if (!row) return !keyOfTicket(ticket);
     if (this.#stopped || row.state !== 'queued' && !(row.state === 'claimed' && row.boot !== this.#lease)) return false;
     this.#save({ ...row, state: 'claimed', boot: this.#lease, lease: randomUUID(), due: Date.now() + this.claimMs });
     return true;
@@ -155,7 +155,7 @@ export class InputDelivery {
 
   sent(id, ticket, providerConversationId, lease) {
     const row = this.#byTicket(id, ticket);
-    if (!row) return true;
+    if (!row) return !keyOfTicket(ticket);
     if (this.#stopped || row.state !== 'claimed' || row.boot !== this.#lease || lease && row.lease !== lease) return false;
     this.#save({ ...row, state: 'sent', writeStarted: true, clientId: driverMessageId(ticket), providerConversationId, due: Date.now() + this.receiptMs });
     return true;
