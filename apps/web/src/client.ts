@@ -1725,7 +1725,6 @@ export class Client {
     const action = this.failedActions().find(item => item.actionId === actionId);
     if (!action || action.method !== 'session.deliver') throw new Error('Helm cannot find this message.');
     const status = await this.checkInput(action.env, action.params.id, actionId);
-    if (status.delivery?.messageId === actionId) this.storeDelivery(action, status.delivery);
     const retry = this.canRetryInput(status, actionId);
     const missing = status.state === 'missing' && status.chatScoped === true && action.failure.safeToRetry !== false
       && !['sent', 'uncertain', 'accepted', 'done'].includes(action.delivery?.state);
@@ -1752,8 +1751,10 @@ export class Client {
     if (status.state === 'missing' && status.chatScoped === true) return this.input(env, params, 120_000, messageId);
     throw new Error(this.retryInputProblem(status));
   }
-  private checkInput(env: string, id: string, actionId: string) {
-    return this.call<any>(env, 'session.action-status', { id, actionId, kind: 'input', check: true });
+  private async checkInput(env: string, id: string, actionId: string) {
+    const status = await this.call<any>(env, 'session.action-status', { id, actionId, kind: 'input', check: true });
+    if (status.delivery?.messageId === actionId) this.receiveDelivery(env, id, status.delivery);
+    return status;
   }
   private canRetryInput(status: any, actionId: string) {
     return status.delivery?.messageId === actionId && status.delivery.state === 'failed'

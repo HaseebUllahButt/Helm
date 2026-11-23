@@ -766,6 +766,29 @@ test('a transcript resend checks the old number before it can start another repl
   assert.equal(h.sockets[0].frames.filter(f => f.method === 'session.deliver').length, 0);
 });
 
+test('a transcript retry uses the server failure even when this tab missed it', async t => {
+  const h = harness(); h.start(); await h.advance(200);
+  t.after(() => h.client.close());
+  const messageId = 'a'.repeat(32);
+  const params = { id: 'chat', data: 'Unwritten draft' };
+  h.client.saveAction({ env: 'pc', method: 'session.deliver', actionId: messageId,
+    params: { ...params, messageId }, started: true });
+  const sending = h.client.retryHistoryInput('pc', params, messageId);
+  const result = sending.catch(error => error);
+  await h.advance(1);
+  const socket = h.sockets[0];
+  const check = socket.frames.find(f => f.method === 'session.action-status');
+  socket.message({ t: 'rpcResult', id: check.id, ok: true, result: { state: 'done',
+    delivery: { messageId, state: 'failed', noWrite: true, revision: 3 } } });
+  await h.advance(1);
+  const write = socket.frames.find(f => f.method === 'session.deliver');
+  assert.equal(write?.params.messageId, messageId);
+  socket.message({ t: 'rpcResult', id: write.id, ok: true, result: {
+    delivery: { messageId, state: 'accepted', accepted: true, revision: 7 },
+  } });
+  assert.equal((await result).delivery.accepted, true);
+});
+
 test('the server can clear an unwritten failure without giving it a new message number', async t => {
   const h = harness(); h.start(); await h.advance(200);
   t.after(() => h.client.close());
