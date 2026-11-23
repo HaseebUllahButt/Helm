@@ -45,9 +45,25 @@ test('real CLI sends, account fallback and reconnect share numbered receipts acr
   const command = join(root, 'devin');
   const quote = value => "'" + value.replaceAll("'", "'\\''") + "'";
   writeFileSync(command, `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(agent)} "$@"\n`, { mode: 0o700 });
+  const claude = join(root, 'claude');
+  const claudeAgent = join(root, 'claude-agent.mjs');
+  writeFileSync(claudeAgent, `import { appendFileSync } from 'node:fs';
+    import { createInterface } from 'node:readline';
+    const session_id = process.argv[process.argv.indexOf('--session-id') + 1] ?? 'test-claude';
+    const emit = value => console.log(JSON.stringify({ session_id, ...value }));
+    emit({type:'system',subtype:'init'});
+    for await (const line of createInterface({ input: process.stdin })) {
+      const input = JSON.parse(line);
+      if (input.type !== 'user') continue;
+      appendFileSync(${JSON.stringify(join(root, 'prompts'))}, JSON.stringify({pid:process.pid,prompt:input.message.content})+'\\n');
+      emit({ ...input, isReplay:true });
+      emit({ type:'result', subtype:'success', is_error:false, result:'Done.' });
+    }`);
+  writeFileSync(claude, `#!/bin/sh\ncase "$1" in\nauth) if [ "$FAKE_SIGNED_IN" = yes ]; then echo '{"loggedIn":true}'; else echo 'No answer'; fi; exit;;\n--version) echo '2.1.302 (Claude Code)'; exit;;\nesac\nexec ${quote(process.execPath)} ${quote(claudeAgent)} "$@"\n`, { mode: 0o700 });
   writeFileSync(join(root, 'profiles.json'), JSON.stringify({ version: 1, profiles: [
     { id: 'test', engine: 'devin', cmd: command, args: [], env: { FAKE_TURN_MS: '2000' }, source: 'alias' },
-    { id: 'slow', engine: 'devin', cmd: command, args: [], env: { DEVIN_HOME: join(root, 'other-devin') }, source: 'alias' },
+    { id: 'slow', engine: 'claude', cmd: claude, args: [], env: { CLAUDE_CONFIG_DIR: join(root, 'slow-claude') }, source: 'alias' },
+    { id: 'ready', engine: 'claude', cmd: claude, args: [], env: { CLAUDE_CONFIG_DIR: join(root, 'ready-claude'), FAKE_SIGNED_IN: 'yes' }, source: 'alias' },
   ] }));
   const children = [];
   const boot = async () => {
@@ -81,7 +97,7 @@ test('real CLI sends, account fallback and reconnect share numbered receipts acr
   let daemon = await boot();
   let ready = notice(daemon, value => value.helper); daemon.send('setup');
   const { helper, parent, account, launchNotice } = await ready;
-  assert.equal(account, 'test');
+  assert.equal(account, 'ready');
   assert.match(launchNotice, /did not confirm sign-in in time/);
   const rpc = (method, params, timeout = 300) => hubRpc(net, net.self, method, params, { timeout: Math.min(timeout, 300), budget: Math.min(timeout, 300) });
   await hubRpc(net, net.self, 'session.input', { id: helper, data: 'original task' }, { timeout: 5000, budget: 5000 });

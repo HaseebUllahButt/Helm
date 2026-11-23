@@ -15,8 +15,7 @@ class Runtime extends EventEmitter {
   watch() {}
 }
 const net = requireNetwork();
-const sessions = new Sessions(new Runtime(), { nativeDiscovery: false, log: text => process.stderr.write(text + '\n'),
-  launchAuth: async profiles => new Map(profiles.map(p => [p.id, p.id === 'slow' ? 'checking' : 'authenticated'])) });
+const sessions = new Sessions(new Runtime(), { nativeDiscovery: false, log: text => process.stderr.write(text + '\n') });
 const inputDelivery = new InputDelivery(sessions);
 await sessions.adoptTerminals();
 await sessions.resume();
