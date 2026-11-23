@@ -159,6 +159,38 @@ test('two clients and a restart share one terminal write without an acceptance r
   assert.ok([...results, result].every(r => r.delivery.state === 'sent' && !r.delivery.accepted));
 });
 
+test('restart before external takeover writes recovers the original numbered prompt', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'helm-takeover-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const chat = { external: true };
+  let entered, release, accepted, writes = 0;
+  const preparing = new Promise(resolve => { entered = resolve; });
+  const receipt = new Promise(resolve => { accepted = resolve; });
+  const sessions = { get: () => chat, input: async (id, _data, options) => {
+    const first = sessions.inputDelivery === original;
+    if (first) { entered(); await new Promise(resolve => { release = resolve; }); return; }
+    assert.equal(options.messageId, request.messageId);
+    assert.equal(recovered.claim(id, options.turnId), true);
+    assert.equal(recovered.sent(id, options.turnId), true);
+    writes++;
+    recovered.accept(id, options.turnId, undefined, { complete: true });
+    accepted();
+  } };
+  const original = new InputDelivery(sessions, { dir });
+  const interrupted = original.deliver(request);
+  void interrupted.catch(() => {});
+  await preparing;
+  assert.equal(original.status(request.messageId).delivery.state, 'queued');
+  original.stop();
+  const recovered = new InputDelivery(sessions, { dir });
+  recovered.resume();
+  await receipt;
+  release();
+  await assert.rejects(interrupted, { code: 'delivery_pending' });
+  assert.equal(recovered.status(request.messageId).delivery.accepted, true);
+  assert.equal(writes, 1);
+});
+
 test('a failed send remains failed on retry', async t => {
   let calls = 0;
   const f = setup(t, async () => { calls++; throw new Error('invalid image'); });

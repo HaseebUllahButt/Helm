@@ -47,7 +47,7 @@ export class SessionDelivery {
     if (!Array.isArray(references) || references.length > 3 || references.some((ref) => typeof ref !== 'string' || ref === id)) {
       throw new Error('choose up to three other threads as context');
     }
-    if (references.length && (raw || !s.driver || text.trimStart().startsWith('/'))) throw new Error('thread context needs an ordinary agent message');
+    if (references.length && (raw || !s.driver && !s.external || text.trimStart().startsWith('/'))) throw new Error('thread context needs an ordinary agent message');
     if (s.nativeChat && !raw) {
       const { images, files } = acceptAttachments(attachments);
       const extensions = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' };
@@ -100,7 +100,7 @@ export class SessionDelivery {
     // Files ride with the message the way another chat's context does:
     // added after the owner's words as it goes out, and kept with a queued
     // message across a restart.
-    const uploads = !raw && s.driver && !s.nativeCli ? saveUploads(id, acceptAttachments(attachments).files) : '';
+    const uploads = !raw && (s.driver || s.external) && !s.nativeCli ? saveUploads(id, acceptAttachments(attachments).files) : '';
     const referenceContext = [references.length ? this.#referenceContext(references) : '', uploads].filter(Boolean).join('\n\n') || undefined;
     if (s.taskTransfer?.role === 'destination' && ['returning', 'returned', 'conflict'].includes(s.taskTransfer.status)) {
       throw new Error(`This task is returning to ${s.taskTransfer.machineName}; continue on the original machine.`);
@@ -111,7 +111,7 @@ export class SessionDelivery {
     // The durable turn.start stops a repeated operation from creating a
     // second ticket. Reliable sends check for the agent's receipt separately.
     if (requestedTurnId !== null) {
-      if (raw || !s.driver) throw new Error('a caller-chosen turnId only applies to driven sessions');
+      if (raw || !s.driver && !s.external) throw new Error('a caller-chosen turnId only applies to driven sessions');
       if (!/^[A-Za-z0-9._:-]{1,120}$/.test(requestedTurnId)) {
         throw new Error('turnId must be 1-120 characters of [A-Za-z0-9._:-]');
       }
@@ -141,8 +141,8 @@ export class SessionDelivery {
       await this.#core.external.importExternalTranscript(s);
       const portableInfo = !raw && !attachments.length ? await this.#providerInfo(s, text, true) : null;
       if (portableInfo) {
-        const turnId = `local-${randomBytes(6).toString('hex')}`;
-        this.emitLocal(s, turnId, text.trim(), portableInfo);
+        const turnId = requestedTurnId ?? `local-${randomBytes(6).toString('hex')}`;
+        this.emitLocal(s, turnId, text.trim(), portableInfo, messageId);
         return { ok: true };
       }
       const inspectOnly = !raw && !attachments.length && s.engine === 'codex' && canInspectExternalCodex(text);
@@ -156,6 +156,7 @@ export class SessionDelivery {
         this.#sessions.emit('session', s);
         const reader = await this.#core.driver(s);
         await reader.send(text);
+        if (messageId) this.#sessions.inputDelivery?.completeLocal(s.id, requestedTurnId);
         return { ok: true };
       } else {
         await this.#core.external.handoffExternal(s);

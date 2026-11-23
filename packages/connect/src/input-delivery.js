@@ -290,7 +290,7 @@ export class InputDelivery {
     if (row && row.digest !== digest) throw failure('messageId already belongs to a different message', 'delivery_conflict');
     if (!row) {
       const session = this.sessions.get(id);
-      const terminal = !session.driver || session.external || session.nativeChat || session.nativeCli;
+      const terminal = session.nativeChat || session.nativeCli || !session.driver && !session.external;
       this.sessions.flush?.();
       row = this.#save({ key, id, digest, request, messageId, generation: session.stopGeneration ?? 0, state: 'queued', ...(terminal ? { terminal: true } : {}) });
     }
@@ -316,7 +316,7 @@ export class InputDelivery {
             if (!this.claim(id, ticket) || !this.sent(id, ticket)) throw failure('Helm is checking this message.', 'delivery_pending');
             const { data, id: _id, ...options } = request;
             extra = await this.guard(id, ticket, () => this.sessions.input(id, data, options));
-          } else if (!session.driver || session.external || session.nativeChat || session.nativeCli) {
+          } else if (!session.driver && !session.external || session.nativeChat || session.nativeCli) {
             throw failure('The chat can no longer take this saved message.', 'delivery_failed');
           } else if (!this.sessions.turnState?.(id, ticket)) {
             const { data, id: _id, ...options } = request;
