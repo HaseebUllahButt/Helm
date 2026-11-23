@@ -5,6 +5,8 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
+import { Script } from 'node:vm';
+import { build } from 'esbuild';
 
 const root = mkdtempSync(join(tmpdir(), 'helm-model-'));
 const home = join(root, 'helm');
@@ -22,6 +24,7 @@ const { Driver } = await import('../packages/connect/src/drivers/index.js');
 const { EventLog } = await import('../packages/connect/src/events.js');
 const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
 const { AgentMessages } = await import('../packages/connect/src/agent-messages.js');
+const { NativeMessageDelivery, SessionSubagents } = await import('../packages/connect/src/session-subagents.js');
 const { accountKey, savePickerPrefs } = await import('../packages/connect/src/settings.js');
 const { reliableInput } = await import('../packages/protocol/reliable-input.js');
 const { ENGINES } = await import('../packages/connect/src/engines.js');
@@ -35,6 +38,22 @@ const profiles = engines.flatMap(engine => ['chosen', 'hidden', 'ready'].map(nam
 })));
 writeFileSync(join(home, 'profiles.json'), JSON.stringify({ version: 1, profiles }));
 savePickerPrefs({ hidden: profiles.filter(p => p.id.endsWith('-hidden')).map(accountKey) });
+
+const browserCode = await build({ entryPoints: ['apps/web/src/client.ts'], bundle: true, write: false, format: 'cjs', target: 'node22' });
+const browserScript = new Script(browserCode.outputFiles[0].text, { filename: 'client.ts' });
+
+function browser(storage, rpc) {
+  const module = { exports: {} };
+  browserScript.runInNewContext({ module, Date, AbortController,
+    setTimeout: (fn, delay) => setTimeout(fn, Math.max(1, delay / 100)), clearTimeout, setInterval, clearInterval,
+    localStorage: { get length() { return storage.size; }, key: i => [...storage.keys()][i],
+      getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },
+  });
+  const client = new module.exports.Client([], 'test', undefined, {});
+  client.call = (_env, method, params) => rpc(method, params);
+  client.readHttp = (_env, method, params) => rpc(method, params);
+  return client;
+}
 
 function rng(seed) {
   let value = seed >>> 0 || 0x9e3779b9;
@@ -63,9 +82,11 @@ class Agent extends Driver {
   constructor(opts, process) {
     super(opts);
     this.process = process;
+    this.generation = process.generation;
     this.engineSessionId ||= 'model-history';
   }
   async start() {
+    if (this.generation !== this.process.generation) throw new Error('The old daemon has stopped.');
     if (this.process.offline) throw new Error('The fake agent link is down.');
     this.process.driver = this;
   }
@@ -81,7 +102,7 @@ class Agent extends Driver {
   }
   async interrupt() { this.settle(false, 'interrupted'); }
   async kill() { this.push('status', { status: 'exited' }); }
-  async suspend() { this.process.driver = null; }
+  async suspend() { if (this.process.driver === this) this.process.driver = null; }
   ambiguous() {
     if (!this.process.active) return;
     this.push('input.failed', { inputId: this.process.active.inputId, error: 'Unnumbered refusal', deliveryUncertain: true });
@@ -107,26 +128,49 @@ async function scenario(seed, clock) {
   mkdirSync(folder); mkdirSync(replacement);
   const events = new EventLog(join(place, 'events'));
   const trace = [];
+  const nativeId = 'native-model';
+  const nativeWrites = new Map();
+  const nativeReceipts = new Set();
+  const nativeRequests = new Set();
   const peer = {
-    driver: null, active: null, writes: new Map(), receipts: new Set(), tickets: new Map(), running: false, offline: false,
+    driver: null, active: null, writes: new Map(), receipts: new Set(), tickets: new Map(), running: false, offline: false, generation: 0,
     write(inputId, clientId) {
       this.writes.set(inputId, (this.writes.get(inputId) ?? 0) + 1);
       this.active = { inputId, clientId };
       this.tickets.set(inputId, this.active);
     },
   };
-  let sessions, inbox, messages, id;
+  let sessions, inbox, messages, native, id;
   const tracked = new Map();
   const refusals = new Map();
   const pending = new Set();
   const account = `${engine}-ready`;
+  const env = 'receiver';
+  const desktop = new Map();
+  const rpcFor = caller => (method, params) => {
+    if (method === 'session.native-message-deliver') nativeRequests.add(`${caller}:${params.actionId}`);
+    return Daemon.prototype.dispatch.call({ sessions, inputDelivery: inbox, nativeMessageDelivery: native }, method, params, caller);
+  };
+  const callers = ['desktop', 'desktop', 'phone'];
+  const clients = callers.map((caller, i) => browser(i === 2 ? new Map() : desktop, rpcFor(caller)));
   const boot = () => {
+    peer.generation++;
     const host = new OfflineHost();
     const procHost = new class extends OfflineHost {
       hasProc() { return peer.running; }
     }();
+    const nativeHost = new class extends OfflineHost {
+      nativeSessions() { return [{ id: nativeId, engine: 'claude', nativeChat: true, cwd: place, createdAt: 1 }]; }
+      has(id) { return id === nativeId; }
+      async view() { return ''; }
+      unview() {}
+      async write(_id, text) {
+        const messageId = /<helm-helper-message id="([a-f0-9]{32})">/.exec(text)?.[1];
+        if (messageId) nativeWrites.set(messageId, (nativeWrites.get(messageId) ?? 0) + 1);
+      }
+    }();
     sessions = new Sessions(new Runtime(), {
-      events, nativeDiscovery: false, terminals: host, nativeHost: host, procHost, turnSettleMs: 1,
+      events, nativeDiscovery: false, terminals: host, nativeHost, procHost, turnSettleMs: 1,
       makeDriver: (_, opts) => new Agent(opts, peer),
       launchAuth: async rows => new Map(rows.map(p => [p.id, p.id.endsWith('-chosen') ? 'unauthenticated' : 'authenticated'])),
     });
@@ -135,7 +179,16 @@ async function scenario(seed, clock) {
     // on the real disk against the short, simulated delivery lease.
     sessions.checkpoints.capture = async (_chat, ticket) => ({ id: ticket.turnId });
     inbox = new InputDelivery(sessions, { dir: join(place, 'sends'), claimMs: 10, receiptMs: 30 });
-    messages = new AgentMessages({ sessions, delivery: inbox, self: 'receiver', dir: join(place, 'relays') });
+    messages = new AgentMessages({ sessions, delivery: inbox, self: env, dir: join(place, 'relays') });
+    const helpers = new SessionSubagents(sessions, { save: () => sessions.flush() });
+    helpers.refreshNative = async chat => { chat.nativeCards = [{ id: 'helper', target: 'helper', title: 'Helper', canMessage: true }]; };
+    helpers.nativeAgent = async () => ({ events: [...nativeReceipts].map(messageId => ({ messageId })) });
+    sessions.messageNative = helpers.messageNative.bind(helpers);
+    sessions.checkNativeDelivery = helpers.checkNativeDelivery.bind(helpers);
+    native = new NativeMessageDelivery(sessions, { dir: join(place, 'native-relays'), receiptMs: 150 });
+    sessions.on('input-delivery', payload => {
+      for (const client of clients) client.deliver(env, 'session.delivery', payload);
+    });
   };
   const advance = async () => {
     clock.tick(40);
@@ -143,6 +196,7 @@ async function scenario(seed, clock) {
     await yieldTurn();
   };
   const shutdown = async () => {
+    native.stop();
     inbox.stop();
     await sessions.stop();
     // A real restart exits the old process. A late folder probe from this
@@ -154,29 +208,55 @@ async function scenario(seed, clock) {
     boot();
     await sessions.resume();
     inbox.resume();
+    native.resume();
   };
-  const rpc = (method, params) => Daemon.prototype.dispatch.call({ sessions, inputDelivery: inbox }, method, params, 'phone');
-  const send = (request, cli = false) => {
-    const run = request.relay ? messages.receive(request.relay, 'sender')
-      : cli ? reliableInput(rpc, request, { messageId: request.messageId, sleep: advance }) : rpc('session.deliver', request);
+  const rpc = rpcFor('cli');
+  const watch = (request, run) => {
     pending.add(run);
     void run.then(() => refusals.delete(request.messageId), error => refusals.set(request.messageId, error))
       .finally(() => pending.delete(run));
   };
-  const check = async request => {
-    const count = [...peer.writes.values()].reduce((sum, n) => sum + n, 0);
-    await rpc('session.action-status', { kind: 'input', actionId: request.messageId, check: true });
-    assert.equal([...peer.writes.values()].reduce((sum, n) => sum + n, 0), count, 'Check again wrote to the process');
+  const send = (request, via) => {
+    const { id, messageId, data, delivery } = request;
+    if (request.relay) return watch(request, messages.receive(request.relay, 'sender'));
+    if (via === 'cli') return watch(request, reliableInput(rpc, request, { messageId, sleep: advance }));
+    const client = clients[via];
+    request.views.add(via);
+    if (request.native) {
+      return watch(request, client.rpc(env, 'session.native-message', { id, agentId: 'helper', data, actionId: messageId })
+        .then(result => client.ackNativeMessage(result.actionId)));
+    }
+    watch(request, client.input(env, { id, data, delivery }, undefined, messageId));
   };
+  const check = async (request, via) => {
+    const writes = () => [...peer.writes.values(), ...nativeWrites.values()].reduce((sum, n) => sum + n, 0);
+    const count = writes();
+    const client = clients[via];
+    if (request.native) {
+      const action = client.nativeMessageActions(env, nativeId, 'helper').find(item => item.actionId === request.messageId);
+      if (action) watch(request, client.resumeNativeMessage(action, 500, true).then(result => client.ackNativeMessage(result.actionId)));
+    } else {
+      const action = client.pendingActions().find(item => item.actionId === request.messageId);
+      if (action) watch(request, client.deliverAction(action, 500, true));
+      else await rpcFor(callers[via])('session.action-status', { id, kind: 'input', actionId: request.messageId, check: true });
+    }
+    assert.equal(writes(), count, 'Check again wrote to the process');
+  };
+  const state = request => inbox.status(request.messageId, request.relay ? 'agent:sender:child' : 'cli', request.id).delivery;
   const invariant = () => {
-    for (const count of peer.writes.values()) assert.ok(count <= 1, 'a numbered send wrote twice');
     const log = events.tail(id, 0);
     for (const request of tracked.values()) {
-      const { delivery } = inbox.status(request.messageId, request.relay ? 'agent:sender:child' : 'phone');
+      if (request.native) {
+        assert.ok((nativeWrites.get(request.messageId) ?? 0) <= 1, 'a numbered helper relay wrote twice');
+        continue;
+      }
+      const tickets = new Set(log.filter(e => e.type === 'turn.start' && e.messageId === request.messageId).map(e => e.turnId));
+      assert.ok([...tickets].reduce((sum, ticket) => sum + (peer.writes.get(ticket) ?? 0), 0) <= 1,
+        `message ${request.messageId} wrote twice`);
+      const delivery = state(request);
       if (!delivery) continue;
       if (delivery.accepted) {
-        const ticket = log.find(e => e.type === 'turn.start' && e.messageId === request.messageId);
-        const write = log.findLast(e => e.type === 'turn.deliver' && e.turnId === ticket?.turnId && !e.requeued);
+        const write = log.findLast(e => e.type === 'turn.deliver' && tickets.has(e.turnId) && !e.requeued);
         assert.ok(write?.clientId && peer.receipts.has(write.clientId), 'acceptance without this message’s receipt');
       }
       if (['uncertain', 'failed'].includes(delivery.state)) assert.ok(delivery.reason, 'a blocked send has no reason');
@@ -193,18 +273,35 @@ async function scenario(seed, clock) {
       const action = stages[pick(stages.length)];
       trace.push(action);
       const held = [...tracked.values()][pick(Math.max(1, tracked.size))];
+      const via = (seed + step) % clients.length;
       if (['tab', 'tabs', 'cli', 'relay', 'send-then-restart'].includes(action)) {
         const messageId = (step + 1).toString(16).padStart(32, '0');
-        const request = { id, messageId, data: 'The same words', delivery: 'queue' };
-        if (action === 'relay') request.relay = { id: messageId, to: { id, env: 'receiver' }, from: { id: 'child', env: 'sender', title: 'Child' },
+        const terminal = action === 'relay' && (seed + step) % 2 === 0;
+        const request = { id: terminal ? nativeId : id, messageId, data: 'The same words', delivery: 'queue', views: new Set(), native: terminal };
+        if (action === 'relay' && !terminal) request.relay = { id: messageId, to: { id, env }, from: { id: 'child', env: 'sender', title: 'Child' },
           asUser: false, at: Date.now(), replyTo: null, text: request.data };
         tracked.set(messageId, request);
-        send(request, action === 'cli');
-        if (action === 'tabs') send(request);
-        if (action === 'send-then-restart') { await restart(); send(request); }
-      } else if (action === 'check' && held && !held.relay) await check(held);
-      else if (action === 'retry' && held) { if (!held.relay) await check(held); send(held); }
+        send(request, action === 'cli' ? 'cli' : via);
+        if (action === 'tabs') for (let other = 0; other < clients.length; other++) if (other !== via) send(request, other);
+        if (action === 'send-then-restart') { await restart(); send(request, (via + 1) % clients.length); }
+      } else if (action === 'check' && held && !held.relay) await check(held, via);
+      else if (action === 'retry' && held) {
+        if (held.relay) send(held, via);
+        else if (held.native) await check(held, via);
+        else {
+          const client = clients[via];
+          if (client.failedActions().some(item => item.actionId === held.messageId)) {
+            watch(held, client.retryFailedAction(held.messageId));
+          } else {
+            const { id, data, delivery, messageId } = held;
+            const inDraft = held.views.has(via) && step % 2 === 0;
+            watch(held, inDraft ? client.retryDraftInput(env, { id, data, delivery }, messageId)
+              : client.retryHistoryInput(env, { id, data, delivery }, messageId));
+          }
+        }
+      }
       else if (action === 'receipt') {
+        if (held?.native && nativeWrites.has(held.messageId)) nativeReceipts.add(held.messageId);
         if (step % 3 === 0 && peer.driver && peer.tickets.size) {
           const tickets = [...peer.tickets.values()];
           const ticket = tickets[(step + seed) % tickets.length];
@@ -240,31 +337,56 @@ async function scenario(seed, clock) {
     peer.offline = false;
     const before = sessions.get(id).recovery;
     if (before) await rpc('session.recover', { id, recoveryAt: before.at, reconnect: true });
-    for (let i = 0; i <= tracked.size; i++) {
+    const unsettled = ['queued', 'claimed', 'sent'];
+    for (let i = 0; i <= 2 * tracked.size + 2; i++) {
       peer.driver?.settle(true);
       const recovery = sessions.get(id).recovery;
       if (recovery?.deliveryPending || recovery?.deliveryTurnId) await sessions.recover(id, { recoveryAt: recovery.at });
       await advance();
+      if (![...tracked.values()].some(request => !request.native && unsettled.includes(state(request)?.state))) break;
     }
     invariant();
     for (const request of tracked.values()) {
-      const { delivery } = inbox.status(request.messageId, request.relay ? 'agent:sender:child' : 'phone');
+      if (request.native) continue;
+      const delivery = state(request);
       const refusal = refusals.get(request.messageId);
       if (!delivery && request.relay && refusal?.code === 'delivery_cancelled') continue;
-      assert.ok(delivery && !['queued', 'claimed', 'sent'].includes(delivery.state),
-        `message ${request.messageId} cannot settle: ${delivery?.state ?? refusal?.message}; chat ${sessions.get(id).status}, stopped ${!!sessions.get(id).stoppedAt}, held ${!!sessions.get(id).queuePaused}, recovery ${JSON.stringify(sessions.get(id).recovery)}, RPCs ${pending.size}`);
+      assert.ok(delivery && !unsettled.includes(delivery.state),
+        `message ${request.messageId} cannot settle: ${delivery?.state ?? refusal?.message}; chat ${sessions.get(id).status}, stopped ${!!sessions.get(id).stoppedAt}, held ${!!sessions.get(id).queuePaused}, recovery ${JSON.stringify(sessions.get(id).recovery)}, agent ${peer.driver?.status}/${peer.active?.inputId}, RPCs ${pending.size}`);
     }
     clock.tick(120_000);
     await advance();
     invariant();
     for (const request of tracked.values()) {
-      const { delivery } = inbox.status(request.messageId, request.relay ? 'agent:sender:child' : 'phone');
+      if (request.native) {
+        for (const via of request.views) {
+          const caller = callers[via];
+          const outcome = await native.status(request.messageId, caller);
+          assert.equal(outcome.state, nativeRequests.has(`${caller}:${request.messageId}`) ? 'done' : 'missing', 'terminal helper delivery did not settle');
+          if (outcome.result?.accepted) assert.ok(nativeReceipts.has(request.messageId), 'helper accepted without its numbered receipt');
+          await check(request, via);
+          await advance();
+          assert.ok(!clients[via].nativeMessageActions(env, nativeId, 'helper').some(item => item.actionId === request.messageId),
+            'app kept a helper message after the server settled it');
+        }
+        continue;
+      }
+      const delivery = state(request);
       assert.notEqual(delivery?.state, 'uncertain', `message ${request.messageId} missed its confirmation deadline`);
+      for (const via of request.views) {
+        const client = clients[via];
+        const waits = client.pendingActions().some(item => item.actionId === request.messageId);
+        const failed = client.failedActions().some(item => item.actionId === request.messageId);
+        assert.equal(waits, false, `app ${via} waits on a settled message ${request.messageId}`);
+        assert.equal(failed, delivery?.state === 'failed' && !delivery.accepted, `app ${via} disagrees with the server for ${request.messageId}`);
+      }
     }
   } catch (error) {
     throw new Error(`Seed ${seed} (${engine}). ${error.message}\nSteps: ${trace.join(', ')}. Replay with HELM_DELIVERY_SEED=${seed} npm run test:smart -- test/delivery-model.test.mjs`, { cause: error });
   } finally {
     if (sessions && inbox) await shutdown();
+    for (const client of clients) client.close();
+    clock.tick(120_000);
     await Promise.allSettled(pending);
     rmSync(join(home, 'sessions.json'), { force: true });
     rmSync(place, { recursive: true, force: true });
@@ -274,7 +396,7 @@ async function scenario(seed, clock) {
 test('seeded sends keep their identity through queue, RPC and restart', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
   const replay = process.env.HELM_DELIVERY_SEED;
-  const regressions = [199, 472, 742, 565, 1583, 1584];
+  const regressions = [199, 472, 742, 565, 1583, 1584, 19, 883, 1115, 1539];
   const count = replay ? 1 : Number(process.env.HELM_DELIVERY_RUNS || 15);
   assert.ok(Number.isSafeInteger(count) && count > 0);
   const start = performance.now();
