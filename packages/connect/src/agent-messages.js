@@ -225,7 +225,7 @@ export class AgentMessages {
           throw error;
         }
         this.#save({ ...record, status: 'unconfirmed', error: String(error.message) });
-        throw fail(`${error.message}; message ${messageId} is unconfirmed. Retry with the same message ID.`, error.code || 'delivery_failed');
+        throw fail(`${error.message}; message ${messageId} is unconfirmed. Retry with the same message ID.`, error.code || 'delivery_pending');
       }
     }).finally(() => this.#active.delete(messageId));
     this.#active.set(messageId, { fingerprint, promise: running });

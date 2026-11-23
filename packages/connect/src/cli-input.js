@@ -20,16 +20,21 @@ export class CliInput {
     if (this.pending() === messageId) rmSync(this.path, { force: true });
   }
 
-  async send(data, { startNew = false } = {}) {
-    const messageId = newMessageId();
+  reserve(messageId = newMessageId(), { startNew = false } = {}) {
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     const held = this.pending();
+    if (held === messageId) return messageId;
     if (startNew && held) this.clear(held);
     try { writeFileSync(this.path, messageId, { mode: 0o600, flag: 'wx' }); }
     catch (error) {
       if (error.code !== 'EEXIST') throw error;
       throw new Error(this.notice(this.pending()));
     }
+    return messageId;
+  }
+
+  async send(data, { startNew = false } = {}) {
+    const messageId = this.reserve(undefined, { startNew });
     try {
       const result = await reliableInput(this.rpc, { id: this.id, data }, { messageId, timeout: this.timeout, onRetry: this.onRetry });
       if (!result.queued || ['queued', 'claimed'].includes(result.delivery.state)) this.clear(messageId);

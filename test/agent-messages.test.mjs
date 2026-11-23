@@ -144,7 +144,7 @@ test('remote acknowledgement loss is visible; retry finds the recipient receipt 
 test('CLI say names its actual sender and reply routes by message ID',async()=>{
   const calls=[],lines=[];
   const deps={self:'local',senderId:'one',callerThreadId:undefined,findSession:async()=>({env:'remote',session:{id:'two'}}),
-    rpc:async(env,method,p)=>{calls.push({env,method,p});return {message:{to:{title:'Reviewer'}}};},write:s=>lines.push(s)};
+    rpc:async(env,method,p)=>{calls.push({env,method,p});return {message:{id:p.messageId,accepted:true,to:{title:'Reviewer'}}};},write:s=>lines.push(s)};
   await runMessageCommand('say',['two','--message-id',mid(1),'--','a --literal question'],deps);
   assert.deepEqual(calls[0].p.to,{env:'remote',id:'two'});assert.equal(calls[0].p.id,'one');assert.equal(calls[0].p.text,'a --literal question');
   await runMessageCommand('reply',[mid(1),'--','Answer'],deps);
@@ -261,6 +261,24 @@ test('a queued agent message stays waiting in the CLI until the agent receives i
   await send();
   assert.match(lines.at(-1), /delivered to two/);
   assert.equal(f.sent.length, 1);
+});
+
+test('retyping helm say after a lost reply keeps the first message number', async () => {
+  const calls = [];
+  const deps = { self: 'local', senderId: 'timeout-sender', callerThreadId: null, write() {},
+    findSession: async () => ({ env: 'local', session: { id: 'timeout-receiver' } }),
+    rpc: async (_env, _method, p) => {
+      calls.push(p);
+      if (calls.length === 1) throw Object.assign(new Error('The reply timed out.'), { code: 'timeout' });
+      return { message: { id: p.messageId, accepted: true, to: { title: 'Helper' } } };
+    } };
+  const words = ['timeout-receiver', '--', 'Keep this'];
+  await assert.rejects(runMessageCommand('say', words, deps), /--message-id [a-f0-9]{32}/);
+  const number = calls[0].messageId;
+  await assert.rejects(runMessageCommand('say', words, deps), new RegExp(number));
+  assert.equal(calls.length, 1);
+  await runMessageCommand('say', [words[0], '--message-id', number, ...words.slice(1)], deps);
+  assert.deepEqual(calls.map(call => call.messageId), [number, number]);
 });
 
 test('a helper message refused after queueing shows the refusal and stays failed', async t => {

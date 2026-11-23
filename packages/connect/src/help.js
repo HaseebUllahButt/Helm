@@ -391,6 +391,7 @@ const DETAILS = {
   A chat whose helpers still work keeps its full history.
   Add --full-history to keep all of the history.
   Outside a chat, use --check <message-id> to check delivery.
+  Inside a chat, use --message-id <message-id> with the same text after a timeout.
   Use --send-new to send another message before that check finishes.`,
 
   share: `
