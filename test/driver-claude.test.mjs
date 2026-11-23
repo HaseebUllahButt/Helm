@@ -16,19 +16,21 @@ const make = (name, opts = {}) => {
   return { fake, driver, log: collect(driver) };
 };
 
-test('a Claude refusal before the echo fails the outstanding numbered send', async t => {
+for (const count of [1, 2]) test(`a Claude refusal before the echo fails ${count} outstanding numbered sends`, async t => {
   const { fake, driver, log } = make('plain');
   const script = join(fake.dir, 'refuse.mjs');
   writeFileSync(script, `import { createInterface } from 'node:readline';
     console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'refusal' }));
+    let seen = 0;
     for await (const line of createInterface({ input: process.stdin })) {
-      if (JSON.parse(line).type === 'user') console.log(JSON.stringify({ type: 'result', is_error: true, errors: ['This request was refused.'] }));
+      if (JSON.parse(line).type === 'user' && ++seen === ${count}) console.log(JSON.stringify({ type: 'result', is_error: true, errors: ['This request was refused.'] }));
     }`);
   writeFileSync(fake.cmd, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo 2.1.302; exit; fi\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)}\n`);
   t.after(async () => { await driver.kill(); rmSync(fake.dir, { recursive: true, force: true }); });
-  await driver.send('This request', { inputId: 'one-number' });
+  for (let n = 0; n < count; n++) await driver.send('This request', { inputId: `message-${n}` });
   await log.until(e => e.type === 'turn.done');
-  assert.deepEqual(log.of('input.failed').map(e => [e.inputId, e.error]), [['one-number', 'This request was refused.']]);
+  assert.deepEqual(log.of('input.failed').map(e => [e.inputId, e.error, e.deliveryUncertain]),
+    Array.from({ length: count }, (_, n) => [`message-${n}`, 'This request was refused.', count > 1]));
   assert.deepEqual(log.of('input.consumed'), []);
 });
 

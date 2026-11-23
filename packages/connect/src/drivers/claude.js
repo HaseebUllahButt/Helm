@@ -1115,10 +1115,11 @@ export class ClaudeDriver extends Driver {
     this.#windowFrom(m);
     this.#pushContext();
     this.#askWindow();
-    if (m.is_error && !this.#inTurn && !this.compacting && this.#inputs.size === 1) {
-      const [clientId, input] = this.#inputs.entries().next().value;
-      this.#inputs.delete(clientId);
-      this.push('input.failed', { inputId: input.inputId, error: m.errors?.join('; ') || m.result || m.subtype || 'Claude refused this message.' });
+    if (m.is_error && !this.#inTurn && !this.compacting && this.#inputs.size) {
+      const pending = [...this.#inputs.values()];
+      this.#inputs.clear();
+      const error = m.errors?.join('; ') || m.result || m.subtype || 'Claude refused this message.';
+      for (const { inputId } of pending) this.push('input.failed', { inputId, error, deliveryUncertain: pending.length > 1 });
     }
     if (this.compacting) this.compactionEnded(m.is_error ? 'error' : 'ok');
     // A command answered with no echo ("/status isn't available here"):
