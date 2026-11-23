@@ -317,7 +317,7 @@ test('an ambiguous refusal expires across daemon restart and a later receipt can
   const first = new InputDelivery(f.sessions, { dir: f.dir, receiptMs: 30 });
   f.inbox = first;
   await first.deliver(request);
-  first.unknown(request.id, ticket, 'Claude has not confirmed this message. Check again.', { expire: true });
+  first.unknown(request.id, ticket, 'Claude has not confirmed this message. Check again.');
   assert.equal(first.status(request.messageId).delivery.state, 'uncertain');
   first.stop();
   const next = new InputDelivery(f.sessions, { dir: f.dir, receiptMs: 30 });
@@ -329,6 +329,23 @@ test('an ambiguous refusal expires across daemon restart and a later receipt can
   assert.match(delivery.reason, /Could not confirm|could not confirm/);
   assert.equal(delivery.safeToRetry, false);
   assert.equal(next.accept(request.id, ticket, undefined, { complete: true }).accepted, true);
+});
+
+test('a terminal write with no possible receipt ends with an unconfirmed failure', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
+  const f = setup(t, () => ({}));
+  f.session.nativeCli = true;
+  f.sessions.input = async () => {};
+  const inbox = new InputDelivery(f.sessions, { dir: f.dir, receiptMs: 30 });
+  t.after(() => inbox.stop());
+  await inbox.deliver(request);
+  t.mock.timers.tick(30);
+  assert.equal(inbox.status(request.messageId).delivery.state, 'uncertain');
+  t.mock.timers.tick(30);
+  const { delivery } = await inbox.check(request.messageId);
+  assert.equal(delivery.state, 'failed');
+  assert.equal(delivery.accepted, false);
+  assert.equal(delivery.noWrite, undefined);
 });
 
 test('an application rejection is not retried merely because its text mentions a socket', async () => {

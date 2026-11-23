@@ -375,7 +375,9 @@ export class InputDelivery {
         let row = this.#get(key);
         if (row.state === 'claimed' && row.boot !== this.#lease) row = this.#save({ ...row, state: 'queued', lease: undefined });
         this.#index(row);
-        if (timed(row)) this.#arm(row);
+        if (row.state === 'uncertain' && !row.failAt) {
+          this.unknown(row.id, ticketOf(key), row.reason ?? 'The agent has not confirmed this message. Check again.');
+        } else if (timed(row)) this.#arm(row);
         if (row.state === 'queued') void this.#apply(row).catch(error => this.log(`message recovery: ${error.message}`));
         if (handed.has(row.state) && row.id && !row.terminal) void this.#checkSaved(row);
       } catch (error) { this.log(`message recovery: ${error.message}`); }
