@@ -435,6 +435,7 @@ export function apply(state: LogState, e: HelmEvent): void {
       turn.revision = e.seq;
       turn.queued = false;
       turn.steered = true;
+      turn.done = undefined;
       const host = hostFor(state.turns, turn);
       if (host && !turn.insideOf) {
         turn.insideOf = host.id;

@@ -1140,13 +1140,19 @@ export class SessionDelivery {
    */
   consumed(s, inputId, error = null, uncertain = false) {
     if (!inputId) return;
+    const ledger = this.#sessions.inputDelivery;
+    if (error && uncertain && ledger?.state(s.id, inputId)) {
+      ledger.unknown(s.id, inputId, 'The agent has not confirmed this message. Check again.');
+      return;
+    }
     const steered = this.#core.deliveryState.steered(s.id);
     const held = steered.find(x => x.turnId === inputId);
     const awaiting = this.#core.deliveryState.awaitingEcho(s.id).find(x => x.turnId === inputId);
     if (!held && !awaiting) {
       const recovered = this.matchUnconfirmed(s, inputId);
       if (recovered) return this.confirmUnconfirmed(s, recovered, false, error);
-      if (!['sent', 'uncertain'].includes(this.#sessions.inputDelivery?.state(s.id, inputId))) return;
+      const state = ledger?.state(s.id, inputId);
+      if (!['sent', 'uncertain'].includes(state) && !(state === 'failed' && !error)) return;
     }
     if (held) this.#core.deliveryState.removeSteered(s.id, inputId);
     if (awaiting) {
@@ -1161,7 +1167,7 @@ export class SessionDelivery {
     this.#sessions.emit('event', { id: s.id, event });
     if (!error) this.recordReceipt(s, turnId, undefined, { complete: true });
     else {
-      this.#sessions.inputDelivery?.fail(s.id, turnId, error, !uncertain);
+      ledger?.fail(s.id, turnId, error, !uncertain);
       this.confirmed(s, turnId);
     }
   }

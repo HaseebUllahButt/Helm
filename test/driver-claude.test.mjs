@@ -16,22 +16,26 @@ const make = (name, opts = {}) => {
   return { fake, driver, log: collect(driver) };
 };
 
-for (const count of [1, 2]) test(`a Claude refusal before the echo fails ${count} outstanding numbered sends`, async t => {
+for (const count of [1, 2]) test(`a Claude refusal before the echo handles ${count} outstanding numbered sends`, async t => {
   const { fake, driver, log } = make('plain');
   const script = join(fake.dir, 'refuse.mjs');
   writeFileSync(script, `import { createInterface } from 'node:readline';
     console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'refusal' }));
     let seen = 0;
     for await (const line of createInterface({ input: process.stdin })) {
-      if (JSON.parse(line).type === 'user' && ++seen === ${count}) console.log(JSON.stringify({ type: 'result', is_error: true, errors: ['This request was refused.'] }));
+      const message = JSON.parse(line);
+      if (message.type !== 'user' || ++seen !== ${count}) continue;
+      console.log(JSON.stringify({ type: 'result', is_error: true, errors: ['This request was refused.'] }));
+      if (seen === 2) console.log(JSON.stringify({ ...message, isReplay: true }));
     }`);
   writeFileSync(fake.cmd, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo 2.1.302; exit; fi\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)}\n`);
   t.after(async () => { await driver.kill(); rmSync(fake.dir, { recursive: true, force: true }); });
   for (let n = 0; n < count; n++) await driver.send('This request', { inputId: `message-${n}` });
-  await log.until(e => e.type === 'turn.done');
+  await log.until(e => e.type === (count === 2 ? 'turn.start' : 'turn.done'));
   assert.deepEqual(log.of('input.failed').map(e => [e.inputId, e.error, e.deliveryUncertain]),
     Array.from({ length: count }, (_, n) => [`message-${n}`, 'This request was refused.', count > 1]));
   assert.deepEqual(log.of('input.consumed'), []);
+  if (count === 2) assert.equal(log.of('turn.start')[0].inputId, 'message-1', 'a later echo still has its own numbered input');
 });
 
 test('Claude finishes a failed process start and permits a later retry', { timeout: 5000 }, async () => {

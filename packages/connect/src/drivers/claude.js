@@ -1115,11 +1115,18 @@ export class ClaudeDriver extends Driver {
     this.#windowFrom(m);
     this.#pushContext();
     this.#askWindow();
+    let unattributed = false;
     if (m.is_error && !this.#inTurn && !this.compacting && this.#inputs.size) {
-      const pending = [...this.#inputs.values()];
-      this.#inputs.clear();
       const error = m.errors?.join('; ') || m.result || m.subtype || 'Claude refused this message.';
-      for (const { inputId } of pending) this.push('input.failed', { inputId, error, deliveryUncertain: pending.length > 1 });
+      const uuid = this.#inputs.has(m.uuid) ? m.uuid : this.#inputs.size === 1 ? this.#inputs.keys().next().value : null;
+      if (uuid) {
+        const { inputId } = this.#inputs.get(uuid);
+        this.#inputs.delete(uuid);
+        this.push('input.failed', { inputId, error, deliveryUncertain: false });
+      } else {
+        unattributed = true;
+        for (const { inputId } of this.#inputs.values()) this.push('input.failed', { inputId, error, deliveryUncertain: true });
+      }
     }
     if (this.compacting) this.compactionEnded(m.is_error ? 'error' : 'ok');
     // A command answered with no echo ("/status isn't available here"):
@@ -1131,6 +1138,10 @@ export class ClaudeDriver extends Driver {
       this.#lastSent = '';
     }
     this.#flushCommandOutput();
+    if (unattributed && !this.#inTurn) {
+      this.push('status', { status: 'idle' });
+      return;
+    }
     // A result outside any turn closes nothing that is open. A failure still
     // says so - the CLI can refuse a message before it echoes it - but with no
     // turn id, never the last turn's again. A success is the last turn's

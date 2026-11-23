@@ -10,6 +10,7 @@ const keyOfTicket = ticket => /^local-message-([a-f0-9]{64})$/.exec(ticket ?? ''
 const ticketOf = key => `local-message-${key}`;
 const settled = new Set(['done', 'failed']);
 const handed = new Set(['sent', 'uncertain']);
+const canAccept = row => handed.has(row.state) || (row.state === 'failed' && row.clientId && !row.acceptedAt);
 
 // Claude and Codex use UUIDs on their wire. Derive the same one before any
 // write so a replacement daemon can check it even if no reply came back.
@@ -78,12 +79,12 @@ export class InputDelivery {
     else this.#inProgress.delete(row.id);
     if (row.providerTurnId) {
       const key = JSON.stringify([row.id, row.providerTurnId]);
-      if (settled.has(row.state)) this.#providers.delete(key);
+      if (settled.has(row.state) && !canAccept(row)) this.#providers.delete(key);
       else this.#providers.set(key, ticketOf(row.key));
     }
     if (row.clientId) {
       const key = JSON.stringify([row.id, row.clientId]);
-      if (handed.has(row.state)) this.#clients.set(key, ticketOf(row.key));
+      if (canAccept(row)) this.#clients.set(key, ticketOf(row.key));
       else this.#clients.delete(key);
     }
   }
@@ -137,7 +138,8 @@ export class InputDelivery {
     const row = this.#byTicket(id, ticket);
     if (row?.state === 'claimed' || refusedBeforeWrite && row?.state === 'sent') {
       if (row.providerTurnId) this.#providers.delete(JSON.stringify([row.id, row.providerTurnId]));
-      this.#save({ ...row, state: 'queued', lease: undefined, due: undefined, providerTurnId: undefined });
+      if (row.clientId) this.#clients.delete(JSON.stringify([row.id, row.clientId]));
+      this.#save({ ...row, state: 'queued', lease: undefined, due: undefined, providerTurnId: undefined, clientId: undefined });
     }
   }
 
@@ -185,10 +187,10 @@ export class InputDelivery {
   accept(id, ticket, providerTurnId, { inbox = false, complete = false } = {}) {
     const row = this.#byTicket(id, ticket);
     if (!row) return null;
-    if (!handed.has(row.state) && !(inbox && row.state === 'queued')) return null;
+    if (!canAccept(row) && !(inbox && row.state === 'queued')) return null;
     if (providerTurnId && row.providerTurnId && row.providerTurnId !== providerTurnId) return null;
     const next = { ...row, state: inbox || complete ? 'done' : 'accepted', acceptedAt: Date.now() || 1,
-      providerTurnId: providerTurnId ?? row.providerTurnId, request: undefined, reason: undefined, lease: undefined };
+      providerTurnId: providerTurnId ?? row.providerTurnId, request: undefined, reason: undefined, code: undefined, safeToRetry: undefined, lease: undefined };
     return publicState(this.#save(next));
   }
 

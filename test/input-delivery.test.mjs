@@ -60,6 +60,27 @@ test('a real receipt wins over an error that arrives after the agent accepted th
   assert.equal(f.inbox.status(request.messageId).result.ok, true);
 });
 
+test('an exact agent receipt can correct a failed send, only if it reached the write boundary', async t => {
+  const tickets = new Map();
+  const f = setup(t, async (id, data, { turnId }) => {
+    f.turns.set(turnId, 'queued');
+    tickets.set(data, turnId);
+    f.inbox.claim(id, turnId);
+    if (data === request.data) f.inbox.sent(id, turnId);
+    f.inbox.fail(id, turnId, 'The agent refused the send.', false);
+  });
+  const unwritten = { ...request, data: 'unwritten', messageId: 'b'.repeat(32) };
+  for (const send of [request, unwritten]) await assert.rejects(f.inbox.deliver(send), /refused/);
+  const { driverMessageId } = await import('../packages/connect/src/input-delivery.js');
+  const written = tickets.get(request.data);
+  const observed = f.inbox.observed(request.id, driverMessageId(written));
+  assert.equal(observed, written);
+  f.inbox.accept(request.id, observed, undefined, { complete: true });
+  f.inbox.accept(request.id, tickets.get(unwritten.data), undefined, { complete: true });
+  assert.equal(f.inbox.status(request.messageId).delivery.accepted, true);
+  assert.equal(f.inbox.status(unwritten.messageId).delivery.accepted, false);
+});
+
 test('a crash before input resumes the pending message without a waiting caller', async t => {
   let fail;
   const f = setup(t, () => new Promise((_resolve, reject) => { fail = reject; }));
