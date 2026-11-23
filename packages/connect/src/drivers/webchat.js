@@ -196,7 +196,7 @@ export class WebchatDriver extends Driver {
     this.heartbeat();
     const turn = this.#turn;
     if (!turn || m.turnId !== turn.turnId) return;
-    if (!turn.received && (m.type === 'answer' || m.type === 'progress' && m.text)) {
+    if (!turn.received && (m.type === 'sent' || m.type === 'answer' || m.type === 'progress' && m.text)) {
       turn.received = true;
       this.push('input.receipt', { turnId: turn.turnId });
     }

@@ -220,6 +220,7 @@ test('the driver streams the answer, keeps the conversation and sends follow-ups
   assert.match(d.engineSessionId, /^webchat-new-/);
   const turnId = host.written[0].turnId;
   host.say({ type: 'sent', turnId, tab: 'tab-1' });
+  assert.ok(events.some(e => e.type === 'input.receipt' && e.turnId === turnId));
   host.say({ type: 'progress', turnId, text: 'It is' });
   host.say({ type: 'progress', turnId, text: 'It' }); // a redraw: skipped
   host.say({ type: 'answer', turnId, text: 'It is 4.', conversation: 'https://gemini.google.com/app/abc', tab: 'tab-1', model: 'Neon' });
