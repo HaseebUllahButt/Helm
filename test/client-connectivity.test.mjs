@@ -1602,6 +1602,29 @@ test('resuming every unconfirmed send skips machines that are offline', async ()
   h.client.close();
 });
 
+test('Check again reports a missing message and sends only when the owner chooses Send', async () => {
+  const h = harness({ delays: { 'https://good/api/action': Infinity } }); h.start(); await h.advance(200);
+  const id = 'e'.repeat(32);
+  h.client.saveAction({ env: 'pc', method: 'session.deliver', started: true, actionId: id, params: { id: 'chat', data: 'Keep these words', messageId: id } });
+  const checking = h.client.resumeActions('pc', 'chat', true);
+  await h.advance(10);
+  const socket = h.sockets[0];
+  const read = socket.frames.find(frame => frame.method === 'session.action-status');
+  assert.equal(read.params.check, true);
+  socket.message({ t: 'rpcResult', id: read.id, ok: true, result: { state: 'missing' } });
+  await h.advance(20);
+  assert.equal(socket.frames.some(frame => frame.method === 'session.deliver'), false);
+  await checking;
+  assert.equal(h.client.failedActions()[0].failure.code, 'delivery_not_found');
+  const send = h.client.retryFailedAction(id);
+  await h.advance(20);
+  const write = socket.frames.find(frame => frame.method === 'session.deliver');
+  assert.equal(write.params.data, 'Keep these words');
+  socket.message({ t: 'rpcResult', id: write.id, ok: true, result: { ok: true, delivery: { messageId: write.params.messageId, state: 'accepted', accepted: true } } });
+  await send;
+  h.client.close();
+});
+
 test('managed sends use one receipt rule through all delivery paths', { timeout: 20000 }, async t => {
   const { mkdtempSync, rmSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');

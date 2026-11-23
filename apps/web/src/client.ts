@@ -1807,7 +1807,7 @@ export class Client {
     const { env, method, params, actionId } = action;
     if (action.failure) throw Object.assign(new Error(action.failure.message), { code: action.failure.code, deliveryRejected: true });
     if (action.legacy) throw Object.assign(new Error('Checking delivery. Check the terminal before sending again.'), { code: 'delivery_pending' });
-    let firstAttempt = !action.started;
+    let firstAttempt = !manualCheck && !action.started;
     if (firstAttempt) { action.started = true; this.saveAction(action); }
     const deadline = Date.now() + timeout;
     let finalFailure = false;
@@ -1838,6 +1838,11 @@ export class Client {
           return { ok: true, queued: !status.delivery.accepted && !status.delivery.handledLocally, delivery: status.delivery };
         }
         if (status.state === 'missing') {
+          if (manualCheck) {
+            finalFailure = true;
+            throw Object.assign(new Error(method === 'session.deliver' ? 'Message not found on this machine.' : 'Answer not found on this machine.'),
+              { code: 'delivery_not_found', safeToRetry: !action.delivery });
+          }
           // A previous success from an older machine means only sent.
           if (method === 'session.deliver' && ['sent', 'uncertain'].includes(action.delivery?.state)) {
             return { ok: true, queued: true, delivery: action.delivery };

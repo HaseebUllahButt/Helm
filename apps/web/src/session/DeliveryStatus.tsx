@@ -115,7 +115,7 @@ export function DeliveryStatus({ client, env, id, machine }: { client: Client; e
     </div>)}
     {others.length > 0 && <div className="thread-recovery" role="status">
       <span>{others.some(action => action.method === 'session.answer-deliver') ? `Sending your answer to ${name}…` : 'Checking delivery…'}{checked && <small> · {checked}</small>}</span>
-      <button disabled={retrying} onClick={() => retry.current()}>Check again</button>
+      <button disabled={retrying} onClick={() => retry.current(true)}>Check again</button>
     </div>}
     {problem && <div className="thread-recovery" role="alert">{problem}</div>}
     {failures.map(action => <div key={action.actionId} className="thread-recovery failed-delivery" role="alert">
@@ -127,7 +127,7 @@ export function DeliveryStatus({ client, env, id, machine }: { client: Client; e
       </div>
       <span className="failed-send-actions">
         {action.method === 'session.deliver' && typeof action.params.data === 'string' && action.failure.safeToRetry !== false
-          && <button disabled={resending.has(action.actionId)} onClick={() => retryFailed(action)}>{resending.has(action.actionId) ? 'Sending…' : 'Retry'}</button>}
+          && <button disabled={resending.has(action.actionId)} onClick={() => retryFailed(action)}>{resending.has(action.actionId) ? 'Sending…' : action.failure.code === 'delivery_not_found' ? 'Send' : 'Retry'}</button>}
         <button disabled={resending.has(action.actionId)} onClick={() => {
           try { client.dismissFailedAction(action.actionId); }
           catch { setProblem('Cannot clear saved deliveries. Check this chat before sending again.'); }
