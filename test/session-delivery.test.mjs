@@ -28,6 +28,43 @@ class Driver extends EventEmitter {
   async kill() {}
   async suspend() {}
 }
+
+test('restart fails the dead agent write and sends the next queued message', { timeout: 8_000 }, async t => {
+  const folder = join(root, 'events-dead-write'), dir = join(root, 'inbox-dead-write');
+  const options = (makeDriver) => ({ events: new EventLog(folder), makeDriver });
+  const old = new Sessions(new Runtime(), options((_engine, opts) => Object.assign(new Driver(opts), {
+    async send() { this.status = 'working'; this.emit('event', { type: 'status', status: 'working' }); },
+  })));
+  t.after(() => old.stop());
+  const chat = await old.start({ cwd: root, profileId: 'fake' });
+  const inbox = new InputDelivery(old, { dir });
+  const request = { id: chat.id, messageId: '1'.repeat(32), data: 'Written before restart' };
+  const queued = { ...request, messageId: '2'.repeat(32), data: 'Still waiting', delivery: 'queue' };
+  assert.equal((await inbox.deliver(request)).delivery.state, 'sent');
+  assert.equal((await inbox.deliver(queued)).delivery.state, 'queued');
+  const ticket = old.history(chat.id).events.find(e => e.messageId === request.messageId).turnId;
+  inbox.unknown(chat.id, ticket, 'The link closed.');
+  const held = old.get(chat.id);
+  held.queuePaused = true;
+  held.recovery = { kind: 'error', deliveryTurnId: ticket, message: 'The link closed.' };
+  old.flush();
+  inbox.stop();
+  await old.stop();
+
+  const restarted = new Sessions(new Runtime(), options((_engine, opts) => new Driver(opts)));
+  t.after(() => restarted.stop());
+  const recovered = new InputDelivery(restarted, { dir });
+  const accepted = new Promise(resolve => restarted.on('input-delivery', ({ delivery }) => {
+    if (delivery.messageId === queued.messageId && delivery.accepted) resolve();
+  }));
+  await restarted.resume();
+  await accepted;
+  const failed = recovered.status(request.messageId);
+  assert.equal(failed.delivery.state, 'failed');
+  assert.equal(failed.delivery.safeToRetry, false);
+  assert.match(failed.error.message, /process stopped/);
+  assert.equal(restarted.get(chat.id).queuePaused, false);
+});
 test('durable sends keep their identities in queued history and across a restart', async t => {
   const folder = join(root, 'events');
   const options = () => ({ events: new EventLog(folder), makeDriver: (_engine, opts) => new Driver(opts) });

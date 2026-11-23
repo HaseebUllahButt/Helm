@@ -216,9 +216,15 @@ export class SessionResume {
         continue;
       }
       if (local && (['sent', 'uncertain'].includes(state) || !state && attempt && !attempt.requeued)) {
-        // Only the original driver can confirm this message. Keep the
-        // original number even when the process is gone.
-        if (!state && !processAlive) {
+        if (state && !processAlive) {
+          const reason = 'The agent process stopped before it confirmed this message.';
+          this.#sessions.inputDelivery.fail(s.id, e.turnId, reason, false);
+          settle(e.turnId, 'error', reason, { ends: false });
+          if (s.recovery?.deliveryTurnId === e.turnId || s.recovery?.deliveryPending) {
+            delete s.recovery;
+            s.queuePaused = false;
+          }
+        } else if (!state && !processAlive) {
           settle(e.turnId, 'error', DELIVERY_UNKNOWN, { ends: false, deliveryUncertain: true });
           if (!s.delegation) {
             s.recovery = { kind: 'error', message: DELIVERY_UNKNOWN, at: Date.now(), deliveryUncertain: true };
