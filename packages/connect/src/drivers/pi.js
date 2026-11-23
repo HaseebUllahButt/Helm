@@ -547,7 +547,7 @@ class PiRpcDriver extends Driver {
     if (entry.receiptId) void this.#pipe?.receipt?.(entry.receiptId, true);
   }
 
-  /** Track the reply that owns diagnostics. User echoes are never receipts. */
+  /** An echo identifies the next prompt in Pi's queue when no steer can share it. */
   #onUserMessage() {
     // An unnumbered echo can also be a steer. In that case wait for a
     // cycle boundary instead of treating it as the next queued prompt.
@@ -558,6 +558,15 @@ class PiRpcDriver extends Driver {
     this.#replyPrompts.delete(reply);
     this.#replyTurnId = reply;
     this.#replyEnded = false;
+    this.#confirmFollowUp(reply);
+  }
+
+  #confirmFollowUp(turnId) {
+    if (!this.#followUps.has(turnId) || this.#steers.length) return;
+    const receipt = this.#followUps.get(turnId);
+    this.#followUps.delete(turnId);
+    this.push('input.receipt', { turnId });
+    if (receipt) void this.#pipe?.receipt?.(receipt, true);
   }
 
   /**
@@ -789,6 +798,7 @@ class PiRpcDriver extends Driver {
         else if (this.#replyEnded) {
           const at = this.#turnQueue.indexOf(this.#replyTurnId);
           this.#replyTurnId = at >= 0 ? this.#turnQueue[at + 1] ?? null : null;
+          this.#confirmFollowUp(this.#replyTurnId);
         } else this.#replyFailures.delete(this.#replyTurnId);
         this.#replyEnded = false;
         this.#working = true;
@@ -821,7 +831,11 @@ class PiRpcDriver extends Driver {
         return; // the model+tool loop inside one agent cycle
       case 'message_start':
         if (m.message?.role === 'user') this.#onUserMessage();
-        if (m.message?.role === 'assistant') this.#replyPrompts.delete(this.#replyTurnId ?? this.#turnId);
+        if (m.message?.role === 'assistant') {
+          const reply = this.#replyTurnId ?? this.#turnId;
+          this.#replyPrompts.delete(reply);
+          this.#confirmFollowUp(reply);
+        }
         this.#msgSeq += 1;
         this.#blocks = new Map();
         this.#seen = new Set();

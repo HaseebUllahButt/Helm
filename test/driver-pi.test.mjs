@@ -174,6 +174,8 @@ async function onMessage(m) {
       if (scenario.startsWith('failed-inner-follow-up')) {
         const prompt = scenario.endsWith('-rewritten') ? 'Follow-up edited by an extension' : 'Follow-up message';
         out({ type: 'message_start', message: { role: 'user', content: [{ type: 'text', text: prompt }] } });
+        out({ type: 'tool_execution_start', toolCallId: 'follow-up-tool', toolName: 'check', args: {} });
+        out({ type: 'tool_execution_end', toolCallId: 'follow-up-tool', result: { content: [] } });
         out({ type: 'turn_start' });
         const failed = { role: 'assistant', stopReason: 'error', content: [], errorMessage: 'The follow-up model refused.' };
         out({ type: 'message_end', message: failed });
@@ -418,6 +420,8 @@ test('a Pi follow-up within the same cycle keeps its own provider failure', asyn
   await driver.send('Follow-up message');
   await driver.setEffort('high');
   const [first, second] = log.of('turn.start');
+  const receipt = log.events.findIndex(event => event.type === 'input.receipt' && event.turnId === second.turnId);
+  assert.ok(receipt >= 0 && receipt < log.events.findIndex(event => event.type === 'item.start' && event.id === 'follow-up-tool'));
   assert.deepEqual(log.of('error').map(e => [e.turnId, e.message]), [[second.turnId, 'The follow-up model refused.']]);
   const events = log.events.map((event, i) => ({ ...event, seq: i + 1 }));
   const connection = new EventEmitter();

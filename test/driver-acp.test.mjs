@@ -348,9 +348,11 @@ test('acp: answering one of two open questions keeps the session on "needs you"'
 
 test('acp: stop while a question waits answers it cancelled and the turn really ends', async (t) => {
   const { driver, log, sent } = live(t, 'ask-cancel');
-  await driver.send('risky');
+  await driver.send('risky', { inputId: 'owner-input' });
   const ask = await log.until((e) => e.type === 'permission.request');
   assert.equal(driver.status, 'blocked');
+  assert.equal(log.of('input.receipt')[0]?.turnId, log.of('turn.start')[0].turnId);
+  assert.equal(log.of('turn.done').length, 0, 'the receipt precedes the tool result');
 
   await driver.interrupt();
   // The card is gone and the session is still winding down, not idle.
@@ -598,7 +600,7 @@ test('opencode: a free model limit after tool work does not repeat the prompt', 
   const done = await log.until(e => e.type === 'turn.done');
   assert.equal(sent().filter(frame => frame.method === 'session/prompt').length, 1);
   assert.match(done.error, /Free usage limit reached/);
-  assert.equal(log.of('input.receipt').length, 0);
+  assert.equal(log.of('input.receipt').length, 1, 'the tool proved that the first model read the prompt');
 });
 
 test('opencode: a paid model, or no free model left, still fails with the provider words', async (t) => {

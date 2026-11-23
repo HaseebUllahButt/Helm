@@ -20,10 +20,13 @@ const make = (name, opts = {}) => {
   return { fake, driver, log: collect(driver) };
 };
 
-test('agy: init binds the conversation, text streams once, usage lands on turn.done', async () => {
+test('agy: init binds the conversation, text streams once, usage lands on turn.done', async t => {
   const { driver, log, fake } = make('plain');
+  t.after(() => driver.kill());
   await driver.send('say helm-agy-ok');
   const done = await log.until((e) => e.type === 'turn.done');
+  const receipt = log.events.findIndex(event => event.type === 'input.receipt');
+  assert.ok(receipt >= 0 && receipt < log.events.findIndex(event => event.type === 'item.start'), 'first agent step confirms the send');
   assert.equal(done.status, 'ok');
   assert.deepEqual(done.usage, { input: 100, output: 10, cacheRead: 40 });
   assert.equal(driver.engineSessionId, 'conv-agy-1');

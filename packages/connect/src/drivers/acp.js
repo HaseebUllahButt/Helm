@@ -1139,7 +1139,7 @@ export class AcpDriver extends Driver {
   /** A request from the agent. Permissions are the only ones we answer. */
   #onRequest(m) {
     if (m.method === 'session/request_permission') {
-      if (this.#turnId) this.#promptMadeProgress = true;
+      if (!m.params?.sessionId || m.params.sessionId === this.engineSessionId) this.#promptProgress();
       return this.#onPermission(m);
     }
     try { this.#write({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: `helm does not serve ${m.method}` } }); } catch { /* gone */ }
@@ -1164,10 +1164,9 @@ export class AcpDriver extends Driver {
       if (u.sessionUpdate === 'config_option_update') this.#takeOptions(u);
       return;
     }
-    // Activity without a prompt number cannot confirm delivery. It does
-    // make another write unsafe if this prompt later fails.
-    if (this.#turnId && ['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan'].includes(u.sessionUpdate)) {
-      this.#promptMadeProgress = true;
+    if ((!p.sessionId || p.sessionId === this.engineSessionId)
+      && ['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan'].includes(u.sessionUpdate)) {
+      this.#promptProgress();
     }
     switch (u.sessionUpdate) {
       case 'agent_message_chunk': return this.#chunk('text', u.content);
@@ -1192,6 +1191,14 @@ export class AcpDriver extends Driver {
       }
       default: return; // user_message_chunk and friends
     }
+  }
+
+  #promptProgress() {
+    if (!this.#turnId) return;
+    this.#promptMadeProgress = true;
+    // ACP updates name the chat, not a prompt. With two requests open,
+    // only their own replies can confirm which request arrived.
+    if (!this.#injections.size) this.#receipt(this.#turnId);
   }
 
   #receipt(turnId) {

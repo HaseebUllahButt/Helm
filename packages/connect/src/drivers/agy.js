@@ -69,6 +69,7 @@ export class AgyDriver extends Driver {
   #open = new Map();
   /** text actually streamed this turn - the result's response is a fallback */
   #streamed = false;
+  #receivedTurn = null;
   /** last usage seen on a step, a fallback when the result lacks it */
   #stepUsage = null;
   /** cumulative usage snapshot at the previous result, for per-turn deltas */
@@ -493,6 +494,7 @@ export class AgyDriver extends Driver {
     // its own (a background task finished). It is a turn of its own, ended by
     // the `result` agy sends for it - never by a quiet stream.
     if (fresh && !this.#turnQueue.length && !this.#outbox.length && this.#pipe && !this.#dead && !this.#initWait) this.#wake();
+    this.#receipt(this.#turnQueue[0]);
 
     let open = this.#open.get(index);
     if (!open) {
@@ -550,7 +552,7 @@ export class AgyDriver extends Driver {
       }
       return;
     }
-    if (ok || r.response) this.push('input.receipt', { turnId });
+    if (ok || r.response) this.#receipt(turnId);
 
     // A model that answered without streaming still leaves its text on the
     // result; only emit it when nothing arrived as text_delta.
@@ -590,5 +592,11 @@ export class AgyDriver extends Driver {
     if (!this.#turnQueue.length && !this.#outbox.length && !this.pending.size) {
       this.push('status', { status: 'idle' });
     }
+  }
+
+  #receipt(turnId) {
+    if (!turnId || turnId.startsWith('wake-') || this.#receivedTurn === turnId) return;
+    this.#receivedTurn = turnId;
+    this.push('input.receipt', { turnId });
   }
 }
