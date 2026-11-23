@@ -1047,7 +1047,7 @@ class PiRpcDriver extends Driver {
       n = 0;
       while (n < this.#turnQueue.length && !this.#inFlight.has(this.#turnQueue[n])) n++;
     }
-    this.#settleTurns(n, interrupted ? 'interrupted' : 'ok', failures, true);
+    this.#settleTurns(n, interrupted ? 'interrupted' : 'ok', failures, all);
   }
 
   #resetReplyFailures() {

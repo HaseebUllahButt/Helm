@@ -174,9 +174,11 @@ const text = (t) => [
   { type: 'message_update', assistantMessageEvent: { type: 'text_end', contentIndex: 0 } },
   { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: t }] } },
 ].forEach(out);
-const compaction = async (prefix, reason, willRetry) => {
+const compaction = async (prefix, reason, willRetry, before) => {
   state.compacting = true;
-  out({ type: prefix + 'compaction_start', reason });
+  const start = { type: prefix + 'compaction_start', reason };
+  if (before) process.stdout.write([before, start].map(frame => JSON.stringify(frame) + '\\n').join(''));
+  else out(start);
   await sleep(COMPACT_MS);
   state.compacting = false;
   out({ type: prefix + 'compaction_end', reason, result: { summary: 's' }, aborted: false, willRetry });
@@ -311,9 +313,14 @@ async function onMessage(m) {
     if (scenario === 'retry-exhausted') out({ type: 'auto_retry_end', success: false, finalError: 'Too many requests' });
   } else {
     text('answer');
-    out({ type: 'agent_end', messages: [], willRetry: false });
+    const end = { type: 'agent_end', messages: [], willRetry: false };
+    if (scenario === 'omp-compact') {
+      state.streaming = false;
+      await compaction('auto_', 'threshold', false, end);
+      return;
+    }
+    out(end);
     if (scenario === 'post-compact') await compaction('', 'threshold', false);
-    if (scenario === 'omp-compact') { state.streaming = false; await compaction('auto_', 'threshold', false); return; }
   }
   state.streaming = false;
   if (!scenario.startsWith('omp')) out({ type: 'agent_settled' });
