@@ -21,15 +21,18 @@ export function driverMessageId(ticket) {
   return `${id.slice(0, 8)}-${id.slice(8, 12)}-4${id.slice(13, 16)}-8${id.slice(17, 20)}-${id.slice(20, 32)}`;
 }
 
-const publicState = row => ({
-  messageId: row.messageId,
-  state: row.state,
-  accepted: !!row.acceptedAt,
-  revision: row.revision ?? 0,
-  ...(row.handledLocally ? { handledLocally: true } : {}),
-  ...(row.reason ? { reason: row.reason } : {}),
-  ...(row.state === 'failed' ? { safeToRetry: row.safeToRetry === true && !row.clientId } : {}),
-});
+const publicState = row => {
+  const noWrite = row.safeToRetry === true && !row.clientId && !row.writeStarted;
+  return {
+    messageId: row.messageId,
+    state: row.state,
+    accepted: !!row.acceptedAt,
+    revision: row.revision ?? 0,
+    ...(row.handledLocally ? { handledLocally: true } : {}),
+    ...(row.reason ? { reason: row.reason } : {}),
+    ...(row.state === 'failed' ? { safeToRetry: noWrite, ...(noWrite ? { noWrite: true } : {}) } : {}),
+  };
+};
 
 /** One durable record decides whether a message can be sent or accepted. */
 export class InputDelivery {
@@ -75,7 +78,7 @@ export class InputDelivery {
 
   #index(row) {
     const inChat = this.#inProgress.get(row.id) ?? new Set();
-    if (['claimed', 'sent', 'uncertain', 'accepted'].includes(row.state)) inChat.add(ticketOf(row.key));
+    if (['queued', 'claimed', 'sent', 'uncertain', 'accepted'].includes(row.state)) inChat.add(ticketOf(row.key));
     else inChat.delete(ticketOf(row.key));
     if (inChat.size) this.#inProgress.set(row.id, inChat);
     else this.#inProgress.delete(row.id);
@@ -132,7 +135,7 @@ export class InputDelivery {
     const row = this.#byTicket(id, ticket);
     if (!row) return true;
     if (this.#stopped || row.state !== 'claimed' || row.boot !== this.#lease || lease && row.lease !== lease) return false;
-    this.#save({ ...row, state: 'sent', clientId: driverMessageId(ticket), providerConversationId, due: Date.now() + this.receiptMs });
+    this.#save({ ...row, state: 'sent', writeStarted: true, clientId: driverMessageId(ticket), providerConversationId, due: Date.now() + this.receiptMs });
     return true;
   }
 
@@ -232,10 +235,10 @@ export class InputDelivery {
     guard?.resolve();
   }
 
-  unknown(id, ticket, reason, { expire = false } = {}) {
+  unknown(id, ticket, reason) {
     const row = this.#byTicket(id, ticket);
     if (!row || !handed.has(row.state)) return;
-    const failAt = row.failAt ?? (expire ? Date.now() + this.receiptMs : undefined);
+    const failAt = row.failAt ?? Date.now() + this.receiptMs;
     if (row.state !== 'uncertain' || row.reason !== reason || row.failAt !== failAt) this.#save({ ...row, state: 'uncertain', reason, failAt });
   }
 
@@ -244,6 +247,15 @@ export class InputDelivery {
       const state = this.state(id, ticket);
       if (!state || state === 'queued') continue;
       this.fail(id, ticket, reason, state === 'claimed');
+    }
+  }
+
+  cancelUnwritten(id, generation, reason) {
+    for (const ticket of this.#inProgress.get(id) ?? []) {
+      const row = this.#byTicket(id, ticket);
+      if (row && row.generation !== generation && ['queued', 'claimed'].includes(row.state)) {
+        this.fail(id, ticket, reason, true);
+      }
     }
   }
 

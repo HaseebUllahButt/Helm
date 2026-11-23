@@ -2134,6 +2134,8 @@ export class Sessions extends EventEmitter {
     if (session) {
       session.stoppedAt = Date.now();
       session.stopGeneration = (session.stopGeneration ?? 0) + 1;
+      this.inputDelivery?.cancelUnwritten(id, session.stopGeneration,
+        Object.assign(new Error('Helm stopped this chat before the agent read the message.'), { code: 'delivery_cancelled' }));
       // Helpers are mentioned only when there were some to stop.
       session.recovery = {
         kind: 'interrupted', at: Date.now(),

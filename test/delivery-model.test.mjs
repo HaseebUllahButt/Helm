@@ -234,7 +234,7 @@ async function scenario(seed, clock) {
       const refusal = refusals.get(request.messageId);
       if (!delivery && request.relay && refusal?.code === 'delivery_cancelled') continue;
       assert.ok(delivery && !['queued', 'claimed', 'sent'].includes(delivery.state),
-        `message ${request.messageId} cannot settle: ${delivery?.state ?? refusal?.message}`);
+        `message ${request.messageId} cannot settle: ${delivery?.state ?? refusal?.message}; chat ${sessions.get(id).status}, stopped ${!!sessions.get(id).stoppedAt}, held ${!!sessions.get(id).queuePaused}, RPCs ${pending.size}`);
     }
   } catch (error) {
     throw new Error(`Seed ${seed} (${engine}). ${error.message}\nSteps: ${trace.join(', ')}. Replay with HELM_DELIVERY_SEED=${seed} npm run test:delivery-model.`, { cause: error });
@@ -250,9 +250,12 @@ async function scenario(seed, clock) {
 test('seeded sends keep their identity through queue, RPC and restart', async t => {
   t.mock.timers.enable({ apis: ['Date', 'setTimeout'], now: Date.now() });
   const replay = process.env.HELM_DELIVERY_SEED;
-  const count = replay ? 1 : Number(process.env.HELM_DELIVERY_RUNS || 12);
+  const count = replay ? 1 : Number(process.env.HELM_DELIVERY_RUNS || 13);
   assert.ok(Number.isSafeInteger(count) && count > 0);
   const start = performance.now();
-  for (let n = 0; n < count; n++) await scenario(replay ? Number(replay) : n + 1, t.mock.timers);
+  for (let n = 0; n < count; n++) {
+    const seed = replay ? Number(replay) : n === 0 ? 199 : n < 199 ? n : n + 1;
+    await scenario(seed, t.mock.timers);
+  }
   t.diagnostic(`${count} seeds in ${((performance.now() - start) / 1000).toFixed(2)} seconds`);
 });
