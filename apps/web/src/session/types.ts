@@ -99,6 +99,10 @@ export interface Item {
   elapsed?: number;
   result?: any;
   visual?: Visual;
+  /** A line from Helm that is news, not a failure: "Helm found the folder". */
+  tone?: 'note';
+  /** Helm's own words (a folder notice): shown as they are, paths and all. */
+  own?: boolean;
   startedAt: number;
   doneAt?: number;
 }
@@ -493,15 +497,19 @@ export function apply(state: LogState, e: HelmEvent): void {
       state.limits = { ...(state.limits ?? {}), ...e };
       return;
     case 'error': {
-      const turn = state.turns[state.turns.length - 1];
+      const turn = e.kind === 'provider-reply' && e.turnId
+        ? state.turns.find(t => t.id === e.turnId)
+        : state.turns[state.turns.length - 1];
       const retrying = e.kind === 'retrying';
+      const note = e.tone === 'note';
       const text = e.message ?? 'error';
       if (retrying && /^reconnecting/i.test(text) && turn && !turn.done
         && turn.items.some(it => it.retrying && /^reconnecting/i.test(it.text))) return;
-      const status = retrying ? (turn && !turn.done ? 'streaming' : 'ok') : 'error';
-      const item: Item = { id: `err-${e.seq}`, kind: 'error', text, retrying, status, startedAt: e.at };
-      if (turn && !turn.done) { turn.items.push(item); turn.revision = e.seq; }
-      else state.turns.push({ id: `sys-${e.seq}`, revision: e.seq, text: '', at: e.at, items: [item], done: { status: retrying ? 'ok' : 'error' } });
+      const status = retrying && turn && !turn.done ? 'streaming' : retrying || note ? 'ok' : 'error';
+      const item: Item = { id: `err-${e.seq}`, kind: 'error', text, retrying, status, startedAt: e.at,
+        ...(note ? { tone: 'note' } : {}), ...(e.kind === 'folder' ? { own: true } : {}) };
+      if (turn && (!turn.done || e.kind === 'provider-reply')) { turn.items.push(item); turn.revision = e.seq; }
+      else state.turns.push({ id: `sys-${e.seq}`, revision: e.seq, text: '', at: e.at, items: [item], done: { status: retrying || note ? 'ok' : 'error' } });
       return;
     }
     default:

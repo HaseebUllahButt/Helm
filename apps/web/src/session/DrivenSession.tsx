@@ -1,4 +1,4 @@
-import { errorMessage } from '../errors';
+import { errorMessage, isMissingSavedChat } from '../errors';
 import { useDismiss } from '../useDismiss';
 import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
 import { Client, chatFolder, type Environment, type Session, type ModelList, type NativeAgent } from '../client';
@@ -48,6 +48,7 @@ import { CanvasContext, type VisualReader, visualPart } from './VisualReply';
 import { addSample, streamedChars, tokensPerSecond, type Sample } from './tokenRate';
 import { MovedNotice } from './MoveChat';
 import { MachineWakeRow } from '../MachineWakeRow';
+import { FolderCard } from './FolderCard';
 
 const ENGINE_LABEL: Record<string, string> = {
   claude: 'Claude Code', codex: 'Codex', opencode: 'opencode', opencode2: 'OpenCode 2', devin: 'Devin',
@@ -83,7 +84,7 @@ function lastEditedDir(turns: Turn[]): string {
   return '';
 }
 
-export function DrivenSession({ client, env, machines, session, conn, onBack, onClosed, onArchived, onSession, onTranscribe, onSettings, onOpenSession, onSendTask, onSendFolder, onMove, onNewChat, onOpenMachineSession, onOpenNative, reviewChildren }: {
+export function DrivenSession({ client, env, machines, session, conn, onBack, onClosed, onArchived, onSession, onTranscribe, onSettings, onOpenSession, onSendTask, onSendFolder, onMove, onFolder, onNewChat, onOpenMachineSession, onOpenNative, reviewChildren }: {
   client: Client; env: Environment; session: Session;
   /** Every machine, for settings that belong to the account and so apply on all of them. */
   machines?: Environment[];
@@ -104,6 +105,8 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   /** Move this chat, with its conversation, to another machine. */
   onMove?: () => void;
   onNewChat?: (pickFolder: boolean) => void;
+  /** Pick another folder for this chat. Absent where a chat has no folder of its own. */
+  onFolder?: () => void;
   onSendFolder?: () => void;
   onOpenMachineSession?: (machineId: string, session: Session) => void;
 }) {
@@ -225,7 +228,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     permissionBox.current?.scrollIntoView({ block: 'nearest' });
     permissionBox.current?.querySelector<HTMLElement>('button:not(:disabled), input, textarea')?.focus({ preventScroll: true });
   }, [reviewingRequest, pending?.requestId]);
-  const childrenWaiting = team.filter(({ session: child }) => !child.offline && ((child.delegation?.status ?? child.status) === 'blocked' || !!child.pending));
+  const childrenWaiting = team.filter(({ session: child }) => (child.delegation?.status ?? child.status) === 'blocked' || !!child.pending);
   useEffect(() => {
     if (!reviewNative) return;
     if (logError) { setError(logError); setReviewNative(false); return; }
@@ -865,6 +868,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
             <button onClick={() => { setMenu(null); setAsk('rename'); }}>Rename chat</button>
             {onSendFolder && <button disabled={!env.online} onClick={onSendFolder}>Send folder</button>}
             {onMove && <button onClick={onMove}>Move to another machine</button>}
+            {onFolder && <button disabled={!env.online} onClick={onFolder}>Change folder</button>}
             {!session.brain && onSendTask && !session.external && (
               <button disabled={!env.online} onClick={onSendTask}>Send to another machine</button>
             )}
@@ -893,7 +897,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         readVisual={readVisual} openAgent={openAgent}
         pending={log.pending} onReviewRequest={reviewRequest} focusItem={focusItem}
         earlier={earlier} loadingEarlier={loadingEarlier} onEarlier={loadEarlier}
-        onResend={resend} onWithdraw={withdraw}
+        onResend={isMissingSavedChat(session.recovery?.message) ? undefined : resend} onWithdraw={withdraw}
         onRewind={session.rewindSupported && !working && !busy && !pending && !queuedTurns.length ? (turn) => {
           void call(async () => {
             const check = await client.rpc<{ restoreFiles: boolean; reason?: string }>(env.id, 'session.rewind-check', { id: session.id, turnId: turn.id });
@@ -960,16 +964,21 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         )}
         {/* A reply you stopped already says so in the chat ("You stopped
             after…"); a card asking to continue it was one more thing to dismiss. */}
+        {session.folderLost && !working && (
+          <FolderCard key={session.folderLost.at} lost={session.folderLost} busy={busy} offline={!env.online} onPick={onFolder}
+            onUse={(cwd) => void call(async () => onSession((await client.rpc<{ session: Session }>(env.id, 'session.folder', { id: session.id, cwd }, 30_000)).session))} />
+        )}
         {session.recovery && session.recovery.kind !== 'interrupted' && (reconnecting || !working && !pending) && (
           <RecoveryCard key={session.recovery.at} recovery={session.recovery} folder={session.cwd} busy={busy} offline={!env.online} onRetry={retry} autoResume={session.autoResumeLimited}
-            onChangeModel={controls.canChooseModel ? () => controls.show('model') : undefined}
+            onChangeModel={controls.hasPicker('model') ? () => controls.show('model') : undefined}
             onNewChat={onNewChat}
+            onFolder={onFolder}
             onAutoResume={session.driver && !session.external && !session.delegation && !session.nativeChat && !session.nativeCli ? on => {
               void client.rpc(env.id, 'session.auto-resume', { id: session.id, on }).catch((e: any) => setError(errorMessage(e)));
             } : undefined} />
         )}
         {childrenWaiting.length > 0 && <div className="child-requests" role="group" aria-label="Helpers need your answer">
-          {childrenWaiting.map(({ session: child, envId }) => <button key={child.id} disabled={!onOpenSession} onClick={() => onOpenSession?.(child, envId)}>
+          {childrenWaiting.map(({ session: child, envId }) => <button key={child.id} disabled={child.offline || !onOpenSession} onClick={() => onOpenSession?.(child, envId)}>
             <Icon name="subagents" size={15} /><span><b>{child.title}</b><small>{child.ask?.kind === 'question' ? 'Answer question' : 'Review request'}{child.ask?.text ? ` · ${child.ask.text}` : ''}</small></span><Icon name="forward" size={14} />
           </button>)}
         </div>}

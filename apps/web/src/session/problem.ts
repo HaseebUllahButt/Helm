@@ -1,4 +1,4 @@
-import { errorMessage, SAFETY_BLOCK } from '../errors';
+import { errorMessage, isMissingSavedChat, missingFolderPath, SAFETY_BLOCK } from '../errors';
 
 /** A task outcome, with a safe message and a way to continue. */
 export interface Problem { title: string; text: string; action?: string; changeModel?: boolean; newChat?: 'account' | 'folder' | 'chat'; raw?: string }
@@ -27,10 +27,8 @@ export function plainError(message: string): string {
 }
 
 const UNKNOWN_SEND = /could not confirm delivery|the agent may have received this message/i;
-const SAVED_CHAT_MISSING = /No conversation found with session ID/i;
-
 export function canResendProblem(message: string) {
-  return !SAFETY_BLOCK.test(message) && !UNKNOWN_SEND.test(message) && !SAVED_CHAT_MISSING.test(message);
+  return !SAFETY_BLOCK.test(message) && !UNKNOWN_SEND.test(message) && !isMissingSavedChat(message);
 }
 
 export function plainProblem(kind: Kind, message: string): Problem {
@@ -69,15 +67,17 @@ export function plainProblem(kind: Kind, message: string): Problem {
     title: 'Helper stopped', action: 'Continue',
     text: 'The helper stopped before it finished. Continue from its saved chat.', raw,
   };
-  if (/folder .*does not exist|could not rebuild this chat.s worktree|cannot find the (?:chat|project) folder|can.t access working directory/i.test(message)) return {
+  const folder = missingFolderPath(message ?? '');
+  if (folder || /folder .*does not exist|could not rebuild this chat.s worktree|cannot find the (?:chat|project) folder|can.t access working directory/i.test(message)) return {
     title: 'Chat folder missing', action: 'Try again', newChat: 'folder',
-    text: 'Restore this folder and try again, or choose a folder for a new chat.', raw,
+    text: folder ? `Restore the folder ${folder} on the chat’s machine. Then try again.`
+      : 'Restore this folder and try again, or choose another folder.', raw,
   };
-  if (SAVED_CHAT_MISSING.test(message)) return {
+  if (isMissingSavedChat(message)) return {
     title: 'Saved chat missing', newChat: 'chat', text: plainError(message), raw,
   };
   if (/\b401\b|unauthori[sz]ed|authentication required|not logged in|missing api key|no api key found/i.test(message)) return {
-    title: 'Account needs attention', action: 'Try again', newChat: 'account', text: plainError(message), raw,
+    title: 'Check this account', action: 'Try again', newChat: 'account', text: plainError(message), raw,
   };
   if (/model.*(?:not supported|not enabled|not available|unavailable|at capacity)|does not offer/i.test(message)) return {
     title: 'Model unavailable', action: 'Try again', changeModel: true, text: plainError(message), raw,

@@ -98,7 +98,12 @@ class PiRpcDriver extends Driver {
   /** user-message cycle in flight (agent_start .. agent_settled) */
   #working = false;
   #interrupting = false;
-  #replyError = null;
+  /** Pi can start a follow-up before it settles both prompts. Keep its errors by reply. */
+  #replyTurnId;
+  #replyEnded = false;
+  #replyFailures = new Map();
+  #replyPrompts = new Set();
+  #idleAfterRead = false;
   /** usage reported by the latest message_update, for the turn summary */
   #usage = null;
   #commands = [];
@@ -291,6 +296,8 @@ class PiRpcDriver extends Driver {
         const open = [...new Set([this.#turnId, ...this.#turnQueue].filter(Boolean))];
         this.#turnQueue = [];
         this.#turnId = null;
+        this.#resetReplyFailures();
+        this.#replyPrompts.clear();
         this.#working = false;
         this.#manualCompact = false;
         this.#inFlight.clear();
@@ -322,6 +329,10 @@ class PiRpcDriver extends Driver {
           this.#onMessage(m);
         }
         catch { this.log(`${this.engine}: ${line.slice(0, 200)}`); }
+      }
+      if (this.#idleAfterRead) {
+        this.#idleAfterRead = false;
+        this.#maybeIdle();
       }
     });
   }
@@ -430,6 +441,7 @@ class PiRpcDriver extends Driver {
     const id = `helm-${++this.#seq}`;
     this.#turnQueue.push(turnId);
     this.#turnId ??= turnId;
+    this.#replyPrompts.add(turnId);
     // Only a fresh cycle clears the counters; a followUp queued behind a
     // live turn must not zero the usage that turn is still accumulating.
     if (!this.#working) this.#usage = null;
@@ -506,6 +518,19 @@ class PiRpcDriver extends Driver {
     if (at < 0) return;
     this.#steers.splice(at, 1);
     this.push('input.consumed', { text: entry.text, inputId: entry.inputId });
+  }
+
+  /** Track the reply that owns diagnostics. User echoes are never receipts. */
+  #onUserMessage() {
+    // An unnumbered echo can also be a steer. In that case wait for a
+    // cycle boundary instead of treating it as the next queued prompt.
+    if (this.#steers.length) return;
+    const at = Math.max(0, this.#turnQueue.indexOf(this.#replyTurnId ?? this.#turnId));
+    const reply = this.#turnQueue.slice(at).find(id => this.#replyPrompts.has(id));
+    if (!reply) return;
+    this.#replyPrompts.delete(reply);
+    this.#replyTurnId = reply;
+    this.#replyEnded = false;
   }
 
   /**
@@ -715,7 +740,12 @@ class PiRpcDriver extends Driver {
         // turn of its own, ended by the cycle's own agent_settled - never by
         // a quiet stream.
         if (!this.#working && !this.#turnQueue.length && !this.#turnId) this.#wake();
-        this.#replyError = null;
+        if (this.#replyTurnId === undefined) this.#replyTurnId = this.#turnId;
+        else if (this.#replyEnded) {
+          const at = this.#turnQueue.indexOf(this.#replyTurnId);
+          this.#replyTurnId = at >= 0 ? this.#turnQueue[at + 1] ?? null : null;
+        } else this.#replyFailures.delete(this.#replyTurnId);
+        this.#replyEnded = false;
         this.#working = true;
         if (!this.pending.size) this.push('status', { status: 'working' });
         return;
@@ -723,7 +753,11 @@ class PiRpcDriver extends Driver {
         // The final messages carry the last word on text and usage - a
         // model that does not stream deltas still reports them here.
         const last = Array.isArray(m.messages) ? m.messages.filter((x) => x?.role === 'assistant').at(-1) : null;
-        if (last?.stopReason === 'error') this.#replyError = last.errorMessage || 'The AI service did not finish this reply.';
+        const reply = this.#replyTurnId === undefined ? this.#turnId : this.#replyTurnId;
+        if (last?.stopReason === 'error' && reply) {
+          this.#replyFailures.set(reply, last.errorMessage || 'The AI service did not finish this reply.');
+        }
+        this.#replyEnded = !m.willRetry && !m.willContinue;
         if (last?.usage) this.#usage = last.usage;
         if (last) this.#onAssistantSnapshot(last, true);
         // willRetry (pi) / willContinue (omp) mean the cycle is not over.
@@ -741,6 +775,8 @@ class PiRpcDriver extends Driver {
       case 'turn_start': case 'turn_end':
         return; // the model+tool loop inside one agent cycle
       case 'message_start':
+        if (m.message?.role === 'user') this.#onUserMessage();
+        if (m.message?.role === 'assistant') this.#replyPrompts.delete(this.#replyTurnId ?? this.#turnId);
         this.#msgSeq += 1;
         this.#blocks = new Map();
         this.#seen = new Set();
@@ -809,7 +845,8 @@ class PiRpcDriver extends Driver {
           this.#compacting = null;
         }
         // willRetry: the prompt runs again on the compacted context.
-        if (!m.willRetry) this.#maybeIdle();
+        if (m.willRetry) this.#replyEnded = false;
+        else this.#maybeIdle();
         return;
       // omp: the prompt was handled without the model (a command, an
       // extension) - no agent cycle will come to end its turn.
@@ -821,16 +858,21 @@ class PiRpcDriver extends Driver {
         return this.#turnDone('ok', undefined, turnId);
       }
       case 'auto_retry_start':
+        this.#replyEnded = false;
         this.push('status', { status: 'working' });
         return;
-      case 'auto_retry_end':
+      case 'auto_retry_end': {
+        const reply = this.#replyTurnId === undefined ? this.#turnId : this.#replyTurnId;
+        if (!reply) return;
         if (m.success === false) {
           const error = m.finalError || m.error;
           if (!this.#interrupting && error !== 'Retry cancelled') {
-            this.#replyError = error || this.#replyError || 'The AI service could not finish the reply after several attempts.';
+            this.#replyFailures.set(reply, error || this.#replyFailures.get(reply) || 'The AI service could not finish the reply after several attempts.');
+            this.#replyEnded = true;
           }
-        } else if (m.success === true) this.#replyError = null;
+        } else if (m.success === true) this.#replyFailures.delete(reply);
         return;
+      }
       // queue_update, bash_execution_update, summarization_retry_* - client
       // plumbing the transcript does not need.
       default: return;
@@ -989,9 +1031,8 @@ class PiRpcDriver extends Driver {
   #settled(all = false, aborted = false) {
     this.#working = false;
     const interrupted = this.#interrupting || aborted;
-    const error = interrupted ? null : this.#replyError;
-    const status = interrupted ? 'interrupted' : error ? 'error' : 'ok';
-    this.#replyError = null;
+    const failures = interrupted ? null : new Map(this.#replyFailures);
+    this.#resetReplyFailures();
     // Both agents read every steered message they took before a cycle
     // ends on its own. One still here was read under other words - an
     // extension input handler can rewrite it. One not answered yet starts
@@ -1006,19 +1047,28 @@ class PiRpcDriver extends Driver {
       n = 0;
       while (n < this.#turnQueue.length && !this.#inFlight.has(this.#turnQueue[n])) n++;
     }
-    this.#settleTurns(n, status, error);
+    this.#settleTurns(n, interrupted ? 'interrupted' : 'ok', failures, true);
+  }
+
+  #resetReplyFailures() {
+    this.#replyFailures.clear();
+    this.#replyTurnId = undefined;
+    this.#replyEnded = false;
   }
 
   /** Close the oldest n open turns; the usage so far belongs to the last. */
-  #settleTurns(n, status, error) {
+  #settleTurns(n, status, failures, deferIdle = false) {
     const done = this.#turnQueue.splice(0, n);
     if (!done.length && n && this.#turnId && !this.#turnQueue.includes(this.#turnId)) done.push(this.#turnId);
     if (done.length) this.flush();
     const u = this.#usage;
     done.forEach((turnId, i) => {
+      this.#replyPrompts.delete(turnId);
+      const error = failures?.get(turnId);
+      if (error) this.push('error', { kind: 'provider-reply', turnId, message: error });
       const last = i === done.length - 1;
       this.push('turn.done', {
-        turnId, status,
+        turnId, status: error ? 'error' : status,
         ...(error ? { error } : {}),
         usage: last && u ? { input: u.input, output: u.output, cacheRead: u.cacheRead } : undefined,
         costUsd: last ? u?.cost?.total ?? undefined : undefined,
@@ -1028,12 +1078,14 @@ class PiRpcDriver extends Driver {
     if (done.length) this.#usage = null;
     if (this.pending.size) return;
     if (this.#busy()) this.push('status', { status: 'working' });
+    else if (deferIdle) this.#idleAfterRead = true;
     else this.push('status', { status: 'idle' });
   }
 
   #turnDone(status, error, which = null) {
     const turnId = which ?? this.#turnQueue[0] ?? this.#turnId;
     if (!turnId) return;
+    this.#replyPrompts.delete(turnId);
     const at = this.#turnQueue.indexOf(turnId);
     if (at >= 0) this.#turnQueue.splice(at, 1);
     if (this.#turnId === turnId) this.#turnId = this.#turnQueue[0] ?? null;

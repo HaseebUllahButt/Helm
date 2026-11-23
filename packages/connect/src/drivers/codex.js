@@ -1510,7 +1510,7 @@ export class CodexDriver extends Driver {
       this.push('turn.done', { turnId: commandTurn, status: 'ok' });
     } catch (err) {
       const message = String(err?.message || err);
-      this.push('error', { message, kind: 'command' });
+      this.push('error', { message, turnId: commandTurn, kind: 'command' });
       this.push('turn.done', { turnId: commandTurn, status: 'error', error: message });
       throw err;
     } finally {

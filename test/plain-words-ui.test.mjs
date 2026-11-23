@@ -62,6 +62,18 @@ test('provider internal errors and rejected models explain how to recover', () =
   assert.match(plainProblem('error', unavailable).text, /account cannot use this model/);
   assert.equal(plainProblem('error', unavailable).changeModel, true);
   assert.equal(plainProblem('error', unavailable).raw, unavailable);
+  assert.equal(plainProblem('error', unavailable).changeModel, true);
+  assert.equal(plainError('The model is at capacity.'), 'This model is busy. Try again later.');
+  assert.match(plainError('an image in the conversation could not be processed'), /JPEG or PNG/);
+  assert.match(plainError('No API key found'), /Set the account key/);
+});
+
+test('a missing folder names the path and says where to restore it', () => {
+  const raw = 'pi exited with code 1: The folder /home/why/offline project does not exist on this machine';
+  const p = plainProblem('error', raw);
+  assert.equal(p.title, 'Chat folder missing');
+  assert.equal(p.text, 'Restore the folder /home/why/offline project on the chat’s machine. Then try again.');
+  assert.equal(p.raw, raw);
 });
 
 test('a reconnect or an unknown send offers a safe next step', () => {
@@ -74,7 +86,7 @@ test('a reconnect or an unknown send offers a safe next step', () => {
   assert.equal(canResendProblem('Helm could not confirm delivery.'), false);
   const folder = plainProblem('error', 'the folder /tmp/one does not exist on this machine');
   assert.equal(folder.title, 'Chat folder missing');
-  assert.match(folder.text, /Restore this folder/);
+  assert.match(folder.text, /Restore the folder \/tmp\/one/);
   assert.equal(folder.newChat, 'folder');
   assert.equal(plainProblem('limited', 'Free usage limit reached').changeModel, true);
 });

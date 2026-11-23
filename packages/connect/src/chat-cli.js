@@ -2,18 +2,23 @@ import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { M, E } from '@helm/protocol';
-import { inputDeliveryNote } from '@helm/protocol/reliable-input';
+import { inputDeliveryNote, newMessageId } from '@helm/protocol/reliable-input';
 import { CliInput } from './cli-input.js';
 import { parseAgentArgs, chooseAgent } from './delegation.js';
 
 const HELP = '\n/allow [request] · /always [request] · /deny [request]\n/answer [request] <question number> <choice number or text>\n/check [message number] · /send-new <message>\n/stop: Stop the current step. · /detach: Leave the agent running. · /end: Delete the Helm chat.\nOther text and commands that start with / go to the agent.\n';
 // Provider text is data, not terminal escape sequences.
 const safe = (value) => String(value ?? '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
+const COMMAND_FAILURE_SHOWN = Symbol('command failure shown');
 
 /** A thin controller of the same session and native request IDs the app uses. */
 export class ManagedChat {
   #last = 0;
   #items = new Map();
+  #providerFailures = new Set();
+  #lastError = null;
+  #lastTurnId = null;
+  #commandAttempt = null;
   #pending = new Map();
   #answers = new Map();
   #buffer = [];
@@ -74,8 +79,14 @@ export class ManagedChat {
     for (const event of [...events].sort((a, b) => a.seq - b.seq)) {
       if (event.seq <= this.#last) continue;
       this.#last = event.seq;
+      const attempt = this.#commandAttempt;
       switch (event.type) {
-        case 'turn.start': this.write(`\nYou: ${safe(event.text)}\n`); break;
+        case 'turn.start':
+          this.#lastTurnId = event.turnId;
+          if (attempt && event.messageId === attempt.messageId) attempt.ticket = event.turnId;
+          if (attempt?.ticket && event.inputId === attempt.ticket) attempt.turnId = event.turnId;
+          this.write(`\nYou: ${safe(event.text)}\n`);
+          break;
         case 'item.start':
           this.#items.set(event.id, event.kind);
           if (event.kind === 'text') this.write('\nAgent: ');
@@ -90,13 +101,37 @@ export class ManagedChat {
           if (this.#items.get(event.id) === 'text') this.write('\n');
           else if (event.output) this.write(`${safe(event.output).slice(0, 8000)}\n`);
           break;
-        case 'turn.done': this.write(`\n[${safe(event.status)}]\n`); break;
+        case 'turn.done': {
+          const earlier = this.#lastError;
+          const printed = earlier && earlier.message === event.error && (earlier.seq === event.seq - 1
+            || earlier.kind === 'command' && earlier.turnId && earlier.turnId === event.turnId);
+          if (printed) this.#lastError = null;
+          if (attempt && (attempt.turnId === event.turnId || attempt.ticket === event.turnId) && event.turnId && event.status === 'error' && event.error) {
+            attempt.error = event.error;
+          }
+          if (!this.#providerFailures.delete(event.turnId)) {
+            this.write(`\n[${safe(event.status)}]${event.error && !printed ? ` ${safe(event.error)}` : ''}\n`);
+          }
+          break;
+        }
         case 'permission.request': if (live) this.#replacePending([...this.#pending.values(), event]); break;
         case 'permission.resolved':
           if (this.#pending.delete(event.requestId)) this.write(`\n[Request ${safe(event.requestId)} answered: ${safe(event.decision)}]\n`);
           this.#answers.delete(event.requestId);
           break;
-        case 'error': this.write(`\n${safe(event.message)}\n`); break;
+        case 'error':
+          if (event.kind === 'provider-reply') {
+            if (event.turnId) this.#providerFailures.add(event.turnId);
+            this.write(`\n[error] ${safe(event.message)}\n`);
+          } else {
+            const turnId = event.turnId ?? this.#lastTurnId;
+            this.#lastError = { ...event, turnId };
+            if (event.kind === 'command' && turnId && attempt?.turnId === turnId) {
+              attempt.error = event.message;
+            }
+            this.write(`\n${safe(event.message)}\n`);
+          }
+          break;
       }
     }
   }
@@ -125,7 +160,7 @@ export class ManagedChat {
     if (!request || (kind && request.kind !== kind)) throw new Error('choose a pending request ID; it may have been answered on another device');
     return request;
   }
-  async line(text) {
+  async line(text, { reportCommandFailure = false } = {}) {
     if (this.#closed) return;
     const match = /^\/(\S+)(?:\s+([\s\S]*))?$/.exec(text.trim());
     const command = match?.[1];
@@ -166,9 +201,20 @@ export class ManagedChat {
       return;
     }
     const body = command === 'send-new' ? rest : text;
-    if (body.trim()) {
-      const result = await this.input.send(body, { startNew: command === 'send-new' });
+    if (!body.trim()) return;
+    const attempt = reportCommandFailure && body.trimStart().startsWith('/') ? { messageId: newMessageId() } : null;
+    if (attempt) this.#commandAttempt = attempt;
+    try {
+      const result = await this.input.send(body, { startNew: command === 'send-new', messageId: attempt?.messageId });
       if (result.queued) this.write(`\n${inputDeliveryNote(result)} ${this.input.note(result.delivery.messageId)}\n`);
+    } catch (error) {
+      if (!attempt) throw error;
+      // Read the outcome of this exact command if the live event is late.
+      if (attempt.error !== error.message) await this.sync().catch(() => {});
+      if (attempt.error !== error.message) throw error;
+      return COMMAND_FAILURE_SHOWN;
+    } finally {
+      if (this.#commandAttempt === attempt) this.#commandAttempt = null;
     }
   }
   close() { this.#closed = true; this.connection.off('event', this.onEvent); }
@@ -216,7 +262,11 @@ export async function runChat(args, { connection, input = process.stdin, output 
     chat = new ManagedChat(connection, session.id, { write: (text) => output.write(text), detach: () => finish() });
     await connection.rpc(M.SESSION_WATCH, { id: session.id, watchId });
     await chat.sync();
-    if (opened.prompt) await chat.line(opened.prompt);
+    const line = text => chat.line(text, { reportCommandFailure: true });
+    if (opened.prompt && await line(opened.prompt) === COMMAND_FAILURE_SHOWN) {
+      process.exitCode = 1;
+      return;
+    }
     renew = setInterval(() => {
       void connection.rpc(M.SESSION_WATCH, { id: session.id, watchId }).then(() => chat.sync()).catch(lost);
     }, 20_000);
@@ -227,7 +277,7 @@ export async function runChat(args, { connection, input = process.stdin, output 
     reader.on('SIGINT', () => { output.write(`\nDetached. Reconnect: helm chat --attach ${session.id}\n`); finish(); });
     reader.on('close', () => { readerClosed = true; void pending.finally(() => finish()); });
     reader.on('line', (text) => {
-      pending = pending.then(() => chat.line(text)).catch((error) => output.write(`\n${safe(error.message)}\n`)).then(() => {
+      pending = pending.then(() => line(text)).catch((error) => output.write(`\n${safe(error.message)}\n`)).then(() => {
         if (!stopped && !readerClosed) reader.prompt();
       });
     });

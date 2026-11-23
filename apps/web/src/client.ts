@@ -116,8 +116,6 @@ export interface Session {
   profileId: string;
   launchNotice?: string;
   status: Status;
-  /** The last saved state of a helper whose machine did not answer. */
-  offline?: boolean;
   alive?: boolean;
   /** Set on the last update of a chat that was deleted, from any device. */
   deleted?: boolean;
@@ -128,9 +126,13 @@ export interface Session {
   queueOrder?: string[];
   /** Delegated children's states, plus native subagents; a card only adds to `working`. */
   team?: { working: number; blocked: number; failed: number };
+  /** The helper's machine did not answer. The state is from its last update. */
+  offline?: boolean;
   /** Claude Code's own subagents (its Agent/Task tool), read from its files; no Helm session behind them. */
   nativeCards?: NativeAgent[];
   autoResumeLimited?: boolean;
+  /** The chat's folder is missing. Candidates are repos that look like it. */
+  folderLost?: { path: string; at: number; candidates?: string[] };
   recovery?: { kind: 'limited' | 'error' | 'interrupted' | 'restart'; message: string; at: number; turnId?: string;
     retryTurnId?: string; resetAt?: number | null; autoResumeError?: string; autoResumeCancelled?: boolean };
   /** How full the conversation's context is after its latest reply (Claude, Codex). */
