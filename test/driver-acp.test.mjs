@@ -534,8 +534,12 @@ process.stdin.on('data', (d) => {
       if (m.params.configId === 'model') model = m.params.value;
       reply(options(model));
     } else if (m.method === 'session/prompt') {
-      if (spent.includes(model)) out({ jsonrpc: '2.0', id: m.id, error: { code: -32603,
-        message: 'Internal error: Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.' } });
+      if (spent.includes(model)) {
+        if (process.env.FAKE_WORKED) out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'free-1',
+          update: { sessionUpdate: 'tool_call', toolCallId: 'already-ran', title: 'Run tool', status: 'completed' } } });
+        out({ jsonrpc: '2.0', id: m.id, error: { code: -32603,
+          message: 'Internal error: Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.' } });
+      }
       else reply({ stopReason: 'end_turn' });
     } else if (m.id !== undefined) out({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'no ' + m.method } });
   }
@@ -543,7 +547,7 @@ process.stdin.on('data', (d) => {
 process.stdin.on('end', () => setTimeout(() => process.exit(0), 20));
 `;
 
-const freeAgent = (t, model, spent) => {
+const freeAgent = (t, model, spent, { worked = false } = {}) => {
   forgetSpentFree();
   const dir = mkdtempSync(join(tmpdir(), 'helm-oc-free-'));
   const script = join(dir, 'agent.mjs');
@@ -553,7 +557,7 @@ const freeAgent = (t, model, spent) => {
   chmodSync(cmd, 0o755);
   const stdin = join(dir, 'stdin.ndjson');
   const driver = new Opencode2Driver({ cmd, args: [], cwd: dir, mode: 'ask', model,
-    env: { FAKE_STDIN: stdin, FAKE_MODEL: model, FAKE_SPENT: spent } });
+    env: { FAKE_STDIN: stdin, FAKE_MODEL: model, FAKE_SPENT: spent, FAKE_WORKED: worked ? 'yes' : '' } });
   t.after(() => driver.kill());
   const sent = () => (existsSync(stdin) ? readFileSync(stdin, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
   return { driver, log: collect(driver), sent };
@@ -574,9 +578,23 @@ test('opencode: a free model out of limit moves to the next free model and the t
   assert.deepEqual(prompts.map(frame => frame.params.prompt), Array(3).fill([{ type: 'text', text: 'Do the task' }]));
 });
 
-test('opencode: a numbered send writes once even when a free model reaches its limit', async t => {
+test('opencode: a free model refusal can retry the original prompt under the same number', async t => {
   const { driver, log, sent } = freeAgent(t, 'opencode/a-free', 'opencode/a-free');
-  await driver.send('Do the task', { inputId: 'numbered-message', clientId: 'c'.repeat(32) });
+  let claims = 0;
+  await driver.send('Do the task', { inputId: 'numbered-message', beforeWrite: () => claims++ });
+  const done = await log.until(e => e.type === 'turn.done');
+  const prompts = sent().filter(frame => frame.method === 'session/prompt');
+  assert.equal(done.status, 'ok');
+  assert.equal(claims, 1);
+  assert.deepEqual(prompts.map(frame => frame.params.prompt), Array(2).fill([{ type: 'text', text: 'Do the task' }]));
+  assert.equal(log.of('turn.start').length, 1);
+  assert.equal(log.of('turn.start')[0].inputId, 'numbered-message');
+  assert.equal(log.of('input.receipt')[0].turnId, log.of('turn.start')[0].turnId);
+});
+
+test('opencode: a free model limit after tool work does not repeat the prompt', async t => {
+  const { driver, log, sent } = freeAgent(t, 'opencode/a-free', 'opencode/a-free', { worked: true });
+  await driver.send('Do the task', { inputId: 'numbered-message' });
   const done = await log.until(e => e.type === 'turn.done');
   assert.equal(sent().filter(frame => frame.method === 'session/prompt').length, 1);
   assert.match(done.error, /Free usage limit reached/);

@@ -37,6 +37,8 @@ want to send another message before the previous one is confirmed.
 
 Match receipts by message or driver turn number. Identical words can belong to
 different sends. A local command records its result without an agent receipt.
+A free OpenCode model can refuse its own request before work starts. Helm
+tries another free model with the same message number and original words.
 A folder change can claim a refused start once. Account or
 history recovery keeps the same message number and records the chosen account
 or the new conversation separately from the owner's words.

@@ -712,7 +712,7 @@ export class AcpDriver extends Driver {
     }
     this.#turnId = open && isDriverTurn(open) ? open : null;
     this.#promptId = this.#turnId
-      ? (this.resumeEvents?.() ?? []).findLast((e) => e.type === 'turn.start' && e.turnId === this.#turnId)?.acpPromptId ?? null
+      ? (this.resumeEvents?.() ?? []).findLast(e => e.turnId === this.#turnId && e.acpPromptId)?.acpPromptId ?? null
       : null;
     for (const e of this.pendingEvents?.() ?? []) {
       this.#requests.set(e.requestId, { id: e.acpId ?? e.requestId, options: e.acpOptions ?? [] });
@@ -832,20 +832,23 @@ export class AcpDriver extends Driver {
     if (!this.pending.size) this.push('status', { status: 'working' });
     // The response only arrives when the turn ends - which may be a
     // permission answer away - so it cannot be awaited here.
-    this.#awaitPrompt(turnId, promptId, prompt, inputId);
+    this.#awaitPrompt(turnId, promptId, prompt);
   }
 
   /**
-   * Wait for one prompt to answer. A numbered message gets one write.
-   * Only older unnumbered callers can use the provider's retry hook.
+   * A numbered refusal before any work can try another model in this turn.
+   * Keep the original prompt and ticket. Only the wire request gets a new id.
    */
-  #awaitPrompt(turnId, promptId, prompt, inputId) {
+  #awaitPrompt(turnId, promptId, prompt) {
+    const mayRetry = () => this.#turnId === turnId && this.#promptId === promptId && this.#pipe
+      && !this.#promptMadeProgress && !this.#interrupting;
     this.#call('session/prompt', { sessionId: this.engineSessionId, prompt }, promptId).then(async (res) => {
-      if (!inputId && res.error && this.spec.retry && this.#turnId === turnId && !this.#promptMadeProgress && !this.#interrupting && !res.error.deliveryUncertain) {
+      if (res.id === promptId && res.error && !res.error.deliveryUncertain && this.spec.retry && mayRetry()) {
         const next = await this.spec.retry(this, res.error).catch(() => null);
-        if (next && this.#turnId === turnId && !this.#interrupting && this.#pipe) {
+        if (next && mayRetry()) {
           const again = this.#nextId();
           this.#promptId = again;
+          this.push('turn.request', { turnId, acpPromptId: again });
           this.#awaitPrompt(turnId, again, prompt);
           return;
         }
@@ -934,6 +937,7 @@ export class AcpDriver extends Driver {
     if (!prompt.length) prompt.push({ type: 'text', text: '(empty message)' });
     const entry = { turnId: this.#turnId, text: text || '(empty message)', inputId };
     beforeWrite?.();
+    this.#promptMadeProgress = true;
     this.#injections.add(entry);
     this.#call('session/prompt', { sessionId: this.engineSessionId, prompt }).then((res) => {
       if (!this.#injections.delete(entry)) return;
@@ -1133,7 +1137,10 @@ export class AcpDriver extends Driver {
 
   /** A request from the agent. Permissions are the only ones we answer. */
   #onRequest(m) {
-    if (m.method === 'session/request_permission') return this.#onPermission(m);
+    if (m.method === 'session/request_permission') {
+      if (this.#turnId) this.#promptMadeProgress = true;
+      return this.#onPermission(m);
+    }
     try { this.#write({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: `helm does not serve ${m.method}` } }); } catch { /* gone */ }
   }
 
@@ -1158,7 +1165,7 @@ export class AcpDriver extends Driver {
     }
     // Activity without a prompt number cannot confirm delivery. It does
     // make another write unsafe if this prompt later fails.
-    if (this.#turnId && ['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'plan'].includes(u.sessionUpdate)) {
+    if (this.#turnId && ['agent_message_chunk', 'agent_thought_chunk', 'tool_call', 'tool_call_update', 'plan'].includes(u.sessionUpdate)) {
       this.#promptMadeProgress = true;
     }
     switch (u.sessionUpdate) {
