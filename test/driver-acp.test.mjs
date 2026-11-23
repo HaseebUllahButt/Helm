@@ -574,6 +574,15 @@ test('opencode: a free model out of limit moves to the next free model and the t
   assert.deepEqual(prompts.map(frame => frame.params.prompt), Array(3).fill([{ type: 'text', text: 'Do the task' }]));
 });
 
+test('opencode: a numbered send writes once even when a free model reaches its limit', async t => {
+  const { driver, log, sent } = freeAgent(t, 'opencode/a-free', 'opencode/a-free');
+  await driver.send('Do the task', { inputId: 'numbered-message', clientId: 'c'.repeat(32) });
+  const done = await log.until(e => e.type === 'turn.done');
+  assert.equal(sent().filter(frame => frame.method === 'session/prompt').length, 1);
+  assert.match(done.error, /Free usage limit reached/);
+  assert.equal(log.of('input.receipt').length, 0);
+});
+
 test('opencode: a paid model, or no free model left, still fails with the provider words', async (t) => {
   const all = 'opencode/a-free,opencode/b-free,opencode/c-free';
   const { driver, log } = freeAgent(t, 'opencode/a-free', all);
