@@ -186,6 +186,36 @@ test('a surviving Pi receipt releases the queue even after its output buffer rol
   await second.sessions.kill(chat.id);
 });
 
+test('the process host writes a numbered Pi prompt once, even after the receipt is read', async t => {
+  const host = procHost();
+  const id = 'pi-duplicate';
+  await host.openProc(id, { cmd: process.execPath, args: ['-e', `
+    let writes = 0;
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const frame = JSON.parse(line);
+      if (frame.type === 'prompt') writes++;
+      console.log(JSON.stringify({ type: 'response', command: frame.type, id: frame.id, success: true, writes }));
+    });
+  `] });
+  let pipe = host.procPipe(id);
+  const next = procHost();
+  t.after(async () => { await pipe.kill(); host.detach(); next.detach(); });
+  const number = 'helm-input-11111111-1111-1111-1111-111111111111';
+  const frame = JSON.stringify({ type: 'prompt', id: number }) + '\n';
+  await Promise.all([pipe.write(frame, number), pipe.write(frame, number)]);
+  await until(() => pipe.receipt(number));
+  await pipe.receipt(number, true);
+  host.detach();
+  await next.ensure();
+  pipe = next.procPipe(id);
+  let output = '';
+  pipe.onData(chunk => { output += chunk; });
+  await pipe.write(frame, number);
+  await pipe.write('{"type":"get_state","id":"end"}\n');
+  const end = await until(() => output.split('\n').filter(Boolean).map(JSON.parse).find(event => event.id === 'end'));
+  assert.equal(end.writes, 1);
+});
+
 test('a turn still running across a restart reports its end', async (t) => {
   const host1 = procHost();
   t.after(() => host1.detach());

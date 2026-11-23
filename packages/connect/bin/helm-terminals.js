@@ -233,9 +233,12 @@ async function handle(msg, viewer) {
     case 'proc.write': {
       const proc = procs.get(msg.id);
       if (proc && /^helm-input-[a-f0-9-]{36}$/.test(msg.receiptId ?? '')) {
+        proc.numberedWrites ??= new Set();
+        if (proc.numberedWrites.has(msg.receiptId)) return { ok: true, duplicate: true };
+        proc.numberedWrites.add(msg.receiptId);
         if (!proc.receipts?.size) proc.receiptLines = new LineBuffer();
         proc.receipts ??= new Map();
-        if (!proc.receipts.has(msg.receiptId)) proc.receipts.set(msg.receiptId, null);
+        proc.receipts.set(msg.receiptId, null);
       }
       proc?.child.stdin.write(msg.data);
       return { ok: true };
