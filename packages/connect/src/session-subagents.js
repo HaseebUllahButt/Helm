@@ -37,19 +37,18 @@ export class NativeMessageDelivery {
   async status(actionId, caller, { check = false } = {}) {
     const path = this.path(actionId, caller);
     let record = this.read(path);
-    if (record?.relay && ['checking', 'uncertain'].includes(record.state)) {
+    if (record?.relay && (['checking', 'uncertain'].includes(record.state) || record.error?.code === 'helper_delivery_unconfirmed')) {
       const due = record.due ?? statSync(path).mtimeMs + this.receiptMs;
       const expired = Date.now() >= due;
-      const checked = await this.sessions.checkNativeDelivery?.(record.relay, actionId, { final: check && expired });
+      const final = expired && (check || Date.now() >= due + this.receiptMs);
+      const checked = await this.sessions.checkNativeDelivery?.(record.relay, actionId, { final });
       record = this.read(path);
-      if (record && ['checking', 'uncertain'].includes(record.state)) {
-        if (checked?.error || checked?.result) {
-          record = { ...record, ...checked, state: 'done' };
-          this.save(path, record);
-        } else if (expired && record.state === 'checking') {
+      if (record && (checked?.result || checked?.error && record.state !== 'done')) {
+        record = { ...record, result: checked.result, error: checked.error, state: 'done' };
+        this.save(path, record);
+      } else if (record && expired && record.state === 'checking') {
           record = { ...record, due, state: 'uncertain' };
           this.save(path, record);
-        }
       }
     }
     return record ? {
@@ -450,11 +449,14 @@ export class SessionSubagents {
     if (parent?.delivery?.state === 'failed') {
       return { error: { message: parent.delivery.reason || 'The main chat stopped before the helper confirmed this message.', code: 'delivery_failed' } };
     }
-    if (final && history && parent?.delivery?.state === 'done' && parent.delivery.accepted) {
-      const main = this.#sessions.get(id);
-      if (['idle', 'exited'].includes(main.status) && !this.#sessions.events.activeTurn(id)) {
-        return { error: { message: 'The main chat finished but did not pass this message to the helper.', code: 'delivery_failed' } };
-      }
+    if (!final) return;
+    const main = this.#sessions.get(id);
+    if (main.nativeChat || main.nativeCli) {
+      return { error: { message: 'Helm could not confirm that the terminal passed this message to the helper. Check the helper before sending again.', code: 'helper_delivery_unconfirmed' } };
+    }
+    if (history && parent?.delivery?.state === 'done' && parent.delivery.accepted
+      && ['idle', 'exited'].includes(main.status) && !this.#sessions.events.activeTurn(id)) {
+      return { error: { message: 'The main chat finished but did not pass this message to the helper.', code: 'delivery_failed' } };
     }
   }
 }

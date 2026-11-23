@@ -105,6 +105,27 @@ test('a restored relay expires and a check reports that the parent did not pass 
   assert.equal(writes, 1);
 });
 
+test('a terminal Claude relay ends with an unconfirmed reason even without a parent receipt', async t => {
+  const { SessionSubagents } = await import('../packages/connect/src/session-subagents.js');
+  const f = fixture(t);
+  t.mock.timers.enable({ apis: ['Date'], now: 1000 });
+  f.sessions.get = () => ({ id: request.id, engine: 'claude', nativeCli: true });
+  f.sessions.inputDelivery = { status: () => ({ state: 'checking', delivery: { state: 'sent', accepted: false } }) };
+  const helpers = new SessionSubagents(f.sessions, {});
+  helpers.nativeAgent = async () => ({ events: [] });
+  f.sessions.checkNativeDelivery = (...args) => helpers.checkNativeDelivery(...args);
+  f.sessions.messageNative = async () => ({ queued: true });
+  const delivery = new NativeMessageDelivery(f.sessions, { dir: f.dir, receiptMs: 100 });
+  assert.equal((await delivery.deliver(request, 'phone')).state, 'checking');
+  t.mock.timers.setTime(1100);
+  assert.equal((await delivery.status(request.actionId, 'phone')).state, 'uncertain');
+  t.mock.timers.setTime(1200);
+  const ended = await delivery.status(request.actionId, 'phone');
+  assert.equal(ended.state, 'done');
+  assert.equal(ended.error.code, 'helper_delivery_unconfirmed');
+  assert.match(ended.error.message, /terminal passed this message/);
+});
+
 test('an invalid native message is refused before delivery',async t=>{
   const f=fixture(t), d=f.make();
   await assert.rejects(d.deliver({...request,actionId:'bad'},'phone'),{code:'invalid_argument'});
