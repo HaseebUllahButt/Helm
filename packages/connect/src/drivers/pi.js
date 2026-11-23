@@ -367,7 +367,7 @@ class PiRpcDriver extends Driver {
     for (const [inputId, e] of writes) {
       if (e.requeued || !e.clientId || closed.has(inputId)) continue;
       const prompt = prompts.get(inputId);
-      this.#recoveredPrompts.set(`helm-input-${e.clientId}`, { inputId, turnId: prompt?.turnId, queued: !prompt || prompt.followUp });
+      this.#recoveredPrompts.set(`helm-input-${e.clientId}`, { inputId, turnId: prompt?.turnId, queued: prompt?.followUp !== false });
     }
     this.#bindPipe(pipe);
     for (const e of this.pendingEvents?.() ?? []) {
@@ -465,7 +465,7 @@ class PiRpcDriver extends Driver {
     // Only a fresh cycle clears the counters; a followUp queued behind a
     // live turn must not zero the usage that turn is still accumulating.
     if (!this.#working) this.#usage = null;
-    this.push('turn.start', { turnId, text, inputId, tentative: true, ...(startedBefore ? { followUp: true } : {}) });
+    this.push('turn.start', { turnId, text, inputId, tentative: true, followUp: startedBefore });
     if (!this.pending.size) this.push('status', { status: 'working' });
     this.#inFlight.add(turnId);
     this.#promptCalls.set(id, turnId);
