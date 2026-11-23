@@ -1750,6 +1750,21 @@ export class CodexDriver extends Driver {
       clientId: clientId ?? randomUUID(), inputId, turnId: this.#turnId, input, now,
       text: input.filter((b) => b.type === 'text').map((b) => b.text).join('\n'),
     };
+    if (now && beforeWrite && !this.nativeSocket && !this.monitorOnly && !this.#readSoonTurn) {
+      // Move the command first for a numbered send. An unread steer on a
+      // lost link could otherwise be written again when the new turn opens.
+      entry.write = () => { beforeWrite(); entry.written = true; };
+      this.#steers.push(entry);
+      await this.#readSoon(entry.turnId);
+      if (entry.written) return;
+      const index = this.#steers.indexOf(entry);
+      if (index >= 0) this.#steers.splice(index, 1);
+      delete entry.write;
+      if (!this.#turnId || this.#moveStop || !this.#server) {
+        throw Object.assign(new Error('Codex stopped before taking this message.'), { deliveryNotSent: true });
+      }
+      entry.turnId = this.#turnId;
+    }
     beforeWrite?.();
     this.#steers.push(entry);
     const res = await this.#server.call('turn/steer', {
@@ -1852,7 +1867,12 @@ export class CodexDriver extends Driver {
         return 'no';
       }
       // What Codex read before it stopped is in the conversation already.
-      const unread = this.#steers.filter((entry) => entry.turnId === turnId);
+      const remaining = this.#steers.filter((entry) => entry.turnId === turnId);
+      const deferred = remaining.some(entry => entry.write);
+      const unread = deferred ? remaining.filter(entry => entry.write) : remaining;
+      if (deferred) for (const entry of remaining.filter(entry => !entry.write)) {
+        this.push('input.unconfirmed', { inputId: entry.inputId });
+      }
       const after = await this.#server.call('thread/backgroundTerminals/list', { threadId: this.threadId }, 10_000);
       const still = new Map((after.result?.data ?? []).map((t) => [t.itemId, t]));
       const note = this.#moveNote(running.map((id) => before.get(id)), still);
@@ -1871,7 +1891,7 @@ export class CodexDriver extends Driver {
         ...(this.speed ? { serviceTier: this.speed } : {}),
         summary: THINKING_NOTES,
       };
-      let res = await this.#callThread('turn/start', params);
+      let res = await this.#callThread('turn/start', params, () => { for (const entry of unread) entry.write?.(); });
       // An older Codex can refuse the note; the message matters more.
       if (res.error && /additionalContext|unknown field/i.test(res.error.message)) {
         delete params.additionalContext;
@@ -1894,7 +1914,10 @@ export class CodexDriver extends Driver {
       this.#knownTurns.add(next);
       this.#shownTurns.set(next, shown);
       this.push('turn.recover', { turnId: shown, providerTurnId: next });
-      for (const entry of unread) entry.turnId = next;
+      for (const entry of unread) {
+        entry.turnId = next;
+        if (entry.written) this.push('input.receipt', { inputId: entry.inputId, turnId: next, complete: true });
+      }
       this.log(`codex: moved the turn on so the message is read now; ${still.size} command(s) still run`);
       if (this.#moveStop) void this.interrupt();
       return 'moved';

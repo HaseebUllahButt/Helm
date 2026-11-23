@@ -431,7 +431,7 @@ test('answering one Codex approval keeps the next request blocked', async t => {
   assert.equal(driver.status, 'working');
 });
 
-test('the owner\'s message moves a Codex turn on when only a background command holds it', async (t) => {
+test('a numbered Send now moves a Codex command to the background and writes once', { timeout: 8000 }, async (t) => {
   let listed = 0, inBackground = false;
   let secondLook;
   const looked = new Promise((resolve) => { secondLook = resolve; });
@@ -461,10 +461,12 @@ test('the owner\'s message moves a Codex turn on when only a background command 
   await driver.start();
   notify('item/started', { turnId: 'turn-a', item: { type: 'commandExecution', id: 'cmd-1', command: 'npm test', cwd: '/work', status: 'inProgress' } });
   notify('item/commandExecution/outputDelta', { turnId: 'turn-a', itemId: 'cmd-1', delta: '12 tests passed\n' });
-  await driver.steer('Look at the README too', [], { inputId: 'ticket', clientId: 'owner-1', now: true });
+  let claims = 0;
+  const moving = driver.steer('Look at the README too', [], { inputId: 'ticket', clientId: 'owner-1', now: true, beforeWrite: () => claims++ });
   // A command Codex would stop with the turn keeps the message waiting.
   await looked;
   assert.equal(writes.some((w) => w.method === 'turn/interrupt'), false);
+  assert.equal(claims, 0);
   inBackground = true;
   const start = await restarted;
   assert.deepEqual(start.params.input, [{ type: 'text', text: 'Look at the README too', text_elements: [] }]);
@@ -474,6 +476,9 @@ test('the owner\'s message moves a Codex turn on when only a background command 
   assert.match(note.value, /still runs as session 4242: npm test/);
   assert.match(note.value, /12 tests passed/);
   await log.until((e) => e.type === 'turn.recover');
+  await moving;
+  assert.equal(claims, 1);
+  assert.equal(writes.filter(w => ['turn/steer', 'turn/start'].includes(w.method) && w.params.clientUserMessageId === 'owner-1').length, 1);
   const shown = log.of('item.start').find((e) => e.id === 'cmd-1').turnId;
   assert.deepEqual(log.of('turn.recover').map(({ turnId, providerTurnId }) => ({ turnId, providerTurnId })), [{ turnId: shown, providerTurnId: 'turn-b' }]);
   // One turn throughout: the stopped step neither ends it nor idles the chat.
