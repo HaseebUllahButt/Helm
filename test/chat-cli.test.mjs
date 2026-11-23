@@ -43,12 +43,12 @@ class Provider extends Driver {
   async interrupt() { this.interrupted = true; }
   async kill() { this.killed = true; this.push('status', { status: 'exited' }); }
 }
-function backend() {
+function backend(ProviderClass = Provider) {
   const drivers = [];
   const runtime = new EventEmitter(); runtime.listLive = async () => new Map(); runtime.watch = () => {};
   const sessions = new Sessions(runtime, {
     events: new EventLog(join(process.env.HELM_DIR, randomUUID())),
-    makeDriver: (engine, options) => { const driver = new Provider({ engine, ...options }); drivers.push(driver); return driver; },
+    makeDriver: (engine, options) => { const driver = new ProviderClass({ engine, ...options }); drivers.push(driver); return driver; },
   });
   const delivery = new InputDelivery(sessions);
   class Connection extends EventEmitter {
@@ -323,6 +323,47 @@ test('a failure for an older command with the same words does not hide this comm
   const chat = new ManagedChat(connection, 'different-command', { write() {} });
   t.after(() => chat.close());
   await assert.rejects(chat.line('/permissions', { reportCommandFailure: true }), /Cannot list permissions/);
+});
+
+test('helm chat prints each failed Codex review once in live output and history', async () => {
+  const cause = 'Cannot start the review.';
+  class ReviewProvider extends Provider {
+    async send(text, { inputId } = {}) {
+      const turnId = randomUUID();
+      this.push('turn.start', { turnId, inputId, text, tentative: true });
+      this.push('turn.done', { turnId, status: 'error', error: cause });
+      this.push('status', { status: 'idle' });
+      throw new Error(cause);
+    }
+  }
+  const { sessions, Connection } = backend(ReviewProvider);
+  const connection = new Connection();
+  const { session } = await openChat(['codex', '--quick'], { rpc: connection.rpc.bind(connection) });
+  const input = new PassThrough(), output = new PassThrough();
+  let live = '', history = '';
+  output.on('data', chunk => { live += chunk; });
+  try {
+    const running = runChat(['--attach', session.id], { connection, input, output });
+    input.end('/review\n/review\n');
+    await running;
+    const log = sessions.history(session.id).events;
+    const echoes = new Map(log.filter(event => event.type === 'turn.start' && event.inputId)
+      .map(event => [event.turnId, event.inputId]));
+    assert.equal(new Set(echoes.values()).size, 2);
+    assert.equal(log.filter(event => event.type === 'turn.done' && event.error === cause).length, 2);
+    // Some saved logs also close the numbered input after the provider turn.
+    const legacy = log.flatMap(event => {
+      const inputId = echoes.get(event.turnId);
+      return event.type === 'turn.done' && event.error === cause && inputId ? [event, { ...event, turnId: inputId }] : [event];
+    }).map((event, i) => ({ ...event, seq: i + 1 }));
+    const reopened = new Connection();
+    reopened.rpc = async () => ({ events: legacy, last: legacy.length, pending: [] });
+    const chat = new ManagedChat(reopened, session.id, { write: text => { history += text; } });
+    try { await chat.sync(); }
+    finally { chat.close(); reopened.close(); }
+    assert.equal(live.split(cause).length - 1, 2, live);
+    assert.equal(history.split(cause).length - 1, 2, history);
+  } finally { await sessions.kill(session.id); }
 });
 
 test('persistent controller RPC carries answers and events; disconnect rejects calls without replay', async () => {
