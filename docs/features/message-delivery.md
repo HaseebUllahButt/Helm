@@ -16,7 +16,9 @@ that machine for the state. Chat history shows the result without deciding it.
 
 Record the send before writing to the agent. After 30 seconds or a restart,
 release claims that never wrote. After 60 seconds without a receipt, show
-**Check again**. A check keeps the same number and makes no new write. A
+**Check again**. A check keeps the same number and makes no new write. If
+the agent still has not confirmed the send after another 60 seconds, show
+why the send failed. A later receipt for the same number still counts. A
 dead agent fails its open sends. A terminal write uses the same claim, and
 its success flag leaves the send unconfirmed.
 Send now gives Codex the message once. It can wait for the current step to
@@ -37,3 +39,8 @@ different sends. A local command records its result without an agent receipt.
 A folder change can claim a refused start once. Account or
 history recovery keeps the same message number and records the chosen account
 or the new conversation separately from the owner's words.
+
+`npm run test:delivery-model` runs 2,000 seeded schedules through the server
+and queue with a simulated agent. It also runs the driver and CLI tests with
+fake agent processes and a private browser. To replay one schedule, use
+`HELM_DELIVERY_SEED=<number> npm run test:smart -- test/delivery-model.test.mjs`.
