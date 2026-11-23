@@ -318,13 +318,20 @@ for (const mode of ['turn.start', 'input.consumed', 'input.observed']) test(`a s
   await sessions.stop();
   let rebound;
   const restarted = new Sessions(new Runtime(), { events: new EventLog(sessions.events.dir), nativeDiscovery: false,
-    procHost: Object.assign(new EventEmitter(), { hasProc: () => true }),
-    makeDriver: (engine, opts) => (rebound = new FakeDriver({ engine, ...opts })) });
+    // The shared fixture index has chats from other tests. Only this
+    // chat's process survived, and only its driver can echo this send.
+    procHost: Object.assign(new EventEmitter(), { hasProc: id => id === session.id }),
+    makeDriver: (engine, opts) => {
+      const driver = new FakeDriver({ engine, ...opts });
+      if (opts.env.HELM_SESSION_ID === session.id) rebound = driver;
+      return driver;
+    } });
   t.after(() => { held.resolve(); return restarted.stop(); });
   await restarted.resume();
   const saved = restarted.get(session.id);
   assert.equal(saved.queuePaused, true);
   assert.match(saved.recovery?.message ?? '', /may have received/);
+  assert.ok(rebound);
   assert.deepEqual(rebound.sent, []);
   rebound.push('turn.done', { turnId: 'native-1', status: 'ok' });
   rebound.push('status', { status: 'idle' });
