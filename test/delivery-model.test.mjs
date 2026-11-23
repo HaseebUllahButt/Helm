@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setImmediate as yieldTurn } from 'node:timers/promises';
@@ -21,6 +21,7 @@ const { Sessions } = await import('../packages/connect/src/sessions.js');
 const { Driver } = await import('../packages/connect/src/drivers/index.js');
 const { EventLog } = await import('../packages/connect/src/events.js');
 const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
+const { AgentMessages } = await import('../packages/connect/src/agent-messages.js');
 const { accountKey, savePickerPrefs } = await import('../packages/connect/src/settings.js');
 const { reliableInput } = await import('../packages/protocol/reliable-input.js');
 const { ENGINES } = await import('../packages/connect/src/engines.js');
@@ -64,7 +65,10 @@ class Agent extends Driver {
     this.process = process;
     this.engineSessionId ||= 'model-history';
   }
-  async start() { this.process.driver = this; }
+  async start() {
+    if (this.process.offline) throw new Error('The fake agent link is down.');
+    this.process.driver = this;
+  }
   async send(text, { inputId, clientId, beforeWrite }) {
     await this.start();
     beforeWrite();
@@ -78,6 +82,11 @@ class Agent extends Driver {
   async interrupt() { this.settle(false, 'interrupted'); }
   async kill() { this.push('status', { status: 'exited' }); }
   async suspend() { this.process.driver = null; }
+  ambiguous() {
+    if (!this.process.active) return;
+    this.push('input.failed', { inputId: this.process.active.inputId, error: 'Unnumbered refusal', deliveryUncertain: true });
+    this.push('status', { status: 'idle' });
+  }
   settle(accepted, status = 'ok') {
     const active = this.process.active;
     if (active && accepted) {
@@ -99,14 +108,15 @@ async function scenario(seed, clock) {
   const events = new EventLog(join(place, 'events'));
   const trace = [];
   const peer = {
-    driver: null, active: null, writes: new Map(), receipts: new Set(), running: false,
+    driver: null, active: null, writes: new Map(), receipts: new Set(), running: false, offline: false,
     write(inputId, clientId) {
       this.writes.set(inputId, (this.writes.get(inputId) ?? 0) + 1);
       this.active = { inputId, clientId };
     },
   };
-  let sessions, inbox, id;
+  let sessions, inbox, messages, id;
   const tracked = new Map();
+  const refusals = new Map();
   const pending = new Set();
   const account = `${engine}-ready`;
   const boot = () => {
@@ -121,6 +131,7 @@ async function scenario(seed, clock) {
     });
     sessions.folderCandidates = async () => [];
     inbox = new InputDelivery(sessions, { dir: join(place, 'sends'), claimMs: 10, receiptMs: 30 });
+    messages = new AgentMessages({ sessions, delivery: inbox, self: 'receiver', dir: join(place, 'relays') });
   };
   const advance = async () => {
     clock.tick(40);
@@ -136,9 +147,11 @@ async function scenario(seed, clock) {
   };
   const rpc = (method, params) => Daemon.prototype.dispatch.call({ sessions, inputDelivery: inbox }, method, params, 'phone');
   const send = (request, cli = false) => {
-    const run = cli ? reliableInput(rpc, request, { messageId: request.messageId, sleep: advance }) : rpc('session.deliver', request);
+    const run = request.relay ? messages.receive(request.relay, 'sender')
+      : cli ? reliableInput(rpc, request, { messageId: request.messageId, sleep: advance }) : rpc('session.deliver', request);
     pending.add(run);
-    void run.catch(() => {}).finally(() => pending.delete(run));
+    void run.then(() => refusals.delete(request.messageId), error => refusals.set(request.messageId, error))
+      .finally(() => pending.delete(run));
   };
   const check = async request => {
     const count = [...peer.writes.values()].reduce((sum, n) => sum + n, 0);
@@ -149,7 +162,7 @@ async function scenario(seed, clock) {
     for (const count of peer.writes.values()) assert.ok(count <= 1, 'a numbered send wrote twice');
     const log = events.tail(id, 0);
     for (const request of tracked.values()) {
-      const { delivery } = inbox.status(request.messageId, 'phone');
+      const { delivery } = inbox.status(request.messageId, request.relay ? 'agent:sender:child' : 'phone');
       if (!delivery) continue;
       if (delivery.accepted) {
         const ticket = log.find(e => e.type === 'turn.start' && e.messageId === request.messageId);
@@ -160,37 +173,55 @@ async function scenario(seed, clock) {
     }
     assert.equal(sessions.get(id).profileId, account, 'a hidden or signed-out account ran the chat');
   };
-  const stages = ['tab', 'tabs', 'cli', 'check', 'retry', 'receipt', 'refuse', 'lose', 'restart', 'stop', 'move'];
+  const stages = ['tab', 'tabs', 'cli', 'relay', 'check', 'retry', 'receipt', 'refuse', 'ambiguous', 'lose',
+    'restart', 'send-then-restart', 'reconnect', 'stop', 'delete-folder', 'move'];
   try {
     boot();
     const chat = await sessions.start({ cwd: folder, profileId: `${engine}-chosen` });
     id = chat.id;
-    for (let step = 0; step < 18; step++) {
+    for (let step = 0; step < 24; step++) {
       const action = stages[pick(stages.length)];
       trace.push(action);
       const held = [...tracked.values()][pick(Math.max(1, tracked.size))];
-      if (['tab', 'tabs', 'cli'].includes(action)) {
+      if (['tab', 'tabs', 'cli', 'relay', 'send-then-restart'].includes(action)) {
         const messageId = (step + 1).toString(16).padStart(32, '0');
         const request = { id, messageId, data: 'The same words', delivery: 'queue' };
+        if (action === 'relay') request.relay = { id: messageId, to: { id, env: 'receiver' }, from: { id: 'child', env: 'sender', title: 'Child' },
+          asUser: false, at: Date.now(), replyTo: null, text: request.data };
         tracked.set(messageId, request);
         send(request, action === 'cli');
         if (action === 'tabs') send(request);
-      } else if (action === 'check' && held) await check(held);
-      else if (action === 'retry' && held) { await check(held); send(held); }
+        if (action === 'send-then-restart') { await restart(); send(request); }
+      } else if (action === 'check' && held && !held.relay) await check(held);
+      else if (action === 'retry' && held) { if (!held.relay) await check(held); send(held); }
       else if (action === 'receipt') peer.driver?.settle(true);
       else if (action === 'refuse') peer.driver?.settle(false, 'error');
+      else if (action === 'ambiguous') peer.driver?.ambiguous();
       else if (action === 'lose') peer.driver?.settle(false);
       else if (action === 'restart') {
         peer.running = pick(2) === 0 && !!peer.active;
+        peer.offline = peer.running && pick(3) === 0;
         if (!peer.running) peer.active = null;
         await restart();
+      } else if (action === 'reconnect') {
+        peer.offline = false;
+        const recovery = sessions.get(id).recovery;
+        if (recovery) await rpc('session.recover', { id, recoveryAt: recovery.at, reconnect: true });
       } else if (action === 'stop') await sessions.interrupt(id);
+      else if (action === 'delete-folder') {
+        const cwd = sessions.get(id).cwd;
+        if ([folder, replacement].includes(cwd) && existsSync(cwd)) rmSync(cwd, { recursive: true });
+      }
       else if (action === 'move' && sessions.get(id).status === 'idle') {
+        mkdirSync(replacement, { recursive: true });
         await sessions.changeFolder(id, replacement).catch(() => {});
       }
       await advance();
       invariant();
     }
+    peer.offline = false;
+    const before = sessions.get(id).recovery;
+    if (before) await rpc('session.recover', { id, recoveryAt: before.at, reconnect: true });
     for (let i = 0; i <= tracked.size; i++) {
       peer.driver?.settle(true);
       const recovery = sessions.get(id).recovery;
@@ -199,8 +230,11 @@ async function scenario(seed, clock) {
     }
     invariant();
     for (const request of tracked.values()) {
-      const { delivery } = inbox.status(request.messageId, 'phone');
-      assert.ok(delivery && !['queued', 'claimed', 'sent'].includes(delivery.state), `message cannot settle: ${delivery?.state}`);
+      const { delivery } = inbox.status(request.messageId, request.relay ? 'agent:sender:child' : 'phone');
+      const refusal = refusals.get(request.messageId);
+      if (!delivery && request.relay && refusal?.code === 'delivery_cancelled') continue;
+      assert.ok(delivery && !['queued', 'claimed', 'sent'].includes(delivery.state),
+        `message ${request.messageId} cannot settle: ${delivery?.state ?? refusal?.message}`);
     }
   } catch (error) {
     throw new Error(`Seed ${seed} (${engine}). ${error.message}\nSteps: ${trace.join(', ')}. Replay with HELM_DELIVERY_SEED=${seed} npm run test:delivery-model.`, { cause: error });

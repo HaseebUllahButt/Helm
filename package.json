@@ -18,6 +18,6 @@
     "test:browser": "node --test --test-concurrency=2 test/browser/*.test.mjs",
     "test:automation": "node --import ./test/automation-env.mjs --test --test-timeout=15000 --test-concurrency=2 test/github.test.mjs test/schedules.test.mjs test/usage-recovery.test.mjs test/session-driver.test.mjs test/git.test.mjs",
     "test:network": "bash test/network.sh",
-    "test:delivery-model": "HELM_DELIVERY_RUNS=2000 node scripts/test-smart.mjs test/delivery-model.test.mjs"
+    "test:delivery-model": "HELM_DELIVERY_RUNS=2000 node scripts/test-smart.mjs test/delivery-model.test.mjs test/driver-claude.test.mjs test/native-claude-chat.test.mjs test/native-codex.test.mjs test/proc-host.test.mjs test/driver-pi.test.mjs test/driver-acp.test.mjs test/driver-agy.test.mjs test/webchat.test.mjs"
   }
 }
