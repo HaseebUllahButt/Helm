@@ -742,11 +742,12 @@ test('a subagent whose parent can pass messages on takes one from its chat', asy
       startedAt:1, updatedAt:2, branch:null, toolUseId:'spawn1', last:'Saves twice.', canMessage:true };
     const parent = { id:'parent', title:'Fix intake', cwd:'/project', engine:'codex', status:'idle', driver:'codex', nativeCards:[card] };
     let sent = '';
-    const client = {pendingActions:()=>[],resumeActions:async()=>[],nativeMessageActions:()=>[],resumeNativeMessage:async()=>({}),ackNativeMessage:()=>{},input:(env,params)=>client.rpc(env,'session.input',params),
+    const client = {pendingActions:()=>[],resumeActions:async()=>[],nativeMessageActions:()=>window.prior ? [window.prior] : [],
+      resumeNativeMessage:async action=>({ actionId: action.actionId }), ackNativeMessage: id => { window.received = id; window.prior = null; },input:(env,params)=>client.rpc(env,'session.input',params),
       on: () => () => {},
       rpc: async (envId, method, params) => {
         (window.calls ??= []).push({ method, params });
-        if (method === 'session.native-message') { sent = params.data; return { ok:true }; }
+        if (method === 'session.native-message') { sent = params.data; return { ok:true, actionId:params.actionId }; }
         if (method === 'session.native-agent') {
           const events = [
             { seq:1, type:'turn.start', turnId:'native-1', text:'New task from the main chat.' },
@@ -768,14 +769,21 @@ test('a subagent whose parent can pass messages on takes one from its chat', asy
     const view = await browser.newPage({ viewport:{width,height:844} });
     view.setDefaultTimeout(10_000);
     try {
-      await view.setContent('<div id="root"></div>');
+      await view.route('http://helm-native.test/', route => route.fulfill({ body:'<div id="root"></div>', contentType:'text/html' }));
+      await view.goto('http://helm-native.test/');
+      await view.evaluate(() => {
+        const data = 'Check the quote path too';
+        localStorage.setItem('helm-draft:local:native:["parent","kid"]', data);
+        window.prior = { actionId: 'a'.repeat(32), params: { data } };
+      });
       await view.addStyleTag({ content:(await readFile('apps/web/src/styles.css','utf8')).replace(/^@import[^;]+;/gm,'') });
       await view.addScriptTag({ content:bundle.outputFiles[0].text });
       await view.getByText('Saves twice.').waitFor();
       await view.getByText('Send directly to this helper').waitFor();
       assert.equal(await view.locator('.native-foot').count(), 0);
       const box = view.locator('textarea');
-      await box.fill('Check the quote path too');
+      await view.waitForFunction(() => window.received === 'a'.repeat(32));
+      assert.equal(await box.inputValue(), 'Check the quote path too', 'a receipt for equal words does not own a fresh draft');
       await box.press('Enter');
       // Shown in the helper's chat once it is on its way.
       await view.locator('.turn.user').filter({hasText:'Check the quote path too'}).waitFor();

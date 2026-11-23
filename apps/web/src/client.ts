@@ -1930,10 +1930,10 @@ export class Client {
   rpc<T = any>(env: string, method: string, params: any = {}, timeout = 30_000): Promise<T> {
     if (method === 'session.native-message') {
       const held = this.nativeMessageActions(env, params.id, params.agentId)[0];
-      if (held && held.params.data !== params.data) {
+      if (held && held.actionId !== params.actionId) {
         return Promise.reject(new Error('Checking the previous message. Check this helper before sending again.'));
       }
-      const actionId = held?.actionId ?? newMessageId();
+      const actionId = held?.actionId ?? params.actionId ?? newMessageId();
       const action = held ?? { env, method: 'session.native-message-deliver', actionId,
         params: JSON.parse(JSON.stringify({ ...params, actionId })) };
       return this.resumeNativeMessage(action, timeout) as Promise<T>;

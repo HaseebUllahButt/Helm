@@ -5,6 +5,8 @@ import { EngineMark } from '../EngineMark';
 import { BackIcon } from '../Icon';
 import { Confirm } from '../Modal';
 import { useDraftStorage } from '../useDraftStorage';
+import { draftSend, markDraftSend } from '../draftStore';
+import { newMessageId } from '@helm/protocol/reliable-input';
 import { Composer } from './Composer';
 import { Transcript } from './Transcript';
 import { apply, emptyLog, type HelmEvent, type LogState } from './types';
@@ -32,11 +34,10 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
   const storage = useDraftStorage(env.id, draftKey);
   const [draft, setDraft] = useState(storage.initial);
   const revision = useRef(0);
-  const draftRef = useRef(draft);
   const mounted = useRef(false);
   const sendingRef = useRef(false);
   const editDraft = (text: string) => {
-    revision.current += 1; draftRef.current = text; setDraft(text);
+    revision.current += 1; setDraft(text);
     const saved = storage.save(text);
     if (saved) {
       try {
@@ -69,7 +70,8 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
           sendingRef.current = true; setSending(true); setError('Checking the previous message.');
           const result = await client.resumeNativeMessage(action);
           if (stopped) return;
-          const unchanged = revision.current === savedRevision && draftRef.current.trim() === action.params.data;
+          const unchanged = revision.current === savedRevision && result.actionId === action.actionId
+            && draftSend(env.id, draftKey) === action.actionId;
           const cleared = unchanged ? editDraft('') : storage.isSaved();
           if (cleared) client.ackNativeMessage(result.actionId);
           setError(''); setUncertain(''); setSentAt(Date.now());
@@ -119,13 +121,20 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
   const send = async () => {
     const text = draft.trim();
     if (!text || sendingRef.current) return;
+    if (uncertain) { setError('Check the previous helper message first.'); return; }
     const sentRevision = revision.current;
+    const actionId = newMessageId();
     sendingRef.current = true;
     setSending(true); setError('');
     try {
-      const result = await client.rpc<{ actionId: string }>(env.id, 'session.native-message', { id: parent.id, agentId: agent.id, data: text }, 70_000);
+      const marked = storage.isSaved();
+      if (marked) markDraftSend(env.id, draftKey, actionId);
+      const result = await client.rpc<{ actionId: string }>(env.id, 'session.native-message', { id: parent.id, agentId: agent.id, data: text, actionId }, 70_000);
       if (!mounted.current) return;
-      const cleared = revision.current !== sentRevision ? storage.isSaved() : editDraft('');
+      const unchanged = revision.current === sentRevision && result.actionId === actionId;
+      let cleared = storage.isSaved();
+      if (unchanged && marked && draftSend(env.id, draftKey) === actionId) cleared = editDraft('');
+      else if (unchanged && !marked) setDraft('');
       if (cleared) client.ackNativeMessage(result.actionId);
       setUncertain('');
       setSentAt(Date.now());

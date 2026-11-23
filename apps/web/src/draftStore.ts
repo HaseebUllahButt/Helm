@@ -11,6 +11,7 @@
  * on one never share a draft.
  */
 const KEY = (env: string, session: string) => `helm-draft:${env}:${session}`;
+const OWNER = (env: string, session: string) => `helm-draft-send:${env}:${session}`;
 const failures = new Map<string, { message: string; text?: string; unread?: boolean }>();
 
 export function draftFailure(env: string, session: string) { return failures.get(KEY(env, session)); }
@@ -26,6 +27,7 @@ export function loadDraft(env: string, session: string): string {
 
 export function saveDraft(env: string, session: string, text: string) {
   try {
+    if (session.startsWith('native:')) localStorage.removeItem(OWNER(env, session));
     if (text) localStorage.setItem(KEY(env, session), text);
     else localStorage.removeItem(KEY(env, session));
     failures.delete(KEY(env, session));
@@ -34,4 +36,14 @@ export function saveDraft(env: string, session: string, text: string) {
       ? 'Cannot save this draft. Keep this chat open to keep your words.'
       : 'Cannot clear the saved draft. Old words may return.');
   }
+}
+
+export function markDraftSend(env: string, session: string, messageId: string) {
+  try { localStorage.setItem(OWNER(env, session), messageId); }
+  catch { throw new Error('Cannot save the message number. Keep this chat open.'); }
+}
+
+export function draftSend(env: string, session: string) {
+  try { return localStorage.getItem(OWNER(env, session)); }
+  catch { return null; }
 }
