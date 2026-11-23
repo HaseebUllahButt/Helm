@@ -28,7 +28,7 @@ const publicState = row => ({
   revision: row.revision ?? 0,
   ...(row.handledLocally ? { handledLocally: true } : {}),
   ...(row.reason ? { reason: row.reason } : {}),
-  ...(row.state === 'failed' ? { safeToRetry: row.safeToRetry === true } : {}),
+  ...(row.state === 'failed' ? { safeToRetry: row.safeToRetry === true && !row.clientId } : {}),
 });
 
 /** One durable record decides whether a message can be sent or accepted. */

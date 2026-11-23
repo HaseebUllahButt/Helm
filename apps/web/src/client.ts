@@ -1725,7 +1725,7 @@ export class Client {
     if (!action || action.method !== 'session.deliver' || action.failure.safeToRetry === false) {
       return Promise.reject(new Error('Helm cannot safely send this message again.'));
     }
-    if (action.failure.code === 'delivery_not_found') {
+    if (action.failure.code === 'delivery_not_found' || action.failure.safeToRetry !== true) {
       const { failure: _failure, started: _started, ...retry } = action;
       this.saveAction(retry);
       this.failedDeliveryActions.delete(actionId);
@@ -1739,6 +1739,18 @@ export class Client {
     this.saveAction(fresh);
     this.dismissFailedAction(actionId);
     return this.deliverAction(fresh);
+  }
+
+  async retryHistoryInput(env: string, params: any, messageId: string) {
+    const status = await this.call<any>(env, 'session.action-status', { actionId: messageId, kind: 'input', check: true });
+    if (status.delivery?.messageId === messageId) {
+      if (status.delivery.accepted) throw new Error('The agent already read this message. Check its work before sending a new message.');
+      if (status.delivery.state === 'failed' && status.delivery.safeToRetry === true) {
+        return this.input(env, params);
+      }
+    }
+    if (status.state === 'missing') return this.input(env, params, 120_000, messageId);
+    throw new Error('The agent may have received this message. Check its work before sending again.');
   }
   nativeMessageActions(env: string, id: string, agentId: string): any[] {
     const actions = new Map(this.savedActions().filter(item => item.method === 'session.native-message-deliver'

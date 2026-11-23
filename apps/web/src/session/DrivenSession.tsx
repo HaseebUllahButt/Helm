@@ -160,6 +160,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   }, []);
   const [referenceOptions, setReferenceOptions] = useState<{ id: string; title: string }[]>([]);
   const [failedSends, setFailedSends] = useState<FailedSend[]>([]);
+  const [confirmResend, setConfirmResend] = useState<Turn | null>(null);
   const failedSendSeq = useRef(0);
   const retryingSends = useRef(new Set<string>());
   const retryDraft = useRef<{ revision: number; messageId: string; from: string } | null>(null);
@@ -417,7 +418,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       }
       // An explicit rejection can start a new attempt on the owner's next
       // send. An unknown result must retain its original identity.
-      const retryId = rejectedDelivery(e) ? newMessageId() : messageId;
+      const retryId = e?.safeToRetry === true ? newMessageId() : messageId;
       const problem = errorMessage(e, { machine: env.name });
       setError(rejectedDelivery(e) ? problem : '');
       setSentFirst(false);
@@ -457,7 +458,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       if (retryDraft.current?.messageId === failed.messageId) retryDraft.current = null;
       setFailedSends((current) => current.filter((item) => item.id !== failed.id));
     } catch (e: any) {
-      const messageId = rejectedDelivery(e) ? newMessageId() : failed.messageId;
+      const messageId = e?.safeToRetry === true ? newMessageId() : failed.messageId;
       if (retryDraft.current?.messageId === failed.messageId) retryDraft.current.messageId = messageId;
       setFailedSends((current) => current.map((item) => item.id === failed.id ? { ...item, messageId, error: errorMessage(e, { machine: env.name }), retrying: false } : item));
     } finally { retryingSends.current.delete(failed.id); }
@@ -484,10 +485,19 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
    * attachments included when their bytes were kept - so what goes out is
    * what went in, not a paraphrase typed a second time.
    */
-  const resend = (turn: Turn) => {
+  const resend = (turn: Turn) => setConfirmResend(turn);
+  const checkResend = async (turn: Turn) => {
+    setConfirmResend(null);
     const atts = (turn.attachments ?? []).filter((a) => a.data)
       .map((a) => ({ name: a.filename, mime: a.mime, data: a.data!, url: `data:${a.mime};base64,${a.data}` }));
-    void sendText(turn.text.trim(), atts, (turn.references ?? []).map((id) => referenceOptions.find((item) => item.id === id) ?? { id, title: id }));
+    if (!turn.messageId) {
+      setDraft([live.get(), turn.text.trim()].filter(Boolean).join('\n\n'));
+      if (atts.length) await setAttachments(current => [...current, ...atts]);
+      return;
+    }
+    await call(() => client.retryHistoryInput(env.id, { id: session.id, data: turn.text.trim(), references: turn.references ?? [],
+      attachments: atts.map(a => ({ filename: a.name, mime: a.mime, data: a.data })), ...(turn.delivery ? { delivery: turn.delivery } : {}),
+    }, turn.messageId!));
   };
   // A failed turn is sent again as it was written; anything else (a pause,
   // a limit, a stop) carries on from the saved conversation.
@@ -907,6 +917,15 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         onBranch={session.engine === 'claude' && onOpenSession ? setBranching : undefined}
         empty={preparing ? '' : session.alive === false ? 'Your next message continues this chat.' : sentFirst ? 'Waiting for the agent…' : undefined}
       /></CanvasContext.Provider>
+
+      {confirmResend && <Confirm
+        title="Check the earlier message?"
+        body={confirmResend.messageId
+          ? 'The agent may already have started work. Helm checks the original message number before it sends anything.'
+          : 'This message has no saved number. Check what the agent did before you send the words again.'}
+        confirmLabel={confirmResend.messageId ? 'Check message' : 'Copy to draft'}
+        onCancel={() => setConfirmResend(null)} onConfirm={() => void checkResend(confirmResend)}
+      />}
 
       <DeliveryStatus client={client} env={env.id} id={session.id} machine={env.name} />
       {storage.error && <div className="error floating" role="alert">{storage.error}</div>}

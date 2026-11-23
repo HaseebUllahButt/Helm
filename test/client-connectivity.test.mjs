@@ -713,7 +713,7 @@ test('an uncertain native send can be cleared only for its own helper', async ()
   h.client.close();
 });
 
-test('a message to a removed chat ends as a failure, and Retry sends it once under a new number', async () => {
+test('Retry keeps the original number when no receipt proves the message did not write', async () => {
   const h = harness({ delays: { 'https://good/api/action': Infinity } }); h.start(); await h.advance(200);
   const actionId = 'c'.repeat(32);
   const done = h.client.input('pc', { id: 'chat', data: 'keep me' }, 120000, actionId).catch(error => error);
@@ -736,12 +736,29 @@ test('a message to a removed chat ends as a failure, and Retry sends it once und
   const frames = h.sockets[0].frames.filter(frame => frame.method === 'session.deliver');
   assert.equal(frames.length, sent + 1);
   const again = frames.at(-1);
-  assert.notEqual(again.params.messageId, actionId);
+  assert.equal(again.params.messageId, actionId);
   assert.equal(again.params.data, 'keep me');
   h.sockets[0].message({ t: 'rpcResult', id: again.id, ok: true, result: { ok: true, delivery: { messageId: again.params.messageId, state: 'done', accepted: true } } });
   await retry;
   assert.equal(h.client.holdsDelivery('pc', 'chat'), false);
   h.client.close();
+});
+
+test('a transcript resend checks the old number before it can start another reply', async t => {
+  const h = harness(); h.start(); await h.advance(200);
+  t.after(() => h.client.close());
+  const messageId = 'e'.repeat(32);
+  const result = h.client.retryHistoryInput('pc', { id: 'chat', data: 'Do the work' }, messageId);
+  const rejection = assert.rejects(result, /already read/);
+  await h.advance(1);
+  const frame = h.sockets[0].frames.find(f => f.method === 'session.action-status');
+  assert.equal(frame.params.actionId, messageId);
+  assert.equal(frame.params.check, true);
+  h.sockets[0].message({ t: 'rpcResult', id: frame.id, ok: true, result: {
+    state: 'done', delivery: { messageId, state: 'failed', accepted: true, safeToRetry: false },
+  } });
+  await rejection;
+  assert.equal(h.sockets[0].frames.filter(f => f.method === 'session.deliver').length, 0);
 });
 
 test('resuming every unconfirmed send skips machines that are offline', async () => {
