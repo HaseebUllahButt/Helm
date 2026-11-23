@@ -577,7 +577,7 @@ test('opencode: a free model out of limit moves to the next free model and the t
   assert.equal(log.of('error').at(-1).kind, 'retrying');
   const prompts = sent().filter((l) => l.method === 'session/prompt');
   assert.equal(prompts.length, 3);
-  assert.deepEqual(prompts.map(frame => frame.params.prompt), Array(3).fill([{ type: 'text', text: 'Do the task' }]));
+  assert.deepEqual(prompts.map(frame => frame.params.prompt.at(-1)), Array(3).fill({ type: 'text', text: 'Do the task' }));
 });
 
 test('opencode: a free model refusal can retry the original prompt under the same number', async t => {
@@ -585,21 +585,30 @@ test('opencode: a free model refusal can retry the original prompt under the sam
   let claims = 0;
   await driver.send('Do the task', { inputId: 'numbered-message', beforeWrite: () => claims++ });
   const done = await log.until(e => e.type === 'turn.done');
+  await driver.send('Do the task', { inputId: 'numbered-message', beforeWrite: () => claims++ });
   const prompts = sent().filter(frame => frame.method === 'session/prompt');
   assert.equal(done.status, 'ok');
   assert.equal(claims, 1);
-  assert.deepEqual(prompts.map(frame => frame.params.prompt), Array(2).fill([{ type: 'text', text: 'Do the task' }]));
+  assert.equal(prompts.length, 2);
+  assert.deepEqual(prompts.map(frame => frame.params._meta?.['helm/messageId']), ['numbered-message', 'numbered-message']);
+  assert.deepEqual(prompts[0].params.prompt, [{ type: 'text', text: 'Do the task' }]);
+  assert.deepEqual(prompts[1].params.prompt.slice(1), prompts[0].params.prompt);
+  assert.match(prompts[1].params.prompt[0].text, /refused.*before it started/i);
   assert.equal(log.of('turn.start').length, 1);
   assert.equal(log.of('turn.start')[0].inputId, 'numbered-message');
   assert.equal(log.of('input.receipt')[0].turnId, log.of('turn.start')[0].turnId);
 });
 
-test('opencode: a free model limit after tool work does not repeat the prompt', async t => {
+test('opencode: a free model limit after tool work continues without repeating the prompt', async t => {
   const { driver, log, sent } = freeAgent(t, 'opencode/a-free', 'opencode/a-free', { worked: true });
   await driver.send('Do the task', { inputId: 'numbered-message' });
   const done = await log.until(e => e.type === 'turn.done');
-  assert.equal(sent().filter(frame => frame.method === 'session/prompt').length, 1);
-  assert.match(done.error, /Free usage limit reached/);
+  assert.equal(done.status, 'ok');
+  const prompts = sent().filter(frame => frame.method === 'session/prompt');
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[1].params.prompt[0].text, /Continue the task from the point where it stopped/);
+  assert.equal(prompts[1].params.prompt.length, 1);
+  assert.equal(prompts[1].params._meta?.['helm/messageId'], 'numbered-message');
   assert.equal(log.of('input.receipt').length, 1, 'the tool proved that the first model read the prompt');
 });
 

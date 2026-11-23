@@ -109,6 +109,7 @@ export class AcpDriver extends Driver {
   #turnId = null;
   #receivedTurn = null;
   #promptMadeProgress = false;
+  #writtenInputs = new Set();
   /**
    * The request id of the open turn's session/prompt. A daemon that adopts
    * the process mid-turn did not make that call, so its response - result
@@ -822,7 +823,9 @@ export class AcpDriver extends Driver {
 
   /** Open a turn and send its prompt; the response is the turn's end. */
   #prompt(text, prompt, inputId, beforeWrite) {
+    if (inputId && this.#writtenInputs.has(inputId)) return;
     beforeWrite?.();
+    if (inputId) this.#writtenInputs.add(inputId);
     const turnId = `turn-${randomUUID().slice(0, 8)}`;
     const promptId = this.#nextId();
     this.#turnId = turnId;
@@ -832,24 +835,29 @@ export class AcpDriver extends Driver {
     if (!this.pending.size) this.push('status', { status: 'working' });
     // The response only arrives when the turn ends - which may be a
     // permission answer away - so it cannot be awaited here.
-    this.#awaitPrompt(turnId, promptId, prompt);
+    this.#awaitPrompt(turnId, promptId, prompt, inputId);
   }
 
   /**
-   * A numbered refusal before any work can try another model in this turn.
-   * Keep the original prompt and ticket. Only the wire request gets a new id.
+   * A free-model refusal can continue the same turn on a different model.
+   * The continuation has its own RPC reply, but belongs to the same send.
    */
-  #awaitPrompt(turnId, promptId, prompt) {
+  #awaitPrompt(turnId, promptId, original, inputId, prompt = original) {
     const mayRetry = () => this.#turnId === turnId && this.#promptId === promptId && this.#pipe
-      && !this.#promptMadeProgress && !this.#interrupting;
-    this.#call('session/prompt', { sessionId: this.engineSessionId, prompt }, promptId).then(async (res) => {
+      && !this.#interrupting;
+    const identity = inputId && this.spec.retry ? { _meta: { 'helm/messageId': inputId } } : {};
+    this.#call('session/prompt', { sessionId: this.engineSessionId, prompt, ...identity }, promptId).then(async (res) => {
       if (res.id === promptId && res.error && !res.error.deliveryUncertain && this.spec.retry && mayRetry()) {
         const next = await this.spec.retry(this, res.error).catch(() => null);
         if (next && mayRetry()) {
           const again = this.#nextId();
           this.#promptId = again;
           this.push('turn.request', { turnId, acpPromptId: again });
-          this.#awaitPrompt(turnId, again, prompt);
+          const continuation = this.#promptMadeProgress ? next : [
+            { type: 'text', text: 'The first model refused this request before it started. Do the original request below.' },
+            ...original,
+          ];
+          this.#awaitPrompt(turnId, again, original, inputId, continuation);
           return;
         }
       }

@@ -42,7 +42,7 @@ export async function nextFreeModel(d, error, now = Date.now()) {
     const name = (m) => catalog.labels?.[m] || m;
     d.push('settings', { model: next });
     d.push('error', { message: `${name(current)} reached its free limit. Helm moved this chat to ${name(next)}, and it goes on.`, kind: 'retrying' });
-    return true;
+    return [{ type: 'text', text: 'The last model reached its free usage limit and stopped. Continue the task from the point where it stopped.' }];
   }
   return null;
 }
