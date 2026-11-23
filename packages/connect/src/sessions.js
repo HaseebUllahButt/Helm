@@ -2441,7 +2441,9 @@ export class Sessions extends EventEmitter {
 
   deliveryExpired(id, inputId, reason) {
     const chat = this.#index.get(id);
-    if (chat) this.#delivery.consumed(chat, inputId, reason);
+    if (!chat) return;
+    this.#delivery.consumed(chat, inputId, reason);
+    this.#delivery.confirmed(chat, inputId);
   }
 
   async checkInputDelivery(id, inputId, record) {

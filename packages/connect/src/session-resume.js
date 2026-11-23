@@ -156,6 +156,12 @@ export class SessionResume {
 
   /** Rebuild unsent tickets from the log and settle turns that cannot resume. */
   #restoreOpenTurns(s, tail, processAlive) {
+    // Rebuild delivery holds from the actual outstanding messages below.
+    // An old hold can survive the receipt watchdog or outlive its agent.
+    if (s.recovery?.deliveryPending || s.recovery?.deliveryTurnId || !processAlive && s.recovery?.kind === 'restart') {
+      delete s.recovery;
+      s.queuePaused = false;
+    }
     const edits = new Map(tail.filter((event) => event.type === 'turn.edit').map((event) => [event.turnId, event]));
     tail = tail.map((event) => {
       const edit = event.type === 'turn.start' && edits.get(event.turnId);
