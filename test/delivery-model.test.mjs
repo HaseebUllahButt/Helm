@@ -140,7 +140,7 @@ async function scenario(seed, clock) {
       this.tickets.set(inputId, this.active);
     },
   };
-  let sessions, inbox, messages, native, id;
+  let sessions, inbox, messages, native, id, sessionRecovery;
   const tracked = new Map();
   const refusals = new Map();
   const pending = new Set();
@@ -149,7 +149,7 @@ async function scenario(seed, clock) {
   const desktop = new Map();
   const rpcFor = caller => (method, params) => {
     if (method === 'session.native-message-deliver') nativeRequests.add(`${caller}:${params.actionId}`);
-    return Daemon.prototype.dispatch.call({ sessions, inputDelivery: inbox, nativeMessageDelivery: native }, method, params, caller);
+    return Daemon.prototype.dispatch.call({ sessions, inputDelivery: inbox, nativeMessageDelivery: native, sessionRecovery }, method, params, caller);
   };
   const callers = ['desktop', 'desktop', 'phone'];
   const clients = callers.map((caller, i) => browser(i === 2 ? new Map() : desktop, rpcFor(caller)));
@@ -206,9 +206,11 @@ async function scenario(seed, clock) {
   const restart = async () => {
     await shutdown();
     boot();
-    await sessions.resume();
-    inbox.resume();
-    native.resume();
+    sessionRecovery = sessions.resume().then(() => {
+      inbox.resume();
+      native.resume();
+    });
+    await sessionRecovery;
   };
   const rpc = rpcFor('cli');
   const watch = (request, run) => {
@@ -218,7 +220,10 @@ async function scenario(seed, clock) {
   };
   const send = (request, via) => {
     const { id, messageId, data, delivery } = request;
-    if (request.relay) return watch(request, messages.receive(request.relay, 'sender'));
+    if (request.relay) {
+      const receiver = messages;
+      return watch(request, Promise.resolve(sessionRecovery).then(() => receiver.receive(request.relay, 'sender')));
+    }
     if (via === 'cli') return watch(request, reliableInput(rpc, request, { messageId, sleep: advance }));
     const client = clients[via];
     request.views.add(via);
@@ -251,8 +256,10 @@ async function scenario(seed, clock) {
         continue;
       }
       const tickets = new Set(log.filter(e => e.type === 'turn.start' && e.messageId === request.messageId).map(e => e.turnId));
-      assert.ok([...tickets].reduce((sum, ticket) => sum + (peer.writes.get(ticket) ?? 0), 0) <= 1,
-        `message ${request.messageId} wrote twice`);
+      const writes = [...tickets].map(ticket => [ticket, peer.writes.get(ticket) ?? 0]);
+      if (writes.reduce((sum, [, count]) => sum + count, 0) > 1) {
+        assert.fail(`message ${request.messageId} wrote twice: ${JSON.stringify(writes)}. Events: ${JSON.stringify(log.filter(e => tickets.has(e.turnId)))}`);
+      }
       const delivery = state(request);
       if (!delivery) continue;
       if (delivery.accepted) {
