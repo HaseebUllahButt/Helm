@@ -120,7 +120,7 @@ export class SessionResume {
     for (const p of this.#sessions.events.pending(id)) {
       this.#sessions.events.append(id, { type: 'permission.resolved', requestId: p.requestId, decision: 'cancelled' });
     }
-    this.#sessions.inputDelivery?.processExited(id, 'The agent stopped before finishing.');
+    this.#core.delivery.processExited(s, 'The agent stopped before finishing.');
     this.#core.settled(id);
     if (s.recovery && s.status === 'idle') {
       this.#core.save();

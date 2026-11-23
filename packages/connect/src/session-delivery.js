@@ -717,6 +717,19 @@ export class SessionDelivery {
     if (items?.length) this.restoreUnconfirmed(s, items);
   }
 
+  processExited(s, reason) {
+    const ledger = this.#sessions.inputDelivery;
+    if (!ledger) return;
+    ledger.processExited(s.id, reason);
+    // The driver can die after restart rebuilt a hold for its pending receipt.
+    // Settle that hold from the saved failure without replaying the message.
+    for (const { turnId } of this.#unconfirmed.get(s.id) ?? []) {
+      if (ledger.state(s.id, turnId) === 'failed') this.confirmUnconfirmed(s, turnId, false, reason);
+    }
+    const turnId = s.recovery?.deliveryTurnId;
+    if (turnId && ledger.state(s.id, turnId) === 'failed') this.confirmed(s, turnId);
+  }
+
   matchUnconfirmed(s, inputId, clientId) {
     const pending = this.#unconfirmed.get(s.id) ?? [];
     if (inputId != null) return pending.find(item => item.turnId === inputId)?.turnId;
