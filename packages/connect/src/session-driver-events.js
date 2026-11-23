@@ -290,17 +290,22 @@ export class DriverEvents {
       }
       // A wake-up that was cut short is not the task being stopped.
       const deliveryPending = s.recovery?.deliveryTurnId || s.recovery?.deliveryPending;
-      if (!deliveryPending && (e.status === 'error' || (e.status === 'interrupted' && !wake))) {
-        const limited = e.status === 'error' && isUsageLimit(e);
+      const at = Date.now();
+      const limited = e.status === 'error' && isUsageLimit(e);
+      const resetAt = limited ? usageResetAt(e, s.lastLimits, at) : null;
+      // The reply already shows the provider error. Hold the queue only
+      // when the provider gave us a time at which it can run again.
+      const replyOnly = e.errorKind === 'provider-reply' && !resetAt;
+      if (!deliveryPending && !replyOnly && (e.status === 'error' || (e.status === 'interrupted' && !wake))) {
         // A stop the owner asked for already says so (and whether helpers
         // were stopped too); the driver's own end-of-turn keeps those words.
         const stopped = e.status === 'interrupted' && s.recovery?.kind === 'interrupted' ? s.recovery.message : 'The task was stopped.';
-        s.recovery = { kind: limited ? 'limited' : e.status, message: e.error || stopped, at: Date.now(), turnId: e.turnId };
+        s.recovery = { kind: limited ? 'limited' : e.status, message: e.error || stopped, at, turnId: e.turnId };
         for (const key of ['errorCode', 'errorKind', 'retryable']) {
           if (Object.hasOwn(e, key)) s.recovery[key] = e[key];
         }
         if (limited) {
-          s.recovery.resetAt = usageResetAt(e, s.lastLimits, s.recovery.at);
+          s.recovery.resetAt = resetAt;
           s.queuePaused = true;
         }
       } else if (!deliveryPending && !wake && !s.stoppedAt) delete s.recovery;

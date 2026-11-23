@@ -1069,7 +1069,7 @@ class PiRpcDriver extends Driver {
       const last = i === done.length - 1;
       this.push('turn.done', {
         turnId, status: error ? 'error' : status,
-        ...(error ? { error } : {}),
+        ...(error ? { error, errorKind: 'provider-reply' } : {}),
         usage: last && u ? { input: u.input, output: u.output, cacheRead: u.cacheRead } : undefined,
         costUsd: last ? u?.cost?.total ?? undefined : undefined,
       });

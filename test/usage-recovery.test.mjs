@@ -66,6 +66,24 @@ test('auto-continuation is opt-in, persists provider reset and resumes once when
   assert.equal(tickets.length, 1);
 });
 
+test('a provider reply limit without a reset time lets the next message run', async t => {
+  const f = backend(); t.after(() => f.sessions.stop());
+  const s = await f.sessions.start({ cwd: process.env.HELM_DIR, profileId: 'fake' });
+  await f.sessions.input(s.id, 'First request');
+  await f.sessions.input(s.id, 'Next request', { delivery: 'queue' });
+  const driver = f.drivers[0];
+  const turnId = driver.turn;
+  const error = 'Too many requests.';
+  driver.push('error', { kind: 'provider-reply', turnId, message: error });
+  driver.push('turn.done', { turnId, status: 'error', error, errorKind: 'provider-reply' });
+  driver.push('status', { status: 'idle' });
+  assert.equal(s.recovery, undefined);
+  assert.ok(!s.queuePaused);
+  await until(() => driver.sent.length === 2);
+  assert.deepEqual(driver.sent, ['First request', 'Next request']);
+  assert.ok(f.sessions.events.tail(s.id, 0).some(event => event.kind === 'provider-reply' && event.turnId === turnId));
+});
+
 test('manual resume sends the refused request before waiting messages, once', async t => {
   const f = backend(); t.after(() => f.sessions.stop());
   const s = await f.sessions.start({ cwd: process.env.HELM_DIR, profileId: 'fake' });
