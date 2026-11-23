@@ -1912,7 +1912,7 @@ export class Client {
         }
       } catch (error: any) {
         if (signal.aborted) return;
-        if (native && ['helper_delivery_uncertain', 'helper_delivery_unconfirmed'].includes(error?.code)) throw error;
+        if (native && !finalFailure && ['helper_delivery_uncertain', 'helper_delivery_unconfirmed'].includes(error?.code)) throw error;
         if (method === 'session.deliver' && error?.code === 'delivery_unsupported') {
           finalFailure = true;
         }

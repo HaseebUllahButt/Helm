@@ -678,7 +678,7 @@ test('Check again reads an uncertain helper send without writing it again', asyn
   const check = socket.frames.find(frame => frame.method === 'session.action-status');
   assert.deepEqual(check.params, { actionId: write.params.actionId, kind: 'native', check: true });
   socket.message({ t: 'rpcResult', id: check.id, ok: true,
-    result: { state: 'done', error: { code: 'delivery_failed', message: 'The main chat did not pass this message to the helper.' } } });
+    result: { state: 'done', error: { code: 'helper_delivery_unconfirmed', message: 'The main chat did not pass this message to the helper.' } } });
   await failed;
   assert.equal(socket.frames.filter(frame => frame.method === 'session.native-message-deliver').length, 1);
   assert.equal(h.client.nativeMessageActions('pc', 'parent', 'helper').length, 0);
