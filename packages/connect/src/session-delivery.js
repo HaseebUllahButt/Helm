@@ -833,7 +833,8 @@ export class SessionDelivery {
     while (this.#inboxReads.has(id)) await this.#inboxReads.get(id).catch(() => {});
     this.#core.rewinder.assertRewindUnlocked(id);
     const d = this.#core.drivers.get(id);
-    if (!d?.takeSteeredForInbox || !d.pendingSteerInputs.includes(turnId)) {
+    const legacyWithoutWithdrawal = this.#sessions.machineInputDelivery?.enabled === false && !d?.dropsHandedOnInterrupt;
+    if (legacyWithoutWithdrawal || !d?.takeSteeredForInbox || !d.pendingSteerInputs.includes(turnId)) {
       return this.dequeue(id, turnId, { agentRead: true }).found;
     }
     if (this.#core.deliveryState.isSending(id)) throw new Error('Helm is still giving Pi this message. Try reading the inbox again.');

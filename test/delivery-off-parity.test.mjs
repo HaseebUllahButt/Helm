@@ -285,6 +285,54 @@ test('the inbox reads a saved main helper message once across a setting change',
   assert.equal((await messages()).messages[0].readAt, read.readAt);
 });
 
+test('OFF helm messages shows the saved reply while OMP holds it in its queue', async t => {
+  const { OmpDriver } = await connect('drivers/pi');
+  const index = join(root, 'sessions.json');
+  rmSync(index, { force: true });
+  writeFileSync(join(root, 'profiles.json'), JSON.stringify({ version: 1,
+    profiles: [{ id: 'omp-inbox', engine: 'omp', cmd: 'fake-omp', source: 'custom' }] }));
+  const queued = [];
+  const host = { hasProc: () => false, openProc: async () => {}, detach() {}, procPipe() {
+    let receive, exit;
+    return {
+      onData(fn) { receive = fn; }, onExit(fn) { exit = fn; }, detach() {},
+      end() { exit({ code: 0 }); }, kill() { exit({ code: 0 }); },
+      write(line) {
+        const request = JSON.parse(line);
+        queueMicrotask(() => {
+          const emit = value => receive(JSON.stringify(value) + '\n');
+          if (request.streamingBehavior === 'steer') queued.push(request.message);
+          emit({ type: 'response', id: request.id, command: request.type, success: true,
+            data: request.streamingBehavior === 'steer' ? { disposition: 'queued' } : { sessionId: 'omp-inbox' } });
+          if (request.type === 'prompt' && !request.streamingBehavior) emit({ type: 'agent_start' });
+        });
+      },
+    };
+  } };
+  const runtime = Object.assign(new EventEmitter(), { watch() {}, listLive: async () => new Map() });
+  const sessions = new Sessions(runtime, { events: new EventLog(join(root, 'omp-inbox-events')), nativeDiscovery: false,
+    makeDriver: (_engine, options) => new OmpDriver({ ...options, procHost: host }) });
+  const options = { dir: join(root, 'omp-inbox-sends') };
+  const inputDelivery = MachineInputDelivery ? new MachineInputDelivery(sessions, options) : new InputDelivery(sessions, options);
+  if (MachineInputDelivery) assert.equal(inputDelivery.enabled, false);
+  const agentMessages = new AgentMessages({ sessions, self: 'machine', dir: join(root, 'omp-inbox-messages'),
+    delivery: inputDelivery.numbered ?? inputDelivery, ...(MachineInputDelivery ? { machineDelivery: inputDelivery } : {}) });
+  t.after(async () => { inputDelivery.stop(); await sessions.stop(); rmSync(index, { force: true }); });
+  const chat = await sessions.start({ cwd: root, profileId: 'omp-inbox' });
+  const helper = await sessions.start({ cwd: root, profileId: 'omp-inbox' });
+  const rpc = (_env, method, params) => Daemon.prototype.dispatch.call({ sessions, inputDelivery, agentMessages }, method, params, 'machine');
+  await sessions.input(chat.id, 'Keep working');
+  const messageId = 'a'.repeat(32);
+  await rpc('machine', 'session.agent-send', { id: helper.id, to: { id: chat.id, env: 'machine' }, text: 'The tests passed.', messageId });
+  await until(() => queued.length === 1);
+  let output;
+  await currentMessageCommand('messages', ['--json'], { self: 'machine', senderId: chat.id, rpc, write: text => { output = text; } });
+  const [read] = JSON.parse(output).messages;
+  assert.equal(read.id, messageId);
+  assert.equal(read.text, 'The tests passed.');
+  assert.ok(read.readAt);
+});
+
 test('a current CLI can send twice to the old queue without a receipt check', { timeout: 12_000 }, async t => {
   const { Driver } = await connect('drivers/index');
   const index = join(root, 'sessions.json');
