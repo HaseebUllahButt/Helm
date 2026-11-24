@@ -54,12 +54,13 @@ export class InputDelivery {
   #lease = randomUUID();
   #stopped = false;
 
-  constructor(sessions, { dir = join(HELM_DIR, 'input-delivery'), log = () => {}, claimMs = 30_000, receiptMs = INPUT_RECEIPT_MS } = {}) {
+  constructor(sessions, { dir = join(HELM_DIR, 'input-delivery'), log = () => {}, claimMs = 30_000, receiptMs = INPUT_RECEIPT_MS, legacy } = {}) {
     this.sessions = sessions;
     this.dir = dir;
     this.log = log;
     this.claimMs = claimMs;
     this.receiptMs = receiptMs;
+    this.legacy = legacy;
     sessions.inputDelivery = this;
   }
 
@@ -119,6 +120,7 @@ export class InputDelivery {
   #get(key) {
     const row = this.#read('records', key);
     if (row) { this.#index(row); return row; }
+    if (this.legacy) return null;
     // Older releases wrote the prompt and its result to separate files. Their
     // success flag could mean queued, so it cannot migrate as acceptance.
     const pending = this.#read('pending', key), old = this.#read('receipts', key);
@@ -145,7 +147,7 @@ export class InputDelivery {
 
   claim(id, ticket) {
     const row = this.#byTicket(id, ticket);
-    if (!row) return !keyOfTicket(ticket);
+    if (!row) return this.#legacyTicket(id, ticket);
     if (this.#stopped || row.state !== 'queued' && !(row.state === 'claimed' && row.boot !== this.#lease)) return false;
     this.#save({ ...row, state: 'claimed', boot: this.#lease, lease: randomUUID(), due: Date.now() + this.claimMs });
     return true;
@@ -155,10 +157,15 @@ export class InputDelivery {
 
   sent(id, ticket, providerConversationId, lease) {
     const row = this.#byTicket(id, ticket);
-    if (!row) return !keyOfTicket(ticket);
+    if (!row) return this.#legacyTicket(id, ticket);
     if (this.#stopped || row.state !== 'claimed' || row.boot !== this.#lease || lease && row.lease !== lease) return false;
     this.#save({ ...row, state: 'sent', writeStarted: true, clientId: driverMessageId(ticket), providerConversationId, due: Date.now() + this.receiptMs });
     return true;
+  }
+
+  #legacyTicket(id, ticket) {
+    const key = keyOfTicket(ticket);
+    return !key || ticket === ticketOf(key) && this.legacy?.hasTicket(id, key) === true;
   }
 
   release(id, ticket, { refusedBeforeWrite = false } = {}) {
@@ -462,7 +469,7 @@ export class InputDelivery {
 
   resume() {
     const keys = new Set();
-    for (const folder of ['records', 'pending']) {
+    for (const folder of this.legacy ? ['records'] : ['records', 'pending']) {
       const dir = join(this.dir, folder);
       if (existsSync(dir)) for (const name of readdirSync(dir)) if (/^[a-f0-9]{64}\.json$/.test(name)) keys.add(name.slice(0, -5));
     }

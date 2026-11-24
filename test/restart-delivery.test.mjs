@@ -100,6 +100,9 @@ test('real CLI sends, account fallback and reconnect share numbered receipts acr
   assert.equal(account, 'ready');
   assert.match(launchNotice, /did not confirm sign-in in time/);
   const rpc = (method, params, timeout = 300) => hubRpc(net, net.self, method, params, { timeout: Math.min(timeout, 300), budget: Math.min(timeout, 300) });
+  const read = (method, params) => hubRpc(net, net.self, method, params, { timeout: 5000, budget: 5000 });
+  assert.deepEqual(await read('session.delivery-setting', {}), { on: false });
+  assert.deepEqual(await read('session.delivery-setting', { on: true }), { on: true });
   await hubRpc(net, net.self, 'session.input', { id: helper, data: 'original task' }, { timeout: 5000, budget: 5000 });
   const prompts = () => { try { return readFileSync(join(root, 'prompts'), 'utf8').trim().split('\n').filter(Boolean).map(JSON.parse); } catch { return []; } };
   const beats = () => { try { return readFileSync(join(root, 'heartbeats'), 'utf8').trim().split('\n'); } catch { return []; } };
@@ -117,7 +120,7 @@ test('real CLI sends, account fallback and reconnect share numbered receipts acr
   await waitFor(() => beats().filter(value => value === String(pid)).length >= before + 4);
   daemon = await boot();
   await Promise.all([first, second]);
-  const read = (method, params) => hubRpc(net, net.self, method, params, { timeout: 5000, budget: 5000 });
+  assert.deepEqual(await read('session.delivery-setting', {}), { on: true });
   const inventory = await read('session.list', { includeDelegations: true });
   assert.equal(inventory.sessions.find(session => session.id === helper)?.delegation.parentId, parent);
   await waitFor(() => prompts().length >= 3);
@@ -162,4 +165,12 @@ test('real CLI sends, account fallback and reconnect share numbered receipts acr
   for (const expected of ['Prompt from helm chat', 'Prompt from helm say', 'Prompt from helm reply']) {
     assert.equal(prompts().filter(row => JSON.stringify(row.prompt).includes(expected)).length, 1);
   }
+  assert.deepEqual(await read('session.delivery-setting', { on: false }), { on: false });
+  const message = { id: helper, data: 'Use the previous send path', messageId: '5'.repeat(32) };
+  const legacy = await read('session.deliver', message);
+  assert.equal(legacy.legacyDelivery, true);
+  assert.equal(legacy.delivery, undefined);
+  assert.deepEqual(await read('session.deliver', message), legacy);
+  await waitFor(() => prompts().length === 7);
+  assert.equal(prompts().filter(row => JSON.stringify(row.prompt).includes(message.data)).length, 1);
 });

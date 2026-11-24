@@ -623,6 +623,17 @@ test('saved delivery checks use a working direct link without another send', asy
   h.client.close();
 });
 
+test('with the setting off the browser clears a send on the old queue receipt', async () => {
+  const h = harness(); h.start(); await h.advance(200);
+  const sent = h.client.input('pc', { id: 'chat', data: 'once' }, 120_000, 'd'.repeat(32));
+  await h.advance(1);
+  const frame = h.sockets[0].frames.find(frame => frame.method === 'session.deliver');
+  h.sockets[0].message({ t: 'rpcResult', id: frame.id, ok: true, result: { ok: true, queued: true, legacyDelivery: true } });
+  assert.equal((await sent).queued, true);
+  assert.equal(h.client.pendingActions().length, 0);
+  h.client.close();
+});
+
 test('native helper messages retain a delivery number until the view confirms it', async () => {
   const h=harness(); h.start(); await h.advance(200);
   const sending=h.client.rpc('pc','session.native-message',{id:'parent',agentId:'helper',data:'once'},30000);

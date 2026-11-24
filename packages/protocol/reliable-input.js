@@ -6,7 +6,11 @@ export const newMessageId = () => Array.from(globalThis.crypto.getRandomValues(n
 
 export const missingFolderNote = path => `The folder ${path} is gone. The agent now works in an empty folder.`;
 
-export function inputDeliveryNote({ delivery }) {
+export function inputDeliveryNote({ delivery, legacyDelivery, queued, folderNotice }) {
+  if (legacyDelivery) {
+    const status = queued ? 'Your message is waiting for the agent.' : 'Helm took your message.';
+    return folderNotice ? `${folderNotice}\n${status}` : status;
+  }
   let status = `The agent has not confirmed message ${delivery.messageId}.`;
   if (delivery.accepted) status = 'The agent accepted your message.';
   else if (delivery.handledLocally) status = 'Helm handled your command.';
@@ -27,6 +31,7 @@ export async function reliableInput(rpc, params, { messageId = newMessageId(), t
   // what this delivery ID means, including its images and context threads.
   const request = JSON.parse(JSON.stringify({ ...params, messageId }));
   const withDelivery = (result, delivery = result?.delivery) => {
+    if (result?.legacyDelivery) return result;
     const state = delivery?.messageId === messageId ? delivery : { messageId, state: 'sent', accepted: false };
     return { ...result, queued: !state.accepted && !state.handledLocally, delivery: state };
   };
@@ -39,6 +44,7 @@ export async function reliableInput(rpc, params, { messageId = newMessageId(), t
       catch { /* Older daemons can still check the same delivery number. */ }
       if (receipt?.state === 'done') {
         if (receipt.error) throw Object.assign(new Error(receipt.error.message), { code: receipt.error.code });
+        if (receipt.legacyDelivery) return { ...receipt.result, legacyDelivery: true };
         return withDelivery(receipt.result, receipt.delivery ?? receipt.result?.delivery);
       }
       if (receipt?.delivery?.messageId === messageId) return withDelivery(receipt.result, receipt.delivery);
@@ -48,6 +54,9 @@ export async function reliableInput(rpc, params, { messageId = newMessageId(), t
     try {
       return withDelivery(await rpc('session.deliver', request, budget()));
     } catch (error) {
+      if (error?.code === 'delivery_unsupported') {
+        return { ...await rpc('session.input', params, Math.max(1, deadline - Date.now())), legacyDelivery: true };
+      }
       if (!retryableDelivery(error) || Date.now() + delay >= deadline) {
         if (retryableDelivery(error)) error.message += `. Check message ${messageId} before sending again.`;
         throw error;

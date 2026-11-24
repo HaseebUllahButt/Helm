@@ -37,7 +37,7 @@ export class CliInput {
     const messageId = this.reserve(requestedId, { startNew });
     try {
       const result = await reliableInput(this.rpc, { id: this.id, data }, { messageId, timeout: this.timeout, onRetry: this.onRetry });
-      if (!result.queued || ['queued', 'claimed'].includes(result.delivery.state)) this.clear(messageId);
+      if (result.legacyDelivery || !result.queued || ['queued', 'claimed'].includes(result.delivery?.state)) this.clear(messageId);
       return result;
     } catch (error) {
       if (!retryableDelivery(error)) { this.clear(messageId); throw error; }
@@ -53,6 +53,10 @@ export class CliInput {
     if (!/^[a-f0-9]{32}$/.test(messageId ?? '')) throw new Error('Enter a message number.');
     const status = await this.rpc('session.action-status', { kind: 'input', actionId: messageId, check: true }, this.timeout);
     if (status.error) { this.clear(messageId); throw new Error(status.error.message ?? status.error); }
+    if (status.legacyDelivery && status.state === 'done') {
+      this.clear(messageId);
+      return inputDeliveryNote({ ...status.result, legacyDelivery: true });
+    }
     if (!status.delivery || status.delivery.messageId !== messageId) return this.notice(messageId);
     if (status.delivery.accepted || status.delivery.handledLocally) this.clear(messageId);
     return inputDeliveryNote(status);

@@ -217,7 +217,7 @@ export class ManagedChat {
     if (attempt) this.#commandAttempt = attempt;
     try {
       const result = await this.input.send(body, { startNew: command === 'send-new', messageId: attempt?.messageId });
-      if (result.queued) this.write(`\n${inputDeliveryNote(result)} ${this.input.note(result.delivery.messageId)}\n`);
+      if (result.queued && result.delivery) this.write(`\n${inputDeliveryNote(result)} ${this.input.note(result.delivery.messageId)}\n`);
     } catch (error) {
       if (!attempt) throw error;
       // Read the outcome of this exact command if the live event is late.

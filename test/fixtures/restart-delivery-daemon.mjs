@@ -4,7 +4,7 @@ import { EventEmitter } from 'node:events';
 import WebSocket from 'ws';
 import { Sessions } from '../../packages/connect/src/sessions.js';
 import { Daemon } from '../../packages/connect/src/agent.js';
-import { InputDelivery } from '../../packages/connect/src/input-delivery.js';
+import { MachineInputDelivery } from '../../packages/connect/src/machine-input-delivery.js';
 import { AgentMessages } from '../../packages/connect/src/agent-messages.js';
 import { requireNetwork, machineToken } from '@helm/protocol/network';
 import { M, T } from '@helm/protocol';
@@ -16,13 +16,13 @@ class Runtime extends EventEmitter {
 }
 const net = requireNetwork();
 const sessions = new Sessions(new Runtime(), { nativeDiscovery: false, log: text => process.stderr.write(text + '\n') });
-const inputDelivery = new InputDelivery(sessions);
+const inputDelivery = new MachineInputDelivery(sessions);
 await sessions.adoptTerminals();
 await sessions.resume();
 const daemon = new Daemon({ port: net.port, advertiseLan: false });
 daemon.sessions = sessions;
 daemon.inputDelivery = inputDelivery;
-daemon.agentMessages = new AgentMessages({ sessions, delivery: inputDelivery, self: net.self });
+daemon.agentMessages = new AgentMessages({ sessions, delivery: inputDelivery.numbered, self: net.self });
 daemon.inputDelivery.resume();
 daemon.describe = async () => ({ name: 'restart-test' });
 let drop = false;

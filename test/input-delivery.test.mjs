@@ -9,6 +9,7 @@ Object.assign(process.env, { HELM_DIR: root, HELM_DB: join(root, 'hub.sqlite'), 
   HELM_NO_SERVICE: '1' });
 test.after(() => rmSync(root, { recursive: true, force: true }));
 const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
+const { MachineInputDelivery } = await import('../packages/connect/src/machine-input-delivery.js');
 const { reliableInput } = await import('../packages/protocol/reliable-input.js');
 
 function setup(t, input) {
@@ -29,6 +30,54 @@ function setup(t, input) {
   return { dir, session, turns, sessions, inbox: new InputDelivery(sessions, { dir }) };
 }
 const request = { id: 'helper', data: 'change of plan', messageId: 'a'.repeat(32) };
+
+test('the machine defaults to main delivery for queued chats and terminals', async t => {
+  const writes = [];
+  const f = setup(t, async (id, text, options) => {
+    writes.push({ id, text });
+    if (options.turnId) f.turns.set(options.turnId, 'open');
+    return { ok: true, queued: !f.session.nativeChat };
+  });
+  const machine = new MachineInputDelivery(f.sessions, { dir: f.dir });
+  t.after(() => machine.stop());
+  assert.equal(machine.enabled, false);
+  const deliver = (method, params) => method === 'session.deliver' ? machine.deliver(params, 'phone')
+    : method === 'session.input' ? f.sessions.input(params.id, params.data, {})
+      : machine.status(params.actionId, 'phone', params.id);
+  assert.deepEqual(await reliableInput(deliver, request, request), { ok: true, queued: true, legacyDelivery: true });
+  assert.deepEqual(machine.status(request.messageId, 'phone', request.id).result, { ok: true, queued: true, legacyDelivery: true });
+  await reliableInput(deliver, request, request);
+  assert.equal(writes.length, 1, 'the former queue receipt drops a second call');
+  assert.equal(machine.numbered.status(request.messageId, 'phone', request.id).state, 'missing');
+  f.session.nativeChat = true;
+  await reliableInput(deliver, { ...request, data: 'Terminal input' }, { messageId: 'b'.repeat(32) });
+  assert.deepEqual(writes.map(write => write.text), ['change of plan', 'Terminal input']);
+});
+
+test('changing the machine setting keeps an old queue receipt and a numbered send on their original paths', async t => {
+  let writes = 0;
+  const f = setup(t, async (_id, _text, { turnId }) => {
+    writes++;
+    if (writes === 1) f.turns.set(turnId, 'open');
+    return { ok: true };
+  });
+  let machine = new MachineInputDelivery(f.sessions, { dir: f.dir });
+  t.after(() => { machine.setEnabled(false); machine.stop(); });
+  assert.equal((await machine.deliver(request, 'phone')).legacyDelivery, true);
+  const legacyTicket = [...f.turns.keys()][0];
+  machine.setEnabled(true);
+  machine.stop();
+  machine = new MachineInputDelivery(f.sessions, { dir: f.dir });
+  machine.resume();
+  assert.equal(machine.enabled, true);
+  assert.equal(machine.numbered.claim(request.id, legacyTicket), true, 'a previously queued legacy ticket can still reach its agent');
+  assert.equal((await machine.deliver(request, 'phone')).legacyDelivery, true);
+  const next = { ...request, messageId: 'c'.repeat(32) };
+  assert.equal((await machine.deliver(next, 'phone')).delivery.accepted, true);
+  machine.setEnabled(false);
+  assert.equal((await machine.deliver(next, 'desktop')).delivery.accepted, true);
+  assert.equal(writes, 2);
+});
 
 test('concurrent retries and a new daemon share one persisted receipt, even after log eviction', async t => {
   let calls = 0, finish;

@@ -903,7 +903,7 @@ async function say() {
   const delivery = await input.send(text, { startNew });
   const chat = `${machine} ${shortId(session.id)} (${session.title})`;
   console.log(`${chat}\n${inputDeliveryNote(delivery)}`);
-  if (delivery.queued) console.log(input.note(delivery.delivery.messageId));
+  if (delivery.queued && delivery.delivery) console.log(input.note(delivery.delivery.messageId));
 }
 
 /**

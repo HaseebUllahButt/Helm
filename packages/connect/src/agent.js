@@ -97,6 +97,7 @@ import { AgentMessages } from './agent-messages.js';
 import { ActionDelivery } from './action-delivery.js';
 import { NativeMessageDelivery } from './session-subagents.js';
 import { InputDelivery } from './input-delivery.js';
+import { MachineInputDelivery } from './machine-input-delivery.js';
 import { ChatEventStream } from './event-stream.js';
 import { SessionUpdates } from './session-updates.js';
 
@@ -588,9 +589,9 @@ export class Daemon {
       rpc: (env, method, params, timeout = 25_000) => hubRpc(loadNetwork() ?? this.net, env, method, params, { timeout }) });
     this.sessions.helmAsks = joinHelmAsks(this.sudo, this.phone, this.sharedKeys);
     this.sessions.sharedKeys = this.sharedKeys;
-    this.inputDelivery = new InputDelivery(this.sessions, { log: m => console.error(`[helm] ${m}`) });
+    this.inputDelivery = new MachineInputDelivery(this.sessions, { log: m => console.error(`[helm] ${m}`) });
     this.nativeMessageDelivery = new NativeMessageDelivery(this.sessions);
-    this.agentMessages = new AgentMessages({ sessions: this.sessions, delivery: this.inputDelivery, self: this.id,
+    this.agentMessages = new AgentMessages({ sessions: this.sessions, delivery: this.inputDelivery.numbered, self: this.id,
       rpc: (env, method, params, timeout = 30_000) => hubRpc(loadNetwork() ?? this.net, env, method, params, { timeout }),
       emit: payload => this.#emit('agent.message', payload) });
     this.sessions.sentAgentMessage = (from, to, since) => this.agentMessages.sentSince(from, to, since);
@@ -2128,6 +2129,10 @@ export class Daemon {
       case M.CLI_VERSIONS: return this.cliUpdates.versions({ refresh: p.refresh === true });
       case M.CLI_UPDATE: return this.cliUpdates.begin({ engine: typeof p.engine === 'string' ? p.engine : undefined });
       case M.CLI_AUTO_UPDATE: return { auto: saveCliAutoUpdate(p.on === true) };
+      case M.MESSAGE_DELIVERY_SETTING:
+        if (!this.#selfOrOwner(caller)) throw new Error('Only the owner can change message delivery.');
+        if (typeof p.on === 'boolean') this.inputDelivery.setEnabled(p.on);
+        return { on: this.inputDelivery.enabled };
 
       case M.ENV_BUNDLE: return makeBundle({ have: Array.isArray(p.have) ? p.have : [] });
       // Another machine runs a newer version: check now. The round itself

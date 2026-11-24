@@ -1725,8 +1725,13 @@ export class Client {
     const action = this.failedActions().find(item => item.actionId === actionId);
     if (!action || action.method !== 'session.deliver') throw new Error('Helm cannot find this message.');
     const status = await this.checkInput(action.env, action.params.id, actionId);
+    if (status.legacyDelivery && status.error) {
+      const result = await this.input(action.env, action.params);
+      this.dismissFailedAction(actionId);
+      return result;
+    }
     const retry = this.canRetryInput(status, actionId);
-    const missing = status.state === 'missing' && status.chatScoped === true && action.failure.safeToRetry !== false
+    const missing = status.state === 'missing' && (status.chatScoped === true || status.legacyDelivery) && action.failure.safeToRetry !== false
       && !['sent', 'uncertain', 'accepted', 'done'].includes(action.delivery?.state);
     if (!retry && !missing) throw new Error(this.retryInputProblem(status));
     const { failure: _failure, started: _started, ...held } = action;
@@ -1739,6 +1744,7 @@ export class Client {
 
   async retryHistoryInput(env: string, params: any, messageId: string) {
     const status = await this.checkInput(env, params.id, messageId);
+    if (status.legacyDelivery && !['checking', 'missing'].includes(status.state)) return this.input(env, params);
     if (this.canRetryInput(status, messageId)) return this.input(env, { ...params, retry: true }, 120_000, messageId);
     throw new Error(this.retryInputProblem(status));
   }
@@ -1747,8 +1753,9 @@ export class Client {
       return this.retryFailedAction(messageId);
     }
     const status = await this.checkInput(env, params.id, messageId);
+    if (status.legacyDelivery && status.error) return this.input(env, params);
     if (this.canRetryInput(status, messageId)) return this.input(env, { ...params, retry: true }, 120_000, messageId);
-    if (status.state === 'missing' && status.chatScoped === true) return this.input(env, params, 120_000, messageId);
+    if (status.state === 'missing' && (status.chatScoped === true || status.legacyDelivery)) return this.input(env, params, 120_000, messageId);
     throw new Error(this.retryInputProblem(status));
   }
   private async checkInput(env: string, id: string, actionId: string) {
@@ -1864,6 +1871,10 @@ export class Client {
               { code: status.error.code ?? 'delivery_failed', safeToRetry: status.delivery?.safeToRetry, noWrite: status.delivery?.noWrite });
           }
           if (method === 'session.deliver') {
+            if (status.legacyDelivery) {
+              this.finishAction(action, status.result);
+              return status.result;
+            }
             const delivery = status.delivery ?? status.result?.delivery ?? { messageId: actionId, state: 'sent', accepted: false };
             this.storeDelivery(action, delivery);
             return { ...status.result, ok: true, queued: !delivery.accepted && !delivery.handledLocally, delivery };
@@ -1907,6 +1918,10 @@ export class Client {
             throw error.errors?.find((item: any) => item.code) ?? error.errors?.[0] ?? error;
           } finally { clearTimeout(timer); backup.abort(); }
           if (method === 'session.deliver') {
+            if (result?.legacyDelivery) {
+              this.finishAction(action, result);
+              return result;
+            }
             const delivery = result?.delivery?.messageId === actionId ? result.delivery : { messageId: actionId, state: 'sent', accepted: false };
             this.storeDelivery(action, delivery);
             return { ...result, ok: true, queued: !delivery.accepted && !delivery.handledLocally, delivery };
@@ -1926,7 +1941,11 @@ export class Client {
         if (signal.aborted) return;
         if (native && !finalFailure && ['helper_delivery_uncertain', 'helper_delivery_unconfirmed'].includes(error?.code)) throw error;
         if (method === 'session.deliver' && error?.code === 'delivery_unsupported') {
-          finalFailure = true;
+          const { messageId: _messageId, retry: _retry, ...input } = params;
+          this.saveAction({ ...action, legacy: true });
+          const result = await this.call(env, 'session.input', input, Math.max(1, deadline - Date.now()));
+          this.finishAction(action, result);
+          return result;
         }
         if (method === 'session.native-message-deliver' && error?.code === 'unknown_method') {
           this.saveAction(action, true);

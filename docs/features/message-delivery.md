@@ -4,6 +4,12 @@ The machine that runs the chat owns each send. It stores the message number,
 content, state and driver turn number in one record. The browser and CLI ask
 that machine for the state. Chat history shows the result without deciding it.
 
+**Settings → Machines → New message delivery (test)** selects this path on
+one machine. It starts off. New app and CLI sends then use the previous
+queue receipt. Existing sends keep their original path after a switch or
+restart. Helper sends, driver fixes, and chat recovery use the same code in
+both modes.
+
 | State | What the machine knows |
 | --- | --- |
 | Queued | The machine saved the message. |
