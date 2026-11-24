@@ -626,7 +626,7 @@ test('pi: checking a numbered steer leaves it unread so Stop can drop it', async
   const log = collect(driver);
   await driver.send('long task');
   await log.until(e => e.id === 't1');
-  await driver.steer('Wait for approval', [], { inputId: 'queued', clientId });
+  await driver.steer('Wait for approval', [], { inputId: 'queued', clientId, legacyEcho: false });
   await driver.checkDelivery?.({ inputId: 'queued', clientId });
   await driver.interrupt();
   await log.until(e => e.type === 'turn.done');

@@ -1892,7 +1892,12 @@ test('Stop keeps the waiting owner message while a numbered helper send has no r
   assert.equal(input.status(helper.messageId).delivery.accepted, false);
 });
 
-for (const ownerWaiting of [true, false]) test(`Pi Stop keeps an unread numbered helper message when ${ownerWaiting ? 'the owner also waits' : 'only the helper waits'}`, async t => {
+for (const { name, ownerWaiting, refusal, enabled } of [
+  { name: 'Pi Stop keeps the unread helper when the owner also waits', ownerWaiting: true, enabled: true },
+  { name: 'Pi Stop keeps the unread helper when only the helper waits', ownerWaiting: false, enabled: true },
+  { name: 'Pi keeps a refused helper for the next turn with OFF', refusal: true, enabled: false },
+  { name: 'Pi keeps a refused helper for the next turn with ON', refusal: true, enabled: true },
+]) test(name, async t => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { PiDriver } = await import('../packages/connect/src/drivers/pi.js');
   const { MachineInputDelivery } = await import('../packages/connect/src/machine-input-delivery.js');
@@ -1932,7 +1937,11 @@ for (const ownerWaiting of [true, false]) test(`Pi Stop keeps an unread numbered
           }
           if (type !== 'prompt') return answer({});
           writes.push(message);
-          if (streamingBehavior === 'steer') { queued.push(message); return answer({ disposition: 'queued' }); }
+          if (streamingBehavior === 'steer') {
+            if (refusal) return emit({ type: 'response', id, command: type, success: false, error: 'Pi cannot take a steer now.' });
+            queued.push(message);
+            return answer({ disposition: 'queued' });
+          }
           answer({});
           emit({ type: 'agent_start' });
           for (const body of queued.splice(0)) echo(body);
@@ -1945,14 +1954,24 @@ for (const ownerWaiting of [true, false]) test(`Pi Stop keeps an unread numbered
     }),
   });
   const sessions = new Sessions(new StubRuntime(), { procHost, makeDriver: (_engine, opts) => new PiDriver(opts) });
-  const router = new MachineInputDelivery(sessions, { dir: join(project, `preserved-pi-sends-${ownerWaiting}`) });
-  router.enabled = true;
+  const router = new MachineInputDelivery(sessions, { dir: mkdtempSync(join(project, 'pi-sends-')) });
+  router.enabled = enabled;
   t.after(async () => { router.stop(); await sessions.stop(); });
   const chat = await sessions.start({ cwd: project, profileId: profile.id });
   const helperId = 'b'.repeat(32);
   const help = `[Helm agent message ${helperId}]\nCheck the build.`;
   await sessions.input(chat.id, 'Current reply');
   await router.deliver({ id: chat.id, data: help, messageId: helperId, source: 'agent' });
+  if (refusal) {
+    await until(() => sessions.events.tail(chat.id, 0).some(e => e.type === 'turn.deliver' && e.requeued), 'the refused helper back in the queue');
+    stopped = true;
+    emit({ type: 'agent_end', messages: [], willRetry: false });
+    emit({ type: 'agent_settled' });
+    await until(() => read.at(-1) === help, 'the helper’s next turn');
+    assert.deepEqual(writes, ['Current reply', help, help]);
+    assert.deepEqual(read, ['Current reply', help]);
+    return;
+  }
   await until(() => queued.length === 1, 'the unread helper message');
   const next = { id: chat.id, data: 'Next owner message', messageId: 'c'.repeat(32), delivery: 'queue' };
   if (ownerWaiting) await router.deliver(next);

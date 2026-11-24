@@ -516,7 +516,7 @@ class PiRpcDriver extends Driver {
     }
     const images = imagesOf(attachments);
     const message = text || (images.length ? '' : '(empty message)');
-    const receiptId = clientId && `helm-input-${clientId}`;
+    const receiptId = !legacyEcho && clientId && `helm-input-${clientId}`;
     const callId = receiptId || `helm-${++this.#seq}`;
     // Recorded before the call: the echo can come before the answer.
     const entry = { text: message, inputId, callId, receiptId, legacyEcho, agentMessageId, sent: null, taken: false };
@@ -534,11 +534,12 @@ class PiRpcDriver extends Driver {
       return;
     }
     this.#steers.splice(this.#steers.indexOf(entry), 1);
-    if (r && receiptId) {
-      void this.#pipe?.receipt?.(receiptId, true);
+    if (r && receiptId) await this.#pipe?.receipt?.(receiptId, true);
+    if (r && receiptId && !agentMessageId) {
       this.push('input.failed', { inputId, error: r.error || `${this.spec.label} did not take the message.` });
       return;
     }
+    // A refusal leaves the helper unread. Let the queue send it after the reply.
     throw Object.assign(new Error(r?.error ?? `${this.spec.label} did not take the message.`), { deliveryNotSent: !!r });
   }
 

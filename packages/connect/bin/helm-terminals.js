@@ -247,7 +247,10 @@ async function handle(msg, viewer) {
     case 'proc.receipt': {
       const proc = procs.get(msg.id);
       const response = proc?.receipts?.get(msg.receiptId);
-      if (msg.seen && response) proc.receipts.delete(msg.receiptId);
+      if (msg.seen && response) {
+        proc.receipts.delete(msg.receiptId);
+        if (response.success === false) proc.numberedWrites.delete(msg.receiptId);
+      }
       return response ?? null;
     }
     case 'proc.end':   procEnding(msg.id)?.child.stdin.end(); return { ok: true };

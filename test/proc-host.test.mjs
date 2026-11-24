@@ -199,6 +199,26 @@ for (const oldHost of [false, true]) test(`a surviving Pi queue moves after the 
   await second.sessions.kill(chat.id);
 });
 
+test('the process host allows the same Pi prompt again only after a refusal', async t => {
+  const host = procHost(), id = 'pi-refusal';
+  await host.openProc(id, { cmd: process.execPath, args: ['-e', `
+    let writes = 0;
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const frame = JSON.parse(line);
+      console.log(JSON.stringify({ type: 'response', command: frame.type, id: frame.id, success: ++writes > 1 }));
+    });
+  `] });
+  const pipe = host.procPipe(id);
+  t.after(async () => { await pipe.kill(); host.detach(); });
+  const number = 'helm-input-11111111-1111-1111-1111-111111111111';
+  const frame = JSON.stringify({ type: 'prompt', id: number }) + '\n';
+  await pipe.write(frame, number);
+  assert.equal((await until(() => pipe.receipt(number))).success, false);
+  await pipe.receipt(number, true);
+  await pipe.write(frame, number);
+  assert.equal((await until(() => pipe.receipt(number))).success, true);
+});
+
 test('the process host writes a numbered Pi prompt once, even after the receipt is read', async t => {
   const host = procHost();
   const id = 'pi-duplicate';
