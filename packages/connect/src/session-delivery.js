@@ -252,7 +252,7 @@ export class SessionDelivery {
       let busy = !sideband && (s.queuePaused || this.#core.deliveryState.isSending(s.id) || this.#core.deliveryState.hasSettling(s.id) || s.status === 'working' || s.status === 'blocked' || this.#core.preparing(s));
       const commandText = compact != null ? `/compact${compact ? ` ${compact}` : ''}` : clean;
       if (s.stoppedAt || stopGeneration !== (s.stopGeneration ?? 0) || !this.#core.index.has(id)) throw new Error('message cancelled because the thread was stopped');
-      const item = { turnId, text: commandText, images, compact, delivery, references, referenceContext, stopGeneration, introduce, source, queued: busy };
+      const item = { turnId, messageId, text: commandText, images, compact, delivery, references, referenceContext, stopGeneration, introduce, source, queued: busy };
       // This event is both the optimistic chat bubble and the durable queue
       // ticket. Persist it before starting/resuming a driver, so a daemon
       // restart can recover a message accepted during that await.

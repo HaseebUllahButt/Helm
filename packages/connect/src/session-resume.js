@@ -296,6 +296,7 @@ export class SessionResume {
         revive.push({
           source: e.source,
           turnId: e.turnId,
+          messageId: e.messageId,
           text,
           images,
           compact: e.compact ?? null,
