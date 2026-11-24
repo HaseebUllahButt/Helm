@@ -187,7 +187,10 @@ async function onMessage(m) {
       ok(m);
       if (scenario === 'steer-stop') stopped?.();
       return;
-    case 'clear_queue': return ok(m, { steering: steers.splice(0), followUp: [] });
+    case 'clear_queue': {
+      const pending = steers.splice(0);
+      return ok(m, { steering: scenario === 'steer-stop' && process.env.FAKE_READ_BEFORE_STOP ? [] : pending, followUp: [] });
+    }
     case 'compact':
       await compaction('', 'manual', false);
       return ok(m, { summary: 's' });
@@ -666,6 +669,17 @@ test('pi: a stop takes unread steered messages back from the agent', async (t) =
   assert.equal(done.status, 'interrupted');
   // Dropped quietly: Helm puts it back in line itself.
   assert.equal(log.of('input.consumed').length + log.of('input.failed').length, 0);
+});
+
+test('pi: a stop in legacy mode keeps two helper messages that Pi already read', async t => {
+  const { driver, log } = livePi(t, 'steer-stop', { env: { FAKE_VERSION: '1.5.2', FAKE_READ_BEFORE_STOP: '1' } });
+  await driver.send('long task');
+  await log.until(event => event.type === 'item.start' && event.id === 't1');
+  await driver.steer('First helper message', [], { inputId: 'first', legacyEcho: true, beforeWrite() {} });
+  await driver.steer('Second helper message', [], { inputId: 'second', legacyEcho: true, beforeWrite() {} });
+  await driver.interrupt();
+  await log.until(event => event.type === 'turn.done');
+  assert.deepEqual(log.of('input.consumed').map(event => event.inputId), ['first', 'second']);
 });
 
 test('pi: an older pi without clear_queue keeps handed messages through a stop', async (t) => {

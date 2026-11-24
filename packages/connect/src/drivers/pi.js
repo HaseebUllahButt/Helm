@@ -508,7 +508,7 @@ class PiRpcDriver extends Driver {
    * cycle of its own instead of waiting unread for the next prompt. The
    * response to that request identifies which message the agent took.
    */
-  async steer(text, attachments = [], { inputId, clientId, beforeWrite } = {}) {
+  async steer(text, attachments = [], { inputId, clientId, beforeWrite, legacyEcho = !beforeWrite, agentMessageId } = {}) {
     if (!this.#pipe || !this.#working) {
       throw Object.assign(new Error(`${this.spec.label} has no reply to add this message to.`), { deliveryNotSent: true });
     }
@@ -517,7 +517,7 @@ class PiRpcDriver extends Driver {
     const receiptId = clientId && `helm-input-${clientId}`;
     const callId = receiptId || `helm-${++this.#seq}`;
     // Recorded before the call: the echo can come before the answer.
-    const entry = { text: message, inputId, callId, receiptId, sent: null, taken: false };
+    const entry = { text: message, inputId, callId, receiptId, legacyEcho, agentMessageId, sent: null, taken: false };
     beforeWrite?.();
     this.#steers.push(entry);
     entry.sent = this.#call('prompt', {
@@ -550,10 +550,14 @@ class PiRpcDriver extends Driver {
   }
 
   /** An echo identifies the next prompt in Pi's queue when no steer can share it. */
-  #onUserMessage() {
+  #onUserMessage(message) {
     // A single queued steer with its own successful response takes the
     // echo only when no ordinary prompt is waiting for an echo too.
     if (this.#steers.length) {
+      const text = (typeof message?.content === 'string' ? message.content : contentText(message?.content)).trim();
+      const messageId = /^\[Helm agent message ([a-f0-9]{32})\]/m.exec(text)?.[1];
+      const entry = this.#steers.find(e => messageId && e.agentMessageId === messageId || e.legacyEcho && e.text.trim() === text);
+      if (entry) { this.#steerRead(entry); return; }
       if (this.#steers.length === 1 && !this.#replyPrompts.size && this.#steers[0].taken) this.#steerRead(this.#steers[0]);
       return;
     }
@@ -638,13 +642,21 @@ class PiRpcDriver extends Driver {
 
   /**
    * Take the unread steered messages back from Pi before an abort.
-   * clear_queue lists words, so its reply cannot confirm any message number.
+   * OFF keeps the old ordered queue check. ON requires a numbered receipt.
    */
   async #dropSteers() {
     await Promise.all(this.#steers.map((e) => e.sent));
     if ((!this.#steers.length && !this.#followUps.size) || !this.#pipe) return;
     const r = await this.#call('clear_queue');
     if (!r?.success) return;
+    if (Array.isArray(r.data?.steering)) {
+      const unread = r.data.steering.map(text => String(text).trim());
+      for (const entry of [...this.#steers]) {
+        const at = unread.indexOf(entry.text.trim());
+        if (at >= 0) unread.splice(at, 1);
+        else if (entry.legacyEcho) this.#steerRead(entry);
+      }
+    }
     this.#steers = [];
   }
 
@@ -834,7 +846,7 @@ class PiRpcDriver extends Driver {
       case 'turn_start': case 'turn_end':
         return; // the model+tool loop inside one agent cycle
       case 'message_start':
-        if (m.message?.role === 'user') this.#onUserMessage();
+        if (m.message?.role === 'user') this.#onUserMessage(m.message);
         if (m.message?.role === 'assistant') {
           const reply = this.#replyTurnId ?? this.#turnId;
           this.#replyPrompts.delete(reply);
