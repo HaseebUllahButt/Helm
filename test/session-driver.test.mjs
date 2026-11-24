@@ -1885,6 +1885,75 @@ test('Stop keeps the waiting owner message while a numbered helper send has no r
   assert.equal(input.status(helper.messageId).delivery.accepted, false);
 });
 
+test('Pi keeps an unread numbered helper message when Stop lets the next owner turn run', async t => {
+  const { Sessions } = await import('../packages/connect/src/sessions.js');
+  const { PiDriver } = await import('../packages/connect/src/drivers/pi.js');
+  const { MachineInputDelivery } = await import('../packages/connect/src/machine-input-delivery.js');
+  const path = join(process.env.HELM_DIR, 'profiles.json'), before = readFileSync(path, 'utf8');
+  const cmd = join(project, 'stop-test-pi');
+  writeFileSync(cmd, "#!/bin/sh\necho 1.6.0\n", { mode: 0o700 });
+  const profile = { id: 'stop-pi', engine: 'pi', cmd, source: 'custom' };
+  const file = JSON.parse(before);
+  file.profiles.push(profile);
+  writeFileSync(path, JSON.stringify(file));
+  t.after(() => { writeFileSync(path, before); rmSync(cmd, { force: true }); });
+
+  const writes = [], queued = [], read = [];
+  let notice, stopped = false;
+  const emit = event => notice(JSON.stringify(event) + '\n');
+  const echo = text => {
+    read.push(text);
+    emit({ type: 'message_start', message: { role: 'user', content: text } });
+  };
+  const procHost = Object.assign(new EventEmitter(), {
+    hasProc: () => false, openProc: async () => {}, detach() {},
+    procPipe: () => ({
+      onData(fn) { notice = fn; }, onExit() {}, detach() {},
+      write(line) {
+        const { id, type, message, streamingBehavior } = JSON.parse(line);
+        queueMicrotask(() => {
+          const answer = data => emit({ type: 'response', id, command: type, success: true, data });
+          if (type === 'get_state') return answer({ sessionId: 'fake-pi' });
+          if (type === 'clear_queue') return answer({ steering: queued.splice(0), followUp: [] });
+          if (type === 'abort') {
+            stopped = true;
+            emit({ type: 'agent_end', messages: [], willRetry: false });
+            emit({ type: 'agent_settled', aborted: true });
+            return;
+          }
+          if (type !== 'prompt') return answer({});
+          writes.push(message);
+          if (streamingBehavior === 'steer') { queued.push(message); return answer({ disposition: 'queued' }); }
+          answer({});
+          emit({ type: 'agent_start' });
+          for (const body of queued.splice(0)) echo(body);
+          echo(message);
+          if (!stopped) return;
+          emit({ type: 'agent_end', messages: [], willRetry: false });
+          emit({ type: 'agent_settled' });
+        });
+      },
+    }),
+  });
+  const sessions = new Sessions(new StubRuntime(), { procHost, makeDriver: (_engine, opts) => new PiDriver(opts) });
+  const router = new MachineInputDelivery(sessions, { dir: join(project, 'preserved-pi-sends') });
+  router.enabled = true;
+  t.after(async () => { router.stop(); await sessions.stop(); });
+  const chat = await sessions.start({ cwd: project, profileId: profile.id });
+  const helperId = 'b'.repeat(32);
+  const help = `[Helm agent message ${helperId}]\nCheck the build.`;
+  await sessions.input(chat.id, 'Current reply');
+  await router.deliver({ id: chat.id, data: help, messageId: helperId, source: 'agent' });
+  await until(() => queued.length === 1, 'the unread helper message');
+  await router.deliver({ id: chat.id, data: 'Next owner message', messageId: 'c'.repeat(32), delivery: 'queue' });
+  assert.equal(router.numbered.status(helperId).delivery.accepted, false);
+  assert.deepEqual(await sessions.interrupt(chat.id), { ok: true, next: true });
+  await until(() => read.at(-1) === 'Next owner message', 'the next owner turn');
+  assert.deepEqual(writes, ['Current reply', help, 'Next owner message']);
+  assert.deepEqual(read, ['Current reply', help, 'Next owner message']);
+  assert.equal(router.numbered.status(helperId).delivery.accepted, true);
+});
+
 /** Codex's real order: the thread reports idle a few ms before its turn completes. */
 class IdleFirstDriver extends FakeDriver {
   push(type, payload) {

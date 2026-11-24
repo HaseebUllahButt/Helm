@@ -978,7 +978,8 @@ export class SessionDelivery {
     try {
       // Keep the handed messages with the CLI until it confirms the stop.
       // A failed or timed-out stop does not prove that it dropped them.
-      await this.#interruptReply(s, d);
+      const result = await this.#interruptReply(s, d, { preserveNumberedSteers: true });
+      if (result?.keptSteers) return { ok: true, next: true };
       const back = [];
       for (const entry of handed) {
         if (!canReturn(entry) || !this.#core.deliveryState.steeredTicket(id, entry.turnId)) continue;
@@ -1007,17 +1008,18 @@ export class SessionDelivery {
   }
 
   /** Cancel only the reply in flight - not the queue, not delegated tasks - and wait until the CLI settles. */
-  async #interruptReply(s, d) {
+  async #interruptReply(s, d, options) {
     let settle, timer;
     const settled = new Promise((resolve) => { settle = resolve; });
     const onEvent = (event) => { if (event.type === 'status' && ['idle', 'exited'].includes(event.status)) settle(); };
     d.on('event', onEvent);
     try {
-      await Promise.race([
+      return await Promise.race([
         (async () => {
-          await d.interrupt();
+          const result = await d.interrupt(options);
           if (['idle', 'exited'].includes(d.status)) settle();
           await settled;
+          return result;
         })(),
         new Promise((_, reject) => {
           timer = setTimeout(() => reject(new Error('The CLI did not stop its reply in time; your message is still waiting.')), 15_000);

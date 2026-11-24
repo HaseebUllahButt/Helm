@@ -632,12 +632,16 @@ class PiRpcDriver extends Driver {
     if (!this.#busy() && !this.pending.size && this.status !== 'exited') this.push('status', { status: 'idle' });
   }
 
-  async interrupt() {
+  async interrupt({ preserveNumberedSteers = false } = {}) {
     if (!this.#pipe) return;
     this.#interrupting = true;
-    if ((this.#steers.length || this.#followUps.size) && this.#clearsQueue) await this.#dropSteers();
+    // Pi keeps its queue across abort. Leave numbered steers there so the
+    // next turn can read them without Helm writing the same message twice.
+    const keptSteers = preserveNumberedSteers && this.#steers.some(entry => !entry.legacyEcho);
+    if (!keptSteers && (this.#steers.length || this.#followUps.size) && this.#clearsQueue) await this.#dropSteers();
     if (!this.#pipe) return;
     this.#write({ type: 'abort' });
+    return { keptSteers };
   }
 
   /**
