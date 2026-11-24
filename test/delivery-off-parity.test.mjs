@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -89,6 +89,7 @@ function machine(t, write = async () => {}) {
   const sessions = {
     get: id => rows.find(row => row.id === id), list: async () => rows,
     turnState: (_id, turnId) => turns.has(turnId) ? 'open' : null,
+    dequeue: (_id, turnId) => ({ found: turns.delete(turnId) }),
     async input(id, text, { turnId }) {
       turns.add(turnId);
       await write(text);
@@ -103,7 +104,7 @@ function machine(t, write = async () => {}) {
   const agentMessages = new AgentMessages({ sessions, self: 'machine', dir: join(dir, 'messages'),
     delivery: inputDelivery.numbered ?? inputDelivery, ...(MachineInputDelivery ? { machineDelivery: inputDelivery } : {}) });
   const rpc = (caller, method, params) => Daemon.prototype.dispatch.call({ sessions, agentMessages, inputDelivery }, method, params, caller);
-  return { rpc, writes };
+  return { rpc, writes, turns, inputDelivery, dir };
 }
 
 async function browserClient(t, source, rpc, caller) {
@@ -173,6 +174,26 @@ test('current helper say and reply release main’s saved queue receipts', async
   await command('cli', 'reply', question, 'Second answer', 'e');
   assert.deepEqual(writes.map(({ text }) => text.split('\n').at(-1)),
     ['First question', 'Next question', 'Answer', 'Second answer']);
+});
+
+test('the inbox reads a saved main helper message once across a setting change', async t => {
+  const { rpc, turns, inputDelivery, dir } = machine(t);
+  const messageId = 'b'.repeat(32);
+  const { message } = await rpc('machine', 'session.agent-send',
+    { id: 'helper', to: { env: 'machine', id: 'cli' }, text: 'Read the old message', messageId });
+  for (const chat of ['helper', 'cli']) {
+    const path = join(dir, 'messages', chat, `${String(message.at).padStart(16, '0')}-${messageId}.json`);
+    const { legacyDelivery, ...saved } = JSON.parse(readFileSync(path, 'utf8'));
+    writeFileSync(path, JSON.stringify(saved));
+  }
+  if (MachineInputDelivery) inputDelivery.enabled = true;
+  assert.equal(turns.size, 1);
+  const messages = () => rpc('machine', 'session.agent-messages', { id: 'cli', consume: true });
+  const [read] = (await messages()).messages;
+  assert.equal(read.status, 'delivered');
+  assert.ok(read.readAt);
+  assert.equal(turns.size, 0);
+  assert.equal((await messages()).messages[0].readAt, read.readAt);
 });
 
 test('a current CLI can send twice to the old queue without a receipt check', { timeout: 12_000 }, async t => {

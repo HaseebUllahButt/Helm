@@ -18,7 +18,10 @@ export class AgentMessages {
     Object.assign(this, { sessions, delivery, machineDelivery, self, rpc, emit, dir });
   }
   #legacy(record) {
-    return record?.legacyDelivery ?? (record?.accepted === undefined && this.machineDelivery?.enabled === false);
+    if (!record) return this.machineDelivery?.enabled === false;
+    // Main's saved messages had neither field. Their queue entry remains
+    // on the legacy route after the setting changes.
+    return record.legacyDelivery ?? (record.accepted === undefined);
   }
   address(id, callerThreadId) {
     const s = this.sessions.get(id);

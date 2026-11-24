@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 const root = mkdtempSync(join(tmpdir(), 'helm-agent-messages-'));
@@ -102,6 +102,32 @@ test('a current sender keeps the saved queue receipt from main', async t => {
   assert.equal((await service.send(request)).legacyDelivery, true);
   assert.equal((await service.send(request)).message.status, 'delivered');
   assert.equal(sends, 1);
+});
+
+test('reading an unmarked pre-upgrade helper message after switching ON consumes its old queue ticket once', async t => {
+  const f = setup(t);
+  const machineDelivery = new MachineInputDelivery(f.sessions, { dir: join(f.dir, 'old-queue') });
+  machineDelivery.enabled = false;
+  t.after(() => machineDelivery.stop());
+  f.sessions.waiting = true;
+  const dir = join(f.dir, 'mixed-inbox');
+  const make = () => new AgentMessages({ sessions: f.sessions, delivery: machineDelivery.numbered, machineDelivery, self: 'local', dir });
+  const request = { id: 'one', to: { env: 'local', id: 'two' }, text: 'Read once', messageId: mid(99) };
+  const { message } = await make().send(request);
+  for (const chat of ['one', 'two']) {
+    const path = join(dir, chat, `${String(message.at).padStart(16, '0')}-${message.id}.json`);
+    const { legacyDelivery, ...old } = JSON.parse(readFileSync(path, 'utf8'));
+    writeFileSync(path, JSON.stringify(old));
+  }
+  machineDelivery.enabled = true;
+  const reader = make();
+  const [read] = (await reader.list('two', { consume: true, unread: true })).messages;
+  assert.equal(read.status, 'delivered');
+  assert.ok(read.readAt);
+  assert.equal(f.queued.size, 0);
+  assert.deepEqual((await reader.list('two', { consume: true, unread: true })).messages, []);
+  await reader.send(request);
+  assert.equal(f.sent.length, 1);
 });
 
 test('a remote refusal pushed before its initial reply stays failed', async t => {
