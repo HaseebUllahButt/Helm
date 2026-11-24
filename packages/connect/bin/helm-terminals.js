@@ -249,7 +249,7 @@ async function handle(msg, viewer) {
       const response = proc?.receipts?.get(msg.receiptId);
       if (msg.seen && response) {
         proc.receipts.delete(msg.receiptId);
-        if (response.success === false) proc.numberedWrites.delete(msg.receiptId);
+        if (response.success === false || msg.withdrawn === true && response.disposition === 'queued') proc.numberedWrites.delete(msg.receiptId);
       }
       return response ?? null;
     }

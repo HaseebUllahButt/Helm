@@ -1892,11 +1892,12 @@ test('Stop keeps the waiting owner message while a numbered helper send has no r
   assert.equal(input.status(helper.messageId).delivery.accepted, false);
 });
 
-for (const { name, ownerWaiting, refusal, enabled } of [
+for (const { name, ownerWaiting, refusal, inbox, enabled } of [
   { name: 'Pi Stop keeps the unread helper when the owner also waits', ownerWaiting: true, enabled: true },
   { name: 'Pi Stop keeps the unread helper when only the helper waits', ownerWaiting: false, enabled: true },
   { name: 'Pi keeps a refused helper for the next turn with OFF', refusal: true, enabled: false },
   { name: 'Pi keeps a refused helper for the next turn with ON', refusal: true, enabled: true },
+  { name: 'Pi removes an inbox read from its own queue across a setting change', inbox: true, enabled: false },
 ]) test(name, async t => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { PiDriver } = await import('../packages/connect/src/drivers/pi.js');
@@ -1927,7 +1928,7 @@ for (const { name, ownerWaiting, refusal, enabled } of [
         const { id, type, message, streamingBehavior } = JSON.parse(line);
         queueMicrotask(() => {
           const answer = data => emit({ type: 'response', id, command: type, success: true, data });
-          if (type === 'get_state') return answer({ sessionId: 'fake-pi' });
+          if (type === 'get_state') return answer({ sessionId: 'fake-pi', pendingMessageCount: queued.length });
           if (type === 'clear_queue') return answer({ steering: queued.splice(0), followUp: [] });
           if (type === 'abort') {
             stopped = true;
@@ -1962,6 +1963,23 @@ for (const { name, ownerWaiting, refusal, enabled } of [
   const help = `[Helm agent message ${helperId}]\nCheck the build.`;
   await sessions.input(chat.id, 'Current reply');
   await router.deliver({ id: chat.id, data: help, messageId: helperId, source: 'agent' });
+  if (inbox) {
+    await until(() => queued.length === 1, 'the older unread helper message');
+    router.enabled = true;
+    const peerId = 'c'.repeat(32);
+    const peer = `[Helm agent message ${peerId}]\nCheck the tests.`;
+    await router.deliver({ id: chat.id, data: peer, messageId: peerId, source: 'agent' });
+    await until(() => queued.length === 2, 'both unread helper messages');
+    assert.equal(await router.legacy.acknowledge(chat.id, helperId, 'local'), true);
+    assert.deepEqual(queued, []);
+    assert.equal(router.numbered.status(peerId).delivery.state, 'queued');
+    stopped = true;
+    emit({ type: 'agent_end', messages: [], willRetry: false });
+    emit({ type: 'agent_settled' });
+    await until(() => read.at(-1) === peer, 'the other helper’s next turn');
+    assert.deepEqual(read, ['Current reply', peer]);
+    return;
+  }
   if (refusal) {
     await until(() => sessions.events.tail(chat.id, 0).some(e => e.type === 'turn.deliver' && e.requeued), 'the refused helper back in the queue');
     stopped = true;

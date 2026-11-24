@@ -27,6 +27,7 @@ export class SessionDelivery {
   #sessions;
   #core;
   #unconfirmed = new Map();
+  #inboxReads = new Map();
   constructor(sessions, core) {
     this.#sessions = sessions;
     this.#core = core;
@@ -813,14 +814,53 @@ export class SessionDelivery {
       return { ok: true, found: false };
     }
     const item = this.#core.deliveryState.removeTicket(id, turnId);
-    if (agentRead) this.recordReceipt(s, turnId, undefined, { inbox: true });
-    else this.#sessions.inputDelivery?.fail(id, turnId, 'Helm removed the message before the agent read it.', true);
-    const event = this.#sessions.events.append(id, { type: 'turn.remove', turnId });
-    s.lastSeq = event.seq;
-    this.#sessions.emit('event', { id, event });
+    this.#finishDequeued(s, turnId, agentRead);
     // What waited behind it may be free to go mid-turn now.
     void this.handOver(s);
     return { ok: true, found: true, text: item.text };
+  }
+
+  #finishDequeued(s, turnId, agentRead) {
+    if (agentRead) this.recordReceipt(s, turnId, undefined, { inbox: true });
+    else this.#sessions.inputDelivery?.fail(s.id, turnId, 'Helm removed the message before the agent read it.', true);
+    const event = this.#sessions.events.append(s.id, { type: 'turn.remove', turnId });
+    s.lastSeq = event.seq;
+    this.#sessions.emit('event', { id: s.id, event });
+  }
+
+  async acknowledgeInput(id, turnId) {
+    while (this.#inboxReads.has(id)) await this.#inboxReads.get(id).catch(() => {});
+    this.#core.rewinder.assertRewindUnlocked(id);
+    const d = this.#core.drivers.get(id);
+    if (!d?.takeSteeredForInbox || !d.pendingSteerInputs.includes(turnId)) {
+      return this.dequeue(id, turnId, { agentRead: true }).found;
+    }
+    if (this.#core.deliveryState.isSending(id)) throw new Error('Helm is still giving Pi this message. Try reading the inbox again.');
+    const s = this.#sessions.get(id);
+    this.#core.deliveryState.setSending(id);
+    const read = (async () => {
+      const ticket = inputId => this.#core.deliveryState.steeredTicket(id, inputId);
+      const cleared = await d.takeSteeredForInbox(turnId, inputId => !!ticket(inputId));
+      const back = [];
+      for (const inputId of cleared) {
+        const item = ticket(inputId)?.item;
+        this.#core.deliveryState.removeSteered(id, inputId);
+        this.releaseUnconfirmed(s, inputId);
+        if (inputId === turnId) this.#finishDequeued(s, turnId, true);
+        else if (item) {
+          this.#markDelivery(s, inputId, true);
+          item.nativeRejected = true;
+          back.push(item);
+        }
+      }
+      if (back.length) this.#core.deliveryState.restoreQueue(id, [...back, ...(this.#core.deliveryState.queue(id) ?? [])]);
+      return cleared.includes(turnId);
+    })().finally(() => {
+      this.#inboxReads.delete(id);
+      this.#releaseSending(s);
+    });
+    this.#inboxReads.set(id, read);
+    return read;
   }
 
   /** A queued row no part of delivery holds any more, and no event has closed. */
@@ -960,6 +1000,7 @@ export class SessionDelivery {
    * nothing waiting, or the CLI cannot be stopped this way - a full Stop.
    */
   async stopReplyForNext(id) {
+    if (this.#inboxReads.has(id)) await this.#inboxReads.get(id).catch(() => {});
     const s = this.#core.index.get(id);
     const d = this.#core.drivers.get(id);
     if (!s || !d || s.nativeCli || s.stoppedAt) return null;

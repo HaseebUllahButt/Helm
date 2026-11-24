@@ -597,7 +597,45 @@ class PiRpcDriver extends Driver {
   get dropsHandedOnInterrupt() { return this.#clearsQueue; }
 
   get pendingSteerInputs() {
-    return [...this.#steers, ...this.#recoveredPrompts.values()].filter(entry => !entry.turnId).map(entry => entry.inputId);
+    return this.#pendingSteers().map(entry => entry.inputId);
+  }
+
+  #pendingSteers() {
+    const recovered = [...this.#recoveredPrompts].filter(([, entry]) => !entry.turnId)
+      .map(([receiptId, entry]) => ({ ...entry, receiptId, recovered: true }));
+    return [...this.#steers, ...recovered];
+  }
+
+  /** Pull unread input back so the inbox can take one message. */
+  async takeSteeredForInbox(inputId, canRestore) {
+    const unavailable = () => new Error('Pi still holds this message. Try reading the inbox after its current step.');
+    if (!this.#pipe || !this.#clearsQueue) throw unavailable();
+    await Promise.all(this.#steers.map(entry => entry.sent));
+    const probe = await this.#call('get_state');
+    const entries = this.#pendingSteers();
+    if (!entries.some(entry => entry.inputId === inputId)) return [];
+    // Pi clears the whole queue. Leave it alone if any other queued
+    // prompt cannot go back to Helm with its full payload.
+    if (probe?.data?.pendingMessageCount !== entries.length || this.#followUps.size
+      || entries.some(entry => entry.inputId !== inputId && !canRestore(entry.inputId))) throw unavailable();
+    const result = await this.#call('clear_queue');
+    if (!result?.success || !Array.isArray(result.data?.steering)) throw unavailable();
+    const remaining = this.#pendingSteers();
+    const pulled = [];
+    for (const text of result.data.steering) {
+      const messageId = /^\[Helm agent message ([a-f0-9]{32})\]/m.exec(text)?.[1];
+      const index = remaining.findIndex(entry => entry.recovered
+        ? messageId && entry.agentMessageId === messageId
+        : entry.text === text);
+      if (index >= 0) pulled.push(remaining.splice(index, 1)[0]);
+    }
+    const cleared = new Set(pulled.map(entry => entry.inputId));
+    this.#steers = this.#steers.filter(entry => !cleared.has(entry.inputId));
+    await Promise.all(pulled.map(entry => {
+      if (entry.recovered) this.#recoveredPrompts.delete(entry.receiptId);
+      return entry.receiptId && this.#pipe?.receipt?.(entry.receiptId, true, true);
+    }));
+    return [...cleared];
   }
 
   /**

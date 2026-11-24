@@ -479,7 +479,7 @@ export class TerminalHost extends EventEmitter {
     this.#procListeners.set(id, l);
     return {
       write: (data, receiptId) => this.#call({ t: 'proc.write', id, data, receiptId }).catch(() => {}),
-      receipt: (receiptId, seen = false) => this.#call({ t: 'proc.receipt', id, receiptId, seen }).catch(() => null),
+      receipt: (receiptId, seen = false, withdrawn = false) => this.#call({ t: 'proc.receipt', id, receiptId, seen, withdrawn }).catch(() => null),
       end: () => { this.#ending.add(id); return this.#call({ t: 'proc.end', id }).catch(() => {}); },
       kill: (signal) => { this.#ending.add(id); return this.#call({ t: 'proc.kill', id, signal }).catch(() => {}); },
       onData: (cb) => {

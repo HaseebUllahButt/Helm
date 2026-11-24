@@ -92,7 +92,8 @@ export class LegacyInputDelivery {
     await this.#active.get(key);
     const receipt = this.#read(this.#paths(key).receipt);
     if (!receipt || receipt.error) return false;
-    return this.sessions.dequeue(id, `local-message-${key}`, { agentRead: true }).found;
+    const turnId = `local-message-${key}`;
+    return this.sessions.acknowledgeInput?.(id, turnId) ?? this.sessions.dequeue(id, turnId, { agentRead: true }).found;
   }
   async deliver(params, caller = 'local', { chatScoped = false } = {}) {
     if (this.#stopped) throw failure('Helm is restarting', 'delivery_pending');

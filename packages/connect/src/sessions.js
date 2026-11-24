@@ -2515,6 +2515,7 @@ export class Sessions extends EventEmitter {
     return this.#delivery.input(id, text, options);
   }
   dequeue(id, turnId, options) { return this.#delivery.dequeue(id, turnId, options); }
+  acknowledgeInput(id, turnId) { return this.#delivery.acknowledgeInput(id, turnId); }
   editQueued(id, turnId, text, attachments) { return this.#delivery.editQueued(id, turnId, text, attachments); }
   reorderQueue(id, turnIds) { return this.#delivery.reorderQueue(id, turnIds); }
   sendNow(id, turnId) { return this.#delivery.sendNow(id, turnId); }

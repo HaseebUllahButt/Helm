@@ -174,7 +174,7 @@ export class InputDelivery {
 
   release(id, ticket, { refusedBeforeWrite = false } = {}) {
     const row = this.#byTicket(id, ticket);
-    if (row?.state === 'claimed' || refusedBeforeWrite && row?.state === 'sent') {
+    if (row?.state === 'claimed' || refusedBeforeWrite && ['sent', 'uncertain'].includes(row?.state)) {
       if (row.providerTurnId) this.#providers.delete(JSON.stringify([row.id, row.providerTurnId]));
       if (row.clientId) this.#clients.delete(JSON.stringify([row.id, row.clientId]));
       this.#save({ ...row, state: 'queued', lease: undefined, due: undefined, providerTurnId: undefined, clientId: undefined });
@@ -386,7 +386,7 @@ export class InputDelivery {
     await this.#active.get(key);
     const row = this.#get(key);
     if (row?.id !== id) return false;
-    return this.sessions.dequeue(id, rowTicket(row), { agentRead: true }).found;
+    return this.sessions.acknowledgeInput?.(id, rowTicket(row)) ?? this.sessions.dequeue(id, rowTicket(row), { agentRead: true }).found;
   }
 
   async deliver(params, caller = 'local') {
