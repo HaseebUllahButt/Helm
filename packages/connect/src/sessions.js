@@ -1692,7 +1692,7 @@ export class Sessions extends EventEmitter {
     await this.#retiring.get(s.id);
     const d = this.#drivers.get(s.id);
     if (!d) return true;
-    if (d.status !== 'idle' || s.status !== 'idle' || d.pending?.size || d.backgroundTasks > 0
+    if (d.status !== 'idle' || s.status !== 'idle' || d.pending?.size || d.backgroundTasks > 0 || d.pendingSteerInputs?.length
       || this.#deliveryState.isSending(s.id) || this.#deliveryState.hasQueue(s.id) && !waitingForFolder(s)
       || this.events.pending(s.id).length || this.events.activeTurn(s.id)) return false;
     clearTimeout(this.#reapers.get(s.id));
@@ -1740,7 +1740,7 @@ export class Sessions extends EventEmitter {
       const d = this.#drivers.get(s.id);
       if (!d || d.status !== 'idle' || s.status !== 'idle' || this.#retiring.has(s.id)) return;
       if (this.#deliveryState.isSending(s.id) || this.#deliveryState.hasQueue(s.id) || d.pending?.size
-        || this.events.pending(s.id).length || this.events.activeTurn(s.id) || this.hasActiveDelegations(s.id)
+        || this.events.pending(s.id).length || this.events.activeTurn(s.id) || this.hasActiveDelegations(s.id) || d.pendingSteerInputs?.length
         // A background command or watch it is waiting on dies with it.
         || d.backgroundTasks > 0) {
         this.#reap(s, 'idle'); return;
@@ -1752,7 +1752,7 @@ export class Sessions extends EventEmitter {
         if (!eligible || d.status !== 'idle' || s.status !== 'idle'
           || this.#deliveryState.isSending(s.id) || this.#deliveryState.hasQueue(s.id)
           || d.pending?.size || this.events.pending(s.id).length || this.events.activeTurn(s.id)
-          || this.hasActiveDelegations(s.id) || d.backgroundTasks > 0) {
+          || this.hasActiveDelegations(s.id) || d.backgroundTasks > 0 || d.pendingSteerInputs?.length) {
           this.#reap(s, s.status); return;
         }
         const retiring = Promise.resolve().then(() => d.kill()).then(() => {
@@ -2784,6 +2784,7 @@ export class Sessions extends EventEmitter {
     await this.#retiring.get(id);
     const d = this.#drivers.get(id);
     if (!d) return;
+    if (d.pendingSteerInputs?.length) { this.#reap(this.get(id), 'idle'); return; }
     // The reaper's own steps, so a message sent meanwhile waits for them.
     const retiring = Promise.resolve().then(() => d.kill()).then(() => {
       if (this.#drivers.get(id) === d) this.#drivers.delete(id);

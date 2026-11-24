@@ -1906,16 +1906,18 @@ for (const ownerWaiting of [true, false]) test(`Pi Stop keeps an unread numbered
   t.after(() => { writeFileSync(path, before); rmSync(cmd, { force: true }); });
 
   const writes = [], queued = [], read = [];
-  let notice, stopped = false;
+  let notice, exited, releases = 0, stopped = false;
   const emit = event => notice(JSON.stringify(event) + '\n');
   const echo = text => {
     read.push(text);
     emit({ type: 'message_start', message: { role: 'user', content: text } });
   };
+  const close = () => { releases++; queued.length = 0; queueMicrotask(() => exited({ code: 0 })); };
   const procHost = Object.assign(new EventEmitter(), {
     hasProc: () => false, openProc: async () => {}, detach() {},
     procPipe: () => ({
-      onData(fn) { notice = fn; }, onExit() {}, detach() {},
+      onData(fn) { notice = fn; }, onExit(fn) { exited = fn; }, detach() {},
+      end: close, kill: close,
       write(line) {
         const { id, type, message, streamingBehavior } = JSON.parse(line);
         queueMicrotask(() => {
@@ -1955,8 +1957,15 @@ for (const ownerWaiting of [true, false]) test(`Pi Stop keeps an unread numbered
   const next = { id: chat.id, data: 'Next owner message', messageId: 'c'.repeat(32), delivery: 'queue' };
   if (ownerWaiting) await router.deliver(next);
   assert.equal(router.numbered.status(helperId).delivery.accepted, false);
+  if (!ownerWaiting) t.mock.timers.enable({ apis: ['setTimeout'] });
   assert.deepEqual(await sessions.interrupt(chat.id), { ok: true, next: true });
   if (!ownerWaiting) {
+    t.mock.timers.tick(31 * 60_000);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(releases, 0, 'idle cleanup must keep Pi and its unread input');
+    await sessions.release(chat.id);
+    assert.equal(releases, 0, 'an early idle release must also keep the input');
+    t.mock.timers.reset();
     assert.equal(router.numbered.status(helperId).delivery.state, 'sent');
     await router.deliver(next);
   }
