@@ -66,10 +66,6 @@ process.stdin.on('data', (d) => {
       out({ id: msg.id, type: 'response', command: 'get_state', success: true, data: piState });
       continue;
     }
-    if (held && msg.id !== undefined && msg.method === 'session/set_config_option') {
-      out({ id: msg.id, result: {} });
-      continue;
-    }
     // Recovery reads live state without consuming the next recorded command
     // response or resuming the hosted writer.
     // Like the CLI, claude answers `initialize` (hook registration) at once,
@@ -115,9 +111,12 @@ function finishGate(m) {
   if (!process.env.FAKE_RESTART_GATE || held) return null;
   const last = m.type === 'result' || m.type === 'agent_end' || m.event === 'result'
     || m.method === 'turn/completed' || m.method === 'thread/status/changed' && m.params?.status?.type === 'idle'
-    || m.result?.stopReason;
+    || m.result?.stopReason || m.event === 'step_update'
+    || m.method === 'session/update' && m.params?.update?.sessionUpdate === 'agent_message_chunk'
+    || m.type === 'message_start' && m.message?.role === 'assistant';
   if (!last) return null;
   held = true;
+  process.stderr.write('helm-fixture-ready-to-restart\n');
   return next(req => req.helmTestRestart === true);
 }
 
@@ -183,6 +182,31 @@ if (kind === 'claude') {
     }
     out(m);
     await sleep(2);
+  }
+} else if (process.env.FAKE_RESTART_GATE && ['devin', 'opencode'].includes(kind)) {
+  // The two daemon versions can ask for different settings before the same
+  // prompt. Reply by request method and keep the prompt ID for the final result.
+  const initialized = lines.find(m => m.result?.protocolVersion).result;
+  const created = lines.find(m => m.result?.sessionId).result;
+  const updates = lines.filter(m => m.method === 'session/update');
+  const user = m => m.params.update.sessionUpdate === 'user_message_chunk';
+  const completed = lines.find(m => m.result?.stopReason).result;
+  let promptId;
+  for (;;) {
+    const req = await next(m => m.helmTestRestart || m.id !== undefined && m.method);
+    if (req.method === 'session/prompt') {
+      promptId = req.id;
+      updates.filter(user).forEach(out);
+      process.stderr.write('helm-fixture-ready-to-restart\n');
+    } else if (req.helmTestRestart) {
+      updates.filter(m => !user(m)).forEach(out);
+      out({ id: promptId, result: completed });
+      break;
+    } else {
+      const result = req.method === 'initialize' ? initialized
+        : req.method === 'session/new' ? created : { configOptions: created.configOptions };
+      out({ id: req.id, result });
+    }
   }
 } else if (kind === 'antigravity') {
   // The managed Google agent is plain ACP plus one off-protocol habit: it

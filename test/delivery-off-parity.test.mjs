@@ -1,10 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
+import { spawn } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
 import { Script } from 'node:vm';
 import { build } from 'esbuild';
 import { collect, fakeCli } from './helpers.mjs';
@@ -12,17 +14,23 @@ import { collect, fakeCli } from './helpers.mjs';
 const repo = resolve(process.env.HELM_PARITY_REPO || '.');
 const root = mkdtempSync(join(tmpdir(), 'helm-off-parity-'));
 delete process.env.CODEX_THREAD_ID;
-Object.assign(process.env, { HELM_DIR: root, HELM_DB: join(root, 'hub.sqlite'), HELM_NO_SERVICE: '1' });
+Object.assign(process.env, { HELM_DIR: root, HELM_DB: join(root, 'hub.sqlite'), HELM_NO_SERVICE: '1',
+  HELM_PROCS_SOCKET: join(root, 'procs.sock'), HELM_TERMINALS_SOCKET: join(root, 'terms.sock'), HELM_NATIVE_SOCKET: join(root, 'native.sock'),
+  HELM_SSH_DIR: join(root, 'ssh'), HELM_NO_SYSTEMD_RUN: '1' });
 test.after(() => rmSync(root, { recursive: true, force: true }));
 const from = file => import(pathToFileURL(join(repo, file)).href);
 const connect = file => from(`packages/connect/src/${file}.js`);
 const { SessionResume } = await connect('session-resume');
+const { Sessions } = await connect('sessions');
+const { ownNode } = await connect('own-node');
 const { EventLog } = await connect('events');
 const { InputDelivery } = await connect('input-delivery');
 const { Daemon } = await connect('agent');
 const { AgentMessages } = await connect('agent-messages');
 const { ManagedChat } = await connect('chat-cli');
 const { runMessageCommand } = await connect('agent-message-cli');
+// The client stays current when the receiver is switched to the main checkout.
+const { CliInput } = await import('../packages/connect/src/cli-input.js');
 const { reliableInput } = await from('packages/protocol/reliable-input.js');
 const { MachineInputDelivery } = await connect('machine-input-delivery').catch(error => {
   if (error.code !== 'ERR_MODULE_NOT_FOUND' || !error.url?.endsWith('/machine-input-delivery.js')) throw error;
@@ -130,6 +138,48 @@ test('OFF app, phone, CLI and helpers match the main queue receipt', async t => 
   ]);
 });
 
+test('a current CLI can send twice to the old queue without a receipt check', { timeout: 12_000 }, async t => {
+  const { Driver } = await connect('drivers/index');
+  const index = join(root, 'sessions.json');
+  rmSync(index, { force: true });
+  writeFileSync(join(root, 'profiles.json'), JSON.stringify({ version: 1,
+    profiles: [{ id: 'pi', engine: 'pi', cmd: 'fake-pi', source: 'custom' }] }));
+  const runtime = Object.assign(new EventEmitter(), { watch() {}, listLive: async () => new Map() });
+  const writes = [];
+  class BusyAgent extends Driver {
+    async start() { this.engineSessionId ||= 'fixture-pi'; }
+    async kill() {}
+    async steer(text, _attachments, { inputId, beforeWrite } = {}) {
+      beforeWrite?.();
+      writes.push(text);
+      this.push('input.consumed', { inputId });
+    }
+    async send(text, { inputId, beforeWrite } = {}) {
+      beforeWrite?.();
+      writes.push(text);
+      this.push('turn.start', { turnId: `provider-${writes.length}`, inputId, text });
+      this.push('status', { status: 'working' });
+    }
+  }
+  const sessions = new Sessions(runtime, { events: new EventLog(join(root, 'old-cli-events')), nativeDiscovery: false,
+    makeDriver: (_engine, opts) => new BusyAgent(opts) });
+  const options = { dir: join(root, 'old-cli-sends') };
+  const inputDelivery = MachineInputDelivery ? new MachineInputDelivery(sessions, options) : new InputDelivery(sessions, options);
+  t.after(async () => { inputDelivery.stop(); await sessions.stop(); rmSync(index, { force: true }); });
+  const chat = await sessions.start({ cwd: root, profileId: 'pi' });
+  const rpc = (method, params) => Daemon.prototype.dispatch.call({ sessions, inputDelivery }, method, params, 'owner');
+  const input = new CliInput(rpc, chat.id, { note: id => `Check ${id}.` });
+  await input.send('First plain send');
+  await until(() => sessions.get(chat.id).status === 'working');
+  assert.equal((await input.send('Second plain send')).legacyDelivery, true);
+  const waiting = sessions.events.tail(chat.id, 0).find(event => event.type === 'turn.start'
+    && event.text === 'Second plain send' && event.queued);
+  assert.ok(waiting);
+  assert.equal(input.pending(), undefined);
+  await until(() => writes.length >= 2);
+  assert.deepEqual(writes, ['First plain send', 'Second plain send']);
+});
+
 const drivers = [
   ['agy', 'AgyDriver', 'agy'], ['claude', 'ClaudeDriver', 'claude'], ['codex', 'CodexDriver', 'codex'],
   ['devin', 'DevinDriver', 'devin'], ['opencode', 'OpencodeDriver', 'opencode'], ['opencode', 'Opencode2Driver', 'opencode'],
@@ -214,4 +264,163 @@ test('OFF Codex Send now carries the waiting helper message into the next turn',
   await log.until(event => event.type === 'turn.recover');
   const moved = writes.find(request => request.method === 'turn/start');
   assert.deepEqual(moved.params.input.map(item => item.text).sort(), ['helper', 'owner']);
+});
+
+/** Keep the fake agent process alive while the real session manager restarts. */
+function liveHost(t, worker) {
+  const host = new EventEmitter();
+  let child, broker, backlog = '', live = false;
+  host.hasProc = () => live;
+  host.openProc = async (_id, spec) => {
+    assert.equal(live, false, 'restart must keep the original agent process');
+    assert.equal(child, undefined, 'only one agent process should start');
+    child = spawn(worker ? ownNode() : spec.cmd, worker ? [worker] : spec.args, {
+      cwd: spec.cwd, env: { ...process.env, ...spec.env, FAKE_RESTART_GATE: '1' }, stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    child.stdin.on('error', () => {});
+    let stderr = '';
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', text => {
+      stderr = (stderr + text).slice(-512);
+      host.parked ||= stderr.includes('helm-fixture-ready-to-restart\n');
+    });
+    child.stdout.setEncoding('utf8');
+    child.stdout.on('data', text => { if (broker?.data) broker.data(text); else backlog += text; });
+    child.once('exit', (code, signal) => { live = false; broker?.exit?.({ code, signal }); });
+    await once(child, 'spawn');
+    live = true;
+  };
+  host.procPipe = () => {
+    const attached = broker = {};
+    return {
+      write: data => child.stdin.write(data), end: () => child.stdin.end(), kill: signal => child.kill(signal),
+      detach: () => { if (broker === attached) broker = undefined; },
+      onData: fn => { attached.data = fn; if (backlog) { const saved = backlog; backlog = ''; queueMicrotask(() => fn(saved)); } },
+      onExit: fn => { attached.exit = fn; },
+    };
+  };
+  host.detach = () => { broker = undefined; };
+  host.finish = () => child.stdin.write('{"helmTestRestart":true}\n');
+  t.after(async () => { if (live) { const exited = once(child, 'exit'); child.kill(); await exited; } });
+  return host;
+}
+
+async function until(check) {
+  const deadline = Date.now() + 5_000;
+  while (!check()) {
+    if (Date.now() > deadline) throw new Error('The test agent did not reach the expected state.');
+    await delay(5);
+  }
+}
+
+for (const [name, cls, fixture] of [...drivers, ['webchat', 'WebchatDriver', null]]) {
+  test(`OFF restart keeps the live ${cls} turn and its final reply`, { timeout: 15_000 }, async t => {
+    const engine = cls === 'OmpDriver' ? 'omp' : cls === 'Opencode2Driver' ? 'opencode2' : name;
+    const Driver = (await connect(`drivers/${name}`))[cls];
+    const fake = fixture ? fakeCli(fixture, 'plain') : { dir: mkdtempSync(join(root, 'webchat-')), cmd: ownNode() };
+    const worker = fixture ? null : join(fake.dir, 'worker.mjs');
+    if (worker) writeFileSync(worker, `
+      import { createInterface } from 'node:readline';
+      const send = message => console.log(JSON.stringify(message));
+      let turnId;
+      send({type:'ready'});
+      for await (const line of createInterface({input:process.stdin})) {
+        const m=JSON.parse(line);
+        if (m.type==='ask') {
+          turnId=m.turnId;
+          send({type:'sent',turnId});
+          process.stderr.write('helm-fixture-ready-to-restart\\n');
+        }
+        if (m.helmTestRestart) send({type:'answer',turnId,text:'Finished after restart'});
+      }`);
+    const host = liveHost(t, worker);
+    const index = join(root, 'sessions.json');
+    rmSync(index, { force: true });
+    const env = { CODEX_HOME: join(fake.dir, 'codex-home'), CLAUDE_CONFIG_DIR: join(fake.dir, 'claude-home') };
+    writeFileSync(join(root, 'profiles.json'), JSON.stringify({ version: 1,
+      profiles: [{ id: engine, engine, cmd: fake.cmd, env, source: 'custom' }] }));
+    const eventDir = join(fake.dir, 'events');
+    const open = () => {
+      const runtime = Object.assign(new EventEmitter(), { watch() {}, listLive: async () => new Map() });
+      const sessions = new Sessions(runtime, { events: new EventLog(eventDir), procHost: host, nativeDiscovery: false,
+        makeDriver: (_engine, options) => new Driver({ ...options, cmd: fake.cmd, env: { ...options.env, ...env } }) });
+      const options = { dir: join(fake.dir, 'sends') };
+      const delivery = MachineInputDelivery ? new MachineInputDelivery(sessions, options) : new InputDelivery(sessions, options);
+      if (MachineInputDelivery) assert.equal(delivery.enabled, false);
+      return { sessions, delivery, stop: async () => { delivery.stop(); await sessions.stop(); } };
+    };
+    let daemon = open();
+    t.after(async () => { await daemon.stop(); rmSync(fake.dir, { recursive: true, force: true }); rmSync(index, { force: true }); });
+    const chat = await daemon.sessions.start({ cwd: fake.dir, profileId: engine, mode: name === 'claude' ? 'default' : 'ask' });
+    await daemon.delivery.deliver({ id: chat.id, data: 'Live message', messageId: '8'.repeat(32) });
+    const events = () => daemon.sessions.events.tail(chat.id, 0);
+    const providerStart = () => events().find(e => e.type === 'turn.start' && !String(e.turnId).startsWith('local-') && !e.wake);
+    await until(() => providerStart() && host.hasProc() && host.parked);
+    const { turnId } = providerStart();
+    assert.ok(!events().some(e => e.type === 'turn.done' && e.turnId === turnId));
+    await daemon.stop();
+    daemon = open();
+    const before = events().filter(e => e.type.startsWith('turn.')).map(({ type, turnId, inputId, tentative }) => ({ type, turnId, inputId, tentative }));
+    await daemon.sessions.resume();
+    daemon.delivery.resume();
+    assert.equal(daemon.sessions.events.activeTurn(chat.id)?.turnId, turnId,
+      JSON.stringify({ before, after: events().filter(e => e.type === 'turn.done').map(({ turnId, error }) => ({ turnId, error })) }));
+    host.finish();
+    await until(() => events().some(e => e.type === 'turn.done' && e.turnId === turnId));
+    assert.deepEqual(events().filter(e => e.type === 'turn.done' && e.turnId === turnId).map(e => e.status), ['ok']);
+    assert.ok(events().some(e => e.type === 'item.delta' && e.text.trim()), 'the live reply reached the event log');
+  });
+}
+
+test('OFF Stop keeps the waiting helper and owner messages in the real queue', async t => {
+  const { Driver } = await connect('drivers/index');
+  const index = join(root, 'sessions.json');
+  rmSync(index, { force: true });
+  writeFileSync(join(root, 'profiles.json'), JSON.stringify({ version: 1,
+    profiles: [{ id: 'pi', engine: 'pi', cmd: 'fake-pi', source: 'custom' }] }));
+  const runtime = Object.assign(new EventEmitter(), { watch() {}, listLive: async () => new Map() });
+  let driver;
+  class StoppingAgent extends Driver {
+    dropsHandedOnInterrupt = true;
+    messages = [];
+    steered = [];
+    async start() { this.engineSessionId ||= 'fixture-pi'; }
+    async kill() {}
+    async send(text, { inputId, beforeWrite } = {}) {
+      beforeWrite?.();
+      this.messages.push(text);
+      this.push('turn.start', { turnId: `provider-${this.messages.length}`, inputId, text });
+      this.push('status', { status: 'working' });
+    }
+    async steer(_text, _images, { inputId, beforeWrite } = {}) {
+      beforeWrite?.();
+      this.steered.push(inputId);
+    }
+    async interrupt() {
+      this.push('input.consumed', { inputId: this.steered.shift() });
+      this.finish('interrupted');
+    }
+    finish(status = 'ok') {
+      this.push('turn.done', { turnId: `provider-${this.messages.length}`, status });
+      this.push('status', { status: 'idle' });
+    }
+  }
+  const sessions = new Sessions(runtime, { events: new EventLog(join(root, 'stop-events')), nativeDiscovery: false,
+    makeDriver: (_engine, opts) => (driver = new StoppingAgent(opts)) });
+  const options = { dir: join(root, 'stop-sends') };
+  const delivery = MachineInputDelivery ? new MachineInputDelivery(sessions, options) : new InputDelivery(sessions, options);
+  t.after(async () => { delivery.stop(); await sessions.stop(); rmSync(index, { force: true }); });
+  const chat = await sessions.start({ cwd: root, profileId: 'pi' });
+  await sessions.input(chat.id, 'Current turn');
+  driver.push('item.start', { id: 'active-tool', kind: 'tool', turnId: 'provider-1' });
+  for (const [n, data] of ['Read helper message', 'Unread helper message'].entries()) {
+    await delivery.deliver({ id: chat.id, data, source: 'agent', messageId: String(n + 1).repeat(32) });
+    await until(() => driver.steered.length === n + 1);
+  }
+  await delivery.deliver({ id: chat.id, data: 'Next owner message', delivery: 'queue', messageId: '3'.repeat(32) });
+  assert.equal((await sessions.interrupt(chat.id)).next, true);
+  await until(() => driver.messages.length === 2);
+  driver.finish();
+  await until(() => driver.messages.length === 3);
+  assert.deepEqual(driver.messages, ['Current turn', 'Unread helper message', 'Next owner message']);
 });
