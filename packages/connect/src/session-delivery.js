@@ -702,7 +702,14 @@ export class SessionDelivery {
   }
 
   providerReceipt(s, providerTurnId, inputId, options) {
-    const ticket = inputId ?? this.#sessions.inputDelivery?.ticket(s.id, providerTurnId);
+    const ledger = this.#sessions.inputDelivery;
+    let ticket = inputId ?? ledger?.ticket(s.id, providerTurnId);
+    if (!ticket && this.#sessions.machineInputDelivery && providerTurnId) {
+      // The old queue has no provider map. Its start event already linked
+      // this exact provider turn to its ticket.
+      const linked = this.#sessions.events.tail(s.id, 0).findLast(e => e.type === 'turn.start' && e.turnId === providerTurnId)?.inputId;
+      if (linked && (this.#sessions.machineInputDelivery.enabled === false || ledger?.holdsLegacy(s.id, linked))) ticket = linked;
+    }
     if (!ticket) return;
     this.recordReceipt(s, ticket, providerTurnId, options);
     this.confirmUnconfirmed(s, ticket, true);
