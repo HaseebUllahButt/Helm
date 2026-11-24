@@ -59,7 +59,7 @@ test('real CLI sends, account fallback and reconnect share numbered receipts acr
       emit({ ...input, isReplay:true });
       emit({ type:'result', subtype:'success', is_error:false, result:'Done.' });
     }`);
-  writeFileSync(claude, `#!/bin/sh\ncase "$1" in\nauth) if [ "$FAKE_SIGNED_IN" = yes ]; then echo '{"loggedIn":true}'; else echo 'No answer'; fi; exit;;\n--version) echo '2.1.302 (Claude Code)'; exit;;\nesac\nexec ${quote(process.execPath)} ${quote(claudeAgent)} "$@"\n`, { mode: 0o700 });
+  writeFileSync(claude, `#!/bin/sh\ncase "$1" in\nauth) if [ "$FAKE_SIGNED_IN" = yes ]; then echo '{"loggedIn":true}'; else echo '{"loggedIn":false}'; fi; exit;;\n--version) echo '2.1.302 (Claude Code)'; exit;;\nesac\nexec ${quote(process.execPath)} ${quote(claudeAgent)} "$@"\n`, { mode: 0o700 });
   writeFileSync(join(root, 'profiles.json'), JSON.stringify({ version: 1, profiles: [
     { id: 'test', engine: 'devin', cmd: command, args: [], env: { FAKE_TURN_MS: '2000' }, source: 'alias' },
     { id: 'slow', engine: 'claude', cmd: claude, args: [], env: { CLAUDE_CONFIG_DIR: join(root, 'slow-claude') }, source: 'alias' },
@@ -98,7 +98,7 @@ test('real CLI sends, account fallback and reconnect share numbered receipts acr
   let ready = notice(daemon, value => value.helper); daemon.send('setup');
   const { helper, parent, account, launchNotice } = await ready;
   assert.equal(account, 'ready');
-  assert.match(launchNotice, /did not confirm sign-in in time/);
+  assert.match(launchNotice, /signed out/);
   const rpc = (method, params, timeout = 300) => hubRpc(net, net.self, method, params, { timeout: Math.min(timeout, 300), budget: Math.min(timeout, 300) });
   const read = (method, params) => hubRpc(net, net.self, method, params, { timeout: 5000, budget: 5000 });
   assert.deepEqual(await read('session.delivery-setting', {}), { on: false });

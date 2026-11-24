@@ -737,7 +737,7 @@ test('the picker blocks all aliases of a hidden account from automatic fallback'
   await assert.rejects(sessions.start({ cwd: project, profileId: work.id }), { code: 'account_limit' });
 });
 
-for (const cold of [true, false]) test(`a ${cold ? 'cold' : 'slow'} sign-in check releases a chat and a helper to a ready visible account`, { timeout: 5_000 }, async t => {
+for (const cold of [true, false]) test(`a ${cold ? 'cold' : 'slow'} sign-in keeps the owner's pick and allows automatic helper fallback`, { timeout: 5_000 }, async t => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const path = join(process.env.HELM_DIR, 'profiles.json');
   const before = readFileSync(path, 'utf8');
@@ -754,7 +754,8 @@ for (const cold of [true, false]) test(`a ${cold ? 'cold' : 'slow'} sign-in chec
   });
   t.after(() => sessions.stop());
   const chat = await sessions.start({ cwd: project, profileId: slow.id });
-  assert.equal(chat.profileId, ready.id);
+  assert.equal(chat.profileId, slow.id);
+  assert.ok(!chat.launchNotice);
   const helper = (await sessions.delegate({ id: chat.id, profileId: slow.id, task: 'Review this' })).session;
   assert.equal(helper.profileId, ready.id);
   assert.match(helper.launchNotice, /did not confirm sign-in in time/);
