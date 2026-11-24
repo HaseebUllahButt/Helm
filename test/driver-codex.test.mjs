@@ -461,7 +461,10 @@ test('a numbered Send now moves a Codex command to the background and writes onc
   await driver.start();
   notify('item/started', { turnId: 'turn-a', item: { type: 'commandExecution', id: 'cmd-1', command: 'npm test', cwd: '/work', status: 'inProgress' } });
   notify('item/commandExecution/outputDelta', { turnId: 'turn-a', itemId: 'cmd-1', delta: '12 tests passed\n' });
+  await driver.steer('A helper message already read', [], { inputId: 'read-helper', clientId: 'read-1', legacyEcho: true, beforeWrite() {} });
   await driver.steer('A helper has new results', [], { inputId: 'helper-ticket', clientId: 'helper-1', beforeWrite() {} });
+  notify('item/started', { turnId: 'turn-a', item: { type: 'userMessage', id: 'old-helper-echo',
+    content: [{ type: 'text', text: 'A helper message already read' }] } });
   let claims = 0;
   const moving = driver.steer('Look at the README too', [], { inputId: 'ticket', clientId: 'owner-1', now: true, beforeWrite: () => claims++ });
   // A command Codex would stop with the turn keeps the message waiting.
@@ -491,7 +494,7 @@ test('a numbered Send now moves a Codex command to the background and writes onc
   assert.equal(log.of('status').some((e) => e.status === 'idle'), false);
   assert.equal(log.of('turn.start').filter((e) => e.turnId !== shown).length, 0);
   notify('item/started', { turnId: 'turn-b', item: { type: 'userMessage', id: 'u1', clientUserMessageId: 'owner-1', content: [{ type: 'text', text: 'Look at the README too' }] } });
-  assert.deepEqual(log.of('input.consumed').map((e) => e.inputId), ['ticket', 'helper-ticket']);
+  assert.deepEqual(log.of('input.consumed').map((e) => e.inputId), ['read-helper', 'ticket', 'helper-ticket']);
   notify('turn/completed', { turn: { id: 'turn-a', status: 'interrupted' } });
   assert.equal(log.of('turn.done').length, 0, 'a repeated completion of the stopped turn closes nothing');
   notify('turn/completed', { turn: { id: 'turn-b', status: 'completed' } });

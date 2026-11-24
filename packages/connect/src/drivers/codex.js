@@ -1731,7 +1731,7 @@ export class CodexDriver extends Driver {
    * the tool call in flight returns, so a long command wait would hold it.
    * Then Helm moves the turn on (`#moveOn`); the command keeps running.
    */
-  async steer(text, attachments = [], { inputId, clientId, beforeWrite, now = false } = {}) {
+  async steer(text, attachments = [], { inputId, clientId, beforeWrite, now = false, legacyEcho = !beforeWrite, agentMessageId } = {}) {
     await this.start();
     // A message sent while the turn is moved on goes to the next one.
     await this.#moving?.catch(() => {});
@@ -1747,7 +1747,7 @@ export class CodexDriver extends Driver {
     if (!input.length) input.push({ type: 'text', text: '(empty message)', text_elements: [] });
     // Recorded before the call: Codex can report using it before it answers.
     const entry = {
-      clientId: clientId ?? randomUUID(), inputId, turnId: this.#turnId, input, now,
+      clientId: clientId ?? randomUUID(), inputId, turnId: this.#turnId, input, now, legacyEcho, agentMessageId,
       text: input.filter((b) => b.type === 'text').map((b) => b.text).join('\n'),
     };
     if (now && beforeWrite && !this.nativeSocket && !this.monitorOnly && !this.#readSoonTurn) {
@@ -1875,7 +1875,7 @@ export class CodexDriver extends Driver {
       // helper still in its queue is discarded when that turn is stopped.
       // Keep those inputs with the new turn, under the owner's fresh number.
       const helpers = ended.status === 'interrupted' && server === this.#server
-        ? remaining.filter(entry => !entry.now && entry.queuedByCodex) : [];
+        ? remaining.filter(entry => !entry.now && entry.queuedByCodex && !entry.echoUnknown) : [];
       const unread = deferred.length ? [...deferred, ...helpers] : remaining;
       for (const entry of remaining) if (!unread.includes(entry)) {
         this.push('input.unconfirmed', { inputId: entry.inputId });
@@ -2399,8 +2399,13 @@ export class CodexDriver extends Driver {
         const text = (item.content ?? []).filter((b) => b?.type === 'text').map((b) => b.text).join('\n');
         // A native prompt can use the same words as a Helm send.
         const clientId = item.clientId ?? item.clientUserMessageId;
-        const i = clientId == null ? -1 : this.#steers.findIndex(entry => entry.clientId === clientId);
+        const agentMessageId = /^\[Helm agent message ([a-f0-9]{32})\]/m.exec(text)?.[1];
+        const i = this.#steers.findIndex(entry => clientId != null ? entry.clientId === clientId : entry.turnId === own
+          && (agentMessageId && entry.agentMessageId === agentMessageId || entry.legacyEcho && entry.text === text));
         if (i < 0) {
+          if (clientId == null) for (const entry of this.#steers) {
+            if (entry.turnId === own && !entry.legacyEcho) entry.echoUnknown = true;
+          }
           if (this.nativeSocket && !this.helperFork && base.turnId && !this.#nativeTurnStarts.has(base.turnId)) {
             this.#nativeTurnStarts.add(base.turnId);
             this.push('turn.start', { turnId: base.turnId, text, clientId });

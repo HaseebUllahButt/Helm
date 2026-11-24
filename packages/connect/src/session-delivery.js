@@ -1127,7 +1127,8 @@ export class SessionDelivery {
     this.#core.deliveryState.addSteered(s.id, entry);
     const run = async () => {
       if (!d.recordsInputAtWrite) beforeWrite();
-      await d.steer(prompt, item.images, { inputId: item.turnId, clientId, beforeWrite, now: item.source !== 'agent' });
+      await d.steer(prompt, item.images, { inputId: item.turnId, clientId, beforeWrite, legacyEcho: !lease,
+        agentMessageId: item.source === 'agent' ? item.messageId : undefined, now: item.source !== 'agent' });
     };
     try {
       await (lease ? ledger.guard(s.id, item.turnId, run, row => this.#returnUnwritten(s, item, row)) : run());
