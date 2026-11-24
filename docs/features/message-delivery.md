@@ -7,7 +7,7 @@ that machine for the state. Chat history shows the result without deciding it.
 Open a machine from Home and open its Settings. **New message delivery
 (test)** starts off. New app and CLI sends then use the previous queue
 receipt. Both modes keep the newer draft, helper, driver and recovery code.
-Existing sends keep their original path after a switch or restart.
+Saved sends keep their original path after a switch or restart.
 
 | State | What the machine knows |
 | --- | --- |
