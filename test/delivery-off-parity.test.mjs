@@ -174,3 +174,44 @@ test('OFF WebchatDriver ends a normal turn with a reply', async t => {
   assert.equal((await log.until(event => event.type === 'turn.done')).status, 'ok');
   assert.equal(log.of('item.delta').map(event => event.text).join(''), 'Answer');
 });
+
+test('OFF Codex Send now carries the waiting helper message into the next turn', { timeout: 8_000 }, async t => {
+  const { CodexDriver } = await connect('drivers/codex');
+  let receive;
+  const emit = value => receive(JSON.stringify(value) + '\n');
+  const notify = (method, params) => emit({ method, params: { threadId: 'chat', ...params } });
+  const writes = [];
+  const pipe = {
+    onData(fn) { receive = fn; }, onExit() {}, end() {}, kill() {},
+    write(data) {
+      const request = JSON.parse(data);
+      writes.push(request);
+      let result = {};
+      if (request.method === 'thread/read') {
+        result = { thread: { status: { type: 'active' }, turns: [{ id: 'live', status: 'inProgress' }] } };
+      } else if (request.method === 'thread/backgroundTerminals/list') {
+        result = { data: [{ itemId: 'cmd', processId: 'process', command: 'test', cwd: root }] };
+      } else if (request.method === 'turn/interrupt') {
+        notify('turn/completed', { turn: { id: 'live', status: 'interrupted' } });
+      } else if (request.method === 'turn/start') {
+        result = { turn: { id: 'next' } };
+      }
+      emit({ id: request.id, result });
+    },
+  };
+  const driver = new CodexDriver({ cmd: 'unused', env: { CODEX_HOME: join(root, 'codex-off-move') },
+    cwd: root, engineSessionId: 'chat', openTurn: () => 'live', mode: 'ask',
+    procHost: { hasProc: () => true, procPipe: () => pipe } });
+  t.after(() => driver.kill());
+  const log = collect(driver);
+  const { rpc } = machine(t, text => driver.steer(text, [], {
+    inputId: text, clientId: text, now: text === 'owner', beforeWrite() {},
+  }));
+  await driver.start();
+  notify('item/started', { turnId: 'live', item: { type: 'commandExecution', id: 'cmd', command: 'test', cwd: root } });
+  await rpc('sender', 'session.deliver', { id: 'app', messageId: '1'.repeat(32), data: 'helper' });
+  await rpc('owner', 'session.deliver', { id: 'app', messageId: '2'.repeat(32), data: 'owner' });
+  await log.until(event => event.type === 'turn.recover');
+  const moved = writes.find(request => request.method === 'turn/start');
+  assert.deepEqual(moved.params.input.map(item => item.text).sort(), ['helper', 'owner']);
+});
