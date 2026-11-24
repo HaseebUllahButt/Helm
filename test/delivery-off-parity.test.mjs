@@ -201,7 +201,16 @@ test('a restored draft retries a driver start failure saved by main', async t =>
 test('current helper say and reply release main’s saved queue receipts', async t => {
   const { rpc, writes } = machine(t);
   const command = (senderId, verb, target, body, n) => currentMessageCommand(verb, [target, '--message-id', n.repeat(32), '--', body], {
-    senderId, self: 'machine', rpc: (_env, method, params) => rpc('machine', method, params),
+    senderId, self: 'machine', rpc: async (_env, method, params) => {
+      const result = await rpc('machine', method, params);
+      // Main can also complete an older pending copy without the duplicate flag.
+      if (verb === 'reply' && n === 'd') {
+        const { duplicate, ...completed } = result;
+        assert.notEqual(completed.message.id, params.messageId);
+        return completed;
+      }
+      return result;
+    },
     findSession: async id => ({ env: 'machine', session: { id } }), write() {},
   });
   await command('helper', 'say', 'cli', 'First question', 'a');

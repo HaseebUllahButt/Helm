@@ -50,9 +50,11 @@ export async function runMessageCommand(command, args, { rpc, self, findSession,
     ? result.message.id : messageId;
   const accepted = result.message.id === resolvedId && (result.message.accepted === true
     || result.delivery?.messageId === resolvedId && result.delivery.accepted === true);
-  // Main's reply has the saved message, without a numbered delivery state.
+  // Main can finish an older copy of this answer and return its own number.
+  const sameReply = command === 'reply' && result.message.replyTo === target
+    && result.message.from?.id === senderId && result.message.from?.env === self && result.message.text === text.trim();
   const oldQueueReceipt = !result.delivery && result.message.accepted === undefined && result.message.status === 'delivered'
-    && (result.message.id === messageId || command === 'reply' && result.duplicate === true);
+    && (result.message.id === messageId || sameReply);
   if (result.legacyDelivery || oldQueueReceipt) {
     pending.clear(messageId);
     const status = result.duplicate ? 'already delivered' : 'delivered';
