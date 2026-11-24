@@ -14,7 +14,7 @@ import { HubAuth, browserProofKey, type HubTrust } from './hubAuth';
  * is up, and the hub carries the call when it is not.
  */
 
-import { newMessageId, retryableDelivery } from '@helm/protocol/reliable-input';
+import { isLegacyInputReceipt, newMessageId, retryableDelivery } from '@helm/protocol/reliable-input';
 
 export type Status = 'idle' | 'working' | 'blocked' | 'done' | 'shell' | 'exited' | 'unknown';
 
@@ -1761,7 +1761,7 @@ export class Client {
   private async checkInput(env: string, id: string, actionId: string) {
     const status = await this.call<any>(env, 'session.action-status', { id, actionId, kind: 'input', check: true });
     if (status.delivery?.messageId === actionId) this.receiveDelivery(env, id, status.delivery);
-    return status;
+    return status.state === 'done' && isLegacyInputReceipt(status) ? { ...status, legacyDelivery: true } : status;
   }
   private canRetryInput(status: any, actionId: string) {
     return status.delivery?.messageId === actionId && status.delivery.state === 'failed'
@@ -1871,9 +1871,10 @@ export class Client {
               { code: status.error.code ?? 'delivery_failed', safeToRetry: status.delivery?.safeToRetry, noWrite: status.delivery?.noWrite });
           }
           if (method === 'session.deliver') {
-            if (status.legacyDelivery) {
-              this.finishAction(action, status.result);
-              return status.result;
+            if (isLegacyInputReceipt(status)) {
+              const result = { ...status.result, legacyDelivery: true };
+              this.finishAction(action, result);
+              return result;
             }
             const delivery = status.delivery ?? status.result?.delivery ?? { messageId: actionId, state: 'sent', accepted: false };
             this.storeDelivery(action, delivery);
@@ -1893,7 +1894,7 @@ export class Client {
             throw Object.assign(new Error(method === 'session.deliver' ? 'Message not found on this machine.' : 'Answer not found on this machine.'),
               { code: 'delivery_not_found', safeToRetry: !action.delivery });
           }
-          // A previous success from an older machine means only sent.
+          // An attempt without a receipt must keep its number.
           if (method === 'session.deliver' && ['sent', 'uncertain'].includes(action.delivery?.state)) {
             return { ok: true, queued: true, delivery: action.delivery };
           }
@@ -1918,9 +1919,10 @@ export class Client {
             throw error.errors?.find((item: any) => item.code) ?? error.errors?.[0] ?? error;
           } finally { clearTimeout(timer); backup.abort(); }
           if (method === 'session.deliver') {
-            if (result?.legacyDelivery) {
-              this.finishAction(action, result);
-              return result;
+            if (isLegacyInputReceipt(result)) {
+              const receipt = { ...result, legacyDelivery: true };
+              this.finishAction(action, receipt);
+              return receipt;
             }
             const delivery = result?.delivery?.messageId === actionId ? result.delivery : { messageId: actionId, state: 'sent', accepted: false };
             this.storeDelivery(action, delivery);

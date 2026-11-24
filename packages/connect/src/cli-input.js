@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { inputDeliveryNote, newMessageId, reliableInput, retryableDelivery } from '@helm/protocol/reliable-input';
+import { inputDeliveryNote, isLegacyInputReceipt, newMessageId, reliableInput, retryableDelivery } from '@helm/protocol/reliable-input';
 import { HELM_DIR } from './paths.js';
 
 /** Keep the number of an unconfirmed CLI send without storing its words. */
@@ -38,9 +38,7 @@ export class CliInput {
     const rpc = async (method, params, timeout) => {
       const result = await this.rpc(method, params, timeout);
       // An older receiver reports a saved queue receipt without a delivery record.
-      if (method === 'session.deliver' && result?.ok === true && !result.delivery
-        || method === 'session.action-status' && result?.state === 'done' && result.result?.ok === true
-          && !result.delivery && !result.result.delivery) return { ...result, legacyDelivery: true };
+      if (isLegacyInputReceipt(result)) return { ...result, legacyDelivery: true };
       return result;
     };
     try {
@@ -62,7 +60,7 @@ export class CliInput {
     const status = await this.rpc('session.action-status', { kind: 'input', actionId: messageId, check: true }, this.timeout);
     if (status.error) { this.clear(messageId); throw new Error(status.error.message ?? status.error); }
     // Main stored a successful queue receipt without a numbered delivery state.
-    if (status.state === 'done' && (status.legacyDelivery || !status.delivery && status.result?.ok === true)) {
+    if (status.state === 'done' && isLegacyInputReceipt(status)) {
       this.clear(messageId);
       return inputDeliveryNote({ ...status.result, legacyDelivery: true });
     }

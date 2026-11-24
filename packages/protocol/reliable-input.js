@@ -24,6 +24,13 @@ export function retryableDelivery(error) {
   return /not connected|disconnected|connection closed|socket|timed out|fetch failed|ECONN|restarting/i.test(error?.message ?? '');
 }
 
+// Main's saved queue receipt predates the numbered delivery state.
+export function isLegacyInputReceipt(reply) {
+  return reply?.legacyDelivery === true || (reply?.state === 'done'
+    ? !reply.error && !reply.delivery && !reply.result?.delivery && reply.result?.ok === true
+    : reply?.ok === true && !reply.delivery);
+}
+
 export async function reliableInput(rpc, params, { messageId = newMessageId(), timeout = 120_000,
   onRetry = () => {}, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
   const deadline = Date.now() + timeout;

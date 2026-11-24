@@ -974,16 +974,10 @@ test('managed sends use one receipt rule through all delivery paths', { timeout:
       }
       if (path === 'older machine') {
         response({ ok: true });
-        assert.equal((await send).delivery.state, 'sent');
-        assert.equal(h.client.pendingActions().length, 1);
-        await h.advance(50);
-        const checking = h.client.resumeActions('pc', id, true);
-        await h.advance(20);
-        const probe = h.sockets[0].frames.find(frame => frame.method === 'session.action-status');
-        assert.equal(probe.params.actionId, messageId);
-        h.sockets[0].message({ t: 'rpcResult', id: probe.id, ok: true, result: { state: 'done', result: { ok: true } } });
-        await checking;
-        assert.equal(h.client.pendingActions().length, 1);
+        const result = await send;
+        assert.equal(result.legacyDelivery, true);
+        assert.equal(result.delivery, undefined);
+        assert.equal(h.client.pendingActions().length, 0);
         assert.equal(h.sockets[0].frames.filter(frame => frame.method === 'session.deliver').length, 1);
         return;
       }

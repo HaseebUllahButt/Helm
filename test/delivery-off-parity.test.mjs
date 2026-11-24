@@ -12,6 +12,7 @@ import { build } from 'esbuild';
 import { collect, fakeCli } from './helpers.mjs';
 
 const repo = resolve(process.env.HELM_PARITY_REPO || '.');
+const current = resolve('.');
 const root = mkdtempSync(join(tmpdir(), 'helm-off-parity-'));
 delete process.env.CODEX_THREAD_ID;
 Object.assign(process.env, { HELM_DIR: root, HELM_DB: join(root, 'hub.sqlite'), HELM_NO_SERVICE: '1',
@@ -104,18 +105,23 @@ function machine(t, write = async () => {}) {
   return { rpc, writes };
 }
 
+async function browserClient(t, source, rpc, caller) {
+  const compiled = await build({ absWorkingDir: source, entryPoints: ['apps/web/src/client.ts'], format: 'cjs', bundle: true, write: false });
+  const script = new Script(compiled.outputFiles[0].text);
+  const module = { exports: {} }, saved = new Map();
+  script.runInNewContext({ module, AbortController, Date, setTimeout, setInterval, clearTimeout, clearInterval,
+    localStorage: { get length() { return saved.size; }, key: i => [...saved.keys()][i],
+      getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value), removeItem: key => saved.delete(key) } });
+  const client = new module.exports.Client([], 'test', undefined, {});
+  t.after(() => client.close());
+  client.call = (_env, method, params) => rpc(caller, method, params);
+  return client;
+}
+
 test('OFF app, phone, CLI and helpers match the main queue receipt', async t => {
   const { rpc, writes } = machine(t);
-  const compiled = await build({ absWorkingDir: repo, entryPoints: ['apps/web/src/client.ts'], format: 'cjs', bundle: true, write: false });
-  const script = new Script(compiled.outputFiles[0].text);
   for (const [index, caller] of ['desktop', 'phone'].entries()) {
-    const module = { exports: {} }, saved = new Map();
-    script.runInNewContext({ module, AbortController, Date, setTimeout, setInterval, clearTimeout, clearInterval,
-      localStorage: { get length() { return saved.size; }, key: i => [...saved.keys()][i],
-        getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value), removeItem: key => saved.delete(key) } });
-    const client = new module.exports.Client([], 'test', undefined, {});
-    t.after(() => client.close());
-    client.call = (_env, method, params) => rpc(caller, method, params);
+    const client = await browserClient(t, repo, rpc, caller);
     const result = await client.input('machine', { id: 'app', data: caller }, 1_000, String(index + 1).repeat(32));
     assert.equal(result.queued, true);
     assert.equal(client.pendingActions().length, 0);
@@ -136,6 +142,20 @@ test('OFF app, phone, CLI and helpers match the main queue receipt', async t => 
     ['app', 'desktop'], ['app', 'phone'], ['app', 'owner says hello'], ['cli', 'owner types in helm chat'],
     ['helper', 'Question to helper'], ['cli', 'Answer from helper'],
   ]);
+});
+
+test('the current app clears both fresh and saved queue receipts from the older receiver', async t => {
+  const { rpc, writes } = machine(t);
+  const client = await browserClient(t, current, rpc, 'phone');
+  await client.input('machine', { id: 'app', data: 'First message' }, 1_000, '7'.repeat(32));
+  assert.equal(client.pendingActions().length, 0);
+  const actionId = '9'.repeat(32);
+  const request = { id: 'app', data: 'Receipt reply was lost', messageId: actionId };
+  await rpc('phone', 'session.deliver', request);
+  client.saveAction({ env: 'machine', method: 'session.deliver', started: true, actionId, params: request });
+  await client.resumeActions('machine', 'app', true);
+  assert.equal(client.pendingActions().length, 0);
+  assert.deepEqual(writes.map(({ text }) => text), ['First message', 'Receipt reply was lost']);
 });
 
 test('a current CLI can send twice to the old queue without a receipt check', { timeout: 12_000 }, async t => {
