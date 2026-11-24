@@ -173,7 +173,12 @@ test('restart restores reset choice and queued work resumes without adding an ex
 });
 
 test('disabling during continuation staging withdraws its ticket; fresh-thread identity survives restart', async t => {
-  const f = backend(); t.after(() => f.sessions.stop()); const { s, resetAt } = await limited(f); f.sessions.setAutoResumeLimited(s.id, true);
+  const f = backend(); t.after(() => f.sessions.stop());
+  const { MachineInputDelivery } = await import('../packages/connect/src/machine-input-delivery.js');
+  const delivery = new MachineInputDelivery(f.sessions, { dir: join(process.env.HELM_DIR, 'continuation-sends') });
+  t.after(() => delivery.stop());
+  assert.equal(delivery.enabled, false);
+  const { s, resetAt } = await limited(f); f.sessions.setAutoResumeLimited(s.id, true);
   const input = f.sessions.input.bind(f.sessions); let release;
   f.sessions.input = async (...args) => { await input(...args); await new Promise(resolve => { release = resolve; }); };
   const pending = f.sessions.tickLimitRecovery(resetAt + 1); await until(() => !!release);
