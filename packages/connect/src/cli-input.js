@@ -53,7 +53,8 @@ export class CliInput {
     if (!/^[a-f0-9]{32}$/.test(messageId ?? '')) throw new Error('Enter a message number.');
     const status = await this.rpc('session.action-status', { kind: 'input', actionId: messageId, check: true }, this.timeout);
     if (status.error) { this.clear(messageId); throw new Error(status.error.message ?? status.error); }
-    if (status.legacyDelivery && status.state === 'done') {
+    // Main stored a successful queue receipt without a numbered delivery state.
+    if (status.state === 'done' && (status.legacyDelivery || !status.delivery && status.result?.ok === true)) {
       this.clear(messageId);
       return inputDeliveryNote({ ...status.result, legacyDelivery: true });
     }

@@ -83,6 +83,21 @@ const question = (requestId) => ({ requestId, kind: 'question', title: 'Choose',
   { id: 'color', question: 'Which color?', options: [{ label: 'Blue' }, { label: 'Green' }] },
 ] });
 
+test('checking a saved receipt from main releases the next plain CLI send', async () => {
+  const writes = [];
+  const input = new CliInput(async (method, params) => {
+    if (method === 'session.action-status') return { state: 'done', digest: 'main receipt', result: { ok: true, queued: true } };
+    writes.push(params.data);
+    return { ok: true };
+  }, 'old-machine', { note: number => `Check ${number}.` });
+  await input.send('First message');
+  const number = input.pending();
+  assert.ok(number);
+  await input.check(number);
+  await input.send('Second message');
+  assert.deepEqual(writes, ['First message', 'Second message']);
+});
+
 test('CLI timeout saves the number and retyping must check it or choose a new send', async () => {
   const calls = [];
   const rpc = async (method, params) => {
