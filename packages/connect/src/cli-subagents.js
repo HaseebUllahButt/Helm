@@ -329,10 +329,10 @@ const AGENT_HEADER = /^Message Type: [A-Z_]+\nTask name: [^\n]*\nSender: [^\n]*\
 /**
  * A Codex child's own conversation. A forked child's rollout begins with a
  * copy of its parent's chat; its own part starts at the first message the
- * parent sent it. Codex stores those messages sealed, so the words of any
- * Helm passed on are filled in from `sent`, and the rest name the sender.
+ * parent sent it. Restore the owner's saved words for sealed messages sent
+ * by Helm before message numbers existed. Those words are display history.
  */
-export async function codexChildMessages(path) {
+export async function codexChildMessages(path, { sent = [] } = {}) {
   const { messages } = await import('./transcript.js');
   const all = await messages({ engine: 'codex', path, all: true });
   const notes = [];
@@ -349,8 +349,13 @@ export async function codexChildMessages(path) {
   if (!notes.length) return all;
   const begin = notes[0].at;
   const own = all.filter((m) => (Date.parse(m.at ?? '') || 0) >= begin && !(m.role === 'user' && /^<environment_context>/.test(m.text)));
+  const legacy = sent.filter(m => !m.id);
   for (const note of notes) {
-    const text = note.plain || (note.task ? 'New task from the main chat.' : 'Message from the main chat.');
+    // Main's saved owner sends are ordered. Keep its display pairing for
+    // those records. A numbered message still needs its own receipt.
+    const index = note.task ? -1 : legacy.findIndex(m => m.at <= note.at + 1000);
+    const original = index < 0 ? undefined : legacy.splice(index, 1)[0];
+    const text = note.plain || original?.text || (note.task ? 'New task from the main chat.' : 'Message from the main chat.');
     own.push({ role: 'user', text, tools: [], at: new Date(note.at).toISOString() });
   }
   return own.sort((a, b) => (Date.parse(a.at ?? '') || 0) - (Date.parse(b.at ?? '') || 0));

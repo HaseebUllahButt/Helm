@@ -199,6 +199,18 @@ test('a Codex chat shows its children, opens one, and messages it on its own thr
   await assert.rejects(sessions.messageNative(parent.id, child, '   '), /write a message/);
 });
 
+test('an existing Codex helper shows the older owner message as an owner turn', async t => {
+  const parentThread = randomUUID(), child = randomUUID();
+  const { t: began } = codexFixture({ parent: parentThread, child });
+  const { sessions } = setup(t, parentThread);
+  const parent = await sessions.start({ cwd: workdir, profileId: 'codex-main' });
+  const text = 'Check the owner’s original request.';
+  parent.nativeSent = { [child]: [{ text, at: began + 59_999 }] };
+  const { events } = await sessions.nativeAgent(parent.id, child, { full: true });
+  assert.ok(events.some(e => e.type === 'turn.start' && e.text === text));
+  assert.ok(!events.some(e => e.text === 'Message from the main chat.'));
+});
+
 test('a CLI with no readable records still shows the helpers its chat started, read from the log', async (t) => {
   const { sessions, drivers } = setup(t);
   const parent = await sessions.start({ cwd: workdir, profileId: 'devin-main' });

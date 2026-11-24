@@ -335,7 +335,7 @@ export class SessionSubagents {
       found = (await readMessages({ engine: 'claude', path, all: true, sidechain: true }))
         .map(unwrapHelperMessage);
     } else if (s.engine === 'codex') {
-      found = (await codexChildMessages(raw.path)).map(unwrapHelperMessage);
+      found = (await codexChildMessages(raw.path, { sent })).map(unwrapHelperMessage);
     } else if (s.engine === 'cursor') {
       found = await cursorMessages(raw.path);
     } else {
