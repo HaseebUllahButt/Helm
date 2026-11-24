@@ -12,6 +12,10 @@ test('a tentative provider turn stays inactive until Helm writes the message', (
   const turn = { type: 'turn.start', seq: 2, turnId: 'provider-turn', inputId: message.turnId, tentative: true };
   assert.equal(activeTurnFromEvents([message, turn]), null);
   assert.equal(activeTurnFromEvents([message, turn, { type: 'turn.deliver', seq: 3, turnId: message.turnId }]), turn);
+  for (const type of ['turn.accept', 'turn.receipt']) {
+    assert.equal(activeTurnFromEvents([message, turn, { type, seq: 3, turnId: message.turnId }]), turn,
+      'a provider receipt keeps the live reply after restart');
+  }
 });
 
 test('a recovered helper turn keeps its provider link after log retention and restart', t => {

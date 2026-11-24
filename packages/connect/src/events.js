@@ -1007,8 +1007,9 @@ export class EventLog {
  * and reviving one of those after a restart showed a finished chat as busy.
  */
 export function activeTurnFromEvents(events) {
-  const closed = new Set(events.filter((e) => ['turn.done', 'turn.remove', 'turn.accept'].includes(e.type)).map((e) => e.turnId));
-  const writes = new Map(events.filter(e => e.type === 'turn.deliver').map(e => [e.turnId, !e.requeued]));
+  const closed = new Set(events.filter((e) => ['turn.done', 'turn.remove', 'turn.accept', 'turn.receipt'].includes(e.type)).map((e) => e.turnId));
+  const writes = new Map(events.filter(e => ['turn.deliver', 'turn.accept', 'turn.receipt'].includes(e.type))
+    .map(e => [e.turnId, !e.requeued]));
   const canBeActive = e => (!e.tentative || !e.inputId || writes.get(e.inputId)) && (!e.messageId || writes.get(e.turnId));
   const real = events.filter((e) => e.type === 'turn.start' && !String(e.turnId).startsWith('local-') && canBeActive(e));
   const latest = real.findLast((e) => !e.local && e.queued !== true);

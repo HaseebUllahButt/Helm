@@ -418,7 +418,7 @@ export class SessionDelivery {
     const clientId = driverMessageId(item.turnId);
     const mark = (forced = false) => {
       this.#checkDelivery(s, item);
-      if (forced || item.queued || s.engine === 'codex' || lease) {
+      if (forced || item.queued || item.messageId || ['agy', 'codex'].includes(s.engine) || lease) {
         if (!this.#markDelivery(s, item.turnId, false, clientId, lease)) {
           throw Object.assign(new Error('This message already has a sender.'), { code: 'delivery_pending', deliveryNotSent: true });
         }
