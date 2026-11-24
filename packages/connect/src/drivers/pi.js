@@ -609,8 +609,7 @@ class PiRpcDriver extends Driver {
   /** Pull unread input back so the inbox can take one message. */
   async takeSteeredForInbox(inputId, canRestore) {
     const unavailable = () => new Error('Pi still holds this message. Try reading the inbox after its current step.');
-    if (!this.#pipe || !this.#clearsQueue) throw unavailable();
-    await Promise.all(this.#steers.map(entry => entry.sent));
+    if (!this.#pipe || !this.#clearsQueue || this.#steers.some(entry => !entry.taken)) throw unavailable();
     const probe = await this.#call('get_state');
     const entries = this.#pendingSteers();
     if (!entries.some(entry => entry.inputId === inputId)) return [];

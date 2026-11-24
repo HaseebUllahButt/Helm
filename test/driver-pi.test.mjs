@@ -199,6 +199,7 @@ async function onMessage(m) {
   }
   if (m.streamingBehavior === 'steer') {
     if (scenario === 'steer-refuse') return out({ id: m.id, type: 'response', command: 'prompt', success: false, error: 'not now' });
+    if (scenario === 'steer-silent') return;
     ok(m, { disposition: 'queued' });
     if (scenario === 'steer-exit') process.exit(1);
     if (scenario === 'omp-steer-error') { out({ id: m.id, type: 'response', command: 'prompt', success: false, error: 'image too big' }); return steered?.(); }
@@ -639,6 +640,16 @@ test('pi: a steer the agent refuses comes back as not sent', async (t) => {
   await log.until((e) => e.type === 'item.start' && e.id === 't1');
   await assert.rejects(driver.steer('later', [], { inputId: 'local-2' }), (err) => err.deliveryNotSent === true && /not now/.test(err.message));
   assert.equal(log.of('input.consumed').length + log.of('input.failed').length, 0);
+});
+
+test('pi: the inbox can return while Pi has not answered a steer', { timeout: 3_000 }, async t => {
+  const { driver, log } = livePi(t, 'steer-silent', { env: { FAKE_VERSION: '1.5.2' } });
+  await driver.send('long task');
+  await log.until(e => e.type === 'item.start' && e.id === 't1');
+  void driver.steer('helper message', [], { inputId: 'waiting' }).catch(() => {});
+  assert.deepEqual(driver.pendingSteerInputs, ['waiting']);
+  await assert.rejects(driver.takeSteeredForInbox('waiting', () => false), /Pi still holds this message/);
+  assert.deepEqual(driver.pendingSteerInputs, ['waiting']);
 });
 
 test('pi: no steer goes to an agent that is not replying', async (t) => {
