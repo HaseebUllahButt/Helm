@@ -54,8 +54,7 @@ import { realFolder } from './chat-folder.js';
 import { runSetup } from './chat-worktree.js';
 import { projectKeysFor } from './project-key.js';
 import { authStatuses } from './auth.js';
-import { isOut } from '@helm/protocol/balance';
-import { checkChatFolder, launchAccount, launchModel } from './session-launch.js';
+import { checkChatFolder, launchAccount, launchLimitReached, launchModel } from './session-launch.js';
 import { messages as readTranscript, savedChatTranscript } from './transcript.js';
 import { hostedProcId } from './hosted-process.js';
 
@@ -976,6 +975,28 @@ export class Sessions extends EventEmitter {
       if (model && model !== profile.localModel.selector) throw new Error(`Choose ${profile.localModel.selector} for this local account.`);
       model = profile.localModel.selector;
     }
+    if (!model && this.machineInputDelivery?.enabled === false) {
+      // A model released since a picker was last opened still becomes the
+      // default before this chat starts - from the held catalogue only, so a
+      // start never waits on a CLI.
+      let held = null;
+      try {
+        const eng = ENGINES[profile.engine], spec = materialize(profile);
+        const home = spec.env?.[eng?.homeEnv] ?? eng?.defaultHome;
+        const launcher = profile.wraps ? { cmd: spec.cmd, args: spec.args } : null;
+        held = peekModels(profile.engine, home, launcher);
+        // OpenCode's own pick can sit behind a refused sign-in (models.js
+        // startModel), so its first chat after a restart reads the list once.
+        if (!held && /^opencode2?$/.test(profile.engine)) {
+          held = await Promise.race([this.launchModels(profile.engine, home, spec.env, launcher),
+            new Promise((done) => setTimeout(done, 5_000, null))]).catch(() => null);
+        }
+        followNewModels(profile, held);
+      } catch { /* the default as it was is still fine */ }
+      // With no default of its own, a CLI whose pick sits behind a refused
+      // sign-in starts on a model that works.
+      model = modelPrefs(profile)?.default ?? held?.startModel ?? null;
+    }
     const defaults = startPrefs(profile) ?? {};
     if (!effort) effort = defaults.effort ?? null;
     if (mode === 'plan') throw new Error('plan mode is not supported; dispatch the task directly');
@@ -1412,8 +1433,18 @@ export class Sessions extends EventEmitter {
 
   async prepareLaunch(profileId, model, { pinned = false } = {}) {
     const wanted = await this.#profileFor(profileId);
+    if (this.machineInputDelivery?.enabled === false) {
+      if (!wanted) throw new Error(`unknown profile: ${profileId}`);
+      return { profile: wanted, model };
+    }
     if (!wanted || wanted.disabled) throw new Error(`unknown profile: ${profileId}`);
-    const windows = profile => this.limits.windows(profile);
+    const windows = profile => {
+      const readings = this.limits.windows(profile);
+      const latest = Math.max(0, ...readings.map(w => w.at ?? 0));
+      const reset = [...this.#index.values()].find(s => s.profileId === profile.id
+        && s.recovery?.kind === 'limited' && s.recovery.at >= latest && s.recovery.resetAt > Date.now())?.recovery.resetAt;
+      return reset ? [...readings, { used: 100, resetsAt: reset / 1000 }] : readings;
+    };
     const checkAuth = async (profiles, options) => {
       let timer;
       try {
@@ -1423,7 +1454,7 @@ export class Sessions extends EventEmitter {
     };
     const auth = await checkAuth([wanted], { retrySignedOut: true });
     const signedOut = auth.get(wanted.id) === 'unauthenticated';
-    const limited = isOut(windows(wanted));
+    const limited = launchLimitReached(windows(wanted));
     let profile = wanted, notice;
     const candidatesForTool = async () => {
       if (pinned) return [];

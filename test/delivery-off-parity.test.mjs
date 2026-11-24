@@ -276,8 +276,9 @@ test('a current CLI can send twice to the old queue without a receipt check', { 
   assert.deepEqual(writes, ['First plain send', 'Second plain send']);
 });
 
-test('OFF starts a helper on the selected account when sign-in is slow', async t => {
+test('OFF keeps the selected account for chats and helpers even near the limit', async t => {
   const { Driver } = await connect('drivers/index');
+  const { accountKey } = await connect('settings');
   const index = join(root, 'sessions.json');
   rmSync(index, { force: true });
   const profile = id => ({ id, engine: 'codex', cmd: 'fake-codex', source: 'custom', env: { CODEX_HOME: join(root, id) } });
@@ -290,9 +291,19 @@ test('OFF starts a helper on the selected account when sign-in is slow', async t
   const runtime = Object.assign(new EventEmitter(), { watch() {}, listLive: async () => new Map() });
   const sessions = new Sessions(runtime, { events: new EventLog(join(root, 'launch-events')), nativeDiscovery: false,
     makeDriver: (_engine, opts) => new Agent(opts), launchAuthWaitMs: 10,
-    launchAuth: async ([p]) => p.id === 'chosen' ? new Promise(() => {}) : new Map([[p.id, 'authenticated']]) });
+    launchAuth: async ([p]) => new Map([[p.id, p.id === 'chosen' ? 'checking' : 'authenticated']]) });
   t.after(async () => { await sessions.stop(); rmSync(index, { force: true }); });
+  if (MachineInputDelivery) {
+    const router = new MachineInputDelivery(sessions, { dir: join(root, 'account-sends') });
+    router.enabled = false;
+    t.after(() => router.stop());
+  }
+  const resetsAt = Math.floor(Date.now() / 1000) + 100;
+  sessions.limits.record(accountKey(profile('chosen')), { codex: { primary: { usedPercent: 99, windowDurationMins: 300, resetsAt } } });
+  sessions.limits.record(accountKey(profile('backup')), { codex: { primary: { usedPercent: 30, windowDurationMins: 300, resetsAt } } });
   const parent = await sessions.start({ cwd: root, profileId: 'backup' });
+  const picked = await sessions.start({ cwd: root, profileId: 'chosen' });
+  assert.equal(picked.profileId, 'chosen');
   const { session } = await sessions.delegate({ id: parent.id, profileId: 'chosen', task: 'Check the change' });
   assert.equal(session.profileId, 'chosen');
   assert.ok(!session.launchNotice);

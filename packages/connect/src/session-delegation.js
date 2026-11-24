@@ -232,12 +232,17 @@ export class SessionDelegation {
       ancestor = this.#core.index.get(ancestor.delegation.parentId);
     }
     const profiles = await getProfiles();
-    const prepared = await this.#sessions.prepareLaunch(profileId, model, { pinned: !!keyPermit });
+    const legacy = this.#sessions.machineInputDelivery?.enabled === false;
+    const prepared = legacy ? { profile: profiles.find(p => p.id === profileId && !p.disabled), model }
+      : await this.#sessions.prepareLaunch(profileId, model, { pinned: !!keyPermit });
     const { profile } = prepared;
-    profileId = profile.id;
     if (!profile || !ENGINES[profile.engine]?.driver) throw new Error('choose a CLI account with a headless driver');
+    profileId = profile.id;
     if (['plan', 'readonly', 'read'].includes(parentMode) && (profile.args ?? []).some((arg) => /^--(?:dangerously-skip-permissions|dangerously-bypass-approvals-and-sandbox|yolo)(?:=|$)/.test(arg))) {
       throw new Error('that CLI profile bypasses permissions; choose a profile without bypass flags');
+    }
+    if (legacy && (await this.#sessions.launchAuth([profile])).get(profile.id) === 'unauthenticated') {
+      throw new Error(`${profile.id} is signed out; log in through its CLI first`);
     }
     // Keep the parent's model on the same engine so eligible forks can
     // reuse its cache. Explicit and saved helper choices still win.
@@ -246,7 +251,7 @@ export class SessionDelegation {
     const explicitModel = model;
     model = (explicitModel ? prepared.model : null) || defaults.model || (profile.source !== 'local-model' && parentEngine === profile.engine
       ? (parent ? parent.engineModel || parent.model : remoteParent.model) : null) || undefined;
-    const selection = !explicitModel && model ? await this.#sessions.prepareLaunchModel(profile, model) : null;
+    const selection = !legacy && !explicitModel && model ? await this.#sessions.prepareLaunchModel(profile, model) : null;
     if (selection) model = selection.model;
     effort ||= defaults.effort;
     const selectedMode = delegationMode(profile.engine, parentMode, mode, defaults.mode || startPrefs(profile)?.mode, parentEngine);

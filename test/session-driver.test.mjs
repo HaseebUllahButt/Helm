@@ -695,8 +695,15 @@ test('launch finds a signed-in account with known limit and falls back to its li
   t.after(() => sessions.stop());
   const { accountKey } = await import('../packages/connect/src/settings.js');
   const resetsAt = Math.floor(Date.now() / 1000) + 60;
-  sessions.limits.record(accountKey(old), { codex: { primary: { usedPercent: 100, windowDurationMins: 300, resetsAt } } });
+  const readingAt = Date.now();
+  const usage = usedPercent => ({ codex: { primary: { usedPercent, windowDurationMins: 300, resetsAt } } });
+  sessions.limits.record(accountKey(old), usage(99), readingAt);
   sessions.limits.record(accountKey(ready), { codex: { primary: { usedPercent: 12, windowDurationMins: 300, resetsAt } } });
+  const nearLimit = await sessions.start({ cwd: project, profileId: old.id });
+  assert.equal(nearLimit.profileId, old.id);
+  nearLimit.recovery = { kind: 'limited', at: readingAt + 1, resetAt: resetsAt * 1000 };
+  assert.equal((await sessions.prepareLaunch(old.id)).profile.id, ready.id);
+  sessions.limits.record(accountKey(old), usage(100), readingAt + 2);
   await assert.rejects(sessions.start({ cwd: join(project, 'missing'), profileId: old.id }), { code: 'chat_folder_missing' });
   const s = await sessions.start({ cwd: project, profileId: old.id, model: 'retired' });
   assert.equal(s.profileId, ready.id);

@@ -49,7 +49,9 @@ ws.on('message', async raw => {
 process.on('message', async command => {
   if (command === 'drop') { drop = true; process.send({ dropping: true }); }
   if (command === 'setup') {
+    inputDelivery.enabled = true;
     const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'slow' });
+    inputDelivery.enabled = false;
     const helper = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'test' });
     sessions.get(helper.id).delegation = { parentId: parent.id, status: 'working' };
     sessions.rename(helper.id, 'Restart test helper');
