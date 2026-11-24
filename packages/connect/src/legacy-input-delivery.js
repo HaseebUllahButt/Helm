@@ -9,6 +9,7 @@ const failure = (message, code) => Object.assign(new Error(message), { code });
 /** Durable acceptance and receipts, independent of the daemon's sockets. */
 export class LegacyInputDelivery {
   #active = new Map();
+  #messages;
   #stopped = false;
   constructor(sessions, { dir = join(HELM_DIR, 'input-delivery'), log = () => {} } = {}) {
     this.sessions = sessions;
@@ -29,6 +30,31 @@ export class LegacyInputDelivery {
   #paths(key) {
     return { pending: join(this.dir, 'pending', `${key}.json`), receipt: join(this.dir, 'receipts', `${key}.json`) };
   }
+  #index(record, key) {
+    const id = record?.id ?? record?.request?.id;
+    if (!this.#messages || !id || !record.messageId) return;
+    const message = JSON.stringify([id, record.messageId]);
+    if (!this.#messages.has(message)) this.#messages.set(message, key);
+  }
+  #key(messageId, caller, id) {
+    const own = hash([caller, messageId]);
+    if (!id) return own;
+    const paths = this.#paths(own);
+    if (existsSync(paths.receipt) || existsSync(paths.pending)) return own;
+    if (!this.#messages) {
+      this.#messages = new Map();
+      for (const folder of ['pending', 'receipts']) {
+        const dir = join(this.dir, folder);
+        if (!existsSync(dir)) continue;
+        for (const file of readdirSync(dir)) {
+          if (!/^[a-f0-9]{64}\.json$/.test(file)) continue;
+          try { this.#index(this.#read(join(dir, file)), file.slice(0, -5)); }
+          catch (error) { this.log(`message recovery: ${error.message}`); }
+        }
+      }
+    }
+    return this.#messages.get(JSON.stringify([id, messageId])) ?? own;
+  }
   hasTicket(id, key) {
     const paths = this.#paths(key);
     const pending = this.#read(paths.pending);
@@ -44,9 +70,9 @@ export class LegacyInputDelivery {
     const key = hash([caller, messageId]);
     return this.#read(this.#paths(key).receipt);
   }
-  status(messageId, caller = 'local') {
+  status(messageId, caller = 'local', id) {
     if (!/^[a-f0-9]{32}$/.test(messageId ?? '')) throw failure('Choose a valid message number.', 'invalid_argument');
-    const paths = this.#paths(hash([caller, messageId]));
+    const paths = this.#paths(this.#key(messageId, caller, id));
     const receipt = this.#read(paths.receipt);
     if (receipt) return { state: 'done', ...receipt };
     return { state: this.#read(paths.pending) ? 'checking' : 'missing' };
@@ -61,7 +87,7 @@ export class LegacyInputDelivery {
     if (!receipt || receipt.error) return false;
     return this.sessions.dequeue(id, `local-message-${key}`).found;
   }
-  async deliver(params, caller = 'local') {
+  async deliver(params, caller = 'local', { chatScoped = false } = {}) {
     if (this.#stopped) throw failure('Helm is restarting', 'delivery_pending');
     const { id, messageId, data, attachments = [], references = [], delivery = 'auto' } = params;
     if (typeof messageId !== 'string' || !/^[a-f0-9]{32}$/.test(messageId) || typeof id !== 'string' || typeof data !== 'string'
@@ -74,7 +100,7 @@ export class LegacyInputDelivery {
     const request = { id, data, attachments, references, delivery, ...(source === 'agent' ? { source } : {}), ...(history ? { history } : {}) };
     const digest = hash(request);
     // Bind an ID to both its sender and its original target/content.
-    const key = hash([caller, messageId]);
+    const key = this.#key(messageId, caller, chatScoped ? id : undefined);
     const paths = this.#paths(key);
     const receipt = this.#read(paths.receipt);
     const pending = receipt ?? this.#read(paths.pending);
@@ -88,7 +114,9 @@ export class LegacyInputDelivery {
       // The record outlives a crash, so the chat it names must as well.
       this.sessions.flush?.();
       for (const folder of ['pending', 'receipts']) mkdirSync(join(this.dir, folder), { recursive: true, mode: 0o700 });
-      this.#write(paths.pending, { key, digest, request, messageId, generation: session.stopGeneration ?? 0 });
+      const record = { key, digest, request, messageId, generation: session.stopGeneration ?? 0 };
+      this.#write(paths.pending, record);
+      this.#index(record, key);
     }
     return this.#apply(pending ?? this.#read(paths.pending));
   }
@@ -123,7 +151,7 @@ export class LegacyInputDelivery {
         if (this.#stopped) throw failure('Helm is restarting; delivery is pending', 'delivery_pending');
         error = { message: String(err.message ?? err), code: err.code ?? 'delivery_failed' };
       }
-      const saved = { digest: record.digest, id: record.request.id, ...(error ? { error } : { result }) };
+      const saved = { digest: record.digest, id: record.request.id, messageId: record.messageId, ...(error ? { error } : { result }) };
       this.sessions.flush?.();
       this.#write(paths.receipt, saved);
       rmSync(paths.pending, { force: true });

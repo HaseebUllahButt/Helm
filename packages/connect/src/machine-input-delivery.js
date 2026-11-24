@@ -24,7 +24,7 @@ export class MachineInputDelivery {
   status(messageId, caller, id) {
     const numbered = this.numbered.status(messageId, caller, id);
     if (numbered.state !== 'missing') return numbered;
-    const legacy = this.legacy.status(messageId, caller);
+    const legacy = this.legacy.status(messageId, caller, this.enabled ? id : undefined);
     if (legacy.state === 'missing' && this.enabled) return numbered;
     return { ...legacy, legacyDelivery: true, ...(legacy.result ? { result: this.#legacyResult(legacy.result, id ?? legacy.id) } : {}) };
   }
@@ -40,7 +40,7 @@ export class MachineInputDelivery {
     if (this.numbered.status(params.messageId, caller).state !== 'missing') return this.numbered.deliver(params, caller);
     const status = this.status(params.messageId, caller, params.id);
     if (!status.legacyDelivery) return this.numbered.deliver(params, caller);
-    return this.#legacyResult(await this.legacy.deliver(params, caller), params.id);
+    return this.#legacyResult(await this.legacy.deliver(params, caller, { chatScoped: this.enabled }), params.id);
   }
 
   resume() {

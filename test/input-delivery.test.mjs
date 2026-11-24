@@ -72,6 +72,8 @@ test('changing the machine setting keeps an old queue receipt and a numbered sen
   assert.equal(machine.enabled, true);
   assert.equal(machine.numbered.claim(request.id, legacyTicket), true, 'a previously queued legacy ticket can still reach its agent');
   assert.equal((await machine.deliver(request, 'phone')).legacyDelivery, true);
+  assert.equal((await machine.deliver(request, 'second-phone')).legacyDelivery, true);
+  assert.equal(writes, 1, 'switching on cannot create a second ticket for a saved OFF send');
   const next = { ...request, messageId: 'c'.repeat(32) };
   assert.equal((await machine.deliver(next, 'phone')).delivery.accepted, true);
   machine.setEnabled(false);
