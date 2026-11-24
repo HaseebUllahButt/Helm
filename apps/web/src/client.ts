@@ -1742,7 +1742,10 @@ export class Client {
   async retryHistoryInput(env: string, params: any, messageId: string) {
     const status = await this.checkInput(env, params.id, messageId);
     if (await this.legacyStartFailure(env, params.id, status)) return this.retryLegacyStart(env, params, messageId, status.attemptId);
-    if (status.legacyDelivery && status.state === 'done' && !status.error) return this.input(env, params);
+    // Send again is an explicit new send in main. An older receiver can
+    // return missing for a message sent from another device.
+    const legacy = status.legacyDelivery || (!status.delivery && !status.result?.delivery && status.chatScoped !== true);
+    if (legacy && ['done', 'missing'].includes(status.state)) return this.input(env, params);
     if (this.canRetryInput(status, messageId)) return this.input(env, { ...params, retry: true }, 120_000, messageId);
     throw new Error(this.retryInputProblem(status));
   }

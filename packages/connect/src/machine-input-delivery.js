@@ -24,7 +24,7 @@ export class MachineInputDelivery {
   status(messageId, caller, id) {
     const numbered = this.numbered.status(messageId, caller, id);
     if (numbered.state !== 'missing') return numbered;
-    const legacy = this.legacy.status(messageId, caller, this.enabled ? id : undefined);
+    const legacy = this.legacy.status(messageId, caller, id);
     if (legacy.state === 'missing' && this.enabled) return numbered;
     return { ...legacy, legacyDelivery: true, ...(legacy.result ? { result: this.#legacyResult(legacy.result, id ?? legacy.id) } : {}) };
   }

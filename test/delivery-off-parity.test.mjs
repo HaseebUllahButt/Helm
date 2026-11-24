@@ -169,6 +169,23 @@ test('the current app clears both fresh and saved queue receipts from the older 
   assert.deepEqual(writes.map(({ text }) => text), ['First message', 'Receipt reply was lost']);
 });
 
+test('OFF Send again can resend a failed phone message from a laptop', async t => {
+  let fail = true;
+  const { rpc, writes } = machine(t, (_text, started) => {
+    if (!fail) return;
+    started();
+    throw new Error('The provider could not finish the reply.');
+  });
+  const messageId = '8'.repeat(32);
+  const params = { id: 'app', data: 'Send this again from the laptop' };
+  await assert.rejects(rpc('phone', 'session.deliver', { ...params, messageId }), /could not finish/);
+  fail = false;
+  const laptop = await browserClient(t, current, rpc, 'laptop');
+  await laptop.retryHistoryInput('machine', params, messageId);
+  assert.deepEqual(writes.map(({ text }) => text), [params.data]);
+  assert.equal(laptop.pendingActions().length, 0);
+});
+
 test('a restored draft retries a driver start failure saved by main', async t => {
   let driverBroken = true, release;
   const gate = new Promise(resolve => { release = resolve; });
