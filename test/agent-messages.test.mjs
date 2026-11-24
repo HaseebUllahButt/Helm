@@ -87,6 +87,23 @@ test('an ON sender sees a read receipt for its message to an OFF receiver', asyn
   assert.deepEqual([receipt.id, receipt.status, receipt.accepted], [messageId, 'delivered', true]);
 });
 
+test('a current sender keeps the saved queue receipt from main', async t => {
+  const f = setup(t);
+  let sends = 0;
+  const remote = { ...f.service.address('two'), env: 'remote' };
+  const service = new AgentMessages({ sessions: f.sessions, delivery: f.delivery, self: 'local', dir: join(f.dir, 'mixed'),
+    rpc: async (_env, method) => {
+      if (method === 'session.agent-address') return { address: remote };
+      assert.equal(method, 'session.agent-receive');
+      sends++;
+      return { ok: true };
+    } });
+  const request = { id: 'one', to: remote, text: 'Original', messageId: mid(98) };
+  assert.equal((await service.send(request)).legacyDelivery, true);
+  assert.equal((await service.send(request)).message.status, 'delivered');
+  assert.equal(sends, 1);
+});
+
 test('a remote refusal pushed before its initial reply stays failed', async t => {
   const f = setup(t), g = setup(t);
   g.sessions.waiting = true;

@@ -1,6 +1,7 @@
 import { mkdirSync, existsSync, readFileSync, readdirSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { isLegacyInputReceipt } from '@helm/protocol/reliable-input';
 import { HELM_DIR } from './paths.js';
 
 const validId = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
@@ -265,8 +266,9 @@ export class AgentMessages {
       try {
         const result = recipient.env === this.self ? await this.receive(record, this.self)
           : await this.rpc(recipient.env, 'session.agent-receive', { message: record });
-        if (legacy) {
-          const done = { ...record, status: 'delivered', error: undefined };
+        const olderReceiver = !result?.legacyDelivery && !result?.queued && isLegacyInputReceipt(result);
+        if (legacy || olderReceiver) {
+          const done = { ...record, legacyDelivery: true, status: 'delivered', error: undefined };
           this.#save(done);
           return { ...result, message: done, legacyDelivery: true };
         }

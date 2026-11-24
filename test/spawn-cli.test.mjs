@@ -35,6 +35,14 @@ test('spawn preflights the target folder and requires --mkdir before creating it
   assert.equal(start.profileId, 'codexp');
 });
 
+test('spawn reports the saved queue receipt from main', async () => {
+  const f = fixture();
+  const lines = [];
+  await spawnAgent(['VM', '~/project', 'codex', 'hi'], { ...f.deps, write: text => lines.push(text),
+    rpc: (method, params) => method === M.SESSION_DELIVER ? { ok: true } : f.deps.rpc(method, params) });
+  assert.match(lines.at(-1), /Helm took your message/);
+});
+
 test('spawn --wait reports blocked, failed and timed out tasks without interrupting them', async () => {
   for (const [histories, expected] of [
     [[{ session: { status: 'blocked' }, events: [], pending: [{ requestId: 'ask' }] }], /remote-task on VM needs your input/],

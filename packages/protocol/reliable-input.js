@@ -51,7 +51,7 @@ export async function reliableInput(rpc, params, { messageId = newMessageId(), t
       catch { /* Older daemons can still check the same delivery number. */ }
       if (receipt?.state === 'done') {
         if (receipt.error) throw Object.assign(new Error(receipt.error.message), { code: receipt.error.code });
-        if (receipt.legacyDelivery) return { ...receipt.result, legacyDelivery: true };
+        if (isLegacyInputReceipt(receipt)) return { ...receipt.result, legacyDelivery: true };
         return withDelivery(receipt.result, receipt.delivery ?? receipt.result?.delivery);
       }
       if (receipt?.delivery?.messageId === messageId) return withDelivery(receipt.result, receipt.delivery);
@@ -59,7 +59,8 @@ export async function reliableInput(rpc, params, { messageId = newMessageId(), t
       // A daemon that was restarting may also need this call to resume its record.
     }
     try {
-      return withDelivery(await rpc('session.deliver', request, budget()));
+      const result = await rpc('session.deliver', request, budget());
+      return isLegacyInputReceipt(result) ? { ...result, legacyDelivery: true } : withDelivery(result);
     } catch (error) {
       if (error?.code === 'delivery_unsupported') {
         return { ...await rpc('session.input', params, Math.max(1, deadline - Date.now())), legacyDelivery: true };

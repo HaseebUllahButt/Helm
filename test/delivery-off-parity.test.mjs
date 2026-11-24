@@ -32,6 +32,7 @@ const { ManagedChat } = await connect('chat-cli');
 const { runMessageCommand } = await connect('agent-message-cli');
 // The client stays current when the receiver is switched to the main checkout.
 const { CliInput } = await import('../packages/connect/src/cli-input.js');
+const { runMessageCommand: currentMessageCommand } = await import('../packages/connect/src/agent-message-cli.js');
 const { reliableInput } = await from('packages/protocol/reliable-input.js');
 const { MachineInputDelivery } = await connect('machine-input-delivery').catch(error => {
   if (error.code !== 'ERR_MODULE_NOT_FOUND' || !error.url?.endsWith('/machine-input-delivery.js')) throw error;
@@ -156,6 +157,22 @@ test('the current app clears both fresh and saved queue receipts from the older 
   await client.resumeActions('machine', 'app', true);
   assert.equal(client.pendingActions().length, 0);
   assert.deepEqual(writes.map(({ text }) => text), ['First message', 'Receipt reply was lost']);
+});
+
+test('current helper say and reply release main’s saved queue receipts', async t => {
+  const { rpc, writes } = machine(t);
+  const command = (senderId, verb, target, body, n) => currentMessageCommand(verb, [target, '--message-id', n.repeat(32), '--', body], {
+    senderId, self: 'machine', rpc: (_env, method, params) => rpc('machine', method, params),
+    findSession: async id => ({ env: 'machine', session: { id } }), write() {},
+  });
+  await command('helper', 'say', 'cli', 'First question', 'a');
+  await command('helper', 'say', 'cli', 'Next question', 'b');
+  const question = 'a'.repeat(32);
+  await command('cli', 'reply', question, 'Answer', 'c');
+  await command('cli', 'reply', question, 'Answer', 'd');
+  await command('cli', 'reply', question, 'Second answer', 'e');
+  assert.deepEqual(writes.map(({ text }) => text.split('\n').at(-1)),
+    ['First question', 'Next question', 'Answer', 'Second answer']);
 });
 
 test('a current CLI can send twice to the old queue without a receipt check', { timeout: 12_000 }, async t => {
