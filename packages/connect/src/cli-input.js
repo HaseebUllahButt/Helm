@@ -35,8 +35,16 @@ export class CliInput {
 
   async send(data, { startNew = false, messageId: requestedId } = {}) {
     const messageId = this.reserve(requestedId, { startNew });
+    const rpc = async (method, params, timeout) => {
+      const result = await this.rpc(method, params, timeout);
+      // An older receiver reports a saved queue receipt without a delivery record.
+      if (method === 'session.deliver' && result?.ok === true && !result.delivery
+        || method === 'session.action-status' && result?.state === 'done' && result.result?.ok === true
+          && !result.delivery && !result.result.delivery) return { ...result, legacyDelivery: true };
+      return result;
+    };
     try {
-      const result = await reliableInput(this.rpc, { id: this.id, data }, { messageId, timeout: this.timeout, onRetry: this.onRetry });
+      const result = await reliableInput(rpc, { id: this.id, data }, { messageId, timeout: this.timeout, onRetry: this.onRetry });
       if (result.legacyDelivery || !result.queued || ['queued', 'claimed'].includes(result.delivery?.state)) this.clear(messageId);
       return result;
     } catch (error) {

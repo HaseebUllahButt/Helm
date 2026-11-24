@@ -90,12 +90,24 @@ test('checking a saved receipt from main releases the next plain CLI send', asyn
     writes.push(params.data);
     return { ok: true };
   }, 'old-machine', { note: number => `Check ${number}.` });
-  await input.send('First message');
-  const number = input.pending();
-  assert.ok(number);
+  const number = input.reserve();
   await input.check(number);
   await input.send('Second message');
-  assert.deepEqual(writes, ['First message', 'Second message']);
+  assert.deepEqual(writes, ['Second message']);
+});
+
+test('main accepts two plain owner sends without a receipt check', async () => {
+  const writes = [];
+  const input = new CliInput(async (method, params) => {
+    assert.equal(method, M.SESSION_DELIVER);
+    writes.push(params);
+    return { ok: true, queued: true };
+  }, 'legacy-next', { note: number => `Check ${number}.` });
+  await input.send('First message');
+  await input.send('Second message');
+  assert.deepEqual(writes.map(p => p.data), ['First message', 'Second message']);
+  assert.notEqual(writes[0].messageId, writes[1].messageId);
+  assert.equal(input.pending(), undefined);
 });
 
 test('CLI timeout saves the number and retyping must check it or choose a new send', async () => {
