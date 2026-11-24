@@ -34,6 +34,8 @@ same number. A delayed request can still reach the machine. Pi's process host
 keeps numbered prompt results outside the output buffer during a restart.
 **Retry** and **Send again** check the chat's record on the machine. An
 unwritten draft uses the same number for its next attempt on any device.
+An older machine keeps a failed start receipt. The draft keeps its number
+and the older machine gets one repeatable queue number for that retry.
 For a helper message that goes through the main chat, check the helper's
 own record. If the main chat has finished without passing it on, show why.
 

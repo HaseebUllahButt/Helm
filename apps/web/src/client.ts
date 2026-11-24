@@ -1625,6 +1625,7 @@ export class Client {
       if (!/^[a-f0-9]{32}$/.test(action?.actionId ?? '') || typeof action.env !== 'string'
         || !['session.deliver', 'session.answer-deliver', 'session.native-message-deliver'].includes(action.method) || typeof action.params?.id !== 'string'
         || (action.method === 'session.deliver' && typeof action.params.data !== 'string')
+        || (action.legacyRetryId != null && !/^[a-f0-9]{32}$/.test(action.legacyRetryId))
         || (action.method === 'session.native-message-deliver' && (typeof action.params.agentId !== 'string'
           || typeof action.params.data !== 'string' || action.params.actionId !== action.actionId))
         || (action.params.attachments !== undefined && (!Array.isArray(action.params.attachments)
@@ -1725,6 +1726,7 @@ export class Client {
     const action = this.failedActions().find(item => item.actionId === actionId);
     if (!action || action.method !== 'session.deliver') throw new Error('Helm cannot find this message.');
     const status = await this.checkInput(action.env, action.params.id, actionId);
+    if (this.legacyStartFailure(status)) return this.retryLegacyStart(action.env, action.params, actionId, status.attemptId);
     if (status.legacyDelivery && status.error) {
       const result = await this.input(action.env, action.params);
       this.dismissFailedAction(actionId);
@@ -1744,6 +1746,7 @@ export class Client {
 
   async retryHistoryInput(env: string, params: any, messageId: string) {
     const status = await this.checkInput(env, params.id, messageId);
+    if (this.legacyStartFailure(status)) return this.retryLegacyStart(env, params, messageId, status.attemptId);
     if (status.legacyDelivery && !['checking', 'missing'].includes(status.state)) return this.input(env, params);
     if (this.canRetryInput(status, messageId)) return this.input(env, { ...params, retry: true }, 120_000, messageId);
     throw new Error(this.retryInputProblem(status));
@@ -1753,15 +1756,44 @@ export class Client {
       return this.retryFailedAction(messageId);
     }
     const status = await this.checkInput(env, params.id, messageId);
+    if (this.legacyStartFailure(status)) return this.retryLegacyStart(env, params, messageId, status.attemptId);
     if (status.legacyDelivery && status.error) return this.input(env, params);
     if (this.canRetryInput(status, messageId)) return this.input(env, { ...params, retry: true }, 120_000, messageId);
     if (status.state === 'missing' && (status.chatScoped === true || status.legacyDelivery)) return this.input(env, params, 120_000, messageId);
     throw new Error(this.retryInputProblem(status));
   }
   private async checkInput(env: string, id: string, actionId: string) {
-    const status = await this.call<any>(env, 'session.action-status', { id, actionId, kind: 'input', check: true });
-    if (status.delivery?.messageId === actionId) this.receiveDelivery(env, id, status.delivery);
-    return status.state === 'done' && isLegacyInputReceipt(status) ? { ...status, legacyDelivery: true } : status;
+    const attemptId = this.savedInput(env, id, actionId)?.legacyRetryId ?? actionId;
+    const status = await this.call<any>(env, 'session.action-status', { id, actionId: attemptId, kind: 'input', check: true });
+    if (status.delivery?.messageId === attemptId) this.receiveDelivery(env, id, status.delivery);
+    return { ...status, attemptId, delivery: this.draftDelivery(status.delivery, actionId, attemptId),
+      ...(status.state === 'done' && isLegacyInputReceipt(status) ? { legacyDelivery: true } : {}) };
+  }
+  private savedInput(env: string, id: string, actionId: string) {
+    return this.savedActions().find(action => action.method === 'session.deliver'
+      && action.env === env && action.params.id === id && action.actionId === actionId);
+  }
+  private legacyStartFailure(status: any) {
+    if (status.state !== 'done' || status.delivery || status.result?.delivery || !status.error) return false;
+    const reason = typeof status.error === 'string' ? status.error : status.error.message;
+    return status.error.code === 'start_failed'
+      || /^(?:(?:the )?(?:agent|driver) (?:failed to|did not) start\b|(?:agy|claude|codex|cursor|devin|grok|omp|opencode2?|pi|vibe|webchat) start failed:)/i.test(reason ?? '');
+  }
+  private async retryLegacyStart(env: string, params: any, actionId: string, failedAttempt: string) {
+    // Main keeps failed receipts forever. Keep the draft number and use one
+    // repeatable queue number for this retry, even in two tabs or on reload.
+    const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`helm:retry-start:${failedAttempt}`)));
+    const attemptId = Array.from(bytes.slice(0, 16), byte => byte.toString(16).padStart(2, '0')).join('');
+    const held = this.savedInput(env, params.id, actionId);
+    if (held?.legacyRetryId && held.legacyRetryId !== failedAttempt && !held.failure) return this.deliverAction(held);
+    const action = { env, method: 'session.deliver', actionId, params: { ...params, messageId: actionId },
+      legacyRetryId: attemptId, savedAt: Date.now() };
+    this.saveAction(action);
+    this.failedDeliveryActions.delete(actionId);
+    return this.deliverAction(action);
+  }
+  private draftDelivery(delivery: any, actionId: string, attemptId: string) {
+    return delivery?.messageId === attemptId && attemptId !== actionId ? { ...delivery, messageId: actionId } : delivery;
   }
   private canRetryInput(status: any, actionId: string) {
     return status.delivery?.messageId === actionId && status.delivery.state === 'failed'
@@ -1803,10 +1835,13 @@ export class Client {
     const actionId = delivery?.messageId;
     if (typeof actionId !== 'string' || !/^[a-f0-9]{32}$/.test(actionId)) return;
     let action: any;
-    try { action = JSON.parse(localStorage.getItem(this.deliveryKey() + '.' + actionId) || 'null'); } catch { return; }
-    if (!action || action.env !== env || action.params?.id !== id || action.actionId !== actionId
+    try {
+      action = JSON.parse(localStorage.getItem(this.deliveryKey() + '.' + actionId) || 'null')
+        ?? this.savedActions().find(item => item.legacyRetryId === actionId && item.env === env && item.params.id === id);
+    } catch { return; }
+    if (!action || action.env !== env || action.params?.id !== id || (action.legacyRetryId ?? action.actionId) !== actionId
       || action.method !== 'session.deliver' || action.legacy) return;
-    this.storeDelivery(action, delivery);
+    this.storeDelivery(action, this.draftDelivery(delivery, action.actionId, actionId));
   }
 
   private storeDelivery(action: any, delivery: any) {
@@ -1844,6 +1879,8 @@ export class Client {
   }
   private async checkAction(action: any, timeout: number, signal: AbortSignal, manualCheck: boolean): Promise<any> {
     const { env, method, params, actionId } = action;
+    const attemptId = action.legacyRetryId ?? actionId;
+    const request = action.legacyRetryId ? { ...params, messageId: attemptId } : params;
     if (action.failure) throw Object.assign(new Error(action.failure.message), { code: action.failure.code, deliveryRejected: true });
     if (action.legacy) throw Object.assign(new Error('Checking delivery. Check the terminal before sending again.'), { code: 'delivery_pending' });
     let firstAttempt = !manualCheck && !action.started;
@@ -1858,7 +1895,7 @@ export class Client {
       try {
         const wait = Math.max(1, Math.min(10_000, deadline - Date.now()));
         const status = firstAttempt ? { state: 'missing' } : await this.call<any>(env, 'session.action-status',
-          { actionId, kind: method === 'session.deliver' ? 'input' : method === 'session.native-message-deliver' ? 'native' : 'answer',
+          { actionId: attemptId, kind: method === 'session.deliver' ? 'input' : method === 'session.native-message-deliver' ? 'native' : 'answer',
             ...(method === 'session.deliver' ? { id: params.id } : {}),
             ...(manualCheck && (method === 'session.deliver' || native) ? { check: true } : {}) }, wait);
         if (signal.aborted) return;
@@ -1876,16 +1913,18 @@ export class Client {
               this.finishAction(action, result);
               return result;
             }
-            const delivery = status.delivery ?? status.result?.delivery ?? { messageId: actionId, state: 'sent', accepted: false };
+            const delivery = this.draftDelivery(status.delivery ?? status.result?.delivery, actionId, attemptId)
+              ?? { messageId: actionId, state: 'sent', accepted: false };
             this.storeDelivery(action, delivery);
             return { ...status.result, ok: true, queued: !delivery.accepted && !delivery.handledLocally, delivery };
           }
           this.finishAction(action, status.result);
           return status.result;
         }
-        if (method === 'session.deliver' && status.delivery?.messageId === actionId) {
-          this.storeDelivery(action, status.delivery);
-          return { ok: true, queued: !status.delivery.accepted && !status.delivery.handledLocally, delivery: status.delivery };
+        if (method === 'session.deliver' && status.delivery?.messageId === attemptId) {
+          const delivery = this.draftDelivery(status.delivery, actionId, attemptId);
+          this.storeDelivery(action, delivery);
+          return { ok: true, queued: !delivery.accepted && !delivery.handledLocally, delivery };
         }
         if (status.state === 'missing') {
           if (manualCheck) {
@@ -1906,12 +1945,12 @@ export class Client {
           let result: any;
           try {
             result = method === 'session.native-message-deliver' ? await this.call(env, method, params, wait) : await Promise.any([
-              this.call(env, method, params, wait),
+              this.call(env, method, request, wait),
               new Promise((resolve, reject) => {
                 const delay = Math.min(1500, wait / 2);
                 timer = setTimeout(() => {
                   if (signal.aborted) { resolve({ ok: true }); return; }
-                  this.readHttp(env, method, params, wait - delay, backup.signal, '/api/action').then(resolve, reject);
+                  this.readHttp(env, method, request, wait - delay, backup.signal, '/api/action').then(resolve, reject);
                 }, delay);
               }),
             ]);
@@ -1924,7 +1963,8 @@ export class Client {
               this.finishAction(action, receipt);
               return receipt;
             }
-            const delivery = result?.delivery?.messageId === actionId ? result.delivery : { messageId: actionId, state: 'sent', accepted: false };
+            const delivery = result?.delivery?.messageId === attemptId ? this.draftDelivery(result.delivery, actionId, attemptId)
+              : { messageId: actionId, state: 'sent', accepted: false };
             this.storeDelivery(action, delivery);
             return { ...result, ok: true, queued: !delivery.accepted && !delivery.handledLocally, delivery };
           }

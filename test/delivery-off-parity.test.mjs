@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { EventEmitter, once } from 'node:events';
 import { spawn } from 'node:child_process';
+import { webcrypto } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Script } from 'node:vm';
 import { build } from 'esbuild';
@@ -111,7 +112,7 @@ async function browserClient(t, source, rpc, caller) {
   const compiled = await build({ absWorkingDir: source, entryPoints: ['apps/web/src/client.ts'], format: 'cjs', bundle: true, write: false });
   const script = new Script(compiled.outputFiles[0].text);
   const module = { exports: {} }, saved = new Map();
-  script.runInNewContext({ module, AbortController, Date, setTimeout, setInterval, clearTimeout, clearInterval,
+  script.runInNewContext({ module, AbortController, Date, setTimeout, setInterval, clearTimeout, clearInterval, crypto: webcrypto, TextEncoder,
     localStorage: { get length() { return saved.size; }, key: i => [...saved.keys()][i],
       getItem: key => saved.get(key) ?? null, setItem: (key, value) => saved.set(key, value), removeItem: key => saved.delete(key) } });
   const client = new module.exports.Client([], 'test', undefined, {});
@@ -158,6 +159,43 @@ test('the current app clears both fresh and saved queue receipts from the older 
   await client.resumeActions('machine', 'app', true);
   assert.equal(client.pendingActions().length, 0);
   assert.deepEqual(writes.map(({ text }) => text), ['First message', 'Receipt reply was lost']);
+});
+
+test('a restored draft retries a driver start failure saved by main', async t => {
+  let driverBroken = true, release;
+  const gate = new Promise(resolve => { release = resolve; });
+  let retryEntered = false;
+  const { rpc, writes } = machine(t, async () => {
+    if (driverBroken) throw new Error('The driver failed to start.');
+    retryEntered = true;
+    await gate;
+  });
+  t.after(release);
+  const messageId = 'd'.repeat(32);
+  const params = { id: 'app', data: 'The restored draft' };
+  await assert.rejects(rpc('phone', 'session.deliver', { ...params, messageId }), /driver failed to start/);
+  driverBroken = false;
+  const first = await browserClient(t, current, rpc, 'phone');
+  const second = await browserClient(t, current, rpc, 'phone');
+  const third = await browserClient(t, current, rpc, 'phone');
+  second.saveAction({ env: 'machine', method: 'session.deliver', started: true, actionId: messageId,
+    params: { ...params, messageId }, failure: { code: 'delivery_failed', message: 'The driver failed to start.' } });
+  const result = Promise.all([
+    first.retryDraftInput('machine', params, messageId),
+    second.retryFailedAction(messageId),
+    third.retryHistoryInput('machine', params, messageId),
+  ]);
+  void result.catch(() => {});
+  const clients = [first, second, third];
+  await Promise.race([until(() => retryEntered && clients.every(client => client.pendingActions().length)), result]);
+  for (const client of clients) {
+    assert.equal(client.pendingActions()[0].actionId, messageId);
+    assert.equal(client.pendingActions()[0].params.messageId, messageId);
+  }
+  release();
+  await result;
+  assert.deepEqual(writes.map(({ text }) => text), [params.data]);
+  assert.ok(clients.every(client => !client.pendingActions().length));
 });
 
 test('current helper say and reply release main’s saved queue receipts', async t => {
