@@ -5,6 +5,7 @@ import { HELM_DIR } from './paths.js';
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const failure = (message, code) => Object.assign(new Error(message), { code });
+const turnOf = (key, attempt) => `local-message-${key}${attempt ? `-${attempt}` : ''}`;
 
 /** Durable acceptance and receipts, independent of the daemon's sockets. */
 export class LegacyInputDelivery {
@@ -29,6 +30,12 @@ export class LegacyInputDelivery {
   }
   #paths(key) {
     return { pending: join(this.dir, 'pending', `${key}.json`), receipt: join(this.dir, 'receipts', `${key}.json`) };
+  }
+  #records(paths) {
+    const pending = this.#read(paths.pending);
+    const receipt = this.#read(paths.receipt);
+    // A saved retry takes over at the pending write, even across a crash.
+    return { pending, receipt: (pending?.attempt ?? 0) > (receipt?.attempt ?? 0) ? null : receipt };
   }
   #index(record, key) {
     const id = record?.id ?? record?.request?.id;
@@ -55,34 +62,35 @@ export class LegacyInputDelivery {
     }
     return this.#messages.get(JSON.stringify([id, messageId])) ?? own;
   }
-  hasTicket(id, key) {
-    const paths = this.#paths(key);
-    const pending = this.#read(paths.pending);
-    if (pending) return pending.request?.id === id;
-    const receipt = this.#read(paths.receipt);
-    return !!receipt && !receipt.error && (receipt.id == null || receipt.id === id);
+  hasTicket(id, key, turnId = turnOf(key)) {
+    const { pending, receipt } = this.#records(this.#paths(key));
+    if (pending) return pending.request?.id === id && turnOf(key, pending.attempt) === turnId;
+    return !!receipt && !receipt.error && (receipt.id == null || receipt.id === id) && turnOf(key, receipt.attempt) === turnId;
   }
   #result(receipt) {
-    if (receipt.error) throw failure(receipt.error.message, receipt.error.code);
+    if (receipt.error) throw Object.assign(failure(receipt.error.message, receipt.error.code),
+      receipt.error.noWrite ? { safeToRetry: true, noWrite: true } : {});
     return receipt.result;
   }
   receipt(messageId, caller = 'local') {
     const key = hash([caller, messageId]);
-    return this.#read(this.#paths(key).receipt);
+    return this.#records(this.#paths(key)).receipt;
   }
   wasRead(id, messageId, caller) {
     const key = hash([caller, messageId]);
-    const receipt = this.#read(this.#paths(key).receipt);
+    const receipt = this.#records(this.#paths(key)).receipt;
     if (!receipt || receipt.error || (receipt.id != null && receipt.id !== id)) return false;
-    const turnId = `local-message-${key}`;
+    const turnId = turnOf(key, receipt.attempt);
     return this.sessions.events?.tail(id, 0).some(event => event.type === 'turn.accept' && event.turnId === turnId) ?? false;
   }
   status(messageId, caller = 'local', id) {
     if (!/^[a-f0-9]{32}$/.test(messageId ?? '')) throw failure('Choose a valid message number.', 'invalid_argument');
-    const paths = this.#paths(this.#key(messageId, caller, id));
-    const receipt = this.#read(paths.receipt);
-    if (receipt) return { state: 'done', ...receipt };
-    return { state: this.#read(paths.pending) ? 'checking' : 'missing' };
+    const { pending, receipt } = this.#records(this.#paths(this.#key(messageId, caller, id)));
+    if (receipt) {
+      const { request: _request, ...status } = receipt;
+      return { state: 'done', ...status };
+    }
+    return { state: pending ? 'checking' : 'missing' };
   }
   /** Reading an agent's inbox in a tool replaces its still-waiting prompt. */
   async acknowledge(id, messageId, caller) {
@@ -90,9 +98,9 @@ export class LegacyInputDelivery {
     // Acceptance can still be writing its ticket. Never remove a different
     // message, or interrupt one the driver has already taken.
     await this.#active.get(key);
-    const receipt = this.#read(this.#paths(key).receipt);
+    const receipt = this.#records(this.#paths(key)).receipt;
     if (!receipt || receipt.error) return false;
-    const turnId = `local-message-${key}`;
+    const turnId = turnOf(key, receipt.attempt);
     return this.sessions.acknowledgeInput?.(id, turnId) ?? this.sessions.dequeue(id, turnId, { agentRead: true }).found;
   }
   async deliver(params, caller = 'local', { chatScoped = false } = {}) {
@@ -110,9 +118,20 @@ export class LegacyInputDelivery {
     // Bind an ID to both its sender and its original target/content.
     const key = this.#key(messageId, caller, chatScoped ? id : undefined);
     const paths = this.#paths(key);
-    const receipt = this.#read(paths.receipt);
-    const pending = receipt ?? this.#read(paths.pending);
-    if (pending && pending.digest !== digest) throw failure('messageId already belongs to a different message', 'delivery_conflict');
+    const { pending, receipt } = this.#records(paths);
+    const previous = receipt ?? pending;
+    if (params.retry === true) {
+      if (!previous) throw failure('Helm cannot find the saved message to retry.', 'delivery_not_found');
+      const saved = previous.request;
+      if ((previous.id ?? saved?.id ?? id) !== id) throw failure('messageId already belongs to a different message', 'delivery_conflict');
+      if (receipt?.error?.noWrite && (params.retryFrom == null || params.retryFrom === (receipt.attempt ?? 0)) && !this.#active.has(key)) {
+        if (!saved || hash(saved) !== receipt.digest) throw failure('Helm cannot verify the saved message to retry.', 'delivery_conflict');
+        const retry = { key, digest: receipt.digest, request: saved, messageId,
+          generation: this.sessions.get(id).stopGeneration ?? 0, attempt: (receipt.attempt ?? 0) + 1 };
+        this.#write(paths.pending, retry);
+        return this.#apply(retry);
+      }
+    } else if (previous && previous.digest !== digest) throw failure('messageId already belongs to a different message', 'delivery_conflict');
     if (receipt) return this.#result(receipt);
     if (!pending) {
       const session = this.sessions.get(id);
@@ -134,13 +153,13 @@ export class LegacyInputDelivery {
     // Register before running input: concurrent retries share this promise.
     const running = Promise.resolve().then(async () => {
       if (record.digest !== hash(record.request)) throw failure('the saved message is damaged; it was not delivered', 'delivery_failed');
-      const receipt = this.#read(paths.receipt);
+      const { receipt } = this.#records(paths);
       if (receipt) { rmSync(paths.pending, { force: true }); return this.#result(receipt); }
       if (this.#stopped) throw failure('Helm is restarting; delivery is pending', 'delivery_pending');
       let result, error;
       try {
         const { id, data, ...options } = record.request;
-        const turnId = `local-message-${record.key}`;
+        const turnId = turnOf(record.key, record.attempt);
         const state = this.sessions.turnState(id, turnId);
         const session = this.sessions.get(id);
         if (!state && (session.stopGeneration ?? 0) !== record.generation) {
@@ -157,9 +176,11 @@ export class LegacyInputDelivery {
         // Shutdown can detach a writer mid-await. Keep the pending record;
         // the next daemon checks the durable turn before doing anything.
         if (this.#stopped) throw failure('Helm is restarting; delivery is pending', 'delivery_pending');
-        error = { message: String(err.message ?? err), code: err.code ?? 'delivery_failed' };
+        error = { message: String(err.message ?? err), code: err.code ?? 'delivery_failed', ...(err.startRefused ? { noWrite: true } : {}) };
       }
-      const saved = { digest: record.digest, id: record.request.id, messageId: record.messageId, ...(error ? { error } : { result }) };
+      const saved = { digest: record.digest, id: record.request.id, messageId: record.messageId,
+        ...(record.attempt ? { attempt: record.attempt } : {}), ...(error ? { error } : { result }),
+        ...(error?.noWrite ? { request: record.request } : {}) };
       this.sessions.flush?.();
       this.#write(paths.receipt, saved);
       rmSync(paths.pending, { force: true });

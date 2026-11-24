@@ -1336,6 +1336,7 @@ export class CodexDriver extends Driver {
       // returning quietly leaves a message that looks sent but was not.
       throw Object.assign(new Error(res.error.message), {
         deliveryUncertain: !!res.error.deliveryUncertain, deliveryNotSent: !res.error.deliveryUncertain,
+        startRefused: !res.error.deliveryUncertain,
       });
     }
     this.#turnId = res.result.turn.id;
@@ -1713,6 +1714,7 @@ export class CodexDriver extends Driver {
       if (!wasWorking) this.push('status', { status: 'idle' });
       throw Object.assign(new Error(res.error.message), {
         deliveryUncertain: !!res.error.deliveryUncertain, deliveryNotSent: !res.error.deliveryUncertain,
+        startRefused: !res.error.deliveryUncertain,
       });
     }
     this.#turnId = res.result.turn.id;

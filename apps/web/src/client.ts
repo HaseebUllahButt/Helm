@@ -1732,8 +1732,8 @@ export class Client {
       && !['sent', 'uncertain', 'accepted', 'done'].includes(action.delivery?.state);
     if (!retry && !missing) throw new Error(this.retryInputProblem(status));
     const { failure: _failure, started: _started, ...held } = action;
-    const { retry: _oldRetry, ...original } = held.params;
-    const next = { ...held, params: { ...original, ...(retry ? { retry: true } : {}) } };
+    const { retry: _oldRetry, retryFrom: _oldAttempt, ...original } = held.params;
+    const next = { ...held, params: { ...original, ...(retry ? this.inputRetry(status) : {}) } };
     this.saveAction(next);
     this.failedDeliveryActions.delete(actionId);
     return this.deliverAction(next);
@@ -1742,11 +1742,11 @@ export class Client {
   async retryHistoryInput(env: string, params: any, messageId: string) {
     const status = await this.checkInput(env, params.id, messageId);
     if (await this.legacyStartFailure(env, params.id, status)) return this.retryLegacyStart(env, params, messageId, status.attemptId);
+    if (this.canRetryInput(status, messageId)) return this.input(env, { ...params, ...this.inputRetry(status) }, 120_000, messageId);
     // Send again is an explicit new send in main. An older receiver can
     // return missing for a message sent from another device.
     const legacy = status.legacyDelivery || (!status.delivery && !status.result?.delivery && status.chatScoped !== true);
     if (legacy && ['done', 'missing'].includes(status.state)) return this.input(env, params);
-    if (this.canRetryInput(status, messageId)) return this.input(env, { ...params, retry: true }, 120_000, messageId);
     throw new Error(this.retryInputProblem(status));
   }
   async retryDraftInput(env: string, params: any, messageId: string) {
@@ -1755,7 +1755,7 @@ export class Client {
     }
     const status = await this.checkInput(env, params.id, messageId);
     if (await this.legacyStartFailure(env, params.id, status)) return this.retryLegacyStart(env, params, messageId, status.attemptId);
-    if (this.canRetryInput(status, messageId)) return this.input(env, { ...params, retry: true }, 120_000, messageId);
+    if (this.canRetryInput(status, messageId)) return this.input(env, { ...params, ...this.inputRetry(status) }, 120_000, messageId);
     if (status.state === 'missing' && (status.chatScoped === true || status.legacyDelivery)) return this.input(env, params, 120_000, messageId);
     throw new Error(this.retryInputProblem(status));
   }
@@ -1771,7 +1771,7 @@ export class Client {
       && action.env === env && action.params.id === id && action.actionId === actionId);
   }
   private async legacyStartFailure(env: string, id: string, status: any) {
-    if (status.state !== 'done' || status.delivery || status.result?.delivery || !status.error) return false;
+    if (status.state !== 'done' || status.delivery || status.result?.delivery || !status.error || status.error.noWrite === true) return false;
     const written = new Set<string>(), failed = new Set<string>();
     let before = 0;
     for (;;) {
@@ -1811,8 +1811,12 @@ export class Client {
     return delivery?.messageId === attemptId && attemptId !== actionId ? { ...delivery, messageId: actionId } : delivery;
   }
   private canRetryInput(status: any, actionId: string) {
+    if (status.legacyDelivery && status.state === 'done' && status.error?.noWrite === true) return true;
     return status.delivery?.messageId === actionId && status.delivery.state === 'failed'
       && status.delivery.noWrite === true && !status.delivery.accepted;
+  }
+  private inputRetry(status: any) {
+    return { retry: true, retryFrom: status.delivery?.revision ?? status.attempt ?? 0 };
   }
   private retryInputProblem(status: any) {
     return status.delivery?.accepted ? 'The agent already read this message. Check its work before sending a new message.'
@@ -1998,7 +2002,7 @@ export class Client {
         if (signal.aborted) return;
         if (native && !finalFailure && ['helper_delivery_uncertain', 'helper_delivery_unconfirmed'].includes(error?.code)) throw error;
         if (method === 'session.deliver' && error?.code === 'delivery_unsupported') {
-          const { messageId: _messageId, retry: _retry, ...input } = params;
+          const { messageId: _messageId, retry: _retry, retryFrom: _retryFrom, ...input } = params;
           this.saveAction({ ...action, legacy: true });
           const result = await this.call(env, 'session.input', input, Math.max(1, deadline - Date.now()));
           this.finishAction(action, result);

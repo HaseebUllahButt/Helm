@@ -522,6 +522,7 @@ export class SessionDelivery {
       const echoed = echo?.accepted;
       if (echo && (!sending && !err?.deliveryUncertain || err?.deliveryNotSent || echoed)) this.#core.deliveryState.removeAwaitingEcho(s.id, echo.turnId, echo.driver);
       if (!this.#core.index.has(s.id)) throw err;
+      if (err?.startRefused && (echoed || ['accepted', 'done'].includes(ledger?.state(s.id, item.turnId)))) return;
       if ((err?.deliveryUncertain || sending && !ledger?.state(s.id, item.turnId)) && !err?.deliveryNotSent) {
         if (echoed) return;
         this.#unknownDelivery(s, item.turnId, err);

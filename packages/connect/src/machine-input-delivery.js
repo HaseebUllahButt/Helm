@@ -40,7 +40,7 @@ export class MachineInputDelivery {
     if (this.numbered.status(params.messageId, caller).state !== 'missing') return this.numbered.deliver(params, caller);
     const status = this.status(params.messageId, caller, params.id);
     if (!status.legacyDelivery) return this.numbered.deliver(params, caller);
-    return this.#legacyResult(await this.legacy.deliver(params, caller, { chatScoped: this.enabled }), params.id);
+    return this.#legacyResult(await this.legacy.deliver(params, caller, { chatScoped: this.enabled || params.retry === true }), params.id);
   }
 
   resume() {

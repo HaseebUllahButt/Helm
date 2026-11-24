@@ -446,6 +446,61 @@ test('OFF Codex Send now carries the waiting helper message into the next turn',
   assert.deepEqual(moved.params.input.map(item => item.text).sort(), ['helper', 'owner']);
 });
 
+for (const on of [false, true]) test(`Codex can retry a refused model with the same message number with delivery ${on ? 'ON' : 'OFF'}`, {
+  skip: !MachineInputDelivery,
+}, async t => {
+  const { CodexDriver } = await connect('drivers/codex');
+  const index = join(root, 'sessions.json');
+  rmSync(index, { force: true });
+  const id = `codex-retry-${on}`;
+  const env = { CODEX_HOME: join(root, id) };
+  writeFileSync(join(root, 'profiles.json'), JSON.stringify({ version: 1,
+    profiles: [{ id, engine: 'codex', cmd: 'fake-codex', env, source: 'custom' }] }));
+  let receive;
+  const turns = [];
+  const pipe = {
+    onData(fn) { receive = fn; }, onExit() {}, end() {}, kill() {},
+    write(data) {
+      const request = JSON.parse(data);
+      const reply = response => receive(JSON.stringify({ id: request.id, ...response }) + '\n');
+      if (request.method === 'turn/start') {
+        turns.push(request.params.model);
+        if (request.params.model === 'unavailable') return reply({ error: { code: -32602, message: 'This model is unavailable.' } });
+        return reply({ result: { turn: { id: 'provider-turn' } } });
+      }
+      return reply({ result: { thread: { id: id, status: { type: 'idle' }, turns: [] } } });
+    },
+  };
+  const host = { hasProc: () => false, openProc: async () => {}, procPipe: () => pipe };
+  const runtime = Object.assign(new EventEmitter(), { watch() {}, listLive: async () => new Map() });
+  const sessions = new Sessions(runtime, { events: new EventLog(join(root, `${id}-events`)), nativeDiscovery: false,
+    makeDriver: (_engine, opts) => new CodexDriver({ ...opts, env, procHost: host }), launchAuth: async () => new Map(),
+    launchModels: async () => ({ selectableModels: ['unavailable', 'available'] }) });
+  const inputDelivery = new MachineInputDelivery(sessions, { dir: join(root, `${id}-sends`) });
+  inputDelivery.enabled = on;
+  t.after(async () => { inputDelivery.stop(); await sessions.stop(); rmSync(index, { force: true }); });
+  const chat = await sessions.start({ cwd: root, profileId: id, model: 'unavailable' });
+  const ids = [];
+  const rpc = (caller, method, params) => {
+    if (method === 'session.deliver') ids.push(params.messageId);
+    return Daemon.prototype.dispatch.call({ sessions, inputDelivery }, method, params, caller);
+  };
+  const messageId = '3'.repeat(32), params = { id: chat.id, data: 'Answer once' };
+  await assert.rejects(rpc('phone', 'session.deliver', { ...params, messageId }), /model is unavailable/);
+  assert.deepEqual(turns, ['unavailable']);
+  const status = await rpc('phone', 'session.action-status', { id: chat.id, kind: 'input', actionId: messageId });
+  const retry = { ...params, messageId, retry: true, retryFrom: status.delivery?.revision ?? status.attempt ?? 0 };
+  await assert.rejects(rpc('phone', 'session.deliver', retry), /model is unavailable/);
+  await assert.rejects(rpc('laptop', 'session.deliver', retry), /model is unavailable/);
+  assert.deepEqual(turns, ['unavailable', 'unavailable'], 'a repeated retry uses the same attempt');
+  const client = await browserClient(t, current, rpc, 'phone');
+  await sessions.setModel(chat.id, 'available');
+  await client.retryDraftInput('machine', params, messageId);
+  assert.deepEqual(ids, Array(4).fill(messageId));
+  assert.deepEqual(turns, ['unavailable', 'unavailable', 'available']);
+  assert.equal(sessions.events.tail(chat.id, 0).filter(event => event.type === 'turn.start' && event.turnId === 'provider-turn').length, 1);
+});
+
 /** Keep the fake agent process alive while the real session manager restarts. */
 function liveHost(t, worker) {
   const host = new EventEmitter();
