@@ -227,17 +227,20 @@ export class AgentMessages {
       if (active.fingerprint !== fingerprint) throw fail('This message ID already belongs to another message.', 'delivery_conflict');
       return active.promise;
     }
-    if (legacy && replyTo) {
+    if (replyTo) {
       const matching = this.#replies.get(fingerprint);
       if (matching) return matching.then(result => ({ ...result, duplicate: true }));
       const folder = this.#folder(id);
       if (existsSync(folder)) for (const name of readdirSync(folder)) {
         if (!/^\d{16}-[a-f0-9]{32}\.json$/.test(name)) continue;
         const reply = JSON.parse(readFileSync(join(folder, name), 'utf8'));
-        if (this.#legacy(reply) && same(reply.from, from) && same(reply.to, target)
+        if (same(reply.from, from) && same(reply.to, target)
           && reply.replyTo === replyTo && reply.text === text.trim() && reply.asUser === asUser) {
-          if (reply.status === 'delivered') return { message: reply, legacyDelivery: true, duplicate: true };
-          if (reply.id !== messageId) return this.send({ id, to, text, messageId: reply.id, replyTo, callerThreadId, asUser, fullHistory });
+          if (reply.status === 'delivered' && this.#legacy(reply)) return { message: reply, legacyDelivery: true, duplicate: true };
+          if (reply.id !== messageId) {
+            const result = await this.send({ id, to, text, messageId: reply.id, replyTo, callerThreadId, asUser, fullHistory });
+            return { ...result, duplicate: true };
+          }
         }
       }
     }
@@ -274,10 +277,10 @@ export class AgentMessages {
       }
     }).finally(() => {
       this.#active.delete(messageId);
-      if (legacy && replyTo) this.#replies.delete(fingerprint);
+      if (replyTo) this.#replies.delete(fingerprint);
     });
     this.#active.set(messageId, { fingerprint, promise: running });
-    if (legacy && replyTo) this.#replies.set(fingerprint, running);
+    if (replyTo) this.#replies.set(fingerprint, running);
     return running;
   }
   async receive(message, caller) {

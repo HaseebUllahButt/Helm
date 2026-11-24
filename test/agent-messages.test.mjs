@@ -212,19 +212,37 @@ test('collecting a helper result returns every unread reply and removes its queu
   assert.equal(f.queued.size,1,'stale result collectors cannot clear new work');
 });
 
-test('identical replies use their own receipts, and retry with the same number sends once',async t=>{
+test('the same reply uses one number, and changed answers or questions use new numbers',async t=>{
   const f=setup(t);
   await f.service.send({id:'parent',to:{env:'local',id:'one'},text:'Status?',messageId:mid(1)});
   const reply={id:'one',replyTo:mid(1),text:'All checks passed.'};
   const results=await Promise.all([2,2,3].map(n=>f.service.send({...reply,messageId:mid(n)})));
-  assert.equal(f.sent.length,3,'one question and two distinct replies');
-  assert.deepEqual(results.map(r=>r.message.id),[mid(2),mid(2),mid(3)]);
+  assert.equal(f.sent.length,2,'one question and one reply');
+  assert.deepEqual(results.map(r=>r.message.id),[mid(2),mid(2),mid(2)]);
   assert.ok(results.every(r=>r.message.accepted));
   assert.equal((await f.make().send({...reply,messageId:mid(2)})).message.id,mid(2));
   await f.service.send({...reply,text:'One check now fails.',messageId:mid(8)});
   await f.service.send({id:'parent',to:{env:'local',id:'one'},text:'Status?',messageId:mid(9)});
   await f.service.send({...reply,replyTo:mid(9),messageId:mid(10)});
-  assert.equal(f.sent.length,6);
+  assert.equal(f.sent.length,5);
+});
+
+for (const startedOn of [true, false]) test(`a queued reply keeps one ticket ${startedOn ? 'with ON' : 'when OFF changes to ON'}`, async t => {
+  const f = setup(t);
+  const machineDelivery = new MachineInputDelivery(f.sessions, { dir: join(f.dir, 'replies') });
+  machineDelivery.enabled = startedOn;
+  t.after(() => machineDelivery.stop());
+  const make = () => new AgentMessages({ sessions: f.sessions, delivery: machineDelivery.numbered,
+    machineDelivery, self: 'local', dir: join(f.dir, 'saved-replies') });
+  await make().send({ id: 'parent', to: { env: 'local', id: 'one' }, text: 'Question', messageId: mid(30) });
+  f.sessions.waiting = true;
+  const reply = { id: 'one', replyTo: mid(30), text: 'One answer', messageId: mid(31) };
+  await make().send(reply);
+  machineDelivery.enabled = true;
+  const repeated = await make().send({ ...reply, messageId: mid(32) });
+  assert.equal(repeated.message.id, reply.messageId);
+  assert.equal(repeated.duplicate, true);
+  assert.equal(f.sent.filter(item => item.text.endsWith(reply.text)).length, 1);
 });
 
 test('CLI inbox reads acknowledge only its own chat, with the native caller identity',async()=>{
