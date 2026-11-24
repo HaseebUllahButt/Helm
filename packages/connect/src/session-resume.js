@@ -104,7 +104,7 @@ export class SessionResume {
       const state = this.#sessions.inputDelivery?.state(id, e.turnId);
       if (['queued', 'claimed', 'sent', 'uncertain'].includes(state)) continue;
       const attempt = delivered.get(e.turnId);
-      const legacy = !state && legacyMode;
+      const legacy = !state && (legacyMode || this.#sessions.inputDelivery?.holdsLegacy(id, e.turnId));
       // An exit can arrive before resume has rebuilt the in-memory queue.
       if ((e.queued === true || !legacy && e.messageId) && (!attempt || attempt.requeued)) continue;
       closed.add(e.turnId);
@@ -131,7 +131,7 @@ export class SessionResume {
     }
     this.#core.delivery.processExited?.(s, 'The agent stopped before finishing.');
     this.#core.settled(id);
-    if (s.recovery && s.status === 'idle') {
+    if (!legacyMode && s.recovery && s.status === 'idle') {
       this.#core.save();
       this.#sessions.emit('session', s);
     }
@@ -188,7 +188,7 @@ export class SessionResume {
     const delivered = new Map(tail.filter((e) => e.type === 'turn.deliver').map((e) => [e.turnId, e]));
     const echoes = tail.filter((e) => e.type === 'turn.start'
       && !e.wake && !e.tentative && !String(e.turnId).startsWith('local-') && e.queued !== true);
-    const legacyEchoes = legacyMode ? tail.filter((e) => e.type === 'turn.start'
+    const legacyEchoes = this.#sessions.machineInputDelivery ? tail.filter((e) => e.type === 'turn.start'
       && !e.wake && !String(e.turnId).startsWith('local-') && e.queued !== true
       && (!e.tentative || closed.has(e.turnId))) : [];
     const open = tail.filter((e) => e.type === 'turn.start'
@@ -216,7 +216,8 @@ export class SessionResume {
 
     for (const e of open) {
       const state = this.#sessions.inputDelivery?.state(s.id, e.turnId);
-      const legacy = legacyMode && !state && !this.#sessions.inputDelivery?.state(s.id, e.inputId);
+      const legacy = !state && !this.#sessions.inputDelivery?.state(s.id, e.inputId)
+        && (legacyMode || this.#sessions.inputDelivery?.holdsLegacy(s.id, e.turnId));
       // A local status card is not work held by the surviving CLI. Older
       // logs can contain an unfinished card; settle it without manufacturing
       // either an active provider turn or a restart recovery warning.
@@ -548,7 +549,12 @@ export class SessionResume {
       // The active turn died with the old daemon. Unsent queued tickets are
       // different: `#restoreOpenTurns` puts them back into the outbox rather
       // than closing them as though the agent had already seen them.
-      if (s.delegation && ['working', 'blocked', 'starting'].includes(s.delegation.status)) {
+      if (this.#legacyMode() && !seen.turns.some(e => e.type === 'turn.start'
+        && this.#sessions.inputDelivery?.state(s.id, e.inputId ?? e.turnId))) {
+        const stop = procId ? lastStop(procId) : null;
+        const recent = stop && Date.now() - stop.at < 7 * 24 * 3600_000 ? ` ${describeStop(stop)}` : '';
+        this.#core.delegation.processGone(s, { reason: `Helm cannot find the helper process after restart.${recent}` });
+      } else if (s.delegation && ['working', 'blocked', 'starting'].includes(s.delegation.status)) {
         const task = seen.turns.findLast(e => e.type === 'turn.start' && !e.local && !e.wake
           && e.queued !== true && !String(e.turnId).startsWith('local-'));
         const done = task && seen.turns.findLast(e => e.type === 'turn.done' && e.turnId === task.turnId && e.seq > task.seq);

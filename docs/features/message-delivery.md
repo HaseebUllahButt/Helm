@@ -5,8 +5,8 @@ content, state and driver turn number in one record. The browser and CLI ask
 that machine for the state. Chat history shows the result without deciding it.
 
 Open a machine from Home and open its Settings. **New message delivery
-(test)** starts off. New app and CLI sends then use the previous queue
-receipt. Both modes keep the newer draft, helper, driver and recovery code.
+(test)** starts off. New app and CLI sends, restart, and helper replies then
+use the previous queue receipt. Both modes keep the newer drafts and driver fixes.
 Saved sends keep their original path after a switch or restart.
 
 | State | What the machine knows |
@@ -57,3 +57,5 @@ agree on each send. The schedules simulate the agent and the network. The
 same command also runs the driver and CLI tests with fake agent processes
 and a private browser. To replay one schedule, use
 `HELM_DELIVERY_SEED=<number> npm run test:smart -- test/delivery-model.test.mjs`.
+The OFF checks run against either checkout. Set `HELM_PARITY_REPO` to the
+main checkout when running `test/delivery-off-parity.test.mjs` by name.

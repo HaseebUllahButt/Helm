@@ -164,8 +164,12 @@ export class InputDelivery {
   }
 
   #legacyTicket(id, ticket) {
+    return !keyOfTicket(ticket) || this.holdsLegacy(id, ticket);
+  }
+
+  holdsLegacy(id, ticket) {
     const key = keyOfTicket(ticket);
-    return !key || ticket === ticketOf(key) && this.legacy?.hasTicket(id, key) === true;
+    return !!key && ticket === ticketOf(key) && this.legacy?.hasTicket(id, key) === true;
   }
 
   release(id, ticket, { refusedBeforeWrite = false } = {}) {
