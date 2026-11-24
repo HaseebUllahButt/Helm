@@ -231,17 +231,22 @@ export class AgentMessages {
       const matching = this.#replies.get(fingerprint);
       if (matching) return matching.then(result => ({ ...result, duplicate: true }));
       const folder = this.#folder(id);
-      if (existsSync(folder)) for (const name of readdirSync(folder)) {
+      let savedReply;
+      if (existsSync(folder)) for (const name of readdirSync(folder).sort()) {
         if (!/^\d{16}-[a-f0-9]{32}\.json$/.test(name)) continue;
         const reply = JSON.parse(readFileSync(join(folder, name), 'utf8'));
-        if (same(reply.from, from) && same(reply.to, target)
-          && reply.replyTo === replyTo && reply.text === text.trim() && reply.asUser === asUser) {
-          if (reply.status === 'delivered' && this.#legacy(reply)) return { message: reply, legacyDelivery: true, duplicate: true };
-          if (reply.id !== messageId) {
-            const result = await this.send({ id, to, text, messageId: reply.id, replyTo, callerThreadId, asUser, fullHistory });
-            return { ...result, duplicate: true };
-          }
+        if (!same(reply.from, from) || !same(reply.to, target) || reply.replyTo !== replyTo
+          || reply.text !== text.trim() || reply.asUser !== asUser) continue;
+        // Older versions may have saved more than one copy. Prefer a reply
+        // with a receipt, then the first saved number, on every retry.
+        if (reply.accepted || reply.status === 'delivered' && this.#legacy(reply)) {
+          return { message: reply, ...(this.#legacy(reply) ? { legacyDelivery: true } : {}), duplicate: true };
         }
+        savedReply ??= reply;
+      }
+      if (savedReply && savedReply.id !== messageId) {
+        const result = await this.send({ id, to, text, messageId: savedReply.id, replyTo, callerThreadId, asUser, fullHistory });
+        return { ...result, duplicate: true };
       }
     }
     const running = Promise.resolve().then(async () => {

@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 const root = mkdtempSync(join(tmpdir(), 'helm-agent-messages-'));
@@ -242,6 +242,21 @@ for (const startedOn of [true, false]) test(`a queued reply keeps one ticket ${s
   const repeated = await make().send({ ...reply, messageId: mid(32) });
   assert.equal(repeated.message.id, reply.messageId);
   assert.equal(repeated.duplicate, true);
+  assert.equal(f.sent.filter(item => item.text.endsWith(reply.text)).length, 1);
+});
+
+test('retry finds one reply when an older daemon saved two copies', async t => {
+  const f = setup(t);
+  await f.service.send({ id: 'parent', to: { env: 'local', id: 'one' }, text: 'Question', messageId: mid(33) });
+  f.sessions.waiting = true;
+  const reply = { id: 'one', replyTo: mid(33), text: 'One answer', messageId: mid(34) };
+  const { message } = await f.service.send(reply);
+  const extra = { ...message, id: mid(35), at: message.at + 1 };
+  writeFileSync(join(f.dir, 'messages', 'one', `${String(extra.at).padStart(16, '0')}-${extra.id}.json`), JSON.stringify(extra));
+
+  const retry = await f.make().send({ ...reply, messageId: mid(36) });
+  assert.equal(retry.message.id, reply.messageId);
+  assert.equal(retry.duplicate, true);
   assert.equal(f.sent.filter(item => item.text.endsWith(reply.text)).length, 1);
 });
 
