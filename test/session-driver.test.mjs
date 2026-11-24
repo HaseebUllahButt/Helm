@@ -1852,6 +1852,38 @@ test('stop puts a handed-over message back in line when the CLI drops it with th
   assert.ok(!sessions.history(s.id).events.some((e) => e.type === 'turn.remove' && e.turnId === id));
 });
 
+test('Stop keeps the waiting owner message while a numbered helper send has no receipt', async t => {
+  const { Sessions } = await import('../packages/connect/src/sessions.js');
+  const { EventLog } = await import('../packages/connect/src/events.js');
+  const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
+  const dir = join(process.env.HELM_DIR, 'stop-numbered-helper');
+  const sessions = new Sessions(new StubRuntime(), {
+    events: new EventLog(join(dir, 'events')),
+    makeDriver: (engine, options) => Object.assign(new FakeDriver({ engine, ...options }), {
+      dropsHandedOnInterrupt: true,
+      async interrupt() {
+        this.push('turn.done', { turnId: 't1', status: 'interrupted' });
+        this.push('status', { status: 'idle' });
+      },
+    }),
+  });
+  const chat = await sessions.start({ cwd: project, profileId: 'claudea' });
+  const input = new InputDelivery(sessions, { dir: join(dir, 'sends') });
+  t.after(async () => { input.stop(); await sessions.stop(); });
+  const d = FakeDriver.made.at(-1);
+  await sessions.input(chat.id, 'Current work');
+  d.push('item.start', { id: 'command', kind: 'command', turnId: 't1' });
+  const helper = { id: chat.id, messageId: 'e'.repeat(32), data: 'Helper result', source: 'agent' };
+  const next = { id: chat.id, messageId: 'f'.repeat(32), data: 'Next owner request', delivery: 'queue' };
+  await input.deliver(helper);
+  await until(() => d.steered?.length === 1 && input.status(helper.messageId).delivery.state === 'sent');
+  await input.deliver(next);
+  assert.deepEqual(await sessions.interrupt(chat.id), { ok: true, next: true });
+  await until(() => d.sent.some(text => text.includes(next.data)));
+  assert.equal(d.sent.some(text => text.includes(helper.data)), false);
+  assert.equal(input.status(helper.messageId).delivery.accepted, false);
+});
+
 /** Codex's real order: the thread reports idle a few ms before its turn completes. */
 class IdleFirstDriver extends FakeDriver {
   push(type, payload) {

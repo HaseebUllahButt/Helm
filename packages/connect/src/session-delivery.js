@@ -962,21 +962,23 @@ export class SessionDelivery {
   async stopReplyForNext(id) {
     const s = this.#core.index.get(id);
     const d = this.#core.drivers.get(id);
-    if (!s || !d || s.nativeCli || s.stoppedAt || this.#core.deliveryState.isSending(id)) return null;
+    if (!s || !d || s.nativeCli || s.stoppedAt) return null;
     if (!['working', 'blocked'].includes(s.status)) return null;
     const handed = this.#core.deliveryState.steered(id) ?? [];
-    // A CLI that keeps a handed message after its reply is stopped would run it twice.
-    if (handed.length && (!d.dropsHandedOnInterrupt || handed.some(item => ['sent', 'uncertain'].includes(this.#sessions.inputDelivery?.state(id, item.turnId))))) return null;
-    if (!handed.length && !this.#core.deliveryState.queue(id)?.length) return null;
+    const sending = this.#core.deliveryState.isSending(id);
+    // Only old tickets can go back into the queue. Preserve the owner's next
+    // request even while a numbered steer awaits its receipt.
+    const canReturn = entry => !sending && d.dropsHandedOnInterrupt && !this.#sessions.inputDelivery?.state(id, entry.turnId);
+    if (!this.#core.deliveryState.queue(id)?.length && !handed.some(canReturn)) return null;
     // Held so no handover or pump can take the line while the reply stops.
-    this.#core.deliveryState.setSending(id);
+    if (!sending) this.#core.deliveryState.setSending(id);
     try {
       // Keep the handed messages with the CLI until it confirms the stop.
       // A failed or timed-out stop does not prove that it dropped them.
       await this.#interruptReply(s, d);
       const back = [];
       for (const entry of handed) {
-        if (!this.#core.deliveryState.steeredTicket(id, entry.turnId)) continue;
+        if (!canReturn(entry) || !this.#core.deliveryState.steeredTicket(id, entry.turnId)) continue;
         this.#markDelivery(s, entry.turnId, true);
         const item = this.#core.deliveryState.removeSteered(id, entry.turnId)?.item;
         if (item) back.push(item);
@@ -984,7 +986,7 @@ export class SessionDelivery {
       if (back.length) this.#core.deliveryState.restoreQueue(id, [...back, ...(this.#core.deliveryState.queue(id) ?? [])]);
       return { ok: true, next: true };
     } finally {
-      this.#releaseSending(s);
+      if (!sending) this.#releaseSending(s);
     }
   }
 
