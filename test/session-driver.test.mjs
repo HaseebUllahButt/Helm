@@ -1892,9 +1892,10 @@ test('Stop keeps the waiting owner message while a numbered helper send has no r
   assert.equal(input.status(helper.messageId).delivery.accepted, false);
 });
 
-for (const { name, ownerWaiting, refusal, inbox, enabled } of [
+for (const { name, ownerWaiting, refusal, inbox, resumeOnIdle, enabled } of [
   { name: 'Pi Stop keeps the unread helper when the owner also waits', ownerWaiting: true, enabled: true },
   { name: 'Pi Stop keeps the unread helper when only the helper waits', ownerWaiting: false, enabled: true },
+  { name: 'Pi Stop sends an unread helper when the chat becomes idle', ownerWaiting: false, resumeOnIdle: true, enabled: true },
   { name: 'Pi keeps a refused helper for the next turn with OFF', refusal: true, enabled: false },
   { name: 'Pi keeps a refused helper for the next turn with ON', refusal: true, enabled: true },
   { name: 'Pi removes an inbox read from its own queue across a setting change', inbox: true, enabled: false },
@@ -1928,7 +1929,8 @@ for (const { name, ownerWaiting, refusal, inbox, enabled } of [
         const { id, type, message, streamingBehavior } = JSON.parse(line);
         queueMicrotask(() => {
           const answer = data => emit({ type: 'response', id, command: type, success: true, data });
-          if (type === 'get_state') return answer({ sessionId: 'fake-pi', pendingMessageCount: queued.length });
+          if (type === 'get_state') return answer({ sessionId: 'fake-pi',
+            pendingMessageCount: ownerWaiting === false && !resumeOnIdle ? undefined : queued.length });
           if (type === 'clear_queue') return answer({ steering: queued.splice(0), followUp: [] });
           if (type === 'abort') {
             stopped = true;
@@ -1994,6 +1996,13 @@ for (const { name, ownerWaiting, refusal, inbox, enabled } of [
   const next = { id: chat.id, data: 'Next owner message', messageId: 'c'.repeat(32), delivery: 'queue' };
   if (ownerWaiting) await router.deliver(next);
   assert.equal(router.numbered.status(helperId).delivery.accepted, false);
+  if (resumeOnIdle) {
+    assert.deepEqual(await sessions.interrupt(chat.id), { ok: true, next: true });
+    await until(() => router.numbered.status(helperId).delivery.accepted, 'the helper reaches Pi on idle');
+    assert.deepEqual(writes, ['Current reply', help, help]);
+    assert.deepEqual(read, ['Current reply', help]);
+    return;
+  }
   if (!ownerWaiting) t.mock.timers.enable({ apis: ['setTimeout'] });
   assert.deepEqual(await sessions.interrupt(chat.id), { ok: true, next: true });
   if (!ownerWaiting) {

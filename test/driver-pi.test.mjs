@@ -648,7 +648,7 @@ test('pi: the inbox can return while Pi has not answered a steer', { timeout: 3_
   await log.until(e => e.type === 'item.start' && e.id === 't1');
   void driver.steer('helper message', [], { inputId: 'waiting' }).catch(() => {});
   assert.deepEqual(driver.pendingSteerInputs, ['waiting']);
-  await assert.rejects(driver.takeSteeredForInbox('waiting', () => false), /Pi still holds this message/);
+  await assert.rejects(driver.withdrawQueuedSteers('waiting', () => false), /Pi still holds this message/);
   assert.deepEqual(driver.pendingSteerInputs, ['waiting']);
 });
 

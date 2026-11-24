@@ -834,28 +834,15 @@ export class SessionDelivery {
     this.#core.rewinder.assertRewindUnlocked(id);
     const d = this.#core.drivers.get(id);
     const legacyWithoutWithdrawal = this.#sessions.machineInputDelivery?.enabled === false && !d?.dropsHandedOnInterrupt;
-    if (legacyWithoutWithdrawal || !d?.takeSteeredForInbox || !d.pendingSteerInputs.includes(turnId)) {
+    if (legacyWithoutWithdrawal || !d?.withdrawQueuedSteers || !d.pendingSteerInputs.includes(turnId)) {
       return this.dequeue(id, turnId, { agentRead: true }).found;
     }
     if (this.#core.deliveryState.isSending(id)) throw new Error('Helm is still giving Pi this message. Try reading the inbox again.');
     const s = this.#sessions.get(id);
     this.#core.deliveryState.setSending(id);
     const read = (async () => {
-      const ticket = inputId => this.#core.deliveryState.steeredTicket(id, inputId);
-      const cleared = await d.takeSteeredForInbox(turnId, inputId => !!ticket(inputId));
-      const back = [];
-      for (const inputId of cleared) {
-        const item = ticket(inputId)?.item;
-        this.#core.deliveryState.removeSteered(id, inputId);
-        this.releaseUnconfirmed(s, inputId);
-        if (inputId === turnId) this.#finishDequeued(s, turnId, true);
-        else if (item) {
-          this.#markDelivery(s, inputId, true);
-          item.nativeRejected = true;
-          back.push(item);
-        }
-      }
-      if (back.length) this.#core.deliveryState.restoreQueue(id, [...back, ...(this.#core.deliveryState.queue(id) ?? [])]);
+      const cleared = await d.withdrawQueuedSteers(turnId, inputId => !!this.#core.deliveryState.steeredTicket(id, inputId)?.item);
+      this.#restoreClearedSteers(s, cleared, turnId);
       return cleared.includes(turnId);
     })().finally(() => {
       this.#inboxReads.delete(id);
@@ -863,6 +850,22 @@ export class SessionDelivery {
     });
     this.#inboxReads.set(id, read);
     return read;
+  }
+
+  #restoreClearedSteers(s, cleared, readId) {
+    const back = [];
+    for (const id of cleared) {
+      const item = this.#core.deliveryState.removeSteered(s.id, id)?.item;
+      this.releaseUnconfirmed(s, id);
+      if (id === readId) this.#finishDequeued(s, id, true);
+      else if (item) {
+        this.#markDelivery(s, id, true);
+        this.confirmed(s, id);
+        item.nativeRejected = true;
+        back.push(item);
+      }
+    }
+    if (back.length) this.#core.deliveryState.restoreQueue(s.id, [...back, ...(this.#core.deliveryState.queue(s.id) ?? [])]);
   }
 
   /** A queued row no part of delivery holds any more, and no event has closed. */
@@ -1025,7 +1028,17 @@ export class SessionDelivery {
       // Keep the handed messages with the CLI until it confirms the stop.
       // A failed or timed-out stop does not prove that it dropped them.
       const result = await this.#interruptReply(s, d, { preserveNumberedSteers: !!keepPiSteers });
-      if (result?.keptSteers) return { ok: true, next: true };
+      if (result?.keptSteers) {
+        const next = d.pendingSteerInputs?.[0];
+        const canRestore = inputId => !!this.#core.deliveryState.steeredTicket(id, inputId)?.item;
+        // If no prompt will wake Pi, take its confirmed unread messages
+        // back so the first one can start a turn as soon as Pi is idle.
+        if (!sending && d.status === 'idle' && !this.#core.deliveryState.queue(id)?.length && next && canRestore(next)) {
+          const cleared = await d.withdrawQueuedSteers(next, canRestore).catch(() => []);
+          this.#restoreClearedSteers(s, cleared);
+        }
+        return { ok: true, next: true };
+      }
       const back = [];
       for (const entry of handed) {
         if (!canReturn(entry) || !this.#core.deliveryState.steeredTicket(id, entry.turnId)) continue;
