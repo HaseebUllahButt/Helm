@@ -7,6 +7,7 @@ import { missingFolderNote } from '@helm/protocol/reliable-input';
 export class MachineInputDelivery {
   constructor(sessions, options) {
     this.sessions = sessions;
+    sessions.machineInputDelivery = this;
     this.enabled = newMessageDelivery();
     this.legacy = new LegacyInputDelivery(sessions, options);
     this.numbered = new InputDelivery(sessions, { ...options, legacy: this.legacy });

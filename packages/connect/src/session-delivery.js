@@ -690,8 +690,11 @@ export class SessionDelivery {
     const events = this.#sessions.events.tail(s.id, 0);
     const ticket = events.find(e => e.type === 'turn.start' && e.turnId === turnId && e.messageId);
     const receipt = this.#sessions.inputDelivery?.accept(s.id, turnId, providerTurnId, options);
-    if (ticket && receipt) {
-      const event = this.#sessions.events.append(s.id, { type: 'turn.receipt', turnId, messageId: ticket.messageId });
+    const legacy = ticket && this.#sessions.machineInputDelivery?.enabled === false
+      && !this.#sessions.inputDelivery?.state(s.id, turnId)
+      && !events.some(e => e.type === 'turn.accept' && e.turnId === turnId);
+    if (ticket && (receipt || legacy)) {
+      const event = this.#sessions.events.append(s.id, { type: receipt ? 'turn.receipt' : 'turn.accept', turnId, messageId: ticket.messageId });
       s.lastSeq = event.seq;
       this.#sessions.emit('event', { id: s.id, event });
     }

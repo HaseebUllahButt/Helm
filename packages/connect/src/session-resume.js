@@ -42,6 +42,8 @@ export class SessionResume {
     this.#core = core;
   }
 
+  #legacyMode() { return this.#sessions.machineInputDelivery?.enabled === false; }
+
   /**
    * Find out which terminals outlived this daemon.
    *
@@ -84,7 +86,8 @@ export class SessionResume {
   }
 
   #settleGone(s, exit) {
-    if (this.unreachable(s)) {
+    const legacyMode = this.#legacyMode();
+    if (!legacyMode && this.unreachable(s)) {
       delete s.recovery;
       s.queuePaused = false;
     }
@@ -101,10 +104,16 @@ export class SessionResume {
       const state = this.#sessions.inputDelivery?.state(id, e.turnId);
       if (['queued', 'claimed', 'sent', 'uncertain'].includes(state)) continue;
       const attempt = delivered.get(e.turnId);
+      const legacy = !state && legacyMode;
       // An exit can arrive before resume has rebuilt the in-memory queue.
-      if ((e.queued === true || e.messageId) && (!attempt || attempt.requeued)) continue;
+      if ((e.queued === true || !legacy && e.messageId) && (!attempt || attempt.requeued)) continue;
       closed.add(e.turnId);
       const uncertain = attempt && !attempt.requeued;
+      if (legacy) {
+        this.#sessions.events.append(id, { type: 'turn.done', turnId: e.turnId, status: uncertain ? 'error' : 'interrupted',
+          error: exit.memory ? MEMORY_STOP : uncertain ? DELIVERY_UNKNOWN : 'agent exited' });
+        continue;
+      }
       const error = uncertain ? DELIVERY_UNKNOWN : exit.memory ? MEMORY_STOP : 'The agent stopped before the reply finished.';
       const event = this.#sessions.events.append(id, { type: 'turn.done', turnId: e.turnId, status: uncertain ? 'error' : 'interrupted', error,
         ...(uncertain ? { deliveryUncertain: true } : {}) });
@@ -120,7 +129,7 @@ export class SessionResume {
     for (const p of this.#sessions.events.pending(id)) {
       this.#sessions.events.append(id, { type: 'permission.resolved', requestId: p.requestId, decision: 'cancelled' });
     }
-    this.#core.delivery.processExited(s, 'The agent stopped before finishing.');
+    this.#core.delivery.processExited?.(s, 'The agent stopped before finishing.');
     this.#core.settled(id);
     if (s.recovery && s.status === 'idle') {
       this.#core.save();
@@ -156,9 +165,14 @@ export class SessionResume {
 
   /** Rebuild unsent tickets from the log and settle turns that cannot resume. */
   #restoreOpenTurns(s, tail, processAlive) {
+    const legacyMode = this.#legacyMode();
     // Rebuild delivery holds from the actual outstanding messages below.
     // An old hold can survive the receipt watchdog or outlive its agent.
-    if (s.recovery?.deliveryPending || s.recovery?.deliveryTurnId || !processAlive && s.recovery?.kind === 'restart') {
+    const numberedHold = !legacyMode || (s.recovery?.deliveryTurnId
+      ? this.#sessions.inputDelivery?.state(s.id, s.recovery.deliveryTurnId)
+      : s.recovery?.deliveryPending && tail.some(e => e.type === 'turn.start'
+        && ['sent', 'uncertain'].includes(this.#sessions.inputDelivery?.state(s.id, e.turnId))));
+    if (numberedHold && (s.recovery?.deliveryPending || s.recovery?.deliveryTurnId || !processAlive && s.recovery?.kind === 'restart')) {
       delete s.recovery;
       s.queuePaused = false;
     }
@@ -174,6 +188,9 @@ export class SessionResume {
     const delivered = new Map(tail.filter((e) => e.type === 'turn.deliver').map((e) => [e.turnId, e]));
     const echoes = tail.filter((e) => e.type === 'turn.start'
       && !e.wake && !e.tentative && !String(e.turnId).startsWith('local-') && e.queued !== true);
+    const legacyEchoes = legacyMode ? tail.filter((e) => e.type === 'turn.start'
+      && !e.wake && !String(e.turnId).startsWith('local-') && e.queued !== true
+      && (!e.tentative || closed.has(e.turnId))) : [];
     const open = tail.filter((e) => e.type === 'turn.start'
       && !closed.has(e.turnId) && !removed.has(e.turnId));
     // A hosted process may still be in its current real turn. Queued local
@@ -183,6 +200,7 @@ export class SessionResume {
     // The provider moved past any of its turns older than its newest one;
     // those finished with the run that followed, whatever became of it.
     const latest = echoes.findLast((e) => !e.local);
+    const legacyLatest = legacyEchoes.findLast((e) => !e.local);
     const revive = [], unconfirmed = [];
     // A delegated task finishes with its newest work, not with whichever
     // old card happens to be tidied first - and not at all while its live
@@ -197,21 +215,29 @@ export class SessionResume {
     };
 
     for (const e of open) {
+      const state = this.#sessions.inputDelivery?.state(s.id, e.turnId);
+      const legacy = legacyMode && !state && !this.#sessions.inputDelivery?.state(s.id, e.inputId);
       // A local status card is not work held by the surviving CLI. Older
       // logs can contain an unfinished card; settle it without manufacturing
       // either an active provider turn or a restart recovery warning.
-      if (e.local === true && !e.messageId) { settle(e.turnId, 'ok', null, { ends: false }); continue; }
+      if (e.local === true && (legacy || !e.messageId)) { settle(e.turnId, 'ok', null, { ends: false }); continue; }
       // A queued ticket under a caller-chosen id is still a ticket.
       const local = String(e.turnId).startsWith('local-') || e.queued === true;
       const attempt = delivered.get(e.turnId);
-      const state = this.#sessions.inputDelivery?.state(s.id, e.turnId);
       if (e.tentative && e.inputId && ['queued', 'claimed'].includes(this.#sessions.inputDelivery?.state(s.id, e.inputId))) {
         settle(e.turnId, 'interrupted', null, { ends: false });
         continue;
       }
-      const echoed = local && echoes.some(x => x.seq > e.seq && (x.inputId === e.turnId
+      const legacyEcho = local && legacy ? legacyEchoes.findIndex(x => x.seq > e.seq && (x.inputId != null
+        ? x.inputId === e.turnId
+        : attempt && !attempt.requeued ? !!attempt.clientId && (x.clientId ?? x.turnId) === attempt.clientId
+        : (x.text ?? '').trim() === (e.text ?? '').trim() || !!e.text?.trim() && (x.text ?? '').trim().startsWith(e.text.trim() + '\n')
+      )) : -1;
+      const echoed = legacy ? legacyEcho >= 0 : local && echoes.some(x => x.seq > e.seq && (x.inputId === e.turnId
         || !attempt?.requeued && attempt?.clientId && (x.clientId ?? x.turnId) === attempt.clientId));
-      const hasReceipt = state ? state === 'accepted' || state === 'done'
+      if (legacyEcho >= 0) legacyEchoes.splice(legacyEcho, 1);
+      const hasReceipt = legacy ? accepted.has(e.turnId) || attempt && !attempt.requeued && echoed
+        : state ? state === 'accepted' || state === 'done'
         : e.messageId ? receipts.has(e.turnId) : accepted.has(e.turnId) || echoed;
       if (local && hasReceipt) {
         settle(e.turnId, 'ok', null, { ends: false });
@@ -230,7 +256,8 @@ export class SessionResume {
             delete s.recovery;
             s.queuePaused = false;
           }
-        } else if (!state && !processAlive) {
+        } else if (legacy && !processAlive) settle(e.turnId, 'error', DELIVERY_UNKNOWN, { ends: false });
+        else if (!state && !processAlive) {
           settle(e.turnId, 'error', DELIVERY_UNKNOWN, { ends: false, deliveryUncertain: true });
           if (!s.delegation) {
             s.recovery = { kind: 'error', message: DELIVERY_UNKNOWN, at: Date.now(), deliveryUncertain: true };
@@ -239,7 +266,9 @@ export class SessionResume {
         } else unconfirmed.push({ turnId: e.turnId, clientId: attempt?.clientId });
         continue;
       }
-      if (local && (state === 'queued' || state === 'claimed' || !state && (e.queued === true || e.messageId && (!attempt || attempt.requeued))) && !echoed) {
+      const waiting = legacy ? e.queued === true
+        : state === 'queued' || state === 'claimed' || !state && (e.queued === true || e.messageId && (!attempt || attempt.requeued));
+      if (local && waiting && !echoed) {
         // A result ticket drops the results the parent read since.
         const kept = { text: e.text ?? '' };
         if (this.#core.delegation.discardConsumedResult(s, e.turnId, kept)) continue;
@@ -279,11 +308,16 @@ export class SessionResume {
         continue;
       }
       if (processAlive && active?.turnId === e.turnId) continue;
-      if (latest && latest.seq > e.seq) { settle(e.turnId, 'ok', null, { ends: false }); continue; }
+      const newer = legacy ? legacyLatest : latest;
+      if (newer && newer.seq > e.seq) { settle(e.turnId, 'ok', null, { ends: false }); continue; }
       // Helm never owned a native thread's process, so its restart did not
       // stop it; the daemon check settles those turns from Codex's record.
       // An echoed ticket is a leftover; the echo is the turn that counts.
       settle(e.turnId, echoed ? 'ok' : 'interrupted', echoed ? null : s.nativeSocket ? 'Codex is no longer running this turn.' : 'helm restarted', { ends: !echoed });
+      if (legacy) {
+        if (!echoed && !processAlive && !s.nativeSocket) s.recovery = { kind: 'restart', message: 'The agent stopped. Resume from the saved conversation.', at: Date.now() };
+        continue;
+      }
       const folderHold = s.recovery?.errorCode === 'chat_folder_missing'
         || /cannot find the chat folder|could not rebuild this chat.s worktree/i.test(s.recovery?.message ?? '');
       if (!echoed && !processAlive && !s.nativeSocket && !s.stoppedAt && !s.recovery?.deliveryUncertain
@@ -374,8 +408,9 @@ export class SessionResume {
       // be running, and say so - but only when there is work to hold.
       s.status = 'idle';
       if (busy) {
+        if (this.#legacyMode()) this.#core.delegation.processGone(s, { reason: `${RECONNECT_FAILED} ${err.message}` });
         s.queuePaused = true;
-        s.recovery = { kind: 'error', message: `${RECONNECT_FAILED} ${err.message}`, at: this.unreachable(s) ? s.recovery.at : Date.now() };
+        s.recovery = { kind: 'error', message: `${RECONNECT_FAILED} ${err.message}`, at: !this.#legacyMode() && this.unreachable(s) ? s.recovery.at : Date.now() };
       } else if (this.unreachable(s)) {
         // A mark left by an earlier restart, on a thread with nothing to hold.
         delete s.recovery; s.queuePaused = false;
