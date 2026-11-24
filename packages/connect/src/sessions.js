@@ -1410,7 +1410,7 @@ export class Sessions extends EventEmitter {
     return profile;
   }
 
-  async prepareLaunch(profileId, model, { pinned = false, allowUncheckedFallback = false } = {}) {
+  async prepareLaunch(profileId, model, { pinned = false } = {}) {
     const wanted = await this.#profileFor(profileId);
     if (!wanted || wanted.disabled) throw new Error(`unknown profile: ${profileId}`);
     const windows = profile => this.limits.windows(profile);
@@ -1423,7 +1423,6 @@ export class Sessions extends EventEmitter {
     };
     const auth = await checkAuth([wanted], { retrySignedOut: true });
     const signedOut = auth.get(wanted.id) === 'unauthenticated';
-    const unchecked = ['checking', 'unknown'].includes(auth.get(wanted.id));
     const limited = isOut(windows(wanted));
     let profile = wanted, notice;
     const candidatesForTool = async () => {
@@ -1432,7 +1431,7 @@ export class Sessions extends EventEmitter {
       return (await getProfiles()).filter(p => p.engine === wanted.engine && p.id !== wanted.id && !p.disabled && !hidden.has(accountKey(p)));
     };
     // A slow check does not override the owner's selected account.
-    if (signedOut || limited || (allowUncheckedFallback && !pinned && unchecked)) {
+    if (signedOut || limited) {
       const candidates = await candidatesForTool();
       const statuses = new Map(await Promise.all(candidates.map(async p => [p.id, (await checkAuth([p])).get(p.id)])));
       statuses.set(wanted.id, auth.get(wanted.id));

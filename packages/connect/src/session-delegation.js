@@ -232,7 +232,7 @@ export class SessionDelegation {
       ancestor = this.#core.index.get(ancestor.delegation.parentId);
     }
     const profiles = await getProfiles();
-    const prepared = await this.#sessions.prepareLaunch(profileId, model, { pinned: !!keyPermit, allowUncheckedFallback: true });
+    const prepared = await this.#sessions.prepareLaunch(profileId, model, { pinned: !!keyPermit });
     const { profile } = prepared;
     profileId = profile.id;
     if (!profile || !ENGINES[profile.engine]?.driver) throw new Error('choose a CLI account with a headless driver');

@@ -200,6 +200,28 @@ test('a current CLI can send twice to the old queue without a receipt check', { 
   assert.deepEqual(writes, ['First plain send', 'Second plain send']);
 });
 
+test('OFF starts a helper on the selected account when sign-in is slow', async t => {
+  const { Driver } = await connect('drivers/index');
+  const index = join(root, 'sessions.json');
+  rmSync(index, { force: true });
+  const profile = id => ({ id, engine: 'codex', cmd: 'fake-codex', source: 'custom', env: { CODEX_HOME: join(root, id) } });
+  writeFileSync(join(root, 'profiles.json'), JSON.stringify({ version: 1, profiles: [profile('chosen'), profile('backup')] }));
+  class Agent extends Driver {
+    async start() { this.engineSessionId ||= this.procId; }
+    async send() {}
+    async kill() {}
+  }
+  const runtime = Object.assign(new EventEmitter(), { watch() {}, listLive: async () => new Map() });
+  const sessions = new Sessions(runtime, { events: new EventLog(join(root, 'launch-events')), nativeDiscovery: false,
+    makeDriver: (_engine, opts) => new Agent(opts), launchAuthWaitMs: 10,
+    launchAuth: async ([p]) => p.id === 'chosen' ? new Promise(() => {}) : new Map([[p.id, 'authenticated']]) });
+  t.after(async () => { await sessions.stop(); rmSync(index, { force: true }); });
+  const parent = await sessions.start({ cwd: root, profileId: 'backup' });
+  const { session } = await sessions.delegate({ id: parent.id, profileId: 'chosen', task: 'Check the change' });
+  assert.equal(session.profileId, 'chosen');
+  assert.ok(!session.launchNotice);
+});
+
 const drivers = [
   ['agy', 'AgyDriver', 'agy'], ['claude', 'ClaudeDriver', 'claude'], ['codex', 'CodexDriver', 'codex'],
   ['devin', 'DevinDriver', 'devin'], ['opencode', 'OpencodeDriver', 'opencode'], ['opencode', 'Opencode2Driver', 'opencode'],
