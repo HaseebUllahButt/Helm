@@ -431,7 +431,7 @@ for (const [name, cls, fixture] of [...drivers, ['webchat', 'WebchatDriver', nul
   });
 }
 
-test('OFF Stop keeps the waiting helper and owner messages in the real queue', async t => {
+for (const ownerWaiting of [true, false]) test(`OFF Stop keeps the waiting helper when ${ownerWaiting ? 'the owner also waits' : 'only the helper waits'}`, async t => {
   const { Driver } = await connect('drivers/index');
   const index = join(root, 'sessions.json');
   rmSync(index, { force: true });
@@ -466,7 +466,7 @@ test('OFF Stop keeps the waiting helper and owner messages in the real queue', a
   }
   const sessions = new Sessions(runtime, { events: new EventLog(join(root, 'stop-events')), nativeDiscovery: false,
     makeDriver: (_engine, opts) => (driver = new StoppingAgent(opts)) });
-  const options = { dir: join(root, 'stop-sends') };
+  const options = { dir: join(root, `stop-sends-${ownerWaiting}`) };
   const delivery = MachineInputDelivery ? new MachineInputDelivery(sessions, options) : new InputDelivery(sessions, options);
   t.after(async () => { delivery.stop(); await sessions.stop(); rmSync(index, { force: true }); });
   const chat = await sessions.start({ cwd: root, profileId: 'pi' });
@@ -476,9 +476,11 @@ test('OFF Stop keeps the waiting helper and owner messages in the real queue', a
     await delivery.deliver({ id: chat.id, data, source: 'agent', messageId: String(n + 1).repeat(32) });
     await until(() => driver.steered.length === n + 1);
   }
-  await delivery.deliver({ id: chat.id, data: 'Next owner message', delivery: 'queue', messageId: '3'.repeat(32) });
+  const next = { id: chat.id, data: 'Next owner message', delivery: 'queue', messageId: '3'.repeat(32) };
+  if (ownerWaiting) await delivery.deliver(next);
   assert.equal((await sessions.interrupt(chat.id)).next, true);
   await until(() => driver.messages.length === 2);
+  if (!ownerWaiting) await delivery.deliver(next);
   driver.finish();
   await until(() => driver.messages.length === 3);
   assert.deepEqual(driver.messages, ['Current turn', 'Unread helper message', 'Next owner message']);

@@ -968,17 +968,20 @@ export class SessionDelivery {
     const sending = this.#core.deliveryState.isSending(id);
     // Stop takes priority over an explicit Send now that reserved a ticket.
     if (this.#core.deliveryState.delivering(id)) return null;
-    if (sending && !handed.some(entry => ['sent', 'uncertain'].includes(this.#sessions.inputDelivery?.state(id, entry.turnId)))) return null;
+    const state = inputId => this.#sessions.inputDelivery?.state(id, inputId);
+    const awaitingReceipt = inputId => ['sent', 'uncertain'].includes(state(inputId));
+    const keepPiSteers = s.engine === 'pi' && d.pendingSteerInputs?.some(awaitingReceipt);
+    if (sending && !keepPiSteers && !handed.some(entry => awaitingReceipt(entry.turnId))) return null;
     // Only old tickets can go back into the queue. Preserve the owner's next
     // request even while a numbered steer awaits its receipt.
-    const canReturn = entry => !sending && d.dropsHandedOnInterrupt && !this.#sessions.inputDelivery?.state(id, entry.turnId);
-    if (!this.#core.deliveryState.queue(id)?.length && !handed.some(canReturn)) return null;
+    const canReturn = entry => !sending && d.dropsHandedOnInterrupt && !state(entry.turnId);
+    if (!keepPiSteers && !this.#core.deliveryState.queue(id)?.length && !handed.some(canReturn)) return null;
     // Held so no handover or pump can take the line while the reply stops.
     if (!sending) this.#core.deliveryState.setSending(id);
     try {
       // Keep the handed messages with the CLI until it confirms the stop.
       // A failed or timed-out stop does not prove that it dropped them.
-      const result = await this.#interruptReply(s, d, { preserveNumberedSteers: true });
+      const result = await this.#interruptReply(s, d, { preserveNumberedSteers: !!keepPiSteers });
       if (result?.keptSteers) return { ok: true, next: true };
       const back = [];
       for (const entry of handed) {

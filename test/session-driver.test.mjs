@@ -1885,7 +1885,7 @@ test('Stop keeps the waiting owner message while a numbered helper send has no r
   assert.equal(input.status(helper.messageId).delivery.accepted, false);
 });
 
-test('Pi keeps an unread numbered helper message when Stop lets the next owner turn run', async t => {
+for (const ownerWaiting of [true, false]) test(`Pi Stop keeps an unread numbered helper message when ${ownerWaiting ? 'the owner also waits' : 'only the helper waits'}`, async t => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { PiDriver } = await import('../packages/connect/src/drivers/pi.js');
   const { MachineInputDelivery } = await import('../packages/connect/src/machine-input-delivery.js');
@@ -1936,7 +1936,7 @@ test('Pi keeps an unread numbered helper message when Stop lets the next owner t
     }),
   });
   const sessions = new Sessions(new StubRuntime(), { procHost, makeDriver: (_engine, opts) => new PiDriver(opts) });
-  const router = new MachineInputDelivery(sessions, { dir: join(project, 'preserved-pi-sends') });
+  const router = new MachineInputDelivery(sessions, { dir: join(project, `preserved-pi-sends-${ownerWaiting}`) });
   router.enabled = true;
   t.after(async () => { router.stop(); await sessions.stop(); });
   const chat = await sessions.start({ cwd: project, profileId: profile.id });
@@ -1945,9 +1945,14 @@ test('Pi keeps an unread numbered helper message when Stop lets the next owner t
   await sessions.input(chat.id, 'Current reply');
   await router.deliver({ id: chat.id, data: help, messageId: helperId, source: 'agent' });
   await until(() => queued.length === 1, 'the unread helper message');
-  await router.deliver({ id: chat.id, data: 'Next owner message', messageId: 'c'.repeat(32), delivery: 'queue' });
+  const next = { id: chat.id, data: 'Next owner message', messageId: 'c'.repeat(32), delivery: 'queue' };
+  if (ownerWaiting) await router.deliver(next);
   assert.equal(router.numbered.status(helperId).delivery.accepted, false);
   assert.deepEqual(await sessions.interrupt(chat.id), { ok: true, next: true });
+  if (!ownerWaiting) {
+    assert.equal(router.numbered.status(helperId).delivery.state, 'sent');
+    await router.deliver(next);
+  }
   await until(() => read.at(-1) === 'Next owner message', 'the next owner turn');
   assert.deepEqual(writes, ['Current reply', help, 'Next owner message']);
   assert.deepEqual(read, ['Current reply', help, 'Next owner message']);

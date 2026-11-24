@@ -366,10 +366,12 @@ class PiRpcDriver extends Driver {
     const closed = new Set(events.filter(e => ['turn.receipt', 'turn.done', 'turn.accept', 'turn.remove'].includes(e.type)).map(e => e.turnId));
     const writes = new Map(events.filter(e => e.type === 'turn.deliver').map(e => [e.turnId, e]));
     const prompts = new Map(events.filter(e => e.type === 'turn.start' && e.tentative && e.inputId).map(e => [e.inputId, e]));
+    const helpers = new Map(events.filter(e => e.type === 'turn.start' && e.source === 'agent').map(e => [e.turnId, e.messageId]));
     for (const [inputId, e] of writes) {
       if (e.requeued || !e.clientId || closed.has(inputId)) continue;
       const prompt = prompts.get(inputId);
-      this.#recoveredPrompts.set(`helm-input-${e.clientId}`, { inputId, turnId: prompt?.turnId, queued: prompt?.followUp !== false });
+      this.#recoveredPrompts.set(`helm-input-${e.clientId}`, { inputId, turnId: prompt?.turnId,
+        queued: prompt?.followUp !== false, agentMessageId: prompt ? undefined : helpers.get(inputId) });
     }
     this.#bindPipe(pipe);
     for (const e of this.pendingEvents?.() ?? []) {
@@ -551,11 +553,18 @@ class PiRpcDriver extends Driver {
 
   /** An echo identifies the next prompt in Pi's queue when no steer can share it. */
   #onUserMessage(message) {
+    const text = (typeof message?.content === 'string' ? message.content : contentText(message?.content)).trim();
+    const messageId = /^\[Helm agent message ([a-f0-9]{32})\]/m.exec(text)?.[1];
+    if (messageId) for (const [id, prompt] of this.#recoveredPrompts) {
+      if (prompt.agentMessageId !== messageId) continue;
+      this.#recoveredPrompts.delete(id);
+      this.push('input.consumed', { inputId: prompt.inputId });
+      void this.#pipe?.receipt?.(id, true);
+      return;
+    }
     // A single queued steer with its own successful response takes the
     // echo only when no ordinary prompt is waiting for an echo too.
     if (this.#steers.length) {
-      const text = (typeof message?.content === 'string' ? message.content : contentText(message?.content)).trim();
-      const messageId = /^\[Helm agent message ([a-f0-9]{32})\]/m.exec(text)?.[1];
       const entry = this.#steers.find(e => messageId && e.agentMessageId === messageId || e.legacyEcho && e.text.trim() === text);
       if (entry) { this.#steerRead(entry); return; }
       if (this.#steers.length === 1 && !this.#replyPrompts.size && this.#steers[0].taken) this.#steerRead(this.#steers[0]);
@@ -585,6 +594,10 @@ class PiRpcDriver extends Driver {
    * new cycle after the abort.
    */
   get dropsHandedOnInterrupt() { return this.#clearsQueue; }
+
+  get pendingSteerInputs() {
+    return [...this.#steers, ...this.#recoveredPrompts.values()].filter(entry => !entry.turnId).map(entry => entry.inputId);
+  }
 
   /**
    * Pi reads a steer only after the tool batch, so the owner's message stops
@@ -637,7 +650,7 @@ class PiRpcDriver extends Driver {
     this.#interrupting = true;
     // Pi keeps its queue across abort. Leave numbered steers there so the
     // next turn can read them without Helm writing the same message twice.
-    const keptSteers = preserveNumberedSteers && this.#steers.some(entry => !entry.legacyEcho);
+    const keptSteers = preserveNumberedSteers;
     if (!keptSteers && (this.#steers.length || this.#followUps.size) && this.#clearsQueue) await this.#dropSteers();
     if (!this.#pipe) return;
     this.#write({ type: 'abort' });
