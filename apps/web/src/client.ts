@@ -1726,12 +1726,7 @@ export class Client {
     const action = this.failedActions().find(item => item.actionId === actionId);
     if (!action || action.method !== 'session.deliver') throw new Error('Helm cannot find this message.');
     const status = await this.checkInput(action.env, action.params.id, actionId);
-    if (this.legacyStartFailure(status)) return this.retryLegacyStart(action.env, action.params, actionId, status.attemptId);
-    if (status.legacyDelivery && status.error) {
-      const result = await this.input(action.env, action.params);
-      this.dismissFailedAction(actionId);
-      return result;
-    }
+    if (await this.legacyStartFailure(action.env, action.params.id, status)) return this.retryLegacyStart(action.env, action.params, actionId, status.attemptId);
     const retry = this.canRetryInput(status, actionId);
     const missing = status.state === 'missing' && (status.chatScoped === true || status.legacyDelivery) && action.failure.safeToRetry !== false
       && !['sent', 'uncertain', 'accepted', 'done'].includes(action.delivery?.state);
@@ -1746,8 +1741,8 @@ export class Client {
 
   async retryHistoryInput(env: string, params: any, messageId: string) {
     const status = await this.checkInput(env, params.id, messageId);
-    if (this.legacyStartFailure(status)) return this.retryLegacyStart(env, params, messageId, status.attemptId);
-    if (status.legacyDelivery && !['checking', 'missing'].includes(status.state)) return this.input(env, params);
+    if (await this.legacyStartFailure(env, params.id, status)) return this.retryLegacyStart(env, params, messageId, status.attemptId);
+    if (status.legacyDelivery && status.state === 'done' && !status.error) return this.input(env, params);
     if (this.canRetryInput(status, messageId)) return this.input(env, { ...params, retry: true }, 120_000, messageId);
     throw new Error(this.retryInputProblem(status));
   }
@@ -1756,8 +1751,7 @@ export class Client {
       return this.retryFailedAction(messageId);
     }
     const status = await this.checkInput(env, params.id, messageId);
-    if (this.legacyStartFailure(status)) return this.retryLegacyStart(env, params, messageId, status.attemptId);
-    if (status.legacyDelivery && status.error) return this.input(env, params);
+    if (await this.legacyStartFailure(env, params.id, status)) return this.retryLegacyStart(env, params, messageId, status.attemptId);
     if (this.canRetryInput(status, messageId)) return this.input(env, { ...params, retry: true }, 120_000, messageId);
     if (status.state === 'missing' && (status.chatScoped === true || status.legacyDelivery)) return this.input(env, params, 120_000, messageId);
     throw new Error(this.retryInputProblem(status));
@@ -1773,11 +1767,29 @@ export class Client {
     return this.savedActions().find(action => action.method === 'session.deliver'
       && action.env === env && action.params.id === id && action.actionId === actionId);
   }
-  private legacyStartFailure(status: any) {
+  private async legacyStartFailure(env: string, id: string, status: any) {
     if (status.state !== 'done' || status.delivery || status.result?.delivery || !status.error) return false;
-    const reason = typeof status.error === 'string' ? status.error : status.error.message;
-    return status.error.code === 'start_failed'
-      || /^(?:(?:the )?(?:agent|driver) (?:failed to|did not) start\b|(?:agy|claude|codex|cursor|devin|grok|omp|opencode2?|pi|vibe|webchat) start failed:)/i.test(reason ?? '');
+    const written = new Set<string>(), failed = new Set<string>();
+    let before = 0;
+    for (;;) {
+      const page = await this.call<any>(env, 'session.events', { id, tail: 500, ...(before ? { before } : {}) });
+      const { firstSeq, logFirst } = page;
+      if (!Number.isSafeInteger(firstSeq) || firstSeq < 1 || before && firstSeq >= before) return false;
+      for (const event of (page.events ?? []).toReversed()) {
+        // A page can repeat an older turn header without its intervening rows.
+        if (event.seq < firstSeq || !event.turnId) continue;
+        if (event.type === 'turn.start') {
+          if (event.messageId === status.attemptId && event.turnId.startsWith('local-message-')) {
+            return failed.has(event.turnId) && !written.has(event.turnId);
+          }
+          if (event.inputId && !event.tentative) written.add(event.inputId);
+        }
+        if (event.type === 'turn.receipt' || event.type === 'turn.accept' || event.type === 'turn.deliver' && !event.requeued) written.add(event.turnId);
+        if (event.type === 'turn.done' && event.status === 'error' && !event.deliveryUncertain) failed.add(event.turnId);
+      }
+      if (firstSeq <= logFirst) return false;
+      before = firstSeq;
+    }
   }
   private async retryLegacyStart(env: string, params: any, actionId: string, failedAttempt: string) {
     // Main keeps failed receipts forever. Keep the draft number and use one

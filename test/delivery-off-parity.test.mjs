@@ -86,14 +86,22 @@ test('OFF restart keeps a finished Codex receipt and releases the next message',
 function machine(t, write = async () => {}) {
   const dir = mkdtempSync(join(root, 'machine-'));
   const turns = new Set(), writes = [];
+  const log = new EventLog(join(dir, 'events'));
   const rows = ['app', 'cli', 'helper'].map(id => ({ id, title: id, driver: 'devin', engine: 'devin' }));
   const sessions = {
     get: id => rows.find(row => row.id === id), list: async () => rows,
     turnState: (_id, turnId) => turns.has(turnId) ? 'open' : null,
     dequeue: (_id, turnId) => ({ found: turns.delete(turnId) }),
-    async input(id, text, { turnId }) {
+    prepareHistory: async () => {},
+    history: id => ({ events: log.tail(id, 0), firstSeq: 1, logFirst: 1 }),
+    async input(id, text, { turnId, messageId }) {
       turns.add(turnId);
-      await write(text);
+      log.append(id, { type: 'turn.start', turnId, messageId, text });
+      try { await write(text, () => log.append(id, { type: 'turn.start', turnId: 'provider-turn', inputId: turnId, text })); }
+      catch (error) {
+        log.append(id, { type: 'turn.done', turnId, status: 'error', error: error.message });
+        throw error;
+      }
       writes.push({ id, text });
       return { ok: true, queued: true };
     },
@@ -166,14 +174,14 @@ test('a restored draft retries a driver start failure saved by main', async t =>
   const gate = new Promise(resolve => { release = resolve; });
   let retryEntered = false;
   const { rpc, writes } = machine(t, async () => {
-    if (driverBroken) throw new Error('The driver failed to start.');
+    if (driverBroken) throw new Error('codex initialize failed: protocol mismatch');
     retryEntered = true;
     await gate;
   });
   t.after(release);
   const messageId = 'd'.repeat(32);
   const params = { id: 'app', data: 'The restored draft' };
-  await assert.rejects(rpc('phone', 'session.deliver', { ...params, messageId }), /driver failed to start/);
+  await assert.rejects(rpc('phone', 'session.deliver', { ...params, messageId }), /initialize failed/);
   driverBroken = false;
   const first = await browserClient(t, current, rpc, 'phone');
   const second = await browserClient(t, current, rpc, 'phone');
@@ -196,6 +204,23 @@ test('a restored draft retries a driver start failure saved by main', async t =>
   await result;
   assert.deepEqual(writes.map(({ text }) => text), [params.data]);
   assert.ok(clients.every(client => !client.pendingActions().length));
+});
+
+test('a draft retry stops when main recorded a provider turn before the failure', async t => {
+  const { rpc } = machine(t, async (_text, started) => {
+    started();
+    throw new Error('The driver failed to start.');
+  });
+  const messageId = 'c'.repeat(32);
+  const params = { id: 'app', data: 'Do not repeat this' };
+  await assert.rejects(rpc('phone', 'session.deliver', { ...params, messageId }), /driver failed to start/);
+  let sends = 0;
+  const client = await browserClient(t, current, (caller, method, payload) => {
+    if (method === 'session.deliver') sends++;
+    return rpc(caller, method, payload);
+  }, 'phone');
+  await assert.rejects(client.retryDraftInput('machine', params, messageId), /may have received/);
+  assert.equal(sends, 0);
 });
 
 test('current helper say and reply release main’s saved queue receipts', async t => {
