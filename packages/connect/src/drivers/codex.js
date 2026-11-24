@@ -1778,6 +1778,7 @@ export class CodexDriver extends Driver {
       if (index >= 0) this.#steers.splice(index, 1);
       throw Object.assign(new Error(res.error.message), { deliveryNotSent: !res.error.deliveryUncertain, deliveryUncertain: !!res.error.deliveryUncertain });
     }
+    entry.queuedByCodex = true;
     if (now && !beforeWrite) void this.#readSoon(entry.turnId);
   }
 
@@ -1834,6 +1835,7 @@ export class CodexDriver extends Driver {
     if (this.#moveStop) return 'no';
 
     const shown = this.#shownTurns.get(turnId) ?? turnId;
+    const server = this.#server;
     const stopped = new Promise((resolve) => this.#movedTurns.set(turnId, resolve));
     this.#movedAway.add(turnId);
     if (this.#movedAway.size > 200) this.#movedAway.delete(this.#movedAway.values().next().value);
@@ -1848,7 +1850,7 @@ export class CodexDriver extends Driver {
         return 'no';
       }
       let timer;
-      const ended = await Promise.race([stopped.then(() => true),
+      const ended = await Promise.race([stopped,
         new Promise((resolve) => { timer = setTimeout(resolve, 10_000, false); })]);
       clearTimeout(timer);
       if (!ended) {
@@ -1868,9 +1870,14 @@ export class CodexDriver extends Driver {
       }
       // What Codex read before it stopped is in the conversation already.
       const remaining = this.#steers.filter((entry) => entry.turnId === turnId);
-      const deferred = remaining.some(entry => entry.write);
-      const unread = deferred ? remaining.filter(entry => entry.write) : remaining;
-      if (deferred) for (const entry of remaining.filter(entry => !entry.write)) {
+      const deferred = remaining.filter(entry => entry.write);
+      // The live server sends prompt echoes before the interruption. A
+      // helper still in its queue is discarded when that turn is stopped.
+      // Keep those inputs with the new turn, under the owner's fresh number.
+      const helpers = ended.status === 'interrupted' && server === this.#server
+        ? remaining.filter(entry => !entry.now && entry.queuedByCodex) : [];
+      const unread = deferred.length ? [...deferred, ...helpers] : remaining;
+      for (const entry of remaining) if (!unread.includes(entry)) {
         this.push('input.unconfirmed', { inputId: entry.inputId });
       }
       const after = await this.#server.call('thread/backgroundTerminals/list', { threadId: this.threadId }, 10_000);
@@ -1916,7 +1923,7 @@ export class CodexDriver extends Driver {
       this.push('turn.recover', { turnId: shown, providerTurnId: next });
       for (const entry of unread) {
         entry.turnId = next;
-        if (entry.written) this.push('input.receipt', { inputId: entry.inputId, turnId: next, complete: true });
+        if (entry.written || helpers.includes(entry)) this.push('input.receipt', { inputId: entry.inputId, turnId: next, complete: true });
       }
       this.log(`codex: moved the turn on so the message is read now; ${still.size} command(s) still run`);
       if (this.#moveStop) void this.interrupt();
@@ -2209,7 +2216,7 @@ export class CodexDriver extends Driver {
         // Stopped by Helm to give a message: the chat's turn goes on, also
         // when this completion is heard again.
         if (t.id && this.#movedAway.has(t.id)) {
-          this.#movedTurns.get(t.id)?.();
+          this.#movedTurns.get(t.id)?.(t);
           this.#movedTurns.delete(t.id);
           return;
         }
