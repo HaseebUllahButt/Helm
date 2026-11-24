@@ -28,7 +28,13 @@ if (process.argv.includes('--version')) {
 const lines = readFileSync(process.env.FAKE_FIXTURE, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l));
 const stdinLog = process.env.FAKE_STDIN;
 const liveThreads = new Map();
+const pi = kind === 'pi' || kind === 'omp';
+let stateReplies = pi ? lines.filter(m => m.type === 'response' && m.command === 'get_state').length : 0;
+let piState = {}, held = false;
 const out = (m) => {
+  if (pi && m.command === 'get_state' && m.success) piState = { ...m.data };
+  if (pi && (m.type === 'agent_start' || m.command === 'prompt' && m.success)) piState.isStreaming = true;
+  if (pi && m.type === 'agent_settled') piState.isStreaming = false;
   if (kind === 'codex') {
     const id = m.params?.threadId ?? m.result?.thread?.id;
     if (id) {
@@ -56,6 +62,14 @@ process.stdin.on('data', (d) => {
     if (!line.trim()) continue;
     if (stdinLog) appendFileSync(stdinLog, line + '\n');
     const msg = JSON.parse(line);
+    if (pi && msg.type === 'get_state' && stateReplies-- <= 0) {
+      out({ id: msg.id, type: 'response', command: 'get_state', success: true, data: piState });
+      continue;
+    }
+    if (held && msg.id !== undefined && msg.method === 'session/set_config_option') {
+      out({ id: msg.id, result: {} });
+      continue;
+    }
     // Recovery reads live state without consuming the next recorded command
     // response or resuming the hosted writer.
     // Like the CLI, claude answers `initialize` (hook registration) at once,
@@ -97,10 +111,21 @@ function next(pred) {
   return new Promise((resolve) => waiters.push({ pred, resolve }));
 }
 
+function finishGate(m) {
+  if (!process.env.FAKE_RESTART_GATE || held) return null;
+  const last = m.type === 'result' || m.type === 'agent_end' || m.event === 'result'
+    || m.method === 'turn/completed' || m.method === 'thread/status/changed' && m.params?.status?.type === 'idle'
+    || m.result?.stopReason;
+  if (!last) return null;
+  held = true;
+  return next(req => req.helmTestRestart === true);
+}
+
 if (kind === 'claude') {
   const asked = new Set(lines.filter((m) => m.type === 'control_request').map((m) => m.request_id));
   await next((m) => m.type === 'user');
   for (const m of lines) {
+    const gate = finishGate(m); if (gate) await gate;
     if (m.type === 'control_request') {
       out(m);
       if (process.env.FAKE_DEBUG) process.stderr.write(`fake: waiting for response to ${m.request_id}\n`);
@@ -122,13 +147,14 @@ if (kind === 'claude') {
     await sleep(2);
   }
   // Like the CLI: stay alive until stdin closes.
-} else if (kind === 'pi' || kind === 'omp') {
+} else if (pi) {
   // Pi-family RPC: driver commands are `{id, type}` and answer as
   // `{type:"response", command:<that type>}`. A `{"type":"await","on":X}`
   // fixture record pauses the replay until the driver writes a matching
   // stdin frame (abort, extension_ui_response) - the same request/answer
   // pairing the ACP fixtures get from id+method.
   for (const m of lines) {
+    const gate = finishGate(m); if (gate) await gate;
     if (m.type === 'await') {
       await next((x) => x.type === m.on && (m.id === undefined || x.id === m.id));
       continue;
@@ -146,6 +172,7 @@ if (kind === 'claude') {
   // {"event":"user"} fixture record waits for the driver's stdin user
   // message; {"event":"await","on":"interrupt"} waits for that stdin frame.
   for (const m of lines) {
+    const gate = finishGate(m); if (gate) await gate;
     if (m.event === 'user') {
       await next((x) => x.event === 'user');
       continue;
@@ -164,6 +191,7 @@ if (kind === 'claude') {
   // request, prints the line verbatim, and leaves the request unanswered -
   // so a fixture can end right there and keep the sign-in open.
   for (const m of lines) {
+    const gate = finishGate(m); if (gate) await gate;
     if (m.print_on_request) {
       const req = await next((x) => x.id !== undefined && x.method === m.print_on_request);
       inbox.unshift(req);
@@ -185,6 +213,7 @@ if (kind === 'claude') {
   }
 } else {
   for (const m of lines) {
+    const gate = finishGate(m); if (gate) await gate;
     if (m.id !== undefined && m.method) {
       out(m);
       await next((x) => x.id === m.id && ('result' in x || 'error' in x));
