@@ -319,7 +319,7 @@ test('the sender retries the same immutable message across disconnects', async (
     calls.push({ method, request: structuredClone(request) });
     if (calls.length === 1) { params.data = 'edited'; params.attachments[0].data = 'different'; throw new Error('disconnected'); }
     if (method === 'session.action-status') return { state: 'missing' };
-    return { ok: true };
+    return { ok: true, delivery: { messageId: request.messageId, state: 'sent', accepted: false } };
   }, params, { messageId: 'b'.repeat(32), sleep: async () => {} });
   assert.deepEqual(result, { ok: true, queued: true,
     delivery: { messageId: 'b'.repeat(32), state: 'sent', accepted: false } });
@@ -351,7 +351,7 @@ test('a local command completes without an agent receipt', async t => {
   assert.equal(delivery.accepted, false);
 });
 
-test('a CLI uses the same send number when an older machine returns success without a receipt', async () => {
+test('a CLI treats main’s success as a saved queue receipt', async () => {
   const messageId = '9'.repeat(32), calls = [];
   const result = await reliableInput(async (method, params) => {
     calls.push({ method, params });
@@ -359,7 +359,7 @@ test('a CLI uses the same send number when an older machine returns success with
   }, { id: request.id, data: request.data }, { messageId });
   assert.equal(calls[0].params.messageId, messageId);
   assert.deepEqual(calls.map(call => call.method), ['session.deliver']);
-  assert.deepEqual(result.delivery, { messageId, state: 'sent', accepted: false });
+  assert.deepEqual(result, { ok: true, legacyDelivery: true });
 });
 
 test('a daemon with no claim method never receives an unnumbered terminal write', async () => {
