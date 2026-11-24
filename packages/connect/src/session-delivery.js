@@ -966,6 +966,9 @@ export class SessionDelivery {
     if (!['working', 'blocked'].includes(s.status)) return null;
     const handed = this.#core.deliveryState.steered(id) ?? [];
     const sending = this.#core.deliveryState.isSending(id);
+    // Stop takes priority over an explicit Send now that reserved a ticket.
+    if (this.#core.deliveryState.delivering(id)) return null;
+    if (sending && !handed.some(entry => ['sent', 'uncertain'].includes(this.#sessions.inputDelivery?.state(id, entry.turnId)))) return null;
     // Only old tickets can go back into the queue. Preserve the owner's next
     // request even while a numbered steer awaits its receipt.
     const canReturn = entry => !sending && d.dropsHandedOnInterrupt && !this.#sessions.inputDelivery?.state(id, entry.turnId);
