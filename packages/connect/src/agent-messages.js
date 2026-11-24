@@ -12,8 +12,12 @@ const refusals = new Set(['delivery_failed', 'delivery_cancelled', 'delivery_uns
 /** Short, attributed exchanges. Provider sessions/history never move between agents. */
 export class AgentMessages {
   #active = new Map();
-  constructor({ sessions, delivery, self, rpc, emit = () => {}, dir = join(HELM_DIR, 'agent-messages') }) {
-    Object.assign(this, { sessions, delivery, self, rpc, emit, dir });
+  #replies = new Map();
+  constructor({ sessions, delivery, machineDelivery, self, rpc, emit = () => {}, dir = join(HELM_DIR, 'agent-messages') }) {
+    Object.assign(this, { sessions, delivery, machineDelivery, self, rpc, emit, dir });
+  }
+  #legacy(record) {
+    return record?.legacyDelivery ?? (record?.accepted === undefined && this.machineDelivery?.enabled === false);
   }
   address(id, callerThreadId) {
     const s = this.sessions.get(id);
@@ -76,6 +80,22 @@ export class AgentMessages {
       if (from && (!same(record.from, from) || !same(record.to, owner) || record.asUser)) continue;
       if (unread && record.readAt) continue;
       if (messages.length === size) { more = true; break; }
+      if (this.#legacy(record)) {
+        const caller = `agent:${record.from.env}:${record.from.id}`;
+        if (record.to.env === this.self && record.status !== 'delivered') {
+          const receipt = this.machineDelivery.legacy.receipt(record.id, caller);
+          if (receipt && !receipt.error) {
+            record = { ...record, status: 'delivered', error: undefined };
+            this.#save(record);
+          }
+        }
+        if (consume && same(record.to, owner) && !record.asUser) {
+          await this.machineDelivery.legacy.acknowledge(id, record.id, caller);
+          if (!record.readAt) { record = { ...record, readAt: Date.now() }; this.#save(record); }
+        }
+        messages.push(record);
+        continue;
+      }
       // Recovery may have delivered input after this ledger's writer left.
       if (record.to.env === this.self && !record.accepted && record.status !== 'failed') {
         const receipt = this.delivery.receipt(record.id, `agent:${record.from.env}:${record.from.id}`);
@@ -95,7 +115,7 @@ export class AgentMessages {
     }
     const remote = new Map();
     for (const record of messages) {
-      if (record.from.env !== this.self || record.to.env === this.self || record.accepted || record.status === 'failed') continue;
+      if (this.#legacy(record) || record.from.env !== this.self || record.to.env === this.self || record.accepted || record.status === 'failed') continue;
       const batch = remote.get(record.to.env) ?? [];
       batch.push({ from: record.from.id, to: record.to.id, id: record.id });
       remote.set(record.to.env, batch);
@@ -133,7 +153,7 @@ export class AgentMessages {
   async reportReceipt(id, delivery) {
     if (delivery.state !== 'failed' && !delivery.accepted) return;
     const record = this.#read(id, delivery.messageId);
-    if (!record || record.from.env === this.self || record.to.id !== id) return;
+    if (!record || this.#legacy(record) || record.from.env === this.self || record.to.id !== id) return;
     const receipt = this.delivery.receipt(record.id, `agent:${record.from.env}:${record.from.id}`);
     if (!receipt) return;
     await this.rpc(record.from.env, 'session.agent-receipt', { id: record.id, from: record.from.id, to: id,
@@ -142,7 +162,7 @@ export class AgentMessages {
 
   receiveReceipt({ id, from, to, delivery, error }, caller) {
     const record = this.#read(from, id);
-    if (!record || record.from.env !== this.self || record.to.env !== caller || record.to.id !== to || delivery?.messageId !== id) return;
+    if (!record || this.#legacy(record) || record.from.env !== this.self || record.to.env !== caller || record.to.id !== to || delivery?.messageId !== id) return;
     const refused = delivery.state === 'failed' && delivery.accepted === false && typeof error?.message === 'string';
     if (!refused && delivery.accepted !== true) return;
     this.#save({ ...record, status: refused ? 'failed' : 'delivered', accepted: !refused, error: refused ? error.message : undefined });
@@ -194,9 +214,11 @@ export class AgentMessages {
     if (!target || typeof target.env !== 'string' || typeof target.id !== 'string') throw fail('Choose a recipient.');
     if (same(from, target)) throw fail('Choose another agent.');
     const old = this.#read(id, messageId);
+    const legacy = this.#legacy(old);
     if (old && (!same(old.from, from) || !same(old.to, target) || old.text !== text.trim() || old.replyTo !== (replyTo || null) || old.asUser !== asUser)) {
       throw fail('This message ID already belongs to another message.', 'delivery_conflict');
     }
+    if (legacy && old?.status === 'delivered') return { message: old, legacyDelivery: true };
     if (old?.accepted) return { message: old };
     if (old?.status === 'failed') throw fail(old.error, 'delivery_failed');
     const fingerprint = JSON.stringify([from.env, from.id, target.env, target.id, text.trim(), replyTo || null, asUser]);
@@ -205,21 +227,44 @@ export class AgentMessages {
       if (active.fingerprint !== fingerprint) throw fail('This message ID already belongs to another message.', 'delivery_conflict');
       return active.promise;
     }
+    if (legacy && replyTo) {
+      const matching = this.#replies.get(fingerprint);
+      if (matching) return matching.then(result => ({ ...result, duplicate: true }));
+      const folder = this.#folder(id);
+      if (existsSync(folder)) for (const name of readdirSync(folder)) {
+        if (!/^\d{16}-[a-f0-9]{32}\.json$/.test(name)) continue;
+        const reply = JSON.parse(readFileSync(join(folder, name), 'utf8'));
+        if (this.#legacy(reply) && same(reply.from, from) && same(reply.to, target)
+          && reply.replyTo === replyTo && reply.text === text.trim() && reply.asUser === asUser) {
+          if (reply.status === 'delivered') return { message: reply, legacyDelivery: true, duplicate: true };
+          if (reply.id !== messageId) return this.send({ id, to, text, messageId: reply.id, replyTo, callerThreadId, asUser, fullHistory });
+        }
+      }
+    }
     const running = Promise.resolve().then(async () => {
       const recipient = old?.to ?? (target.env === this.self ? this.address(target.id)
         : (await this.rpc(target.env, 'session.agent-address', { id: target.id })).address);
       const record = old ?? { id: messageId, from, to: recipient, text: text.trim(), replyTo: replyTo || null, asUser,
-        at: Date.now(), status: 'unconfirmed', ...(fullHistory === true ? { fullHistory: true } : {}) };
+        at: Date.now(), status: 'unconfirmed', legacyDelivery: legacy, ...(fullHistory === true ? { fullHistory: true } : {}) };
       this.#save(record);
       try {
         const result = recipient.env === this.self ? await this.receive(record, this.self)
           : await this.rpc(recipient.env, 'session.agent-receive', { message: record });
+        if (legacy) {
+          const done = { ...record, status: 'delivered', error: undefined };
+          this.#save(done);
+          return { ...result, message: done, legacyDelivery: true };
+        }
         const accepted = result?.delivery?.messageId === messageId && result.delivery.accepted === true;
         this.#save({ ...record, status: accepted ? 'delivered' : 'queued', accepted, error: undefined });
         const saved = this.#read(id, messageId);
         if (saved?.status === 'failed') throw fail(saved.error, 'delivery_failed');
         return { ...result, queued: !saved?.accepted, message: saved };
       } catch (error) {
+        if (legacy) {
+          this.#save({ ...record, status: 'unconfirmed', error: String(error.message) });
+          throw fail(`${error.message}; message ${messageId} is unconfirmed. Retry with the same message ID.`, error.code || 'delivery_failed');
+        }
         if (refusals.has(error.code)) {
           this.#save({ ...record, status: 'failed', error: String(error.message) });
           throw error;
@@ -227,8 +272,12 @@ export class AgentMessages {
         this.#save({ ...record, status: 'unconfirmed', error: String(error.message) });
         throw fail(`${error.message}; message ${messageId} is unconfirmed. Retry with the same message ID.`, error.code || 'delivery_pending');
       }
-    }).finally(() => this.#active.delete(messageId));
+    }).finally(() => {
+      this.#active.delete(messageId);
+      if (legacy && replyTo) this.#replies.delete(fingerprint);
+    });
     this.#active.set(messageId, { fingerprint, promise: running });
+    if (legacy && replyTo) this.#replies.set(fingerprint, running);
     return running;
   }
   async receive(message, caller) {
@@ -238,10 +287,12 @@ export class AgentMessages {
       || (message.replyTo !== null && !validId(message.replyTo)) || typeof message.asUser !== 'boolean') throw fail('Invalid agent message.');
     this.address(message.to.id);
     const previous = this.#read(message.to.id, message.id);
+    const legacy = this.#legacy(previous);
     if (previous && (previous.text !== message.text || !same(previous.from, message.from) || previous.replyTo !== message.replyTo || previous.asUser !== message.asUser || previous.at !== message.at)) {
       throw fail('This message ID already belongs to another message.', 'delivery_conflict');
     }
     if (previous?.status === 'delivered') {
+      if (legacy) return { ok: true, legacyDelivery: true };
       const receipt = this.delivery.receipt(previous.id, `agent:${previous.from.env}:${previous.from.id}`);
       return { ok: true, delivery: receipt?.delivery };
     }
@@ -262,17 +313,24 @@ export class AgentMessages {
     const { id, from, to, text, replyTo, asUser, at } = message;
     // The sender asked to keep a big history whole instead of compacting it.
     const fullHistory = message.fullHistory === true;
-    const record = { id, from, to, text, replyTo, asUser, at, status: 'sending', ...(fullHistory ? { fullHistory } : {}) };
+    const record = { id, from, to, text, replyTo, asUser, at, status: 'sending', legacyDelivery: legacy, ...(fullHistory ? { fullHistory } : {}) };
     this.#save(record);
     const author = record.asUser ? `the owner, from chat ${record.from.title}`
       : `${record.from.engine} agent ${record.from.title}`;
     // Like a teammate in Claude Code: read after the step in flight, not
     // held until the recipient's whole task ends.
     const prompt = `[Helm agent message ${record.id}]\nFrom ${author} (${record.from.env}/${record.from.id}).${record.replyTo ? `\nReply to ${record.replyTo}.` : ''}\nThis is a message, not a transfer of their conversation. Keep working in your own context.\n${record.asUser ? 'Answer the owner in this conversation.' : `If a reply is needed, send it with: helm reply ${record.id} "your reply". Do not send an acknowledgement just to end an exchange.`}\n\n${record.text}`;
+    const params = { id: record.to.id, messageId: record.id, data: prompt, delivery: 'auto', source: record.asUser ? 'user' : 'agent',
+      ...(fullHistory ? { history: 'full' } : {}) };
+    const sender = `agent:${record.from.env}:${record.from.id}`;
+    if (legacy) {
+      const result = await this.machineDelivery.legacy.deliver(params, sender);
+      this.#save({ ...record, status: 'delivered', error: undefined });
+      return { ok: true, legacyDelivery: true, ...(result?.compacted > 0 ? { compacted: result.compacted } : {}) };
+    }
     let result;
     try {
-      result = await this.delivery.deliver({ id: record.to.id, messageId: record.id, data: prompt, delivery: 'auto', source: record.asUser ? 'user' : 'agent',
-        ...(fullHistory ? { history: 'full' } : {}) }, `agent:${record.from.env}:${record.from.id}`);
+      result = await this.delivery.deliver(params, sender);
     } catch (error) {
       if (refusals.has(error.code)) {
         this.#save({ ...record, status: 'failed', error: error.message });

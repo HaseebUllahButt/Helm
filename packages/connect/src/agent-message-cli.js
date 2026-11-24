@@ -48,6 +48,11 @@ export async function runMessageCommand(command, args, { rpc, self, findSession,
     : '';
   const accepted = result.message.id === messageId && (result.message.accepted === true
     || result.delivery?.messageId === messageId && result.delivery.accepted === true);
+  if (result.legacyDelivery) {
+    pending.clear(messageId);
+    const status = result.duplicate ? 'already delivered' : 'delivered';
+    return write(options.json ? JSON.stringify(result) : `Message ${result.message.id} ${status} to ${result.message.to.title}. The agent reads it after its current step.${compacted}`);
+  }
   if (result.message.id === messageId && (accepted || result.queued)) pending.clear(messageId);
   const status = accepted ? `delivered to ${result.message.to.title}`
     : result.queued ? `is waiting for the agent in ${result.message.to.title}` : 'has no receipt from the agent';

@@ -10,6 +10,7 @@ Object.assign(process.env, { HELM_DIR: root, HELM_DB: join(root,'db'), HELM_SSH_
 test.after(() => rmSync(root,{recursive:true,force:true}));
 const { AgentMessages } = await import('../packages/connect/src/agent-messages.js');
 const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
+const { MachineInputDelivery } = await import('../packages/connect/src/machine-input-delivery.js');
 const { runMessageCommand } = await import('../packages/connect/src/agent-message-cli.js');
 const mid = n => n.toString(16).padStart(32,'0');
 function setup(t) {
@@ -100,6 +101,26 @@ test('concurrent and restarted retries deliver once and reject a changed message
   await f.make().send(request);
   assert.equal(f.sent.length,1);
   await assert.rejects(f.service.send({...request,text:'Changed'}),{code:'delivery_conflict'});
+});
+
+test('with the setting off main counts a repeated helper reply once, even after restart', async t => {
+  const f = setup(t);
+  const machineDelivery = new MachineInputDelivery(f.sessions, { dir: join(f.dir, 'off') });
+  t.after(() => machineDelivery.stop());
+  assert.equal(machineDelivery.enabled, false);
+  const make = () => new AgentMessages({ sessions: f.sessions, delivery: machineDelivery.numbered,
+    machineDelivery, self: 'local', dir: join(f.dir, 'off-messages') });
+  const service = make();
+  await service.send({ id: 'one', to: { env: 'local', id: 'two' }, text: 'Question', messageId: mid(10) });
+  const reply = { id: 'two', replyTo: mid(10), text: 'Same answer', messageId: mid(11) };
+  const [first, second] = await Promise.all([service.send(reply), service.send({ ...reply, messageId: mid(12) })]);
+  const third = await make().send({ ...reply, messageId: mid(13) });
+  assert.equal(first.message.status, 'delivered');
+  for (const repeated of [second, third]) {
+    assert.equal(repeated.message.id, first.message.id);
+    assert.equal(repeated.duplicate, true);
+  }
+  assert.equal(f.sent.filter(item => item.text.endsWith('Same answer')).length, 1);
 });
 test('rejects wrong reply author, wrong native caller, terminals, stopped recipients and self-messages',async t=>{
   const f=setup(t);

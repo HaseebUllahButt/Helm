@@ -22,7 +22,7 @@ await sessions.resume();
 const daemon = new Daemon({ port: net.port, advertiseLan: false });
 daemon.sessions = sessions;
 daemon.inputDelivery = inputDelivery;
-daemon.agentMessages = new AgentMessages({ sessions, delivery: inputDelivery.numbered, self: net.self });
+daemon.agentMessages = new AgentMessages({ sessions, delivery: inputDelivery.numbered, machineDelivery: inputDelivery, self: net.self });
 daemon.inputDelivery.resume();
 daemon.describe = async () => ({ name: 'restart-test' });
 let drop = false;

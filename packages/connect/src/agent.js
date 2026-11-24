@@ -592,6 +592,7 @@ export class Daemon {
     this.inputDelivery = new MachineInputDelivery(this.sessions, { log: m => console.error(`[helm] ${m}`) });
     this.nativeMessageDelivery = new NativeMessageDelivery(this.sessions);
     this.agentMessages = new AgentMessages({ sessions: this.sessions, delivery: this.inputDelivery.numbered, self: this.id,
+      machineDelivery: this.inputDelivery,
       rpc: (env, method, params, timeout = 30_000) => hubRpc(loadNetwork() ?? this.net, env, method, params, { timeout }),
       emit: payload => this.#emit('agent.message', payload) });
     this.sessions.sentAgentMessage = (from, to, since) => this.agentMessages.sentSince(from, to, since);
