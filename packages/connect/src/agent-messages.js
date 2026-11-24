@@ -144,7 +144,14 @@ export class AgentMessages {
       let record;
       try { record = this.#read(to, id); } catch { continue; }
       if (record?.from.env !== caller || record.from.id !== from || record.to.id !== to) continue;
-      const receipt = this.delivery.receipt(id, `agent:${caller}:${from}`);
+      const sender = `agent:${caller}:${from}`;
+      if (this.#legacy(record)) {
+        if (record.readAt || this.machineDelivery.legacy.wasRead(to, id, sender)) {
+          out[id] = { delivery: { messageId: id, state: 'done', accepted: true } };
+        }
+        continue;
+      }
+      const receipt = this.delivery.receipt(id, sender);
       if (receipt) out[id] = { delivery: receipt.delivery, error: receipt.error };
     }
     return out;

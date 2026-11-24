@@ -70,6 +70,13 @@ export class LegacyInputDelivery {
     const key = hash([caller, messageId]);
     return this.#read(this.#paths(key).receipt);
   }
+  wasRead(id, messageId, caller) {
+    const key = hash([caller, messageId]);
+    const receipt = this.#read(this.#paths(key).receipt);
+    if (!receipt || receipt.error || (receipt.id != null && receipt.id !== id)) return false;
+    const turnId = `local-message-${key}`;
+    return this.sessions.events?.tail(id, 0).some(event => event.type === 'turn.accept' && event.turnId === turnId) ?? false;
+  }
   status(messageId, caller = 'local', id) {
     if (!/^[a-f0-9]{32}$/.test(messageId ?? '')) throw failure('Choose a valid message number.', 'invalid_argument');
     const paths = this.#paths(this.#key(messageId, caller, id));

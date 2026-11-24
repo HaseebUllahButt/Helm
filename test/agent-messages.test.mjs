@@ -60,6 +60,33 @@ test('a remote helper refusal reaches the sender after it queued the message', a
   assert.equal(g.sent.length, 1);
 });
 
+test('an ON sender sees a read receipt for its message to an OFF receiver', async t => {
+  const f = setup(t), g = setup(t);
+  const machineDelivery = new MachineInputDelivery(g.sessions, { dir: join(g.dir, 'off-delivery') });
+  machineDelivery.enabled = false;
+  t.after(() => machineDelivery.stop());
+  g.sessions.waiting = true;
+  const { EventLog } = await import('../packages/connect/src/events.js');
+  g.sessions.events = new EventLog(join(g.dir, 'events'));
+  const remote = new AgentMessages({ sessions: g.sessions, machineDelivery, delivery: machineDelivery.numbered,
+    self: 'remote', dir: join(g.dir, 'remote') });
+  const local = new AgentMessages({ sessions: f.sessions, delivery: f.delivery, self: 'local', dir: join(f.dir, 'local'),
+    rpc: async (_env, method, p) => {
+      if (method === 'session.agent-address') return { address: remote.address(p.id) };
+      if (method === 'session.agent-receipts') return remote.receipts(p.batch, 'local');
+      return remote.receive(p.message, 'local');
+    } });
+
+  const messageId = mid(97);
+  await local.send({ id: 'one', to: { env: 'remote', id: 'two' }, text: 'Check this', messageId });
+  assert.equal((await local.list('one')).messages[0].status, 'queued');
+  const { turnId } = g.sent[0].options;
+  g.sessions.events.append('two', { type: 'turn.start', turnId, messageId, text: g.sent[0].text });
+  g.sessions.events.append('two', { type: 'turn.accept', turnId });
+  const [receipt] = (await local.list('one')).messages;
+  assert.deepEqual([receipt.id, receipt.status, receipt.accepted], [messageId, 'delivered', true]);
+});
+
 test('a remote refusal pushed before its initial reply stays failed', async t => {
   const f = setup(t), g = setup(t);
   g.sessions.waiting = true;
