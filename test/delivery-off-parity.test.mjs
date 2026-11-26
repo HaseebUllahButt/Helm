@@ -6,6 +6,7 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { EventEmitter, once } from 'node:events';
 import { spawn } from 'node:child_process';
+import { PassThrough } from 'node:stream';
 import { webcrypto } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { Script } from 'node:vm';
@@ -94,6 +95,29 @@ test('OFF Claude closes the same /status bubble when it answers without an echo'
   frame({ type: 'assistant', message: { model: '<synthetic>', content: [{ type: 'text', text: answer }] } });
   frame({ type: 'result', subtype: 'success', is_error: false, result: answer });
   assert.deepEqual(log.turns.map(turn => [turn.text, turn.done?.status, turn.items[0]?.text]), [['/status', 'ok', answer]]);
+});
+
+test('OFF helm chat prints a refused /review once', async () => {
+  const { runChat } = await connect('chat-cli');
+  const cause = 'The review was refused.';
+  const events = [];
+  const connection = Object.assign(new EventEmitter(), { close() {}, async rpc(method, params) {
+    if (method === 'session.delivery-setting') return { on: false };
+    if (method === 'session.connect') return { session: { id: 'review-chat', engine: 'codex', quick: true } };
+    if (method === 'session.events') return { events: events.filter(e => e.seq > (params.since ?? 0)), last: events.length, pending: [] };
+    if (method === 'session.input') {
+      events.push({ type: 'turn.start', seq: 1, turnId: 'local-review', text: params.data },
+        { type: 'turn.done', seq: 2, turnId: 'local-review', status: 'error', error: cause });
+      throw new Error(cause);
+    }
+    return {};
+  } });
+  const input = new PassThrough(), output = new PassThrough();
+  let transcript = '';
+  output.on('data', chunk => { transcript += chunk; });
+  input.end('/review\n');
+  await runChat(['--attach', 'review-chat'], { connection, input, output });
+  assert.equal(transcript.split(cause).length - 1, 1, transcript);
 });
 
 test('dictation sends once to a receiver that has only session.input', async () => {

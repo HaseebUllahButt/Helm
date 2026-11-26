@@ -114,7 +114,7 @@ export class ManagedChat {
             || earlier.kind === 'command' && earlier.turnId && earlier.turnId === event.turnId);
           if (printed) this.#lastError = null;
           if (event.status === 'error' && event.error) {
-            if (attempt?.ticket && (event.turnId === attempt.ticket || event.turnId === attempt.turnId || echo?.inputId === attempt.ticket)) {
+            if (attempt && [attempt.ticket, attempt.turnId].some(id => id && (id === event.turnId || id === echo?.inputId))) {
               attempt.error = event.error;
             }
             // A rejected command can close both its CLI turn and the original input.
