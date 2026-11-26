@@ -415,11 +415,16 @@ export class InputDelivery {
       if (row.state === 'failed' && neverWritten(row) && (params.retryFrom == null || params.retryFrom === row.revision)
           && !this.#active.has(row.key)) {
         const saved = row.request ?? request;
-        if (hash(saved) !== row.digest) throw failure('Helm cannot verify the saved message to retry.', 'delivery_conflict');
+        if (hash(saved) !== (row.requestDigest ?? row.digest)) throw failure('Helm cannot verify the saved message to retry.', 'delivery_conflict');
+        const edit = this.sessions.events?.queuedInputEdit?.(id, rowTicket(row));
+        const current = edit ? { ...saved, data: edit.data, ...(edit.attachments ? { attachments: [
+          ...saved.attachments.filter(a => a && !String(a.mime ?? '').toLowerCase().startsWith('image/')), ...edit.attachments,
+        ] } : {}) } : saved;
         const session = this.sessions.get(id);
         if (row.clientId) this.#clients.delete(JSON.stringify([row.id, row.clientId]));
         if (row.providerTurnId) this.#providers.delete(JSON.stringify([row.id, row.providerTurnId]));
-        row = this.#save({ ...row, request: saved, state: 'queued', attempt: (row.attempt ?? 0) + 1,
+        row = this.#save({ ...row, request: current, requestDigest: edit ? hash(current) : row.requestDigest,
+          state: 'queued', attempt: (row.attempt ?? 0) + 1,
           generation: session.stopGeneration ?? 0, reason: undefined, code: undefined, safeToRetry: undefined, failAt: undefined,
           startRefused: undefined, writeStarted: undefined, clientId: undefined, providerTurnId: undefined });
       }
@@ -445,7 +450,7 @@ export class InputDelivery {
         try {
           const session = this.sessions.get(id);
           if (request == null) throw failure('The saved message is missing.', 'delivery_failed');
-          if (hash(request) !== current.digest) throw failure('The saved message changed on disk. Helm did not send it.', 'delivery_failed');
+          if (hash(request) !== (current.requestDigest ?? current.digest)) throw failure('The saved message changed on disk. Helm did not send it.', 'delivery_failed');
           if ((session.stopGeneration ?? 0) !== generation) {
             throw failure('Helm stopped the chat before sending this message.', 'delivery_cancelled');
           }

@@ -542,7 +542,10 @@ test('OFF Codex Send now carries the waiting helper message into the next turn',
   assert.deepEqual(moved.params.input.map(item => item.text).sort(), ['helper', 'owner']);
 });
 
-for (const { on, queued } of [{ on: false }, { on: true }, { on: false, queued: true }]) test(`${queued ? 'Queued Codex' : 'Codex'} can retry a refused model with the same message number with delivery ${on ? 'ON' : 'OFF'}`, {
+for (const { on, queued, edited } of [
+  { on: false }, { on: true }, { on: false, queued: true }, { on: true, queued: true, edited: true },
+]) test(edited ? 'Retry keeps edits to a refused queued Codex send'
+  : `${queued ? 'Queued Codex' : 'Codex'} can retry a refused model with the same message number with delivery ${on ? 'ON' : 'OFF'}`, {
   skip: !MachineInputDelivery,
 }, async t => {
   const { CodexDriver } = await connect('drivers/codex');
@@ -553,7 +556,7 @@ for (const { on, queued } of [{ on: false }, { on: true }, { on: false, queued: 
   writeFileSync(join(root, 'profiles.json'), JSON.stringify({ version: 1,
     profiles: [{ id, engine: 'codex', cmd: 'fake-codex', env, source: 'custom' }] }));
   let receive;
-  const turns = [];
+  const turns = [], prompts = [];
   const pipe = {
     onData(fn) { receive = fn; }, onExit() {}, end() {}, kill() {},
     write(data) {
@@ -562,6 +565,7 @@ for (const { on, queued } of [{ on: false }, { on: true }, { on: false, queued: 
       if (request.method === 'turn/start') {
         if (request.params.input[0].text === 'Block the queue') return reply({ result: { turn: { id: 'blocker' } } });
         turns.push(request.params.model);
+        prompts.push(request.params.input);
         if (request.params.model === 'unavailable') return reply({ error: { code: -32602, message: 'This model is unavailable.' } });
         return reply({ result: { turn: { id: 'provider-turn' } } });
       }
@@ -587,6 +591,11 @@ for (const { on, queued } of [{ on: false }, { on: true }, { on: false, queued: 
     await sessions.input(chat.id, 'Block the queue');
     await rpc('phone', 'session.deliver', { ...params, messageId });
     assert.deepEqual(turns, []);
+    if (edited) {
+      const ticket = sessions.events.tail(chat.id, 0).find(event => event.type === 'turn.start' && event.messageId === messageId);
+      sessions.editQueued(chat.id, ticket.turnId, 'First edit', [{ filename: 'added.png', mime: 'image/png', data: 'iVBORw0KGgo=' }]);
+      sessions.editQueued(chat.id, ticket.turnId, 'Latest edit');
+    }
     receive(JSON.stringify({ method: 'turn/completed', params: { threadId: id, turn: { id: 'blocker', status: 'completed' } } }) + '\n');
     await until(() => sessions.events.tail(chat.id, 0).some(event => event.type === 'turn.done' && event.error === 'This model is unavailable.'));
     const client = await browserClient(t, current, rpc, 'laptop');
@@ -594,6 +603,10 @@ for (const { on, queued } of [{ on: false }, { on: true }, { on: false, queued: 
     await client.retryHistoryInput('machine', params, messageId);
     assert.deepEqual(ids, [messageId, messageId]);
     assert.deepEqual(turns, ['unavailable', 'available']);
+    if (edited) {
+      assert.equal(prompts[0][0].text, 'Latest edit');
+      assert.deepEqual(prompts[1], prompts[0]);
+    }
     return;
   }
   await assert.rejects(rpc('phone', 'session.deliver', { ...params, messageId }), /model is unavailable/);

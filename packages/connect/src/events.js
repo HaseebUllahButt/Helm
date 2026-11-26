@@ -920,6 +920,18 @@ export class EventLog {
     return { queued: !done && !accepted && events.some(event => event.type === 'turn.start' && event.turnId === turnId && event.queued) };
   }
 
+  queuedInputEdit(id, turnId) {
+    const events = this.#open(id).events;
+    const edit = events.findLast(event => event.type === 'turn.edit' && event.turnId === turnId);
+    if (!edit) return null;
+    const images = events.findLast(event => event.type === 'turn.edit' && event.turnId === turnId && event.attachments)?.attachments;
+    if (!images) return { data: edit.text };
+    const attachments = images.map(image => ({ filename: image.filename, mime: image.mime,
+      data: image.data ?? (image.ref ? this.attachment(id, image.ref) : null) }));
+    if (attachments.some(image => !image.data)) throw new Error('A saved picture is missing. Add it again before sending.');
+    return { data: edit.text, attachments };
+  }
+
   /**
    * What the log says about one turn id:
    * null (never seen), 'open', 'done', 'failed' or 'removed'.

@@ -895,7 +895,7 @@ export class SessionDelivery {
     if (!item) throw new Error('this message has already left the queue');
     if (item.compact != null || text.trimStart().startsWith('/')) throw new Error('withdraw slash commands before editing them');
     const event = this.#sessions.events.append(id, { type: 'turn.edit', turnId, text: text.trim(),
-      ...(images ? { attachments: images.map((a) => this.#sessions.events.putAttachment(id, a)) } : {}) });
+      attachments: (images ?? item.images).map(a => this.#sessions.events.putAttachment(id, a)) });
     this.#core.deliveryState.updateTicket(id, turnId, { text: text.trim(), ...(images ? { images } : {}) });
     session.lastSeq = event.seq;
     this.#sessions.emit('event', { id, event });
