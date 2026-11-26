@@ -40,6 +40,19 @@ const { MachineInputDelivery } = await connect('machine-input-delivery').catch(e
   return {};
 });
 
+test('helm say delivers once to an older receiver without session.deliver', async () => {
+  const chat = 'old-without-deliver', writes = [];
+  const input = new CliInput(async (method, params) => {
+    if (method === 'session.deliver') throw Object.assign(new Error('Unknown method'), { code: 'unknown_method' });
+    assert.equal(method, 'session.input');
+    writes.push(params);
+    return { ok: true };
+  }, chat, { dir: root });
+  assert.equal((await input.send('Send once')).legacyDelivery, true);
+  assert.deepEqual(writes, [{ id: chat, data: 'Send once' }]);
+  assert.equal(input.pending(), undefined);
+});
+
 function afterRestart(t, engine, entries) {
   const dir = mkdtempSync(join(root, 'restart-'));
   const chat = { id: 'chat', driver: engine, engine, profileId: engine, status: 'idle' };

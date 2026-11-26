@@ -36,7 +36,8 @@ export class CliInput {
   async send(data, { startNew = false, messageId: requestedId } = {}) {
     const messageId = this.reserve(requestedId, { startNew });
     try {
-      const result = await reliableInput(this.rpc, { id: this.id, data }, { messageId, timeout: this.timeout, onRetry: this.onRetry });
+      const result = await reliableInput(this.rpc, { id: this.id, data },
+        { messageId, timeout: this.timeout, onRetry: this.onRetry, allowLegacyInput: true });
       if (result.legacyDelivery || !result.queued || ['queued', 'claimed'].includes(result.delivery?.state)) this.clear(messageId);
       return result;
     } catch (error) {

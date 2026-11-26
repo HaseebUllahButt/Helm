@@ -32,7 +32,7 @@ export function isLegacyInputReceipt(reply) {
 }
 
 export async function reliableInput(rpc, params, { messageId = newMessageId(), timeout = 120_000,
-  onRetry = () => {}, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)) } = {}) {
+  onRetry = () => {}, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), allowLegacyInput = false } = {}) {
   const deadline = Date.now() + timeout;
   // Freeze the request once: editing a draft during reconnect cannot change
   // what this delivery ID means, including its images and context threads.
@@ -62,7 +62,11 @@ export async function reliableInput(rpc, params, { messageId = newMessageId(), t
       const result = await rpc('session.deliver', request, budget());
       return isLegacyInputReceipt(result) ? { ...result, legacyDelivery: true } : withDelivery(result);
     } catch (error) {
-      if (error?.code === 'delivery_unsupported') {
+      // An old receiver may explicitly reject a method without taking the
+      // message. Fall back once, before any ambiguous send attempt.
+      if (error?.code === 'delivery_unsupported' || allowLegacyInput && !checking && (
+        error?.code === 'unknown_method' || /^unknown method: session\.deliver$/i.test(error?.message ?? '')
+      )) {
         return { ...await rpc('session.input', params, Math.max(1, deadline - Date.now())), legacyDelivery: true };
       }
       if (!retryableDelivery(error) || Date.now() + delay >= deadline) {
