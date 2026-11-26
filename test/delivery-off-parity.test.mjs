@@ -908,12 +908,16 @@ test('OFF Codex Send now carries the waiting helper message into the next turn',
   t.after(() => driver.kill());
   const log = collect(driver);
   const { rpc } = machine(t, text => driver.steer(text, [], {
-    inputId: text, clientId: text, now: text === 'owner', beforeWrite() {},
+    inputId: text, clientId: text, now: text === 'owner', legacyEcho: true, beforeWrite() {},
   }));
   await driver.start();
   notify('item/started', { turnId: 'live', item: { type: 'commandExecution', id: 'cmd', command: 'test', cwd: root } });
   await rpc('sender', 'session.deliver', { id: 'app', messageId: '1'.repeat(32), data: 'helper' });
   await rpc('owner', 'session.deliver', { id: 'app', messageId: '2'.repeat(32), data: 'owner' });
+  const steers = writes.filter(request => request.method === 'turn/steer');
+  assert.deepEqual(steers.map(request => request.params.input[0].text), ['helper', 'owner']);
+  assert.ok(steers.every(request => request.params.expectedTurnId === 'live'));
+  assert.equal(writes.some(request => request.method === 'turn/interrupt'), false);
   await log.until(event => event.type === 'turn.recover');
   const moved = writes.find(request => request.method === 'turn/start');
   assert.deepEqual(moved.params.input.map(item => item.text).sort(), ['helper', 'owner']);

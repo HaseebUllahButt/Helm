@@ -1757,7 +1757,7 @@ export class CodexDriver extends Driver {
       clientId: clientId ?? randomUUID(), inputId, turnId: this.#turnId, input, now, legacyEcho, agentMessageId,
       text: input.filter((b) => b.type === 'text').map((b) => b.text).join('\n'),
     };
-    if (now && beforeWrite && !this.nativeSocket && !this.monitorOnly && !this.#readSoonTurn) {
+    if (now && beforeWrite && !legacyEcho && !this.nativeSocket && !this.monitorOnly && !this.#readSoonTurn) {
       // Move the command first for a numbered send. An unread steer on a
       // lost link could otherwise be written again when the new turn opens.
       entry.write = () => { beforeWrite(); entry.written = true; };
@@ -1786,7 +1786,7 @@ export class CodexDriver extends Driver {
       throw Object.assign(new Error(res.error.message), { deliveryNotSent: !res.error.deliveryUncertain, deliveryUncertain: !!res.error.deliveryUncertain });
     }
     entry.queuedByCodex = true;
-    if (now && !beforeWrite) void this.#readSoon(entry.turnId);
+    if (now && legacyEcho) void this.#readSoon(entry.turnId);
   }
 
   /**
