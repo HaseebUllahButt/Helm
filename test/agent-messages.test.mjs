@@ -406,13 +406,16 @@ test('retyping helm say after a lost reply keeps the first message number', asyn
   assert.deepEqual(calls.map(call => call.messageId), [number, number]);
 });
 
-test('helm reply can send again after a stopped recipient resumes', async t => {
+for (const canRead of [true, false]) test(`helm reply can send again after a stopped recipient resumes ${canRead ? 'with numbered delivery' : 'when the setting cannot be read'}`, async t => {
   const f = setup(t);
   const question = mid(98);
   await f.service.send({ id: 'one', to: { env: 'local', id: 'two' }, text: 'What did you find?', messageId: question });
   f.rows.get('one').stoppedAt = Date.now();
   const deps = { self: 'local', senderId: 'two', write() {}, rpc: async (_env, method, params) => {
-    if (method === 'session.delivery-setting') return { on: true };
+    if (method === 'session.delivery-setting') {
+      if (!canRead && !f.rows.get('one').stoppedAt) throw new Error('Cannot read the setting');
+      return { on: true };
+    }
     return f.service.send(params);
   } };
   const reply = opts => runMessageCommand('reply', [question, ...opts, '--', 'Here is the result'], deps);

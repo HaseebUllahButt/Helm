@@ -39,7 +39,7 @@ export async function runMessageCommand(command, args, { rpc, self, findSession,
     : options['message-id'] ?? newMessageId();
   let result;
   try { result = await rpc(self, 'session.agent-send', { ...route, text, messageId, ...(!numbered ? { legacyDelivery: true } : {}),
-    ...(numbered && options['send-new'] ? { startNew: true } : {}),
+    ...(options['send-new'] ? { startNew: true } : {}),
     ...(options['full-history'] ? { fullHistory: true } : {}) }, 70_000); }
   catch (error) {
     if (numbered && !retryableDelivery(error) && error.code !== 'delivery_conflict') pending.clear(messageId);

@@ -266,7 +266,7 @@ export class AgentMessages {
         }
         // This refusal happens before the recipient saved or queued the reply.
         // Keep the failed number closed and let an explicit new send proceed.
-        if (startNew === true && !legacy && reply.status === 'failed' && reply.error === stoppedRecipient) continue;
+        if (startNew === true && !this.#legacy(reply) && reply.status === 'failed' && reply.error === stoppedRecipient) continue;
         savedReply ??= reply;
       }
       if (savedReply && savedReply.id !== messageId) {
