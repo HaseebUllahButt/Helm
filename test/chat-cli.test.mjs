@@ -115,6 +115,7 @@ test('CLI timeout saves the number and retyping must check it or choose a new se
   const rpc = async (method, params) => {
     calls.push({ method, params });
     if (method === M.SESSION_DELIVER) throw Object.assign(new Error('The link closed'), { code: 'disconnected' });
+    if (method === M.MESSAGE_DELIVERY_SETTING) return { on: true };
     return { state: 'done', delivery: { messageId: params.actionId, accepted: true, state: 'done' } };
   };
   const first = new CliInput(rpc, 'cli-timeout', { timeout: 1, note: id => `Use /check ${id}.` });
@@ -126,9 +127,9 @@ test('CLI timeout saves the number and retyping must check it or choose a new se
   });
   const again = new CliInput(rpc, 'cli-timeout', { timeout: 1, note: id => `Use /check ${id}.` });
   await assert.rejects(again.send('Same words'), new RegExp(number));
-  assert.equal(calls.length, 1);
+  assert.deepEqual(calls.map(call => call.method), [M.SESSION_DELIVER, M.MESSAGE_DELIVERY_SETTING]);
   assert.match(await again.check(number), /accepted/);
-  assert.equal(calls[1].params.check, true);
+  assert.equal(calls[2].params.check, true);
   assert.equal(again.pending(), undefined);
 });
 
