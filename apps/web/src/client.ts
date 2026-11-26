@@ -1771,7 +1771,7 @@ export class Client {
       && action.env === env && action.params.id === id && action.actionId === actionId);
   }
   private async legacyStartFailure(env: string, id: string, status: any) {
-    if (status.state !== 'done' || status.delivery || status.result?.delivery || !status.error || status.error.noWrite === true) return false;
+    if (status.state !== 'done' || status.delivery || status.result?.delivery || !status.error || status.error.noWrite !== undefined) return false;
     const written = new Set<string>(), failed = new Set<string>();
     let before = 0;
     for (;;) {
@@ -1924,7 +1924,8 @@ export class Client {
           if (status.error) {
             finalFailure = true;
             throw Object.assign(new Error(typeof status.error === 'string' ? status.error : status.error.message),
-              { code: status.error.code ?? 'delivery_failed', safeToRetry: status.delivery?.safeToRetry, noWrite: status.delivery?.noWrite });
+              { code: status.error.code ?? 'delivery_failed', safeToRetry: status.delivery?.safeToRetry ?? status.error.noWrite,
+                noWrite: status.delivery?.noWrite ?? status.error.noWrite });
           }
           if (method === 'session.deliver') {
             if (isLegacyInputReceipt(status)) {

@@ -351,6 +351,147 @@ async function browserClient(t, source, rpc, caller) {
   return client;
 }
 
+for (const { reason, expected, queued, steer } of [
+  { reason: 'a live rewind', expected: /being rewound/ },
+  { reason: 'rewind recovery', expected: /Rewind recovery/ },
+  { reason: 'a chat move', expected: /moving this chat/ },
+  { reason: 'a chat moved away', expected: /chat moved to/ },
+  { reason: 'a returning task', expected: /task is returning/ },
+  { reason: 'invalid input', expected: /invalid message delivery/ },
+  { reason: 'invalid chat references', expected: /choose up to three/ },
+  { reason: 'references on a command', expected: /context needs an ordinary/ },
+  { reason: 'an unsupported command', expected: /plan mode is not supported/ },
+  { reason: 'an invalid image', expected: /not valid base64/ },
+  { reason: 'the agent is busy', expected: /already running/, queued: true },
+  { reason: 'the active turn ends before handover', steer: true },
+  { reason: 'the agent is not ready', expected: /could not start/ },
+  { reason: 'the folder is missing', expected: /project folder is missing/ },
+  { reason: 'the write may have reached the agent', expected: /lost the connection/ },
+]) test(`OFF preserves safe retry after ${reason}`, async t => {
+  const { Driver } = await connect('drivers/index');
+  const dir = mkdtempSync(join(root, 'refused-send-'));
+  const index = join(root, 'sessions.json');
+  rmSync(index, { force: true });
+  writeFileSync(join(root, 'profiles.json'), JSON.stringify({ version: 1,
+    profiles: [{ id: 'refused-send', engine: 'claude', cmd: 'fake-claude', source: 'custom',
+      env: { CLAUDE_CONFIG_DIR: join(dir, 'claude') } }] }));
+  const runtime = Object.assign(new EventEmitter(), { watch() {}, listLive: async () => new Map() });
+  const rewindEntered = Promise.withResolvers(), rewindReady = Promise.withResolvers();
+  let driver, refusal;
+  const writes = [];
+  class Agent extends Driver {
+    async start() { this.engineSessionId ||= 'first-claude'; }
+    async kill() {}
+    get steersNow() { return !!steer; }
+    async steer() {
+      const error = new Error('Claude has no active turn to steer');
+      if (!MachineInputDelivery) error.deliveryNotSent = true;
+      throw error;
+    }
+    async prepareRewind() {
+      rewindEntered.resolve();
+      await rewindReady.promise;
+      return { engineSessionId: 'rewound-claude', transcript: null };
+    }
+    async validateRewind() {}
+    async send(text, { beforeWrite, inputId } = {}) {
+      if (refusal && reason !== 'the write may have reached the agent') throw refusal;
+      beforeWrite?.();
+      writes.push(text);
+      if (refusal) throw refusal;
+      const turnId = `provider-${writes.length}`;
+      this.push('turn.start', { turnId, inputId, text });
+      this.push('turn.done', { turnId, status: 'ok', resumeAt: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' });
+      this.push('status', { status: 'idle' });
+    }
+  }
+  const sessions = new Sessions(runtime, { events: new EventLog(join(dir, 'events')), nativeDiscovery: false,
+    makeDriver: (_engine, options) => (driver = new Agent(options)) });
+  const options = { dir: join(dir, 'sends') };
+  const inputDelivery = MachineInputDelivery ? new MachineInputDelivery(sessions, options) : new InputDelivery(sessions, options);
+  t.after(async () => { rewindReady.resolve(); inputDelivery.stop(); await sessions.stop(); rmSync(index, { force: true }); });
+  const chat = await sessions.start({ cwd: dir, profileId: 'refused-send' });
+  const rpc = (caller, method, params) => Daemon.prototype.dispatch.call({ sessions, inputDelivery }, method, params, caller);
+  const primary = await browserClient(t, current, rpc, 'tab-one');
+  const second = await browserClient(t, current, rpc, 'tab-two');
+  const messageId = '1'.repeat(32), params = { id: chat.id, data: 'Keep the same draft' };
+  if (steer) {
+    await primary.input('machine', { ...params, data: 'Earlier turn' });
+    driver.push('status', { status: 'working' });
+    await second.input('machine', params, 10_000, messageId);
+    await until(() => sessions.events.tail(chat.id, 0).some(e => e.type === 'turn.deliver' && e.requeued));
+    assert.deepEqual(writes, ['Earlier turn']);
+    driver.push('status', { status: 'idle' });
+    await until(() => writes.length === 2);
+    assert.deepEqual(writes, ['Earlier turn', params.data]);
+    return;
+  }
+  let rewind;
+  switch (reason) {
+    case 'a live rewind': {
+      await primary.input('machine', { ...params, data: 'Earlier turn' });
+      const target = sessions.events.tail(chat.id, 0).find(event => event.type === 'turn.start' && event.turnId === 'provider-1');
+      rewind = sessions.rewind(chat.id, target.turnId);
+      await Promise.race([rewindEntered.promise, rewind]);
+      break;
+    }
+    case 'rewind recovery': chat.rewindFailure = true; break;
+    case 'a chat move': chat.moving = { machineName: 'Other machine' }; break;
+    case 'a chat moved away': chat.movedAway = { machineName: 'Other machine' }; break;
+    case 'a returning task': chat.taskTransfer = { role: 'destination', status: 'returning', machineName: 'Other machine' }; break;
+    case 'invalid input': params.delivery = 'invalid'; break;
+    case 'invalid chat references': params.references = [chat.id]; break;
+    case 'references on a command': Object.assign(params, { data: '/status', references: ['another-chat'] }); break;
+    case 'an unsupported command': params.data = '/plan'; break;
+    case 'an invalid image': params.attachments = [{ filename: 'wrong.jpg', mime: 'image/jpeg', data: '!bad' }]; break;
+    case 'the agent is busy':
+      await primary.input('machine', { ...params, data: 'Earlier turn' });
+      driver.push('status', { status: 'working' });
+      params.delivery = 'queue';
+      refusal = new Error('The agent is already running a turn.');
+      if (!MachineInputDelivery) refusal.deliveryNotSent = true;
+      break;
+    case 'the agent is not ready': refusal = Object.assign(new Error('The agent could not start this chat.'), { deliveryNotSent: true }); break;
+    case 'the folder is missing': refusal = Object.assign(new Error('The project folder is missing.'), { code: 'chat_folder_missing' }); break;
+    default: refusal = new Error('The agent lost the connection.');
+  }
+  const before = writes.length;
+  const request = second.input('machine', params, 10_000, messageId);
+  if (queued) {
+    await request;
+    driver.push('status', { status: 'idle' });
+    await until(() => sessions.events.tail(chat.id, 0).some(e => e.type === 'turn.done' && expected.test(e.error)));
+  } else await assert.rejects(request, expected);
+  delete chat.rewindFailure;
+  delete chat.moving;
+  delete chat.movedAway;
+  delete chat.taskTransfer;
+  rewindReady.resolve();
+  await rewind;
+  refusal = null;
+  const status = await rpc('tab-two', 'session.action-status', { id: chat.id, actionId: messageId, kind: 'input' });
+  if (MachineInputDelivery) assert.equal(status.error.noWrite, reason !== 'the write may have reached the agent');
+  if (!MachineInputDelivery || params.delivery === 'invalid' || params.references || params.attachments || params.data === '/plan') {
+    // Main sends a fresh request. Invalid content also needs the owner to correct it first.
+    const data = params.data === '/plan' ? 'Ask directly' : params.data;
+    await primary.input('machine', { id: chat.id, data });
+    assert.deepEqual(writes.slice(before), reason === 'the write may have reached the agent' ? [data, data] : [data]);
+    return;
+  }
+  if (reason === 'the write may have reached the agent') {
+    await assert.rejects(second.retryFailedAction(messageId), /may have received/);
+  } else {
+    assert.equal(writes.length, before);
+    const restored = await browserClient(t, current, rpc, 'tab-two');
+    await Promise.all([
+      queued ? second.retryHistoryInput('machine', params, messageId) : second.retryFailedAction(messageId),
+      restored.retryDraftInput('machine', params, messageId),
+    ]);
+    assert.ok(sessions.events.tail(chat.id, 0).some(e => e.type === 'turn.start' && e.messageId === messageId));
+  }
+  assert.deepEqual(writes.slice(before), [params.data]);
+});
+
 test('OFF app, phone, CLI and helpers match the main queue receipt', async t => {
   const { rpc, writes } = machine(t);
   for (const [index, caller] of ['desktop', 'phone'].entries()) {
@@ -412,11 +553,20 @@ test('a restored draft retries a driver start failure saved by main', async t =>
   let driverBroken = true, release;
   const gate = new Promise(resolve => { release = resolve; });
   let retryEntered = false;
-  const { rpc, writes } = machine(t, async () => {
+  const { rpc: call, writes } = machine(t, async () => {
     if (driverBroken) throw new Error('codex initialize failed: protocol mismatch');
     retryEntered = true;
     await gate;
   });
+  const rpc = async (...args) => {
+    const result = await call(...args);
+    if (args[1] === 'session.action-status' && result.error) {
+      // A main-version receipt has no explicit proof about the write.
+      const { noWrite: _proof, ...error } = result.error;
+      return { ...result, error };
+    }
+    return result;
+  };
   t.after(release);
   const messageId = 'd'.repeat(32);
   const params = { id: 'app', data: 'The restored draft' };

@@ -186,13 +186,13 @@ export class LegacyInputDelivery {
       const { receipt } = this.#records(paths);
       if (receipt) { rmSync(paths.pending, { force: true }); return this.#result(receipt); }
       if (this.#stopped) throw failure('Helm is restarting; delivery is pending', 'delivery_pending');
-      let result, error, codex;
+      let result, error;
       const turnId = turnOf(record.key, record.attempt);
+      const startOutcome = () => this.sessions.events?.inputStartOutcome?.(record.request.id, turnId);
       try {
         const { id, data, ...options } = record.request;
         const state = this.sessions.turnState(id, turnId);
         const session = this.sessions.get(id);
-        codex = session.engine === 'codex';
         if (!state && (session.stopGeneration ?? 0) !== record.generation) {
           throw failure('message cancelled because the thread was stopped', 'delivery_cancelled');
         }
@@ -207,9 +207,14 @@ export class LegacyInputDelivery {
         // Shutdown can detach a writer mid-await. Keep the pending record;
         // the next daemon checks the durable turn before doing anything.
         if (this.#stopped) throw failure('Helm is restarting; delivery is pending', 'delivery_pending');
-        error = { message: String(err.message ?? err), code: err.code ?? 'delivery_failed', ...(err.startRefused ? { noWrite: true } : {}) };
+        const outcome = startOutcome();
+        // A refusal before the send path makes a ticket has no write event.
+        // Once the writer starts, only an explicit refusal can prove no write.
+        const noWrite = !err.deliveryUncertain && !outcome?.accepted && (outcome?.refusal || err.deliveryNotSent === true || err.startRefused
+          || err.deliveryNotSent !== false && !!outcome && !outcome.sent);
+        error = { message: outcome?.refusal ?? String(err.message ?? err), code: err.code ?? 'delivery_failed', noWrite: !!noWrite };
       }
-      const outcome = codex && this.sessions.events?.inputStartOutcome?.(record.request.id, turnId);
+      const outcome = startOutcome();
       if (!error && outcome?.refusal) error = { message: outcome.refusal, code: 'delivery_failed', noWrite: true };
       const read = !error && this.#read(paths.pending)?.read === true;
       const saved = { digest: record.digest, id: record.request.id, messageId: record.messageId,

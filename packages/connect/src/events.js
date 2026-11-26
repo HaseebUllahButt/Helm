@@ -914,10 +914,12 @@ export class EventLog {
   inputStartOutcome(id, turnId) {
     const events = this.#open(id).events;
     const done = events.findLast(event => event.turnId === turnId && event.type === 'turn.done');
-    if (done?.startRefused) return { refusal: done.error };
+    const sent = events.findLast(event => event.turnId === turnId && event.type === 'turn.deliver');
     const accepted = events.some(event => event.turnId === turnId && ['turn.accept', 'turn.receipt'].includes(event.type)
       || event.type === 'turn.start' && event.inputId === turnId && !event.tentative);
-    return { queued: !done && !accepted && events.some(event => event.type === 'turn.start' && event.turnId === turnId && event.queued) };
+    return { sent: !!sent && !sent.requeued, accepted,
+      refusal: !accepted && done?.startRefused ? done.error : undefined,
+      queued: !done && !accepted && events.some(event => event.type === 'turn.start' && event.turnId === turnId && event.queued) };
   }
 
   applyQueuedInputEdit(id, turnId, request) {
