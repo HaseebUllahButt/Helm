@@ -322,7 +322,9 @@ test('the inbox reads a saved main helper message once across a setting change',
   assert.equal((await messages()).messages[0].readAt, read.readAt);
 });
 
-test('OFF helm messages shows the saved reply while OMP holds it in its queue', async t => {
+for (const numbered of [false, true]) test(numbered
+  ? 'switching OFF cannot read a numbered OMP reply from the inbox before OMP takes it'
+  : 'OFF helm messages shows the saved reply while OMP holds it in its queue', { skip: numbered && !MachineInputDelivery }, async t => {
   const { OmpDriver } = await connect('drivers/pi');
   const index = join(root, 'sessions.json');
   rmSync(index, { force: true });
@@ -359,11 +361,20 @@ test('OFF helm messages shows the saved reply while OMP holds it in its queue', 
   const helper = await sessions.start({ cwd: root, profileId: 'omp-inbox' });
   const rpc = (_env, method, params) => Daemon.prototype.dispatch.call({ sessions, inputDelivery, agentMessages }, method, params, 'machine');
   await sessions.input(chat.id, 'Keep working');
+  if (numbered) inputDelivery.enabled = true;
   const messageId = 'a'.repeat(32);
   await rpc('machine', 'session.agent-send', { id: helper.id, to: { id: chat.id, env: 'machine' }, text: 'The tests passed.', messageId });
   await until(() => queued.length === 1);
   let output;
-  await currentMessageCommand('messages', ['--json'], { self: 'machine', senderId: chat.id, rpc, write: text => { output = text; } });
+  const readInbox = () => currentMessageCommand('messages', ['--json'], { self: 'machine', senderId: chat.id, rpc, write: text => { output = text; } });
+  if (numbered) {
+    inputDelivery.enabled = false;
+    await assert.rejects(readInbox());
+    assert.equal(output, undefined);
+    assert.equal(queued.length, 1);
+    return;
+  }
+  await readInbox();
   const [read] = JSON.parse(output).messages;
   assert.equal(read.id, messageId);
   assert.equal(read.text, 'The tests passed.');

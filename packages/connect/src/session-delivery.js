@@ -833,7 +833,8 @@ export class SessionDelivery {
     while (this.#inboxReads.has(id)) await this.#inboxReads.get(id).catch(() => {});
     this.#core.rewinder.assertRewindUnlocked(id);
     const d = this.#core.drivers.get(id);
-    const legacyWithoutWithdrawal = this.#sessions.machineInputDelivery?.enabled === false && !d?.dropsHandedOnInterrupt;
+    const numbered = this.#sessions.inputDelivery?.state(id, turnId) != null;
+    const legacyWithoutWithdrawal = !numbered && this.#sessions.machineInputDelivery?.enabled === false && !d?.dropsHandedOnInterrupt;
     if (legacyWithoutWithdrawal || !d?.withdrawQueuedSteers || !d.pendingSteerInputs.includes(turnId)) {
       return this.dequeue(id, turnId, { agentRead: true }).found;
     }
