@@ -67,6 +67,22 @@ test('dictation sends once to a receiver that has only session.input', async () 
   assert.deepEqual(calls, [['session.delivery-setting', {}], ['session.input', prompt]]);
 });
 
+test('helm chat uses the direct input path when the receiver cannot report a setting', async t => {
+  const params = { id: 'old-managed-chat', data: 'Keep going' };
+  const calls = [];
+  const connection = Object.assign(new EventEmitter(), { rpc: async (method, payload) => {
+    calls.push([method, payload]);
+    if (method === 'session.delivery-setting') throw new Error('unknown method: session.delivery-setting');
+    assert.equal(method, 'session.input');
+    return { ok: true };
+  } });
+  const { ManagedChat: CurrentChat } = await import('../packages/connect/src/chat-cli.js');
+  const chat = new CurrentChat(connection, params.id, { write() {} });
+  t.after(() => chat.close());
+  await chat.line(params.data);
+  assert.deepEqual(calls, [['session.delivery-setting', {}], ['session.input', params]]);
+});
+
 for (const on of [false, true, null]) test(`overlapping CLI sends ${on === null ? 'queue both when a paired machine cannot read the setting' : on ? 'keep the numbered hold' : 'queue both with delivery OFF'}`, async t => {
   let release, started;
   const firstEntered = new Promise(resolve => { started = resolve; });

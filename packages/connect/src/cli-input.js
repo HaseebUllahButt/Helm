@@ -39,11 +39,13 @@ export class CliInput {
     return messageId;
   }
 
-  async send(data, { startNew = false, messageId: requestedId } = {}) {
+  async send(data, { startNew = false, messageId: requestedId, numbered } = {}) {
     const messageId = requestedId ?? newMessageId();
     const options = { messageId, timeout: this.timeout, onRetry: this.onRetry };
     const params = { id: this.id, data };
-    if (!await numberedDeliveryEnabled(this.rpc, this.timeout)) return reliableInput(this.rpc, params, { ...options, legacy: true });
+    if (!(numbered ?? await numberedDeliveryEnabled(this.rpc, this.timeout))) {
+      return reliableInput(this.rpc, params, { ...options, legacy: true });
+    }
     this.reserve(messageId, { startNew });
     try {
       const result = await reliableInput(this.rpc, params, { ...options, allowLegacyInput: true });

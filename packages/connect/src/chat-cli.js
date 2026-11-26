@@ -2,7 +2,7 @@ import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { M, E } from '@helm/protocol';
-import { inputDeliveryNote, newMessageId } from '@helm/protocol/reliable-input';
+import { inputDeliveryNote, newMessageId, numberedDeliveryEnabled } from '@helm/protocol/reliable-input';
 import { CliInput } from './cli-input.js';
 import { parseAgentArgs, chooseAgent } from './delegation.js';
 
@@ -87,8 +87,9 @@ export class ManagedChat {
           if (event.inputId && event.text?.trimStart().startsWith('/')) {
             this.#commandEchoes.set(event.turnId, { inputId: event.inputId });
           }
-          if (attempt && event.messageId === attempt.messageId) attempt.ticket = event.turnId;
+          if (attempt?.messageId && event.messageId === attempt.messageId) attempt.ticket = event.turnId;
           if (attempt?.ticket && event.inputId === attempt.ticket) attempt.turnId = event.turnId;
+          if (attempt?.text && !attempt.turnId && attempt.text === event.text?.trim()) attempt.turnId = event.turnId;
           this.write(`\nYou: ${safe(event.text)}\n`);
           break;
         case 'item.start':
@@ -213,10 +214,16 @@ export class ManagedChat {
     }
     const body = command === 'send-new' ? rest : text;
     if (!body.trim()) return;
-    const attempt = reportCommandFailure && body.trimStart().startsWith('/') ? { messageId: newMessageId() } : null;
+    const numbered = await numberedDeliveryEnabled(this.connection.rpc.bind(this.connection));
+    const attempt = reportCommandFailure && body.trimStart().startsWith('/')
+      ? numbered ? { messageId: newMessageId() } : { text: body.trim() } : null;
     if (attempt) this.#commandAttempt = attempt;
     try {
-      const result = await this.input.send(body, { startNew: command === 'send-new', messageId: attempt?.messageId });
+      if (!numbered) {
+        await this.connection.rpc(M.SESSION_INPUT, { id: this.id, data: body });
+        return;
+      }
+      const result = await this.input.send(body, { startNew: command === 'send-new', messageId: attempt?.messageId, numbered });
       if (result.queued && result.delivery) this.write(`\n${inputDeliveryNote(result)} ${this.input.note(result.delivery.messageId)}\n`);
     } catch (error) {
       if (!attempt) throw error;

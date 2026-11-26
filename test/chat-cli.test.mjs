@@ -63,6 +63,7 @@ function backend(ProviderClass = Provider) {
         case M.AGENT_LIST: return { agents: [{ id: 'claude', engine: 'claude', available: true }, { id: 'codex', engine: 'codex', available: true }] };
         case M.SESSION_START: return { session: await sessions.start(p) };
         case M.SESSION_CONNECT: return { session: await sessions.connect(p.id) };
+        case M.MESSAGE_DELIVERY_SETTING: return { on: true };
         case M.SESSION_INPUT: return sessions.input(p.id, p.data);
         case M.SESSION_DELIVER: return delivery.deliver(p);
         case M.SESSION_EVENTS: return sessions.history(p.id, p);
@@ -277,6 +278,7 @@ test('helm chat prints one cause when a command fails in its events and input re
   let printed = '', beforeUnreported;
   connection.close = () => {};
   connection.rpc = async (method, params) => {
+    if (method === M.MESSAGE_DELIVERY_SETTING) return { on: true };
     if (method === M.SESSION_CONNECT) return { session: { id: 's', engine: 'codex', quick: true } };
     if (method === M.SESSION_EVENTS) {
       return { events: events.filter(event => event.seq > (params.since ?? 0)), last: events.length, pending: [] };
@@ -316,6 +318,7 @@ test('a failed command given to helm chat at launch prints once and exits with f
   const events = [];
   connection.close = () => {};
   connection.rpc = async (method, params) => {
+    if (method === M.MESSAGE_DELIVERY_SETTING) return { on: true };
     if (method === M.AGENT_LIST) return { agents: [{ id: 'codex', engine: 'codex', available: true }] };
     if ([M.SESSION_START, M.SESSION_CONNECT].includes(method)) return { session: { id: 's', engine: 'codex', quick: true } };
     if (method === M.SESSION_EVENTS) return { events, last: events.length, pending: [] };
@@ -344,6 +347,7 @@ test('a failure for an older command with the same words does not hide this comm
   const connection = new EventEmitter();
   const cause = 'Cannot list permissions.';
   connection.rpc = async (method) => {
+    if (method === M.MESSAGE_DELIVERY_SETTING) return { on: true };
     if (method === M.SESSION_DELIVER) throw new Error(cause);
     return { events: [
       { seq: 1, type: 'turn.start', turnId: 'old', messageId: '0'.repeat(32), text: '/permissions' },
