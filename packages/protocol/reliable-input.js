@@ -68,9 +68,9 @@ export async function reliableInput(rpc, params, { messageId = newMessageId(), t
       const result = await rpc('session.deliver', request, budget());
       return isLegacyInputReceipt(result) ? { ...result, legacyDelivery: true } : withDelivery(result);
     } catch (error) {
-      // An old receiver may explicitly reject a method without taking the
-      // message. Fall back once, before any ambiguous send attempt.
-      if (error?.code === 'delivery_unsupported' || (allowLegacyInput || legacy) && !checking && (
+      // Legacy CLI sends keep main's fallback after an explicit rejection.
+      // A numbered send may fall back on an unknown method only on its first attempt.
+      if (error?.code === 'delivery_unsupported' || (legacy || allowLegacyInput && !checking) && (
         error?.code === 'unknown_method' || /^unknown method: session\.deliver$/i.test(error?.message ?? '')
       )) {
         return { ...await rpc('session.input', params, Math.max(1, deadline - Date.now())), legacyDelivery: true };

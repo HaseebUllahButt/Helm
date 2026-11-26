@@ -54,6 +54,21 @@ test('helm say delivers once to an older receiver without session.deliver', asyn
   assert.equal(input.pending(), undefined);
 });
 
+test('OFF helm say falls back once when an older receiver reconnects without session.deliver', async () => {
+  const calls = [];
+  const prompt = { id: 'old-chat-after-disconnect', data: 'Keep this prompt' };
+  await reliableInput(async (method, params) => {
+    calls.push({ method, params });
+    if (calls.length === 1) throw Object.assign(new Error('Link closed'), { code: 'disconnected' });
+    if (method === 'session.deliver') throw Object.assign(new Error('Unknown method'), { code: 'unknown_method' });
+    assert.equal(method, 'session.input');
+    return { ok: true };
+  }, prompt, { legacy: true, sleep: async () => {} });
+  assert.deepEqual(calls.map(call => call.method), ['session.deliver', 'session.deliver', 'session.input']);
+  assert.equal(calls[0].params.messageId, calls[1].params.messageId);
+  assert.deepEqual(calls[2].params, prompt);
+});
+
 test('dictation sends once to a receiver that has only session.input', async () => {
   const calls = [];
   const prompt = { id: 'old-chat', data: 'Words from the microphone' };
