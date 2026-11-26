@@ -5,9 +5,32 @@ content, state and driver turn number in one record. The browser and CLI ask
 that machine for the state. Chat history shows the result without deciding it.
 
 Open a machine from Home and open its Settings. **New message delivery
-(test)** starts off. New app and CLI sends, restart, and helper replies then
-use the previous queue receipt. Both modes keep the newer drafts and driver fixes.
-Saved sends keep their original path after a switch or restart.
+(test)** starts off. New app and CLI sends then use the previous queue
+receipt. A helper message uses the direct send when the receiver reports OFF
+or has no setting. Restart and process exit use main's queue rules for chats
+with no numbered tickets. Saved sends keep their path after a switch.
+
+## Changes active with the setting off
+
+These fixes also apply to the previous queue. The named cases fail on main.
+
+| Files | Fix | Case |
+| --- | --- | --- |
+| `session-attachments.js` | Refuse a bad picture before it reaches the agent. | `test/session-attachments.test.mjs`, unsupported file type and wrong picture header |
+| `chat-worktree.js`, `session-worktrees.js` | Find an old worktree's repo from its `.git` file. | `test/chat-worktree.test.mjs`, an old worktree finds its project through its .git file |
+| `owner-keeper.js`, `agent.js`, `delegation.js`, `models.js` | Refresh the keeper's model choices after a rejection. | `test/owner-preferences.test.mjs`, the keeper refreshes a rejected model and uses a working small model |
+| `sessions.js`, `session-limits.js` | Ignore an old Check connection click. Do not send a continuation for an unconfirmed prompt. | `test/usage-recovery.test.mjs`, stale Check connection and continuing after an unconfirmed send |
+
+The app still reads old receipts in `client.ts`. Main can refuse a send
+during a rewind before it makes a queue entry. Its receipt keeps the refusal.
+The app keeps the draft number and derives one queue number for the retry.
+`test/delivery-off-parity.test.mjs` covers both Retry and restored-draft Send
+on the older receiver, plus direct helper messages, Codex Send now, and spawn.
+
+The shared delivery and recovery UI, start receipts, and driver code still
+have changes outside these paths. Their OFF audit is incomplete.
+
+## Numbered delivery
 
 | State | What the machine knows |
 | --- | --- |
