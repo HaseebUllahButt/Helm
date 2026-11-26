@@ -1,7 +1,7 @@
 import { mkdirSync, existsSync, readFileSync, readdirSync, writeFileSync, renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { isLegacyInputReceipt } from '@helm/protocol/reliable-input';
+import { isLegacyInputReceipt, numberedDeliveryEnabled } from '@helm/protocol/reliable-input';
 import { HELM_DIR } from './paths.js';
 
 const validId = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
@@ -214,7 +214,17 @@ export class AgentMessages {
     return messages.reverse();
   }
 
-  async send({ id, to, text, messageId, replyTo, callerThreadId, asUser = false, fullHistory = false }) {
+  async deliveryEnabled({ id, to, replyTo, callerThreadId }) {
+    if (!this.machineDelivery?.enabled) return false;
+    const from = this.address(id, callerThreadId);
+    const prior = replyTo ? this.#read(id, replyTo) : null;
+    if (replyTo && (!prior || !same(prior.to, from))) return false;
+    const target = prior?.from ?? to;
+    if (!target || typeof target.env !== 'string') return false;
+    return target.env === this.self || numberedDeliveryEnabled((method, params, timeout) => this.rpc(target.env, method, params, timeout));
+  }
+
+  async send({ id, to, text, messageId, replyTo, callerThreadId, asUser = false, fullHistory = false, legacyDelivery = false }) {
     const from = this.address(id, callerThreadId);
     if (typeof asUser !== 'boolean') throw fail('Invalid message author.');
     if (!validId(messageId)) throw fail('Supply a 32-character message ID for safe retries.');
@@ -225,7 +235,7 @@ export class AgentMessages {
     if (!target || typeof target.env !== 'string' || typeof target.id !== 'string') throw fail('Choose a recipient.');
     if (same(from, target)) throw fail('Choose another agent.');
     const old = this.#read(id, messageId);
-    const legacy = this.#legacy(old);
+    const legacy = old ? this.#legacy(old) : this.#legacy(old) || legacyDelivery === true && !!this.machineDelivery;
     if (old && (!same(old.from, from) || !same(old.to, target) || old.text !== text.trim() || old.replyTo !== (replyTo || null) || old.asUser !== asUser)) {
       throw fail('This message ID already belongs to another message.', 'delivery_conflict');
     }
@@ -267,8 +277,9 @@ export class AgentMessages {
         at: Date.now(), status: 'unconfirmed', legacyDelivery: legacy, ...(fullHistory === true ? { fullHistory: true } : {}) };
       this.#save(record);
       try {
-        const result = recipient.env === this.self ? await this.receive(record, this.self)
-          : await this.rpc(recipient.env, 'session.agent-receive', { message: record });
+        const forceLegacy = legacy && legacyDelivery === true;
+        const result = recipient.env === this.self ? await this.receive(record, this.self, forceLegacy)
+          : await this.rpc(recipient.env, 'session.agent-receive', { message: record, ...(forceLegacy ? { legacyDelivery: true } : {}) });
         const olderReceiver = !result?.legacyDelivery && !result?.queued && isLegacyInputReceipt(result);
         if (legacy || olderReceiver) {
           const done = { ...record, legacyDelivery: true, status: 'delivered', error: undefined };
@@ -300,14 +311,14 @@ export class AgentMessages {
     if (replyTo) this.#replies.set(fingerprint, running);
     return running;
   }
-  async receive(message, caller) {
+  async receive(message, caller, forceLegacy = false) {
     if (!message || !validId(message.id) || message.from?.env !== caller || message.to?.env !== this.self
       || typeof message.text !== 'string' || !message.text.trim() || message.text.length > 32000
       || !Number.isSafeInteger(message.at) || message.at < 0 || typeof message.from.id !== 'string' || typeof message.from.title !== 'string'
       || (message.replyTo !== null && !validId(message.replyTo)) || typeof message.asUser !== 'boolean') throw fail('Invalid agent message.');
     this.address(message.to.id);
     const previous = this.#read(message.to.id, message.id);
-    const legacy = this.#legacy(previous);
+    const legacy = previous ? this.#legacy(previous) : this.#legacy(previous) || forceLegacy === true && !!this.machineDelivery;
     if (previous && (previous.text !== message.text || !same(previous.from, message.from) || previous.replyTo !== message.replyTo || previous.asUser !== message.asUser || previous.at !== message.at)) {
       throw fail('This message ID already belongs to another message.', 'delivery_conflict');
     }

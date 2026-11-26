@@ -82,6 +82,33 @@ for (const on of [false, true, null]) test(`overlapping CLI sends ${on === null 
   assert.deepEqual(writes, on ? ['First'] : ['Second', 'First']);
 });
 
+for (const verb of ['say', 'reply']) test(`overlapping helper ${verb} calls use the legacy queue when the setting is unavailable`, async t => {
+  let release, started;
+  const firstEntered = new Promise(resolve => { started = resolve; });
+  const firstHeld = new Promise(resolve => { release = resolve; });
+  const target = verb === 'say' ? 'target' : 'e'.repeat(32);
+  t.after(release);
+  const sent = [];
+  const deps = {
+    self: 'machine', senderId: 'helper-overlap', write() {},
+    findSession: async id => ({ env: 'machine', session: { id } }),
+    rpc: async (_env, method, params) => {
+      if (method === 'session.delivery-setting') throw new Error('Only the owner can change message delivery.');
+      assert.equal(method, 'session.agent-send');
+      if (params.text === 'First') { started(); await firstHeld; }
+      sent.push(params);
+      return { legacyDelivery: true, message: { id: params.messageId, to: { title: 'Recipient' } } };
+    },
+  };
+  const first = currentMessageCommand(verb, [target, '--', 'First'], deps);
+  await firstEntered;
+  await currentMessageCommand(verb, [target, '--', 'Second'], deps);
+  release();
+  await first;
+  assert.deepEqual(sent.map(send => [send.text, send.legacyDelivery]), [['Second', true], ['First', true]]);
+  assert.notEqual(sent[0].messageId, sent[1].messageId);
+});
+
 function afterRestart(t, engine, entries) {
   const dir = mkdtempSync(join(root, 'restart-'));
   const chat = { id: 'chat', driver: engine, engine, profileId: engine, status: 'idle' };

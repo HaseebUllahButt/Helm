@@ -2133,6 +2133,7 @@ export class Daemon {
       case M.MESSAGE_DELIVERY_SETTING:
         if (!this.#selfOrOwner(caller)) throw new Error('Only the owner can change message delivery.');
         if (typeof p.on === 'boolean') this.inputDelivery.setEnabled(p.on);
+        else if (p.relay) return { on: await this.agentMessages.deliveryEnabled(p.relay) };
         return { on: this.inputDelivery.enabled };
 
       case M.ENV_BUNDLE: return makeBundle({ have: Array.isArray(p.have) ? p.have : [] });
@@ -2523,7 +2524,7 @@ export class Daemon {
       case 'session.agent-receive':
         await this.sessionRecovery;
         if (!(loadNetwork() ?? this.net).machines?.[caller]) throw new Error('Agent messages must come from a paired machine.');
-        return this.agentMessages.receive(p.message, caller);
+        return this.agentMessages.receive(p.message, caller, p.legacyDelivery === true);
       case 'session.agent-receipts':
         return this.agentMessages.receipts(p.batch, this.#pairedCaller(caller));
       case 'session.agent-receipt':

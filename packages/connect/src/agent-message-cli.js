@@ -1,6 +1,6 @@
 import { parseAgentArgs } from './delegation.js';
 import { historySize } from '@helm/usage/idle-history';
-import { retryableDelivery } from '@helm/protocol/reliable-input';
+import { newMessageId, numberedDeliveryEnabled, retryableDelivery } from '@helm/protocol/reliable-input';
 import { CliInput } from './cli-input.js';
 
 /** CLI messages inherit a real sender; ordinary owner prompts keep the old say path. */
@@ -33,13 +33,15 @@ export async function runMessageCommand(command, args, { rpc, self, findSession,
   const key = JSON.stringify([self, senderId, command, to?.env, to?.id ?? target]);
   const note = id => `Use helm ${command} ${target} --message-id ${id} -- <same text>. Use --send-new for a new message.`;
   const pending = new CliInput(null, key, { note });
-  const messageId = pending.reserve(options['message-id'], { startNew: options['send-new'] });
+  const route = { id: senderId, to, ...(command === 'reply' ? { replyTo: target } : {}), ...(callerThreadId ? { callerThreadId } : {}) };
+  const numbered = await numberedDeliveryEnabled((method, params, timeout) => rpc(self, method, { ...params, relay: route }, timeout));
+  const messageId = numbered ? pending.reserve(options['message-id'], { startNew: options['send-new'] })
+    : options['message-id'] ?? newMessageId();
   let result;
-  try { result = await rpc(self, 'session.agent-send', { id: senderId, to, text, messageId,
-    ...(command === 'reply' ? { replyTo: target } : {}), ...(callerThreadId ? { callerThreadId } : {}),
+  try { result = await rpc(self, 'session.agent-send', { ...route, text, messageId, ...(!numbered ? { legacyDelivery: true } : {}),
     ...(options['full-history'] ? { fullHistory: true } : {}) }, 70_000); }
   catch (error) {
-    if (!retryableDelivery(error) && error.code !== 'delivery_conflict') pending.clear(messageId);
+    if (numbered && !retryableDelivery(error) && error.code !== 'delivery_conflict') pending.clear(messageId);
     throw new Error(`${error.message}\n${note(messageId)}`);
   }
   // A big history whose cache expired: the receiver compacted it first.

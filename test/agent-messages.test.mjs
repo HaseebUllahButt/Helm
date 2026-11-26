@@ -235,7 +235,7 @@ test('remote acknowledgement loss is visible; retry finds the recipient receipt 
 test('CLI say names its actual sender and reply routes by message ID',async()=>{
   const calls=[],lines=[];
   const deps={self:'local',senderId:'one',callerThreadId:undefined,findSession:async()=>({env:'remote',session:{id:'two'}}),
-    rpc:async(env,method,p)=>{calls.push({env,method,p});return {message:{id:p.messageId,accepted:true,to:{title:'Reviewer'}}};},write:s=>lines.push(s)};
+    rpc:async(env,method,p)=>{if(method==='session.delivery-setting')return {on:true};calls.push({env,method,p});return {message:{id:p.messageId,accepted:true,to:{title:'Reviewer'}}};},write:s=>lines.push(s)};
   await runMessageCommand('say',['two','--message-id',mid(1),'--','a --literal question'],deps);
   assert.deepEqual(calls[0].p.to,{env:'remote',id:'two'});assert.equal(calls[0].p.id,'one');assert.equal(calls[0].p.text,'a --literal question');
   await runMessageCommand('reply',[mid(1),'--','Answer'],deps);
@@ -391,7 +391,8 @@ test('retyping helm say after a lost reply keeps the first message number', asyn
   const calls = [];
   const deps = { self: 'local', senderId: 'timeout-sender', callerThreadId: null, write() {},
     findSession: async () => ({ env: 'local', session: { id: 'timeout-receiver' } }),
-    rpc: async (_env, _method, p) => {
+    rpc: async (_env, method, p) => {
+      if (method === 'session.delivery-setting') return { on: true };
       calls.push(p);
       if (calls.length === 1) throw Object.assign(new Error('The reply timed out.'), { code: 'timeout' });
       return { message: { id: p.messageId, accepted: true, to: { title: 'Helper' } } };
