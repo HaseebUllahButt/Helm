@@ -9,6 +9,7 @@ const fail = (message, code = 'invalid_argument') => Object.assign(new Error(mes
 const key = message => `${String(message.at).padStart(16, '0')}:${message.id}`;
 const same = (a, b) => a.env === b.env && a.id === b.id;
 const refusals = new Set(['delivery_failed', 'delivery_cancelled', 'delivery_unsupported', 'delivery_conflict', 'invalid_argument']);
+const stoppedRecipient = 'The recipient is stopped or archived; it was not woken.';
 
 /** Short, attributed exchanges. Provider sessions/history never move between agents. */
 export class AgentMessages {
@@ -224,7 +225,7 @@ export class AgentMessages {
     return target.env === this.self || numberedDeliveryEnabled((method, params, timeout) => this.rpc(target.env, method, params, timeout));
   }
 
-  async send({ id, to, text, messageId, replyTo, callerThreadId, asUser = false, fullHistory = false, legacyDelivery = false }) {
+  async send({ id, to, text, messageId, replyTo, callerThreadId, asUser = false, fullHistory = false, legacyDelivery = false, startNew = false }) {
     const from = this.address(id, callerThreadId);
     if (typeof asUser !== 'boolean') throw fail('Invalid message author.');
     if (!validId(messageId)) throw fail('Supply a 32-character message ID for safe retries.');
@@ -263,10 +264,13 @@ export class AgentMessages {
         if (reply.accepted || reply.status === 'delivered' && this.#legacy(reply)) {
           return { message: reply, ...(this.#legacy(reply) ? { legacyDelivery: true } : {}), duplicate: true };
         }
+        // This refusal happens before the recipient saved or queued the reply.
+        // Keep the failed number closed and let an explicit new send proceed.
+        if (startNew === true && !legacy && reply.status === 'failed' && reply.error === stoppedRecipient) continue;
         savedReply ??= reply;
       }
       if (savedReply && savedReply.id !== messageId) {
-        const result = await this.send({ id, to, text, messageId: savedReply.id, replyTo, callerThreadId, asUser, fullHistory });
+        const result = await this.send({ id, to, text, messageId: savedReply.id, replyTo, callerThreadId, asUser, fullHistory, legacyDelivery });
         return { ...result, duplicate: true };
       }
     }
@@ -339,7 +343,7 @@ export class AgentMessages {
       return { ok: true, delivery: receipt.delivery };
     }
     const target = this.sessions.get(message.to.id);
-    if (!message.asUser && (target.stoppedAt || target.archived)) throw fail('The recipient is stopped or archived; it was not woken.', 'delivery_cancelled');
+    if (!message.asUser && (target.stoppedAt || target.archived)) throw fail(stoppedRecipient, 'delivery_cancelled');
     // A remote sender cannot claim that the recipient has read its message.
     const { id, from, to, text, replyTo, asUser, at } = message;
     // The sender asked to keep a big history whole instead of compacting it.

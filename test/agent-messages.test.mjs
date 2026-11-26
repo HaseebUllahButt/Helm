@@ -406,6 +406,24 @@ test('retyping helm say after a lost reply keeps the first message number', asyn
   assert.deepEqual(calls.map(call => call.messageId), [number, number]);
 });
 
+test('helm reply can send again after a stopped recipient resumes', async t => {
+  const f = setup(t);
+  const question = mid(98);
+  await f.service.send({ id: 'one', to: { env: 'local', id: 'two' }, text: 'What did you find?', messageId: question });
+  f.rows.get('one').stoppedAt = Date.now();
+  const deps = { self: 'local', senderId: 'two', write() {}, rpc: async (_env, method, params) => {
+    if (method === 'session.delivery-setting') return { on: true };
+    return f.service.send(params);
+  } };
+  const reply = opts => runMessageCommand('reply', [question, ...opts, '--', 'Here is the result'], deps);
+  await assert.rejects(reply([]), /recipient is stopped/);
+  delete f.rows.get('one').stoppedAt;
+  await assert.rejects(reply([]), /recipient is stopped/);
+  await reply(['--send-new']);
+  await reply(['--send-new']);
+  assert.equal(f.sent.filter(row => row.id === 'one').length, 1);
+});
+
 test('a helper message refused after queueing shows the refusal and stays failed', async t => {
   const f = setup(t);
   f.sessions.waiting = true;
