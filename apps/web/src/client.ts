@@ -14,7 +14,7 @@ import { HubAuth, browserProofKey, type HubTrust } from './hubAuth';
  * is up, and the hub carries the call when it is not.
  */
 
-import { isLegacyInputReceipt, newMessageId, retryableDelivery } from '@helm/protocol/reliable-input';
+import { isLegacyInputReceipt, newMessageId, numberedDeliveryEnabled, retryableDelivery } from '@helm/protocol/reliable-input';
 
 export type Status = 'idle' | 'working' | 'blocked' | 'done' | 'shell' | 'exited' | 'unknown';
 
@@ -2053,16 +2053,23 @@ export class Client {
     return this.deliverAction(held ?? { env, method: 'session.deliver', actionId, params: frozen, savedAt: Date.now() }, timeout);
   }
 
+  private async sendNativeMessage(env: string, params: any, timeout: number) {
+    const held = this.nativeMessageActions(env, params.id, params.agentId)[0];
+    if (held && held.actionId === params.actionId) return this.resumeNativeMessage(held, timeout);
+    const actionId = params.actionId ?? newMessageId();
+    const on = await numberedDeliveryEnabled((method, request, wait) => this.call(env, method, request, wait), timeout);
+    if (!on) {
+      const { actionId: _number, ...request } = params;
+      return { ...await this.call<any>(env, 'session.native-message', request, timeout), actionId };
+    }
+    if (held) throw new Error('Checking the previous message. Check this helper before sending again.');
+    return this.resumeNativeMessage({ env, method: 'session.native-message-deliver', actionId,
+      params: JSON.parse(JSON.stringify({ ...params, actionId })) }, timeout);
+  }
+
   rpc<T = any>(env: string, method: string, params: any = {}, timeout = 30_000): Promise<T> {
     if (method === 'session.native-message') {
-      const held = this.nativeMessageActions(env, params.id, params.agentId)[0];
-      if (held && held.actionId !== params.actionId) {
-        return Promise.reject(new Error('Checking the previous message. Check this helper before sending again.'));
-      }
-      const actionId = held?.actionId ?? params.actionId ?? newMessageId();
-      const action = held ?? { env, method: 'session.native-message-deliver', actionId,
-        params: JSON.parse(JSON.stringify({ ...params, actionId })) };
-      return this.resumeNativeMessage(action, timeout) as Promise<T>;
+      return this.sendNativeMessage(env, params, timeout) as Promise<T>;
     }
     if (method === 'session.answer') {
       const held = this.pendingActions().find(item => item.env === env && item.method === 'session.answer-deliver'

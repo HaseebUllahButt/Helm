@@ -503,6 +503,37 @@ for (const { reason, expected, queued, steer, oldReceipt } of [
   assert.deepEqual(writes.slice(before), [params.data]);
 });
 
+for (const old of [false, true]) test(`two Claude helper messages send on ${old ? 'an older receiver' : 'an OFF receiver'}`, async t => {
+  const { SessionSubagents } = await connect('session-subagents');
+  const card = { id: 'helper', target: 'assistant', title: 'Assistant', canMessage: true };
+  const parent = { id: 'parent', driver: 'claude', engine: 'claude', nativeCards: [card] };
+  const prompts = [];
+  const sessions = {
+    get: () => parent,
+    input: async (_id, text) => { prompts.push(text); return { ok: true, queued: true }; },
+    inputDelivery: { deliver: async (_params) => { throw new Error('OFF used numbered delivery'); } },
+  };
+  const helpers = new SessionSubagents(sessions, { save() {} });
+  helpers.refreshNative = async () => {};
+  sessions.messageNative = (...args) => helpers.messageNative(...args);
+  const rpc = (caller, method, params) => {
+    if (method === 'session.delivery-setting') {
+      if (old) throw new Error('unknown method: session.delivery-setting');
+      return { on: false };
+    }
+    return Daemon.prototype.dispatch.call({ sessions }, method, params, caller);
+  };
+  const client = await browserClient(t, current, rpc, 'phone');
+  for (const [n, data] of ['Check it', 'Use the new plan'].entries()) {
+    const actionId = String(n + 1).repeat(32);
+    const sent = await client.rpc('machine', 'session.native-message', { id: parent.id, agentId: card.id, data, actionId });
+    assert.equal(sent.actionId, actionId);
+    assert.equal(client.nativeMessageActions('machine', parent.id, card.id).length, 0);
+    assert.equal(prompts[n].split('\n')[1], data);
+  }
+  assert.equal(prompts.length, 2);
+});
+
 test('OFF app, phone, CLI and helpers match the main queue receipt', async t => {
   const { rpc, writes } = machine(t);
   for (const [index, caller] of ['desktop', 'phone'].entries()) {

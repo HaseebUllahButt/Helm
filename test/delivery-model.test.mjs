@@ -148,6 +148,7 @@ async function scenario(seed, clock) {
   const env = 'receiver';
   const desktop = new Map();
   const rpcFor = caller => (method, params) => {
+    if (method === 'session.delivery-setting') return { on: true };
     if (method === 'session.native-message-deliver') nativeRequests.add(`${caller}:${params.actionId}`);
     return Daemon.prototype.dispatch.call({ sessions, inputDelivery: inbox, nativeMessageDelivery: native, sessionRecovery }, method, params, caller);
   };

@@ -171,7 +171,8 @@ test('a message for a helper is passed on by its parent, in words its CLI acts o
   assert.equal(unwrapCoordinator('Plain'), 'Plain');
 });
 
-test('a Codex chat shows its children, opens one, and messages it on its own thread', async (t) => {
+for (const messageId of [undefined, '1'.repeat(32)]) test(
+  `a Codex chat messages its child on its own thread ${messageId ? 'with a numbered receipt' : 'with delivery OFF'}`, async t => {
   const parentThread = randomUUID(), child = randomUUID();
   const { rollout } = codexFixture({ parent: parentThread, child });
   const { sessions, drivers } = setup(t, parentThread);
@@ -182,21 +183,22 @@ test('a Codex chat shows its children, opens one, and messages it on its own thr
   assert.equal(agent.canMessage, true);
   assert.deepEqual(parent.nativeCards.map((c) => c.id), [child]);
 
-  await sessions.messageNative(parent.id, child, 'Check the quote path too');
+  await sessions.messageNative(parent.id, child, 'Check the quote path too', messageId);
   // Straight to the helper's thread: the parent's model is not asked to relay it.
   assert.deepEqual(drivers.get(parent.id).toChild, [[child, 'Check the quote path too']]);
   assert.equal(drivers.get(parent.id).sent.length, 0);
   assert.equal(sessions.get(parent.id).nativeSent[child][0].text, 'Check the quote path too');
   const full = await sessions.nativeAgent(parent.id, child, { full: true });
   assert.ok(full.events.some((e) => e.type === 'turn.start' && e.text === 'Check the quote path too'));
-  const messageId = sessions.get(parent.id).nativeSent[child][0].id;
+  assert.equal(sessions.get(parent.id).nativeSent[child][0].id, messageId);
+  await assert.rejects(sessions.messageNative(parent.id, child, '   '), /write a message/);
+  if (!messageId) return;
   const line = text => appendFileSync(rollout, JSON.stringify({ type: 'response_item', timestamp: new Date().toISOString(),
     payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } }) + '\n');
   line('Check the quote path too');
   assert.equal(await sessions.checkNativeDelivery({ id: parent.id, agentId: child }, messageId), undefined);
   line(`<helm-helper-message id="${messageId}">\nCheck the quote path too\n</helm-helper-message>`);
   assert.equal((await sessions.checkNativeDelivery({ id: parent.id, agentId: child }, messageId)).result.accepted, true);
-  await assert.rejects(sessions.messageNative(parent.id, child, '   '), /write a message/);
 });
 
 test('an existing Codex helper shows the older owner message as an owner turn', async t => {

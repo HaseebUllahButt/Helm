@@ -634,8 +634,14 @@ test('with the setting off the browser clears a send on the old queue receipt', 
   h.client.close();
 });
 
+function enableNumberedHelpers(client) {
+  const call = client.call.bind(client);
+  client.call = (env, method, ...args) => method === 'session.delivery-setting' ? Promise.resolve({ on: true }) : call(env, method, ...args);
+}
+
 test('native helper messages retain a delivery number until the view confirms it', async () => {
   const h=harness(); h.start(); await h.advance(200);
+  enableNumberedHelpers(h.client);
   const sending=h.client.rpc('pc','session.native-message',{id:'parent',agentId:'helper',data:'once'},30000);
   await h.advance(1);
   const frame=h.sockets[0].frames.find(item=>item.method==='session.native-message-deliver');
@@ -657,6 +663,7 @@ test('native helper messages retain a delivery number until the view confirms it
 
 test('a lost native helper reply checks the same receipt before any retry', async () => {
   const h=harness({delays:{'https://good/api/action':Infinity}}); h.start(); await h.advance(200);
+  enableNumberedHelpers(h.client);
   const sending=h.client.rpc('pc','session.native-message',{id:'parent',agentId:'helper',data:'once'},30000);
   await h.advance(1);
   const first=h.sockets[0].frames.find(item=>item.method==='session.native-message-deliver');
@@ -674,6 +681,7 @@ test('a lost native helper reply checks the same receipt before any retry', asyn
 
 test('Check again reads an uncertain helper send without writing it again', async t => {
   const h = harness(); h.start(); await h.advance(200);
+  enableNumberedHelpers(h.client);
   t.after(() => h.client.close());
   const socket = h.sockets[0];
   const sending = h.client.rpc('pc', 'session.native-message', { id: 'parent', agentId: 'helper', data: 'once' });
@@ -695,8 +703,9 @@ test('Check again reads an uncertain helper send without writing it again', asyn
   assert.equal(h.client.nativeMessageActions('pc', 'parent', 'helper').length, 0);
 });
 
-test('an older machine is asked to update without using an unsafe send', async () => {
+test('a receiver that loses numbered helper support is asked to update', async () => {
   const h=harness(); h.start(); await h.advance(200);
+  enableNumberedHelpers(h.client);
   const sending=h.client.rpc('pc','session.native-message',{id:'parent',agentId:'helper',data:'once'},30000);
   const rejected=assert.rejects(sending,/Update this machine/);
   await h.advance(1);

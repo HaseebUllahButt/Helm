@@ -2,7 +2,6 @@ import { getProfiles } from './profiles.js';
 import { messages as readMessages } from './transcript.js';
 import { findSubagentsDir, nativeAgentFile, nativeSubagent, nativeSubagents, subagentsDir } from './native-subagents.js';
 import { codexSubagents, codexChildMessages, cursorMessages, cursorSubagents, eventSubagents, opencodeSubagents, relayToSubagent, unwrapHelperMessage, SUBAGENT_ENGINES } from './cli-subagents.js';
-import { newMessageId } from '@helm/protocol/reliable-input';
 import { ENGINES } from './engines.js';
 import { transcriptEvents } from './session-transcript-events.js';
 import { createHash, randomBytes } from 'node:crypto';
@@ -344,8 +343,13 @@ export class SessionSubagents {
     }
     // A message sent since its record last moved is on its way through the
     // parent: it shows as sent now, and the record's own copy replaces it.
+    const newest = Math.max(0, ...found.map(m => Date.parse(m.at ?? '') || 0));
     for (const m of sent) {
-      if (m.id && !found.some(f => f.messageId === m.id)) {
+      if (!m.id) {
+        if (m.at > newest && !found.some(f => f.role === 'user' && f.text?.trim() === m.text.trim())) {
+          found.push({ role: 'user', text: m.text, tools: [], at: new Date(m.at).toISOString() });
+        }
+      } else if (!found.some(f => f.messageId === m.id)) {
         found.push({ role: 'user', text: m.text, tools: [], messageId: m.id, tentative: !m.accepted, at: new Date(m.at).toISOString() });
       }
     }
@@ -399,7 +403,7 @@ export class SessionSubagents {
    * helper picks up where it was, with everything it knew; its own record
    * shows the reply.
    */
-  async messageNative(id, agentId, text, messageId = newMessageId(), beforeWrite) {
+  async messageNative(id, agentId, text, messageId, beforeWrite) {
     let s, body, card, d;
     try {
       s = this.#sessions.get(id);
@@ -427,18 +431,25 @@ export class SessionSubagents {
     // way; the rest are asked to pass it on.
     let result = {};
     if (s.engine === 'codex') {
-      result = await d.messageSubagent(card.id, body, messageId, beforeWrite);
+      if (messageId) result = await d.messageSubagent(card.id, body, messageId, beforeWrite);
+      else await d.messageSubagent(card.id, body);
       void this.refreshNative(s, { force: true });
     } else {
       const data = relayToSubagent(s.engine, card, body, messageId);
-      if (this.#sessions.inputDelivery) await this.#sessions.inputDelivery.deliver({ id, data, messageId }, `native-relay:${id}`);
-      else { beforeWrite?.(); await this.#sessions.input(id, data); }
-      result = { queued: true };
+      if (!messageId) result = await this.#sessions.input(id, data);
+      else {
+        if (this.#sessions.inputDelivery) await this.#sessions.inputDelivery.deliver({ id, data, messageId }, `native-relay:${id}`);
+        else { beforeWrite?.(); await this.#sessions.input(id, data); }
+        result = { queued: true };
+      }
     }
     s.nativeSent ??= {};
-    s.nativeSent[agentId] = [...(s.nativeSent[agentId] ?? []).filter(m => m.id !== messageId), { id: messageId, text: body, accepted: result?.accepted === true, at: Date.now() }].slice(-20);
+    const sent = s.nativeSent[agentId] ?? [];
+    if (messageId) s.nativeSent[agentId] = [...sent.filter(m => m.id !== messageId),
+      { id: messageId, text: body, accepted: result?.accepted === true, at: Date.now() }].slice(-20);
+    else s.nativeSent[agentId] = [...sent, { text: body, at: Date.now() }].slice(-20);
     this.#core.save();
-    return { ok: true, queued: result?.accepted !== true, ...result };
+    return { ok: true, ...(messageId ? { queued: result?.accepted !== true } : {}), ...result };
   }
 
   async checkNativeDelivery({ id, agentId }, messageId, { final = false } = {}) {
