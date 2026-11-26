@@ -103,6 +103,45 @@ test('OFF Claude closes the same /status bubble when it answers without an echo'
   assert.equal(Boolean(log.turns[0].steered), false);
 });
 
+test('OFF daemon sends main’s /status events to a tab that stayed open', async t => {
+  const { ClaudeDriver } = await connect('drivers/claude');
+  const app = resolve(process.env.HELM_PARITY_APP || repo);
+  const { apply, emptyLog } = await import(pathToFileURL(join(app, 'apps/web/src/session/types.ts')).href);
+  const dir = mkdtempSync(join(root, 'legacy-status-'));
+  const index = join(root, 'sessions.json');
+  rmSync(index, { force: true });
+  const profileId = 'legacy-status';
+  const env = { CLAUDE_CONFIG_DIR: join(dir, 'claude-home') };
+  writeFileSync(join(root, 'profiles.json'), JSON.stringify({ version: 1,
+    profiles: [{ id: profileId, engine: 'claude', cmd: 'fake-claude', env, source: 'custom' }] }));
+  let receive, exited;
+  const frame = value => receive(JSON.stringify(value) + '\n');
+  const pipe = { onData(fn) { receive = fn; queueMicrotask(() => frame({ type: 'system', subtype: 'init' })); },
+    onExit(fn) { exited = fn; }, detach() {}, write() {}, end() { exited({ code: 0 }); } };
+  const host = { hasProc: () => false, openProc: async () => {}, procPipe: () => pipe };
+  const runtime = Object.assign(new EventEmitter(), { watch() {}, listLive: async () => new Map() });
+  const sessions = new Sessions(runtime, { nativeDiscovery: false, events: new EventLog(join(dir, 'events')),
+    makeDriver: (_engine, opts) => new ClaudeDriver({ ...opts, env, procHost: host }) });
+  const delivery = MachineInputDelivery ? new MachineInputDelivery(sessions, { dir: join(dir, 'sends') })
+    : new InputDelivery(sessions, { dir: join(dir, 'sends') });
+  t.after(async () => { delivery.stop(); await sessions.stop(); rmSync(index, { force: true }); });
+  if (MachineInputDelivery) assert.equal(delivery.enabled, false);
+  const chat = await sessions.start({ cwd: dir, profileId });
+  const log = emptyLog(), events = [];
+  sessions.on('event', ({ id, event }) => { if (id === chat.id) { events.push(event); apply(log, event); } });
+  const messageId = 'a'.repeat(32);
+  await delivery.deliver({ id: chat.id, data: '/status', messageId }, 'old-tab');
+  const ticket = events.find(e => e.type === 'turn.start' && e.messageId === messageId);
+  assert.equal(log.turns[0].id, ticket.turnId);
+  const answer = 'Status is only available in the terminal.';
+  frame({ type: 'assistant', message: { model: '<synthetic>', content: [{ type: 'text', text: answer }] } });
+  frame({ type: 'result', subtype: 'success', is_error: false, result: answer });
+  assert.deepEqual(events.filter(e => ['turn.accept', 'turn.receipt'].includes(e.type)).map(e => e.type), []);
+  assert.equal(events.find(e => e.type === 'turn.start' && e.turnId.startsWith('command-')).inputId, ticket.turnId);
+  assert.deepEqual(log.turns.map(turn => [turn.text, turn.done?.status, turn.items[0]?.text]), [['/status', 'ok', answer]]);
+  if (MachineInputDelivery) assert.equal(delivery.legacy.wasRead(chat.id, messageId, 'old-tab'), true);
+});
+
 test('OFF helm chat prints a refused /review once', async () => {
   const { runChat } = await connect('chat-cli');
   const cause = 'The review was refused.';

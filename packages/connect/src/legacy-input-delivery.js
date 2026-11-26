@@ -75,14 +75,22 @@ export class LegacyInputDelivery {
     if (pending) return pending.request?.id === id && turnOf(key, pending.attempt) === turnId;
     return !!receipt && !receipt.error && (receipt.id == null || receipt.id === id) && turnOf(key, receipt.attempt) === turnId;
   }
-  confirmStart(id, turnId) {
+  /** Save proof for legacy inbox and status calls without emitting a chat event. */
+  markRead(id, turnId) {
     const key = /^local-message-([a-f0-9]{64})(?:-\d+)?$/.exec(turnId)?.[1];
     if (!key) return;
     const paths = this.#paths(key);
     const receipt = this.#read(paths.receipt);
-    if (receipt?.id === id && receipt.result && receipt.request && turnOf(key, receipt.attempt) === turnId) {
-      const { request: _request, ...record } = receipt;
-      this.#write(paths.receipt, record);
+    if (receipt?.id === id && receipt.result && turnOf(key, receipt.attempt) === turnId) {
+      if (!receipt.read || receipt.request) {
+        const { request: _request, requestDigest: _requestDigest, ...record } = receipt;
+        this.#write(paths.receipt, { ...record, read: true });
+      }
+      return;
+    }
+    const pending = this.#read(paths.pending);
+    if (pending?.request?.id === id && !pending.read && turnOf(key, pending.attempt) === turnId) {
+      this.#write(paths.pending, { ...pending, read: true });
     }
   }
   #result(receipt) {
@@ -99,7 +107,8 @@ export class LegacyInputDelivery {
     const receipt = this.#records(this.#paths(key)).receipt;
     if (!receipt || receipt.error || (receipt.id != null && receipt.id !== id)) return false;
     const turnId = turnOf(key, receipt.attempt);
-    return this.sessions.events?.tail(id, 0).some(event => event.type === 'turn.accept' && event.turnId === turnId) ?? false;
+    return receipt.read === true || this.sessions.events?.tail(id, 0).some(event =>
+      event.type === 'turn.accept' && event.turnId === turnId || event.type === 'turn.start' && event.inputId === turnId && !event.tentative) === true;
   }
   status(messageId, caller = 'local', id) {
     if (!/^[a-f0-9]{32}$/.test(messageId ?? '')) throw failure('Choose a valid message number.', 'invalid_argument');
@@ -202,9 +211,10 @@ export class LegacyInputDelivery {
       }
       const outcome = codex && this.sessions.events?.inputStartOutcome?.(record.request.id, turnId);
       if (!error && outcome?.refusal) error = { message: outcome.refusal, code: 'delivery_failed', noWrite: true };
+      const read = !error && this.#read(paths.pending)?.read === true;
       const saved = { digest: record.digest, id: record.request.id, messageId: record.messageId,
-        ...(record.attempt ? { attempt: record.attempt } : {}), ...(error ? { error } : { result }),
-        ...(error?.noWrite || outcome?.queued ? { request: record.request, requestDigest: record.requestDigest } : {}) };
+        ...(record.attempt ? { attempt: record.attempt } : {}), ...(error ? { error } : { result }), ...(read ? { read: true } : {}),
+        ...(error?.noWrite || !read && outcome?.queued ? { request: record.request, requestDigest: record.requestDigest } : {}) };
       this.sessions.flush?.();
       this.#write(paths.receipt, saved);
       rmSync(paths.pending, { force: true });

@@ -694,14 +694,12 @@ export class SessionDelivery {
     const ticket = events.find(e => e.type === 'turn.start' && e.turnId === turnId && e.messageId);
     const receipt = this.#sessions.inputDelivery?.accept(s.id, turnId, providerTurnId, options);
     const legacy = ticket && (this.#sessions.machineInputDelivery?.enabled === false || this.#sessions.inputDelivery?.holdsLegacy(s.id, turnId))
-      && !this.#sessions.inputDelivery?.state(s.id, turnId)
-      && !events.some(e => e.type === 'turn.accept' && e.turnId === turnId);
-    if (ticket && (receipt || legacy)) {
-      const event = this.#sessions.events.append(s.id, { type: receipt ? 'turn.receipt' : 'turn.accept', turnId, messageId: ticket.messageId });
-      if (legacy && s.engine === 'codex') this.#sessions.machineInputDelivery?.legacy.confirmStart(s.id, turnId);
+      && !this.#sessions.inputDelivery?.state(s.id, turnId);
+    if (ticket && receipt) {
+      const event = this.#sessions.events.append(s.id, { type: 'turn.receipt', turnId, messageId: ticket.messageId });
       s.lastSeq = event.seq;
       this.#sessions.emit('event', { id: s.id, event });
-    }
+    } else if (legacy) this.#sessions.machineInputDelivery?.legacy.markRead(s.id, turnId);
     this.confirmed(s, turnId);
   }
 
