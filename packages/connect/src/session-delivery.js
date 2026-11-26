@@ -416,10 +416,13 @@ export class SessionDelivery {
 
   async #writeDelivery(s, item, d, ledger, lease) {
     const clientId = driverMessageId(item.turnId);
+    // Main gives an idle Claude /status no queue event. It is a read-only command.
+    const idleStatus = !lease && !item.queued && !item.images.length && !item.referenceContext
+      && s.engine === 'claude' && /^\/status$/i.test(item.text.trim());
     let writeStarted = false;
     const mark = (forced = false) => {
       this.#checkDelivery(s, item);
-      if (forced || item.queued || item.messageId || ['agy', 'codex'].includes(s.engine) || lease) {
+      if (!idleStatus && (forced || item.queued || item.messageId || ['agy', 'codex'].includes(s.engine) || lease)) {
         if (!this.#markDelivery(s, item.turnId, false, clientId, lease)) {
           throw Object.assign(new Error('This message already has a sender.'), { code: 'delivery_pending', deliveryNotSent: true });
         }

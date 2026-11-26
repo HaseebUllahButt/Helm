@@ -137,6 +137,7 @@ test('OFF daemon sends main’s /status events to a tab that stayed open', async
   frame({ type: 'assistant', message: { model: '<synthetic>', content: [{ type: 'text', text: answer }] } });
   frame({ type: 'result', subtype: 'success', is_error: false, result: answer });
   assert.deepEqual(events.filter(e => ['turn.accept', 'turn.receipt'].includes(e.type)).map(e => e.type), []);
+  assert.equal(events.some(e => e.type === 'turn.deliver' && e.turnId === ticket.turnId), false);
   assert.equal(events.find(e => e.type === 'turn.start' && e.turnId.startsWith('command-')).inputId, ticket.turnId);
   assert.deepEqual(log.turns.map(turn => [turn.text, turn.done?.status, turn.items[0]?.text]), [['/status', 'ok', answer]]);
   if (MachineInputDelivery) assert.equal(delivery.legacy.wasRead(chat.id, messageId, 'old-tab'), true);
