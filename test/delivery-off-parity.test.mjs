@@ -688,26 +688,33 @@ test('OFF Codex Send now carries the waiting helper message into the next turn',
   assert.deepEqual(moved.params.input.map(item => item.text).sort(), ['helper', 'owner']);
 });
 
-for (const { on, queued, edited } of [
+for (const { on, queued, edited, review } of [
   { on: false }, { on: true }, { on: false, queued: true, edited: true }, { on: true, queued: true, edited: true },
-]) test(edited ? `Retry keeps edits to a refused queued Codex send with delivery ${on ? 'ON' : 'OFF'}`
+  { on: false, review: 'Retry' }, { on: false, review: 'Send from a restored draft' },
+]) test(review ? `OFF ${review} resends an explicitly refused Codex /review`
+  : edited ? `Retry keeps edits to a refused queued Codex send with delivery ${on ? 'ON' : 'OFF'}`
   : `${queued ? 'Queued Codex' : 'Codex'} can retry a refused model with the same message number with delivery ${on ? 'ON' : 'OFF'}`, {
   skip: !MachineInputDelivery,
 }, async t => {
   const { CodexDriver } = await connect('drivers/codex');
   const index = join(root, 'sessions.json');
   rmSync(index, { force: true });
-  const id = `codex-retry-${on}-${!!queued}`;
+  const id = `codex-retry-${on}-${!!queued}-${review?.split(' ')[0] ?? ''}`;
   const env = { CODEX_HOME: join(root, id) };
   writeFileSync(join(root, 'profiles.json'), JSON.stringify({ version: 1,
     profiles: [{ id, engine: 'codex', cmd: 'fake-codex', env, source: 'custom' }] }));
-  let receive;
+  let receive, reviewReady = false;
   const turns = [], prompts = [];
   const pipe = {
     onData(fn) { receive = fn; }, onExit() {}, end() {}, kill() {},
     write(data) {
       const request = JSON.parse(data);
       const reply = response => receive(JSON.stringify({ id: request.id, ...response }) + '\n');
+      if (request.method === 'review/start') {
+        turns.push(reviewReady);
+        return reply(reviewReady ? { result: { turn: { id: 'review-turn' } } }
+          : { error: { code: -32602, message: 'The review was refused.' } });
+      }
       if (request.method === 'turn/start') {
         if (request.params.input[0].text === 'Block the queue') return reply({ result: { turn: { id: 'blocker' } } });
         turns.push(request.params.model);
@@ -732,7 +739,21 @@ for (const { on, queued, edited } of [
     if (method === 'session.deliver') ids.push(params.messageId);
     return Daemon.prototype.dispatch.call({ sessions, inputDelivery }, method, params, caller);
   };
-  const messageId = '3'.repeat(32), params = { id: chat.id, data: 'Answer once', ...(queued ? { delivery: 'queue' } : {}) };
+  const messageId = '3'.repeat(32), params = { id: chat.id, data: review ? '/review' : 'Answer once', ...(queued ? { delivery: 'queue' } : {}) };
+  if (review) {
+    const client = await browserClient(t, current, rpc, 'phone');
+    await assert.rejects(client.input('machine', params, 10_000, messageId), /review was refused/);
+    assert.equal(client.failedActions()[0]?.actionId, messageId);
+    reviewReady = true;
+    if (review === 'Retry') await client.retryFailedAction(messageId);
+    else {
+      const restored = await browserClient(t, current, rpc, 'phone');
+      await restored.retryDraftInput('machine', params, messageId);
+    }
+    assert.deepEqual(ids, [messageId, messageId]);
+    assert.deepEqual(turns, [false, true]);
+    return;
+  }
   if (queued) {
     await sessions.input(chat.id, 'Block the queue');
     await rpc('phone', 'session.deliver', { ...params, messageId });

@@ -1490,9 +1490,14 @@ export class CodexDriver extends Driver {
       try { res = await this.#callThread('review/start', { threadId: this.threadId, target }, beforeWrite); }
       finally { this.#opening--; this.#pendingReview = null; }
       if (res.error) {
-        this.push('turn.done', { turnId: commandTurn, status: 'error', error: res.error.message });
+        const deliveryUncertain = !!res.error.deliveryUncertain || [...this.#shownTurns.values()].includes(commandTurn);
+        // Close the review card. The send path owns the receipt for the
+        // original message and can reopen it after an explicit refusal.
+        this.push('turn.done', { turnId: commandTurn, status: 'error', error: res.error.message, receiptUnknown: true });
         this.push('status', { status: 'idle' });
-        throw new Error(res.error.message);
+        throw Object.assign(new Error(res.error.message), {
+          deliveryUncertain, deliveryNotSent: !deliveryUncertain, startRefused: !deliveryUncertain,
+        });
       }
       this.#shownTurns.set(res.result.turn.id, commandTurn);
       this.#knownTurns.add(res.result.turn.id);
