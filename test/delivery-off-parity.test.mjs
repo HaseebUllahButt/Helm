@@ -208,6 +208,21 @@ test('helm spawn gives an older receiver its first prompt through session.input'
   assert.deepEqual(sent, [{ id: 'new-chat', data: 'Start here' }]);
 });
 
+for (const setting of [false, undefined]) test(`helm spawn rejects a signed-out account when delivery is ${setting === false ? 'OFF' : 'unknown'}`, async () => {
+  const { spawnAgent } = await connect('spawn-cli');
+  const starts = [];
+  await assert.rejects(spawnAgent(['Machine', '-', 'work'], { rpc: async method => {
+    if (method === 'agent.list') return { agents: [
+      { id: 'work', engine: 'codex', available: false },
+      { id: 'backup', engine: 'codex', available: true },
+    ] };
+    if (method === 'session.delivery-setting' && setting === false) return { on: false };
+    if (method === 'session.start') { starts.push(method); return { session: { id: 'wrong', title: 'Wrong account' } }; }
+    throw new Error(`unknown method: ${method}`);
+  } }), /account "work" is not signed in/);
+  assert.deepEqual(starts, []);
+});
+
 for (const on of [false, true, null]) test(`overlapping CLI sends ${on === null ? 'queue both when a paired machine cannot read the setting' : on ? 'keep the numbered hold' : 'queue both with delivery OFF'}`, async t => {
   let release, started;
   const firstEntered = new Promise(resolve => { started = resolve; });

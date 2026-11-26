@@ -1,6 +1,6 @@
 import { posix } from 'node:path';
 import { M } from '@helm/protocol';
-import { inputDeliveryNote } from '@helm/protocol/reliable-input';
+import { inputDeliveryNote, numberedDeliveryEnabled } from '@helm/protocol/reliable-input';
 import { chooseAgent, delegationOutput, parseAgentArgs } from './delegation.js';
 import { sendCliPrompt } from './cli-input.js';
 
@@ -35,7 +35,8 @@ export async function spawnAgent(args, { rpc, wake, authorize, write = () => {},
   let agent;
   try { agent = chooseAgent(agents, account); }
   catch (error) { throw new Error(`${error.message} on ${machine}; accounts: ${agents.map((a) => a.id).join(', ')}`); }
-  if (!agent.available && (options.key || !agents.some(a => a.id !== agent.id && a.engine === agent.engine && a.available))) {
+  if (!agent.available && (options.key || !agents.some(a => a.id !== agent.id && a.engine === agent.engine && a.available)
+      || !await numberedDeliveryEnabled(rpc))) {
     throw new Error(`account "${agent.id}" is not signed in on ${machine}; sign in there before spawning a task`);
   }
 
