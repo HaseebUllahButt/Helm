@@ -15,7 +15,7 @@ before(async () => {
     import { Subagents } from './apps/web/src/session/Subagents';
     const root = createRoot(document.getElementById('root'));
     const listeners = new Set();
-    const parent = { id:'parent', title:'Security review', cwd:'/project', engine:'codex', profileId:'codex-main', status:'working' };
+    const parent = { id:'parent', title:'Security review', cwd:'/project', engine:'codex', driver:'codex', profileId:'codex-main', status:'working' };
     const child = { id:'child', title:'Review the vulnerability', cwd:'/project', engine:'claude', profileId:'claude-main', model:'opus', status:'blocked',
       delegation:{ parentId:'parent', task:'Review the vulnerability', requestedModel:'opus', depth:1, status:'blocked' } };
     const unrelated = { ...child, id:'unrelated', title:'Other thread task', delegation:{...child.delegation,parentId:'other-parent'} };
@@ -25,10 +25,14 @@ before(async () => {
       { id:'claude-main', label:'Claude personal', engine:'claude', auth:'authenticated', available:true, defaultModel:'sonnet', defaultMode:'bypassPermissions', models:['opus','sonnet'], modes:[{id:'default',label:'Ask before acting'},{id:'bypassPermissions',label:'Bypass all checks'},{id:'plan',label:'Plan first'}] },
       { id:'claude-out', label:'Claude work', engine:'claude', auth:'unauthenticated', available:false, modes:[] },
     ];
-    const client = {pendingActions:()=>[],resumeActions:async()=>[],input:(env,params)=>client.rpc(env,'session.input',params),
+    const client = {pendingActions:()=>[],resumeActions:async()=>[],input:(env,params)=>{
+      if (window.storageFull) throw new DOMException('Storage is full','QuotaExceededError');
+      return client.rpc(env,'session.deliver',params);
+    },
       on: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
       rpc: async (env, method, params) => {
         (window.calls ??= []).push({env,method,params});
+        if(method === 'session.delivery-setting') return { on:false };
         if(method === 'agent.list') return { agents };
         if(method === 'session.list') return { sessions: [...(window.includeChild ? [parent,child] : [parent]), unrelated, archived] };
         if(method === 'session.delegate') {
@@ -50,7 +54,7 @@ before(async () => {
     window.child = child;
     window.showSubagents = () => root.render(<Subagents client={client} env={{id:'local',name:'Laptop',online:true,info:{agentMessages:true}}} parent={parent}
       onClose={()=>root.render(null)} onOpen={(s)=>{window.opened=s.id}} />);
-  `, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'iife', jsx: 'automatic' });
+  `, resolveDir: process.env.HELM_PARITY_REPO || process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'iife', jsx: 'automatic' });
   browser = await chromium.launch({ headless: true, ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
   page = await browser.newPage();
   await page.setContent('<button id="launcher">Subagents</button><div id="root"></div>');
@@ -139,6 +143,28 @@ test('a failed task moves to Failed, says why first, and retries with the same a
   await page.evaluate(() => { window.nextChild = undefined; window.results = undefined; });
   await page.getByRole('button', { name:'Close helpers' }).click();
   await page.getByRole('dialog').waitFor({state:'detached'});
+});
+
+test('OFF Ask lead sends directly when browser storage is full', async t => {
+  const view = page;
+  const button = view.getByRole('button', { name: 'Ask the chat to fix it' });
+  t.after(async () => {
+    if (await view.getByRole('dialog').count()) await view.keyboard.press('Escape');
+    await view.evaluate(() => { window.storageFull = false; window.results = undefined; });
+  });
+  await view.evaluate(() => { window.includeChild = true; window.storageFull = true; window.showSubagents(); });
+  await view.getByRole('button', { name: 'Needs approval, details' }).waitFor();
+  await view.evaluate(() => {
+    window.results = { child: { session: window.child, status: 'error', complete: true, output: '', error: 'CLI crashed' } };
+    window.sendSessionUpdate('local', { ...window.child, status:'error', delegation:{ ...window.child.delegation, status:'error' } });
+  });
+  await view.getByRole('button',{name:'Failed, details'}).click();
+  await button.click();
+  await view.waitForFunction(() => window.calls.some(call => call.method === 'session.input' && call.params.data.includes('CLI crashed')), null, { timeout: 5000 });
+  const writes = await view.evaluate(() => window.calls.filter(call => ['session.input', 'session.deliver'].includes(call.method)));
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].params.id, 'parent');
+  assert.match(writes[0].params.data, /helm delegate-result child/);
 });
 
 test('Shell back history leaves parent and child chats without cycling between them', async () => {
