@@ -352,8 +352,9 @@ async function browserClient(t, source, rpc, caller) {
   return client;
 }
 
-for (const { reason, expected, queued, steer } of [
+for (const { reason, expected, queued, steer, oldReceipt } of [
   { reason: 'a live rewind', expected: /being rewound/ },
+  { reason: 'a live rewind on an older receiver', expected: /being rewound/, oldReceipt: true },
   { reason: 'rewind recovery', expected: /Rewind recovery/ },
   { reason: 'a chat move', expected: /moving this chat/ },
   { reason: 'a chat moved away', expected: /chat moved to/ },
@@ -412,7 +413,15 @@ for (const { reason, expected, queued, steer } of [
   const inputDelivery = MachineInputDelivery ? new MachineInputDelivery(sessions, options) : new InputDelivery(sessions, options);
   t.after(async () => { rewindReady.resolve(); inputDelivery.stop(); await sessions.stop(); rmSync(index, { force: true }); });
   const chat = await sessions.start({ cwd: dir, profileId: 'refused-send' });
-  const rpc = (caller, method, params) => Daemon.prototype.dispatch.call({ sessions, inputDelivery }, method, params, caller);
+  const rpc = async (caller, method, params) => {
+    const result = await Daemon.prototype.dispatch.call({ sessions, inputDelivery }, method, params, caller);
+    if (oldReceipt && method === 'session.action-status' && result.error) {
+      const { legacyDelivery: _mode, ...status } = result;
+      const { noWrite: _write, ...error } = status.error;
+      return { ...status, error };
+    }
+    return result;
+  };
   const primary = await browserClient(t, current, rpc, 'tab-one');
   const second = await browserClient(t, current, rpc, 'tab-two');
   const messageId = '1'.repeat(32), params = { id: chat.id, data: 'Keep the same draft' };
@@ -429,7 +438,8 @@ for (const { reason, expected, queued, steer } of [
   }
   let rewind;
   switch (reason) {
-    case 'a live rewind': {
+    case 'a live rewind':
+    case 'a live rewind on an older receiver': {
       await primary.input('machine', { ...params, data: 'Earlier turn' });
       const target = sessions.events.tail(chat.id, 0).find(event => event.type === 'turn.start' && event.turnId === 'provider-1');
       rewind = sessions.rewind(chat.id, target.turnId);
@@ -471,8 +481,8 @@ for (const { reason, expected, queued, steer } of [
   await rewind;
   refusal = null;
   const status = await rpc('tab-two', 'session.action-status', { id: chat.id, actionId: messageId, kind: 'input' });
-  if (MachineInputDelivery) assert.equal(status.error.noWrite, reason !== 'the write may have reached the agent');
-  if (!MachineInputDelivery || params.delivery === 'invalid' || params.references || params.attachments || params.data === '/plan') {
+  if (MachineInputDelivery && !oldReceipt) assert.equal(status.error.noWrite, reason !== 'the write may have reached the agent');
+  if (!MachineInputDelivery && !oldReceipt || params.delivery === 'invalid' || params.references || params.attachments || params.data === '/plan') {
     // Main sends a fresh request. Invalid content also needs the owner to correct it first.
     const data = params.data === '/plan' ? 'Ask directly' : params.data;
     await primary.input('machine', { id: chat.id, data });
@@ -488,7 +498,7 @@ for (const { reason, expected, queued, steer } of [
       queued ? second.retryHistoryInput('machine', params, messageId) : second.retryFailedAction(messageId),
       restored.retryDraftInput('machine', params, messageId),
     ]);
-    assert.ok(sessions.events.tail(chat.id, 0).some(e => e.type === 'turn.start' && e.messageId === messageId));
+    if (!oldReceipt) assert.ok(sessions.events.tail(chat.id, 0).some(e => e.type === 'turn.start' && e.messageId === messageId));
   }
   assert.deepEqual(writes.slice(before), [params.data]);
 });

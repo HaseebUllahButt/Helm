@@ -1772,11 +1772,15 @@ export class Client {
   }
   private async legacyStartFailure(env: string, id: string, status: any) {
     if (status.state !== 'done' || status.delivery || status.result?.delivery || !status.error || status.error.noWrite !== undefined) return false;
+    // Main's rewind guard runs before it can record a send. Its old receipt
+    // has only this error and no turn number or proof about the write.
+    const rewindRefusal = status.error.message === 'This conversation is being rewound.';
     const written = new Set<string>(), failed = new Set<string>();
     let before = 0;
     for (;;) {
       const page = await this.call<any>(env, 'session.events', { id, tail: 500, ...(before ? { before } : {}) });
       const { firstSeq, logFirst } = page;
+      if (firstSeq === 0 && !page.events?.length) return rewindRefusal;
       if (!Number.isSafeInteger(firstSeq) || firstSeq < 1 || before && firstSeq >= before) return false;
       for (const event of (page.events ?? []).toReversed()) {
         // A page can repeat an older turn header without its intervening rows.
@@ -1790,7 +1794,7 @@ export class Client {
         if (event.type === 'turn.receipt' || event.type === 'turn.accept' || event.type === 'turn.deliver' && !event.requeued) written.add(event.turnId);
         if (event.type === 'turn.done' && event.status === 'error' && !event.deliveryUncertain) failed.add(event.turnId);
       }
-      if (firstSeq <= logFirst) return false;
+      if (firstSeq <= logFirst) return rewindRefusal;
       before = firstSeq;
     }
   }
