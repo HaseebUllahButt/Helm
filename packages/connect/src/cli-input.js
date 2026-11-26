@@ -4,6 +4,12 @@ import { join } from 'node:path';
 import { inputDeliveryNote, isLegacyInputReceipt, newMessageId, numberedDeliveryEnabled, reliableInput, retryableDelivery } from '@helm/protocol/reliable-input';
 import { HELM_DIR } from './paths.js';
 
+/** Dictation and launch prompts use the old direct send when numbered delivery is unavailable. */
+export async function sendCliPrompt(rpc, params) {
+  if (await numberedDeliveryEnabled(rpc)) return reliableInput(rpc, params);
+  return { ...await rpc('session.input', params), legacyDelivery: true };
+}
+
 /** Keep the number of an unconfirmed CLI send without storing its words. */
 export class CliInput {
   constructor(rpc, id, { dir = join(HELM_DIR, 'cli-sends'), note, timeout, onRetry } = {}) {

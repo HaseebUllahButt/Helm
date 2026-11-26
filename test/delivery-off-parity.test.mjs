@@ -32,7 +32,7 @@ const { AgentMessages } = await connect('agent-messages');
 const { ManagedChat } = await connect('chat-cli');
 const { runMessageCommand } = await connect('agent-message-cli');
 // The client stays current when the receiver is switched to the main checkout.
-const { CliInput } = await import('../packages/connect/src/cli-input.js');
+const { CliInput, sendCliPrompt } = await import('../packages/connect/src/cli-input.js');
 const { runMessageCommand: currentMessageCommand } = await import('../packages/connect/src/agent-message-cli.js');
 const { reliableInput } = await from('packages/protocol/reliable-input.js');
 const { MachineInputDelivery } = await connect('machine-input-delivery').catch(error => {
@@ -52,6 +52,19 @@ test('helm say delivers once to an older receiver without session.deliver', asyn
   assert.equal((await input.send('Send once')).legacyDelivery, true);
   assert.deepEqual(writes, [{ id: chat, data: 'Send once' }]);
   assert.equal(input.pending(), undefined);
+});
+
+test('dictation sends once to a receiver that has only session.input', async () => {
+  const calls = [];
+  const prompt = { id: 'old-chat', data: 'Words from the microphone' };
+  const result = await sendCliPrompt(async (method, params) => {
+    calls.push([method, params]);
+    if (method === 'session.delivery-setting') throw new Error('unknown method: session.delivery-setting');
+    assert.equal(method, 'session.input');
+    return { ok: true };
+  }, prompt);
+  assert.equal(result.legacyDelivery, true);
+  assert.deepEqual(calls, [['session.delivery-setting', {}], ['session.input', prompt]]);
 });
 
 for (const on of [false, true, null]) test(`overlapping CLI sends ${on === null ? 'queue both when a paired machine cannot read the setting' : on ? 'keep the numbered hold' : 'queue both with delivery OFF'}`, async t => {
