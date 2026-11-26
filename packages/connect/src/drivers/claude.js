@@ -201,6 +201,7 @@ export class ClaudeDriver extends Driver {
   #contextModel = null;
   /** The last message sent as a new turn, for an answer that never echoes it. */
   #lastSent = '';
+  #lastSentId = null;
   /** request_id -> resolve, for control requests we sent */
   #controls = new Map();
   #controlSeq = 0;
@@ -596,6 +597,7 @@ export class ClaudeDriver extends Driver {
 
   #sendUser(text, content, { inputId, clientId = randomUUID(), beforeWrite } = {}) {
     this.#lastSent = text;
+    this.#lastSentId = clientId;
     if (inputId) this.#inputs.set(clientId, { text, inputId });
     try {
       beforeWrite?.();
@@ -947,6 +949,7 @@ export class ClaudeDriver extends Driver {
       this.#turnId = m.uuid;
       this.#inTurn = true;
       this.#lastSent = '';
+      this.#lastSentId = null;
       this.push('turn.start', { turnId: m.uuid, text, clientId: m.uuid, ...(input?.inputId ? { inputId: input.inputId } : {}) });
       this.#flushCommandOutput();
       return;
@@ -1117,8 +1120,11 @@ export class ClaudeDriver extends Driver {
     this.#windowFrom(m);
     this.#pushContext();
     this.#askWindow();
+    const commandAnswer = this.#commandOutput.length && !this.#inTurn;
+    const commandId = commandAnswer && (this.#inputs.has(m.uuid) ? m.uuid
+      : this.#inputs.size === 1 && this.#inputs.has(this.#lastSentId) ? this.#lastSentId : null);
     let unattributed = false;
-    if (m.is_error && !this.#inTurn && !this.compacting && this.#inputs.size) {
+    if (m.is_error && !commandId && !this.#inTurn && !this.compacting && this.#inputs.size) {
       const error = m.errors?.join('; ') || m.result || m.subtype || 'Claude refused this message.';
       const uuid = this.#inputs.has(m.uuid) ? m.uuid : this.#inputs.size === 1 ? this.#inputs.keys().next().value : null;
       if (uuid) {
@@ -1133,11 +1139,15 @@ export class ClaudeDriver extends Driver {
     if (this.compacting) this.compactionEnded(m.is_error ? 'error' : 'ok');
     // A command answered with no echo ("/status isn't available here"):
     // its answer opens the turn under the words that asked for it.
-    if (this.#commandOutput.length && !this.#inTurn) {
+    if (commandAnswer) {
+      const input = this.#inputs.get(commandId);
+      if (input) this.#inputs.delete(commandId);
       this.#turnId = `command-${m.uuid ?? randomUUID()}`;
       this.#inTurn = true;
-      this.push('turn.start', { turnId: this.#turnId, text: this.#lastSent });
+      this.push('turn.start', { turnId: this.#turnId, text: input?.text ?? this.#lastSent,
+        ...(input ? { inputId: input.inputId, clientId: commandId } : {}) });
       this.#lastSent = '';
+      this.#lastSentId = null;
     }
     this.#flushCommandOutput();
     if (unattributed && !this.#inTurn) {

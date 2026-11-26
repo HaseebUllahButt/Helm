@@ -69,6 +69,33 @@ test('OFF helm say falls back once when an older receiver reconnects without ses
   assert.deepEqual(calls[2].params, prompt);
 });
 
+test('OFF Claude closes the same /status bubble when it answers without an echo', async t => {
+  const { ClaudeDriver } = await connect('drivers/claude');
+  const { apply, emptyLog } = await from('apps/web/src/session/types.ts');
+  let receive, exit, sent;
+  const pipe = { onData(fn) { receive = fn; }, onExit(fn) { exit = fn; }, detach() {},
+    write(line) { const frame = JSON.parse(line); if (frame.type === 'user') sent = frame.uuid; },
+    end() { exit({ code: 0 }); } };
+  const driver = new ClaudeDriver({ cmd: 'unused', cwd: root, procId: 'claude-status-no-echo',
+    procHost: { hasProc: () => true, procPipe: () => pipe } });
+  await driver.start();
+  t.after(() => driver.kill());
+  const log = emptyLog();
+  let seq = 0;
+  const event = value => apply(log, { ...value, seq: ++seq, at: seq });
+  const inputId = 'local-status';
+  event({ type: 'turn.start', turnId: inputId, text: '/status', messageId: '1'.repeat(32) });
+  if (MachineInputDelivery) event({ type: 'turn.deliver', turnId: inputId });
+  driver.on('event', event);
+  await driver.send('/status', { inputId });
+  assert.ok(sent);
+  const answer = 'Status is only available in the terminal.';
+  const frame = body => receive(JSON.stringify(body) + '\n');
+  frame({ type: 'assistant', message: { model: '<synthetic>', content: [{ type: 'text', text: answer }] } });
+  frame({ type: 'result', subtype: 'success', is_error: false, result: answer });
+  assert.deepEqual(log.turns.map(turn => [turn.text, turn.done?.status, turn.items[0]?.text]), [['/status', 'ok', answer]]);
+});
+
 test('dictation sends once to a receiver that has only session.input', async () => {
   const calls = [];
   const prompt = { id: 'old-chat', data: 'Words from the microphone' };
