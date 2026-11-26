@@ -553,7 +553,8 @@ export class SessionDelivery {
       } else {
         ledger?.fail(s.id, item.turnId, err, !['sent', 'uncertain'].includes(state) || err?.deliveryNotSent === true);
         failed = this.#sessions.events.append(s.id, { type: 'turn.done', turnId: item.turnId, status: 'error',
-          error: String(err?.message || err), ...(err?.code === 'external_busy' ? { undelivered: true } : {}) });
+          error: String(err?.message || err), ...(err?.code === 'external_busy' ? { undelivered: true } : {}),
+          ...(err?.startRefused ? { startRefused: true } : {}) });
       }
       s.lastSeq = failed.seq;
       if (!s.stoppedAt && (limited || item.queued && err?.code === 'chat_folder_missing')) {
@@ -697,6 +698,7 @@ export class SessionDelivery {
       && !events.some(e => e.type === 'turn.accept' && e.turnId === turnId);
     if (ticket && (receipt || legacy)) {
       const event = this.#sessions.events.append(s.id, { type: receipt ? 'turn.receipt' : 'turn.accept', turnId, messageId: ticket.messageId });
+      if (legacy && s.engine === 'codex') this.#sessions.machineInputDelivery?.legacy.confirmStart(s.id, turnId);
       s.lastSeq = event.seq;
       this.#sessions.emit('event', { id: s.id, event });
     }

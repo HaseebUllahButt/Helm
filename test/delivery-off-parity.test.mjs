@@ -542,13 +542,13 @@ test('OFF Codex Send now carries the waiting helper message into the next turn',
   assert.deepEqual(moved.params.input.map(item => item.text).sort(), ['helper', 'owner']);
 });
 
-for (const on of [false, true]) test(`Codex can retry a refused model with the same message number with delivery ${on ? 'ON' : 'OFF'}`, {
+for (const { on, queued } of [{ on: false }, { on: true }, { on: false, queued: true }]) test(`${queued ? 'Queued Codex' : 'Codex'} can retry a refused model with the same message number with delivery ${on ? 'ON' : 'OFF'}`, {
   skip: !MachineInputDelivery,
 }, async t => {
   const { CodexDriver } = await connect('drivers/codex');
   const index = join(root, 'sessions.json');
   rmSync(index, { force: true });
-  const id = `codex-retry-${on}`;
+  const id = `codex-retry-${on}-${!!queued}`;
   const env = { CODEX_HOME: join(root, id) };
   writeFileSync(join(root, 'profiles.json'), JSON.stringify({ version: 1,
     profiles: [{ id, engine: 'codex', cmd: 'fake-codex', env, source: 'custom' }] }));
@@ -560,6 +560,7 @@ for (const on of [false, true]) test(`Codex can retry a refused model with the s
       const request = JSON.parse(data);
       const reply = response => receive(JSON.stringify({ id: request.id, ...response }) + '\n');
       if (request.method === 'turn/start') {
+        if (request.params.input[0].text === 'Block the queue') return reply({ result: { turn: { id: 'blocker' } } });
         turns.push(request.params.model);
         if (request.params.model === 'unavailable') return reply({ error: { code: -32602, message: 'This model is unavailable.' } });
         return reply({ result: { turn: { id: 'provider-turn' } } });
@@ -581,7 +582,20 @@ for (const on of [false, true]) test(`Codex can retry a refused model with the s
     if (method === 'session.deliver') ids.push(params.messageId);
     return Daemon.prototype.dispatch.call({ sessions, inputDelivery }, method, params, caller);
   };
-  const messageId = '3'.repeat(32), params = { id: chat.id, data: 'Answer once' };
+  const messageId = '3'.repeat(32), params = { id: chat.id, data: 'Answer once', ...(queued ? { delivery: 'queue' } : {}) };
+  if (queued) {
+    await sessions.input(chat.id, 'Block the queue');
+    await rpc('phone', 'session.deliver', { ...params, messageId });
+    assert.deepEqual(turns, []);
+    receive(JSON.stringify({ method: 'turn/completed', params: { threadId: id, turn: { id: 'blocker', status: 'completed' } } }) + '\n');
+    await until(() => sessions.events.tail(chat.id, 0).some(event => event.type === 'turn.done' && event.error === 'This model is unavailable.'));
+    const client = await browserClient(t, current, rpc, 'laptop');
+    await sessions.setModel(chat.id, 'available');
+    await client.retryHistoryInput('machine', params, messageId);
+    assert.deepEqual(ids, [messageId, messageId]);
+    assert.deepEqual(turns, ['unavailable', 'available']);
+    return;
+  }
   await assert.rejects(rpc('phone', 'session.deliver', { ...params, messageId }), /model is unavailable/);
   assert.deepEqual(turns, ['unavailable']);
   const status = await rpc('phone', 'session.action-status', { id: chat.id, kind: 'input', actionId: messageId });

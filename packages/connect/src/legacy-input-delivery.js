@@ -29,13 +29,21 @@ export class LegacyInputDelivery {
     } finally { rmSync(temporary, { force: true }); }
   }
   #paths(key) {
-    return { pending: join(this.dir, 'pending', `${key}.json`), receipt: join(this.dir, 'receipts', `${key}.json`) };
+    return { key, pending: join(this.dir, 'pending', `${key}.json`), receipt: join(this.dir, 'receipts', `${key}.json`) };
   }
   #records(paths) {
     const pending = this.#read(paths.pending);
-    const receipt = this.#read(paths.receipt);
+    let receipt = this.#read(paths.receipt);
     // A saved retry takes over at the pending write, even across a crash.
-    return { pending, receipt: (pending?.attempt ?? 0) > (receipt?.attempt ?? 0) ? null : receipt };
+    if ((pending?.attempt ?? 0) > (receipt?.attempt ?? 0)) return { pending, receipt: null };
+    if (receipt?.result && receipt.id) {
+      const outcome = this.sessions.events?.inputStartOutcome?.(receipt.id, turnOf(paths.key, receipt.attempt));
+      if (outcome?.refusal) {
+        const { result: _result, ...record } = receipt;
+        receipt = { ...record, error: { message: outcome.refusal, code: 'delivery_failed', noWrite: true } };
+      }
+    }
+    return { pending, receipt };
   }
   #index(record, key) {
     const id = record?.id ?? record?.request?.id;
@@ -66,6 +74,16 @@ export class LegacyInputDelivery {
     const { pending, receipt } = this.#records(this.#paths(key));
     if (pending) return pending.request?.id === id && turnOf(key, pending.attempt) === turnId;
     return !!receipt && !receipt.error && (receipt.id == null || receipt.id === id) && turnOf(key, receipt.attempt) === turnId;
+  }
+  confirmStart(id, turnId) {
+    const key = /^local-message-([a-f0-9]{64})(?:-\d+)?$/.exec(turnId)?.[1];
+    if (!key) return;
+    const paths = this.#paths(key);
+    const receipt = this.#read(paths.receipt);
+    if (receipt?.id === id && receipt.result && receipt.request && turnOf(key, receipt.attempt) === turnId) {
+      const { request: _request, ...record } = receipt;
+      this.#write(paths.receipt, record);
+    }
   }
   #result(receipt) {
     if (receipt.error) throw Object.assign(failure(receipt.error.message, receipt.error.code),
@@ -125,8 +143,9 @@ export class LegacyInputDelivery {
       const saved = previous.request;
       if ((previous.id ?? saved?.id ?? id) !== id) throw failure('messageId already belongs to a different message', 'delivery_conflict');
       if (receipt?.error?.noWrite && (params.retryFrom == null || params.retryFrom === (receipt.attempt ?? 0)) && !this.#active.has(key)) {
-        if (!saved || hash(saved) !== receipt.digest) throw failure('Helm cannot verify the saved message to retry.', 'delivery_conflict');
-        const retry = { key, digest: receipt.digest, request: saved, messageId,
+        const retryRequest = saved ?? request;
+        if (hash(retryRequest) !== receipt.digest) throw failure('Helm cannot verify the saved message to retry.', 'delivery_conflict');
+        const retry = { key, digest: receipt.digest, request: retryRequest, messageId,
           generation: this.sessions.get(id).stopGeneration ?? 0, attempt: (receipt.attempt ?? 0) + 1 };
         this.#write(paths.pending, retry);
         return this.#apply(retry);
@@ -156,12 +175,13 @@ export class LegacyInputDelivery {
       const { receipt } = this.#records(paths);
       if (receipt) { rmSync(paths.pending, { force: true }); return this.#result(receipt); }
       if (this.#stopped) throw failure('Helm is restarting; delivery is pending', 'delivery_pending');
-      let result, error;
+      let result, error, codex;
+      const turnId = turnOf(record.key, record.attempt);
       try {
         const { id, data, ...options } = record.request;
-        const turnId = turnOf(record.key, record.attempt);
         const state = this.sessions.turnState(id, turnId);
         const session = this.sessions.get(id);
+        codex = session.engine === 'codex';
         if (!state && (session.stopGeneration ?? 0) !== record.generation) {
           throw failure('message cancelled because the thread was stopped', 'delivery_cancelled');
         }
@@ -178,9 +198,11 @@ export class LegacyInputDelivery {
         if (this.#stopped) throw failure('Helm is restarting; delivery is pending', 'delivery_pending');
         error = { message: String(err.message ?? err), code: err.code ?? 'delivery_failed', ...(err.startRefused ? { noWrite: true } : {}) };
       }
+      const outcome = codex && this.sessions.events?.inputStartOutcome?.(record.request.id, turnId);
+      if (!error && outcome?.refusal) error = { message: outcome.refusal, code: 'delivery_failed', noWrite: true };
       const saved = { digest: record.digest, id: record.request.id, messageId: record.messageId,
         ...(record.attempt ? { attempt: record.attempt } : {}), ...(error ? { error } : { result }),
-        ...(error?.noWrite ? { request: record.request } : {}) };
+        ...(error?.noWrite || outcome?.queued ? { request: record.request } : {}) };
       this.sessions.flush?.();
       this.#write(paths.receipt, saved);
       rmSync(paths.pending, { force: true });
