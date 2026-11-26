@@ -17,11 +17,13 @@ before(async () => {
       window.emitTurn=(turn,received=false)=>listeners.forEach(fn=>fn('laptop','session.event',{id:'failed-send-test',events:[
         {seq:1,at:Date.now(),type:'turn.start',turnId:'local-confirmed',queued:true,...turn},
         ...(received?[{seq:2,at:Date.now(),type:'turn.receipt',turnId:'local-confirmed',messageId:turn.messageId}]:[]),
+        ...(turn.failed?[{seq:2,at:Date.now(),type:'turn.done',turnId:'local-confirmed',status:'error',error:'The send failed.'}]:[]),
       ]}));
       const client={pendingActions:()=>window.savedActions,resumeActions:async()=>[],input:(env,params,_timeout,messageId)=>{window.deliveryIds.push(messageId);return client.rpc(env,'session.input',params);},on:fn=>{listeners.add(fn);return()=>listeners.delete(fn)},subscribe:()=>()=>{},rpc:async(env,method,params)=>{
         if(method==='session.messages')return {messages:[],status:'idle'};
         if(method==='session.events')return {events:[],pending:[],last:0,session:{status:'idle'}};
         if(method==='model.list')return {models:[],default:null};
+        if(method==='session.delivery-setting')return {on:false};
         if(method==='session.list')return {sessions:[{id:'other',title:'Other',driver:'codex'}]};
         if(method==='session.input'){
           window.sends.push(params);
@@ -39,6 +41,19 @@ before(async () => {
   browser = await chromium.launch({ headless: true, ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
 });
 after(async () => browser?.close());
+
+test('Send again keeps references from an older failed message with delivery OFF', async t => {
+  const p = await browser.newPage(); t.after(() => p.close());
+  p.setDefaultTimeout(5000);
+  await p.route('http://helm.test/**', r => r.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
+  await p.goto('http://helm.test/'); await p.addScriptTag({ content: script });
+  await p.locator('textarea').waitFor();
+  await p.evaluate(() => window.emitTurn({ text: 'Use the other chat', references: ['other'], failed: true, queued: false }));
+  await p.getByRole('button', { name: 'Send again' }).click();
+  await p.waitForFunction(() => window.sends.length === 1);
+  assert.deepEqual(await p.evaluate(() => window.sends[0].references), ['other']);
+  await p.evaluate(() => window.answers[0].resolve({ ok: true }));
+});
 
 test('a failed send after the owner typed on is kept on a card, retried as sent, and cleared', async t => {
   const p = await browser.newPage(); t.after(() => p.close());

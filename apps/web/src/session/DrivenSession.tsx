@@ -494,13 +494,25 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
    * attachments included when their bytes were kept - so what goes out is
    * what went in, not a paraphrase typed a second time.
    */
-  const resend = (turn: Turn) => setConfirmResend(turn);
+  const referencesFor = (turn: Turn) => (turn.references ?? []).map(id => referenceOptions.find(item => item.id === id) ?? { id, title: id });
+  const attachmentsFor = (turn: Turn) => (turn.attachments ?? []).filter(a => a.data)
+    .map(a => ({ name: a.filename, mime: a.mime, data: a.data!, url: `data:${a.mime};base64,${a.data}` }));
+  const resend = async (turn: Turn) => {
+    if (!turn.messageId) {
+      const legacy = await client.rpc<{ on: boolean }>(env.id, 'session.delivery-setting').then(
+        setting => setting.on === false,
+        error => error?.code === 'unknown_method' || /^unknown method: session\.delivery-setting$/i.test(error?.message ?? ''),
+      );
+      if (legacy) return sendText(turn.text.trim(), attachmentsFor(turn), referencesFor(turn));
+    }
+    setConfirmResend(turn);
+  };
   const checkResend = async (turn: Turn) => {
     setConfirmResend(null);
-    const atts = (turn.attachments ?? []).filter((a) => a.data)
-      .map((a) => ({ name: a.filename, mime: a.mime, data: a.data!, url: `data:${a.mime};base64,${a.data}` }));
+    const atts = attachmentsFor(turn);
     if (!turn.messageId) {
       setDraft([live.get(), turn.text.trim()].filter(Boolean).join('\n\n'));
+      setReferences(current => [...current, ...referencesFor(turn).filter(ref => !current.some(item => item.id === ref.id))].slice(0, 3));
       if (atts.length) await setAttachments(current => [...current, ...atts]);
       return;
     }
