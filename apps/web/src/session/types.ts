@@ -308,8 +308,14 @@ export function apply(state: LogState, e: HelmEvent): void {
     case 'turn.start': {
       const id = e.turnId ?? String(e.seq);
       if (hiddenCopy(state.turns, e)) { (state.hidden ??= new Set()).add(id); return; }
-      // Agent and Helm turns are joined only by their message number.
-      const open = !e.wake && e.inputId ? state.turns.find(t => t.id === e.inputId && !t.done && !t.steered) : undefined;
+      let open = !e.wake && e.inputId ? state.turns.find(t => t.id === e.inputId && !t.done) : undefined;
+      // Older Claude daemons omit the input ID on a synthetic slash answer.
+      // Match only one open legacy bubble, before any numbered write marker.
+      if (!e.wake && !e.inputId && !e.local && id.startsWith('command-') && /^\/\S/.test(e.text?.trim() ?? '')) {
+        const candidates = state.turns.filter(t => t.id.startsWith('local-') && !t.done && !t.queued && !t.delivered
+          && !t.steered && !t.items.length && t.text.trim() === e.text.trim());
+        if (candidates.length === 1) [open] = candidates;
+      }
       const duplicate = state.turns.find(t => t.id === id);
       if (duplicate && duplicate !== open) {
         if (!open) return;
@@ -327,6 +333,11 @@ export function apply(state: LogState, e: HelmEvent): void {
         open.revision = e.seq;
         open.id = id;
         open.queued = false;
+        if (open.steered) {
+          delete open.steered;
+          delete open.insideOf;
+          delete open.insideAt;
+        }
         open.checkpoint = e.checkpoint ?? open.checkpoint;
         if (e.local) {
           open.local = true;

@@ -72,7 +72,7 @@ test('OFF helm say falls back once when an older receiver reconnects without ses
 
 test('OFF Claude closes the same /status bubble when it answers without an echo', async t => {
   const { ClaudeDriver } = await connect('drivers/claude');
-  const { apply, emptyLog } = await from('apps/web/src/session/types.ts');
+  const { apply, emptyLog } = await import('../apps/web/src/session/types.ts');
   let receive, exit, sent;
   const pipe = { onData(fn) { receive = fn; }, onExit(fn) { exit = fn; }, detach() {},
     write(line) { const frame = JSON.parse(line); if (frame.type === 'user') sent = frame.uuid; },
@@ -87,7 +87,12 @@ test('OFF Claude closes the same /status bubble when it answers without an echo'
   const inputId = 'local-status';
   event({ type: 'turn.start', turnId: inputId, text: '/status', messageId: '1'.repeat(32) });
   if (MachineInputDelivery) event({ type: 'turn.deliver', turnId: inputId });
-  driver.on('event', event);
+  driver.on('event', value => {
+    if (MachineInputDelivery && value.type === 'turn.start' && value.inputId) {
+      event({ type: 'turn.accept', turnId: value.inputId });
+    }
+    event(value);
+  });
   await driver.send('/status', { inputId });
   assert.ok(sent);
   const answer = 'Status is only available in the terminal.';
@@ -95,6 +100,7 @@ test('OFF Claude closes the same /status bubble when it answers without an echo'
   frame({ type: 'assistant', message: { model: '<synthetic>', content: [{ type: 'text', text: answer }] } });
   frame({ type: 'result', subtype: 'success', is_error: false, result: answer });
   assert.deepEqual(log.turns.map(turn => [turn.text, turn.done?.status, turn.items[0]?.text]), [['/status', 'ok', answer]]);
+  assert.equal(Boolean(log.turns[0].steered), false);
 });
 
 test('OFF helm chat prints a refused /review once', async () => {
