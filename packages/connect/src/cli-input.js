@@ -28,13 +28,17 @@ export class CliInput {
     try { writeFileSync(this.path, messageId, { mode: 0o600, flag: 'wx' }); }
     catch (error) {
       if (error.code !== 'EEXIST') throw error;
-      throw new Error(this.notice(this.pending()));
+      throw Object.assign(new Error(this.notice(this.pending())), { code: 'cli_send_held' });
     }
     return messageId;
   }
 
   async send(data, { startNew = false, messageId: requestedId } = {}) {
-    const messageId = this.reserve(requestedId, { startNew });
+    const messageId = requestedId ?? newMessageId();
+    try { this.reserve(messageId, { startNew }); }
+    catch (error) {
+      if (error.code !== 'cli_send_held' || !await this.#legacyReceiver()) throw error;
+    }
     try {
       const result = await reliableInput(this.rpc, { id: this.id, data },
         { messageId, timeout: this.timeout, onRetry: this.onRetry, allowLegacyInput: true });
@@ -43,6 +47,13 @@ export class CliInput {
     } catch (error) {
       if (!retryableDelivery(error)) { this.clear(messageId); throw error; }
       throw new Error(this.notice(messageId), { cause: error });
+    }
+  }
+
+  async #legacyReceiver() {
+    try { return (await this.rpc('session.delivery-setting', {}, this.timeout)).on === false; }
+    catch (error) {
+      return error?.code === 'unknown_method' || /^unknown method: session\.delivery-setting$/i.test(error?.message ?? '');
     }
   }
 

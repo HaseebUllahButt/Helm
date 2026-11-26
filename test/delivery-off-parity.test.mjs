@@ -53,6 +53,30 @@ test('helm say delivers once to an older receiver without session.deliver', asyn
   assert.equal(input.pending(), undefined);
 });
 
+for (const on of [false, true]) test(`overlapping CLI sends ${on ? 'keep the numbered hold' : 'queue both with delivery OFF'}`, async t => {
+  let release, started;
+  const firstEntered = new Promise(resolve => { started = resolve; });
+  const firstHeld = new Promise(resolve => { release = resolve; });
+  t.after(release);
+  const writes = [];
+  const rpc = async (method, params) => {
+    if (method === 'session.delivery-setting') return { on };
+    assert.equal(method, 'session.deliver');
+    if (params.data === 'First') { started(); await firstHeld; }
+    writes.push(params.data);
+    return { ok: true };
+  };
+  const opts = { dir: root, note: () => 'Check this send.' };
+  const first = new CliInput(rpc, 'overlap', opts).send('First');
+  await firstEntered;
+  const second = new CliInput(rpc, 'overlap', opts).send('Second');
+  if (on) await assert.rejects(second, /no receipt/);
+  else await second;
+  release();
+  await first;
+  assert.deepEqual(writes, on ? ['First'] : ['Second', 'First']);
+});
+
 function afterRestart(t, engine, entries) {
   const dir = mkdtempSync(join(root, 'restart-'));
   const chat = { id: 'chat', driver: engine, engine, profileId: engine, status: 'idle' };
