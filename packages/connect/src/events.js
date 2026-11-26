@@ -920,16 +920,17 @@ export class EventLog {
     return { queued: !done && !accepted && events.some(event => event.type === 'turn.start' && event.turnId === turnId && event.queued) };
   }
 
-  queuedInputEdit(id, turnId) {
+  applyQueuedInputEdit(id, turnId, request) {
     const events = this.#open(id).events;
     const edit = events.findLast(event => event.type === 'turn.edit' && event.turnId === turnId);
-    if (!edit) return null;
+    if (!edit) return request;
     const images = events.findLast(event => event.type === 'turn.edit' && event.turnId === turnId && event.attachments)?.attachments;
-    if (!images) return { data: edit.text };
+    if (!images) return { ...request, data: edit.text };
     const attachments = images.map(image => ({ filename: image.filename, mime: image.mime,
       data: image.data ?? (image.ref ? this.attachment(id, image.ref) : null) }));
     if (attachments.some(image => !image.data)) throw new Error('A saved picture is missing. Add it again before sending.');
-    return { data: edit.text, attachments };
+    const files = (request.attachments ?? []).filter(a => a && !String(a.mime ?? '').toLowerCase().startsWith('image/'));
+    return { ...request, data: edit.text, attachments: [...files, ...attachments] };
   }
 
   /**

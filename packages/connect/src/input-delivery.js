@@ -416,14 +416,11 @@ export class InputDelivery {
           && !this.#active.has(row.key)) {
         const saved = row.request ?? request;
         if (hash(saved) !== (row.requestDigest ?? row.digest)) throw failure('Helm cannot verify the saved message to retry.', 'delivery_conflict');
-        const edit = this.sessions.events?.queuedInputEdit?.(id, rowTicket(row));
-        const current = edit ? { ...saved, data: edit.data, ...(edit.attachments ? { attachments: [
-          ...saved.attachments.filter(a => a && !String(a.mime ?? '').toLowerCase().startsWith('image/')), ...edit.attachments,
-        ] } : {}) } : saved;
+        const current = this.sessions.events?.applyQueuedInputEdit?.(id, rowTicket(row), saved) ?? saved;
         const session = this.sessions.get(id);
         if (row.clientId) this.#clients.delete(JSON.stringify([row.id, row.clientId]));
         if (row.providerTurnId) this.#providers.delete(JSON.stringify([row.id, row.providerTurnId]));
-        row = this.#save({ ...row, request: current, requestDigest: edit ? hash(current) : row.requestDigest,
+        row = this.#save({ ...row, request: current, requestDigest: current !== saved ? hash(current) : row.requestDigest,
           state: 'queued', attempt: (row.attempt ?? 0) + 1,
           generation: session.stopGeneration ?? 0, reason: undefined, code: undefined, safeToRetry: undefined, failAt: undefined,
           startRefused: undefined, writeStarted: undefined, clientId: undefined, providerTurnId: undefined });

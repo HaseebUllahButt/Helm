@@ -543,8 +543,8 @@ test('OFF Codex Send now carries the waiting helper message into the next turn',
 });
 
 for (const { on, queued, edited } of [
-  { on: false }, { on: true }, { on: false, queued: true }, { on: true, queued: true, edited: true },
-]) test(edited ? 'Retry keeps edits to a refused queued Codex send'
+  { on: false }, { on: true }, { on: false, queued: true, edited: true }, { on: true, queued: true, edited: true },
+]) test(edited ? `Retry keeps edits to a refused queued Codex send with delivery ${on ? 'ON' : 'OFF'}`
   : `${queued ? 'Queued Codex' : 'Codex'} can retry a refused model with the same message number with delivery ${on ? 'ON' : 'OFF'}`, {
   skip: !MachineInputDelivery,
 }, async t => {

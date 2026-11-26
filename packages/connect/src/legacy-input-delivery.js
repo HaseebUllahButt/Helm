@@ -144,8 +144,10 @@ export class LegacyInputDelivery {
       if ((previous.id ?? saved?.id ?? id) !== id) throw failure('messageId already belongs to a different message', 'delivery_conflict');
       if (receipt?.error?.noWrite && (params.retryFrom == null || params.retryFrom === (receipt.attempt ?? 0)) && !this.#active.has(key)) {
         const retryRequest = saved ?? request;
-        if (hash(retryRequest) !== receipt.digest) throw failure('Helm cannot verify the saved message to retry.', 'delivery_conflict');
-        const retry = { key, digest: receipt.digest, request: retryRequest, messageId,
+        if (hash(retryRequest) !== (receipt.requestDigest ?? receipt.digest)) throw failure('Helm cannot verify the saved message to retry.', 'delivery_conflict');
+        const edited = this.sessions.events?.applyQueuedInputEdit?.(id, turnOf(key, receipt.attempt), retryRequest) ?? retryRequest;
+        const retry = { key, digest: receipt.digest, request: edited, messageId,
+          requestDigest: edited !== retryRequest ? hash(edited) : receipt.requestDigest,
           generation: this.sessions.get(id).stopGeneration ?? 0, attempt: (receipt.attempt ?? 0) + 1 };
         this.#write(paths.pending, retry);
         return this.#apply(retry);
@@ -171,7 +173,7 @@ export class LegacyInputDelivery {
     const paths = this.#paths(record.key);
     // Register before running input: concurrent retries share this promise.
     const running = Promise.resolve().then(async () => {
-      if (record.digest !== hash(record.request)) throw failure('the saved message is damaged; it was not delivered', 'delivery_failed');
+      if ((record.requestDigest ?? record.digest) !== hash(record.request)) throw failure('the saved message is damaged; it was not delivered', 'delivery_failed');
       const { receipt } = this.#records(paths);
       if (receipt) { rmSync(paths.pending, { force: true }); return this.#result(receipt); }
       if (this.#stopped) throw failure('Helm is restarting; delivery is pending', 'delivery_pending');
@@ -202,7 +204,7 @@ export class LegacyInputDelivery {
       if (!error && outcome?.refusal) error = { message: outcome.refusal, code: 'delivery_failed', noWrite: true };
       const saved = { digest: record.digest, id: record.request.id, messageId: record.messageId,
         ...(record.attempt ? { attempt: record.attempt } : {}), ...(error ? { error } : { result }),
-        ...(error?.noWrite || outcome?.queued ? { request: record.request } : {}) };
+        ...(error?.noWrite || outcome?.queued ? { request: record.request, requestDigest: record.requestDigest } : {}) };
       this.sessions.flush?.();
       this.#write(paths.receipt, saved);
       rmSync(paths.pending, { force: true });
