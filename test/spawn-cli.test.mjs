@@ -13,6 +13,7 @@ function fixture({ folders = ['/home', '/home/vm', '/home/vm/project'], historie
     if (method === M.FS_LIST) { if (!dirs.has(p.path)) throw Error('ENOENT: no such file or directory'); return { entries: [] }; }
     if (method === M.FS_MKDIR) { const path = `${p.path}/${p.name}`; assert.ok(dirs.has(p.path)); dirs.add(path); return { path }; }
     if (method === M.SESSION_START) return { session: { id: 'remote-task', title: 'Project', status: 'starting', cwd: p.cwd } };
+    if (method === M.MESSAGE_DELIVERY_SETTING) return { on: true };
     if (method === M.SESSION_DELIVER) return { ok: true, delivery: { messageId: p.messageId, accepted: true, state: 'done' } };
     if (method === M.SESSION_EVENTS) return histories.shift() ?? { session: { status: 'working' }, events: [] };
     throw Error(`Unexpected RPC: ${method}`);
@@ -35,12 +36,13 @@ test('spawn preflights the target folder and requires --mkdir before creating it
   assert.equal(start.profileId, 'codexp');
 });
 
-test('spawn reports the saved queue receipt from main', async () => {
+test('spawn reports the prompt it sent through main’s input method', async () => {
   const f = fixture();
   const lines = [];
   await spawnAgent(['VM', '~/project', 'codex', 'hi'], { ...f.deps, write: text => lines.push(text),
-    rpc: (method, params) => method === M.SESSION_DELIVER ? { ok: true } : f.deps.rpc(method, params) });
-  assert.match(lines.at(-1), /Helm took your message/);
+    rpc: (method, params) => method === M.MESSAGE_DELIVERY_SETTING ? { on: false }
+      : method === M.SESSION_INPUT ? { ok: true } : f.deps.rpc(method, params) });
+  assert.equal(lines.at(-1), 'prompted.\n');
 });
 
 test('spawn --wait reports blocked, failed and timed out tasks without interrupting them', async () => {

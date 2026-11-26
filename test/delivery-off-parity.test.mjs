@@ -83,6 +83,19 @@ test('helm chat uses the direct input path when the receiver cannot report a set
   assert.deepEqual(calls, [['session.delivery-setting', {}], ['session.input', params]]);
 });
 
+test('helm spawn gives an older receiver its first prompt through session.input', async () => {
+  const { spawnAgent } = await import('../packages/connect/src/spawn-cli.js');
+  const sent = [];
+  await spawnAgent(['Old machine', '-', 'codex', 'Start here'], { rpc: async (method, params) => {
+    if (method === 'agent.list') return { agents: [{ id: 'codex', engine: 'codex', available: true }] };
+    if (method === 'session.start') return { session: { id: 'new-chat', title: 'New chat' } };
+    if (method === 'session.delivery-setting') throw new Error('unknown method: session.delivery-setting');
+    if (method === 'session.input') { sent.push(params); return { ok: true }; }
+    throw new Error(`unknown method: ${method}`);
+  } });
+  assert.deepEqual(sent, [{ id: 'new-chat', data: 'Start here' }]);
+});
+
 for (const on of [false, true, null]) test(`overlapping CLI sends ${on === null ? 'queue both when a paired machine cannot read the setting' : on ? 'keep the numbered hold' : 'queue both with delivery OFF'}`, async t => {
   let release, started;
   const firstEntered = new Promise(resolve => { started = resolve; });

@@ -1,7 +1,8 @@
 import { posix } from 'node:path';
 import { M } from '@helm/protocol';
-import { inputDeliveryNote, reliableInput } from '@helm/protocol/reliable-input';
+import { inputDeliveryNote } from '@helm/protocol/reliable-input';
 import { chooseAgent, delegationOutput, parseAgentArgs } from './delegation.js';
+import { sendCliPrompt } from './cli-input.js';
 
 export function parseSpawnArgs(args) {
   const { words, options } = parseAgentArgs(args, {
@@ -68,9 +69,9 @@ export async function spawnAgent(args, { rpc, wake, authorize, write = () => {},
   write(`${session.launchNotice ? `${session.launchNotice}\n` : ''}${session.id}  ${session.title}  (${agent.engine} on ${machine}, ${quick ? 'sketch' : cwd})\n`);
   if (!text) return { session };
   let delivery;
-  try { delivery = await reliableInput(rpc, { id: session.id, data: text }); }
+  try { delivery = await sendCliPrompt(rpc, { id: session.id, data: text }); }
   catch (error) { throw new Error(`${error.message}; session ${session.id} was started. Read it with helm thread ${session.id} before retrying`); }
-  if (!options.wait) { write(`${inputDeliveryNote(delivery)}\n`); return { session }; }
+  if (!options.wait) { write(delivery.legacyDelivery ? 'prompted.\n' : `${inputDeliveryNote(delivery)}\n`); return { session }; }
 
   const deadline = now() + timeout;
   while (now() < deadline) {
