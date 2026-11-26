@@ -39,7 +39,8 @@ export class MachineInputDelivery {
     // to a different chat after a setting change.
     if (this.numbered.status(params.messageId, caller).state !== 'missing') return this.numbered.deliver(params, caller);
     const status = this.status(params.messageId, caller, params.id);
-    if (!status.legacyDelivery) return this.numbered.deliver(params, caller);
+    const newLegacySend = status.state === 'missing' && params.legacyDelivery === true;
+    if (!status.legacyDelivery && !newLegacySend) return this.numbered.deliver(params, caller);
     return this.#legacyResult(await this.legacy.deliver(params, caller, { chatScoped: this.enabled || params.retry === true }), params.id);
   }
 

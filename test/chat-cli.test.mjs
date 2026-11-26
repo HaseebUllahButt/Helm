@@ -86,6 +86,7 @@ const question = (requestId) => ({ requestId, kind: 'question', title: 'Choose',
 test('checking a saved receipt from main releases the next plain CLI send', async () => {
   const writes = [];
   const input = new CliInput(async (method, params) => {
+    if (method === M.MESSAGE_DELIVERY_SETTING) return { on: false };
     if (method === 'session.action-status') return { state: 'done', digest: 'main receipt', result: { ok: true, queued: true } };
     writes.push(params.data);
     return { ok: true };
@@ -99,6 +100,7 @@ test('checking a saved receipt from main releases the next plain CLI send', asyn
 test('main accepts two plain owner sends without a receipt check', async () => {
   const writes = [];
   const input = new CliInput(async (method, params) => {
+    if (method === M.MESSAGE_DELIVERY_SETTING) return { on: false };
     assert.equal(method, M.SESSION_DELIVER);
     writes.push(params);
     return { ok: true, queued: true };
@@ -121,15 +123,15 @@ test('CLI timeout saves the number and retyping must check it or choose a new se
   const first = new CliInput(rpc, 'cli-timeout', { timeout: 1, note: id => `Use /check ${id}.` });
   let number;
   await assert.rejects(first.send('Same words'), error => {
-    number = calls[0].params.messageId;
+    number = calls.find(call => call.method === M.SESSION_DELIVER).params.messageId;
     assert.match(error.message, new RegExp(`/check ${number}`));
     return true;
   });
   const again = new CliInput(rpc, 'cli-timeout', { timeout: 1, note: id => `Use /check ${id}.` });
   await assert.rejects(again.send('Same words'), new RegExp(number));
-  assert.deepEqual(calls.map(call => call.method), [M.SESSION_DELIVER, M.MESSAGE_DELIVERY_SETTING]);
+  assert.deepEqual(calls.map(call => call.method), [M.MESSAGE_DELIVERY_SETTING, M.SESSION_DELIVER, M.MESSAGE_DELIVERY_SETTING]);
   assert.match(await again.check(number), /accepted/);
-  assert.equal(calls[2].params.check, true);
+  assert.equal(calls[3].params.check, true);
   assert.equal(again.pending(), undefined);
 });
 

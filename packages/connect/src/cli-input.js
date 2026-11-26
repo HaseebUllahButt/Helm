@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { inputDeliveryNote, isLegacyInputReceipt, newMessageId, reliableInput, retryableDelivery } from '@helm/protocol/reliable-input';
+import { inputDeliveryNote, isLegacyInputReceipt, newMessageId, numberedDeliveryEnabled, reliableInput, retryableDelivery } from '@helm/protocol/reliable-input';
 import { HELM_DIR } from './paths.js';
 
 /** Keep the number of an unconfirmed CLI send without storing its words. */
@@ -35,25 +35,17 @@ export class CliInput {
 
   async send(data, { startNew = false, messageId: requestedId } = {}) {
     const messageId = requestedId ?? newMessageId();
-    try { this.reserve(messageId, { startNew }); }
-    catch (error) {
-      if (error.code !== 'cli_send_held' || !await this.#legacyReceiver()) throw error;
-    }
+    const options = { messageId, timeout: this.timeout, onRetry: this.onRetry };
+    const params = { id: this.id, data };
+    if (!await numberedDeliveryEnabled(this.rpc, this.timeout)) return reliableInput(this.rpc, params, { ...options, legacy: true });
+    this.reserve(messageId, { startNew });
     try {
-      const result = await reliableInput(this.rpc, { id: this.id, data },
-        { messageId, timeout: this.timeout, onRetry: this.onRetry, allowLegacyInput: true });
+      const result = await reliableInput(this.rpc, params, { ...options, allowLegacyInput: true });
       if (result.legacyDelivery || !result.queued || ['queued', 'claimed'].includes(result.delivery?.state)) this.clear(messageId);
       return result;
     } catch (error) {
       if (!retryableDelivery(error)) { this.clear(messageId); throw error; }
       throw new Error(this.notice(messageId), { cause: error });
-    }
-  }
-
-  async #legacyReceiver() {
-    try { return (await this.rpc('session.delivery-setting', {}, this.timeout)).on === false; }
-    catch (error) {
-      return error?.code === 'unknown_method' || /^unknown method: session\.delivery-setting$/i.test(error?.message ?? '');
     }
   }
 

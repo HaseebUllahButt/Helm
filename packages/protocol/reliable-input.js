@@ -31,12 +31,18 @@ export function isLegacyInputReceipt(reply) {
     : reply?.ok === true && !reply.delivery);
 }
 
+/** Use numbered delivery only when the receiver explicitly enables it. */
+export async function numberedDeliveryEnabled(rpc, timeout = 2000) {
+  try { return (await rpc('session.delivery-setting', {}, Math.min(timeout, 2000)))?.on === true; }
+  catch { return false; }
+}
+
 export async function reliableInput(rpc, params, { messageId = newMessageId(), timeout = 120_000,
-  onRetry = () => {}, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), allowLegacyInput = false } = {}) {
+  onRetry = () => {}, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), allowLegacyInput = false, legacy = false } = {}) {
   const deadline = Date.now() + timeout;
   // Freeze the request once: editing a draft during reconnect cannot change
   // what this delivery ID means, including its images and context threads.
-  const request = JSON.parse(JSON.stringify({ ...params, messageId }));
+  const request = JSON.parse(JSON.stringify({ ...params, messageId, ...(legacy ? { legacyDelivery: true } : {}) }));
   const withDelivery = (result, delivery = result?.delivery) => {
     if (result?.legacyDelivery) return result;
     const state = delivery?.messageId === messageId ? delivery : { messageId, state: 'sent', accepted: false };
@@ -45,7 +51,7 @@ export async function reliableInput(rpc, params, { messageId = newMessageId(), t
   let checking = false;
   for (let delay = 250; ; delay = Math.min(delay * 2, 2000)) {
     const budget = () => Math.max(1, Math.min(10_000, deadline - Date.now()));
-    if (checking) {
+    if (checking && !legacy) {
       let receipt;
       try { receipt = await rpc('session.action-status', { kind: 'input', actionId: messageId, id: params.id }, budget()); }
       catch { /* Older daemons can still check the same delivery number. */ }
@@ -64,7 +70,7 @@ export async function reliableInput(rpc, params, { messageId = newMessageId(), t
     } catch (error) {
       // An old receiver may explicitly reject a method without taking the
       // message. Fall back once, before any ambiguous send attempt.
-      if (error?.code === 'delivery_unsupported' || allowLegacyInput && !checking && (
+      if (error?.code === 'delivery_unsupported' || (allowLegacyInput || legacy) && !checking && (
         error?.code === 'unknown_method' || /^unknown method: session\.deliver$/i.test(error?.message ?? '')
       )) {
         return { ...await rpc('session.input', params, Math.max(1, deadline - Date.now())), legacyDelivery: true };

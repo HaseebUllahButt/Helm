@@ -43,6 +43,7 @@ const { MachineInputDelivery } = await connect('machine-input-delivery').catch(e
 test('helm say delivers once to an older receiver without session.deliver', async () => {
   const chat = 'old-without-deliver', writes = [];
   const input = new CliInput(async (method, params) => {
+    if (method === 'session.delivery-setting') throw Object.assign(new Error('Unknown method'), { code: 'unknown_method' });
     if (method === 'session.deliver') throw Object.assign(new Error('Unknown method'), { code: 'unknown_method' });
     assert.equal(method, 'session.input');
     writes.push(params);
@@ -53,15 +54,19 @@ test('helm say delivers once to an older receiver without session.deliver', asyn
   assert.equal(input.pending(), undefined);
 });
 
-for (const on of [false, true]) test(`overlapping CLI sends ${on ? 'keep the numbered hold' : 'queue both with delivery OFF'}`, async t => {
+for (const on of [false, true, null]) test(`overlapping CLI sends ${on === null ? 'queue both when a paired machine cannot read the setting' : on ? 'keep the numbered hold' : 'queue both with delivery OFF'}`, async t => {
   let release, started;
   const firstEntered = new Promise(resolve => { started = resolve; });
   const firstHeld = new Promise(resolve => { release = resolve; });
   t.after(release);
   const writes = [];
   const rpc = async (method, params) => {
-    if (method === 'session.delivery-setting') return { on };
+    if (method === 'session.delivery-setting') {
+      if (on === null) throw new Error('Only the owner can change message delivery.');
+      return { on };
+    }
     assert.equal(method, 'session.deliver');
+    if (on === null) assert.equal(params.legacyDelivery, true);
     if (params.data === 'First') { started(); await firstHeld; }
     writes.push(params.data);
     return { ok: true };
