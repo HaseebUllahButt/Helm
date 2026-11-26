@@ -103,7 +103,7 @@ test('OFF Claude closes the same /status bubble when it answers without an echo'
   assert.equal(Boolean(log.turns[0].steered), false);
 });
 
-test('OFF daemon sends main’s /status events to a tab that stayed open', async t => {
+for (const text of ['/status', 'Hello Claude']) test(`OFF daemon sends main’s ${text} events to a tab that stayed open`, async t => {
   const { ClaudeDriver } = await connect('drivers/claude');
   const app = resolve(process.env.HELM_PARITY_APP || repo);
   const { apply, emptyLog } = await import(pathToFileURL(join(app, 'apps/web/src/session/types.ts')).href);
@@ -114,10 +114,12 @@ test('OFF daemon sends main’s /status events to a tab that stayed open', async
   const env = { CLAUDE_CONFIG_DIR: join(dir, 'claude-home') };
   writeFileSync(join(root, 'profiles.json'), JSON.stringify({ version: 1,
     profiles: [{ id: profileId, engine: 'claude', cmd: 'fake-claude', env, source: 'custom' }] }));
-  let receive, exited;
+  let receive, exited, sent;
   const frame = value => receive(JSON.stringify(value) + '\n');
   const pipe = { onData(fn) { receive = fn; queueMicrotask(() => frame({ type: 'system', subtype: 'init' })); },
-    onExit(fn) { exited = fn; }, detach() {}, write() {}, end() { exited({ code: 0 }); } };
+    onExit(fn) { exited = fn; }, detach() {},
+    write(line) { const value = JSON.parse(line); if (value.type === 'user') sent = value; },
+    end() { exited({ code: 0 }); } };
   const host = { hasProc: () => false, openProc: async () => {}, procPipe: () => pipe };
   const runtime = Object.assign(new EventEmitter(), { watch() {}, listLive: async () => new Map() });
   const sessions = new Sessions(runtime, { nativeDiscovery: false, events: new EventLog(join(dir, 'events')),
@@ -130,16 +132,25 @@ test('OFF daemon sends main’s /status events to a tab that stayed open', async
   const log = emptyLog(), events = [];
   sessions.on('event', ({ id, event }) => { if (id === chat.id) { events.push(event); apply(log, event); } });
   const messageId = 'a'.repeat(32);
-  await delivery.deliver({ id: chat.id, data: '/status', messageId }, 'old-tab');
+  await delivery.deliver({ id: chat.id, data: text, messageId }, 'old-tab');
   const ticket = events.find(e => e.type === 'turn.start' && e.messageId === messageId);
   assert.equal(log.turns[0].id, ticket.turnId);
-  const answer = 'Status is only available in the terminal.';
-  frame({ type: 'assistant', message: { model: '<synthetic>', content: [{ type: 'text', text: answer }] } });
+  const slash = text.startsWith('/');
+  const answer = slash ? 'Status is only available in the terminal.' : 'Hello.';
+  if (slash) frame({ type: 'assistant', message: { model: '<synthetic>', content: [{ type: 'text', text: answer }] } });
+  else {
+    frame({ ...sent, isReplay: true });
+    const stream = event => frame({ type: 'stream_event', event });
+    stream({ type: 'message_start', message: { id: 'answer' } });
+    stream({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
+    stream({ type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: answer } });
+    stream({ type: 'content_block_stop', index: 0 });
+  }
   frame({ type: 'result', subtype: 'success', is_error: false, result: answer });
   assert.deepEqual(events.filter(e => ['turn.accept', 'turn.receipt'].includes(e.type)).map(e => e.type), []);
   assert.equal(events.some(e => e.type === 'turn.deliver' && e.turnId === ticket.turnId), false);
-  assert.equal(events.find(e => e.type === 'turn.start' && e.turnId.startsWith('command-')).inputId, ticket.turnId);
-  assert.deepEqual(log.turns.map(turn => [turn.text, turn.done?.status, turn.items[0]?.text]), [['/status', 'ok', answer]]);
+  if (slash) assert.equal(events.find(e => e.type === 'turn.start' && e.turnId.startsWith('command-')).inputId, ticket.turnId);
+  assert.deepEqual(log.turns.map(turn => [turn.text, turn.done?.status, turn.items[0]?.text]), [[text, 'ok', answer]]);
   if (MachineInputDelivery) assert.equal(delivery.legacy.wasRead(chat.id, messageId, 'old-tab'), true);
 });
 

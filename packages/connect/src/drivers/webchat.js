@@ -265,7 +265,11 @@ export class WebchatDriver extends Driver {
   async setModel(model) { this.model = model || null; }
   async setEffort() { return { applied: false }; }
   async setMode(mode) { this.mode = mode; }
-  async compact() {
+  async compact(_hint, { numbered = false } = {}) {
+    if (!numbered) {
+      this.push('error', { message: 'A web chat cannot compact its conversation. Start a new chat instead.', kind: 'settings' });
+      return;
+    }
     throw Object.assign(new Error('A web chat cannot compact its conversation. Start a new chat.'), { deliveryNotSent: true });
   }
   async availableCommands() { return []; }

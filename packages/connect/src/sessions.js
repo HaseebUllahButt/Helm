@@ -959,7 +959,7 @@ export class Sessions extends EventEmitter {
     if (quick && cwd) throw new Error('a sketch has no folder: send quick or cwd, not both');
     if (!quick && !cwd) throw new Error('which folder? send cwd, or quick for a chat with no folder');
     this.#rewinder.assertRewindUnlocked(null, cwd ? expand(cwd) : null);
-    if (!quick && !clone) checkChatFolder(cwd);
+    if (!quick && !clone && this.machineInputDelivery?.enabled !== false) checkChatFolder(cwd);
     const prepared = await this.prepareLaunch(profileId, model, { pinned: !!(brain || originHandoffId || keyPermit) });
     const profile = prepared.profile;
     profileId = profile.id;
@@ -1413,6 +1413,10 @@ export class Sessions extends EventEmitter {
 
   restartSavedChat(s, before = this.events.last(s.id)) {
     s.engineSessionId = null;
+    if (this.machineInputDelivery?.enabled === false) {
+      this.#save();
+      return;
+    }
     s.transcript = null;
     s.savedHistoryBefore = before;
     s.launchNotice = 'The agent lost its saved history. Helm starts a fresh conversation here with recent messages from this chat.';
@@ -1537,6 +1541,7 @@ export class Sessions extends EventEmitter {
 
   async #createDriver(s) {
     if (this.#preparing(s)) throw new Error(s.chatWorktree?.setup === 'running' ? 'The worktree is still being set up.' : 'The repo is not cloned yet.');
+    const numbered = this.machineInputDelivery?.enabled !== false;
     let d;
     // A thread opened from local history can outlive the provider's
     // transcript. If a previous attempt already proved its id is missing,
@@ -1569,7 +1574,7 @@ export class Sessions extends EventEmitter {
         checkChatFolder(runIn);
       }
     }
-    if (s.hasInput && s.engineSessionId && !hosted && !s.nativeSocket && !s.external && !s.forkFrom && !s.delegation?.codexFork) {
+    if (numbered && s.hasInput && s.engineSessionId && !hosted && !s.nativeSocket && !s.external && !s.forkFrom && !s.delegation?.codexFork) {
       const history = await this.findSavedHistory(s.engine, s.engineSessionId, spec.env, s.transcript);
       if (history.path && history.path !== s.transcript) { s.transcript = history.path; this.#save(); }
       if (history.missing) this.restartSavedChat(s);
@@ -1614,7 +1619,7 @@ export class Sessions extends EventEmitter {
       helperFork: s.delegation?.codexFork,
       helperHistory: s.delegation?.codexFork ? () => readCodexHelperHistory(join(this.events.dir, `${s.id}.jsonl`)) : null,
       transcript: s.transcript,
-      ...(s.hasInput && !s.external && !s.forkFrom && !s.delegation?.codexFork && s.engine === 'codex'
+      ...(numbered && s.hasInput && !s.external && !s.forkFrom && !s.delegation?.codexFork && s.engine === 'codex'
         ? { readSavedHistory: (id, path) => this.findSavedHistory('codex', id, spec.env, path) } : {}),
       monitorOnly: !!s.external,
       delegated: !!s.delegation,

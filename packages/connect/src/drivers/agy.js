@@ -293,7 +293,7 @@ export class AgyDriver extends Driver {
       if (this.#dead) return;
     }
     if (!this.#pipe || this.#turnQueue.length || !this.#outbox.length) return;
-    const { turnId, text, beforeWrite } = this.#outbox.shift();
+    const { turnId, text, beforeWrite, numbered } = this.#outbox.shift();
     try { beforeWrite?.(); }
     catch (error) {
       if (error.code !== 'delivery_pending') throw error;
@@ -303,12 +303,12 @@ export class AgyDriver extends Driver {
     this.#streamed = false;
     if (!this.#write({ event: 'user', message: { content: text } })) {
       this.#turnQueue.pop();
-      if (beforeWrite) {
+      if (numbered) {
         this.#settleTurn(turnId, 'error', 'Antigravity did not confirm this message.', undefined, true);
         return;
       }
       // Older sends remain queued for the respawned process.
-      this.#outbox.unshift({ turnId, text });
+      this.#outbox.unshift({ turnId, text, beforeWrite, numbered });
       this.#dead = true;
       await this.start();
       return this.#pump();
@@ -337,7 +337,7 @@ export class AgyDriver extends Driver {
     return this.send(text, identity, `${body}${body ? '\n\n' : ''}Read the attached image files before answering:\n${refs.join('\n')}`);
   }
 
-  async send(text, { inputId, beforeWrite } = {}, prompt = text) {
+  async send(text, { inputId, beforeWrite, numbered = !!beforeWrite } = {}, prompt = text) {
     // Starting agy is part of answering: working from the spawn on, and
     // back to idle if it never comes up.
     if (this.#dead || this.#spawning) this.push('status', { status: 'working' });
@@ -351,7 +351,7 @@ export class AgyDriver extends Driver {
     // prompt belongs on the fresh one, not the one being torn down.
     if (this.#restartJob) await this.#restartJob;
     const turnId = `turn-${randomUUID().slice(0, 8)}`;
-    this.#outbox.push({ turnId, text: prompt, beforeWrite });
+    this.#outbox.push({ turnId, text: prompt, beforeWrite, numbered });
     this.push('turn.start', { turnId, text, inputId, tentative: true });
     this.push('status', { status: 'working' });
     await this.#pump();
@@ -425,7 +425,11 @@ export class AgyDriver extends Driver {
    * Slash commands do not exist over stream-json (/compact would end the
    * session), and there is no context-window compaction verb to call.
    */
-  async compact() {
+  async compact(_hint, { numbered = false } = {}) {
+    if (!numbered) {
+      this.push('error', { message: 'agy has no compaction over stream-json; continuing the conversation is the only shrink', kind: 'settings' });
+      return;
+    }
     throw Object.assign(new Error('Antigravity cannot compact this chat. Start a new chat.'), { deliveryNotSent: true });
   }
 
