@@ -30,11 +30,10 @@ export async function runMessageCommand(command, args, { rpc, self, findSession,
     const found = await findSession(target);
     to = { env: found.env, id: found.session.id };
   }
-  const key = JSON.stringify([self, senderId, command, to?.env, to?.id ?? target]);
   const note = id => `Use helm ${command} ${target} --message-id ${id} -- <same text>. Use --send-new for a new message.`;
-  const pending = new CliInput(null, key, { note });
   const route = { id: senderId, to, ...(command === 'reply' ? { replyTo: target } : {}), ...(callerThreadId ? { callerThreadId } : {}) };
   const numbered = await numberedDeliveryEnabled((method, params, timeout) => rpc(self, method, { ...params, relay: route }, timeout));
+  const pending = numbered ? new CliInput(null, JSON.stringify([self, senderId, command, to?.env, to?.id ?? target]), { note }) : null;
   const messageId = numbered ? pending.reserve(options['message-id'], { startNew: options['send-new'] })
     : options['message-id'] ?? newMessageId();
   let result;
@@ -42,7 +41,8 @@ export async function runMessageCommand(command, args, { rpc, self, findSession,
     ...(options['send-new'] ? { startNew: true } : {}),
     ...(options['full-history'] ? { fullHistory: true } : {}) }, 70_000); }
   catch (error) {
-    if (numbered && !retryableDelivery(error) && error.code !== 'delivery_conflict') pending.clear(messageId);
+    if (!numbered) throw new Error(`${error.message}\nRetry this same message with: helm ${command} ${target} --message-id ${messageId} -- <same text>`);
+    if (!retryableDelivery(error) && error.code !== 'delivery_conflict') pending.clear(messageId);
     throw new Error(`${error.message}\n${note(messageId)}`);
   }
   // A big history whose cache expired: the receiver compacted it first.
@@ -59,11 +59,11 @@ export async function runMessageCommand(command, args, { rpc, self, findSession,
   const oldQueueReceipt = !result.delivery && result.message.accepted === undefined && result.message.status === 'delivered'
     && (result.message.id === messageId || sameReply);
   if (result.legacyDelivery || oldQueueReceipt) {
-    pending.clear(messageId);
+    pending?.clear(messageId);
     const status = result.duplicate ? 'already delivered' : 'delivered';
-    return write(options.json ? JSON.stringify(result) : `Message ${result.message.id} ${status} to ${result.message.to.title}. The agent reads it after its current step.${compacted}`);
+    return write(options.json ? JSON.stringify(result) : `Message ${result.message.id ?? messageId} ${status} to ${result.message.to.title}. The receiving agent reads it after its current step.${compacted}`);
   }
-  if (result.message.id === resolvedId && (accepted || result.queued)) pending.clear(messageId);
+  if (result.message.id === resolvedId && (accepted || result.queued)) pending?.clear(messageId);
   const status = accepted ? `delivered to ${result.message.to.title}`
     : result.queued ? `is waiting for the agent in ${result.message.to.title}` : 'has no receipt from the agent';
   write(options.json ? JSON.stringify(result) : `Message ${resolvedId} ${status}.${compacted}`);
