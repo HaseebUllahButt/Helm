@@ -120,7 +120,7 @@ export class LegacyInputDelivery {
     return { state: pending ? 'checking' : 'missing' };
   }
   /** Reading an agent's inbox in a tool replaces its still-waiting prompt. */
-  async acknowledge(id, messageId, caller) {
+  async acknowledge(id, messageId, caller, { withdrawHanded = this.sessions.machineInputDelivery?.enabled === true } = {}) {
     const key = hash([caller, messageId]);
     // Acceptance can still be writing its ticket. Never remove a different
     // message, or interrupt one the driver has already taken.
@@ -128,7 +128,8 @@ export class LegacyInputDelivery {
     const receipt = this.#records(this.#paths(key)).receipt;
     if (!receipt || receipt.error) return false;
     const turnId = turnOf(key, receipt.attempt);
-    return this.sessions.acknowledgeInput?.(id, turnId) ?? this.sessions.dequeue(id, turnId, { agentRead: true }).found;
+    if (withdrawHanded && this.sessions.acknowledgeInput) return this.sessions.acknowledgeInput(id, turnId);
+    return this.sessions.dequeue(id, turnId).found;
   }
   async deliver(params, caller = 'local', { chatScoped = false } = {}) {
     if (this.#stopped) throw failure('Helm is restarting', 'delivery_pending');

@@ -465,6 +465,21 @@ async function browserClient(t, source, rpc, caller) {
   return client;
 }
 
+test('OFF persists a helper reply in main’s format and reads it once', async t => {
+  const { rpc, dir, writes } = machine(t);
+  const reply = await rpc('machine', 'session.agent-send', { id: 'helper', to: { id: 'app', env: 'machine' },
+    text: 'The reply is ready', messageId: '7'.repeat(32) });
+  const { id, at } = reply.message;
+  const file = join(dir, 'messages', 'app', `${String(at).padStart(16, '0')}-${id}.json`);
+  const saved = JSON.parse(readFileSync(file, 'utf8'));
+  assert.equal(saved.status, 'delivered');
+  assert.equal('legacyDelivery' in saved || 'accepted' in saved, false);
+  const inbox = { id: 'app', consume: true, unread: true };
+  assert.deepEqual((await rpc('machine', 'session.agent-messages', inbox)).messages.map(row => row.text), ['The reply is ready']);
+  assert.equal((await rpc('machine', 'session.agent-messages', inbox)).messages.length, 0);
+  assert.equal(writes.length, 1);
+});
+
 for (const { reason, expected, queued, steer, oldReceipt } of [
   { reason: 'a live rewind', expected: /being rewound/ },
   { reason: 'a live rewind on an older receiver', expected: /being rewound/, oldReceipt: true },

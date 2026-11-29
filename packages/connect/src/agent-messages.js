@@ -53,9 +53,15 @@ export class AgentMessages {
       mkdirSync(folder, { recursive: true, mode: 0o700 });
       const file = join(folder, `${String(record.at).padStart(16, '0')}-${record.id}.json`), temp = `${file}.${randomBytes(6).toString('hex')}.tmp`;
       const previous = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
-      const written = (previous?.accepted || previous?.status === 'failed') && !record.accepted && record.status !== 'failed' ? previous : record;
-      const readAt = written.readAt ?? previous?.readAt;
-      try { writeFileSync(temp, JSON.stringify({ ...written, ...(readAt ? { readAt } : {}) }), { mode: 0o600, flag: 'wx' }); renameSync(temp, file); }
+      const legacy = this.#legacy(record);
+      const preserve = !legacy && !record.accepted && (previous?.accepted || previous?.status === 'failed' && record.status !== 'failed');
+      const written = preserve ? previous : record;
+      const { legacyDelivery, accepted, ...fields } = written;
+      const readAt = previous?.readAt ?? written.readAt;
+      try {
+        writeFileSync(temp, JSON.stringify({ ...fields, ...(!legacy ? { legacyDelivery, accepted } : {}), ...(readAt ? { readAt } : {}) }), { mode: 0o600, flag: 'wx' });
+        renameSync(temp, file);
+      }
       finally { rmSync(temp, { force: true }); }
     }
     this.emit({ sessionIds: [...local] }); // Text stays in the requested history, not every device's event stream.
@@ -87,15 +93,16 @@ export class AgentMessages {
       if (messages.length === size) { more = true; break; }
       if (this.#legacy(record)) {
         const caller = `agent:${record.from.env}:${record.from.id}`;
+        const queue = this.machineDelivery?.legacy ?? this.delivery;
         if (record.to.env === this.self && record.status !== 'delivered') {
-          const receipt = this.machineDelivery.legacy.receipt(record.id, caller);
+          const receipt = queue.receipt(record.id, caller);
           if (receipt && !receipt.error) {
             record = { ...record, status: 'delivered', error: undefined };
             this.#save(record);
           }
         }
         if (consume && same(record.to, owner) && !record.asUser) {
-          await this.machineDelivery.legacy.acknowledge(id, record.id, caller);
+          await queue.acknowledge(id, record.id, caller, { withdrawHanded: this.machineDelivery?.enabled === true });
           if (!record.readAt) { record = { ...record, readAt: Date.now() }; this.#save(record); }
         }
         messages.push(record);
@@ -125,6 +132,7 @@ export class AgentMessages {
       batch.push({ from: record.from.id, to: record.to.id, id: record.id });
       remote.set(record.to.env, batch);
     }
+    if (!remote.size) return { messages, next: more ? key(messages.at(-1)) : null };
     const receipts = new Map(await Promise.all([...remote].map(async ([env, batch]) => {
       try { return [env, await this.rpc(env, 'session.agent-receipts', { batch }, 2_000)]; }
       catch { return [env, {}]; }
@@ -151,7 +159,7 @@ export class AgentMessages {
       if (record?.from.env !== caller || record.from.id !== from || record.to.id !== to) continue;
       const sender = `agent:${caller}:${from}`;
       if (this.#legacy(record)) {
-        if (record.readAt || this.machineDelivery.legacy.wasRead(to, id, sender)) {
+        if (record.readAt || this.machineDelivery?.legacy.wasRead(to, id, sender)) {
           out[id] = { delivery: { messageId: id, state: 'done', accepted: true } };
         }
         continue;
@@ -254,7 +262,9 @@ export class AgentMessages {
       if (matching) return matching.then(result => ({ ...result, duplicate: true }));
       const folder = this.#folder(id);
       let savedReply;
-      if (existsSync(folder)) for (const name of readdirSync(folder).sort()) {
+      const names = existsSync(folder) ? readdirSync(folder) : [];
+      if (!legacy) names.sort();
+      for (const name of names) {
         if (!/^\d{16}-[a-f0-9]{32}\.json$/.test(name)) continue;
         const reply = JSON.parse(readFileSync(join(folder, name), 'utf8'));
         if (!same(reply.from, from) || !same(reply.to, target) || reply.replyTo !== replyTo
@@ -264,6 +274,7 @@ export class AgentMessages {
         if (reply.accepted || reply.status === 'delivered' && this.#legacy(reply)) {
           return { message: reply, ...(this.#legacy(reply) ? { legacyDelivery: true } : {}), duplicate: true };
         }
+        if (legacy && this.#legacy(reply)) { savedReply = reply; break; }
         // This refusal happens before the recipient saved or queued the reply.
         // Keep the failed number closed and let an explicit new send proceed.
         if (startNew === true && !this.#legacy(reply) && reply.status === 'failed' && reply.error === stoppedRecipient) continue;
@@ -278,7 +289,7 @@ export class AgentMessages {
       const recipient = old?.to ?? (target.env === this.self ? this.address(target.id)
         : (await this.rpc(target.env, 'session.agent-address', { id: target.id })).address);
       const record = old ?? { id: messageId, from, to: recipient, text: text.trim(), replyTo: replyTo || null, asUser,
-        at: Date.now(), status: 'unconfirmed', legacyDelivery: legacy, ...(fullHistory === true ? { fullHistory: true } : {}) };
+        at: Date.now(), status: 'unconfirmed', ...(!legacy ? { legacyDelivery: false } : {}), ...(fullHistory === true ? { fullHistory: true } : {}) };
       this.#save(record);
       try {
         const forceLegacy = legacy && legacyDelivery === true;
@@ -286,7 +297,8 @@ export class AgentMessages {
           : await this.rpc(recipient.env, 'session.agent-receive', { message: record, ...(forceLegacy ? { legacyDelivery: true } : {}) });
         const olderReceiver = !result?.legacyDelivery && !result?.queued && isLegacyInputReceipt(result);
         if (legacy || olderReceiver) {
-          const done = { ...record, legacyDelivery: true, status: 'delivered', error: undefined };
+          const { legacyDelivery: _mode, accepted: _accepted, ...fields } = record;
+          const done = { ...fields, status: 'delivered', error: undefined };
           this.#save(done);
           return { ...result, message: done, legacyDelivery: true };
         }
@@ -348,7 +360,7 @@ export class AgentMessages {
     const { id, from, to, text, replyTo, asUser, at } = message;
     // The sender asked to keep a big history whole instead of compacting it.
     const fullHistory = message.fullHistory === true;
-    const record = { id, from, to, text, replyTo, asUser, at, status: 'sending', legacyDelivery: legacy, ...(fullHistory ? { fullHistory } : {}) };
+    const record = { id, from, to, text, replyTo, asUser, at, status: 'sending', ...(!legacy ? { legacyDelivery: false } : {}), ...(fullHistory ? { fullHistory } : {}) };
     this.#save(record);
     const author = record.asUser ? `the owner, from chat ${record.from.title}`
       : `${record.from.engine} agent ${record.from.title}`;
