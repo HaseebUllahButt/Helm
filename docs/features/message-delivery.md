@@ -22,6 +22,7 @@ These fixes also apply to the previous queue. The named cases fail on main.
 | `sessions.js`, `session-limits.js` | Ignore an old Check connection click. Do not send a continuation for an unconfirmed prompt. Resume the refused request before the next queued request. | `test/usage-recovery.test.mjs`, stale Check connection, continuing after an unconfirmed send, and manual resume sends the refused request before waiting messages |
 | `events.js` | Keep one copy of the opening words when a saved reply replaces partial text. | `test/events.test.mjs`, compacting a recovered reply keeps its replacement text once |
 | `usage-recovery.js` | Recognize a timed limit reported as “You've hit your 5-hour limit”. | `test/usage-recovery.test.mjs`, reset inference |
+| `client.ts`, `DeliveryStatus.tsx` | A manual check reads the receipt when the receiver has no saved copy. Only Send can write the message. | `test/client-connectivity.test.mjs`, Send after a missing check reuses the number of a delayed request |
 
 Compatibility also needs the setting itself and readers for records written
 with it on. These readers keep an earlier send on its original path, even
