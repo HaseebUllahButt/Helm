@@ -657,15 +657,15 @@ test('pi: no steer goes to an agent that is not replying', async (t) => {
   await assert.rejects(driver.steer('hello'), (err) => err.deliveryNotSent === true);
 });
 
-test('pi: a steered message fails by name when the agent exits before reading it', async (t) => {
+for (const legacyEcho of [false, true]) test(`pi: an unread ${legacyEcho ? 'legacy' : 'numbered'} steer fails when the agent exits`, async (t) => {
   const { driver, log } = livePi(t, 'steer-exit');
   await driver.send('long task');
   await log.until((e) => e.type === 'item.start' && e.id === 't1');
-  await driver.steer('one more thing', [], { inputId: 'local-3' }).catch(() => {});
+  await driver.steer('one more thing', [], { inputId: 'local-3', legacyEcho }).catch(() => {});
   const failed = await log.until((e) => e.type === 'input.failed');
   assert.equal(failed.inputId, 'local-3');
-  assert.match(failed.error, /Pi stopped before confirming this message/);
-  assert.equal(failed.deliveryUncertain, true);
+  assert.match(failed.error, legacyEcho ? /Pi exited before reading this message/ : /Pi stopped before confirming this message/);
+  assert.equal(Boolean(failed.deliveryUncertain), !legacyEcho);
   assert.equal(log.of('input.failed').length, 1);
 });
 
