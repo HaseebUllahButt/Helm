@@ -230,7 +230,7 @@ function pendingTickets(events, legacy) {
       }
     }
   }
-  return pending.keys();
+  return new Set(pending.keys());
 }
 
 /** Small identities outside the contiguous tail, never old tool payloads. */
