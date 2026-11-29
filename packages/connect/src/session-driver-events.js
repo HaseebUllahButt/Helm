@@ -192,7 +192,14 @@ export class DriverEvents {
     }
     // The CLI used a message handed to it mid-turn: from here it is part of
     // the conversation, at this point in it.
-    if (e.type === 'input.consumed') return this.#core.delivery.consumed(s, e.inputId);
+    if (e.type === 'input.consumed') {
+      // Main's agents can report a read without a number. This can settle
+      // an old queue item, and must never settle a numbered write.
+      const legacy = !e.inputId && typeof e.text === 'string' && this.#sessions.machineInputDelivery?.enabled === false
+        ? this.#core.deliveryState.steered(s.id)?.find(entry => !ledger?.state(s.id, entry.turnId) && entry.text.trim() === e.text.trim())?.turnId
+        : undefined;
+      return this.#core.delivery.consumed(s, e.inputId ?? legacy);
+    }
     if (e.type === 'input.unconfirmed') return this.#core.delivery.finishUnconfirmed(s, e.inputId);
     if (e.type === 'input.receipt') return this.#core.delivery.providerReceipt(s, e.turnId, e.inputId, { complete: e.complete });
     if (e.type === 'input.local-result') return ledger?.completeLocal(s.id, e.inputId);

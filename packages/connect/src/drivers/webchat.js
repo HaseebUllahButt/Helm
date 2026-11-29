@@ -134,7 +134,7 @@ export class WebchatDriver extends Driver {
         if (turn) {
           this.#turn = null;
           const error = this.#stopping ? undefined : `The web chat worker stopped${stderr ? `: ${stderr}` : ''}.`;
-          this.#finish(turn, this.#stopping ? 'interrupted' : 'error', error, true);
+          this.#finish(turn, this.#stopping ? 'interrupted' : 'error', error, turn.numbered);
         }
         this.#stopping = false;
         if (!this.killed) this.push('status', { status: 'exited', code, signal });
@@ -147,16 +147,16 @@ export class WebchatDriver extends Driver {
   /** After a restart: the turn the log holds open is the one the worker is still on. */
   #adopt() {
     const open = this.openTurn?.() ?? null;
-    if (open && isDriverTurn(open)) this.#turn = { turnId: open, item: null, streamed: '' };
+    if (open && isDriverTurn(open)) this.#turn = { turnId: open, item: null, streamed: '', numbered: this.deliveryMode() };
     else if (open) this.push('turn.done', { turnId: open, status: 'interrupted', error: 'helm restarted before this message reached the web chat' });
     this.push('status', { status: this.#turn ? 'working' : 'idle' });
   }
 
-  async send(text, { inputId, beforeWrite } = {}) {
+  async send(text, { inputId, beforeWrite, numbered = this.deliveryMode() } = {}) {
     const turnId = `turn-${randomUUID().slice(0, 8)}`;
     this.push('turn.start', { turnId, text, inputId, tentative: true });
     this.push('status', { status: 'working' });
-    this.#queue.push({ turnId, text: siteText(text), beforeWrite });
+    this.#queue.push({ turnId, text: siteText(text), beforeWrite, numbered });
     await this.#next();
   }
 
@@ -174,7 +174,7 @@ export class WebchatDriver extends Driver {
       if (error.code !== 'delivery_pending') throw error;
       return this.#next();
     }
-    this.#turn = { turnId: q.turnId, item: null, streamed: '' };
+    this.#turn = { turnId: q.turnId, item: null, streamed: '', numbered: q.numbered };
     const conversation = conversationOf(this.engineSessionId);
     const history = conversation === 'temporary' ? this.#history(q.turnId) : [];
     this.#pipe.write(`${JSON.stringify({ type: 'ask', turnId: q.turnId, text: q.text, conversation, tab: this.#tab, history })}\n`);

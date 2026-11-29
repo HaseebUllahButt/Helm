@@ -63,6 +63,7 @@ export class AgyDriver extends Driver {
   #exited = null;
   /** prompts written, awaiting their result event */
   #turnQueue = [];
+  #numberedTurn = null;
   /** {turnId, text} accepted but not yet written - one turn in flight at a time */
   #outbox = [];
   /** step_index -> {id, kind} of the currently open streamed item */
@@ -222,7 +223,7 @@ export class AgyDriver extends Driver {
             ? undefined
             : memory ? MEMORY_STOP : (this.#initError ?? `${this.engine} exited${stderr ? `: ${stderr}` : ''}`);
           if (error) this.push('error', { message: error, kind: 'exit' });
-          this.#settleTurn(turnId, status, error, undefined, true);
+          this.#settleTurn(turnId, status, error, undefined, turnId === this.#numberedTurn);
         }
         this.#interrupting = false;
         for (const id of this.#open.values()) this.push('item.done', { id, status: 'error' });
@@ -264,7 +265,10 @@ export class AgyDriver extends Driver {
       // undelivered rather than adopt a turn agy knows nothing about.
       this.push('turn.done', { turnId: open, status: 'interrupted', error: 'helm restarted before this message reached the agent' });
     }
-    if (open && isDriverTurn(open)) this.#turnQueue = [open];
+    if (open && isDriverTurn(open)) {
+      this.#turnQueue = [open];
+      if (this.deliveryMode()) this.#numberedTurn = open;
+    }
     this.emit('init', this.info ?? { model: this.model, effort: this.effort });
     // agy has no state to ask for; what the log holds open is the state.
     // A turn still open is running - its result is replayed or still to
@@ -300,6 +304,7 @@ export class AgyDriver extends Driver {
       return this.#pump();
     }
     this.#turnQueue.push(turnId);
+    this.#numberedTurn = numbered ? turnId : null;
     this.#streamed = false;
     if (!this.#write({ event: 'user', message: { content: text } })) {
       this.#turnQueue.pop();
@@ -337,7 +342,7 @@ export class AgyDriver extends Driver {
     return this.send(text, identity, `${body}${body ? '\n\n' : ''}Read the attached image files before answering:\n${refs.join('\n')}`);
   }
 
-  async send(text, { inputId, beforeWrite, numbered = !!beforeWrite } = {}, prompt = text) {
+  async send(text, { inputId, beforeWrite, numbered = this.deliveryMode() } = {}, prompt = text) {
     // Starting agy is part of answering: working from the spawn on, and
     // back to idle if it never comes up.
     if (this.#dead || this.#spawning) this.push('status', { status: 'working' });
@@ -585,7 +590,8 @@ export class AgyDriver extends Driver {
     const interrupted = this.#interrupting || status === 'CANCELLED' || status === 'INTERRUPTED' || status === 'ABORTED';
     this.#interrupting = false;
     const turnStatus = interrupted ? 'interrupted' : ok ? 'ok' : 'error';
-    this.#settleTurn(turnId, turnStatus, ok || interrupted ? undefined : (r.error || 'agy reported an error'), usage, !ok && this.#streamed);
+    this.#settleTurn(turnId, turnStatus, ok || interrupted ? undefined : (r.error || 'agy reported an error'), usage,
+      turnId === this.#numberedTurn && !ok && this.#streamed);
 
     if (this.#wantRespawn) return this.#restartForArgs();
     this.#pump();

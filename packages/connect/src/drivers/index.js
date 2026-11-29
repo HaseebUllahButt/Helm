@@ -56,7 +56,7 @@ export class Driver extends EventEmitter {
   #compaction = null;
 
   constructor({ engine, cmd, env, args = [], cwd, model, effort = null, mode, engineSessionId, transcript = null, log = () => {},
-                procHost = null, procId = null, openTurn = null, pendingEvents = null, resumeEvents = null }) {
+                procHost = null, procId = null, openTurn = null, pendingEvents = null, resumeEvents = null, deliveryMode = () => true }) {
     super();
     Object.assign(this, {
       engine, cmd, env, profileArgs: args, cwd, model, effort, mode, engineSessionId, transcript, log,
@@ -64,7 +64,7 @@ export class Driver extends EventEmitter {
       // host, `procId` the id the agent runs under there, and the two getters
       // answer what the event log still has open for the session - read
       // lazily, only when a surviving process is actually rebound.
-      procHost, procId, openTurn, pendingEvents, resumeEvents,
+      procHost, procId, openTurn, pendingEvents, resumeEvents, deliveryMode,
     });
     this.status = 'idle';
     /** requestId -> the permission.request event, until answered */
@@ -99,7 +99,7 @@ export class Driver extends EventEmitter {
   }
 
   /** Called only when the agent or its worker speaks. */
-  heartbeat() { this.emit('activity'); }
+  heartbeat() { if (this.deliveryMode()) this.emit('activity'); }
 
   /** The CLI started compacting; repeats while it runs say nothing new. */
   compactionStarted(turnId) {

@@ -270,6 +270,8 @@ export class ClaudeDriver extends Driver {
 
   async #start() {
     if (this.#pipe) return;
+    const numbered = this.deliveryMode();
+    if (!numbered) this.#checkStart();
     if (this.procId && this.procHost?.hasProc(this.procId)) {
       const pipe = this.procHost.procPipe(this.procId);
       if (pipe) {
@@ -279,8 +281,7 @@ export class ClaudeDriver extends Driver {
       }
     }
 
-    assertFolder(this);
-    void checkVersion('claude', this.cmd, this.env, CLAUDE_MIN_VERSION, this.log);
+    if (numbered) this.#checkStart();
     let pipe = null;
     if (this.procId && this.procHost) {
       // No fallback to a child of the daemon: it would die with the next
@@ -503,6 +504,11 @@ export class ClaudeDriver extends Driver {
     } finally { lines.close(); file.destroy(); }
   }
 
+  #checkStart() {
+    assertFolder(this);
+    void checkVersion('claude', this.cmd, this.env, CLAUDE_MIN_VERSION, this.log);
+  }
+
   /**
    * A message for the turn already running. Claude reads its input between
    * steps, so this lands when the step in flight ends - what typing while
@@ -510,7 +516,7 @@ export class ClaudeDriver extends Driver {
    *
    * `now`: the owner wants it read at once (`steersNow`).
    */
-  async steer(text, attachments = [], { inputId, clientId, beforeWrite, now = false } = {}) {
+  async steer(text, attachments = [], { inputId, clientId, beforeWrite, now = false, legacyEcho } = {}) {
     if (!this.#pipe || !this.#inTurn) throw new Error('claude has no active turn to steer');
     // Where Claude cannot move the running command to the background, Send
     // now stops the step (owner, 2026-11-20: "interrupt chat and then send
@@ -531,7 +537,7 @@ export class ClaudeDriver extends Driver {
     // right waiting message even when two say the same thing.
     const uuid = clientId ?? randomUUID();
     beforeWrite?.();
-    this.#inputs.set(uuid, { text: resultText(content), inputId });
+    this.#inputs.set(uuid, { text: resultText(content), inputId, numbered: legacyEcho !== true });
     try {
       this.#write({
         type: 'user', session_id: '', parent_tool_use_id: null, uuid,
@@ -595,10 +601,10 @@ export class ClaudeDriver extends Driver {
     if (!this.pending.size) this.push('status', { status: 'working' });
   }
 
-  #sendUser(text, content, { inputId, clientId = randomUUID(), beforeWrite } = {}) {
+  #sendUser(text, content, { inputId, clientId = randomUUID(), beforeWrite, numbered = this.deliveryMode() } = {}) {
     this.#lastSent = text;
     this.#lastSentId = clientId;
-    if (inputId) this.#inputs.set(clientId, { text, inputId });
+    if (inputId) this.#inputs.set(clientId, { text, inputId, numbered });
     try {
       beforeWrite?.();
       this.#write({ type: 'user', session_id: '', parent_tool_use_id: null, uuid: clientId,
@@ -942,6 +948,7 @@ export class ClaudeDriver extends Driver {
       if (this.#inTurn) {
         if (input) this.push('input.consumed', input);
         else if (m.uuid) this.push('input.observed', { clientId: m.uuid });
+        else if (!this.deliveryMode()) this.push('input.consumed', { text });
         return;
       }
       // The CLI accepted our message; this uuid is the turn. A steer that
@@ -950,7 +957,7 @@ export class ClaudeDriver extends Driver {
       this.#inTurn = true;
       this.#lastSent = '';
       this.#lastSentId = null;
-      this.push('turn.start', { turnId: m.uuid, text, clientId: m.uuid, ...(input?.inputId ? { inputId: input.inputId } : {}) });
+      this.push('turn.start', { turnId: m.uuid, text, ...(input?.numbered && { clientId: m.uuid }), ...(input?.inputId ? { inputId: input.inputId } : {}) });
       this.#flushCommandOutput();
       return;
     }
@@ -1124,16 +1131,17 @@ export class ClaudeDriver extends Driver {
     const commandId = commandAnswer && (this.#inputs.has(m.uuid) ? m.uuid
       : this.#inputs.size === 1 && this.#inputs.has(this.#lastSentId) ? this.#lastSentId : null);
     let unattributed = false;
-    if (m.is_error && !commandId && !this.#inTurn && !this.compacting && this.#inputs.size) {
+    const numbered = [...this.#inputs].filter(([, input]) => input.numbered);
+    if (m.is_error && !commandId && !this.#inTurn && !this.compacting && numbered.length) {
       const error = m.errors?.join('; ') || m.result || m.subtype || 'Claude refused this message.';
-      const uuid = this.#inputs.has(m.uuid) ? m.uuid : this.#inputs.size === 1 ? this.#inputs.keys().next().value : null;
+      const uuid = this.#inputs.get(m.uuid)?.numbered ? m.uuid : this.#inputs.size === 1 ? numbered[0][0] : null;
       if (uuid) {
         const { inputId } = this.#inputs.get(uuid);
         this.#inputs.delete(uuid);
         this.push('input.failed', { inputId, error, deliveryUncertain: false });
       } else {
         unattributed = true;
-        for (const { inputId } of this.#inputs.values()) this.push('input.failed', { inputId, error, deliveryUncertain: true });
+        for (const [, { inputId }] of numbered) this.push('input.failed', { inputId, error, deliveryUncertain: true });
       }
     }
     if (this.compacting) this.compactionEnded(m.is_error ? 'error' : 'ok');

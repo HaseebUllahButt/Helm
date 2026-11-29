@@ -145,6 +145,7 @@ export class InputDelivery {
   }
 
   state(id, ticket) { return this.#byTicket(id, ticket)?.state; }
+  hasPending(id) { return this.#inProgress.has(id); }
 
   claim(id, ticket) {
     const row = this.#byTicket(id, ticket);

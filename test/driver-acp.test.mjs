@@ -580,6 +580,17 @@ test('opencode: a free model out of limit moves to the next free model and the t
   assert.deepEqual(prompts.map(frame => frame.params.prompt.at(-1)), Array(3).fill({ type: 'text', text: 'Do the task' }));
 });
 
+test('opencode: delivery OFF keeps the legacy free-model continuation', async t => {
+  const { driver, log, sent } = freeAgent(t, 'opencode/a-free', 'opencode/a-free');
+  await driver.send('Do the task', { inputId: 'legacy-ticket', numbered: false });
+  assert.equal((await log.until(e => e.type === 'turn.done')).status, 'ok');
+  const prompts = sent().filter(frame => frame.method === 'session/prompt');
+  assert.equal(prompts.length, 2);
+  assert.equal(prompts[1].params.prompt.length, 1);
+  assert.match(prompts[1].params.prompt[0].text, /Continue the task from the point where it stopped/);
+  assert.ok(prompts.every(frame => frame.params._meta?.['helm/messageId'] === undefined));
+});
+
 test('opencode: a free model refusal can retry the original prompt under the same number', async t => {
   const { driver, log, sent } = freeAgent(t, 'opencode/a-free', 'opencode/a-free');
   let claims = 0;

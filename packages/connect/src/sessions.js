@@ -1600,6 +1600,7 @@ export class Sessions extends EventEmitter {
       HELM_CWD: runIn,
     };
     d = this.makeDriver(s.driver, {
+      deliveryMode: () => this.machineInputDelivery?.enabled !== false || this.inputDelivery?.hasPending?.(s.id) === true,
       cmd: spec.cmd, env: spec.env, args: spec.args, cwd: runIn,
       model: s.nativeSocket && !s.nativeManaged ? null : s.model, effort: s.nativeSocket && !s.nativeManaged ? null : s.effort,
       // A reported native policy is for display. Rejoining must not turn it

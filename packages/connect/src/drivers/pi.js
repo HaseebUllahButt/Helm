@@ -104,7 +104,7 @@ class PiRpcDriver extends Driver {
   #replyTurnId;
   #replyEnded = false;
   #replyFailures = new Map();
-  #replyPrompts = new Set();
+  #replyPrompts = new Map();
   #idleAfterRead = false;
   /** usage reported by the latest message_update, for the turn summary */
   #usage = null;
@@ -144,6 +144,8 @@ class PiRpcDriver extends Driver {
   }
 
   async #start() {
+    const numbered = this.deliveryMode();
+    if (!numbered) assertFolder(this);
     if (this.spec.min) void checkVersion(this.engine, this.cmd, this.env, this.spec.min, this.log);
     // Whether agent_end is the end has to be known before the first one
     // arrives, so start waits for the answer. It runs beside the spawn and
@@ -164,7 +166,7 @@ class PiRpcDriver extends Driver {
       }
     }
 
-    assertFolder(this);
+    if (numbered) assertFolder(this);
     let pipe = null;
     if (this.procId && this.procHost) {
       await this.procHost.openProc(this.procId, {
@@ -367,7 +369,7 @@ class PiRpcDriver extends Driver {
     const writes = new Map(events.filter(e => e.type === 'turn.deliver').map(e => [e.turnId, e]));
     const prompts = new Map(events.filter(e => e.type === 'turn.start' && e.tentative && e.inputId).map(e => [e.inputId, e]));
     const helpers = new Map(events.filter(e => e.type === 'turn.start' && e.source === 'agent').map(e => [e.turnId, e.messageId]));
-    for (const [inputId, e] of writes) {
+    for (const [inputId, e] of this.deliveryMode() ? writes : []) {
       if (e.requeued || !e.clientId || closed.has(inputId)) continue;
       const prompt = prompts.get(inputId);
       this.#recoveredPrompts.set(`helm-input-${e.clientId}`, { inputId, turnId: prompt?.turnId,
@@ -425,9 +427,9 @@ class PiRpcDriver extends Driver {
 
   // ----------------------------------------------------------------- verbs
 
-  async send(text, { inputId, clientId, beforeWrite } = {}) {
+  async send(text, identity = {}) {
     await this.#bringUp();
-    return this.#prompt(text, { message: text }, { inputId, clientId, beforeWrite });
+    return this.#prompt(text, { message: text }, identity);
   }
 
   async sendWithAttachments(text, attachments, identity = {}) {
@@ -456,16 +458,16 @@ class PiRpcDriver extends Driver {
     this.push('turn.start', { turnId, text: '', wake: true });
   }
 
-  async #prompt(text, fields, { inputId, clientId, beforeWrite }) {
+  async #prompt(text, fields, { inputId, clientId, beforeWrite, numbered = this.deliveryMode() }) {
     beforeWrite?.();
     const turnId = `turn-${randomUUID().slice(0, 8)}`;
-    const receiptId = clientId && `helm-input-${clientId}`;
+    const receiptId = numbered && clientId ? `helm-input-${clientId}` : undefined;
     const id = receiptId || `helm-${++this.#seq}`;
     const startedBefore = this.#working;
-    if (startedBefore) this.#followUps.set(turnId, receiptId);
+    if (numbered && startedBefore) this.#followUps.set(turnId, receiptId);
     this.#turnQueue.push(turnId);
     this.#turnId ??= turnId;
-    this.#replyPrompts.add(turnId);
+    this.#replyPrompts.set(turnId, numbered ? null : text.trim());
     // Only a fresh cycle clears the counters; a followUp queued behind a
     // live turn must not zero the usage that turn is still accumulating.
     if (!this.#working) this.#usage = null;
@@ -555,6 +557,20 @@ class PiRpcDriver extends Driver {
   /** An echo identifies the next prompt in Pi's queue when no steer can share it. */
   #onUserMessage(message) {
     const text = (typeof message?.content === 'string' ? message.content : contentText(message?.content)).trim();
+    const at = Math.max(0, this.#turnQueue.indexOf(this.#replyTurnId ?? this.#turnId));
+    const prompts = this.#turnQueue.slice(at).filter(id => this.#replyPrompts.has(id));
+    if (!this.deliveryMode()) {
+      const entry = this.#steers.find(e => e.legacyEcho && e.text.trim() === text);
+      if (entry) { this.#steerRead(entry); return; }
+      const reply = prompts.find(id => this.#replyPrompts.get(id) === text)
+        ?? (this.engine === 'pi' && !this.#steers.length ? prompts[0] : undefined);
+      if (reply) {
+        this.#replyPrompts.delete(reply);
+        this.#replyTurnId = reply;
+        this.#replyEnded = false;
+      }
+      return;
+    }
     const messageId = /^\[Helm agent message ([a-f0-9]{32})\]/m.exec(text)?.[1];
     if (messageId) for (const [id, prompt] of this.#recoveredPrompts) {
       if (prompt.agentMessageId !== messageId) continue;
@@ -571,8 +587,7 @@ class PiRpcDriver extends Driver {
       if (this.#steers.length === 1 && !this.#replyPrompts.size && this.#steers[0].taken) this.#steerRead(this.#steers[0]);
       return;
     }
-    const at = Math.max(0, this.#turnQueue.indexOf(this.#replyTurnId ?? this.#turnId));
-    const reply = this.#turnQueue.slice(at).find(id => this.#replyPrompts.has(id));
+    const reply = prompts[0];
     if (!reply) return;
     this.#replyPrompts.delete(reply);
     this.#replyTurnId = reply;
@@ -828,13 +843,13 @@ class PiRpcDriver extends Driver {
         if (m.success && m.command === 'prompt') {
           const turnId = this.#promptCalls.get(m.id);
           this.#inFlight.delete(turnId);
-          if (turnId && (!this.#followUps.has(turnId) || m.data?.disposition === 'handled')) {
+          if (turnId && this.deliveryMode() && (!this.#followUps.has(turnId) || m.data?.disposition === 'handled')) {
             this.#followUps.delete(turnId);
             this.push('input.receipt', { turnId });
             if (m.id.startsWith('helm-input-')) void this.#pipe?.receipt?.(m.id, true);
           }
           const steered = this.#steers.find(entry => entry.callId === m.id);
-          if (steered) {
+          if (steered && !steered.legacyEcho) {
             steered.taken = true;
             if (m.data?.disposition === 'handled') this.#steerRead(steered);
           }
@@ -902,7 +917,7 @@ class PiRpcDriver extends Driver {
         return; // the model+tool loop inside one agent cycle
       case 'message_start':
         if (m.message?.role === 'user') this.#onUserMessage(m.message);
-        if (m.message?.role === 'assistant') {
+        if (this.deliveryMode() && m.message?.role === 'assistant') {
           const reply = this.#replyTurnId ?? this.#turnId;
           this.#replyPrompts.delete(reply);
           this.#confirmFollowUp(reply);
@@ -928,9 +943,11 @@ class PiRpcDriver extends Driver {
         this.#onAssistantSnapshot(m.message, true);
         return;
       case 'tool_execution_start': {
-        const reply = this.#replyTurnId ?? this.#turnId;
-        this.#replyPrompts.delete(reply);
-        this.#confirmFollowUp(reply);
+        if (this.deliveryMode()) {
+          const reply = this.#replyTurnId ?? this.#turnId;
+          this.#replyPrompts.delete(reply);
+          this.#confirmFollowUp(reply);
+        }
         const kind = SUBAGENT_TOOLS.has(m.toolName) ? 'subagent' : 'tool';
         this.#toolArgs.delete(m.toolCallId);
         this.push('item.start', {
@@ -1163,8 +1180,12 @@ class PiRpcDriver extends Driver {
    */
   #settled(all = false, aborted = false) {
     this.#working = false;
-    const interrupted = this.#interrupting || aborted;
-    const failures = interrupted ? null : new Map(this.#replyFailures);
+    const numbered = this.deliveryMode();
+    const interrupted = this.#interrupting || numbered && aborted;
+    const failures = numbered && !interrupted ? new Map(this.#replyFailures) : null;
+    if (!numbered && !interrupted && !aborted) {
+      for (const [turnId, message] of this.#replyFailures) this.push('error', { kind: 'provider-reply', turnId, message });
+    }
     this.#resetReplyFailures();
     // Both agents read every steered message they took before a cycle
     // ends on its own. One still here was read under other words - an
@@ -1180,7 +1201,7 @@ class PiRpcDriver extends Driver {
       n = 0;
       while (n < this.#turnQueue.length && !this.#inFlight.has(this.#turnQueue[n])) n++;
     }
-    this.#settleTurns(n, interrupted ? 'interrupted' : 'ok', failures, all);
+    this.#settleTurns(n, interrupted ? 'interrupted' : 'ok', failures, numbered && all);
   }
 
   #resetReplyFailures() {

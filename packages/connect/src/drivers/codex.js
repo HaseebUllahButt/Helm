@@ -1144,7 +1144,7 @@ export class CodexDriver extends Driver {
     const outcome = known ? TURN_OUTCOME[known.status] ?? null : savedRecord?.outcome;
     if (!outcome || outcome === 'running') return saved;
     if (revision !== this.#turnStateRevision) return null;
-    this.#restoreSavedReply(saved, known?.items, savedRecord?.reply);
+    if (this.deliveryMode()) this.#restoreSavedReply(saved, known?.items, savedRecord?.reply);
     this.#closedTurns.add(saved);
     this.#closedTurns.add(saved.replace(/^wake-/, ''));
     this.push('turn.done', { turnId: saved, status: outcome,
@@ -1167,13 +1167,13 @@ export class CodexDriver extends Driver {
    * idle thread without loading it ("notLoaded"), and then refuses work on
    * it as "thread not found". The thread is loaded once and the call retried.
    */
-  async #callThread(method, params, beforeWrite) {
+  async #callThread(method, params, beforeWrite, numbered = this.deliveryMode()) {
     let server;
     try { server = await this.#link(); }
     catch (error) { throw Object.assign(error, { deliveryNotSent: true }); }
     beforeWrite?.();
     let res = await server.call(method, params);
-    if (res.error?.deliveryUncertain && method === 'turn/start' && params.clientUserMessageId) {
+    if (numbered && res.error?.deliveryUncertain && method === 'turn/start' && params.clientUserMessageId) {
       // Match the original message number. Equal words do not prove this send arrived.
       let state;
       try {
@@ -1216,7 +1216,7 @@ export class CodexDriver extends Driver {
     } catch (err) {
       server.detach(this, { stop: false });
       const open = this.openTurn?.();
-      if (this.nativeManaged && this.nativeSocket && !this.monitorOnly && !this.#turnId && !this.pending.size
+      if (this.deliveryMode() && this.nativeManaged && this.nativeSocket && !this.monitorOnly && !this.#turnId && !this.pending.size
         && (!open || open.startsWith('local-')) && ['ECONNREFUSED', 'ENOENT'].includes(err.code)) {
         this.nativeSocket = null;
         this.#nativeSubscribed = false;
@@ -1300,11 +1300,15 @@ export class CodexDriver extends Driver {
     const command = slashCommand(text);
     if (command) return this.#runSlash(text, command, { sideband: sidebandCommand(command), ...identity });
     this.#helperSending++;
-    try { await this.prepareSend(); return await this.#sendText(text, identity); }
+    try {
+      if (identity?.numbered === false) await this.start();
+      else await this.prepareSend();
+      return await this.#sendText(text, identity);
+    }
     finally { this.#helperSending--; }
   }
 
-  async #sendText(text, { inputId, clientId = randomUUID(), beforeWrite } = {}) {
+  async #sendText(text, { inputId, clientId = randomUUID(), beforeWrite, numbered } = {}) {
     // Per-turn overrides stick to the thread, so a mode or model changed
     // mid-session takes effect on the next message - the sandbox included,
     // which is the half that makes "act without asking" true rather than
@@ -1325,7 +1329,7 @@ export class CodexDriver extends Driver {
     if (!this.pending.size) this.push('status', { status: 'working' });
     this.#opening++;
     let res;
-    try { res = await this.#callThread('turn/start', params, beforeWrite); } finally { this.#opening--; }
+    try { res = await this.#callThread('turn/start', params, beforeWrite, numbered); } finally { this.#opening--; }
     if (res.error) {
       this.push('error', { message: res.error.message, kind: 'turn' });
       // Only unwind the status this call set: when a turn was already
@@ -1686,8 +1690,9 @@ export class CodexDriver extends Driver {
    * the model API rejects `file://`, so bytes go inline as a data URL).
    * Anything without image bytes is skipped.
    */
-  async sendWithAttachments(text, attachments, { inputId, clientId = randomUUID(), beforeWrite } = {}) {
-    await this.prepareSend();
+  async sendWithAttachments(text, attachments, { inputId, clientId = randomUUID(), beforeWrite, numbered } = {}) {
+    if (numbered === false) await this.start();
+    else await this.prepareSend();
     const policy = this.#policy();
     const input = text ? [{ type: 'text', text, text_elements: [] }] : [];
     // Labelled in order, so "[Image #2]" in the message names this one.
@@ -1697,7 +1702,7 @@ export class CodexDriver extends Driver {
       input.push({ type: 'text', text: `[Image #${++n}]`, text_elements: [] });
       input.push({ type: 'image', url: `data:${a.mime};base64,${a.data}` });
     }
-    if (!input.length) return this.send('(empty message)', { inputId, clientId, beforeWrite });
+    if (!input.length) return this.send('(empty message)', { inputId, clientId, beforeWrite, numbered });
     const params = {
       threadId: this.threadId,
       input,
@@ -1713,7 +1718,7 @@ export class CodexDriver extends Driver {
     if (!this.pending.size) this.push('status', { status: 'working' });
     this.#opening++;
     let res;
-    try { res = await this.#callThread('turn/start', params, beforeWrite); } finally { this.#opening--; }
+    try { res = await this.#callThread('turn/start', params, beforeWrite, numbered); } finally { this.#opening--; }
     if (res.error) {
       this.push('error', { message: res.error.message, kind: 'turn' });
       if (!wasWorking) this.push('status', { status: 'idle' });

@@ -478,7 +478,7 @@ export class SessionDelivery {
         this.#sessions.emit('event', { id: s.id, event });
       }
       const ordinary = !item.text.trimStart().startsWith('/');
-      if (ordinary && d.prepareSend) await d.prepareSend();
+      if (ordinary && lease && d.prepareSend) await d.prepareSend();
       if (lease && ledger.lease(s.id, item.turnId) !== lease) return;
       if (s.stoppedAt || (item.stopGeneration != null && item.stopGeneration !== (s.stopGeneration ?? 0)) || !this.#core.index.has(s.id)) {
         throw new Error('Helm stopped this chat before it sent the message.');
