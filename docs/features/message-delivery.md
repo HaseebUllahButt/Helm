@@ -20,15 +20,28 @@ These fixes also apply to the previous queue. The named cases fail on main.
 | `chat-worktree.js`, `session-worktrees.js` | Find an old worktree's repo from its `.git` file. | `test/chat-worktree.test.mjs`, an old worktree finds its project through its .git file |
 | `owner-keeper.js`, `agent.js`, `delegation.js`, `models.js` | Refresh the keeper's model choices after a rejection. | `test/owner-preferences.test.mjs`, the keeper refreshes a rejected model and uses a working small model |
 | `sessions.js`, `session-limits.js` | Ignore an old Check connection click. Do not send a continuation for an unconfirmed prompt. | `test/usage-recovery.test.mjs`, stale Check connection and continuing after an unconfirmed send |
+| `events.js` | Keep one copy of the opening words when a saved reply replaces partial text. | `test/events.test.mjs`, compacting a recovered reply keeps its replacement text once |
+| `usage-recovery.js` | Recognize a timed limit reported as “You've hit your 5-hour limit”. | `test/usage-recovery.test.mjs`, reset inference |
 
-The app still reads old receipts in `client.ts`. Main can refuse a send
+Compatibility also needs the setting itself and readers for records written
+with it on. These readers keep an earlier send on its original path, even
+if the owner changes the setting while the send waits. The app still reads
+old receipts in `client.ts`. Main can refuse a send
 during a rewind before it makes a queue entry. Its receipt keeps the refusal.
 The app keeps the draft number and derives one queue number for the retry.
 `test/delivery-off-parity.test.mjs` covers both Retry and restored-draft Send
 on the older receiver, plus direct helper messages, Codex Send now, and spawn.
 
-The shared delivery and recovery UI, start receipts, and driver code still
-have changes outside these paths. Their OFF audit is incomplete.
+OFF starts use the old retry route and keep a replacement already claimed
+with the setting on. Recovery cards use the old actions and text. The chat
+log uses the old display pairing for legacy prompts only. A numbered prompt
+keeps its number in the log and cannot pair with an echo by text.
+
+Full OFF parity remains open. The shared send and event paths in
+`session-delivery.js` and `session-driver-events.js` still carry receipt
+details for the current app. The driver changes that supply those details,
+legacy helper receipt storage, and browser retry state still need a complete
+comparison with main. Passing the parity suite covers the cases it runs.
 
 ## Numbered delivery
 
