@@ -22,8 +22,8 @@ function resetTime(message: string): string {
   return message.match(/resets? (?:at )?(\d{1,2}(?::\d{2})?\s*[ap]m)\b/i)?.[1]?.trim() ?? '';
 }
 
-export function plainError(message: string): string {
-  return errorMessage(message, { fallback: 'The agent stopped before the task finished. Try again.' });
+export function plainError(message: string, numberedDelivery = false): string {
+  return errorMessage(message, { numberedDelivery, fallback: 'The agent stopped before the task finished. Try again.' });
 }
 
 const UNKNOWN_SEND = /could not confirm delivery|the agent may have received this message/i;
@@ -31,12 +31,13 @@ export function canResendProblem(message: string) {
   return !SAFETY_BLOCK.test(message) && !UNKNOWN_SEND.test(message) && !isMissingSavedChat(message);
 }
 
-export function plainProblem(kind: Kind, message: string): Problem {
+export function plainProblem(kind: Kind, message: string, numberedDelivery = false): Problem {
   const raw = message?.trim() || undefined;
+  const error = () => plainError(message ?? '', numberedDelivery);
   if (kind === 'restart') return {
     title: 'Response interrupted', action: 'Continue',
-    text: /memory/i.test(message) ? plainError(message) : 'The agent stopped before this reply finished. Continue from the saved chat.',
-    raw,
+    text: numberedDelivery && /memory/i.test(message) ? error() : 'The agent stopped before this reply finished. Continue from the saved chat.',
+    ...(numberedDelivery && { raw }),
   };
   if (kind === 'interrupted') return {
     title: 'Task stopped', action: 'Continue',
@@ -44,6 +45,10 @@ export function plainProblem(kind: Kind, message: string): Problem {
   };
   if (kind === 'limited') {
     const when = resetTime(message ?? '');
+    if (!numberedDelivery) return {
+      title: 'Usage limit reached', action: 'Resume', raw,
+      text: when ? `This account’s limit resets at ${when}. Waiting messages stay until you continue.` : 'This account reached its usage limit. Waiting messages stay until you continue.',
+    };
     return {
       title: 'Usage limit reached', action: 'Resume',
       changeModel: /free usage limit/i.test(message),
@@ -54,33 +59,33 @@ export function plainProblem(kind: Kind, message: string): Problem {
           : 'Wait for the limit to reset, or start a chat with another account. Waiting messages stay here.',
     };
   }
-  if (SAFETY_BLOCK.test(message ?? '')) return { title: 'Blocked for safety', text: plainError(message), raw };
-  if (/^(?:Helm did not reconnect|Could not reconnect) to the agent:/i.test(message)) return {
+  if (SAFETY_BLOCK.test(message ?? '')) return { title: 'Blocked for safety', ...(!numberedDelivery && { action: 'Try again' }), text: error(), raw };
+  if (numberedDelivery && /^(?:Helm did not reconnect|Could not reconnect) to the agent:/i.test(message)) return {
     title: 'Helm lost its link to the agent', action: 'Check connection',
     text: 'The agent may still be working. Helm holds new messages until it can check the agent.', raw,
   };
-  if (UNKNOWN_SEND.test(message)) return {
+  if (numberedDelivery && UNKNOWN_SEND.test(message)) return {
     title: 'Message delivery unknown', action: 'Continue',
     text: 'Check the agent’s work before you send the message again. Continue to release any waiting messages.', raw,
   };
-  if (/helper process (?:exited|after restart)|lost contact with the helper process/i.test(message)) return {
+  if (numberedDelivery && /helper process (?:exited|after restart)|lost contact with the helper process/i.test(message)) return {
     title: 'Helper stopped', action: 'Continue',
     text: 'The helper stopped before it finished. Continue from its saved chat.', raw,
   };
-  const folder = missingFolderPath(message ?? '');
-  if (folder || /folder .*does not exist|could not rebuild this chat.s worktree|cannot find the (?:chat|project) folder|can.t access working directory/i.test(message)) return {
-    title: 'Chat folder missing', action: 'Try again', newChat: 'folder',
+  const folder = missingFolderPath(message ?? '', numberedDelivery);
+  if (folder || numberedDelivery && /folder .*does not exist|could not rebuild this chat.s worktree|cannot find the (?:chat|project) folder|can.t access working directory/i.test(message)) return {
+    title: 'Chat folder missing', action: 'Try again', ...(numberedDelivery && { newChat: 'folder' }),
     text: folder ? `Restore the folder ${folder} on the chat’s machine. Then try again.`
       : 'Restore this folder and try again, or choose another folder.', raw,
   };
   if (isMissingSavedChat(message)) return {
-    title: 'Saved chat missing', newChat: 'chat', text: plainError(message), raw,
+    title: 'Saved chat missing', ...(numberedDelivery && { newChat: 'chat' }), text: error(), raw,
   };
   if (/\b401\b|unauthori[sz]ed|authentication required|not logged in|missing api key|no api key found/i.test(message)) return {
-    title: 'Check this account', action: 'Try again', newChat: 'account', text: plainError(message), raw,
+    title: 'Check this account', action: 'Try again', ...(numberedDelivery && { newChat: 'account' }), text: error(), raw,
   };
   if (/model.*(?:not supported|not enabled|not available|unavailable|at capacity)|does not offer/i.test(message)) return {
-    title: 'Model unavailable', action: 'Try again', changeModel: true, text: plainError(message), raw,
+    title: 'Model unavailable', action: 'Try again', changeModel: true, text: error(), raw,
   };
-  return { title: 'Task failed', action: 'Try again', text: plainError(message ?? ''), raw };
+  return { title: 'Task failed', action: 'Try again', text: error(), raw };
 }

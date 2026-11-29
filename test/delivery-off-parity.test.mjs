@@ -41,6 +41,29 @@ const { MachineInputDelivery } = await connect('machine-input-delivery').catch(e
   return {};
 });
 
+test('OFF recovery offers the same actions as main', async () => {
+  async function problems(source) {
+    const bundle = await build({ absWorkingDir: source, entryPoints: ['apps/web/src/session/problem.ts'],
+      format: 'cjs', bundle: true, write: false });
+    const module = { exports: {} };
+    new Script(bundle.outputFiles[0].text).runInNewContext({ module, console: { warn() {} } });
+    return module.exports.plainProblem;
+  }
+  const currentProblem = await problems(current);
+  const reference = await problems(repo);
+  for (const [kind, message] of [
+    ['limited', 'This account reached its free usage limit.'],
+    ['restart', 'The agent ran out of memory.'],
+    ['error', 'Helm did not reconnect to the agent: Connection reset.'],
+    ['error', 'No conversation found with session ID 1234'],
+    ['error', 'The folder /work/old does not exist on this machine.'],
+    ['error', 'Authentication required'],
+  ]) {
+    assert.equal(JSON.stringify(currentProblem(kind, message, false)), JSON.stringify(reference(kind, message)));
+    assert.notEqual(JSON.stringify(currentProblem(kind, message, true)), JSON.stringify(reference(kind, message)));
+  }
+});
+
 test('helm say delivers once to an older receiver without session.deliver', async () => {
   const chat = 'old-without-deliver', writes = [];
   const input = new CliInput(async (method, params) => {

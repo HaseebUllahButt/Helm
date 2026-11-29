@@ -245,6 +245,7 @@ test('chat shows reconnect beside an approval and stops counting helpers on an o
     const child = {id:'away-child',title:'Finished helper',engine:'codex',status:'idle',delegation:{parentId:'parent',parentMachine:'local',status:'done'},team:{working:1,blocked:0,failed:0}};
     const client = {pendingActions:()=>[],resumeActions:async()=>[],on:()=>()=>{},subscribe:()=>{},rpc:async (envId,method,params)=>{
       window.calls.push({method,params});
+      if (method==='session.delivery-setting') return {on:true};
       if (method==='session.events') return {session:chat,events:[],pending:params.id==='approval-chat'?[request]:[],last:0};
       if (method==='session.list') return {sessions:envId==='away'?[child]:[]};
       if (method==='session.watch') return {last:0};

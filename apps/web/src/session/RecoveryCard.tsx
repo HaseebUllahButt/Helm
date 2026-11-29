@@ -10,9 +10,10 @@ import { plainProblem } from './problem';
  * eye already is when a turn ends, not at the top of a long thread. The
  * original failure stays behind Details.
  */
-export function RecoveryCard({ recovery, folder, busy, offline, onRetry, onChangeModel, onNewChat, onFolder, autoResume, onAutoResume }: {
+export function RecoveryCard({ recovery, folder, busy, offline, onRetry, onChangeModel, onNewChat, onFolder, autoResume, onAutoResume, numberedDelivery = false }: {
   recovery: NonNullable<Session['recovery']>;
   folder?: string;
+  numberedDelivery?: boolean;
   busy: boolean; offline: boolean;
   /** Absent while there is nothing to retry from here. */
   onRetry?: () => void;
@@ -25,7 +26,7 @@ export function RecoveryCard({ recovery, folder, busy, offline, onRetry, onChang
   // Hidden on this screen only; the next turn's outcome replaces it anyway.
   const [hiddenAt, setHiddenAt] = useState(0);
   if (hiddenAt === recovery.at) return null;
-  const p = plainProblem(recovery.kind, recovery.message);
+  const p = plainProblem(recovery.kind, recovery.message, numberedDelivery);
   const retry = p.action && onRetry;
   const changeModel = p.changeModel && onChangeModel;
   const next = p.newChat === 'folder' && onFolder || p.newChat && onNewChat && (() => onNewChat(p.newChat === 'folder'));
@@ -46,7 +47,7 @@ export function RecoveryCard({ recovery, folder, busy, offline, onRetry, onChang
       {recovery.kind === 'limited' && onAutoResume && <label className="automation-option"><input type="checkbox" checked={!!autoResume} disabled={busy || offline} onChange={event => onAutoResume(event.target.checked)} /> Continue when the limit resets</label>}
       {details && p.raw && <pre className="recovery-raw">{p.raw}</pre>}
       {(p.raw || retry || changeModel || next) && (
-        <div className="recovery-actions">
+        <div className={`recovery-actions${numberedDelivery ? ' numbered' : ''}`}>
           {p.raw && <button className="ghost" aria-expanded={details} onClick={() => setDetails(!details)}>{details ? 'Hide details' : 'Details'}</button>}
           {changeModel && <button className="ghost" disabled={busy || offline} onClick={changeModel}>Choose model</button>}
           {next && <button className="ghost" onClick={next}>{newChatLabel}</button>}

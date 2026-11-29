@@ -10,6 +10,7 @@ import { TodoStrip, stripTodos } from './Todos';
 import { DeliveryStatus } from './DeliveryStatus';
 import { RecoveryCard } from './RecoveryCard';
 import { plainProblem } from './problem';
+import { useNumberedDelivery } from '../useNumberedDelivery';
 import { Controls, trayPrefs, type Kind } from './Controls';
 import { Transcript, splitNote, isCompaction } from './Transcript';
 import { helperMessage, helperMessages } from './agentMessage';
@@ -111,6 +112,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   onSendFolder?: () => void;
   onOpenMachineSession?: (machineId: string, session: Session) => void;
 }) {
+  const numberedDelivery = useNumberedDelivery(client, env);
   const { log, error: logError, syncing, earlier, loadingEarlier, loadEarlier, refresh } = useSessionLog(client, env.id, session.id);
   // Just up from its placeholder with nothing said: it is empty for certain,
   // so the empty page it already showed stays put while the history loads.
@@ -430,7 +432,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         }
         return;
       }
-      const problem = errorMessage(e, { machine: env.name });
+      const problem = errorMessage(e, { machine: env.name, numberedDelivery });
       setError(rejectedDelivery(e) ? problem : '');
       setSentFirst(false);
       // Only restore the failed send if the composer is still exactly in the
@@ -498,13 +500,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const attachmentsFor = (turn: Turn) => (turn.attachments ?? []).filter(a => a.data)
     .map(a => ({ name: a.filename, mime: a.mime, data: a.data!, url: `data:${a.mime};base64,${a.data}` }));
   const resend = async (turn: Turn) => {
-    if (!turn.messageId) {
-      const legacy = await client.rpc<{ on: boolean }>(env.id, 'session.delivery-setting').then(
-        setting => setting.on === false,
-        error => error?.code === 'unknown_method' || /^unknown method: session\.delivery-setting$/i.test(error?.message ?? ''),
-      );
-      if (legacy) return sendText(turn.text.trim(), attachmentsFor(turn), referencesFor(turn));
-    }
+    if (!numberedDelivery && !turn.messageId) return sendText(turn.text.trim(), attachmentsFor(turn), referencesFor(turn));
     setConfirmResend(turn);
   };
   const checkResend = async (turn: Turn) => {
@@ -524,14 +520,15 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   // a limit, a stop) carries on from the saved conversation.
   // The last message's turn, past a bare turn holding only the error line.
   const recovery = session.recovery;
-  const reconnecting = !!recovery && plainProblem(recovery.kind, recovery.message).action === 'Check connection';
-  const lastTurn = recovery?.turnId
+  const reconnecting = numberedDelivery && !!recovery && plainProblem(recovery.kind, recovery.message, true).action === 'Check connection';
+  const lastTurn = numberedDelivery && recovery?.turnId
     ? transcriptTurns.find((turn) => turn.id === recovery.turnId)
     : [...transcriptTurns].reverse().find((turn) => turn.text?.trim());
-  const retry = recovery?.kind === 'error' && !recovery.retryTurnId
-    && plainProblem(recovery.kind, recovery.message).action === 'Try again' && lastTurn?.done?.status === 'error'
+  const retry = recovery?.kind === 'error' && lastTurn?.done?.status === 'error'
+    && (!numberedDelivery || !recovery.retryTurnId && plainProblem(recovery.kind, recovery.message, true).action === 'Try again')
     ? () => resend(lastTurn)
-    : () => void call(() => client.rpc(env.id, 'session.recover', { id: session.id, recoveryAt: recovery?.at, reconnect: reconnecting }));
+    : () => void call(() => client.rpc(env.id, 'session.recover', numberedDelivery
+      ? { id: session.id, recoveryAt: recovery?.at, reconnect: reconnecting } : { id: session.id }));
 
   // A queue action in flight, by ticket: the daemon's events are the source
   // of truth for what left the queue, so the button just waits it out.
@@ -828,7 +825,13 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const where = [env.name, session.quick ? 'sketch' : chatFolder(session), session.nativeCodex ? 'Live agent program' : '',
     session.brain ? engine : '', money(session.costUsd)].filter(Boolean).join(' · ');
   // Only a state that needs a look gets a line under the title.
-  const barNotice = log.loaded && conn?.reachable === false ? <span className="offline" role="status">Saved chat · reconnecting…</span>
+  const barNotice = !numberedDelivery ? (
+    log.loaded && (logError || !env.online && syncing) ? <span className="offline" role="status">Saved chat · reconnecting…</span>
+      : !env.online && !log.loaded ? <span className="offline">Machine offline</span>
+      : env.online && conn && !conn.online && !logError ? <span className="offline">Live updates reconnecting…</span>
+      : syncing && !(cameUpEmpty && !log.loaded) ? <span role="status">Syncing chat…</span>
+      : null
+  ) : log.loaded && conn?.reachable === false ? <span className="offline" role="status">Saved chat · reconnecting…</span>
     : !env.online ? <MachineWakeRow client={client} env={env} machines={machines ?? []}>
       <span className="offline" role="status">{log.loaded ? 'Machine offline · Saved chat' : 'Machine offline'}</span>
     </MachineWakeRow>
@@ -924,7 +927,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       <span ref={dockAnchor} hidden />
       {firstMessage && <EmptyChat cwd={chatFolder(session)} quick={session.quick} brain={session.brain} machine={env.name} agent={engine} model={options?.labels?.[modelNow] ?? modelNow} still={cameUpEmpty} />}
       <CanvasContext.Provider value={canvasVisuals}><Transcript place={`${env.id}:${session.id}`}
-        turns={transcriptTurns} status={status} loaded={log.loaded}
+        turns={transcriptTurns} status={status} loaded={log.loaded} numberedDelivery={numberedDelivery}
         readVisual={readVisual} openAgent={openAgent}
         pending={log.pending} onReviewRequest={reviewRequest} focusItem={focusItem}
         earlier={earlier} loadingEarlier={loadingEarlier} onEarlier={loadEarlier}
@@ -995,7 +998,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         {/* Above the input, not under it: below the composer it landed in
             the home-bar zone and pushed the input up. A tap dismisses it. */}
         {(error || (!log.loaded && logError)) && <div className="error floating" role="alert" onClick={() => setError('')}>{error || logError}</div>}
-        {session.launchNotice && !error && <div className="notice" role="status">{session.launchNotice}</div>}
+        {numberedDelivery && session.launchNotice && !error && <div className="notice" role="status">{session.launchNotice}</div>}
         {notice && !error && <div className="notice floating" role="status" onClick={() => setNotice('')}><Icon name="check" size={14} />{notice}</div>}
         {controls.sheet}
         {session.clone && session.clone.state !== 'done' && (
@@ -1005,15 +1008,15 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         {/* A reply you stopped already says so in the chat ("You stopped
             after…"); a card asking to continue it was one more thing to dismiss. */}
         {session.folderLost && !working && (
-          <FolderCard key={session.folderLost.at} lost={session.folderLost} busy={busy} offline={!env.online} onPick={onFolder}
+          <FolderCard key={session.folderLost.at} lost={session.folderLost} numberedDelivery={numberedDelivery} busy={busy} offline={!env.online} onPick={onFolder}
             onUse={(cwd) => void call(async () => onSession((await client.rpc<{ session: Session }>(env.id, 'session.folder', { id: session.id, cwd }, 30_000)).session))} />
         )}
         {session.recovery && session.recovery.kind !== 'interrupted' && (reconnecting || !working && !pending) && (
-          <RecoveryCard key={session.recovery.at} recovery={session.recovery} folder={session.cwd} busy={busy} offline={!env.online} onRetry={retry} autoResume={session.autoResumeLimited}
+          <RecoveryCard key={session.recovery.at} recovery={session.recovery} folder={session.cwd} numberedDelivery={numberedDelivery} busy={busy} offline={!env.online} onRetry={retry} autoResume={session.autoResumeLimited}
             onChangeModel={controls.hasPicker('model') ? () => controls.show('model') : undefined}
             onNewChat={onNewChat}
             onFolder={onFolder}
-            onAutoResume={session.driver && !session.external && !session.delegation && !session.nativeChat && !session.nativeCli ? on => {
+            onAutoResume={(!numberedDelivery || session.driver && !session.external && !session.delegation && !session.nativeChat && !session.nativeCli) ? on => {
               void client.rpc(env.id, 'session.auto-resume', { id: session.id, on }).catch((e: any) => setError(errorMessage(e)));
             } : undefined} />
         )}
