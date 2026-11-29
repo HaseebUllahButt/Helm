@@ -63,6 +63,7 @@ export function StartingChatView({ client, env, startId, onBack, onOpen, onChoos
   }
 
   const failed = chat.state === 'failed';
+  const missingFolder = numbered && chat.errorCode === 'chat_folder_missing';
   const waited = Math.floor((now - chat.since) / 1000);
   const setDraft = (text: string) => { setDraftRaw(text); safely(() => draftChat(startId, text)); };
 
@@ -86,8 +87,8 @@ export function StartingChatView({ client, env, startId, onBack, onOpen, onChoos
       </div>
       {failed && (
         <div className="starting-failed" role="alert">
-          <p><b>The agent did not start.</b> {chat.error}</p>
-          {numbered && chat.errorCode === 'chat_folder_missing' && chat.folder && <p className="recovery-folder">{chat.folder}</p>}
+          <p><b>The agent did not start.</b> {missingFolder ? 'Helm cannot find the chat folder.' : chat.error}</p>
+          {missingFolder && chat.folder && <p className="recovery-folder">{chat.folder}</p>}
           <div className="starting-actions">
             <button className="primary" onClick={() => numbered ? safely(() => retryChat(client, startId, true)) : retryChat(client, startId)}><Icon name="refresh" size={14} />Try again</button>
             {numbered && chat.errorCode === 'account_sign_in' && ['claude', 'codex', 'devin', 'pi'].includes(chat.engine) && onOpen &&
@@ -99,7 +100,7 @@ export function StartingChatView({ client, env, startId, onBack, onOpen, onChoos
               }}>Sign in</button>}
             {numbered && ['account_sign_in', 'account_limit'].includes(chat.errorCode ?? '') && onSwitchAccount &&
               <button className="ghost" onClick={() => onSwitchAccount(chat.folder)}>Switch account</button>}
-            {numbered && chat.errorCode === 'chat_folder_missing' && onChooseFolder &&
+            {missingFolder && onChooseFolder &&
               <button className="ghost" onClick={onChooseFolder}>Choose folder</button>}
             <button className="ghost" onClick={onBack}>Close</button>
           </div>
