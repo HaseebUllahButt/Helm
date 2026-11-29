@@ -127,6 +127,7 @@ export interface TurnEnd {
 export interface Turn {
   /** Stable identity of the owner's send, also kept when the CLI echoes it. */
   messageId?: string;
+  numbered?: boolean;
   checkpoint?: string;
   id: string;
   /** Last event that changed this turn; items are mutated while streaming. */
@@ -264,12 +265,25 @@ const CODEX_CONTEXT = /^(?:<environment_context>|<user_instructions>|<permission
  * (older daemons copied a chat's file in while showing it live, leaving the
  * message twice and the live reply above the copy).
  */
-const hiddenCopy = (turns: Turn[], e: HelmEvent): boolean => {
+const hiddenCopy = (turns: Turn[], e: HelmEvent, numbered: boolean): boolean => {
   if (!e.imported) return false;
   const text = String(e.text ?? '').trim();
   if (CODEX_CONTEXT.test(text)) return true;
+  if (!numbered && !e.numbered) return !!text && turns.some(t => !t.done && !t.queued && !t.numbered && t.text.trim() === text);
   return !!e.messageId && turns.some(t => !t.done && !t.queued && t.messageId === e.messageId);
 };
+
+function legacyEcho(turns: Turn[], id: string, e: HelmEvent) {
+  if (e.wake || id.startsWith('local-')) return;
+  const echo = commandText(e.text ?? '').trim();
+  for (const turn of turns) {
+    if (turn.done || turn.steered || turn.items.some(item => item.turnId !== id)) continue;
+    if (e.inputId != null) { if (turn.id === e.inputId) return turn; continue; }
+    if (turn.numbered || turn.delivered || !turn.id.startsWith('local-')) continue;
+    const text = turn.text.trim();
+    if (text === echo || text && echo.startsWith(text + '\n')) return turn;
+  }
+}
 
 const turnFor = (turns: Turn[], turnId?: string): Turn | undefined =>
   (turnId && turns.find((t) => t.id === turnId)) || turns[turns.length - 1];
@@ -292,7 +306,7 @@ const hostFor = (turns: Turn[], target?: Turn): Turn | undefined => {
  * Apply one event. Mutates in place for speed - deltas arrive many times a
  * second - and the hook clones the top-level object to re-render.
  */
-export function apply(state: LogState, e: HelmEvent): void {
+export function apply(state: LogState, e: HelmEvent, numbered = true): void {
   if (e.seq <= state.last) return;
   state.last = e.seq;
   switch (e.type) {
@@ -307,13 +321,14 @@ export function apply(state: LogState, e: HelmEvent): void {
     }
     case 'turn.start': {
       const id = e.turnId ?? String(e.seq);
-      if (hiddenCopy(state.turns, e)) { (state.hidden ??= new Set()).add(id); return; }
+      if (hiddenCopy(state.turns, e, numbered)) { (state.hidden ??= new Set()).add(id); return; }
       let open = !e.wake && e.inputId ? state.turns.find(t => t.id === e.inputId && !t.done) : undefined;
+      if (!numbered && !open && !e.numbered) open = legacyEcho(state.turns, id, e);
       // Older Claude daemons omit the input ID on a synthetic slash answer.
       // Match only one open legacy bubble, before any numbered write marker.
-      if (!e.wake && !e.inputId && !e.local && id.startsWith('command-') && /^\/\S/.test(e.text?.trim() ?? '')) {
+      if (numbered && !e.wake && !e.inputId && !e.local && id.startsWith('command-') && /^\/\S/.test(e.text?.trim() ?? '')) {
         const candidates = state.turns.filter(t => t.id.startsWith('local-') && !t.done && !t.queued && !t.delivered
-          && !t.steered && !t.items.length && t.text.trim() === e.text.trim());
+          && !t.numbered && !t.steered && !t.items.length && t.text.trim() === e.text.trim());
         if (candidates.length === 1) [open] = candidates;
       }
       const duplicate = state.turns.find(t => t.id === id);
@@ -347,6 +362,7 @@ export function apply(state: LogState, e: HelmEvent): void {
         return;
       }
       const turn: Turn = { id, messageId: e.messageId, revision: e.seq, text: e.text ?? '', at: e.at, items: [], attachments: e.attachments ?? [], queued: e.queued === true, delivery: e.delivery, references: e.references, checkpoint: e.checkpoint };
+      if (e.numbered) turn.numbered = true;
       if (Array.isArray(e.cause) && e.cause.length) turn.cause = e.cause;
       if (e.local) {
         turn.local = true;
@@ -512,7 +528,7 @@ export function apply(state: LogState, e: HelmEvent): void {
       const turn = e.kind === 'provider-reply' && e.turnId
         ? state.turns.find(t => t.id === e.turnId)
         : state.turns[state.turns.length - 1];
-      const retrying = e.kind === 'retrying';
+      const retrying = numbered && e.kind === 'retrying';
       const note = e.tone === 'note';
       const text = e.message ?? 'error';
       if (retrying && /^reconnecting/i.test(text) && turn && !turn.done

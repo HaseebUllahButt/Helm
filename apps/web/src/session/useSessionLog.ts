@@ -30,7 +30,7 @@ function mergeEvent(existing: HelmEvent, incoming: HelmEvent): HelmEvent {
  * thousands of events before the first message shows (owner, 2026-11-01).
  * A screen takes its chat's entry while open, so two never share one.
  */
-type Kept = { log: LogState; raw: HelmEvent[]; first: number; logFirst: number };
+type Kept = { log: LogState; raw: HelmEvent[]; first: number; logFirst: number; numbered: boolean };
 const kept = new Map<string, Kept>();
 const KEEP_CHATS = 10;
 function keep(key: string, view: Kept) {
@@ -44,7 +44,7 @@ function keep(key: string, view: Kept) {
  * Keep fetched pages on the device, so returning to them needs no network
  * read. Explicit wholeChat callers may still request background loading.
  */
-export function useSessionLog(client: Client, env: string, sessionId: string, { wholeChat = false } = {}) {
+export function useSessionLog(client: Client, env: string, sessionId: string, { wholeChat = false, numbered = false } = {}) {
   const [state, setState] = useState<LogState>(() => {
     const view = kept.get(`${env}:${sessionId}`);
     return view ? { ...view.log, pending: [...view.log.pending] } : emptyLog();
@@ -61,6 +61,11 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
     const view = kept.get(key);
     kept.delete(key);
     let log = view?.log ?? emptyLog(), raw: HelmEvent[] = view?.raw ?? [], first = view?.first ?? 0, windowVersion = 0, visibilityVersion = 0;
+    if (view && view.numbered !== numbered) {
+      const next = emptyLog();
+      for (const event of raw) apply(next, event, numbered);
+      log = { ...next, loaded: log.loaded, pending: log.pending, status: log.status };
+    }
     let needsPaint = false;
     let dirty = false, retryDelay = 1000, urgentPaint = false;
     let paint: ReturnType<typeof setTimeout> | undefined;
@@ -106,7 +111,7 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
       for (const event of events) {
         if (event.seq <= log.last) continue;
         if (event.type === 'history.reset') { raw = []; first = event.seq; windowVersion++; setEarlier(false); }
-        raw.push(event); apply(log, event);
+        raw.push(event); apply(log, event, numbered);
       }
     };
     const noteWindow = (front?: number) => {
@@ -115,7 +120,7 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
     };
     const rebuild = () => {
       const next = emptyLog();
-      for (const event of raw) apply(next, event);
+      for (const event of raw) apply(next, event, numbered);
       log = next;
     };
     const scheduleRetry = () => {
@@ -201,7 +206,7 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
           if (!altered && added.every(event => event.seq > log.last && event.type !== 'history.reset')) fresh = added.sort((a, b) => a.seq - b.seq);
         }
         if (r.last < log.last && !liveAhead) buffered.clear();
-        if (fresh && (r.last >= log.last || liveAhead)) { for (const event of fresh) apply(log, event); }
+        if (fresh && (r.last >= log.last || liveAhead)) { for (const event of fresh) apply(log, event, numbered); }
         else rebuild();
         log.loaded = true;
         if (liveAhead) {
@@ -373,9 +378,9 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
       window.removeEventListener('online', catchUp);
       window.removeEventListener('pagehide', hide);
       persist(); release();
-      if (log.loaded && log.turns.length) keep(key, { log, raw, first, logFirst });
+      if (log.loaded && log.turns.length) keep(key, { log, raw, first, logFirst, numbered });
     };
-  }, [client, env, sessionId, wholeChat]);
+  }, [client, env, sessionId, wholeChat, numbered]);
 
   const refresh = useCallback(() => actions.current.refresh(), []);
   const loadEarlier = useCallback(() => actions.current.earlier(), []);

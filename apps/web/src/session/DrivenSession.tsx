@@ -113,7 +113,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   onOpenMachineSession?: (machineId: string, session: Session) => void;
 }) {
   const numberedDelivery = useNumberedDelivery(client, env);
-  const { log, error: logError, syncing, earlier, loadingEarlier, loadEarlier, refresh } = useSessionLog(client, env.id, session.id);
+  const { log, error: logError, syncing, earlier, loadingEarlier, loadEarlier, refresh } = useSessionLog(client, env.id, session.id, { numbered: numberedDelivery });
   // Just up from its placeholder with nothing said: it is empty for certain,
   // so the empty page it already showed stays put while the history loads.
   const [cameUpEmpty] = useState(() => startedEmpty(session.id));
@@ -951,7 +951,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         onCancel={() => setConfirmResend(null)} onConfirm={() => void checkResend(confirmResend)}
       />}
 
-      <DeliveryStatus client={client} env={env.id} id={session.id} machine={env.name} />
+      <DeliveryStatus client={client} env={env.id} id={session.id} machine={env.name} numbered={numberedDelivery} />
       {storage.error && <div className="error floating" role="alert">{storage.error}</div>}
       {failedSends.map((failed) => <div key={failed.id} className="thread-recovery failed-send" role="status"><div>
         <strong>Send not confirmed</strong>

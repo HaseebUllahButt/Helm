@@ -64,6 +64,25 @@ test('OFF recovery offers the same actions as main', async () => {
   }
 });
 
+test('OFF adopts a plain echo from an older machine into the local message', async () => {
+  const legacy = await from('apps/web/src/session/types.ts');
+  const app = await import('../apps/web/src/session/types.ts');
+  const events = [
+    { type: 'turn.start', turnId: 'local-legacy', text: 'Keep this prompt' },
+    { type: 'turn.start', turnId: 'native', text: 'Keep this prompt\n[image: note.png]' },
+    { type: 'turn.done', turnId: 'native', status: 'ok' },
+  ];
+  const display = (code, numbered, source) => {
+    const log = code.emptyLog();
+    for (const [index, event] of source.entries()) code.apply(log, { seq: index + 1, at: index, ...event }, numbered);
+    return log.turns.map(turn => [turn.id, turn.text, turn.done?.status]);
+  };
+  const expected = [['native', 'Keep this prompt', 'ok']];
+  assert.deepEqual(display(legacy, false, events), expected);
+  assert.deepEqual(display(app, false, events), expected);
+  assert.equal(display(app, false, [{ ...events[0], numbered: true }, ...events.slice(1)]).length, 2);
+});
+
 test('helm say delivers once to an older receiver without session.deliver', async () => {
   const chat = 'old-without-deliver', writes = [];
   const input = new CliInput(async (method, params) => {

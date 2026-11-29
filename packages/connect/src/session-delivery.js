@@ -261,6 +261,7 @@ export class SessionDelivery {
       const event = this.#sessions.events.append(id, {
         type: 'turn.start', turnId, text: commandText, queued: busy,
         ...(messageId ? { messageId } : {}),
+        ...(this.#sessions.inputDelivery?.state(id, turnId) ? { numbered: true } : {}),
         delivery, references, referenceContext, ...(source === 'agent' ? { source } : {}),
         ...(introduce ? { introduce: true } : {}),
         ...(sideband ? { local: true } : {}),
@@ -562,7 +563,8 @@ export class SessionDelivery {
           ...(err?.startRefused || !lease && item.messageId && noWrite ? { startRefused: true } : {}) });
       }
       s.lastSeq = failed.seq;
-      if (!s.stoppedAt && (limited || item.queued && err?.code === 'chat_folder_missing')) {
+      if (!s.stoppedAt && (limited || item.queued && err?.code === 'chat_folder_missing'
+        && (lease || this.#sessions.machineInputDelivery?.enabled !== false))) {
         s.recovery = { kind: limited ? 'limited' : 'error', message: failed.error ?? failed.message, at: failed.at,
           ...(err?.code ? { errorCode: err.code } : {}),
           turnId: item.turnId, ...(!ledger?.state(s.id, item.turnId) ? { retryTurnId: item.turnId } : {}),

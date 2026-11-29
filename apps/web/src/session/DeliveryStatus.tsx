@@ -17,7 +17,7 @@ const RESEND_EVERY_MS = 15_000;
  * messages to the laptop waited minutes behind a slow hub with nothing on
  * screen). A failed one keeps its words with Retry and Dismiss.
  */
-export function DeliveryStatus({ client, env, id, machine }: { client: Client; env: string; id: string; machine?: string }) {
+export function DeliveryStatus({ client, env, id, machine, numbered = false }: { client: Client; env: string; id: string; machine?: string; numbered?: boolean }) {
   const [pending, setPending] = useState<any[]>([]);
   const [failures, setFailures] = useState<any[]>([]);
   const [problem, setProblem] = useState('');
@@ -90,7 +90,8 @@ export function DeliveryStatus({ client, env, id, machine }: { client: Client; e
   const messages = pending.filter(action => action.method === 'session.deliver' && typeof action.params.data === 'string');
   const others = pending.filter(action => !messages.includes(action));
   const note = slow ? `${machine ? `${machine}'s` : 'The'} link is slow. Your message waits to send.` : `Sending to ${name}…`;
-  const checked = lastCheck ? `Last check ${new Date(lastCheck).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}` : '';
+  const checked = (numbered || pending.some(action => action.delivery) || failures.some(action => action.delivery)) && lastCheck
+    ? `Last check ${new Date(lastCheck).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}` : '';
   const retryFailed = (action: any) => {
     setResending(current => new Set(current).add(action.actionId));
     // The failed words may also be back in the box. Clear them there, so one
