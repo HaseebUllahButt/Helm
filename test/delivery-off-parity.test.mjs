@@ -96,6 +96,16 @@ test('OFF counts an idle legacy send as live without a numbered write event', as
   assert.equal(events.activeTurn('chat'), null);
 });
 
+test('OFF keeps main’s checks for chat references in a terminal', async () => {
+  const { SessionDelivery } = await connect('session-delivery');
+  const chat = { id: 'terminal', engine: 'claude', external: true };
+  const delivery = new SessionDelivery({ get: () => chat, machineInputDelivery: { enabled: false } }, {
+    rewinder: { assertRewindUnlocked() {} },
+  });
+  await assert.rejects(delivery.input(chat.id, 'Read the other chat', { references: ['other-chat'] }),
+    /thread context needs an ordinary agent message/);
+});
+
 test('helm say delivers once to an older receiver without session.deliver', async () => {
   const chat = 'old-without-deliver', writes = [];
   const input = new CliInput(async (method, params) => {

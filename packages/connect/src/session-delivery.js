@@ -43,12 +43,15 @@ export class SessionDelivery {
   async input(id, text, { raw = false, attachments = [], turnId: requestedTurnId = null, messageId, delivery = 'auto', references = [], source = 'user', history, terminalNumber } = {}) {
     this.#core.rewinder.assertRewindUnlocked(id);
     const s = this.#sessions.get(id);
+    const numbered = this.#sessions.machineInputDelivery?.enabled !== false
+      || !!this.#sessions.inputDelivery?.state(id, requestedTurnId);
+    const driven = s.driver || numbered && s.external;
     const stopGeneration = s.stopGeneration ?? 0;
     if (!['auto', 'queue', 'steer'].includes(delivery)) throw new Error('invalid message delivery mode');
     if (!Array.isArray(references) || references.length > 3 || references.some((ref) => typeof ref !== 'string' || ref === id)) {
       throw new Error('choose up to three other threads as context');
     }
-    if (references.length && (raw || !s.driver && !s.external || text.trimStart().startsWith('/'))) throw new Error('thread context needs an ordinary agent message');
+    if (references.length && (raw || !driven || text.trimStart().startsWith('/'))) throw new Error('thread context needs an ordinary agent message');
     if (s.nativeChat && !raw) {
       const { images, files } = acceptAttachments(attachments);
       const extensions = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif' };
@@ -102,7 +105,7 @@ export class SessionDelivery {
     // Files ride with the message the way another chat's context does:
     // added after the owner's words as it goes out, and kept with a queued
     // message across a restart.
-    const uploads = !raw && (s.driver || s.external) && !s.nativeCli ? saveUploads(id, acceptAttachments(attachments).files) : '';
+    const uploads = !raw && driven && !s.nativeCli ? saveUploads(id, acceptAttachments(attachments).files) : '';
     const referenceContext = [references.length ? this.#referenceContext(references) : '', uploads].filter(Boolean).join('\n\n') || undefined;
     if (s.taskTransfer?.role === 'destination' && ['returning', 'returned', 'conflict'].includes(s.taskTransfer.status)) {
       throw new Error(`This task is returning to ${s.taskTransfer.machineName}; continue on the original machine.`);
@@ -113,7 +116,7 @@ export class SessionDelivery {
     // The durable turn.start stops a repeated operation from creating a
     // second ticket. Reliable sends check for the agent's receipt separately.
     if (requestedTurnId !== null) {
-      if (raw || !s.driver && !s.external) throw new Error('a caller-chosen turnId only applies to driven sessions');
+      if (raw || !driven) throw new Error('a caller-chosen turnId only applies to driven sessions');
       if (!/^[A-Za-z0-9._:-]{1,120}$/.test(requestedTurnId)) {
         throw new Error('turnId must be 1-120 characters of [A-Za-z0-9._:-]');
       }
@@ -126,7 +129,7 @@ export class SessionDelivery {
         );
       }
     }
-    if (source === 'user' && !this.#core.resumer.unreachable(s)) {
+    if (source === 'user' && (!numbered || !this.#core.resumer.unreachable(s))) {
       delete s.stoppedAt;
       delete s.recovery;
       s.queuePaused = false;
