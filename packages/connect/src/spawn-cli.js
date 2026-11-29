@@ -70,7 +70,7 @@ export async function spawnAgent(args, { rpc, wake, authorize, write = () => {},
   write(`${session.launchNotice ? `${session.launchNotice}\n` : ''}${session.id}  ${session.title}  (${agent.engine} on ${machine}, ${quick ? 'sketch' : cwd})\n`);
   if (!text) return { session };
   let delivery;
-  try { delivery = await sendCliPrompt(rpc, { id: session.id, data: text }); }
+  try { delivery = await sendCliPrompt(call, { id: session.id, data: text }); }
   catch (error) { throw new Error(`${error.message}; session ${session.id} was started. Read it with helm thread ${session.id} before retrying`); }
   if (!options.wait) { write(delivery.legacyDelivery ? 'prompted.\n' : `${inputDeliveryNote(delivery)}\n`); return { session }; }
 

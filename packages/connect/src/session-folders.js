@@ -103,7 +103,10 @@ export class SessionFolders {
       this.#sessions.emit('session', s);
     }
     if (fresh) {
-      this.say(s, `${missingFolderNote(collapse(dir))} Pick the folder to continue there.`);
+      const message = this.#sessions.machineInputDelivery?.enabled === false
+        ? `The folder ${collapse(dir)} is missing, and Helm could not find where it went. This chat works in an empty folder for now.`
+        : missingFolderNote(collapse(dir));
+      this.say(s, `${message} Pick the folder to continue there.`);
     }
     this.history(s, profile, waiting);
     return waiting;
