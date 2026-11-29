@@ -19,7 +19,7 @@ These fixes also apply to the previous queue. The named cases fail on main.
 | `session-attachments.js` | Refuse a bad picture before it reaches the agent. | `test/session-attachments.test.mjs`, unsupported file type and wrong picture header |
 | `chat-worktree.js`, `session-worktrees.js` | Find an old worktree's repo from its `.git` file. | `test/chat-worktree.test.mjs`, an old worktree finds its project through its .git file |
 | `owner-keeper.js`, `agent.js`, `delegation.js`, `models.js` | Refresh the keeper's model choices after a rejection. | `test/owner-preferences.test.mjs`, the keeper refreshes a rejected model and uses a working small model |
-| `sessions.js`, `session-limits.js` | Ignore an old Check connection click. Do not send a continuation for an unconfirmed prompt. | `test/usage-recovery.test.mjs`, stale Check connection and continuing after an unconfirmed send |
+| `sessions.js`, `session-limits.js` | Ignore an old Check connection click. Do not send a continuation for an unconfirmed prompt. Resume the refused request before the next queued request. | `test/usage-recovery.test.mjs`, stale Check connection, continuing after an unconfirmed send, and manual resume sends the refused request before waiting messages |
 | `events.js` | Keep one copy of the opening words when a saved reply replaces partial text. | `test/events.test.mjs`, compacting a recovered reply keeps its replacement text once |
 | `usage-recovery.js` | Recognize a timed limit reported as “You've hit your 5-hour limit”. | `test/usage-recovery.test.mjs`, reset inference |
 
