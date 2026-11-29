@@ -308,15 +308,18 @@ class PiRpcDriver extends Driver {
         this.#inFlight.clear();
         this.#promptCalls.clear();
         this.#followUps.clear();
-        for (const { text, inputId } of this.#steers.splice(0)) {
-          this.push('input.failed', { text, inputId, error: `${this.spec.label} stopped before confirming this message.`, deliveryUncertain: true });
+        for (const { text, inputId, legacyEcho } of this.#steers.splice(0)) {
+          const failure = legacyEcho ? { error: `${this.spec.label} exited before reading this message.` }
+            : { error: `${this.spec.label} stopped before confirming this message.`, deliveryUncertain: true };
+          this.push('input.failed', { text, inputId, ...failure });
         }
         if (this.#compacting) {
           this.push('item.done', { id: this.#compacting, status: 'error' });
           this.#compacting = null;
         }
         for (const turnId of open) {
-          this.push('turn.done', { turnId, status: 'error', error: `${this.engine} exited`, deliveryUncertain: true });
+          this.push('turn.done', { turnId, status: 'error', error: `${this.engine} exited`,
+            ...(this.deliveryMode() ? { deliveryUncertain: true } : {}) });
         }
         this.push('status', { status: 'exited', code, signal, ...(memory ? { memory: true } : {}) });
         resolve({ code });

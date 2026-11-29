@@ -1434,14 +1434,15 @@ export class CodexDriver extends Driver {
       if (resumed.error) throw new Error(resumed.error.message);
       res = await this.#server.call('turn/start', params);
     }
-    if (res.error?.deliveryUncertain) throw new Error(res.error.message);
+    if (messageId && res.error?.deliveryUncertain) throw new Error(res.error.message);
     const accepted = !!res.result?.turn?.id;
     if (res.error) {
       // Busy: what it is doing now takes the message, as a typed-in steer would.
       const read = await this.#server.call('thread/read', { threadId, includeTurns: true }, 10_000);
       const turn = [...(read.result?.thread?.turns ?? [])].reverse().find((t) => t.status === 'inProgress');
       if (!turn) throw new Error(res.error.message);
-      const steer = await this.#server.call('turn/steer', { threadId, expectedTurnId: turn.id, input, clientUserMessageId: params.clientUserMessageId });
+      const steer = await this.#server.call('turn/steer', { threadId, expectedTurnId: turn.id, input,
+        clientUserMessageId: messageId ? params.clientUserMessageId : randomUUID() });
       if (steer.error) throw new Error(steer.error.message);
     }
     this.#server.alias(threadId, this);
@@ -1457,12 +1458,12 @@ export class CodexDriver extends Driver {
   }
 
   /** Native compaction, rather than sending the string `/compact` as a prompt. */
-  async compact(_hint, { beforeWrite } = {}) {
+  async compact(_hint, { beforeWrite, numbered = this.deliveryMode() } = {}) {
     await this.start();
     this.#compactUntil = Date.now() + 30_000;
     const res = await this.#callThread('thread/compact/start', { threadId: this.threadId }, beforeWrite);
     if (res.error) { this.#compactUntil = 0; throw new Error(res.error.message); }
-    return { accepted: true };
+    if (numbered) return { accepted: true };
   }
 
   /**
