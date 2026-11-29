@@ -106,6 +106,28 @@ test('OFF keeps main’s checks for chat references in a terminal', async () => 
     /thread context needs an ordinary agent message/);
 });
 
+test('OFF matches the echo of the queued prompt, including a provider-added suffix', async t => {
+  const { DriverEvents } = await connect('session-driver-events');
+  const { DeliveryState } = await connect('delivery-state');
+  const events = new EventLog(mkdtempSync(join(root, 'legacy-echo-')));
+  const driver = {};
+  const chat = { id: 'echo', engine: 'pi', status: 'working' };
+  const deliveryState = new DeliveryState();
+  deliveryState.addAwaitingEcho(chat.id, { driver, turnId: 'local-queued', text: 'Check this' });
+  const sessions = { events, emit() {}, hasActiveDelegations: () => false };
+  if (MachineInputDelivery) {
+    const router = new MachineInputDelivery(sessions, { dir: join(events.dir, 'sends') });
+    t.after(() => router.stop());
+  }
+  new DriverEvents(sessions, {
+    drivers: new Map([[chat.id, driver]]), deliveryState, rewinder: { providerRevisions: new Map() },
+    commandCards: new Map(), index: new Map([[chat.id, chat]]),
+    delivery: { confirmed() {}, recordReceipt() {}, matchUnconfirmed() {} },
+  }).onDriverEvent(chat, driver, { type: 'turn.start', turnId: 'pi-turn', text: 'Check this\n[image: plan.png]' });
+  assert.equal(events.tail(chat.id, 0).at(-1).inputId, 'local-queued');
+  assert.equal(deliveryState.awaitingEcho(chat.id).length, 0);
+});
+
 test('helm say delivers once to an older receiver without session.deliver', async () => {
   const chat = 'old-without-deliver', writes = [];
   const input = new CliInput(async (method, params) => {

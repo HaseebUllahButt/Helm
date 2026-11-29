@@ -451,7 +451,7 @@ export class SessionDelivery {
       }
       if (item.compact != null) {
         if (!d.recordsInputAtWrite) mark(true);
-        echo = this.#expectEcho(s, d, item);
+        echo = this.#expectEcho(s, d, item, item.text, lease);
         const result = await d.compact(item.compact, identity);
         if (result?.accepted) {
           this.#core.deliveryState.removeAwaitingEcho(s.id, echo.turnId, d);
@@ -499,7 +499,7 @@ export class SessionDelivery {
       if (!d.recordsInputAtWrite) mark();
       sending = item.queued;
       if (item.images.length && driverTakesImages(d)) {
-        echo = this.#expectEcho(s, d, item);
+        echo = this.#expectEcho(s, d, item, prompt, lease);
         await d.sendWithAttachments(prompt, item.images, identity);
       } else {
         let msg = prompt;
@@ -513,7 +513,7 @@ export class SessionDelivery {
               : `${s.engine} cannot receive images. Helm sent ${item.images.length} attachment names without the images.`,
           });
         }
-        echo = this.#expectEcho(s, d, item);
+        echo = this.#expectEcho(s, d, item, msg, lease);
         await d.send(msg, identity);
       }
       if (returnedContext && s.taskReturnContext === returnedContext) {
@@ -651,8 +651,9 @@ export class SessionDelivery {
   }
 
   /** Remember a message sent as a new turn until its echo names it. */
-  #expectEcho(s, driver, item) {
+  #expectEcho(s, driver, item, text, lease) {
     const entry = { turnId: item.turnId, driver, ownerText: item.text, checkpoint: item.checkpoint, source: item.source,
+      ...(!lease ? { text: text.trim() } : {}),
       accept: () => { entry.accepted = true; } };
     // A CLI that never echoes must not grow this without end.
     this.#core.deliveryState.addAwaitingEcho(s.id, entry);
@@ -1273,6 +1274,31 @@ export class SessionDelivery {
       ledger?.fail(s.id, turnId, error, !uncertain);
       this.confirmed(s, turnId);
     }
+  }
+
+  /** Old drivers may identify a message only by the words they read. */
+  legacyConsumed(s, text, inputId, error = null) {
+    if (inputId) return this.consumed(s, inputId, error);
+    const want = String(text ?? '').trim();
+    if (!want) return;
+    const ledger = this.#sessions.inputDelivery;
+    const steered = this.#core.deliveryState.steered(s.id);
+    const held = steered.find(row => row.text.trim() === want && !ledger?.state(s.id, row.turnId));
+    if (held) return this.consumed(s, held.turnId, error);
+    if (steered.length || error) return;
+    const tail = this.#sessions.events.tail(s.id, 0);
+    const settled = new Set(tail.filter(e => ['turn.done', 'turn.remove', 'turn.accept', 'turn.receipt'].includes(e.type)).map(e => e.turnId));
+    const waiting = new Set((this.#core.deliveryState.queue(s.id) ?? []).map(row => row.turnId));
+    const sent = tail.find(e => e.type === 'turn.start' && String(e.turnId).startsWith('local-') && !e.local
+      && !e.numbered && !ledger?.state(s.id, e.turnId) && e.text?.trim() === want && !settled.has(e.turnId)
+      && !waiting.has(e.turnId) && !this.matchUnconfirmed(s, e.turnId)
+      && !tail.some(later => later.type === 'turn.start' && later.seq > e.seq
+        && !String(later.turnId).startsWith('local-') && later.text?.trim() === want));
+    if (!sent) return;
+    const event = this.#sessions.events.append(s.id, { type: 'turn.accept', turnId: sent.turnId });
+    s.lastSeq = event.seq;
+    this.#sessions.emit('event', { id: s.id, event });
+    this.confirmed(s, sent.turnId);
   }
 
   /** A turn helm itself speaks: appended and pushed like any driver event. */
