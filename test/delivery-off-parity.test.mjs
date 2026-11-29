@@ -83,6 +83,19 @@ test('OFF adopts a plain echo from an older machine into the local message', asy
   assert.equal(display(app, false, [{ ...events[0], numbered: true }, ...events.slice(1)]).length, 2);
 });
 
+test('OFF counts an idle legacy send as live without a numbered write event', async t => {
+  const events = new EventLog(mkdtempSync(join(root, 'legacy-live-')));
+  if (MachineInputDelivery) {
+    const router = new MachineInputDelivery({ events }, { dir: join(events.dir, 'sends') });
+    t.after(() => router.stop());
+  }
+  events.append('chat', { type: 'turn.start', turnId: 'local-legacy', text: 'Send to idle Claude', messageId: '1'.repeat(32) });
+  assert.equal(events.activeTurn('chat')?.turnId, 'local-legacy');
+  events.append('chat', { type: 'turn.start', turnId: 'claude-echo', text: 'Send to idle Claude' });
+  events.append('chat', { type: 'turn.done', turnId: 'claude-echo', status: 'ok' });
+  assert.equal(events.activeTurn('chat'), null);
+});
+
 test('helm say delivers once to an older receiver without session.deliver', async () => {
   const chat = 'old-without-deliver', writes = [];
   const input = new CliInput(async (method, params) => {

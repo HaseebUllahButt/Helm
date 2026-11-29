@@ -1550,7 +1550,8 @@ export class Sessions extends EventEmitter {
       this.events.tail(s.id).findLast((e) => e.type === 'turn.done' && e.status === 'error')?.error,
       s.engineSessionId,
     )) {
-      this.restartSavedChat(s);
+      if (numbered) this.restartSavedChat(s);
+      else { s.engineSessionId = null; this.#save(); }
     }
     const profile = await this.#profileFor(s.profileId, s.engine);
     if (!profile) throw new Error(`the account for this session (${s.profileId}) is gone`);
@@ -1559,9 +1560,9 @@ export class Sessions extends EventEmitter {
     // hand), an empty one is as good as the old one.
     if (s.quick && isQuickDir(s.cwd)) mkdirSync(expand(s.cwd), { recursive: true, mode: 0o700 });
     // A chat's own worktree is removed once merged; reopened, it is rebuilt.
-    const hosted = this.procs.hasProc?.(hostedProcId(s, spec));
+    const hosted = numbered && this.procs.hasProc?.(hostedProcId(s, spec));
     let runIn = s.cwd;
-    if (!s.nativeSocket && !s.external) {
+    if (!numbered || !s.nativeSocket && !s.external) {
       try { await this.#worktrees.ensure(s); }
       catch (err) {
         if (existsSync(expand(s.cwd))) throw err;
@@ -1569,9 +1570,9 @@ export class Sessions extends EventEmitter {
       }
       // A shared Codex process can be alive for a different chat. This
       // chat still needs a usable folder if Codex has to open it again.
-      if (!hosted || s.engine === 'codex') {
+      if (!s.external && (!hosted || s.engine === 'codex')) {
         runIn = await this.#folders.prepare(s, profile);
-        checkChatFolder(runIn);
+        if (numbered) checkChatFolder(runIn);
       }
     }
     if (numbered && s.hasInput && s.engineSessionId && !hosted && !s.nativeSocket && !s.external && !s.forkFrom && !s.delegation?.codexFork) {

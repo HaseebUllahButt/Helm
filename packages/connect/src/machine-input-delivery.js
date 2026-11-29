@@ -11,6 +11,7 @@ export class MachineInputDelivery {
     this.enabled = newMessageDelivery();
     this.legacy = new LegacyInputDelivery(sessions, options);
     this.numbered = new InputDelivery(sessions, { ...options, legacy: this.legacy });
+    if (sessions.events) sessions.events.legacyDelivery = id => !this.enabled && !this.numbered.hasPending(id);
   }
 
   setEnabled(on) { this.enabled = saveNewMessageDelivery(on); }

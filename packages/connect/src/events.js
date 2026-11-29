@@ -209,14 +209,28 @@ const isTurn = (e) => typeof e?.type === 'string' && e.type.startsWith('turn.');
 
 const TURN_CONTEXT = new Set(['turn.start', 'turn.edit', 'turn.images', 'turn.deliver', 'turn.accept', 'turn.receipt', 'turn.done', 'turn.remove', 'turn.recover']);
 
-function pendingTickets(events) {
-  const pending = new Set();
+function pendingTickets(events, legacy) {
+  const pending = new Map();
+  const written = new Set();
   for (const e of events) {
-    if (e.type === 'turn.start' && e.queued) pending.add(e.turnId);
-    else if (['turn.accept', 'turn.receipt', 'turn.done', 'turn.remove'].includes(e.type)) pending.delete(e.turnId);
-    else if (e.type === 'turn.start' && !e.tentative && e.inputId) pending.delete(e.inputId);
+    if (e.type === 'turn.start' && e.queued) pending.set(e.turnId, { text: e.text, numbered: e.numbered });
+    else if (legacy && e.type === 'turn.edit' && pending.has(e.turnId)) pending.get(e.turnId).text = e.text;
+    else if (legacy && e.type === 'turn.deliver') {
+      if (e.requeued) written.delete(e.turnId); else written.add(e.turnId);
+    } else if (['turn.accept', 'turn.receipt', 'turn.done', 'turn.remove'].includes(e.type)) {
+      pending.delete(e.turnId); written.delete(e.turnId);
+    } else if (e.type === 'turn.start' && !e.tentative) {
+      if (e.inputId) { pending.delete(e.inputId); written.delete(e.inputId); continue; }
+      if (!legacy || e.numbered || e.wake || String(e.turnId).startsWith('local-')) continue;
+      const echo = (e.text ?? '').trim();
+      for (const [id, row] of pending) {
+        if (row.numbered || written.has(id)) continue;
+        const text = (row.text ?? '').trim();
+        if (text === echo || text && echo.startsWith(text + '\n')) { pending.delete(id); break; }
+      }
+    }
   }
-  return pending;
+  return pending.keys();
 }
 
 /** Small identities outside the contiguous tail, never old tool payloads. */
@@ -228,6 +242,7 @@ function anchor(event) {
   if (type === 'turn.deliver' && event.clientId) result.clientId = event.clientId;
   if (type === 'turn.receipt' && event.messageId) result.messageId = event.messageId;
   if (type === 'turn.start' && event.tentative) result.tentative = true;
+  if (type === 'turn.start' && event.numbered) result.numbered = true;
   if (kind === 'visual' && event.visual) result.visual = event.visual;
   if (type === 'turn.start' || type === 'turn.edit' || type === 'turn.images') {
     if (event.messageId) result.messageId = event.messageId;
@@ -257,10 +272,10 @@ function anchor(event) {
  * Each referenced item has at most one start, each owner one of each lifecycle
  * event, so context remains bounded by the retained tail rather than log age.
  */
-function retain(tail, older, full = event => event) {
+function retain(tail, older, full = event => event, legacy) {
   const first = tail[0]?.seq ?? 0;
   const history = [...older()].reverse().concat(tail);
-  const pending = pendingTickets(history);
+  const pending = pendingTickets(history, legacy);
   const questions = new Map();
   for (const event of history) {
     if (event.type === 'permission.request') questions.set(event.requestId, event);
@@ -364,7 +379,7 @@ export class EventLog {
         // Parse those records once, then share them across retention's passes.
         const context = [...view.contextBefore(from)].map(e => isTurn(e) ? e : anchor(e)).reverse();
         const older = function* () { yield* context; };
-        Object.assign(log, retain(tail, older, event => indexed.get(event.seq) ?? event));
+        Object.assign(log, retain(tail, older, event => indexed.get(event.seq) ?? event, this.legacyDelivery?.(id)));
         log.context = log.events.length - tail.length;
         if (log.events.length) log.seq = log.events[log.events.length - 1].seq;
       });
@@ -516,7 +531,7 @@ export class EventLog {
       const old = log.events, from = old.length - KEEP;
       Object.assign(log, retain(old.slice(from), function* () {
         for (let i = from - 1; i >= 0; i--) yield old[i];
-      }));
+      }, undefined, this.legacyDelivery?.(id)));
       log.context = log.events.length - KEEP;
     } else if (!log.context) log.first = log.events[0]?.seq ?? 0;
     log.diskFirst ||= full.seq;
@@ -637,7 +652,7 @@ export class EventLog {
       const included = new Set(events.map((e) => e.seq));
       const itemIds = new Set(events.filter((e) => e.type.startsWith('item.')).map((e) => e.id));
       const owners = new Set(events.map((e) => e.turnId).filter(Boolean));
-      if (!before && !since) for (const turnId of pendingTickets(list)) owners.add(turnId);
+      if (!before && !since) for (const turnId of pendingTickets(list, this.legacyDelivery?.(id))) owners.add(turnId);
       const context = [];
       let contextRoom = Math.max(0, maxBytes - events.reduce((n, e) => n + sizeOf(e), 0));
       const prefix = list.contextBefore ? [...list.contextBefore(front)] : list.slice(0, front);
@@ -701,9 +716,9 @@ export class EventLog {
     if (!file) this.#files.set(id, file = new EventFile(this.#file(id), event => {
       // Exact text is needed to settle queued messages against provider echoes.
       if (isTurn(event)) {
-        const { seq, at, type, turnId, inputId, local, wake, cause, queued, text, providerTurnId, messageId, requeued, clientId, tentative } = event;
+        const { seq, at, type, turnId, inputId, local, wake, cause, queued, text, providerTurnId, messageId, requeued, clientId, tentative, numbered } = event;
         return { seq, at, type, turnId, inputId, local, wake, cause, queued, text, providerTurnId, ...(messageId ? { messageId } : {}),
-          ...(requeued ? { requeued } : {}), ...(clientId ? { clientId } : {}), ...(tentative ? { tentative } : {}) };
+          ...(requeued ? { requeued } : {}), ...(clientId ? { clientId } : {}), ...(tentative ? { tentative } : {}), ...(numbered ? { numbered } : {}) };
       }
       return anchor(event);
     }));
@@ -993,7 +1008,7 @@ export class EventLog {
    * writing to out of the parsed cache, so a laptop with hundreds of threads
    * sat at full CPU re-reading them.
    */
-  activeTurn(id) { return this.derive(id, activeTurnFromEvents, 0); }
+  activeTurn(id) { return this.derive(id, this.legacyDelivery?.(id) ? legacyActiveTurnFromEvents : activeTurnFromEvents, 0); }
 
   /**
    * Start a log over from empty without reusing its numbers: a client holding
@@ -1044,5 +1059,22 @@ export function activeTurnFromEvents(events) {
     if (e.type !== 'turn.start' || e.local || closed.has(e.turnId) || e.queued === true || !canBeActive(e)) return false;
     if (latest && latest.seq > e.seq) return false;
     return !real.some(echo => echo.seq > e.seq && echo.inputId === e.turnId);
+  }) ?? null;
+}
+
+/** Previous queue rules for logs that have no live numbered send. */
+export function legacyActiveTurnFromEvents(events) {
+  const closed = new Set(events.filter(e => ['turn.done', 'turn.remove', 'turn.accept'].includes(e.type)).map(e => e.turnId));
+  const real = events.filter(e => e.type === 'turn.start' && !String(e.turnId).startsWith('local-'));
+  const latest = real.findLast(e => !e.local && e.queued !== true);
+  if (latest && !closed.has(latest.turnId)) return latest;
+  return [...events].reverse().find(e => {
+    if (e.type !== 'turn.start' || e.local || closed.has(e.turnId) || e.queued === true) return false;
+    if (latest && latest.seq > e.seq) return false;
+    const text = (e.text ?? '').trim();
+    return !real.some(echo => echo.seq > e.seq && (
+      e.numbered ? echo.inputId === e.turnId
+        : (echo.text ?? '').trim() === text || text && (echo.text ?? '').trim().startsWith(text + '\n')
+    ));
   }) ?? null;
 }

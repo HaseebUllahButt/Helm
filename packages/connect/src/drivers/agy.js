@@ -128,13 +128,14 @@ export class AgyDriver extends Driver {
 
   async #spawn() {
     if (this.#pipe && !this.#dead) return;
+    const numbered = this.deliveryMode();
+    if (!numbered) this.#checkStart();
     if (this.procId && this.procHost?.hasProc(this.procId)) {
       const pipe = this.procHost.procPipe(this.procId);
       if (pipe) return this.#adoptPipe(pipe);
     }
 
-    assertFolder(this);
-    void checkVersion(this.engine, this.cmd, this.env, AGY_MIN_VERSION, this.log);
+    if (numbered) this.#checkStart();
     let pipe = null;
     if (this.procId && this.procHost) {
       await this.procHost.openProc(this.procId, {
@@ -603,6 +604,11 @@ export class AgyDriver extends Driver {
     if (!this.#turnQueue.length && !this.#outbox.length && !this.pending.size) {
       this.push('status', { status: 'idle' });
     }
+  }
+
+  #checkStart() {
+    assertFolder(this);
+    void checkVersion(this.engine, this.cmd, this.env, AGY_MIN_VERSION, this.log);
   }
 
   #receipt(turnId) {

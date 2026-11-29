@@ -1,7 +1,7 @@
 import { MEMORY_STOP } from './cgroup-scope.js';
 import { loadProfiles, materialize } from './profiles.js';
 import { lastStop, describeStop } from './agent-stops.js';
-import { activeTurnFromEvents } from './events.js';
+import { activeTurnFromEvents, legacyActiveTurnFromEvents } from './events.js';
 import { existsSync } from 'node:fs';
 import { hostedProcId } from './hosted-process.js';
 import { expand } from './paths.js';
@@ -230,7 +230,7 @@ export class SessionResume {
     // A hosted process may still be in its current real turn. Queued local
     // turns can follow it in the log, so use the last real turn, not simply
     // the last open turn, as the one to leave running.
-    const active = processAlive ? activeTurnFromEvents(tail) : null;
+    const active = processAlive ? legacyActiveTurnFromEvents(tail) : null;
     // The provider moved past any of its turns older than its newest one;
     // those finished with the run that followed, whatever became of it.
     const latest = echoes.findLast((e) => !e.local);
