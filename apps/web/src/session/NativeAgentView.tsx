@@ -6,7 +6,6 @@ import { BackIcon } from '../Icon';
 import { Confirm } from '../Modal';
 import { useDraftStorage } from '../useDraftStorage';
 import { draftSend, markDraftSend } from '../draftStore';
-import { newMessageId } from '@helm/protocol/reliable-input';
 import { Composer } from './Composer';
 import { Transcript } from './Transcript';
 import { apply, emptyLog, type HelmEvent, type LogState } from './types';
@@ -128,19 +127,24 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
     if (!text || sendingRef.current) return;
     if (uncertain) { setError('Check the previous helper message first.'); return; }
     const sentRevision = revision.current;
-    const actionId = newMessageId();
     sendingRef.current = true;
     setSending(true); setError('');
     try {
-      const marked = storage.isSaved();
-      if (marked) markDraftSend(env.id, draftKey, actionId);
-      const result = await client.rpc<{ actionId: string }>(env.id, 'session.native-message', { id: parent.id, agentId: agent.id, data: text, actionId }, 70_000);
+      let actionId: string | undefined;
+      let marked = false;
+      const result = await client.sendNativeMessage(env.id, { id: parent.id, agentId: agent.id, data: text }, 70_000, id => {
+        actionId = id;
+        if (revision.current === sentRevision && storage.isSaved()) {
+          markDraftSend(env.id, draftKey, id);
+          marked = true;
+        }
+      });
       if (!mounted.current) return;
-      const unchanged = revision.current === sentRevision && result.actionId === actionId;
+      const unchanged = revision.current === sentRevision && (!actionId || result.actionId === actionId);
       let cleared = storage.isSaved();
-      if (unchanged && marked && draftSend(env.id, draftKey) === actionId) cleared = editDraft('');
+      if (unchanged && (!actionId || marked && draftSend(env.id, draftKey) === actionId)) cleared = editDraft('');
       else if (unchanged && !marked) setDraft('');
-      if (cleared) client.ackNativeMessage(result.actionId);
+      if (cleared && actionId) client.ackNativeMessage(result.actionId);
       setUncertain('');
       setSentAt(Date.now());
     } catch (failure) {

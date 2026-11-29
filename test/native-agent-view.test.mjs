@@ -30,10 +30,14 @@ function fixture(saved = new Map(), agentId = 'helper', parentId = 'parent', env
     CustomEvent: class { constructor(type, opts) { this.type=type; this.detail=opts.detail; } }, setTimeout, clearTimeout });
   const client = { nativeMessageActions: () => actions, ackNativeMessage: id => { if (actions.some(action => action.actionId===id)) { acknowledged.push(id); actions.splice(0,actions.length); } },
     abandonNativeMessage: (...args) => { abandoned.push(args); actions.splice(0,actions.length); },
-    resumeNativeMessage: action => action.fail ? Promise.reject(Object.assign(Error('Checking delivery.'), {code:'delivery_pending'})) : Promise.resolve({ actionId: action.actionId }), rpc: (_, method, params) => {
-    if (method === 'session.native-message') { sent.push(params); return new Promise(resolve => { resolveSend = resolve; }); }
-    return new Promise(() => {});
-  } };
+    resumeNativeMessage: action => action.fail ? Promise.reject(Object.assign(Error('Checking delivery.'), {code:'delivery_pending'})) : Promise.resolve({ actionId: action.actionId }),
+    sendNativeMessage: async (_env, params, _timeout, prepare) => {
+      if (!controls.legacy) {
+        params = { ...params, actionId: '1'.repeat(32) };
+        prepare(params.actionId);
+      }
+      sent.push(params); return new Promise(resolve => { resolveSend = resolve; });
+    }, rpc: () => new Promise(() => {}) };
   const props = { client, env: { id: envId }, parent: { id: parentId, engine: 'codex' }, agent: { id: agentId, status: 'done', canMessage: true }, onBack() {} };
   function find(node) {
     if (!node || typeof node !== 'object') return;
@@ -62,6 +66,20 @@ test('a late helper send reply keeps newer typed words', async () => {
   view.resolveSend();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(view.render().draft, 'new words');
+  view.unmount();
+});
+
+test('an OFF helper send works when there is no space for a message number', async () => {
+  const controls = { legacy: true };
+  const view = fixture(new Map(), 'helper', 'parent', 'pc', [], false, controls);
+  view.render().setDraft('owner message');
+  controls.denyWrite = true;
+  view.render().onSend();
+  assert.equal(view.sent[0].data, 'owner message');
+  assert.equal(view.sent[0].actionId, undefined);
+  view.resolveSend();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(view.render().draft, '');
   view.unmount();
 });
 

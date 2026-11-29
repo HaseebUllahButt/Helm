@@ -2053,16 +2053,25 @@ export class Client {
     return this.deliverAction(held ?? { env, method: 'session.deliver', actionId, params: frozen, savedAt: Date.now() }, timeout);
   }
 
-  private async sendNativeMessage(env: string, params: any, timeout: number) {
-    const held = this.nativeMessageActions(env, params.id, params.agentId)[0];
-    if (held && held.actionId === params.actionId) return this.resumeNativeMessage(held, timeout);
-    const actionId = params.actionId ?? newMessageId();
+  async sendNativeMessage(env: string, params: { id: string; agentId: string; data: string; actionId?: string },
+    timeout: number, prepare?: (actionId: string) => void) {
     const on = await numberedDeliveryEnabled((method, request, wait) => this.call(env, method, request, wait), timeout);
     if (!on) {
-      const { actionId: _number, ...request } = params;
-      return { ...await this.call<any>(env, 'session.native-message', request, timeout), actionId };
+      let same: any;
+      if (params.actionId) {
+        try { same = this.nativeMessageActions(env, params.id, params.agentId).find(item => item.actionId === params.actionId); }
+        catch { /* A fresh direct send does not need the browser's receipt store. */ }
+      }
+      if (same) return this.resumeNativeMessage(same, timeout);
+      const { actionId, ...request } = params;
+      const result = await this.call<any>(env, 'session.native-message', request, timeout);
+      return actionId ? { ...result, actionId } : result;
     }
+    const held = this.nativeMessageActions(env, params.id, params.agentId)[0];
+    if (held && held.actionId === params.actionId) return this.resumeNativeMessage(held, timeout);
     if (held) throw new Error('Checking the previous message. Check this helper before sending again.');
+    const actionId = params.actionId ?? newMessageId();
+    prepare?.(actionId);
     return this.resumeNativeMessage({ env, method: 'session.native-message-deliver', actionId,
       params: JSON.parse(JSON.stringify({ ...params, actionId })) }, timeout);
   }
