@@ -229,3 +229,36 @@ for (const winner of ['retry', 'replacement']) test(`two tabs cannot claim the s
     assert.equal(starts, 1);
   }
 });
+
+test('OFF retries a saved start and preserves a replacement claimed before the switch', async t => {
+  const { StartReceipts } = await import('../packages/connect/src/start-receipts.js');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(join(tmpdir(), 'helm-start-mode-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let ready = false, starts = 0;
+  const mode = { enabled: false };
+  const receipts = new StartReceipts({
+    machineInputDelivery: mode,
+    get() { throw new Error('No saved chat'); },
+    async start() {
+      starts++;
+      if (!ready) throw Object.assign(new Error('Folder missing'), { code: 'chat_folder_missing', startRetrySafe: true });
+      return { id: 'existing-start' };
+    },
+  }, dir);
+  const original = { startId: '1'.repeat(32), cwd: '/old' }, replacementId = '2'.repeat(32);
+  await assert.rejects(receipts.start(original, 'device'), { code: 'chat_folder_missing' });
+  assert.throws(() => receipts.replace(original.startId, replacementId, 'device'), { code: 'unknown_method' });
+  ready = true;
+  assert.equal((await receipts.start(original, 'device')).id, 'existing-start');
+  ready = false;
+  mode.enabled = true;
+  const another = { ...original, startId: '3'.repeat(32) };
+  await assert.rejects(receipts.start(another, 'device'), { code: 'chat_folder_missing' });
+  assert.deepEqual(receipts.replace(another.startId, replacementId, 'device'), { ok: true });
+  mode.enabled = false;
+  assert.deepEqual(receipts.replace(another.startId, replacementId, 'device'), { ok: true });
+  await assert.rejects(receipts.start(another, 'device'), { code: 'start_replaced' });
+  assert.equal(starts, 3);
+});

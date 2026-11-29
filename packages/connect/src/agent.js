@@ -2681,7 +2681,9 @@ export class Daemon {
       case M.SESSION_QUEUE_EDIT: return this.sessions.editQueued(p.id, p.turnId, p.text, p.attachments);
       case M.SESSION_QUEUE_REORDER: return this.sessions.reorderQueue(p.id, p.turnIds);
       case M.SESSION_RECOVER: return this.sessions.recover(p.id, { recoveryAt: p.recoveryAt, reconnect: p.reconnect === true });
-      case M.SESSION_SIGN_IN: return { session: await this.sessions.signIn(p.profileId) };
+      case M.SESSION_SIGN_IN:
+        if (!this.inputDelivery?.enabled) throw new Error(`unknown method: ${method}`);
+        return { session: await this.sessions.signIn(p.profileId) };
       case M.SESSION_AUTO_RESUME: return this.sessions.setAutoResumeLimited(p.id, p.on);
       case M.SCHEDULE_LIST:
       case M.SCHEDULE_SAVE:

@@ -13,6 +13,7 @@ import { LimitsLine } from './LimitsLine';
 import { Transcript } from './Transcript';
 import { apply, emptyLog } from './types';
 import { useAccountLimits } from './useAccountLimits';
+import { useNumberedDelivery } from '../useNumberedDelivery';
 
 /**
  * A new chat in the second or so before its agent is up: the chat itself,
@@ -27,6 +28,7 @@ export function StartingChatView({ client, env, startId, onBack, onOpen, onChoos
 }) {
   const [saveError, setSaveError] = useState('');
   const [signingIn, setSigningIn] = useState(false);
+  const numbered = useNumberedDelivery(client, env);
   const safely = (run: () => void) => { try { run(); setSaveError(''); } catch { setSaveError('Cannot save this chat. Keep your text and try again.'); } };
   const [, redraw] = useState(0);
   const chat = startingChat(startId);
@@ -85,19 +87,19 @@ export function StartingChatView({ client, env, startId, onBack, onOpen, onChoos
       {failed && (
         <div className="starting-failed" role="alert">
           <p><b>The agent did not start.</b> {chat.error}</p>
-          {chat.errorCode === 'chat_folder_missing' && chat.folder && <p className="recovery-folder">{chat.folder}</p>}
+          {numbered && chat.errorCode === 'chat_folder_missing' && chat.folder && <p className="recovery-folder">{chat.folder}</p>}
           <div className="starting-actions">
-            <button className="primary" onClick={() => safely(() => retryChat(client, startId))}><Icon name="refresh" size={14} />Try again</button>
-            {chat.errorCode === 'account_sign_in' && ['claude', 'codex', 'devin', 'pi'].includes(chat.engine) && onOpen &&
+            <button className="primary" onClick={() => numbered ? safely(() => retryChat(client, startId, true)) : retryChat(client, startId)}><Icon name="refresh" size={14} />Try again</button>
+            {numbered && chat.errorCode === 'account_sign_in' && ['claude', 'codex', 'devin', 'pi'].includes(chat.engine) && onOpen &&
               <button className="ghost" disabled={signingIn || !env.online} onClick={() => {
                 setSigningIn(true);
                 void client.rpc<{ session: Session }>(env.id, 'session.sign-in', { profileId: chat.profileId })
                   .then(({ session }) => onOpen(session)).catch(error => setSaveError(errorMessage(error)))
                   .finally(() => setSigningIn(false));
               }}>Sign in</button>}
-            {['account_sign_in', 'account_limit'].includes(chat.errorCode ?? '') && onSwitchAccount &&
+            {numbered && ['account_sign_in', 'account_limit'].includes(chat.errorCode ?? '') && onSwitchAccount &&
               <button className="ghost" onClick={() => onSwitchAccount(chat.folder)}>Switch account</button>}
-            {chat.errorCode === 'chat_folder_missing' && onChooseFolder &&
+            {numbered && chat.errorCode === 'chat_folder_missing' && onChooseFolder &&
               <button className="ghost" onClick={onChooseFolder}>Choose folder</button>}
             <button className="ghost" onClick={onBack}>Close</button>
           </div>

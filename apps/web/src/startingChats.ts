@@ -1,6 +1,6 @@
 import { errorMessage } from './errors';
 import type { Client, Session } from './client';
-import { newMessageId, retryableDelivery } from '@helm/protocol/reliable-input';
+import { newMessageId, numberedDeliveryEnabled, retryableDelivery } from '@helm/protocol/reliable-input';
 import { loadDraft, reportDraftFailure, saveDraft } from './draftStore';
 
 /**
@@ -81,9 +81,13 @@ export function restoreStartingChats(client: Client, online: string[]) {
     if (runs.has(chat.id)) continue;
     runs.set(chat.id, () => launchSaved(client, chat));
     restored.push(chat);
-    // A saved refusal needs an owner action. In particular, repairing an old
-    // folder must not deliver its draft while the owner chooses a new folder.
-    if (chat.state !== 'failed' || !canReplaceStart(chat) && chat.errorCode !== 'start_in_use') attempt(client, chat);
+    // Main retries a saved start on reload. Only the replaceable starts in
+    // numbered mode wait for the owner's choice.
+    if (!canReplaceStart(chat) && chat.errorCode !== 'start_in_use') attempt(client, chat);
+    else if (chat.errorCode !== 'start_in_use') {
+      void numberedDeliveryEnabled((method, params, wait) => client.rpc(chat.envId, method, params, wait))
+        .then(on => { if (!on && chats.get(chat.id) === chat && !active.has(chat.id)) attempt(client, chat); });
+    }
   }
   return restored;
 }
@@ -241,9 +245,9 @@ function attempt(client: Client, chat: StartingChat) {
   });
 }
 
-export function retryChat(client: Client, id: string) {
+export function retryChat(client: Client, id: string, numbered = false) {
   const chat = chats.get(id);
-  if (chat?.state === 'failed' && (!canReplaceStart(chat) || localStorage.getItem(storageKey + id))) attempt(client, chat);
+  if (chat?.state === 'failed' && (!numbered || !canReplaceStart(chat) || localStorage.getItem(storageKey + id))) attempt(client, chat);
 }
 
 /** Queue a message for when the agent is ready. */

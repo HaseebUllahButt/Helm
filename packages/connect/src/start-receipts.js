@@ -22,6 +22,9 @@ export class StartReceipts {
     const key = hash([caller, startId]);
     const held = this.#read(key);
     if (held?.replacedBy === replacementId) return { ok: true };
+    if (this.sessions.machineInputDelivery?.enabled === false) {
+      throw fail('Choose Try again to use the saved chat.', 'unknown_method');
+    }
     if (this.active.has(key) || held?.result || held?.replacedBy) throw fail('This chat is already in use. Open the other chat to find your message.', 'start_in_use');
     if (!held?.retrySafe || !['chat_folder_missing', 'account_sign_in', 'account_limit', 'account_check_pending'].includes(held.error?.code)) {
       throw fail('Helm cannot confirm that this chat is safe to replace. Check the original chat.', 'start_in_use');
@@ -32,7 +35,7 @@ export class StartReceipts {
   async start(params, caller = 'local') {
     const { startId, ...request } = params;
     if (startId === undefined) return this.sessions.start(request);
-    if (!startNumber(startId)) throw fail('Choose a valid start number.', 'invalid_argument');
+    if (!/^[a-f0-9]{32}$/.test(startId)) throw fail('Choose a valid start number.', 'invalid_argument');
     const key = hash([caller, startId]), digest = hash(request);
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
     const write = record => this.#write(key, record);

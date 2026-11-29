@@ -25,6 +25,7 @@ before(async () => {
         openDirect:async()=>{}, directStatus:()=>({state:'not requested'}), route:async()=>null,
         rpc:async(env,method,params)=>{
           window.calls.push({env,method,params});
+          if(method==='session.delivery-setting') return {on:window.numberedDelivery ?? true};
           if(method==='session.list') return {sessions:env==='laptop'?[session]:[]};
           if(method==='session.events' && params.id==='fresh') return {session:{status:'idle'},events:[],pending:[],last:0};
           if(method==='session.events') return {session,events:[],pending:[],last:0};
