@@ -1741,7 +1741,7 @@ export class Client {
     const missing = status.state === 'missing' && (status.chatScoped === true || status.legacyDelivery) && action.failure.safeToRetry !== false
       && !['sent', 'uncertain', 'accepted', 'done'].includes(action.delivery?.state);
     if (!retry && !missing) throw new Error(this.retryInputProblem(status));
-    const { failure: _failure, started: _started, ...held } = action;
+    const { failure: _failure, started: _started, delivery: _delivery, ...held } = action;
     const { retry: _oldRetry, retryFrom: _oldAttempt, ...original } = held.params;
     const next = { ...held, params: { ...original, ...(retry ? this.inputRetry(status) : {}) } };
     this.saveAction(next);
@@ -1827,7 +1827,7 @@ export class Client {
   private canRetryInput(status: any, actionId: string) {
     if (status.legacyDelivery && status.state === 'done' && status.error?.noWrite === true) return true;
     return status.delivery?.messageId === actionId && status.delivery.state === 'failed'
-      && status.delivery.noWrite === true && !status.delivery.accepted;
+      && (status.delivery.safeToRetry === true || status.delivery.noWrite === true) && !status.delivery.accepted;
   }
   private inputRetry(status: any) {
     return { retry: true, retryFrom: status.delivery?.revision ?? status.attempt ?? 0 };

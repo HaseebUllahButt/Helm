@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -21,6 +21,7 @@ test.after(() => rmSync(root, { recursive: true, force: true }));
 const { Daemon } = await import('../packages/connect/src/agent.js');
 const { Sessions } = await import('../packages/connect/src/sessions.js');
 const { Driver } = await import('../packages/connect/src/drivers/index.js');
+const { ClaudeDriver } = await import('../packages/connect/src/drivers/claude.js');
 const { EventLog } = await import('../packages/connect/src/events.js');
 const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
 const { AgentMessages } = await import('../packages/connect/src/agent-messages.js');
@@ -436,6 +437,92 @@ test('seeded sends keep their identity through queue, RPC and restart', async t 
   }
   t.diagnostic(`${count} seeds in ${((performance.now() - start) / 1000).toFixed(2)} seconds`);
   if (failures.length) throw new AggregateError(failures, failures.map(error => error.message).join('\n'));
+});
+
+test('Stop sends the next message and gives a safe Retry for the Claude message it dropped', { timeout: 5000 }, async t => {
+  const place = mkdtempSync(join(root, 'claude-stop-'));
+  const wire = new EventEmitter();
+  const users = [];
+  let receive, exit, driver;
+  const report = entry => receive(JSON.stringify(entry) + '\n');
+  const echo = user => report({ ...user, isReplay: true });
+  const reply = (request, response) => report({ type: 'control_response',
+    response: { request_id: request.request_id, subtype: 'success', response } });
+  const pipe = {
+    onData(fn) { receive = fn; },
+    onExit(fn) { exit = fn; },
+    write(raw) {
+      const entry = JSON.parse(raw);
+      if (entry.type === 'user') users.push(entry);
+      else if (entry.request?.subtype === 'interrupt') wire.emit('stop', entry);
+      else if (entry.type === 'control_request') queueMicrotask(() => reply(entry, {}));
+      return true;
+    },
+    end() { exit({ code: 0 }); },
+    detach() {},
+  };
+  const host = new OfflineHost();
+  const procHost = Object.assign(new OfflineHost(), { openProc: async () => {}, procPipe: () => pipe });
+  const sessions = new Sessions(new Runtime(), {
+    events: new EventLog(join(place, 'events')), terminals: host, nativeHost: host, procHost, nativeDiscovery: false,
+    makeDriver: (_, opts) => driver = new ClaudeDriver({ ...opts, cmd: process.execPath }),
+  });
+  sessions.machineInputDelivery = { enabled: true };
+  sessions.checkpoints.capture = async (_chat, ticket) => ({ id: ticket.turnId });
+  const inbox = new NumberedInputDelivery(sessions, { dir: join(place, 'sends') });
+  const rpc = (method, params) => method === 'session.delivery-setting' ? { on: true }
+    : Daemon.prototype.dispatch.call({ sessions, inputDelivery: inbox }, method, params, 'desktop');
+  const client = browser(new Map(), rpc);
+  const status = number => inbox.status(number, 'desktop').delivery;
+  const waitForSend = async number => {
+    while (!['sent', 'failed', 'done'].includes(status(number)?.state)) {
+      await once(sessions, 'input-delivery', { signal: t.signal });
+    }
+    assert.equal(status(number).state, 'sent', JSON.stringify(status(number)));
+  };
+  sessions.on('input-delivery', payload => client.deliver('receiver', 'session.delivery', payload));
+  t.after(async () => {
+    client.close();
+    inbox.stop();
+    await sessions.stop();
+    rmSync(join(home, 'sessions.json'), { force: true });
+  });
+  const { id } = await sessions.start({ cwd: place, profileId: 'claude-ready' });
+  report({ type: 'system', subtype: 'init', session_id: driver.engineSessionId,
+    capabilities: ['interrupt_cancel_queued_v1'], tools: [] });
+  await inbox.deliver({ id, messageId: '1'.repeat(32), data: 'First request' }, 'desktop');
+  echo(users[0]);
+  driver.push('item.start', { id: 'tool', kind: 'tool', name: 'Read', turnId: users[0].uuid });
+
+  const dropped = '2'.repeat(32), queued = '3'.repeat(32);
+  const sent = client.input('receiver', { id, data: 'Unread request' }, undefined, dropped);
+  void sent.catch(() => {});
+  await waitForSend(dropped);
+  await sent;
+  await inbox.deliver({ id, messageId: queued, data: 'Waiting request', delivery: 'queue' }, 'desktop');
+  const request = once(wire, 'stop', { signal: t.signal });
+  const stopped = sessions.interrupt(id);
+  const [interrupt] = await request;
+  assert.equal(interrupt.request.cancel_queued, true);
+  reply(interrupt, { cancelled: [users[1].uuid], still_queued: [] });
+  report({ type: 'result', subtype: 'error_during_execution', is_error: true });
+  assert.deepEqual(await stopped, { ok: true, next: true });
+  const failed = inbox.status(dropped, 'desktop').delivery;
+  assert.equal(failed.state, 'failed');
+  assert.equal(failed.safeToRetry, true);
+  assert.equal(failed.noWrite, undefined);
+  assert.equal(client.failedActions().find(action => action.actionId === dropped)?.failure.safeToRetry, true);
+
+  await waitForSend(queued);
+  echo(users[2]);
+  report({ type: 'result', subtype: 'success' });
+  const retried = await client.retryFailedAction(dropped);
+  assert.equal(retried.delivery.messageId, dropped);
+  await waitForSend(dropped);
+  assert.deepEqual(users.map(user => user.message.content), [
+    'First request', 'Unread request', 'Waiting request', 'Unread request',
+  ].map(text => [{ type: 'text', text }]));
+  assert.notEqual(users[1].uuid, users[3].uuid);
 });
 
 for (const cut of ['queued', 'claimed', 'reading draft', 'before terminal write', 'after terminal write', 'sent', 'accepted']) {

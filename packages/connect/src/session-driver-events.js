@@ -212,6 +212,11 @@ export class DriverEvents {
       }
       return;
     }
+    if (e.type === 'input.discarded') {
+      const ticket = e.inputId ?? ledger?.observed(s.id, e.clientId);
+      const error = Object.assign(new Error(e.error), { deliveryDiscarded: true });
+      return this.#core.delivery.consumed(s, ticket, error);
+    }
     if (e.type === 'input.failed') {
       const ticket = e.inputId ?? ledger?.ticket(s.id, e.turnId);
       if (legacy && !numberedTicket(ticket)) return this.#core.delivery.legacyConsumed(s, e.text, ticket, e.error || 'The CLI did not take this message.');

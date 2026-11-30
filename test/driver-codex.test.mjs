@@ -431,6 +431,26 @@ test('answering one Codex approval keeps the next request blocked', async t => {
   assert.equal(driver.status, 'working');
 });
 
+test('Stop reports only the unread numbered Codex steer as dropped', async t => {
+  const { driver, log, notify } = scriptedCodex(t, {
+    openTurn: 'turn-a',
+    reply(request, say) {
+      if (request.method === 'thread/read') return { result: { thread: { status: { type: 'active' },
+        turns: [{ id: 'turn-a', status: 'inProgress' }] } } };
+      if (request.method === 'turn/interrupt') say('turn/completed', { turn: { id: 'turn-a', status: 'interrupted' } });
+    },
+  });
+  await driver.start();
+  for (const inputId of ['read', 'unread']) {
+    await driver.steer('Same words', [], { inputId, clientId: inputId, beforeWrite() {} });
+  }
+  notify('item/started', { turnId: 'turn-a', item: { type: 'userMessage', id: 'echo', clientUserMessageId: 'read',
+    content: [{ type: 'text', text: 'Same words' }] } });
+  await driver.interrupt();
+  assert.deepEqual(log.of('input.consumed').map(e => e.inputId), ['read']);
+  assert.deepEqual(log.of('input.discarded').map(e => e.inputId), ['unread']);
+});
+
 test('a numbered Send now moves a Codex command to the background and writes once', { timeout: 8000 }, async (t) => {
   let listed = 0, inBackground = false;
   let secondLook;

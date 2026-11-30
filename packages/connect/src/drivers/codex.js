@@ -1797,7 +1797,26 @@ export class CodexDriver extends Driver {
       throw Object.assign(new Error(res.error.message), { deliveryNotSent: !res.error.deliveryUncertain, deliveryUncertain: !!res.error.deliveryUncertain });
     }
     entry.queuedByCodex = true;
+    this.#discardStoppedSteer(entry);
     if (now && legacyEcho) void this.#readSoon(entry.turnId);
+  }
+
+  #discardStoppedSteer(entry) {
+    if (!entry.stoppedUnread || !entry.queuedByCodex || entry.echoUnknown) return;
+    const index = this.#steers.indexOf(entry);
+    if (index < 0) return;
+    this.#steers.splice(index, 1);
+    this.push('input.discarded', { inputId: entry.inputId, error: 'Codex dropped this message before reading it.' });
+  }
+
+  #discardStoppedSteers(turnId) {
+    if (this.nativeSocket || this.monitorOnly) return;
+    // On the local server, a steer that reached the turn has an echo before
+    // the interrupted completion. The steer call can still be answering.
+    for (const entry of this.#steers.filter(entry => entry.turnId === turnId && !entry.legacyEcho)) {
+      entry.stoppedUnread = true;
+      this.#discardStoppedSteer(entry);
+    }
   }
 
   /**
@@ -1880,6 +1899,7 @@ export class CodexDriver extends Driver {
       // The old turn's checklist would never close; the next turn sends its own.
       if (this.#items.delete(`plan-${turnId}`)) this.push('item.done', { id: `plan-${turnId}`, status: 'ok' });
       if (this.#moveStop) {
+        if (ended.status === 'interrupted' && server === this.#server) this.#discardStoppedSteers(turnId);
         this.#turnId = null;
         this.#closedTurns.add(shown);
         this.push('turn.done', { turnId: shown, status: 'interrupted' });
@@ -2242,6 +2262,7 @@ export class CodexDriver extends Driver {
           return;
         }
         const status = t.status === 'interrupted' ? 'interrupted' : t.status === 'failed' ? 'error' : 'ok';
+        if (this.#interrupting && status === 'interrupted') this.#discardStoppedSteers(t.id ?? this.#turnId);
         this.#interrupting = false;
         const last = this.#usage?.last;
         const finished = t.id ?? this.#turnId;

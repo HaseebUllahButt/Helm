@@ -2215,8 +2215,9 @@ export class Sessions extends EventEmitter {
     }
     const handed = this.#deliveryState.steered(id);
     this.#deliveryState.restoreSteered(id, []);
+    const pending = [];
     for (const item of handed) {
-      this.inputDelivery?.fail(id, item.turnId, 'Helm stopped this chat before the agent confirmed the message.', false);
+      if (this.inputDelivery?.state(id, item.turnId)) pending.push(item.turnId);
       const event = this.events.append(id, { type: 'turn.remove', turnId: item.turnId });
       this.emit('event', { id, event });
     }
@@ -2229,6 +2230,9 @@ export class Sessions extends EventEmitter {
     else if (s?.nativeCli && s.engine === 'pi' && ['working', 'blocked'].includes(s.status)
       && this.nativeTerminals.has(id)) stopping.push(this.nativeTerminals.write(id, '\x1b'));
     const results = await Promise.allSettled(stopping);
+    for (const turnId of pending) {
+      this.inputDelivery?.fail(id, turnId, 'Helm stopped this chat before the agent confirmed the message.', false);
+    }
     const failed = results.find((result) => result.status === 'rejected');
     if (failed) throw new Error(`Some work could not be stopped: ${failed.reason?.message || failed.reason}`);
     return { ok: true };

@@ -651,7 +651,17 @@ export class ClaudeDriver extends Driver {
     if (!this.#pipe) return;
     this.#interrupting = true;
     // The reply first, the tasks with it: none waits for another to answer.
-    const reply = this.#control({ subtype: 'interrupt', cancel_queued: this.#capabilities.has('interrupt_cancel_queued_v1') });
+    const reply = this.#control({ subtype: 'interrupt', cancel_queued: this.dropsHandedOnInterrupt }).then(result => {
+      const cancelled = result?.response?.cancelled;
+      if (result?.subtype !== 'success' || !Array.isArray(cancelled)) return;
+      for (const clientId of cancelled) {
+        const input = this.#inputs.get(clientId);
+        if (input?.numbered === false || !input && !this.deliveryMode()) continue;
+        this.#inputs.delete(clientId);
+        this.push('input.discarded', { clientId, inputId: input?.inputId,
+          error: 'Claude dropped this message before reading it.' });
+      }
+    });
     const tasks = background ? [...this.#running] : [];
     await Promise.all([reply, ...tasks.map((task_id) => this.#control({ subtype: 'stop_task', task_id }))]);
   }

@@ -1289,6 +1289,8 @@ export class SessionDelivery {
   consumed(s, inputId, error = null, uncertain = false) {
     if (!inputId) return;
     const ledger = this.#sessions.inputDelivery;
+    const discarded = error?.deliveryDiscarded === true;
+    if (discarded && !ledger?.fail(s.id, inputId, error, true)) return;
     if (error && uncertain && ledger?.state(s.id, inputId)) {
       ledger.unknown(s.id, inputId, 'The agent has not confirmed this message. Check again.');
       return;
@@ -1300,7 +1302,7 @@ export class SessionDelivery {
       const recovered = this.matchUnconfirmed(s, inputId);
       if (recovered) return this.confirmUnconfirmed(s, recovered, false, error);
       const state = ledger?.state(s.id, inputId);
-      if (!['sent', 'uncertain'].includes(state) && !(state === 'failed' && !error)) return;
+      if (!discarded && !['sent', 'uncertain'].includes(state) && !(state === 'failed' && !error)) return;
     }
     if (held) this.#core.deliveryState.removeSteered(s.id, inputId);
     if (awaiting) {
@@ -1309,7 +1311,7 @@ export class SessionDelivery {
     }
     const turnId = inputId;
     const event = this.#sessions.events.append(s.id, error
-      ? { type: 'turn.done', turnId, status: 'error', error: String(error) }
+      ? { type: 'turn.done', turnId, status: 'error', error: String(error.message ?? error) }
       : { type: 'turn.accept', turnId });
     s.lastSeq = event.seq;
     this.#sessions.emit('event', { id: s.id, event });

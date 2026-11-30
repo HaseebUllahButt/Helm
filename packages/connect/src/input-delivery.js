@@ -16,9 +16,10 @@ const chatMessage = (id, messageId) => JSON.stringify([id, messageId]);
 const settled = new Set(['done', 'failed']);
 const handed = new Set(['sent', 'uncertain']);
 const canAccept = row => handed.has(row.state) || row.state === 'claimed' && row.dispatching
-  || (row.state === 'failed' && row.clientId && !row.acceptedAt);
+  || (row.state === 'failed' && row.clientId && !row.acceptedAt && !row.discarded);
 const neverWritten = row => row.safeToRetry === true && !row.acceptedAt
   && (row.startRefused === true || !row.clientId && !row.writeStarted);
+const canRetry = row => !row.acceptedAt && (row.discarded === true || neverWritten(row));
 const evidence = row => row.acceptedAt || row.handledLocally ? 2 : row.writeStarted || row.clientId || handed.has(row.state) ? 1 : 0;
 const timed = row => row.state === 'claimed' || row.state === 'sent' || row.state === 'uncertain' && row.failAt;
 export const INPUT_RECEIPT_MS = 60_000;
@@ -39,7 +40,7 @@ const publicState = row => {
     revision: row.revision ?? 0,
     ...(row.handledLocally ? { handledLocally: true } : {}),
     ...(row.reason ? { reason: row.reason } : {}),
-    ...(row.state === 'failed' ? { safeToRetry: noWrite, ...(noWrite ? { noWrite: true } : {}) } : {}),
+    ...(row.state === 'failed' ? { safeToRetry: canRetry(row), ...(noWrite ? { noWrite: true } : {}) } : {}),
   };
 };
 
@@ -336,13 +337,15 @@ export class NumberedInputDelivery {
   fail(id, ticket, error, safeToRetry) {
     if (this.#stopped) return;
     const row = this.#byTicket(id, ticket);
-    if (!row || settled.has(row.state)) return;
+    const discarded = error?.deliveryDiscarded === true || undefined;
+    if (!row || (discarded ? !row.clientId || row.acceptedAt || !canAccept(row) : settled.has(row.state))) return;
     const guard = this.#guards.get(row.key);
     const startRefused = (error?.startRefused === true || error?.deliveryNotSent === true && safeToRetry) && !row.acceptedAt ? true : undefined;
     this.#save({ ...row, state: 'failed', reason: String(error?.message ?? error),
-      code: error?.code ?? 'delivery_failed', safeToRetry, startRefused,
-      request: neverWritten({ ...row, safeToRetry, startRefused }) ? row.request : undefined, lease: undefined });
+      code: error?.code ?? 'delivery_failed', safeToRetry, startRefused, discarded,
+      request: canRetry({ ...row, safeToRetry, startRefused, discarded }) ? row.request : undefined, lease: undefined });
     guard?.resolve();
+    return true;
   }
 
   unknown(id, ticket, reason) {
@@ -444,7 +447,7 @@ export class NumberedInputDelivery {
     }
     if (retry) {
       if (!row) throw failure('Helm cannot find the saved message to retry.', 'delivery_not_found');
-      if (row.state === 'failed' && neverWritten(row) && (params.retryFrom == null || params.retryFrom === row.revision)
+      if (row.state === 'failed' && canRetry(row) && (params.retryFrom == null || params.retryFrom === row.revision)
           && !this.#active.has(row.key)) {
         const saved = row.request ?? request;
         if (hash(saved) !== (row.requestDigest ?? row.digest)) throw failure('Helm cannot verify the saved message to retry.', 'delivery_conflict');
@@ -455,7 +458,7 @@ export class NumberedInputDelivery {
         row = this.#save({ ...row, request: current, requestDigest: current !== saved ? hash(current) : row.requestDigest,
           state: 'queued', attempt: (row.attempt ?? 0) + 1,
           generation: session.stopGeneration ?? 0, reason: undefined, code: undefined, safeToRetry: undefined, failAt: undefined,
-          startRefused: undefined, writeStarted: undefined, dispatching: undefined, replayable: undefined,
+          startRefused: undefined, discarded: undefined, writeStarted: undefined, dispatching: undefined, replayable: undefined,
           clientId: undefined, providerTurnId: undefined });
       }
     }
