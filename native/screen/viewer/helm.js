@@ -1,5 +1,4 @@
-// Helm's additions to the screen-relay viewer. viewer.js stays as screen-relay
-// ships it; this file only uses what it exports (window.relayViewer).
+// Helm's controls use the screen viewer's window.relayViewer API.
 //
 // The window works like a virtual machine's window, because the owner's
 // desktop runs on shortcuts:
