@@ -29,6 +29,8 @@ struct FrameView {
   int stride, width, height;
   PixelFormat format;
   int x = 0, y = 0;
+  // Time from requesting an asynchronous copy until its ready event, including the wait for damage.
+  uint64_t copy_wait_ns = 0;
 };
 struct DamageRect { int x, y, width, height; };
 struct CursorImage {

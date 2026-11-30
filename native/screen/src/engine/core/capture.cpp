@@ -14,6 +14,7 @@
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <limits>
 #include <mutex>
@@ -271,7 +272,9 @@ struct CaptureEncoder::Impl {
       CaptureBucket bucket;
       const auto started = Clock::now();
       bucket.reset(ns(started.time_since_epoch()), ns(frame_interval));
-      auto last_publish = started;
+      const char* trace_option = std::getenv("HELM_SCREEN_TIMINGS");
+      const bool trace_frames = trace_option && std::strcmp(trace_option, "1") == 0;
+      auto last_publish = started, last_encoded = started;
       auto retry_after = Clock::time_point::min();
       bool last_was_refinement = true, refining = false;
       unsigned cascade_frames = 0;
@@ -324,9 +327,11 @@ struct CaptureEncoder::Impl {
             assert(!refinement || (!force_idr && last_pts >= 0));
             dirty = false;
             auto captured = capture_start, converted = capture_start;
+            uint64_t copy_wait_ns = 0;
             if (!refinement) {
               const FrameView view = source->captureChanged(force_idr);
               captured = Clock::now();
+              copy_wait_ns = view.copy_wait_ns;
               require(view.data && view.width > 0 && view.height > 0 &&
                       view.x >= 0 && view.x <= width && view.y >= 0 && view.y <= height &&
                       view.width <= width - view.x && view.height <= height - view.y &&
@@ -393,6 +398,16 @@ struct CaptureEncoder::Impl {
                     hasNal(output.annex_b, 5) && hasNal(output.annex_b, 7) && hasNal(output.annex_b, 8)),
                     "encoder buffered frame or omitted IDR/SPS/PPS");
             const auto encoded = Clock::now();
+            if (trace_frames) {
+              std::fprintf(stderr, "screen_frame pts_us=%lld seq=%u type=%s capture_ms=%.4f copy_wait_ms=%.4f convert_ms=%.4f "
+                           "encode_ms=%.4f bytes=%d fps=%.2f bitrate=%llu crf=%.2f\n",
+                           static_cast<long long>(last_pts), seq, force_idr ? "key" : refinement ? "still" : "motion",
+                           ns(captured - capture_start) / 1e6, copy_wait_ns / 1e6, ns(converted - captured) / 1e6,
+                           ns(encoded - converted) / 1e6, size,
+                           seq > 1 ? 1e9 / std::max<uint64_t>(1, ns(encoded - last_encoded)) : 0.0,
+                           static_cast<unsigned long long>(rate), picture.prop.f_crf_avg);
+              last_encoded = encoded;
+            }
             bucket.spend(ns(encoded.time_since_epoch()));
             bool current;
             {

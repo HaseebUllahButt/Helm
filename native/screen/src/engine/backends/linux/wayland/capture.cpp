@@ -33,6 +33,7 @@ struct Buffer {
   wl_buffer* proxy = nullptr;
   uint8_t* data = nullptr;
   size_t size = 0;
+  uint64_t copy_wait_ns = 0;
   uint32_t format = 0;
   int width = 0, height = 0, stride = 0;
 
@@ -65,7 +66,7 @@ struct Buffer {
     }
   }
 
-  FrameView view() const { return {data, stride, width, height, PixelFormat::BGRA}; }
+  FrameView view() const { return {data, stride, width, height, PixelFormat::BGRA, 0, 0, copy_wait_ns}; }
 };
 
 struct Frame {
@@ -76,6 +77,7 @@ struct Frame {
   uint32_t format = 0, width = 0, height = 0, stride = 0, dmabufFormat = 0, flags = 0;
   std::vector<DamageRect> damage;
   std::exception_ptr error;
+  std::chrono::steady_clock::time_point copy_requested;
 
   ~Frame() { if (proxy) zwlr_screencopy_frame_v1_destroy(proxy); }
 };
@@ -164,6 +166,7 @@ class WaylandCaptureSource final : public CaptureSource {
     }
     if (pending.damageCopy) zwlr_screencopy_frame_v1_copy_with_damage(pending.proxy, buffer->proxy);
     else zwlr_screencopy_frame_v1_copy(pending.proxy, buffer->proxy);
+    pending.copy_requested = std::chrono::steady_clock::now();
     pending.copied = true;
   }
 
@@ -189,6 +192,8 @@ class WaylandCaptureSource final : public CaptureSource {
       const int target = frame->target;
       const bool damageCopy = frame->damageCopy;
       auto& buffer = *buffers[target];
+      buffer.copy_wait_ns = std::chrono::duration_cast<std::chrono::nanoseconds>(
+          std::chrono::steady_clock::now() - frame->copy_requested).count();
       buffer.orient(frame->flags & ZWLR_SCREENCOPY_FRAME_V1_FLAGS_Y_INVERT);
       failures = 0;
       if (damageCopy) {
