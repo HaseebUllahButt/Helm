@@ -150,6 +150,7 @@ test('the keeper refreshes a rejected model and uses a working small model', asy
   keeper.agents = async refresh => {
     inventories.push(!!refresh);
     return [{ id: 'open', account: 'same-login', engine: 'opencode', available: true,
+      cheapModel: 'gone-flash',
       smallModels: refresh ? ['gone-flash', 'current-flash'] : ['gone-flash'] }];
   };
   keeper.ask = async ({ model }) => {
