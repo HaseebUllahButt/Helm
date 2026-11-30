@@ -174,11 +174,27 @@ const quant = (a, q) => { if (!a.length) return null; const s = [...a].sort((x, 
 const stat = (a) => ({ n: a.length, median: round(quant(a, 0.5)), p95: round(quant(a, 0.95)), max: round(a.length ? Math.max(...a) : null) });
 const round = (x, d = 1) => x == null ? null : Math.round(x * 10 ** d) / 10 ** d;
 
+let controlRetries = 0;
+async function readControl(ctl, name) {
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const response = await fetch(`${ctl}/${name}`, { signal: AbortSignal.timeout(5000) });
+      if (!response.ok) throw new Error(`HTTP ${response.status}`);
+      return await response.json();
+    } catch (error) {
+      if (attempt === 2) throw new Error(`Could not read ${name} from the test host: ${error.message}`);
+      controlRetries++;
+      say(`Retrying the ${name} sample.`);
+      await sleep(250 * (attempt + 1));
+    }
+  }
+}
+
 async function clockOffset(ctl, n = 15) {
   let best = null;
   for (let i = 0; i < n; i++) {
     const t0 = performance.timeOrigin + performance.now();
-    const r = await fetch(`${ctl}/time`).then((x) => x.json());
+    const r = await readControl(ctl, 'time');
     const t1 = performance.timeOrigin + performance.now();
     const rtt = t1 - t0;
     if (!best || rtt < best.rtt) best = { rtt, offset: r.now - (t0 + t1) / 2 };
@@ -314,7 +330,7 @@ async function main() {
   let prev = null;
   const motion = { seconds: 0, distinct: 0, decoded: 0, drawn: 0, ws: 0, video: 0 };
   const still = { seconds: 0, decoded: 0, ws: 0, video: 0 };
-  const cpu0 = await fetch(`${h.ctl}/cpu`).then((r) => r.json());
+  const cpu0 = await readControl(h.ctl, 'cpu');
   let cpuPrev = cpu0;
   const t0 = Date.now();
   const end = t0 + seconds * 1000;
@@ -431,16 +447,16 @@ async function main() {
     const phaseStart = t - inPhase;
     if (phaseStart !== lastPhaseStart) { lastPhaseStart = phaseStart; qDone = new Set(); }
     if (Date.now() - bucket.at * 1000 - t0 >= bucketS * 1000) {
-      const cpu = await fetch(`${h.ctl}/cpu`).then((r) => r.json());
-      const cpuPct = round(((cpu.engine - cpuPrev.engine) / cpu.hz) / ((cpu.at - cpuPrev.at) / 1000) * 100);
-      cpuPrev = cpu;
+      const cpu = await readControl(h.ctl, 'cpu').catch((e) => { say(e.message); return null; });
+      const cpuPct = cpu ? round(((cpu.engine - cpuPrev.engine) / cpu.hz) / ((cpu.at - cpuPrev.at) / 1000) * 100) : null;
+      if (cpu) cpuPrev = cpu;
       series.push({ at: bucket.at, decodeMs: stat(bucket.decode), drawMs: stat(bucket.draw), inputMs: stat(bucket.input), fps: round(bucket.distinct / Math.max(1, bucket.seconds)), kbps: round(bucket.ws * 8 / 1000 / Math.max(1, bucket.seconds), 0), engineCpu: cpuPct });
       bucket = newBucket(Date.now());
     }
     if (host !== 'local' && Date.now() - lastOffsetCheck > 60_000) {
       lastOffsetCheck = Date.now();
-      const c = await clockOffset(h.ctl, 5);
-      if (c.rtt < clock.rtt * 1.5 + 2) clock = { offset: clock.offset * 0.7 + c.offset * 0.3, rtt: Math.min(clock.rtt, c.rtt) };
+      const c = await clockOffset(h.ctl, 5).catch((e) => { say(e.message); return null; });
+      if (c && c.rtt < clock.rtt * 1.5 + 2) clock = { offset: clock.offset * 0.7 + c.offset * 0.3, rtt: Math.min(clock.rtt, c.rtt) };
     }
     if (scene === 'switch') {
       if (opt.pointer) {
@@ -478,7 +494,7 @@ async function main() {
   }
   clearInterval(collector);
   await collect();
-  const cpu1 = await fetch(`${h.ctl}/cpu`).then((r) => r.json());
+  const cpu1 = await readControl(h.ctl, 'cpu');
   const engineLog = await fetch(`${h.ctl}/log`).then((r) => r.text()).catch(() => '');
   const run = (cpu1.at - cpu0.at) / 1000;
 
@@ -489,7 +505,7 @@ async function main() {
   const med = (a, k) => round(quant(a.map((x) => x[k]), 0.5), 4);
   const result = {
     run: runId, when: new Date().toISOString(), host, route: host === 'local' ? 'loopback' : route, size, seconds, period, fpsCap: fps,
-    engine: h.engine, engineArgs: engineExtra, clock: { offsetMs: round(clock.offset), rttMs: round(clock.rtt) },
+    engine: h.engine, engineArgs: engineExtra, clock: { offsetMs: round(clock.offset), rttMs: round(clock.rtt), controlRetries },
     frameDelayMs: { decoded: stat(totals.decodeDelay), drawn: stat(totals.drawDelay) },
     inputToPictureMs: Object.fromEntries(Object.entries(inputs).map(([k, v]) => [k, { drawn: stat(v.draw), decoded: stat(v.decode), timeouts: v.timeouts }])),
     fps: { distinctSourceFramesShown: round(motion.distinct / Math.max(1, motion.seconds)), decodedMoving: round(motion.decoded / Math.max(1, motion.seconds)), decodedStill: round(still.decoded / Math.max(1, still.seconds)) },
