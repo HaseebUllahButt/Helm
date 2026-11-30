@@ -153,7 +153,22 @@ void Server::updateFlow() {
 }
 bool Server::timedOut() {
   std::lock_guard<std::mutex> lock(mutex);
-  return failed || flow.timedOut(nowUs());
+  if (failed) {
+    std::cerr << "Screen closed. The frame queue rejected a frame.\n";
+    return true;
+  }
+  const auto now = nowUs();
+  if (!flow.timedOut(now)) return false;
+  const auto& frame = flow.frames.front();
+  std::cerr << "Screen closed. Frame " << frame.sequence;
+  if (frame.sent) {
+    std::cerr << " has waited " << (now - frame.sent_us) / 1000 << " ms for a viewer reply";
+  } else {
+    std::cerr << " is still waiting to be sent";
+  }
+  std::cerr << ". Frame age " << flow.oldestAge(now) / 1000 << " ms, "
+            << flow.frames.size() << " pending, " << flow.bytes << " bytes.\n";
+  return true;
 }
 std::string Server::metrics() {
   std::lock_guard<std::mutex> lock(mutex);
@@ -541,7 +556,7 @@ int callback(lws* wsi, lws_callback_reasons reason, void* user, void* in, size_t
       if (s->viewer != wsi) return -1;
       s->flow_timer_due_us = 0;
       if (s->timedOut()) {
-        std::cerr << "Viewer flow failure, 3s frame age, or no ACK progress for 3s\n"; s->end(); return -1;
+        s->end(); return -1;
       }
       s->updateFlow();
       return 0;
