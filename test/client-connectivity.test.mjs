@@ -852,22 +852,27 @@ test('resuming every unconfirmed send skips machines that are offline', async ()
   h.client.close();
 });
 
-test('Send after a missing check reuses the number of a delayed request', async t => {
+for (const on of [false, true]) test(`Send after a missing check reuses the number of a delayed request with delivery ${on ? 'ON' : 'OFF'}`, async t => {
   const { mkdtempSync, rmSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
-  const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
+  const { MachineInputDelivery } = await import('../packages/connect/src/machine-input-delivery.js');
   const dir = mkdtempSync(join(tmpdir(), 'helm-delayed-send-'));
   let writes = 0;
   const sessions = {
     get: () => ({ driver: 'fake' }),
+    turnState: () => null,
     async input(id, data, { turnId }) {
-      assert.equal(ledger.claim(id, turnId), true);
-      assert.equal(ledger.sent(id, turnId), true);
+      if (on) {
+        assert.equal(ledger.numbered.claim(id, turnId), true);
+        assert.equal(ledger.numbered.sent(id, turnId), true);
+      }
       writes++;
+      return { ok: true };
     },
   };
-  const ledger = new InputDelivery(sessions, { dir });
+  const ledger = new MachineInputDelivery(sessions, { dir });
+  ledger.enabled = on;
   t.after(() => { ledger.stop(); rmSync(dir, { recursive: true, force: true }); });
   const h = harness({ delays: { 'https://good/api/action': Infinity } }); h.start(); await h.advance(200);
   t.after(() => h.client.close());
@@ -895,8 +900,8 @@ test('Send after a missing check reuses the number of a delayed request', async 
   assert.equal(writes, 1, 'both requests reach the server, but only one writes to the agent');
   assert.equal(write.params.messageId, id);
   socket.message({ t: 'rpcResult', id: write.id, ok: true, result });
-  await send;
-  assert.equal(h.client.pendingActions()[0].delivery.state, 'sent');
+  assert.equal((await send).legacyDelivery, on ? undefined : true);
+  assert.equal(h.client.pendingActions()[0]?.delivery.state, on ? 'sent' : undefined);
   assert.equal(h.client.failedActions().length, 0);
 });
 
