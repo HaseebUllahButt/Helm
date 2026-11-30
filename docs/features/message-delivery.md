@@ -23,6 +23,8 @@ These fixes also apply to the previous queue. The named cases fail on main.
 | `events.js` | Keep one copy of the opening words when a saved reply replaces partial text. | `test/events.test.mjs`, compacting a recovered reply keeps its replacement text once |
 | `usage-recovery.js` | Recognize a timed limit reported as “You've hit your 5-hour limit”. | `test/usage-recovery.test.mjs`, reset inference |
 | `client.ts`, `DeliveryStatus.tsx` | A manual check reads the receipt when the receiver has no saved copy. Only Send can write the message. | `test/client-connectivity.test.mjs`, Send after a missing check reuses the number of a delayed request |
+| `client.ts`, `DrivenSession.tsx` | Keep a failed send when an optimistic transcript entry appears. | `test/browser/failed-send.test.mjs`, even a matching history receipt cannot clear a failed send |
+| `DrivenSession.tsx`, `draftStore.ts`, `useDraftStorage.ts` | Keep the draft's send number across reload after a refusal before the write. | `test/browser/failed-send.test.mjs`, draft retry keeps the message number even after a refusal before any write |
 
 Compatibility also needs the setting itself and readers for records written
 with it on. These readers keep an earlier send on its original path, even
@@ -38,11 +40,16 @@ with the setting on. Recovery cards use the old actions and text. The chat
 log uses the old display pairing for legacy prompts only. A numbered prompt
 keeps its number in the log and cannot pair with an echo by text.
 
-Full OFF parity remains open. The shared send and event paths in
-`session-delivery.js` and `session-driver-events.js` still carry receipt
-details for the current app. The driver changes that supply those details,
-legacy helper receipt storage, and browser retry state still need a complete
-comparison with main. Passing the parity suite covers the cases it runs.
+With OFF, a driver's old echo can still join its queue entry. Numbered
+receipts continue to use the same send number after a setting change. The
+helper inbox saves old replies in main's format and reads them from the
+previous queue. The browser checks the sending device's old receipt first.
+**Send again** for an old turn keeps its attachments and chat references.
+It opens a confirmation only for a numbered turn or when the setting is on.
+
+The file audit remains open for the shared driver write data and legacy
+queue receipt fields. The parity suite checks the old queue and the helper
+inbox. It does not compare every driver request and stored receipt field.
 
 ## Numbered delivery
 
