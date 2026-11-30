@@ -719,6 +719,21 @@ test('OFF Send again can resend a failed phone message from a laptop', async t =
   assert.equal(laptop.pendingActions().length, 0);
 });
 
+test('OFF checks the device’s own receipt and ON can check the saved legacy receipt', async t => {
+  const { rpc, inputDelivery } = machine(t);
+  const messageId = '9'.repeat(32);
+  await rpc('phone', 'session.deliver', { id: 'app', data: 'Check the receipt on this phone', messageId });
+  const check = { id: 'app', actionId: messageId, kind: 'input' };
+  assert.equal((await rpc('phone', 'session.action-status', check)).state, 'done');
+  assert.equal((await rpc('laptop', 'session.action-status', check)).state, 'missing');
+  if (MachineInputDelivery) {
+    inputDelivery.enabled = true;
+    const migrated = await rpc('laptop', 'session.action-status', check);
+    assert.equal(migrated.state, 'done');
+    assert.equal(migrated.legacyDelivery, true);
+  }
+});
+
 test('a restored draft retries a driver start failure saved by main', async t => {
   let driverBroken = true, release;
   const gate = new Promise(resolve => { release = resolve; });
