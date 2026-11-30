@@ -256,7 +256,14 @@ The idea comes from opencode's Browse (MIT).
   it: they work in Helm's window and point the owner to Settings once.
   Helm does not add launch flags or menu changes to these browsers; their debugging bar stays.
 - **Restarts.** An add-on of another version loads Helm's copy when it
-  connects. The add-on keeps its tabs when Helm restarts and reconnects
+  connects, but only in a profile with Developer mode on. A reload loads
+  the add-on as "unpacked", also when the flags file loaded it, and
+  Chromium turns an unpacked add-on off while Developer mode is off
+  (disable reason `1 << 24` in the profile's Preferences). On 2026-11-30
+  this turned the add-on off in the owner's Brave, so a popup fix never
+  ran there. Without Developer mode the older add-on keeps running until
+  the browser starts again; `helm browser mode` says so, and says where
+  the browser turned the add-on off. The add-on keeps its tabs when Helm restarts and reconnects
   every second for a minute, then every 30 s. Helm takes the tabs back by
   address, as with its own window. When the add-on disconnects, the chats'
   tabs go to sleep.

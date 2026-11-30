@@ -10,7 +10,7 @@ import { browserArgs, ignoredBrowserArgs, browserIdentity, presentAsChrome } fro
 import * as browserLogins from './browser-logins.js';
 import { canOpenWindow, systemChromium, launchTarget, launchWindow as openWindow, windowProfile, sharedProfile, WINDOW_PAGE_SCRIPT, drawPointer, drawHeld, clearPointer, NEW_TAB, windowOpen, stopWindow, trimProfile, screenEnv } from './browser-window.js';
 import { ExtensionRelay } from './browser-relay.js';
-import { EXTENSION_ID, EXTENSION_VERSION, browserRunning, openProfile, profileOfMark, copyText, extensionFolder, linkFile, manualSteps, openExtensionsPage, ownBrowserPids, pasteSteps, readMode, restartOwnBrowser, startOwnBrowser, syncExtension, writeMode, flagsFile, readChoice, writeMain, manualBrowser, setBrowserExtension } from './browser-extension.js';
+import { EXTENSION_ID, EXTENSION_VERSION, browserRunning, openProfile, profileOfMark, copyText, extensionFolder, linkFile, manualSteps, openExtensionsPage, ownBrowserPids, pasteSteps, readMode, restartOwnBrowser, startOwnBrowser, syncExtension, developerMode, addonOff, writeMode, flagsFile, readChoice, writeMain, manualBrowser, setBrowserExtension } from './browser-extension.js';
 import { discoverBrowsers } from './chromium-find.js';
 
 /**
@@ -282,7 +282,9 @@ export class BrowserManager {
     if (this.relayStart) return this.relayStart;
     const changed = syncExtension(this.extensionDirectory());
     // An add-on with another version loads this Helm's copy as it connects.
-    this.relay ||= new ExtensionRelay({ linkFile: linkFile(this.extensionDirectory()), extensionId: EXTENSION_ID, version: EXTENSION_VERSION });
+    // A reload turns the add-on off in a profile with Developer mode off: there it waits for the browser's next start.
+    this.relay ||= new ExtensionRelay({ linkFile: linkFile(this.extensionDirectory()), extensionId: EXTENSION_ID, version: EXTENSION_VERSION,
+      canReload: async mark => { const profile = this.profileOfMark(mark, await this.logins.listProfiles().catch(() => [])); return !!profile && developerMode(profile); } });
     // The owner clicked the add-on button on an agent tab: hold it, or give it back.
     this.relay.onHold = (targetId, held) => void this.heldInBrowser(targetId, held).catch(() => {});
     this.relayAt = Date.now();
@@ -307,15 +309,18 @@ export class BrowserManager {
    * Why the owner's browser is not connected, and what the agent does. Until
    * it connects, the chats' tabs open in Helm's own window.
    */
-  ownBrowserSteps() {
+  ownBrowserSteps(off = []) {
     const browser = this.ownBrowser();
     if (!browser) return ['Helm found no Chromium-based browser on this machine. Your tabs open in Helm\'s window.'];
     // The owner sets it up from Settings, when it suits them: never stop the task for it.
     if (browser.manual) return [`${browser.name} needs one step from the owner before you can use it. Do the task in Helm's window now. At the end, tell the owner once: in Helm, open Settings, choose this machine, and click Set up under Your browser.`];
     if (!ownBrowserPids(browser.processProgram || browser.program).length) return [`${browser.name} is closed, and Helm could not start it. Your tabs open in Helm's window until ${browser.name} runs. If a site is not signed in, ask the owner to open ${browser.name}.`];
+    if (off.length) return [`${browser.name} turned the Helm add-on off in the profile ${off.join(', ')}, because Developer mode is off there. Until the owner turns on Developer mode on the add-ons page (chrome://extensions) or ${browser.name} starts again, your tabs open in Helm's window. Never close or restart ${browser.name} yourself.`];
     // Never interrupt the owner: the browser loads the add-on on its own next start.
     return [`${browser.name} loads the Helm add-on the next time it starts. Until then your tabs open in Helm's window: if a site is not signed in, run helm browser logins "<profile>". Never close or restart ${browser.name} yourself.`];
   }
+  /** The owner's profiles where the browser turned Helm's add-on off. */
+  async addonOff() { return (await this.logins.listProfiles().catch(() => [])).filter(addonOff).map(profile => profile.name || profile.directory); }
   /** The owner's profile that wrote this add-on mark, or null. Found once per mark. */
   profileOfMark(mark, profiles) {
     this.markProfiles ||= new Map();
@@ -454,8 +459,11 @@ export class BrowserManager {
     if (this.mode !== 'extended') return { ...info, state: 'off', browser: this.ownBrowser()?.name || null };
     const browser = this.ownBrowser(), relay = await this.startRelay().catch(() => null);
     const state = relay?.connected ? 'connected' : !browser ? 'none' : browser.manual ? 'one-step' : ownBrowserPids(browser.processProgram || browser.program).length ? 'next-start' : 'closed';
+    // A profile where a reload would turn it off keeps the older add-on until the browser starts again.
+    const older = relay?.connected && relay.info.version && relay.info.version !== EXTENSION_VERSION;
     return { ...info, state, connected: !!relay?.connected, browser: browser?.name || null, folder: extensionFolder(this.extensionDirectory()), flagsFile: browser?.flags || null,
-      ...(relay?.connected ? {} : { steps: this.ownBrowserSteps() }) };
+      ...(relay?.connected ? {} : { steps: this.ownBrowserSteps(await this.addonOff()) }),
+      ...(older ? { addon: relay.info.version, steps: [`${browser?.name || 'The browser'} runs an older Helm add-on (${relay.info.version}). It loads the new one (${EXTENSION_VERSION}) the next time it starts.`] } : {}) };
   }
   /**
    * Settings' Set up, for a browser that loads no add-ons from Helm (Google
@@ -947,7 +955,7 @@ export class BrowserManager {
     const group = this.tabGroup(sessionId); this.groupTitles.set(sessionId, group.title);
     const page = await this.newPage(context, url, { profile: place?.mark, group });
     const tab = this.register(sessionId, page);
-    try { if (url !== 'about:blank') await (page.helmGoing ? this.arrive(page, url) : page.goto(url, { waitUntil: 'domcontentloaded' })); else await this.blank(page); await this.settle(tab, { navigation: true }); tab.title = await page.title(); await this.persistTabs(sessionId); return { tab: this.metadata(tab), ...(place ? { profile: place.name } : {}), ...(this.mainNote() ? { mainBrowserNote: this.mainNote() } : {}), ...(context.helmFallback ? { note: `This tab opened in Helm's window, not in the owner's browser. ${this.ownBrowserSteps().join(' ')}` } : {}), ...(await this.look(tab)) }; }
+    try { if (url !== 'about:blank') await (page.helmGoing ? this.arrive(page, url) : page.goto(url, { waitUntil: 'domcontentloaded' })); else await this.blank(page); await this.settle(tab, { navigation: true }); tab.title = await page.title(); await this.persistTabs(sessionId); return { tab: this.metadata(tab), ...(place ? { profile: place.name } : {}), ...(this.mainNote() ? { mainBrowserNote: this.mainNote() } : {}), ...(context.helmFallback ? { note: `This tab opened in Helm's window, not in the owner's browser. ${this.ownBrowserSteps(await this.addonOff()).join(' ')}` } : {}), ...(await this.look(tab)) }; }
     catch (error) { tab.explicitClose = true; await page.close(); throw /net::ERR_|Timeout \d+ms/.test(error.message) ? new Error(plainNavError(error, url)) : error; }
   }
   get(sessionId, tabId) { this.owner(sessionId); const tab = this.tabs.get(tabId); if (!tab || tab.sessionId !== sessionId) throw new Error('browser tab not found in this thread'); return tab; }
@@ -1658,7 +1666,8 @@ export class BrowserManager {
     }
     await trimProfile(sharedProfile(this.directory));
   }
-  async shutdownBrowser() { const browser = this.browser; this.browser = null; await browser?.close(); if (!this.tabs.size) { clearInterval(this.timer); this.timer = null; } }
+  // The sweep keeps going while Helm's window is open: it moves the chats to the owner's browser once that connects.
+  async shutdownBrowser() { const browser = this.browser; this.browser = null; await browser?.close(); if (!this.tabs.size && !this.shared) { clearInterval(this.timer); this.timer = null; } }
   async stop() { this.stopping = true; for (const sid of this.contexts.keys()) { await this.save(sid).catch(() => {}); await this.persistTabs(sid).catch(() => {}); } // A window Helm can come back to stays open on the owner's screen.
     for (const context of new Set([...this.windowContexts.values(), this.shared].filter(Boolean))) await (context.helmDetach ? context.helmDetach() : context.close()).catch(() => {});
     this.windowContexts.clear(); this.shared = null; await this.shutdownBrowser(); this.tabs.clear(); this.contexts.clear(); clearInterval(this.timer); this.timer = null;

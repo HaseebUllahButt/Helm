@@ -143,6 +143,29 @@ test('each profile of the owner\'s browser has its own link, and a tab\'s steps 
   two.ws.close();
 });
 
+test('a new Helm reloads the add-on only where Developer mode keeps it on, and sees where the browser turned it off', async t => {
+  const dir = mkdtempSync(join(process.env.HELM_DIR, 'reload-'));
+  const off = 'e'.repeat(32), on = 'f'.repeat(32);
+  const relay = await new ExtensionRelay({ linkFile: join(dir, 'helm-link.json'), extensionId: ext.EXTENSION_ID, version: '9.9.9', canReload: async mark => mark === on }).start();
+  t.after(() => relay.stop());
+  const kept = await fakeAddOn(dir, { profile: off });
+  await relay.reloads.get(off)?.promise;
+  const reloaded = await fakeAddOn(dir, { profile: on, firstTab: 200 });
+  for (const until = Date.now() + 5000; Date.now() < until && !reloaded.calls.includes('reload');) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(reloaded.calls, ['reload'], 'Developer mode is on: the add-on loads the new files');
+  assert.deepEqual(kept.calls, [], 'Developer mode is off: a reload would turn the add-on off, so it keeps running');
+  assert.equal(relay.reloads.has(off), false, 'and no step waits for it');
+
+  // The browser's own record, in the profile's Preferences (Brave 1.99 writes a list; older Chromium a number).
+  const profile = { dataDir: dir, directory: 'Default' }; mkdirSync(join(dir, 'Default'));
+  const write = value => writeFileSync(join(dir, 'Default', 'Preferences'), JSON.stringify(value));
+  write({ extensions: { settings: { [ext.EXTENSION_ID]: { location: 4, disable_reasons: [16777216] } } } });
+  assert.equal(ext.addonOff(profile), true); assert.equal(ext.developerMode(profile), false);
+  write({ extensions: { ui: { developer_mode: true }, settings: { [ext.EXTENSION_ID]: { location: 8, disable_reasons: 1 } } } });
+  assert.equal(ext.addonOff(profile), false, 'the owner turned it off: not this case'); assert.equal(ext.developerMode(profile), true);
+  assert.equal(ext.addonOff({ dataDir: dir, directory: 'Missing' }), false);
+});
+
 // A real Chromium with the add-on loaded, driven through Helm's own browser code.
 const chromiumPath = process.env.HELM_TEST_CHROMIUM || systemChromium();
 const noChromium = !chromiumPath && 'no Chromium-based browser here';
