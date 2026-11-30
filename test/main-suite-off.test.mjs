@@ -125,9 +125,18 @@ test('main tests that pass on main also pass with delivery off', async t => {
     if (name && !name.startsWith('test/')) copyPath(checkout, branch, name);
   }
   // Use the same timing fixes for both copies of these main tests.
-  for (const name of ['test/agent-browser.test.mjs', 'test/browser/copy-selection.test.mjs', 'test/peer-input.test.mjs']) {
+  for (const name of ['test/agent-browser.test.mjs', 'test/browser/copy-selection.test.mjs',
+    'test/browser/send-entry-points.test.mjs', 'test/peer-input.test.mjs']) {
     copyPath(checkout, main, name);
   }
+  // The branch also tests a new saved draft number. Keep main's original
+  // assertions here and only make its fixture finish mounting before paste.
+  const pasteTest = join(main, 'test/browser/image-paste.test.mjs');
+  const paste = readFileSync(pasteTest, 'utf8');
+  writeFileSync(pasteTest, paste
+    .replace("import { createRoot } from 'react-dom/client';", "import { createRoot } from 'react-dom/client'; import { flushSync } from 'react-dom';")
+    .replace("const root=createRoot(document.getElementById('root'));", "const root=createRoot(document.getElementById('root')); const mount=element=>flushSync(()=>root.render(element));")
+    .replaceAll('=>root.render(<', '=>mount(<'));
   for (const name of oldPaths) copyPath(main, branch, name);
   // Branch code can depend on a new fixture as part of a fake test binary.
   for (const name of available) {

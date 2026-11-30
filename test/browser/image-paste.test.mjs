@@ -7,7 +7,7 @@ let browser, script;
 before(async () => {
   const result = await build({
     stdin: { contents: `
-      import React from 'react'; import { createRoot } from 'react-dom/client';
+      import React from 'react'; import { createRoot } from 'react-dom/client'; import { flushSync } from 'react-dom';
       import { SessionView } from './apps/web/src/App';
       import { DrivenSession } from './apps/web/src/session/DrivenSession';
       import { QueueEdit } from './apps/web/src/session/QueueEdit';
@@ -28,12 +28,13 @@ before(async () => {
       }};
       client.retryDraftInput=(env,params,id)=>client.input(env,params,undefined,id);
       const root=createRoot(document.getElementById('root'));
-      window.showDriven=(env='laptop',id='driven-image-test')=>root.render(<DrivenSession key={env+':'+id} client={client} env={{id:env,name:'Laptop',online:true}}
+      const mount=element=>flushSync(()=>root.render(element));
+      window.showDriven=(env='laptop',id='driven-image-test')=>mount(<DrivenSession key={env+':'+id} client={client} env={{id:env,name:'Laptop',online:true}}
         session={{id,engine:'codex',driver:'codex',status:'idle',cwd:'/project',title:'Codex'}}
         onBack={()=>{}} onClosed={()=>{}} onArchived={()=>{}} onSession={()=>{}} />);
-      window.showQueue=()=>root.render(<QueueEdit turn={{id:'queued',text:'Queued'}} onCancel={()=>{}}
+      window.showQueue=()=>mount(<QueueEdit turn={{id:'queued',text:'Queued'}} onCancel={()=>{}}
         onSave={(text,attachments)=>window.saved={text,attachments}} />);
-      window.showNative=(env='laptop',id='native-image-test')=>root.render(<SessionView key={env+':'+id} client={client} env={{id:env,name:'Laptop',online:true}}
+      window.showNative=(env='laptop',id='native-image-test')=>mount(<SessionView key={env+':'+id} client={client} env={{id:env,name:'Laptop',online:true}}
         session={{id,engine:'claude',nativeChat:true,nativeCli:true,pty:true,status:'idle',cwd:'/project',title:'Native Claude'}}
         onBack={()=>{}} onClosed={()=>{}} onArchived={()=>{}} onSession={()=>{}} />);
       window.showNative();
