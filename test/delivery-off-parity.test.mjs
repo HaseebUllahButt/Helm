@@ -1259,6 +1259,7 @@ for (const [name, cls, fixture] of [...drivers, ['webchat', 'WebchatDriver', nul
     const events = () => daemon.sessions.events.tail(chat.id, 0);
     const providerStart = () => events().find(e => e.type === 'turn.start' && !String(e.turnId).startsWith('local-') && !e.wake);
     await until(() => providerStart() && host.hasProc() && host.parked);
+    assert.equal(events().some(e => e.type === 'turn.deliver'), false, 'main sends an idle prompt with no queue event');
     const { turnId } = providerStart();
     assert.ok(!events().some(e => e.type === 'turn.done' && e.turnId === turnId));
     await daemon.stop();

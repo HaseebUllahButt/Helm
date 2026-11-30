@@ -419,13 +419,16 @@ export class SessionDelivery {
   }
 
   async #writeDelivery(s, item, d, ledger, lease) {
-    const clientId = driverMessageId(item.turnId);
-    // Main sends to idle Claude directly, with no queue event.
+    const legacy = !lease && this.#sessions.machineInputDelivery?.enabled === false;
+    const clientId = legacy ? undefined : driverMessageId(item.turnId);
+    // Main only logs the write to the queue for a queued prompt.
     const directClaude = !lease && !item.queued && s.engine === 'claude' && item.compact == null;
     let writeStarted = false;
     const mark = (forced = false) => {
       this.#checkDelivery(s, item);
-      if (!directClaude && (forced || item.queued || item.messageId || ['agy', 'codex'].includes(s.engine) || lease)) {
+      const record = legacy ? item.queued && item.compact == null
+        : !directClaude && (forced || item.queued || item.messageId || ['agy', 'codex'].includes(s.engine) || lease);
+      if (record) {
         if (!this.#markDelivery(s, item.turnId, false, clientId, lease)) {
           throw Object.assign(new Error('This message already has a sender.'), { code: 'delivery_pending', deliveryNotSent: true });
         }
