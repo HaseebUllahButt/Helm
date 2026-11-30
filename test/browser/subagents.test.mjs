@@ -231,7 +231,7 @@ test('Shell back history leaves parent and child chats without cycling between t
   }
 });
 
-test('chat shows reconnect beside an approval and stops counting helpers on an offline machine', async t => {
+test('chat shows reconnect beside an approval and keeps Stop for offline helpers in the old mode', async t => {
   const bundle = await build({ stdin: { contents: `
     import React from 'react';
     import { createRoot } from 'react-dom/client';
@@ -242,10 +242,11 @@ test('chat shows reconnect beside an approval and stops counting helpers on an o
     const recovery = {kind:'error',message:'Helm did not reconnect to the agent: timed out',at:421};
     const request = {requestId:'approval',kind:'command',title:'echo test',options:[{id:'allow',role:'allow',label:'Allow'}],defaultTo:'allow',seq:1};
     window.calls = [];
+    window.numbered = true;
     const child = {id:'away-child',title:'Finished helper',engine:'codex',status:'idle',delegation:{parentId:'parent',parentMachine:'local',status:'done'},team:{working:1,blocked:0,failed:0}};
     const client = {pendingActions:()=>[],resumeActions:async()=>[],on:()=>()=>{},subscribe:()=>{},rpc:async (envId,method,params)=>{
       window.calls.push({method,params});
-      if (method==='session.delivery-setting') return {on:true};
+      if (method==='session.delivery-setting') return {on:window.numbered};
       if (method==='session.events') return {session:chat,events:[],pending:params.id==='approval-chat'?[request]:[],last:0};
       if (method==='session.list') return {sessions:envId==='away'?[child]:[]};
       if (method==='session.watch') return {last:0};
@@ -279,4 +280,6 @@ test('chat shows reconnect beside an approval and stops counting helpers on an o
   await page.getByRole('button', { name: 'Check connection' }).click();
   const call = await page.evaluate(() => window.calls.find(row => row.method === 'session.recover'));
   assert.deepEqual(call.params, { id: 'approval-chat', recoveryAt: 421, reconnect: true });
+  await page.evaluate(() => { window.numbered = false; window.draw(false, false); });
+  await page.getByRole('button', { name: 'Stop the agent' }).waitFor();
 });

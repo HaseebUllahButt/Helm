@@ -214,8 +214,10 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     return !helper.archived && (host?.online === false || saved?.offline)
       ? count + Number(['working', 'starting'].includes(helper.status ?? '')) + (helper.team?.working ?? 0) : count;
   }, 0);
-  const childrenWorking = (session.team?.working ?? 0) > offlineWorking || workingChildren.some(({ session: child, envId }) =>
-    !child.offline && machines?.find(machine => machine.id === envId)?.online !== false);
+  const childrenWorking = !numberedDelivery
+    ? !!session.team?.working || workingChildren.length > 0
+    : (session.team?.working ?? 0) > offlineWorking || workingChildren.some(({ session: child, envId }) =>
+      !child.offline && machines?.find(machine => machine.id === envId)?.online !== false);
   // A repo still coming down is not the agent at work: nothing to stop
   // yet, and the chat reads as a new one you can already write in.
   const settingUp = session.chatWorktree?.setup === 'running';
