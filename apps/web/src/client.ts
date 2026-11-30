@@ -2054,9 +2054,11 @@ export class Client {
   }
 
   async sendNativeMessage(env: string, params: { id: string; agentId: string; data: string; actionId?: string },
-    timeout: number, prepare?: (actionId: string) => void) {
-    const on = await numberedDeliveryEnabled((method, request, wait) => this.call(env, method, request, wait), timeout);
-    if (!on) {
+    timeout: number, prepare?: (actionId: string) => void, engine?: string) {
+    // Codex sends directly to its helper. Keep the saved RPC receipt even with numbered delivery off.
+    const savedReceipt = engine === 'codex'
+      || await numberedDeliveryEnabled((method, request, wait) => this.call(env, method, request, wait), timeout);
+    if (!savedReceipt) {
       let same: any;
       if (params.actionId) {
         try { same = this.nativeMessageActions(env, params.id, params.agentId).find(item => item.actionId === params.actionId); }
@@ -2068,7 +2070,10 @@ export class Client {
       return actionId ? { ...result, actionId } : result;
     }
     const held = this.nativeMessageActions(env, params.id, params.agentId)[0];
-    if (held && held.actionId === params.actionId) return this.resumeNativeMessage(held, timeout);
+    if (held && held.actionId === params.actionId) {
+      prepare?.(held.actionId);
+      return this.resumeNativeMessage(held, timeout);
+    }
     if (held) throw new Error('Checking the previous message. Check this helper before sending again.');
     const actionId = params.actionId ?? newMessageId();
     prepare?.(actionId);

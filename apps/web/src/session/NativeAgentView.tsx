@@ -132,13 +132,15 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
     try {
       let actionId: string | undefined;
       let marked = false;
-      const result = await client.sendNativeMessage(env.id, { id: parent.id, agentId: agent.id, data: text }, 70_000, id => {
+      const savedId = draftSend(env.id, draftKey);
+      const result = await client.sendNativeMessage(env.id, { id: parent.id, agentId: agent.id, data: text,
+        ...(savedId ? { actionId: savedId } : {}) }, 70_000, id => {
         actionId = id;
         if (revision.current === sentRevision && storage.isSaved()) {
           markDraftSend(env.id, draftKey, id);
           marked = true;
         }
-      });
+      }, engine);
       if (!mounted.current) return;
       const unchanged = revision.current === sentRevision && (!actionId || result.actionId === actionId);
       let cleared = storage.isSaved();

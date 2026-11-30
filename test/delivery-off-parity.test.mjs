@@ -30,6 +30,7 @@ const { EventLog } = await connect('events');
 const { InputDelivery } = await connect('input-delivery');
 const { Daemon } = await connect('agent');
 const { AgentMessages } = await connect('agent-messages');
+const { NativeMessageDelivery } = await connect('session-subagents');
 const { ManagedChat } = await connect('chat-cli');
 const { runMessageCommand } = await connect('agent-message-cli');
 // The client stays current when the receiver is switched to the main checkout.
@@ -39,6 +40,23 @@ const { reliableInput } = await from('packages/protocol/reliable-input.js');
 const { MachineInputDelivery } = await connect('machine-input-delivery').catch(error => {
   if (error.code !== 'ERR_MODULE_NOT_FOUND' || !error.url?.endsWith('/machine-input-delivery.js')) throw error;
   return {};
+});
+
+test('OFF recovers a Codex helper receipt without writing another prompt', async () => {
+  const dir = mkdtempSync(join(root, 'native-receipt-'));
+  const writes = [];
+  const sessions = {
+    machineInputDelivery: { enabled: false },
+    messageNative: async (...args) => { writes.push(args); return { ok: true }; },
+  };
+  const request = { actionId: 'c'.repeat(32), id: 'parent', agentId: 'helper', data: 'Once' };
+  await new NativeMessageDelivery(sessions, { dir }).deliver(request, 'phone');
+  const recovered = new NativeMessageDelivery(sessions, { dir });
+  const receipt = await recovered.status(request.actionId, 'phone');
+  assert.equal(receipt.state, 'done');
+  assert.deepEqual(receipt.result, { ok: true });
+  assert.equal((await recovered.deliver(request, 'phone')).state, 'done');
+  assert.deepEqual(writes, [['parent', 'helper', 'Once']]);
 });
 
 test('OFF recovery offers the same actions as main', async () => {

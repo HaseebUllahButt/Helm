@@ -661,21 +661,25 @@ test('native helper messages retain a delivery number until the view confirms it
   h.client.close();
 });
 
-test('a lost native helper reply checks the same receipt before any retry', async () => {
+for (const numbered of [true, false]) test(`a lost Codex helper reply checks the same receipt with delivery ${numbered ? 'ON' : 'OFF'}`, async () => {
   const h=harness({delays:{'https://good/api/action':Infinity}}); h.start(); await h.advance(200);
-  enableNumberedHelpers(h.client);
-  const sending=h.client.rpc('pc','session.native-message',{id:'parent',agentId:'helper',data:'once'},30000);
+  if (numbered) enableNumberedHelpers(h.client);
+  let actionId;
+  const draft = {id:'parent',agentId:'helper',data:'once'};
+  const sending=h.client.sendNativeMessage('pc',draft,30000,id=>{actionId=id;},'codex');
   await h.advance(1);
   const first=h.sockets[0].frames.find(item=>item.method==='session.native-message-deliver');
-  const blocked=h.client.rpc('pc','session.native-message',{id:'parent',agentId:'helper',data:'new'},30000);
-  await assert.rejects(blocked,/previous message/i);
+  assert.equal(actionId,first.params.actionId);
+  const repeated=h.client.sendNativeMessage('pc',{...draft,actionId},30000,undefined,'codex');
   await h.advance(10501);
   const status=h.sockets[0].frames.find(item=>item.method==='session.action-status');
   assert.equal(status.params.kind,'native');
   assert.equal(status.params.actionId,first.params.actionId);
   h.sockets[0].message({t:'rpcResult',id:status.id,ok:true,result:{state:'done',result:{ok:true}}});
   assert.equal((await sending).actionId,first.params.actionId);
+  assert.equal((await repeated).actionId,first.params.actionId);
   assert.equal(h.sockets[0].frames.filter(item=>item.method==='session.native-message-deliver').length,1);
+  assert.equal(h.sockets[0].frames.filter(item=>item.method==='session.native-message').length,0);
   h.client.close();
 });
 

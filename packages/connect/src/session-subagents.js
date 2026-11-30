@@ -66,6 +66,9 @@ export class NativeMessageDelivery {
     if (held && held.digest !== stamp) throw invalid('This message number belongs to another message.', 'delivery_conflict');
     if (this.active.has(path)) return this.active.get(path);
     if (held && held.state !== 'queued') return this.status(actionId, caller);
+    if (!held && this.sessions.machineInputDelivery?.enabled === false) {
+      return this.#deliverLegacy(path, stamp, { id, agentId, data }, actionId, caller);
+    }
     const attempt = randomBytes(16).toString('hex');
     const queued = { digest: stamp, state: 'queued', request: { actionId, id, agentId, data }, caller, attempt };
     this.save(path, queued);
@@ -91,6 +94,24 @@ export class NativeMessageDelivery {
           this.save(path, { digest: stamp, state: 'done', error: { message: String(error.message ?? error), code: error.code ?? 'delivery_failed' } });
         } else this.save(path, { ...current, state: current.state === 'uncertain' ? 'uncertain' : 'checking',
           relay: { id, agentId }, request: undefined, due: current.due ?? Date.now() + this.receiptMs });
+      }
+      return this.status(actionId, caller);
+    }).finally(() => this.active.delete(path));
+    this.active.set(path, running);
+    return running;
+  }
+
+  #deliverLegacy(path, stamp, { id, agentId, data }, actionId, caller) {
+    // Main saves the RPC before sending to the helper and never repeats a checking record.
+    this.save(path, { digest: stamp, state: 'checking' });
+    const running = Promise.resolve().then(async () => {
+      try {
+        const result = await this.sessions.messageNative(id, agentId, data);
+        this.save(path, { digest: stamp, state: 'done', result });
+      } catch (error) {
+        if (error?.deliveryNotSent === true) {
+          this.save(path, { digest: stamp, state: 'done', error: { message: String(error.message ?? error), code: error.code ?? 'delivery_failed' } });
+        } else this.save(path, { digest: stamp, state: 'checking' });
       }
       return this.status(actionId, caller);
     }).finally(() => this.active.delete(path));
