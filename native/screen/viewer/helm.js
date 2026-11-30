@@ -21,7 +21,7 @@
   const params = new URLSearchParams(location.search);
   const name = params.get('name') || 'Remote';
   document.title = `${name} screen`;
-  const canvas = document.getElementById('screen');
+  const screen = document.getElementById('screen');
   const viewer = window.relayViewer;
   const lockable = !!navigator.keyboard?.lock;
   const controlButton = document.querySelector('[data-action="control"]');
@@ -71,7 +71,7 @@
       locked = true;
       wanted = true;
       bar.hidden = true;
-      canvas?.focus();
+      screen?.focus();
       if (!quiet) say(`All keys go to ${name}. Super+Ctrl+Esc gives them back.`);
       return true;
     } catch {
@@ -89,12 +89,12 @@
     wanted = false;
     if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
     showBar(text);
-    canvas?.focus();
+    screen?.focus();
   }
 
   viewer?.setViewOnly(false);
   if (!lockable) say(`Your keys go to ${name}. This browser keeps Super keys; Chrome, Edge or Brave send them too.`, 6000);
-  canvas?.focus();
+  screen?.focus();
   // Some browsers allow fullscreen with no click. Others wait for the first one.
   if (wanted) void grab();
 
@@ -102,7 +102,7 @@
 
   // Capture phase on window: these run before the viewer sends anything on.
   window.addEventListener('pointerdown', (e) => {
-    if (!wanted || locked || document.fullscreenElement || e.target !== canvas) return;
+    if (!wanted || locked || document.fullscreenElement || e.target !== screen) return;
     // This click only fills the screen; the layout changes under it, so it
     // would land somewhere else on the other machine.
     e.preventDefault();
@@ -130,11 +130,11 @@
     // screen; Enter, Space, Tab and Esc stay with the button.
     const local = typing(e.target) || e.target?.closest?.('#helm-bar')
       || (e.target instanceof HTMLButtonElement && /^(Enter|NumpadEnter|Space|Tab|Escape)$/.test(e.code));
-    if (e.target !== canvas && canvas && !local) {
+    if (e.target !== screen && screen && !local) {
       e.preventDefault();
       e.stopImmediatePropagation();
-      canvas.focus();
-      canvas.dispatchEvent(new KeyboardEvent(e.type, {
+      screen.focus();
+      screen.dispatchEvent(new KeyboardEvent(e.type, {
         key: e.key, code: e.code, location: e.location, repeat: e.repeat,
         ctrlKey: e.ctrlKey, shiftKey: e.shiftKey, altKey: e.altKey, metaKey: e.metaKey,
         bubbles: true, cancelable: true,
@@ -178,7 +178,7 @@
     }
   }).observe(controlButton, { attributes: true, attributeFilter: ['aria-pressed'] });
   window.addEventListener('focus', () => {
-    canvas?.focus();
+    screen?.focus();
     if (wanted && !locked && document.fullscreenElement) void grab({ quiet: true });
   });
 })();
