@@ -6,7 +6,7 @@ import { inputDeliveryNote, newMessageId, numberedDeliveryEnabled } from '@helm/
 import { CliInput } from './cli-input.js';
 import { parseAgentArgs, chooseAgent } from './delegation.js';
 
-const HELP = '\n/allow [request] · /always [request] · /deny [request]\n/answer [request] <question number> <choice number or text>\n/check [message number] · /send-new <message>\n/stop: Stop the current step. · /detach: Leave the agent running. · /end: Delete the Helm chat.\nOther text and commands that start with / go to the agent.\n';
+const HELP = '\n/allow [request] · /always [request] · /deny [request]\n/answer [request] <question number> <choice number or text>\n/stop: Stop the current step. · /detach: Leave the agent running. · /end: Delete the Helm chat.\nOther text and commands that start with / go to the agent.\n';
 // Provider text is data, not terminal escape sequences.
 const safe = (value) => String(value ?? '').replace(/\x1b\[[0-?]*[ -/]*[@-~]/g, '').replace(/[\x00-\x08\x0b-\x1f\x7f-\x9f]/g, '');
 const COMMAND_FAILURE_SHOWN = Symbol('command failure shown');
@@ -183,8 +183,6 @@ export class ManagedChat {
       this.#closed = true; this.detach(); return;
     }
     if (command === 'stop') { await this.connection.rpc(M.SESSION_INTERRUPT, { id: this.id }); return; }
-    if (command === 'chat-help') { this.write(HELP); return; }
-    if (command === 'check') { this.write(`\n${await this.input.check(rest || undefined)}\n`); return; }
     if (['allow', 'always', 'deny'].includes(command)) {
       const request = this.#request(rest);
       if (!(request.options ?? []).some((option) => option.id === command)) throw new Error('that decision is not offered by this request');
@@ -212,9 +210,16 @@ export class ManagedChat {
       await this.connection.rpc(M.SESSION_ANSWER, { id: this.id, requestId: request.requestId, decision: { option: 'allow', answers } });
       return;
     }
-    const body = command === 'send-new' ? rest : text;
-    if (!body.trim()) return;
+    if (!text.trim()) return;
     const numbered = await numberedDeliveryEnabled(this.connection.rpc.bind(this.connection));
+    if (command === 'chat-help') {
+      this.write(HELP + (numbered ? '/check [message number] · /send-new <message>\n' : ''));
+      return;
+    }
+    if (numbered && command === 'check') { this.write(`\n${await this.input.check(rest || undefined)}\n`); return; }
+    const startNew = numbered && command === 'send-new';
+    const body = startNew ? rest : text;
+    if (!body.trim()) return;
     const attempt = reportCommandFailure && body.trimStart().startsWith('/')
       ? numbered ? { messageId: newMessageId() } : { text: body.trim() } : null;
     if (attempt) this.#commandAttempt = attempt;
@@ -223,7 +228,7 @@ export class ManagedChat {
         await this.connection.rpc(M.SESSION_INPUT, { id: this.id, data: body });
         return;
       }
-      const result = await this.input.send(body, { startNew: command === 'send-new', messageId: attempt?.messageId, numbered });
+      const result = await this.input.send(body, { startNew, messageId: attempt?.messageId, numbered });
       if (result.queued && result.delivery) this.write(`\n${inputDeliveryNote(result)} ${this.input.note(result.delivery.messageId)}\n`);
     } catch (error) {
       if (!attempt) throw error;

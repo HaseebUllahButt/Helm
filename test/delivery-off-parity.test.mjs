@@ -34,7 +34,7 @@ const { NativeMessageDelivery } = await connect('session-subagents');
 const { ManagedChat } = await connect('chat-cli');
 const { runMessageCommand } = await connect('agent-message-cli');
 // The client stays current when the receiver is switched to the main checkout.
-const { CliInput, sendCliPrompt } = await import('../packages/connect/src/cli-input.js');
+const { CliInput, ownerInputCommand, sendCliPrompt } = await import('../packages/connect/src/cli-input.js');
 const { runMessageCommand: currentMessageCommand } = await import('../packages/connect/src/agent-message-cli.js');
 const { reliableInput } = await from('packages/protocol/reliable-input.js');
 const { MachineInputDelivery } = await connect('machine-input-delivery').catch(error => {
@@ -281,6 +281,34 @@ test('OFF helm chat prints a refused /review once', async () => {
   input.end('/review\n');
   await runChat(['--attach', 'review-chat'], { connection, input, output });
   assert.equal(transcript.split(cause).length - 1, 1, transcript);
+});
+
+for (const mode of [false, undefined]) test(`CLI sends keep main's command handling with delivery ${mode === false ? 'OFF' : 'unknown'}`, async t => {
+  const writes = [];
+  let help = '';
+  const rpc = async (method, params) => {
+    if (method === 'session.delivery-setting') {
+      if (mode === undefined) throw new Error('unknown method: session.delivery-setting');
+      return { on: false };
+    }
+    assert.ok(['session.input', 'session.deliver'].includes(method));
+    writes.push([method, params.data]);
+    return { ok: true };
+  };
+  const connection = Object.assign(new EventEmitter(), { rpc });
+  const chat = new ManagedChat(connection, 'chat', { write: text => { help += text; } });
+  t.after(() => chat.close());
+  await chat.line('/chat-help');
+  await chat.line('/check message');
+  await chat.line('/send-new a message');
+  const input = new CliInput(rpc, 'chat');
+  assert.equal(await ownerInputCommand(input, ['--check', 'message'], 'Machine chat'), 'Sent to Machine chat.');
+  assert.equal(await ownerInputCommand(input, ['--send-new', 'another', '--keep'], 'Machine chat'), 'Sent to Machine chat.');
+  assert.doesNotMatch(help, /\/check|\/send-new/);
+  assert.deepEqual(writes, [
+    ['session.input', '/check message'], ['session.input', '/send-new a message'],
+    ['session.deliver', 'message'], ['session.deliver', 'another'],
+  ]);
 });
 
 test('dictation sends once to a receiver that has only session.input', async () => {

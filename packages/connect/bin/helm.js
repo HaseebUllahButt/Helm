@@ -893,23 +893,16 @@ async function say() {
     const { runMessageCommand } = await import('../src/agent-message-cli.js');
     return runMessageCommand('say', rest, { rpc: brainRpc, self: requireNetwork().self, findSession });
   }
-  const [id, ...args] = rest;
-  const check = args[0] === '--check';
-  const startNew = args[0] === '--send-new';
-  const words = startNew ? args.slice(1) : args;
-  if (words[0] === '--') words.shift();
-  const text = words.join(' ');
-  if (!id || !text) die('Enter a message with `helm say <id> <text>`.');
+  const idIndex = rest.findIndex(word => !word.startsWith('--'));
+  if (idIndex < 0 || idIndex === rest.length - 1) die('Enter a message with `helm say <id> <text>`.');
+  const id = rest[idIndex];
   const { env, machine, session } = await findSession(id);
-  const { CliInput } = await import('../src/cli-input.js');
+  const { CliInput, ownerInputCommand } = await import('../src/cli-input.js');
   const input = new CliInput((method, params, timeout) => hubRpc(requireNetwork(), env, method, params,
     { timeout, budget: timeout }), session.id, { onRetry: () => waitingFor(machine),
     note: number => `Run helm say ${id} --check ${number}. Use --send-new to send another message.` });
-  if (check) { console.log(await input.check(args[1])); return; }
-  const delivery = await input.send(text, { startNew });
   const chat = `${machine} ${shortId(session.id)} (${session.title})`;
-  console.log(`${chat}\n${inputDeliveryNote(delivery)}`);
-  if (delivery.queued && delivery.delivery) console.log(input.note(delivery.delivery.messageId));
+  console.log(await ownerInputCommand(input, rest.slice(idIndex + 1), chat));
 }
 
 /**

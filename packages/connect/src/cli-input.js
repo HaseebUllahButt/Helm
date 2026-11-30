@@ -10,6 +10,21 @@ export async function sendCliPrompt(rpc, params) {
   return { ...await rpc('session.input', params), legacyDelivery: true };
 }
 
+/** Interpret delivery commands only on a receiver that enables them. */
+export async function ownerInputCommand(input, args, chat) {
+  const numbered = await numberedDeliveryEnabled(input.rpc, input.timeout);
+  if (numbered && args[0] === '--check') return input.check(args[1]);
+  const startNew = numbered && args[0] === '--send-new';
+  const words = numbered ? args.slice(startNew || args[0] === '--' ? 1 : 0) : args.filter(word => !word.startsWith('--'));
+  if (startNew && words[0] === '--') words.shift();
+  const text = words.join(' ');
+  if (!text) throw new Error('Enter a message with `helm say <id> <text>`.');
+  const result = await input.send(text, { startNew, numbered });
+  if (!numbered && !result.folderNotice) return `Sent to ${chat}.`;
+  const number = result.queued && result.delivery ? `\n${input.note(result.delivery.messageId)}` : '';
+  return `${chat}\n${inputDeliveryNote(result)}${number}`;
+}
+
 /** Keep the number of an unconfirmed CLI send without storing its words. */
 export class CliInput {
   constructor(rpc, id, { dir = join(HELM_DIR, 'cli-sends'), note, timeout, onRetry } = {}) {
