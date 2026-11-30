@@ -35,6 +35,9 @@ if (opt.help) {
 }
 const size = opt.size || '1920x1080';
 const [W, H] = size.split('x').map(Number);
+const scene = opt.scene || 'scroll';
+if (!['scroll', 'switch'].includes(scene)) throw new Error('Use --scene scroll or --scene switch.');
+if (scene === 'switch' && (W < 912 || H < 176 || opt.passive)) throw new Error('Window switches need barcode reads and at least 912x176 pixels.');
 const seconds = Number(opt.seconds || 60);
 const period = Number(opt.period || 8000);
 const fps = Number(opt.fps || 60);
@@ -68,7 +71,7 @@ function helm(args, { timeout = 120_000 } = {}) {
 // ---------- start the host side ----------
 async function startLocal() {
   const dir = join(runDir, 'host');
-  const a = [join(here, 'host.mjs'), '--dir', dir, '--root', root, '--size', size, '--fps', String(fps), '--period', String(period), '--ttl', String(seconds + warmup + 900)];
+  const a = [join(here, 'host.mjs'), '--dir', dir, '--root', root, '--size', size, '--fps', String(fps), '--period', String(period), '--scene', scene, '--ttl', String(seconds + warmup + 900)];
   if (opt.engine) a.push('--engine', resolve(opt.engine));
   if (opt.src) a.push('--src', resolve(opt.src));
   if (opt.viewer) a.push('--viewer', resolve(opt.viewer));
@@ -117,7 +120,7 @@ async function startRemote(machine) {
   say(`copying to ${machine}`);
   helm(['copy', machine, stage, '--target-folder', `~/${rstage}`], { timeout: 600_000 });
   cleanups.push(async () => { helm(['exec', machine, '--', 'bash', '-lc', `rm -rf ~/${rstage}`]); });
-  const a = [`~/${rstage}/code/host.mjs`, '--dir', `~/${rstage}/host`, '--root', `~/${rroot}`, '--size', size, '--fps', String(fps), '--period', String(period), '--ttl', String(seconds + warmup + 900), '--viewer', `~/${rstage}/viewer`];
+  const a = [`~/${rstage}/code/host.mjs`, '--dir', `~/${rstage}/host`, '--root', `~/${rroot}`, '--size', size, '--fps', String(fps), '--period', String(period), '--scene', scene, '--ttl', String(seconds + warmup + 900), '--viewer', `~/${rstage}/viewer`];
   if (opt.engine) a.push('--engine', `~/${rstage}/relay-engine`); else a.push('--src', `~/${rstage}/src`);
   if (opt.renderer) a.push('--renderer', opt.renderer);
   if (engineExtra.length) a.push('--', ...engineExtra);
@@ -214,6 +217,34 @@ function resample(src, sw, sh, dw, dh) {
   return out;
 }
 
+// Match every source commit to the frames that actually reached the canvas.
+function measureSwitches(log, frames, start, end) {
+  const events = log.trim().split('\n').map((line) => line.split(' ').map(Number));
+  const samples = [];
+  for (let i = 0; i + 1 < events.length; i++) {
+    const [time, slot] = events[i], next = events[i + 1][0];
+    if (time < start || next > end) continue;
+    const draws = (frames.get(time >>> 0) || []).filter((f) => f.slot === slot).sort((a, b) => a.at - b.at);
+    const current = draws.filter((f) => f.at < next);
+    const first = draws[0], sharp = current.find((f) => f.db >= 40);
+    samples.push({ phase: slot < 3 ? 'single' : slot < 19 ? 'burst' : 'settle', at: time,
+      duration: next - time, drawn: current.length, firstMs: first ? round(first.at - time) : null,
+      sharpMs: sharp ? round(sharp.at - time) : null, bestDb: current.length ? round(Math.max(...current.map((f) => f.db))) : null });
+  }
+  const phases = {};
+  for (const phase of ['single', 'burst', 'settle']) {
+    const subset = samples.filter((s) => s.phase === phase);
+    const duration = subset.reduce((sum, s) => sum + s.duration, 0) / 1000;
+    const shown = subset.filter((s) => s.drawn > 0).length;
+    phases[phase] = { changes: subset.length, shownBeforeNext: shown,
+      changesPerSecond: duration ? round(shown / duration) : null,
+      drawnFps: duration ? round(subset.reduce((sum, s) => sum + s.drawn, 0) / duration) : null,
+      firstMs: stat(subset.map((s) => s.firstMs).filter((n) => n !== null)),
+      sharpMs: stat(subset.map((s) => s.sharpMs).filter((n) => n !== null)) };
+  }
+  return { phases, samples };
+}
+
 // ---------- main ----------
 async function main() {
   const { chromium } = await import('playwright');
@@ -228,8 +259,15 @@ async function main() {
   const browser = await chromium.launch({ headless: true, ...(executablePath ? { executablePath } : {}), args: ['--autoplay-policy=no-user-gesture-required'] });
   cleanups.push(async () => { await browser.close(); });
   const page = await browser.newPage({ viewport: { width: W, height: H } });
-  await page.addInitScript({ path: join(here, 'probe.js') });
-  await page.addInitScript(`window.__bench && (window.__bench.srcW = ${W});${opt.passive ? ' window.__bench && (window.__bench.read = false);' : ''}`);
+  let setup = `window.__bench.srcW = ${W};`;
+  if (opt.passive) setup += 'window.__bench.read = false;';
+  if (scene === 'switch') {
+    const response = await fetch(`${h.ctl}/references`);
+    const refs = Buffer.from(await response.arrayBuffer());
+    if (!response.ok || refs.length !== 2 * 3 * 192 * 64) throw new Error('Missing window reference pixels.');
+    setup += `window.__bench.references = Uint8Array.from(atob('${refs.toString('base64')}'), c => c.charCodeAt(0));`;
+  }
+  await page.addInitScript({ content: readFileSync(join(here, 'probe.js'), 'utf8') + '\n' + setup });
   const consoleLines = [];
   page.on('console', (m) => { if (consoleLines.length < 200) consoleLines.push(`${m.type()}: ${m.text()}`); });
   page.on('pageerror', (e) => { if (consoleLines.length < 200) consoleLines.push(`pageerror: ${e.message}`); });
@@ -241,7 +279,7 @@ async function main() {
   }
   say(`first frame after ${Date.now() - first} ms`);
   // A first click may only take control; it is not measured.
-  await page.mouse.click(W * 0.75, H * 0.3);
+  if (scene !== 'switch') await page.mouse.click(W * 0.75, H * 0.3);
   await sleep(warmup * 1000);
   await page.evaluate(() => window.__bench.drain());
 
@@ -250,6 +288,7 @@ async function main() {
   const totals = { decodeDelay: [], drawDelay: [], probe: [], invalid: 0, errors: [] };
   const inputs = {};
   const quality = [];
+  const switchFrames = new Map();
   const series = [];
   let bucket = null;
   let lastT = null;
@@ -288,6 +327,10 @@ async function main() {
     totals.probe.push(...d.probe);
     totals.errors.push(...d.errors);
     for (const r of d.out) {
+      if (scene === 'switch' && r.ok && r.drawWall != null) {
+        if (!switchFrames.has(r.t)) switchFrames.set(r.t, []);
+        switchFrames.get(r.t).push({ at: r.drawWall + clock.offset, slot: r.pos[1], db: r.textDb });
+      }
       if (!r.ok || r.t === lastT) continue;
       lastT = r.t;
       const ref = (r.decWall + clock.offset);
@@ -371,6 +414,7 @@ async function main() {
       const c = await clockOffset(h.ctl, 5);
       if (c.rtt < clock.rtt * 1.5 + 2) clock = { offset: clock.offset * 0.7 + c.offset * 0.3, rtt: Math.min(clock.rtt, c.rtt) };
     }
+    if (scene === 'switch') { await sleep(50); continue; }
     if (ph === 'still') {
       const due = qTargets.find((q) => inPhase >= q && !qDone.has(q));
       if (due != null) {
@@ -426,11 +470,21 @@ async function main() {
     engineLogTail: engineLog.split('\n').filter((l) => l && !/x264 \[info\]|\] [WN]: /.test(l)).slice(-15),
     pageConsole: consoleLines.slice(-20),
   };
+  if (scene === 'switch') {
+    const resp = await fetch(`${h.ctl}/switches`);
+    if (!resp.ok) throw new Error('Missing window switch log.');
+    const switches = measureSwitches(await resp.text(), switchFrames, t0 + clock.offset, end + clock.offset);
+    return { run: runId, host, route: result.route, size, seconds, fpsCap: fps, scene, switches,
+      cpuPercentOneCore: result.cpuPercentOneCore, kbps: round((motion.ws + still.ws) * 8 / 1000 / Math.max(1, motion.seconds + still.seconds)),
+      engine: h.engine, engineArgs: engineExtra, clock: result.clock, probe: result.probe, loadAverage: result.loadAverage };
+  }
   return result;
 }
 
 function table(r) {
   const f = (s) => s?.n ? `${s.median} / ${s.p95}` : '-';
+  if (r.switches) return Object.entries(r.switches.phases).map(([phase, v]) =>
+    `${phase}: ${v.shownBeforeNext}/${v.changes} windows shown in time, ${v.changesPerSecond}/s, ${v.drawnFps} current frames/s, first ${f(v.firstMs)} ms, sharp ${f(v.sharpMs)} ms (${v.sharpMs.n}/${v.changes})`).join('\n');
   const lines = [
     `Screen bench ${r.run}  (${r.host}, ${r.route}, ${r.size}, ${r.seconds} s)`,
     `frame delay ms, median / p95   decoded ${f(r.frameDelayMs.decoded)}   drawn ${f(r.frameDelayMs.drawn)}`,
@@ -452,7 +506,7 @@ main().then(async (r) => {
   if (opt.save) {
     const f = join(here, 'baseline', `${opt.save}.json`);
     mkdirSync(dirname(f), { recursive: true });
-    writeFileSync(f, JSON.stringify({ ...r, quality: { ...r.quality, samples: r.quality.samples.slice(0, 40) } }, null, 2));
+    writeFileSync(f, JSON.stringify(r.quality ? { ...r, quality: { ...r.quality, samples: r.quality.samples.slice(0, 40) } } : r, null, 2));
   }
   if (!opt.keep) rmSync(join(runDir, 'stage'), { recursive: true, force: true });
   console.log(opt.json ? JSON.stringify(r) : `${table(r)}\nfull result: ${file}`);

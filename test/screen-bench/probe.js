@@ -45,11 +45,26 @@
     if (t == null || p == null) return { ok: false };
     return { ok: true, t, pos: [p >>> 16, p & 0xffff], flip: fl > 128 ? 1 : 0 };
   }
+  function scoreWindow(luma, rec, scale) {
+    if (!B.references || !rec.ok) return;
+    let offset = (rec.pos[1] % 2) * 3 * 192 * 64;
+    let worst = 0;
+    for (let patch = 0; patch < 3; patch++) {
+      const left = Math.floor(patch * (B.srcW - 192) / 3) + 12;
+      let error = 0;
+      for (let y = 112; y < 176; y++) for (let x = left; x < left + 192; x++) {
+        error += (luma(Math.floor(x * scale), Math.floor(y * scale)) - B.references[offset++]) ** 2;
+      }
+      worst = Math.max(worst, error / (192 * 64));
+    }
+    rec.textDb = 10 * Math.log10(255 ** 2 / Math.max(1e-8, worst));
+  }
+
   async function readFrame(frame, rec) {
     B.format = frame.format;
     const W = frame.visibleRect?.width ?? frame.displayWidth;
     const scale = B.srcW ? W / B.srcW : 1;
-    const rw = Math.min(W, Math.ceil(38 * CELL * scale / 2) * 2), rh = Math.min(frame.visibleRect?.height ?? frame.displayHeight, Math.ceil(4 * CELL * scale / 2) * 2);
+    const rw = B.references ? W : Math.min(W, Math.ceil(38 * CELL * scale / 2) * 2), rh = Math.min(frame.visibleRect?.height ?? frame.displayHeight, Math.ceil((B.references ? 176 : 4 * CELL) * scale / 2) * 2);
     let res = { ok: false };
     try {
       if (frame.format === 'I420' || frame.format === 'NV12' || frame.format === 'I420A') {
@@ -63,7 +78,9 @@
         const layout = await pending;
         copy.close();
         const st = layout[0].stride, off = layout[0].offset;
-        res = parse((x, y) => buf[off + y * st + x], st, scale);
+        const luma = (x, y) => buf[off + y * st + x];
+        res = parse(luma, st, scale);
+        scoreWindow(luma, res, scale);
       } else {
         scratch ??= new OffscreenCanvas(rw, rh);
         if (scratch.width !== rw || scratch.height !== rh) { scratch.width = rw; scratch.height = rh; }
@@ -73,7 +90,12 @@
         od.call(ctx, frame, 0, 0, rw, rh, 0, 0, rw, rh);
         const px = ctx.getImageData(0, 0, rw, rh).data;
         if (B.probeMs.length < 4000) B.probeMs.push(performance.now() - started);
-        res = parse((x, y) => { const i = (y * rw + x) * 4; return (px[i] * 0.2126 + px[i + 1] * 0.7152 + px[i + 2] * 0.0722); }, rw, scale);
+        const luma = (x, y) => {
+          const i = (y * rw + x) * 4;
+          return 16 + ((2991 * px[i] + 10064 * px[i + 1] + 1016 * px[i + 2] + 8192) >> 14);
+        };
+        res = parse(luma, rw, scale);
+        scoreWindow(luma, res, scale);
       }
     } catch (e) { B.errors.push(String(e.message)); }
     Object.assign(rec, res);
@@ -178,7 +200,7 @@
     const keep = [];
     for (const r of B.records) {
       // Wait for the draw for up to 2 s; a frame that is never drawn still counts as decoded.
-      if (r.ready && (r.draw != null || wall() - r.dec > 2000)) out.push({ dec: r.dec, decWall: r.decWall, draw: r.draw, drawWall: r.drawWall, ok: !!r.ok, t: r.t, flip: r.flip, pos: r.pos });
+      if (r.ready && (r.draw != null || wall() - r.dec > 2000)) out.push({ dec: r.dec, decWall: r.decWall, draw: r.draw, drawWall: r.drawWall, ok: !!r.ok, t: r.t, flip: r.flip, pos: r.pos, textDb: r.textDb });
       else keep.push(r);
     }
     B.records = keep;

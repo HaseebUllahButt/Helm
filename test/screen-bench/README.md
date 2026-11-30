@@ -83,3 +83,9 @@ moves, and the barcode shows the source time. Still: nothing changes.
   into a video element) needs a new probe.
 - Remote frame delay depends on the clock offset; input delay does not.
 - Cached builds stay in `~/.helm/tmp/screen-climb/bench/{engines,cache}`; delete the folder to clear them.
+
+Use `--scene switch --seconds 60` to test full-screen window switches. Two windows show different text and colors.
+They alternate every two seconds, then every 125 ms for two seconds. The last window stays up for four seconds.
+The test reads the source clock and window number from each drawn frame. It reports first-picture delay, including late frames.
+It counts windows drawn before the next switch and measures their rate. The frame rate also counts refinements of the current window.
+Sharpness requires 40 dB peak signal-to-noise ratio in each of three text patches. The sharp-time count excludes windows that miss this threshold.

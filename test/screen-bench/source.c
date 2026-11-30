@@ -39,6 +39,8 @@ static long period = 8000;
 static int flip, dirty = 1, frame_pending;
 static int ptr_x, ptr_y;
 static uint32_t *term_tex, *doc_tex, *grad_tex;
+static uint32_t *windows[2];
+static FILE *switch_log;
 static int term_w, term_h, doc_w, doc_h;
 
 struct buf { struct wl_buffer *b; uint32_t *px; int busy; size_t size; };
@@ -87,6 +89,28 @@ static void text_block(uint32_t *tex, int w, int h, uint32_t bg, uint32_t fg, ui
 }
 
 static void make_textures(void) {
+  if (switch_log) {
+    // Read the same three text patches from each decoded window in probe.js.
+    FILE *refs = fopen(getenv("SCREEN_BENCH_REFS"), "wb");
+    if (!refs) { perror("switch references"); exit(1); }
+    for (int page = 0; page < 2; page++) {
+      free(windows[page]);
+      windows[page] = malloc((size_t)width * height * 4);
+      if (!windows[page]) { perror("window texture"); exit(1); }
+      text_block(windows[page], width, height, page ? 0xfff8ef : 0x192538,
+                 page ? 0x242838 : 0xdddfea, page ? 371 : 859);
+      for (int patch = 0; patch < 3; patch++) {
+        int left = patch * (width - 192) / 3 + 12;
+        for (int y = 112; y < 176; y++) for (int x = left; x < left + 192; x++) {
+          uint32_t c = windows[page][(size_t)y * width + x];
+          int luma = (2991 * ((c >> 16) & 255) + 10064 * ((c >> 8) & 255) + 1016 * (c & 255) + 8192) >> 14;
+          fputc(16 + luma, refs);
+        }
+      }
+    }
+    fclose(refs);
+    return;
+  }
   free(term_tex); free(doc_tex); free(grad_tex);
   term_w = width / 2; term_h = height * 3;
   doc_w = width - width / 2; doc_h = height / 2;
@@ -110,21 +134,26 @@ static void barcode_row(uint32_t *px, int row, uint32_t value) {
   }
 }
 
-static void draw(uint32_t *px) {
-  uint64_t t = now_ms();
+static void draw(uint32_t *px, uint64_t t, int slot) {
   long phase_start = (long)(t / period) * period;
   int moving = (t / period) % 2 == 0;
   uint64_t shown = moving ? t : (uint64_t)phase_start;
   int band = CELL * 4 + 8;
+  if (switch_log) {
+    memcpy(px, windows[slot % 2], (size_t)width * height * 4);
+    shown = t;
+  }
   // Top band.
   for (int y = 0; y < band && y < height; y++) for (int x = 0; x < width; x++) px[y * width + x] = 0xff303030;
   barcode_row(px, 0, (uint32_t)shown);
   barcode_row(px, 1, ~(uint32_t)shown);
   uint32_t pos = (uint32_t)(ptr_x & 0xffff) << 16 | (uint32_t)(ptr_y & 0xffff);
+  if (switch_log) pos = (uint32_t)slot;
   barcode_row(px, 2, pos);
   barcode_row(px, 3, ~pos);
   uint32_t fc = flip ? 0xffffffff : 0xff000000;
   for (int y = 0; y < CELL * 4 && y < height; y++) for (int x = 33 * CELL; x < 37 * CELL && x < width; x++) px[y * width + x] = fc;
+  if (switch_log) return;
   // Left: scrolling terminal, 60 px per second while moving.
   int scroll = (int)((shown / 16) % (uint64_t)(term_h - height));
   for (int y = band; y < height; y++) memcpy(px + y * width, term_tex + (size_t)(y + scroll) * term_w, (size_t)term_w * 4);
@@ -170,6 +199,13 @@ static void redraw(void) {
   uint64_t t = now_ms();
   int moving = (t / period) % 2 == 0;
   uint64_t shown = moving ? t : (uint64_t)(t / period) * period;
+  int slot = 0;
+  if (switch_log) {
+    unsigned phase = t % 12000;
+    slot = phase < 6000 ? (int)(phase / 2000) : phase < 8000 ? 3 + (int)((phase - 6000) / 125) : 19;
+    shown = (t / 12000) * 20 + slot;
+    if (shown == last_shown) return;
+  }
   if (!dirty && shown == last_shown) {
     // Still: wait for input; the main loop polls with a timeout.
     return;
@@ -180,12 +216,12 @@ static void redraw(void) {
   // Damage only what changed, like a real app: the band for input, and the
   // moving parts while the clock moves (the still text never changes).
   int first = last_shown == UINT64_MAX, moved = shown != last_shown;
-  draw(b->px);
+  draw(b->px, t, slot);
   last_shown = shown; dirty = 0;
   b->busy = 1;
   wl_surface_attach(surface, b->b, 0, 0);
   int band = CELL * 4 + 8;
-  if (first) wl_surface_damage_buffer(surface, 0, 0, width, height);
+  if (first || switch_log) wl_surface_damage_buffer(surface, 0, 0, width, height);
   else {
     wl_surface_damage_buffer(surface, 0, 0, width, band);
     if (moved) {
@@ -197,6 +233,7 @@ static void redraw(void) {
   wl_callback_add_listener(cb, &frame_listener, NULL);
   frame_pending = 1;
   wl_surface_commit(surface);
+  if (switch_log) { fprintf(switch_log, "%llu %d\n", (unsigned long long)t, slot); fflush(switch_log); }
 }
 
 static void xdg_ping(void *d, struct xdg_wm_base *w, uint32_t s) { (void)d; xdg_wm_base_pong(w, s); }
@@ -262,6 +299,10 @@ int main(int argc, char **argv) {
   for (int i = 1; i + 1 < argc; i++) {
     if (!strcmp(argv[i], "--period")) period = atol(argv[++i]);
     else if (!strcmp(argv[i], "--size")) sscanf(argv[++i], "%dx%d", &width, &height);
+  }
+  if (getenv("SCREEN_BENCH_SWITCHES")) {
+    switch_log = fopen(getenv("SCREEN_BENCH_SWITCHES"), "w");
+    if (!switch_log) { perror("switch log"); return 1; }
   }
   if (period < 1000) period = 1000;
   if (!width) { width = 1920; height = 1080; }
