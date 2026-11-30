@@ -56,7 +56,14 @@ struct FlowControl {
   uint64_t delivery_rate_bps = 0, last_transport_update_us = 0;
   std::deque<DeliverySample> delivery_samples;
   uint64_t min_bitrate = 1000000, initial_bitrate = 8000000, max_bitrate = 40000000;
-  struct Frame { uint32_t sequence; size_t bytes; uint64_t captured_us; bool sent = false; uint64_t sent_us = 0; };
+  struct Frame {
+    uint32_t sequence;
+    size_t bytes;
+    uint64_t captured_us;
+    bool sent = false;
+    uint64_t sent_us = 0;
+    bool recent_switch = false;
+  };
   std::deque<Frame> frames;
   size_t bytes = 0;
   /** Largest frame this generation; capture pauses while the byte budget left could not hold one, since enqueue rejects a frame that does not fit and the server then closes the stream. */
@@ -188,11 +195,12 @@ struct FlowControl {
     return !frames.empty() && (now - std::min(now, last_progress_us) >= timeout_us ||
                                oldestAge(now) >= timeout_us);
   }
-  bool enqueue(uint32_t seq, size_t size, uint64_t captured, uint64_t now) {
+  bool enqueue(uint32_t seq, size_t size, uint64_t captured, uint64_t now, bool recent_switch = false) {
     if (!seq || seq != last_encoded + 1 || frames.size() >= frameLimit() ||
         !size || size > max_bytes || size > max_bytes - bytes) return false;
     if (frames.empty()) last_progress_us = now;
-    frames.push_back({seq, size, captured}); bytes += size; largest_frame = std::max(largest_frame, size); last_encoded = seq; ++encoded;
+    frames.push_back({seq, size, captured, false, 0, recent_switch});
+    bytes += size; largest_frame = std::max(largest_frame, size); last_encoded = seq; ++encoded;
     return true;
   }
   bool sent(uint32_t seq, uint64_t now) {
@@ -214,7 +222,7 @@ struct FlowControl {
     if (!transport_available) {
       // A single large frame on a drained path gives a lower bound on
       // throughput, even when an idle desktop cannot supply eight samples.
-      if (frames.size() == 1 && rtt > 0 && rtt <= 2 * frameIntervalUs() && frame.bytes >= 16384) {
+      if (frame.recent_switch && frames.size() == 1 && rtt > 0 && rtt <= 2 * frameIntervalUs() && frame.bytes >= 16384) {
         const uint64_t delivered = uint64_t(frame.bytes) * 6400000 / rtt;
         target_bitrate = std::max(target_bitrate, std::min({max_bitrate, 2 * target_bitrate, delivered}));
       }

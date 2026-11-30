@@ -16,6 +16,7 @@ struct EncodedFrame {
   uint16_t height = 0;
   bool keyframe = false;
   std::vector<uint8_t> annex_b;
+  bool recent_switch = false;  // Local hint for bitrate control.
 };
 
 struct CaptureStats {

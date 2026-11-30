@@ -65,7 +65,7 @@ std::optional<FlowControl::TransportSample> streamTransportSample(lws* wsi, size
 Server::Server(Config settings) : config(std::move(settings)), capture([this](EncodedFrame&& frame) {
   std::lock_guard<std::mutex> lock(mutex);
   if (!context || !generation || frame.generation != generation) return false;
-  if (!flow.enqueue(frame.sequence, frame.annex_b.size(), frame.pts_us, nowUs())) {
+  if (!flow.enqueue(frame.sequence, frame.annex_b.size(), frame.pts_us, nowUs(), frame.recent_switch)) {
     failed = true; lws_cancel_service(context); return false;
   }
   pending.push_back(std::move(frame));
