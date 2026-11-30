@@ -47,7 +47,7 @@ const warmup = Number(opt.warmup || 4);
 const inputTimeout = Number(opt['input-timeout'] || (route === 'hub' && host !== 'local' ? 8000 : 4000));
 const bucketS = Number(opt.bucket || (seconds >= 900 ? 60 : 10));
 const root = join(homedir(), '.helm/tmp/screen-climb/bench');
-const runId = `${host}-${Date.now().toString(36)}-${randomBytes(2).toString('hex')}`;
+const runId = `${host.replace(/[^a-zA-Z0-9_-]/g, '_')}-${Date.now().toString(36)}-${randomBytes(2).toString('hex')}`;
 const runDir = join(root, 'runs', runId);
 mkdirSync(runDir, { recursive: true });
 const say = (m) => process.stderr.write(`[bench] ${m}\n`);
@@ -119,14 +119,26 @@ async function startRemote(machine) {
   const rstage = `${rroot}/runs/${runId}`;
   say(`copying to ${machine}`);
   helm(['copy', machine, stage, '--target-folder', `~/${rstage}`], { timeout: 600_000 });
-  cleanups.push(async () => { helm(['exec', machine, '--', 'bash', '-lc', `rm -rf ~/${rstage}`]); });
+  // A restart can lose the launch reply after the remote host has started.
+  // Stop that run before removing the files it uses to stop its own children.
+  const removeStage = `run=~/${rstage}
+is_host() {
+  [[ -r "/proc/$pid/cmdline" ]] && mapfile -d '' -t args < "/proc/$pid/cmdline" && [[ "\${args[1]}" == "$run/code/host.mjs" ]]
+}
+if [[ -r "$run/host.pid" ]] && read -r pid < "$run/host.pid" && [[ "$pid" =~ ^[0-9]+$ ]] && is_host; then
+  kill -TERM "$pid" || exit 1
+  for ((i=0; i<100; i++)); do is_host || break; sleep 0.1; done
+  if is_host; then exit 1; fi
+fi
+rm -rf "$run"`;
+  cleanups.push(async () => { helm(['exec', machine, '--', 'bash', '-lc', removeStage]); });
   const a = [`~/${rstage}/code/host.mjs`, '--dir', `~/${rstage}/host`, '--root', `~/${rroot}`, '--size', size, '--fps', String(fps), '--period', String(period), '--scene', scene, '--ttl', String(seconds + warmup + 900), '--viewer', `~/${rstage}/viewer`];
   if (opt.engine) a.push('--engine', `~/${rstage}/relay-engine`); else a.push('--src', `~/${rstage}/src`);
   if (opt.renderer) a.push('--renderer', opt.renderer);
   if (engineExtra.length) a.push('--', ...engineExtra);
   const q = (s) => s.startsWith('~/') ? `"$HOME/${s.slice(2)}"` : `'${s.replace(/'/g, `'\\''`)}'`;
   if (opt.engine) a.splice(0, 0); // keeps order
-  const cmd = `chmod +x ~/${rstage}/relay-engine 2>/dev/null; mkdir -p ~/${rstage}/host; setsid nohup node ${a.map(q).join(' ')} > ~/${rstage}/host.out 2>&1 < /dev/null & echo started`;
+  const cmd = `chmod +x ~/${rstage}/relay-engine 2>/dev/null; mkdir -p ~/${rstage}/host; setsid nohup node ${a.map(q).join(' ')} > ~/${rstage}/host.out 2>&1 < /dev/null & echo $! > ~/${rstage}/host.pid; echo started`;
   helm(['exec', machine, '--', 'bash', '-lc', cmd]);
   let s = null;
   for (let i = 0; i < 300 && !s; i++) {
