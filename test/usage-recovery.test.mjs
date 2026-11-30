@@ -68,6 +68,7 @@ test('auto-continuation is opt-in, persists provider reset and resumes once when
 
 test('a provider reply limit without a reset time lets the next message run', async t => {
   const f = backend(); t.after(() => f.sessions.stop());
+  f.sessions.machineInputDelivery = { enabled: true };
   const s = await f.sessions.start({ cwd: process.env.HELM_DIR, profileId: 'fake' });
   await f.sessions.input(s.id, 'First request');
   await f.sessions.input(s.id, 'Next request', { delivery: 'queue' });
@@ -101,6 +102,7 @@ test('manual resume sends the refused request before waiting messages, once', as
 
 test('a queued send refused before launch waits for the folder and keeps its place', async t => {
   const f = backend(); t.after(() => f.sessions.stop());
+  f.sessions.machineInputDelivery = { enabled: true };
   const s = await f.sessions.start({ cwd: process.env.HELM_DIR, profileId: 'fake' });
   await f.sessions.input(s.id, 'First request');
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==';

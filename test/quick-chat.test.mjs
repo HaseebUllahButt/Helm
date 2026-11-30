@@ -182,8 +182,10 @@ test('a failed driver setup cannot repeat through its saved start receipt', asyn
   const sessions=new Sessions(new StubRuntime(), {
     makeDriver: (engine,opts)=>Object.assign(new FakeDriver({engine,...opts}), {
       start:async()=>{ attempts++; if(!fixed) throw new Error('Agent setup stopped.'); },
+      kill: async () => { if (!fixed) throw new Error('The agent did not stop.'); },
     }),
   });
+  sessions.machineInputDelivery = { enabled: true };
   const receipts=new StartReceipts(sessions), params={quick:true,profileId:'claudea',startId:'d'.repeat(32)};
   try {
     await assert.rejects(receipts.start(params,'owner'),error=>error.startRetrySafe === false);
@@ -202,6 +204,7 @@ for (const winner of ['retry', 'replacement']) test(`two tabs cannot claim the s
   let release, starts = 0;
   const gate = new Promise(resolve => { release = resolve; });
   const sessions = {
+    machineInputDelivery: { enabled: true },
     get() { throw new Error('No saved chat'); },
     async start() {
       if (++starts === 1) throw Object.assign(new Error('Folder missing'), { code: 'chat_folder_missing', startRetrySafe: true });

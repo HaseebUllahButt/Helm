@@ -12,12 +12,12 @@ const { apply, emptyLog } = await load('../apps/web/src/session/types.ts');
 
 test('reconnect notices stay separate from the result of the reply', () => {
   const state = emptyLog();
-  apply(state, { seq: 1, at: 1, type: 'turn.start', turnId: 'a', text: 'Answer me' });
-  apply(state, { seq: 2, at: 2, type: 'error', kind: 'retrying', message: 'Reconnecting... 1/5' });
-  apply(state, { seq: 3, at: 3, type: 'error', kind: 'retrying', message: 'Reconnecting... 2/5' });
+  apply(state, { seq: 1, at: 1, type: 'turn.start', turnId: 'a', text: 'Answer me' }, true);
+  apply(state, { seq: 2, at: 2, type: 'error', kind: 'retrying', message: 'Reconnecting... 1/5' }, true);
+  apply(state, { seq: 3, at: 3, type: 'error', kind: 'retrying', message: 'Reconnecting... 2/5' }, true);
   assert.equal(state.turns[0].items.length, 1);
   assert.equal(state.turns[0].items[0].status, 'streaming');
-  apply(state, { seq: 4, at: 4, type: 'turn.done', turnId: 'a', status: 'error', error: 'The service did not answer.' });
+  apply(state, { seq: 4, at: 4, type: 'turn.done', turnId: 'a', status: 'error', error: 'The service did not answer.' }, true);
   assert.equal(state.turns[0].items[0].status, 'ok');
   assert.equal(state.turns[0].done.error, 'The service did not answer.');
 });
