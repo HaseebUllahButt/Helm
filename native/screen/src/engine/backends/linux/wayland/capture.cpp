@@ -66,7 +66,10 @@ struct Buffer {
     }
   }
 
-  FrameView view() const { return {data, stride, width, height, PixelFormat::BGRA, 0, 0, copy_wait_ns}; }
+  FrameView view() const {
+    const bool rgba = format == WL_SHM_FORMAT_XBGR8888 || format == WL_SHM_FORMAT_ABGR8888;
+    return {data, stride, width, height, rgba ? PixelFormat::RGBA : PixelFormat::BGRA, 0, 0, copy_wait_ns};
+  }
 };
 
 struct Frame {
@@ -145,7 +148,8 @@ class WaylandCaptureSource final : public CaptureSource {
 
   void copy() {
     auto& pending = *frame;
-    if (!pending.hasShm || (pending.format != WL_SHM_FORMAT_XRGB8888 && pending.format != WL_SHM_FORMAT_ARGB8888)) {
+    if (!pending.hasShm || (pending.format != WL_SHM_FORMAT_XRGB8888 && pending.format != WL_SHM_FORMAT_ARGB8888 &&
+                            pending.format != WL_SHM_FORMAT_XBGR8888 && pending.format != WL_SHM_FORMAT_ABGR8888)) {
       const std::string shm = pending.hasShm ? std::to_string(pending.format) : "none";
       const std::string dmabuf = pending.hasDmabuf ? std::to_string(pending.dmabufFormat) : "none";
       throw std::runtime_error("Unsupported Wayland screencopy formats (wl_shm: " + shm +
@@ -270,7 +274,6 @@ class WaylandCaptureSource final : public CaptureSource {
 
   int fd() const override { return wl_display_get_fd(connection.display); }
   std::pair<int, int> dimensions() const override { return {width, height}; }
-  PixelFormat pixelFormat() const override { return PixelFormat::BGRA; }
   bool cursorSupported() const override { return false; }
   bool drainDamage() override { return dispatch(0); }
 
@@ -286,6 +289,8 @@ class WaylandCaptureSource final : public CaptureSource {
       request(1, true);
       flush();
     }
+    // Arm the next damage copy before encoding. The compositor can then copy during compression.
+    if (frame && !frame->copied) dispatch(1);
     return buffers[current]->view();
   }
 

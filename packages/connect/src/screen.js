@@ -31,7 +31,7 @@ const stateFile = () => join(stateDir(), 'engine.json');
 // The owner closes the window when done; a minute covers a reload or a quick reopen.
 export const IDLE_MS = 60_000;
 // Change it with the engine's options below, so a running engine restarts with them.
-const ENGINE_OPTIONS = 2;
+const ENGINE_OPTIONS = 3;
 
 export const SCREEN_URL = /^http:\/\/127\.0\.0\.1:\d{2,5}\/\?name=[^#\s]*#token=[0-9a-f]{64}$/;
 
@@ -195,7 +195,7 @@ export function engineArgs({ port, tokenFile, backend, viewerDir }) {
     // back over the real path (flow.hpp, "without transport").
     '--behind-tls-proxy',
     // A cap still keeps a slow link from filling with one big burst.
-    '--fps', '60', '--bitrate-min', '500000', '--bitrate-start', '3000000', '--bitrate-max', '16000000',
+    '--fps', '30', '--bitrate-min', '500000', '--bitrate-start', '3000000', '--bitrate-max', '16000000',
     '--backend', backend, '--viewer-dir', viewerDir,
   ];
 }
