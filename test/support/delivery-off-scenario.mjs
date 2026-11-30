@@ -171,15 +171,18 @@ export async function loadScenario(repo, { main }) {
     };
     // Advance the same clock while each real RPC retries. A hung operation
     // fails the seed rather than waiting for a real message lease or timeout.
-    async function drive(operation) {
+    async function drive(operation, action) {
       let done = false, result, error;
       Promise.resolve().then(operation).then(value => { result = value; }, failure => { error = failure; })
         .finally(() => { done = true; });
-      for (let remaining = 60; !done && remaining; remaining--) {
+      // Some steps also wait for real file or process work. A fixed count of
+      // turns through the event loop can expire before that work runs.
+      const deadline = performance.now() + 10_000;
+      while (!done && performance.now() < deadline) {
         await yieldTurn();
         if (!done) clock.tick(250);
       }
-      assert.ok(done, 'The send did not settle.');
+      assert.ok(done, `${main ? 'Main' : 'Branch'} did not settle after ${action}.`);
       if (error) throw error;
       return result;
     }
@@ -374,7 +377,7 @@ export async function loadScenario(repo, { main }) {
               case 'finish': await drain(); break;
               default: assert.fail(`Unknown action: ${action}`);
             }
-          });
+          }, `step ${index + 1} (${action})`);
         } catch (error) {
           if (['TypeError', 'ReferenceError', 'SyntaxError', 'AssertionError'].includes(error.name)) throw error;
           errors.push(error.message);
@@ -382,7 +385,7 @@ export async function loadScenario(repo, { main }) {
         await settle();
         capture();
       }
-      await drive(drain);
+      await drive(drain, 'the final drain');
       assert.ok(writes.length, 'The fake agents did not receive any writes.');
       capture(true);
       return snapshots;
