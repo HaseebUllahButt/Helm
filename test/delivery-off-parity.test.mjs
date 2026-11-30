@@ -238,6 +238,7 @@ for (const text of ['/status', 'Hello Claude']) test(`OFF daemon sends main’s 
   assert.equal(events.some(e => e.type === 'turn.deliver' && e.turnId === ticket.turnId), false);
   if (slash) assert.equal(events.find(e => e.type === 'turn.start' && e.turnId.startsWith('command-')).inputId, ticket.turnId);
   assert.deepEqual(log.turns.map(turn => [turn.text, turn.done?.status, turn.items[0]?.text]), [[text, 'ok', answer]]);
+  assert.equal(delivery.status(messageId, 'old-tab', chat.id).read, undefined);
   if (MachineInputDelivery) assert.equal(delivery.legacy.wasRead(chat.id, messageId, 'old-tab'), true);
 });
 

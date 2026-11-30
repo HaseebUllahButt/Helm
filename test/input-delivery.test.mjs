@@ -81,6 +81,23 @@ test('changing the machine setting keeps an old queue receipt and a numbered sen
   assert.equal(writes, 2);
 });
 
+for (const enabled of [false, true]) test(`a legacy queue receipt saves read proof only with delivery ${enabled ? 'ON' : 'OFF'}`, async t => {
+  const f = setup(t, async (id, _text, { turnId }) => {
+    f.turns.set(turnId, 'open');
+    machine.legacy.markRead(id, turnId);
+    return { ok: true, queued: true };
+  });
+  const machine = new MachineInputDelivery(f.sessions, { dir: f.dir });
+  machine.enabled = enabled;
+  t.after(() => machine.stop());
+  await machine.deliver({ ...request, legacyDelivery: true }, 'phone');
+  assert.equal(machine.legacy.receipt(request.messageId, 'phone').read, enabled ? true : undefined);
+  assert.equal(machine.status(request.messageId, 'phone', request.id).read, enabled ? true : undefined);
+
+  machine.enabled = false;
+  assert.equal(machine.status(request.messageId, 'phone', request.id).read, undefined);
+});
+
 test('concurrent retries and a new daemon share one persisted receipt, even after log eviction', async t => {
   let calls = 0, finish;
   const fixture = setup(t, async () => { calls++; await new Promise(resolve => { finish = resolve; }); return { ok: true }; });

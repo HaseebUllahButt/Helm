@@ -75,8 +75,11 @@ export class LegacyInputDelivery {
     if (pending) return pending.request?.id === id && turnOf(key, pending.attempt) === turnId;
     return !!receipt && !receipt.error && (receipt.id == null || receipt.id === id) && turnOf(key, receipt.attempt) === turnId;
   }
+  get #trackRead() { return this.sessions.machineInputDelivery?.enabled === true; }
+
   /** Save proof for legacy inbox and status calls without emitting a chat event. */
   markRead(id, turnId) {
+    if (!this.#trackRead) return;
     const key = /^local-message-([a-f0-9]{64})(?:-\d+)?$/.exec(turnId)?.[1];
     if (!key) return;
     const paths = this.#paths(key);
@@ -114,8 +117,8 @@ export class LegacyInputDelivery {
     if (!/^[a-f0-9]{32}$/.test(messageId ?? '')) throw failure('Choose a valid message number.', 'invalid_argument');
     const { pending, receipt } = this.#records(this.#paths(this.#key(messageId, caller, id)));
     if (receipt) {
-      const { request: _request, ...status } = receipt;
-      return { state: 'done', ...status };
+      const { request: _request, read, ...status } = receipt;
+      return { state: 'done', ...status, ...(this.#trackRead && read ? { read } : {}) };
     }
     return { state: pending ? 'checking' : 'missing' };
   }
@@ -217,7 +220,7 @@ export class LegacyInputDelivery {
       }
       const outcome = startOutcome();
       if (!error && outcome?.refusal) error = { message: outcome.refusal, code: 'delivery_failed', noWrite: true };
-      const read = !error && this.#read(paths.pending)?.read === true;
+      const read = this.#trackRead && !error && this.#read(paths.pending)?.read === true;
       const saved = { digest: record.digest, id: record.request.id, messageId: record.messageId,
         ...(record.attempt ? { attempt: record.attempt } : {}), ...(error ? { error } : { result }), ...(read ? { read: true } : {}),
         ...(error?.noWrite || !read && outcome?.queued ? { request: record.request, requestDigest: record.requestDigest } : {}) };

@@ -51,9 +51,9 @@ the write. An idle legacy send adds no queue event.
 **Send again** for an old turn keeps its attachments and chat references.
 It opens a confirmation only for a numbered turn or when the setting is on.
 
-The file audit remains open for the extra read flag on a legacy queue
-receipt. Current tests cover an ON sender checking an OFF receiver. They do
-not show a failure on main that requires saving that flag with OFF.
+Helm saves and reports the extra read flag on an old queue receipt only
+while the setting is on. When it is off, an ON sender can still check for
+a read recorded in chat history or the helper inbox.
 
 ## Numbered delivery
 

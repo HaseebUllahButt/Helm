@@ -174,7 +174,12 @@ test('real CLI sends, account fallback and reconnect share numbered receipts acr
   await waitFor(() => prompts().length === 7);
   assert.equal(prompts().filter(row => JSON.stringify(row.prompt).includes(message.data)).length, 1);
   await waitFor(async () => {
-    const status = await read('session.action-status', { kind: 'input', id: helper, actionId: message.messageId });
-    return status.legacyDelivery && status.read === true;
+    const { events } = await read('session.events', { id: helper, tail: 200 });
+    const ticket = events.find(e => e.type === 'turn.start' && e.messageId === message.messageId);
+    const turn = ticket && events.find(e => e.type === 'turn.start' && e.inputId === ticket.turnId);
+    return turn && events.some(e => e.type === 'turn.done' && e.turnId === turn.turnId && e.status === 'ok');
   });
+  const status = await read('session.action-status', { kind: 'input', id: helper, actionId: message.messageId });
+  assert.equal(status.legacyDelivery, true);
+  assert.equal(status.read, undefined);
 });
