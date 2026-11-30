@@ -345,6 +345,7 @@ export async function restoreChatWorktree(record) {
   if (!record.repo) {
     const repo = existsSync(join(dir, '.git')) ? worktreeHome(dir) : null;
     if (repo && real(repo) !== real(dir)) return { ...record, repo: collapse(repo) };
+    if (existsSync(dir)) return null;
     throw Object.assign(new Error('Helm cannot find the project folder for this old worktree. Choose the project folder for a new chat.'), { code: 'chat_folder_missing', deliveryNotSent: true });
   }
   if (existsSync(dir)) return null;

@@ -36,6 +36,16 @@ test('an old worktree finds its project through its .git file', async () => {
   await assert.rejects(restoreChatWorktree({ ...old, path: join(main, '..', 'gone') }), { code: 'chat_folder_missing' });
 });
 
+test('an old worktree can open with a separate Git directory', async () => {
+  const main = repo();
+  const path = join(main, '..', 'linked');
+  git(main, 'init', '--separate-git-dir', join(main, '..', 'git-data'));
+  git(main, 'worktree', 'add', '-b', 'helm/old', path);
+  const old = { path, branch: 'helm/old', base: 'main' };
+  assert.equal(await restoreChatWorktree(old), null);
+  assert.equal(git(path, 'branch', '--show-current'), old.branch);
+});
+
 /** A repo with a workspace package, its dependencies installed, and a .env. */
 function repo({ config = { worktrees: 'per-chat' } } = {}) {
   const dir = join(mkdtempSync(join(process.env.HELM_DIR, 'work-')), 'proj');
