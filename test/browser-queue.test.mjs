@@ -204,3 +204,21 @@ test('a short text check spends its own time once on finding frames, however man
   assert.equal(found, null);
   assert.ok(took < 300, `five busy parents took ${took} ms for a 100 ms check`);
 });
+
+test('a step waits while the owner holds the tab, runs once they give it back, and says why when the call runs out of time', async () => {
+  const manager = new BrowserManager({ directory: root, session: id => ({ id }), canWindow: false, actionTimeoutMs: 1000 });
+  manager.recover = async () => {}; manager.persistTabs = async () => {};
+  manager.tabs.set('held', { id: 'held', sessionId: 'chat', engine: 'chromium', window: true, downloads: [] });
+  const ran = [];
+  manager.perform = async (tab, action) => { ran.push(action.kind); return {}; };
+  await manager.hold('chat', 'held', true);
+  const step = manager.run('chat', 'held', { kind: 'click', x: 1, y: 1 });
+  await new Promise(resolve => setTimeout(resolve, 300));
+  assert.deepEqual(ran, [], 'nothing reaches a held tab');
+  assert.equal((await manager.hold('chat', 'held', false)).tab.held, undefined);
+  await step;
+  assert.deepEqual(ran, ['click'], 'the step runs once the owner gives the tab back');
+  await manager.hold('chat', 'held', true, { by: 'handoff', note: 'Sign in' });
+  await assert.rejects(manager.run('chat', 'held', { kind: 'click', x: 1, y: 1 }), /owner holds this tab \(Sign in\), so this step did not run/);
+  assert.deepEqual(ran, ['click'], 'a step whose time ran out never lands later');
+});

@@ -216,6 +216,10 @@ export const captchaVendor = address => {
 /** What a read saw: the first CAPTCHA, and if one of its answer fields has a value. */
 const captchaState = (seen, answers) => seen.length ? { vendor: seen[0].vendor, solved: seen.some(s => answers[s.vendor] === true) } : null;
 const captchaLine = (captcha, tabId) => `A CAPTCHA (${CAPTCHA_NAMES[captcha.vendor]}) shows on this page. Do not solve it yourself. Run helm browser captcha ${tabId}: the owner solves it, then you continue.`;
+// Each chat's tabs in the owner's browser: a tab group named after the chat, in a colour of its own.
+const GROUP_COLORS = ['blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange'];
+const heldLine = hold => `The owner holds this tab${hold.note ? ` (${hold.note})` : ''}, so this step did not run. Wait and try again, add "timeout" (ms) to wait longer, or ask the owner to give the tab back.`;
+const cleanHold = hold => ({ by: hold?.by === 'handoff' ? 'handoff' : 'owner', ...(typeof hold?.note === 'string' && hold.note.trim() ? { note: hold.note.replace(/\s+/g, ' ').trim().slice(0, 200) } : {}) });
 const NO_SCREEN = 'This machine has no screen, so the owner cannot see this page or solve the CAPTCHA. Tell the owner the site asks for a CAPTCHA, or try another way.';
 // Steps that only read the page. Any other step can change it.
 const READS = ['look', 'console', 'network', 'screenshot', 'point', 'check', 'wait'];
@@ -279,6 +283,8 @@ export class BrowserManager {
     const changed = syncExtension(this.extensionDirectory());
     // An add-on with another version loads this Helm's copy as it connects.
     this.relay ||= new ExtensionRelay({ linkFile: linkFile(this.extensionDirectory()), extensionId: EXTENSION_ID, version: EXTENSION_VERSION });
+    // The owner clicked the add-on button on an agent tab: hold it, or give it back.
+    this.relay.onHold = (targetId, held) => void this.heldInBrowser(targetId, held).catch(() => {});
     this.relayAt = Date.now();
     return this.relayStart = this.relay.start().then(relay => {
       // A changed add-on came with this Helm: the browser loads it again.
@@ -646,7 +652,7 @@ export class BrowserManager {
    * answered within `wait` gets a plain tab that loads it, so the tab is
    * listed while the site is slow.
    */
-  async newPage(context, url, { wait = 2000, profile } = {}) {
+  async newPage(context, url, { wait = 2000, profile, group } = {}) {
     const spare = context.helmSpare; context.helmSpare = null;
     // In the owner's browser every tab opens in the chat's profile.
     const own = !!context.helmOwnBrowser && !!profile;
@@ -660,7 +666,7 @@ export class BrowserManager {
       catch (error) { await page.close().catch(() => {}); throw error; }
     }
     // The owner's browser hands the tab over blank, before its site answers.
-    let page; try { page = await this.windowTab(context, url, own ? Math.max(wait, 10000) : wait, own ? profile : undefined); } catch (error) { if (spare && !spare.isClosed()) context.helmSpare = spare; throw error; }
+    let page; try { page = await this.windowTab(context, url, own ? Math.max(wait, 10000) : wait, own ? profile : undefined, own ? group : undefined); } catch (error) { if (spare && !spare.isClosed()) context.helmSpare = spare; throw error; }
     if (!page) { if (own) throw new Error('Your browser did not open the tab in time. Try again.'); if (spare && !spare.isClosed()) return spare; return context.newPage(); }
     if (spare && !spare.isClosed()) await spare.close().catch(() => {});
     if (url !== 'about:blank') page.helmGoing = url; return page;
@@ -670,7 +676,7 @@ export class BrowserManager {
    * takes the owner's focus; Playwright hands the page over once the site
    * first answers. Null when Chromium cannot be asked or the site is slow.
    */
-  async windowTab(context, url, wait, profile) {
+  async windowTab(context, url, wait, profile, group) {
     const browser = context.browser?.(), first = context.pages().find(page => !page.isClosed());
     const cdp = browser ? await browser.newBrowserCDPSession() : first ? await context.newCDPSession(first) : null;
     if (!cdp) return null;
@@ -682,7 +688,7 @@ export class BrowserManager {
     context.on('page', check);
     let timer;
     try {
-      ({ targetId: want } = await cdp.send('Target.createTarget', { url, background: true, ...(profile ? { helmProfile: profile } : {}) }));
+      ({ targetId: want } = await cdp.send('Target.createTarget', { url, background: true, ...(profile ? { helmProfile: profile } : {}), ...(group ? { helmGroup: group } : {}) }));
       if (seen.has(want)) return seen.get(want);
       const page = await Promise.race([arrived, new Promise(resolve => { timer = setTimeout(resolve, wait); timer.unref?.(); })]);
       if (page) return page;
@@ -710,8 +716,16 @@ export class BrowserManager {
     tab.ownerAt = tab.actedAt = tab.lastUsed = this.now();
     if (tab.pointer?.by === 'guide') { tab.pointer = null; void page.evaluate(clearPointer).catch(() => {}); }
   }
-  /** Agent steps wait while the owner is using the window, up to 20 seconds. */
-  async ownerQuiet(tab) {
+  /**
+   * Agent steps wait while the owner holds the tab, until they give it back
+   * or the call runs out of time; then the step fails and says why. They also
+   * wait while the owner is using the window, up to 20 seconds.
+   */
+  async ownerQuiet(tab, op) {
+    for (let hold; (hold = await this.holdOf(tab)) && this.tabs.get(tab.id) === tab;) {
+      if (op && Date.now() >= op.deadline - 250) throw Object.assign(new Error(heldLine(hold)), { held: true });
+      await pause(100);
+    }
     const limit = Date.now() + 20000;
     while (this.now() - (tab.ownerAt || -Infinity) < this.ownerQuietMs && Date.now() < limit) await new Promise(done => setTimeout(done, 100));
   }
@@ -833,7 +847,7 @@ export class BrowserManager {
     });
     return tab;
   }
-  metadata(tab) { const live = tab.page?.url(); return { id: tab.id, engine: tab.engine, url: tab.problem?.url || tab.pending || (live && live !== 'about:blank' ? live : tab.url || live || 'about:blank'), title: tab.title, viewport: tab.page?.viewportSize() || tab.windowSize || { width: 1280, height: 800 }, window: !!tab.window, dialog: tab.dialog ? { type: tab.dialog.type(), message: tab.dialog.message().slice(0, 2000) } : null, downloads: tab.downloads.map(({ path, ...d }) => d), problem: tab.problem || null }; }
+  metadata(tab) { const live = tab.page?.url(); return { id: tab.id, engine: tab.engine, url: tab.problem?.url || tab.pending || (live && live !== 'about:blank' ? live : tab.url || live || 'about:blank'), title: tab.title, viewport: tab.page?.viewportSize() || tab.windowSize || { width: 1280, height: 800 }, window: !!tab.window, dialog: tab.dialog ? { type: tab.dialog.type(), message: tab.dialog.message().slice(0, 2000) } : null, downloads: tab.downloads.map(({ path, ...d }) => d), problem: tab.problem || null, ...(tab.hold ? { held: tab.hold } : {}) }; }
   discardDownloads(tab) { for (const record of tab.downloads) { record.discarded = true; if (record.path) void rm(record.path, { force: true }).catch(() => {}); } }
   async finishDownload(tab, record) {
     if (record.discarded || this.tabs.get(tab.id) !== tab) { await rm(record.path, { force: true }); return; }
@@ -866,10 +880,13 @@ export class BrowserManager {
       // The tabs open together, each at its address. One whose site is slow
       // to answer opens empty and loads behind, as before.
       const own = restore.some(({ context, kept }) => !kept && context.helmOwnBrowser) ? await this.ownProfile(sessionId).catch(() => null) : null;
-      const pages = await Promise.all(restore.map(({ context, kept, address }) => kept?.page || this.newPage(context, address, { profile: own?.mark }).catch(() => context.newPage())));
+      const group = this.tabGroup(sessionId);
+      const pages = await Promise.all(restore.map(({ context, kept, address }) => kept?.page || this.newPage(context, address, { profile: own?.mark, group }).catch(() => context.newPage())));
       for (const [index, { row, kept, address }] of restore.entries()) {
         const page = pages[index], tab = kept || this.register(sessionId, page);
         this.tabs.delete(tab.id); tab.id = row.id; tab.title = row.title || tab.title || ''; this.tabs.set(tab.id, tab);
+        // The owner held this tab before Helm restarted: it stays held.
+        if (row.held && tab.window) { tab.hold = cleanHold(row.held); void this.showHold(tab).catch(() => {}); }
         if (!tab.window && row.viewport && Number.isInteger(row.viewport.width) && row.viewport.width >= 240 && row.viewport.width <= 1920 && Number.isInteger(row.viewport.height) && row.viewport.height >= 200 && row.viewport.height <= 1200) await page.setViewportSize(row.viewport);
         for (const download of (Array.isArray(row.downloads) ? row.downloads : []).slice(-20)) {
           if (!/^[a-f0-9]{16}$/.test(download.id || '') || typeof download.name !== 'string') continue;
@@ -916,7 +933,7 @@ export class BrowserManager {
     let context = await this.context(sessionId), place = null;
     if (context.helmOwnBrowser) place = await this.ownProfile(sessionId, profile);
     else if (profile) { await this.importLogins(sessionId, profile); context = await this.context(sessionId); }
-    const page = await this.newPage(context, url, { profile: place?.mark });
+    const page = await this.newPage(context, url, { profile: place?.mark, group: this.tabGroup(sessionId) });
     const tab = this.register(sessionId, page);
     try { if (url !== 'about:blank') await (page.helmGoing ? this.arrive(page, url) : page.goto(url, { waitUntil: 'domcontentloaded' })); else await this.blank(page); await this.settle(tab, { navigation: true }); tab.title = await page.title(); await this.persistTabs(sessionId); return { tab: this.metadata(tab), ...(place ? { profile: place.name } : {}), ...(this.mainNote() ? { mainBrowserNote: this.mainNote() } : {}), ...(context.helmFallback ? { note: `This tab opened in Helm's window, not in the owner's browser. ${this.ownBrowserSteps().join(' ')}` } : {}), ...(await this.look(tab)) }; }
     catch (error) { tab.explicitClose = true; await page.close(); throw /net::ERR_|Timeout \d+ms/.test(error.message) ? new Error(plainNavError(error, url)) : error; }
@@ -958,7 +975,7 @@ export class BrowserManager {
       // In a window the owner may be using the page themselves: the agent
       // lets them finish rather than typing over them.
       const shared = tab.window;
-      if (shared && !readOnlyAction(action)) await this.ownerQuiet(tab);
+      if (shared && !readOnlyAction(action)) await this.ownerQuiet(tab, op);
       if (op.expired || Date.now() >= op.deadline) throw expired();
       let result;
       if (shared) tab.agentActing = true;
@@ -1039,6 +1056,76 @@ export class BrowserManager {
   /** The page after a check, with its own time: a page that cannot answer does not hold the check's reply. */
   async snapshot(tab, budget = 6000) {
     return await frameAnswer(this.look(tab, budget), STEP_MS) || { text: `${tab.title}\n${tab.page.url()}\nThe page did not answer in ${STEP_MS} ms, so it is not shown.`, elements: [] };
+  }
+  /** The tab group of a chat in the owner's browser: its name and a colour of its own. */
+  tabGroup(sessionId) {
+    let session = null; try { session = this.session(sessionId); } catch { /* gone */ }
+    const name = String(session?.title || session?.name || '').replace(/\s+/g, ' ').trim() || 'Helm';
+    const key = String(session?.chat || sessionId);
+    let hash = 0; for (const c of key) hash = (hash * 31 + c.charCodeAt(0)) >>> 0;
+    return { title: name.length > 24 ? `${name.slice(0, 23)}…` : name, color: GROUP_COLORS[hash % GROUP_COLORS.length] };
+  }
+  /** The target id of a tab in the owner's browser, which the add-on knows it by. */
+  async targetIdOf(tab) {
+    if (tab.targetId) return tab.targetId;
+    const session = await tab.page.context().newCDPSession(tab.page);
+    try { return tab.targetId = (await session.send('Target.getTargetInfo')).targetInfo.targetId; } finally { await session.detach().catch(() => {}); }
+  }
+  ownTab(tab) { return !!tab.page?.context?.().helmOwnBrowser && !!this.relay; }
+  /** Does the owner hold this tab? From Helm, or from the add-on button in the owner's browser. */
+  async holdOf(tab) {
+    if (tab.hold) return tab.hold;
+    if (!this.ownTab(tab)) return null;
+    const targetId = await this.targetIdOf(tab).catch(() => null);
+    return targetId && [...this.relay.tabs.values()].some(t => t.targetId === targetId && t.held) ? { by: 'owner' } : null;
+  }
+  /** The add-on button shows the hold: YOU while the owner holds the tab, ON when the agent has it. */
+  async showHold(tab) { if (this.ownTab(tab)) await this.relay.holdTab(await this.targetIdOf(tab), !!tab.hold); }
+  /** The owner clicked the add-on button on an agent tab. */
+  async heldInBrowser(targetId, held) {
+    for (const tab of this.tabs.values()) {
+      if (!this.ownTab(tab) || await this.targetIdOf(tab).catch(() => null) !== targetId) continue;
+      tab.hold = held ? tab.hold || { by: 'owner' } : null;
+      await this.persistTabs(tab.sessionId);
+      return;
+    }
+  }
+  /**
+   * The owner holds a tab, or gives it back. While it is held, the agent's
+   * steps that change the page wait.
+   */
+  async hold(sessionId, tabId, held, { by = 'owner', note } = {}) {
+    await this.recover(sessionId); const tab = this.get(sessionId, tabId);
+    if (held && !tab.window) throw new Error('This tab has no window, so nobody can hold it.');
+    tab.hold = held ? cleanHold({ by, note }) : null;
+    await this.showHold(tab).catch(() => {});
+    await this.persistTabs(sessionId);
+    return { tab: this.metadata(tab) };
+  }
+  /** Bring a chat's tab to the front for the owner. Agents use point or handoff for this. */
+  async show(sessionId, tabId) {
+    await this.recover(sessionId); const tab = this.get(sessionId, tabId);
+    if (!tab.window) throw new Error('This tab has no window to show. This machine has no screen.');
+    if (this.ownTab(tab)) await this.relay.showTab(await this.targetIdOf(tab));
+    else await tab.page.bringToFront();
+    return { tab: this.metadata(tab) };
+  }
+  /**
+   * The agent gives the tab to the owner for a step only they may do: a
+   * login, a code, a payment. The tab comes to the front and is held, so no
+   * agent step changes it, until the agent takes it back with `release`.
+   */
+  async handoff(sessionId, tabId, { note, release = false } = {}) {
+    await this.recover(sessionId); const tab = this.get(sessionId, tabId);
+    if (release) {
+      if (tab.hold?.by === 'handoff') await this.hold(sessionId, tabId, false);
+      await this.settle(tab).catch(() => {});
+      return { tab: this.metadata(tab), ...(await this.snapshot(tab)) };
+    }
+    if (!tab.window) return { handedOff: false, note: 'This machine has no screen, so the owner cannot use this tab. Tell the owner what you need, or try another way.', tab: this.metadata(tab) };
+    await this.hold(sessionId, tabId, true, { by: 'handoff', note });
+    await this.show(sessionId, tabId).catch(() => {});
+    return { handedOff: true, tab: this.metadata(tab) };
   }
   /** The CAPTCHA a tab shows now, read cheaply. `unsure` when part of the page did not answer. */
   async captchaNow(tab) {
@@ -1543,5 +1630,5 @@ export function browserReady({ env = process.env, platform = process.platform, f
 export function browserNote(directory = join(HELM_DIR, 'browser'), { screen = canOpenWindow() } = {}) {
   // Extended mode: the owner's own browser already has their logins. It needs a screen.
   const logins = !screen ? 'This machine has no screen, and sites show its hidden browser more CAPTCHAs. For a site that needs the owner\'s login, add --machine <the owner\'s computer> to each helm browser command: it uses their signed-in browser there.' : readMode(directory) === 'extended' ? 'Your tabs open in the owner\'s own browser, signed in: never ask for logins. For a profile the owner names, add --profile "<name>" to helm browser open. If a tab opens in Helm\'s window, follow the reply\'s note.' : 'When a site needs a login, pick the fitting profile from helm browser profiles and run helm browser logins "<profile>".';
-  return `[Helm browser: Use helm browser on this machine (helm browser --help). localhost reaches your dev servers. With a screen, all chats share one window: close your tabs when done. Use a service's command tool or API key before its website: no login, no CAPTCHA. Use helm browser script for loops and ifs. For an owner step, point with helm browser point; do not click. For a CAPTCHA, run helm browser captcha <tab>; never solve it. Never ask for passwords. ${logins} Never restart the owner's browser or give it a debugging port. Respect the request on signed-in sites.]`;
+  return `[Helm browser: Use helm browser on this machine (helm browser --help). localhost reaches your dev servers. With a screen, all chats share one window: close your tabs when done. Use a service's command tool or API key before its website: no login, no CAPTCHA. Use helm browser script for loops and ifs. For an owner step, point with helm browser point; do not click. For a CAPTCHA, run helm browser captcha <tab>; never solve it. For a login, a code, a payment or a send, run helm browser handoff <tab> --note "<what the owner does>". Never ask for passwords. Put long act JSON or scripts in a file and pass the file; braces in a command can stop for approval. ${logins} Never restart the owner's browser or give it a debugging port. Respect the request on signed-in sites.]`;
 }

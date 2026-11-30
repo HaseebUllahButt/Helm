@@ -548,6 +548,10 @@ const DETAILS = {
   Helm has no browser panel.
   The window does not take keyboard control.
   Your actions wait while the owner uses the window.
+  They also wait while the owner holds the tab (the add-on button
+  shows YOU, or the chat's tab list). Then they fail and say so.
+  Put a long act JSON or script in a file, and pass the file:
+  braces in a command can stop for approval.
     look <tab>        Read page text and numbered elements without a screenshot.
                       It reads every frame. A number always means one element.
                       It lists up to 300 controls and says when it cuts the list:
@@ -573,7 +577,7 @@ const DETAILS = {
                       Use - to read it from input. browser has look, click,
                       type, goto, key, select, scroll, point, evaluate, act,
                       check (gives true or false), captcha (waits for the
-                      owner), open, tab and tabs.
+                      owner), handoff(note), open, tab and tabs.
                       A step does not read the page: add {look: true}.
                       --timeout <ms> stops the whole script. Example:
                       while (!(await browser.check('Under $50'))) await browser.click('Next')
@@ -582,10 +586,18 @@ const DETAILS = {
                       at it, tells the owner, and waits until they solve it
                       (10 minutes; --timeout <ms> changes it). It works in
                       read-only chats. With no screen it stops at once.
+    handoff <tab> --note <what the owner does>
+                      give the tab to the owner for a step only they may
+                      do: a login, a two-step code, a payment or a send.
+                      The tab comes to the front and agent steps wait. A
+                      card in the chat asks the owner to choose Done. It
+                      waits 30 minutes (--timeout <min> changes it), then
+                      gives the tab back and reads the page.
     screenshot        only when visuals matter; close <tab> releases it
+    close all         close every tab of this chat
     open <url> --profile <name>
                       open the tab in this profile of the owner's browser,
-                      in its folded Helm tab group. Later tabs of the chat
+                      in the chat's folded tab group. Later tabs of the chat
                       use it too. A profile with no open window loads in
                       the running browser, with no restart. In Helm's
                       window, it copies that profile's logins first.
