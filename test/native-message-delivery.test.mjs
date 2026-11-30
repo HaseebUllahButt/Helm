@@ -10,7 +10,7 @@ function fixture(t) {
   const dir=mkdtempSync(join(tmpdir(),'helm-native-message-')); t.after(()=>rmSync(dir,{recursive:true,force:true}));
   let calls=0, release, entered; const started=new Promise(resolve=>{entered=resolve;});
   const pending=new Promise(resolve=>{release=resolve;});
-  const sessions={messageNative:async(_id,_agent,_text,_number,beforeWrite)=>{beforeWrite(); calls++; entered(); await pending; return {ok:true};}};
+  const sessions={machineInputDelivery:{enabled:true},messageNative:async(_id,_agent,_text,_number,beforeWrite)=>{beforeWrite(); calls++; entered(); await pending; return {ok:true};}};
   return {dir,sessions,started,release,calls:()=>calls,make:()=>new NativeMessageDelivery(sessions,{dir})};
 }
 

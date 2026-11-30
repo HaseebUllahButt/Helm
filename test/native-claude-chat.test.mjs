@@ -12,7 +12,7 @@ process.env.HELM_NO_SERVICE = '1';
 mkdirSync(process.env.HELM_DIR);
 const { Sessions } = await import('../packages/connect/src/sessions.js');
 const { sendHook } = await import('../packages/connect/src/claude-hooks.js');
-const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
+const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
 
 class Host extends EventEmitter {
   writes = [];
@@ -44,7 +44,7 @@ test('two app messages keep their paste and submit paired', async () => {
 
 test('terminal Claude confirms only the numbered prompt, from its hook or saved transcript', async t => {
   const host = new Host(), sessions = create(host);
-  const inbox = new InputDelivery(sessions, { dir: join(root, 'native-receipts') });
+  const inbox = new NumberedInputDelivery(sessions, { dir: join(root, 'native-receipts') });
   t.after(async () => { inbox.stop(); await sessions.stop(); });
   await sessions.hooks;
   const id = 'native-test';

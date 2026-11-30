@@ -379,7 +379,7 @@ export class EventLog {
         // Parse those records once, then share them across retention's passes.
         const context = [...view.contextBefore(from)].map(e => isTurn(e) ? e : anchor(e)).reverse();
         const older = function* () { yield* context; };
-        Object.assign(log, retain(tail, older, event => indexed.get(event.seq) ?? event, this.legacyDelivery?.(id)));
+        Object.assign(log, retain(tail, older, event => indexed.get(event.seq) ?? event, this.legacyDelivery?.(id) !== false));
         log.context = log.events.length - tail.length;
         if (log.events.length) log.seq = log.events[log.events.length - 1].seq;
       });
@@ -531,7 +531,7 @@ export class EventLog {
       const old = log.events, from = old.length - KEEP;
       Object.assign(log, retain(old.slice(from), function* () {
         for (let i = from - 1; i >= 0; i--) yield old[i];
-      }, undefined, this.legacyDelivery?.(id)));
+      }, undefined, this.legacyDelivery?.(id) !== false));
       log.context = log.events.length - KEEP;
     } else if (!log.context) log.first = log.events[0]?.seq ?? 0;
     log.diskFirst ||= full.seq;
@@ -652,7 +652,7 @@ export class EventLog {
       const included = new Set(events.map((e) => e.seq));
       const itemIds = new Set(events.filter((e) => e.type.startsWith('item.')).map((e) => e.id));
       const owners = new Set(events.map((e) => e.turnId).filter(Boolean));
-      if (!before && !since) for (const turnId of pendingTickets(list, this.legacyDelivery?.(id))) owners.add(turnId);
+      if (!before && !since) for (const turnId of pendingTickets(list, this.legacyDelivery?.(id) !== false)) owners.add(turnId);
       const context = [];
       let contextRoom = Math.max(0, maxBytes - events.reduce((n, e) => n + sizeOf(e), 0));
       const prefix = list.contextBefore ? [...list.contextBefore(front)] : list.slice(0, front);
@@ -759,7 +759,7 @@ export class EventLog {
     const hit = kept.get(fn);
     if (hit?.stamp === stamp) return hit.value;
     let events = log?.events ?? [];
-    if (!log && fn === activeTurnFromEvents && n === 0) {
+    if (!log && (fn === activeTurnFromEvents || fn === legacyActiveTurnFromEvents) && n === 0) {
       // Live-turn state needs only turn records. Share the restart scan so
       // polling a cold thread never parses its tool output and text deltas.
       // derive() keeps the answer; a scan that was not already cached need
@@ -1008,7 +1008,7 @@ export class EventLog {
    * writing to out of the parsed cache, so a laptop with hundreds of threads
    * sat at full CPU re-reading them.
    */
-  activeTurn(id) { return this.derive(id, this.legacyDelivery?.(id) ? legacyActiveTurnFromEvents : activeTurnFromEvents, 0); }
+  activeTurn(id) { return this.derive(id, this.legacyDelivery?.(id) !== false ? legacyActiveTurnFromEvents : activeTurnFromEvents, 0); }
 
   /**
    * Start a log over from empty without reusing its numbers: a client holding

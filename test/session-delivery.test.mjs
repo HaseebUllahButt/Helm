@@ -12,7 +12,7 @@ writeFileSync(join(root, 'profiles.json'), JSON.stringify({ version: 1,
   profiles: [{ id: 'fake', engine: 'claude', cmd: 'claude', env: {}, source: 'alias' }] }));
 const { Sessions } = await import('../packages/connect/src/sessions.js');
 const { EventLog } = await import('../packages/connect/src/events.js');
-const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
+const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
 class Runtime extends EventEmitter {
   async listLive() { return new Map(); }
   async read() { return { text: '' }; }
@@ -37,7 +37,7 @@ for (const survived of [false, true]) test(`restart releases the queue when the 
   })));
   t.after(() => old.stop());
   const chat = await old.start({ cwd: root, profileId: 'fake' });
-  const inbox = new InputDelivery(old, { dir });
+  const inbox = new NumberedInputDelivery(old, { dir });
   const request = { id: chat.id, messageId: '1'.repeat(32), data: 'Written before restart' };
   const queued = { ...request, messageId: '2'.repeat(32), data: 'Still waiting', delivery: 'queue' };
   assert.equal((await inbox.deliver(request)).delivery.state, 'sent');
@@ -59,7 +59,7 @@ for (const survived of [false, true]) test(`restart releases the queue when the 
   }));
   if (survived) restarted.procs.hasProc = id => id === chat.id;
   t.after(() => restarted.stop());
-  const recovered = new InputDelivery(restarted, { dir });
+  const recovered = new NumberedInputDelivery(restarted, { dir });
   const accepted = new Promise(resolve => restarted.on('input-delivery', ({ delivery }) => {
     if (delivery.messageId === queued.messageId && delivery.accepted) resolve();
   }));
@@ -80,7 +80,7 @@ test('durable sends keep their identities in queued history and across a restart
   const options = () => ({ events: new EventLog(folder), makeDriver: (_engine, opts) => new Driver(opts) });
   const original = new Sessions(new Runtime(), options()); t.after(() => original.stop());
   const session = await original.start({ cwd: root, profileId: 'fake' });
-  const inbox = new InputDelivery(original, { dir: join(root, 'inbox') });
+  const inbox = new NumberedInputDelivery(original, { dir: join(root, 'inbox') });
   const first = { id: session.id, data: 'same words', messageId: 'a'.repeat(32) };
   const second = { ...first, messageId: 'b'.repeat(32), delivery: 'queue' };
   await inbox.deliver(first, 'device-one'); await inbox.deliver(second, 'device-two');
@@ -92,7 +92,7 @@ test('durable sends keep their identities in queued history and across a restart
   const restarted = new Sessions(new Runtime(), options()); t.after(() => restarted.stop()); await restarted.resume();
   const restored = restarted.history(session.id).events.filter(e => e.type === 'turn.start' && e.messageId);
   assert.deepEqual(restored.map(e => e.messageId), [first.messageId, second.messageId]);
-  const replay = new InputDelivery(restarted, { dir: join(root, 'inbox') }); await replay.deliver(second, 'device-two');
+  const replay = new NumberedInputDelivery(restarted, { dir: join(root, 'inbox') }); await replay.deliver(second, 'device-two');
   assert.equal(restarted.history(session.id).events.filter(e => e.type === 'turn.start' && e.turnId === queuedId).length, 1);
 });
 
@@ -113,8 +113,9 @@ test('the receipt rule holds through a restart before send, tentative echo, and 
     },
   }) });
   const before = new Sessions(new Runtime(), options(true)); t.after(() => before.stop());
+  before.events.legacyDelivery = id => !before.inputDelivery?.hasPending(id);
   const chat = await before.start({ cwd: root, profileId: 'fake' });
-  const inbox = new InputDelivery(before, { dir });
+  const inbox = new NumberedInputDelivery(before, { dir });
   const request = { id: chat.id, messageId: 'c'.repeat(32), data: 'Send after restart' };
   const interrupted = inbox.deliver(request);
   void interrupted.catch(() => {});
@@ -130,7 +131,7 @@ test('the receipt rule holds through a restart before send, tentative echo, and 
   await assert.rejects(interrupted, { code: 'delivery_pending' });
   await before.stop();
   const after = new Sessions(new Runtime(), options(false)); t.after(() => after.stop());
-  const resumed = new InputDelivery(after, { dir });
+  const resumed = new NumberedInputDelivery(after, { dir });
   await after.resume();
   assert.equal(resumed.status(request.messageId).state, 'checking');
   await sent;

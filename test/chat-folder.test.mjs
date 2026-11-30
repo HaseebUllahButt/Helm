@@ -27,7 +27,7 @@ writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({
 
 const { Sessions } = await import('../packages/connect/src/sessions.js');
 const { EventLog } = await import('../packages/connect/src/events.js');
-const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
+const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
 const { MachineInputDelivery } = await import('../packages/connect/src/machine-input-delivery.js');
 const { claudeKey, recordedFolder, findMovedFolder } = await import('../packages/connect/src/chat-folder.js');
 
@@ -199,7 +199,7 @@ test('folder deleted: the chat continues in a private empty folder and keeps its
   assert.ok(lost && lost.path.endsWith('deleted-project'), 'the app can show the missing folder');
   const said = messages(h.events, s.id);
   assert.equal(said.length, 1);
-  assert.match(said[0].message, /The agent now works in an empty folder/);
+  assert.match(said[0].message, /This chat works in an empty folder for now/);
   assert.notEqual(said[0].tone, 'note');
   const chosen = join(work(), 'chosen-project');
   mkdirSync(chosen);
@@ -245,7 +245,7 @@ test('picking a shared folder releases every waiting numbered message once', asy
   const otherOriginal = h.of(other.id);
   original.emit('event', { type: 'status', status: 'working' });
   otherOriginal.emit('event', { type: 'status', status: 'working' });
-  const delivery = new InputDelivery(sessions, { dir: join(root, 'folder-delivery') });
+  const delivery = new NumberedInputDelivery(sessions, { dir: join(root, 'folder-delivery') });
   t.after(() => delivery.stop());
   const messageId = '8'.repeat(32);
   const otherId = '9'.repeat(32);

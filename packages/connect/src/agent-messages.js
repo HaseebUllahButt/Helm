@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { isLegacyInputReceipt, numberedDeliveryEnabled } from '@helm/protocol/reliable-input';
 import { HELM_DIR } from './paths.js';
+import { NumberedInputDelivery } from './input-delivery.js';
 
 const validId = value => typeof value === 'string' && /^[a-f0-9]{32}$/.test(value);
 const fail = (message, code = 'invalid_argument') => Object.assign(new Error(message), { code });
@@ -19,7 +20,7 @@ export class AgentMessages {
     Object.assign(this, { sessions, delivery, machineDelivery, self, rpc, emit, dir });
   }
   #legacy(record) {
-    if (!record) return this.machineDelivery?.enabled === false;
+    if (!record) return this.machineDelivery ? this.machineDelivery.enabled !== true : !(this.delivery instanceof NumberedInputDelivery);
     // Main's saved messages had neither field. Their queue entry remains
     // on the legacy route after the setting changes.
     return record.legacyDelivery ?? (record.accepted === undefined);
@@ -371,7 +372,7 @@ export class AgentMessages {
       ...(fullHistory ? { history: 'full' } : {}) };
     const sender = `agent:${record.from.env}:${record.from.id}`;
     if (legacy) {
-      const result = await this.machineDelivery.legacy.deliver(params, sender);
+      const result = await (this.machineDelivery?.legacy ?? this.delivery).deliver(params, sender);
       this.#save({ ...record, status: 'delivered', error: undefined });
       return { ok: true, legacyDelivery: true, ...(result?.compacted > 0 ? { compacted: result.compacted } : {}) };
     }

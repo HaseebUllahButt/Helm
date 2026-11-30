@@ -42,7 +42,7 @@ export class SessionResume {
     this.#core = core;
   }
 
-  #legacyMode() { return this.#sessions.machineInputDelivery?.enabled === false; }
+  #legacyMode() { return this.#sessions.machineInputDelivery?.enabled !== true; }
 
   // OFF chats still finish numbered messages saved before a setting change.
   // Use main's queue rules when there are no such tickets in the log.

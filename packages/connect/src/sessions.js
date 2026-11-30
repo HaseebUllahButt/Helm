@@ -959,7 +959,7 @@ export class Sessions extends EventEmitter {
     if (quick && cwd) throw new Error('a sketch has no folder: send quick or cwd, not both');
     if (!quick && !cwd) throw new Error('which folder? send cwd, or quick for a chat with no folder');
     this.#rewinder.assertRewindUnlocked(null, cwd ? expand(cwd) : null);
-    if (!quick && !clone && this.machineInputDelivery?.enabled !== false) checkChatFolder(cwd);
+    if (!quick && !clone && this.machineInputDelivery?.enabled === true) checkChatFolder(cwd);
     const prepared = await this.prepareLaunch(profileId, model, { pinned: !!(brain || originHandoffId || keyPermit) });
     const profile = prepared.profile;
     profileId = profile.id;
@@ -975,7 +975,7 @@ export class Sessions extends EventEmitter {
       if (model && model !== profile.localModel.selector) throw new Error(`Choose ${profile.localModel.selector} for this local account.`);
       model = profile.localModel.selector;
     }
-    if (!model && this.machineInputDelivery?.enabled === false) {
+    if (!model && this.machineInputDelivery?.enabled !== true) {
       // A model released since a picker was last opened still becomes the
       // default before this chat starts - from the held catalogue only, so a
       // start never waits on a CLI.
@@ -1413,7 +1413,7 @@ export class Sessions extends EventEmitter {
 
   restartSavedChat(s, before = this.events.last(s.id)) {
     s.engineSessionId = null;
-    if (this.machineInputDelivery?.enabled === false) {
+    if (this.machineInputDelivery?.enabled !== true) {
       this.#save();
       return;
     }
@@ -1437,7 +1437,7 @@ export class Sessions extends EventEmitter {
 
   async prepareLaunch(profileId, model, { pinned = false } = {}) {
     const wanted = await this.#profileFor(profileId);
-    if (this.machineInputDelivery?.enabled === false) {
+    if (this.machineInputDelivery?.enabled !== true) {
       if (!wanted) throw new Error(`unknown profile: ${profileId}`);
       return { profile: wanted, model };
     }
@@ -1541,7 +1541,7 @@ export class Sessions extends EventEmitter {
 
   async #createDriver(s) {
     if (this.#preparing(s)) throw new Error(s.chatWorktree?.setup === 'running' ? 'The worktree is still being set up.' : 'The repo is not cloned yet.');
-    const numbered = this.machineInputDelivery?.enabled !== false;
+    const numbered = this.machineInputDelivery?.enabled === true;
     let d;
     // A thread opened from local history can outlive the provider's
     // transcript. If a previous attempt already proved its id is missing,
@@ -1601,7 +1601,7 @@ export class Sessions extends EventEmitter {
       HELM_CWD: runIn,
     };
     d = this.makeDriver(s.driver, {
-      deliveryMode: () => this.machineInputDelivery?.enabled !== false || this.inputDelivery?.hasPending?.(s.id) === true,
+      deliveryMode: () => this.machineInputDelivery?.enabled === true || this.inputDelivery?.hasPending?.(s.id) === true,
       cmd: spec.cmd, env: spec.env, args: spec.args, cwd: runIn,
       model: s.nativeSocket && !s.nativeManaged ? null : s.model, effort: s.nativeSocket && !s.nativeManaged ? null : s.effort,
       // A reported native policy is for display. Rejoining must not turn it

@@ -127,7 +127,7 @@ export class ExternalSessions {
     new EventFile(join(log.dir, `${s.id}.jsonl`), e => ({ seq: e.seq }))
       .refresh(file => { events = [...file.view()]; });
     // Old imported logs have no source fields. Keep main's matching when OFF.
-    const legacy = this.#sessions.machineInputDelivery?.enabled === false;
+    const legacy = this.#sessions.machineInputDelivery?.enabled !== true;
     const textByItem = new Map();
     for (const e of events) if (e.type === 'item.delta' && String(e.id).startsWith('imported-') && e.text)
       textByItem.set(e.id, (textByItem.get(e.id) ?? '') + e.text);

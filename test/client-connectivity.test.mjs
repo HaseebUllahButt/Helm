@@ -579,6 +579,7 @@ test('a browser that can read compressed frames gets them in one stream', async 
 
 test('a received message confirms delivery while its receipt is still lost', async () => {
   const h = harness({ delays: { 'https://good/api/action': Infinity } }); h.start(); await h.advance(200);
+  h.client.deliver('pc', 'session.delivery-setting', { on: true }, 'numbered');
   const actionId = 'a'.repeat(32);
   let result;
   const done = h.client.input('pc', { id: 'chat', data: 'once' }, 120000, actionId).then(value => { result = value; });
@@ -635,8 +636,7 @@ test('with the setting off the browser clears a send on the old queue receipt', 
 });
 
 function enableNumberedHelpers(client) {
-  const call = client.call.bind(client);
-  client.call = (env, method, ...args) => method === 'session.delivery-setting' ? Promise.resolve({ on: true }) : call(env, method, ...args);
+  client.deliver('pc', 'session.delivery-setting', { on: true }, 'numbered');
 }
 
 test('native helper messages retain a delivery number until the view confirms it', async () => {
@@ -739,6 +739,7 @@ test('an uncertain native send can be cleared only for its own helper', async ()
 
 test('Retry keeps the original number when no receipt proves the message did not write', async () => {
   const h = harness({ delays: { 'https://good/api/action': Infinity } }); h.start(); await h.advance(200);
+  h.client.deliver('pc', 'session.delivery-setting', { on: true }, 'numbered');
   const actionId = 'c'.repeat(32);
   const done = h.client.input('pc', { id: 'chat', data: 'keep me' }, 120000, actionId).catch(error => error);
   await h.advance(10);
@@ -909,7 +910,7 @@ test('managed sends use one receipt rule through all delivery paths', { timeout:
   const { mkdtempSync, rmSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');
   const { join } = await import('node:path');
-  const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
+  const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
   const { StartReceipts } = await import('../packages/connect/src/start-receipts.js');
   const { savedChatSummary } = await import('../packages/connect/src/session-text.js');
   const { launchAccount } = await import('../packages/connect/src/session-launch.js');
@@ -959,7 +960,7 @@ test('managed sends use one receipt rule through all delivery paths', { timeout:
           }
         },
       };
-      let ledger = new InputDelivery(sessions, { dir });
+      let ledger = new NumberedInputDelivery(sessions, { dir });
       const request = { id, data, messageId };
       const h = harness({ delays: { 'https://good/api/action': Infinity } });
       h.start(); await h.advance(200);
@@ -977,6 +978,7 @@ test('managed sends use one receipt rule through all delivery paths', { timeout:
       if (path === 'folder change') {
         let canStart = false;
         const starter = new StartReceipts({
+          machineInputDelivery: { enabled: true },
           get() { throw new Error('No existing chat'); },
           async start({ reservedSessionId }) {
             if (!canStart) throw Object.assign(new Error('Folder missing'), { code: 'chat_folder_missing', startRetrySafe: true });
@@ -993,8 +995,7 @@ test('managed sends use one receipt rule through all delivery paths', { timeout:
       if (path === 'older machine') {
         response({ ok: true });
         const result = await send;
-        assert.equal(result.legacyDelivery, true);
-        assert.equal(result.delivery, undefined);
+        assert.deepEqual({ ...result }, { ok: true });
         assert.equal(h.client.pendingActions().length, 0);
         assert.equal(h.sockets[0].frames.filter(frame => frame.method === 'session.deliver').length, 1);
         return;
@@ -1015,7 +1016,7 @@ test('managed sends use one receipt rule through all delivery paths', { timeout:
         assert.equal(ledger.status(messageId, 'phone').delivery.state, 'claimed');
         ledger.stop();
         const release = resume;
-        ledger = new InputDelivery(sessions, { dir });
+        ledger = new NumberedInputDelivery(sessions, { dir });
         ledger.resume();
         release();
         await assert.rejects(interrupted, { code: 'delivery_pending' });

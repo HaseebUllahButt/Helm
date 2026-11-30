@@ -1201,6 +1201,7 @@ class PiRpcDriver extends Driver {
     this.#working = false;
     const numbered = this.deliveryMode();
     const interrupted = this.#interrupting || numbered && aborted;
+    const hadFailure = this.#replyFailures.size > 0;
     const failures = numbered && !interrupted ? new Map(this.#replyFailures) : null;
     if (!numbered && !interrupted && !aborted) {
       for (const [turnId, message] of this.#replyFailures) this.push('error', { kind: 'provider-reply', turnId, message });
@@ -1220,7 +1221,7 @@ class PiRpcDriver extends Driver {
       n = 0;
       while (n < this.#turnQueue.length && !this.#inFlight.has(this.#turnQueue[n])) n++;
     }
-    this.#settleTurns(n, interrupted ? 'interrupted' : 'ok', failures, numbered && all);
+    this.#settleTurns(n, interrupted ? 'interrupted' : 'ok', failures, all && (numbered || hadFailure));
   }
 
   #resetReplyFailures() {

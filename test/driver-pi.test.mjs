@@ -375,7 +375,7 @@ for (const [scenario, cls, error] of [
   ['retry-exhausted', PiDriver, 'Too many requests'],
   ['omp-provider-error', OmpDriver, 'The model is at capacity.'],
 ]) test(`${scenario} reports the original cause when the reply fails`, async t => {
-  const { driver, log } = livePi(t, scenario, { cls });
+  const { driver, log } = livePi(t, scenario, { cls, deliveryMode: () => true });
   await driver.send('Answer me');
   const done = await log.until(e => e.type === 'turn.done');
   assert.equal(done.status, 'error');
@@ -399,7 +399,7 @@ test('Pi reports the failed reply before the next reply begins in the same read'
 });
 
 test('a Pi follow-up before settlement keeps the failure on the first reply', async t => {
-  const { driver, log } = livePi(t, 'failed-follow-up');
+  const { driver, log } = livePi(t, 'failed-follow-up', { deliveryMode: () => true });
   await driver.send('First message');
   await driver.send('Follow-up message');
   // The fake agent starts its follow-up only after Helm sees it was accepted.
@@ -421,7 +421,7 @@ test('a Pi follow-up before settlement keeps the failure on the first reply', as
 });
 
 test('a Pi follow-up within the same cycle keeps its own provider failure', async t => {
-  const { driver, log } = livePi(t, 'failed-inner-follow-up');
+  const { driver, log } = livePi(t, 'failed-inner-follow-up', { deliveryMode: () => true });
   await driver.send('First message');
   await driver.send('Follow-up message');
   await driver.setEffort('high');
@@ -443,7 +443,7 @@ test('a Pi follow-up within the same cycle keeps its own provider failure', asyn
 });
 
 test('a Pi follow-up rewritten by an extension keeps its own provider failure', async t => {
-  const { driver, log } = livePi(t, 'failed-inner-follow-up-rewritten');
+  const { driver, log } = livePi(t, 'failed-inner-follow-up-rewritten', { deliveryMode: () => true });
   await driver.send('First message');
   await driver.send('Follow-up message');
   await driver.setEffort('high');
@@ -597,7 +597,7 @@ test('pi: a cycle the agent starts by itself is its own turn, open through a qui
 // request ID. A text echo without that ID cannot identify the message.
 
 test('pi: a steered message goes in as a steer and reports its numbered receipt', async (t) => {
-  const { driver, log } = livePi(t, 'steer');
+  const { driver, log } = livePi(t, 'steer', { deliveryMode: () => true });
   await driver.send('long task');
   await log.until((e) => e.type === 'item.start' && e.id === 't1');
   await driver.steer('also check the docs', [], { inputId: 'local-1' });

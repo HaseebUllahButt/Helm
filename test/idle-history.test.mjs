@@ -13,7 +13,7 @@ writeFileSync(join(root, 'profiles.json'), JSON.stringify({ version: 1,
   profiles: [{ id: 'fake', engine: 'claude', cmd: 'claude', env: {}, source: 'alias' }] }));
 const { Sessions } = await import('../packages/connect/src/sessions.js');
 const { EventLog } = await import('../packages/connect/src/events.js');
-const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
+const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
 const { wire } = await import('../packages/connect/src/session-wire.js');
 
 const HOUR = 60 * 60_000;
@@ -63,7 +63,7 @@ async function setup(t) {
   const session = await sessions.start({ cwd: root, profileId: 'fake' });
   const record = sessions.get(session.id);
   record.context = { used: 510_000, window: 1_000_000, at: Date.now() - 2 * HOUR, ttl: HOUR };
-  const inbox = new InputDelivery(sessions, { dir: join(dir, 'inbox') });
+  const inbox = new NumberedInputDelivery(sessions, { dir: join(dir, 'inbox') });
   const starts = () => sessions.history(session.id).events.filter((e) => e.type === 'turn.start' && e.turnId !== 'native').map((e) => e.text);
   return { sessions, session, record, inbox, starts, driver: () => driver };
 }

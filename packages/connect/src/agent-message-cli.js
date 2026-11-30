@@ -62,10 +62,11 @@ export async function runMessageCommand(command, args, { rpc, self, findSession,
     && result.message.from?.id === senderId && result.message.from?.env === self && result.message.text === text.trim();
   const oldQueueReceipt = !result.delivery && result.message.accepted === undefined && result.message.status === 'delivered'
     && (result.message.id === messageId || sameReply);
-  if (result.legacyDelivery || oldQueueReceipt) {
+  if (result.legacyDelivery || oldQueueReceipt || !numbered && !result.delivery && result.message.accepted === undefined && !result.queued) {
     pending?.clear(messageId);
     const status = result.duplicate ? 'already delivered' : 'delivered';
-    return write(options.json ? JSON.stringify(result) : `Message ${result.message.id ?? messageId} ${status} to ${result.message.to.title}. The receiving agent reads it after its current step.${compacted}`);
+    const { legacyDelivery: _legacy, ...receipt } = result;
+    return write(options.json ? JSON.stringify(numbered ? result : receipt) : `Message ${result.message.id ?? messageId} ${status} to ${result.message.to.title}. The receiving agent reads it after its current step.${compacted}`);
   }
   if (result.message.id === resolvedId && (accepted || result.queued)) pending?.clear(messageId);
   const status = accepted ? `delivered to ${result.message.to.title}`

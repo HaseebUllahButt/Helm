@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
 import { build } from 'esbuild';
-import { InputDelivery } from '../../packages/connect/src/input-delivery.js';
+import { NumberedInputDelivery } from '../../packages/connect/src/input-delivery.js';
 import { ActionDelivery } from '../../packages/connect/src/action-delivery.js';
 
 let browser, script;
@@ -21,6 +21,7 @@ before(async () => {
       input(env, params, timeout, id) { return super.input(env, params, window.sendTimeout ?? timeout, id); }
     }
     window.client = new TestClient([location.origin], 'phone');
+    window.client.deliver('pc', 'session.delivery-setting', { on: true }, 'numbered');
     const root = createRoot(document.getElementById('root'));
     window.mount = (statusOnly = false) => root.render(<AppErrorBoundary>
       {statusOnly ? <><p>Chat remains open</p><DeliveryStatus client={window.client} env="pc" id="chat"/></> :
@@ -41,7 +42,7 @@ async function fixture(t) {
   const state = { drop: false, reject: false, writeError: null, approvalError: null, inputs: 0, calls: [] };
   const approvals = new ActionDelivery({ answer: async () => { throw new Error('no pending request closed-request'); } }, {dir:join(dir, 'answers')});
   const turns = new Map();
-  const delivery = new InputDelivery({ get: () => ({ driver: 'fake' }), turnState: (_id, turnId) => turns.get(turnId),
+  const delivery = new NumberedInputDelivery({ get: () => ({ driver: 'fake' }), turnState: (_id, turnId) => turns.get(turnId),
     async input(id, _text, { turnId }) {
       state.inputs++; if (state.reject) throw Object.assign(new Error('The service refused this message.'), { code: 'delivery_failed' });
       turns.set(turnId, 'open');
@@ -68,6 +69,7 @@ async function fixture(t) {
       } else if (call.method === 'session.events') result = { events: [], pending: [], last: 0, session: { status: 'idle' } };
       else if (call.method === 'session.messages') result = { messages: [], status: 'idle' };
       else if (call.method === 'model.list') result = { models: [] };
+      else if (call.method === 'session.delivery-setting') result = { on: true };
       res.end(JSON.stringify({ result }));
     } catch (error) {
       if (state.drop) { res.destroy(); return; }
@@ -124,7 +126,7 @@ test('the browser keeps a send pending after the optimistic turn and clears it o
   const pendingAfterStart = await page.evaluate(() => {
     const [{ actionId }] = window.client.pendingActions();
     window.client.deliver('pc', 'session.event', { id: 'chat', events: [
-      { type: 'turn.start', turnId: 'local-ticket', text: 'Wait for the agent', messageId: actionId, seq: 1, at: Date.now() },
+      { type: 'turn.start', turnId: 'local-ticket', text: 'Wait for the agent', numbered: true, messageId: actionId, seq: 1, at: Date.now() },
       { type: 'status', status: 'exited', seq: 2, at: Date.now() },
     ] });
     return window.client.pendingActions().length;

@@ -1332,9 +1332,9 @@ test('the real CLI discovers accounts and delegates through an authenticated rel
   const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'codex-main' });
   const daemon = new Daemon({ name: 'test-box', port });
   daemon.sessions = sessions;
-  const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
+  const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
   const { AgentMessages } = await import('../packages/connect/src/agent-messages.js');
-  daemon.inputDelivery = new InputDelivery(sessions);
+  daemon.inputDelivery = new NumberedInputDelivery(sessions);
   daemon.agentMessages = new AgentMessages({ sessions, delivery: daemon.inputDelivery, self: net.self, rpc: () => assert.fail('local messages only') });
   await daemon.dispatch(M.PROFILE_DEFAULTS, { profileId: 'claude-main', scope: 'subagent', model: 'sonnet', effort: 'high' });
   const helperOptions = await daemon.dispatch(M.MODEL_LIST, { profileId: 'claude-main' });
@@ -1525,11 +1525,11 @@ test('a direct agent exchange does not also wake the parent with a duplicate res
 
 test('a helper that ends its parent\'s follow-up without a reply still reports to the parent', async t => {
   const { AgentMessages } = await import('../packages/connect/src/agent-messages.js');
-  const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
+  const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
   const { sessions, drivers } = setup(t);
   const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'codex-main' });
   const { session: child } = await sessions.delegate({ id: parent.id, profileId: 'claude-main', task: 'Fix B1' });
-  const delivery = new InputDelivery(sessions, { dir: join(process.env.HELM_DIR, `receipts-${parent.id}`) });
+  const delivery = new NumberedInputDelivery(sessions, { dir: join(process.env.HELM_DIR, `receipts-${parent.id}`) });
   const messages = new AgentMessages({ sessions, delivery, self: 'local', dir: join(process.env.HELM_DIR, `messages-${parent.id}`), rpc: () => assert.fail('local only') });
   sessions.sentAgentMessage = (from, to, since) => messages.sentSince(from, to, since);
   drivers.get(child.id).finish();
@@ -1557,12 +1557,12 @@ test('a helper that ends its parent\'s follow-up without a reply still reports t
 
 test('reading five helper replies removes their real parent queue tickets without requeuing on retry',async t=>{
   const {AgentMessages}=await import('../packages/connect/src/agent-messages.js');
-  const {InputDelivery}=await import('../packages/connect/src/input-delivery.js');
+  const {NumberedInputDelivery}=await import('../packages/connect/src/input-delivery.js');
   const {sessions,drivers}=setup(t);
   const parent=await sessions.start({cwd:process.env.HELM_DIR,profileId:'codex-main'});
   await sessions.input(parent.id,'Keep working');
   const {session:child}=await sessions.delegate({id:parent.id,profileId:'claude-main',task:'Review'});
-  const delivery=new InputDelivery(sessions,{dir:join(process.env.HELM_DIR,`receipts-${parent.id}`)});
+  const delivery=new NumberedInputDelivery(sessions,{dir:join(process.env.HELM_DIR,`receipts-${parent.id}`)});
   const messages=new AgentMessages({sessions,delivery,self:'local',dir:join(process.env.HELM_DIR,`messages-${parent.id}`),rpc:()=>assert.fail('local only')});
   const ids=Array.from({length:5},(_,i)=>(i+1).toString(16).padStart(32,'0'));
   for(const [n,messageId]of ids.entries())await messages.send({id:child.id,to:{env:'local',id:parent.id},text:`Update ${n}`,messageId});
@@ -1637,6 +1637,7 @@ test('restart keeps a finished helper result when its saved status still says wo
   sessions.events.append(child.id, { type: 'turn.done', turnId: sessions.events.activeTurn(child.id).turnId, status: 'ok' });
   sessions.flush();
   const restarted = new Sessions(new EventEmitter(), { makeDriver: () => new FakeDriver({}) });
+  restarted.machineInputDelivery = { enabled: true };
   t.after(() => restarted.stop());
   await restarted.resume();
   assert.equal(restarted.delegationResult(child.id).status, 'done');
@@ -1674,6 +1675,7 @@ test('a live helper survives a failed check and reports only when it finishes', 
   const { sessions: restarted, drivers } = setup(t, opts => new ReattachingDriver(opts), {
     procHost: Object.assign(new EventEmitter(), { hasProc: id => id === child.id, detach() {} }),
   });
+  restarted.machineInputDelivery = { enabled: true };
   await restarted.resume();
   assert.equal(restarted.get(child.id).delegation.status, 'working');
   assert.equal(restarted.history(child.id).events.some(e => e.type === 'turn.done' && e.status === 'error'), false);

@@ -29,7 +29,7 @@ export function saveDraft(env: string, session: string, text: string, messageId?
   try {
     const owner = OWNER(env, session);
     if (text) {
-      localStorage.removeItem(owner);
+      if (localStorage.getItem(owner) !== null) localStorage.removeItem(owner);
       localStorage.setItem(KEY(env, session), text);
       if (messageId) localStorage.setItem(owner, messageId);
     } else {

@@ -22,7 +22,7 @@ const { Daemon } = await import('../packages/connect/src/agent.js');
 const { Sessions } = await import('../packages/connect/src/sessions.js');
 const { Driver } = await import('../packages/connect/src/drivers/index.js');
 const { EventLog } = await import('../packages/connect/src/events.js');
-const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
+const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
 const { AgentMessages } = await import('../packages/connect/src/agent-messages.js');
 const { NativeMessageDelivery, SessionSubagents } = await import('../packages/connect/src/session-subagents.js');
 const { accountKey, savePickerPrefs } = await import('../packages/connect/src/settings.js');
@@ -177,11 +177,13 @@ async function scenario(seed, clock) {
       makeDriver: (_, opts) => new Agent(opts, peer),
       launchAuth: async rows => new Map(rows.map(p => [p.id, p.id.endsWith('-chosen') ? 'unauthenticated' : 'authenticated'])),
     });
+    sessions.machineInputDelivery = { enabled: true };
+    events.legacyDelivery = () => false;
     sessions.folderCandidates = async () => [];
     // Workspace backups have their own tests. Do not race directory copies
     // on the real disk against the short, simulated delivery lease.
     sessions.checkpoints.capture = async (_chat, ticket) => ({ id: ticket.turnId });
-    inbox = new InputDelivery(sessions, { dir: join(place, 'sends'), claimMs: 10, receiptMs: 30 });
+    inbox = new NumberedInputDelivery(sessions, { dir: join(place, 'sends'), claimMs: 10, receiptMs: 30 });
     messages = new AgentMessages({ sessions, delivery: inbox, self: env, dir: join(place, 'relays') });
     const helpers = new SessionSubagents(sessions, { save: () => sessions.flush() });
     helpers.refreshNative = async chat => { chat.nativeCards = [{ id: 'helper', target: 'helper', title: 'Helper', canMessage: true }]; };
@@ -227,7 +229,7 @@ async function scenario(seed, clock) {
       const receiver = messages;
       return watch(request, Promise.resolve(sessionRecovery).then(() => receiver.receive(request.relay, 'sender')));
     }
-    if (via === 'cli') return watch(request, reliableInput(rpc, request, { messageId, sleep: advance }));
+    if (via === 'cli') return watch(request, reliableInput(rpc, request, { legacy: false, messageId, sleep: advance }));
     const client = clients[via];
     request.views.add(via);
     if (request.native) {
@@ -481,7 +483,8 @@ for (const cut of ['queued', 'claimed', 'reading draft', 'before terminal write'
     const boot = () => {
       const sessions = new Sessions(new Runtime(), { nativeDiscovery: false, nativeHost: host, terminals: new OfflineHost(),
         procHost: new OfflineHost(), events: new EventLog(join(place, 'events')) });
-      const inbox = new InputDelivery(sessions, { dir: join(place, 'sends') });
+      sessions.machineInputDelivery = { enabled: true };
+      const inbox = new NumberedInputDelivery(sessions, { dir: join(place, 'sends') });
       sessions.on('input-delivery', ({ delivery }) => {
         if (delivery.accepted) crash('accepted');
         else crash(delivery.state);

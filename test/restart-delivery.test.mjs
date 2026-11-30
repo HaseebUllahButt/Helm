@@ -110,12 +110,12 @@ test('real CLI sends, account fallback and reconnect share numbered receipts acr
   const pid = prompts()[0].pid;
   ready = notice(daemon, value => value.dropping); daemon.send('drop'); await ready;
   const accepted = notice(daemon, value => value.acceptedWithoutReply);
-  const first = reliableInput(rpc, { id: helper, data: 'change of plan' }, { messageId: '1'.repeat(32), timeout: 20_000 });
+  const first = reliableInput(rpc, { id: helper, data: 'change of plan' }, { legacy: false, messageId: '1'.repeat(32), timeout: 20_000 });
   await accepted;
   let exit = once(daemon, 'exit'); daemon.kill('SIGKILL'); await exit;
   // The message below starts while no daemon exists. Neither sender exits
   // or invents a replacement helper; both retry their original identities.
-  const second = reliableInput(rpc, { id: helper, data: 'stop building the old plan' }, { messageId: '2'.repeat(32), timeout: 20_000 });
+  const second = reliableInput(rpc, { id: helper, data: 'stop building the old plan' }, { legacy: false, messageId: '2'.repeat(32), timeout: 20_000 });
   const before = beats().filter(value => value === String(pid)).length;
   await waitFor(() => beats().filter(value => value === String(pid)).length >= before + 4);
   daemon = await boot();
@@ -139,7 +139,7 @@ test('real CLI sends, account fallback and reconnect share numbered receipts acr
   // A later graceful service restart also retains the receipts.
   exit = once(daemon, 'exit'); daemon.kill('SIGTERM'); await exit;
   daemon = await boot();
-  await reliableInput(rpc, { id: helper, data: 'change of plan' }, { messageId: '1'.repeat(32) });
+  await reliableInput(rpc, { id: helper, data: 'change of plan' }, { legacy: false, messageId: '1'.repeat(32) });
   assert.equal(prompts().length, 3);
 
   const cli = async (args, { sender = '', input = '' } = {}) => {

@@ -44,7 +44,7 @@ export class SessionDelivery {
   async input(id, text, { raw = false, attachments = [], turnId: requestedTurnId = null, messageId, delivery = 'auto', references = [], source = 'user', history, terminalDelivery } = {}) {
     this.#core.rewinder.assertRewindUnlocked(id);
     const s = this.#sessions.get(id);
-    const numbered = this.#sessions.machineInputDelivery?.enabled !== false
+    const numbered = this.#sessions.machineInputDelivery?.enabled === true
       || !!this.#sessions.inputDelivery?.state(id, requestedTurnId);
     const driven = s.driver || numbered && s.external;
     const stopGeneration = s.stopGeneration ?? 0;
@@ -431,7 +431,7 @@ export class SessionDelivery {
   }
 
   async #writeDelivery(s, item, d, ledger, lease) {
-    const legacy = !lease && this.#sessions.machineInputDelivery?.enabled === false;
+    const legacy = !lease && this.#sessions.machineInputDelivery?.enabled !== true;
     const clientId = legacy ? undefined : driverMessageId(item.turnId);
     // Main only logs the write to the queue for a queued prompt.
     const directClaude = !lease && !item.queued && s.engine === 'claude' && item.compact == null;
@@ -589,7 +589,7 @@ export class SessionDelivery {
       }
       s.lastSeq = failed.seq;
       if (!s.stoppedAt && (limited || item.queued && err?.code === 'chat_folder_missing'
-        && (lease || this.#sessions.machineInputDelivery?.enabled !== false))) {
+        && (lease || this.#sessions.machineInputDelivery?.enabled === true))) {
         s.recovery = { kind: limited ? 'limited' : 'error', message: failed.error ?? failed.message, at: failed.at,
           ...(err?.code ? { errorCode: err.code } : {}),
           turnId: item.turnId, ...(!ledger?.state(s.id, item.turnId) ? { retryTurnId: item.turnId } : {}),
@@ -744,7 +744,7 @@ export class SessionDelivery {
       this.#markDelivery(s, turnId, false, driverMessageId(turnId), ledger.lease(s.id, turnId));
     }
     const receipt = ledger?.accept(s.id, turnId, providerTurnId, options);
-    const legacy = ticket && (this.#sessions.machineInputDelivery?.enabled === false || this.#sessions.inputDelivery?.holdsLegacy(s.id, turnId))
+    const legacy = ticket && (this.#sessions.machineInputDelivery?.enabled !== true || this.#sessions.inputDelivery?.holdsLegacy(s.id, turnId))
       && !this.#sessions.inputDelivery?.state(s.id, turnId);
     if (ticket && receipt) {
       const event = this.#sessions.events.append(s.id, { type: 'turn.receipt', turnId, messageId: ticket.messageId });
@@ -885,7 +885,7 @@ export class SessionDelivery {
     this.#core.rewinder.assertRewindUnlocked(id);
     const d = this.#core.drivers.get(id);
     const numbered = this.#sessions.inputDelivery?.state(id, turnId) != null;
-    const legacyWithoutWithdrawal = !numbered && this.#sessions.machineInputDelivery?.enabled === false && !d?.dropsHandedOnInterrupt;
+    const legacyWithoutWithdrawal = !numbered && this.#sessions.machineInputDelivery?.enabled !== true && !d?.dropsHandedOnInterrupt;
     if (legacyWithoutWithdrawal || !d?.withdrawQueuedSteers || !d.pendingSteerInputs.includes(turnId)) {
       return this.dequeue(id, turnId, { agentRead: true }).found;
     }

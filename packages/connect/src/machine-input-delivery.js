@@ -1,4 +1,4 @@
-import { InputDelivery } from './input-delivery.js';
+import { NumberedInputDelivery } from './input-delivery.js';
 import { LegacyInputDelivery } from './legacy-input-delivery.js';
 import { newMessageDelivery, saveNewMessageDelivery } from './settings.js';
 import { missingFolderNote } from '@helm/protocol/reliable-input';
@@ -10,7 +10,7 @@ export class MachineInputDelivery {
     sessions.machineInputDelivery = this;
     this.enabled = newMessageDelivery();
     this.legacy = new LegacyInputDelivery(sessions, options);
-    this.numbered = new InputDelivery(sessions, { ...options, legacy: this.legacy });
+    this.numbered = new NumberedInputDelivery(sessions, { ...options, legacy: this.legacy });
     if (sessions.events) sessions.events.legacyDelivery = id => !this.enabled && !this.numbered.hasPending(id);
   }
 

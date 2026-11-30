@@ -96,7 +96,6 @@ import { webBuild } from './web-build.js';
 import { AgentMessages } from './agent-messages.js';
 import { ActionDelivery } from './action-delivery.js';
 import { NativeMessageDelivery } from './session-subagents.js';
-import { InputDelivery } from './input-delivery.js';
 import { MachineInputDelivery } from './machine-input-delivery.js';
 import { ChatEventStream } from './event-stream.js';
 import { SessionUpdates } from './session-updates.js';
@@ -2624,7 +2623,7 @@ export class Daemon {
       case 'session.action-status':
         await this.sessionRecovery;
         if (p.kind === 'input') {
-          this.inputDelivery ??= new InputDelivery(this.sessions);
+          this.inputDelivery ??= new MachineInputDelivery(this.sessions);
           return p.check === true ? this.inputDelivery.check(p.actionId, caller, p.id) : this.inputDelivery.status(p.actionId, caller, p.id);
         }
         if (p.kind === 'native') {
@@ -2643,7 +2642,7 @@ export class Daemon {
         return this.nativeMessageDelivery.deliver(p, caller);
       case M.SESSION_DELIVER:
         await this.sessionRecovery;
-        this.inputDelivery ??= new InputDelivery(this.sessions);
+        this.inputDelivery ??= new MachineInputDelivery(this.sessions);
         return this.inputDelivery.deliver(p, caller);
       case M.SESSION_INPUT:   return this.sessions.input(p.id, p.data, { raw: p.raw, attachments: p.attachments, delivery: p.delivery, references: p.references });
       case M.SESSION_KEYS:    await this.sessions.keys(p.id, p.keys); return { ok: true };

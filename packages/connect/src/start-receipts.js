@@ -22,7 +22,7 @@ export class StartReceipts {
     const key = hash([caller, startId]);
     const held = this.#read(key);
     if (held?.replacedBy === replacementId) return { ok: true };
-    if (this.sessions.machineInputDelivery?.enabled === false) {
+    if (this.sessions.machineInputDelivery?.enabled !== true) {
       throw fail('Choose Try again to use the saved chat.', 'unknown_method');
     }
     if (this.active.has(key) || held?.result || held?.replacedBy) throw fail('This chat is already in use. Open the other chat to find your message.', 'start_in_use');

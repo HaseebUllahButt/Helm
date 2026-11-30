@@ -1,3 +1,5 @@
+export { LegacyInputDelivery as InputDelivery } from './legacy-input-delivery.js';
+
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -42,7 +44,7 @@ const publicState = row => {
 };
 
 /** One durable record decides whether a message can be sent or accepted. */
-export class InputDelivery {
+export class NumberedInputDelivery {
   #active = new Map();
   #checks = new Map();
   #providers = new Map();

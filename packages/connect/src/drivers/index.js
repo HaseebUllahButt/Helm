@@ -63,7 +63,7 @@ export class Driver extends EventEmitter {
   #compaction = null;
 
   constructor({ engine, cmd, env, args = [], cwd, model, effort = null, mode, engineSessionId, transcript = null, log = () => {},
-                procHost = null, procId = null, openTurn = null, pendingEvents = null, resumeEvents = null, deliveryMode = () => true }) {
+                procHost = null, procId = null, openTurn = null, pendingEvents = null, resumeEvents = null, deliveryMode = () => false }) {
     super();
     Object.assign(this, {
       engine, cmd, env, profileArgs: args, cwd, model, effort, mode, engineSessionId, transcript, log,

@@ -34,10 +34,11 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
   const storage = useDraftStorage(env.id, draftKey);
   const [draft, setDraft] = useState(storage.initial);
   const revision = useRef(0);
+  const words = useRef(draft);
   const mounted = useRef(false);
   const sendingRef = useRef(false);
   const editDraft = (text: string) => {
-    revision.current += 1; setDraft(text);
+    revision.current += 1; words.current = text; setDraft(text);
     const saved = storage.save(text);
     if (saved) {
       try {
@@ -59,12 +60,13 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
     } catch { /* The delivery error already says storage is unavailable. */ }
   };
 
-  const resumeSaved = async (action: { actionId: string }, check: boolean, isCurrent: () => boolean) => {
+  const resumeSaved = async (action: { actionId: string; numbered?: boolean; params?: { data?: string } }, check: boolean, isCurrent: () => boolean) => {
     const savedRevision = revision.current;
     const result = await client.resumeNativeMessage(action, undefined, check);
     if (!isCurrent()) return;
+    const owner = draftSend(env.id, draftKey);
     const unchanged = revision.current === savedRevision && result.actionId === action.actionId
-      && draftSend(env.id, draftKey) === action.actionId;
+      && (owner === action.actionId || !owner && action.numbered == null && words.current.trim() === action.params?.data);
     const cleared = unchanged ? editDraft('') : storage.isSaved();
     if (cleared) client.ackNativeMessage(result.actionId);
     setError(''); setUncertain(''); setSentAt(Date.now());
@@ -133,7 +135,7 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
       let actionId: string | undefined;
       let marked = false;
       const savedId = draftSend(env.id, draftKey);
-      const result = await client.sendNativeMessage(env.id, { id: parent.id, agentId: agent.id, data: text,
+      const result = await client.rpc<{ actionId: string }>(env.id, 'session.native-message', { id: parent.id, agentId: agent.id, data: text,
         ...(savedId ? { actionId: savedId } : {}) }, 70_000, id => {
         actionId = id;
         if (revision.current === sentRevision && storage.isSaved()) {
@@ -146,7 +148,7 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
       let cleared = storage.isSaved();
       if (unchanged && (!actionId || marked && draftSend(env.id, draftKey) === actionId)) cleared = editDraft('');
       else if (unchanged && !marked) setDraft('');
-      if (cleared && actionId) client.ackNativeMessage(result.actionId);
+      if (cleared && result.actionId) client.ackNativeMessage(result.actionId);
       setUncertain('');
       setSentAt(Date.now());
     } catch (failure) {

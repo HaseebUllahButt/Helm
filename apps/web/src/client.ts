@@ -1725,6 +1725,16 @@ export class Client {
   async retryFailedAction(actionId: string) {
     const action = this.failedActions().find(item => item.actionId === actionId);
     if (!action || action.method !== 'session.deliver') throw new Error('Helm cannot find this message.');
+    if (!action.numbered && !action.delivery && !action.failure.noWrite
+      && !['delivery_not_found', 'delivery_failed'].includes(action.failure.code)) {
+      const { messageId: _old, ...params } = action.params;
+      const next = newMessageId();
+      const fresh = { env: action.env, method: 'session.deliver', actionId: next,
+        params: { ...params, messageId: next }, savedAt: Date.now() };
+      this.saveAction(fresh);
+      this.dismissFailedAction(actionId);
+      return this.deliverAction(fresh);
+    }
     const status = await this.checkInput(action.env, action.params.id, actionId);
     if (await this.legacyStartFailure(action.env, action.params.id, status)) return this.retryLegacyStart(action.env, action.params, actionId, status.attemptId);
     const retry = this.canRetryInput(status, actionId);
@@ -1853,7 +1863,22 @@ export class Client {
     return done.then(result => ({ ...result, actionId: action.actionId }));
   }
   private delivering = new Map<string, Promise<any>>();
-  private deliveryProof = new Map<string, (delivery: any) => void>();
+  private deliveryProof = new Map<string, (delivery?: any) => void>();
+  private numberedDelivery = new Set<string>();
+
+  confirmDelivered(env: string, id: string, actionId: string) {
+    let action;
+    try { action = this.savedInput(env, id, actionId); } catch { return; }
+    if (!action || action.legacy || action.numbered || action.delivery || action.failure
+      || this.failedDeliveryActions.has(actionId)) return;
+    this.deliveryProof.get(actionId)?.();
+    this.finishAction(action);
+  }
+  private rememberNumberedDelivery(env: string, on: boolean) {
+    if (on) this.numberedDelivery.add(env);
+    else this.numberedDelivery.delete(env);
+  }
+
   private receiveDelivery(env: string, id: string, delivery: any) {
     const actionId = delivery?.messageId;
     if (typeof actionId !== 'string' || !/^[a-f0-9]{32}$/.test(actionId)) return;
@@ -1891,7 +1916,9 @@ export class Client {
     if (!action.started) this.saveAction(action);
     const stop = new AbortController();
     const proof = new Promise(resolve => this.deliveryProof.set(action.actionId, delivery => {
-      stop.abort(); resolve({ ok: true, confirmed: delivery.handledLocally ? 'local' : 'receipt', delivery });
+      stop.abort();
+      resolve(delivery ? { ok: true, confirmed: delivery.handledLocally ? 'local' : 'receipt', delivery }
+        : { ok: true, confirmed: 'log' });
     }));
     const running = Promise.race([proof, this.checkAction(action, timeout, stop.signal, manualCheck)]).finally(() => {
       this.delivering.delete(action.actionId);
@@ -1933,7 +1960,7 @@ export class Client {
           }
           if (method === 'session.deliver') {
             if (isLegacyInputReceipt(status)) {
-              const result = { ...status.result, legacyDelivery: true };
+              const result = status.result ?? { ok: true };
               this.finishAction(action, result);
               return result;
             }
@@ -1983,7 +2010,7 @@ export class Client {
           } finally { clearTimeout(timer); backup.abort(); }
           if (method === 'session.deliver') {
             if (isLegacyInputReceipt(result)) {
-              const receipt = { ...result, legacyDelivery: true };
+              const receipt = result;
               this.finishAction(action, receipt);
               return receipt;
             }
@@ -2042,7 +2069,8 @@ export class Client {
     }
     throw Object.assign(new Error('Checking delivery. Open this chat to check again.'), { code: 'delivery_pending' });
   }
-  input(env: string, params: any, timeout = 120_000, messageId?: string): Promise<any> {
+  input(env: string, params: any, timeout = 120_000, messageId?: string, checkSaved = false): Promise<any> {
+    if (checkSaved && messageId) return this.retryDraftInput(env, params, messageId);
     if (params.raw) return this.call(env, 'session.input', params, timeout);
     const actionId = messageId ?? newMessageId();
     const frozen = JSON.parse(JSON.stringify({ ...params, messageId: actionId }));
@@ -2050,13 +2078,13 @@ export class Client {
     if (held && JSON.stringify(held.params) !== JSON.stringify(frozen)) {
       return Promise.reject(new Error('This message number belongs to another message.'));
     }
-    return this.deliverAction(held ?? { env, method: 'session.deliver', actionId, params: frozen, savedAt: Date.now() }, timeout);
+    return this.deliverAction(held ?? { env, method: 'session.deliver', actionId, params: frozen, savedAt: Date.now(), numbered: this.numberedDelivery.has(env) }, timeout);
   }
 
   async sendNativeMessage(env: string, params: { id: string; agentId: string; data: string; actionId?: string },
     timeout: number, prepare?: (actionId: string) => void) {
     const held = this.nativeMessageActions(env, params.id, params.agentId)[0];
-    if (held && held.actionId === params.actionId) {
+    if (held && (held.actionId === params.actionId || (!params.actionId && !held.numbered && !this.numberedDelivery.has(env) && held.params.data === params.data))) {
       prepare?.(held.actionId);
       return this.resumeNativeMessage(held, timeout);
     }
@@ -2064,12 +2092,18 @@ export class Client {
     const actionId = params.actionId ?? newMessageId();
     prepare?.(actionId);
     return this.resumeNativeMessage({ env, method: 'session.native-message-deliver', actionId,
-      params: JSON.parse(JSON.stringify({ ...params, actionId })) }, timeout);
+      params: JSON.parse(JSON.stringify({ ...params, actionId })), numbered: this.numberedDelivery.has(env) }, timeout);
   }
 
-  rpc<T = any>(env: string, method: string, params: any = {}, timeout = 30_000): Promise<T> {
+  rpc<T = any>(env: string, method: string, params: any = {}, timeout = 30_000, prepareNativeMessage?: (actionId: string) => void): Promise<T> {
+    if (method === 'session.delivery-setting') {
+      return this.read<T>(env, method, params, timeout).then(result => {
+        this.rememberNumberedDelivery(env, (result as { on?: boolean })?.on === true);
+        return result;
+      }, error => { this.numberedDelivery.delete(env); throw error; });
+    }
     if (method === 'session.native-message') {
-      return this.sendNativeMessage(env, params, timeout) as Promise<T>;
+      return this.sendNativeMessage(env, params, timeout, prepareNativeMessage) as Promise<T>;
     }
     if (method === 'session.answer') {
       const held = this.pendingActions().find(item => item.env === env && item.method === 'session.answer-deliver'
@@ -2563,6 +2597,14 @@ export class Client {
       }
     }
     if (kind === 'session.delivery') this.receiveDelivery(env, payload?.id, payload?.delivery);
+    if (kind === 'session.delivery-setting' && typeof payload?.on === 'boolean') this.rememberNumberedDelivery(env, payload.on);
+    if (kind === 'session.event') {
+      for (const event of payload?.events ?? []) {
+        if (event.type === 'turn.start' && event.messageId && !event.numbered && !event.tentative) {
+          this.confirmDelivered(env, payload.id, event.messageId);
+        }
+      }
+    }
     this.emit(env, kind, payload);
   }
 

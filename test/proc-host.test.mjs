@@ -119,7 +119,7 @@ test('a proc survives the daemon that started it, backlog intact', async (t) => 
 
 for (const oldHost of [false, true]) test(`a surviving Pi queue moves after the ${oldHost ? 'old' : 'new'} host's output buffer rolls over`, async t => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
-  const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
+  const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
   const project = mkdtempSync(join(dir, 'pi-'));
   const script = join(project, 'pi.mjs');
   const command = join(project, 'pi');
@@ -158,7 +158,7 @@ for (const oldHost of [false, true]) test(`a surviving Pi queue moves after the 
     runtime.watch = () => {};
     const sessions = new Sessions(runtime, { procHost: host, nativeDiscovery: false,
       launchAuth: async () => new Map([['pi-test', 'authenticated']]), launchModels: async () => null });
-    const inbox = new InputDelivery(sessions);
+    const inbox = new NumberedInputDelivery(sessions);
     t.after(async () => { inbox.stop(); await sessions.stop(); });
     return { sessions, inbox };
   };

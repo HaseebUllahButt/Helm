@@ -8,7 +8,7 @@ Object.assign(process.env, { HELM_DIR: root, HELM_DB: join(root, 'hub.sqlite'), 
   HELM_PROCS_SOCKET: join(root, 'procs.sock'), HELM_TERMINALS_SOCKET: join(root, 'terms.sock'), HELM_NATIVE_SOCKET: join(root, 'native.sock'),
   HELM_NO_SERVICE: '1' });
 test.after(() => rmSync(root, { recursive: true, force: true }));
-const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
+const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
 const { MachineInputDelivery } = await import('../packages/connect/src/machine-input-delivery.js');
 const { EventLog } = await import('../packages/connect/src/events.js');
 const { reliableInput } = await import('../packages/protocol/reliable-input.js');
@@ -28,7 +28,7 @@ function setup(t, input) {
     }
     return result;
   } };
-  return { dir, session, turns, sessions, inbox: new InputDelivery(sessions, { dir }) };
+  return { dir, session, turns, sessions, inbox: new NumberedInputDelivery(sessions, { dir }) };
 }
 const request = { id: 'helper', data: 'change of plan', messageId: 'a'.repeat(32) };
 
@@ -135,7 +135,7 @@ test('concurrent retries and a new daemon share one persisted receipt, even afte
   finish();
   assert.equal((await first).delivery.accepted, true);
   await second;
-  const restarted = new InputDelivery(fixture.sessions, { dir: fixture.dir });
+  const restarted = new NumberedInputDelivery(fixture.sessions, { dir: fixture.dir });
   assert.equal((await restarted.deliver(request, 'sender')).delivery.accepted, true);
   assert.equal(calls, 1);
   await assert.rejects(restarted.deliver({ ...request, data: 'different' }, 'sender'), { code: 'delivery_conflict' });
@@ -167,7 +167,7 @@ test('a phone can read a desktop receipt and cannot resend a prompt that already
   });
   await f.inbox.deliver(request, 'desktop');
   f.inbox.stop();
-  const next = new InputDelivery(f.sessions, { dir: f.dir });
+  const next = new NumberedInputDelivery(f.sessions, { dir: f.dir });
   t.after(() => next.stop());
   next.resume();
   assert.equal((await next.check(request.messageId, 'phone', request.id)).delivery?.accepted, true);
@@ -233,7 +233,7 @@ test('a crash before input resumes the pending message without a waiting caller'
     ledger.accept(id, opts.turnId, undefined, { complete: true });
     return { ok: true };
   };
-  const restarted = new InputDelivery(f.sessions, { dir: f.dir });
+  const restarted = new NumberedInputDelivery(f.sessions, { dir: f.dir });
   restarted.resume();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(received.data, request.data);
@@ -249,7 +249,7 @@ test('shutdown before the input microtask leaves a pending message for the repla
   f.inbox.stop();
   await assert.rejects(first, { code: 'delivery_pending' });
   assert.equal(calls, 0);
-  await new InputDelivery(f.sessions, { dir: f.dir }).deliver(request);
+  await new NumberedInputDelivery(f.sessions, { dir: f.dir }).deliver(request);
   assert.equal(calls, 1);
 });
 
@@ -264,7 +264,7 @@ test('recovery removes a leftover pending file when its receipt was committed be
   finish({ ok: true }); await first;
   mkdirSync(join(f.dir, 'pending')); writeFileSync(pending, record);
   f.sessions.input = () => assert.fail('a committed receipt must not be replayed');
-  const restarted = new InputDelivery(f.sessions, { dir: f.dir });
+  const restarted = new NumberedInputDelivery(f.sessions, { dir: f.dir });
   restarted.resume();
   assert.equal(restarted.status(request.messageId).delivery.accepted, true);
 });
@@ -277,7 +277,7 @@ test('a Stop during restart cancels an unaccepted delivery instead of reviving t
   f.inbox.stop(); fail(new Error('disconnected')); await assert.rejects(first);
   f.session.stopGeneration++;
   f.sessions.input = () => assert.fail('a cancelled delivery must not wake the agent');
-  await assert.rejects(new InputDelivery(f.sessions, { dir: f.dir }).deliver(request), { code: 'delivery_cancelled' });
+  await assert.rejects(new NumberedInputDelivery(f.sessions, { dir: f.dir }).deliver(request), { code: 'delivery_cancelled' });
 });
 
 test('a damaged pending message fails closed instead of sending changed words', async t => {
@@ -287,8 +287,8 @@ test('a damaged pending message fails closed instead of sending changed words', 
   const path = join(f.dir, 'records', readdirSync(join(f.dir, 'records'))[0]);
   const saved = JSON.parse(readFileSync(path)); saved.request.data = 'changed on disk';
   writeFileSync(path, JSON.stringify(saved));
-  await assert.rejects(new InputDelivery(f.sessions, { dir: f.dir }).deliver(request), { code: 'delivery_failed' });
-  await assert.rejects(new InputDelivery(f.sessions, { dir: f.dir }).deliver({ ...request, messageId: 1 }), { code: 'invalid_argument' });
+  await assert.rejects(new NumberedInputDelivery(f.sessions, { dir: f.dir }).deliver(request), { code: 'delivery_failed' });
+  await assert.rejects(new NumberedInputDelivery(f.sessions, { dir: f.dir }).deliver({ ...request, messageId: 1 }), { code: 'invalid_argument' });
 });
 
 test('a crash after the queue ticket is written cannot deliver it again before the receipt is saved', async t => {
@@ -300,7 +300,7 @@ test('a crash after the queue ticket is written cannot deliver it again before t
   const first = f.inbox.deliver(request);
   await new Promise(resolve => setImmediate(resolve));
   f.inbox.stop(); fail(new Error('socket closed')); await assert.rejects(first);
-  const restarted = new InputDelivery(f.sessions, { dir: f.dir });
+  const restarted = new NumberedInputDelivery(f.sessions, { dir: f.dir });
   assert.equal((await restarted.deliver(request)).delivery.state, 'queued');
   assert.equal(restarted.status(request.messageId).state, 'checking');
   assert.equal(calls, 1);
@@ -316,7 +316,7 @@ test('two clients and a restart share one terminal write without an acceptance r
   });
   f.session.nativeCli = true;
   const results = await Promise.all([f.inbox.deliver(request), f.inbox.deliver(request)]);
-  const result = await new InputDelivery(f.sessions, { dir: f.dir }).deliver(request);
+  const result = await new NumberedInputDelivery(f.sessions, { dir: f.dir }).deliver(request);
   assert.equal(calls, 1);
   assert.ok([...results, result].every(r => r.delivery.state === 'sent' && !r.delivery.accepted));
 });
@@ -338,13 +338,13 @@ test('restart before external takeover writes recovers the original numbered pro
     recovered.accept(id, options.turnId, undefined, { complete: true });
     accepted();
   } };
-  const original = new InputDelivery(sessions, { dir });
+  const original = new NumberedInputDelivery(sessions, { dir });
   const interrupted = original.deliver(request);
   void interrupted.catch(() => {});
   await preparing;
   assert.equal(original.status(request.messageId).delivery.state, 'queued');
   original.stop();
-  const recovered = new InputDelivery(sessions, { dir });
+  const recovered = new NumberedInputDelivery(sessions, { dir });
   recovered.resume();
   await receipt;
   release();
@@ -357,7 +357,7 @@ test('a failed send remains failed on retry', async t => {
   let calls = 0;
   const f = setup(t, async () => { calls++; throw new Error('invalid image'); });
   await assert.rejects(f.inbox.deliver(request), /invalid image/);
-  await assert.rejects(new InputDelivery(f.sessions, { dir: f.dir }).deliver(request), /invalid image/);
+  await assert.rejects(new NumberedInputDelivery(f.sessions, { dir: f.dir }).deliver(request), /invalid image/);
   assert.equal(calls, 1);
 });
 
@@ -369,7 +369,7 @@ test('the sender retries the same immutable message across disconnects', async (
     if (calls.length === 1) { params.data = 'edited'; params.attachments[0].data = 'different'; throw new Error('disconnected'); }
     if (method === 'session.action-status') return { state: 'missing' };
     return { ok: true, delivery: { messageId: request.messageId, state: 'sent', accepted: false } };
-  }, params, { messageId: 'b'.repeat(32), sleep: async () => {} });
+  }, params, { legacy: false, messageId: 'b'.repeat(32), sleep: async () => {} });
   assert.deepEqual(result, { ok: true, queued: true,
     delivery: { messageId: 'b'.repeat(32), state: 'sent', accepted: false } });
   assert.equal(calls[1].method, 'session.action-status');
@@ -386,7 +386,7 @@ test('a lost reply reads its receipt before any resend', async () => {
       throw new Error('disconnected');
     }
     return { state: 'done', result: { ok: true }, delivery: { messageId: request.messageId, accepted: true, state: 'done' } };
-  }, request, { messageId: request.messageId, sleep: async () => {} });
+  }, request, { legacy: false, messageId: request.messageId, sleep: async () => {} });
   assert.deepEqual(result, { ok: true, queued: false,
     delivery: { messageId: request.messageId, accepted: true, state: 'done' } });
   assert.deepEqual(methods, ['session.deliver', 'session.action-status']);
@@ -405,7 +405,7 @@ test('a CLI treats main’s success as a saved queue receipt', async () => {
   const result = await reliableInput(async (method, params) => {
     calls.push({ method, params });
     return { ok: true };
-  }, { id: request.id, data: request.data }, { messageId });
+  }, { id: request.id, data: request.data }, { legacy: false, messageId });
   assert.equal(calls[0].params.messageId, messageId);
   assert.deepEqual(calls.map(call => call.method), ['session.deliver']);
   assert.deepEqual(result, { ok: true, legacyDelivery: true });
@@ -417,7 +417,7 @@ test('a daemon with no claim method never receives an unnumbered terminal write'
     calls.push(method);
     throw Object.assign(new Error(method === 'session.deliver' ? 'unknown method: session.deliver' : 'disconnected'),
       { code: method === 'session.deliver' ? 'unknown_method' : 'disconnected' });
-  }, request, { sleep: () => assert.fail('a daemon without claims must not retry') }), /unknown method/);
+  }, request, { legacy: false, sleep: () => assert.fail('a daemon without claims must not retry') }), /unknown method/);
   assert.deepEqual(calls, ['session.deliver']);
 });
 
@@ -425,7 +425,7 @@ test('the watchdog releases an unwritten claim, checks a silent write, and recor
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000 });
   let ticket;
   const f = setup(t, async (_id, _text, { turnId }) => { ticket = turnId; f.turns.set(ticket, 'queued'); return {}; });
-  const inbox = new InputDelivery(f.sessions, { dir: f.dir, claimMs: 20, receiptMs: 30 });
+  const inbox = new NumberedInputDelivery(f.sessions, { dir: f.dir, claimMs: 20, receiptMs: 30 });
   await inbox.deliver(request);
   assert.equal(inbox.claim(request.id, ticket), true);
   const first = inbox.lease(request.id, ticket);
@@ -456,7 +456,7 @@ test('activity and a live tool keep an unconfirmed send from failing', async t =
     f.inbox.sent(id, ticket);
   });
   f.sessions.inputHasLiveTool = () => tool;
-  f.inbox = new InputDelivery(f.sessions, { dir: f.dir, receiptMs: 30 });
+  f.inbox = new NumberedInputDelivery(f.sessions, { dir: f.dir, receiptMs: 30 });
   t.after(() => f.inbox.stop());
   await f.inbox.deliver(request);
   t.mock.timers.tick(30);
@@ -483,12 +483,12 @@ test('a restart measures a new silence period when recent agent activity could h
     f.inbox.claim(id, turnId);
     f.inbox.sent(id, turnId);
   });
-  f.inbox = new InputDelivery(f.sessions, { dir: f.dir, receiptMs: 30 });
+  f.inbox = new NumberedInputDelivery(f.sessions, { dir: f.dir, receiptMs: 30 });
   await f.inbox.deliver(request);
   t.mock.timers.tick(20);
   f.inbox.activity(request.id);
   f.inbox.stop();
-  const next = new InputDelivery(f.sessions, { dir: f.dir, receiptMs: 30 });
+  const next = new NumberedInputDelivery(f.sessions, { dir: f.dir, receiptMs: 30 });
   t.after(() => next.stop());
   next.resume();
   t.mock.timers.tick(10);
@@ -506,13 +506,13 @@ test('an ambiguous refusal expires across daemon restart and a later receipt can
     f.inbox.claim(id, ticket);
     f.inbox.sent(id, ticket);
   });
-  const first = new InputDelivery(f.sessions, { dir: f.dir, receiptMs: 30 });
+  const first = new NumberedInputDelivery(f.sessions, { dir: f.dir, receiptMs: 30 });
   f.inbox = first;
   await first.deliver(request);
   first.unknown(request.id, ticket, 'Claude has not confirmed this message. Check again.');
   assert.equal(first.status(request.messageId).delivery.state, 'uncertain');
   first.stop();
-  const next = new InputDelivery(f.sessions, { dir: f.dir, receiptMs: 30 });
+  const next = new NumberedInputDelivery(f.sessions, { dir: f.dir, receiptMs: 30 });
   t.after(() => next.stop());
   next.resume();
   t.mock.timers.tick(30);
@@ -528,7 +528,7 @@ test('a terminal write with no possible receipt ends with an unconfirmed failure
   const f = setup(t, () => ({}));
   f.session.nativeCli = true;
   f.sessions.input = async (_id, _text, { terminalDelivery }) => terminalDelivery.beforeWrite()();
-  const inbox = new InputDelivery(f.sessions, { dir: f.dir, receiptMs: 30 });
+  const inbox = new NumberedInputDelivery(f.sessions, { dir: f.dir, receiptMs: 30 });
   t.after(() => inbox.stop());
   await inbox.deliver(request);
   t.mock.timers.tick(30);
@@ -545,7 +545,7 @@ test('a live Claude terminal with activity stays sent until an exact receipt or 
   const f = setup(t, () => ({}));
   Object.assign(f.session, { engine: 'claude', nativeChat: true, nativeCli: true, status: 'working' });
   f.sessions.input = async (_id, _text, { terminalDelivery }) => terminalDelivery.beforeWrite()();
-  const inbox = new InputDelivery(f.sessions, { dir: f.dir, receiptMs: 30 });
+  const inbox = new NumberedInputDelivery(f.sessions, { dir: f.dir, receiptMs: 30 });
   t.after(() => inbox.stop());
   await inbox.deliver(request);
   for (let n = 0; n < 4; n++) { t.mock.timers.tick(20); inbox.activity(request.id); }
@@ -559,7 +559,7 @@ test('a live Claude terminal with activity stays sent until an exact receipt or 
 test('an application rejection is not retried merely because its text mentions a socket', async () => {
   await assert.rejects(reliableInput(async () => {
     throw Object.assign(new Error('provider socket refused the message'), { code: 'delivery_failed' });
-  }, request, { sleep: () => assert.fail('application failures must be shown immediately') }), /provider socket/);
+  }, request, { legacy: false, sleep: () => assert.fail('application failures must be shown immediately') }), /provider socket/);
 });
 
 test('inbox acknowledgement waits for acceptance and removes only its queued ticket; retries stay accepted',async t=>{
@@ -575,7 +575,7 @@ test('inbox acknowledgement waits for acceptance and removes only its queued tic
   assert.equal(await read,true);
   assert.deepEqual(removed,[{id:request.id,turnId:ticket}]);
   assert.equal(await f.inbox.acknowledge(request.id,request.messageId,'different-sender'),false);
-  await new InputDelivery(f.sessions,{dir:f.dir}).deliver(request,'agent:local:reviewer');
+  await new NumberedInputDelivery(f.sessions,{dir:f.dir}).deliver(request,'agent:local:reviewer');
   assert.equal(sends,1);
 });
 
@@ -593,7 +593,7 @@ test('pending records from older daemons still recover without a confirmation id
   writeFileSync(join(f.dir, 'pending', `${old.key}.json`), JSON.stringify(old));
   let received;
   f.sessions.input = async (_id, _text, opts) => { received = opts; return { ok: true }; };
-  const restarted = new InputDelivery(f.sessions, { dir: f.dir });
+  const restarted = new NumberedInputDelivery(f.sessions, { dir: f.dir });
   await restarted.deliver(request);
   assert.equal(received.messageId, undefined);
   assert.match(received.turnId, /^local-message-/);

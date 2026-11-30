@@ -26,5 +26,5 @@ export function useNumberedDelivery(client: Client, env: Environment) {
     if (env.online) refresh();
     return () => { active = false; off(); };
   }, [client, env.id, env.online]);
-  return enabledFor === env.id;
+  return env.online && enabledFor === env.id;
 }

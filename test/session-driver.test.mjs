@@ -655,6 +655,7 @@ test('a missing provider transcript is replaced before resume and the next promp
     findSavedHistory: (await import('../packages/connect/src/transcript.js')).savedChatTranscript,
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
   });
+  sessions.machineInputDelivery = { enabled: true };
   t.after(() => sessions.stop());
   const s = await sessions.start({ cwd: project, profileId: 'claudea' });
   await sessions.input(s.id, 'Keep the tests in this folder');
@@ -692,6 +693,7 @@ test('launch finds a signed-in account with known limit and falls back to its li
       .map(p => [p.id, p.id === old.id ? login : 'authenticated'])),
     launchModels: async () => ({ default: 'current', selectableModels: ['current'] }),
   });
+  sessions.machineInputDelivery = { enabled: true };
   t.after(() => sessions.stop());
   const { accountKey } = await import('../packages/connect/src/settings.js');
   const resetsAt = Math.floor(Date.now() / 1000) + 60;
@@ -737,6 +739,7 @@ test('the picker blocks all aliases of a hidden account from automatic fallback'
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
     launchAuth: async profiles => new Map(profiles.map(p => [p.id, [work.id, personal.id, alias.id].includes(p.id) ? 'authenticated' : 'unknown'])),
   });
+  sessions.machineInputDelivery = { enabled: true };
   t.after(() => sessions.stop());
   const resetsAt = Math.floor(Date.now() / 1000) + 60;
   sessions.limits.record(accountKey(work), { codex: { primary: { usedPercent: 100, windowDurationMins: 300, resetsAt } } });
@@ -759,6 +762,7 @@ for (const cold of [true, false]) test(`a ${cold ? 'cold' : 'slow'} sign-in keep
     launchAuth: async ([profile]) => profile.id === slow.id ? cold ? new Map([[profile.id, 'unknown']]) : new Promise(() => {})
       : new Map([[profile.id, profile.id === ready.id ? 'authenticated' : 'unknown']]),
   });
+  sessions.machineInputDelivery = { enabled: true };
   t.after(() => sessions.stop());
   const chat = await sessions.start({ cwd: project, profileId: slow.id });
   assert.equal(chat.profileId, slow.id);
@@ -770,7 +774,7 @@ for (const cold of [true, false]) test(`a ${cold ? 'cold' : 'slow'} sign-in keep
 
 for (const accepted of [false, true]) test(`hosted Codex exit ${accepted ? 'after' : 'before'} an echo requires evidence for a receipt`, async t => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
-  const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
+  const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
   let sends = 0;
   const sessions = new Sessions(new StubRuntime(), {
@@ -786,7 +790,7 @@ for (const accepted of [false, true]) test(`hosted Codex exit ${accepted ? 'afte
   });
   t.after(() => sessions.stop());
   const s = await sessions.start({ cwd: project, profileId: 'codex' });
-  const delivery = new InputDelivery(sessions, { dir: join(process.env.HELM_DIR, `receipt-store-${accepted}`) });
+  const delivery = new NumberedInputDelivery(sessions, { dir: join(process.env.HELM_DIR, `receipt-store-${accepted}`) });
   const request = { id: s.id, messageId: 'a'.repeat(32), data: 'Check the change' };
   if (accepted) {
     await delivery.deliver(request);
@@ -816,6 +820,7 @@ test('Pi launch uses an account with an available provider and stops when none i
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
     launchModels: async (_engine, home) => ({ selectableModels: signedIn && home === ready.env.PI_CODING_AGENT_DIR ? ['provider/model'] : [] }),
   });
+  sessions.machineInputDelivery = { enabled: true };
   t.after(() => sessions.stop());
   const s = await sessions.start({ cwd: project, profileId: old.id, model: 'provider/model' });
   assert.equal(s.profileId, ready.id);
@@ -977,6 +982,7 @@ test('a failed hosted reattachment surfaces recovery and holds queued work inste
   const original = new Sessions(new StubRuntime(), {
     events: new EventLog(dir), makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }), procHost: host,
   });
+  original.machineInputDelivery = { enabled: true };
   t.after(() => original.kill(s.id));
   const s = await original.start({ cwd: '/tmp', profileId: 'codex' });
   await original.input(s.id, 'Live task');
@@ -991,6 +997,7 @@ test('a failed hosted reattachment surfaces recovery and holds queued work inste
   const restarted = new Sessions(new StubRuntime(), {
     events: new EventLog(dir), makeDriver: (engine, opts) => new UnreachableDriver({ engine, ...opts }), procHost: host,
   });
+  restarted.machineInputDelivery = { enabled: true };
   t.after(() => restarted.kill(s.id));
   await restarted.resume();
   const session = restarted.get(s.id);
@@ -1013,6 +1020,7 @@ test('a failed hosted reattachment surfaces recovery and holds queued work inste
   const reconnected = new Sessions(new StubRuntime(), {
     events: new EventLog(dir), makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }), procHost: host,
   });
+  reconnected.machineInputDelivery = { enabled: true };
   t.after(() => reconnected.kill(s.id));
   await reconnected.resume();
   assert.equal(reconnected.get(s.id).status, 'working', 'a successful recheck finds the original live task');
@@ -1075,6 +1083,7 @@ test('a reply that finishes during reattachment releases the waiting messages', 
   const restarted = new Sessions(new StubRuntime(), {
     events: new EventLog(dir), makeDriver: (engine, opts) => new ReattachingDriver({ engine, ...opts }), procHost: host,
   });
+  restarted.machineInputDelivery = { enabled: true };
   t.after(() => restarted.stop());
   await restarted.resume();
   assert.equal(restarted.get(s.id).queuePaused, true);
@@ -1863,7 +1872,7 @@ test('stop puts a handed-over message back in line when the CLI drops it with th
 test('Stop keeps the waiting owner message while a numbered helper send has no receipt', async t => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
-  const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
+  const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
   const dir = join(process.env.HELM_DIR, 'stop-numbered-helper');
   const sessions = new Sessions(new StubRuntime(), {
     events: new EventLog(join(dir, 'events')),
@@ -1876,7 +1885,7 @@ test('Stop keeps the waiting owner message while a numbered helper send has no r
     }),
   });
   const chat = await sessions.start({ cwd: project, profileId: 'claudea' });
-  const input = new InputDelivery(sessions, { dir: join(dir, 'sends') });
+  const input = new NumberedInputDelivery(sessions, { dir: join(dir, 'sends') });
   t.after(async () => { input.stop(); await sessions.stop(); });
   const d = FakeDriver.made.at(-1);
   await sessions.input(chat.id, 'Current work');
@@ -2193,6 +2202,7 @@ test('a detached Codex account process exit settles its own chats before rebind'
   await original.stop();
   const host = Object.assign(new EventEmitter(), { hasProc: () => true });
   const restarted = new Sessions(new StubRuntime(), { events: new EventLog(dir), makeDriver, nativeDiscovery: false, procHost: host });
+  restarted.machineInputDelivery = { enabled: true };
   t.after(() => restarted.stop());
   const resuming = restarted.resume();
   host.emit('proc.exit', { id: codexProcId('codex', { CODEX_HOME: '/tmp/helm-test-account' }) });
@@ -2217,6 +2227,7 @@ test('an exit before restart recovery keeps an unsent message waiting', async t 
   await original.stop();
   const procHost = host();
   const restarted = new Sessions(new StubRuntime(), { events: new EventLog(dir), makeDriver, nativeDiscovery: false, procHost });
+  restarted.machineInputDelivery = { enabled: true };
   t.after(() => restarted.stop());
   procHost.emit('proc.exit', { id: session.id });
   assert.equal(restarted.history(session.id).events.some(e => e.type === 'turn.done' && e.turnId === ticket), false);
@@ -2371,6 +2382,7 @@ test('a cleaned startup failure retries one reserved chat after restart', async 
   let fail = true;
   const sessions = new Sessions(new StubRuntime(), { makeDriver: (engine, opts) =>
     fail ? new FailingDriver(opts) : new FakeDriver(opts) });
+  sessions.machineInputDelivery = { enabled: true };
   t.after(() => sessions.stop());
   const params = { startId: 'f'.repeat(32), quick: true, profileId: 'claudea' };
   await assert.rejects(new StartReceipts(sessions, dir).start(params), /initialize failed/);

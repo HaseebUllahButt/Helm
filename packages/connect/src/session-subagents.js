@@ -33,23 +33,30 @@ export class NativeMessageDelivery {
     try { writeFileSync(temp, JSON.stringify(record), { mode: 0o600, flag: 'wx' }); renameSync(temp, path); }
     finally { rmSync(temp, { force: true }); }
   }
-  async status(actionId, caller, { check = false } = {}) {
+  status(actionId, caller, { check = false } = {}) {
     const path = this.path(actionId, caller);
-    let record = this.read(path);
+    const record = this.read(path);
     if (record?.relay && (['checking', 'uncertain'].includes(record.state) || record.error?.code === 'helper_delivery_unconfirmed')) {
-      const due = record.due ?? statSync(path).mtimeMs + this.receiptMs;
-      const expired = Date.now() >= due;
-      const final = expired && (check || Date.now() >= due + this.receiptMs);
-      const checked = await this.sessions.checkNativeDelivery?.(record.relay, actionId, { final });
-      record = this.read(path);
-      if (record && (checked?.result || checked?.error && record.state !== 'done')) {
-        record = { ...record, result: checked.result, error: checked.error, state: 'done' };
-        this.save(path, record);
-      } else if (record && expired && record.state === 'checking') {
-          record = { ...record, due, state: 'uncertain' };
-          this.save(path, record);
-      }
+      return this.#checkStatus(path, record, actionId, check);
     }
+    return this.#status(record);
+  }
+  async #checkStatus(path, record, actionId, check) {
+    const due = record.due ?? statSync(path).mtimeMs + this.receiptMs;
+    const expired = Date.now() >= due;
+    const final = expired && (check || Date.now() >= due + this.receiptMs);
+    const checked = await this.sessions.checkNativeDelivery?.(record.relay, actionId, { final });
+    record = this.read(path);
+    if (record && (checked?.result || checked?.error && record.state !== 'done')) {
+      record = { ...record, result: checked.result, error: checked.error, state: 'done' };
+      this.save(path, record);
+    } else if (record && expired && record.state === 'checking') {
+      record = { ...record, due, state: 'uncertain' };
+      this.save(path, record);
+    }
+    return this.#status(record);
+  }
+  #status(record) {
     return record ? {
       state: record.state === 'queued' ? 'checking' : record.state,
       result: record.result,
@@ -66,7 +73,7 @@ export class NativeMessageDelivery {
     if (held && held.digest !== stamp) throw invalid('This message number belongs to another message.', 'delivery_conflict');
     if (this.active.has(path)) return this.active.get(path);
     if (held && held.state !== 'queued') return this.status(actionId, caller);
-    if (!held && this.sessions.machineInputDelivery?.enabled === false) {
+    if (!held && this.sessions.machineInputDelivery?.enabled !== true) {
       return this.#deliverLegacy(path, stamp, { id, agentId, data }, actionId, caller);
     }
     const attempt = randomBytes(16).toString('hex');

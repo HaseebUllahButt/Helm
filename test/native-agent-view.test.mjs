@@ -31,13 +31,14 @@ function fixture(saved = new Map(), agentId = 'helper', parentId = 'parent', env
   const client = { nativeMessageActions: () => actions, ackNativeMessage: id => { if (actions.some(action => action.actionId===id)) { acknowledged.push(id); actions.splice(0,actions.length); } },
     abandonNativeMessage: (...args) => { abandoned.push(args); actions.splice(0,actions.length); },
     resumeNativeMessage: action => action.fail ? Promise.reject(Object.assign(Error('Checking delivery.'), {code:'delivery_pending'})) : Promise.resolve({ actionId: action.actionId }),
-    sendNativeMessage: async (_env, params, _timeout, prepare) => {
+    rpc: async (_env, method, params, _timeout, prepare) => {
+      if (method !== 'session.native-message') return new Promise(() => {});
       if (!controls.legacy) {
         params = { ...params, actionId: params.actionId ?? controls.newId ?? '1'.repeat(32) };
         prepare(params.actionId);
       }
       sent.push(params); return new Promise(resolve => { resolveSend = resolve; });
-    }, rpc: () => new Promise(() => {}) };
+    } };
   const props = { client, env: { id: envId }, parent: { id: parentId, engine: 'codex' }, agent: { id: agentId, status: 'done', canMessage: true }, onBack() {} };
   function find(node) {
     if (!node || typeof node !== 'object') return;
@@ -102,7 +103,7 @@ test('a send that finishes after leaving keeps its receipt and draft', async () 
 test('returning to a confirmed send clears only its unchanged draft', async () => {
   const saved=new Map(), original=fixture(saved);
   original.render().setDraft('first'); original.render().onSend(); original.unmount();
-  const action={actionId:original.sent[0].actionId,confirmed:true,params:{data:'first'}};
+  const action={actionId:original.sent[0].actionId,numbered:true,confirmed:true,params:{data:'first'}};
   const returned=fixture(saved,'helper','parent','pc',[action]); returned.render();
   await new Promise(resolve=>setImmediate(resolve));
   assert.equal(returned.render().draft,'');
@@ -113,7 +114,7 @@ test('returning to a confirmed send clears only its unchanged draft', async () =
 test('a receipt leaves a fresh draft with the same words', async () => {
   const saved = new Map(), original = fixture(saved);
   original.render().setDraft('first'); original.render().onSend(); original.unmount();
-  const action = { actionId: original.sent[0].actionId, confirmed: true, params: { data: 'first' } };
+  const action = { actionId: original.sent[0].actionId, numbered: true, confirmed: true, params: { data: 'first' } };
   const next = fixture(saved);
   next.render().setDraft('first'); next.unmount();
   const returned = fixture(saved, 'helper', 'parent', 'pc', [action]);

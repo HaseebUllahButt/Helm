@@ -220,7 +220,7 @@ export class SessionDelegation {
     // A parent whose folder is missing works in an empty one (session-folders.js); so does its helper.
     if (!cwd && parent?.folderLost && !existsSync(expand(folder)) && existsSync(waitingFolder(parent.id))) folder = waitingFolder(parent.id);
     if (typeof folder !== 'string' || !folder.trim()) throw new Error('delegation needs a working folder');
-    const legacy = this.#sessions.machineInputDelivery?.enabled === false;
+    const legacy = this.#sessions.machineInputDelivery?.enabled !== true;
     if (!legacy) checkChatFolder(folder);
     // No depth cap (the owner's rule: no hidden limits on agents). Depth is
     // still counted for display, and a chain that leads back to itself - a

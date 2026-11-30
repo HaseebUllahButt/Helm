@@ -306,7 +306,7 @@ const hostFor = (turns: Turn[], target?: Turn): Turn | undefined => {
  * Apply one event. Mutates in place for speed - deltas arrive many times a
  * second - and the hook clones the top-level object to re-render.
  */
-export function apply(state: LogState, e: HelmEvent, numbered = true): void {
+export function apply(state: LogState, e: HelmEvent, numbered = false): void {
   if (e.seq <= state.last) return;
   state.last = e.seq;
   switch (e.type) {

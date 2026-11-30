@@ -6,7 +6,7 @@ import { HELM_DIR } from './paths.js';
 
 /** Dictation and launch prompts use the old direct send when numbered delivery is unavailable. */
 export async function sendCliPrompt(rpc, params, numbered = false) {
-  if (numbered) return reliableInput(rpc, params);
+  if (numbered) return reliableInput(rpc, params, { legacy: false });
   return { ...await rpc('session.input', params), legacyDelivery: true };
 }
 
@@ -63,7 +63,7 @@ export class CliInput {
     }
     this.reserve(messageId, { startNew });
     try {
-      const result = await reliableInput(this.rpc, params, { ...options, allowLegacyInput: true });
+      const result = await reliableInput(this.rpc, params, { ...options, allowLegacyInput: true, legacy: false });
       if (result.legacyDelivery || !result.queued || ['queued', 'claimed'].includes(result.delivery?.state)) this.clear(messageId);
       return result;
     } catch (error) {

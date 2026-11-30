@@ -549,7 +549,7 @@ process.stdin.on('data', (d) => {
 process.stdin.on('end', () => setTimeout(() => process.exit(0), 20));
 `;
 
-const freeAgent = (t, model, spent, { worked = false } = {}) => {
+const freeAgent = (t, model, spent, { worked = false, numbered = true } = {}) => {
   forgetSpentFree();
   const dir = mkdtempSync(join(tmpdir(), 'helm-oc-free-'));
   const script = join(dir, 'agent.mjs');
@@ -558,7 +558,7 @@ const freeAgent = (t, model, spent, { worked = false } = {}) => {
   writeFileSync(cmd, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)} "$@"\n`);
   chmodSync(cmd, 0o755);
   const stdin = join(dir, 'stdin.ndjson');
-  const driver = new Opencode2Driver({ cmd, args: [], cwd: dir, mode: 'ask', model,
+  const driver = new Opencode2Driver({ cmd, args: [], cwd: dir, mode: 'ask', model, deliveryMode: () => numbered,
     env: { FAKE_STDIN: stdin, FAKE_MODEL: model, FAKE_SPENT: spent, FAKE_WORKED: worked ? 'yes' : '' } });
   t.after(() => driver.kill());
   const sent = () => (existsSync(stdin) ? readFileSync(stdin, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
@@ -581,7 +581,7 @@ test('opencode: a free model out of limit moves to the next free model and the t
 });
 
 test('opencode: delivery OFF keeps the legacy free-model continuation', async t => {
-  const { driver, log, sent } = freeAgent(t, 'opencode/a-free', 'opencode/a-free');
+  const { driver, log, sent } = freeAgent(t, 'opencode/a-free', 'opencode/a-free', { numbered: false });
   await driver.send('Do the task', { inputId: 'legacy-ticket', numbered: false });
   assert.equal((await log.until(e => e.type === 'turn.done')).status, 'ok');
   const prompts = sent().filter(frame => frame.method === 'session/prompt');

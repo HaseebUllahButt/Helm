@@ -38,7 +38,7 @@ export async function numberedDeliveryEnabled(rpc, timeout = 2000) {
 }
 
 export async function reliableInput(rpc, params, { messageId = newMessageId(), timeout = 120_000,
-  onRetry = () => {}, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), allowLegacyInput = false, legacy = false } = {}) {
+  onRetry = () => {}, sleep = ms => new Promise(resolve => setTimeout(resolve, ms)), allowLegacyInput = false, legacy } = {}) {
   const deadline = Date.now() + timeout;
   // Freeze the request once: editing a draft during reconnect cannot change
   // what this delivery ID means, including its images and context threads.
@@ -51,7 +51,7 @@ export async function reliableInput(rpc, params, { messageId = newMessageId(), t
   let checking = false;
   for (let delay = 250; ; delay = Math.min(delay * 2, 2000)) {
     const budget = () => Math.max(1, Math.min(10_000, deadline - Date.now()));
-    if (checking && !legacy) {
+    if (checking && legacy === false) {
       let receipt;
       try { receipt = await rpc('session.action-status', { kind: 'input', actionId: messageId, id: params.id }, budget()); }
       catch { /* Older daemons can still check the same delivery number. */ }
@@ -66,17 +66,22 @@ export async function reliableInput(rpc, params, { messageId = newMessageId(), t
     }
     try {
       const result = await rpc('session.deliver', request, budget());
+      if (legacy === undefined && !result?.delivery) return result;
       return isLegacyInputReceipt(result) ? { ...result, legacyDelivery: true } : withDelivery(result);
     } catch (error) {
       // Legacy CLI sends keep main's fallback after an explicit rejection.
       // A numbered send may fall back on an unknown method only on its first attempt.
-      if (error?.code === 'delivery_unsupported' || (legacy || allowLegacyInput && !checking) && (
+      if (error?.code === 'delivery_unsupported' || (legacy !== false || allowLegacyInput && !checking) && (
         error?.code === 'unknown_method' || /^unknown method: session\.deliver$/i.test(error?.message ?? '')
       )) {
-        return { ...await rpc('session.input', params, Math.max(1, deadline - Date.now())), legacyDelivery: true };
+        const result = await rpc('session.input', params, Math.max(1, deadline - Date.now()));
+        return legacy === undefined ? result : { ...result, legacyDelivery: true };
       }
       if (!retryableDelivery(error) || Date.now() + delay >= deadline) {
-        if (!legacy && retryableDelivery(error)) error.message += `. Check message ${messageId} before sending again.`;
+        if (legacy !== true && retryableDelivery(error)) {
+          error.message += legacy === false ? `. Check message ${messageId} before sending again.`
+            : `; message ${messageId} is still unconfirmed - retry with the same delivery ID`;
+        }
         throw error;
       }
       onRetry(messageId);

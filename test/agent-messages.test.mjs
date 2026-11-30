@@ -9,7 +9,7 @@ Object.assign(process.env, { HELM_DIR: root, HELM_DB: join(root,'db'), HELM_SSH_
   HELM_PROCS_SOCKET: join(root,'procs'), HELM_NATIVE_SOCKET: join(root,'native'), HELM_TERMINALS_SOCKET: join(root,'terms'), HELM_NO_SERVICE:'1' });
 test.after(() => rmSync(root,{recursive:true,force:true}));
 const { AgentMessages } = await import('../packages/connect/src/agent-messages.js');
-const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
+const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
 const { MachineInputDelivery } = await import('../packages/connect/src/machine-input-delivery.js');
 const { runMessageCommand } = await import('../packages/connect/src/agent-message-cli.js');
 const mid = n => n.toString(16).padStart(32,'0');
@@ -35,7 +35,7 @@ function setup(t) {
       return { ok: true, found };
     },
   };
-  const delivery=new InputDelivery(sessions,{dir:join(dir,'delivery')});
+  const delivery=new NumberedInputDelivery(sessions,{dir:join(dir,'delivery')});
   const make=()=>new AgentMessages({sessions,delivery,self:'local',dir:join(dir,'messages'),rpc:()=>assert.fail('unexpected remote'),emit:p=>updates.push(p)});
   return {service:make(),make,dir,rows,sent,updates,sessions,delivery,queued};
 }
@@ -360,7 +360,9 @@ test('a legacy reply to another message number supplies no receipt',async()=>{
  const lines=[];
  await runMessageCommand('reply',[mid(1),'--message-id',mid(9),'--','Same answer'],{
   self:'local',senderId:'one',callerThreadId:undefined,write:s=>lines.push(s),
-  rpc:async()=>({duplicate:true,message:{id:mid(2),to:{title:'Parent'}}})
+  localNumbered: () => true,
+  rpc: async (_env, method) => method === 'session.delivery-setting' ? { on: true }
+    : { duplicate: true, message: { id: mid(2), to: { title: 'Parent' } } }
  });
  assert.match(lines[0],new RegExp(`Message ${mid(9)} has no receipt from the agent`));
 });

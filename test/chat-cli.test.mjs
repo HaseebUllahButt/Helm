@@ -19,7 +19,7 @@ const { M, E } = await import('@helm/protocol');
 const { Driver } = await import('../packages/connect/src/drivers/index.js');
 const { Sessions } = await import('../packages/connect/src/sessions.js');
 const { EventLog } = await import('../packages/connect/src/events.js');
-const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
+const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
 const { CliInput } = await import('../packages/connect/src/cli-input.js');
 const { ManagedChat, openChat, runChat } = await import('../packages/connect/src/chat-cli.js');
 const { HubConnection } = await import('../packages/connect/src/hub-client.js');
@@ -50,7 +50,7 @@ function backend(ProviderClass = Provider) {
     events: new EventLog(join(process.env.HELM_DIR, randomUUID())),
     makeDriver: (engine, options) => { const driver = new ProviderClass({ engine, ...options }); drivers.push(driver); return driver; },
   });
-  const delivery = new InputDelivery(sessions);
+  const delivery = new NumberedInputDelivery(sessions);
   class Connection extends EventEmitter {
     constructor() {
       super(); this.calls = [];

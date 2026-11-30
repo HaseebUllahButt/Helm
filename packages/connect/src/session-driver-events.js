@@ -74,7 +74,7 @@ export class DriverEvents {
     if (!card) trackDelegationReply(s, e);
     let forwarded = e;
     const ledger = this.#sessions.inputDelivery;
-    const legacy = this.#sessions.machineInputDelivery?.enabled === false;
+    const legacy = this.#sessions.machineInputDelivery?.enabled !== true;
     const numbered = !legacy || ledger?.hasPending(s.id);
     const numberedTicket = id => !!ledger?.state(s.id, id);
     let recoveredAfterAppend;

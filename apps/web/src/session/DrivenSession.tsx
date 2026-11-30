@@ -61,7 +61,7 @@ const ENGINE_LABEL: Record<string, string> = {
 
 type Attachment = { name: string; mime: string; data: string; url: string };
 /** Words whose send failed after the composer had moved on, kept until sent or dismissed. */
-type FailedSend = { id: string; messageId: string; body: string; references: string[]; attachments: Attachment[]; history?: 'compact' | 'full'; error: string; retrying?: boolean; restoredRevision?: number };
+type FailedSend = { id: string; messageId: string; body: string; references: string[]; attachments: Attachment[]; history?: 'compact' | 'full'; error: string; checkReceipt?: boolean; retrying?: boolean; restoredRevision?: number };
 const rejectedDelivery = (error: { code?: string; deliveryRejected?: boolean }) => error.deliveryRejected || (!!error.code && !retryableDelivery(error));
 
 /**
@@ -167,7 +167,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const failedSendSeq = useRef(0);
   const retryingSends = useRef(new Set<string>());
   const [savedRetry] = useState(() => storage.initial ? draftSend(env.id, session.id) : null);
-  const retryDraft = useRef<{ revision: number; messageId: string } | null>(savedRetry ? { revision: 0, messageId: savedRetry } : null);
+  const retryDraft = useRef<{ revision: number; messageId: string; checkReceipt?: boolean } | null>(savedRetry ? { revision: 0, messageId: savedRetry, checkReceipt: true } : null);
   const editDraftParts = () => {
     if (!retryDraft.current && !draftSend(env.id, session.id)) return;
     retryDraft.current = null;
@@ -397,6 +397,12 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     window.addEventListener('helm:retried-send', retried);
     return () => { window.removeEventListener('helm:restore-draft', restore); window.removeEventListener('helm:retried-send', retried); };
   }, [env.id, session.id]);
+  useEffect(() => {
+    if (numberedDelivery) return;
+    for (const turn of log.turns) {
+      if (turn.messageId && !turn.numbered) client.confirmDelivered?.(env.id, session.id, turn.messageId);
+    }
+  }, [client, env.id, session.id, log.last, numberedDelivery]);
   const stillSending = (messageId: string) => {
     try { return client.pendingActions().some(action => action.actionId === messageId); } catch { return false; }
   };
@@ -415,8 +421,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     try {
       const params = { id: session.id, data: body, references: sentReferences.map(item => item.id),
         attachments: atts.map(a => ({ filename: a.name, mime: a.mime, data: a.data })), ...(history ? { history } : {}) };
-      if (retry) await client.retryDraftInput(env.id, params, messageId);
-      else await client.input(env.id, params, 120_000, messageId);
+      await client.input(env.id, params, 120_000, messageId, retry && (numberedDelivery || held.checkReceipt));
       if (history) setKeepFullHistory(false);
       setFailedSends(current => current.filter(item => item.messageId !== messageId));
       if (atts.length) {
@@ -435,8 +440,11 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         }
         return;
       }
+      const rejected = rejectedDelivery(e);
+      const checkReceipt = numberedDelivery || e.noWrite === true || e.deliveryRetained === true;
+      const retryId = rejected && !checkReceipt ? newMessageId() : messageId;
       const problem = errorMessage(e, { machine: env.name, numberedDelivery });
-      setError(rejectedDelivery(e) ? problem : '');
+      setError(rejected ? problem : '');
       setSentFirst(false);
       // Only restore the failed send if the composer is still exactly in the
       // state produced by clearing it. A newer draft or attachment edit -
@@ -444,15 +452,15 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       // must not be overwritten by a late RPC failure.
       const restore = editRevision.current === clearedAt;
       if (restore) {
-        setDraft(body, messageId);
+        setDraft(body, retryId === messageId ? messageId : undefined);
         setReferences(sentReferences);
-        retryDraft.current = { revision: editRevision.current, messageId };
+        retryDraft.current = { revision: editRevision.current, messageId: retryId, checkReceipt };
       }
-      if (!rejectedDelivery(e) || !restore) {
+      if (!rejected || !restore) {
         // Keep the complete request, even if the owner edits the restored
         // draft. Retrying an unknown result must use the same identity.
         failedSendSeq.current += 1;
-        const failed = { id: `failed-${failedSendSeq.current}`, messageId, body, references: sentReferences.map((item) => item.id), attachments: atts, ...(history ? { history } : {}), error: problem, ...(restore ? { restoredRevision: editRevision.current } : {}) };
+        const failed = { id: `failed-${failedSendSeq.current}`, messageId: retryId, body, checkReceipt, references: sentReferences.map((item) => item.id), attachments: atts, ...(history ? { history } : {}), error: problem, ...(restore ? { restoredRevision: editRevision.current } : {}) };
         setFailedSends((current) => [...current.filter(item => item.messageId !== messageId), failed]);
       }
     } finally { if (atts.length) setSendingImages(false); }
@@ -467,8 +475,9 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     try {
       const revision = editRevision.current;
       const restoredDraft = failed.restoredRevision === revision;
-      await client.retryDraftInput(env.id, { id: session.id, data: failed.body, references: failed.references,
-        attachments: failed.attachments.map(a => ({ filename: a.name, mime: a.mime, data: a.data })), ...(failed.history ? { history: failed.history } : {}) }, failed.messageId);
+      const params = { id: session.id, data: failed.body, references: failed.references,
+        attachments: failed.attachments.map(a => ({ filename: a.name, mime: a.mime, data: a.data })), ...(failed.history ? { history: failed.history } : {}) };
+      await client.input(env.id, params, 120_000, failed.messageId, numberedDelivery || failed.checkReceipt);
       if (restoredDraft && editRevision.current === revision) { setDraft(''); setReferences([]); }
       if (failed.attachments.length) await setAttachments(current => current.filter(image => !failed.attachments.includes(image)));
       if (retryDraft.current?.messageId === failed.messageId) retryDraft.current = null;
