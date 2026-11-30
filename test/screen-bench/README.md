@@ -1,0 +1,85 @@
+# Screen speed test
+
+Measures the remote screen from end to end: how old the picture is when the
+viewer shows it, how fast a click, key or pointer move shows, the frame rate,
+the bytes, the engine CPU, and how sharp the picture is when it stops moving.
+It never touches a real desktop, the real Helm screen or `~/.helm/screen`.
+
+## Run it
+
+```sh
+node test/screen-bench/bench.mjs                       # this machine, 60 s
+node test/screen-bench/bench.mjs --host Laptop         # engine on Laptop, viewer here, direct route
+node test/screen-bench/bench.mjs --host Laptop --route hub
+```
+
+Options:
+
+- `--src <dir>`: engine source folder (with `Makefile` and `src/`). Default: `native/screen` of this checkout. Builds are kept by content hash.
+- `--engine <binary>`: a built engine instead of `--src`. For `--host Laptop` it must run there.
+- `--viewer <dir>`: viewer folder (`index.html`, `viewer.js`, optional `helm.js` and more files). Default: `native/screen/viewer`.
+- `--size WxH` (default 1920x1080), `--seconds N` (default 60), `--fps N` (engine `--fps`, default 60).
+- `--period ms`: length of one moving phase and one still phase (default 8000).
+- `--host local|<machine>`, `--route direct|hub`. `hub` carries the picture over the hubs only, in the bench process.
+- `--renderer pixman|gles2`: the headless sway renderer. Default pixman: gles2 gives XBGR screen copies, which the current engine refuses.
+- `--input-timeout ms`, `--bucket s` (time series step), `--warmup s`.
+- `--json`: print the full result as one JSON line. `--out <file>`: write it there. `--save <name>`: also write `baseline/<name>.json`.
+- `--passive`: do not read barcodes (checks that the probe does not slow the viewer).
+- `--dump`: keep the first source and viewer pictures as PGM files in the run folder.
+- Arguments after `--` go to the engine, after Helm's own engine arguments.
+
+Example for a worker build:
+
+```sh
+node test/screen-bench/bench.mjs --src ~/Pictures/Helm-x/native/screen --viewer ~/Pictures/Helm-x/native/screen/viewer --seconds 120
+```
+
+## What it does
+
+1. `host.mjs` starts a private headless sway (own `XDG_RUNTIME_DIR` under
+   `~/.helm/tmp/screen-climb/bench/runs/<run>/host/run`) with `source.c`, a
+   small Wayland client that draws the test picture. It starts the engine with
+   the same arguments as `packages/connect/src/screen.js`. The engine runs in
+   its own user and mount namespace with `/dev/null` over `/dev/uinput`, so
+   its kernel keyboard cannot type on the real desktop. The bench stops if the
+   engine log says it still opened one.
+2. For a remote host, the bench copies the code there with `helm copy`,
+   starts `host.mjs` with `helm exec`, and opens two `helm forward`s (engine
+   and control port). It removes the forwards and the remote run folder at the end.
+3. A headless Chromium (the system one, or `HELM_TEST_CHROMIUM`) opens the
+   viewer. `probe.js` wraps `VideoDecoder`: for each decoded frame it reads
+   the barcode, and it notes when the page draws that frame (2D canvas,
+   WebGL, WebGPU or a stream writer).
+
+The test picture has phases. Moving: the left "terminal" scrolls, a disc
+moves, and the barcode shows the source time. Still: nothing changes.
+
+## What it reports
+
+- `frameDelayMs`: source draw time to decoded and to drawn in the viewer.
+  Remote hosts use a clock offset from the fastest of 15 round trips over the
+  control forward (error about half that round trip).
+- `inputToPictureMs`: input event in the viewer to the first drawn frame that
+  shows it. `busy` while the picture moves, `idle` while it is still. Same
+  clock on both ends, so no offset error.
+- `fps.distinctSourceFramesShown`: different source frames shown per second while moving.
+- `kbps`: WebSocket bytes while moving and while still.
+- `cpuPercentOneCore`: engine and sway CPU on the host.
+- `quality.bySinceStillMs`: SSIM and PSNR of the last decoded frame against a
+  `grim` capture of the source, 300, 1000 and 3000 ms after the picture stops.
+  Per region: `terminal` (scrolled text), `text` (text that never changes),
+  `gradient`. `drift` compares the first and last third of a long run.
+- `series`: the same numbers per time step, to see drift in a long run.
+- `loadAverage`: other work on the machines changes all numbers. Compare A and
+  B in the same hour, interleaved, with repeats.
+
+## Limits
+
+- The viewer is headless Chromium with software decode. A real window adds
+  the browser compositor (up to one display frame) and may use hardware decode.
+- "Drawn" is when the page draws the frame, not when light leaves the screen.
+- The source is drawn by sway's pixman renderer, not by the GPU as on niri.
+- A viewer that does not use WebCodecs `VideoDecoder` (for example WebRTC
+  into a video element) needs a new probe.
+- Remote frame delay depends on the clock offset; input delay does not.
+- Cached builds stay in `~/.helm/tmp/screen-climb/bench/{engines,cache}`; delete the folder to clear them.
