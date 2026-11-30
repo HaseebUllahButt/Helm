@@ -303,7 +303,14 @@ test('two browser tabs claim the same terminal write on the server once', async 
   const dir = mkdtempSync(join(tmpdir(), 'helm-terminal-claim-'));
   context.after(() => rmSync(dir, { recursive: true, force: true }));
   let terminalWrites = 0;
-  const delivery = new InputDelivery({ get: () => ({ pty: true }), async input() { terminalWrites++; } }, { dir });
+  const delivery = new InputDelivery({
+    get: () => ({ pty: true }),
+    async input(_id, _text, { terminalDelivery }) {
+      const written = terminalDelivery.beforeWrite();
+      terminalWrites++;
+      written();
+    },
+  }, { dir });
   context.after(() => delivery.stop());
   home.onRpc = async ({ socket, frame }) => {
     assert.equal(frame.method, 'session.deliver');
