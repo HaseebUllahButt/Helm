@@ -19,9 +19,10 @@ Options:
 - `--engine <binary>`: a built engine instead of `--src`. For `--host Laptop` it must run there.
 - `--viewer <dir>`: viewer folder (`index.html`, `viewer.js`, optional `helm.js` and more files). Default: `native/screen/viewer`.
 - `--size WxH` (default 1920x1080), `--seconds N` (default 60), `--fps N` (engine `--fps`, default 60).
+- `--scene scroll|switch`: scroll text or switch full-screen windows. Default: scroll.
 - `--period ms`: length of one moving phase and one still phase (default 8000).
 - `--host local|<machine>`, `--route direct|hub`. `hub` carries the picture over the hubs only, in the bench process.
-- `--renderer pixman|gles2`: the headless sway renderer. Default pixman: gles2 gives XBGR screen copies, which the current engine refuses.
+- `--renderer pixman|gles2`: the headless sway renderer. The default is pixman. Use gles2 to test XBGR copies from the GPU renderer.
 - `--input-timeout ms`, `--bucket s` (time series step), `--warmup s`.
 - `--json`: print the full result as one JSON line. `--out <file>`: write it there. `--save <name>`: also write `baseline/<name>.json`.
 - `--passive`: do not read barcodes (checks that the probe does not slow the viewer).
@@ -54,8 +55,15 @@ node test/screen-bench/bench.mjs --src ~/Pictures/Helm-x/native/screen --viewer 
 The test picture has phases. Moving: the left "terminal" scrolls, a disc
 moves, and the barcode shows the source time. Still: nothing changes.
 
+Use `--scene switch --fps 30 --host Laptop` to test window switches at Helm's frame rate.
+Two full-screen windows show different text and colors. They alternate every two seconds, then eight times per second for two seconds.
+The last window stays on screen for four seconds.
+
 ## What it reports
 
+- `switches`: counts windows the viewer draws before the next switch and reports their rate. Frame rate includes sharpness updates.
+  First-picture delay includes late frames. Sharpness requires a peak signal-to-noise ratio of 40 dB in each of three text patches.
+  Each phase reports how many windows meet that threshold before the next switch.
 - `frameDelayMs`: source draw time to decoded and to drawn in the viewer.
   Remote hosts use a clock offset from the fastest of 15 round trips over the
   control forward (error about half that round trip).
@@ -78,14 +86,7 @@ moves, and the barcode shows the source time. Still: nothing changes.
 - The viewer is headless Chromium with software decode. A real window adds
   the browser compositor (up to one display frame) and may use hardware decode.
 - "Drawn" is when the page draws the frame, not when light leaves the screen.
-- The source is drawn by sway's pixman renderer, not by the GPU as on niri.
 - A viewer that does not use WebCodecs `VideoDecoder` (for example WebRTC
   into a video element) needs a new probe.
 - Remote frame delay depends on the clock offset; input delay does not.
 - Cached builds stay in `~/.helm/tmp/screen-climb/bench/{engines,cache}`; delete the folder to clear them.
-
-Use `--scene switch --seconds 60` to test full-screen window switches. Two windows show different text and colors.
-They alternate every two seconds, then every 125 ms for two seconds. The last window stays up for four seconds.
-The test reads the source clock and window number from each drawn frame. It reports first-picture delay, including late frames.
-It counts windows drawn before the next switch and measures their rate. The frame rate also counts refinements of the current window.
-Sharpness requires 40 dB peak signal-to-noise ratio in each of three text patches. The sharp-time count excludes windows that miss this threshold.
