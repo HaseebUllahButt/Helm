@@ -25,6 +25,8 @@ These fixes also apply to the previous queue. The named cases fail on main.
 | `client.ts`, `DeliveryStatus.tsx` | A manual check reads the receipt when the receiver has no saved copy. Only Send can write the message. | `test/client-connectivity.test.mjs`, Send after a missing check reuses the number of a delayed request |
 | `client.ts`, `DrivenSession.tsx` | Keep a failed send when an optimistic transcript entry appears. | `test/browser/failed-send.test.mjs`, even a matching history receipt cannot clear a failed send |
 | `DrivenSession.tsx`, `draftStore.ts`, `useDraftStorage.ts` | Keep the draft's send number across reload after a refusal before the write. | `test/browser/failed-send.test.mjs`, draft retry keeps the message number even after a refusal before any write |
+| `legacy-input-delivery.js`, `events.js`, `machine-input-delivery.js` | Report a refusal after the queue acknowledgement. Retry the edited prompt under its original number. | `test/delivery-off-parity.test.mjs`, Retry keeps edits to a refused queued Codex send with delivery OFF |
+| `machine-input-delivery.js`, `reliable-input.js` | Tell the CLI user when a lost folder makes the chat use an empty folder. | `test/chat-folder.test.mjs`, a shared Codex process does not keep a closed chat tied to a deleted folder |
 
 Compatibility also needs the setting itself and readers for records written
 with it on. These readers keep an earlier send on its original path, even
@@ -49,9 +51,9 @@ the write. An idle legacy send adds no queue event.
 **Send again** for an old turn keeps its attachments and chat references.
 It opens a confirmation only for a numbered turn or when the setting is on.
 
-The file audit remains open for extra metadata in the legacy queue receipt.
-The parity suite checks the old queue and the helper inbox. Its cases cover
-the device lookup, refused prompts and old helper reply records.
+The file audit remains open for the extra read flag on a legacy queue
+receipt. Current tests cover an ON sender checking an OFF receiver. They do
+not show a failure on main that requires saving that flag with OFF.
 
 ## Numbered delivery
 
