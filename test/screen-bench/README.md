@@ -49,9 +49,9 @@ node test/screen-bench/bench.mjs --src ~/Pictures/Helm-x/native/screen --viewer 
    starts `host.mjs` with `helm exec`, and opens two `helm forward`s (engine
    and control port). It removes the forwards and the remote run folder at the end.
 3. A headless Chromium (the system one, or `HELM_TEST_CHROMIUM`) opens the
-   viewer. `probe.js` wraps `VideoDecoder`: for each decoded frame it reads
-   the barcode, and it notes when the page draws that frame (2D canvas,
-   WebGL, WebGPU or a stream writer).
+   viewer. `probe.js` wraps `VideoDecoder` and reads each decoded frame's
+   barcode. It records canvas draws and matches video frame callbacks to
+   decoded frames by timestamp.
 
 The test picture has phases. Moving: the left "terminal" scrolls, a disc
 moves, and the barcode shows the source time. Still: nothing changes.
@@ -72,6 +72,10 @@ The last window stays on screen for four seconds.
   shows it. `busy` while the picture moves, `idle` while it is still. Same
   clock on both ends, so no offset error.
 - `fps.distinctSourceFramesShown`: different source frames shown per second while moving.
+- `probe.video`: time from video handoff and from compositor submission
+  to the browser's expected display time. It also counts missed video
+  callbacks, callbacks with no matching input frame, and handoffs that
+  the probe never saw in a callback.
 - `kbps`: WebSocket bytes while moving and while still.
 - `cpuPercentOneCore`: engine and sway CPU on the host.
 - `quality.bySinceStillMs`: SSIM and PSNR of the last decoded frame against a
@@ -86,7 +90,8 @@ The last window stays on screen for four seconds.
 
 - The viewer is headless Chromium with software decode. A real window adds
   the browser compositor (up to one display frame) and may use hardware decode.
-- "Drawn" is when the page draws the frame, not when light leaves the screen.
+- "Drawn" is the end of the canvas draw call or the video's expected
+  display time. A headless browser cannot measure physical display time.
 - A viewer that does not use WebCodecs `VideoDecoder` (for example WebRTC
   into a video element) needs a new probe.
 - Remote frame delay depends on the clock offset; input delay does not.

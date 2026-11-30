@@ -47,6 +47,7 @@ import { CanvasContext, type VisualReader, visualPart } from './VisualReply';
 import { addSample, streamedChars, tokensPerSecond, type Sample } from './tokenRate';
 import { MovedNotice } from './MoveChat';
 import { FolderCard } from './FolderCard';
+import { BrowserTabs } from './BrowserTabs';
 
 const ENGINE_LABEL: Record<string, string> = {
   claude: 'Claude Code', codex: 'Codex', opencode: 'opencode', opencode2: 'OpenCode 2', devin: 'Devin',
@@ -142,6 +143,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   /** The first words are on their way: the greeting steps aside before the agent echoes them. */
   const [sentFirst, setSentFirst] = useState(false);
   const [menu, setMenu] = useState<null | 'more'>(null);
+  const [browserTabs, setBrowserTabs] = useState(false);
   const [details, setDetails] = useState<DetailsTab | null>(reviewChildren ? 'agents' : null);
   const canvas = useCanvas(client, env, session, !session.brain);
   const canvasVisuals = useMemo(() => session.brain ? undefined : { shown: canvas.open ? canvas.visual?.ref : undefined, show: canvas.showVisual },
@@ -897,6 +899,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
               <button disabled={!env.online} onClick={onSendTask}>Send to another machine</button>
             )}
             {!session.brain && <button onClick={() => { setMenu(null); void saveAsDefaults(); }}>Use these settings for new chats</button>}
+            <button onClick={() => { setMenu(null); setBrowserTabs(true); }}>Browser tabs</button>
             <button aria-pressed={!!session.notifyDone} onClick={toggleNotify}>
               {session.notifyDone ? 'Turn completion alerts off' : 'Turn completion alerts on'}
             </button>
@@ -909,6 +912,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         )}
       </div>
 
+      {browserTabs && <BrowserTabs client={client} env={env.id} sessionId={session.id} title={session.title} online={env.online} onClose={() => setBrowserTabs(false)} />}
       <MovedNotice client={client} session={session} onOpenSession={onOpenMachineSession} />
       <TaskReturn client={client} envId={env.id} transfer={session.taskTransfer}
         original={session.parent} onOpenSession={onOpenMachineSession} />

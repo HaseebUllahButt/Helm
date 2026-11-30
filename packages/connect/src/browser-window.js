@@ -247,4 +247,24 @@ export function drawPointer({ x, y, label, note, guide, box }) {
   window.__helmPointerTimer = setTimeout(() => { for (const el of [tag, frame]) el.classList.add('h'); }, guide ? 60000 : 2500);
 }
 
+/**
+ * A note at the top of a tab the owner holds, so they see that the agent
+ * waits and how to give the tab back. It lets clicks through. Null takes it away.
+ */
+export function drawHeld(words) {
+  const id = '__helm_held';
+  let host = document.getElementById(id);
+  if (!words) { host?.remove(); return; }
+  if (!host) {
+    host = document.createElement('div'); host.id = id;
+    host.style.cssText = 'position:fixed;left:50%;top:10px;transform:translateX(-50%);pointer-events:none;z-index:2147483647;max-width:calc(100vw - 24px);';
+    const root = host.attachShadow({ mode: 'open' });
+    const note = document.createElement('div');
+    note.style.cssText = 'padding:6px 14px;border-radius:10px;background:#f5a524;color:#1a1300;font:500 13px/1.4 system-ui,sans-serif;box-shadow:0 2px 8px rgb(0 0 0/.3);text-align:center;';
+    root.append(note);
+    document.documentElement.appendChild(host);
+  }
+  host.shadowRoot.firstChild.textContent = words;
+}
+
 export function clearPointer() { const host = document.getElementById('__helm_pointer'); if (host) for (const el of host.shadowRoot.querySelectorAll('.c,.l,.b')) el.classList.add('h'); }

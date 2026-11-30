@@ -302,7 +302,7 @@ async function main() {
 
   const srcNow = () => Date.now() + clock.offset;
   const phaseOf = (t) => (Math.floor(t / period) % 2 === 0 ? 'moving' : 'still');
-  const totals = { decodeDelay: [], drawDelay: [], probe: [], invalid: 0, errors: [] };
+  const totals = { decodeDelay: [], drawDelay: [], handoffDelay: [], presentationDelay: [], probe: [], invalid: 0, errors: [] };
   const inputs = {};
   const quality = [];
   const switchFrames = new Map();
@@ -341,12 +341,17 @@ async function main() {
     prev = d;
     totals.invalid = d.invalid;
     totals.format = d.format; totals.native = d.native;
+    totals.video = d.video;
     totals.probe.push(...d.probe);
     totals.errors.push(...d.errors);
     for (const r of d.out) {
       if (scene === 'switch' && r.ok && r.drawWall != null) {
         if (!switchFrames.has(r.t)) switchFrames.set(r.t, []);
         switchFrames.get(r.t).push({ at: r.drawWall + clock.offset, slot: r.pos[1], db: r.textDb });
+      }
+      if (r.present != null) {
+        totals.handoffDelay.push(r.draw - r.handoff);
+        totals.presentationDelay.push(r.draw - r.present);
       }
       if (!r.ok || r.t === lastT) continue;
       lastT = r.t;
@@ -358,7 +363,7 @@ async function main() {
       if (Math.round(full) % period === 0) continue;
       totals.decodeDelay.push(delay); bucket.decode.push(delay);
       if (r.drawWall != null) { const dd = delay + (r.drawWall - r.decWall); totals.drawDelay.push(dd); bucket.draw.push(dd); }
-      if (phaseOf(full) === 'moving') { motion.distinct++; bucket.distinct++; }
+      if (r.drawWall != null && phaseOf(full) === 'moving') { motion.distinct++; bucket.distinct++; }
     }
   }
 
@@ -480,7 +485,10 @@ async function main() {
       drift: { firstThirdSsim: med(firstQ, 'ssim'), lastThirdSsim: med(lastQ, 'ssim') },
       samples: quality,
     },
-    probe: { frameFormat: totals.format, viewerStats: totals.native, medianMs: round(quant(totals.probe, 0.5), 2), p95Ms: round(quant(totals.probe, 0.95), 2), unreadableFrames: totals.invalid, errors: [...new Set(totals.errors)].slice(0, 10) },
+    probe: { frameFormat: totals.format, viewerStats: totals.native, medianMs: round(quant(totals.probe, 0.5), 2), p95Ms: round(quant(totals.probe, 0.95), 2), unreadableFrames: totals.invalid, errors: [...new Set(totals.errors)].slice(0, 10),
+      video: totals.video?.submitted || totals.video?.callbacks
+        ? { ...totals.video, handoffToDisplayMs: stat(totals.handoffDelay), presentationToDisplayMs: stat(totals.presentationDelay) }
+        : null },
     loadAverage: { viewerMachine: loadavg().map((x) => round(x, 1)), host: cpu1.load },
     keys: keysOk ? 'virtual keyboard (kernel keyboard hidden)' : 'not tested',
     series,
@@ -511,6 +519,7 @@ function table(r) {
     ...Object.entries(r.quality.bySinceStillMs).map(([k, v]) => `quality ${String(k).padStart(4)} ms after stop: SSIM ${v.ssim} (worst tile ${v.worstTile}, text ${v.text}, terminal ${v.terminal}) PSNR ${v.psnr}  n ${v.n}`),
     `quality drift: first third SSIM ${r.quality.drift.firstThirdSsim}, last third ${r.quality.drift.lastThirdSsim}`,
     `probe cost ${r.probe.medianMs} ms median; unreadable frames ${r.probe.unreadableFrames}`,
+    ...(r.probe.video ? [`video handoff to expected display ${f(r.probe.video.handoffToDisplayMs)} ms; missed callbacks ${r.probe.video.skippedCallbacks}, unmatched timestamps ${r.probe.video.unmatched}`] : []),
   ];
   return lines.join('\n');
 }

@@ -127,3 +127,21 @@ export default async function (browser, { log, args }) {
   await assert.rejects(runBrowserCommand(['script', 'first'], { env: { HELM_SESSION_ID: 'one' }, self: () => 'local', rpc: async () => ({}) }), /needs a tab and a file/);
   await assert.rejects(runBrowserCommand(['script', 'first', 'x.js', '--timeout', 'soon'], { env: { HELM_SESSION_ID: 'one' }, self: () => 'local', rpc: async () => ({}) }), /whole number/);
 });
+
+test('a hand-off gives the tab back to the agent however the owner answers', async () => {
+  for (const [answer, done] of [[{ state: 'answered', answer: { text: 'Done' } }, true], [{ state: 'refused' }, false], [null, false]]) {
+    const calls = [];
+    const rpc = async (env, method, params) => {
+      calls.push(method === 'browser.handoff' ? (params.release ? 'release' : 'hand') : method);
+      if (method === 'browser.handoff') return params.release ? { tab: { id: 'tab' }, text: 'page' } : { handedOff: true, tab: { id: 'tab', title: 'Sign in' } };
+      if (method === 'phone.ask') { if (!answer) throw new Error('This chat cannot ask the owner.'); return { state: 'asking' }; }
+      if (method === 'phone.wait') return answer;
+      return {};
+    };
+    const result = await runBrowserCommand(['handoff', 'tab', '--note', 'Sign in to GitHub'], { env: { HELM_SESSION_ID: 'one' }, self: () => 'local', print: () => {}, rpc });
+    assert.equal(result.done, done);
+    assert.equal(calls.at(-1), 'release', 'the tab is given back');
+    assert.equal(calls.filter(c => c === 'release').length, 1);
+    if (!done) assert.ok(result.note);
+  }
+});
