@@ -1135,7 +1135,7 @@ for (const { on, queued, edited, review } of [
 ]) test(review ? `OFF ${review} resends an explicitly refused Codex /review`
   : edited ? `Retry keeps edits to a refused queued Codex send with delivery ${on ? 'ON' : 'OFF'}`
   : `${queued ? 'Queued Codex' : 'Codex'} can retry a refused model with the same message number with delivery ${on ? 'ON' : 'OFF'}`, {
-  skip: !MachineInputDelivery,
+  skip: !MachineInputDelivery && (on || !edited),
 }, async t => {
   const { CodexDriver } = await connect('drivers/codex');
   const index = join(root, 'sessions.json');
@@ -1171,8 +1171,10 @@ for (const { on, queued, edited, review } of [
   const sessions = new Sessions(runtime, { events: new EventLog(join(root, `${id}-events`)), nativeDiscovery: false,
     makeDriver: (_engine, opts) => new CodexDriver({ ...opts, env, procHost: host }), launchAuth: async () => new Map(),
     launchModels: async () => ({ selectableModels: ['unavailable', 'available'] }) });
-  const inputDelivery = new MachineInputDelivery(sessions, { dir: join(root, `${id}-sends`) });
-  inputDelivery.enabled = on;
+  const inputDelivery = MachineInputDelivery
+    ? new MachineInputDelivery(sessions, { dir: join(root, `${id}-sends`) })
+    : new InputDelivery(sessions, { dir: join(root, `${id}-sends`) });
+  if (MachineInputDelivery) inputDelivery.enabled = on;
   t.after(async () => { inputDelivery.stop(); await sessions.stop(); rmSync(index, { force: true }); });
   const chat = await sessions.start({ cwd: root, profileId: id, model: 'unavailable' });
   const ids = [];
@@ -1205,9 +1207,23 @@ for (const { on, queued, edited, review } of [
       sessions.editQueued(chat.id, ticket.turnId, 'Latest edit');
     }
     receive(JSON.stringify({ method: 'turn/completed', params: { threadId: id, turn: { id: 'blocker', status: 'completed' } } }) + '\n');
-    await until(() => sessions.events.tail(chat.id, 0).some(event => event.type === 'turn.done' && event.error === 'This model is unavailable.'));
-    const client = await browserClient(t, current, rpc, 'laptop');
+    await until(() => sessions.events.tail(chat.id, 0).some(event => MachineInputDelivery
+      ? event.type === 'turn.done' && event.error === 'This model is unavailable.'
+      : event.type === 'error' && event.message === 'This model is unavailable.'));
+    const receipt = await rpc('phone', 'session.action-status', { kind: 'input', actionId: messageId, id: chat.id });
     await sessions.setModel(chat.id, 'available');
+    if (!MachineInputDelivery) {
+      // Main keeps the successful queue receipt after the model refuses the send.
+      assert.equal(receipt.result?.ok, true);
+      assert.equal(receipt.error, undefined);
+      await rpc('phone', 'session.deliver', { ...params, messageId });
+      assert.deepEqual(turns, ['unavailable']);
+      assert.equal(prompts[0][0].text, 'Latest edit');
+      assert.ok(prompts[0].some(item => item.type === 'image'));
+      return;
+    }
+    if (!on) assert.equal(receipt.error?.noWrite, true);
+    const client = await browserClient(t, current, rpc, 'laptop');
     await client.retryHistoryInput('machine', params, messageId);
     assert.deepEqual(ids, [messageId, messageId]);
     assert.deepEqual(turns, ['unavailable', 'available']);
