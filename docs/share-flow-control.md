@@ -56,8 +56,14 @@ time: receivers keep at most eight part frames.
   frames, still small first. Keep both sides of this fallback.
 - The large lane only holds frames back; it has no cap and drops nothing.
   The joiner refuses only what `ws` refuses: one frame over 100 MiB.
-- The kernel's own send buffer is out of reach; on a lossy link a small
-  frame can still wait behind what the kernel already holds.
+- When Caddy serves HTTPS, the hub writes to Caddy over loopback. FrameLanes
+  sees that WebSocket's buffer. Caddy's public TCP socket has a separate
+  queue. Use `ss -tin` on the public socket to see unsent bytes and retries.
+  TCP delivers the earlier bytes before the viewer can read later ones.
+- A tunnel frame carries a piece of a byte stream. The piece can end inside
+  a video frame. The screen viewer checks sequence numbers, and H.264 can
+  use earlier frames to decode later ones. The viewer can replace a picture
+  once it has decoded it.
 
 ## Benchmark
 

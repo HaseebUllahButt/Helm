@@ -126,7 +126,7 @@ class X11CaptureSource final : public CaptureSource {
     }
     return result;
   }
-  PixelFormat pixelFormat() const override {
+  PixelFormat pixelFormat() const {
     return image->byte_order == LSBFirst ? PixelFormat::BGRA : PixelFormat::ARGB;
   }
   bool changedRects(std::vector<DamageRect>& out) override {

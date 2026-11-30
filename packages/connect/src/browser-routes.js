@@ -12,6 +12,8 @@ export function createBrowserRoutes({ sessions, scanApps = discoverApps, alert, 
     stop: () => manager.stop(),
     // A deleted chat's browser goes with it: its window, tabs and sign-ins.
     sessionChanged(session) {
+      // A renamed chat: its tab group in the owner's browser takes the new name.
+      if (session?.id && session.status !== 'exited') { void manager.retitle(session.id).catch(() => {}); return; }
       if (session?.status !== 'exited') return;
       try { sessions.get(session.id); } catch { void manager.forget(session.id).catch(() => {}); }
     },
@@ -51,6 +53,11 @@ export function createBrowserRoutes({ sessions, scanApps = discoverApps, alert, 
       if (method === 'browser.action') return manager.run(p.id, p.tabId, p.action);
       if (method === 'browser.close') return manager.close(p.id, p.tabId);
       if (method === 'browser.captcha') return manager.captcha(p.id, p.tabId, { wait: p.wait, last: !!p.last });
+      // The agent gives a tab to the owner for a login, a code or a payment, and takes it back.
+      if (method === 'browser.handoff') return manager.handoff(p.id, p.tabId, { note: p.note, release: !!p.release });
+      // The owner, from the chat's tab list: hold a tab so the agent waits, or bring it to the front.
+      if (method === 'browser.hold') return manager.hold(p.id, p.tabId, !!p.held);
+      if (method === 'browser.show') return manager.show(p.id, p.tabId);
       throw new Error(`unknown browser method: ${method}`);
     },
   };

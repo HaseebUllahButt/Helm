@@ -37,16 +37,19 @@ struct Resources {
     source->drainDamage();
     const auto image = source->capture();
     require(image.data && image.width == width && image.height == height && image.stride >= width * 4 &&
-            image.stride <= width * 8 && (image.format == PixelFormat::BGRA || image.format == PixelFormat::ARGB),
+            image.stride <= width * 8 && (image.format == PixelFormat::BGRA || image.format == PixelFormat::RGBA || image.format == PixelFormat::ARGB),
             "unsupported screenshot frame");
+    const int red = image.format == PixelFormat::RGBA ? 0 : image.format == PixelFormat::BGRA ? 2 : 1;
+    const int green = image.format == PixelFormat::ARGB ? 2 : 1;
+    const int blue = image.format == PixelFormat::RGBA ? 2 : image.format == PixelFormat::BGRA ? 0 : 3;
     std::vector<uint8_t> pixels(size_t(height) * row);
     for (int y = 0; y < height; ++y) {
       const auto* source = image.data + y * image.stride;
       auto* target = pixels.data() + y * row + 1;
       for (int x = 0; x < width; ++x) {
-        target[x * 3] = source[x * 4 + (image.format == PixelFormat::BGRA ? 2 : 1)];
-        target[x * 3 + 1] = source[x * 4 + (image.format == PixelFormat::BGRA ? 1 : 2)];
-        target[x * 3 + 2] = source[x * 4 + (image.format == PixelFormat::BGRA ? 0 : 3)];
+        target[x * 3] = source[x * 4 + red];
+        target[x * 3 + 1] = source[x * 4 + green];
+        target[x * 3 + 2] = source[x * 4 + blue];
       }
     }
     uLongf compressed_size = compressBound(pixels.size());

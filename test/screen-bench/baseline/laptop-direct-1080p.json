@@ -1,0 +1,411 @@
+{
+  "run": "Laptop-mx3ecncc-ec69",
+  "when": "2026-11-30T15:03:39.548Z",
+  "host": "Laptop",
+  "route": "direct",
+  "size": "1920x1080",
+  "seconds": 60,
+  "period": 8000,
+  "fpsCap": 60,
+  "engine": "/home/haseeb/.helm/tmp/screen-climb/bench/engines/b3fe357d7575ca0f/relay-engine",
+  "engineArgs": [],
+  "clock": {
+    "offsetMs": -31.9,
+    "rttMs": 13.5
+  },
+  "frameDelayMs": {
+    "decoded": {
+      "n": 251,
+      "median": 563.1,
+      "p95": 1585.1,
+      "max": 3047.1
+    },
+    "drawn": {
+      "n": 228,
+      "median": 578.1,
+      "p95": 1552.1,
+      "max": 3047.1
+    }
+  },
+  "inputToPictureMs": {
+    "click:busy": {
+      "drawn": {
+        "n": 6,
+        "median": 1136,
+        "p95": 3548.3,
+        "max": 3548.3
+      },
+      "decoded": {
+        "n": 6,
+        "median": 1048.4,
+        "p95": 3474.1,
+        "max": 3474.1
+      },
+      "timeouts": 1
+    },
+    "key:busy": {
+      "drawn": {
+        "n": 4,
+        "median": 1200,
+        "p95": 1844.1,
+        "max": 1844.1
+      },
+      "decoded": {
+        "n": 4,
+        "median": 1164.1,
+        "p95": 1758.4,
+        "max": 1758.4
+      },
+      "timeouts": 0
+    },
+    "move:busy": {
+      "drawn": {
+        "n": 4,
+        "median": 1731.7,
+        "p95": 1951.7,
+        "max": 1951.7
+      },
+      "decoded": {
+        "n": 4,
+        "median": 1609,
+        "p95": 1798.1,
+        "max": 1798.1
+      },
+      "timeouts": 1
+    },
+    "key:idle": {
+      "drawn": {
+        "n": 4,
+        "median": 468.2,
+        "p95": 752.1,
+        "max": 752.1
+      },
+      "decoded": {
+        "n": 4,
+        "median": 395.2,
+        "p95": 716.7,
+        "max": 716.7
+      },
+      "timeouts": 1
+    },
+    "move:idle": {
+      "drawn": {
+        "n": 4,
+        "median": 141.7,
+        "p95": 398.8,
+        "max": 398.8
+      },
+      "decoded": {
+        "n": 4,
+        "median": 141.3,
+        "p95": 325.4,
+        "max": 325.4
+      },
+      "timeouts": 0
+    },
+    "click:idle": {
+      "drawn": {
+        "n": 3,
+        "median": 157.1,
+        "p95": 986,
+        "max": 986
+      },
+      "decoded": {
+        "n": 3,
+        "median": 156.8,
+        "p95": 978.9,
+        "max": 978.9
+      },
+      "timeouts": 0
+    }
+  },
+  "fps": {
+    "distinctSourceFramesShown": 8.3,
+    "decodedMoving": 11.9,
+    "decodedStill": 4.7
+  },
+  "kbps": {
+    "moving": 201,
+    "still": 186
+  },
+  "cpuPercentOneCore": {
+    "engine": 19.6,
+    "compositor": 7.9
+  },
+  "quality": {
+    "bySinceStillMs": {
+      "300": {
+        "n": 2,
+        "ssim": 0.6578,
+        "worstTile": 0.0325,
+        "psnr": 18.68,
+        "terminal": 0.3977,
+        "text": 0.8667,
+        "gradient": 0.9599
+      },
+      "1000": {
+        "n": 1,
+        "ssim": 0.6349,
+        "worstTile": 0.0325,
+        "psnr": 18.58,
+        "terminal": 0.3882,
+        "text": 0.7939,
+        "gradient": 0.9539
+      },
+      "3000": {
+        "n": 3,
+        "ssim": 0.6761,
+        "worstTile": 0.0716,
+        "psnr": 19.48,
+        "terminal": 0.4599,
+        "text": 0.8051,
+        "gradient": 0.9711
+      }
+    },
+    "drift": {
+      "firstThirdSsim": 0.6589,
+      "lastThirdSsim": 0.6849
+    },
+    "samples": [
+      {
+        "at": 10.5,
+        "sinceStill": 300,
+        "stream": "1920x1080",
+        "ssim": 0.6578,
+        "worstTile": -0.0113,
+        "psnr": 18.68,
+        "terminal": 0.3977,
+        "text": 0.8667,
+        "gradient": 0.9599
+      },
+      {
+        "at": 12.9,
+        "sinceStill": 3000,
+        "stream": "1920x1080",
+        "ssim": 0.6589,
+        "worstTile": 0.0026,
+        "psnr": 18.72,
+        "terminal": 0.4008,
+        "text": 0.8667,
+        "gradient": 0.9583
+      },
+      {
+        "at": 26,
+        "sinceStill": 300,
+        "stream": "1920x1080",
+        "ssim": 0.6349,
+        "worstTile": 0.0325,
+        "psnr": 18.58,
+        "terminal": 0.3882,
+        "text": 0.7939,
+        "gradient": 0.9539
+      },
+      {
+        "at": 26.7,
+        "sinceStill": 1000,
+        "stream": "1920x1080",
+        "ssim": 0.6349,
+        "worstTile": 0.0325,
+        "psnr": 18.58,
+        "terminal": 0.3882,
+        "text": 0.7939,
+        "gradient": 0.9539
+      },
+      {
+        "at": 28.4,
+        "sinceStill": 3000,
+        "stream": "1920x1080",
+        "ssim": 0.6761,
+        "worstTile": 0.0716,
+        "psnr": 19.48,
+        "terminal": 0.4599,
+        "text": 0.7939,
+        "gradient": 0.9729
+      },
+      {
+        "at": 44.7,
+        "sinceStill": 3000,
+        "stream": "1920x1080",
+        "ssim": 0.6849,
+        "worstTile": 0.0806,
+        "psnr": 19.54,
+        "terminal": 0.4736,
+        "text": 0.8051,
+        "gradient": 0.9711
+      }
+    ]
+  },
+  "probe": {
+    "frameFormat": "I420",
+    "viewerStats": {
+      "received": 605,
+      "drawn": 471,
+      "superseded": 38,
+      "holdMs": 0,
+      "bytes": 1516902,
+      "decodeerrors": 0,
+      "outstanding": 0,
+      "pendingBytes": 0,
+      "pendingHighWater": 83
+    },
+    "medianMs": 0.3,
+    "p95Ms": 3.3,
+    "unreadableFrames": 49,
+    "errors": []
+  },
+  "loadAverage": {
+    "viewerMachine": [
+      25.9,
+      23.3,
+      18.8
+    ],
+    "host": [
+      2.8,
+      3.3,
+      3.3
+    ]
+  },
+  "keys": "virtual keyboard (kernel keyboard hidden)",
+  "series": [
+    {
+      "at": 0,
+      "decodeMs": {
+        "n": 69,
+        "median": 817.1,
+        "p95": 1492.1,
+        "max": 1652.1
+      },
+      "drawMs": {
+        "n": 64,
+        "median": 817.1,
+        "p95": 1492.1,
+        "max": 1674.1
+      },
+      "inputMs": {
+        "n": 4,
+        "median": 1731.7,
+        "p95": 2495.3,
+        "max": 2495.3
+      },
+      "fps": 6.3,
+      "kbps": 189,
+      "engineCpu": 16.8
+    },
+    {
+      "at": 12,
+      "decodeMs": {
+        "n": 93,
+        "median": 491.1,
+        "p95": 805.1,
+        "max": 935.1
+      },
+      "drawMs": {
+        "n": 88,
+        "median": 504.1,
+        "p95": 805.1,
+        "max": 938.1
+      },
+      "inputMs": {
+        "n": 4,
+        "median": 991.4,
+        "p95": 1136,
+        "max": 1136
+      },
+      "fps": 9.2,
+      "kbps": 269,
+      "engineCpu": 27.7
+    },
+    {
+      "at": 22,
+      "decodeMs": {
+        "n": 37,
+        "median": 393.1,
+        "p95": 753.1,
+        "max": 935.1
+      },
+      "drawMs": {
+        "n": 30,
+        "median": 489.1,
+        "p95": 1119.1,
+        "max": 1375.1
+      },
+      "inputMs": {
+        "n": 9,
+        "median": 157.1,
+        "p95": 1193.7,
+        "max": 1193.7
+      },
+      "fps": 3.7,
+      "kbps": 85,
+      "engineCpu": 18.1
+    },
+    {
+      "at": 32,
+      "decodeMs": {
+        "n": 44,
+        "median": 687.1,
+        "p95": 1696.1,
+        "max": 1762.1
+      },
+      "drawMs": {
+        "n": 39,
+        "median": 687.1,
+        "p95": 1723.1,
+        "max": 1842.1
+      },
+      "inputMs": {
+        "n": 4,
+        "median": 1951.7,
+        "p95": 3548.3,
+        "max": 3548.3
+      },
+      "fps": 4.4,
+      "kbps": 111,
+      "engineCpu": 24.8
+    },
+    {
+      "at": 43,
+      "decodeMs": {
+        "n": 8,
+        "median": 2150.1,
+        "p95": 3047.1,
+        "max": 3047.1
+      },
+      "drawMs": {
+        "n": 7,
+        "median": 1874.1,
+        "p95": 3047.1,
+        "max": 3047.1
+      },
+      "inputMs": {
+        "n": 4,
+        "median": 752.1,
+        "p95": 986,
+        "max": 986
+      },
+      "fps": 0.6,
+      "kbps": 31,
+      "engineCpu": 7.1
+    }
+  ],
+  "engineLogTail": [
+    "x264 [warning]: VBV underflow (frame 251, -259 bits)",
+    "x264 [warning]: VBV underflow (frame 253, -101 bits)",
+    "x264 [warning]: VBV underflow (frame 266, -155 bits)",
+    "x264 [warning]: VBV underflow (frame 276, -251 bits)",
+    "x264 [warning]: VBV underflow (frame 296, -205 bits)",
+    "x264 [warning]: VBV underflow (frame 298, -45 bits)",
+    "x264 [warning]: VBV underflow (frame 397, -768 bits)",
+    "x264 [warning]: VBV underflow (frame 413, -963 bits)",
+    "x264 [warning]: VBV underflow (frame 414, -363 bits)",
+    "x264 [warning]: VBV underflow (frame 441, -944 bits)",
+    "x264 [warning]: VBV underflow (frame 442, -363 bits)",
+    "x264 [warning]: VBV underflow (frame 506, -547 bits)",
+    "Viewer flow failure, 3s frame age, or no ACK progress for 3s",
+    "x264 [warning]: VBV underflow (frame 519, -42755 bits)",
+    "Viewer flow failure, 3s frame age, or no ACK progress for 3s"
+  ],
+  "pageConsole": [
+    "warning: WebSocket connection to 'ws://127.0.0.1:36345/stream?view=1' failed: WebSocket is closed before the connection is established."
+  ]
+}

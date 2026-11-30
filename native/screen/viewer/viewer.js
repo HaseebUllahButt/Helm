@@ -315,7 +315,6 @@ var relayViewer = (() => {
     received: 0,
     drawn: 0,
     superseded: 0,
-    holdMs: 0,
     bytes: 0,
     decodeerrors: 0,
     outstanding: 0,
@@ -326,26 +325,14 @@ var relayViewer = (() => {
   var decoder;
   var retryTimer;
   var deadline;
-  var frameHandle = 0;
-  var drawnThisFrame = false;
-  var transportBroken = false;
+  var presentHandle = 0;
+  var nextFrame;
   var generation = 0;
   var sequence = 0;
   var lastTimestamp = -1;
   var ready = false;
   var retry = 0;
   var epoch = 0;
-  var backlogSince = null;
-  var lastCatchUp = -Infinity;
-  var CLOCK_WINDOW_MS = 5e3;
-  var JITTER_WINDOW_MS = 2e3;
-  var JITTER_QUANTILE = 0.95;
-  var MAX_HOLD_MS = 100;
-  var HOLD_DECAY = 0.05;
-  var CLOCK_JUMP_MS = 500;
-  var samples = [];
-  var lows = [];
-  var holdMs = 0;
   var buttons = 0;
   var modifiers = 0;
   var x = 0;
@@ -354,7 +341,6 @@ var relayViewer = (() => {
   var capsLock = false;
   var metaAsCtrl = stored("relay.metaCtrl") === null ? macos() : stored("relay.metaCtrl") === "1";
   var pending = /* @__PURE__ */ new Map();
-  var decoded = [];
   var held = /* @__PURE__ */ new Set();
   var latched = /* @__PURE__ */ new Map();
   var clamp = (value, low, high) => Math.max(low, Math.min(high, value));
@@ -424,17 +410,11 @@ var relayViewer = (() => {
     cursor.width = cursor.height = 1;
     renderCursor();
     clearTimeout(deadline);
-    cancelAnimationFrame(frameHandle);
-    frameHandle = 0;
-    drawnThisFrame = false;
-    backlogSince = null;
-    lastCatchUp = -Infinity;
-    samples = [];
-    lows = [];
-    holdMs = stats.holdMs = 0;
+    cancelAnimationFrame(presentHandle);
+    presentHandle = 0;
+    nextFrame?.frame.close();
+    nextFrame = void 0;
     pending.clear();
-    for (const item of decoded) item.frame.close();
-    decoded.length = 0;
     stats.outstanding = 0;
     stats.pendingBytes = 0;
     generation = 0;
@@ -460,41 +440,6 @@ var relayViewer = (() => {
       }, Math.max(0, oldest.arrived + 5e3 - performance.now()));
     }
   }
-  function observeArrival(timestamp, arrivedMs) {
-    const offset = arrivedMs - timestamp / 1e3, last = samples.at(-1);
-    if (last && Math.abs(offset - last.offset) > CLOCK_JUMP_MS) {
-      samples = [];
-      lows = [];
-      holdMs = 0;
-    }
-    const previous = samples.at(-1)?.time ?? arrivedMs, sample = { time: arrivedMs, offset, late: 0 };
-    samples.push(sample);
-    while (lows.length && lows[lows.length - 1].offset >= offset) lows.pop();
-    lows.push(sample);
-    while (samples[0].time < arrivedMs - CLOCK_WINDOW_MS) {
-      if (lows[0] === samples[0]) lows.shift();
-      samples.shift();
-    }
-    const base = lows[0].offset, recent = [];
-    sample.late = offset - base;
-    for (let i = samples.length - 1; i >= 0 && samples[i].time >= arrivedMs - JITTER_WINDOW_MS; i--) recent.push(samples[i].late);
-    recent.sort((a, b) => a - b);
-    const target = Math.min(MAX_HOLD_MS, recent[Math.floor(JITTER_QUANTILE * (recent.length - 1))]);
-    holdMs = target >= holdMs ? target : Math.max(target, holdMs - (arrivedMs - previous) * HOLD_DECAY);
-    stats.holdMs = holdMs;
-    return base;
-  }
-  function isDue(item, now) {
-    return item.timestamp / 1e3 + item.base + holdMs <= now + 1e-6;
-  }
-  function dueCount(now) {
-    let count = 0;
-    while (count < decoded.length && isDue(decoded[count], now)) count++;
-    return count;
-  }
-  function schedulePresent() {
-    if (!frameHandle) frameHandle = requestAnimationFrame(present);
-  }
   function ackFrame(item) {
     try {
       if (socket?.readyState !== WebSocket.OPEN) throw new Error("Connection closed before ACK");
@@ -505,80 +450,49 @@ var relayViewer = (() => {
       return false;
     }
   }
-  function retireDecoded() {
-    if (transportBroken || socket?.readyState !== WebSocket.OPEN) return;
-    for (const item of decoded) if (!ackFrame(item)) break;
-  }
-  function draw(item) {
+  function draw(frame, item) {
     try {
       if (item.gen !== generation) throw new Error("Stale decoded frame");
-      ctx.drawImage(item.frame, 0, 0, canvas.width, canvas.height);
+      ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
     } catch (error) {
-      item.frame.close();
       fail(`Draw failed: ${error.message}`);
       return false;
+    } finally {
+      frame.close();
     }
-    item.frame.close();
     stats.drawn++;
     const wasReady = ready;
     ready = true;
     if (!wasReady) renderCursor();
     retry = 0;
     setStatus(viewOnly ? "Live \xB7 view only" : "Live \xB7 you have control");
-    drawnThisFrame = true;
-    return ackFrame(item);
+    if (!ackFrame(item)) return false;
+    presentHandle = requestAnimationFrame(presentLatest);
+    return true;
   }
-  function presenterPhase(due, draws, backlogMs, sinceCatchUpMs, headOverstayMs) {
-    if (due <= 2) return "idle";
-    if (due > 12 || headOverstayMs > 200) return "overrun";
-    if (due - draws <= 2) return "idle";
-    return backlogMs < 500 || sinceCatchUpMs < 250 ? "backlog" : "catchUp";
+  function presentLatest() {
+    presentHandle = 0;
+    if (!nextFrame) return;
+    const { frame, item } = nextFrame;
+    nextFrame = void 0;
+    draw(frame, item);
   }
-  function trimDecoded(now, draws = 0) {
-    let due = dueCount(now);
-    const phase = presenterPhase(
-      due,
-      draws,
-      now - (backlogSince ?? now),
-      now - lastCatchUp,
-      decoded.length ? now - decoded[0].arrived - holdMs : 0
-    );
-    if (phase === "idle") {
-      backlogSince = null;
-      return true;
-    }
-    backlogSince ?? (backlogSince = now);
-    if (phase === "backlog") return true;
-    do {
-      const dropped = decoded.shift();
-      dropped.frame.close();
+  function submit(frame, item) {
+    if (!presentHandle) return draw(frame, item);
+    // Decode every frame for H.264 references. Keep only the newest one
+    // while the browser waits to paint. Acknowledge each frame in order.
+    if (nextFrame) {
+      const old = nextFrame;
+      nextFrame = void 0;
+      old.frame.close();
       stats.superseded++;
-      due--;
-      if (!ackFrame(dropped)) return false;
-    } while (phase === "overrun" && due > 2);
-    if (due <= 2) backlogSince = null;
-    if (phase === "catchUp") lastCatchUp = now;
-    return true;
-  }
-  function presentDecoded(item) {
-    const now = performance.now(), immediate = !decoded.length && !drawnThisFrame;
-    decoded.push(item);
-    if (!trimDecoded(now)) return false;
-    if (immediate && isDue(decoded[0], now) && !draw(decoded.shift())) return false;
-    schedulePresent();
-    return true;
-  }
-  function present() {
-    frameHandle = 0;
-    drawnThisFrame = false;
-    const now = performance.now();
-    if (!trimDecoded(now, 1)) return;
-    let drew = false;
-    if (decoded.length && isDue(decoded[0], now)) {
-      if (!draw(decoded.shift())) return;
-      drew = true;
+      if (!ackFrame(old.item)) {
+        frame.close();
+        return false;
+      }
     }
-    if (drew || decoded.length) schedulePresent();
+    nextFrame = { frame, item };
+    return true;
   }
   function connect() {
     clearTimeout(retryTimer);
@@ -586,7 +500,6 @@ var relayViewer = (() => {
     const current = epoch;
     if (socket && socket.readyState < WebSocket.CLOSING) {
       release();
-      retireDecoded();
       socket.close();
     }
     reset();
@@ -597,7 +510,6 @@ var relayViewer = (() => {
     }
     const target = socketTarget(new URL(`${location.protocol}//${location.host}`), viewOnly ? "/stream?view=1" : "/stream", accessToken);
     socket = new WebSocket(target.url, target.protocols);
-    transportBroken = false;
     loadCapabilities();
     const ws = socket;
     ws.binaryType = "arraybuffer";
@@ -634,7 +546,7 @@ var relayViewer = (() => {
         stats.received++;
         stats.bytes += data.byteLength;
         const arrived = performance.now();
-        pending.set(timestamp, { gen, seq, bytes: data.byteLength, arrived, timestamp, base: observeArrival(timestamp, arrived) });
+        pending.set(timestamp, { gen, seq, bytes: data.byteLength, arrived });
         stats.outstanding = pending.size;
         stats.pendingBytes += data.byteLength;
         stats.pendingHighWater = Math.max(stats.pendingHighWater, pending.size);
@@ -650,24 +562,23 @@ var relayViewer = (() => {
           const config = { codec: h264Codec(data), codedWidth: width, codedHeight: height, optimizeForLatency: true };
           const instance = new VideoDecoder({
             output(frame) {
-              let retained = false;
+              let submitted = false;
               try {
                 if (current !== epoch || decoder !== instance) return;
                 const item = pending.get(frame.timestamp);
                 if (!item || item.gen !== generation) {
                   throw new Error("Unexpected decoded frame");
                 }
-                retained = true;
                 pending.delete(frame.timestamp);
                 stats.pendingBytes -= item.bytes;
                 stats.outstanding = pending.size;
-                item.frame = frame;
-                if (!presentDecoded(item)) return;
+                submitted = true;
+                if (!submit(frame, item)) return;
                 watchPending(current);
               } catch (error) {
                 fail(`Draw failed: ${error.message}`);
               } finally {
-                if (!retained) frame.close();
+                if (!submitted) frame.close();
               }
             },
             error(error) {
@@ -686,7 +597,6 @@ var relayViewer = (() => {
     };
     ws.onerror = () => {
       if (current === epoch) {
-        transportBroken = true;
         setStatus("Connection error");
       }
     };
@@ -863,7 +773,6 @@ var relayViewer = (() => {
       document.querySelector("#hud").textContent = hudText(0, 0, METRICS_UNAVAILABLE);
       release();
       epoch++;
-      retireDecoded();
       if (socket) socket.close();
       reset();
       clearTimeout(retryTimer);

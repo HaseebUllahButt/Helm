@@ -21,7 +21,7 @@ inline void requireSurfaceSize(int width, int height) {
                              std::to_string(max_frame_width) + ", height even and " +
                              std::to_string(min_frame_height) + " to " + std::to_string(max_frame_height));
 }
-enum class PixelFormat { BGRA, ARGB };
+enum class PixelFormat { BGRA, RGBA, ARGB };
 // CPU-accessible pixels remain valid until the next capture or source destruction.
 // GPU zero-copy would require a separate encoder interface.
 struct FrameView {
@@ -29,6 +29,8 @@ struct FrameView {
   int stride, width, height;
   PixelFormat format;
   int x = 0, y = 0;
+  // Time from requesting an asynchronous copy until its ready event, including the wait for damage.
+  uint64_t copy_wait_ns = 0;
 };
 struct DamageRect { int x, y, width, height; };
 struct CursorImage {
@@ -45,7 +47,6 @@ class CaptureSource {
   /** Pixel size of every full frame this source captures. */
   virtual std::pair<int, int> dimensions() const = 0;
   virtual bool drainDamage() = 0;
-  virtual PixelFormat pixelFormat() const = 0;
   virtual FrameView capture() = 0;
   /** Captures only the damage region when full is false; a view may still cover the whole frame. */
   virtual FrameView captureChanged(bool /*full*/) { return capture(); }

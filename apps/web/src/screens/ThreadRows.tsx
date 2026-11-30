@@ -117,14 +117,26 @@ export function PagedRows<T extends { s: { id: string } }>({ items, isSelected, 
   );
 }
 
+/** A row menu near the bottom of the screen opens upward, so all of it shows. */
+const flipUp = (menu: HTMLDivElement | null) => {
+  if (menu && menu.getBoundingClientRect().bottom > window.innerHeight - 8) menu.classList.add('up');
+};
+
+/** What the ⋯ on a chat row can do. */
+export type RowActions = {
+  onContinue?: () => void; onRename?: (title: string) => void; onPin?: () => void; onArchive?: () => void; onDelete?: () => void; onMove?: () => void;
+  /** Pick another folder for the chat. */
+  onFolder?: () => void;
+  /** The chat's tabs in the browser: show, hold or close them. */
+  onBrowserTabs?: () => void;
+};
+
 /**
  * The ⋯ on a thread row: continue, rename, pin, move, archive, delete. One component, so
  * the sidebar's rows and the machine screen's rows offer the same things.
  */
-export function ThreadActions({ s, onContinue, onRename, onPin, onArchive, onDelete, onMove, onFolder, ending: askedToEnd, setEnding: setAskedToEnd, extra = [], buttonClass = 'rowend' }: {
-  s: Session; onContinue?: () => void; onRename?: (title: string) => void; onPin?: () => void; onArchive?: () => void; onDelete?: () => void; onMove?: () => void;
-  /** Pick another folder for the chat. */
-  onFolder?: () => void;
+export function ThreadActions({ s, onContinue, onRename, onPin, onArchive, onDelete, onMove, onFolder, onBrowserTabs, ending: askedToEnd, setEnding: setAskedToEnd, extra = [], buttonClass = 'rowend' }: RowActions & {
+  s: Session;
   /** The delete question, when the row asks it (its Delete key). */
   ending?: boolean; setEnding?: (on: boolean) => void;
   /** Items that come first, such as what a waiting chat needs. */
@@ -147,11 +159,11 @@ export function ThreadActions({ s, onContinue, onRename, onPin, onArchive, onDel
         onClick={(e) => { e.stopPropagation(); setMenu((open) => !open); }}
       ><Icon name="more" size={16} /></button>
       {menu && (
-        <div className="menu row-menu" onClick={(e) => e.stopPropagation()}>
+        <div className="menu row-menu" ref={flipUp} onClick={(e) => e.stopPropagation()}>
           {extra.map((item) => (
             <button key={item.label} disabled={item.disabled} onClick={() => { setMenu(false); item.onClick(); }}>{item.label}</button>
           ))}
-          {extra.length > 0 && !!(onContinue || onRename || onPin || onMove || onArchive || onDelete) && <hr className="menu-line" />}
+          {extra.length > 0 && !!(onContinue || onRename || onPin || onMove || onBrowserTabs || onArchive || onDelete) && <hr className="menu-line" />}
           {onContinue && (
             <button onClick={() => { setMenu(false); onContinue(); }}>Continue in a new chat</button>
           )}
@@ -166,6 +178,9 @@ export function ThreadActions({ s, onContinue, onRename, onPin, onArchive, onDel
           )}
           {onFolder && (
             <button onClick={() => { setMenu(false); onFolder(); }}>Change folder</button>
+          )}
+          {onBrowserTabs && (
+            <button onClick={() => { setMenu(false); onBrowserTabs(); }}>Browser tabs</button>
           )}
           {onArchive && (
             <button onClick={() => { setMenu(false); onArchive(); }}>
@@ -223,7 +238,7 @@ export function NeedCard({ s, machine, selected = false, onOpen, onPick, onDismi
   onDismiss: () => Promise<void>;
   /** Open the chat at the helper that failed or waits. */
   onReview?: () => void;
-  actions?: { onContinue?: () => void; onRename?: (title: string) => void; onPin?: () => void; onArchive?: () => void; onDelete?: () => void; onMove?: () => void; onFolder?: () => void };
+  actions?: RowActions;
 }) {
   const [dismissing, setDismissing] = useState(false);
   const [dismissError, setDismissError] = useState('');
@@ -278,7 +293,7 @@ export const HomeRow = memo(function HomeRow({ s, machine, onOpen, note, selecte
   /** One line: the title, its status and the agent. */
   slim?: boolean;
   /** Rename, archive, delete - the same ⋯ the machine screen's rows have. */
-  actions?: { onContinue?: () => void; onRename?: (title: string) => void; onPin?: () => void; onArchive?: () => void; onDelete?: () => void; onMove?: () => void; onFolder?: () => void };
+  actions?: RowActions;
 }) {
   useSeenVersion();
   const eng = engineOf(s.engine);

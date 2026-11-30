@@ -253,6 +253,23 @@ export function profileOfMark(mark, profiles) {
   }
   return null;
 }
+/**
+ * A reload loads the add-on as "unpacked", also when the flags file loaded
+ * it. Chromium turns an unpacked add-on off while Developer mode is off, and
+ * it stays off until the browser starts again or Developer mode goes on.
+ * The browser saves why in the profile's Preferences, as this bit.
+ */
+const OFF_WITHOUT_DEVELOPER_MODE = 1 << 24;
+function preferences(profile) {
+  try { return JSON.parse(readFileSync(join(profile.dataDir, profile.directory, 'Preferences'), 'utf8')); } catch { return null; }
+}
+/** True when the add-on can reload in this profile and stay on: Developer mode is on. */
+export const developerMode = profile => preferences(profile)?.extensions?.ui?.developer_mode === true;
+/** True when the browser turned Helm's add-on off in this profile because Developer mode is off. */
+export function addonOff(profile) {
+  const reasons = preferences(profile)?.extensions?.settings?.[EXTENSION_ID]?.disable_reasons;
+  return (Array.isArray(reasons) ? reasons : [reasons]).some(reason => Number.isInteger(reason) && (reason & OFF_WITHOUT_DEVELOPER_MODE) !== 0);
+}
 /** True while a browser runs with this profile folder: its lock names a live program. */
 export function browserRunning(dataDir) {
   let lock; try { lock = readlinkSync(join(dataDir, 'SingletonLock')); } catch { return false; }
