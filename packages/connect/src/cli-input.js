@@ -4,18 +4,20 @@ import { join } from 'node:path';
 import { inputDeliveryNote, isLegacyInputReceipt, newMessageId, reliableInput, retryableDelivery } from '@helm/protocol/reliable-input';
 import { HELM_DIR } from './paths.js';
 
+const isMessageNumber = value => /^[a-f0-9]{32}$/.test(value ?? '');
+
 /** Dictation and launch prompts use the old direct send when numbered delivery is unavailable. */
 export async function sendCliPrompt(rpc, params, numbered = false) {
   if (numbered) return reliableInput(rpc, params, { legacy: false });
   return { ...await rpc('session.input', params), legacyDelivery: true };
 }
 
-/** Interpret delivery commands only on a receiver that enables them. */
+/** A saved send can still be checked after the setting changes. */
 export async function ownerInputCommand(input, args, chat) {
   const numbered = input.numbered;
-  if (numbered && args[0] === '--check') return input.check(args[1]);
-  const startNew = numbered && args[0] === '--send-new';
-  const words = numbered ? args.slice(startNew || args[0] === '--' ? 1 : 0) : args.filter(word => !word.startsWith('--'));
+  if (args[0] === '--check' && input.canCheck(args[1])) return input.check(args[1]);
+  const startNew = args[0] === '--send-new' && input.hasDeliveryCommands;
+  const words = numbered || startNew ? args.slice(startNew || args[0] === '--' ? 1 : 0) : args.filter(word => !word.startsWith('--'));
   if (startNew && words[0] === '--') words.shift();
   const text = words.join(' ');
   if (!text) throw new Error('Enter a message with `helm say <id> <text>`.');
@@ -35,6 +37,17 @@ export class CliInput {
   pending() {
     try { return readFileSync(this.path, 'utf8'); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
+
+  get hasDeliveryCommands() { return this.numbered || !!this.pending(); }
+
+  canCheck(messageId) { return isMessageNumber(messageId) || this.hasDeliveryCommands; }
+
+  preparePlainSend(startNew) {
+    const held = this.pending();
+    if (!held) return;
+    if (!startNew) throw Object.assign(new Error(this.notice(held)), { code: 'cli_send_held' });
+    this.clear(held);
   }
 
   clear(messageId) {
@@ -59,6 +72,7 @@ export class CliInput {
     const options = { messageId, timeout: this.timeout, onRetry: this.onRetry };
     const params = { id: this.id, data };
     if (!numbered) {
+      this.preparePlainSend(startNew);
       return reliableInput(this.rpc, params, { ...options, legacy: true });
     }
     this.reserve(messageId, { startNew });
@@ -77,7 +91,7 @@ export class CliInput {
   }
 
   async check(messageId = this.pending()) {
-    if (!/^[a-f0-9]{32}$/.test(messageId ?? '')) throw new Error('Enter a message number.');
+    if (!isMessageNumber(messageId)) throw new Error('Enter a message number.');
     const status = await this.rpc('session.action-status', { kind: 'input', actionId: messageId, check: true }, this.timeout);
     if (status.error) { this.clear(messageId); throw new Error(status.error.message ?? status.error); }
     // Main stored a successful queue receipt without a numbered delivery state.

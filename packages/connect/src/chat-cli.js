@@ -214,11 +214,11 @@ export class ManagedChat {
     if (!text.trim()) return;
     const numbered = this.input.numbered;
     if (command === 'chat-help') {
-      this.write(HELP + (numbered ? '/check [message number] · /send-new <message>\n' : ''));
+      this.write(HELP + (this.input.hasDeliveryCommands ? '/check [message number] · /send-new <message>\n' : ''));
       return;
     }
-    if (numbered && command === 'check') { this.write(`\n${await this.input.check(rest || undefined)}\n`); return; }
-    const startNew = numbered && command === 'send-new';
+    if (command === 'check' && this.input.canCheck(rest)) { this.write(`\n${await this.input.check(rest || undefined)}\n`); return; }
+    const startNew = command === 'send-new' && this.input.hasDeliveryCommands;
     const body = startNew ? rest : text;
     if (!body.trim()) return;
     const attempt = reportCommandFailure && body.trimStart().startsWith('/')
@@ -226,6 +226,7 @@ export class ManagedChat {
     if (attempt) this.#commandAttempt = attempt;
     try {
       if (!numbered) {
+        this.input.preparePlainSend(startNew);
         await this.connection.rpc(M.SESSION_INPUT, { id: this.id, data: body });
         return;
       }

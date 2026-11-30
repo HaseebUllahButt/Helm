@@ -57,7 +57,8 @@ Helm saves and reports the extra read flag on an old queue receipt only
 while the setting is on. When it is off, an ON sender can still check for
 a read recorded in chat history or the helper inbox. An OFF queue receipt
 uses the chat's saved picture for a retry before the agent reads the send.
-The new CLI delivery commands and Pi account model check run only with ON.
+The Pi account model check runs only with ON. CLI sends with a missing
+receipt keep their message number and can still be checked after a switch.
 
 ## Numbered delivery
 

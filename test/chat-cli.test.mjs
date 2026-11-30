@@ -20,7 +20,7 @@ const { Driver } = await import('../packages/connect/src/drivers/index.js');
 const { Sessions } = await import('../packages/connect/src/sessions.js');
 const { EventLog } = await import('../packages/connect/src/events.js');
 const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
-const { CliInput } = await import('../packages/connect/src/cli-input.js');
+const { CliInput, ownerInputCommand } = await import('../packages/connect/src/cli-input.js');
 const { ManagedChat, openChat, runChat } = await import('../packages/connect/src/chat-cli.js');
 const { HubConnection } = await import('../packages/connect/src/hub-client.js');
 
@@ -134,6 +134,42 @@ test('CLI timeout saves the number and retyping must check it or choose a new se
   assert.match(await again.check(number), /accepted/);
   assert.equal(calls[1].params.check, true);
   assert.equal(again.pending(), undefined);
+});
+
+test('after switching delivery off, CLI retry checks the original number without another write', async t => {
+  const id = 'switch-cli', writes = [], checks = [];
+  let on = true;
+  const rpc = async (method, params) => {
+    if (method === M.SESSION_DELIVER || method === M.SESSION_INPUT) {
+      writes.push(params);
+      if (on) throw Object.assign(new Error('The link closed'), { code: 'disconnected' });
+      return { ok: true, legacyDelivery: true };
+    }
+    assert.equal(method, 'session.action-status');
+    assert.equal(params.check, true);
+    checks.push(params.actionId);
+    return { state: 'done', delivery: { messageId: writes[0].messageId, accepted: true, state: 'done' } };
+  };
+  const note = number => `Run helm say ${id} --check ${number}.`;
+  const first = new CliInput(rpc, id, { numbered: true, timeout: 1, note });
+  await assert.rejects(ownerInputCommand(first, ['Same words'], id), /--check ([a-f0-9]{32})/);
+  on = false;
+  const input = new CliInput(rpc, id, { numbered: false, note });
+  const saved = input.pending();
+  assert.equal(saved, writes[0].messageId);
+  await assert.rejects(ownerInputCommand(input, ['Same words'], id), { code: 'cli_send_held' });
+
+  const connection = Object.assign(new EventEmitter(), { rpc });
+  let output = '';
+  const chat = new ManagedChat(connection, id, { numbered: false, write: text => { output += text; } });
+  t.after(() => chat.close());
+  await assert.rejects(chat.line('Same words'), { code: 'cli_send_held' });
+  assert.match(await ownerInputCommand(input, ['--check', saved], id), /accepted/);
+  assert.equal(input.pending(), undefined);
+  await chat.line(`/check ${saved}`);
+  assert.match(output, /accepted/);
+  assert.deepEqual(checks, [saved, saved]);
+  assert.deepEqual(writes.map(p => p.data), ['Same words']);
 });
 
 for (const engine of ['claude', 'codex']) test(`${engine}: terminal and app answer the same provider; reconnect keeps pending prompts`, async () => {
