@@ -28,6 +28,7 @@ writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({
 const { Sessions } = await import('../packages/connect/src/sessions.js');
 const { EventLog } = await import('../packages/connect/src/events.js');
 const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
+const { MachineInputDelivery } = await import('../packages/connect/src/machine-input-delivery.js');
 const { claudeKey, recordedFolder, findMovedFolder } = await import('../packages/connect/src/chat-folder.js');
 
 class StubRuntime extends EventEmitter {
@@ -222,13 +223,15 @@ test('a shared Codex process does not keep a closed chat tied to a deleted folde
 
   const next = h.make(() => true);
   t.after(() => next.stop());
-  const inbox = new InputDelivery(next, { dir: join(root, 'codex-folder-input') });
+  const inbox = new MachineInputDelivery(next, { dir: join(root, 'codex-folder-input') });
   t.after(() => inbox.stop());
+  assert.equal(inbox.enabled, false);
   const result = await inbox.deliver({ id: chat.id, messageId: 'a'.repeat(32), data: 'keep working' });
+  assert.equal(result.legacyDelivery, true);
   assert.equal(h.of(chat.id).cwd, join(process.env.HELM_DIR, 'folder-missing', chat.id));
   assert.match(next.get(chat.id).folderLost?.path ?? '', /codex-project$/);
   assert.ok(inputDeliveryNote(result).includes(`The folder ${cwd} is gone. The agent now works in an empty folder.`));
-  assert.ok(messages(h.events, chat.id).some(event => event.message.includes('The agent now works in an empty folder.')));
+  assert.ok(messages(h.events, chat.id).some(event => event.message.includes('This chat works in an empty folder for now.')));
 });
 
 test('picking a shared folder releases every waiting numbered message once', async t => {
