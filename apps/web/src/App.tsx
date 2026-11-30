@@ -12,6 +12,7 @@ import type { Account } from './accounts';
 import { loadAppearance, saveAppearance, type Theme } from './appearance';
 import { DrivenSession as DrivenSessionScreen } from './session/DrivenSession';
 import { MoveChat, canMove } from './session/MoveChat';
+import { BrowserTabs, hasBrowserTabs } from './session/BrowserTabs';
 import { canChangeFolder } from './session/FolderCard';
 import { NativeAgentView } from './session/NativeAgentView';
 import { StartingChatView } from './session/StartingChatView';
@@ -263,6 +264,7 @@ function Shell({ client, conn, onSignOut }: {
   /** The chat just archived from Home, for as long as taking it back is one tap. */
   const [archiveUndo, setArchiveUndo] = useState<{ envId: string; s: Session } | null>(null);
   const [moveChat, setMoveChat] = useState<{ envId: string; s: Session } | null>(null);
+  const [browserTabsOf, setBrowserTabsOf] = useState<{ envId: string; s: Session } | null>(null);
   useEffect(() => {
     if (!archiveUndo) return;
     const timer = setTimeout(() => setArchiveUndo(null), 7000);
@@ -634,6 +636,11 @@ function Shell({ client, conn, onSignOut }: {
     }
     items.push({ id: 'a:screen', group: 'action', title: 'Open a screen', sub: 'See and use the desktop of a machine.', keywords: 'remote desktop screen view control rdp vnc', run: () => askScreen.current() });
     items.push({ id: 'a:keys', group: 'action', title: 'Keyboard shortcuts', keywords: 'keys help', run: () => setHelp(true) });
+    // The open chat's browser tabs: show, hold or close them.
+    if (env && viewSession && hasBrowserTabs(viewSession)) {
+      const open = { envId: env.id, s: viewSession };
+      items.push({ id: 'a:browser-tabs', group: 'action', title: 'Browser tabs', sub: `The tabs of "${viewSession.title}"`, keywords: 'browser tabs web pages hold show close', run: () => setBrowserTabsOf(open) });
+    }
     return items;
   };
 
@@ -693,6 +700,7 @@ function Shell({ client, conn, onSignOut }: {
       onDelete: () => act('session.kill', { id: s.id }),
       onMove: canMove(e, s) ? () => setMoveChat({ envId: e.id, s }) : undefined,
       onFolder: canChangeFolder(s) ? () => navigate([{ kind: 'env' }, { kind: 'session', session: s }, { kind: 'chat-folder', session: s }], e.id) : undefined,
+      onBrowserTabs: hasBrowserTabs(s) ? () => setBrowserTabsOf({ envId: e.id, s }) : undefined,
     };
   };
 
@@ -1872,6 +1880,10 @@ function Shell({ client, conn, onSignOut }: {
         onOpen={(envId, s) => openSession(envId, s, s.status !== 'blocked' && !s.recovery && !!(s.team?.blocked || s.team?.failed))}
       />
 
+      {browserTabsOf && envs.some((e) => e.id === browserTabsOf.envId) && (
+        <BrowserTabs client={client} env={browserTabsOf.envId} sessionId={browserTabsOf.s.id} title={browserTabsOf.s.title}
+          online={!!envs.find((e) => e.id === browserTabsOf.envId)?.online} onClose={() => setBrowserTabsOf(null)} />
+      )}
       {moveChat && envs.some((e) => e.id === moveChat.envId) && (
         <MoveChat client={client} source={envs.find((e) => e.id === moveChat.envId)!} machines={envs}
           session={(sessions[moveChat.envId] ?? []).find((s) => s.id === moveChat.s.id) ?? moveChat.s}

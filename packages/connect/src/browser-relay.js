@@ -238,6 +238,11 @@ export class ExtensionRelay {
     const tab = [...this.tabs.values()].find(t => t.targetId === targetId);
     return tab ? this.call('tabs.show', { tabId: tab.tabId }) : Promise.resolve({ shown: false });
   }
+  /** A chat was renamed: its tab group takes the new name. */
+  regroupTab(targetId, group) {
+    const tab = [...this.tabs.values()].find(t => t.targetId === targetId);
+    return tab ? this.call('tabs.regroup', { tabId: tab.tabId, group }) : Promise.resolve({ regrouped: false });
+  }
   /** Show on the add-on button that the owner holds the tab (YOU), or that it is back with the agent (ON). */
   holdTab(targetId, held) {
     const tab = [...this.tabs.values()].find(t => t.targetId === targetId); if (!tab) return Promise.resolve({ held: false });

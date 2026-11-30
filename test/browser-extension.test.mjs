@@ -157,7 +157,7 @@ const startBrowser = async (t, directory) => {
 };
 
 test('extended mode drives tabs in the owner\'s own browser and keeps them through a Helm restart', { skip: noChromium, timeout: 90000 }, async t => {
-  const server = createServer((req, res) => { res.setHeader('Content-Type', 'text/html'); res.end('<title>Own browser</title><label>Name<input id="name"></label><button onclick="document.querySelector(\'output\').textContent=document.querySelector(\'input\').value">Save</button><output></output>'); });
+  const server = createServer((req, res) => { res.setHeader('Content-Type', 'text/html'); res.end(req.url === '/pop' ? '<title>Popup</title>' : '<title>Own browser</title><label>Name<input id="name"></label><button onclick="document.querySelector(\'output\').textContent=document.querySelector(\'input\').value">Save</button><output></output><a href="/pop" target="_blank">Open popup</a>'); });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => { server.closeAllConnections(); server.close(); });
   const url = `http://127.0.0.1:${server.address().port}/`;
@@ -195,6 +195,13 @@ test('extended mode drives tabs in the owner\'s own browser and keeps them throu
   assert.equal(tabs.length, 1); assert.equal(tabs[0].id, opened.id); assert.notEqual(tabs[0].asleep, true);
   const again = await manager.run('chat-1', opened.id, { actions: [{ check: 'Ada' }] });
   assert.equal(again.error, undefined, 'the same page, with what the agent typed');
+  // After the restart, a link with target=_blank opens a tab with no opener: it is still this chat's.
+  const popped = await manager.run('chat-1', opened.id, { actions: [{ click: 'Open popup' }] });
+  assert.equal(popped.error, undefined, JSON.stringify(popped).slice(0, 400));
+  let listed = [];
+  for (const until = Date.now() + 10000; listed.length < 2 && Date.now() < until; await new Promise(resolve => setTimeout(resolve, 100))) listed = (await manager.list('chat-1')).tabs;
+  assert.deepEqual(listed.map(tab => new URL(tab.url).pathname).sort(), ['/', '/pop']);
+  await manager.close('chat-1', listed.find(tab => tab.url.endsWith('/pop')).id);
 
   // Back to Helm's own window: the tab goes to sleep and the add-on's tab closes.
   await manager.setMode('window');

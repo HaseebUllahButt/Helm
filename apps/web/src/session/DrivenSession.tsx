@@ -912,7 +912,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         )}
       </div>
 
-      {browserTabs && <BrowserTabs client={client} env={env.id} sessionId={session.id} online={env.online} onClose={() => setBrowserTabs(false)} />}
+      {browserTabs && <BrowserTabs client={client} env={env.id} sessionId={session.id} title={session.title} online={env.online} onClose={() => setBrowserTabs(false)} />}
       <MovedNotice client={client} session={session} onOpenSession={onOpenMachineSession} />
       <TaskReturn client={client} envId={env.id} transfer={session.taskTransfer}
         original={session.parent} onOpenSession={onOpenMachineSession} />

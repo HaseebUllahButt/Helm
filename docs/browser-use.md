@@ -65,13 +65,17 @@ The owner uses the same browser window. Helm has no browser panel.
   its own call time, then fails with a line that says the owner holds the
   tab: there is no hidden wait. The hold is per tab, kept in `tabs.json`,
   so it survives a restart. In the owner's browser the add-on keeps it too.
+  A held tab shows a note at its top (`drawHeld`), because the add-on
+  button sits in the browser's add-on menu until the owner pins it.
 - **Hand-off (`helm browser handoff <tab> --note`).** For a login, a code,
   a payment or a send, the agent gives the tab to the owner: it comes to
   the front and is held. The owner answers Done on a `helm phone ask` card
   in the chat, which brings the notice, the waiting box and restarts for
   free. The tab goes back to the agent however the wait ends, and the agent
   gets a page read. The idea comes from ego lite's `handOffTaskSpace`.
-- **A chat's tabs in the app.** The chat menu has Browser tabs: Show
+- **A chat's tabs in the app.** The chat menu, the ⋯ on a chat row (sidebar
+  and machine screen) and the palette have Browser tabs. The list asks
+  again every 3 s while it is open. Show
   brings a tab to the front (the add-on's `tabs.show`; `Page.bringToFront`
   stays ignored for agents), Hold, Close, and Close all
   (`helm browser close all`). Other machines' tabs a chat uses with
@@ -171,8 +175,15 @@ The idea comes from opencode's Browse (MIT).
 - **Only Helm's tabs.** The add-on attaches only to tabs it opened and to
   popups from them. They open in the background, in a folded tab group
   for each chat: the chat's name (24 letters at most) and a colour from its
-  id. Popups join their opener's group. A tab with no group name (an older
-  Helm) goes to a group called "Helm". Helm's own window has no tab groups:
+  id. A chat finds its group by its own tabs (the chat id travels with the
+  name), so two chats with one name stay apart, and a renamed chat's group
+  takes the new name. Popups join their opener's group. A target=_blank
+  link opens a tab with no opener tab: the add-on takes its source from
+  `webNavigation`, and after a Helm restart, when Patchright loses the
+  opener, Helm asks the add-on which tab opened it. The add-on opens one
+  link at a time; two links at once shared one key and Helm dropped the one
+  that proved itself. A tab with no group name (an older Helm) goes to a
+  group called "Helm". Helm's own window has no tab groups:
   Chromium's debugging channel cannot make them. The owner's other tabs are
   never visible to Helm.
 - **The profile the owner names.** Each open profile runs its own copy of

@@ -12,6 +12,8 @@ export function createBrowserRoutes({ sessions, scanApps = discoverApps, alert, 
     stop: () => manager.stop(),
     // A deleted chat's browser goes with it: its window, tabs and sign-ins.
     sessionChanged(session) {
+      // A renamed chat: its tab group in the owner's browser takes the new name.
+      if (session?.id && session.status !== 'exited') { void manager.retitle(session.id).catch(() => {}); return; }
       if (session?.status !== 'exited') return;
       try { sessions.get(session.id); } catch { void manager.forget(session.id).catch(() => {}); }
     },

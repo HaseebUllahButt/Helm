@@ -8,7 +8,7 @@ import { CAPTCHA_SLICE_MS, normalizeAction, readOnlyAction, resolveTarget, score
 import { BrowserFlows, fillParams, validateFlow } from './browser-flows.js';
 import { browserArgs, ignoredBrowserArgs, browserIdentity, presentAsChrome } from './browser-identity.js';
 import * as browserLogins from './browser-logins.js';
-import { canOpenWindow, systemChromium, launchTarget, launchWindow as openWindow, windowProfile, sharedProfile, WINDOW_PAGE_SCRIPT, drawPointer, clearPointer, NEW_TAB, windowOpen, stopWindow, trimProfile, screenEnv } from './browser-window.js';
+import { canOpenWindow, systemChromium, launchTarget, launchWindow as openWindow, windowProfile, sharedProfile, WINDOW_PAGE_SCRIPT, drawPointer, drawHeld, clearPointer, NEW_TAB, windowOpen, stopWindow, trimProfile, screenEnv } from './browser-window.js';
 import { ExtensionRelay } from './browser-relay.js';
 import { EXTENSION_ID, EXTENSION_VERSION, browserRunning, openProfile, profileOfMark, copyText, extensionFolder, linkFile, manualSteps, openExtensionsPage, ownBrowserPids, pasteSteps, readMode, restartOwnBrowser, startOwnBrowser, syncExtension, writeMode, flagsFile, readChoice, writeMain, manualBrowser, setBrowserExtension } from './browser-extension.js';
 import { discoverBrowsers } from './chromium-find.js';
@@ -269,7 +269,7 @@ export class BrowserManager {
     // `mode` sets the browser mode for this run only (tests); else the saved choice counts.
     this.extensionWaitMs = extensionWaitMs; this.browsers = browsers; this.modeChoice = mode;
     this.launchWindow = launchWindow; this.windowCheck = canWindow; this.ownerQuietMs = ownerQuietMs; this.windowContexts = new Map(); this.windowIdleMs = windowIdleMs;
-    this.logins = logins; this.loginImports = new Map(); this.directory = directory; this.session = session; this.launch = launch; this.now = now; this.idleMs = idleMs; this.actionTimeoutMs = actionTimeoutMs; this.tabs = new Map(); this.contexts = new Map(); this.serial = new Map(); this.recovered = new Map(); this.suspending = new Set(); this.browser = null;
+    this.logins = logins; this.loginImports = new Map(); this.directory = directory; this.session = session; this.launch = launch; this.now = now; this.idleMs = idleMs; this.actionTimeoutMs = actionTimeoutMs; this.tabs = new Map(); this.contexts = new Map(); this.serial = new Map(); this.groupTitles = new Map(); this.recovered = new Map(); this.suspending = new Set(); this.browser = null;
     this.flows = new BrowserFlows(directory);
   }
   /** A screen can appear after Helm starts, when its service starts before the desktop. Once seen, windows stay on. */
@@ -627,8 +627,15 @@ export class BrowserManager {
   }
   /** A popup goes to the chat whose page opened it. Helm registers the tabs it opens itself. */
   async claimPage(context, page) {
-    const opener = await page.opener().catch(() => null), sessionId = opener && [...this.tabs.values()].find(t => t.page === opener)?.sessionId;
-    if (sessionId && this.windowContexts.get(sessionId) === context) { this.register(sessionId, page); this.persistSoon(sessionId); }
+    const opener = await page.opener().catch(() => null);
+    let sessionId = opener && [...this.tabs.values()].find(t => t.page === opener)?.sessionId;
+    // In the owner's browser after a Helm restart the driver loses the opener; the add-on still knows it.
+    if (!sessionId && context.helmOwnBrowser && this.relay) {
+      const targetId = await this.targetIdOf({ page }).catch(() => null);
+      const openerId = targetId && [...this.relay.tabs.values()].find(t => t.targetId === targetId)?.openerId;
+      for (const tab of openerId ? this.tabs.values() : []) if (tab.page?.context() === context && await this.targetIdOf(tab).catch(() => null) === openerId) { sessionId = tab.sessionId; break; }
+    }
+    if (sessionId && this.windowContexts.get(sessionId) === context && ![...this.tabs.values()].some(t => t.page === page)) { this.register(sessionId, page); this.persistSoon(sessionId); }
   }
   /** The owner closed the window: every chat's tabs are kept, asleep. */
   async sharedClosed(context) {
@@ -835,6 +842,7 @@ export class BrowserManager {
       void page.title().then(title => { tab.title = title; }).catch(() => {});
       // A new page keeps the agent's arrow where it last was, without its label.
       if (tab.window && tab.cursor) void page.evaluate(drawPointer, tab.cursor).catch(() => {});
+      if (tab.hold) this.paintHold(tab);
     });
     page.on('request', request => { if (request.isNavigationRequest() && request.frame() === page.mainFrame()) tab.problem = null; });
     page.on('load', () => this.persistSoon(sessionId));
@@ -883,7 +891,7 @@ export class BrowserManager {
       // The tabs open together, each at its address. One whose site is slow
       // to answer opens empty and loads behind, as before.
       const own = restore.some(({ context, kept }) => !kept && context.helmOwnBrowser) ? await this.ownProfile(sessionId).catch(() => null) : null;
-      const group = this.tabGroup(sessionId);
+      const group = this.tabGroup(sessionId); this.groupTitles.set(sessionId, group.title);
       const pages = await Promise.all(restore.map(({ context, kept, address }) => kept?.page || this.newPage(context, address, { profile: own?.mark, group }).catch(() => context.newPage())));
       for (const [index, { row, kept, address }] of restore.entries()) {
         const page = pages[index], tab = kept || this.register(sessionId, page);
@@ -936,7 +944,8 @@ export class BrowserManager {
     let context = await this.context(sessionId), place = null;
     if (context.helmOwnBrowser) place = await this.ownProfile(sessionId, profile);
     else if (profile) { await this.importLogins(sessionId, profile); context = await this.context(sessionId); }
-    const page = await this.newPage(context, url, { profile: place?.mark, group: this.tabGroup(sessionId) });
+    const group = this.tabGroup(sessionId); this.groupTitles.set(sessionId, group.title);
+    const page = await this.newPage(context, url, { profile: place?.mark, group });
     const tab = this.register(sessionId, page);
     try { if (url !== 'about:blank') await (page.helmGoing ? this.arrive(page, url) : page.goto(url, { waitUntil: 'domcontentloaded' })); else await this.blank(page); await this.settle(tab, { navigation: true }); tab.title = await page.title(); await this.persistTabs(sessionId); return { tab: this.metadata(tab), ...(place ? { profile: place.name } : {}), ...(this.mainNote() ? { mainBrowserNote: this.mainNote() } : {}), ...(context.helmFallback ? { note: `This tab opened in Helm's window, not in the owner's browser. ${this.ownBrowserSteps().join(' ')}` } : {}), ...(await this.look(tab)) }; }
     catch (error) { tab.explicitClose = true; await page.close(); throw /net::ERR_|Timeout \d+ms/.test(error.message) ? new Error(plainNavError(error, url)) : error; }
@@ -1012,7 +1021,16 @@ export class BrowserManager {
    * list; `within` (a CSS selector) or `frame` (its number, or part of its
    * address) reads the rest.
    */
-  async look(tab, budget = 6000, { within, frame: only, wait = STEP_MS } = {}) {
+  async look(tab, budget = 6000, options = {}) {
+    try { return await this.read(tab, budget, options); }
+    catch (error) {
+      // A click can start a page load just after the step ends: read the new page once it is there.
+      if (!/Execution context was destroyed|navigation/i.test(error?.message || '') || tab.page.isClosed()) throw error;
+      await tab.page.waitForLoadState('domcontentloaded', { timeout: 5000 }).catch(() => {});
+      return this.read(tab, budget, options);
+    }
+  }
+  async read(tab, budget = 6000, { within, frame: only, wait = STEP_MS } = {}) {
     integer(budget, 0, 20000);
     if (within != null) text(within, 2000);
     // A modal dialog stops every page read until it is answered.
@@ -1066,7 +1084,17 @@ export class BrowserManager {
     const name = String(session?.title || session?.name || '').replace(/\s+/g, ' ').trim() || 'Helm';
     const key = String(session?.chat || sessionId);
     let hash = 0; for (const c of key) hash = (hash * 31 + c.charCodeAt(0)) >>> 0;
-    return { title: name.length > 24 ? `${name.slice(0, 23)}…` : name, color: GROUP_COLORS[hash % GROUP_COLORS.length] };
+    return { title: name.length > 24 ? `${name.slice(0, 23)}…` : name, color: GROUP_COLORS[hash % GROUP_COLORS.length], key: key.slice(0, 120) };
+  }
+  /** The owner renamed a chat: its tab group in the owner's browser takes the new name. */
+  async retitle(sessionId) {
+    if (!this.relay?.connected) return;
+    const own = [...this.tabs.values()].filter(tab => tab.sessionId === sessionId && this.ownTab(tab));
+    if (!own.length) return;
+    const group = this.tabGroup(sessionId);
+    if (this.groupTitles.get(sessionId) === group.title) return;
+    this.groupTitles.set(sessionId, group.title);
+    for (const tab of own) await this.relay.regroupTab(await this.targetIdOf(tab).catch(() => null), group).catch(() => {});
   }
   /** The target id of a tab in the owner's browser, which the add-on knows it by. */
   async targetIdOf(tab) {
@@ -1083,12 +1111,24 @@ export class BrowserManager {
     return targetId && [...this.relay.tabs.values()].some(t => t.targetId === targetId && t.held) ? { by: 'owner' } : null;
   }
   /** The add-on button shows the hold: YOU while the owner holds the tab, ON when the agent has it. */
-  async showHold(tab) { if (this.ownTab(tab)) await this.relay.holdTab(await this.targetIdOf(tab), !!tab.hold); }
+  async showHold(tab) {
+    this.paintHold(tab);
+    if (this.ownTab(tab)) await this.relay.holdTab(await this.targetIdOf(tab), !!tab.hold);
+  }
+  /** The note at the top of a held tab: the owner sees that the agent waits, and how to end it. */
+  paintHold(tab) {
+    if (!tab.window || tab.page?.isClosed()) return;
+    const words = !tab.hold ? null : tab.hold.by === 'handoff'
+      ? `The Helm agent waits for you${tab.hold.note ? `: ${tab.hold.note}` : ''}. Choose Done in the chat when you finish.`
+      : 'You hold this tab. The Helm agent waits until you give it back in the chat\'s Browser tabs.';
+    void tab.page.evaluate(drawHeld, words).catch(() => {});
+  }
   /** The owner clicked the add-on button on an agent tab. */
   async heldInBrowser(targetId, held) {
     for (const tab of this.tabs.values()) {
       if (!this.ownTab(tab) || await this.targetIdOf(tab).catch(() => null) !== targetId) continue;
       tab.hold = held ? tab.hold || { by: 'owner' } : null;
+      this.paintHold(tab);
       await this.persistTabs(tab.sessionId);
       return;
     }
@@ -1354,7 +1394,10 @@ export class BrowserManager {
     };
     if (typeof action.target === 'string' && !/^\d+$/.test(action.target.trim())
       && action.ref == null && !action.selector && !action.role && !action.name && action.x == null) {
-      action = { ...action, ref: (await this.find(tab, text(action.target, 500), kind, left())).ref };
+      const wanted = text(action.target, 500);
+      // "#save" or "button.primary": a CSS selector given as a plain target.
+      if (/^[#.[]|^[a-z][\w-]*[#.[]/i.test(wanted) && await tab.page.locator(wanted).count().catch(() => 0)) action = { ...action, selector: wanted };
+      else action = { ...action, ref: (await this.find(tab, wanted, kind, left())).ref };
     }
     await this.aim(tab, action, left, live);
     if (kind === 'point') return { tab: this.metadata(tab) };

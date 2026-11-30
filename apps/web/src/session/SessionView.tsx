@@ -611,7 +611,7 @@ export function SessionView({ client, env, machines, session, terminals = [], on
         </div>
       )}
 
-      {browserTabs && <BrowserTabs client={client} env={env.id} sessionId={session.id} online={env.online} onClose={() => setBrowserTabs(false)} />}
+      {browserTabs && <BrowserTabs client={client} env={env.id} sessionId={session.id} title={session.title} online={env.online} onClose={() => setBrowserTabs(false)} />}
       {naming && (
         <TextPrompt
           title={isShell ? 'Name this terminal' : 'Name this chat'} value={session.title}

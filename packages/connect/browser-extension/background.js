@@ -69,15 +69,26 @@ function badge(tabId) {
   chrome.action.setTitle({ tabId, title: held ? 'You hold this tab. The Helm agent waits. Click to give it back.' : 'A Helm agent uses this tab. Click to hold it: the agent waits until you click again.' }).catch(() => {});
 }
 
-/** The group of one chat: its name and colour. Old Helm sends none: one shared "Helm" group. */
-const groupOf = value => ({ title: String(value?.title || GROUP).slice(0, 40), color: COLORS.includes(value?.color) ? value.color : 'purple' });
+/** The group of one chat: its name, colour and chat. Old Helm sends none: one shared "Helm" group. */
+const groupOf = value => ({ title: String(value?.title || GROUP).slice(0, 40), color: COLORS.includes(value?.color) ? value.color : 'purple', key: typeof value?.key === 'string' ? value.key.slice(0, 120) : '' });
+
+/** The group in this window that already holds a tab of the same chat. */
+async function groupOfChat(key, windowId, except) {
+  for (const [tabId, value] of tabs) {
+    if (tabId === except || value.group?.key !== key) continue;
+    const other = await chrome.tabs.get(tabId).catch(() => null);
+    if (other?.windowId === windowId && other.groupId >= 0) return other.groupId;
+  }
+  return null;
+}
 
 /** A chat's tabs sit together in one folded group per window, out of the owner's way. */
 async function group(tab, which) {
   try {
-    const { title, color } = groupOf(which);
-    const [existing] = (await chrome.tabGroups.query({ windowId: tab.windowId, title })).filter(g => g.color === color);
-    const groupId = await chrome.tabs.group({ tabIds: [tab.id], ...(existing ? { groupId: existing.id } : { createProperties: { windowId: tab.windowId } }) });
+    const { title, color, key } = groupOf(which);
+    // Two chats can have the same name and colour: a chat finds its group by its own tabs.
+    const existing = key ? await groupOfChat(key, tab.windowId, tab.id) : (await chrome.tabGroups.query({ windowId: tab.windowId, title })).find(g => g.color === color)?.id ?? null;
+    const groupId = await chrome.tabs.group({ tabIds: [tab.id], ...(existing != null ? { groupId: existing } : { createProperties: { windowId: tab.windowId } }) });
     const [active] = await chrome.tabs.query({ windowId: tab.windowId, active: true });
     await chrome.tabGroups.update(groupId, { title, color, collapsed: active?.groupId !== groupId });
   } catch { /* the browser has no tab groups */ }
@@ -115,6 +126,14 @@ const commands = {
     await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
     return { shown: true };
   },
+  /** The chat was renamed: its group takes the new name. */
+  async 'tabs.regroup'({ tabId, group: which }) {
+    const value = tabs.get(tabId); if (!value) return { regrouped: false };
+    value.group = groupOf(which); save();
+    const tab = await chrome.tabs.get(tabId).catch(() => null);
+    if (tab?.groupId >= 0) await chrome.tabGroups.update(tab.groupId, { title: value.group.title }).catch(() => {});
+    return { regrouped: true };
+  },
   async 'tabs.hold'({ tabId, held }) { return { held: setHeld(tabId, held) && !!held }; },
   async 'tabs.close'({ tabId }) {
     if (!tabs.has(tabId)) return { closed: false };
@@ -141,7 +160,15 @@ async function hello(challenge) {
   return answer;
 }
 
-async function connect() {
+/**
+ * One link at a time. The worker starts, the alarm fires and the retry timer
+ * runs at once; two links would share the key and the nonce, and Helm would
+ * drop the one that proved itself.
+ */
+let connecting = null;
+function connect() { return connecting ||= open().finally(() => { connecting = null; }); }
+
+async function open() {
   if (socket && socket.readyState <= WebSocket.OPEN) return;
   if (Date.now() < retryAt) return;
   let link;
@@ -197,10 +224,15 @@ chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
   if (tabs.has(tabId) && change.status === 'loading') badge(tabId);
 });
 // A popup an agent tab opens belongs to the same agent, in the same group.
-chrome.tabs.onCreated.addListener(tab => {
-  if (!ready || tab.openerTabId == null || !tabs.has(tab.openerTabId)) return;
-  void adopt(tab, { openerTabId: tab.openerTabId }, tabs.get(tab.openerTabId).group).then(info => say('added', info)).catch(() => {});
-});
+// A link with target=_blank often has no opener tab; navigation names its source.
+const popups = new Set();
+function popup(tabId, openerTabId) {
+  if (!ready || !tabs.has(openerTabId) || tabs.has(tabId) || popups.has(tabId)) return;
+  popups.add(tabId);
+  void chrome.tabs.get(tabId).then(tab => adopt(tab, { openerTabId }, tabs.get(openerTabId)?.group)).then(info => say('added', info)).catch(() => {}).finally(() => popups.delete(tabId));
+}
+chrome.tabs.onCreated.addListener(tab => { if (tab.openerTabId != null) popup(tab.id, tab.openerTabId); });
+chrome.webNavigation.onCreatedNavigationTarget.addListener(({ sourceTabId, tabId }) => popup(tabId, sourceTabId));
 // The add-on button on an agent tab: the owner holds the tab, or gives it back.
 chrome.action.onClicked.addListener(tab => {
   if (tab?.id == null || !tabs.has(tab.id)) return;
