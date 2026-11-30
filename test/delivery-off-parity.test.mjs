@@ -59,6 +59,22 @@ test('OFF recovers a Codex helper receipt without writing another prompt', async
   assert.deepEqual(writes, [['parent', 'helper', 'Once']]);
 });
 
+test('OFF Pi model discovery uses the plain CLI after a wrapped account check', async () => {
+  const { listModels } = await connect('models');
+  const dir = mkdtempSync(join(root, 'pi-models-'));
+  writeFileSync(join(dir, 'pi'), '#!/bin/sh\nprintf "provider model context max thinking images\\nplain baseline 200K 32K no no\\n"\n', { mode: 0o700 });
+  writeFileSync(join(dir, 'wrapped-pi'), '#!/bin/sh\nprintf "provider model context max thinking images\\nwrapped account 200K 32K no no\\n"\n', { mode: 0o700 });
+  const env = { PATH: dir + ':' + process.env.PATH };
+  const wrapper = { cmd: join(dir, 'wrapped-pi'), args: [] };
+  if (MachineInputDelivery) {
+    const checked = await listModels('pi', dir, env, wrapper, { launchCheck: true });
+    assert.deepEqual(checked.selectableModels, ['wrapped/account']);
+  }
+  const ordinary = await listModels('pi', dir, env, wrapper);
+  assert.deepEqual(ordinary.models, ['plain/baseline']);
+  assert.equal(ordinary.selectableModels, undefined);
+});
+
 test('OFF recovery offers the same actions as main', async () => {
   async function problems(source) {
     const bundle = await build({ absWorkingDir: source, entryPoints: ['apps/web/src/session/problem.ts'],

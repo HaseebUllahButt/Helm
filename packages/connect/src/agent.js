@@ -2438,7 +2438,7 @@ export class Daemon {
           spec.env?.[engine?.homeEnv] ?? engine?.defaultHome,
           spec.env,
           profile.wraps ? { cmd: spec.cmd, args: spec.args } : null,
-          { settled: p.settled === true },
+          { settled: p.settled === true, launchCheck: this.inputDelivery?.enabled === true },
         );
         // A live agent reports the pickers it actually has - real display
         // names, the levels this session offers - which beats what the CLI

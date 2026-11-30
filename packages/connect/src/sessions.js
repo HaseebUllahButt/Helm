@@ -1494,15 +1494,15 @@ export class Sessions extends EventEmitter {
     let preferred = modelPrefs(profile)?.default;
     model ||= preferred;
     const accountCatalog = ['opencode', 'opencode2', 'codex', 'pi'].includes(profile.engine);
-    const held = peekModels(profile.engine, home, launcher);
-    let catalog = accountCatalog ? peekModels(profile.engine, home, launcher, { fresh: true }) : held;
+    const held = peekModels(profile.engine, home, launcher, { launchCheck: true });
+    let catalog = accountCatalog ? peekModels(profile.engine, home, launcher, { fresh: true, launchCheck: true }) : held;
     if (accountCatalog && ((!catalog && (model || profile.engine !== 'codex'))
       || profile.engine === 'pi' && catalog?.selectableModels?.length === 0
       || model && catalog?.selectableModels && !catalog.selectableModels.includes(model))) {
       let timer;
       try {
         catalog = await Promise.race([
-          this.launchModels(profile.engine, home, spec.env, launcher, { refresh: !!held }).catch(() => null),
+          this.launchModels(profile.engine, home, spec.env, launcher, { refresh: !!held, launchCheck: true }).catch(() => null),
           new Promise(resolve => { timer = setTimeout(resolve, 5000, null); }),
         ]);
       } finally { clearTimeout(timer); }
