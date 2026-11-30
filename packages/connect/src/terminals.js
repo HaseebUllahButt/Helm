@@ -97,6 +97,26 @@ function recordMemoryStop({ id, code = null, signal = 'SIGKILL', cmd = null }) {
 /** Where a host that fails to start says why. */
 export const HOST_LOG = join(HELM_DIR, 'terminals.log');
 
+/** A surviving host finishes a numbered paste and drops repeated submissions. */
+export async function writeTerminalInput(host, id, data, { submit = false, delivery, prepare } = {}) {
+  const retained = delivery && host.confirmsInputWrites?.(id);
+  if (retained && (await host.inputStatus(id, delivery.number)).written) {
+    delivery.beforeWrite(true)();
+    return;
+  }
+  await prepare?.();
+  const written = delivery?.beforeWrite(!!retained);
+  if (retained) await host.writeInput(id, data, delivery.number, submit);
+  else {
+    await host.write(id, data);
+    if (submit) {
+      await new Promise(resolve => setTimeout(resolve, 60));
+      await host.write(id, '\r');
+    }
+  }
+  written?.();
+}
+
 const HOST_BIN = fileURLToPath(new URL('../bin/helm-terminals.js', import.meta.url));
 
 /**
@@ -144,6 +164,7 @@ export class TerminalHost extends EventEmitter {
   #procBacklog = new Map();
   #connecting = null;
   #pty = null;
+  #inputWrites = false;
   /** Ids Helm itself asked to end: their stop is no mystery. */
   #ending = new Set();
 
@@ -264,6 +285,7 @@ export class TerminalHost extends EventEmitter {
   #dispatch(msg) {
     if (msg.t === 'hello') {
       this.#pty = !!msg.pty;
+      this.#inputWrites = msg.inputWrites === true;
       this.#ids = new Set(msg.ids ?? []);
       this.#procs = new Set(msg.procs ?? []);
       this.#nativeSessions = new Map((msg.nativeSessions ?? []).map((s) => [s.id, s]));
@@ -441,6 +463,9 @@ export class TerminalHost extends EventEmitter {
   renew(id)              { return this.#call({ t: 'renew', id }); }
   unview(id)             { return this.#call({ t: 'unview', id }).catch(() => {}); }
   write(id, data)        { return this.#call({ t: 'write', id, data }); }
+  confirmsInputWrites() { return this.#inputWrites; }
+  inputStatus(id, number) { return this.#call({ t: 'input.status', id, number }); }
+  writeInput(id, data, number, submit) { return this.#call({ t: 'input.write', id, data, number, submit }); }
   resize(id, cols, rows) { return this.#call({ t: 'resize', id, cols, rows }).catch(() => {}); }
 
   // ------------------------------------------------- agent processes (procs)
@@ -478,7 +503,10 @@ export class TerminalHost extends EventEmitter {
     const l = {};
     this.#procListeners.set(id, l);
     return {
-      write: (data, receiptId) => this.#call({ t: 'proc.write', id, data, receiptId }).catch(() => {}),
+      write: (data, receiptId, confirm = false) => {
+        const write = this.#call({ t: 'proc.write', id, data, receiptId, ...(confirm ? { confirm: true } : {}) });
+        return confirm ? write : write.catch(() => {});
+      },
       receipt: (receiptId, seen = false, withdrawn = false) => this.#call({ t: 'proc.receipt', id, receiptId, seen, withdrawn }).catch(() => null),
       end: () => { this.#ending.add(id); return this.#call({ t: 'proc.end', id }).catch(() => {}); },
       kill: (signal) => { this.#ending.add(id); return this.#call({ t: 'proc.kill', id, signal }).catch(() => {}); },
@@ -577,6 +605,9 @@ export class NativeHosts extends EventEmitter {
   renew(id) { return this.#owner(id).renew(id); }
   unview(id) { return this.#owner(id).unview(id); }
   write(id, data) { return this.#owner(id).write(id, data); }
+  confirmsInputWrites(id) { return this.#owner(id).confirmsInputWrites(); }
+  inputStatus(id, number) { return this.#owner(id).inputStatus(id, number); }
+  writeInput(id, data, number, submit) { return this.#owner(id).writeInput(id, data, number, submit); }
   resize(id, cols, rows) { return this.#owner(id).resize(id, cols, rows); }
   close(id) { return this.#owner(id).close(id); }
   async shutdown() { for (const h of this.#all()) await h.shutdown(); this.#older.clear(); }

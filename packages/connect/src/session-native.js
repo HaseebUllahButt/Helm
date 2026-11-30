@@ -16,6 +16,7 @@ import { WORTH_SAYING } from '@helm/usage/recache';
 import { terminalPromptNumber } from '@helm/protocol/brief';
 import { readProcess } from './takeover.js';
 import { pendingSummary, wire } from './session-wire.js';
+import { writeTerminalInput } from './terminals.js';
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -499,7 +500,7 @@ export class NativeSessions {
     await pause(100);
   }
 
-  async nativeWrite(s, text, { control = true, confirmedMode = null } = {}) {
+  async nativeWrite(s, text, { control = true, confirmedMode = null, delivery } = {}) {
     const id = s.id;
     const work = (this.nativeInputs.get(id) ?? Promise.resolve()).catch(() => {}).then(async () => {
       if (!this.#sessions.nativeTerminals.has(id)) throw new Error('This CLI is no longer running.');
@@ -507,10 +508,9 @@ export class NativeSessions {
       if (control && s.status === 'working') throw new Error('Wait until the CLI finishes its turn before changing settings.');
       if (confirmedMode && s.mode === confirmedMode) return { ok: true, session: wire(s) };
       if (text != null) {
-        await this.clearClaudeBox(s);
-        await this.#sessions.nativeTerminals.write(id, `\x1b[200~${text}\x1b[201~`);
-        await new Promise(resolve => setTimeout(resolve, 60));
-        await this.#sessions.nativeTerminals.write(id, '\r');
+        await writeTerminalInput(this.#sessions.nativeTerminals, id, `\x1b[200~${text}\x1b[201~`, {
+          submit: true, delivery, prepare: () => this.clearClaudeBox(s),
+        });
       }
       if (confirmedMode) {
         const end = Date.now() + 3500;

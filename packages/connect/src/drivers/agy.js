@@ -4,7 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HELM_DIR } from '../paths.js';
-import { Driver, checkVersion, assertFolder, waitForExit } from './index.js';
+import { Driver, checkVersion, assertFolder, waitForExit, confirmInputWrite } from './index.js';
 import { modeFor } from '../modes.js';
 
 /**
@@ -58,6 +58,7 @@ const USAGE = (u) => u && ({
 });
 
 export class AgyDriver extends Driver {
+  get confirmsInputWrites() { return true; }
   #pipe = null;
   #hosted = false;
   #exited = null;
@@ -278,9 +279,12 @@ export class AgyDriver extends Driver {
     this.push('status', { status: this.#turnQueue.length ? 'working' : 'idle' });
   }
 
-  #write(obj) {
+  #write(obj, written) {
     if (!this.#pipe || this.#dead) return false;
-    try { this.#pipe.write(JSON.stringify(obj) + '\n'); return true; }
+    try {
+      confirmInputWrite(written, this.#pipe.write(JSON.stringify(obj) + '\n', undefined, typeof written === 'function'));
+      return true;
+    }
     catch { return false; }
   }
 
@@ -299,7 +303,8 @@ export class AgyDriver extends Driver {
     }
     if (!this.#pipe || this.#turnQueue.length || !this.#outbox.length) return;
     const { turnId, text, beforeWrite, numbered } = this.#outbox.shift();
-    try { beforeWrite?.(); }
+    let written;
+    try { written = beforeWrite?.(); }
     catch (error) {
       if (error.code !== 'delivery_pending') throw error;
       return this.#pump();
@@ -307,7 +312,7 @@ export class AgyDriver extends Driver {
     this.#turnQueue.push(turnId);
     this.#numberedTurn = numbered ? turnId : null;
     this.#streamed = false;
-    if (!this.#write({ event: 'user', message: { content: text } })) {
+    if (!this.#write({ event: 'user', message: { content: text } }, written)) {
       this.#turnQueue.pop();
       if (numbered) {
         this.#settleTurn(turnId, 'error', 'Antigravity did not confirm this message.', undefined, true);

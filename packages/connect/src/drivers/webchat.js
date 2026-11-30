@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { Driver, waitForExit } from './index.js';
+import { Driver, waitForExit, confirmInputWrite } from './index.js';
 import { ownNode } from '../own-node.js';
 import { HELM_DIR } from '../paths.js';
 import { webchatConfig, ENGINE } from '../webchat/config.js';
@@ -39,6 +39,7 @@ export function siteText(text) {
  * answer on its way: the new daemon binds the same worker and reads on.
  */
 export class WebchatDriver extends Driver {
+  get confirmsInputWrites() { return true; }
   // Helm's brief to agents is about tools and machines; a web chat has
   // neither, so it is taken here and never sent to the site.
   static takesInstructions = true;
@@ -169,7 +170,8 @@ export class WebchatDriver extends Driver {
     }
     if (this.#turn || !this.#queue.length || !this.#pipe) return;
     const q = this.#queue.shift();
-    try { q.beforeWrite?.(); }
+    let written;
+    try { written = q.beforeWrite?.(); }
     catch (error) {
       if (error.code !== 'delivery_pending') throw error;
       return this.#next();
@@ -177,7 +179,8 @@ export class WebchatDriver extends Driver {
     this.#turn = { turnId: q.turnId, item: null, streamed: '', numbered: q.numbered };
     const conversation = conversationOf(this.engineSessionId);
     const history = conversation === 'temporary' ? this.#history(q.turnId) : [];
-    this.#pipe.write(`${JSON.stringify({ type: 'ask', turnId: q.turnId, text: q.text, conversation, tab: this.#tab, history })}\n`);
+    confirmInputWrite(written, this.#pipe.write(`${JSON.stringify({ type: 'ask', turnId: q.turnId, text: q.text, conversation, tab: this.#tab, history })}\n`,
+      undefined, typeof written === 'function'));
   }
 
   /** Earlier questions and answers of this chat, newest last, for a temporary chat sent again. */

@@ -2,7 +2,7 @@ import { MEMORY_STOP } from '../cgroup-scope.js';
 import { piChatArgs, BASH_GUARD_MODES } from '../pi-settings.js';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { Driver, checkVersion, assertFolder, waitForExit, cliVersion, semverLess } from './index.js';
+import { Driver, checkVersion, assertFolder, waitForExit, cliVersion, semverLess, confirmInputWrite } from './index.js';
 
 /**
  * Pi and OMP, headless: `pi --mode rpc` / `omp --mode rpc`.
@@ -57,6 +57,7 @@ const imagesOf = (attachments) => (attachments ?? [])
   .map((a) => ({ type: 'image', data: a.data, mimeType: a.mime }));
 
 class PiRpcDriver extends Driver {
+  get confirmsInputWrites() { return true; }
   #pipe = null;
   #hosted = false;
   #exited = null;
@@ -410,9 +411,9 @@ class PiRpcDriver extends Driver {
     else this.push('status', { status: 'idle' });
   }
 
-  #write(obj, receiptId) {
+  #write(obj, receiptId, written) {
     if (!this.#pipe) throw new Error(`${this.engine} is not running`);
-    this.#pipe.write(JSON.stringify(obj) + '\n', receiptId);
+    confirmInputWrite(written, this.#pipe.write(JSON.stringify(obj) + '\n', receiptId, typeof written === 'function'));
   }
 
   /**
@@ -420,12 +421,12 @@ class PiRpcDriver extends Driver {
    * answer can wait behind a pre-prompt compaction) and a compaction are
    * work, so they wait as long as the work does - or until the exit.
    */
-  #call(type, fields = {}, { timeout = 20_000, id = `helm-${++this.#seq}`, receiptId } = {}) {
+  #call(type, fields = {}, { timeout = 20_000, id = `helm-${++this.#seq}`, receiptId, written } = {}) {
     return new Promise((resolve) => {
       const timer = timeout ? setTimeout(() => { if (this.#calls.delete(id)) resolve(null); }, timeout) : null;
       timer?.unref?.();
       this.#calls.set(id, response => { clearTimeout(timer); resolve(response); });
-      try { this.#write({ id, type, ...fields }, receiptId); }
+      try { this.#write({ id, type, ...fields }, receiptId, written); }
       catch (e) { clearTimeout(timer); this.#calls.delete(id); resolve(null); }
     });
   }
@@ -464,7 +465,7 @@ class PiRpcDriver extends Driver {
   }
 
   async #prompt(text, fields, { inputId, clientId, beforeWrite, numbered = this.deliveryMode() }) {
-    beforeWrite?.();
+    const written = beforeWrite?.();
     const turnId = `turn-${randomUUID().slice(0, 8)}`;
     const receiptId = numbered && clientId ? `helm-input-${clientId}` : undefined;
     const id = receiptId || `helm-${++this.#seq}`;
@@ -489,7 +490,7 @@ class PiRpcDriver extends Driver {
     const r = await this.#call('prompt', {
       ...fields,
       ...(startedBefore ? { streamingBehavior: 'followUp' } : {}),
-    }, { timeout: 0, id, receiptId });
+    }, { timeout: 0, id, receiptId, written });
     this.#inFlight.delete(turnId);
     if (r && !r.success) {
       this.#promptCalls.delete(id);
@@ -530,11 +531,11 @@ class PiRpcDriver extends Driver {
     const callId = receiptId || `helm-${++this.#seq}`;
     // Recorded before the call: the echo can come before the answer.
     const entry = { text: message, inputId, callId, receiptId, legacyEcho, agentMessageId, sent: null, taken: false };
-    beforeWrite?.();
+    const written = beforeWrite?.();
     this.#steers.push(entry);
     entry.sent = this.#call('prompt', {
       message, ...(images.length ? { images } : {}), streamingBehavior: 'steer',
-    }, { timeout: 0, id: callId, receiptId });
+    }, { timeout: 0, id: callId, receiptId, written });
     const r = await entry.sent;
     if (!this.#steers.includes(entry)) return; // read already, or failed with the exit
     if (r?.success) {
@@ -795,12 +796,12 @@ class PiRpcDriver extends Driver {
    */
   async compact(hint, { beforeWrite } = {}) {
     await this.#bringUp();
-    beforeWrite?.();
+    const written = beforeWrite?.();
     this.#manualCompact = true;
     if (!this.pending.size) this.push('status', { status: 'working' });
     let r;
     try {
-      r = await this.#call('compact', hint ? { customInstructions: hint } : {}, { timeout: 0 });
+      r = await this.#call('compact', hint ? { customInstructions: hint } : {}, { timeout: 0, written });
     } finally {
       this.#manualCompact = false;
     }

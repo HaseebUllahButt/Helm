@@ -79,6 +79,7 @@ class Runtime extends EventEmitter {
 // This models the process boundary. The session, queue, send records, RPC,
 // CLI retry, account fallback, and daemon replacement all use production code.
 class Agent extends Driver {
+  get confirmsInputWrites() { return true; }
   constructor(opts, process) {
     super(opts);
     this.process = process;
@@ -92,8 +93,9 @@ class Agent extends Driver {
   }
   async send(text, { inputId, clientId, beforeWrite }) {
     await this.start();
-    beforeWrite();
+    const written = beforeWrite();
     this.process.write(inputId, clientId);
+    written?.();
     this.push('turn.start', { turnId: clientId, inputId, text, tentative: true });
     this.push('status', { status: 'working' });
   }
@@ -339,12 +341,22 @@ async function scenario(seed, clock) {
         mkdirSync(replacement, { recursive: true });
         await sessions.changeFolder(id, replacement).catch(() => {});
       }
+      if (step === (seed - 1) % 24 && action !== 'restart') {
+        trace.push('restart-after-step');
+        await restart();
+      }
       await advance();
       invariant();
     }
     peer.offline = false;
     const before = sessions.get(id).recovery;
     if (before) await rpc('session.recover', { id, recoveryAt: before.at, reconnect: true });
+    // A stopped receiver can lose the RPC before keeping a queue entry.
+    // The sender still has the number, and can retry after it reconnects.
+    for (const request of tracked.values()) {
+      if (request.relay && !state(request) && refusals.get(request.messageId)?.code === 'delivery_pending') send(request, 'cli');
+    }
+    await advance();
     const unsettled = ['queued', 'claimed', 'sent'];
     for (let i = 0; i <= 2 * tracked.size + 2; i++) {
       peer.driver?.settle(true);
@@ -359,8 +371,12 @@ async function scenario(seed, clock) {
       const delivery = state(request);
       const refusal = refusals.get(request.messageId);
       if (!delivery && request.relay && refusal?.code === 'delivery_cancelled') continue;
-      assert.ok(delivery && !unsettled.includes(delivery.state),
-        `message ${request.messageId} cannot settle: ${delivery?.state ?? refusal?.message}; chat ${sessions.get(id).status}, stopped ${!!sessions.get(id).stoppedAt}, held ${!!sessions.get(id).queuePaused}, recovery ${JSON.stringify(sessions.get(id).recovery)}, agent ${peer.driver?.status}/${peer.active?.inputId}, RPCs ${pending.size}`);
+      if (!delivery || unsettled.includes(delivery.state)) {
+        const log = events.tail(id, 0);
+        const ticket = log.find(event => event.type === 'turn.start' && event.messageId === request.messageId);
+        const entries = ticket && log.filter(event => event.turnId === ticket.turnId || event.inputId === ticket.turnId);
+        assert.fail(`message ${request.messageId} cannot settle: ${delivery?.state ?? refusal?.message}; chat ${sessions.get(id).status}, stopped ${!!sessions.get(id).stoppedAt}, held ${!!sessions.get(id).queuePaused}, recovery ${JSON.stringify(sessions.get(id).recovery)}, agent ${peer.driver?.status}/${peer.active?.inputId}, RPCs ${pending.size}; ticket events ${JSON.stringify(entries)}`);
+      }
     }
     clock.tick(120_000);
     await advance();
@@ -419,3 +435,88 @@ test('seeded sends keep their identity through queue, RPC and restart', async t 
   t.diagnostic(`${count} seeds in ${((performance.now() - start) / 1000).toFixed(2)} seconds`);
   if (failures.length) throw new AggregateError(failures, failures.map(error => error.message).join('\n'));
 });
+
+for (const cut of ['queued', 'claimed', 'reading draft', 'before terminal write', 'after terminal write', 'sent', 'accepted']) {
+  test(`terminal delivery survives restart at ${cut}`, { timeout: 5_000 }, async t => {
+    const place = mkdtempSync(join(root, 'native-write-'));
+    const id = 'native-cut', messageId = '7'.repeat(32);
+    const request = { id, messageId, data: 'Restore work once' };
+    const gate = Promise.withResolvers(), resume = Promise.withResolvers();
+    const received = new Map();
+    let daemon, first = true, writes = 0;
+    const crash = label => {
+      if (!first || label !== cut) return;
+      const delivery = daemon.inbox.status(messageId).delivery;
+      first = false;
+      daemon.inbox.stop();
+      gate.resolve(delivery);
+    };
+    const host = new class extends OfflineHost {
+      nativeSessions() { return [{ id, engine: 'claude', nativeChat: true, cwd: place, createdAt: 1 }]; }
+      has(key) { return key === id; }
+      async view() {
+        if (first && cut === 'reading draft') { crash('reading draft'); await resume.promise; }
+        return '';
+      }
+      unview() {}
+      confirmsInputWrites() { return true; }
+      async inputStatus(_id, number) {
+        if (received.has(number)) await received.get(number);
+        return { written: received.has(number) };
+      }
+      async writeInput(_id, data, number) {
+        assert.match(data, /Restore work once/);
+        if (!received.has(number)) {
+          const job = Promise.resolve().then(async () => {
+            if (first && cut === 'before terminal write') { crash('before terminal write'); await resume.promise; }
+            writes++;
+            if (first && cut === 'after terminal write') { crash('after terminal write'); await resume.promise; }
+          });
+          received.set(number, job);
+        }
+        await received.get(number);
+      }
+      async write() { assert.fail('a numbered send used the old terminal writer'); }
+    }();
+    const boot = () => {
+      const sessions = new Sessions(new Runtime(), { nativeDiscovery: false, nativeHost: host, terminals: new OfflineHost(),
+        procHost: new OfflineHost(), events: new EventLog(join(place, 'events')) });
+      const inbox = new InputDelivery(sessions, { dir: join(place, 'sends') });
+      sessions.on('input-delivery', ({ delivery }) => {
+        if (delivery.accepted) crash('accepted');
+        else crash(delivery.state);
+      });
+      return { sessions, inbox };
+    };
+    daemon = boot();
+    t.after(async () => {
+      daemon.inbox.stop();
+      resume.resolve();
+      await daemon.sessions.stop();
+      rmSync(join(home, 'sessions.json'), { force: true });
+      rmSync(place, { recursive: true, force: true });
+    });
+    const original = daemon.inbox.deliver(request).catch(error => error);
+    if (cut === 'accepted') {
+      assert.equal((await original).delivery.state, 'sent');
+      daemon.inbox.terminalReceipt(id, [...received.keys()][0]);
+    }
+    const interrupted = await gate.promise;
+    assert.equal(interrupted.accepted, cut === 'accepted');
+    if (['reading draft', 'before terminal write', 'after terminal write'].includes(cut)) {
+      assert.equal(interrupted.state, 'claimed', 'Helm reported a write before its terminal host confirmed it');
+    }
+    await daemon.sessions.stop();
+    daemon = boot();
+    await daemon.sessions.resume();
+    daemon.inbox.resume();
+    resume.resolve();
+    await original;
+    const outcome = await daemon.inbox.deliver(request);
+    assert.equal(writes, 1);
+    assert.equal(outcome.delivery.state, cut === 'accepted' ? 'done' : 'sent');
+    assert.equal(outcome.delivery.accepted, cut === 'accepted');
+    daemon.inbox.terminalReceipt(id, [...received.keys()][0]);
+    assert.equal(daemon.inbox.status(messageId).delivery.accepted, true);
+  });
+}

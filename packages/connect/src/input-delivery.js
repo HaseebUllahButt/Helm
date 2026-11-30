@@ -13,7 +13,8 @@ const rowTicket = row => ticketOf(row.key, row.attempt);
 const chatMessage = (id, messageId) => JSON.stringify([id, messageId]);
 const settled = new Set(['done', 'failed']);
 const handed = new Set(['sent', 'uncertain']);
-const canAccept = row => handed.has(row.state) || (row.state === 'failed' && row.clientId && !row.acceptedAt);
+const canAccept = row => handed.has(row.state) || row.state === 'claimed' && row.dispatching
+  || (row.state === 'failed' && row.clientId && !row.acceptedAt);
 const neverWritten = row => row.safeToRetry === true && !row.acceptedAt
   && (row.startRefused === true || !row.clientId && !row.writeStarted);
 const evidence = row => row.acceptedAt || row.handledLocally ? 2 : row.writeStarted || row.clientId || handed.has(row.state) ? 1 : 0;
@@ -120,7 +121,16 @@ export class InputDelivery {
 
   #get(key) {
     const row = this.#read('records', key);
-    if (row) { this.#index(row); return row; }
+    if (row) {
+      // The old daemon lost its link during the write. Only a writer that
+      // drops a repeated number can safely take the same request again.
+      if (!this.#stopped && row.state === 'claimed' && row.dispatching && !row.replayable && row.boot !== this.#lease) {
+        return this.#save({ ...row, state: 'uncertain', lease: undefined, failAt: Date.now() + this.receiptMs,
+          reason: 'The agent may have received this message. Check again.' });
+      }
+      this.#index(row);
+      return row;
+    }
     if (this.legacy) return null;
     // Older releases wrote the prompt and its result to separate files. Their
     // success flag could mean queued, so it cannot migrate as acceptance.
@@ -151,17 +161,30 @@ export class InputDelivery {
     const row = this.#byTicket(id, ticket);
     if (!row) return this.#legacyTicket(id, ticket);
     if (this.#stopped || row.state !== 'queued' && !(row.state === 'claimed' && row.boot !== this.#lease)) return false;
-    this.#save({ ...row, state: 'claimed', boot: this.#lease, lease: randomUUID(), due: Date.now() + this.claimMs });
+    this.#save({ ...row, state: 'claimed', boot: this.#lease, lease: randomUUID(), dispatching: undefined,
+      replayable: undefined, due: Date.now() + this.claimMs });
     return true;
   }
 
   lease(id, ticket) { return this.#byTicket(id, ticket)?.lease; }
+  isDispatching(id, ticket) { return this.#byTicket(id, ticket)?.dispatching === true; }
+
+  beginWrite(id, ticket, lease, { replayable = false, local = false, providerConversationId } = {}) {
+    const row = this.#byTicket(id, ticket);
+    if (this.#stopped || row?.state !== 'claimed' || row.boot !== this.#lease || row.lease !== lease || row.dispatching) return false;
+    if (!local) this.#save({ ...row, dispatching: true, replayable, clientId: driverMessageId(ticket),
+      providerConversationId, due: Date.now() + this.receiptMs });
+    return true;
+  }
 
   sent(id, ticket, providerConversationId, lease) {
     const row = this.#byTicket(id, ticket);
     if (!row) return this.#legacyTicket(id, ticket);
-    if (this.#stopped || row.state !== 'claimed' || row.boot !== this.#lease || lease && row.lease !== lease) return false;
-    this.#save({ ...row, state: 'sent', writeStarted: true, clientId: driverMessageId(ticket), providerConversationId, due: Date.now() + this.receiptMs });
+    if (this.#stopped || row.boot !== this.#lease) return false;
+    if (row.state !== 'claimed' && !(row.state === 'uncertain' && row.dispatching)
+      || lease && row.lease !== lease) return false;
+    this.#save({ ...row, state: 'sent', writeStarted: true, dispatching: undefined, replayable: undefined,
+      clientId: driverMessageId(ticket), providerConversationId, due: Date.now() + this.receiptMs });
     return true;
   }
 
@@ -179,7 +202,8 @@ export class InputDelivery {
     if (row?.state === 'claimed' || refusedBeforeWrite && ['sent', 'uncertain'].includes(row?.state)) {
       if (row.providerTurnId) this.#providers.delete(JSON.stringify([row.id, row.providerTurnId]));
       if (row.clientId) this.#clients.delete(JSON.stringify([row.id, row.clientId]));
-      this.#save({ ...row, state: 'queued', lease: undefined, due: undefined, providerTurnId: undefined, clientId: undefined });
+      this.#save({ ...row, state: 'queued', lease: undefined, due: undefined, providerTurnId: undefined, clientId: undefined,
+        dispatching: undefined, replayable: undefined });
     }
   }
 
@@ -218,15 +242,17 @@ export class InputDelivery {
         const activeUntil = (this.#lastActivity.get(row.id) ?? -Infinity) + this.receiptMs;
         const next = this.sessions.inputHasLiveTool?.(row.id) ? now + this.receiptMs : activeUntil;
         if (next > now) {
-          this.#save({ ...current, state: 'sent', due: next, failAt: undefined, reason: undefined });
+          this.#save(row.dispatching
+            ? { ...current, failAt: next }
+            : { ...current, state: 'sent', due: next, failAt: undefined, reason: undefined });
           guard?.resolve();
           return;
         }
       }
-      if (row.state === 'claimed') {
+      if (row.state === 'claimed' && !row.dispatching) {
         this.release(row.id, ticket);
         guard?.requeue?.(current);
-      } else if (row.state === 'sent') {
+      } else if (row.state === 'sent' || row.state === 'claimed') {
         this.unknown(row.id, ticket, 'The agent has not confirmed this message. Check again.');
       } else {
         const reason = 'Helm could not confirm that the agent read this message.';
@@ -251,7 +277,9 @@ export class InputDelivery {
     this.#lastActivity.set(id, now);
     for (const key of this.#uncertainChats.get(id) ?? []) {
       const row = this.#get(key);
-      if (row?.state === 'uncertain') this.#save({ ...row, state: 'sent', reason: undefined, failAt: undefined, due: now + this.receiptMs });
+      if (row?.state === 'uncertain') this.#save(row.dispatching
+        ? { ...row, failAt: now + this.receiptMs }
+        : { ...row, state: 'sent', reason: undefined, failAt: undefined, due: now + this.receiptMs });
     }
   }
 
@@ -279,13 +307,14 @@ export class InputDelivery {
     if (!canAccept(row) && !(inbox && row.state === 'queued')) return null;
     if (providerTurnId && row.providerTurnId && row.providerTurnId !== providerTurnId) return null;
     const next = { ...row, state: inbox || complete ? 'done' : 'accepted', acceptedAt: Date.now() || 1,
+      writeStarted: !inbox || row.writeStarted, dispatching: undefined, replayable: undefined,
       providerTurnId: providerTurnId ?? row.providerTurnId, request: undefined, reason: undefined, code: undefined, safeToRetry: undefined, lease: undefined };
     return publicState(this.#save(next));
   }
 
   completeLocal(id, ticket) {
     const row = this.#byTicket(id, ticket);
-    if (!row || settled.has(row.state)) return;
+    if (this.#stopped || !row || settled.has(row.state)) return;
     this.#save({ ...row, state: 'done', handledLocally: true, request: undefined, lease: undefined });
   }
 
@@ -307,7 +336,7 @@ export class InputDelivery {
     const row = this.#byTicket(id, ticket);
     if (!row || settled.has(row.state)) return;
     const guard = this.#guards.get(row.key);
-    const startRefused = error?.startRefused === true && !row.acceptedAt ? true : undefined;
+    const startRefused = (error?.startRefused === true || error?.deliveryNotSent === true && safeToRetry) && !row.acceptedAt ? true : undefined;
     this.#save({ ...row, state: 'failed', reason: String(error?.message ?? error),
       code: error?.code ?? 'delivery_failed', safeToRetry, startRefused,
       request: neverWritten({ ...row, safeToRetry, startRefused }) ? row.request : undefined, lease: undefined });
@@ -316,7 +345,7 @@ export class InputDelivery {
 
   unknown(id, ticket, reason) {
     const row = this.#byTicket(id, ticket);
-    if (!row || !handed.has(row.state)) return;
+    if (!row || !handed.has(row.state) && !(row.state === 'claimed' && row.dispatching)) return;
     const failAt = row.failAt ?? Date.now() + this.receiptMs;
     if (row.state !== 'uncertain' || row.reason !== reason || row.failAt !== failAt) this.#save({ ...row, state: 'uncertain', reason, failAt });
   }
@@ -325,14 +354,14 @@ export class InputDelivery {
     for (const ticket of this.#inProgress.get(id) ?? []) {
       const state = this.state(id, ticket);
       if (!state || state === 'queued') continue;
-      this.fail(id, ticket, reason, state === 'claimed');
+      this.fail(id, ticket, reason, state === 'claimed' && !this.#byTicket(id, ticket)?.dispatching);
     }
   }
 
   cancelUnwritten(id, generation, reason) {
     for (const ticket of this.#inProgress.get(id) ?? []) {
       const row = this.#byTicket(id, ticket);
-      if (row && row.generation !== generation && ['queued', 'claimed'].includes(row.state)) {
+      if (row && row.generation !== generation && (row.state === 'queued' || row.state === 'claimed' && !row.dispatching)) {
         this.fail(id, ticket, reason, true);
       }
     }
@@ -424,7 +453,8 @@ export class InputDelivery {
         row = this.#save({ ...row, request: current, requestDigest: current !== saved ? hash(current) : row.requestDigest,
           state: 'queued', attempt: (row.attempt ?? 0) + 1,
           generation: session.stopGeneration ?? 0, reason: undefined, code: undefined, safeToRetry: undefined, failAt: undefined,
-          startRefused: undefined, writeStarted: undefined, clientId: undefined, providerTurnId: undefined });
+          startRefused: undefined, writeStarted: undefined, dispatching: undefined, replayable: undefined,
+          clientId: undefined, providerTurnId: undefined });
       }
     }
     if (!row) {
@@ -453,10 +483,23 @@ export class InputDelivery {
             throw failure('Helm stopped the chat before sending this message.', 'delivery_cancelled');
           }
           if (current.terminal) {
-            if (!this.claim(id, ticket) || !this.sent(id, ticket)) throw failure('Helm is checking this message.', 'delivery_pending');
+            if (!this.claim(id, ticket)) throw failure('Helm is checking this message.', 'delivery_pending');
             const { data, id: _id, ...options } = request;
-            const terminalNumber = current.terminalClaude ? driverMessageId(ticket) : undefined;
-            extra = await this.guard(id, ticket, () => this.sessions.input(id, data, { ...options, terminalNumber }));
+            const lease = this.lease(id, ticket);
+            const terminalDelivery = {
+              number: driverMessageId(ticket), claude: current.terminalClaude,
+              completeLocal: () => {
+                if (this.lease(id, ticket) === lease) this.completeLocal(id, ticket);
+              },
+              beforeWrite: (replayable = false) => {
+                if (!this.beginWrite(id, ticket, lease, { replayable })) throw failure('Helm is checking this message.', 'delivery_pending');
+                return () => this.sent(id, ticket, undefined, lease);
+              },
+            };
+            extra = await this.guard(id, ticket, () => this.sessions.input(id, data, { ...options, terminalDelivery }), () => setImmediate(() => {
+              const queued = this.#get(key);
+              if (queued?.state === 'queued' && !this.#stopped) void this.#apply(queued).catch(error => this.log(error.message));
+            }));
           } else if (!session.driver && !session.external || session.nativeChat || session.nativeCli) {
             throw failure('The chat can no longer take this saved message.', 'delivery_failed');
           } else if (!this.sessions.turnState?.(id, ticket)) {
@@ -466,7 +509,10 @@ export class InputDelivery {
         } catch (error) {
           if (!this.#stopped && error.code !== 'delivery_pending') {
             const state = this.state(id, ticket);
-            if (state !== 'accepted' && state !== 'done') this.fail(id, ticket, error, !handed.has(state) || error.deliveryNotSent === true);
+            if (state !== 'accepted' && state !== 'done') {
+              if (error.deliveryNotSent !== true && this.#byTicket(id, ticket)?.dispatching) this.unknown(id, ticket, String(error.message ?? error));
+              else this.fail(id, ticket, error, !handed.has(state) || error.deliveryNotSent === true);
+            }
           }
         }
         current = this.#get(key);
@@ -489,7 +535,8 @@ export class InputDelivery {
     for (const key of keys) {
       try {
         let row = this.#get(key);
-        if (row.state === 'claimed' && row.boot !== this.#lease) row = this.#save({ ...row, state: 'queued', lease: undefined });
+        if (row.state === 'claimed' && row.boot !== this.#lease) row = this.#save({ ...row, state: 'queued', lease: undefined,
+          dispatching: undefined, replayable: undefined, clientId: undefined });
         this.#index(row);
         if (row.state === 'uncertain' && !row.failAt) {
           this.unknown(row.id, rowTicket(row), row.reason ?? 'The agent has not confirmed this message. Check again.');

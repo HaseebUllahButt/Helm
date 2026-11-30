@@ -47,6 +47,13 @@ import { execFile } from 'node:child_process';
 // once: holding it made every reply's first word 50 ms late.
 export const COALESCE_MS = 50;
 
+/** Record a write after the transport takes it, including a hosted pipe's reply. */
+export function confirmInputWrite(written, result) {
+  if (typeof written !== 'function') return;
+  if (typeof result?.then === 'function') void result.then(() => written(), error => written(error));
+  else written();
+}
+
 export class Driver extends EventEmitter {
   /** itemId -> buffered text */
   #buffer = new Map();

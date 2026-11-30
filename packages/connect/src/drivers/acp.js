@@ -2,7 +2,7 @@ import { MEMORY_STOP } from '../cgroup-scope.js';
 import { spawn } from 'node:child_process';
 import { LineBuffer } from '../line-buffer.js';
 import { randomUUID } from 'node:crypto';
-import { Driver, checkVersion, assertFolder, waitForExit } from './index.js';
+import { Driver, checkVersion, assertFolder, waitForExit, confirmInputWrite } from './index.js';
 import { modeFor, modesFor } from '../modes.js';
 
 /**
@@ -79,6 +79,7 @@ const sessionGone = (error) => error?.code === -32002
   || /\b(session|chat|conversation)\b.*\b(not found|does not exist|no longer exists|unknown|missing)\b|\bno such (session|chat)\b/i.test(error?.message ?? '');
 
 export class AcpDriver extends Driver {
+  get confirmsInputWrites() { return true; }
   /**
    * The agent's stdio, whether the process is our own child or one the
    * terminal host kept alive across a restart: { write, end, kill, onData,
@@ -761,17 +762,17 @@ export class AcpDriver extends Driver {
 
   // ------------------------------------------------------------------ wire
 
-  #write(obj) {
+  #write(obj, written) {
     if (!this.#pipe) throw new Error(`${this.engine} is not running`);
-    this.#pipe.write(JSON.stringify(obj) + '\n');
+    confirmInputWrite(written, this.#pipe.write(JSON.stringify(obj) + '\n', undefined, typeof written === 'function'));
   }
 
   #nextId() { return `helm-${this.#tag}-${++this.#seq}`; }
 
-  #call(method, params, id = this.#nextId()) {
+  #call(method, params, id = this.#nextId(), written) {
     return new Promise((resolve) => {
       this.#calls.set(id, resolve);
-      try { this.#write({ jsonrpc: '2.0', id, method, params }); }
+      try { this.#write({ jsonrpc: '2.0', id, method, params }, written); }
       catch (e) { this.#calls.delete(id); resolve({ error: { message: e.message } }); }
     });
   }
@@ -837,7 +838,7 @@ export class AcpDriver extends Driver {
   /** Open a turn and send its prompt; the response is the turn's end. */
   #prompt(text, prompt, inputId, beforeWrite, numbered) {
     if (numbered && inputId && this.#writtenInputs.has(inputId)) return;
-    beforeWrite?.();
+    const written = beforeWrite?.();
     if (numbered && inputId) this.#writtenInputs.add(inputId);
     const turnId = `turn-${randomUUID().slice(0, 8)}`;
     const promptId = this.#nextId();
@@ -849,18 +850,18 @@ export class AcpDriver extends Driver {
     if (!this.pending.size) this.push('status', { status: 'working' });
     // The response only arrives when the turn ends - which may be a
     // permission answer away - so it cannot be awaited here.
-    this.#awaitPrompt(turnId, promptId, prompt, inputId, numbered);
+    this.#awaitPrompt(turnId, promptId, prompt, inputId, numbered, prompt, written);
   }
 
   /**
    * A free-model refusal can continue the same turn on a different model.
    * The continuation has its own RPC reply, but belongs to the same send.
    */
-  #awaitPrompt(turnId, promptId, original, inputId, numbered, prompt = original) {
+  #awaitPrompt(turnId, promptId, original, inputId, numbered, prompt, written) {
     const mayRetry = () => this.#turnId === turnId && this.#promptId === promptId && this.#pipe
       && !this.#interrupting;
     const identity = numbered && inputId && this.spec.retry ? { _meta: { 'helm/messageId': inputId } } : {};
-    this.#call('session/prompt', { sessionId: this.engineSessionId, prompt, ...identity }, promptId).then(async (res) => {
+    this.#call('session/prompt', { sessionId: this.engineSessionId, prompt, ...identity }, promptId, written).then(async (res) => {
       if (res.id === promptId && res.error && !res.error.deliveryUncertain && this.spec.retry && mayRetry()) {
         const next = await this.spec.retry(this, res.error).catch(() => null);
         if (next && mayRetry()) {
@@ -886,7 +887,7 @@ export class AcpDriver extends Driver {
    * not spun up yet can still show its quota.
    */
   async #localCommand(text, run, inputId, beforeWrite) {
-    beforeWrite?.();
+    beforeWrite?.({ local: true });
     const turnId = `command-${randomUUID()}`;
     // local: the answer is complete on arrival, so the app renders it inside
     // whatever turn is still streaming rather than pinned after it.
@@ -958,10 +959,10 @@ export class AcpDriver extends Driver {
     }
     if (!prompt.length) prompt.push({ type: 'text', text: '(empty message)' });
     const entry = { turnId: this.#turnId, text: text || '(empty message)', inputId, numbered: legacyEcho !== true };
-    beforeWrite?.();
+    const written = beforeWrite?.();
     this.#promptMadeProgress = true;
     this.#injections.add(entry);
-    this.#call('session/prompt', { sessionId: this.engineSessionId, prompt }).then((res) => {
+    this.#call('session/prompt', { sessionId: this.engineSessionId, prompt }, undefined, written).then((res) => {
       if (!this.#injections.delete(entry)) return;
       const stop = res.result?.stopReason;
       const error = res.error?.message || (stop && stop !== 'end_turn' ? `stopped: ${stop}` : null);

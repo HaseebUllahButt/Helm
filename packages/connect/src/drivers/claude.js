@@ -3,7 +3,7 @@ import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
-import { Driver, checkVersion, assertFolder, waitForExit } from './index.js';
+import { Driver, checkVersion, assertFolder, waitForExit, confirmInputWrite } from './index.js';
 import { MADE_WAY_NOTE } from '@helm/protocol/brief';
 import { modeFor } from '../modes.js';
 import { nonAgentClaudeTask, staleAgentCards, stoppedTask } from '../claude-tasks.js';
@@ -114,6 +114,7 @@ export function localCommandRecord(text) {
 }
 
 export class ClaudeDriver extends Driver {
+  get confirmsInputWrites() { return true; }
   static canRewind = true;
 
   async prepareRewind({ first, resumeAt }) {
@@ -305,9 +306,9 @@ export class ClaudeDriver extends Driver {
     this.#bindPipe(pipe);
   }
 
-  #write(obj) {
+  #write(obj, written) {
     if (!this.#pipe) throw new Error('claude is not running');
-    this.#pipe.write(JSON.stringify(obj) + '\n');
+    confirmInputWrite(written, this.#pipe.write(JSON.stringify(obj) + '\n', undefined, typeof written === 'function'));
     // The conversation exists on disk once it has a message, and not
     // before: a process restarted before then (a new effort, picked ahead
     // of the first message) must start the id again, because `--resume`
@@ -536,13 +537,13 @@ export class ClaudeDriver extends Driver {
     // The replay names this uuid, which is how its read is matched to the
     // right waiting message even when two say the same thing.
     const uuid = clientId ?? randomUUID();
-    beforeWrite?.();
+    const written = beforeWrite?.();
     this.#inputs.set(uuid, { text: resultText(content), inputId, numbered: legacyEcho !== true });
     try {
       this.#write({
         type: 'user', session_id: '', parent_tool_use_id: null, uuid,
         message: { role: 'user', content },
-      });
+      }, written);
     } catch (err) {
       this.#inputs.delete(uuid);
       throw err;
@@ -606,9 +607,9 @@ export class ClaudeDriver extends Driver {
     this.#lastSentId = clientId;
     if (inputId) this.#inputs.set(clientId, { text, inputId, numbered });
     try {
-      beforeWrite?.();
+      const written = beforeWrite?.();
       this.#write({ type: 'user', session_id: '', parent_tool_use_id: null, uuid: clientId,
-        message: { role: 'user', content } });
+        message: { role: 'user', content } }, written);
     } catch (error) {
       this.#inputs.delete(clientId);
       throw error;

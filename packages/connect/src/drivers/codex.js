@@ -10,7 +10,7 @@ import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
 import { codexProcId } from '../hosted-process.js';
 import { stageCodexRewind } from './rewind.js';
-import { Driver, readJsonLines, checkVersion } from './index.js';
+import { Driver, readJsonLines, checkVersion, confirmInputWrite } from './index.js';
 import { reportedMode } from '../native-settings.js';
 import { modeFor } from '../modes.js';
 import { HELM_DIR, expand } from '../paths.js';
@@ -561,9 +561,9 @@ export class CodexServer {
     }, 3000).unref?.();
   }
 
-  write(obj) {
+  write(obj, confirm = false) {
     if (this.#socket?.readyState === WebSocket.OPEN) return this.#socket.send(JSON.stringify(obj));
-    if (this.#pipe) return this.#pipe.write(JSON.stringify(obj) + '\n');
+    if (this.#pipe) return this.#pipe.write(JSON.stringify(obj) + '\n', undefined, confirm);
     if (!this.#child?.stdin.writable) throw new Error('codex is not running');
     this.#child.stdin.write(JSON.stringify(obj) + '\n');
   }
@@ -574,7 +574,7 @@ export class CodexServer {
   // that never came held a reconnect, and the chats behind it, for minutes.
   // Turns stay unlimited there; they can rightly run for hours.
   call(method, params, timeout = /^thread\/(start|resume|fork)$/.test(method) ? 90_000
-    : this.nativeSocket ? 5000 : null) {
+    : this.nativeSocket ? 5000 : null, written) {
     const id = ++this.#seq;
     return new Promise((resolve) => {
       let timer;
@@ -584,7 +584,7 @@ export class CodexServer {
         resolve({ error: { message: `Codex ${this.nativeSocket ? 'native ' : ''}${method} timed out`, deliveryUncertain: true } });
       }, timeout);
       timer?.unref?.();
-      try { this.write({ jsonrpc: '2.0', id, method, params }); }
+      try { confirmInputWrite(written, this.write({ jsonrpc: '2.0', id, method, params }, typeof written === 'function')); }
       catch (e) { clearTimeout(timer); this.#calls.delete(id); resolve({ error: { message: e.message, deliveryNotSent: true } }); }
     });
   }
@@ -767,6 +767,7 @@ function childStep(item) {
 }
 
 export class CodexDriver extends Driver {
+  get confirmsInputWrites() { return true; }
   static canRewind = true;
 
   async prepareRewind({ turnId }) {
@@ -1171,8 +1172,8 @@ export class CodexDriver extends Driver {
     let server;
     try { server = await this.#link(); }
     catch (error) { throw Object.assign(error, { deliveryNotSent: true }); }
-    beforeWrite?.();
-    let res = await server.call(method, params);
+    const written = beforeWrite?.();
+    let res = await server.call(method, params, undefined, written);
     if (numbered && res.error?.deliveryUncertain && method === 'turn/start' && params.clientUserMessageId) {
       // Match the original message number. Equal words do not prove this send arrived.
       let state;
@@ -1475,7 +1476,7 @@ export class CodexDriver extends Driver {
   async #runSlash(text, { name, args }, { sideband = false, inputId, beforeWrite } = {}) {
     if (this.monitorOnly && sideband) await this.#connectOnly();
     else await this.start();
-    if (name !== 'review') beforeWrite?.();
+    if (name !== 'review') beforeWrite?.({ local: true });
     const commandTurn = `command-${randomUUID()}`;
     if (!sideband) this.push('status', { status: 'working' });
     // A sideband answer is complete on arrival (local): it renders inside a
@@ -1766,10 +1767,14 @@ export class CodexDriver extends Driver {
     if (now && beforeWrite && !legacyEcho && !this.nativeSocket && !this.monitorOnly && !this.#readSoonTurn) {
       // Move the command first for a numbered send. An unread steer on a
       // lost link could otherwise be written again when the new turn opens.
-      entry.write = () => { beforeWrite(); entry.written = true; };
+      entry.write = () => {
+        const written = beforeWrite();
+        entry.dispatched = true;
+        return written;
+      };
       this.#steers.push(entry);
       await this.#readSoon(entry.turnId);
-      if (entry.written) return;
+      if (entry.dispatched) return;
       const index = this.#steers.indexOf(entry);
       if (index >= 0) this.#steers.splice(index, 1);
       delete entry.write;
@@ -1778,14 +1783,14 @@ export class CodexDriver extends Driver {
       }
       entry.turnId = this.#turnId;
     }
-    beforeWrite?.();
+    const written = beforeWrite?.();
     this.#steers.push(entry);
     const res = await this.#server.call('turn/steer', {
       threadId: this.threadId,
       expectedTurnId: entry.turnId,
       input,
       clientUserMessageId: entry.clientId,
-    });
+    }, undefined, written);
     if (res.error) {
       const index = this.#steers.indexOf(entry);
       if (index >= 0) this.#steers.splice(index, 1);
@@ -1911,7 +1916,10 @@ export class CodexDriver extends Driver {
         ...(this.speed ? { serviceTier: this.speed } : {}),
         summary: THINKING_NOTES,
       };
-      let res = await this.#callThread('turn/start', params, () => { for (const entry of unread) entry.write?.(); });
+      let res = await this.#callThread('turn/start', params, () => {
+        const writes = unread.map(entry => entry.write?.()).filter(fn => typeof fn === 'function');
+        if (writes.length) return error => { for (const written of writes) written(error); };
+      });
       // An older Codex can refuse the note; the message matters more.
       if (res.error && /additionalContext|unknown field/i.test(res.error.message)) {
         delete params.additionalContext;
@@ -1936,7 +1944,7 @@ export class CodexDriver extends Driver {
       this.push('turn.recover', { turnId: shown, providerTurnId: next });
       for (const entry of unread) {
         entry.turnId = next;
-        if (entry.written || helpers.includes(entry)) this.push('input.receipt', { inputId: entry.inputId, turnId: next, complete: true });
+        if (entry.dispatched || helpers.includes(entry)) this.push('input.receipt', { inputId: entry.inputId, turnId: next, complete: true });
       }
       this.log(`codex: moved the turn on so the message is read now; ${still.size} command(s) still run`);
       if (this.#moveStop) void this.interrupt();

@@ -55,6 +55,7 @@ const procs = new Map();
 // Launch metadata contains no environment or credentials. It lets a new
 // daemon discover native CLIs even when the laptop terminal has detached.
 const nativeSessions = new Map();
+const terminalInputs = new Map();
 
 const send = (sock, msg) => {
   if (sock.writable) sock.write(JSON.stringify(msg) + '\n');
@@ -62,7 +63,12 @@ const send = (sock, msg) => {
 const broadcast = (msg) => { for (const c of clients) send(c, msg); };
 
 terminals.on('data', ({ id, text, position }) => broadcast({ t: 'data', id, text, position }));
-terminals.on('exit', ({ id, code }) => { nativeSessions.delete(id); broadcast({ t: 'exit', id, code }); armIdleExit(); });
+terminals.on('exit', ({ id, code }) => {
+  nativeSessions.delete(id);
+  terminalInputs.delete(id);
+  broadcast({ t: 'exit', id, code });
+  armIdleExit();
+});
 setInterval(() => {
   for (const id of nativeSessions.keys()) {
     if (terminals.unwatchedQuiet(id) >= NATIVE_ABANDONED_MS) {
@@ -223,6 +229,26 @@ async function handle(msg, viewer) {
     case 'renew':   return terminals.renew(msg.id, viewer);
     case 'unview':  terminals.unview(msg.id, viewer); return { ok: true };
     case 'write':   terminals.write(msg.id, msg.data, viewer); return { ok: true };
+    case 'input.status': return terminalInputs.get(msg.id)?.get(msg.number) ?? { written: false };
+    case 'input.write': {
+      if (!/^[a-f0-9-]{36}$/.test(msg.number ?? '') || typeof msg.data !== 'string') {
+        throw new Error('Choose a valid terminal message.');
+      }
+      if (!terminals.list().includes(msg.id)) throw new Error('that terminal has ended');
+      let inputs = terminalInputs.get(msg.id);
+      if (!inputs) terminalInputs.set(msg.id, inputs = new Map());
+      if (inputs.has(msg.number)) return inputs.get(msg.number);
+      const write = Promise.resolve().then(async () => {
+        terminals.write(msg.id, msg.data, viewer);
+        if (msg.submit) {
+          await new Promise(resolve => setTimeout(resolve, 60));
+          terminals.write(msg.id, '\r', viewer);
+        }
+        return { written: true };
+      });
+      inputs.set(msg.number, write);
+      return write;
+    }
     case 'resize':  terminals.resize(msg.id, msg.cols, msg.rows, viewer); return { ok: true };
     // The pty's own exit event reports the end, once.
     case 'close':   nativeSessions.delete(msg.id); terminals.close(msg.id); armIdleExit(); return { ok: true };
@@ -233,6 +259,7 @@ async function handle(msg, viewer) {
     case 'proc.open':  return procOpen(msg);
     case 'proc.write': {
       const proc = procs.get(msg.id);
+      if (msg.confirm && !proc?.child.stdin.writable) throw new Error('The agent process has ended.');
       if (proc && /^helm-input-[a-f0-9-]{36}$/.test(msg.receiptId ?? '')) {
         proc.numberedWrites ??= new Set();
         if (proc.numberedWrites.has(msg.receiptId)) return { ok: true, duplicate: true };
@@ -287,7 +314,8 @@ const server = createServer((sock) => {
   // Say what we are straight away, so a daemon that has just restarted knows
   // which terminals and agent processes survived without having to ask - then
   // hand it anything those processes said while nobody was listening.
-  send(sock, { t: 'hello', pty: !!pty, reason: pty ? null : ptyUnavailable(), ids: terminals.list(), procs: [...procs.keys()], nativeSessions: [...nativeSessions.values()] });
+  send(sock, { t: 'hello', pty: !!pty, reason: pty ? null : ptyUnavailable(), inputWrites: true,
+    ids: terminals.list(), procs: [...procs.keys()], nativeSessions: [...nativeSessions.values()] });
   for (const [id, p] of procs) {
     const backlog = p.backlog.text();
     if (backlog) { send(sock, { t: 'proc.data', id, data: backlog }); p.backlog.clear(); }

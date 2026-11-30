@@ -17,6 +17,7 @@ import { staleHistory } from '@helm/usage/idle-history';
 import { acceptAttachments, acceptImages, driverTakesImages, saveUploads } from './session-attachments.js';
 import { savedChatSummary } from './session-text.js';
 import { driverMessageId } from './input-delivery.js';
+import { writeTerminalInput } from './terminals.js';
 
 /**
  * Sending messages to an agent: what `input` accepts, the queue a message
@@ -40,7 +41,7 @@ export class SessionDelivery {
    * a bare newline - has to reach the pane untouched, whereas the chat view
    * wants a whole message handed to the agent as a prompt.
    */
-  async input(id, text, { raw = false, attachments = [], turnId: requestedTurnId = null, messageId, delivery = 'auto', references = [], source = 'user', history, terminalNumber } = {}) {
+  async input(id, text, { raw = false, attachments = [], turnId: requestedTurnId = null, messageId, delivery = 'auto', references = [], source = 'user', history, terminalDelivery } = {}) {
     this.#core.rewinder.assertRewindUnlocked(id);
     const s = this.#sessions.get(id);
     const numbered = this.#sessions.machineInputDelivery?.enabled !== false
@@ -62,7 +63,10 @@ export class SessionDelivery {
       const body = text.replace(/\r\n?/g, '\n').trim();
       if (body.startsWith('/') && images.length) throw new Error('Send Claude commands without images.');
       if (body.startsWith('/') && files.length) throw new Error('Send Claude commands without files.');
-      if (!body && !images.length && !files.length) return { ok: true };
+      if (!body && !images.length && !files.length) {
+        terminalDelivery?.completeLocal();
+        return { ok: true };
+      }
       const send = (this.#core.natives.nativeInputs.get(id) ?? Promise.resolve()).catch(() => {}).then(async () => {
         if (!this.#sessions.nativeTerminals.has(id)) throw new Error('Claude is no longer running in that terminal.');
         if ([...this.#core.natives.hookAsks.values()].some((a) => a.id === id)) throw new Error('Answer Claude\'s question first.');
@@ -81,11 +85,11 @@ export class SessionDelivery {
           prompt = `${body}${body ? '\n\n' : ''}Read the attached image files before answering:\n${refs.join('\n')}`;
         }
         if (files.length) prompt = `${prompt}${prompt ? '\n\n' : ''}${saveUploads(id, files)}`;
-        await this.#core.natives.clearClaudeBox(s);
+        const terminalNumber = terminalDelivery?.claude ? terminalDelivery.number : undefined;
         const typed = terminalNumber && !body.startsWith('/') ? numberTerminalPrompt(prompt, terminalNumber) : prompt;
-        await this.#sessions.nativeTerminals.write(id, `\x1b[200~${typed}\x1b[201~`);
-        await new Promise((r) => setTimeout(r, 60));
-        await this.#sessions.nativeTerminals.write(id, '\r');
+        await writeTerminalInput(this.#sessions.nativeTerminals, id, `\x1b[200~${typed}\x1b[201~`, {
+          submit: true, delivery: terminalDelivery, prepare: () => this.#core.natives.clearClaudeBox(s),
+        });
         if (images.length) this.#sessions.events.append(id, { type: 'native.images', prompt, text: body,
           attachments: images.map(image => this.#sessions.events.putAttachment(id, image)) });
         s.hasInput = true; s.updatedAt = Date.now(); this.#core.save();
@@ -98,8 +102,11 @@ export class SessionDelivery {
     if (s.nativeCli && !raw) {
       if (attachments.length) throw new Error('Attach files in the native CLI.');
       const body = text.replace(/\r\n?/g, '\n').trim();
-      if (!body) return { ok: true };
-      return this.#core.natives.nativeWrite(s, body, { control: false });
+      if (!body) {
+        terminalDelivery?.completeLocal();
+        return { ok: true };
+      }
+      return this.#core.natives.nativeWrite(s, body, { control: false, delivery: terminalDelivery });
     }
     if (source !== 'user' && s.stoppedAt) throw new Error('the thread was stopped');
     // Files ride with the message the way another chat's context does:
@@ -332,15 +339,20 @@ export class SessionDelivery {
     if (s.pty) {
       if (attachments.length) throw new Error('paste or attach files in the native CLI');
       if (s.nativeCli && !raw) throw new Error('use Live control to send input to this CLI');
-      await this.#core.terminal(s).write(id, text);
+      await writeTerminalInput(this.#core.terminal(s), id, text, { delivery: terminalDelivery });
       return { ok: true };
     }
     const handle = this.#core.handle(s);
+    const written = terminalDelivery?.beforeWrite();
     if (s.agentName && !raw) {
       this.#core.titles.prompted(s, text);
-      return this.#sessions.runtime.sendPrompt(handle, text);
+      const result = await this.#sessions.runtime.sendPrompt(handle, text);
+      written?.();
+      return result;
     }
-    return this.#sessions.runtime.sendText(handle, text);
+    const result = await this.#sessions.runtime.sendText(handle, text);
+    written?.();
+    return result;
   }
 
   /**
@@ -435,7 +447,13 @@ export class SessionDelivery {
       }
       writeStarted = true;
     };
-    const identity = { inputId: item.turnId, clientId, beforeWrite: () => mark(), numbered: !!lease };
+    const beforeWrite = ({ local = false } = {}) => {
+      if (!lease || !d?.confirmsInputWrites) return mark();
+      const written = this.#beginManagedWrite(s, item, ledger, lease, clientId, local);
+      writeStarted = !!written;
+      return written;
+    };
+    const identity = { inputId: item.turnId, clientId, beforeWrite, numbered: !!lease };
     if (this.#core.retiring.has(s.id)) d = null;
     let echo = null, sending = false;
     try {
@@ -529,6 +547,7 @@ export class SessionDelivery {
       }
       if (s.unsent) { delete s.unsent; this.#core.save(); }
     } catch (err) {
+      if (lease && err?.code === 'delivery_pending' && err.deliveryNotSent) return;
       if (lease && ledger.lease(s.id, item.turnId) !== lease && !echo?.accepted) return;
       const echoed = echo?.accepted;
       const noWrite = !echoed && !err?.deliveryUncertain && (err?.deliveryNotSent === true || err?.startRefused || !writeStarted);
@@ -681,6 +700,18 @@ export class SessionDelivery {
     return true;
   }
 
+  #beginManagedWrite(s, item, ledger, lease, clientId, local = false) {
+    this.#checkDelivery(s, item);
+    if (!ledger.beginWrite(s.id, item.turnId, lease, { local, providerConversationId: s.engineSessionId })) {
+      throw Object.assign(new Error('This message already has a sender.'), { code: 'delivery_pending', deliveryNotSent: true });
+    }
+    if (local) return;
+    return error => {
+      if (error) ledger.unknown(s.id, item.turnId, String(error.message ?? error));
+      else this.#markDelivery(s, item.turnId, false, clientId, lease);
+    };
+  }
+
   #unknownDelivery(s, turnId, err) {
     this.#sessions.log(`[${s.id}] message delivery is unknown: ${err.message}`);
     this.#sessions.inputDelivery?.unknown(s.id, turnId, 'The agent may have received this message. Check its work before sending again.');
@@ -708,7 +739,11 @@ export class SessionDelivery {
     if (!turnId) return;
     const events = this.#sessions.events.tail(s.id, 0);
     const ticket = events.find(e => e.type === 'turn.start' && e.turnId === turnId && e.messageId);
-    const receipt = this.#sessions.inputDelivery?.accept(s.id, turnId, providerTurnId, options);
+    const ledger = this.#sessions.inputDelivery;
+    if (!options?.inbox && ledger?.isDispatching(s.id, turnId)) {
+      this.#markDelivery(s, turnId, false, driverMessageId(turnId), ledger.lease(s.id, turnId));
+    }
+    const receipt = ledger?.accept(s.id, turnId, providerTurnId, options);
     const legacy = ticket && (this.#sessions.machineInputDelivery?.enabled === false || this.#sessions.inputDelivery?.holdsLegacy(s.id, turnId))
       && !this.#sessions.inputDelivery?.state(s.id, turnId);
     if (ticket && receipt) {
@@ -1199,6 +1234,11 @@ export class SessionDelivery {
     const lease = ledger?.lease(s.id, item.turnId);
     let writeStarted = false;
     const beforeWrite = () => {
+      if (lease && d.confirmsInputWrites) {
+        const written = this.#beginManagedWrite(s, item, ledger, lease, clientId);
+        writeStarted = true;
+        return written;
+      }
       this.#checkDelivery(s, item);
       if (!this.#markDelivery(s, item.turnId, false, clientId, lease)) {
         throw Object.assign(new Error('This message already has a sender.'), { code: 'delivery_pending', deliveryNotSent: true });
@@ -1218,6 +1258,7 @@ export class SessionDelivery {
     try {
       await (lease ? ledger.guard(s.id, item.turnId, run, row => this.#returnUnwritten(s, item, row)) : run());
     } catch (err) {
+      if (lease && err?.code === 'delivery_pending' && err.deliveryNotSent) return;
       if (lease && ledger.lease(s.id, item.turnId) !== lease) return;
       const notSent = !err?.deliveryUncertain && (err?.deliveryNotSent || !writeStarted);
       const currentTicket = notSent ? this.#core.deliveryState.steeredTicket(s.id, item.turnId) : null;

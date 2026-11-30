@@ -308,7 +308,12 @@ test('a crash after the queue ticket is written cannot deliver it again before t
 
 test('two clients and a restart share one terminal write without an acceptance receipt', async t => {
   let calls = 0;
-  const f = setup(t, async () => { calls++; return { ok: true }; });
+  const f = setup(t, async (_id, _text, { terminalDelivery }) => {
+    const written = terminalDelivery.beforeWrite();
+    calls++;
+    written();
+    return { ok: true };
+  });
   f.session.nativeCli = true;
   const results = await Promise.all([f.inbox.deliver(request), f.inbox.deliver(request)]);
   const result = await new InputDelivery(f.sessions, { dir: f.dir }).deliver(request);
@@ -522,7 +527,7 @@ test('a terminal write with no possible receipt ends with an unconfirmed failure
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1000 });
   const f = setup(t, () => ({}));
   f.session.nativeCli = true;
-  f.sessions.input = async () => {};
+  f.sessions.input = async (_id, _text, { terminalDelivery }) => terminalDelivery.beforeWrite()();
   const inbox = new InputDelivery(f.sessions, { dir: f.dir, receiptMs: 30 });
   t.after(() => inbox.stop());
   await inbox.deliver(request);
@@ -539,7 +544,7 @@ test('a live Claude terminal with activity stays sent until an exact receipt or 
   t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 1_000 });
   const f = setup(t, () => ({}));
   Object.assign(f.session, { engine: 'claude', nativeChat: true, nativeCli: true, status: 'working' });
-  f.sessions.input = async () => ({ ok: true });
+  f.sessions.input = async (_id, _text, { terminalDelivery }) => terminalDelivery.beforeWrite()();
   const inbox = new InputDelivery(f.sessions, { dir: f.dir, receiptMs: 30 });
   t.after(() => inbox.stop());
   await inbox.deliver(request);
