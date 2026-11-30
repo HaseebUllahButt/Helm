@@ -272,11 +272,7 @@ var relayViewer = (() => {
 
   // viewer/main.ts
   var keys = HID_KEYS;
-  var screen = document.querySelector("#screen");
-  var canvas = screen.querySelector("canvas");
-  var video = screen.querySelector("video");
-  var frameWriter;
-  var writingVideo = false;
+  var canvas = document.querySelector("#screen");
   var ctx = canvas.getContext("2d");
   var status = document.querySelector("#status");
   var cursor = document.querySelector("#cursor");
@@ -295,8 +291,8 @@ var relayViewer = (() => {
   var cursorHotY = 0;
   var pointerPosition;
   function renderCursor() {
-    screen.style.cursor = cursorAvailable && ready ? "none" : "default";
-    const r = screen.getBoundingClientRect(), p = pointerPosition;
+    canvas.style.cursor = cursorAvailable && ready ? "none" : "default";
+    const r = canvas.getBoundingClientRect(), p = pointerPosition;
     cursor.hidden = !cursorAvailable || !ready || !p || p.pointerType === "touch" || p.clientX < r.left || p.clientX >= r.right || p.clientY < r.top || p.clientY >= r.bottom;
     if (cursor.hidden) return;
     const sx = r.width / canvas.width, sy = r.height / canvas.height;
@@ -465,79 +461,14 @@ var relayViewer = (() => {
       frame.close();
     }
     stats.drawn++;
-    markReady();
-    if (!ackFrame(item)) return false;
-    presentHandle = requestAnimationFrame(presentLatest);
-    return true;
-  }
-  function markReady() {
     const wasReady = ready;
     ready = true;
     if (!wasReady) renderCursor();
     retry = 0;
     setStatus(viewOnly ? "Live \xB7 view only" : "Live \xB7 you have control");
-  }
-  function startVideo() {
-    if (typeof MediaStreamTrackGenerator !== "function" || !video.requestVideoFrameCallback) return;
-    let track;
-    try {
-      track = new MediaStreamTrackGenerator({ kind: "video" });
-      video.srcObject = new MediaStream([track]);
-      frameWriter = track.writable.getWriter();
-    } catch {
-      track?.stop();
-      video.srcObject = null;
-      return;
-    }
-    video.addEventListener("error", fallBackToCanvas);
-    video.hidden = false;
-    canvas.hidden = true;
-    video.requestVideoFrameCallback(function countVideoFrame() {
-      if (!frameWriter) return;
-      stats.drawn++;
-      video.requestVideoFrameCallback(countVideoFrame);
-    });
-  }
-  function fallBackToCanvas() {
-    if (!frameWriter) return;
-    const writer = frameWriter;
-    frameWriter = void 0;
-    video.srcObject.getVideoTracks()[0].stop();
-    video.srcObject = null;
-    writer.abort().catch(() => {});
-    video.hidden = true;
-    canvas.hidden = false;
-    fail("Video output failed. Reconnecting.");
-  }
-  async function writeVideo(frame) {
-    const current = decoder;
-    writingVideo = true;
-    try {
-      await frameWriter.write(frame);
-      if (decoder === current) markReady();
-    } catch {
-      fallBackToCanvas();
-    } finally {
-      frame.close();
-      writingVideo = false;
-      if (frameWriter && nextFrame) {
-        const { frame: newest } = nextFrame;
-        nextFrame = void 0;
-        writeVideo(newest);
-      }
-    }
-  }
-  function submitVideo(frame) {
-    if (!writingVideo) {
-      writeVideo(frame);
-      return;
-    }
-    // Keep one frame while the video element takes the previous one.
-    if (nextFrame) {
-      nextFrame.frame.close();
-      stats.superseded++;
-    }
-    nextFrame = { frame };
+    if (!ackFrame(item)) return false;
+    presentHandle = requestAnimationFrame(presentLatest);
+    return true;
   }
   function presentLatest() {
     presentHandle = 0;
@@ -624,8 +555,8 @@ var relayViewer = (() => {
           if (canvas.width !== width || canvas.height !== height) {
             canvas.width = width;
             canvas.height = height;
-            screen.style.setProperty("--w", String(width));
-            screen.style.setProperty("--h", String(height));
+            canvas.style.setProperty("--w", String(width));
+            canvas.style.setProperty("--h", String(height));
             syncSize();
           }
           const config = { codec: h264Codec(data), codedWidth: width, codedHeight: height, optimizeForLatency: true };
@@ -641,10 +572,8 @@ var relayViewer = (() => {
                 pending.delete(frame.timestamp);
                 stats.pendingBytes -= item.bytes;
                 stats.outstanding = pending.size;
-                if (frameWriter && !ackFrame(item)) return;
                 submitted = true;
-                if (frameWriter) submitVideo(frame);
-                else if (!submit(frame, item)) return;
+                if (!submit(frame, item)) return;
                 watchPending(current);
               } catch (error) {
                 fail(`Draw failed: ${error.message}`);
@@ -691,14 +620,14 @@ var relayViewer = (() => {
   function position(e) {
     pointerPosition = { clientX: e.clientX, clientY: e.clientY, pointerType: e.pointerType };
     renderCursor();
-    const r = screen.getBoundingClientRect();
+    const r = canvas.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) return;
     const px = clamp(Math.floor((e.clientX - r.left) * canvas.width / r.width), 0, canvas.width - 1);
     const py = clamp(Math.floor((e.clientY - r.top) * canvas.height / r.height), 0, canvas.height - 1);
     x = px / (canvas.width - 1);
     y = py / (canvas.height - 1);
   }
-  screen.addEventListener("keydown", (e) => {
+  canvas.addEventListener("keydown", (e) => {
     const code = mapKey(keys[e.code]);
     if (!code) return;
     e.preventDefault();
@@ -709,7 +638,7 @@ var relayViewer = (() => {
     held.add(code);
     if (code < 224) releaseLatched();
   });
-  screen.addEventListener("keyup", (e) => {
+  canvas.addEventListener("keyup", (e) => {
     const code = mapKey(keys[e.code]);
     if (!code) return;
     e.preventDefault();
@@ -718,43 +647,43 @@ var relayViewer = (() => {
     if (!held.delete(code)) return;
     if (!dropLatch(code)) releaseKey(code);
   });
-  screen.addEventListener("pointermove", (e) => {
+  canvas.addEventListener("pointermove", (e) => {
     position(e);
     sendInput({ type: "pointerMove", x, y });
   });
-  screen.addEventListener("pointerleave", () => {
+  canvas.addEventListener("pointerleave", () => {
     pointerPosition = null;
     renderCursor();
   });
-  new ResizeObserver(renderCursor).observe(screen);
+  new ResizeObserver(renderCursor).observe(canvas);
   window.addEventListener("scroll", renderCursor, { passive: true });
   var buttonMap = { 0: 1, 1: 2, 2: 3 };
-  screen.addEventListener("pointerdown", (e) => {
+  canvas.addEventListener("pointerdown", (e) => {
     const button = buttonMap[e.button];
     if (!button) return;
     e.preventDefault();
-    screen.focus();
+    canvas.focus();
     position(e);
     buttons |= 1 << button - 1;
-    screen.setPointerCapture(e.pointerId);
+    canvas.setPointerCapture(e.pointerId);
     sendInput({ type: "buttonDown", button, x, y });
   });
-  screen.addEventListener("pointerup", (e) => {
+  canvas.addEventListener("pointerup", (e) => {
     const button = buttonMap[e.button];
     if (!button) return;
     e.preventDefault();
     position(e);
     buttons &= ~(1 << button - 1);
     sendInput({ type: "buttonUp", button, x, y });
-    if (!buttons && screen.hasPointerCapture(e.pointerId)) {
-      screen.releasePointerCapture(e.pointerId);
+    if (!buttons && canvas.hasPointerCapture(e.pointerId)) {
+      canvas.releasePointerCapture(e.pointerId);
     }
   });
-  screen.addEventListener("pointercancel", release);
-  screen.addEventListener("lostpointercapture", () => {
+  canvas.addEventListener("pointercancel", release);
+  canvas.addEventListener("lostpointercapture", () => {
     if (buttons) release();
   });
-  screen.addEventListener("contextmenu", (e) => e.preventDefault());
+  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
   var WHEEL_LINES_PER_NOTCH = 3;
   var WHEEL_PIXELS_PER_NOTCH = 100;
   var wheelRemainder = [0, 0];
@@ -766,7 +695,7 @@ var relayViewer = (() => {
     if (e.deltaMode === 2) return delta;
     return delta / WHEEL_PIXELS_PER_NOTCH;
   }
-  screen.addEventListener("wheel", (e) => {
+  canvas.addEventListener("wheel", (e) => {
     e.preventDefault();
     position(e);
     for (const axis of [0, 1]) {
@@ -780,7 +709,7 @@ var relayViewer = (() => {
       sendInput({ type: "wheel", axis: axis ? "horizontal" : "vertical", delta: clamp(whole * 120, -1200, 1200), x, y });
     }
   }, { passive: false });
-  screen.addEventListener("blur", release);
+  canvas.addEventListener("blur", release);
   window.addEventListener("blur", () => {
     release();
     pointerPosition = null;
@@ -888,16 +817,16 @@ var relayViewer = (() => {
   var dprQuery;
   function syncSize() {
     if (scaleMode !== "actual") {
-      screen.style.width = screen.style.height = "";
+      canvas.style.width = canvas.style.height = "";
       return;
     }
     const ratio = window.devicePixelRatio || 1;
-    screen.style.width = `${canvas.width / ratio}px`;
-    screen.style.height = `${canvas.height / ratio}px`;
+    canvas.style.width = `${canvas.width / ratio}px`;
+    canvas.style.height = `${canvas.height / ratio}px`;
   }
   function applyScale() {
     document.body.classList.toggle("actual", scaleMode === "actual");
-    screen.style.imageRendering = sharpPixels ? "pixelated" : "";
+    canvas.style.imageRendering = sharpPixels ? "pixelated" : "";
     scaleButtons.fit.setAttribute("aria-pressed", String(scaleMode === "fit"));
     scaleButtons.actual.setAttribute("aria-pressed", String(scaleMode === "actual"));
     scaleButtons.sharp.setAttribute("aria-pressed", String(sharpPixels));
@@ -972,30 +901,21 @@ var relayViewer = (() => {
   new MutationObserver(syncStatus).observe(status, { childList: true, characterData: true, subtree: true });
   syncStatus();
   toggle.addEventListener("click", () => setExpanded(actions.hidden));
-  screen.addEventListener("pointerdown", () => showPanel(null));
+  canvas.addEventListener("pointerdown", () => showPanel(null));
   var toolbarActions = {
     fullscreen: () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {
     }),
     scale: () => showPanel("scale"),
     keys: () => showPanel("keys"),
     connection: () => showPanel("connection"),
-    screenshot: () => {
-      let picture = canvas;
-      if (frameWriter && video.readyState >= video.HAVE_CURRENT_DATA) {
-        picture = document.createElement("canvas");
-        picture.width = canvas.width;
-        picture.height = canvas.height;
-        picture.getContext("2d").drawImage(video, 0, 0, picture.width, picture.height);
-      }
-      picture.toBlob((blob) => {
-        if (!blob) return;
-        const link = document.createElement("a");
-        link.href = URL.createObjectURL(blob);
-        link.download = `desktop-${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}.png`;
-        link.click();
-        setTimeout(() => URL.revokeObjectURL(link.href), 1e3);
-      }, "image/png");
-    },
+    screenshot: () => canvas.toBlob((blob) => {
+      if (!blob) return;
+      const link = document.createElement("a");
+      link.href = URL.createObjectURL(blob);
+      link.download = `desktop-${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}.png`;
+      link.click();
+      setTimeout(() => URL.revokeObjectURL(link.href), 1e3);
+    }, "image/png"),
     control: () => setViewOnly(!viewOnly),
     stats: (button) => {
       const panel = document.querySelector("#stats");
@@ -1016,15 +936,15 @@ var relayViewer = (() => {
     if (button.dataset.scale === "sharp") toggleSharp();
     else setScale(button.dataset.scale);
   });
-  function keepScreenFocus(e) {
+  function keepCanvasFocus(e) {
     if (e.target.closest("[data-hold]") || e.target.closest("[data-keys]") || e.target.closest("#meta-ctrl")) e.preventDefault();
   }
-  panels.keys.addEventListener("pointerdown", keepScreenFocus);
-  panels.keys.addEventListener("mousedown", keepScreenFocus);
+  panels.keys.addEventListener("pointerdown", keepCanvasFocus);
+  panels.keys.addEventListener("mousedown", keepCanvasFocus);
   panels.keys.addEventListener("click", (e) => {
     if (e.target.closest("#meta-ctrl")) {
       toggleMeta();
-      screen.focus();
+      canvas.focus();
       return;
     }
     const hold = e.target.closest("[data-hold]");
@@ -1034,7 +954,7 @@ var relayViewer = (() => {
         latched.set(code, hold);
         hold.setAttribute("aria-pressed", "true");
       }
-      screen.focus();
+      canvas.focus();
       return;
     }
     const button = e.target.closest("[data-keys]");
@@ -1045,7 +965,7 @@ var relayViewer = (() => {
     for (const code of pressed.reverse()) releaseKey(code);
     if (codes.some((code) => code < 224)) releaseLatched();
     showPanel(null);
-    screen.focus();
+    canvas.focus();
   });
   panels.connection.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -1063,7 +983,6 @@ var relayViewer = (() => {
   applyMeta();
   applyControl();
   watchDpr();
-  startVideo();
   connect();
   return __toCommonJS(main_exports);
 })();
