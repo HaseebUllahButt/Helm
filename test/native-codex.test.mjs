@@ -102,7 +102,7 @@ for (const loss of ['timeout', 'disconnect']) test(`a lost turn reply after ${lo
   approved = true;
   loseTurnReply = loss;
   const driver = new CodexDriver({ cmd: 'test-codex-receipts', cwd: root, env: { CODEX_HOME: home },
-    nativeSocket: socket, nativeManaged: true, engineSessionId: threadId, transcript: path });
+    nativeSocket: socket, nativeManaged: true, engineSessionId: threadId, transcript: path, deliveryMode: () => true });
   const log = collect(driver);
   t.after(async () => { loseTurnReply = false; approved = false; extraTurns = []; await driver.suspend(); });
   const before = seen.length;
@@ -174,7 +174,7 @@ test('an idle Helm Codex chat uses its saved conversation when the shared socket
   };
   const procHost = { hasProc: () => false, async openProc() {}, procPipe: () => pipe };
   const driver = new CodexDriver({ cmd: 'test-codex-daemon', cwd: root, env: { CODEX_HOME: home }, procHost,
-    nativeSocket: join(home, 'absent.sock'), nativeManaged: true, engineSessionId: threadId, transcript: path });
+    nativeSocket: join(home, 'absent.sock'), nativeManaged: true, engineSessionId: threadId, transcript: path, deliveryMode: () => true });
   t.after(() => driver.suspend());
   await driver.send('Continue the saved task');
   assert.equal(driver.nativeSocket, null);
@@ -461,6 +461,7 @@ test('a native turn that finished while Helm was down closes from the thread, wi
     { id: 'saved-answer', type: 'agentMessage', text: 'Full reply from Codex.' },
   ] }];
   const second = createSessions();
+  second.machineInputDelivery = { enabled: true };
   t.after(() => second.stop());
   t.after(() => second.kill(s.id));
   await second.resume();

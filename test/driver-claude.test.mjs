@@ -17,7 +17,7 @@ const make = (name, opts = {}) => {
 };
 
 for (const count of [1, 2]) test(`a Claude refusal before the echo handles ${count} outstanding numbered sends`, async t => {
-  const { fake, driver, log } = make('plain');
+  const { fake, driver, log } = make('plain', { deliveryMode: () => true });
   const script = join(fake.dir, 'refuse.mjs');
   writeFileSync(script, `import { createInterface } from 'node:readline';
     console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: 'refusal' }));
