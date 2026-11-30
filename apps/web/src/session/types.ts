@@ -430,6 +430,11 @@ export function apply(state: LogState, e: HelmEvent, numbered = true): void {
     case 'permission.resolved':
       state.pending = state.pending.filter((p) => p.requestId !== e.requestId);
       return;
+    case 'turn.receipt': {
+      const turn = state.turns.find(t => t.id === e.turnId || e.messageId && t.messageId === e.messageId);
+      if (turn) { turn.numbered = true; turn.revision = e.seq; }
+      return;
+    }
     case 'turn.deliver': {
       const turn = state.turns.find((t) => t.id === e.turnId);
       if (turn) { turn.delivered = e.requeued !== true; turn.revision = e.seq; }

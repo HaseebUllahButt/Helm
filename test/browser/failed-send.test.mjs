@@ -17,7 +17,7 @@ before(async () => {
       window.emitTurn=(turn,received=false)=>listeners.forEach(fn=>fn('laptop','session.event',{id:'failed-send-test',events:[
         {seq:1,at:Date.now(),type:'turn.start',turnId:'local-confirmed',queued:true,...turn},
         ...(received?[{seq:2,at:Date.now(),type:'turn.receipt',turnId:'local-confirmed',messageId:turn.messageId}]:[]),
-        ...(turn.failed?[{seq:2,at:Date.now(),type:'turn.done',turnId:'local-confirmed',status:'error',error:'The send failed.'}]:[]),
+        ...(turn.failed?[{seq:received?3:2,at:Date.now(),type:'turn.done',turnId:'local-confirmed',status:'error',error:'The send failed.'}]:[]),
       ]}));
       const client={pendingActions:()=>window.savedActions,resumeActions:async()=>[],input:(env,params,_timeout,messageId)=>{window.deliveryIds.push(messageId);return client.rpc(env,'session.input',params);},on:fn=>{listeners.add(fn);return()=>listeners.delete(fn)},subscribe:()=>()=>{},rpc:async(env,method,params)=>{
         if(method==='session.messages')return {messages:[],status:'idle'};
@@ -32,6 +32,7 @@ before(async () => {
         return {ok:true,pending:[]};
       }};
       client.retryDraftInput=(env,params,messageId)=>client.input(env,params,undefined,messageId);
+      client.retryHistoryInput=client.retryDraftInput;
       createRoot(document.getElementById('root')).render(<DrivenSession client={client} env={{id:'laptop',name:'Laptop',online:true}}
         session={{id:'failed-send-test',engine:'codex',driver:'codex',status:'idle',cwd:'/project',title:'Codex'}}
         onBack={()=>{}} onClosed={()=>{}} onArchived={()=>{}} onSession={()=>{}} />);
@@ -42,17 +43,29 @@ before(async () => {
 });
 after(async () => browser?.close());
 
-test('Send again keeps references from an older failed message with delivery OFF', async t => {
+for (const identified of [false, true]) test(`Send again keeps references with delivery OFF (saved number: ${identified})`, async t => {
   const p = await browser.newPage(); t.after(() => p.close());
   p.setDefaultTimeout(5000);
   await p.route('http://helm.test/**', r => r.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
   await p.goto('http://helm.test/'); await p.addScriptTag({ content: script });
   await p.locator('textarea').waitFor();
-  await p.evaluate(() => window.emitTurn({ text: 'Use the other chat', references: ['other'], failed: true, queued: false }));
+  await p.evaluate(identified => window.emitTurn({ text: 'Use the other chat', references: ['other'], failed: true, queued: false,
+    ...(identified ? { messageId: 'a'.repeat(32) } : {}) }), identified);
   await p.getByRole('button', { name: 'Send again' }).click();
   await p.waitForFunction(() => window.sends.length === 1);
   assert.deepEqual(await p.evaluate(() => window.sends[0].references), ['other']);
   await p.evaluate(() => window.answers[0].resolve({ ok: true }));
+});
+
+test('Send again still checks a numbered receipt after the setting is OFF', async t => {
+  const page = await browser.newPage(); t.after(() => page.close());
+  await page.route('http://helm.test/**', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
+  await page.goto('http://helm.test/'); await page.addScriptTag({ content: script });
+  await page.locator('textarea').waitFor();
+  await page.evaluate(() => window.emitTurn({ text: 'This message already ran', messageId: 'a'.repeat(32), failed: true, queued: false }, true));
+  await page.getByRole('button', { name: 'Send again' }).click();
+  await page.getByRole('button', { name: 'Check message' }).waitFor();
+  assert.equal(await page.evaluate(() => window.sends.length), 0);
 });
 
 test('a failed send after the owner typed on is kept on a card, retried as sent, and cleared', async t => {

@@ -169,6 +169,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const [savedRetry] = useState(() => storage.initial ? draftSend(env.id, session.id) : null);
   const retryDraft = useRef<{ revision: number; messageId: string } | null>(savedRetry ? { revision: 0, messageId: savedRetry } : null);
   const editDraftParts = () => {
+    if (!retryDraft.current && !draftSend(env.id, session.id)) return;
     retryDraft.current = null;
     try { clearDraftSend(env.id, session.id); }
     catch { setError('Cannot save this draft. Keep this chat open to keep your words.'); }
@@ -499,8 +500,14 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const referencesFor = (turn: Turn) => (turn.references ?? []).map(id => referenceOptions.find(item => item.id === id) ?? { id, title: id });
   const attachmentsFor = (turn: Turn) => (turn.attachments ?? []).filter(a => a.data)
     .map(a => ({ name: a.filename, mime: a.mime, data: a.data!, url: `data:${a.mime};base64,${a.data}` }));
+  const retryHistory = (turn: Turn, messageId: string, atts: Attachment[]) => call(() => client.retryHistoryInput(env.id,
+    { id: session.id, data: turn.text.trim(), references: turn.references ?? [],
+      attachments: atts.map(a => ({ filename: a.name, mime: a.mime, data: a.data })), ...(turn.delivery ? { delivery: turn.delivery } : {}) }, messageId));
   const resend = async (turn: Turn) => {
-    if (!numberedDelivery && !turn.messageId) return sendText(turn.text.trim(), attachmentsFor(turn), referencesFor(turn));
+    if (!numberedDelivery && !turn.numbered) {
+      if (turn.messageId) return retryHistory(turn, turn.messageId, attachmentsFor(turn));
+      return sendText(turn.text.trim(), attachmentsFor(turn), referencesFor(turn));
+    }
     setConfirmResend(turn);
   };
   const checkResend = async (turn: Turn) => {
@@ -512,9 +519,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       if (atts.length) await setAttachments(current => [...current, ...atts]);
       return;
     }
-    await call(() => client.retryHistoryInput(env.id, { id: session.id, data: turn.text.trim(), references: turn.references ?? [],
-      attachments: atts.map(a => ({ filename: a.name, mime: a.mime, data: a.data })), ...(turn.delivery ? { delivery: turn.delivery } : {}),
-    }, turn.messageId!));
+    await retryHistory(turn, turn.messageId, atts);
   };
   // A failed turn is sent again as it was written; anything else (a pause,
   // a limit, a stop) carries on from the saved conversation.
