@@ -33,7 +33,7 @@ function fixture(saved = new Map(), agentId = 'helper', parentId = 'parent', env
     resumeNativeMessage: action => action.fail ? Promise.reject(Object.assign(Error('Checking delivery.'), {code:'delivery_pending'})) : Promise.resolve({ actionId: action.actionId }),
     sendNativeMessage: async (_env, params, _timeout, prepare) => {
       if (!controls.legacy) {
-        params = { ...params, actionId: '1'.repeat(32) };
+        params = { ...params, actionId: params.actionId ?? controls.newId ?? '1'.repeat(32) };
         prepare(params.actionId);
       }
       sent.push(params); return new Promise(resolve => { resolveSend = resolve; });
@@ -166,5 +166,25 @@ test('an uncertain send requires a warning and explicit confirmation to clear', 
   assert.deepEqual(view.abandoned,[]);
   confirmation.props.onConfirm();
   assert.deepEqual(view.abandoned,[['pc','parent','helper','message']]);
+  view.unmount();
+});
+
+test('sending the same draft after clearing a helper check uses a fresh number', async () => {
+  const saved = new Map();
+  const first = fixture(saved);
+  first.render().setDraft('Send these words');
+  first.render().onSend();
+  const blocked = first.sent[0].actionId;
+  first.unmount();
+  const view = fixture(saved, 'helper', 'parent', 'pc', [{ actionId: blocked, fail: true }], false, { newId: '2'.repeat(32) });
+  view.render();
+  await new Promise(resolve => setImmediate(resolve));
+  view.render();
+  view.element('button', 'Check the previous message').props.onClick();
+  view.render();
+  view.element(view.Confirm).props.onConfirm();
+  view.render().onSend();
+  assert.equal(view.sent[0].data, 'Send these words');
+  assert.notEqual(view.sent[0].actionId, blocked);
   view.unmount();
 });

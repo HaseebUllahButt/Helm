@@ -5,7 +5,7 @@ import { EngineMark } from '../EngineMark';
 import { BackIcon } from '../Icon';
 import { Confirm } from '../Modal';
 import { useDraftStorage } from '../useDraftStorage';
-import { draftSend, markDraftSend } from '../draftStore';
+import { clearDraftSend, draftSend, markDraftSend } from '../draftStore';
 import { Composer } from './Composer';
 import { Transcript } from './Transcript';
 import { apply, emptyLog, type HelmEvent, type LogState } from './types';
@@ -194,7 +194,11 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
       {confirmClear && <Confirm title="Clear the delivery check?"
         body="The previous message may already have reached the helper. Check the helper first. If you send it again, it may arrive twice."
         confirmLabel="I checked the helper" onCancel={() => setConfirmClear(false)} onConfirm={() => {
-          try { client.abandonNativeMessage(env.id, parent.id, agent.id, uncertain); setUncertain(''); setError(''); setConfirmClear(false); }
+          try {
+            if (draftSend(env.id, draftKey) === uncertain) clearDraftSend(env.id, draftKey);
+            client.abandonNativeMessage(env.id, parent.id, agent.id, uncertain);
+            setUncertain(''); setError(''); setConfirmClear(false);
+          }
           catch (failure) { setError(errorMessage(failure)); setConfirmClear(false); }
         }} />}
       <Transcript
