@@ -84,14 +84,14 @@ function keptFix([file, , , name], entry) {
       && error.includes("locator('.failed-send') to be detached"))
       || (file === 'test/browser/delivery-recovery.test.mjs' && name === 'a late turn clears a final failure held only in memory'
         && error.includes("locator('.failed-delivery') to be detached"))) {
-    return 'Keep a failed send when a matching history entry appears.';
+    return 'Keep a failed send when an optimistic transcript entry appears.';
   }
   const invalidPicture = file === 'test/rewind.test.mjs' ? 'photo.png as PNG'
     : file === 'test/native-claude-chat.test.mjs' && name === 'native images are stored on the thread host and referenced in the same serialized prompt'
       ? 'second.jpg as JPEG' : null;
   if (invalidPicture && error.startsWith(`Error: Helm cannot read ${invalidPicture}.`)
       && error.includes('at acceptImages ') && error.includes('/session-attachments.js:')) {
-    return 'Refuse a bad picture before sending it to the agent.';
+    return 'Refuse a bad picture before it reaches the agent.';
   }
 }
 
