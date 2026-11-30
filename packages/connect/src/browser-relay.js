@@ -38,8 +38,8 @@ export class ExtensionRelay {
    * `linkFile` is helm-link.json in the add-on's folder: the add-on reads the
    * port and key from it on each connection attempt.
    */
-  constructor({ linkFile, extensionId, commandMs = 30000, version = '' }) {
-    this.linkFile = linkFile; this.extensionId = extensionId; this.commandMs = commandMs; this.version = version;
+  constructor({ linkFile, extensionId, commandMs = 30000, version = '', canReload = () => true }) {
+    this.linkFile = linkFile; this.extensionId = extensionId; this.commandMs = commandMs; this.version = version; this.canReload = canReload;
     this.key = randomBytes(32).toString('hex'); this.token = randomBytes(18).toString('base64url');
     this.links = new Map(); this.pending = new Map(); this.nextId = 1; this.tabs = new Map(); this.children = new Map(); this.clients = new Set(); this.waiters = new Set();
     this.info = { userAgent: '', version: '' }; this.serial = 0; this.reloaded = new Set(); this.reloads = new Map();
@@ -148,6 +148,8 @@ export class ExtensionRelay {
   /**
    * The add-on loads its files again: its link closes and comes back. Until
    * it is back (20 s at most), `settled()` waits, so no step starts in between.
+   * A profile where a reload would turn the add-on off (`canReload` says no)
+   * keeps the add-on it has. The browser loads the new one on its next start.
    */
   reload(link) {
     if (this.reloads.has(link.profile)) return this.reloads.get(link.profile).promise;
@@ -157,7 +159,10 @@ export class ExtensionRelay {
       entry.done = () => { clearTimeout(timer); if (this.reloads.get(link.profile) === entry) this.reloads.delete(link.profile); resolve(); };
     });
     this.reloads.set(link.profile, entry);
-    void this.send(link, 'reload', {}).catch(() => {});
+    void Promise.resolve().then(() => this.canReload(link.profile)).catch(() => false).then(ok => {
+      if (!ok) { entry.done(); return; }
+      return this.send(link, 'reload', {}).catch(() => {});
+    });
     return entry.promise;
   }
   /** Every add-on that is reloading is back. */
