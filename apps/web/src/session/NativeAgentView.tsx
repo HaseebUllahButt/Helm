@@ -140,7 +140,7 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
           markDraftSend(env.id, draftKey, id);
           marked = true;
         }
-      }, engine);
+      });
       if (!mounted.current) return;
       const unchanged = revision.current === sentRevision && (!actionId || result.actionId === actionId);
       let cleared = storage.isSaved();

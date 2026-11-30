@@ -14,7 +14,7 @@ import { HubAuth, browserProofKey, type HubTrust } from './hubAuth';
  * is up, and the hub carries the call when it is not.
  */
 
-import { isLegacyInputReceipt, newMessageId, numberedDeliveryEnabled, retryableDelivery } from '@helm/protocol/reliable-input';
+import { isLegacyInputReceipt, newMessageId, retryableDelivery } from '@helm/protocol/reliable-input';
 
 export type Status = 'idle' | 'working' | 'blocked' | 'done' | 'shell' | 'exited' | 'unknown';
 
@@ -2054,21 +2054,7 @@ export class Client {
   }
 
   async sendNativeMessage(env: string, params: { id: string; agentId: string; data: string; actionId?: string },
-    timeout: number, prepare?: (actionId: string) => void, engine?: string) {
-    // Codex sends directly to its helper. Keep the saved RPC receipt even with numbered delivery off.
-    const savedReceipt = engine === 'codex'
-      || await numberedDeliveryEnabled((method, request, wait) => this.call(env, method, request, wait), timeout);
-    if (!savedReceipt) {
-      let same: any;
-      if (params.actionId) {
-        try { same = this.nativeMessageActions(env, params.id, params.agentId).find(item => item.actionId === params.actionId); }
-        catch { /* A fresh direct send does not need the browser's receipt store. */ }
-      }
-      if (same) return this.resumeNativeMessage(same, timeout);
-      const { actionId, ...request } = params;
-      const result = await this.call<any>(env, 'session.native-message', request, timeout);
-      return actionId ? { ...result, actionId } : result;
-    }
+    timeout: number, prepare?: (actionId: string) => void) {
     const held = this.nativeMessageActions(env, params.id, params.agentId)[0];
     if (held && held.actionId === params.actionId) {
       prepare?.(held.actionId);

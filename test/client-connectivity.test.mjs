@@ -666,11 +666,11 @@ for (const numbered of [true, false]) test(`a lost Codex helper reply checks the
   if (numbered) enableNumberedHelpers(h.client);
   let actionId;
   const draft = {id:'parent',agentId:'helper',data:'once'};
-  const sending=h.client.sendNativeMessage('pc',draft,30000,id=>{actionId=id;},'codex');
+  const sending=h.client.sendNativeMessage('pc',draft,30000,id=>{actionId=id;});
   await h.advance(1);
   const first=h.sockets[0].frames.find(item=>item.method==='session.native-message-deliver');
   assert.equal(actionId,first.params.actionId);
-  const repeated=h.client.sendNativeMessage('pc',{...draft,actionId},30000,undefined,'codex');
+  const repeated=h.client.sendNativeMessage('pc',{...draft,actionId},30000);
   await h.advance(10501);
   const status=h.sockets[0].frames.find(item=>item.method==='session.action-status');
   assert.equal(status.params.kind,'native');

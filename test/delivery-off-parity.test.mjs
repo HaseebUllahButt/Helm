@@ -700,31 +700,40 @@ for (const { reason, expected, queued, steer, oldReceipt } of [
   assert.deepEqual(writes.slice(before), [params.data]);
 });
 
-for (const old of [false, true]) test(`two Claude helper messages send on ${old ? 'an older receiver' : 'an OFF receiver'}`, async t => {
+for (const old of [false, true]) test(`Claude helper sends survive a lost reply on ${old ? 'an older receiver' : 'an OFF receiver'}`, async t => {
   const { SessionSubagents } = await connect('session-subagents');
   const card = { id: 'helper', target: 'assistant', title: 'Assistant', canMessage: true };
   const parent = { id: 'parent', driver: 'claude', engine: 'claude', nativeCards: [card] };
   const prompts = [];
   const sessions = {
     get: () => parent,
+    machineInputDelivery: { enabled: false },
     input: async (_id, text) => { prompts.push(text); return { ok: true, queued: true }; },
     inputDelivery: { deliver: async (_params) => { throw new Error('OFF used numbered delivery'); } },
   };
   const helpers = new SessionSubagents(sessions, { save() {} });
   helpers.refreshNative = async () => {};
   sessions.messageNative = (...args) => helpers.messageNative(...args);
-  const rpc = (caller, method, params) => {
+  const nativeMessageDelivery = new NativeMessageDelivery(sessions, { dir: mkdtempSync(join(root, 'claude-receipts-')) });
+  let lost = false;
+  const rpc = async (caller, method, params) => {
     if (method === 'session.delivery-setting') {
       if (old) throw new Error('unknown method: session.delivery-setting');
       return { on: false };
     }
-    return Daemon.prototype.dispatch.call({ sessions }, method, params, caller);
+    const result = await Daemon.prototype.dispatch.call({ sessions, nativeMessageDelivery }, method, params, caller);
+    if (!lost && ['session.native-message', 'session.native-message-deliver'].includes(method)) {
+      lost = true;
+      throw Object.assign(new Error('The link closed'), { code: 'disconnected' });
+    }
+    return result;
   };
   const client = await browserClient(t, current, rpc, 'phone');
   for (const [n, data] of ['Check it', 'Use the new plan'].entries()) {
     const actionId = String(n + 1).repeat(32);
     const sent = await client.rpc('machine', 'session.native-message', { id: parent.id, agentId: card.id, data, actionId });
     assert.equal(sent.actionId, actionId);
+    client.ackNativeMessage(actionId);
     assert.equal(client.nativeMessageActions('machine', parent.id, card.id).length, 0);
     assert.equal(prompts[n].split('\n')[1], data);
   }
