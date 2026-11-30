@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <x264.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -16,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <limits>
 #include <mutex>
 #include <stdexcept>
@@ -167,6 +169,33 @@ struct Resources {
     max_kbps = params.rc.i_vbv_max_bitrate;
     buffer_kbit = params.rc.i_vbv_buffer_size;
     crf = motion_crf;
+  }
+  // Compare small patches across the screen. Offset their sample positions
+  // to avoid repeatedly sampling the same row of a text line or grid.
+  using WindowSample = std::array<uint32_t, 128>;
+  std::deque<WindowSample> recent_windows;
+  bool rememberWindow() {
+    WindowSample sample;
+    for (unsigned i = 0; i < sample.size(); ++i) {
+      const int x = (97 * i % 131) * std::max(0, width - 16) / 131;
+      const int y = (61 * i % 137) * std::max(0, height - 8) / 137;
+      uint32_t hash = 2166136261u;  // FNV-1a over the visible luma patch.
+      for (int dy = 0; dy < std::min(8, height); ++dy) {
+        const auto* row = frame.img.plane[0] + (y + dy) * frame.img.i_stride[0] + x;
+        for (int dx = 0; dx < std::min(16, width); ++dx) hash = (hash ^ row[dx]) * 16777619u;
+      }
+      sample[i] = hash;
+    }
+    const auto match = std::find_if(recent_windows.begin(), recent_windows.end(), [&](const WindowSample& old) {
+      size_t different = 0;
+      for (size_t i = 0; i < sample.size(); ++i) different += sample[i] != old[i];
+      return different <= sample.size() / 8;
+    });
+    const bool found = match != recent_windows.end();
+    if (found) recent_windows.erase(match);
+    recent_windows.push_front(sample);
+    if (recent_windows.size() > size_t(max_references)) recent_windows.pop_back();
+    return found;
   }
   void setFrameOptions(uint64_t rate, unsigned budgets, bool wide, bool refinement, bool recent_switch) {
     const int kbps = int(rate * budgets / 1000);
@@ -328,6 +357,7 @@ struct CaptureEncoder::Impl {
       unsigned stalled_refinements = 0;
       auto retry_after = Clock::time_point::min();
       unsigned remaining_references = 0;
+      bool refining_window = false;
       bool last_was_refinement = true, refining = false;
       while (true) {
         if (source->drainDamage()) dirty = true;
@@ -416,23 +446,32 @@ struct CaptureEncoder::Impl {
             const auto change_intervals = (timestamp - last_change_us) * settings.fps / 1000000;
             const bool window_switch = !refinement && !force_idr && change_intervals >= 2 &&
                 std::count(r.mb_info.begin(), r.mb_info.end(), uint8_t(0)) >= int64_t((3 * r.mb_info.size() + 3) / 4);
-            if (!refinement) last_change_us = timestamp;
+            const bool separated = std::chrono::microseconds(timestamp - last_change_us) >= motion_settle;
+            if (force_idr) r.recent_windows.clear();
+            const bool familiar = (window_switch || force_idr) && r.rememberWindow();
+            if (!refinement) {
+              last_change_us = timestamp;
+              refining_window = window_switch;
+            }
 
-            // Keep older pictures for still refinement and the next few
-            // motion frames after a switch. Regular motion searches one.
+            // Search older pictures while a previous window can still be in
+            // the reference buffer. Regular motion searches one picture.
             if (force_idr) remaining_references = 0;
-            else if (window_switch) remaining_references = unsigned(r.max_references);
+            else if (window_switch) remaining_references = familiar ? unsigned(r.max_references) : 0;
             else if (!refinement && remaining_references) --remaining_references;
             const bool recent_switch = remaining_references != 0;
 
             // Spend the elapsed source intervals on an isolated switch. A
             // continuous animation keeps its normal motion budget.
             const bool burst = window_switch && small_window && queue_empty;
-            if (!refinement) refinement_delay = burst ? frame_interval : motion_settle;
+            const bool preview = burst && !familiar;
+            if (!refinement) refinement_delay = burst && (familiar || separated) ? frame_interval : motion_settle;
             const auto earned = burst ? change_intervals : intervals;
-            const unsigned motion_budgets = unsigned(std::clamp<int64_t>(earned, 1, burst ? 8 : 4));
+            const unsigned motion_budgets = preview ? 2 : unsigned(std::clamp<int64_t>(earned, 1, burst ? 8 : 4));
             const bool key = force_idr || (!refinement && capture_start - last_key >= std::chrono::minutes(1));
-            r.setFrameOptions(rate, refinement ? 8 : motion_budgets, refinement || key || burst, refinement, recent_switch);
+            const uint64_t picture_rate = preview ? std::min<uint64_t>(rate, settings.start_bitrate) : rate;
+            const bool wide_buffer = refinement || key || (burst && familiar);
+            r.setFrameOptions(picture_rate, refinement ? 8 : motion_budgets, wide_buffer, refinement, recent_switch);
             r.frame.i_pts = last_pts = std::max(last_pts + 1, timestamp);
             r.frame.i_type = key ? X264_TYPE_IDR : X264_TYPE_AUTO;
             r.frame.prop.mb_info = nullptr; r.frame.prop.mb_info_free = nullptr;
@@ -448,7 +487,7 @@ struct CaptureEncoder::Impl {
             output.generation = gen; output.sequence = seq; output.pts_us = last_pts;
             output.width = uint16_t(width); output.height = uint16_t(height);
             output.keyframe = picture.b_keyframe;
-            output.recent_switch = recent_switch;
+            output.recent_switch = recent_switch || refining_window;
             output.annex_b.assign(nals[0].p_payload, nals[0].p_payload + size);
             require(!key || (output.keyframe &&
                     hasNal(output.annex_b, 5) && hasNal(output.annex_b, 7) && hasNal(output.annex_b, 8)),
