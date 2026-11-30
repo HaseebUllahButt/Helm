@@ -325,6 +325,12 @@ for (const mode of [false, undefined]) test(`CLI sends keep main's command handl
     ['session.input', '/check message'], ['session.input', '/send-new a message'],
     ['session.deliver', 'message'], ['session.deliver', 'another'],
   ]);
+  const disconnected = new CliInput(async method => {
+    if (method === 'session.delivery-setting') return { on: mode };
+    throw Object.assign(new Error('The link closed'), { code: 'disconnected' });
+  }, 'chat', { timeout: 1 });
+  await assert.rejects(ownerInputCommand(disconnected, ['message'], 'Machine chat'),
+    error => error.message === 'The link closed');
 });
 
 test('dictation sends once to a receiver that has only session.input', async () => {

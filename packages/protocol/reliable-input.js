@@ -76,7 +76,7 @@ export async function reliableInput(rpc, params, { messageId = newMessageId(), t
         return { ...await rpc('session.input', params, Math.max(1, deadline - Date.now())), legacyDelivery: true };
       }
       if (!retryableDelivery(error) || Date.now() + delay >= deadline) {
-        if (retryableDelivery(error)) error.message += `. Check message ${messageId} before sending again.`;
+        if (!legacy && retryableDelivery(error)) error.message += `. Check message ${messageId} before sending again.`;
         throw error;
       }
       onRetry(messageId);
