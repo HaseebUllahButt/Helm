@@ -619,7 +619,7 @@ bool CaptureEncoder::start(std::string& error) {
   if (!success) stop();
   return success;
 }
-void CaptureEncoder::beginSession(uint32_t generation) {
+void CaptureEncoder::beginSession(uint32_t generation, uint64_t bitrate_limit) {
   auto& i = *impl_;
   {
     std::lock_guard<std::mutex> lock(i.mutex);
@@ -627,7 +627,9 @@ void CaptureEncoder::beginSession(uint32_t generation) {
     i.generation = generation;
     i.sequence = 0;
     i.acknowledged = 0;
-    i.window = 1; i.bitrate = i.settings.start_bitrate; i.paused = false; i.admit_until_us = 0;
+    i.window = 1;
+    i.bitrate = std::min(i.settings.start_bitrate, bitrate_limit);
+    i.paused = false; i.admit_until_us = 0;
     i.active = true;
     ++i.revision;
     i.wake();

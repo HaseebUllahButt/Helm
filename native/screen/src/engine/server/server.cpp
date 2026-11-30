@@ -84,6 +84,7 @@ void Server::end() {
   uint32_t old;
   { std::lock_guard<std::mutex> lock(mutex); old = generation; generation = 0; pending.clear(); pending_cursor.reset(); flow.reset(); failed = false; }
   last_write_cursor = false;
+  video_rate_limit = config.bitrate_max;
   buffered_stream_bytes = 0; stream_notsent_lowat = 0; flow_timer_due_us = 0;
   if (old) capture.endSession(old);
   lastSequence = 0; received.clear(); replies.clear(); control_ready = controller = viewOnly = false; viewer = nullptr;
@@ -113,12 +114,17 @@ bool Server::message() {
     input->fence(std::make_shared<ReplyFence>(wake, [reply](bool, size_t) { reply->ready.store(true, std::memory_order_release); }));
     lws_callback_on_writable(viewer); return true;
   }
-  if (b[5] == 7) {
-    if (b.size() != 20 || seq || gen > generation) return false;
+  if (b[5] == 7 || b[5] == 8) {
+    const bool rate_request = b[5] == 8;
+    if (b.size() != (rate_request ? 24u : 20u) || seq || gen > generation) return false;
     if (gen < generation) return true;
-    if (nextGeneration == UINT32_MAX) return false;
-    nextStreamGeneration();
-    capture.beginSession(generation);
+    if (rate_request) {
+      video_rate_limit = std::clamp<uint64_t>(u32(b.data() + 20), config.bitrate_min, config.bitrate_max);
+    } else {
+      if (nextGeneration == UINT32_MAX) return false;
+      nextStreamGeneration();
+      capture.beginSession(generation, video_rate_limit);
+    }
     updateFlow();
     return true;
   }
@@ -156,7 +162,7 @@ void Server::updateFlow() {
     if (sample) flow.sampleTransport(*sample, now); else flow.clearTransport();
 #endif
     flow.update(now);
-    gen = generation; window = flow.window; bitrate = flow.frameBitrate(); paused = flow.paused(now);
+    gen = generation; window = flow.window; bitrate = std::min(flow.frameBitrate(), video_rate_limit); paused = flow.paused(now);
     inflight = !flow.frames.empty();
     admit_until = inflight && flow.transport_available ? flow.frames.front().captured_us + flow.transportAgeLimitUs() : 0;
 #ifdef __linux__
@@ -204,6 +210,7 @@ std::string Server::metrics() {
       ",\"inflight_bytes\":" + std::to_string(flow.bytes) +
       ",\"window_frames\":" + std::to_string(flow.window) +
       ",\"target_bitrate_bps\":" + std::to_string(flow.target_bitrate) +
+      ",\"video_rate_limit_bps\":" + std::to_string(video_rate_limit) +
       ",\"min_rtt_ms\":" + std::to_string(flow.transport.min_rtt_us / 1000.0) +
       ",\"delivery_rate_bps\":" + std::to_string(flow.delivery_rate_bps) +
       ",\"notsent_bytes\":" + std::to_string(flow.transport.notsent_bytes) +
@@ -439,7 +446,7 @@ int callback(lws* wsi, lws_callback_reasons reason, void* user, void* in, size_t
           lws_set_timer_usecs(wsi, 5000000); return 0;
         }
         const std::string backend = s->input->name();
-        const std::string json = "{\"version\":1,\"videoReset\":1,\"backend\":\"" + backend +
+        const std::string json = "{\"version\":1,\"videoReset\":1,\"videoRate\":1,\"backend\":\"" + backend +
             "\",\"width\":" + std::to_string(s->width) + ",\"height\":" + std::to_string(s->height) +
             ",\"fps\":" + std::to_string(s->config.fps) +
             ",\"input\":{\"keyboard\":true,\"pointer\":true,\"buttons\":true,\"wheel\":true}," +
@@ -536,7 +543,7 @@ int callback(lws* wsi, lws_callback_reasons reason, void* user, void* in, size_t
       s->received.clear();
       if (!s->viewOnly) s->input->resetLocks();
       if (s->controller) { s->control_ready = true; lws_callback_on_writable(wsi); }
-      else { s->capture.beginSession(s->generation); s->updateFlow(); }
+      else { s->capture.beginSession(s->generation, s->video_rate_limit); s->updateFlow(); }
       return 0;
     }
     case LWS_CALLBACK_RECEIVE:
