@@ -25,6 +25,7 @@ Options:
 - `--renderer pixman|gles2`: the headless sway renderer. The default is pixman. Use gles2 to test XBGR copies from the GPU renderer.
 - `--input-timeout ms`, `--bucket s` (time series step), `--warmup s`.
 - `--json`: print the full result as one JSON line. `--out <file>`: write it there. `--save <name>`: also write `baseline/<name>.json`.
+- `--check-reset`: request two new key frames on one private video socket before the timed run. Requires `videoReset: 1`.
 - `--passive`: do not read barcodes (checks that the probe does not slow the viewer).
 - `--dump`: keep the first source and viewer pictures as PGM files in the run folder.
 - Arguments after `--` go to the engine, after Helm's own engine arguments.

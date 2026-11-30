@@ -264,6 +264,11 @@ async function main() {
   say(`run ${runId}: ${host}${host !== 'local' ? ` (${route})` : ''}, ${size}, ${seconds} s, fps cap ${fps}`);
   const h = host === 'local' ? await startLocal() : await startRemote(host);
   say(`engine ready: ${h.engine}`);
+  if (opt['check-reset']) {
+    const { checkReset } = await import('./reset.mjs');
+    await checkReset(h);
+    say('The video socket recovered twice.');
+  }
   let clock = host === 'local' ? { offset: 0, rtt: 0 } : await clockOffset(h.ctl);
   say(`clock offset ${round(clock.offset)} ms (round trip ${round(clock.rtt)} ms)`);
 

@@ -88,6 +88,18 @@ void Server::end() {
   if (old) capture.endSession(old);
   lastSequence = 0; received.clear(); replies.clear(); control_ready = controller = viewOnly = false; viewer = nullptr;
 }
+void Server::nextStreamGeneration() {
+  // The service thread owns the generation counter. Capture can publish
+  // from another thread, so retire its old queue under the same lock.
+  std::lock_guard<std::mutex> lock(mutex);
+  generation = ++nextGeneration;
+  pending.clear();
+  pending_cursor.reset();
+  flow.reset();
+  failed = false;
+  last_write_cursor = false;
+  lastSequence = 0;
+}
 bool Server::message() {
   const auto& b = received;
   if (b.size() < 20 || std::memcmp(b.data(), "NSL1", 4) || b[4] != 1 || u16(b.data()+6) || u32(b.data()+16) != b.size()-20) return false;
@@ -101,6 +113,15 @@ bool Server::message() {
     input->fence(std::make_shared<ReplyFence>(wake, [reply](bool, size_t) { reply->ready.store(true, std::memory_order_release); }));
     lws_callback_on_writable(viewer); return true;
   }
+  if (b[5] == 7) {
+    if (b.size() != 20 || seq || gen > generation) return false;
+    if (gen < generation) return true;
+    if (nextGeneration == UINT32_MAX) return false;
+    nextStreamGeneration();
+    capture.beginSession(generation);
+    updateFlow();
+    return true;
+  }
   if (b[5] == 2) {
     if (b.size() != 20 && b.size() != 24) return false;
     const uint64_t wait = FlowControl::ackWaitUs(b.data()+20, b.size()-20);
@@ -108,10 +129,17 @@ bool Server::message() {
     { std::lock_guard<std::mutex> lock(mutex);
       if (gen == generation && seq) accepted = flow.ack(seq, nowUs(), wait);
     }
-    if (accepted) { capture.acknowledge(gen, seq); updateFlow(); }
+    if (accepted) {
+      inputGeneration = gen;
+      capture.acknowledge(gen, seq);
+      updateFlow();
+    }
     return true;
   }
-  if (b[5] != 3 || b.size() != 36 || seq || gen != generation) return false;
+  // Input already in flight can refer to the picture before recovery.
+  // Retire it once the viewer confirms a picture from the new generation.
+  if (b[5] != 3 || b.size() != 36 || seq || gen > generation) return false;
+  if (gen < inputGeneration) return true;
   if (viewOnly) return true;
   return input->apply(inputEvent(b.data()+20)) != InputStatus::invalid;
 }
@@ -411,7 +439,7 @@ int callback(lws* wsi, lws_callback_reasons reason, void* user, void* in, size_t
           lws_set_timer_usecs(wsi, 5000000); return 0;
         }
         const std::string backend = s->input->name();
-        const std::string json = "{\"version\":1,\"backend\":\"" + backend +
+        const std::string json = "{\"version\":1,\"videoReset\":1,\"backend\":\"" + backend +
             "\",\"width\":" + std::to_string(s->width) + ",\"height\":" + std::to_string(s->height) +
             ",\"fps\":" + std::to_string(s->config.fps) +
             ",\"input\":{\"keyboard\":true,\"pointer\":true,\"buttons\":true,\"wheel\":true}," +
@@ -503,9 +531,9 @@ int callback(lws* wsi, lws_callback_reasons reason, void* user, void* in, size_t
 #ifdef __linux__
       if (!s->controller) configureStreamSocket(wsi);
 #endif
-      { std::lock_guard<std::mutex> lock(s->mutex); s->generation = ++s->nextGeneration; s->pending.clear(); s->pending_cursor.reset(); s->flow.reset(); s->failed=false; }
-      s->last_write_cursor = false;
-      s->lastSequence=0; s->received.clear();
+      s->nextStreamGeneration();
+      s->inputGeneration = s->generation;
+      s->received.clear();
       if (!s->viewOnly) s->input->resetLocks();
       if (s->controller) { s->control_ready = true; lws_callback_on_writable(wsi); }
       else { s->capture.beginSession(s->generation); s->updateFlow(); }
