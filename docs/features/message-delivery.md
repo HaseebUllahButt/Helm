@@ -6,9 +6,11 @@ that machine for the state. Chat history shows the result without deciding it.
 
 Open a machine from Home and open its Settings. **New message delivery
 (test)** starts off. New app and CLI sends then use the previous queue
-receipt. A helper message uses the direct send when the receiver reports OFF
-or has no setting. Restart and process exit use main's queue rules for chats
-with no numbered tickets. Saved sends keep their path after a switch.
+receipt. A helper message sent through its parent uses the direct send when
+the receiver reports OFF or has no setting. Codex sends directly to its
+helper and keeps the saved receipt that main uses. Restart and process exit
+use main's queue rules for chats with no numbered tickets. Saved sends keep
+their path after a switch. Open chats update their controls when the setting changes.
 
 ## Changes active with the setting off
 
@@ -26,7 +28,7 @@ These fixes also apply to the previous queue. The named cases fail on main.
 | `client.ts`, `DrivenSession.tsx` | Keep a failed send when an optimistic transcript entry appears. | `test/browser/failed-send.test.mjs`, even a matching history receipt cannot clear a failed send |
 | `DrivenSession.tsx`, `draftStore.ts`, `useDraftStorage.ts` | Keep the draft's send number across reload after a refusal before the write. | `test/browser/failed-send.test.mjs`, draft retry keeps the message number even after a refusal before any write |
 | `legacy-input-delivery.js`, `events.js`, `machine-input-delivery.js` | Report a refusal after the queue acknowledgement. Retry the edited prompt under its original number. | `test/delivery-off-parity.test.mjs`, Retry keeps edits to a refused queued Codex send with delivery OFF |
-| `machine-input-delivery.js`, `reliable-input.js` | Tell the CLI user when a lost folder makes the chat use an empty folder. | `test/chat-folder.test.mjs`, a shared Codex process does not keep a closed chat tied to a deleted folder |
+| `machine-input-delivery.js`, `cli-input.js`, `reliable-input.js` | Tell the CLI user when a lost folder makes the chat use an empty folder. | `test/chat-folder.test.mjs`, a shared Codex process does not keep a closed chat tied to a deleted folder |
 
 Compatibility also needs the setting itself and readers for records written
 with it on. These readers keep an earlier send on its original path, even
@@ -53,7 +55,9 @@ It opens a confirmation only for a numbered turn or when the setting is on.
 
 Helm saves and reports the extra read flag on an old queue receipt only
 while the setting is on. When it is off, an ON sender can still check for
-a read recorded in chat history or the helper inbox.
+a read recorded in chat history or the helper inbox. An OFF queue receipt
+uses the chat's saved picture for a retry before the agent reads the send.
+The new CLI delivery commands and Pi account model check run only with ON.
 
 ## Numbered delivery
 

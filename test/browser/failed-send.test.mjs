@@ -13,6 +13,7 @@ before(async () => {
       import { DrivenSession } from './apps/web/src/session/DrivenSession';
       window.sends=[]; window.answers=[]; window.deliveryIds=[]; window.savedActions=[];
       const listeners=new Set();
+      window.changeDelivery=(on)=>listeners.forEach(fn=>fn('laptop','session.delivery-setting',{on}));
       window.checkDelivery=(checking)=>{window.savedActions=checking?[{env:'laptop',params:{id:'failed-send-test'}}]:[];listeners.forEach(fn=>fn('laptop','delivery',{}));};
       window.emitTurn=(turn,received=false)=>listeners.forEach(fn=>fn('laptop','session.event',{id:'failed-send-test',events:[
         {seq:1,at:Date.now(),type:'turn.start',turnId:'local-confirmed',queued:true,...turn},
@@ -34,7 +35,7 @@ before(async () => {
       client.retryDraftInput=(env,params,messageId)=>client.input(env,params,undefined,messageId);
       client.retryHistoryInput=client.retryDraftInput;
       createRoot(document.getElementById('root')).render(<DrivenSession client={client} env={{id:'laptop',name:'Laptop',online:true}}
-        session={{id:'failed-send-test',engine:'codex',driver:'codex',status:'idle',cwd:'/project',title:'Codex'}}
+        session={{id:'failed-send-test',engine:'codex',driver:'codex',status:'idle',cwd:'/project',title:'Codex',launchNotice:'Using the backup account.'}}
         onBack={()=>{}} onClosed={()=>{}} onArchived={()=>{}} onSession={()=>{}} />);
     `, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'iife', jsx: 'automatic',
   });
@@ -42,6 +43,18 @@ before(async () => {
   browser = await chromium.launch({ headless: true, ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
 });
 after(async () => browser?.close());
+
+test('an open chat follows delivery setting changes without a reload', async t => {
+  const page = await browser.newPage(); t.after(() => page.close());
+  await page.route('http://helm.test/**', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
+  await page.goto('http://helm.test/'); await page.addScriptTag({ content: script });
+  await page.locator('textarea').waitFor();
+  const notice = page.getByText('Using the backup account.');
+  await page.evaluate(() => window.changeDelivery(true));
+  await notice.waitFor();
+  await page.evaluate(() => window.changeDelivery(false));
+  await notice.waitFor({ state: 'detached' });
+});
 
 for (const identified of [false, true]) test(`Send again keeps references with delivery OFF (saved number: ${identified})`, async t => {
   const p = await browser.newPage(); t.after(() => p.close());

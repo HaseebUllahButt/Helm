@@ -10,10 +10,21 @@ export function useNumberedDelivery(client: Client, env: Environment) {
   const [enabledFor, setEnabledFor] = useState<string>();
   useEffect(() => {
     let active = true;
-    if (env.online) void readNumberedDelivery(client, env.id).then(on => {
-      if (active) setEnabledFor(on ? env.id : undefined);
+    let revision = 0;
+    const update = (on: boolean) => setEnabledFor(on ? env.id : undefined);
+    const refresh = () => {
+      const request = ++revision;
+      void readNumberedDelivery(client, env.id).then(on => {
+        if (active && request === revision) update(on);
+      });
+    };
+    const off = client.on((machine, kind, payload) => {
+      if (machine !== env.id || kind !== 'session.delivery-setting' || typeof payload?.on !== 'boolean') return;
+      revision++;
+      update(payload.on);
     });
-    return () => { active = false; };
+    if (env.online) refresh();
+    return () => { active = false; off(); };
   }, [client, env.id, env.online]);
   return enabledFor === env.id;
 }

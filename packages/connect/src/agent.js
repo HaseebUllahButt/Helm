@@ -2132,7 +2132,11 @@ export class Daemon {
       case M.CLI_AUTO_UPDATE: return { auto: saveCliAutoUpdate(p.on === true) };
       case M.MESSAGE_DELIVERY_SETTING:
         if (!this.#selfOrOwner(caller)) throw new Error('Only the owner can change message delivery.');
-        if (typeof p.on === 'boolean') this.inputDelivery.setEnabled(p.on);
+        if (typeof p.on === 'boolean') {
+          const changed = this.inputDelivery.enabled !== p.on;
+          this.inputDelivery.setEnabled(p.on);
+          if (changed) this.#emit(M.MESSAGE_DELIVERY_SETTING, { on: this.inputDelivery.enabled });
+        }
         else if (p.relay) return { on: await this.agentMessages.deliveryEnabled(p.relay) };
         return { on: this.inputDelivery.enabled };
 
