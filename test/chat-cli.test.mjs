@@ -62,7 +62,7 @@ function backend(ProviderClass = Provider) {
       switch (method) {
         case M.AGENT_LIST: return { agents: [{ id: 'claude', engine: 'claude', available: true }, { id: 'codex', engine: 'codex', available: true }] };
         case M.SESSION_START: return { session: await sessions.start(p) };
-        case M.SESSION_CONNECT: return { session: await sessions.connect(p.id) };
+        case M.SESSION_CONNECT: return { session: await sessions.connect(p.id), numberedDelivery: true };
         case M.MESSAGE_DELIVERY_SETTING: return { on: true };
         case M.SESSION_INPUT: return sessions.input(p.id, p.data);
         case M.SESSION_DELIVER: return delivery.deliver(p);
@@ -121,18 +121,18 @@ test('CLI timeout saves the number and retyping must check it or choose a new se
     if (method === M.MESSAGE_DELIVERY_SETTING) return { on: true };
     return { state: 'done', delivery: { messageId: params.actionId, accepted: true, state: 'done' } };
   };
-  const first = new CliInput(rpc, 'cli-timeout', { timeout: 1, note: id => `Use /check ${id}.` });
+  const first = new CliInput(rpc, 'cli-timeout', { numbered: true, timeout: 1, note: id => `Use /check ${id}.` });
   let number;
   await assert.rejects(first.send('Same words'), error => {
     number = calls.find(call => call.method === M.SESSION_DELIVER).params.messageId;
     assert.match(error.message, new RegExp(`/check ${number}`));
     return true;
   });
-  const again = new CliInput(rpc, 'cli-timeout', { timeout: 1, note: id => `Use /check ${id}.` });
+  const again = new CliInput(rpc, 'cli-timeout', { numbered: true, timeout: 1, note: id => `Use /check ${id}.` });
   await assert.rejects(again.send('Same words'), new RegExp(number));
-  assert.deepEqual(calls.map(call => call.method), [M.MESSAGE_DELIVERY_SETTING, M.SESSION_DELIVER, M.MESSAGE_DELIVERY_SETTING]);
+  assert.deepEqual(calls.map(call => call.method), [M.SESSION_DELIVER]);
   assert.match(await again.check(number), /accepted/);
-  assert.equal(calls[3].params.check, true);
+  assert.equal(calls[1].params.check, true);
   assert.equal(again.pending(), undefined);
 });
 
@@ -146,7 +146,7 @@ for (const engine of ['claude', 'codex']) test(`${engine}: terminal and app answ
   assert.equal(session.shared, true);
   assert.equal((await sessions.list()).find(s => s.id === session.id).alive, true);
   let output = '';
-  const chat = new ManagedChat(terminal, session.id, { write: (text) => { output += text; } });
+  const chat = new ManagedChat(terminal, session.id, { numbered: true, write: (text) => { output += text; } });
   await terminal.rpc(M.SESSION_WATCH, { id: session.id, watchId: 'terminal' });
   await app.rpc(M.SESSION_WATCH, { id: session.id, watchId: 'phone' });
   await chat.sync();
@@ -279,7 +279,7 @@ test('helm chat prints one cause when a command fails in its events and input re
   connection.close = () => {};
   connection.rpc = async (method, params) => {
     if (method === M.MESSAGE_DELIVERY_SETTING) return { on: true };
-    if (method === M.SESSION_CONNECT) return { session: { id: 's', engine: 'codex', quick: true } };
+    if (method === M.SESSION_CONNECT) return { session: { id: 's', engine: 'codex', quick: true }, numberedDelivery: true };
     if (method === M.SESSION_EVENTS) {
       return { events: events.filter(event => event.seq > (params.since ?? 0)), last: events.length, pending: [] };
     }
@@ -320,7 +320,7 @@ test('a failed command given to helm chat at launch prints once and exits with f
   connection.rpc = async (method, params) => {
     if (method === M.MESSAGE_DELIVERY_SETTING) return { on: true };
     if (method === M.AGENT_LIST) return { agents: [{ id: 'codex', engine: 'codex', available: true }] };
-    if ([M.SESSION_START, M.SESSION_CONNECT].includes(method)) return { session: { id: 's', engine: 'codex', quick: true } };
+    if ([M.SESSION_START, M.SESSION_CONNECT].includes(method)) return { session: { id: 's', engine: 'codex', quick: true }, numberedDelivery: true };
     if (method === M.SESSION_EVENTS) return { events, last: events.length, pending: [] };
     if (method === M.SESSION_DELIVER) {
       events.push(
@@ -354,7 +354,7 @@ test('a failure for an older command with the same words does not hide this comm
       { seq: 2, type: 'turn.done', turnId: 'old', status: 'error', error: cause },
     ], last: 2, pending: [] };
   };
-  const chat = new ManagedChat(connection, 'different-command', { write() {} });
+  const chat = new ManagedChat(connection, 'different-command', { numbered: true, write() {} });
   t.after(() => chat.close());
   await assert.rejects(chat.line('/permissions', { reportCommandFailure: true }), /Cannot list permissions/);
 });

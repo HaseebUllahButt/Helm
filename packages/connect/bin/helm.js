@@ -689,10 +689,10 @@ async function dictate() {
     if (!text) { notify('Helm heard no speech.', true); die('Helm heard no speech.'); }
 
     if (to) {
-      const { env, machine, session } = await findSession(to);
+      const { env, machine, session, numberedDelivery } = await findSession(to);
       const { sendCliPrompt } = await import('../src/cli-input.js');
       const delivery = await sendCliPrompt((method, params, timeout) => brainRpc(env, method, params, timeout),
-        { id: session.id, data: text });
+        { id: session.id, data: text }, numberedDelivery);
       if (delivery.legacyDelivery) {
         notify(`sent to ${session.title}: ${text}`);
         console.log(`${machine} ${shortId(session.id)} (${session.title}) <- ${text}`);
@@ -896,10 +896,10 @@ async function say() {
   const idIndex = rest.findIndex(word => !word.startsWith('--'));
   if (idIndex < 0 || idIndex === rest.length - 1) die('Enter a message with `helm say <id> <text>`.');
   const id = rest[idIndex];
-  const { env, machine, session } = await findSession(id);
+  const { env, machine, session, numberedDelivery } = await findSession(id);
   const { CliInput, ownerInputCommand } = await import('../src/cli-input.js');
   const input = new CliInput((method, params, timeout) => hubRpc(requireNetwork(), env, method, params,
-    { timeout, budget: timeout }), session.id, { onRetry: () => waitingFor(machine),
+    { timeout, budget: timeout }), session.id, { onRetry: () => waitingFor(machine), numbered: numberedDelivery,
     note: number => `Run helm say ${id} --check ${number}. Use --send-new to send another message.` });
   const chat = `${machine} ${shortId(session.id)} (${session.title})`;
   console.log(await ownerInputCommand(input, rest.slice(idIndex + 1), chat));

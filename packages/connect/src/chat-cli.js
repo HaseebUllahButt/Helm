@@ -2,7 +2,7 @@ import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { M, E } from '@helm/protocol';
-import { inputDeliveryNote, newMessageId, numberedDeliveryEnabled } from '@helm/protocol/reliable-input';
+import { inputDeliveryNote, newMessageId } from '@helm/protocol/reliable-input';
 import { CliInput } from './cli-input.js';
 import { parseAgentArgs, chooseAgent } from './delegation.js';
 
@@ -26,11 +26,12 @@ export class ManagedChat {
   #ready = false;
   #syncing = null;
   #closed = false;
-  constructor(connection, id, { write = (text) => process.stdout.write(text), detach = () => {} } = {}) {
+  constructor(connection, id, { write = (text) => process.stdout.write(text), detach = () => {}, numbered } = {}) {
     Object.assign(this, { connection, id, write, detach });
     this.input = new CliInput(connection.rpc.bind(connection), id,
-      { note: number => `Use /check ${number} or /send-new <message>.` });
+      { numbered, note: number => `Use /check ${number} or /send-new <message>.` });
     this.onEvent = (kind, payload) => {
+      if (kind === M.MESSAGE_DELIVERY_SETTING && typeof payload?.on === 'boolean') this.input.numbered = payload.on;
       if (kind !== E.SESSION_EVENT || payload?.id !== id) return;
       if (!this.#ready || this.#syncing) this.#buffer.push(...payload.events);
       else {
@@ -211,7 +212,7 @@ export class ManagedChat {
       return;
     }
     if (!text.trim()) return;
-    const numbered = await numberedDeliveryEnabled(this.connection.rpc.bind(this.connection));
+    const numbered = this.input.numbered;
     if (command === 'chat-help') {
       this.write(HELP + (numbered ? '/check [message number] · /send-new <message>\n' : ''));
       return;
@@ -248,9 +249,9 @@ export async function openChat(args, { rpc, cwd = process.cwd() } = {}) {
   const { options, words } = parseAgentArgs(args, { values: ['attach', 'resume', 'cwd', 'model', 'mode', 'effort', 'title'], switches: ['quick'] });
   if (options.quick && (options.cwd || options.resume)) throw new Error('--quick is a chat with no folder; it cannot take --cwd or --resume');
   if (options.attach && (words.length || options.resume || Object.keys(options).length > 1)) throw new Error('use helm chat --attach <Helm session ID>');
-  let session;
+  let session, numberedDelivery;
   if (options.attach) {
-    ({ session } = await rpc(M.SESSION_CONNECT, { id: options.attach }));
+    ({ session, numberedDelivery } = await rpc(M.SESSION_CONNECT, { id: options.attach }));
   } else {
     const [account, ...prompt] = words;
     if (!account) throw new Error('use helm chat <account> [--quick | --resume <native ID>] [-- <first message>] or helm chat --attach <Helm session ID>');
@@ -265,10 +266,10 @@ export async function openChat(args, { rpc, cwd = process.cwd() } = {}) {
         model: options.model, mode: options.mode, effort: options.effort, title: options.title,
       }, 70_000));
     }
-    ({ session } = await rpc(M.SESSION_CONNECT, { id: session.id }, 70_000));
-    return { session, prompt: prompt.join(' ') };
+    ({ session, numberedDelivery } = await rpc(M.SESSION_CONNECT, { id: session.id }, 70_000));
+    return { session, prompt: prompt.join(' '), numberedDelivery };
   }
-  return { session, prompt: '' };
+  return { session, prompt: '', numberedDelivery };
 }
 
 export async function runChat(args, { connection, input = process.stdin, output = process.stdout } = {}) {
@@ -282,7 +283,9 @@ export async function runChat(args, { connection, input = process.stdin, output 
     const opened = await openChat(args, { rpc: connection.rpc.bind(connection) });
     session = opened.session;
     output.write(`\nHelm ${session.id} · ${safe(session.engine)} · ${session.quick ? 'sketch' : safe(session.cwd)}\nThe Helm app shows the same chat and approval requests.\nReconnect: helm chat --attach ${session.id}\n${HELP}`);
-    chat = new ManagedChat(connection, session.id, { write: (text) => output.write(text), detach: () => finish() });
+    chat = new ManagedChat(connection, session.id, {
+      write: (text) => output.write(text), detach: () => finish(), numbered: opened.numberedDelivery === true,
+    });
     await connection.rpc(M.SESSION_WATCH, { id: session.id, watchId });
     await chat.sync();
     const line = text => chat.line(text, { reportCommandFailure: true });

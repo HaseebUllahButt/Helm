@@ -390,7 +390,8 @@ test('a queued agent message stays waiting in the CLI until the agent receives i
 test('retyping helm say after a lost reply keeps the first message number', async () => {
   const calls = [];
   const deps = { self: 'local', senderId: 'timeout-sender', callerThreadId: null, write() {},
-    findSession: async () => ({ env: 'local', session: { id: 'timeout-receiver' } }),
+    localNumbered: () => true,
+    findSession: async () => ({ env: 'local', session: { id: 'timeout-receiver' }, numberedDelivery: true }),
     rpc: async (_env, method, p) => {
       if (method === 'session.delivery-setting') return { on: true };
       calls.push(p);
@@ -411,7 +412,7 @@ for (const canRead of [true, false]) test(`helm reply can send again after a sto
   const question = mid(98);
   await f.service.send({ id: 'one', to: { env: 'local', id: 'two' }, text: 'What did you find?', messageId: question });
   f.rows.get('one').stoppedAt = Date.now();
-  const deps = { self: 'local', senderId: 'two', write() {}, rpc: async (_env, method, params) => {
+  const deps = { self: 'local', senderId: 'two', localNumbered: () => true, write() {}, rpc: async (_env, method, params) => {
     if (method === 'session.delivery-setting') {
       if (!canRead && !f.rows.get('one').stoppedAt) throw new Error('Cannot read the setting');
       return { on: true };

@@ -1,18 +1,18 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { inputDeliveryNote, isLegacyInputReceipt, newMessageId, numberedDeliveryEnabled, reliableInput, retryableDelivery } from '@helm/protocol/reliable-input';
+import { inputDeliveryNote, isLegacyInputReceipt, newMessageId, reliableInput, retryableDelivery } from '@helm/protocol/reliable-input';
 import { HELM_DIR } from './paths.js';
 
 /** Dictation and launch prompts use the old direct send when numbered delivery is unavailable. */
-export async function sendCliPrompt(rpc, params) {
-  if (await numberedDeliveryEnabled(rpc)) return reliableInput(rpc, params);
+export async function sendCliPrompt(rpc, params, numbered = false) {
+  if (numbered) return reliableInput(rpc, params);
   return { ...await rpc('session.input', params), legacyDelivery: true };
 }
 
 /** Interpret delivery commands only on a receiver that enables them. */
 export async function ownerInputCommand(input, args, chat) {
-  const numbered = await numberedDeliveryEnabled(input.rpc, input.timeout);
+  const numbered = input.numbered;
   if (numbered && args[0] === '--check') return input.check(args[1]);
   const startNew = numbered && args[0] === '--send-new';
   const words = numbered ? args.slice(startNew || args[0] === '--' ? 1 : 0) : args.filter(word => !word.startsWith('--'));
@@ -27,8 +27,8 @@ export async function ownerInputCommand(input, args, chat) {
 
 /** Keep the number of an unconfirmed CLI send without storing its words. */
 export class CliInput {
-  constructor(rpc, id, { dir = join(HELM_DIR, 'cli-sends'), note, timeout, onRetry } = {}) {
-    Object.assign(this, { rpc, id, dir, note, timeout, onRetry });
+  constructor(rpc, id, { dir = join(HELM_DIR, 'cli-sends'), note, timeout, onRetry, numbered = false } = {}) {
+    Object.assign(this, { rpc, id, dir, note, timeout, onRetry, numbered });
     this.path = join(dir, createHash('sha256').update(id).digest('hex'));
   }
 
@@ -54,11 +54,11 @@ export class CliInput {
     return messageId;
   }
 
-  async send(data, { startNew = false, messageId: requestedId, numbered } = {}) {
+  async send(data, { startNew = false, messageId: requestedId, numbered = this.numbered } = {}) {
     const messageId = requestedId ?? newMessageId();
     const options = { messageId, timeout: this.timeout, onRetry: this.onRetry };
     const params = { id: this.id, data };
-    if (!(numbered ?? await numberedDeliveryEnabled(this.rpc, this.timeout))) {
+    if (!numbered) {
       return reliableInput(this.rpc, params, { ...options, legacy: true });
     }
     this.reserve(messageId, { startNew });

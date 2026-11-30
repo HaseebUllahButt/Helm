@@ -2,10 +2,12 @@ import { parseAgentArgs } from './delegation.js';
 import { historySize } from '@helm/usage/idle-history';
 import { newMessageId, numberedDeliveryEnabled, retryableDelivery } from '@helm/protocol/reliable-input';
 import { CliInput } from './cli-input.js';
+import { newMessageDelivery } from './settings.js';
 
 /** CLI messages inherit a real sender; ordinary owner prompts keep the old say path. */
 export async function runMessageCommand(command, args, { rpc, self, findSession,
-  senderId = process.env.HELM_SESSION_ID, callerThreadId = process.env.CODEX_THREAD_ID, write = console.log } = {}) {
+  senderId = process.env.HELM_SESSION_ID, callerThreadId = process.env.CODEX_THREAD_ID,
+  localNumbered = newMessageDelivery, write = console.log } = {}) {
   const { options, words } = parseAgentArgs(args, { values: ['message-id'], switches: ['json', 'full-history', 'send-new'] });
   if (command === 'messages') {
     if (words.length > 1 || (!words[0] && !senderId)) throw new Error('helm messages <chat-id> [--json]');
@@ -25,14 +27,16 @@ export async function runMessageCommand(command, args, { rpc, self, findSession,
   const [target, ...parts] = words;
   const text = parts.join(' ');
   if (!target || !text.trim()) throw new Error(`helm ${command} <${command === 'reply' ? 'message' : 'chat'}-id> [--message-id <id>] [--full-history] -- "text"`);
-  let to;
+  let to, receiverNumbered;
   if (command !== 'reply') {
     const found = await findSession(target);
     to = { env: found.env, id: found.session.id };
+    receiverNumbered = found.numberedDelivery === true;
   }
   const note = id => `Use helm ${command} ${target} --message-id ${id} -- <same text>. Use --send-new for a new message.`;
   const route = { id: senderId, to, ...(command === 'reply' ? { replyTo: target } : {}), ...(callerThreadId ? { callerThreadId } : {}) };
-  const numbered = await numberedDeliveryEnabled((method, params, timeout) => rpc(self, method, { ...params, relay: route }, timeout));
+  const numbered = localNumbered() && (to ? receiverNumbered
+    : await numberedDeliveryEnabled((method, params, timeout) => rpc(self, method, { ...params, relay: route }, timeout)));
   const pending = numbered ? new CliInput(null, JSON.stringify([self, senderId, command, to?.env, to?.id ?? target]), { note }) : null;
   const messageId = numbered ? pending.reserve(options['message-id'], { startNew: options['send-new'] })
     : options['message-id'] ?? newMessageId();

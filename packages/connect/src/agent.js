@@ -2380,7 +2380,7 @@ export class Daemon {
           const windows = limits.find((a) => a.aliases.includes(row.id))?.windows;
           if (windows?.length) row.limits = windows.map(({ label, used, resetsAt }) => ({ label, used, resetsAt }));
         }
-        return { agents: this.cliAgents };
+        return { agents: this.cliAgents, ...(this.inputDelivery?.enabled ? { numberedDelivery: true } : {}) };
       }
 
       case M.PROFILE_DEFAULTS: {
@@ -2514,7 +2514,8 @@ export class Daemon {
         // `helm thread <id>` and the like look for one chat on every machine.
         // The whole list with every helper was megabytes on a slow link.
         if (typeof p.find === 'string' && p.find) sessions = sessions.filter((s) => sessionMatches(s, p.find));
-        if (p.projects !== true) return this.#listReply(sessions, p.have);
+        if (p.projects !== true) return { ...this.#listReply(sessions, p.have),
+          ...(p.find && this.inputDelivery?.enabled ? { numberedDelivery: true } : {}) };
         // `helm pickup` from another machine: which project each chat's
         // folder holds, worked out here where the folder is.
         const dirs = sessions.flatMap((s) => [s.cwd, s.delegation?.worktree?.repo]);
@@ -2603,7 +2604,8 @@ export class Daemon {
         const first = attach && session.pty
           ? await this.sessions.attach(session.id, { cols: attach.cols, rows: attach.rows, watcher: attach.watcher }).catch(() => null)
           : null;
-        return first ? { session, attach: { text: first.text, position: first.position, pty: true } } : { session };
+        return { session, ...(first ? { attach: { text: first.text, position: first.position, pty: true } } : {}),
+          ...(this.inputDelivery?.enabled ? { numberedDelivery: true } : {}) };
       }
       case M.SESSION_START_REPLACE:
         this.startReceipts ??= new StartReceipts(this.sessions);
@@ -2615,7 +2617,8 @@ export class Daemon {
         lines: p.lines ?? 400, ansi: p.ansi ?? true, cols: p.cols, rows: p.rows,
         renew: p.renew === true, watcher: p.watcher,
       });
-      case M.SESSION_CONNECT: return { session: await this.sessions.connect(p.id) };
+      case M.SESSION_CONNECT: return { session: await this.sessions.connect(p.id),
+        ...(this.inputDelivery?.enabled ? { numberedDelivery: true } : {}) };
       case M.SESSION_DETACH:  return this.sessions.detach(p.id, p.watcher);
       case M.SESSION_RESIZE:  return this.sessions.resize(p.id, p.cols, p.rows);
       case 'session.action-status':

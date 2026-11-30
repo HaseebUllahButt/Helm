@@ -343,7 +343,7 @@ test('dictation sends once to a receiver that has only session.input', async () 
     return { ok: true };
   }, prompt);
   assert.equal(result.legacyDelivery, true);
-  assert.deepEqual(calls, [['session.delivery-setting', {}], ['session.input', prompt]]);
+  assert.deepEqual(calls, [['session.input', prompt]]);
 });
 
 test('helm chat uses the direct input path when the receiver cannot report a setting', async t => {
@@ -359,7 +359,7 @@ test('helm chat uses the direct input path when the receiver cannot report a set
   const chat = new CurrentChat(connection, params.id, { write() {} });
   t.after(() => chat.close());
   await chat.line(params.data);
-  assert.deepEqual(calls, [['session.delivery-setting', {}], ['session.input', params]]);
+  assert.deepEqual(calls, [['session.input', params]]);
 });
 
 test('helm spawn gives an older receiver its first prompt through session.input', async () => {
@@ -397,17 +397,13 @@ for (const on of [false, true, null]) test(`overlapping CLI sends ${on === null 
   t.after(release);
   const writes = [];
   const rpc = async (method, params) => {
-    if (method === 'session.delivery-setting') {
-      if (on === null) throw new Error('Only the owner can change message delivery.');
-      return { on };
-    }
     assert.equal(method, 'session.deliver');
     if (on === null) assert.equal(params.legacyDelivery, true);
     if (params.data === 'First') { started(); await firstHeld; }
     writes.push(params.data);
     return { ok: true };
   };
-  const opts = { dir: root, note: () => 'Check this send.' };
+  const opts = { dir: root, numbered: on === true, note: () => 'Check this send.' };
   const first = new CliInput(rpc, 'overlap', opts).send('First');
   await firstEntered;
   const second = new CliInput(rpc, 'overlap', opts).send('Second');
@@ -429,7 +425,6 @@ for (const verb of ['say', 'reply']) test(`overlapping helper ${verb} calls use 
     self: 'machine', senderId: 'helper-overlap', write() {},
     findSession: async id => ({ env: 'machine', session: { id } }),
     rpc: async (_env, method, params) => {
-      if (method === 'session.delivery-setting') throw new Error('Only the owner can change message delivery.');
       assert.equal(method, 'session.agent-send');
       if (params.text === 'First') { started(); await firstHeld; }
       sent.push(params);
