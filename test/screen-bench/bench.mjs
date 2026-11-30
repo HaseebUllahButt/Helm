@@ -74,7 +74,7 @@ async function startLocal() {
   if (opt.viewer) a.push('--viewer', resolve(opt.viewer));
   if (opt.renderer) a.push('--renderer', opt.renderer);
   if (engineExtra.length) a.push('--', ...engineExtra);
-  const child = spawn(process.execPath, a, { stdio: 'ignore', detached: true });
+  const child = spawn(existsSync(join(homedir(), ".helm", "helm-node")) ? join(homedir(), ".helm", "helm-node") : process.execPath, a, { stdio: 'ignore', detached: true });
   child.unref();
   cleanups.push(async () => { try { process.kill(child.pid, 'SIGTERM'); } catch {} await sleep(800); });
   const file = join(dir, 'state.json');

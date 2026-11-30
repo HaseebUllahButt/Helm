@@ -34,6 +34,12 @@ const log = (m) => { try { writeFileSync(join(dir, 'host.log'), `${new Date().to
 const children = [];
 let stopping = false;
 
+/** Time this machine spent asleep since boot: boot clock (counts sleep) minus the monotonic clock (does not). */
+export function sleptMs() {
+  try { return Number(readFileSync('/proc/uptime', 'utf8').split(' ')[0]) * 1000 - performance.now() - performance.timeOrigin + bootOrigin; } catch { return 0; }
+}
+const bootOrigin = (() => { try { return performance.timeOrigin - Number(readFileSync('/proc/uptime', 'utf8').split(' ')[0]) * 1000 + performance.now(); } catch { return 0; } })();
+
 function stop(code = 0) {
   if (stopping) return;
   stopping = true;
@@ -233,7 +239,7 @@ async function main() {
     const [, s, what] = req.url.split('/');
     if (s !== secret) { res.writeHead(404); res.end(); return; }
     try {
-      if (what === 'time') { res.end(JSON.stringify({ now: Date.now() })); return; }
+      if (what === 'time') { res.end(JSON.stringify({ now: Date.now(), slept: sleptMs() })); return; }
       if (what === 'cpu') {
         res.end(JSON.stringify({ at: Date.now(), engine: groupTicks(eng.pid), sway: groupTicks(sway.pid), hz: 100, load: loadavg().map((x) => Math.round(x * 10) / 10) }));
         return;
