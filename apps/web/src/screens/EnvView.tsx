@@ -13,6 +13,7 @@ import { useLiveInterval } from '../useLiveInterval';
 import { shortPath, ownTerminal, byRecent, ago } from './common';
 import { Meter, Gear } from './icons';
 import { Fold, StatusChip, ThreadActions } from './ThreadRows';
+import { BrowserTabs, hasBrowserTabs } from '../session/BrowserTabs';
 
 /**
  * A folder's short name, and the path only when it says something extra.
@@ -106,6 +107,7 @@ export function EnvView({ client, env, wide, sessions, remembered, rememberedAt,
   resuming: string | null;
 }) {
   const [direct, setDirect] = useState(false);
+  const [browserTabsOf, setBrowserTabsOf] = useState<Session | null>(null);
   const [ping, setPing] = useState<number | null>(null);
   const [error, setError] = useState('');
   const [query, setQuery] = useState('');
@@ -383,6 +385,7 @@ export function EnvView({ client, env, wide, sessions, remembered, rememberedAt,
       selecting={selecting} marked={marked.has(s.id)} onToggle={() => toggle(s.id)}
       onRename={(t) => setTitle(s, t)}
       onPin={s.id.startsWith('pane:') ? undefined : () => setPinned(s)}
+      onBrowserTabs={hasBrowserTabs(s) ? () => setBrowserTabsOf(s) : undefined}
       onArchive={() => setArchived(s, !s.archived)}
       onDelete={() => deleteSession(s)}
     />
@@ -390,6 +393,7 @@ export function EnvView({ client, env, wide, sessions, remembered, rememberedAt,
 
   return (
     <>
+      {browserTabsOf && <BrowserTabs client={client} env={env.id} sessionId={browserTabsOf.id} title={browserTabsOf.title} online={env.online} onClose={() => setBrowserTabsOf(null)} />}
       <div className="bar machine-bar">
         {!wide && <button className="iconbtn back" aria-label="Back" onClick={onBack}><BackIcon /></button>}
         <div className="titles">
@@ -723,8 +727,8 @@ function ProjectActions({ title, online, sendLabel = 'Send', onStart, onSend, on
  * only from inside it. An agent helm did not start is left alone - helm
  * does not own that process and has no business ending it.
  */
-function SessionRow({ s, onOpen, onRename, onPin, onArchive, onDelete, busy, selecting = false, marked = false, onToggle, offline = false }: {
-  s: Session; onOpen?: () => void; onRename?: (title: string) => void;
+function SessionRow({ s, onOpen, onRename, onPin, onArchive, onDelete, onBrowserTabs, busy, selecting = false, marked = false, onToggle, offline = false }: {
+  s: Session; onOpen?: () => void; onRename?: (title: string) => void; onBrowserTabs?: () => void;
   /** The machine is not answering: a busy status is its last word, not now. */
   offline?: boolean;
   onPin?: () => void; onArchive?: () => void; onDelete?: () => void;
@@ -771,7 +775,7 @@ function SessionRow({ s, onOpen, onRename, onPin, onArchive, onDelete, busy, sel
             : offline && runningThread(s) && !needsAttention(s) ? <span className="chip exited">Last status: {busyWord(s.status, s.compacting)}</span>
             : <StatusChip status={runningThread(s) && !needsAttention(s) ? busyWord(s.status, s.compacting) : s.status} at={s.updatedAt} />}
         </Main>
-        {!selecting && managed && <ThreadActions s={s} onRename={onRename} onPin={onPin} onArchive={onArchive} onDelete={onDelete} />}
+        {!selecting && managed && <ThreadActions s={s} onRename={onRename} onPin={onPin} onBrowserTabs={onBrowserTabs} onArchive={onArchive} onDelete={onDelete} />}
       </div>
     </>
   );

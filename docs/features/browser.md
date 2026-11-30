@@ -47,12 +47,17 @@ Design: [`docs/browser-use.md`](../browser-use.md).
 
 - **Reach:** an agent runs `helm browser handoff <tab> --note "<step>"`
   (or `browser.handoff(note)` in a script). The owner holds a tab with the
-  add-on button or with Hold in the chat menu's Browser tabs, which also
-  has Show, Close and Close all.
-- **Prove:** `verify-helm`: open Browser tabs from the chat menu at phone
-  and computer width. Unit tests cover the wait and the release.
-- **Not driven:** the add-on button and tab groups in a real owner's
-  browser, and the hand-off card on a phone.
+  add-on button or with Hold in Browser tabs, which also has Show, Close
+  and Close all. Browser tabs is in the chat menu, the ⋯ on a chat row in
+  the sidebar and on the machine screen, and the palette (in a chat).
+- **Prove:** `verify-helm`: write a `tabs.json` with two asleep rows under
+  the copy's `helm/browser/<chat>/`, open Browser tabs from the row ⋯ at
+  phone width, add a row and see it appear, and close one. Do not open
+  tabs in the copy: it has a screen and opens a window on the owner's.
+  Groups, popups, renames and the held note: the real-Chromium test in
+  `test/browser-extension` and a headless script like it.
+- **Not driven:** the add-on button in a real browser (it hides in the
+  add-on menu until pinned), and the hand-off card on a phone.
 - **Tests:** `test/browser-queue` (a held tab), `test/browser-script`
   (the hand-off gives the tab back).
 
