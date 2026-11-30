@@ -7,6 +7,7 @@ import { once, EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { startWork, startDurableWork } from '../packages/connect/src/work-command.js';
 import { ExecutionJobs } from '../packages/connect/src/execution.js';
+import { readExecution, writeExecution } from '../packages/connect/src/execution-store.js';
 import { parseWorkArgs, runRemoteWork, runLocalWork, readRemoteWork, cancelRemoteWork, parseCommandRef } from '../packages/connect/src/execution-cli.js';
 import { M } from '@helm/protocol';
 
@@ -317,12 +318,20 @@ test('output retention is bounded and paged with an explicit truncation marker',
 });
 
 test('completed output expires and the exit details survive a restart', async t => {
-  const jobs = makeJobs(); t.after(() => jobs.stop());
+  const jobs = makeJobs({ launch(_spec, { directory }) {
+    const output = Buffer.from('saved briefly\n');
+    writeExecution(directory, { ...readExecution(directory), status: 'exited', exitCode: 7,
+      finishedAt: Date.now(), seq: 1, bytes: output.length,
+      chunks: [{ seq: 1, stream: 'stdout', data: output.toString('base64'), bytes: output.length }] });
+    return new EventEmitter();
+  } });
+  t.after(() => jobs.stop());
   const request = { id: id(9), ...spec('console.log("saved briefly"); process.exitCode = 7') };
   jobs.start(request, 'owner');
   const { output, errors, ...completed } = await result(jobs, request.id);
   assert.equal(output.trim(), 'saved briefly');
   assert.equal(errors, '');
+  assert.equal(completed.exitCode, 7);
   const dir = join(jobs.directory, request.id);
   await jobs.stop();
   const restarted = new ExecutionJobs({ directory: jobs.directory, retainMs: 0 });

@@ -137,7 +137,7 @@ test('main tests that pass on main also pass with delivery off', async t => {
   }
   // Use the same timing fixes for both copies of these main tests.
   for (const name of ['test/agent-browser.test.mjs', 'test/browser/copy-selection.test.mjs',
-    'test/browser/send-entry-points.test.mjs', 'test/peer-input.test.mjs']) {
+    'test/browser/send-entry-points.test.mjs', 'test/execution.test.mjs', 'test/peer-input.test.mjs']) {
     copyPath(checkout, main, name);
   }
   // The branch also tests a new saved draft number. Keep main's original
