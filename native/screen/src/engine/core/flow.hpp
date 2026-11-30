@@ -211,8 +211,14 @@ struct FlowControl {
     path_rtt.push(now, viewer_wait_us <= rtt ? rtt - viewer_wait_us : rtt, base_window_us);
     ack_rtt_us = acknowledged ? ack_rtt_us * 0.875 + rtt * 0.125 : rtt;
     recordDepth(frame.captured_us, now, viewer_wait_us);
-    // Sample continuous demand only: idle gaps and tiny updates are not capacity evidence.
     if (!transport_available) {
+      // A single large frame on a drained path gives a lower bound on
+      // throughput, even when an idle desktop cannot supply eight samples.
+      if (frames.size() == 1 && rtt > 0 && rtt <= 2 * frameIntervalUs() && frame.bytes >= 16384) {
+        const uint64_t delivered = uint64_t(frame.bytes) * 6400000 / rtt;
+        target_bitrate = std::max(target_bitrate, std::min({max_bitrate, 2 * target_bitrate, delivered}));
+      }
+      // The longer capacity sample needs continuous demand.
       const uint64_t idle_gap = std::max({3 * frameIntervalUs(), baseDepthUs(), pause_age_us});
       if (previous_sent_us && frame.sent_us - previous_sent_us > idle_gap) {
         sample_start_us = sample_bytes = sample_acks = 0;

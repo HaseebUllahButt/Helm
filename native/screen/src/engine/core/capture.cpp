@@ -142,6 +142,15 @@ struct Resources {
     params.i_timebase_num = 1; params.i_timebase_den = 1000000;
     params.i_fps_num = int(settings.fps); params.i_fps_den = 1;
     params.i_threads = threads; params.b_sliced_threads = 1; params.i_keyint_max = X264_KEYINT_MAX_INFINITE; params.i_bframe = 0;
+    // Reuse pixels when a window returns. Keep the references within the
+    // decoder memory already required by this resolution and frame rate.
+    const auto blocks = static_cast<int64_t>(mb_info.size());
+    for (const x264_level_t* level = x264_levels; level->level_idc; ++level) {
+      if (blocks <= level->frame_size && blocks * settings.fps <= level->mbps) {
+        params.i_frame_reference = int(std::clamp<int64_t>(level->dpb / blocks, 1, 6));
+        break;
+      }
+    }
     params.i_scenecut_threshold = 0; params.i_sync_lookahead = 0;
     params.rc.i_rc_method = X264_RC_CRF; params.rc.f_rf_constant = motion_crf;
     params.rc.i_lookahead = 0; params.rc.i_vbv_max_bitrate = int(settings.start_bitrate / 1000); params.rc.i_vbv_buffer_size = vbvBufferKbit(settings.start_bitrate, settings.fps, true);
@@ -300,7 +309,8 @@ struct CaptureEncoder::Impl {
       std::vector<DamageRect> rects;
       unsigned consecutive_failures = 0;
       const auto frame_interval = std::chrono::nanoseconds(1000000000LL / settings.fps);
-      const auto refinement_delay = std::chrono::milliseconds(150);
+      const auto motion_settle = std::chrono::milliseconds(150);
+      std::chrono::nanoseconds refinement_delay = motion_settle;
       CaptureBucket bucket;
       const auto started = Clock::now();
       bucket.reset(ns(started.time_since_epoch()), ns(frame_interval));
@@ -316,7 +326,7 @@ struct CaptureEncoder::Impl {
         if (source->drainDamage()) dirty = true;
         uint32_t gen, seq;
         uint64_t rev, rate;
-        bool admitted, cursor_active, queue_empty, refresh_cursor = false;
+        bool admitted, cursor_active, queue_empty, small_window, refresh_cursor = false;
         {
           std::lock_guard<std::mutex> lock(mutex);
           if (stopping) break;
@@ -328,6 +338,7 @@ struct CaptureEncoder::Impl {
           gen = generation; rev = revision; rate = bitrate;
           cursor_active = gen != 0 && active && bool(publish_cursor);
           queue_empty = sequence == acknowledged;
+          small_window = acknowledged > 0 && window <= 3;
           admitted = gen != 0 && active && !paused &&
                      (!admit_until_us || uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
                          Clock::now().time_since_epoch()).count()) < admit_until_us) &&
@@ -397,9 +408,14 @@ struct CaptureEncoder::Impl {
             // gets the bytes for the elapsed intervals, up to the size of the motion buffer.
             const int64_t elapsed_us = force_idr ? 0 : timestamp - last_pts;
             const auto intervals = (elapsed_us * settings.fps + 500000) / 1000000;
-            const unsigned budgets = refinement ? 8 : unsigned(std::clamp<int64_t>(intervals, 1, 4));
+            // A large change on a drained, short path can use the same burst
+            // as a keyframe. Start refining it at the next frame opportunity.
+            const bool window_switch = !refinement && !force_idr && small_window && queue_empty &&
+                std::count(r.mb_info.begin(), r.mb_info.end(), uint8_t(0)) >= int64_t((3 * r.mb_info.size() + 3) / 4);
+            if (!refinement) refinement_delay = window_switch ? frame_interval : motion_settle;
+            const unsigned budgets = refinement || window_switch ? 8 : unsigned(std::clamp<int64_t>(intervals, 1, 4));
             const bool key = force_idr || (!refinement && capture_start - last_key >= std::chrono::minutes(1));
-            r.setRate(rate, budgets, refinement || key, refinement);
+            r.setRate(rate, budgets, refinement || key || window_switch, refinement);
             r.frame.i_pts = last_pts = std::max(last_pts + 1, timestamp);
             r.frame.i_type = key ? X264_TYPE_IDR : X264_TYPE_AUTO;
             r.frame.prop.mb_info = nullptr; r.frame.prop.mb_info_free = nullptr;
