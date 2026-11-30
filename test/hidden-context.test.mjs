@@ -25,7 +25,7 @@ test('Codex instructions stored as user messages are not read back as the owner\
 test('an import hides a numbered copy but keeps a separate send with the same words', () => {
   const log = emptyLog();
   let seq = 0;
-  const ev = (e) => apply(log, { ...e, seq: ++seq });
+  const ev = (e) => apply(log, { ...e, seq: ++seq }, true);
   const messageId = 'a'.repeat(32);
   ev({ type: 'turn.start', turnId: 'local-a', text: 'Verify it plz', messageId });
   ev({ type: 'turn.start', turnId: 'live', text: 'Verify it plz', inputId: 'local-a' });
@@ -45,7 +45,7 @@ test('an import hides a numbered copy but keeps a separate send with the same wo
 test('an older message imported again after its turn finished still shows', () => {
   const log = emptyLog();
   let seq = 0;
-  const ev = (e) => apply(log, { ...e, seq: ++seq });
+  const ev = (e) => apply(log, { ...e, seq: ++seq }, true);
   ev({ type: 'turn.start', turnId: 'imported-1', text: 'run the tests', imported: true });
   ev({ type: 'turn.done', turnId: 'imported-1', status: 'ok', imported: true });
   ev({ type: 'turn.start', turnId: 'imported-2', text: 'run the tests', imported: true });

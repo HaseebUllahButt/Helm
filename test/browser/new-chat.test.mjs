@@ -204,7 +204,8 @@ test('retry in one tab prevents the other tab from moving the queued words', asy
   const retrying = new Promise(resolve => { enter = resolve; });
   const gate = new Promise(resolve => { release = resolve; });
   t.after(release);
-  const backend = new StartReceipts({ get() { throw new Error('No old chat'); }, async start({ reservedSessionId, cwd }) {
+  const backend = new StartReceipts({ machineInputDelivery: { enabled: true },
+    get() { throw new Error('No old chat'); }, async start({ reservedSessionId, cwd }) {
     if (cwd === '/work/project' && missing) throw Object.assign(new Error('Folder is missing'), { code: 'chat_folder_missing', startRetrySafe: true });
     if (cwd === '/work/project') { enter(); await gate; }
     return { id: reservedSessionId, title: 'Opened chat' };
