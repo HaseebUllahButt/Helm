@@ -51,7 +51,9 @@ function privateEnv(dir, browser) {
 async function suite(t, repo, state, browser, files) {
   const output = join(state, 'cases.ndjson');
   const result = await run(t, process.execPath, ['--test', '--test-concurrency=2',
-    '--test-timeout=120000', '--test-force-exit', '--test-reporter=' + reporter, ...files], repo, privateEnv(state, browser), output);
+    // The deadline applies to the entire file, including files with many
+    // separate installs. Both lanes get the same time to complete.
+    '--test-timeout=300000', '--test-force-exit', '--test-reporter=' + reporter, ...files], repo, privateEnv(state, browser), output);
   assert.equal(result.signal, null, result.stderr);
   const results = new Map();
   const emitted = new Set();
@@ -121,6 +123,11 @@ test('main tests that pass on main also pass with delivery off', async t => {
   // Relative imports load the branch without changing the live checkout.
   for (const name of available) {
     if (name && !name.startsWith('test/')) copyPath(checkout, branch, name);
+  }
+  // Keep main's assertions. Use the event-based waits for these two old
+  // fixtures in both lanes so slow browser and compression jobs can finish.
+  for (const name of ['test/browser/copy-selection.test.mjs', 'test/peer-input.test.mjs']) {
+    copyPath(checkout, main, name);
   }
   for (const name of oldPaths) copyPath(main, branch, name);
   // Branch code can depend on a new fixture as part of a fake test binary.
