@@ -110,16 +110,14 @@ owner's home or network to bypass this check.
   keyboard for typed text. Set up writes a `uaccess` udev rule
   (`70-helm-screen.rules`) so the signed-in person may use it. Until then a
   Wayland screen asks for Set up; "Open without shortcuts" skips it.
-- **Speed:** the picture rides a forward, so it takes the direct channel
-  when `helm status` says that machine is reached direct (spins.md, Route).
-  Otherwise every frame goes through a hub, and the delay is the path to
-  the hub and back (about 0.4 to 0.9 s from why through the VM). The engine writes to Helm's tunnel on its
-  own machine, so its TCP numbers show a loopback link. With them it let
-  two or three pictures travel at once: about 3 a second on a 360 ms path.
-  Helm starts it with `--behind-tls-proxy`, which makes it pace by the
-  viewer's acknowledgements instead (13 a second in the same test, the test
-  machine's own limit). `ENGINE_OPTIONS` in screen.js restarts an engine
-  started with older options.
+- **Speed:** a screen forward uses the direct channel when it is faster
+  (`helm status`, or spins.md under Route). A hub adds both legs of the
+  network path. A lost packet can hold later pictures until it arrives.
+  The engine writes to a loopback socket, so its TCP timings cover only
+  that socket. `--behind-tls-proxy` makes the engine pace the stream from
+  the viewer's acknowledgements. The viewer draws as soon as it can and
+  keeps one decoded picture while it waits to draw again. To find a slow
+  path, compare the engine's write time with the viewer's receive time.
 - **Linux only** for now: X11, or Wayland on niri, sway or Hyprland. GNOME
   and KDE on Wayland lack the screen copy the engine uses.
 - **Not this computer:** the menu, search and the machine page leave out
