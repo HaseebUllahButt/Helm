@@ -3,12 +3,13 @@ import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, sy
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
-export const baseline = '0811b20';
 export const checkout = fileURLToPath(new URL('../../', import.meta.url));
 
 export function git(...args) {
   return execFileSync('git', ['-C', checkout, ...args], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
 }
+
+export const baseline = git('merge-base', 'HEAD', 'origin/main').trim();
 
 export function baselineTree(t, dir) {
   git('worktree', 'add', '--quiet', '--detach', dir, baseline);
