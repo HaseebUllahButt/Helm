@@ -6,6 +6,7 @@ import { HELM_DIR } from './paths.js';
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const failure = (message, code) => Object.assign(new Error(message), { code });
 const turnOf = (key, attempt) => `local-message-${key}${attempt ? `-${attempt}` : ''}`;
+const inlinePicture = item => typeof item?.data === 'string' && /^image\//i.test(item.mime ?? '');
 
 /** Durable acceptance and receipts, independent of the daemon's sockets. */
 export class LegacyInputDelivery {
@@ -79,18 +80,19 @@ export class LegacyInputDelivery {
 
   /** Save proof for legacy inbox and status calls without emitting a chat event. */
   markRead(id, turnId) {
-    if (!this.#trackRead) return;
     const key = /^local-message-([a-f0-9]{64})(?:-\d+)?$/.exec(turnId)?.[1];
     if (!key) return;
     const paths = this.#paths(key);
+    const trackRead = this.#trackRead;
     const receipt = this.#read(paths.receipt);
     if (receipt?.id === id && receipt.result && turnOf(key, receipt.attempt) === turnId) {
-      if (!receipt.read || receipt.request) {
+      if (receipt.request || trackRead && !receipt.read) {
         const { request: _request, requestDigest: _requestDigest, ...record } = receipt;
-        this.#write(paths.receipt, { ...record, read: true });
+        this.#write(paths.receipt, trackRead ? { ...record, read: true } : record);
       }
       return;
     }
+    if (!trackRead) return;
     const pending = this.#read(paths.pending);
     if (pending?.request?.id === id && !pending.read && turnOf(key, pending.attempt) === turnId) {
       this.#write(paths.pending, { ...pending, read: true });
@@ -100,6 +102,28 @@ export class LegacyInputDelivery {
     if (receipt.error) throw Object.assign(failure(receipt.error.message, receipt.error.code),
       receipt.error.noWrite ? { safeToRetry: true, noWrite: true } : {});
     return receipt.result;
+  }
+  #parkPictures(request) {
+    const events = this.sessions.events;
+    if (!events?.putAttachment || !request.attachments.some(inlinePicture)) return request;
+    const attachments = request.attachments.map(item => {
+      if (!inlinePicture(item)) return item;
+      const { data, ...metadata } = item;
+      const { ref } = events.putAttachment(request.id, item);
+      return { ...metadata, savedPicture: ref };
+    });
+    return { ...request, attachments };
+  }
+  #restorePictures(request) {
+    if (!request.attachments.some(item => item?.savedPicture)) return request;
+    const attachments = request.attachments.map(item => {
+      if (!/^[a-f0-9]{32}$/.test(item?.savedPicture ?? '') || item.data !== undefined) return item;
+      const { savedPicture, ...metadata } = item;
+      const data = this.sessions.events?.attachment(request.id, savedPicture);
+      if (!data) throw failure('A saved picture is missing. Add it again before sending.', 'delivery_conflict');
+      return { ...metadata, data };
+    });
+    return { ...request, attachments };
   }
   receipt(messageId, caller = 'local') {
     const key = hash([caller, messageId]);
@@ -156,11 +180,12 @@ export class LegacyInputDelivery {
       const saved = previous.request;
       if ((previous.id ?? saved?.id ?? id) !== id) throw failure('messageId already belongs to a different message', 'delivery_conflict');
       if (receipt?.error?.noWrite && (params.retryFrom == null || params.retryFrom === (receipt.attempt ?? 0)) && !this.#active.has(key)) {
-        const retryRequest = saved ?? request;
-        if (hash(retryRequest) !== (receipt.requestDigest ?? receipt.digest)) throw failure('Helm cannot verify the saved message to retry.', 'delivery_conflict');
-        const edited = this.sessions.events?.applyQueuedInputEdit?.(id, turnOf(key, receipt.attempt), retryRequest) ?? retryRequest;
+        const stored = saved ?? request;
+        if (hash(stored) !== (receipt.requestDigest ?? receipt.digest)) throw failure('Helm cannot verify the saved message to retry.', 'delivery_conflict');
+        const queued = this.sessions.events?.applyQueuedInputEdit?.(id, turnOf(key, receipt.attempt), stored) ?? stored;
+        const edited = this.#restorePictures(queued);
         const retry = { key, digest: receipt.digest, request: edited, messageId,
-          requestDigest: edited !== retryRequest ? hash(edited) : receipt.requestDigest,
+          requestDigest: hash(edited),
           generation: this.sessions.get(id).stopGeneration ?? 0, attempt: (receipt.attempt ?? 0) + 1 };
         this.#write(paths.pending, retry);
         return this.#apply(retry);
@@ -221,9 +246,12 @@ export class LegacyInputDelivery {
       const outcome = startOutcome();
       if (!error && outcome?.refusal) error = { message: outcome.refusal, code: 'delivery_failed', noWrite: true };
       const read = this.#trackRead && !error && this.#read(paths.pending)?.read === true;
+      let request;
+      if (error?.noWrite || !read && outcome?.queued) request = record.request;
+      if (request && !error && !this.#trackRead) request = this.#parkPictures(request);
       const saved = { digest: record.digest, id: record.request.id, messageId: record.messageId,
         ...(record.attempt ? { attempt: record.attempt } : {}), ...(error ? { error } : { result }), ...(read ? { read: true } : {}),
-        ...(error?.noWrite || !read && outcome?.queued ? { request: record.request, requestDigest: record.requestDigest } : {}) };
+        ...(request ? { request, requestDigest: request !== record.request ? hash(request) : record.requestDigest } : {}) };
       this.sessions.flush?.();
       this.#write(paths.receipt, saved);
       rmSync(paths.pending, { force: true });

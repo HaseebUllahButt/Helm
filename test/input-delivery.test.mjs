@@ -10,6 +10,7 @@ Object.assign(process.env, { HELM_DIR: root, HELM_DB: join(root, 'hub.sqlite'), 
 test.after(() => rmSync(root, { recursive: true, force: true }));
 const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
 const { MachineInputDelivery } = await import('../packages/connect/src/machine-input-delivery.js');
+const { EventLog } = await import('../packages/connect/src/events.js');
 const { reliableInput } = await import('../packages/protocol/reliable-input.js');
 
 function setup(t, input) {
@@ -30,6 +31,32 @@ function setup(t, input) {
   return { dir, session, turns, sessions, inbox: new InputDelivery(sessions, { dir }) };
 }
 const request = { id: 'helper', data: 'change of plan', messageId: 'a'.repeat(32) };
+
+test('an OFF queue receipt does not keep a second copy of a picture', async t => {
+  const picture = { filename: 'first.png', mime: 'image/png', data: 'iVBORw0KGgo=' };
+  let turn, received;
+  const f = setup(t, async (id, text, { turnId, attachments }) => {
+    received = attachments;
+    turn = turnId;
+    f.sessions.events.append(id, { type: 'turn.start', turnId, text, queued: true,
+      attachments: attachments.map(image => f.sessions.events.putAttachment(id, image)) });
+    return { ok: true, queued: true };
+  });
+  f.sessions.events = new EventLog(join(f.dir, 'events'));
+  const machine = new MachineInputDelivery(f.sessions, { dir: f.dir });
+  t.after(() => machine.stop());
+  assert.equal(machine.enabled, false);
+  await machine.deliver({ ...request, attachments: [picture] }, 'phone');
+  assert.equal(machine.legacy.receipt(request.messageId, 'phone').request.attachments[0].data, undefined);
+  f.sessions.events.append(request.id, { type: 'turn.done', turnId: turn, status: 'error',
+    error: 'Model refused', startRefused: true });
+  assert.equal(machine.status(request.messageId, 'phone', request.id).error.noWrite, true);
+  await machine.deliver({ ...request, retry: true }, 'phone');
+  assert.deepEqual(received, [picture]);
+  machine.legacy.markRead(request.id, turn);
+  assert.equal(machine.legacy.receipt(request.messageId, 'phone').request, undefined);
+  assert.equal(machine.legacy.receipt(request.messageId, 'phone').read, undefined);
+});
 
 test('the machine defaults to main delivery for queued chats and terminals', async t => {
   const writes = [];
