@@ -124,9 +124,8 @@ test('main tests that pass on main also pass with delivery off', async t => {
   for (const name of available) {
     if (name && !name.startsWith('test/')) copyPath(checkout, branch, name);
   }
-  // Keep main's assertions. Use the event-based waits for these two old
-  // fixtures in both lanes so slow browser and compression jobs can finish.
-  for (const name of ['test/browser/copy-selection.test.mjs', 'test/peer-input.test.mjs']) {
+  // Use the same timing fixes for both copies of these main tests.
+  for (const name of ['test/agent-browser.test.mjs', 'test/browser/copy-selection.test.mjs', 'test/peer-input.test.mjs']) {
     copyPath(checkout, main, name);
   }
   for (const name of oldPaths) copyPath(main, branch, name);
