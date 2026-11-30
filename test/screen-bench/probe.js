@@ -23,7 +23,7 @@
     for (const w of [...B.waits]) {
       const at = w.on === 'decode' ? rec.dec : rec.draw;
       if (at == null || at < w.since) continue;
-      if (w.match(rec)) { B.waits.splice(B.waits.indexOf(w), 1); w.done({ at, rec: { t: rec.t, flip: rec.flip, pos: rec.pos } }); }
+      if (w.match(rec)) { B.waits.splice(B.waits.indexOf(w), 1); w.done({ at, rec: { t: rec.t, flip: rec.flip, pos: rec.pos, decodedAt: rec.dec } }); }
     }
   }
   function decodeBits(lum, stride, scale, row) {
@@ -47,7 +47,7 @@
   }
   function scoreWindow(luma, rec, scale) {
     if (!B.references || !rec.ok) return;
-    let offset = (rec.pos[1] % 2) * 3 * 192 * 64;
+    let offset = rec.flip * 3 * 192 * 64;
     let worst = 0;
     for (let patch = 0; patch < 3; patch++) {
       const left = Math.floor(patch * (B.srcW - 192) / 3) + 12;

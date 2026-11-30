@@ -40,7 +40,9 @@ static int flip, dirty = 1, frame_pending;
 static int ptr_x, ptr_y;
 static uint32_t *term_tex, *doc_tex, *grad_tex;
 static uint32_t *windows[2];
-static FILE *switch_log;
+static FILE *switch_log, *pointer_log;
+static int invert_screen, last_flip;
+static uint64_t pointer_received;
 static int term_w, term_h, doc_w, doc_h;
 
 struct buf { struct wl_buffer *b; uint32_t *px; int busy; size_t size; };
@@ -148,10 +150,9 @@ static void draw(uint32_t *px, uint64_t t, int slot) {
   barcode_row(px, 0, (uint32_t)shown);
   barcode_row(px, 1, ~(uint32_t)shown);
   uint32_t pos = (uint32_t)(ptr_x & 0xffff) << 16 | (uint32_t)(ptr_y & 0xffff);
-  if (switch_log) pos = (uint32_t)slot;
   barcode_row(px, 2, pos);
   barcode_row(px, 3, ~pos);
-  uint32_t fc = flip ? 0xffffffff : 0xff000000;
+  uint32_t fc = (switch_log ? slot % 2 : flip) ? 0xffffffff : 0xff000000;
   for (int y = 0; y < CELL * 4 && y < height; y++) for (int x = 33 * CELL; x < 37 * CELL && x < width; x++) px[y * width + x] = fc;
   if (switch_log) return;
   // Left: scrolling terminal, 60 px per second while moving.
@@ -167,6 +168,9 @@ static void draw(uint32_t *px, uint64_t t, int slot) {
   for (int y = cy - rad; y <= cy + rad; y++) for (int x = cx - rad; x <= cx + rad; x++) {
     if (y < doc_h || y >= height || x < term_w || x >= width) continue;
     if ((x - cx) * (x - cx) + (y - cy) * (y - cy) <= rad * rad) px[y * width + x] = 0xfff1c40f;
+  }
+  if (invert_screen && flip) {
+    for (size_t i = (size_t)band * width; i < (size_t)height * width; ++i) px[i] ^= 0x00ffffff;
   }
 }
 
@@ -194,6 +198,7 @@ static void frame_done(void *data, struct wl_callback *cb, uint32_t time) { (voi
 static const struct wl_callback_listener frame_listener = { frame_done };
 
 static uint64_t last_shown = UINT64_MAX;
+static uint64_t window_started;
 static void redraw(void) {
   if (!configured || frame_pending) return;
   uint64_t t = now_ms();
@@ -204,7 +209,6 @@ static void redraw(void) {
     unsigned phase = t % 12000;
     slot = phase < 6000 ? (int)(phase / 2000) : phase < 8000 ? 3 + (int)((phase - 6000) / 125) : 19;
     shown = (t / 12000) * 20 + slot;
-    if (shown == last_shown) return;
   }
   if (!dirty && shown == last_shown) {
     // Still: wait for input; the main loop polls with a timeout.
@@ -216,15 +220,16 @@ static void redraw(void) {
   // Damage only what changed, like a real app: the band for input, and the
   // moving parts while the clock moves (the still text never changes).
   int first = last_shown == UINT64_MAX, moved = shown != last_shown;
-  draw(b->px, t, slot);
+  if (switch_log && moved) window_started = t;
+  draw(b->px, switch_log ? window_started : t, slot);
   last_shown = shown; dirty = 0;
   b->busy = 1;
   wl_surface_attach(surface, b->b, 0, 0);
   int band = CELL * 4 + 8;
-  if (first || switch_log) wl_surface_damage_buffer(surface, 0, 0, width, height);
+  if (first || (switch_log && moved) || (invert_screen && last_flip != flip)) wl_surface_damage_buffer(surface, 0, 0, width, height);
   else {
     wl_surface_damage_buffer(surface, 0, 0, width, band);
-    if (moved) {
+    if (moved && !switch_log) {
       wl_surface_damage_buffer(surface, 0, band, term_w, height - band);
       wl_surface_damage_buffer(surface, term_w, doc_h, doc_w, height - doc_h);
     }
@@ -233,7 +238,14 @@ static void redraw(void) {
   wl_callback_add_listener(cb, &frame_listener, NULL);
   frame_pending = 1;
   wl_surface_commit(surface);
-  if (switch_log) { fprintf(switch_log, "%llu %d\n", (unsigned long long)t, slot); fflush(switch_log); }
+  last_flip = flip;
+  if (pointer_log && pointer_received) {
+    fprintf(pointer_log, "%llu %llu %d %d\n", (unsigned long long)pointer_received,
+            (unsigned long long)now_ms(), ptr_x, ptr_y);
+    fflush(pointer_log);
+    pointer_received = 0;
+  }
+  if (switch_log && moved) { fprintf(switch_log, "%llu %d\n", (unsigned long long)t, slot); fflush(switch_log); }
 }
 
 static void xdg_ping(void *d, struct xdg_wm_base *w, uint32_t s) { (void)d; xdg_wm_base_pong(w, s); }
@@ -258,7 +270,12 @@ static const struct xdg_toplevel_listener top_listener = { top_configure, top_cl
 
 static void p_enter(void *d, struct wl_pointer *p, uint32_t s, struct wl_surface *f, wl_fixed_t x, wl_fixed_t y) { (void)d; (void)p; (void)s; (void)f; ptr_x = wl_fixed_to_int(x); ptr_y = wl_fixed_to_int(y); dirty = 1; redraw(); }
 static void p_leave(void *d, struct wl_pointer *p, uint32_t s, struct wl_surface *f) { (void)d; (void)p; (void)s; (void)f; }
-static void p_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) { (void)d; (void)p; (void)t; ptr_x = wl_fixed_to_int(x); ptr_y = wl_fixed_to_int(y); dirty = 1; redraw(); }
+static void p_motion(void *d, struct wl_pointer *p, uint32_t t, wl_fixed_t x, wl_fixed_t y) {
+  (void)d; (void)p; (void)t;
+  ptr_x = wl_fixed_to_int(x); ptr_y = wl_fixed_to_int(y);
+  if (pointer_log) pointer_received = now_ms();
+  dirty = 1; redraw();
+}
 static void p_button(void *d, struct wl_pointer *p, uint32_t s, uint32_t t, uint32_t b, uint32_t st) { (void)d; (void)p; (void)s; (void)t; (void)b; if (st == WL_POINTER_BUTTON_STATE_PRESSED) { flip = !flip; dirty = 1; redraw(); } }
 static void p_axis(void *d, struct wl_pointer *p, uint32_t t, uint32_t a, wl_fixed_t v) { (void)d; (void)p; (void)t; (void)a; (void)v; }
 static void p_frame(void *d, struct wl_pointer *p) { (void)d; (void)p; }
@@ -299,6 +316,11 @@ int main(int argc, char **argv) {
   for (int i = 1; i + 1 < argc; i++) {
     if (!strcmp(argv[i], "--period")) period = atol(argv[++i]);
     else if (!strcmp(argv[i], "--size")) sscanf(argv[++i], "%dx%d", &width, &height);
+  }
+  invert_screen = getenv("SCREEN_BENCH_INVERT") != NULL;
+  if (getenv("SCREEN_BENCH_POINTERS")) {
+    pointer_log = fopen(getenv("SCREEN_BENCH_POINTERS"), "w");
+    if (!pointer_log) { perror("pointer log"); return 1; }
   }
   if (getenv("SCREEN_BENCH_SWITCHES")) {
     switch_log = fopen(getenv("SCREEN_BENCH_SWITCHES"), "w");

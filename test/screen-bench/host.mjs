@@ -188,6 +188,8 @@ async function main() {
   ].join('\n'));
   const base = { PATH: process.env.PATH, HOME: process.env.HOME, LANG: 'C.UTF-8', XDG_RUNTIME_DIR: run };
   const swayEnv = { ...base, WLR_BACKENDS: 'headless', WLR_LIBINPUT_NO_DEVICES: '1', WLR_RENDERER: opts.renderer || 'pixman' };
+  if (opts.scene === 'invert') swayEnv.SCREEN_BENCH_INVERT = '1';
+  if (opts.scene === 'switch' || opts.scene === 'invert') swayEnv.SCREEN_BENCH_POINTERS = join(dir, 'pointers.log');
   if (opts.scene === 'switch') {
     swayEnv.SCREEN_BENCH_SWITCHES = join(dir, 'switches.log');
     swayEnv.SCREEN_BENCH_REFS = join(dir, 'switch-refs');
@@ -248,6 +250,7 @@ async function main() {
         res.end(JSON.stringify({ at: Date.now(), engine: groupTicks(eng.pid), sway: groupTicks(sway.pid), hz: 100, load: loadavg().map((x) => Math.round(x * 10) / 10) }));
         return;
       }
+      if (swayEnv.SCREEN_BENCH_POINTERS && what === 'pointers') { res.end(readFileSync(swayEnv.SCREEN_BENCH_POINTERS)); return; }
       if (opts.scene === 'switch' && what === 'switches') { res.end(readFileSync(swayEnv.SCREEN_BENCH_SWITCHES)); return; }
       if (opts.scene === 'switch' && what === 'references') { res.end(readFileSync(swayEnv.SCREEN_BENCH_REFS)); return; }
       if (what === 'grab') {

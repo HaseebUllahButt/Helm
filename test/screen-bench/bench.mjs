@@ -36,7 +36,8 @@ if (opt.help) {
 const size = opt.size || '1920x1080';
 const [W, H] = size.split('x').map(Number);
 const scene = opt.scene || 'scroll';
-if (!['scroll', 'switch'].includes(scene)) throw new Error('Use --scene scroll or --scene switch.');
+if (!['scroll', 'switch', 'invert'].includes(scene)) throw new Error('Use --scene scroll, switch or invert.');
+if (opt.pointer && scene !== 'switch') throw new Error('Use --pointer with --scene switch.');
 if (scene === 'switch' && (W < 912 || H < 176 || opt.passive)) throw new Error('Window switches need barcode reads and at least 912x176 pixels.');
 const seconds = Number(opt.seconds || 60);
 const period = Number(opt.period || 8000);
@@ -236,7 +237,7 @@ function measureSwitches(log, frames, start, end) {
   for (let i = 0; i + 1 < events.length; i++) {
     const [time, slot] = events[i], next = events[i + 1][0];
     if (time < start || next > end) continue;
-    const draws = (frames.get(time >>> 0) || []).filter((f) => f.slot === slot).sort((a, b) => a.at - b.at);
+    const draws = (frames.get(time >>> 0) || []).filter((f) => f.page === slot % 2).sort((a, b) => a.at - b.at);
     const current = draws.filter((f) => f.at < next);
     const first = draws[0], sharp = current.find((f) => f.db >= 40);
     samples.push({ phase: slot < 3 ? 'single' : slot < 19 ? 'burst' : 'settle', at: time,
@@ -296,7 +297,7 @@ async function main() {
   }
   say(`first frame after ${Date.now() - first} ms`);
   // A first click may only take control; it is not measured.
-  if (scene !== 'switch') await page.mouse.click(W * 0.75, H * 0.3);
+  if (scene !== 'switch' || opt.pointer) await page.mouse.click(W * 0.75, H * 0.3);
   await sleep(warmup * 1000);
   await page.evaluate(() => window.__bench.drain());
 
@@ -304,6 +305,7 @@ async function main() {
   const phaseOf = (t) => (Math.floor(t / period) % 2 === 0 ? 'moving' : 'still');
   const totals = { decodeDelay: [], drawDelay: [], handoffDelay: [], presentationDelay: [], probe: [], invalid: 0, errors: [] };
   const inputs = {};
+  const pointerEvents = [];
   const quality = [];
   const switchFrames = new Map();
   const series = [];
@@ -347,7 +349,7 @@ async function main() {
     for (const r of d.out) {
       if (scene === 'switch' && r.ok && r.drawWall != null) {
         if (!switchFrames.has(r.t)) switchFrames.set(r.t, []);
-        switchFrames.get(r.t).push({ at: r.drawWall + clock.offset, slot: r.pos[1], db: r.textDb });
+        switchFrames.get(r.t).push({ at: r.drawWall + clock.offset, page: r.flip, db: r.textDb });
       }
       if (r.present != null) {
         totals.handoffDelay.push(r.draw - r.handoff);
@@ -374,6 +376,10 @@ async function main() {
     else if (kind === 'key') await page.keyboard.press('a');
     else await page.mouse.move(Math.round(W * (0.05 + Math.random() * 0.4)), Math.round(H * (0.2 + Math.random() * 0.7)));
     const r = await page.evaluate(() => window.__bench.result());
+    if (kind === 'move' && r.draw && (opt.pointer || scene === 'invert')) {
+      pointerEvents.push({ phase, pos: r.draw.rec.pos, input: r.since, decode: r.draw.rec.decodedAt,
+        display: r.draw.at, offset: clock.offset });
+    }
     const key = `${kind}:${phase}`;
     const box = inputs[key] ??= { decode: [], draw: [], timeouts: 0 };
     if (r.timeout && !r.draw) { box.timeouts++; return; }
@@ -412,7 +418,7 @@ async function main() {
   }
 
   const collector = setInterval(() => { collect().catch((e) => say(`collect: ${e.message}`)); }, 1000);
-  const cycle = ['click', 'key', 'move'];
+  const cycle = scene === 'invert' ? ['click', 'move', 'move', 'key', 'move', 'move'] : ['click', 'key', 'move'];
   let ci = 0;
   let lastPhaseStart = null;
   let qDone = new Set();
@@ -436,7 +442,14 @@ async function main() {
       const c = await clockOffset(h.ctl, 5);
       if (c.rtt < clock.rtt * 1.5 + 2) clock = { offset: clock.offset * 0.7 + c.offset * 0.3, rtt: Math.min(clock.rtt, c.rtt) };
     }
-    if (scene === 'switch') { await sleep(50); continue; }
+    if (scene === 'switch') {
+      if (opt.pointer) {
+        const phase = t % 12000;
+        await measureInput('move', phase < 6000 ? 'single' : phase < 8000 ? 'burst' : 'settle');
+        await sleep(125);
+      } else await sleep(50);
+      continue;
+    }
     if (ph === 'still') {
       const due = qTargets.find((q) => inPhase >= q && !qDone.has(q));
       if (due != null) {
@@ -447,8 +460,9 @@ async function main() {
       if (!opt.passive && inPhase >= period * 0.45 && inPhase < period * 0.85) {
         const kind = cycle[ci++ % 3];
         if (kind === 'key' && !(await checkKeys())) continue;
+        const dispatch = Date.now();
         await measureInput(kind, 'idle');
-        await sleep(250);
+        await sleep(scene === 'invert' ? Math.max(0, dispatch + 250 - Date.now()) : 250);
         continue;
       }
       await sleep(20);
@@ -458,8 +472,9 @@ async function main() {
     if (opt.passive || inPhase > period - 500) { await sleep(20); continue; }
     const kind = cycle[ci++ % 3];
     if (kind === 'key' && !(await checkKeys())) continue;
+    const dispatch = Date.now();
     await measureInput(kind, 'busy');
-    await sleep(250);
+    await sleep(scene === 'invert' ? Math.max(0, dispatch + 250 - Date.now()) : 250);
   }
   clearInterval(collector);
   await collect();
@@ -495,11 +510,30 @@ async function main() {
     engineLogTail: engineLog.split('\n').filter((l) => l && !/x264 \[info\]|\] [WN]: /.test(l)).slice(-15),
     pageConsole: consoleLines.slice(-20),
   };
+  if (pointerEvents.length) {
+    const response = await fetch(`${h.ctl}/pointers`);
+    if (!response.ok) throw new Error('Missing source pointer log.');
+    const byPosition = new Map();
+    for (const line of (await response.text()).trim().split('\n')) {
+      const [arrival, commit, x, y] = line.split(' ').map(Number);
+      const key = `${x},${y}`;
+      if (!byPosition.has(key)) byPosition.set(key, []);
+      byPosition.get(key).push({ arrival, commit });
+    }
+    result.pointerSamples = pointerEvents.map(({ phase, pos, input, decode, display, offset }) => {
+      const times = byPosition.get(pos.join(',')) || [];
+      const start = input + offset;
+      const nearest = times.reduce((a, b) => !a || Math.abs(b.arrival - start) < Math.abs(a.arrival - start) ? b : a, null);
+      return { phase, total: round(display - input), decodeToDisplay: round(display - decode),
+        ...(nearest ? { inputToSource: round(nearest.arrival - start), sourceToCommit: round(nearest.commit - nearest.arrival),
+          commitToDecode: round(decode + offset - nearest.commit) } : {}) };
+    });
+  }
   if (scene === 'switch') {
     const resp = await fetch(`${h.ctl}/switches`);
     if (!resp.ok) throw new Error('Missing window switch log.');
     const switches = measureSwitches(await resp.text(), switchFrames, t0 + clock.offset, end + clock.offset);
-    return { run: runId, host, route: result.route, size, seconds, fpsCap: fps, scene, switches,
+    return { run: runId, host, route: result.route, size, seconds, fpsCap: fps, scene, switches, inputToPictureMs: result.inputToPictureMs, pointerSamples: result.pointerSamples,
       cpuPercentOneCore: result.cpuPercentOneCore, kbps: round((motion.ws + still.ws) * 8 / 1000 / Math.max(1, motion.seconds + still.seconds)),
       engine: h.engine, engineArgs: engineExtra, clock: result.clock, probe: result.probe, loadAverage: result.loadAverage };
   }
@@ -508,8 +542,14 @@ async function main() {
 
 function table(r) {
   const f = (s) => s?.n ? `${s.median} / ${s.p95}` : '-';
-  if (r.switches) return Object.entries(r.switches.phases).map(([phase, v]) =>
-    `${phase}: ${v.shownBeforeNext}/${v.changes} windows shown in time, ${v.changesPerSecond}/s, ${v.drawnFps} current frames/s, first ${f(v.firstMs)} ms, sharp ${f(v.sharpMs)} ms (${v.sharpMs.n}/${v.changes})`).join('\n');
+  if (r.switches) {
+    const phases = Object.entries(r.switches.phases).map(([phase, v]) =>
+      `${phase}: ${v.shownBeforeNext}/${v.changes} windows shown in time, ${v.changesPerSecond}/s, ${v.drawnFps} current frames/s, first ${f(v.firstMs)} ms, sharp ${f(v.sharpMs)} ms (${v.sharpMs.n}/${v.changes})`);
+    for (const [key, v] of Object.entries(r.inputToPictureMs)) {
+      phases.push(`${key}: pointer to decoded ${f(v.decoded)} ms, displayed ${f(v.drawn)} ms (n ${v.drawn.n}, timeouts ${v.timeouts})`);
+    }
+    return phases.join('\n');
+  }
   const lines = [
     `Screen bench ${r.run}  (${r.host}, ${r.route}, ${r.size}, ${r.seconds} s)`,
     `frame delay ms, median / p95   decoded ${f(r.frameDelayMs.decoded)}   drawn ${f(r.frameDelayMs.drawn)}`,

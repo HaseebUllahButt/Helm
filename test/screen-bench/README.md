@@ -19,7 +19,8 @@ Options:
 - `--engine <binary>`: a built engine instead of `--src`. For `--host Laptop` it must run there.
 - `--viewer <dir>`: viewer folder (`index.html`, `viewer.js`, optional `helm.js` and more files). Default: `native/screen/viewer`.
 - `--size WxH` (default 1920x1080), `--seconds N` (default 60), `--fps N` (engine `--fps`, default 60).
-- `--scene scroll|switch`: scroll text or switch full-screen windows. Default: scroll.
+- `--scene scroll|switch|invert`: scroll text, switch full-screen windows, or invert the scrolling picture on each click or key. The default is scroll.
+- `--pointer`: with `--scene switch`, measure pointer-to-picture delay during single switches, rapid switches and the pause after them.
 - `--period ms`: length of one moving phase and one still phase (default 8000).
 - `--host local|<machine>`, `--route direct|hub`. `hub` carries the picture over the hubs only, in the bench process.
 - `--renderer pixman|gles2`: the headless sway renderer. The default is pixman. Use gles2 to test XBGR copies from the GPU renderer.
@@ -65,6 +66,7 @@ The last window stays on screen for four seconds.
 - `switches`: counts windows the viewer draws before the next switch and reports their rate. Frame rate includes sharpness updates.
   First-picture delay includes late frames. Sharpness requires a peak signal-to-noise ratio of 40 dB in each of three text patches.
   Each phase reports how many windows meet that threshold before the next switch.
+- `pointerSamples`: with `--scene invert` or `--scene switch --pointer`, split pointer delay at source receipt, source commit and viewer decode. Cross-machine times use the measured clock offset.
 - `frameDelayMs`: source draw time to decoded and to drawn in the viewer.
   Remote hosts use a clock offset from the fastest of 15 round trips over the
   control forward (error about half that round trip).
