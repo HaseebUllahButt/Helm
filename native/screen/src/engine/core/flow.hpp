@@ -102,9 +102,11 @@ struct FlowControl {
   uint64_t networkBaseDepthUs() const { return network.overall(0); }
   /** Span over which the smallest queueing delay is taken: one base round trip, at least two frame intervals. */
   uint64_t standingWindowUs() const { return std::max(baseDepthUs(), 2 * frameIntervalUs()); }
-  /** Standing queue at which capture stops: the base plus two frame intervals, or 250 ms before any acknowledgement. This mirrors the TCP-statistics rule of twice the round trip plus two frame intervals. */
+  /** Allow some jitter above the base. On long paths do not wait another full round trip before slowing down. */
   uint64_t pauseQueueUs() const {
-    return depth.empty() ? pause_age_us : baseDepthUs() + 2 * frameIntervalUs();
+    if (depth.empty()) return pause_age_us;
+    const uint64_t jitter = 2 * frameIntervalUs();
+    return jitter + (path_rtt.overall(0) > jitter ? std::min(baseDepthUs(), jitter) : baseDepthUs());
   }
   /** Oldest-frame age at which capture pauses, as /metrics reports it. With TCP statistics it also gates admission; without, it is the base depth plus the pause queue. */
   uint64_t admissionAgeUs() const {
@@ -169,7 +171,15 @@ struct FlowControl {
     return oldestAge(now) >= transportAgeLimitUs() || frames.size() >= window || senderQueueUs() >= 3 * frameIntervalUs();
   }
   bool pausedWithoutTransport(uint64_t now) const {
-    return levelOf(standingQueueUs(now)) == Pressure::paused;
+    if (levelOf(standingQueueUs(now)) == Pressure::paused) return true;
+    const uint64_t path = path_rtt.overall(0);
+    const uint64_t interval = frameIntervalUs();
+    if (path <= 2 * interval || frames.empty()) return false;
+    // A frame count cannot bound a burst of large frames. Keep one measured
+    // round trip of bytes in flight, with one interval to admit the next frame.
+    const uint64_t delivered = goodput_bps > 0 ? uint64_t(goodput_bps * 1.2) : target_bitrate;
+    const uint64_t rate = std::clamp(delivered, min_bitrate, target_bitrate);
+    return bytes >= rate * (path + interval) / 8000000;
   }
   bool paused(uint64_t now) const {
     return bytes + largest_frame > max_bytes || (transport_available ? pausedWithTransport(now) : pausedWithoutTransport(now));
