@@ -85,6 +85,7 @@ class PiRpcDriver extends Driver {
   #inFlight = new Set();
   /** prompt call id -> turnId, for omp's prompt_result */
   #promptCalls = new Map();
+  #legacyPromptTickets = new Map();
   #followUps = new Map();
   #recoveredPrompts = new Map();
   /** messages steered into the running reply and not read yet, oldest first */
@@ -307,6 +308,7 @@ class PiRpcDriver extends Driver {
         this.#manualCompact = false;
         this.#inFlight.clear();
         this.#promptCalls.clear();
+        this.#legacyPromptTickets.clear();
         this.#followUps.clear();
         for (const { text, inputId, legacyEcho } of this.#steers.splice(0)) {
           const failure = legacyEcho ? { error: `${this.spec.label} exited before reading this message.` }
@@ -478,6 +480,9 @@ class PiRpcDriver extends Driver {
     if (!this.pending.size) this.push('status', { status: 'working' });
     this.#inFlight.add(turnId);
     this.#promptCalls.set(id, turnId);
+    if (!numbered && inputId?.startsWith('local-message-')) {
+      this.#legacyPromptTickets.set(turnId, { inputId, followUp: startedBefore });
+    }
     // A prompt sent while the agent is running is queued behind the current
     // cycle rather than steering it - followUp is helm's send-while-busy
     // semantics. Commands (/name) execute immediately either way.
@@ -568,6 +573,7 @@ class PiRpcDriver extends Driver {
       const reply = prompts.find(id => this.#replyPrompts.get(id) === text)
         ?? (this.engine === 'pi' && !this.#steers.length ? prompts[0] : undefined);
       if (reply) {
+        this.#legacyPromptRead(reply);
         this.#replyPrompts.delete(reply);
         this.#replyTurnId = reply;
         this.#replyEnded = false;
@@ -604,6 +610,13 @@ class PiRpcDriver extends Driver {
     this.#followUps.delete(turnId);
     this.push('input.receipt', { turnId });
     if (receipt) void this.#pipe?.receipt?.(receipt, true);
+  }
+
+  #legacyPromptRead(turnId) {
+    const prompt = this.#legacyPromptTickets.get(turnId);
+    if (!prompt) return;
+    this.#legacyPromptTickets.delete(turnId);
+    this.push('input.receipt', { turnId, inputId: prompt.inputId });
   }
 
   /**
@@ -846,6 +859,8 @@ class PiRpcDriver extends Driver {
         if (m.success && m.command === 'prompt') {
           const turnId = this.#promptCalls.get(m.id);
           this.#inFlight.delete(turnId);
+          const legacy = this.#legacyPromptTickets.get(turnId);
+          if (legacy && (!legacy.followUp || m.data?.disposition === 'handled')) this.#legacyPromptRead(turnId);
           if (turnId && this.deliveryMode() && (!this.#followUps.has(turnId) || m.data?.disposition === 'handled')) {
             this.#followUps.delete(turnId);
             this.push('input.receipt', { turnId });
@@ -1220,6 +1235,8 @@ class PiRpcDriver extends Driver {
     if (done.length) this.flush();
     const u = this.#usage;
     done.forEach((turnId, i) => {
+      if (status === 'ok') this.#legacyPromptRead(turnId);
+      else this.#legacyPromptTickets.delete(turnId);
       this.#replyPrompts.delete(turnId);
       if (this.#followUps.has(turnId)) {
         const receiptId = this.#followUps.get(turnId);
@@ -1254,6 +1271,8 @@ class PiRpcDriver extends Driver {
   #turnDone(status, error, which = null) {
     const turnId = which ?? this.#turnQueue[0] ?? this.#turnId;
     if (!turnId) return;
+    if (status === 'ok') this.#legacyPromptRead(turnId);
+    else this.#legacyPromptTickets.delete(turnId);
     this.#followUps.delete(turnId);
     this.#replyPrompts.delete(turnId);
     const at = this.#turnQueue.indexOf(turnId);

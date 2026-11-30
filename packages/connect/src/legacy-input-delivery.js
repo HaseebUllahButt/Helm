@@ -11,6 +11,7 @@ const inlinePicture = item => typeof item?.data === 'string' && /^image\//i.test
 /** Durable acceptance and receipts, independent of the daemon's sockets. */
 export class LegacyInputDelivery {
   #active = new Map();
+  #readWhileWriting = new Set();
   #messages;
   #stopped = false;
   constructor(sessions, { dir = join(HELM_DIR, 'input-delivery'), log = () => {} } = {}) {
@@ -92,10 +93,10 @@ export class LegacyInputDelivery {
       }
       return;
     }
-    if (!trackRead) return;
     const pending = this.#read(paths.pending);
     if (pending?.request?.id === id && !pending.read && turnOf(key, pending.attempt) === turnId) {
-      this.#write(paths.pending, { ...pending, read: true });
+      if (trackRead) this.#write(paths.pending, { ...pending, read: true });
+      else this.#readWhileWriting.add(key);
     }
   }
   #result(receipt) {
@@ -247,7 +248,7 @@ export class LegacyInputDelivery {
       if (!error && outcome?.refusal) error = { message: outcome.refusal, code: 'delivery_failed', noWrite: true };
       const read = this.#trackRead && !error && this.#read(paths.pending)?.read === true;
       let request;
-      if (error?.noWrite || !read && outcome?.queued) request = record.request;
+      if (error?.noWrite || !read && !this.#readWhileWriting.has(record.key) && outcome?.queued) request = record.request;
       if (request && !error && !this.#trackRead) request = this.#parkPictures(request);
       const saved = { digest: record.digest, id: record.request.id, messageId: record.messageId,
         ...(record.attempt ? { attempt: record.attempt } : {}), ...(error ? { error } : { result }), ...(read ? { read: true } : {}),
@@ -256,7 +257,10 @@ export class LegacyInputDelivery {
       this.#write(paths.receipt, saved);
       rmSync(paths.pending, { force: true });
       return this.#result(saved);
-    }).finally(() => this.#active.delete(record.key));
+    }).finally(() => {
+      this.#readWhileWriting.delete(record.key);
+      this.#active.delete(record.key);
+    });
     this.#active.set(record.key, running);
     return running;
   }

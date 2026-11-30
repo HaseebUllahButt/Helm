@@ -2,12 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, writeFileSync, chmodSync, readFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, chmodSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fakeCli, collect } from './helpers.mjs';
 import { PiDriver, OmpDriver } from '../packages/connect/src/drivers/pi.js';
 import { ManagedChat } from '../packages/connect/src/chat-cli.js';
+import { LegacyInputDelivery } from '../packages/connect/src/legacy-input-delivery.js';
+import { EventLog } from '../packages/connect/src/events.js';
 
 // The pi-family fixtures are written by hand from a recorded `omp --mode
 // rpc` session: commands answer as `{type:"response", command:<type>}` and
@@ -691,6 +693,33 @@ test('pi: a stop in legacy mode keeps two helper messages that Pi already read',
   await driver.interrupt();
   await log.until(event => event.type === 'turn.done');
   assert.deepEqual(log.of('input.consumed').map(event => event.inputId), ['first', 'second']);
+});
+
+test('Pi drops the old queue picture reference when it reads the send', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'helm-pi-picture-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { driver, log } = livePi(t, 'plain', { deliveryMode: () => false });
+  const id = 'chat', messageId = '4'.repeat(32);
+  const picture = { filename: 'photo.png', mime: 'image/png', data: 'iVBORw0KGgo=' };
+  const events = new EventLog(join(dir, 'events'));
+  let ticket;
+  const legacy = new LegacyInputDelivery({
+    events, machineInputDelivery: { enabled: false }, get: () => ({ driver: 'pi' }), turnState: () => null,
+    input: async (_id, text, { turnId }) => {
+      ticket = turnId;
+      events.append(id, { type: 'turn.start', turnId, text, queued: true });
+      return { ok: true };
+    },
+  }, { dir });
+  await legacy.deliver({ id, messageId, data: 'Look at this', attachments: [picture] });
+  assert.ok(legacy.receipt(messageId).request.attachments[0].savedPicture);
+  driver.on('event', event => {
+    if (event.type === 'input.receipt') legacy.markRead(id, event.inputId);
+  });
+  await driver.sendWithAttachments('Look at this', [picture], { inputId: ticket, numbered: false });
+  await log.until(event => event.type === 'turn.done');
+  assert.equal(legacy.receipt(messageId).request, undefined);
+  assert.equal(legacy.receipt(messageId).read, undefined);
 });
 
 test('pi: an older pi without clear_queue keeps handed messages through a stop', async (t) => {
