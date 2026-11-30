@@ -29,6 +29,7 @@ function schedule(seed) {
     [make('overlap')],
     [make('busy refusal')],
     [make('rewind refusal'), make('edit draft', { text: 'Edited draft' }), make('send edited draft')],
+    [make('rewind picture', { engine: 'claude' })],
     [make('model refusal'), make('Retry')],
     [make('/review refusal'), make('send restored draft')],
     [make('missing folder'), make('lost folder')],

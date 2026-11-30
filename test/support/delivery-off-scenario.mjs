@@ -8,6 +8,7 @@ import { pathToFileURL } from 'node:url';
 import { Script } from 'node:vm';
 import { buildClient } from './delivery-off-ui.mjs';
 import { loadCli } from './delivery-off-cli.mjs';
+import { pictureData } from './delivery-baseline.mjs';
 
 export const profiles = { codex: 'codex', claude: 'claude', pi: 'pi', acp: 'opencode' };
 const ids = { codex: '1'.repeat(12), claude: '2'.repeat(12), pi: '3'.repeat(12), acp: '4'.repeat(12) };
@@ -60,6 +61,9 @@ export async function loadScenario(repo, { main }) {
       async kill() { this.saved.active = null; }
       async suspend() { this.saved.driver = null; }
       async send(text, opts = {}) {
+        return this.sendWithAttachments(text, [], opts);
+      }
+      async sendWithAttachments(text, attachments, opts = {}) {
         const error = refusal;
         refusal = undefined;
         if (error) {
@@ -68,12 +72,14 @@ export async function loadScenario(repo, { main }) {
         }
         await overlap?.release;
         opts.beforeWrite?.();
-        writes.push([this.chat, text]);
+        writes.push([this.chat, text, ...(attachments.length ? [attachments] : [])]);
         const turnId = `agent-${++this.saved.turn}`;
         this.saved.active = turnId;
         this.push('turn.start', { turnId, text, inputId: opts.inputId });
         this.push('status', { status: 'working' });
       }
+      async prepareRewind() { return { engineSessionId: `${this.engineSessionId}-rewound`, unsent: true }; }
+      async validateRewind() { await this.start(); }
       async messageSubagent(_helper, text, _number, beforeWrite) {
         if (!helperOnline) throw Object.assign(new Error('The helper link is down.'), { deliveryNotSent: true });
         beforeWrite?.();
@@ -103,7 +109,9 @@ export async function loadScenario(repo, { main }) {
       sessions = new Sessions(runtime, { events, terminals: host, procHost: host, nativeHost: host, nativeDiscovery: false,
         turnSettleMs: 1, makeDriver: (_engine, opts) => newAgent(opts, opts.env.HELM_SESSION_ID) });
       sessions.folderCandidates = async () => [];
-      sessions.checkpoints.capture = async (_chat, item) => ({ id: item.turnId });
+      const captureCheckpoint = sessions.checkpoints.capture.bind(sessions.checkpoints);
+      sessions.checkpoints.capture = async (chat, item, ...args) => item.images.length
+        ? captureCheckpoint(chat, item, ...args) : { id: item.turnId };
       const inbox = { dir: join(root, 'sends') };
       receiver = MachineInputDelivery ? new MachineInputDelivery(sessions, inbox) : new InputDelivery(sessions, inbox);
       if (MachineInputDelivery) assert.equal(receiver.enabled, false);
@@ -332,6 +340,20 @@ export async function loadScenario(repo, { main }) {
                 expected.push(draft.params.data);
                 await send(draft.client, draft.params, messageId);
                 break;
+              case 'rewind picture': {
+                await drain();
+                const attachments = [{ filename: 'photo.png', mime: 'image/png', data: pictureData }];
+                const start = writes.length;
+                await send(client, { ...params, attachments }, messageId);
+                await drain();
+                const turn = events.tail(id, 0).findLast(entry => entry.type === 'turn.start'
+                  && !entry.turnId.startsWith('local-') && entry.text === text);
+                const { draft: restored } = await rpc('app')('session.rewind', { id, turnId: turn?.turnId });
+                assert.deepEqual(restored.attachments, attachments);
+                await send(client, { id, data: restored.text, attachments: restored.attachments }, number(index + 2 * steps.length));
+                assert.deepEqual(writes.slice(start), [[id, text, attachments], [id, text, attachments]]);
+                break;
+              }
               case 'send restored draft':
                 // The app restores the draft only when the send fails.
                 if (!draft.refused) break;
