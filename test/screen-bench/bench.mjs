@@ -7,6 +7,17 @@ import { homedir, loadavg } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// On a machine with ananicy (why), a program started as `node` and all it
+// starts (sway, the engine, Chromium) get idle CPU priority, and the viewer
+// stalls behind other work. Start again under Helm's own Node name.
+{
+  const own = join(homedir(), '.helm', 'helm-node');
+  if (process.platform === 'linux' && !process.env.SCREEN_BENCH_OWN && existsSync(own)) {
+    const r = spawnSync(own, [fileURLToPath(import.meta.url), ...process.argv.slice(2)], { stdio: 'inherit', env: { ...process.env, SCREEN_BENCH_OWN: '1' } });
+    process.exit(r.status ?? 1);
+  }
+}
+
 const here = dirname(fileURLToPath(import.meta.url));
 const repo = resolve(here, '../..');
 const argv = process.argv.slice(2);
