@@ -44,12 +44,14 @@ With OFF, a driver's old echo can still join its queue entry. Numbered
 receipts continue to use the same send number after a setting change. The
 helper inbox saves old replies in main's format and reads them from the
 previous queue. The browser checks the sending device's old receipt first.
+A different device can reuse the number after a confirmed refusal before
+the write. An idle legacy send adds no queue event.
 **Send again** for an old turn keeps its attachments and chat references.
 It opens a confirmation only for a numbered turn or when the setting is on.
 
-The file audit remains open for the shared driver write data and legacy
-queue receipt fields. The parity suite checks the old queue and the helper
-inbox. It does not compare every driver request and stored receipt field.
+The file audit remains open for extra metadata in the legacy queue receipt.
+The parity suite checks the old queue and the helper inbox. Its cases cover
+the device lookup, refused prompts and old helper reply records.
 
 ## Numbered delivery
 
