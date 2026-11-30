@@ -42,7 +42,7 @@ export class ExtensionRelay {
     this.linkFile = linkFile; this.extensionId = extensionId; this.commandMs = commandMs; this.version = version;
     this.key = randomBytes(32).toString('hex'); this.token = randomBytes(18).toString('base64url');
     this.links = new Map(); this.pending = new Map(); this.nextId = 1; this.tabs = new Map(); this.children = new Map(); this.clients = new Set(); this.waiters = new Set();
-    this.info = { userAgent: '', version: '' }; this.serial = 0; this.reloaded = new Set();
+    this.info = { userAgent: '', version: '' }; this.serial = 0; this.reloaded = new Set(); this.reloads = new Map();
   }
   get connected() { return this.links.size > 0; }
   /** The marks of the connected profiles, the first connected first. */
@@ -108,12 +108,14 @@ export class ExtensionRelay {
         const userAgent = String(message.userAgent || '');
         if (this.links.has(profile) || (this.connected && userAgent !== this.info.userAgent)) { ws.close(4001, 'another browser is connected'); return; }
         link.ready = true; link.profile = profile; clearTimeout(timer);
+        // A reloaded add-on is back: steps that waited for it go on.
+        const reloaded = this.reloads.get(profile); if (reloaded && reloaded.link !== link) reloaded.done();
         ws.send(JSON.stringify({ type: 'welcome', proof: sign(this.key, `helm-relay:${message.nonce}`) }));
         this.links.set(profile, link);
         this.info = { userAgent, version: String(message.version || '') };
         // An add-on of another version loads Helm's copy, once: a copy from
         // another folder must not reload again and again.
-        if (this.version && message.version !== this.version && !this.reloaded.has(profile)) { this.reloaded.add(profile); void this.send(link, 'reload', {}).catch(() => {}); }
+        if (this.version && message.version !== this.version && !this.reloaded.has(profile)) { this.reloaded.add(profile); void this.reload(link); }
         // After Helm restarts the add-on still holds the tabs it opened.
         for (const tab of Array.isArray(message.tabs) ? message.tabs : []) this.addTab(tab, false, link);
         for (const check of [...this.waiters]) check(profile);
@@ -143,6 +145,25 @@ export class ExtensionRelay {
     if (!link) return Promise.reject(new Error('Your browser is not connected to Helm.'));
     return this.send(link, method, params, ms);
   }
+  /**
+   * The add-on loads its files again: its link closes and comes back. Until
+   * it is back (20 s at most), `settled()` waits, so no step starts in between.
+   */
+  reload(link) {
+    if (this.reloads.has(link.profile)) return this.reloads.get(link.profile).promise;
+    const entry = { link };
+    entry.promise = new Promise(resolve => {
+      const timer = setTimeout(() => entry.done(), 20000); timer.unref?.();
+      entry.done = () => { clearTimeout(timer); if (this.reloads.get(link.profile) === entry) this.reloads.delete(link.profile); resolve(); };
+    });
+    this.reloads.set(link.profile, entry);
+    void this.send(link, 'reload', {}).catch(() => {});
+    return entry.promise;
+  }
+  /** Every add-on that is reloading is back. */
+  settled() { return Promise.all([...this.reloads.values()].map(entry => entry.promise)); }
+  /** Reload every connected profile's add-on. */
+  reloadAll() { return Promise.all([...this.links.values()].map(link => this.reload(link))); }
   /** Ping or reload each profile's add-on. */
   callAll(method, params = {}, ms = this.commandMs) { return Promise.allSettled([...this.links.values()].map(link => this.send(link, method, params, ms))); }
   send(link, method, params, ms = this.commandMs) {
@@ -154,11 +175,13 @@ export class ExtensionRelay {
       link.ws.send(JSON.stringify({ id, method, params }));
     });
   }
-  addTab({ tabId, targetId, url = 'about:blank', title = '', openerTabId }, waiting = false, link = null) {
+  addTab({ tabId, targetId, url = 'about:blank', title = '', openerTabId, held }, waiting = false, link = null) {
     if (!Number.isInteger(tabId) || typeof targetId !== 'string') return null;
     const existing = this.tabs.get(tabId); if (existing) return existing;
-    const tab = { tabId, targetId, url, title, link, profile: link?.profile, sessionId: `helm-tab-${tabId}-${++this.serial}`, openerId: openerTabId != null ? this.tabs.get(openerTabId)?.targetId : undefined };
+    const tab = { tabId, targetId, url, title, link, profile: link?.profile, held: held === true, sessionId: `helm-tab-${tabId}-${++this.serial}`, openerId: openerTabId != null ? this.tabs.get(openerTabId)?.targetId : undefined };
     this.tabs.set(tabId, tab);
+    // The owner held this tab before Helm restarted: it stays held.
+    if (tab.held) this.onHold?.(tab.targetId, true);
     for (const client of this.clients) if (client.autoAttach) this.announce(client, tab, waiting);
     for (const client of this.clients) if (client.discover) this.emit(client, 'Target.targetCreated', { targetInfo: this.targetInfo(tab) });
     return tab;
@@ -176,6 +199,8 @@ export class ExtensionRelay {
     if (message.event === 'added') { this.addTab(message, false, link); return; }
     const tab = this.tabs.get(message.tabId); if (!tab || tab.link !== link) return;
     if (message.event === 'removed' || message.event === 'detached') { this.dropTab(message.tabId); return; }
+    // The owner clicked the add-on button on this tab.
+    if (message.event === 'held') { tab.held = message.held === true; this.onHold?.(tab.targetId, tab.held); return; }
     if (message.event === 'updated') {
       if (typeof message.url === 'string') tab.url = message.url; if (typeof message.title === 'string') tab.title = message.title;
       for (const client of this.clients) if (client.discover || client.autoAttach) this.emit(client, 'Target.targetInfoChanged', { targetInfo: this.targetInfo(tab) });
@@ -206,6 +231,18 @@ export class ExtensionRelay {
       const timestamp = performance.now() / 1000;
       for (const name of ['DOMContentLoaded', 'load']) for (const client of viewers) this.emit(client, 'Page.lifecycleEvent', { frameId: params.frame.id, loaderId: params.frame.loaderId || '', name, timestamp }, sessionId);
     }
+  }
+
+  /** Bring a Helm tab to the front, for the owner. Agents never do this on their own. */
+  showTab(targetId) {
+    const tab = [...this.tabs.values()].find(t => t.targetId === targetId);
+    return tab ? this.call('tabs.show', { tabId: tab.tabId }) : Promise.resolve({ shown: false });
+  }
+  /** Show on the add-on button that the owner holds the tab (YOU), or that it is back with the agent (ON). */
+  holdTab(targetId, held) {
+    const tab = [...this.tabs.values()].find(t => t.targetId === targetId); if (!tab) return Promise.resolve({ held: false });
+    tab.held = !!held;
+    return this.call('tabs.hold', { tabId: tab.tabId, held: !!held });
   }
 
   // ---------- The driver ----------
@@ -322,7 +359,7 @@ export class ExtensionRelay {
         // Helm names the profile (helmProfile); else the first connected one.
         const link = this.links.get(params.helmProfile) || (params.helmProfile ? null : this.links.values().next().value);
         if (!link) throw new Error('That profile of your browser is not connected to Helm.');
-        const info = await this.send(link, 'tabs.create', {});
+        const info = await this.send(link, 'tabs.create', params.helmGroup ? { group: params.helmGroup } : {});
         const url = String(params.url || 'about:blank');
         // The tab waits on a blank page until the driver has set it up.
         const tab = this.addTab(info, true, link);

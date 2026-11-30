@@ -1,6 +1,7 @@
 // Helm in the owner's own browser. Helm's agents open tabs here, in the
-// background, in a folded "Helm" tab group, and drive them through Chromium's
-// debugger channel. The owner's own tabs stay theirs: this add-on attaches
+// background, in a folded tab group for each chat (named after the chat), and
+// drive them through Chromium's debugger channel. The owner clicks the add-on
+// button on an agent tab to hold it: the agent waits until they click again. The owner's own tabs stay theirs: this add-on attaches
 // only to tabs Helm opened, and to popups those tabs open.
 //
 // Helm writes helm-link.json into this folder: the port of its local link
@@ -8,10 +9,11 @@
 // add-on obeys anything.
 
 const GROUP = 'Helm';
+const COLORS = ['blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange'];
 const STORE = 'helmTabs';
 const PROFILE = 'helmProfile';
 const enc = new TextEncoder();
-/** Tabs Helm drives: tabId -> { targetId }. Kept in session storage, so a worker restart keeps them. */
+/** Tabs Helm drives: tabId -> { targetId, group, held }. Kept in session storage, so a worker restart keeps them. */
 const tabs = new Map();
 let socket = null, ready = false, key = null, retryAt = 0, quickUntil = 0, timer = null, profile = null;
 
@@ -56,38 +58,64 @@ async function attach(tabId) {
   }
   // A background tab would otherwise slow its timers and stop drawing.
   await chrome.debugger.sendCommand({ tabId }, 'Emulation.setFocusEmulationEnabled', { enabled: true }).catch(() => {});
-  chrome.action.setBadgeText({ tabId, text: 'ON' }).catch(() => {});
-  chrome.action.setBadgeBackgroundColor({ tabId, color: '#6d5efc' }).catch(() => {});
-  chrome.action.setTitle({ tabId, title: 'A Helm agent uses this tab' }).catch(() => {});
+  badge(tabId);
 }
 
-/** Agent tabs sit together in one folded group per window, out of the owner's way. */
-async function group(tab) {
+/** ON: an agent uses this tab. YOU: the owner holds it, and the agent waits. */
+function badge(tabId) {
+  const held = !!tabs.get(tabId)?.held;
+  chrome.action.setBadgeText({ tabId, text: held ? 'YOU' : 'ON' }).catch(() => {});
+  chrome.action.setBadgeBackgroundColor({ tabId, color: held ? '#c2410c' : '#6d5efc' }).catch(() => {});
+  chrome.action.setTitle({ tabId, title: held ? 'You hold this tab. The Helm agent waits. Click to give it back.' : 'A Helm agent uses this tab. Click to hold it: the agent waits until you click again.' }).catch(() => {});
+}
+
+/** The group of one chat: its name and colour. Old Helm sends none: one shared "Helm" group. */
+const groupOf = value => ({ title: String(value?.title || GROUP).slice(0, 40), color: COLORS.includes(value?.color) ? value.color : 'purple' });
+
+/** A chat's tabs sit together in one folded group per window, out of the owner's way. */
+async function group(tab, which) {
   try {
-    const [existing] = await chrome.tabGroups.query({ windowId: tab.windowId, title: GROUP });
+    const { title, color } = groupOf(which);
+    const [existing] = (await chrome.tabGroups.query({ windowId: tab.windowId, title })).filter(g => g.color === color);
     const groupId = await chrome.tabs.group({ tabIds: [tab.id], ...(existing ? { groupId: existing.id } : { createProperties: { windowId: tab.windowId } }) });
     const [active] = await chrome.tabs.query({ windowId: tab.windowId, active: true });
-    await chrome.tabGroups.update(groupId, { title: GROUP, color: 'purple', collapsed: active?.groupId !== groupId });
+    await chrome.tabGroups.update(groupId, { title, color, collapsed: active?.groupId !== groupId });
   } catch { /* the browser has no tab groups */ }
 }
 
-async function adopt(tab, fields = {}) {
+async function adopt(tab, fields = {}, which = null) {
   await attach(tab.id);
   const targetId = await targetOf(tab.id);
-  tabs.set(tab.id, { targetId }); save();
-  void group(tab);
+  tabs.set(tab.id, { targetId, group: groupOf(which) }); save();
+  void group(tab, which);
   return { tabId: tab.id, targetId, url: tab.pendingUrl || tab.url || 'about:blank', title: tab.title || '', ...fields };
 }
 
+/** Hold a tab for the owner, or give it back. Helm hears it, and the agent waits while it is held. */
+function setHeld(tabId, held) {
+  const value = tabs.get(tabId); if (!value) return false;
+  value.held = !!held; save(); badge(tabId);
+  return true;
+}
+
 const commands = {
-  async 'tabs.create'() {
+  async 'tabs.create'({ group: which } = {}) {
     const win = await chrome.windows.getLastFocused({ windowTypes: ['normal'] }).catch(() => null);
     let tab;
     if (win?.id != null) tab = await chrome.tabs.create({ windowId: win.id, url: 'about:blank', active: false });
     // A profile Helm loaded with no window: one window, not focused.
     else tab = (await chrome.windows.create({ url: 'about:blank', focused: false, state: 'normal' })).tabs[0];
-    return adopt(tab);
+    return adopt(tab, {}, which);
   },
+  /** The owner asked to see this tab, or must act in it: bring it and its window to the front. */
+  async 'tabs.show'({ tabId }) {
+    if (!tabs.has(tabId)) return { shown: false };
+    const tab = await chrome.tabs.update(tabId, { active: true });
+    if (tab.groupId >= 0) await chrome.tabGroups.update(tab.groupId, { collapsed: false }).catch(() => {});
+    await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+    return { shown: true };
+  },
+  async 'tabs.hold'({ tabId, held }) { return { held: setHeld(tabId, held) && !!held }; },
   async 'tabs.close'({ tabId }) {
     if (!tabs.has(tabId)) return { closed: false };
     tabs.delete(tabId); save();
@@ -107,7 +135,7 @@ async function hello(challenge) {
   const known = [];
   for (const [tabId, value] of tabs) {
     const tab = await chrome.tabs.get(tabId).catch(() => null);
-    if (tab) known.push({ tabId, targetId: value.targetId, url: tab.url || 'about:blank', title: tab.title || '' });
+    if (tab) known.push({ tabId, targetId: value.targetId, url: tab.url || 'about:blank', title: tab.title || '', held: !!value.held });
   }
   send({ type: 'hello', proof: await sign(`helm-extension:${challenge}`), nonce: answer, version: chrome.runtime.getManifest().version, userAgent: navigator.userAgent, profile: await profileMark().catch(() => null), tabs: known });
   return answer;
@@ -166,12 +194,19 @@ chrome.tabs.onRemoved.addListener(tabId => {
 chrome.tabs.onUpdated.addListener((tabId, change, tab) => {
   if (tabs.has(tabId) && (change.url || change.title)) say('updated', { tabId, url: tab.url, title: tab.title || '' });
   // The badge clears on each page load.
-  if (tabs.has(tabId) && change.status === 'loading') chrome.action.setBadgeText({ tabId, text: 'ON' }).catch(() => {});
+  if (tabs.has(tabId) && change.status === 'loading') badge(tabId);
 });
-// A popup an agent tab opens belongs to the same agent.
+// A popup an agent tab opens belongs to the same agent, in the same group.
 chrome.tabs.onCreated.addListener(tab => {
   if (!ready || tab.openerTabId == null || !tabs.has(tab.openerTabId)) return;
-  void adopt(tab, { openerTabId: tab.openerTabId }).then(info => say('added', info)).catch(() => {});
+  void adopt(tab, { openerTabId: tab.openerTabId }, tabs.get(tab.openerTabId).group).then(info => say('added', info)).catch(() => {});
+});
+// The add-on button on an agent tab: the owner holds the tab, or gives it back.
+chrome.action.onClicked.addListener(tab => {
+  if (tab?.id == null || !tabs.has(tab.id)) return;
+  const held = !tabs.get(tab.id).held;
+  setHeld(tab.id, held);
+  say('held', { tabId: tab.id, held });
 });
 
 chrome.alarms.create('helm-connect', { periodInMinutes: 0.5 });
@@ -181,7 +216,7 @@ chrome.runtime.onInstalled.addListener(() => void connect());
 
 (async () => {
   const stored = (await chrome.storage.session.get(STORE).catch(() => ({})))[STORE] || [];
-  for (const { tabId, targetId } of stored) if (await chrome.tabs.get(tabId).catch(() => null)) tabs.set(tabId, { targetId });
+  for (const { tabId, targetId, group: which, held } of stored) if (await chrome.tabs.get(tabId).catch(() => null)) tabs.set(tabId, { targetId, group: groupOf(which), held: !!held });
   quickUntil = Date.now() + 60000;
   await connect(); soon();
 })();

@@ -211,7 +211,8 @@ test('a restart closes only the owner\'s browser and opens it again with its las
   const running = spawn(program, ['-c', 'while :; do sleep 0.2; done'], { stdio: 'ignore' }), gone = new Promise(resolve => running.once('exit', resolve));
   const helms = spawn(program, ['-c', 'while :; do sleep 0.2; done', '--user-data-dir=/tmp/helm-window'], { stdio: 'ignore' });
   t.after(() => { running.kill(); helms.kill(); });
-  await new Promise(resolve => running.once('spawn', resolve));
+  // Both programs must have started: one still starting has no command line to tell it apart.
+  await Promise.all([running, helms].map(child => new Promise(resolve => child.once('spawn', resolve))));
   assert.deepEqual(ext.ownBrowserPids(program), [running.pid], 'Helm\'s own window is never the owner\'s browser');
   const said = join(dir, 'said'), launcher = join(dir, 'launcher');
   writeFileSync(launcher, `#!/bin/sh\necho "$@" > ${said}\n`); chmodSync(launcher, 0o755);

@@ -523,6 +523,11 @@ code, pre, kbd { font-family: var(--mono); }
 }
 .pad .rows > .row { min-height: 48px; padding-block: 8px; }
 .row:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+/* A chat's browser tabs: the title and address, then Show, Hold and Close. */
+.browser-tabs .row { cursor: default; }
+.browser-tab-actions { display: flex; flex: none; gap: 4px; align-items: center; }
+.browser-tab-actions button.ghost { min-height: 32px; padding: 4px 10px; }
+@media (max-width: 520px) { .browser-tabs .row { flex-wrap: wrap; } .browser-tab-actions { width: 100%; justify-content: flex-end; } }
 /* A list row that is the content of its screen: a thread, a machine, an
    agent to start. Taller, and its title in the reading size. */
 .row.tall { min-height: 56px; padding: 8px 10px; }
