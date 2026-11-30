@@ -133,7 +133,7 @@ export async function loadScenario(repo, { main }) {
       if (method === 'session.delivery-setting') {
         if (caller === 'cli') settingReads.push(method);
         if (main || !settingReadable) throw Object.assign(new Error('Unknown method: session.delivery-setting'), { code: 'unknown_method' });
-        return { on: false };
+        return { on: receiver.enabled };
       }
       if (method === 'session.list') {
         const sessionsFound = Object.values(ids).filter(id => id.startsWith(params.find ?? '')).map(id => sessions.get(id));
@@ -396,6 +396,28 @@ export async function loadScenario(repo, { main }) {
                 helperOnline = false;
                 break;
               case 'unreadable setting': settingReadable = false; break;
+              case 'app send without setting': {
+                await drain();
+                const { id } = await sessions.start({ cwd: work, profileId: profiles.codex,
+                  title: 'Unreadable delivery setting', reservedSessionId: '5'.repeat(12) });
+                receiver.setEnabled?.(true);
+                try {
+                  await assert.rejects(client.rpc('machine', 'session.delivery-setting'), { code: 'unknown_method' });
+                  const start = writes.length;
+                  dropReply = true;
+                  await send(client, { ...params, id }, messageId);
+                  await drain();
+                  assert.deepEqual(writes.slice(start), [[id, text]]);
+                  if (!main) {
+                    const { delivery } = receiver.status(messageId, step.phone ? 'phone' : 'app', id);
+                    assert.equal(delivery?.state, 'done');
+                    assert.equal(delivery.messageId, messageId);
+                    assert.equal(delivery.accepted, true);
+                  }
+                  assert.ok(!client.pendingActions().some(action => action.actionId === messageId));
+                } finally { receiver.setEnabled?.(false); }
+                break;
+              }
               case 'finish': await drain(); break;
               default: assert.fail(`Unknown action: ${action}`);
             }

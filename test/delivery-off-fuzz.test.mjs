@@ -36,7 +36,7 @@ function schedule(seed) {
     [make('disconnect', { phone: true })],
     [make('lose reply', { phone: !!pick(2), helper: !!pick(2), engine: helper })],
     [make('helper disconnect')],
-    [make('unreadable setting'), make('helper message', { engine: helper }), make('CLI say')],
+    [make('unreadable setting'), make('app send without setting'), make('helper message', { engine: helper }), make('CLI say')],
   ];
   for (let i = groups.length - 1; i > 0; i--) {
     const other = pick(i + 1);
