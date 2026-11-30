@@ -288,7 +288,7 @@ export class BrowserManager {
     this.relayAt = Date.now();
     return this.relayStart = this.relay.start().then(relay => {
       // A changed add-on came with this Helm: the browser loads it again.
-      if (changed) void relay.waitForExtension(60000).then(on => on && relay.callAll('reload', {}));
+      if (changed) void relay.waitForExtension(60000).then(on => on && relay.reloadAll());
       return relay;
     }, error => { this.relayStart = null; throw error; });
   }
@@ -389,6 +389,9 @@ export class BrowserManager {
       if (Date.now() - (this.ownStartedAt || 0) < OWN_START_MS) wait = Math.max(wait, this.ownStartedAt + OWN_START_MS - Date.now());
     }
     if (!(await relay.waitForExtension(wait))) throw new Error(OWN_BROWSER_OFF);
+    // A new Helm reloads an add-on whose files changed: connect once it is back.
+    await relay.settled();
+    if (!(await relay.waitForExtension(Math.max(wait, 5000)))) throw new Error(OWN_BROWSER_OFF);
     const { chromium } = await import('patchright-core');
     const browser = await chromium.connectOverCDP(relay.cdpUrl, { timeout: 15000 });
     const context = browser.contexts()[0];
