@@ -25,7 +25,13 @@ export class MachineInputDelivery {
   status(messageId, caller, id) {
     const numbered = this.numbered.status(messageId, caller, id);
     if (numbered.state !== 'missing') return numbered;
-    const legacy = this.legacy.status(messageId, caller, this.enabled ? id : undefined);
+    let legacy = this.legacy.status(messageId, caller, this.enabled ? id : undefined);
+    // Main looks up ordinary queue receipts by device. A confirmed refusal
+    // before the write also lets another device retry the same saved edit.
+    if (!this.enabled && id && legacy.state === 'missing') {
+      const refused = this.legacy.status(messageId, caller, id);
+      if (refused.error?.noWrite === true) legacy = refused;
+    }
     if (legacy.state === 'missing' && this.enabled) return numbered;
     return { ...legacy, legacyDelivery: true, ...(legacy.result ? { result: this.#legacyResult(legacy.result, id ?? legacy.id) } : {}) };
   }
