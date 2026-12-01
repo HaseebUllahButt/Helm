@@ -14,8 +14,12 @@ export function isUsageLimit(event) {
     .test([event.error, event.message, event.errorCode, event.errorKind].filter(Boolean).join(' '));
 }
 export function isAccountAuthError(event) {
-  const auth = /\b(?:api[_ ]key[_ ]expired|api key has expired|authentication[_ ]error|authentication required|unauthenticated|missing api key|no api key found)\b|^401\b/i;
-  return [event.errorCode ?? event.code, event.error ?? event.message].some(value => auth.test(value ?? ''));
+  const code = /^(?:401|auth|auth[_-]required|account[_-]auth[_-]required|invalid[_-]grant)$/i;
+  const auth = /\b(?:authentication[ _-](?:error|required|failed)|unauthenticated|unauthorized|(?:missing|invalid|incorrect|expired) api key|no api key found|api key (?:has expired|is (?:missing|invalid|expired))|api[_-]key[_-](?:expired|invalid|missing)|invalid[_-]api[_-]key)\b|^401\b|\b(?:HTTP(?: status)? |status(?: code)?[: ]+)401\b/i;
+  const signIn = /\b(?:signed out|logged out|not (?:signed|logged) in|(?:sign[ -]?in|log[ -]?in) (?:is )?(?:required|failed)|(?:please|must|need to) (?:sign|log) in|sign in to .+ before starting a chat)\b/i;
+  const codes = [event.errorCode, event.code, event.errorKind];
+  return codes.some(value => code.test(value ?? ''))
+    || [...codes, event.error, event.message].some(value => auth.test(value ?? '') || signIn.test(value ?? ''));
 }
 export function mergeUsageLimits(previous, event) {
   const normalize = value => Array.isArray(value) ? value : limitWindows(value || {});

@@ -8,7 +8,8 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 const { Sessions } = await import('../packages/connect/src/sessions.js');
 const { Driver } = await import('../packages/connect/src/drivers/index.js');
-const { usageResetAt, recoveryDue, mergeUsageLimits, isUsageLimit } = await import('../packages/connect/src/usage-recovery.js');
+const { VIBE_SIGN_IN } = await import('../packages/connect/src/drivers/vibe.js');
+const { usageResetAt, recoveryDue, mergeUsageLimits, isUsageLimit, isAccountAuthError } = await import('../packages/connect/src/usage-recovery.js');
 const { EventLog } = await import('../packages/connect/src/events.js');
 mkdirSync(process.env.HELM_DIR, { recursive: true });
 writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({ version: 1, profiles: [{ id: 'fake', engine: 'claude', cmd: 'claude', env: { CLAUDE_CONFIG_DIR: process.env.HELM_DIR } }] }));
@@ -50,6 +51,21 @@ test('reset inference accepts absolute timestamps, chooses exhausted windows and
   assert.equal(usageResetAt({}, windows, at), at + 120000);
   assert.equal(usageResetAt({}, { codex: { primary: { usedPercent: 100, windowDurationMins: 300 }, secondary: { usedPercent: 100, windowDurationMins: 10080, resetsAt: at + 120000 } } }, at), null);
   assert.equal(recoveryDue({ driver: 'claude', autoResumeLimited: true, recovery: { kind: 'limited', at, resetAt: at - 1 } }, at), false);
+});
+
+test('account sign-in failures match both provider codes and driver messages', () => {
+  for (const error of [
+    { errorCode: 'authentication_error' }, { errorKind: 'auth_required' }, { errorCode: 401 },
+    { error: 'Not logged in · Please run /login' }, { error: 'Refresh failed: HTTP 401' },
+    { error: 'No API key found for provider' }, { error: 'Incorrect API key provided' },
+    { error: 'Antigravity sign-in failed' }, { error: 'Sign in to Antigravity before starting a chat.' },
+    { error: 'Please log in to your account' }, { message: 'Sign-in is required' },
+    { error: 'Gemini is signed out in the browser profile "work".' }, new Error(VIBE_SIGN_IN),
+  ]) assert.equal(isAccountAuthError(error), true, JSON.stringify(error));
+  for (const error of [
+    { error: 'Too many requests' }, { error: 'Could not load the sign-in page' },
+    { error: 'Sign in button not found' }, { error: 'The model does not exist' },
+  ]) assert.equal(isAccountAuthError(error), false, error.error);
 });
 
 test('auto-continuation is opt-in, persists provider reset and resumes once when due', async t => {
@@ -108,6 +124,31 @@ for (const enabled of [false, true]) test(`an expired account key holds waiting 
   await restarted.sessions.recover(s.id);
   await until(() => restarted.drivers[0]?.sent.length === 1);
   assert.deepEqual(restarted.drivers[0].sent, ['Next request']);
+});
+
+for (const enabled of [false, true]) test(`signed-out replies and start refusals hold the next message with delivery ${enabled ? 'on' : 'off'}`, async t => {
+  const f = backend(); t.after(() => f.sessions.stop());
+  f.sessions.machineInputDelivery = { enabled };
+  const web = await f.sessions.start({ cwd: process.env.HELM_DIR, profileId: 'fake' });
+  const driver = f.drivers.at(-1);
+  await f.sessions.input(web.id, 'First question');
+  await f.sessions.input(web.id, 'Second question', { delivery: 'queue' });
+  driver.push('turn.done', { turnId: driver.turn, status: 'error', error: 'Gemini is signed out in the browser profile "work".' });
+  driver.push('status', { status: 'idle' });
+  assert.equal(web.recovery.errorCode, 'account_auth_required');
+  assert.deepEqual(driver.sent, ['First question']);
+
+  const vibe = await f.sessions.start({ cwd: process.env.HELM_DIR, profileId: 'fake' });
+  const next = f.drivers.at(-1);
+  await f.sessions.input(vibe.id, 'First task');
+  await f.sessions.input(vibe.id, 'Refused task', { delivery: 'queue' });
+  await f.sessions.input(vibe.id, 'Waiting task', { delivery: 'queue' });
+  next.refuse = Object.assign(new Error(VIBE_SIGN_IN), { deliveryNotSent: true });
+  next.push('turn.done', { turnId: next.turn, status: 'ok' });
+  next.push('status', { status: 'idle' });
+  await until(() => vibe.queuePaused);
+  assert.equal(vibe.recovery.errorCode, 'account_auth_required');
+  assert.deepEqual(next.sent, ['First task']);
 });
 
 test('manual resume sends the refused request before waiting messages, once', async t => {
