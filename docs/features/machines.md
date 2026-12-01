@@ -96,13 +96,20 @@ owner's home or network to bypass this check.
   fullscreen and keyboard lock. Brave hides keyboard lock behind its Shields
   (`navigator.keyboard.lock` is missing); its `brave_webcompat_keyboard`
   setting brings it back (tested 2026-11-23, Brave 1.99). A browser that
-  still asks for a click gets it from the first click or key; that click is
-  not sent on. On niri, Super+Ctrl+Esc (the owner's binding) turns the lock
-  off without telling the page; going to another window and back locks
-  again. Where the page sees Super+Ctrl+Esc, or after leaving fullscreen,
-  control stays on, Super keys stay here, and a bar offers "Send all keys".
-  A hidden test browser has no keyboard lock: prove it in a visible browser
-  on a test display (Xvfb).
+  asks for a click can take the lock at the first click or key press. The
+  window asks again on focus and if fullscreen ends on its own. Select
+  **Send all keys** to retry if the browser blocks the request. Select the
+  toolbar's fullscreen button to leave fullscreen and use Super keys here.
+  Select **Close screen** to close the window.
+- **Give keys back:** Super+Ctrl+Esc releases the lock where the browser
+  gets the shortcut. On niri, that shortcut belongs to the desktop. Press
+  it again or go to another window and back to send Super keys again.
+- **Protect Super+Q on niri:** replace the `Mod+Q` close binding with
+  `Mod+Q { spawn "helm" "screen" "close-window"; }`. Keep the binding
+  eligible for inhibition so the screen receives Super+Q while it holds
+  the keyboard. The guard uses the focused window's process to identify
+  the screen profile. It leaves the window open if it cannot read that
+  process.
 - **Desktop shortcuts on Wayland:** niri never runs its own binds for keys
   from a Wayland virtual keyboard (tested 2026-11-19: `wtype` Super+Esc did
   not open the overview). So the engine presses keys through a kernel
@@ -138,7 +145,8 @@ owner's home or network to bypass this check.
   shows "Turn on shortcuts for …" with stacked buttons. Never press it in a
   copy: it changes the real machine. The live picture needs two real
   machines.
-- **Tests:** `test/screen.test.mjs`.
+- **Tests:** `test/screen.test.mjs`. Drive keyboard lock and focus changes
+  in a visible browser on a private Wayland compositor.
 
 ## Check installation and connections
 - Open Settings and select **Check connection**. Each answering machine reports

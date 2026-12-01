@@ -194,6 +194,20 @@ const screenProfile = () => join(HELM_DIR, 'screen-window');
 export const SCREEN_SITE = 'http://127.0.0.1:*,*';
 const SCREEN_SETTINGS = ['automatic_fullscreen', 'keyboard_lock', 'brave_webcompat_keyboard'];
 
+export function closeNiriWindow() {
+  const window = JSON.parse(execFileSync('niri', ['msg', '--json', 'focused-window'], { encoding: 'utf8' }));
+  if (!Number.isSafeInteger(window?.id) || window.id <= 0 || !Number.isSafeInteger(window.pid) || window.pid <= 0) return;
+  let args;
+  try { args = readFileSync(`/proc/${window.pid}/cmdline`, 'utf8').split('\0'); }
+  catch { return; }
+  const [title] = args;
+  const flag = `--user-data-dir=${screenProfile()}`;
+  // Brave can replace argv with a single process title that lists its flags.
+  if (!title || args.includes(flag) || ` ${title} `.includes(` ${flag} `)) return;
+  // Focus can change while we read the process. Close only the window we checked.
+  execFileSync('niri', ['msg', 'action', 'close-window', '--id', String(window.id)], { stdio: 'ignore' });
+}
+
 /** Write the screen profile's settings while no browser holds it. True when written. */
 export function seedScreenProfile(dir = screenProfile()) {
   if (profileInUse(dir)) return false;
