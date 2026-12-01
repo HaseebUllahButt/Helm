@@ -88,7 +88,9 @@ case "$*" in
   *) exit 1;;
 esac
 `, { mode: 0o700 });
-  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, TEST_FOCUS: focus, TEST_CLOSED: closed };
+  const sent = join(dir, 'sent');
+  writeFileSync(join(dir, 'wtype'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "$TEST_SENT"\n`, { mode: 0o700 });
+  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, TEST_FOCUS: focus, TEST_CLOSED: closed, TEST_SENT: sent };
   const cli = fileURLToPath(new URL('../packages/connect/bin/helm.js', import.meta.url));
   const close = (window) => {
     writeFileSync(focus, JSON.stringify(window));
@@ -107,6 +109,7 @@ esac
   close({ id: 302, pid: null });
   close({ id: 303, pid: await start(`brave --user-data-dir=${profile} --app=http://127.0.0.1/`, true) });
   assert.ok(!existsSync(closed));
+  assert.deepEqual(readFileSync(sent, 'utf8').trim().split('\n'), ['-M logo -k q -m logo', '-M logo -k q -m logo']);
   close({ id: 304, pid: await start(`--user-data-dir=${profile}-other`) });
   assert.deepEqual(readFileSync(closed, 'utf8').trim().split('\n'),
     ['msg', 'action', 'close-window', '--id', '304']);
