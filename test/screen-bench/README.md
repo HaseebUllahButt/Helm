@@ -19,11 +19,14 @@ Options:
 - `--engine <binary>`: a built engine instead of `--src`. For `--host Laptop` it must run there.
 - `--viewer <dir>`: viewer folder (`index.html`, `viewer.js`, optional `helm.js` and more files). Default: `native/screen/viewer`.
 - `--size WxH` (default 1920x1080), `--seconds N` (default 60), `--fps N` (engine `--fps`, default 60).
+- `--scene scroll|switch|invert`: scroll text, switch full-screen windows, or invert the scrolling picture on each click or key. The default is scroll.
+- `--pointer`: with `--scene switch`, measure pointer-to-picture delay during single switches, rapid switches and the pause after them.
 - `--period ms`: length of one moving phase and one still phase (default 8000).
 - `--host local|<machine>`, `--route direct|hub`. `hub` carries the picture over the hubs only, in the bench process.
-- `--renderer pixman|gles2`: the headless sway renderer. Default pixman: gles2 gives XBGR screen copies, which the current engine refuses.
+- `--renderer pixman|gles2`: the headless sway renderer. The default is pixman. Use gles2 to test XBGR copies from the GPU renderer.
 - `--input-timeout ms`, `--bucket s` (time series step), `--warmup s`.
 - `--json`: print the full result as one JSON line. `--out <file>`: write it there. `--save <name>`: also write `baseline/<name>.json`.
+- `--check-reset`: request two new key frames on one private video socket before the timed run. Requires `videoReset: 1`.
 - `--passive`: do not read barcodes (checks that the probe does not slow the viewer).
 - `--dump`: keep the first source and viewer pictures as PGM files in the run folder.
 - Arguments after `--` go to the engine, after Helm's own engine arguments.
@@ -54,8 +57,23 @@ node test/screen-bench/bench.mjs --src ~/Pictures/Helm-x/native/screen --viewer 
 The test picture has phases. Moving: the left "terminal" scrolls, a disc
 moves, and the barcode shows the source time. Still: nothing changes.
 
+Use `--scene switch --fps 30 --host Laptop` to test window switches at Helm's frame rate.
+Two full-screen windows show different text and colors. They alternate every two seconds, then eight times per second for two seconds.
+The last window stays on screen for four seconds.
+
+Use `--scene invert --painted-pointer --fps 30 --host Laptop` to test pointer delay while switching windows during a scroll.
+Clicks and keys reverse the colors of the whole picture. Two pointer moves follow each click or key.
+The test sends a key only when the engine confirms a private virtual keyboard.
+
 ## What it reports
 
+- `switches`: counts windows the viewer draws before the next switch and reports their rate. Frame rate includes sharpness updates.
+  First-picture delay includes late frames. Sharpness requires a peak signal-to-noise ratio of 40 dB in each of three text patches.
+  Each phase reports how many windows meet that threshold before the next switch.
+- `pointerSamples`: with `--scene invert` or `--scene switch --pointer`, split pointer delay at source receipt, source commit and viewer decode. Cross-machine times use the measured clock offset.
+  Add `--painted-pointer` to measure when Chromium first shows the new position in the whole page.
+  Each sample reports `composedMs` in milliseconds, or `null` if the screen recording missed it.
+  Use the option on both builds because recording the page adds work.
 - `frameDelayMs`: source draw time to decoded and to drawn in the viewer.
   Remote hosts use a clock offset from the fastest of 15 round trips over the
   control forward (error about half that round trip).
@@ -83,7 +101,6 @@ moves, and the barcode shows the source time. Still: nothing changes.
   the browser compositor (up to one display frame) and may use hardware decode.
 - "Drawn" is the end of the canvas draw call or the video's expected
   display time. A headless browser cannot measure physical display time.
-- The source is drawn by sway's pixman renderer, not by the GPU as on niri.
 - A viewer that does not use WebCodecs `VideoDecoder` (for example WebRTC
   into a video element) needs a new probe.
 - Remote frame delay depends on the clock offset; input delay does not.

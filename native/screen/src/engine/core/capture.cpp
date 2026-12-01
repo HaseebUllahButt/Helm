@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <x264.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cassert>
 #include <chrono>
@@ -16,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <limits>
 #include <mutex>
 #include <stdexcept>
@@ -122,6 +124,7 @@ struct Resources {
   Workers workers;
   bool frame_allocated = false;
   int max_kbps = 0, buffer_kbit = 0;
+  int max_references = 1, active_references = 1;
   float crf = motion_crf;
   Resources(int w, int h, CaptureSettings s)
       : width(w), height(h), settings(s),
@@ -142,6 +145,15 @@ struct Resources {
     params.i_timebase_num = 1; params.i_timebase_den = 1000000;
     params.i_fps_num = int(settings.fps); params.i_fps_den = 1;
     params.i_threads = threads; params.b_sliced_threads = 1; params.i_keyint_max = X264_KEYINT_MAX_INFINITE; params.i_bframe = 0;
+    // Reuse pixels when a window returns. Keep the references within the
+    // decoder memory already required by this resolution and frame rate.
+    const auto blocks = static_cast<int64_t>(mb_info.size());
+    for (const x264_level_t* level = x264_levels; level->level_idc; ++level) {
+      if (blocks <= level->frame_size && blocks * settings.fps <= level->mbps) {
+        params.i_frame_reference = int(std::clamp<int64_t>(level->dpb / blocks, 1, 6));
+        break;
+      }
+    }
     params.i_scenecut_threshold = 0; params.i_sync_lookahead = 0;
     params.rc.i_rc_method = X264_RC_CRF; params.rc.f_rf_constant = motion_crf;
     params.rc.i_lookahead = 0; params.rc.i_vbv_max_bitrate = int(settings.start_bitrate / 1000); params.rc.i_vbv_buffer_size = vbvBufferKbit(settings.start_bitrate, settings.fps, true);
@@ -150,23 +162,55 @@ struct Resources {
     params.vui.b_fullrange = 0; params.vui.i_colmatrix = 1;
     params.vui.i_colorprim = 1; params.vui.i_transfer = 1;
     params.vui.i_chroma_loc = 1;
+    max_references = active_references = params.i_frame_reference;
+    params.i_dpb_size = max_references;
     codec = x264_encoder_open(&params);
     require(codec, "opening libx264 failed");
     max_kbps = params.rc.i_vbv_max_bitrate;
     buffer_kbit = params.rc.i_vbv_buffer_size;
     crf = motion_crf;
   }
-  void setRate(uint64_t rate, unsigned budgets, bool wide, bool refinement) {
+  // Compare small patches across the screen. Offset their sample positions
+  // to avoid repeatedly sampling the same row of a text line or grid.
+  using WindowSample = std::array<uint32_t, 128>;
+  std::deque<WindowSample> recent_windows;
+  bool rememberWindow() {
+    WindowSample sample;
+    for (unsigned i = 0; i < sample.size(); ++i) {
+      const int x = (97 * i % 131) * std::max(0, width - 16) / 131;
+      const int y = (61 * i % 137) * std::max(0, height - 8) / 137;
+      uint32_t hash = 2166136261u;  // FNV-1a over the visible luma patch.
+      for (int dy = 0; dy < std::min(8, height); ++dy) {
+        const auto* row = frame.img.plane[0] + (y + dy) * frame.img.i_stride[0] + x;
+        for (int dx = 0; dx < std::min(16, width); ++dx) hash = (hash ^ row[dx]) * 16777619u;
+      }
+      sample[i] = hash;
+    }
+    const auto match = std::find_if(recent_windows.begin(), recent_windows.end(), [&](const WindowSample& old) {
+      size_t different = 0;
+      for (size_t i = 0; i < sample.size(); ++i) different += sample[i] != old[i];
+      return different <= sample.size() / 8;
+    });
+    const bool found = match != recent_windows.end();
+    if (found) recent_windows.erase(match);
+    recent_windows.push_front(sample);
+    if (recent_windows.size() > size_t(max_references)) recent_windows.pop_back();
+    return found;
+  }
+  void setFrameOptions(uint64_t rate, unsigned budgets, bool wide, bool refinement, bool recent_switch) {
     const int kbps = int(rate * budgets / 1000);
     const int buffer = vbvBufferKbit(rate, settings.fps, wide);
     const float quality = refinement ? still_crf : motion_crf;
-    if (kbps == max_kbps && buffer == buffer_kbit && quality == crf) return;
+    const int refs = recent_switch ? max_references : 1;
+    if (active_references == refs && kbps == max_kbps && buffer == buffer_kbit && quality == crf) return;
     x264_param_t params;
     x264_encoder_parameters(codec, &params);
+    params.i_frame_reference = refs;
     params.rc.i_vbv_max_bitrate = kbps;
     params.rc.i_vbv_buffer_size = buffer;
     params.rc.f_rf_constant = quality;
     require(x264_encoder_reconfig(codec, &params) == 0, "encoder reconfiguration failed");
+    active_references = refs;
     max_kbps = kbps;
     buffer_kbit = buffer;
     crf = quality;
@@ -296,11 +340,12 @@ struct CaptureEncoder::Impl {
       ready.notify_all();
       bool dirty = true, force_idr = true;
       uint64_t seen_revision = 0;
-      int64_t last_pts = -1;
+      int64_t last_pts = -1, last_change_us = 0;
       std::vector<DamageRect> rects;
       unsigned consecutive_failures = 0;
       const auto frame_interval = std::chrono::nanoseconds(1000000000LL / settings.fps);
-      const auto refinement_delay = std::chrono::milliseconds(150);
+      const auto motion_settle = std::chrono::milliseconds(150);
+      std::chrono::nanoseconds refinement_delay = motion_settle;
       CaptureBucket bucket;
       const auto started = Clock::now();
       bucket.reset(ns(started.time_since_epoch()), ns(frame_interval));
@@ -311,12 +356,15 @@ struct CaptureEncoder::Impl {
       double best_refinement_crf = std::numeric_limits<double>::infinity();
       unsigned stalled_refinements = 0;
       auto retry_after = Clock::time_point::min();
+      unsigned remaining_references = 0;
+      bool refining_window = false;
+      bool previous_large_change = false;
       bool last_was_refinement = true, refining = false;
       while (true) {
         if (source->drainDamage()) dirty = true;
         uint32_t gen, seq;
         uint64_t rev, rate;
-        bool admitted, cursor_active, queue_empty, refresh_cursor = false;
+        bool admitted, cursor_active, queue_empty, small_window, refresh_cursor = false;
         {
           std::lock_guard<std::mutex> lock(mutex);
           if (stopping) break;
@@ -328,6 +376,7 @@ struct CaptureEncoder::Impl {
           gen = generation; rev = revision; rate = bitrate;
           cursor_active = gen != 0 && active && bool(publish_cursor);
           queue_empty = sequence == acknowledged;
+          small_window = acknowledged > 0 && window <= 3;
           admitted = gen != 0 && active && !paused &&
                      (!admit_until_us || uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
                          Clock::now().time_since_epoch()).count()) < admit_until_us) &&
@@ -393,13 +442,40 @@ struct CaptureEncoder::Impl {
               }
             }
             const int64_t timestamp = std::chrono::duration_cast<std::chrono::microseconds>(capture_start.time_since_epoch()).count();
-            // x264 divides its bitrate by the configured fps. A slower source or viewer
-            // gets the bytes for the elapsed intervals, up to the size of the motion buffer.
             const int64_t elapsed_us = force_idr ? 0 : timestamp - last_pts;
             const auto intervals = (elapsed_us * settings.fps + 500000) / 1000000;
-            const unsigned budgets = refinement ? 8 : unsigned(std::clamp<int64_t>(intervals, 1, 4));
+            const auto change_intervals = (timestamp - last_change_us) * settings.fps / 1000000;
+            const bool large_change = !refinement && !force_idr &&
+                std::count(r.mb_info.begin(), r.mb_info.end(), uint8_t(0)) >= int64_t((3 * r.mb_info.size() + 3) / 4);
+            // A switch can replace the whole screen while text is still scrolling.
+            const bool window_switch = large_change && (!previous_large_change || change_intervals >= 2);
+            const bool separated = std::chrono::microseconds(timestamp - last_change_us) >= motion_settle;
+            if (force_idr) r.recent_windows.clear();
+            const bool familiar = (window_switch || force_idr) && r.rememberWindow();
+            if (!refinement) {
+              previous_large_change = large_change;
+              last_change_us = timestamp;
+              refining_window = window_switch;
+            }
+
+            // Search older pictures while a previous window can still be in
+            // the reference buffer. Regular motion searches one picture.
+            if (force_idr) remaining_references = 0;
+            else if (window_switch) remaining_references = familiar ? unsigned(r.max_references) : 0;
+            else if (!refinement && remaining_references) --remaining_references;
+            const bool recent_switch = remaining_references != 0;
+
+            // Spend the elapsed source intervals on an isolated switch. A
+            // continuous animation keeps its normal motion budget.
+            const bool burst = window_switch && small_window && queue_empty;
+            const bool preview = burst && !familiar;
+            if (!refinement) refinement_delay = burst && (familiar || separated) ? frame_interval : motion_settle;
+            const auto earned = burst ? change_intervals : intervals;
+            const unsigned motion_budgets = preview ? 2 : unsigned(std::clamp<int64_t>(earned, 1, burst ? 8 : 4));
             const bool key = force_idr || (!refinement && capture_start - last_key >= std::chrono::minutes(1));
-            r.setRate(rate, budgets, refinement || key, refinement);
+            const uint64_t picture_rate = preview ? std::min<uint64_t>(rate, settings.start_bitrate) : rate;
+            const bool wide_buffer = refinement || key || (burst && familiar);
+            r.setFrameOptions(picture_rate, refinement ? 8 : motion_budgets, wide_buffer, refinement, recent_switch);
             r.frame.i_pts = last_pts = std::max(last_pts + 1, timestamp);
             r.frame.i_type = key ? X264_TYPE_IDR : X264_TYPE_AUTO;
             r.frame.prop.mb_info = nullptr; r.frame.prop.mb_info_free = nullptr;
@@ -415,6 +491,7 @@ struct CaptureEncoder::Impl {
             output.generation = gen; output.sequence = seq; output.pts_us = last_pts;
             output.width = uint16_t(width); output.height = uint16_t(height);
             output.keyframe = picture.b_keyframe;
+            output.recent_switch = recent_switch || refining_window;
             output.annex_b.assign(nals[0].p_payload, nals[0].p_payload + size);
             require(!key || (output.keyframe &&
                     hasNal(output.annex_b, 5) && hasNal(output.annex_b, 7) && hasNal(output.annex_b, 8)),
@@ -546,7 +623,7 @@ bool CaptureEncoder::start(std::string& error) {
   if (!success) stop();
   return success;
 }
-void CaptureEncoder::beginSession(uint32_t generation) {
+void CaptureEncoder::beginSession(uint32_t generation, uint64_t bitrate_limit) {
   auto& i = *impl_;
   {
     std::lock_guard<std::mutex> lock(i.mutex);
@@ -554,7 +631,9 @@ void CaptureEncoder::beginSession(uint32_t generation) {
     i.generation = generation;
     i.sequence = 0;
     i.acknowledged = 0;
-    i.window = 1; i.bitrate = i.settings.start_bitrate; i.paused = false; i.admit_until_us = 0;
+    i.window = 1;
+    i.bitrate = std::min(i.settings.start_bitrate, bitrate_limit);
+    i.paused = false; i.admit_until_us = 0;
     i.active = true;
     ++i.revision;
     i.wake();
