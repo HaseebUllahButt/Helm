@@ -88,6 +88,7 @@ const MAX_DOWNLOAD_BYTES = 128 * 1024 * 1024;
 /** How long a browser Helm started gets to load the add-on and connect. */
 const OWN_START_MS = 20000;
 const OWN_BROWSER_OFF = 'Your browser is not connected to Helm. Ask the owner to open it. If it is open, run helm browser mode to see why. To use Helm\'s own window, run helm browser mode window.';
+const profileDisconnected = name => new Error(`Open the browser profile "${name}" and connect it to Helm. Then try again.`);
 const MAX_THREAD_DOWNLOAD_BYTES = 256 * 1024 * 1024;
 const POINTER_WORDS = { click: 'Clicking', hover: 'Pointing at', type: 'Typing into', select: 'Choosing in', upload: 'Uploading into', drag: 'Dragging', scroll: 'Scrolling', point: '' };
 const POINTER_CLEARS = ['navigate', 'back', 'forward', 'reload', 'resize'];
@@ -329,25 +330,27 @@ export class BrowserManager {
     if (found) this.markProfiles.set(mark, found);
     return found;
   }
+  async savedOwnProfile(sessionId) {
+    this.chatProfiles ||= new Map();
+    if (!this.chatProfiles.has(sessionId)) {
+      let saved; try { saved = JSON.parse(await readFile(join(this.directory, sessionId, 'profile.json'), 'utf8')); } catch { /* none chosen */ }
+      if (saved?.dataDir && saved?.directory) this.chatProfiles.set(sessionId, { dataDir: String(saved.dataDir), directory: String(saved.directory), name: String(saved.name || '') });
+    }
+    return this.chatProfiles.get(sessionId);
+  }
   /**
-   * Where a chat's new tabs open in the owner's own browser: the profile the
-   * agent names, else the chat's last one, else the owner's default login
-   * profile, else the profile the owner used last, else the first that
-   * connected. A named profile that is not open is loaded into the running
-   * browser, with no window and no restart. Returns { mark, name }.
+   * Use the named profile, the chat's saved profile, or a default if the
+   * chat has no choice saved. A named profile can open without a restart.
    */
-  async ownProfile(sessionId, wanted) {
+  async ownProfile(sessionId, wanted, { connect = true, remember = true, savedProfile } = {}) {
     const relay = this.relay; if (!relay?.connected) throw new Error(OWN_BROWSER_OFF);
     const profiles = await this.logins.listProfiles().catch(() => []);
     const same = (a, b) => !!a && !!b && a.dataDir === b.dataDir && a.directory === b.directory;
     const markOf = profile => relay.profiles.find(mark => same(this.profileOfMark(mark, profiles), profile));
     const named = profile => ({ name: profile.name && profile.name !== profile.directory ? `${profile.name} (${profile.directory})` : profile.directory });
-    this.chatProfiles ||= new Map();
-    if (!wanted && !this.chatProfiles.has(sessionId)) {
-      let saved = null; try { saved = JSON.parse(await readFile(join(this.directory, sessionId, 'profile.json'), 'utf8')); } catch { /* none chosen */ }
-      if (saved?.dataDir && saved?.directory) this.chatProfiles.set(sessionId, { dataDir: String(saved.dataDir), directory: String(saved.directory), name: String(saved.name || '') });
-    }
-    let profile = wanted ? await this.logins.resolveProfile(wanted) : this.chatProfiles.get(sessionId) || null;
+    const saved = await this.savedOwnProfile(sessionId);
+    let profile = wanted ? await this.logins.resolveProfile(wanted) : savedProfile ?? saved;
+    if (wanted && !profile) throw new Error(`No browser profile matches "${wanted}".`);
     if (!profile) {
       const { profileKey } = await this.savedLoginDefault();
       const choice = profileKey && profiles.find(p => p.key === profileKey);
@@ -361,6 +364,7 @@ export class BrowserManager {
     }
     let mark = markOf(profile);
     if (!mark) {
+      if (!connect) throw profileDisconnected(wanted || named(profile).name);
       // The profile is not open: the running browser loads it. Never a restart.
       const connected = relay.profiles.map(m => this.profileOfMark(m, profiles)).find(Boolean);
       const browser = this.ownBrowser(), label = named(profile).name;
@@ -371,13 +375,13 @@ export class BrowserManager {
       mark = markOf(profile);
       if (!opened || !mark) throw new Error(`The profile ${label} did not connect to Helm. Ask the owner to open that profile in ${browser.name}. Never close or restart the browser yourself.`);
     }
-    if (wanted || !this.chatProfiles.has(sessionId)) {
-      const keep = { dataDir: profile.dataDir, directory: profile.directory, name: profile.name || '' };
+    const keep = { dataDir: profile.dataDir, directory: profile.directory, name: profile.name || '' };
+    if (remember && (wanted || !saved)) {
       this.chatProfiles.set(sessionId, keep);
       const folder = join(this.directory, sessionId); mkdirSync(folder, { recursive: true, mode: 0o700 });
       await this.writePrivate(join(folder, 'profile.json'), keep).catch(() => {});
     }
-    return { mark, ...named(profile) };
+    return { mark, ...named(profile), choice: keep };
   }
   /** The owner's own browser, driven through the add-on as if it were Helm's window. */
   async ownBrowserContext() {
@@ -837,7 +841,7 @@ export class BrowserManager {
       // A tab nobody closed: Chromium may be going down with Helm, in either
       // order. It stays in the saved list until the browser is seen alive
       // without it, so a restart forgets nothing.
-      let row; try { row = this.metadata(tab); } catch { return; }
+      let row; try { row = this.savedTab(tab); } catch { return; }
       (this.orphans ||= new Map()).set(tab.id, { sessionId, row, tab });
       if (!this.stopping) void this.pageClosed(sessionId, tab).catch(() => {});
     });
@@ -867,6 +871,7 @@ export class BrowserManager {
     return tab;
   }
   metadata(tab) { const live = tab.page?.url(); return { id: tab.id, engine: tab.engine, url: tab.problem?.url || tab.pending || (live && live !== 'about:blank' ? live : tab.url || live || 'about:blank'), title: tab.title, viewport: tab.page?.viewportSize() || tab.windowSize || { width: 1280, height: 800 }, window: !!tab.window, dialog: tab.dialog ? { type: tab.dialog.type(), message: tab.dialog.message().slice(0, 2000) } : null, downloads: tab.downloads.map(({ path, ...d }) => d), problem: tab.problem || null, ...(tab.hold ? { held: tab.hold } : {}) }; }
+  savedTab(tab) { return { ...this.metadata(tab), ...(tab.profileMark ? { profileMark: tab.profileMark } : {}) }; }
   discardDownloads(tab) { for (const record of tab.downloads) { record.discarded = true; if (record.path) void rm(record.path, { force: true }).catch(() => {}); } }
   async finishDownload(tab, record) {
     if (record.discarded || this.tabs.get(tab.id) !== tab) { await rm(record.path, { force: true }); return; }
@@ -885,25 +890,48 @@ export class BrowserManager {
       let rows; try { rows = JSON.parse(await readFile(join(this.directory, sessionId, 'tabs.json'), 'utf8')); } catch { return; }
       if (!Array.isArray(rows)) return;
       const restore = [];
+      const connected = this.relay?.profiles ?? [];
+      const saved = await this.savedOwnProfile(sessionId);
+      const defer = (row, profileChoice) => (this.orphans ||= new Map()).set(row.id, {
+        sessionId, row: profileChoice ? { ...row, profileChoice } : row,
+      });
+      let later = false;
       for (const row of rows) {
         if (row.engine !== 'chromium' || !/^[a-f0-9]{16}$/.test(row.id)) continue;
         if (this.tabs.has(row.id)) continue;
         const context = await this.context(sessionId);
+        const own = context.helmOwnBrowser;
+        const savedProfile = row.profileChoice ?? (!row.profileMark ? saved : undefined);
+        const mark = own ? row.profileMark || (await this.ownProfile(sessionId, null, { connect: false, remember: false, savedProfile }).catch(() => null))?.mark : null;
+        if (own ? !connected.includes(mark) : row.profileMark || savedProfile) {
+          defer(row, savedProfile);
+          later = true;
+          continue;
+        }
         // The window stayed open through a restart: its tab is already there, loaded.
-        const left = [...(context.helmUnclaimed || [])].find(page => !page.isClosed() && page.url() === row.url);
+        let left;
+        for (const page of context.helmUnclaimed || []) {
+          if (page.isClosed() || page.url() !== row.url) continue;
+          if (own && await this.tabProfileMark({ page }) !== mark) continue;
+          left = page;
+          break;
+        }
         if (left) context.helmUnclaimed.delete(left);
         const kept = left ? this.register(sessionId, left) : null;
         let address = 'about:blank'; try { address = httpUrl(row.url); } catch { /* keep the tab available to retry */ }
-        restore.push({ row, context, kept, address });
+        restore.push({ row, context, kept, address, mark, savedProfile });
       }
       // The tabs open together, each at its address. One whose site is slow
       // to answer opens empty and loads behind, as before.
-      const own = restore.some(({ context, kept }) => !kept && context.helmOwnBrowser) ? await this.ownProfile(sessionId).catch(() => null) : null;
       const group = this.tabGroup(sessionId); this.groupTitles.set(sessionId, group.title);
-      const pages = await Promise.all(restore.map(({ context, kept, address }) => kept?.page || this.newPage(context, address, { profile: own?.mark, group }).catch(() => context.newPage())));
-      for (const [index, { row, kept, address }] of restore.entries()) {
-        const page = pages[index], tab = kept || this.register(sessionId, page);
+      const pages = await Promise.all(restore.map(({ context, kept, address, mark }) =>
+        kept?.page || this.newPage(context, address, { profile: mark, group }).catch(() => mark ? null : context.newPage())));
+      for (const [index, { row, kept, address, mark, savedProfile }] of restore.entries()) {
+        const page = pages[index];
+        if (!page) { defer(row, savedProfile); later = true; continue; }
+        const tab = kept || this.register(sessionId, page);
         this.tabs.delete(tab.id); tab.id = row.id; tab.title = row.title || tab.title || ''; this.tabs.set(tab.id, tab);
+        if (mark) tab.profileMark = mark;
         // The owner held this tab before Helm restarted: it stays held.
         if (row.held && tab.window) { tab.hold = cleanHold(row.held); void this.showHold(tab).catch(() => {}); }
         if (!tab.window && row.viewport && Number.isInteger(row.viewport.width) && row.viewport.width >= 240 && row.viewport.width <= 1920 && Number.isInteger(row.viewport.height) && row.viewport.height >= 200 && row.viewport.height <= 1200) await page.setViewportSize(row.viewport);
@@ -917,6 +945,7 @@ export class BrowserManager {
         if (address !== 'about:blank') { tab.url = address; tab.ready = (page.helmGoing ? this.arrive(page, address) : page.goto(address, { waitUntil: 'domcontentloaded' })).then(() => {}, () => {}); }
         else tab.ready = this.blank(page);
       }
+      if (later) this.recovered.delete(sessionId);
     })().catch(error => { this.recovered.delete(sessionId); throw error; }));
     return this.recovered.get(sessionId);
   }
@@ -925,13 +954,21 @@ export class BrowserManager {
     const timers = this.persistTimers ||= new Map(); if (timers.has(sessionId)) return;
     const timer = setTimeout(() => { timers.delete(sessionId); if ([...this.tabs.values()].some(t => t.sessionId === sessionId && t.engine === 'chromium')) void this.persistTabs(sessionId).catch(() => {}); }, 1000); timer.unref?.(); timers.set(sessionId, timer);
   }
-  async persistTabs(sessionId) { clearTimeout(this.persistTimers?.get(sessionId)); this.persistTimers?.delete(sessionId); const folder = join(this.directory, sessionId); mkdirSync(folder, { recursive: true, mode: 0o700 }); await writeFile(join(folder, 'tabs.json'), JSON.stringify([...[...this.tabs.values()].filter(t => t.sessionId === sessionId).map(t => this.metadata(t)), ...[...this.orphans?.values() || []].filter(o => o.sessionId === sessionId && !this.tabs.has(o.row.id)).map(o => o.row)]), { mode: 0o600 }); }
+  async persistTabs(sessionId) { clearTimeout(this.persistTimers?.get(sessionId)); this.persistTimers?.delete(sessionId); const folder = join(this.directory, sessionId); mkdirSync(folder, { recursive: true, mode: 0o700 }); await writeFile(join(folder, 'tabs.json'), JSON.stringify([...[...this.tabs.values()].filter(t => t.sessionId === sessionId).map(t => this.savedTab(t)), ...[...this.orphans?.values() || []].filter(o => o.sessionId === sessionId && !this.tabs.has(o.row.id)).map(o => o.row)]), { mode: 0o600 }); }
   /** What a closed window, or a restart, left: the saved tab list. */
   async savedRows(sessionId) {
     try { const rows = JSON.parse(await readFile(join(this.directory, sessionId, 'tabs.json'), 'utf8')); return Array.isArray(rows) ? rows.filter(row => row?.engine === 'chromium' && /^[a-f0-9]{16}$/.test(row.id)) : []; } catch { return []; }
   }
-  async list(sessionId) {
+  async list(sessionId, { profile } = {}) {
     this.owner(sessionId);
+    if (profile != null) {
+      const place = await this.connectedProfile(sessionId, profile);
+      await this.recover(sessionId);
+      const own = [...this.tabs.values()].filter(tab => tab.sessionId === sessionId && this.ownTab(tab));
+      const matches = await Promise.all(own.map(async tab => await this.tabProfileMark(tab) === place.mark
+        ? { ...this.metadata(tab), profile, profileMark: place.mark } : null));
+      return { tabs: matches.filter(Boolean), profile };
+    }
     const live = () => [...this.tabs.values()].filter(t => t.sessionId === sessionId).map(t => this.metadata(t));
     const answer = tabs => ({ tabs, running: !!this.browser, canWindow: this.canWindow, open: this.windowContexts.has(sessionId) });
     // A window left open through a Helm restart is taken back, tabs as they are.
@@ -939,29 +976,62 @@ export class BrowserManager {
       try { await this.context(sessionId); await this.recover(sessionId); } catch { /* listed asleep below */ }
     }
     // Listing never opens a window: a closed window's tabs are listed asleep.
-    if (this.canWindow && !this.contexts.has(sessionId)) return answer([...live(), ...(await this.savedRows(sessionId)).filter(row => !this.tabs.has(row.id)).map(row => ({ ...row, asleep: true }))]);
-    await this.recover(sessionId); return answer(live()); }
+    const asleep = ({ profileMark, profileChoice, ...row }) => ({ ...row, asleep: true });
+    if (this.canWindow && !this.contexts.has(sessionId)) return answer([...live(), ...(await this.savedRows(sessionId)).filter(row => !this.tabs.has(row.id)).map(asleep)]);
+    await this.recover(sessionId);
+    const sleeping = [...this.orphans?.values() ?? []].filter(entry => entry.sessionId === sessionId && !entry.tab && !this.tabs.has(entry.row.id));
+    return answer([...live(), ...sleeping.map(entry => asleep(entry.row))]);
+  }
   /**
    * Open a tab for a chat. `profile` names the owner's browser profile: in
    * the owner's own browser the tab opens there, else Helm's window first
    * copies that profile's logins.
    */
-  async open(sessionId, { url = 'about:blank', profile } = {}) {
+  async connectedProfile(sessionId, profile, remember = false) {
+    if (typeof profile !== 'string' || !profile.trim()) throw new Error('Choose a browser profile.');
+    if (!this.extended || !this.relay?.connected) throw profileDisconnected(profile);
+    if (!(await this.context(sessionId)).helmOwnBrowser || !this.relay?.connected) throw profileDisconnected(profile);
+    const folder = join(this.directory, sessionId);
+    const file = join(folder, 'webchat-profile.json');
+    let saved; try { saved = JSON.parse(await readFile(file, 'utf8')); } catch { /* no profile pinned yet */ }
+    const pinned = saved?.name === profile && saved.choice?.dataDir && saved.choice?.directory ? saved.choice : null;
+    const place = await this.ownProfile(sessionId, pinned ? null : profile, { connect: false, remember, savedProfile: pinned }).catch(error => {
+      if (/connect it to Helm/.test(error.message)) throw profileDisconnected(profile);
+      throw error;
+    });
+    if (!pinned) {
+      mkdirSync(folder, { recursive: true, mode: 0o700 });
+      await this.writePrivate(file, { name: profile, choice: place.choice });
+    }
+    return place;
+  }
+  async open(sessionId, { url = 'about:blank', profile, requireProfile = false } = {}) {
+    if (requireProfile) await this.connectedProfile(sessionId, profile);
     await this.recover(sessionId); url = httpUrl(url);
     if (profile != null && (typeof profile !== 'string' || !profile.trim())) throw new Error('name a browser profile, for example --profile work');
     let context = await this.context(sessionId), place = null;
-    if (context.helmOwnBrowser) place = await this.ownProfile(sessionId, profile);
+    if (requireProfile) {
+      if (!context.helmOwnBrowser) throw profileDisconnected(profile);
+      place = await this.connectedProfile(sessionId, profile, true);
+    }
+    else if (context.helmOwnBrowser) place = await this.ownProfile(sessionId, profile);
     else if (profile) { await this.importLogins(sessionId, profile); context = await this.context(sessionId); }
     const group = this.tabGroup(sessionId); this.groupTitles.set(sessionId, group.title);
     const page = await this.newPage(context, url, { profile: place?.mark, group });
     const tab = this.register(sessionId, page);
-    try { if (url !== 'about:blank') await (page.helmGoing ? this.arrive(page, url) : page.goto(url, { waitUntil: 'domcontentloaded' })); else await this.blank(page); await this.settle(tab, { navigation: true }); tab.title = await page.title(); await this.persistTabs(sessionId); return { tab: this.metadata(tab), ...(place ? { profile: place.name } : {}), ...(this.mainNote() ? { mainBrowserNote: this.mainNote() } : {}), ...(context.helmFallback ? { note: `This tab opened in Helm's window, not in the owner's browser. ${this.ownBrowserSteps(await this.addonOff()).join(' ')}` } : {}), ...(await this.look(tab)) }; }
+    if (place) tab.profileMark = place.mark;
+    try { if (url !== 'about:blank') await (page.helmGoing ? this.arrive(page, url) : page.goto(url, { waitUntil: 'domcontentloaded' })); else await this.blank(page); await this.settle(tab, { navigation: true }); tab.title = await page.title(); await this.persistTabs(sessionId); return { tab: { ...this.metadata(tab), ...(requireProfile ? { profile, profileMark: place.mark } : {}) }, ...(place ? { profile: place.name } : {}), ...(this.mainNote() ? { mainBrowserNote: this.mainNote() } : {}), ...(context.helmFallback ? { note: `This tab opened in Helm's window, not in the owner's browser. ${this.ownBrowserSteps(await this.addonOff()).join(' ')}` } : {}), ...(await this.look(tab)) }; }
     catch (error) { tab.explicitClose = true; await page.close(); throw /net::ERR_|Timeout \d+ms/.test(error.message) ? new Error(plainNavError(error, url)) : error; }
   }
   get(sessionId, tabId) { this.owner(sessionId); const tab = this.tabs.get(tabId); if (!tab || tab.sessionId !== sessionId) throw new Error('browser tab not found in this thread'); return tab; }
-  async run(sessionId, tabId, action) {
+  async run(sessionId, tabId, action, { profile, profileMark } = {}) {
     action = normalizeAction(action);
     await this.recover(sessionId);
+    if (profileMark) {
+      const tab = this.tabs.get(tabId);
+      if (tab?.sessionId !== sessionId || !this.ownTab(tab) || await this.tabProfileMark(tab) !== profileMark
+        || this.tabs.get(tabId) !== tab) throw profileDisconnected(profile);
+    }
     const tab = this.get(sessionId, tabId);
     // A modal dialog blocks the browser action that created it, so answering
     // it, or checking it, skips that queue.
@@ -1109,6 +1179,10 @@ export class BrowserManager {
     if (tab.targetId) return tab.targetId;
     const session = await tab.page.context().newCDPSession(tab.page);
     try { return tab.targetId = (await session.send('Target.getTargetInfo')).targetInfo.targetId; } finally { await session.detach().catch(() => {}); }
+  }
+  async tabProfileMark(tab) {
+    const targetId = await this.targetIdOf(tab).catch(() => null);
+    return targetId && [...this.relay?.tabs.values() ?? []].find(target => target.targetId === targetId)?.link.profile;
   }
   ownTab(tab) { return !!tab.page?.context?.().helmOwnBrowser && !!this.relay; }
   /** Does the owner hold this tab? From Helm, or from the add-on button in the owner's browser. */
@@ -1570,6 +1644,11 @@ export class BrowserManager {
     // that is still open is that tab, closed by the owner.
     if (tab.window) {
       if (this.stopping || tab.page.context?.().helmClosed || !this.orphans?.has(tab.id)) return;
+      if (tab.profileMark && !this.relay?.profiles.includes(tab.profileMark)) {
+        this.recovered.delete(sessionId);
+        await this.persistTabs(sessionId);
+        return;
+      }
       this.orphans.delete(tab.id); this.discardDownloads(tab); await this.persistTabs(sessionId); return;
     }
     if (this.stopping || !this.browser || this.browser.isConnected?.() === false || !this.orphans?.has(tab.id)) return;
@@ -1587,7 +1666,13 @@ export class BrowserManager {
   async close(sessionId, tabId) {
     // A sleeping tab closes without waking its window.
     if (this.canWindow && !this.contexts.has(sessionId) && !this.tabs.has(tabId)) { this.owner(sessionId); const rows = await this.savedRows(sessionId); if (!rows.some(row => row.id === tabId)) throw new Error('browser tab not found in this thread'); await writeFile(join(this.directory, sessionId, 'tabs.json'), JSON.stringify(rows.filter(row => row.id !== tabId)), { mode: 0o600 }); return { ok: true }; }
-    await this.recover(sessionId); const tab = this.get(sessionId, tabId); if (this.serial.has(tab.id)) throw new Error('wait for the current browser action to finish'); await this.save(sessionId); tab.explicitClose = true; await tab.page.close(); await this.persistTabs(sessionId); if (![...this.tabs.values()].some(t => t.sessionId === sessionId && t.engine === 'chromium')) { const context = await this.contexts.get(sessionId); this.contexts.delete(sessionId); if (context?.helmWindow) { this.windowContexts.delete(sessionId); this.recovered.delete(sessionId); await this.closeIfEmpty(); } else await context?.close(); } if (!this.headlessInUse()) await this.shutdownBrowser(); return { ok: true }; }
+    await this.recover(sessionId);
+    if (!this.tabs.has(tabId) && this.orphans?.get(tabId)?.sessionId === sessionId) {
+      this.orphans.delete(tabId);
+      await this.persistTabs(sessionId);
+      return { ok: true };
+    }
+    const tab = this.get(sessionId, tabId); if (this.serial.has(tab.id)) throw new Error('wait for the current browser action to finish'); await this.save(sessionId); tab.explicitClose = true; await tab.page.close(); await this.persistTabs(sessionId); if (![...this.tabs.values()].some(t => t.sessionId === sessionId && t.engine === 'chromium')) { const context = await this.contexts.get(sessionId); this.contexts.delete(sessionId); if (context?.helmWindow) { this.windowContexts.delete(sessionId); this.recovered.delete(sessionId); await this.closeIfEmpty(); } else await context?.close(); } if (!this.headlessInUse()) await this.shutdownBrowser(); return { ok: true }; }
   async sweep() {
     // The owner's browser connected while the chats used Helm's window: they
     // move there after their current step. Their tabs open again by address.

@@ -146,6 +146,25 @@ test('a disconnected browser profile gives a reason before typing the question',
   assert.equal(attempts, 1);
 });
 
+test('a web chat never reuses a saved tab from another profile', async () => {
+  const calls = [];
+  const site = siteFor('gemini');
+  const conversation = `${site.home}/old`;
+  const browser = {
+    async tabs(options) {
+      calls.push(options);
+      return [{ id: 'old-tab', url: conversation, profile: 'Personal' }];
+    },
+    async open(url, options) {
+      calls.push([url, options]);
+      throw new Error('That profile of your browser is not connected to Helm.');
+    },
+    tab() { assert.fail('No step may reach the other profile'); },
+  };
+  await assert.rejects(askSite(browser, { site, question: 'Private question', profile: 'Work', tabId: 'old-tab', conversation }), /Open the browser profile "Work"/);
+  assert.deepEqual(calls, [{ profile: 'Work' }, [conversation, { profile: 'Work' }]]);
+});
+
 test('a part of the answer shows while it is written; stop presses the site stop button', { timeout: 60_000 }, async (t) => {
   const f = await fixtureBrowser(t);
   const b = await f.browser('stop');
@@ -169,6 +188,16 @@ test('the worker uses another machine\'s browser as a guest of this chat', async
   assert.equal(calls[0][0], 'laptop');
   assert.equal(calls[0][2].id, 'guest-me-c1');
   assert.deepEqual(calls[0][2].guest, { chat: 'c1', from: 'me', mode: null, title: 'Lead' });
+});
+
+test('an older browser machine cannot open a web chat without checking its profile', async () => {
+  const calls = [];
+  const browser = await browserFor({
+    rpc: async (_env, method) => { calls.push(method); return { tabs: [] }; },
+    self: () => 'me', findSession: async () => null, machine: () => 'laptop', sessionId: 'c1', machineName: 'Laptop',
+  });
+  await assert.rejects(askSite(browser, { site: siteFor('gemini'), question: 'Private question', profile: 'Work' }), /Update Helm on the browser's machine/);
+  assert.deepEqual(calls, ['browser.list']);
 });
 
 test('the worker answers each ask in order and stops on request', async () => {
@@ -203,8 +232,8 @@ test('the worker distinguishes a disconnected profile from a lost reply to Send'
   const env = { HELM_SESSION_ID: 'c1', HELM_WEBCHAT_SITE: 'gemini', HELM_WEBCHAT_PROFILE: 'test' };
   const done = runWebchatWorker({
     env, input, write: line => lines.push(JSON.parse(line)), self: () => 'me', machine: () => null,
-    rpc: async (_machine, method) => {
-      if (method === 'browser.list') return { tabs: [] };
+    rpc: async (_machine, method, params) => {
+      if (method === 'browser.list') return { tabs: [], profile: params.profile };
       throw new Error('That profile of your browser is not connected to Helm.');
     },
     async ask(browser, options) {

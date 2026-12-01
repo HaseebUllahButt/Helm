@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync 
 import { hostname, tmpdir } from 'node:os';
 import { rm } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 
@@ -108,6 +108,61 @@ test('a closed window keeps its tabs asleep; listing does not reopen it, the age
   // The agent's next step opens the window again, on the same tab and page.
   assert.equal((await manager.run('one', a.tab.id, { kind: 'evaluate', script: 'location.origin' })).value, url);
   assert.equal(windows.length, 2); assert.equal((await manager.list('one')).open, true);
+});
+
+test('a saved browser tab waits for its own profile after Helm restarts', async () => {
+  const directory = mkdtempSync(join(process.env.HELM_DIR, 'profile-'));
+  const chat = 'chat', id = 'abcd'.repeat(4), url = 'https://example.test/chat';
+  const work = { name: 'Work', directory: 'Profile 1', dataDir: directory };
+  const personal = { name: 'Personal', directory: 'Default', dataDir: directory };
+  const profiles = new Map([['work', work], ['personal', personal]]);
+  let namedWork = work;
+  const browser = new BrowserManager({
+    directory, session: sid => ({ id: sid }), mode: 'extended', canWindow: true,
+    logins: { listProfiles: async () => [...profiles.values()], resolveProfile: async name => name === 'Work' ? namedWork : profiles.get(name.toLowerCase()) },
+  });
+  const page = targetId => Object.assign(new EventEmitter(), {
+    targetId, url: () => url, isClosed: () => false, viewportSize: () => null, context: () => context,
+  });
+  const other = page('personal-tab');
+  const context = {
+    helmOwnBrowser: true, helmWindow: true, helmUnclaimed: new Set([other]),
+    async newPage() { assert.fail('Recovery cannot use the default profile'); },
+  };
+  const opens = [];
+  browser.contexts.set(chat, Promise.resolve(context));
+  browser.profileOfMark = mark => profiles.get(mark);
+  browser.targetIdOf = async tab => tab.page.targetId;
+  browser.relay = { connected: true, profiles: ['personal'], tabs: new Map([[1, { targetId: other.targetId, link: { profile: 'personal' } }]]) };
+  browser.newPage = async (_context, _url, options) => {
+    opens.push(options.profile);
+    throw new Error('The tab could not open');
+  };
+  mkdirSync(join(directory, chat));
+  writeFileSync(join(directory, chat, 'profile.json'), JSON.stringify(work));
+  writeFileSync(join(directory, chat, 'tabs.json'), JSON.stringify([{ id, url, engine: 'chromium' }]));
+
+  await assert.rejects(browser.list(chat, { profile: 'Work' }), /Open the browser profile "Work"/);
+  assert.equal((await browser.list(chat)).tabs[0].asleep, true);
+  assert.deepEqual((await browser.list(chat, { profile: 'Personal' })).tabs, []);
+  assert.deepEqual(opens, []);
+  assert.ok(context.helmUnclaimed.has(other));
+
+  browser.relay.profiles.push('work');
+  assert.deepEqual((await browser.list(chat, { profile: 'Work' })).tabs, []);
+  assert.deepEqual(opens, ['work'], 'failure to open Work does not open Personal');
+  const original = page('work-tab');
+  context.helmUnclaimed.add(original);
+  browser.relay.tabs.set(2, { targetId: original.targetId, link: { profile: 'work' } });
+  assert.deepEqual((await browser.list(chat, { profile: 'Work' })).tabs.map(tab => [tab.id, tab.profile]), [[id, 'Work']]);
+  assert.equal(browser.tabs.get(id).page, original);
+  assert.ok(context.helmUnclaimed.has(other));
+
+  namedWork = personal;
+  browser.relay.profiles = ['personal'];
+  browser.relay.tabs.delete(2);
+  await assert.rejects(browser.list(chat, { profile: 'Work' }), /Open the browser profile "Work"/);
+  await assert.rejects(browser.run(chat, id, { kind: 'evaluate', script: '1' }, { profile: 'Work', profileMark: 'work' }), /Open the browser profile "Work"/);
 });
 
 test('every chat shares one window: each has its own tabs, the owner keeps theirs, and the window closes when no chat needs it', { timeout: 60000, skip: noChromium }, async t => {
