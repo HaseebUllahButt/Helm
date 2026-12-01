@@ -1127,6 +1127,7 @@ export class SessionDelivery {
   #sendHold(s) {
     if (this.#core.resumer.unreachable(s)) return 'Helm must reconnect to the agent before it can send this message.';
     if (s.recovery?.errorCode === 'account_auth_required') return 'Sign in to this account, then select Resume.';
+    if (s.recovery?.retryHelperTask) return 'Continue the helper task before sending this message.';
     return null;
   }
 

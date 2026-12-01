@@ -1686,6 +1686,34 @@ test('a helper lost in a restart names its recorded stop and continues from its 
   assert.ok(restarted.history(child.id).events.some(e => e.type === 'turn.start' && e.text === 'Review'));
 });
 
+for (const enabled of [true, false]) test(`Continue sends an unread helper task first with delivery ${enabled ? 'on' : 'off'}`, async t => {
+  const { sessions } = setup(t, opts => Object.assign(new FakeDriver(opts), { async suspend() {} }));
+  const task = 'Review the saved assignment';
+  const child = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'claude-main', delegation: { task, status: 'starting' } });
+  // The previous daemon recorded the draft but died before the first write.
+  const picture = { mime: 'image/png', filename: 'task.png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==' };
+  if (enabled) {
+    child.hasInput = true;
+    sessions.events.append(child.id, { type: 'turn.start', turnId: 'local-task', text: task, attachments: [sessions.events.putAttachment(child.id, picture)] });
+  }
+  sessions.events.append(child.id, { type: 'turn.start', turnId: 'local-followup', text: 'Follow-up', queued: true });
+  await sessions.stop();
+
+  const { sessions: restarted, drivers } = setup(t, opts => Object.assign(new FakeDriver(opts), {
+    async sendWithAttachments(text, images, identity) { this.images = images; await this.send(text, identity); },
+  }));
+  restarted.machineInputDelivery = { enabled };
+  await restarted.resume();
+  assert.equal(drivers.has(child.id), false);
+  assert.equal(restarted.get(child.id).queuePaused, true);
+  await Promise.all([restarted.recover(child.id), restarted.recover(child.id)]);
+  await until(() => drivers.get(child.id)?.sent === task, 'original task is sent first');
+  const driver = drivers.get(child.id);
+  assert.deepEqual(driver.images, enabled ? [picture] : undefined);
+  driver.finish();
+  await until(() => driver.sent === 'Follow-up', 'later message follows the task');
+});
+
 for (const enabled of [true, false]) test(`a live helper survives a failed check with delivery ${enabled ? 'on' : 'off'}`, async t => {
   const { sessions } = setup(t, opts => Object.assign(new FakeDriver(opts), { async suspend() {} }));
   const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'codex-main' });

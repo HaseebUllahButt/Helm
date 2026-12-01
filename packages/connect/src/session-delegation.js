@@ -6,7 +6,7 @@ import { getProfiles } from './profiles.js';
 import { nativeWorking } from './native-subagents.js';
 import { ENGINES, conversationKey } from './engines.js';
 import { modelPrefs, startPrefs, subagentPrefs } from './settings.js';
-import { codexHelperFork, delegationMode, delegationOutput, isWakeTurn, resultNotice, turnOf } from './delegation.js';
+import { codexHelperFork, delegationMode, delegationOutput, isWakeTurn, resultNotice, turnOf, unreadHelperTask } from './delegation.js';
 import { nativeCodexSocket } from './drivers/codex.js';
 import { makeHelperWorktree } from './chat-worktree.js';
 import { checkChatFolder } from './session-launch.js';
@@ -313,6 +313,7 @@ export class SessionDelegation {
       return;
     }
     const error = reason || `The helper process exited${code != null ? ` with code ${code}` : ''}${signal ? ` (${signal})` : ''}.`;
+    const retryHelperTask = unreadHelperTask(child, this.#sessions.events.tail(child.id, 0));
     const turn = this.#sessions.events.activeTurn(child.id);
     const event = this.#sessions.events.append(child.id, {
       type: 'turn.done', turnId: turn?.turnId || `process-exit-${randomBytes(6).toString('hex')}`,
@@ -321,7 +322,8 @@ export class SessionDelegation {
     Object.assign(child.delegation, { status: 'error', settledStatus: 'error', summary: error,
       finishedAt: Date.now(), exitCode: code, signal });
     child.status = 'idle';
-    child.recovery = { kind: 'error', message: error, at: Date.now() };
+    child.recovery = { kind: 'error', message: error, at: Date.now(), ...(retryHelperTask ? { retryHelperTask: true } : {}) };
+    if (retryHelperTask) child.queuePaused = true;
     const status = this.#sessions.events.append(child.id, { type: 'status', status: 'idle' });
     child.lastSeq = status.seq;
     delete child.nativeAgents;

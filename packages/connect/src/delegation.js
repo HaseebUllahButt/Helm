@@ -19,6 +19,22 @@ import { expand } from './paths.js';
 /** Same words as SAFETY_BLOCK in apps/web/src/errors.ts. */
 const SAFETY_BLOCK = /flagged for possible|content (?:was|has been) flagged|violates? (?:our|the) (?:usage|content) polic|appears to violate|cyber permissive/i;
 
+/** The original task is safe to send only while there is no evidence of a write. */
+export function unreadHelperTask(session, events) {
+  const task = session.delegation?.task;
+  if (!task || session.hasInput && !session.unsent) return null;
+  const starts = events.filter(e => e.type === 'turn.start' && !e.local && !e.wake);
+  if (starts.some(e => !String(e.turnId).startsWith('local-') && !e.tentative)) return null;
+  const start = starts.find(e => String(e.turnId).startsWith('local-') && e.text === task);
+  if (!start) return { task };
+  const related = events.filter(e => e.seq > start.seq && e.turnId === start.turnId);
+  if (related.some(e => ['turn.remove', 'turn.accept', 'turn.receipt'].includes(e.type))) return null;
+  const attempt = related.findLast(e => e.type === 'turn.deliver');
+  const end = related.findLast(e => e.type === 'turn.done');
+  if (end?.deliveryUncertain || end?.status === 'ok' || attempt && !attempt.requeued && !end?.startRefused) return null;
+  return { task, start };
+}
+
 /**
  * Only the same local Codex account, on the parent's model, starts from a
  * copy of the parent. Codex keeps its cache per model: on another model the
