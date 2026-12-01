@@ -1,15 +1,15 @@
 // Runs in the viewer page before its own code (Playwright addInitScript).
-// It reads the barcode of each decoded frame, notes when the page draws that
-// frame, counts bytes, and keeps the last frame for a quality check.
-// It wraps VideoDecoder, so it works with any renderer that draws VideoFrames
-// (2D canvas, WebGL, WebGPU). A viewer that does not use WebCodecs needs a new probe.
+// It reads the barcode of each decoded frame and records when the viewer
+// draws it on a canvas or when a video element expects to display it.
 (() => {
   const CELL = 24;
   const B = window.__bench = {
     srcW: 0, records: [], wsBytes: 0, chunkBytes: 0, chunks: 0, decoded: 0, drawn: 0,
     invalid: 0, probeMs: [], last: null, flip: null, pos: null, waits: [], errors: [],
+    video: { submitted: 0, callbacks: 0, skippedCallbacks: 0, unmatched: 0, unobserved: 0 },
   };
   const tags = new WeakMap();
+  const videoFrames = new Map();
   const wall = () => performance.timeOrigin + performance.now();
   let scratch = null;
 
@@ -107,36 +107,87 @@
     const clone = OrigFrame.prototype.clone;
     OrigFrame.prototype.clone = function () { const c = clone.call(this); const r = tags.get(this); if (r) tags.set(c, r); return c; };
   }
-  const markDraw = (img) => {
-    const rec = img && tags.get(img);
+  const markDraw = (rec, at = wall()) => {
     if (!rec || rec.draw != null) return;
-    rec.draw = wall(); rec.drawWall = Date.now();
+    rec.draw = at; rec.drawWall = Math.round(at);
     B.drawn++;
     check(rec);
   };
   const origDraw2d = CanvasRenderingContext2D.prototype.drawImage;
-  CanvasRenderingContext2D.prototype.drawImage = function (img, ...rest) { markDraw(img); return origDraw2d.call(this, img, ...rest); };
+  CanvasRenderingContext2D.prototype.drawImage = function (img, ...rest) {
+    const result = origDraw2d.call(this, img, ...rest);
+    markDraw(tags.get(img));
+    return result;
+  };
   const od = OffscreenCanvasRenderingContext2D.prototype.drawImage;
-  OffscreenCanvasRenderingContext2D.prototype.drawImage = function (img, ...rest) { if (!this.__bench) markDraw(img); return od.call(this, img, ...rest); };
+  OffscreenCanvasRenderingContext2D.prototype.drawImage = function (img, ...rest) {
+    const result = od.call(this, img, ...rest);
+    if (!this.__bench) markDraw(tags.get(img));
+    return result;
+  };
   for (const C of [window.WebGLRenderingContext, window.WebGL2RenderingContext]) {
     if (!C) continue;
     for (const m of ['texImage2D', 'texSubImage2D']) {
       const o = C.prototype[m];
-      C.prototype[m] = function (...a) { for (const x of a) if (x && typeof x === 'object') markDraw(x); return o.apply(this, a); };
+      C.prototype[m] = function (...a) {
+        const result = o.apply(this, a);
+        for (const x of a) if (x && typeof x === 'object') markDraw(tags.get(x));
+        return result;
+      };
     }
   }
   if (window.GPUQueue) {
     const o = GPUQueue.prototype.copyExternalImageToTexture;
-    GPUQueue.prototype.copyExternalImageToTexture = function (src, ...a) { markDraw(src?.source); return o.call(this, src, ...a); };
+    GPUQueue.prototype.copyExternalImageToTexture = function (src, ...a) {
+      const result = o.call(this, src, ...a);
+      markDraw(tags.get(src?.source));
+      return result;
+    };
   }
   if (window.GPUDevice) {
     const o = GPUDevice.prototype.importExternalTexture;
-    GPUDevice.prototype.importExternalTexture = function (d) { markDraw(d?.source); return o.call(this, d); };
+    GPUDevice.prototype.importExternalTexture = function (d, ...a) {
+      const result = o.call(this, d, ...a);
+      markDraw(tags.get(d?.source));
+      return result;
+    };
   }
   if (window.WritableStreamDefaultWriter) {
     const o = WritableStreamDefaultWriter.prototype.write;
-    WritableStreamDefaultWriter.prototype.write = function (chunk) { markDraw(chunk); return o.call(this, chunk); };
+    WritableStreamDefaultWriter.prototype.write = function (chunk) {
+      const rec = tags.get(chunk);
+      if (rec) {
+        B.video.submitted++;
+        rec.timestamp = chunk.timestamp;
+        rec.handoff = wall();
+        videoFrames.set(rec.timestamp, rec);
+      }
+      return o.call(this, chunk);
+    };
   }
+  const seenStream = new WeakMap();
+  document.addEventListener('loadstart', ({ target: video }) => {
+    if (!(video instanceof HTMLVideoElement) || !video.srcObject || !video.requestVideoFrameCallback) return;
+    const stream = video.srcObject;
+    if (seenStream.get(video) === stream) return;
+    seenStream.set(video, stream);
+    let presented;
+    video.requestVideoFrameCallback(function onVideoFrame(_, metadata) {
+      if (video.srcObject !== stream) return;
+      B.video.callbacks++;
+      if (presented != null) B.video.skippedCallbacks += Math.max(0, metadata.presentedFrames - presented - 1);
+      presented = metadata.presentedFrames;
+      // The callback uses seconds. The decoded frame uses microseconds.
+      const timestamp = Math.round(metadata.mediaTime * 1e6);
+      const rec = videoFrames.get(timestamp);
+      if (rec) {
+        videoFrames.delete(timestamp);
+        rec.present = performance.timeOrigin + metadata.presentationTime;
+        markDraw(rec, performance.timeOrigin + metadata.expectedDisplayTime);
+      } else B.video.unmatched++;
+      video.requestVideoFrameCallback(onVideoFrame);
+    });
+  }, true);
   const OrigWS = window.WebSocket;
   window.WebSocket = class extends OrigWS {
     constructor(...a) {
@@ -178,13 +229,18 @@
     const keep = [];
     for (const r of B.records) {
       // Wait for the draw for up to 2 s; a frame that is never drawn still counts as decoded.
-      if (r.ready && (r.draw != null || wall() - r.dec > 2000)) out.push({ dec: r.dec, decWall: r.decWall, draw: r.draw, drawWall: r.drawWall, ok: !!r.ok, t: r.t, flip: r.flip, pos: r.pos });
-      else keep.push(r);
+      if (r.ready && (r.draw != null || wall() - r.dec > 2000)) {
+        if (videoFrames.get(r.timestamp) === r) {
+          B.video.unobserved++;
+          videoFrames.delete(r.timestamp);
+        }
+        out.push({ dec: r.dec, decWall: r.decWall, draw: r.draw, drawWall: r.drawWall, handoff: r.handoff, present: r.present, ok: !!r.ok, t: r.t, flip: r.flip, pos: r.pos });
+      } else keep.push(r);
     }
     B.records = keep;
     const probe = B.probeMs; B.probeMs = [];
     const errors = B.errors.splice(0);
-    return { format: B.format, native: window.nativeStats ? { ...window.nativeStats } : null, out, wsBytes: B.wsBytes, chunkBytes: B.chunkBytes, chunks: B.chunks, decoded: B.decoded, drawn: B.drawn, invalid: B.invalid, probe, errors, now: wall(), nowWall: Date.now() };
+    return { format: B.format, native: window.nativeStats ? { ...window.nativeStats } : null, out, wsBytes: B.wsBytes, chunkBytes: B.chunkBytes, chunks: B.chunks, decoded: B.decoded, drawn: B.drawn, video: { ...B.video }, invalid: B.invalid, probe, errors, now: wall(), nowWall: Date.now() };
   };
   // Luma of the last decoded frame, from RGB with the BT.709 weights the
   // engine uses, so a viewer or engine that changes color range still compares fairly.
