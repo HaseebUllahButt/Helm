@@ -371,11 +371,11 @@ test('pi: an overflow compaction and its retry stay inside the one turn', async 
   assert.deepEqual(log.of('status').map((e) => e.status), ['working', 'idle']);
 });
 
-for (const [scenario, cls, error] of [
+for (const enabled of [true, false]) for (const [scenario, cls, error] of [
   ['retry-exhausted', PiDriver, 'Too many requests'],
   ['omp-provider-error', OmpDriver, 'The model is at capacity.'],
-]) test(`${scenario} reports the original cause when the reply fails`, async t => {
-  const { driver, log } = livePi(t, scenario, { cls, deliveryMode: () => true });
+]) test(`${scenario} fails the reply with delivery ${enabled ? 'on' : 'off'}`, async t => {
+  const { driver, log } = livePi(t, scenario, { cls, deliveryMode: () => enabled });
   await driver.send('Answer me');
   const done = await log.until(e => e.type === 'turn.done');
   assert.equal(done.status, 'error');

@@ -6,6 +6,9 @@ import * as page from './page.js';
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 // Small enough that an escaped piece stays under the 20,000 characters a step may send.
 const PIECE = 6_000;
+const profileTabs = async (browser, profile) => ((await browser.tabs(profile ? { profile } : {})) ?? [])
+  .filter(tab => !profile || tab.profile === profile);
+const lostProfile = profile => new Error(`Open ${profile ? `the browser profile "${profile}"` : 'the browser'} and connect it to Helm. Then try again.`);
 
 /** The site's host, from its home address. */
 export const hostOf = (url) => { try { return new URL(url).host; } catch { return ''; } };
@@ -37,23 +40,35 @@ export function withHistory(question, history = []) {
  * call in flight, and the tab is still there after it.
  */
 export async function askSite(browser, { site, question, profile = null, model = null, temporary = false, conversation = null, tabId = null,
-  history = [], onProgress = () => {}, stopped = () => false, sleep = pause, timeout = 600_000, retryMs = 120_000, pollMs = 1500 }) {
+  history = [], onProgress = () => {}, onSubmit = () => {}, stopped = () => false, sleep = pause, timeout = 600_000, retryMs = 120_000, pollMs = 1500 }) {
   const host = hostOf(site.home);
   const label = site.label || site.id;
   const again = async (fn) => {
     const end = Date.now() + retryMs;
     for (;;) {
       try { return await fn(); } catch (error) {
-        if (Date.now() >= end || stopped()) throw error;
+        if (profile && /connect it to Helm|Update Helm on the browser's machine|No browser profile matches|Two browser profiles have this name/i.test(error.message)
+          || Date.now() >= end || stopped()) throw error;
         await sleep(2000);
       }
     }
   };
   const run = (tab, fn, arg) => browser.tab(tab).evaluate(page.call(fn, site, arg));
   const look = (tab) => again(() => run(tab, page.state));
+  const open = async (url) => {
+    try {
+      const { tab } = await browser.open(url, profile ? { profile } : {});
+      if (profile && tab?.profile !== profile) throw lostProfile(profile);
+      return tab;
+    }
+    catch (error) {
+      if (!/profile of your browser is not connected to Helm/i.test(error.message)) throw error;
+      throw lostProfile(profile);
+    }
+  };
 
   // 1. The tab: the one used last, else any tab of this chat on the site.
-  const tabs = (await again(() => browser.tabs())) ?? [];
+  const tabs = await again(() => profileTabs(browser, profile));
   let tab = tabs.find((t) => t.id === tabId) ?? tabs.find((t) => hostOf(t.url) === host) ?? null;
   const continuing = !!conversation;
   let fresh = !continuing, restarted = false;
@@ -62,14 +77,14 @@ export async function askSite(browser, { site, question, profile = null, model =
     if (!here) {
       if (!temporary && conversation !== 'temporary') {
         if (tab) await browser.tab(tab.id).goto(conversation);
-        else tab = (await browser.open(conversation, profile ? { profile } : {})).tab;
+        else tab = await open(conversation);
       } else { fresh = true; restarted = true; }
     }
   }
   if (fresh) {
     const start = temporary ? (site.temporaryUrl ?? site.home) : site.home;
     if (tab) await browser.tab(tab.id).goto(start);
-    else tab = (await browser.open(start, profile ? { profile } : {})).tab;
+    else tab = await open(start);
   }
   const id = tab.id;
 
@@ -80,10 +95,8 @@ export async function askSite(browser, { site, question, profile = null, model =
     if (now.ready || now.signedOut) break;
     await sleep(500);
   }
-  if (!now.ready) {
-    if (now.signedOut) throw new Error(`${label} is signed out${profile ? ` in the browser profile "${profile}"` : ''}. Sign in there, then send the question again.`);
-    throw new Error(`The ${label} page did not load its message box. Open ${now.url} in the browser and check it.`);
-  }
+  if (now.signedOut) throw new Error(`${label} is signed out${profile ? ` in the browser profile "${profile}"` : ''}. Sign in there, then send the question again.`);
+  if (!now.ready) throw new Error(`The ${label} page did not load its message box. Open ${now.url} in the browser and check it.`);
 
   // 3. A temporary chat must be on before anything is sent.
   if (temporary && fresh) {
@@ -119,8 +132,10 @@ export async function askSite(browser, { site, question, profile = null, model =
   const filled = await run(id, page.fillEditor);
   if (!filled?.ok) throw new Error(`Could not type the question into ${label}. Nothing was sent.`);
   const before = (await again(() => run(id, page.readReply))).n;
+  onSubmit();
   const pressed = await run(id, page.pressSend);
-  if (!pressed?.ok) throw new Error(`The ${label} send button did not work. Nothing was sent.`);
+  if (pressed?.ok === false) throw Object.assign(new Error(`The ${label} send button did not work. Nothing was sent.`), { deliveryNotSent: true });
+  if (!pressed?.ok) throw new Error(`Helm could not check whether ${label} took the question. Check the tab.`);
   let seen = null;
   for (let i = 0; i < 40; i++) {
     seen = await again(() => run(id, page.readReply));
@@ -154,8 +169,8 @@ export async function askSite(browser, { site, question, profile = null, model =
 }
 
 /** Press stop in the chat's tab on the site. */
-export async function stopSite(browser, { site, tabId = null }) {
-  const tabs = (await browser.tabs()) ?? [];
+export async function stopSite(browser, { site, tabId = null, profile = null }) {
+  const tabs = await profileTabs(browser, profile);
   const tab = tabs.find((t) => t.id === tabId) ?? tabs.find((t) => hostOf(t.url) === hostOf(site.home));
   if (!tab) return false;
   return browser.tab(tab.id).evaluate(page.call(page.pressStop, site));
