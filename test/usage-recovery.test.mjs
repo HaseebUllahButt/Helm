@@ -85,6 +85,31 @@ test('a provider reply limit without a reset time lets the next message run', as
   assert.ok(f.sessions.events.tail(s.id, 0).some(event => event.kind === 'provider-reply' && event.turnId === turnId));
 });
 
+for (const enabled of [false, true]) test(`an expired account key holds waiting messages across restart with delivery ${enabled ? 'on' : 'off'}`, async t => {
+  const f = backend(); t.after(() => f.sessions.stop());
+  f.sessions.machineInputDelivery = { enabled };
+  const s = await f.sessions.start({ cwd: process.env.HELM_DIR, profileId: 'fake' });
+  await f.sessions.input(s.id, 'First request');
+  await f.sessions.input(s.id, 'Next request', { delivery: 'queue' });
+  const driver = f.drivers[0];
+  driver.push('turn.done', { turnId: driver.turn, status: 'error', errorKind: 'provider-reply',
+    error: '401: {"code":"api_key_expired","message":"This API key has expired."}' });
+  driver.push('status', { status: 'idle' });
+  assert.equal(s.recovery.errorCode, 'account_auth_required');
+  assert.equal(s.queuePaused, true);
+  assert.deepEqual(driver.sent, ['First request']);
+  await f.sessions.stop();
+
+  const restarted = backend(false); t.after(() => restarted.sessions.stop());
+  restarted.sessions.machineInputDelivery = { enabled };
+  await restarted.sessions.resume();
+  assert.equal(restarted.sessions.get(s.id).recovery.errorCode, 'account_auth_required');
+  assert.equal(restarted.sessions.get(s.id).queuePaused, true);
+  await restarted.sessions.recover(s.id);
+  await until(() => restarted.drivers[0]?.sent.length === 1);
+  assert.deepEqual(restarted.drivers[0].sent, ['Next request']);
+});
+
 test('manual resume sends the refused request before waiting messages, once', async t => {
   const f = backend(); t.after(() => f.sessions.stop());
   const s = await f.sessions.start({ cwd: process.env.HELM_DIR, profileId: 'fake' });

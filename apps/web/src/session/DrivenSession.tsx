@@ -542,7 +542,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const lastTurn = numberedDelivery && recovery?.turnId
     ? transcriptTurns.find((turn) => turn.id === recovery.turnId)
     : [...transcriptTurns].reverse().find((turn) => turn.text?.trim());
-  const retry = recovery?.kind === 'error' && lastTurn?.done?.status === 'error'
+  const retry = recovery?.kind === 'error' && recovery.errorCode !== 'account_auth_required' && lastTurn?.done?.status === 'error'
     && (!numberedDelivery || !recovery.retryTurnId && plainProblem(recovery.kind, recovery.message, true).action === 'Try again')
     ? () => resend(lastTurn)
     : () => void call(() => client.rpc(env.id, 'session.recover', numberedDelivery

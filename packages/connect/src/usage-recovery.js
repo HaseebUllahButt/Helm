@@ -13,6 +13,10 @@ export function isUsageLimit(event) {
   return /rate.?limit|usage.?limit|quota|too many requests|\b429\b|\byou(?:['’]ve| have)? (?:hit|reached) (?:your )?(?:(?:\d+[ -](?:hour|day)|weekly|daily) )?limit\b/i
     .test([event.error, event.message, event.errorCode, event.errorKind].filter(Boolean).join(' '));
 }
+export function isAccountAuthError(event) {
+  const auth = /\b(?:api[_ ]key[_ ]expired|api key has expired|authentication[_ ]error|authentication required|unauthenticated|missing api key|no api key found)\b|^401\b/i;
+  return [event.errorCode ?? event.code, event.error ?? event.message].some(value => auth.test(value ?? ''));
+}
 export function mergeUsageLimits(previous, event) {
   const normalize = value => Array.isArray(value) ? value : limitWindows(value || {});
   const windows = new Map(normalize(previous).map(w => [w.label, w]));

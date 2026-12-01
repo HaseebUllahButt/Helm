@@ -1,4 +1,4 @@
-import { usageResetAt, isUsageLimit } from './usage-recovery.js';
+import { usageResetAt, isUsageLimit, isAccountAuthError } from './usage-recovery.js';
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -574,6 +574,7 @@ export class SessionDelivery {
       // message that looks merely unanswered, and the error travels back
       // to the client so the draft is offered again.
       const limited = isUsageLimit(err);
+      const auth = isAccountAuthError(err);
       const state = ledger?.state(s.id, item.turnId);
       const heldForFolder = item.queued && err?.code === 'chat_folder_missing' && state === 'claimed';
       let failed;
@@ -588,11 +589,11 @@ export class SessionDelivery {
           ...(err?.startRefused || !lease && item.messageId && noWrite ? { startRefused: true } : {}) });
       }
       s.lastSeq = failed.seq;
-      if (!s.stoppedAt && (limited || item.queued && err?.code === 'chat_folder_missing'
+      if (!s.stoppedAt && (limited || auth || item.queued && err?.code === 'chat_folder_missing'
         && (lease || this.#sessions.machineInputDelivery?.enabled === true))) {
         s.recovery = { kind: limited ? 'limited' : 'error', message: failed.error ?? failed.message, at: failed.at,
-          ...(err?.code ? { errorCode: err.code } : {}),
-          turnId: item.turnId, ...(!ledger?.state(s.id, item.turnId) ? { retryTurnId: item.turnId } : {}),
+          ...(auth || err?.code ? { errorCode: auth ? 'account_auth_required' : err.code } : {}),
+          turnId: item.turnId, ...(!ledger?.state(s.id, item.turnId) && (!auth || noWrite) ? { retryTurnId: item.turnId } : {}),
           ...(limited ? { resetAt: usageResetAt(err, s.lastLimits, failed.at) } : {}) };
         s.queuePaused = true;
         this.#core.save(); this.#sessions.emit('session', s);

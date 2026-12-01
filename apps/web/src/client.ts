@@ -134,7 +134,7 @@ export interface Session {
   /** The chat's folder is missing. Candidates are repos that look like it. */
   folderLost?: { path: string; at: number; candidates?: string[] };
   recovery?: { kind: 'limited' | 'error' | 'interrupted' | 'restart'; message: string; at: number; turnId?: string;
-    retryTurnId?: string; resetAt?: number | null; autoResumeError?: string; autoResumeCancelled?: boolean };
+    retryTurnId?: string; resetAt?: number | null; autoResumeError?: string; autoResumeCancelled?: boolean; errorCode?: string };
   /** How full the conversation's context is after its latest reply (Claude, Codex). */
   context?: { used: number; window: number; at: number; /** The model that replied (`claude-opus-5-5`). */ model?: string; /** The model's whole window, before the account's "compact at" size cuts it down. */ full?: number; /** Just compacted; the new size comes with the next reply. */ compacted?: boolean; /** How long Claude keeps it cached, in ms. */ ttl?: number };
   /** The machine can compact a big, cold Claude history before a send. */

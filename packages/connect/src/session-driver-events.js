@@ -1,4 +1,4 @@
-import { usageResetAt, isUsageLimit } from './usage-recovery.js';
+import { usageResetAt, isUsageLimit, isAccountAuthError } from './usage-recovery.js';
 import { nonAgentClaudeTask } from './claude-tasks.js';
 import { isWakeTurn, trackDelegationReply } from './delegation.js';
 import { priceBucket } from '@helm/usage/pricing';
@@ -312,10 +312,11 @@ export class DriverEvents {
       const deliveryPending = s.recovery?.deliveryTurnId || s.recovery?.deliveryPending;
       const at = Date.now();
       const limited = e.status === 'error' && isUsageLimit(e);
+      const auth = e.status === 'error' && isAccountAuthError(e);
       const resetAt = limited ? usageResetAt(e, s.lastLimits, at) : null;
-      // The reply already shows the provider error. Hold the queue only
-      // when the provider gave us a time at which it can run again.
-      const replyOnly = e.errorKind === 'provider-reply' && !resetAt;
+      // A transient provider error belongs to its reply. An account that
+      // needs new credentials cannot take the waiting messages.
+      const replyOnly = e.errorKind === 'provider-reply' && !resetAt && !auth;
       if (!deliveryPending && !replyOnly && (e.status === 'error' || (e.status === 'interrupted' && !wake))) {
         // A stop the owner asked for already says so (and whether helpers
         // were stopped too); the driver's own end-of-turn keeps those words.
@@ -326,6 +327,10 @@ export class DriverEvents {
         }
         if (limited) {
           s.recovery.resetAt = resetAt;
+          s.queuePaused = true;
+        }
+        if (auth) {
+          s.recovery.errorCode = 'account_auth_required';
           s.queuePaused = true;
         }
       } else if (!deliveryPending && !wake && !s.stoppedAt) delete s.recovery;

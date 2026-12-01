@@ -71,6 +71,7 @@ export function errorMessage(error: unknown, { machine, fallback = 'Helm cannot 
   if (/command not found|spawn .*(?:failed|ENOENT)/i.test(text)) return `Install the agent on ${machine || 'this machine'}. Try again.`;
   if (/unknown_method|delivery_unsupported|unknown method|not supported|no handler/i.test(text)) return `Update Helm on ${machine || 'this machine'}. Try again.`;
   if (/invalid.*key|key.*(invalid|not accept)|does not look like.*key|did not accept.*key/i.test(text)) return 'Check the key. Enter a valid key and try again.';
+  if (/api[_ ]key[_ ]expired|api key has expired/i.test(text)) return 'The account key expired. Replace it in Settings.';
   if (/missing api key|no api key found/i.test(text)) return `Set the account key on ${machine || 'this machine'}. Try again.`;
   if (/\b(401|unauthorized|unauthorised)\b|not logged in|sign.?in|log.?in|authentication|credentials|token.*expired/i.test(text)) return `This account is signed out. Sign in again on ${machine || 'this machine'}. Try again.`;
   if (/\b(403|eacces|eperm)\b|permission denied|access denied|not allowed/i.test(text)) return 'Helm does not have access. Check the permissions and try again.';

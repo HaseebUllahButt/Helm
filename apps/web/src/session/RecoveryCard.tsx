@@ -2,7 +2,7 @@ import { useState } from 'react';
 import type { Session } from '../client';
 import { Icon } from '../Icon';
 import { errorMessage } from '../errors';
-import { plainProblem } from './problem';
+import { plainProblem, type Problem } from './problem';
 
 /**
  * The task stopped and was not finished: what happened, in a sentence, and
@@ -26,7 +26,9 @@ export function RecoveryCard({ recovery, folder, busy, offline, onRetry, onChang
   // Hidden on this screen only; the next turn's outcome replaces it anyway.
   const [hiddenAt, setHiddenAt] = useState(0);
   if (hiddenAt === recovery.at) return null;
-  const p = plainProblem(recovery.kind, recovery.message, numberedDelivery);
+  const p: Problem = recovery.errorCode === 'account_auth_required'
+    ? { title: 'Check this account', action: 'Resume', text: errorMessage(recovery.message), raw: recovery.message }
+    : plainProblem(recovery.kind, recovery.message, numberedDelivery);
   const retry = p.action && onRetry;
   const changeModel = p.changeModel && onChangeModel;
   const next = p.newChat === 'folder' && onFolder || p.newChat && onNewChat && (() => onNewChat(p.newChat === 'folder'));
