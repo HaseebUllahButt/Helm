@@ -151,6 +151,27 @@ for (const enabled of [false, true]) test(`signed-out replies and start refusals
   assert.deepEqual(next.sent, ['First task']);
 });
 
+for (const enabled of [false, true]) test(`Send and Send now preserve a sign-in hold with delivery ${enabled ? 'on' : 'off'}`, async t => {
+  const f = backend(); t.after(() => f.sessions.stop());
+  f.sessions.machineInputDelivery = { enabled };
+  const s = await f.sessions.start({ cwd: process.env.HELM_DIR, profileId: 'fake' });
+  const driver = f.drivers[0];
+  await f.sessions.input(s.id, 'First task');
+  await f.sessions.input(s.id, 'Waiting task', { delivery: 'queue', turnId: 'local-waiting' });
+  driver.push('turn.done', { turnId: driver.turn, status: 'error', error: '401 Unauthorized' });
+  driver.push('status', { status: 'idle' });
+  const hold = s.recovery;
+  await assert.rejects(f.sessions.sendNow(s.id, 'local-waiting'), /sign in.*Resume/i);
+  driver.canRunWhileBusy = text => text === '/status';
+  await f.sessions.input(s.id, '/status', { delivery: 'steer' });
+  await f.sessions.input(s.id, 'New task');
+  assert.equal(s.recovery, hold);
+  assert.deepEqual(driver.sent, ['First task']);
+  await f.sessions.recover(s.id);
+  await until(() => driver.sent.length === 2);
+  assert.deepEqual(driver.sent, ['First task', 'Waiting task']);
+});
+
 test('manual resume sends the refused request before waiting messages, once', async t => {
   const f = backend(); t.after(() => f.sessions.stop());
   const s = await f.sessions.start({ cwd: process.env.HELM_DIR, profileId: 'fake' });

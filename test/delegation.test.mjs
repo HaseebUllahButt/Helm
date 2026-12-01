@@ -1684,6 +1684,11 @@ for (const enabled of [true, false]) test(`a live helper survives a failed check
   await restarted.resume();
   assert.equal(restarted.get(child.id).delegation.status, 'working');
   assert.equal(restarted.history(child.id).events.some(e => e.type === 'turn.done' && e.status === 'error'), false);
+  const hold = restarted.get(child.id).recovery;
+  await restarted.input(child.id, 'Wait for the helper connection', { turnId: 'local-after-reconnect' });
+  await assert.rejects(restarted.sendNow(child.id, 'local-after-reconnect'), /reconnect/);
+  assert.equal(restarted.get(child.id).recovery, hold);
+  assert.equal(restarted.get(child.id).queuePaused, true);
   reachable = true;
   assert.deepEqual(await restarted.recover(child.id), { ok: true });
   drivers.get(child.id).finish();
