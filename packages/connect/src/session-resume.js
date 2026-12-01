@@ -543,6 +543,39 @@ export class SessionResume {
       || !!activeTurnFromEvents(this.#sessions.events.tail(s.id, 0));
   }
 
+  #savedHelperTask(seen) {
+    return seen.turns.findLast(e => e.type === 'turn.start' && !e.local && !e.wake
+      && e.queued !== true && !String(e.turnId).startsWith('local-'));
+  }
+
+  #restoreHelperResult(s, task, seen) {
+    if (!task || seen.pending.length) return;
+    const done = seen.turns.findLast(e => e.type === 'turn.done' && e.turnId === task.turnId && e.seq > task.seq);
+    const activeTurn = this.#legacyOnly(s, seen.turns) ? legacyActiveTurnFromEvents : activeTurnFromEvents;
+    if (!done || activeTurn(seen.turns)) return;
+    // The last reply reached disk before the helper's record was saved.
+    const status = done.status === 'ok' ? 'done' : done.status;
+    Object.assign(s.delegation, { status, settledStatus: status, finishedAt: done.at });
+    if (status !== 'done' && done.error) {
+      s.delegation.summary = done.error.slice(-500);
+      if (!s.recovery || this.unreachable(s)) {
+        s.recovery = { kind: status, message: done.error, at: done.at, turnId: done.turnId };
+        s.queuePaused = false;
+      }
+    }
+    this.#restoreIdle(s);
+  }
+
+  #restoreIdle(s) {
+    if (s.status === 'idle' || this.#core.preparing(s)) return;
+    s.status = 'idle';
+    s.updatedAt = Date.now();
+    const event = this.#sessions.events.append(s.id, { type: 'status', status: 'idle' });
+    s.lastSeq = event.seq;
+    this.#sessions.emit('event', { id: s.id, event });
+    this.#sessions.emit('session', s);
+  }
+
   /**
    * Listen again to an agent process that outlived the daemon. A failed
    * check is not a failed task: an idle thread with nothing in flight stays
@@ -678,6 +711,10 @@ export class SessionResume {
       // unmatched queued tickets are rebuilt from the log for when it settles.
       const profile = profiles.find((p) => p.id === s.profileId);
       const procId = hostedProcId(s, s.driver === 'codex' && profile ? materialize(profile) : null);
+      const activeHelper = ['working', 'blocked', 'starting'].includes(s.delegation?.status);
+      const helperLog = activeHelper ? this.#sessions.events.glance(s.id) : null;
+      const helperTask = helperLog && this.#savedHelperTask(helperLog);
+      if (helperLog) this.#restoreHelperResult(s, helperTask, helperLog);
       // A thread its terminal still has open is alive even when attaching
       // to it just failed: settling its turn or replaying its queue would
       // put a second writer on work that is still running.
@@ -733,35 +770,20 @@ export class SessionResume {
       // than show a phone a question nobody can act on.
       // Only its turns and questions matter here, and most threads have
       // neither open: glancing at them leaves the rest of each log unread.
-      const seen = this.#sessions.events.glance(s.id);
+      const seen = helperLog ?? this.#sessions.events.glance(s.id);
       for (const p of seen.pending) {
         this.#sessions.events.append(s.id, { type: 'permission.resolved', requestId: p.requestId, decision: 'cancelled' });
       }
       // The active turn died with the old daemon. Unsent queued tickets are
       // different: `#restoreOpenTurns` puts them back into the outbox rather
       // than closing them as though the agent had already seen them.
-      if (s.delegation && ['working', 'blocked', 'starting'].includes(s.delegation.status)) {
-        const task = seen.turns.findLast(e => e.type === 'turn.start' && !e.local && !e.wake
-          && e.queued !== true && !String(e.turnId).startsWith('local-'));
-        const done = task && seen.turns.findLast(e => e.type === 'turn.done' && e.turnId === task.turnId && e.seq > task.seq);
-        const activeTurn = this.#legacyOnly(s, seen.turns) ? legacyActiveTurnFromEvents : activeTurnFromEvents;
-        if (done && !seen.pending.length && !activeTurn(seen.turns)) {
-          // The final event reached disk before the updated helper record.
-          // Keep that result and let the normal parent receipt deliver it.
-          const status = done.status === 'ok' ? 'done' : done.status;
-          Object.assign(s.delegation, { status, settledStatus: status, finishedAt: done.at });
-          if (status !== 'done' && done.error) {
-            s.delegation.summary = done.error.slice(-500);
-            s.recovery ??= { kind: status, message: done.error, at: done.at, turnId: done.turnId };
-          }
-        } else {
-          const stop = procId ? lastStop(procId) : null;
-          const recent = stop && Date.now() - stop.at < 7 * 24 * 3600_000 && stop.at >= (task?.at ?? 0);
-          const rebooted = task?.at && task.at + 3000 < Date.now() - uptime() * 1000;
-          const detail = recent ? ` ${describeStop(stop)}` : rebooted ? ' The computer restarted after this helper began.' : '';
-          const reason = `Helm cannot find the helper process after restart.${detail} Continue from the saved chat.`;
-          this.#core.delegation.processGone(s, { reason });
-        }
+      if (activeHelper && ['working', 'blocked', 'starting'].includes(s.delegation.status)) {
+        const stop = procId ? lastStop(procId) : null;
+        const recent = stop && Date.now() - stop.at < 7 * 24 * 3600_000 && stop.at >= (helperTask?.at ?? 0);
+        const rebooted = helperTask?.at && helperTask.at + 3000 < Date.now() - uptime() * 1000;
+        const detail = recent ? ` ${describeStop(stop)}` : rebooted ? ' The computer restarted after this helper began.' : '';
+        const reason = `Helm cannot find the helper process after restart.${detail} Continue from the saved chat.`;
+        this.#core.delegation.processGone(s, { reason });
       }
       this.#restoreOpenTurns(s, s.delegation ? this.#sessions.events.glance(s.id).turns : seen.turns, false);
       // The process a failed reconnect was about is gone; so is the mark.
@@ -769,17 +791,8 @@ export class SessionResume {
       if (this.unreachable(s)) { delete s.recovery; s.queuePaused = false; }
       // A worktree whose setup the restart cut off stays "setting up": it
       // runs again (Sessions.resume) before its agent ever starts.
-      if (s.status !== 'idle' && !this.#core.preparing(s)) {
-        s.status = 'idle';
-        s.updatedAt = Date.now();
-        // The log is what a viewer replays for status: closing the turns
-        // above without recording the settle leaves the last `working`
-        // standing, and the session reads as busy until the next turn.
-        const event = this.#sessions.events.append(s.id, { type: 'status', status: 'idle' });
-        s.lastSeq = event.seq;
-        this.#sessions.emit('event', { id: s.id, event });
-        this.#sessions.emit('session', s);
-      }
+      // The viewer replays the log, so record idle after closing its turns.
+      this.#restoreIdle(s);
       s.lastSeq = this.#sessions.events.last(s.id);
       if (s.nativeAgents) { delete s.nativeAgents; this.#core.delegation.refreshTeam(s); }
       this.#core.delivery.pump(s);
