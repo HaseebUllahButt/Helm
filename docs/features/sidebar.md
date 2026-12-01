@@ -70,7 +70,7 @@ until `text` starts with "helm / Search anything".
   line: the agent logo, the title, and one status (its age, a green dot
   when not opened yet, "Needs you" or "Failed"). A Running chat has its
   status dot before the title, so the title gets the whole line; the second
-  line has the agent logo, folder, machine, branch and the clock. The top
+  line has the agent logo, folder, machine and branch. The top
   bar shows only the dot while connected. Shelf headers
   have no divider lines.
 - **Rules (owner, 2026-10-24):** a CLI opened in a terminal with nothing
