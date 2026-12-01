@@ -263,16 +263,17 @@ test('the worker distinguishes a disconnected profile from a lost reply to Send'
 function fakeHost({ alive = false } = {}) {
   const host = new EventEmitter();
   host.written = [];
+  host.opened = 0;
   let onData = () => {}, onExit = () => {};
   host.live = alive;
   host.hasProc = () => host.live;
   let backlog = '';
-  host.openProc = async () => { host.live = true; backlog = `${JSON.stringify({ type: 'ready' })}\n`; };
+  host.openProc = async () => { host.opened++; host.live = true; backlog = `${JSON.stringify({ type: 'ready' })}\n`; };
   // Output from before a driver binds is replayed first, as the real host does.
-  host.procPipe = () => ({ write: (d) => host.written.push(JSON.parse(d)), end: () => onExit({ code: 0 }), kill: () => onExit({ code: null, signal: 'SIGTERM' }),
+  host.procPipe = () => ({ write: (d) => host.written.push(JSON.parse(d)), end: () => host.exit({ code: 0 }), kill: () => host.exit({ code: null, signal: 'SIGTERM' }),
     onData: (cb) => { onData = cb; if (backlog) { const b = backlog; backlog = ''; queueMicrotask(() => cb(b)); } }, onExit: (cb) => { onExit = cb; }, detach: () => {} });
   host.say = (m) => onData(`${JSON.stringify(m)}\n`);
-  host.exit = (r) => onExit(r);
+  host.exit = (r) => { host.live = false; onExit(r); };
   return host;
 }
 const waitFor = async (check) => { for (let i = 0; i < 200; i++) { const v = check(); if (v) return v; await new Promise((r) => setTimeout(r, 5)); } throw new Error('timed out'); };
@@ -400,4 +401,26 @@ test('stop, a worker that dies, and a Helm restart in the middle of an answer', 
   const lost = driver(fakeHost({ alive: true }), { openTurn: () => 'local-123' });
   await lost.d.start();
   assert.match(lost.events.find((e) => e.type === 'turn.done').error, /restarted before this message reached the web chat/);
+});
+
+test('an adopted worker finishes its answer and the new worker gets the next question', async () => {
+  const host = fakeHost({ alive: true });
+  const { d, events } = driver(host, { openTurn: () => 'turn-kept' });
+  await d.start();
+  await d.send('Question waiting through the update', {
+    numbered: true,
+    beforeWrite: () => assert.equal(host.opened, 1, 'the old worker must never get the question'),
+  });
+  assert.equal(host.opened, 0, 'keep the old worker while its answer is active');
+  assert.deepEqual(host.written, []);
+  const conversation = 'https://gemini.google.com/app/kept';
+  host.say({ type: 'answer', turnId: 'turn-kept', text: 'The old answer', conversation, tab: 'original-tab' });
+  const question = await waitFor(() => host.written[0]);
+  assert.equal(question.text, 'Question waiting through the update');
+  assert.equal(question.conversation, conversation);
+  assert.equal(question.tab, 'original-tab');
+  host.say({ type: 'error', turnId: question.turnId, message: 'Gemini is signed out.', deliveryNotSent: true });
+  assert.ok(events.some(e => e.type === 'turn.done' && e.turnId === 'turn-kept' && e.status === 'ok'));
+  assert.ok(events.some(e => e.type === 'turn.done' && e.turnId === question.turnId && e.deliveryNotSent));
+  assert.ok(!events.some(e => e.type === 'status' && e.status === 'exited'));
 });

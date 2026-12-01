@@ -132,6 +132,7 @@ A new tool, or a feature for "every tool", must look at each of these:
   Helm's window can keep one copied profile. Connect another profile to
   Helm to use it in the owner's browser. The worker
   runs on the process host, so an answer on its way survives a restart.
+  The next question uses a worker that runs the current code.
   The engine session id is the conversation address, or `temporary`: a
   temporary chat has no address, so a lost tab starts a new one with the
   earlier answers in front. Helm's agent brief is never sent to the site
