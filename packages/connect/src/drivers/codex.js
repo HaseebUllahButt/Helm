@@ -40,6 +40,13 @@ const THINKING_NOTES = 'detailed';
 // Helm holds its subscription for the existing idle period. Once released,
 // Codex must not hold the same chat for another thirty minutes.
 const SERVER_ARGS = ['app-server', '--stdio', '-c', 'thread_unload_delay_secs=0'];
+/**
+ * OpenAI bills a whole request at a higher rate once its prompt passes 272K
+ * tokens (2x input, 1.5x output, gpt-6.2-sol and -astra). Codex summarizes a
+ * chat when its last call reached this size, and tool output can add to the
+ * next prompt before that check, so the limit keeps 32K tokens spare.
+ */
+export const CODEX_COMPACT_LIMIT = 240_000;
 const MAX_OUTPUT = 32_000;
 /** A diff is read in a fold on a phone, and `events.js` caps it there too. */
 const MAX_DIFF = 8_000;
@@ -1112,7 +1119,7 @@ export class CodexDriver extends Driver {
   /** What a thread is opened with, on start and on a later reload. */
   #threadParams() {
     const { approvalPolicy, approvalsReviewer, sandbox } = this.#policy();
-    const config = { ...codexOnlineOff(this.env), ...(!this.nativeSocket ? { thread_unload_delay_secs: 0 } : {}), ...Object.fromEntries(THREAD_VARS.filter((k) => this.env?.[k])
+    const config = { ...codexOnlineOff(this.env), model_auto_compact_token_limit: CODEX_COMPACT_LIMIT, ...(!this.nativeSocket ? { thread_unload_delay_secs: 0 } : {}), ...Object.fromEntries(THREAD_VARS.filter((k) => this.env?.[k])
       .map((k) => [`shell_environment_policy.set.${k}`, this.env[k]])) };
     return { cwd: this.cwd, approvalPolicy, approvalsReviewer, sandbox, ...(this.model ? { model: this.model } : {}),
       ...(this.instructions ? { developerInstructions: this.instructions } : {}),
@@ -2030,11 +2037,13 @@ export class CodexDriver extends Driver {
       case 'thread/tokenUsage/updated': {
         this.#usage = p.tokenUsage;
         // The latest call is what the conversation weighs right now.
-        const last = p.tokenUsage?.last, window = p.tokenUsage?.modelContextWindow;
+        const last = p.tokenUsage?.last, full = p.tokenUsage?.modelContextWindow;
+        // A chat Helm started summarizes at CODEX_COMPACT_LIMIT, so the ring
+        // fills against that. A terminal chat keeps its own limit.
+        const window = full > 0 && !this.nativeSocket ? Math.min(full, CODEX_COMPACT_LIMIT) : full;
         const used = last?.totalTokens ?? ((last?.inputTokens ?? 0) + (last?.outputTokens ?? 0));
-        // Codex has no "compact at" size to choose here yet (its own
-        // auto-compact limit lives in config.toml), so no model/full: the
-        // app shows the meter without the menu.
+        // Codex has no "compact at" size to choose here, so no model/full:
+        // the app shows the meter without the menu.
         if (used > 0 && window > 0) this.push('context', { used, window });
         // Right after a compaction Codex reports an empty last call: the old
         // size is gone and the new one is known only after the next reply.
