@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
 import { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { webcrypto } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 
 /**
  * Remote screens (packages/connect/src/screen.js): what each machine works
@@ -71,4 +74,40 @@ test('the window call refuses any link but a screen link', async () => {
   await assert.rejects(screens.window({ url: 'http://127.0.0.1:1/?name=x#token=bad' }), /not a screen link/);
   await assert.rejects(screens.window({ url: 'https://example.com/' }), /not a screen link/);
   assert.ok(!existsSync(join(process.env.HELM_DIR, 'screen', 'engine.json')));
+});
+
+test('the niri close guard keeps screen windows and closes only the window it checked', { skip: process.platform !== 'linux' }, async (t) => {
+  const dir = join(base, 'niri');
+  mkdirSync(dir);
+  const focus = join(dir, 'focused.json');
+  const closed = join(dir, 'closed');
+  writeFileSync(join(dir, 'niri'), `#!/bin/sh
+case "$*" in
+  "msg --json focused-window") cat "$TEST_FOCUS";;
+  "msg action close-window --id "*) printf '%s\\n' "$@" > "$TEST_CLOSED";;
+  *) exit 1;;
+esac
+`, { mode: 0o700 });
+  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, TEST_FOCUS: focus, TEST_CLOSED: closed };
+  const cli = fileURLToPath(new URL('../packages/connect/bin/helm.js', import.meta.url));
+  const close = (window) => {
+    writeFileSync(focus, JSON.stringify(window));
+    execFileSync(process.execPath, [cli, 'screen', 'close-window'], { env });
+  };
+  const profile = join(env.HELM_DIR, 'screen-window');
+  const start = async (flag, rewriteTitle = false) => {
+    const code = `${rewriteTitle ? 'process.title = process.argv[1];' : ''} console.log("ready"); process.stdin.resume();`;
+    const child = spawn(process.execPath, ['-e', code, '--', flag], { stdio: ['pipe', 'pipe', 'ignore'] });
+    const ended = once(child, 'exit');
+    t.after(async () => { child.stdin.end(); await ended; });
+    await once(child.stdout, 'data');
+    return child.pid;
+  };
+  close({ id: 301, pid: await start(`--user-data-dir=${profile}`) });
+  close({ id: 302, pid: null });
+  close({ id: 303, pid: await start(`brave --user-data-dir=${profile} --app=http://127.0.0.1/`, true) });
+  assert.ok(!existsSync(closed));
+  close({ id: 304, pid: await start(`--user-data-dir=${profile}-other`) });
+  assert.deepEqual(readFileSync(closed, 'utf8').trim().split('\n'),
+    ['msg', 'action', 'close-window', '--id', '304']);
 });

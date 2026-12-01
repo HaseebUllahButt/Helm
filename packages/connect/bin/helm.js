@@ -2571,8 +2571,14 @@ try {
       break;
     }
     case 'screen': {
-      const net = requireNetwork();
       const verb = rest.find((a) => !a.startsWith('-')) ?? 'status';
+      if (verb === 'close-window') {
+        const { execFileSync } = await import('node:child_process');
+        const { fileURLToPath } = await import('node:url');
+        try { execFileSync(fileURLToPath(new URL('./helm-close-window', import.meta.url)), { stdio: 'inherit' }); } catch { process.exitCode = 1; }
+        break;
+      }
+      const net = requireNetwork();
       if (verb === 'stop') {
         const { stopped } = await hubRpc(net, net.self, M.SCREEN_STOP, {}, { timeout: 15_000 });
         console.log(stopped ? '\n  Stopped the screen of this machine.\n' : '\n  The screen of this machine was not on.\n');
@@ -2583,7 +2589,7 @@ try {
           const ready = r.built ? 'The screen program is built.' : r.needsSetup ? `It needs ${r.packages.length} packages first: open it once from the Helm app and press Set up.` : 'The first open builds the screen program.';
           console.log(`\n  This machine can show its screen (${r.backend} ${r.display}). ${r.running ? 'It is on now.' : 'It is off.'}\n  ${ready}\n  Open it from the Helm app: press Ctrl+Shift+R.\n`);
         }
-      } else die('usage: helm screen [status | stop]\n  Open a screen from the Helm app: press Ctrl+Shift+R.');
+      } else die('usage: helm screen [status | stop | close-window]\n  Open a screen from the Helm app: press Ctrl+Shift+R.');
       break;
     }
     case 'phone': {

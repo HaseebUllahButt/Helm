@@ -9,13 +9,10 @@
 //   to let shortcuts through (niri, sway and Hyprland allow it). The window
 //   tries at once; a browser that wants a click first gets it from the
 //   first click or key press, and that click is not sent on.
-// - Super+Ctrl+Esc gives the keys back. niri keeps that key for itself on
-//   the owner's machines, so the page never sees it there: niri just stops
-//   letting shortcuts through. When the owner comes back to the window, the
-//   page locks the keyboard again, so niri lets shortcuts through again.
-// - Where the page sees Super+Ctrl+Esc, or the owner leaves fullscreen, the
-//   window stays in control but keeps Super keys here. A bar offers to send
-//   all keys again.
+// - Take the lock again on focus. If fullscreen ends on its own, ask for it
+//   again so the desktop can pass shortcuts to the window.
+// - Super+Ctrl+Esc gives the keys back. Niri handles that shortcut itself.
+//   Where the page receives it, it releases the lock and leaves fullscreen.
 // screen-relay's own toolbar stays for scaling, screenshots and Release control.
 (() => {
   const params = new URLSearchParams(location.search);
@@ -56,53 +53,89 @@
   let wanted = lockable;
   let locked = false;
   let grabbing = false;
+  let retryGrab = false;
+  let tryGesture = true;
   let swallowUp = -1;
 
-  // gesture: a click or key asked for it. If even that fails, stop asking,
-  // so later clicks reach the screen.
+  function unlock() {
+    if (locked || grabbing) navigator.keyboard.unlock();
+    locked = false;
+  }
+
   async function grab({ quiet = false, gesture = false } = {}) {
-    if (!lockable || grabbing) return false;
+    if (!wanted || !document.hasFocus()) return;
+    if (grabbing) {
+      retryGrab = true;
+      return;
+    }
+    if (gesture) tryGesture = false;
     grabbing = true;
-    // "Send all keys" after the toolbar's Release control: control comes back too.
-    if (controlButton?.getAttribute('aria-pressed') === 'false') viewer?.setViewOnly(false);
     try {
       if (!document.fullscreenElement) await document.documentElement.requestFullscreen();
+      if (!wanted || !document.hasFocus()) return;
       await navigator.keyboard.lock();
+      if (!wanted || !document.hasFocus() || !document.fullscreenElement) {
+        unlock();
+        return;
+      }
       locked = true;
-      wanted = true;
+      tryGesture = true;
       bar.hidden = true;
       screen?.focus();
       if (!quiet) say(`All keys go to ${name}. Super+Ctrl+Esc gives them back.`);
-      return true;
     } catch {
-      if (gesture || document.fullscreenElement) {
-        wanted = false;
-        showBar(`The browser keeps Super keys. Other keys go to ${name}.`);
+      unlock();
+      if (wanted && document.hasFocus()) showBar("Super keys work here. Select Send all keys to try again.");
+    } finally {
+      grabbing = false;
+      if (retryGrab) {
+        retryGrab = false;
+        if (!locked) void grab({ quiet: true });
       }
-      return false;
-    } finally { grabbing = false; }
+    }
   }
 
   async function giveBack(text) {
-    navigator.keyboard?.unlock?.();
-    locked = false;
     wanted = false;
+    unlock();
+    screen?.blur();
     if (document.fullscreenElement) await document.exitFullscreen().catch(() => {});
+    if (wanted) return;
+    clearTimeout(hintTimer);
+    hint.hidden = true;
     showBar(text);
     screen?.focus();
   }
 
+  function takeKeys() {
+    if (controlButton?.getAttribute('aria-pressed') === 'false') viewer?.setViewOnly(false);
+    wanted = lockable;
+    void grab({ gesture: true });
+  }
+
+  const closeButton = document.querySelector('#helm-close-screen');
+  if (closeButton) {
+    closeButton.hidden = false;
+    closeButton.addEventListener('click', () => window.close());
+  }
+  if (lockable) document.querySelector('[data-action="fullscreen"]')?.addEventListener('click', (e) => {
+    if (controlButton?.getAttribute('aria-pressed') === 'false') return;
+    e.stopPropagation();
+    if (document.fullscreenElement) void giveBack(`Super keys work here. Other keys go to ${name}.`);
+    else takeKeys();
+  });
+
   viewer?.setViewOnly(false);
-  if (!lockable) say(`Your keys go to ${name}. This browser keeps Super keys; Chrome, Edge or Brave send them too.`, 6000);
+  if (!lockable) say(`This browser keeps Super keys here. Other keys go to ${name}.`, 6000);
   screen?.focus();
   // Some browsers allow fullscreen with no click. Others wait for the first one.
   if (wanted) void grab();
 
-  again.addEventListener('click', () => { void grab({ gesture: true }); });
+  again.addEventListener('click', takeKeys);
 
   // Capture phase on window: these run before the viewer sends anything on.
   window.addEventListener('pointerdown', (e) => {
-    if (!wanted || locked || document.fullscreenElement || e.target !== screen) return;
+    if (!wanted || locked || grabbing || !tryGesture || document.fullscreenElement || e.target !== screen) return;
     // This click only fills the screen; the layout changes under it, so it
     // would land somewhere else on the other machine.
     e.preventDefault();
@@ -117,15 +150,19 @@
     e.stopImmediatePropagation();
   }, true);
 
+  window.addEventListener('pointercancel', (e) => {
+    if (e.pointerId === swallowUp) swallowUp = -1;
+  }, true);
+
   const typing = (t) => t instanceof HTMLElement && (t.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(t.tagName));
   const keys = (e) => {
     if (e.code === 'Escape' && e.ctrlKey && e.metaKey) {
       e.preventDefault();
       e.stopImmediatePropagation();
-      if (e.type === 'keydown' && lockable && bar.hidden) void giveBack(`Super keys work here again. Other keys still go to ${name}.`);
+      if (e.type === 'keydown' && wanted) void giveBack(`Super keys work here. Other keys go to ${name}.`);
       return;
     }
-    if (e.type === 'keydown' && wanted && !locked && !document.fullscreenElement) void grab({ gesture: true });
+    if (e.type === 'keydown' && wanted && !locked && !grabbing && tryGesture) void grab({ gesture: true });
     // A key pressed while a toolbar button has focus still goes to the
     // screen; Enter, Space, Tab and Esc stay with the button.
     const local = typing(e.target) || e.target?.closest?.('#helm-bar')
@@ -146,22 +183,11 @@
 
   document.addEventListener('fullscreenchange', () => {
     if (document.fullscreenElement) return;
-    if (locked || wanted) {
-      // The owner left fullscreen (a long Esc press): the lock ends with it.
-      navigator.keyboard?.unlock?.();
-      locked = false;
-      wanted = false;
-      showBar(`Super keys work here again. Other keys still go to ${name}.`);
-    }
+    unlock();
+    void grab({ quiet: true });
   });
-  // The owner went to another window. niri's Super+Ctrl+Esc turned off the
-  // lock without telling the page, so take it again on the way back: a new
-  // lock lets shortcuts through again.
-  window.addEventListener('blur', () => {
-    if (!locked) return;
-    navigator.keyboard?.unlock?.();
-    locked = false;
-  });
+  // Release the old Wayland lock so a return to the window can take a new one.
+  window.addEventListener('blur', unlock);
   // The toolbar's Release control: the keys must come back here too, or the
   // lock keeps shortcuts that the viewer then drops.
   // Take control there sends all keys again.
@@ -174,11 +200,12 @@
     } else if (control && watching) {
       watching = false;
       bar.hidden = true;
-      if (lockable) void grab({ gesture: true });
+      wanted = lockable;
+      void grab({ gesture: true });
     }
   }).observe(controlButton, { attributes: true, attributeFilter: ['aria-pressed'] });
   window.addEventListener('focus', () => {
     screen?.focus();
-    if (wanted && !locked && document.fullscreenElement) void grab({ quiet: true });
+    void grab({ quiet: true });
   });
 })();

@@ -1,0 +1,17 @@
+#!/bin/sh
+# Super+Q on niri: close the focused window, but never a Helm screen window.
+# A plain shell script, because a niri key must act at once (the helm
+# command needs most of a second to start). Bind it as:
+#   Mod+Q { spawn "~/.helm-src/packages/connect/bin/helm-close-window"; }
+# A window whose process cannot be read stays open.
+profile="${HELM_DIR:-$HOME/.helm}/screen-window"
+window=$(niri msg --json focused-window 2>/dev/null) || exit 0
+id=$(printf '%s' "$window" | grep -o '"id":[0-9]*' | head -n 1 | cut -d: -f2)
+pid=$(printf '%s' "$window" | grep -o '"pid":[0-9]*' | head -n 1 | cut -d: -f2)
+[ -n "$id" ] && [ -n "$pid" ] && [ "$pid" -gt 0 ] || exit 0
+cmd=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null) || exit 0
+[ -n "$cmd" ] || exit 0
+# Brave can replace its arguments with one title that lists its flags.
+case " $cmd " in *" --user-data-dir=$profile "*) exit 0;; esac
+# Focus can change while we read the process: close only the window we checked.
+exec niri msg action close-window --id "$id"
