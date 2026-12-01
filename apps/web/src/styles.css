@@ -3228,8 +3228,6 @@ button.newchat-twisty:hover { background: var(--hover); color: var(--text); }
 .tri-bot svg { flex: none; opacity: .8; }
 .tri-where { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tri-note { flex: none; color: var(--text-dim); white-space: nowrap; }
-.tri-bot .tri-where + svg { margin-left: 6px; }
-.tri-branch { font-family: var(--mono); font-size: 11px; min-width: 0; flex-shrink: 4; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tri-end { margin-left: auto; flex: none; display: inline-flex; align-items: center; gap: 6px; padding-left: 8px; }
 .tri-mark.mark { flex: none; width: 18px; height: 18px; border-radius: 5px; }
 .tri-mark.mark svg { width: 11px; height: 11px; }
