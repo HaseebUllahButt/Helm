@@ -2573,8 +2573,9 @@ try {
     case 'screen': {
       const verb = rest.find((a) => !a.startsWith('-')) ?? 'status';
       if (verb === 'close-window') {
-        const { closeNiriWindow } = await import('../src/desktop.js');
-        closeNiriWindow();
+        const { execFileSync } = await import('node:child_process');
+        const { fileURLToPath } = await import('node:url');
+        try { execFileSync(fileURLToPath(new URL('./helm-close-window', import.meta.url)), { stdio: 'inherit' }); } catch { process.exitCode = 1; }
         break;
       }
       const net = requireNetwork();
