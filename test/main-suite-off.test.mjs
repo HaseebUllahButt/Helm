@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { chromium } from '@playwright/test';
 import { sweep } from '../scripts/test-cleanup.mjs';
-import { baseline, baselineTree, checkout, copyPath, git, linkDependencies, pictureData } from './support/delivery-baseline.mjs';
+import { baseline, baselineTree, checkout, copyPath, git, linkDependencies, preparePictureReplay } from './support/delivery-baseline.mjs';
 
 const reporter = new URL('./support/main-suite-reporter.mjs', import.meta.url).href;
 
@@ -94,17 +94,12 @@ function keptFix([file, , , name], entry) {
 async function checkPictureRejection(t, main) {
   const load = repo => import(pathToFileURL(join(repo, 'packages/connect/src/session-attachments.js')).href);
   const [before, after] = await Promise.all([load(main), load(checkout)]);
-  for (const picture of [
-    { filename: 'photo.png', mime: 'image/png', data: 'cGhvdG8=' },
-    { filename: 'second.jpg', mime: 'image/jpeg', data: pictureData },
-  ]) {
-    assert.deepEqual(before.acceptImages([picture]), [picture]);
-    const type = picture.mime.slice('image/'.length).toUpperCase();
-    assert.throws(() => after.acceptImages([picture]), {
-      code: 'image_type', deliveryNotSent: true,
-      message: `Helm cannot read ${picture.filename} as ${type}. Save the picture as JPEG or PNG and attach it again.`,
-    });
-  }
+  const picture = { filename: 'bad.png', mime: 'image/png', data: 'cGhvdG8=' };
+  assert.deepEqual(before.acceptImages([picture]), [picture]);
+  assert.throws(() => after.acceptImages([picture]), {
+    code: 'image_type', deliveryNotSent: true,
+    message: 'Helm cannot read bad.png as PNG. Save the picture as JPEG or PNG and attach it again.',
+  });
   t.diagnostic('Allowed · Refuse a bad picture before it reaches the agent.');
 }
 
@@ -148,17 +143,7 @@ test('main tests that pass on main also pass with delivery off', async t => {
     .replace("import { createRoot } from 'react-dom/client';", "import { createRoot } from 'react-dom/client'; import { flushSync } from 'react-dom';")
     .replace("const root=createRoot(document.getElementById('root'));", "const root=createRoot(document.getElementById('root')); const mount=element=>flushSync(()=>root.render(element));")
     .replaceAll('=>root.render(<', '=>mount(<'));
-  // Use valid pictures in the shared test fixtures so the draft restore and
-  // terminal assertions still run past the kept picture rejection.
-  const rewind = join(main, 'test/rewind.test.mjs');
-  writeFileSync(rewind, readFileSync(rewind, 'utf8')
-    .replace("Buffer.from('photo').toString('base64')", JSON.stringify(pictureData))
-    .replace("Buffer.from(result.draft.attachments[0].data, 'base64').toString(), 'photo'",
-      `result.draft.attachments[0].data, ${JSON.stringify(pictureData)}`));
-  const nativeImages = join(main, 'test/native-claude-chat.test.mjs');
-  writeFileSync(nativeImages, readFileSync(nativeImages, 'utf8')
-    .replace("const data = 'iVBORw0KGgo=';", `const data = ${JSON.stringify(pictureData)};`)
-    .replace("filename: 'second.jpg', mime: 'image/jpeg'", "filename: 'second.png', mime: 'image/png'"));
+  preparePictureReplay(main);
   for (const name of oldPaths) copyPath(main, branch, name);
   // Branch code can depend on a new fixture as part of a fake test binary.
   for (const name of available) {

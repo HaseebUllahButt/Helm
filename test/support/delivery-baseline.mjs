@@ -1,10 +1,26 @@
 import { execFileSync } from 'node:child_process';
-import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readlinkSync, symlinkSync } from 'node:fs';
+import { cpSync, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 export const checkout = fileURLToPath(new URL('../../', import.meta.url));
-export const pictureData = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==';
+export const pictureData = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQAAAAA3bvkkAAAACklEQVQI12NoAAAAggCB3UNq9AAAAABJRU5ErkJggg==';
+const jpegData = '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDAAMCAgICAgMCAgIDAwMDBAYEBAQEBAgGBgUGCQgKCgkICQkKDA8MCgsOCwkJDRENDg8QEBEQCgwSExIQEw8QEBD/wAALCAABAAEBAREA/8QAFAABAAAAAAAAAAAAAAAAAAAACf/EABQQAQAAAAAAAAAAAAAAAAAAAAD/2gAIAQEAAD8AVN//2Q==';
+
+/** Use real pictures in the main tests that check the saved bytes. */
+export function preparePictureReplay(repo) {
+  const rewind = join(repo, 'test/rewind.test.mjs');
+  writeFileSync(rewind, readFileSync(rewind, 'utf8')
+    .replace("Buffer.from('photo').toString('base64')", JSON.stringify(pictureData))
+    .replace("Buffer.from(result.draft.attachments[0].data, 'base64').toString(), 'photo'",
+      `result.draft.attachments[0].data, ${JSON.stringify(pictureData)}`));
+  const nativeImages = join(repo, 'test/native-claude-chat.test.mjs');
+  writeFileSync(nativeImages, readFileSync(nativeImages, 'utf8')
+    .replace("const data = 'iVBORw0KGgo=';", `const data = ${JSON.stringify(pictureData)};\n  const jpeg = ${JSON.stringify(jpegData)};`)
+    .replace("filename: 'second.jpg', mime: 'image/jpeg', data", "filename: 'second.jpg', mime: 'image/jpeg', data: jpeg")
+    .replace('for (const index of [0, 2])', 'for (const [index, expected] of [[0, data], [2, jpeg]])')
+    .replace("readFileSync(path), Buffer.from(data, 'base64')", "readFileSync(path), Buffer.from(expected, 'base64')"));
+}
 
 export function git(...args) {
   return execFileSync('git', ['-C', checkout, ...args], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
