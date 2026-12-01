@@ -108,9 +108,12 @@ owner's home or network to bypass this check.
   `Mod+Q { spawn "/home/<you>/.helm/bin/helm-close-window"; }` (Helm
   writes that link with the `helm` shim).
   It is a shell script, because the `helm` command needs most of a second
-  to start; `helm screen close-window` runs the same script. Keep the binding
-  eligible for inhibition so the screen receives Super+Q while it holds
-  the keyboard. The guard uses the focused window's process to identify
+  to start; `helm screen close-window` runs the same script. When the
+  screen window has focus and `wtype` is installed, the guard types Super+Q
+  into it, so the key reaches the other machine. niri skips its binds for
+  `wtype` keys, so the guard cannot start itself again. This also works for
+  a binding with `allow-inhibiting=false` (kept on Laptop so games close).
+  The guard uses the focused window's process to identify
   the screen profile. It leaves the window open if it cannot read that
   process.
 - **Desktop shortcuts on Wayland:** niri never runs its own binds for keys

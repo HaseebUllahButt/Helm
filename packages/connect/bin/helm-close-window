@@ -1,5 +1,6 @@
 #!/bin/sh
 # Super+Q on niri: close the focused window, but never a Helm screen window.
+# A Helm screen window gets Super+Q itself, so it goes on to the other machine.
 # A plain shell script, because a niri key must act at once (the helm
 # command needs most of a second to start). Bind it as:
 #   Mod+Q { spawn "/home/<you>/.helm/bin/helm-close-window"; }
@@ -12,6 +13,10 @@ pid=$(printf '%s' "$window" | grep -o '"pid":[0-9]*' | head -n 1 | cut -d: -f2)
 cmd=$(tr '\0' ' ' < "/proc/$pid/cmdline" 2>/dev/null) || exit 0
 [ -n "$cmd" ] || exit 0
 # Brave can replace its arguments with one title that lists its flags.
-case " $cmd " in *" --user-data-dir=$profile "*) exit 0;; esac
+# wtype keys skip the niri key binds, so this cannot start the guard again.
+case " $cmd " in *" --user-data-dir=$profile "*)
+  command -v wtype >/dev/null 2>&1 && exec wtype -M logo -k q -m logo
+  exit 0;;
+esac
 # Focus can change while we read the process: close only the window we checked.
 exec niri msg action close-window --id "$id"
