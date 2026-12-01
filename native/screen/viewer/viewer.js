@@ -698,8 +698,14 @@ var relayViewer = (() => {
     x = px / (canvas.width - 1);
     y = py / (canvas.height - 1);
   }
+  // The niri Super+Q guard types Super+Q with wtype. wtype puts its first
+  // key on the Escape key position, so trust the letter it names.
+  function keyCode(e) {
+    if (e.code === "Escape" && /^[a-z]$/i.test(e.key)) return "Key" + e.key.toUpperCase();
+    return e.code;
+  }
   screen.addEventListener("keydown", (e) => {
-    const code = mapKey(keys[e.code]);
+    const code = mapKey(keys[keyCode(e)]);
     if (!code) return;
     e.preventDefault();
     syncCaps(e);
@@ -710,7 +716,7 @@ var relayViewer = (() => {
     if (code < 224) releaseLatched();
   });
   screen.addEventListener("keyup", (e) => {
-    const code = mapKey(keys[e.code]);
+    const code = mapKey(keys[keyCode(e)]);
     if (!code) return;
     e.preventDefault();
     syncCaps(e);
