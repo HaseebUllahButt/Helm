@@ -134,6 +134,16 @@ test('a temporary chat that does not turn on sends nothing', { timeout: 60_000 }
   assert.deepEqual(await f.page('no-temp', tabs[0].id, 'window.asked'), []);
 });
 
+test('a signed-out web account leaves the guest editor untouched', async t => {
+  const f = await fixtureBrowser(t);
+  const chat = 'signed-out';
+  const browser = await f.browser(chat);
+  const site = { ...f.local('gemini'), home: `${f.base}/signed-out` };
+  await assert.rejects(askSite(browser, { site, question: 'Do not send as a guest', ...quick }), /Gemini is signed out/);
+  const [tab] = await browser.tabs();
+  assert.equal(await f.page(chat, tab.id, `document.querySelector('.ql-editor').textContent`), 'A guest can type here.');
+});
+
 test('a disconnected browser profile gives a reason before typing the question', async () => {
   let attempts = 0;
   const browser = { tabs: async () => [], open: async () => {

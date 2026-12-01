@@ -95,10 +95,8 @@ export async function askSite(browser, { site, question, profile = null, model =
     if (now.ready || now.signedOut) break;
     await sleep(500);
   }
-  if (!now.ready) {
-    if (now.signedOut) throw new Error(`${label} is signed out${profile ? ` in the browser profile "${profile}"` : ''}. Sign in there, then send the question again.`);
-    throw new Error(`The ${label} page did not load its message box. Open ${now.url} in the browser and check it.`);
-  }
+  if (now.signedOut) throw new Error(`${label} is signed out${profile ? ` in the browser profile "${profile}"` : ''}. Sign in there, then send the question again.`);
+  if (!now.ready) throw new Error(`The ${label} page did not load its message box. Open ${now.url} in the browser and check it.`);
 
   // 3. A temporary chat must be on before anything is sent.
   if (temporary && fresh) {
