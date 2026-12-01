@@ -978,7 +978,7 @@ export class AcpDriver extends Driver {
   #settleInjection(input, cancelled, failure) {
     if (!this.#injections.delete(input)) return false;
     const { text, inputId, numbered } = input;
-    if (numbered && cancelled && this.#interrupting) {
+    if (numbered && cancelled && this.#interrupting && this.deliveryMode()) {
       this.push('input.discarded', { inputId, error: `${this.engine} dropped this message before reading it.` });
     } else {
       this.push(failure ? 'input.failed' : 'input.consumed', { text, inputId, ...failure });
