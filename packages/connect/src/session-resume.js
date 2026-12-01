@@ -387,7 +387,8 @@ export class SessionResume {
     // A hosted process may still be in its current real turn. Queued local
     // turns can follow it in the log, so use the last real turn, not simply
     // the last open turn, as the one to leave running.
-    const active = processAlive ? activeTurnFromEvents(tail) : null;
+    const browserTurn = processAlive ? this.webchatDispatch(s, tail) : null;
+    const active = processAlive ? browserTurn ?? activeTurnFromEvents(tail) : null;
     // The provider moved past any of its turns older than its newest one;
     // those finished with the run that followed, whatever became of it.
     const latest = echoes.findLast((e) => !e.local);
@@ -406,6 +407,7 @@ export class SessionResume {
     };
 
     for (const e of open) {
+      if (e === browserTurn) continue;
       const state = this.#sessions.inputDelivery?.state(s.id, e.turnId);
       const legacy = !state && !this.#sessions.inputDelivery?.state(s.id, e.inputId)
         && (legacyMode || this.#sessions.inputDelivery?.holdsLegacy(s.id, e.turnId));
@@ -529,6 +531,14 @@ export class SessionResume {
       revive.sort((left, right) => (order.get(left.turnId) ?? Infinity) - (order.get(right.turnId) ?? Infinity));
       this.#core.deliveryState.restoreQueue(s.id, [...(this.#core.deliveryState.queue(s.id) ?? []), ...revive]);
     }
+  }
+
+  /** The worker can still be opening the site when the daemon restarts. */
+  webchatDispatch(s, tail) {
+    if (s.driver !== 'webchat' || !this.#sessions.inputDelivery) return null;
+    const turn = tail.findLast(e => e.type === 'turn.start' && e.tentative && e.inputId && !e.local);
+    if (!turn || tail.some(e => e.type === 'turn.done' && e.turnId === turn.turnId)) return null;
+    return this.#sessions.inputDelivery.isDispatching(s.id, turn.inputId) ? turn : null;
   }
 
   /**

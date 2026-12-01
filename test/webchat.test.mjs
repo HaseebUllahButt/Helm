@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
@@ -20,6 +20,8 @@ const { accountKey } = await import('../packages/connect/src/settings.js');
 const { materialize } = await import('../packages/connect/src/profiles.js');
 const { ENGINES } = await import('../packages/connect/src/engines.js');
 const { DRIVERS } = await import('../packages/connect/src/session-wire.js');
+const { Sessions } = await import('../packages/connect/src/sessions.js');
+const { MachineInputDelivery } = await import('../packages/connect/src/machine-input-delivery.js');
 
 const FIXTURES = new URL('./fixtures/webchat/', import.meta.url);
 
@@ -196,6 +198,28 @@ test('the worker answers each ask in order and stops on request', async () => {
   assert.equal(asks[1].conversation, 'https://x/c/1');
 });
 
+test('the worker distinguishes a disconnected profile from a lost reply to Send', async () => {
+  const input = new PassThrough(), lines = [];
+  const env = { HELM_SESSION_ID: 'c1', HELM_WEBCHAT_SITE: 'gemini', HELM_WEBCHAT_PROFILE: 'test' };
+  const done = runWebchatWorker({
+    env, input, write: line => lines.push(JSON.parse(line)), self: () => 'me', machine: () => null,
+    rpc: async (_machine, method) => {
+      if (method === 'browser.list') return { tabs: [] };
+      throw new Error('That profile of your browser is not connected to Helm.');
+    },
+    async ask(browser, options) {
+      if (options.question === 'First') return askSite(browser, options);
+      options.onSubmit();
+      throw new Error('The browser did not answer.');
+    },
+  });
+  input.write(JSON.stringify({ type: 'ask', turnId: 'turn-a', text: 'First' }) + '\n');
+  input.end(JSON.stringify({ type: 'ask', turnId: 'turn-b', text: 'Second' }) + '\n');
+  await done;
+  const failures = lines.filter(line => line.type === 'error');
+  assert.deepEqual(failures.map(line => [line.turnId, line.deliveryNotSent]), [['turn-a', true], ['turn-b', false]]);
+});
+
 /** A process host that holds one fake worker, like terminals.js does. */
 function fakeHost({ alive = false } = {}) {
   const host = new EventEmitter();
@@ -222,6 +246,50 @@ function driver(host, extra = {}) {
   d.on('init', (i) => events.push({ type: 'init', ...i }));
   return { d, events };
 }
+
+for (const restart of [false, true]) test(`a numbered web question can retry a refused profile ${restart ? 'after Helm restarts' : 'without a restart'}`, async t => {
+  const host = fakeHost();
+  host.detach = () => {};
+  const profile = webchatProfile('neon', { site: 'gemini', profile: 'test' });
+  writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({ version: 1, profiles: [profile] }));
+  const backend = () => {
+    const sessions = new Sessions(new EventEmitter(), { nativeDiscovery: false, procHost: host,
+      makeDriver: (_engine, opts) => new WebchatDriver(opts) });
+    const delivery = new MachineInputDelivery(sessions, { dir: join(process.env.HELM_DIR, 'webchat-delivery') });
+    t.after(async () => { delivery.stop(); await sessions.stop(); });
+    return { sessions, delivery };
+  };
+  let { sessions, delivery } = backend();
+  delivery.setEnabled(true);
+  const chat = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'neon' });
+  const request = { id: chat.id, messageId: restart ? 'b'.repeat(32) : 'a'.repeat(32), data: 'What is 2+2?' };
+  const first = await delivery.deliver(request, 'phone');
+  assert.equal(first.delivery.state, 'claimed');
+  assert.equal(sessions.events.tail(chat.id, 0).some(event => event.type === 'turn.deliver'), false);
+  const turnId = host.written[0].turnId;
+  if (restart) {
+    delivery.setEnabled(false);
+    delivery.stop();
+    await sessions.stop();
+    ({ sessions, delivery } = backend());
+    await sessions.resume();
+    delivery.resume();
+    assert.equal(host.written.length, 1);
+  }
+  host.say({ type: 'error', turnId, message: 'Connect the test profile to Helm.', deliveryNotSent: true });
+  const refused = delivery.status(request.messageId, 'phone', chat.id).delivery;
+  assert.equal(refused.noWrite, true);
+  assert.equal(refused.safeToRetry, true);
+  assert.equal(sessions.get(chat.id).queuePaused, false);
+  await delivery.deliver({ ...request, retry: true, retryFrom: refused.revision }, 'phone');
+  await waitFor(() => host.written[1]);
+  assert.equal(host.written[1].text, request.data);
+  host.say({ type: 'sent', turnId: host.written[1].turnId });
+  assert.equal(delivery.status(request.messageId, 'phone', chat.id).delivery.state, 'accepted');
+  host.say({ type: 'answer', turnId: host.written[1].turnId, text: '4' });
+  assert.equal(delivery.status(request.messageId, 'phone', chat.id).delivery.state, 'done');
+  await sessions.kill(chat.id);
+});
 
 test('the driver streams the answer, keeps the conversation and sends follow-ups to it', async () => {
   const host = fakeHost();

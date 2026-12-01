@@ -264,9 +264,16 @@ export class DriverEvents {
       }
     }
     if (numbered && e.type === 'turn.done' && e.turnId && !e.receiptUnknown) {
-      ledger?.finish(s.id, e.turnId, e.status === 'ok' ? undefined : e.error || 'The agent stopped before finishing.', {
+      let error = e.status === 'ok' ? undefined : e.error || 'The agent stopped before finishing.';
+      const ticket = e.deliveryNotSent && ledger?.ticket(s.id, e.turnId);
+      if (ticket && error) error = Object.assign(new Error(error), { deliveryNotSent: true });
+      ledger?.finish(s.id, e.turnId, error, {
         uncertain: e.deliveryUncertain || e.status === 'interrupted', canCheck: !!d.checkDelivery,
       });
+      if (ticket && error) {
+        this.#core.delivery.confirmUnconfirmed(s, ticket, false, error.message);
+        this.#core.delivery.confirmed(s, ticket);
+      }
     }
     if (e.type === 'title') return this.#core.titles.titled(s, e.title, 'agent');
     // Every turn has always said what it cost and nothing added them up.

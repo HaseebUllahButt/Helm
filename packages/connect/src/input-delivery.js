@@ -16,7 +16,7 @@ const chatMessage = (id, messageId) => JSON.stringify([id, messageId]);
 const settled = new Set(['done', 'failed']);
 const handed = new Set(['sent', 'uncertain']);
 const canAccept = row => handed.has(row.state) || row.state === 'claimed' && row.dispatching
-  || (row.state === 'failed' && row.clientId && !row.acceptedAt && !row.discarded);
+  || (row.state === 'failed' && row.clientId && !row.acceptedAt && !row.discarded && !row.startRefused);
 const neverWritten = row => row.safeToRetry === true && !row.acceptedAt
   && (row.startRefused === true || !row.clientId && !row.writeStarted);
 const canRetry = row => !row.acceptedAt && (row.discarded === true || neverWritten(row));
@@ -325,11 +325,12 @@ export class NumberedInputDelivery {
     const ticket = this.ticket(id, providerTurnId);
     const row = this.#byTicket(id, ticket);
     if (!row) return;
-    if (error && uncertain && canCheck && handed.has(row.state)) {
+    if (error?.deliveryNotSent === true) return this.fail(id, ticket, error, true);
+    if (error && uncertain && canCheck && (handed.has(row.state) || row.dispatching)) {
       this.unknown(id, ticket, String(error));
       return;
     }
-    if (error) return this.fail(id, ticket, error, row.state === 'claimed' || handed.has(row.state) && !uncertain);
+    if (error) return this.fail(id, ticket, error, row.state === 'claimed' && !row.dispatching || handed.has(row.state) && !uncertain);
     if (row.state === 'accepted') this.#save({ ...row, state: 'done' });
     else if (handed.has(row.state)) this.fail(id, ticket, 'The agent ended without confirming this message.', false);
   }
@@ -338,7 +339,8 @@ export class NumberedInputDelivery {
     if (this.#stopped) return;
     const row = this.#byTicket(id, ticket);
     const discarded = error?.deliveryDiscarded === true || undefined;
-    if (!row || (discarded ? !row.clientId || row.acceptedAt || !canAccept(row) : settled.has(row.state))) return;
+    const lateRefusal = row?.state === 'failed' && error?.deliveryNotSent === true && canAccept(row);
+    if (!row || (discarded ? !row.clientId || row.acceptedAt || !canAccept(row) : settled.has(row.state) && !lateRefusal)) return;
     const guard = this.#guards.get(row.key);
     const startRefused = (error?.startRefused === true || error?.deliveryNotSent === true && safeToRetry) && !row.acceptedAt ? true : undefined;
     this.#save({ ...row, state: 'failed', reason: String(error?.message ?? error),

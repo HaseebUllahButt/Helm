@@ -179,8 +179,13 @@ export class WebchatDriver extends Driver {
     this.#turn = { turnId: q.turnId, item: null, streamed: '', numbered: q.numbered };
     const conversation = conversationOf(this.engineSessionId);
     const history = conversation === 'temporary' ? this.#history(q.turnId) : [];
-    confirmInputWrite(written, this.#pipe.write(`${JSON.stringify({ type: 'ask', turnId: q.turnId, text: q.text, conversation, tab: this.#tab, history })}\n`,
-      undefined, typeof written === 'function'));
+    const write = this.#pipe.write(`${JSON.stringify({ type: 'ask', turnId: q.turnId, text: q.text, conversation, tab: this.#tab, history })}\n`,
+      undefined, typeof written === 'function');
+    // The pipe can only confirm that the worker has the request. The site
+    // confirms delivery separately, after it takes the question.
+    if (q.numbered) {
+      if (typeof written === 'function') write?.catch?.(written);
+    } else confirmInputWrite(written, write);
   }
 
   /** Earlier questions and answers of this chat, newest last, for a temporary chat sent again. */
@@ -221,7 +226,8 @@ export class WebchatDriver extends Driver {
     } else if (m.type === 'error') {
       this.#turn = null;
       this.push('error', { message: m.message, kind: 'webchat' });
-      this.#finish(turn, 'error', m.message);
+      const notSent = turn.numbered && !turn.received && m.deliveryNotSent === true;
+      this.#finish(turn, 'error', m.message, turn.numbered && !turn.received && !notSent, notSent);
     } else return;
     void this.#next().catch(() => {});
   }
@@ -248,10 +254,11 @@ export class WebchatDriver extends Driver {
     turn.streamed = text;
   }
 
-  #finish(turn, status, error, deliveryUncertain = false) {
+  #finish(turn, status, error, deliveryUncertain = false, deliveryNotSent = false) {
     this.#stopping = false;
     if (turn.item) this.push('item.done', { id: turn.item, status: status === 'ok' ? 'ok' : 'error' });
-    this.push('turn.done', { turnId: turn.turnId, status, ...(error ? { error } : {}), ...(deliveryUncertain ? { deliveryUncertain: true } : {}) });
+    this.push('turn.done', { turnId: turn.turnId, status, ...(error ? { error } : {}),
+      ...(deliveryUncertain ? { deliveryUncertain: true } : {}), ...(deliveryNotSent ? { deliveryNotSent: true } : {}) });
     if (!this.#turn && !this.#queue.length) this.push('status', { status: 'idle' });
   }
 

@@ -37,7 +37,7 @@ export function withHistory(question, history = []) {
  * call in flight, and the tab is still there after it.
  */
 export async function askSite(browser, { site, question, profile = null, model = null, temporary = false, conversation = null, tabId = null,
-  history = [], onProgress = () => {}, stopped = () => false, sleep = pause, timeout = 600_000, retryMs = 120_000, pollMs = 1500 }) {
+  history = [], onProgress = () => {}, onSubmit = () => {}, stopped = () => false, sleep = pause, timeout = 600_000, retryMs = 120_000, pollMs = 1500 }) {
   const host = hostOf(site.home);
   const label = site.label || site.id;
   const again = async (fn) => {
@@ -127,8 +127,10 @@ export async function askSite(browser, { site, question, profile = null, model =
   const filled = await run(id, page.fillEditor);
   if (!filled?.ok) throw new Error(`Could not type the question into ${label}. Nothing was sent.`);
   const before = (await again(() => run(id, page.readReply))).n;
+  onSubmit();
   const pressed = await run(id, page.pressSend);
-  if (!pressed?.ok) throw new Error(`The ${label} send button did not work. Nothing was sent.`);
+  if (pressed?.ok === false) throw Object.assign(new Error(`The ${label} send button did not work. Nothing was sent.`), { deliveryNotSent: true });
+  if (!pressed?.ok) throw new Error(`Helm could not check whether ${label} took the question. Check the tab.`);
   let seen = null;
   for (let i = 0; i < 40; i++) {
     seen = await again(() => run(id, page.readReply));

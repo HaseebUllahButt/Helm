@@ -9,7 +9,7 @@
 //        {type:'progress', turnId, text}
 //        {type:'answer', turnId, text, conversation, tab, model, restarted}
 //        {type:'stopped', turnId, text}
-//        {type:'error', turnId, message}
+//        {type:'error', turnId, message, deliveryNotSent}
 //
 // Each step is a browser call for the chat, like `helm browser` makes, so
 // the service keeps its checks and this program gets no new power.
@@ -63,13 +63,16 @@ export async function runWebchatWorker({ rpc, self, findSession, machine, env = 
   async function handle(m) {
     const turn = { turnId: m.turnId, stopped: false };
     current = turn;
+    let submitted = false;
     try {
       const b = await browserReady();
       const result = await ask(b, {
         site, question: String(m.text ?? ''), profile: config.profile, model: config.model, temporary: config.temporary,
         conversation: m.conversation ?? null, tabId: m.tab ?? lastTab, history: Array.isArray(m.history) ? m.history : [],
         stopped: () => turn.stopped,
+        onSubmit: () => { submitted = true; },
         onProgress: (p) => {
+          if (p.sent) submitted = true;
           if (p.sent) { lastTab = p.tab; out({ type: 'sent', turnId: m.turnId, tab: p.tab, ...(p.restarted ? { restarted: true } : {}) }); }
           if (p.text != null) out({ type: 'progress', turnId: m.turnId, text: p.text });
         },
@@ -79,7 +82,8 @@ export async function runWebchatWorker({ rpc, self, findSession, machine, env = 
       else out({ type: 'answer', turnId: m.turnId, text: result.text, conversation: result.conversation, tab: result.tab, model: result.model, restarted: result.restarted });
     } catch (error) {
       if (turn.stopped) out({ type: 'stopped', turnId: m.turnId, text: error.partial ?? '' });
-      else out({ type: 'error', turnId: m.turnId, message: error.message, ...(error.partial ? { partial: error.partial } : {}) });
+      else out({ type: 'error', turnId: m.turnId, message: error.message, deliveryNotSent: !submitted || error.deliveryNotSent === true,
+        ...(error.partial ? { partial: error.partial } : {}) });
     } finally { current = null; }
   }
 
