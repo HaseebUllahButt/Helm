@@ -344,6 +344,9 @@ export class Screens {
     const stale = running && ((keys && running.keys === false) || running.options !== ENGINE_OPTIONS);
     if (running && !stale && running.display === display.display && await this.#answers(running.port, running.token)) {
       this.#idleSince = null;
+      // The engine reads the viewer files on each load: a running engine
+      // serves the viewer from this Helm.
+      this.#viewer();
       return { port: running.port, token: running.token, backend: running.backend };
     }
     if (running) this.#kill(running);
