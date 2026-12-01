@@ -1662,7 +1662,7 @@ test('a helper lost in a restart names its recorded stop', async t => {
     /cannot find the helper process after restart\. Its process stopped at .* with code 143\. Helm was restarting\./);
 });
 
-test('a live helper survives a failed check and reports only when it finishes', async t => {
+for (const enabled of [true, false]) test(`a live helper survives a failed check with delivery ${enabled ? 'on' : 'off'}`, async t => {
   const { sessions } = setup(t, opts => Object.assign(new FakeDriver(opts), { async suspend() {} }));
   const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'codex-main' });
   const { session: child } = await sessions.delegate({ id: parent.id, profileId: 'claude-main', task: 'Review' });
@@ -1677,7 +1677,7 @@ test('a live helper survives a failed check and reports only when it finishes', 
   const { sessions: restarted, drivers } = setup(t, opts => new ReattachingDriver(opts), {
     procHost: Object.assign(new EventEmitter(), { hasProc: id => id === child.id, detach() {} }),
   });
-  restarted.machineInputDelivery = { enabled: true };
+  restarted.machineInputDelivery = { enabled };
   await restarted.resume();
   assert.equal(restarted.get(child.id).delegation.status, 'working');
   assert.equal(restarted.history(child.id).events.some(e => e.type === 'turn.done' && e.status === 'error'), false);

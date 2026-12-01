@@ -538,14 +538,14 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   // a limit, a stop) carries on from the saved conversation.
   // The last message's turn, past a bare turn holding only the error line.
   const recovery = session.recovery;
-  const reconnecting = numberedDelivery && !!recovery && plainProblem(recovery.kind, recovery.message, true).action === 'Check connection';
+  const reconnecting = !!recovery && plainProblem(recovery.kind, recovery.message, numberedDelivery).action === 'Check connection';
   const lastTurn = numberedDelivery && recovery?.turnId
     ? transcriptTurns.find((turn) => turn.id === recovery.turnId)
     : [...transcriptTurns].reverse().find((turn) => turn.text?.trim());
-  const retry = recovery?.kind === 'error' && recovery.errorCode !== 'account_auth_required' && lastTurn?.done?.status === 'error'
+  const retry = !reconnecting && recovery?.kind === 'error' && recovery.errorCode !== 'account_auth_required' && lastTurn?.done?.status === 'error'
     && (!numberedDelivery || !recovery.retryTurnId && plainProblem(recovery.kind, recovery.message, true).action === 'Try again')
     ? () => resend(lastTurn)
-    : () => void call(() => client.rpc(env.id, 'session.recover', numberedDelivery
+    : () => void call(() => client.rpc(env.id, 'session.recover', numberedDelivery || reconnecting
       ? { id: session.id, recoveryAt: recovery?.at, reconnect: reconnecting } : { id: session.id }));
 
   // A queue action in flight, by ticket: the daemon's events are the source

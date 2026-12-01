@@ -580,9 +580,8 @@ export class SessionResume {
       // be running, and say so - but only when there is work to hold.
       s.status = 'idle';
       if (busy) {
-        if (this.#legacyMode()) this.#core.delegation.processGone(s, { reason: `${RECONNECT_FAILED} ${err.message}` });
         s.queuePaused = true;
-        s.recovery = { kind: 'error', message: `${RECONNECT_FAILED} ${err.message}`, at: !this.#legacyMode() && this.unreachable(s) ? s.recovery.at : Date.now() };
+        s.recovery = { kind: 'error', message: `${RECONNECT_FAILED} ${err.message}`, at: this.unreachable(s) ? s.recovery.at : Date.now() };
       } else if (this.unreachable(s)) {
         // A mark left by an earlier restart, on a thread with nothing to hold.
         delete s.recovery; s.queuePaused = false;

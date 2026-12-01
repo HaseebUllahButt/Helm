@@ -60,7 +60,7 @@ export function plainProblem(kind: Kind, message: string, numberedDelivery = fal
     };
   }
   if (SAFETY_BLOCK.test(message ?? '')) return { title: 'Blocked for safety', ...(!numberedDelivery && { action: 'Try again' }), text: error(), raw };
-  if (numberedDelivery && /^(?:Helm did not reconnect|Could not reconnect) to the agent:/i.test(message)) return {
+  if (/^(?:Helm did not reconnect|Could not reconnect) to the agent:/i.test(message)) return {
     title: 'Helm lost its link to the agent', action: 'Check connection',
     text: 'The agent may still be working. Helm holds new messages until it can check the agent.', raw,
   };
