@@ -511,7 +511,7 @@ async function main() {
         continue;
       }
       if (!opt.passive && inPhase >= period * 0.45 && inPhase < period * 0.85) {
-        const kind = cycle[ci++ % 3];
+        const kind = cycle[ci++ % cycle.length];
         if (kind === 'key' && !(await checkKeys())) continue;
         const dispatch = Date.now();
         await measureInput(kind, 'idle');
@@ -523,7 +523,7 @@ async function main() {
     }
     // Moving.
     if (opt.passive || inPhase > period - 500) { await sleep(20); continue; }
-    const kind = cycle[ci++ % 3];
+    const kind = cycle[ci++ % cycle.length];
     if (kind === 'key' && !(await checkKeys())) continue;
     const dispatch = Date.now();
     await measureInput(kind, 'busy');

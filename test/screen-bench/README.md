@@ -61,6 +61,10 @@ Use `--scene switch --fps 30 --host Laptop` to test window switches at Helm's fr
 Two full-screen windows show different text and colors. They alternate every two seconds, then eight times per second for two seconds.
 The last window stays on screen for four seconds.
 
+Use `--scene invert --painted-pointer --fps 30 --host Laptop` to test pointer delay while switching windows during a scroll.
+Clicks and keys reverse the colors of the whole picture. Two pointer moves follow each click or key.
+The test sends a key only when the engine confirms a private virtual keyboard.
+
 ## What it reports
 
 - `switches`: counts windows the viewer draws before the next switch and reports their rate. Frame rate includes sharpness updates.
