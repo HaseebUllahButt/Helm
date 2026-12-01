@@ -963,16 +963,27 @@ export class AcpDriver extends Driver {
     this.#promptMadeProgress = true;
     this.#injections.add(entry);
     this.#call('session/prompt', { sessionId: this.engineSessionId, prompt }, undefined, written).then((res) => {
-      if (!this.#injections.delete(entry)) return;
       const stop = res.result?.stopReason;
       const error = res.error?.message || (stop && stop !== 'end_turn' ? `stopped: ${stop}` : null);
-      this.push(error ? 'input.failed' : 'input.consumed', { text: entry.text, inputId, ...(error ? { error, deliveryUncertain: res.error?.deliveryUncertain } : {}) });
+      const failure = error ? { error, deliveryUncertain: res.error?.deliveryUncertain } : null;
+      if (!this.#settleInjection(entry, stop === 'cancelled', failure)) return;
       const held = this.#turnResult;
       if (held && ![...this.#injections].some((input) => input.turnId === held.turnId)) {
         this.#turnResult = null;
         this.#turnDone(held.turnId, held.res);
       }
     });
+  }
+
+  #settleInjection(input, cancelled, failure) {
+    if (!this.#injections.delete(input)) return false;
+    const { text, inputId, numbered } = input;
+    if (numbered && cancelled && this.#interrupting) {
+      this.push('input.discarded', { inputId, error: `${this.engine} dropped this message before reading it.` });
+    } else {
+      this.push(failure ? 'input.failed' : 'input.consumed', { text, inputId, ...failure });
+    }
+    return true;
   }
 
   /** The prompt response: the turn is over, one way or another. */
@@ -987,8 +998,8 @@ export class AcpDriver extends Driver {
       return;
     }
     for (const input of waiting) {
-      this.#injections.delete(input);
-      this.push('input.failed', { text: input.text, inputId: input.inputId, error: res.error?.message || 'The run ended before reading this message.' });
+      this.#settleInjection(input, res.result?.stopReason === 'cancelled',
+        { error: res.error?.message || 'The run ended before reading this message.' });
     }
     this.#closeStream();
     const plan = `plan-${turnId}`;

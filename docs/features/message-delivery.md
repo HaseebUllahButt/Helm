@@ -81,8 +81,8 @@ number and writes nothing. A later receipt for that number still counts.
 Terminal Claude confirms its numbered send from the prompt hook or saved
 prompt. Helm removes the number from the app transcript. **Send now** can
 move a Codex command to the background before Helm writes the message.
-If Stop makes Claude or Codex discard an unread message, Helm uses the
-agent's confirmation to offer Retry under the same message number.
+If Stop makes Claude, Codex or OpenCode 1 discard an unread message, Helm
+offers Retry under the same message number.
 
 If **Check again** finds no record and the owner chooses **Send**, keep the
 same number. A delayed request can still reach the machine. Pi's process host

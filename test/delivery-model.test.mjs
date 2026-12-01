@@ -22,6 +22,7 @@ const { Daemon } = await import('../packages/connect/src/agent.js');
 const { Sessions } = await import('../packages/connect/src/sessions.js');
 const { Driver } = await import('../packages/connect/src/drivers/index.js');
 const { ClaudeDriver } = await import('../packages/connect/src/drivers/claude.js');
+const { OpencodeDriver } = await import('../packages/connect/src/drivers/opencode.js');
 const { EventLog } = await import('../packages/connect/src/events.js');
 const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
 const { AgentMessages } = await import('../packages/connect/src/agent-messages.js');
@@ -524,6 +525,79 @@ test('Stop sends the next message and gives a safe Retry for the Claude message 
   ].map(text => [{ type: 'text', text }]));
   assert.notEqual(users[1].uuid, users[3].uuid);
 });
+
+for (const steerRepliesFirst of [false, true]) {
+  test(`OpenCode 1 Stop offers Retry for an unread Send now (${steerRepliesFirst ? 'steer' : 'turn'} reply first)`, { timeout: 5_000 }, async t => {
+    const place = mkdtempSync(join(root, 'opencode-stop-'));
+    const cmd = join(place, 'opencode');
+    writeFileSync(cmd, '#!/bin/sh\nprintf "1.19.0\\n"\n', { mode: 0o700 });
+    const prompts = [];
+    let receive, exit;
+    const report = entry => receive(JSON.stringify({ jsonrpc: '2.0', ...entry }) + '\n');
+    const reply = (request, result) => report({ id: request.id, result });
+    const pipe = {
+      onData(fn) { receive = fn; },
+      onExit(fn) { exit = fn; },
+      write(raw) {
+        const request = JSON.parse(raw);
+        if (request.method === 'session/prompt') prompts.push(request);
+        else if (request.method === 'session/cancel') {
+          const cancelled = { stopReason: 'cancelled' };
+          if (steerRepliesFirst) reply(prompts[1], cancelled);
+          reply(prompts[0], cancelled);
+          if (!steerRepliesFirst) reply(prompts[1], cancelled);
+        } else if (request.id) queueMicrotask(() => reply(request, { sessionId: 'opencode-test' }));
+        return true;
+      },
+      end() { exit({ code: 0 }); },
+      detach() {},
+    };
+    const host = new OfflineHost();
+    const procHost = Object.assign(new OfflineHost(), { openProc: async () => {}, procPipe: () => pipe });
+    const sessions = new Sessions(new Runtime(), {
+      events: new EventLog(join(place, 'events')), terminals: host, nativeHost: host, procHost, nativeDiscovery: false,
+      makeDriver: (_, opts) => new OpencodeDriver({ ...opts, cmd }),
+    });
+    sessions.machineInputDelivery = { enabled: true };
+    const inbox = new NumberedInputDelivery(sessions, { dir: join(place, 'sends') });
+    t.after(async () => {
+      inbox.stop();
+      await sessions.stop();
+      rmSync(join(home, 'sessions.json'), { force: true });
+    });
+    const { id } = await sessions.start({ cwd: place, profileId: 'opencode-ready' });
+    const { delivery: first } = await inbox.deliver({ id, messageId: '1'.repeat(32), data: 'First request' });
+    assert.equal(first.state, 'sent');
+    report({ method: 'session/update', params: { update: { sessionUpdate: 'agent_message_chunk',
+      content: { type: 'text', text: 'Working' } } } });
+
+    const dropped = { id, messageId: '2'.repeat(32), data: 'Unread request', delivery: 'queue' };
+    const queued = { id, messageId: '3'.repeat(32), data: 'Waiting request', delivery: 'queue' };
+    await inbox.deliver(dropped);
+    const ticket = sessions.events.tail(id, 0).find(event => event.messageId === dropped.messageId);
+    assert.equal((await sessions.sendNow(id, ticket.turnId)).sent, true);
+    await inbox.deliver(queued);
+    assert.deepEqual(await sessions.interrupt(id), { ok: true, next: true });
+
+    const status = request => inbox.status(request.messageId).delivery;
+    const failed = status(dropped);
+    assert.equal(failed.state, 'failed');
+    assert.equal(failed.safeToRetry, true);
+    assert.equal(failed.noWrite, undefined);
+    const waitForState = async (request, state) => {
+      while (status(request)?.state !== state) await once(sessions, 'input-delivery', { signal: t.signal });
+    };
+    await waitForState(queued, 'sent');
+    reply(prompts[2], { stopReason: 'end_turn' });
+    await waitForState(queued, 'done');
+    await inbox.deliver({ ...dropped, retry: true, retryFrom: failed.revision });
+    await waitForState(dropped, 'sent');
+    assert.deepEqual(prompts.map(prompt => prompt.params.prompt.at(-1).text), [
+      'First request', 'Unread request', 'Waiting request', 'Unread request',
+    ]);
+    assert.notEqual(prompts[1].id, prompts[3].id);
+  });
+}
 
 for (const cut of ['queued', 'claimed', 'reading draft', 'before terminal write', 'after terminal write', 'sent', 'accepted']) {
   test(`terminal delivery survives restart at ${cut}`, { timeout: 5_000 }, async t => {
