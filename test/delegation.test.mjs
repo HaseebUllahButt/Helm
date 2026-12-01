@@ -1648,18 +1648,21 @@ for (const enabled of [true, false]) test(`restart keeps a finished helper resul
 });
 
 
-test('a helper lost in a restart names its recorded stop', async t => {
+test('a helper lost in a restart names its recorded stop and continues from its chat', async t => {
   const { recordStop } = await import('../packages/connect/src/agent-stops.js');
   const { sessions } = setup(t);
   const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'codex-main' });
   const { session: child } = await sessions.delegate({ id: parent.id, profileId: 'claude-main', task: 'Review' });
-  recordStop({ at: Date.now() - 60_000, id: child.id, code: 143, signal: null, askedByHelm: false, daemonConnected: false, programs: [] });
+  recordStop({ at: Date.now(), id: child.id, code: 143, signal: null, askedByHelm: false, daemonConnected: false, programs: [] });
   sessions.flush();
-  const restarted = new Sessions(new EventEmitter(), { makeDriver: () => new FakeDriver({}) });
-  t.after(() => restarted.stop());
+  const { sessions: restarted, drivers } = setup(t);
   await restarted.resume();
+  assert.equal(drivers.has(child.id), false, 'no input until the owner continues');
   assert.match(restarted.get(child.id).recovery.message,
     /cannot find the helper process after restart\. Its process stopped at .* with code 143\. Helm was restarting\./);
+  await restarted.recover(child.id);
+  assert.match(drivers.get(child.id).sent, /Continue the previous task from the saved conversation/);
+  assert.ok(restarted.history(child.id).events.some(e => e.type === 'turn.start' && e.text === 'Review'));
 });
 
 for (const enabled of [true, false]) test(`a live helper survives a failed check with delivery ${enabled ? 'on' : 'off'}`, async t => {

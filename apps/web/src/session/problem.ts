@@ -68,7 +68,8 @@ export function plainProblem(kind: Kind, message: string, numberedDelivery = fal
     title: 'Message delivery unknown', action: 'Continue',
     text: 'Check the agent’s work before you send the message again. Continue to release any waiting messages.', raw,
   };
-  if (numberedDelivery && /helper process (?:exited|after restart)|lost contact with the helper process/i.test(message)) return {
+  if (/cannot find the helper process after restart/i.test(message)
+    || numberedDelivery && /helper process exited|lost contact with the helper process/i.test(message)) return {
     title: 'Helper stopped', action: 'Continue',
     text: 'The helper stopped before it finished. Continue from its saved chat.', raw,
   };

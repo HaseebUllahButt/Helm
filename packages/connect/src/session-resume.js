@@ -3,6 +3,7 @@ import { loadProfiles, materialize } from './profiles.js';
 import { lastStop, describeStop } from './agent-stops.js';
 import { activeTurnFromEvents, legacyActiveTurnFromEvents } from './events.js';
 import { existsSync } from 'node:fs';
+import { uptime } from 'node:os';
 import { hostedProcId } from './hosted-process.js';
 import { expand } from './paths.js';
 
@@ -735,8 +736,11 @@ export class SessionResume {
           }
         } else {
           const stop = procId ? lastStop(procId) : null;
-          const recent = stop && Date.now() - stop.at < 7 * 24 * 3600_000 ? ` ${describeStop(stop)}` : '';
-          this.#core.delegation.processGone(s, { reason: `Helm cannot find the helper process after restart.${recent}` });
+          const recent = stop && Date.now() - stop.at < 7 * 24 * 3600_000 && stop.at >= (task?.at ?? 0);
+          const rebooted = task?.at && task.at + 3000 < Date.now() - uptime() * 1000;
+          const detail = recent ? ` ${describeStop(stop)}` : rebooted ? ' The computer restarted after this helper began.' : '';
+          const reason = `Helm cannot find the helper process after restart.${detail} Continue from the saved chat.`;
+          this.#core.delegation.processGone(s, { reason });
         }
       }
       this.#restoreOpenTurns(s, s.delegation ? this.#sessions.events.glance(s.id).turns : seen.turns, false);
