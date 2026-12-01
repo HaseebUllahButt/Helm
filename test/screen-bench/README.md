@@ -67,6 +67,9 @@ The last window stays on screen for four seconds.
   First-picture delay includes late frames. Sharpness requires a peak signal-to-noise ratio of 40 dB in each of three text patches.
   Each phase reports how many windows meet that threshold before the next switch.
 - `pointerSamples`: with `--scene invert` or `--scene switch --pointer`, split pointer delay at source receipt, source commit and viewer decode. Cross-machine times use the measured clock offset.
+  Add `--painted-pointer` to measure when Chromium first shows the new position in the whole page.
+  Each sample reports `composedMs` in milliseconds, or `null` if the screen recording missed it.
+  Use the option on both builds because recording the page adds work.
 - `frameDelayMs`: source draw time to decoded and to drawn in the viewer.
   Remote hosts use a clock offset from the fastest of 15 round trips over the
   control forward (error about half that round trip).

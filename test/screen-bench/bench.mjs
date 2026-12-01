@@ -38,6 +38,9 @@ const [W, H] = size.split('x').map(Number);
 const scene = opt.scene || 'scroll';
 if (!['scroll', 'switch', 'invert'].includes(scene)) throw new Error('Use --scene scroll, switch or invert.');
 if (opt.pointer && scene !== 'switch') throw new Error('Use --pointer with --scene switch.');
+if (opt['painted-pointer'] && (opt.passive || (scene !== 'invert' && !opt.pointer))) {
+  throw new Error('Use --painted-pointer with --scene invert or --scene switch --pointer.');
+}
 if (scene === 'switch' && (W < 912 || H < 176 || opt.passive)) throw new Error('Window switches need barcode reads and at least 912x176 pixels.');
 const seconds = Number(opt.seconds || 60);
 const period = Number(opt.period || 8000);
@@ -274,6 +277,39 @@ function measureSwitches(log, frames, start, end) {
   return { phases, samples };
 }
 
+// Read the source pointer barcode after Chromium composes the viewer page.
+async function recordPaintedPointers(page) {
+  const session = await page.context().newCDPSession(page);
+  const { jpegjs } = (await import('playwright-core/lib/utilsBundle')).default;
+  const screen = await page.locator('#screen').boundingBox();
+  const times = new Map();
+  let lastPosition;
+  session.on('Page.screencastFrame', ({ data, metadata, sessionId }) => {
+    session.send('Page.screencastFrameAck', { sessionId }).catch(() => {});
+    if (!metadata.timestamp) return;
+    const image = jpegjs.decode(Buffer.from(data, 'base64'), { useTArray: true });
+    const cell = 24;
+    function pixel(bit, row) {
+      const x = Math.floor((screen.x + (bit + 0.5) * cell * screen.width / W) * image.width / W);
+      const y = Math.floor((screen.y + (row + 0.5) * cell * screen.height / H) * image.height / H);
+      return image.data[(y * image.width + x) * 4];
+    }
+    let position = 0;
+    for (let bit = 0; bit < 32; bit++) {
+      const value = pixel(bit, 2), inverse = pixel(bit, 3);
+      if ((value > 128) === (inverse > 128) || Math.abs(value - inverse) < 60) return;
+      position = (position * 2 + Number(value > 128)) >>> 0;
+    }
+    if (lastPosition === position) return;
+    lastPosition = position;
+    const key = `${position >>> 16},${position & 65535}`;
+    if (!times.has(key)) times.set(key, []);
+    times.get(key).push(metadata.timestamp * 1000);
+  });
+  await session.send('Page.startScreencast', { format: 'jpeg', quality: 65, maxWidth: 480, maxHeight: 270, everyNthFrame: 1 });
+  return times;
+}
+
 // ---------- main ----------
 async function main() {
   const { chromium } = await import('playwright');
@@ -322,6 +358,7 @@ async function main() {
   const totals = { decodeDelay: [], drawDelay: [], handoffDelay: [], presentationDelay: [], probe: [], invalid: 0, errors: [] };
   const inputs = {};
   const pointerEvents = [];
+  const paintedPointers = opt['painted-pointer'] ? await recordPaintedPointers(page) : null;
   const quality = [];
   const switchFrames = new Map();
   const series = [];
@@ -540,7 +577,9 @@ async function main() {
       const times = byPosition.get(pos.join(',')) || [];
       const start = input + offset;
       const nearest = times.reduce((a, b) => !a || Math.abs(b.arrival - start) < Math.abs(a.arrival - start) ? b : a, null);
+      const painted = paintedPointers?.get(pos.join(','))?.find(t => t >= input);
       return { phase, total: round(display - input), decodeToDisplay: round(display - decode),
+        ...(paintedPointers ? { composedMs: painted == null ? null : round(painted - input) } : {}),
         ...(nearest ? { inputToSource: round(nearest.arrival - start), sourceToCommit: round(nearest.commit - nearest.arrival),
           commitToDecode: round(decode + offset - nearest.commit) } : {}) };
     });
