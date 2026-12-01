@@ -1629,7 +1629,8 @@ export class Sessions extends EventEmitter {
       // getters answer what the log still has open - read only when the
       // driver actually finds its process there to rebind.
       procHost: this.procs, procId: s.rewindProcId || s.id,
-      openTurn: () => this.events.activeTurn(s.id)?.turnId ?? null,
+      openTurn: () => (s.driver === 'webchat' && this.#resumer.webchatDispatch(s, this.events.tail(s.id, 0))
+        || this.events.activeTurn(s.id))?.turnId ?? null,
       pendingEvents: () => this.events.pending(s.id),
       resumeEvents: () => this.events.tail(s.id, 0),
       log: (m) => this.log(`[${s.id}] ${m}`),

@@ -48,6 +48,9 @@ export class WebchatDriver extends Driver {
   #exited = null;
   #ready = null;
   #starting = null;
+  #adopted = false;
+  #replacing = null;
+  #retiring = null;
   #turn = null;
   #queue = [];
   #tab = null;
@@ -77,6 +80,7 @@ export class WebchatDriver extends Driver {
       if (!pipe) throw new Error('could not attach to the agent process host');
     }
     if (!pipe) pipe = this.#localPipe(spawn(ownNode(), args, { cwd: this.#cwd(), env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] }));
+    this.#adopted = adopted;
     this.#bind(pipe);
     this.emit('init', { model: this.model || this.config.model || null });
     if (adopted) this.#adopt();
@@ -131,6 +135,7 @@ export class WebchatDriver extends Driver {
     this.#exited = new Promise((resolve) => {
       pipe.onExit(({ code, signal, stderr } = {}) => {
         if (this.#pipe === pipe) this.#pipe = null;
+        if (this.#retiring === pipe) { resolve({ code }); return; }
         const turn = this.#turn;
         if (turn) {
           this.#turn = null;
@@ -163,8 +168,8 @@ export class WebchatDriver extends Driver {
 
   async #next() {
     if (this.#turn || !this.#queue.length) return;
-    try { await this.start(); } catch (err) {
-      for (const q of this.#queue.splice(0)) this.push('turn.done', { turnId: q.turnId, status: 'error', error: err.message });
+    try { await this.#workerForSend(); } catch (err) {
+      for (const q of this.#queue.splice(0)) this.push('turn.done', { turnId: q.turnId, status: 'error', error: err.message, deliveryNotSent: true });
       this.push('status', { status: 'idle' });
       throw err;
     }
@@ -179,8 +184,29 @@ export class WebchatDriver extends Driver {
     this.#turn = { turnId: q.turnId, item: null, streamed: '', numbered: q.numbered };
     const conversation = conversationOf(this.engineSessionId);
     const history = conversation === 'temporary' ? this.#history(q.turnId) : [];
-    confirmInputWrite(written, this.#pipe.write(`${JSON.stringify({ type: 'ask', turnId: q.turnId, text: q.text, conversation, tab: this.#tab, history })}\n`,
-      undefined, typeof written === 'function'));
+    const write = this.#pipe.write(`${JSON.stringify({ type: 'ask', turnId: q.turnId, text: q.text, conversation, tab: this.#tab, history })}\n`,
+      undefined, typeof written === 'function');
+    // The pipe can only confirm that the worker has the request. The site
+    // confirms delivery separately, after it takes the question.
+    if (q.numbered) {
+      if (typeof written === 'function') write?.catch?.(written);
+    } else confirmInputWrite(written, write);
+  }
+
+  async #workerForSend() {
+    if (this.#replacing) return this.#replacing;
+    await this.start();
+    if (this.#replacing) return this.#replacing;
+    if (this.#turn || !this.#queue.length || !this.#adopted || !this.#pipe) return;
+    // A worker left by another daemon may run old code. Let its current
+    // answer finish, then use the current code before sending a new question.
+    const pipe = this.#pipe;
+    this.#retiring = pipe;
+    this.#replacing = (async () => {
+      if (!(await this.#closePipe(pipe))) throw Object.assign(new Error('Helm could not replace the web chat worker. Try again.'), { deliveryNotSent: true });
+      if (!this.killed && this.#queue.length) await this.start();
+    })().finally(() => { this.#retiring = null; this.#replacing = null; });
+    return this.#replacing;
   }
 
   /** Earlier questions and answers of this chat, newest last, for a temporary chat sent again. */
@@ -221,7 +247,8 @@ export class WebchatDriver extends Driver {
     } else if (m.type === 'error') {
       this.#turn = null;
       this.push('error', { message: m.message, kind: 'webchat' });
-      this.#finish(turn, 'error', m.message);
+      const notSent = !turn.received && m.deliveryNotSent === true;
+      this.#finish(turn, 'error', m.message, turn.numbered && !turn.received && !notSent, notSent);
     } else return;
     void this.#next().catch(() => {});
   }
@@ -248,10 +275,11 @@ export class WebchatDriver extends Driver {
     turn.streamed = text;
   }
 
-  #finish(turn, status, error, deliveryUncertain = false) {
+  #finish(turn, status, error, deliveryUncertain = false, deliveryNotSent = false) {
     this.#stopping = false;
     if (turn.item) this.push('item.done', { id: turn.item, status: status === 'ok' ? 'ok' : 'error' });
-    this.push('turn.done', { turnId: turn.turnId, status, ...(error ? { error } : {}), ...(deliveryUncertain ? { deliveryUncertain: true } : {}) });
+    this.push('turn.done', { turnId: turn.turnId, status, ...(error ? { error } : {}),
+      ...(deliveryUncertain ? { deliveryUncertain: true } : {}), ...(deliveryNotSent ? { deliveryNotSent: true } : {}) });
     if (!this.#turn && !this.#queue.length) this.push('status', { status: 'idle' });
   }
 
@@ -282,14 +310,22 @@ export class WebchatDriver extends Driver {
     this.killed = true;
     const pipe = this.#pipe;
     if (!pipe) return;
+    await this.#closePipe(pipe);
+  }
+
+  async #closePipe(pipe) {
+    const exited = this.#exited;
     try { pipe.end(); } catch { /* closed */ }
-    if (!(await waitForExit(this.#exited, 3000))) pipe.kill('SIGTERM');
-    if (!(await waitForExit(this.#exited, 2000))) pipe.kill('SIGKILL');
-    await waitForExit(this.#exited, 2000);
+    if (await waitForExit(exited, 3000)) return true;
+    pipe.kill('SIGTERM');
+    if (await waitForExit(exited, 2000)) return true;
+    pipe.kill('SIGKILL');
+    return waitForExit(exited, 2000);
   }
 
   /** Keep the worker alive while this daemon is replaced; the next one binds it again. */
   async suspend() {
+    await this.#replacing?.catch(() => {});
     if (this.#pipe && this.procHost?.hasProc(this.procId)) { this.#pipe.detach(); this.#pipe = null; return; }
     return this.kill();
   }

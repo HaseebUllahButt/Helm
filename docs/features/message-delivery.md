@@ -26,9 +26,15 @@ These fixes also apply to the previous queue. The named cases fail on main.
 | `usage-recovery.js` | Recognize a timed limit reported as “You've hit your 5-hour limit”. | `test/usage-recovery.test.mjs`, reset inference |
 | `client.ts`, `DeliveryStatus.tsx` | A manual check reads the receipt when the receiver has no saved copy. Only Send can write the message. | `test/client-connectivity.test.mjs`, Send after a missing check reuses the number of a delayed request |
 | `client.ts`, `DrivenSession.tsx` | Keep a failed send when an optimistic transcript entry appears. | `test/browser/failed-send.test.mjs`, even a matching history receipt cannot clear a failed send |
+| `webchat/turn.js`, `session-resume.js` | Name a disconnected browser profile. Keep its failure when Helm restarts. | `test/webchat.test.mjs`, `test/session-delivery.test.mjs` |
 | `DrivenSession.tsx`, `draftStore.ts`, `useDraftStorage.ts` | Keep the draft's send number across reload after a refusal before the write. | `test/browser/failed-send.test.mjs`, draft retry keeps the message number even after a refusal before any write |
 | `legacy-input-delivery.js`, `events.js`, `machine-input-delivery.js` | Report a refusal after the queue acknowledgement. Retry the edited prompt under its original number. | `test/delivery-off-parity.test.mjs`, Retry keeps edits to a refused queued Codex send with delivery OFF |
 | `machine-input-delivery.js`, `cli-input.js`, `reliable-input.js` | Tell the CLI user when a lost folder makes the chat use an empty folder. | `test/chat-folder.test.mjs`, a shared Codex process does not keep a closed chat tied to a deleted folder |
+| `session-resume.js` | Keep a helper result that reached disk before Helm restarted. | `test/delegation.test.mjs`, restart keeps a finished helper result with delivery off |
+| `drivers/pi.js`, `session-driver-events.js` | Mark a Pi or Oh My Pi reply as failed when the provider refuses it. | `test/driver-pi.test.mjs`, retry-exhausted and omp-provider-error with delivery off |
+| `session-driver-events.js`, `session-delivery.js` | Hold waiting messages when an account needs a new key or sign-in. | `test/usage-recovery.test.mjs`, an expired account key holds waiting messages across restart with delivery off |
+| `session-resume.js` | Hold waiting messages if Helm cannot check a helper whose process still runs. | `test/delegation.test.mjs`, a live helper survives a failed check with delivery off |
+| `session-resume.js` | Keep proof of a read when a chat restarts with delivery off. | `test/session-delivery.test.mjs`, delivery off keeps an earlier read receipt when the process is gone |
 
 Compatibility also needs the setting itself and readers for records written
 with it on. These readers keep an earlier send on its original path, even

@@ -27,7 +27,7 @@ export function state(site) {
   return {
     url: location.href,
     ready: visible(one(site.editor)),
-    signedOut: !!one(site.signIn) || (!!site.signInPath && new RegExp(site.signInPath).test(location.pathname)),
+    signedOut: visible(one(site.signIn)) || (!!site.signInPath && new RegExp(site.signInPath).test(location.pathname)),
     replies,
     model: label,
     temporary,

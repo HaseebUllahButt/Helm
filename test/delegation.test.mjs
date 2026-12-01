@@ -1630,37 +1630,91 @@ test('an exited helper fails once, keeps its history, and tells its parent', { t
   assert.equal(sessions.history(parent.id).events.filter(e => e.type === 'turn.start' && String(e.turnId).startsWith('local-result-')).length, 1);
 });
 
-test('restart keeps a finished helper result when its saved status still says working', async t => {
+for (const enabled of [true, false]) test(`restart keeps a finished helper result with delivery ${enabled ? 'on' : 'off'}`, async t => {
   const { sessions } = setup(t);
   const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'codex-main' });
   const { session: child } = await sessions.delegate({ id: parent.id, profileId: 'claude-main', task: 'Review' });
-  sessions.events.append(child.id, { type: 'turn.done', turnId: sessions.events.activeTurn(child.id).turnId, status: 'ok' });
+  const { turnId } = sessions.events.activeTurn(child.id);
+  sessions.events.append(child.id, { type: 'turn.done', turnId, status: 'ok' });
   sessions.flush();
   const restarted = new Sessions(new EventEmitter(), { makeDriver: () => new FakeDriver({}) });
-  restarted.machineInputDelivery = { enabled: true };
+  restarted.machineInputDelivery = { enabled };
   t.after(() => restarted.stop());
   await restarted.resume();
   assert.equal(restarted.delegationResult(child.id).status, 'done');
   assert.equal(restarted.get(child.id).recovery, undefined);
   assert.equal(restarted.get(child.id).delegation.status, 'done');
+  assert.equal(restarted.history(child.id).events.filter(e => e.type === 'turn.done' && e.turnId === turnId).length, 1);
+});
+
+for (const enabled of [true, false]) test(`restart reports the saved result of a surviving helper with delivery ${enabled ? 'on' : 'off'}`, async t => {
+  const { sessions } = setup(t, opts => Object.assign(new FakeDriver(opts), { async suspend() {} }));
+  const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'codex-main' });
+  const { session: child } = await sessions.delegate({ id: parent.id, profileId: 'claude-main', task: 'Review', notifyParent: true });
+  const { turnId } = sessions.events.activeTurn(child.id);
+  sessions.events.append(child.id, { type: 'turn.done', turnId, status: 'ok' });
+  await sessions.stop();
+
+  const { sessions: restarted, drivers } = setup(t, undefined, {
+    procHost: Object.assign(new EventEmitter(), { hasProc: id => id === child.id, detach() {} }),
+  });
+  restarted.machineInputDelivery = { enabled };
+  await restarted.resume();
+  assert.ok(drivers.has(child.id), 'the surviving process was reattached');
+  assert.equal(restarted.get(child.id).status, 'idle');
+  assert.equal(restarted.get(child.id).delegation.status, 'done');
+  assert.equal(restarted.hasActiveDelegations(parent.id), false);
+  await until(() => drivers.get(parent.id)?.sent?.includes(child.id), 'parent gets the result');
+  assert.equal(restarted.history(parent.id).events.filter(e => e.type === 'turn.start' && e.turnId.startsWith('local-result-')).length, 1);
 });
 
 
-test('a helper lost in a restart names its recorded stop', async t => {
+test('a helper lost in a restart names its recorded stop and continues from its chat', async t => {
   const { recordStop } = await import('../packages/connect/src/agent-stops.js');
   const { sessions } = setup(t);
   const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'codex-main' });
   const { session: child } = await sessions.delegate({ id: parent.id, profileId: 'claude-main', task: 'Review' });
-  recordStop({ at: Date.now() - 60_000, id: child.id, code: 143, signal: null, askedByHelm: false, daemonConnected: false, programs: [] });
+  recordStop({ at: Date.now(), id: child.id, code: 143, signal: null, askedByHelm: false, daemonConnected: false, programs: [] });
   sessions.flush();
-  const restarted = new Sessions(new EventEmitter(), { makeDriver: () => new FakeDriver({}) });
-  t.after(() => restarted.stop());
+  const { sessions: restarted, drivers } = setup(t);
   await restarted.resume();
+  assert.equal(drivers.has(child.id), false, 'no input until the owner continues');
   assert.match(restarted.get(child.id).recovery.message,
     /cannot find the helper process after restart\. Its process stopped at .* with code 143\. Helm was restarting\./);
+  await restarted.recover(child.id);
+  assert.match(drivers.get(child.id).sent, /Continue the previous task from the saved conversation/);
+  assert.ok(restarted.history(child.id).events.some(e => e.type === 'turn.start' && e.text === 'Review'));
 });
 
-test('a live helper survives a failed check and reports only when it finishes', async t => {
+for (const enabled of [true, false]) test(`Continue sends an unread helper task first with delivery ${enabled ? 'on' : 'off'}`, async t => {
+  const { sessions } = setup(t, opts => Object.assign(new FakeDriver(opts), { async suspend() {} }));
+  const task = 'Review the saved assignment';
+  const child = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'claude-main', delegation: { task, status: 'starting' } });
+  // The previous daemon recorded the draft but died before the first write.
+  const picture = { mime: 'image/png', filename: 'task.png', data: 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==' };
+  if (enabled) {
+    child.hasInput = true;
+    sessions.events.append(child.id, { type: 'turn.start', turnId: 'local-task', text: task, attachments: [sessions.events.putAttachment(child.id, picture)] });
+  }
+  sessions.events.append(child.id, { type: 'turn.start', turnId: 'local-followup', text: 'Follow-up', queued: true });
+  await sessions.stop();
+
+  const { sessions: restarted, drivers } = setup(t, opts => Object.assign(new FakeDriver(opts), {
+    async sendWithAttachments(text, images, identity) { this.images = images; await this.send(text, identity); },
+  }));
+  restarted.machineInputDelivery = { enabled };
+  await restarted.resume();
+  assert.equal(drivers.has(child.id), false);
+  assert.equal(restarted.get(child.id).queuePaused, true);
+  await Promise.all([restarted.recover(child.id), restarted.recover(child.id)]);
+  await until(() => drivers.get(child.id)?.sent === task, 'original task is sent first');
+  const driver = drivers.get(child.id);
+  assert.deepEqual(driver.images, enabled ? [picture] : undefined);
+  driver.finish();
+  await until(() => driver.sent === 'Follow-up', 'later message follows the task');
+});
+
+for (const enabled of [true, false]) test(`a live helper survives a failed check with delivery ${enabled ? 'on' : 'off'}`, async t => {
   const { sessions } = setup(t, opts => Object.assign(new FakeDriver(opts), { async suspend() {} }));
   const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'codex-main' });
   const { session: child } = await sessions.delegate({ id: parent.id, profileId: 'claude-main', task: 'Review' });
@@ -1675,10 +1729,15 @@ test('a live helper survives a failed check and reports only when it finishes', 
   const { sessions: restarted, drivers } = setup(t, opts => new ReattachingDriver(opts), {
     procHost: Object.assign(new EventEmitter(), { hasProc: id => id === child.id, detach() {} }),
   });
-  restarted.machineInputDelivery = { enabled: true };
+  restarted.machineInputDelivery = { enabled };
   await restarted.resume();
   assert.equal(restarted.get(child.id).delegation.status, 'working');
   assert.equal(restarted.history(child.id).events.some(e => e.type === 'turn.done' && e.status === 'error'), false);
+  const hold = restarted.get(child.id).recovery;
+  await restarted.input(child.id, 'Wait for the helper connection', { turnId: 'local-after-reconnect' });
+  await assert.rejects(restarted.sendNow(child.id, 'local-after-reconnect'), /reconnect/);
+  assert.equal(restarted.get(child.id).recovery, hold);
+  assert.equal(restarted.get(child.id).queuePaused, true);
   reachable = true;
   assert.deepEqual(await restarted.recover(child.id), { ok: true });
   drivers.get(child.id).finish();

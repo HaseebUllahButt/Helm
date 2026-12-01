@@ -9,7 +9,7 @@
 //        {type:'progress', turnId, text}
 //        {type:'answer', turnId, text, conversation, tab, model, restarted}
 //        {type:'stopped', turnId, text}
-//        {type:'error', turnId, message}
+//        {type:'error', turnId, message, deliveryNotSent}
 //
 // Each step is a browser call for the chat, like `helm browser` makes, so
 // the service keeps its checks and this program gets no new power.
@@ -34,14 +34,26 @@ export async function browserFor({ rpc, self, findSession, machine, sessionId, m
     send = (target, method, params, ms) => rpc(target, method, { ...params, guest }, ms);
   }
   const call = (method, params, ms) => send(env, method, { id, ...params }, ms);
+  const tabProfiles = new Map();
+  const remember = tab => {
+    if (tab?.profile && tab.profileMark) tabProfiles.set(tab.id, { profile: tab.profile, profileMark: tab.profileMark });
+    return tab;
+  };
   const act = async (tabId, action) => {
-    const result = await call('browser.action', { tabId, action: { ...action, look: false } }, 75_000);
+    const result = await call('browser.action', { tabId, ...tabProfiles.get(tabId), action: { ...action, look: false } }, 75_000);
     if (result?.error) throw new Error(result.error);
     return result;
   };
   return {
-    tabs: async () => (await call('browser.list', {}, 60_000)).tabs ?? [],
-    open: async (url, { profile } = {}) => ({ tab: (await call('browser.open', { url, ...(profile ? { profile } : {}) }, profile ? 50_000 : 30_000)).tab }),
+    tabs: async ({ profile } = {}) => {
+      const result = await call('browser.list', profile ? { profile } : {}, 60_000);
+      if (profile && result.profile !== profile) {
+        throw new Error(`Update Helm on the browser's machine before using the profile "${profile}".`);
+      }
+      return (result.tabs ?? []).map(remember);
+    },
+    open: async (url, { profile } = {}) => ({ tab: remember((await call('browser.open',
+      { url, ...(profile ? { profile, requireProfile: true } : {}) }, profile ? 50_000 : 30_000)).tab) }),
     tab: (tabId) => ({
       evaluate: async (script) => (await act(tabId, { evaluate: script })).value,
       goto: (url) => act(tabId, { goto: url }),
@@ -63,13 +75,16 @@ export async function runWebchatWorker({ rpc, self, findSession, machine, env = 
   async function handle(m) {
     const turn = { turnId: m.turnId, stopped: false };
     current = turn;
+    let submitted = false;
     try {
       const b = await browserReady();
       const result = await ask(b, {
         site, question: String(m.text ?? ''), profile: config.profile, model: config.model, temporary: config.temporary,
         conversation: m.conversation ?? null, tabId: m.tab ?? lastTab, history: Array.isArray(m.history) ? m.history : [],
         stopped: () => turn.stopped,
+        onSubmit: () => { submitted = true; },
         onProgress: (p) => {
+          if (p.sent) submitted = true;
           if (p.sent) { lastTab = p.tab; out({ type: 'sent', turnId: m.turnId, tab: p.tab, ...(p.restarted ? { restarted: true } : {}) }); }
           if (p.text != null) out({ type: 'progress', turnId: m.turnId, text: p.text });
         },
@@ -79,7 +94,8 @@ export async function runWebchatWorker({ rpc, self, findSession, machine, env = 
       else out({ type: 'answer', turnId: m.turnId, text: result.text, conversation: result.conversation, tab: result.tab, model: result.model, restarted: result.restarted });
     } catch (error) {
       if (turn.stopped) out({ type: 'stopped', turnId: m.turnId, text: error.partial ?? '' });
-      else out({ type: 'error', turnId: m.turnId, message: error.message, ...(error.partial ? { partial: error.partial } : {}) });
+      else out({ type: 'error', turnId: m.turnId, message: error.message, deliveryNotSent: !submitted || error.deliveryNotSent === true,
+        ...(error.partial ? { partial: error.partial } : {}) });
     } finally { current = null; }
   }
 
@@ -90,7 +106,7 @@ export async function runWebchatWorker({ rpc, self, findSession, machine, env = 
         if (current) current.stopped = true;
         queue.length = 0;
         // Press stop now: the turn loop may wait a moment before it looks again.
-        void browserReady().then((b) => stop(b, { site, tabId: lastTab })).catch(() => {});
+        void browserReady().then((b) => stop(b, { site, tabId: lastTab, profile: config.profile })).catch(() => {});
         return;
       }
       if (m?.type !== 'ask') return;
