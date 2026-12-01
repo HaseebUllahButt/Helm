@@ -409,6 +409,39 @@ test('retyping helm say after a lost reply keeps the first message number', asyn
   assert.deepEqual(calls.map(call => call.messageId), [number, number]);
 });
 
+for (const command of ['say', 'reply']) {
+  test(`helm ${command} keeps a lost receipt after delivery turns off`, async t => {
+    const f = setup(t), calls = [];
+    const question = mid(99);
+    if (command === 'reply') {
+      await f.service.send({ id: 'two', to: { env: 'local', id: 'one' }, text: 'What did you find?', messageId: question });
+    }
+    let on = true;
+    const deps = { self: 'local', senderId: 'one', callerThreadId: null, write() {},
+      localNumbered: () => on,
+      findSession: async () => ({ env: 'local', session: { id: 'two' }, numberedDelivery: on }),
+      rpc: async (_env, method, params) => {
+        if (method === 'session.delivery-setting') return { on };
+        calls.push(params);
+        const result = await f.service.send(params);
+        if (calls.length === 1) throw Object.assign(new Error('The reply timed out.'), { code: 'timeout' });
+        return result;
+      } };
+    const target = command === 'reply' ? question : 'two';
+    const send = (...args) => runMessageCommand(command, [target, ...args, '--', 'Keep this'], deps);
+    await assert.rejects(send(), /--message-id [a-f0-9]{32}/);
+    const [{ messageId }] = calls;
+    on = false;
+    await assert.rejects(send(), { code: 'cli_send_held', message: new RegExp(messageId) });
+    assert.equal(calls.length, 1);
+    await send('--message-id', messageId);
+    assert.deepEqual(calls.map(call => [call.messageId, call.legacyDelivery]), [[messageId, undefined], [messageId, undefined]]);
+    assert.equal(f.sent.filter(row => row.id === 'two').length, 1);
+    await send();
+    assert.equal(calls[2].legacyDelivery, true);
+  });
+}
+
 for (const canRead of [true, false]) test(`helm reply can send again after a stopped recipient resumes ${canRead ? 'with numbered delivery' : 'when the setting cannot be read'}`, async t => {
   const f = setup(t);
   const question = mid(98);
