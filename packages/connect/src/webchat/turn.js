@@ -51,6 +51,14 @@ export async function askSite(browser, { site, question, profile = null, model =
   };
   const run = (tab, fn, arg) => browser.tab(tab).evaluate(page.call(fn, site, arg));
   const look = (tab) => again(() => run(tab, page.state));
+  const open = async (url) => {
+    try { return (await browser.open(url, profile ? { profile } : {})).tab; }
+    catch (error) {
+      if (!/profile of your browser is not connected to Helm/i.test(error.message)) throw error;
+      const target = profile ? `the browser profile "${profile}"` : 'the browser';
+      throw new Error(`Open ${target} and connect it to Helm. Then try again.`, { cause: error });
+    }
+  };
 
   // 1. The tab: the one used last, else any tab of this chat on the site.
   const tabs = (await again(() => browser.tabs())) ?? [];
@@ -62,14 +70,14 @@ export async function askSite(browser, { site, question, profile = null, model =
     if (!here) {
       if (!temporary && conversation !== 'temporary') {
         if (tab) await browser.tab(tab.id).goto(conversation);
-        else tab = (await browser.open(conversation, profile ? { profile } : {})).tab;
+        else tab = await open(conversation);
       } else { fresh = true; restarted = true; }
     }
   }
   if (fresh) {
     const start = temporary ? (site.temporaryUrl ?? site.home) : site.home;
     if (tab) await browser.tab(tab.id).goto(start);
-    else tab = (await browser.open(start, profile ? { profile } : {})).tab;
+    else tab = await open(start);
   }
   const id = tab.id;
 

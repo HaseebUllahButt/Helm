@@ -335,6 +335,26 @@ export class SessionResume {
   }
 
   #restoreOpenTurns(s, tail, processAlive) {
+    if (s.driver === 'webchat') {
+      // The local prompt and its browser turn are two records. A browser
+      // error can end the turn before the worker sends a receipt. Close the
+      // linked prompt too, so reattach does not replace the browser error.
+      const done = new Map(tail.filter(e => e.type === 'turn.done').map(e => [e.turnId, e]));
+      const removed = new Set(tail.filter(e => e.type === 'turn.remove').map(e => e.turnId));
+      const prompts = new Set(tail.filter(e => e.type === 'turn.start').map(e => e.turnId));
+      const settled = [];
+      for (const e of tail) {
+        if (e.type !== 'turn.start' || !prompts.has(e.inputId) || done.has(e.inputId) || removed.has(e.inputId)
+          || this.#sessions.inputDelivery?.state(s.id, e.inputId)) continue;
+        const failure = done.get(e.turnId);
+        if (failure?.status !== 'error' || !failure.error) continue;
+        const event = this.#sessions.events.append(s.id, { type: 'turn.done', turnId: e.inputId, status: 'error', error: failure.error });
+        done.set(e.inputId, event);
+        settled.push(event);
+        this.#sessions.emit('event', { id: s.id, event });
+      }
+      if (settled.length) tail = tail.concat(settled);
+    }
     if (this.#legacyOnly(s, tail)) return this.#restoreLegacyOpenTurns(s, tail, processAlive);
     const legacyMode = this.#legacyMode();
     // Rebuild delivery holds from the actual outstanding messages below.

@@ -132,6 +132,18 @@ test('a temporary chat that does not turn on sends nothing', { timeout: 60_000 }
   assert.deepEqual(await f.page('no-temp', tabs[0].id, 'window.asked'), []);
 });
 
+test('a disconnected browser profile gives a reason before typing the question', async () => {
+  let attempts = 0;
+  const browser = { tabs: async () => [], open: async () => {
+    attempts++;
+    throw new Error('cdpSession.send: Protocol error (Target.createTarget): That profile of your browser is not connected to Helm.');
+  } };
+  await assert.rejects(askSite(browser, { site: siteFor('gemini'), question: 'Question', profile: 'test' }), {
+    message: 'Open the browser profile "test" and connect it to Helm. Then try again.',
+  });
+  assert.equal(attempts, 1);
+});
+
 test('a part of the answer shows while it is written; stop presses the site stop button', { timeout: 60_000 }, async (t) => {
   const f = await fixtureBrowser(t);
   const b = await f.browser('stop');

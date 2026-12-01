@@ -8,8 +8,10 @@ import { join } from 'node:path';
 const root = mkdtempSync(join(tmpdir(), 'helm-delivery-identity-'));
 Object.assign(process.env, { HELM_DIR: root, HELM_NO_SERVICE: '1', XDG_STATE_HOME: join(root, 'state') });
 test.after(() => rmSync(root, { recursive: true, force: true }));
-writeFileSync(join(root, 'profiles.json'), JSON.stringify({ version: 1,
-  profiles: [{ id: 'fake', engine: 'claude', cmd: 'claude', env: {}, source: 'alias' }] }));
+writeFileSync(join(root, 'profiles.json'), JSON.stringify({ version: 1, profiles: [
+  { id: 'fake', engine: 'claude', cmd: 'claude', env: {}, source: 'alias' },
+  { id: 'web', engine: 'webchat', cmd: 'helm', env: { HELM_WEBCHAT_PROFILE: 'test', HELM_WEBCHAT_SITE: 'gemini' }, source: 'custom' },
+] }));
 const { Sessions } = await import('../packages/connect/src/sessions.js');
 const { EventLog } = await import('../packages/connect/src/events.js');
 const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
@@ -48,6 +50,32 @@ test('delivery off keeps an earlier read receipt when the process is gone', asyn
   const outcome = restarted.history(chat.id).events.find(e => e.type === 'turn.done' && e.turnId === turnId);
   assert.equal(outcome?.status, 'ok');
   assert.equal(restarted.get(chat.id).recovery, undefined);
+});
+
+for (const enabled of [false, true]) test(`restart keeps a linked web chat failure with delivery ${enabled ? 'on' : 'off'}`, async t => {
+  const folder = join(root, `events-web-chat-${enabled}`);
+  let worker;
+  const options = () => ({ events: new EventLog(folder), nativeDiscovery: false,
+    makeDriver: (_engine, opts) => (worker = new Driver(opts)) });
+  const old = new Sessions(new Runtime(), options());
+  const chat = await old.start({ cwd: root, profileId: 'web' });
+  const turnId = 'local-browser-prompt';
+  const message = 'Open the browser profile "test" and connect it to Helm. Then try again.';
+  old.events.append(chat.id, { type: 'turn.start', turnId, text: 'Question' });
+  old.events.append(chat.id, { type: 'turn.start', turnId: 'turn-browser', inputId: turnId, text: 'Question', tentative: true });
+  worker.emit('event', { type: 'turn.done', turnId: 'turn-browser', status: 'error', error: message });
+  assert.equal(old.get(chat.id).recovery?.message, message);
+  await old.stop();
+
+  const restarted = new Sessions(new Runtime(), options());
+  restarted.machineInputDelivery = { enabled };
+  restarted.procs.hasProc = id => id === chat.id;
+  t.after(() => restarted.stop());
+  await restarted.resume();
+  const outcome = restarted.history(chat.id).events.find(e => e.type === 'turn.done' && e.turnId === turnId);
+  assert.equal(outcome?.status, 'error');
+  assert.equal(outcome.error, message);
+  assert.equal(restarted.get(chat.id).recovery?.message, message);
 });
 
 for (const survived of [false, true]) test(`restart releases the queue when the agent exits ${survived ? 'after' : 'before'} reattach`, { timeout: 8_000 }, async t => {
