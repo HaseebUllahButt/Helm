@@ -1,13 +1,14 @@
 import { getProfiles } from './profiles.js';
 import { messages as readMessages } from './transcript.js';
 import { findSubagentsDir, nativeAgentFile, nativeSubagent, nativeSubagents, subagentsDir } from './native-subagents.js';
-import { codexSubagents, codexChildMessages, cursorMessages, cursorSubagents, eventSubagents, opencodeSubagents, relayToSubagent, unwrapCoordinator, SUBAGENT_ENGINES } from './cli-subagents.js';
+import { codexSubagents, codexChildMessages, cursorMessages, cursorSubagents, eventSubagents, opencodeSubagents, relayToSubagent, unwrapHelperMessage, SUBAGENT_ENGINES } from './cli-subagents.js';
 import { ENGINES } from './engines.js';
 import { transcriptEvents } from './session-transcript-events.js';
 import { createHash, randomBytes } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HELM_DIR } from './paths.js';
+import { INPUT_RECEIPT_MS } from './input-delivery.js';
 
 const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const invalid = (message, code = 'invalid_argument') => Object.assign(new Error(message), { code });
@@ -15,7 +16,12 @@ const invalid = (message, code = 'invalid_argument') => Object.assign(new Error(
 /** A native CLI may have accepted a message even when its reply was lost. */
 export class NativeMessageDelivery {
   active = new Map();
-  constructor(sessions, { dir = join(HELM_DIR, 'native-message-delivery') } = {}) { this.sessions = sessions; this.dir = dir; }
+  stopped = false;
+  constructor(sessions, { dir = join(HELM_DIR, 'native-message-delivery'), receiptMs = INPUT_RECEIPT_MS } = {}) {
+    this.sessions = sessions;
+    this.dir = dir;
+    this.receiptMs = receiptMs;
+  }
   path(actionId, caller) {
     if (!/^[a-f0-9]{32}$/.test(actionId ?? '')) throw invalid('Choose a valid message number.');
     return join(this.dir, `${digest([caller ?? 'local', actionId])}.json`);
@@ -27,11 +33,38 @@ export class NativeMessageDelivery {
     try { writeFileSync(temp, JSON.stringify(record), { mode: 0o600, flag: 'wx' }); renameSync(temp, path); }
     finally { rmSync(temp, { force: true }); }
   }
-  status(actionId, caller) {
-    const record = this.read(this.path(actionId, caller));
-    return record ? { state: record.state, result: record.result, error: record.error } : { state: 'missing' };
+  status(actionId, caller, { check = false } = {}) {
+    const path = this.path(actionId, caller);
+    const record = this.read(path);
+    if (record?.relay && (['checking', 'uncertain'].includes(record.state) || record.error?.code === 'helper_delivery_unconfirmed')) {
+      return this.#checkStatus(path, record, actionId, check);
+    }
+    return this.#status(record);
+  }
+  async #checkStatus(path, record, actionId, check) {
+    const due = record.due ?? statSync(path).mtimeMs + this.receiptMs;
+    const expired = Date.now() >= due;
+    const final = expired && (check || Date.now() >= due + this.receiptMs);
+    const checked = await this.sessions.checkNativeDelivery?.(record.relay, actionId, { final });
+    record = this.read(path);
+    if (record && (checked?.result || checked?.error && record.state !== 'done')) {
+      record = { ...record, result: checked.result, error: checked.error, state: 'done' };
+      this.save(path, record);
+    } else if (record && expired && record.state === 'checking') {
+      record = { ...record, due, state: 'uncertain' };
+      this.save(path, record);
+    }
+    return this.#status(record);
+  }
+  #status(record) {
+    return record ? {
+      state: record.state === 'queued' ? 'checking' : record.state,
+      result: record.result,
+      ...(record.state === 'done' && record.error ? { error: record.error } : {}),
+    } : { state: 'missing' };
   }
   async deliver({ actionId, id, agentId, data }, caller) {
+    if (this.stopped) throw invalid('Helm is restarting. Check the helper again.', 'delivery_pending');
     if (typeof id !== 'string' || !id || typeof agentId !== 'string' || !agentId
       || typeof data !== 'string' || !data.trim() || data.length > 32_000) throw invalid('Choose a valid helper message.');
     const path = this.path(actionId, caller);
@@ -39,8 +72,44 @@ export class NativeMessageDelivery {
     const held = this.read(path);
     if (held && held.digest !== stamp) throw invalid('This message number belongs to another message.', 'delivery_conflict');
     if (this.active.has(path)) return this.active.get(path);
-    if (held) return this.status(actionId, caller);
-    // A saved checking record never grants permission to repeat the send.
+    if (held && held.state !== 'queued') return this.status(actionId, caller);
+    if (!held && this.sessions.machineInputDelivery?.enabled !== true) {
+      return this.#deliverLegacy(path, stamp, { id, agentId, data }, actionId, caller);
+    }
+    const attempt = randomBytes(16).toString('hex');
+    const queued = { digest: stamp, state: 'queued', request: { actionId, id, agentId, data }, caller, attempt };
+    this.save(path, queued);
+    const beforeWrite = () => {
+      const current = this.read(path);
+      if (this.stopped || current?.state !== 'queued' || current.attempt !== attempt) {
+        throw invalid('Helm is checking this helper message.', 'delivery_pending');
+      }
+      this.save(path, { digest: stamp, state: 'checking', relay: { id, agentId }, attempt, due: Date.now() + this.receiptMs });
+    };
+    const running = Promise.resolve().then(async () => {
+      try {
+        const result = await this.sessions.messageNative(id, agentId, data, actionId, beforeWrite);
+        const current = this.read(path);
+        if (this.stopped || current?.attempt !== attempt || current.state === 'done') return this.status(actionId, caller);
+        if (result?.queued) this.save(path, { ...current, state: current.state === 'uncertain' ? 'uncertain' : 'checking',
+          relay: { id, agentId }, request: undefined, due: current.due ?? Date.now() + this.receiptMs });
+        else this.save(path, { digest: stamp, state: 'done', result });
+      } catch (error) {
+        const current = this.read(path);
+        if (this.stopped || current?.attempt !== attempt || current.state === 'done' || error?.code === 'delivery_pending') return this.status(actionId, caller);
+        if (error?.deliveryNotSent === true) {
+          this.save(path, { digest: stamp, state: 'done', error: { message: String(error.message ?? error), code: error.code ?? 'delivery_failed' } });
+        } else this.save(path, { ...current, state: current.state === 'uncertain' ? 'uncertain' : 'checking',
+          relay: { id, agentId }, request: undefined, due: current.due ?? Date.now() + this.receiptMs });
+      }
+      return this.status(actionId, caller);
+    }).finally(() => this.active.delete(path));
+    this.active.set(path, running);
+    return running;
+  }
+
+  #deliverLegacy(path, stamp, { id, agentId, data }, actionId, caller) {
+    // Main saves the RPC before sending to the helper and never repeats a checking record.
     this.save(path, { digest: stamp, state: 'checking' });
     const running = Promise.resolve().then(async () => {
       try {
@@ -49,13 +118,30 @@ export class NativeMessageDelivery {
       } catch (error) {
         if (error?.deliveryNotSent === true) {
           this.save(path, { digest: stamp, state: 'done', error: { message: String(error.message ?? error), code: error.code ?? 'delivery_failed' } });
-        } else this.save(path, { digest: stamp, state: 'checking', error: String(error.message ?? error) });
+        } else this.save(path, { digest: stamp, state: 'checking' });
       }
       return this.status(actionId, caller);
     }).finally(() => this.active.delete(path));
     this.active.set(path, running);
     return running;
   }
+
+  resume() {
+    if (!existsSync(this.dir)) return;
+    for (const name of readdirSync(this.dir)) {
+      if (!/^[a-f0-9]{64}\.json$/.test(name)) continue;
+      const path = join(this.dir, name);
+      let record;
+      try {
+        record = this.read(path);
+        if (record?.state === 'queued' && record.request && this.path(record.request.actionId, record.caller) === path) {
+          void this.deliver(record.request, record.caller).catch(() => {});
+        }
+      } catch { /* A damaged record cannot start a send. */ }
+    }
+  }
+
+  stop() { this.stopped = true; }
 }
 
 // How often one Claude session's own subagent folder is re-listed at most.
@@ -274,21 +360,25 @@ export class SessionSubagents {
       const path = await nativeAgentFile(this.native.get(s.id)?.dir, agentId);
       if (!path) throw new Error('no such subagent');
       found = (await readMessages({ engine: 'claude', path, all: true, sidechain: true }))
-        .map((m) => m.role === 'user' ? { ...m, text: unwrapCoordinator(m.text) } : m);
+        .map(unwrapHelperMessage);
     } else if (s.engine === 'codex') {
-      found = await codexChildMessages(raw.path, { sent });
+      found = (await codexChildMessages(raw.path, { sent })).map(unwrapHelperMessage);
     } else if (s.engine === 'cursor') {
       found = await cursorMessages(raw.path);
     } else {
       found = (await readMessages({ engine: s.engine, path: raw.path, sessionId: agentId, all: true }))
-        .map((m) => m.role === 'user' ? { ...m, text: unwrapCoordinator(m.text) } : m);
+        .map(unwrapHelperMessage);
     }
     // A message sent since its record last moved is on its way through the
     // parent: it shows as sent now, and the record's own copy replaces it.
-    const newest = Math.max(0, ...found.map((m) => Date.parse(m.at ?? '') || 0));
+    const newest = Math.max(0, ...found.map(m => Date.parse(m.at ?? '') || 0));
     for (const m of sent) {
-      if (m.at > newest && !found.some((f) => f.role === 'user' && f.text?.trim() === m.text.trim())) {
-        found.push({ role: 'user', text: m.text, tools: [], at: new Date(m.at).toISOString() });
+      if (!m.id) {
+        if (m.at > newest && !found.some(f => f.role === 'user' && f.text?.trim() === m.text.trim())) {
+          found.push({ role: 'user', text: m.text, tools: [], at: new Date(m.at).toISOString() });
+        }
+      } else if (!found.some(f => f.messageId === m.id)) {
+        found.push({ role: 'user', text: m.text, tools: [], messageId: m.id, tentative: !m.accepted, at: new Date(m.at).toISOString() });
       }
     }
     limit = Math.max(1, Math.floor(Number(limit) || NATIVE_MESSAGES));
@@ -341,7 +431,7 @@ export class SessionSubagents {
    * helper picks up where it was, with everything it knew; its own record
    * shows the reply.
    */
-  async messageNative(id, agentId, text) {
+  async messageNative(id, agentId, text, messageId, beforeWrite) {
     let s, body, card, d;
     try {
       s = this.#sessions.get(id);
@@ -369,12 +459,43 @@ export class SessionSubagents {
     // way; the rest are asked to pass it on.
     let result = {};
     if (s.engine === 'codex') {
-      await d.messageSubagent(card.id, body);
+      if (messageId) result = await d.messageSubagent(card.id, body, messageId, beforeWrite);
+      else await d.messageSubagent(card.id, body);
       void this.refreshNative(s, { force: true });
-    } else result = await this.#sessions.input(id, relayToSubagent(s.engine, card, body));
+    } else {
+      const data = relayToSubagent(s.engine, card, body, messageId);
+      if (!messageId) result = await this.#sessions.input(id, data);
+      else {
+        if (this.#sessions.inputDelivery) await this.#sessions.inputDelivery.deliver({ id, data, messageId }, `native-relay:${id}`);
+        else { beforeWrite?.(); await this.#sessions.input(id, data); }
+        result = { queued: true };
+      }
+    }
     s.nativeSent ??= {};
-    s.nativeSent[agentId] = [...(s.nativeSent[agentId] ?? []), { text: body, at: Date.now() }].slice(-20);
+    const sent = s.nativeSent[agentId] ?? [];
+    if (messageId) s.nativeSent[agentId] = [...sent.filter(m => m.id !== messageId),
+      { id: messageId, text: body, accepted: result?.accepted === true, at: Date.now() }].slice(-20);
+    else s.nativeSent[agentId] = [...sent, { text: body, at: Date.now() }].slice(-20);
     this.#core.save();
-    return { ok: true, ...result };
+    return { ok: true, ...(messageId ? { queued: result?.accepted !== true } : {}), ...result };
+  }
+
+  async checkNativeDelivery({ id, agentId }, messageId, { final = false } = {}) {
+    const parent = this.#sessions.inputDelivery?.status(messageId, `native-relay:${id}`);
+    const history = await this.nativeAgent(id, agentId, { full: true }).catch(() => null);
+    if (history?.events.some(e => e.messageId === messageId && !e.tentative)) return { result: { ok: true, accepted: true } };
+    if (parent?.error) return { error: parent.error };
+    if (parent?.delivery?.state === 'failed') {
+      return { error: { message: parent.delivery.reason || 'The main chat stopped before the helper confirmed this message.', code: 'delivery_failed' } };
+    }
+    if (!final) return;
+    const main = this.#sessions.get(id);
+    if (main.nativeChat || main.nativeCli) {
+      return { error: { message: 'Helm could not confirm that the terminal passed this message to the helper. Check the helper before sending again.', code: 'helper_delivery_unconfirmed' } };
+    }
+    if (history && parent?.delivery?.state === 'done' && parent.delivery.accepted
+      && ['idle', 'exited'].includes(main.status) && !this.#sessions.events.activeTurn(id)) {
+      return { error: { message: 'The main chat finished but did not pass this message to the helper.', code: 'delivery_failed' } };
+    }
   }
 }

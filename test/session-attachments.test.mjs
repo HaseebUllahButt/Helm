@@ -3,7 +3,19 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { saveUploads } from '../packages/connect/src/session-attachments.js';
+import { acceptImages, saveUploads } from '../packages/connect/src/session-attachments.js';
+
+test('pictures with unsupported file types are refused before delivery', () => {
+  assert.throws(() => acceptImages([{ mime: 'image/heic', filename: 'photo.heic', data: 'AAAA' }]), {
+    code: 'image_type', deliveryNotSent: true,
+  });
+});
+
+test('a file with the wrong picture header is refused before delivery', () => {
+  assert.throws(() => acceptImages([{ mime: 'image/png', filename: 'photo.png', data: 'aGVsbG8=' }]), {
+    code: 'image_type', deliveryNotSent: true,
+  });
+});
 
 test('files with the same saved name retain their own bytes', t => {
   const root = mkdtempSync(join(tmpdir(), 'helm-attachment-names-'));

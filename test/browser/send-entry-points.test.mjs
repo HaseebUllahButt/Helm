@@ -74,7 +74,8 @@ async function pageFor(size) {
     if(path.startsWith('/fonts/'))return route.fulfill({contentType:'font/woff2',body:readFileSync('apps/web/public'+path)});
     return route.fulfill({contentType:'text/html',body:`<html><head><style>${css}</style></head><body><div id="root"></div><script src="/bundle.js"></script></body></html>`});
   });
-  await page.goto('http://send-shell.test/');await page.locator('.sidebar').waitFor();
+  await page.goto('http://send-shell.test/', { waitUntil: 'domcontentloaded', timeout: 60_000 });
+  await page.locator('.sidebar').waitFor({ timeout: 30_000 });
   page.cleanup=async()=>{assert.deepEqual(errors,[]);await context.close();};return page;
 }
 async function home(page){await page.evaluate(()=>window.visit({kind:'env'}));await page.getByRole('button',{name:'Send a project',exact:true}).waitFor();}
@@ -128,7 +129,7 @@ for(const size of [{width:390,height:844},{width:1280,height:800}]){
       await page.evaluate(()=>window.visit({kind:'transfer',cwd:'~/dev/project'}));await confirmed(page);
       await page.locator('.main').getByRole('button',{name:'Send to VM',exact:true}).click();
       await page.getByText('2 of 5 files · 10 B/s · 1s left',{exact:true}).waitFor();
-      await page.reload();
+      await page.reload({ waitUntil: 'domcontentloaded', timeout: 60_000 });
       await page.getByText('2 of 5 files · 10 B/s · 1s left',{exact:true}).waitFor();
       assert.equal(await page.evaluate(()=>window.calls.filter(call=>call.method==='send.start').length),0);
       await home(page);await shot(page,'background');

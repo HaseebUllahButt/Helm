@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { missingFolderNote } from '@helm/protocol/reliable-input';
 import type { Session } from '../client';
 import { Icon } from '../Icon';
 import { shortPath } from '../screens/common';
@@ -8,8 +9,9 @@ import { shortPath } from '../screens/common';
  * works, in an empty folder; this says so above the message box and offers
  * the fix: a folder that looks like it, or the folder picker.
  */
-export function FolderCard({ lost, busy, offline, onUse, onPick }: {
+export function FolderCard({ lost, busy, offline, onUse, onPick, numberedDelivery = false }: {
   lost: NonNullable<Session['folderLost']>;
+  numberedDelivery?: boolean;
   busy: boolean; offline: boolean;
   onUse: (path: string) => void;
   onPick?: () => void;
@@ -24,7 +26,9 @@ export function FolderCard({ lost, busy, offline, onUse, onPick }: {
         <span className="recovery-icon"><Icon name="folder" size={16} /></span>
         <div className="recovery-copy">
           <b>Folder missing</b>
-          <p>The folder {lost.path} is missing. This chat works in an empty folder for now. Pick where the folder went.</p>
+          <p>{numberedDelivery
+            ? `${missingFolderNote(lost.path)} Pick the folder to continue there.`
+            : `The folder ${lost.path} is missing. This chat works in an empty folder for now. Pick where the folder went.`}</p>
         </div>
         <button className="recovery-x" aria-label="Hide" onClick={() => setHiddenAt(lost.at)}><Icon name="close" size={14} /></button>
       </div>

@@ -8,7 +8,7 @@ import { Icon, toolKind, type IconName } from '../Icon';
 import { userMessage } from './userMessage';
 import { splitAgentMessage, helperMessages } from './agentMessage';
 import { stripBrief } from '@helm/protocol/brief';
-import { plainError } from './problem';
+import { canResendProblem, plainError } from './problem';
 import { isMissingSavedChat } from '../errors';
 import { VisualReply, Visuals, type VisualReader } from './VisualReply';
 import { ContextCard } from './ContextCard';
@@ -593,7 +593,11 @@ function ItemContent({ item, byParent, commandOutput }: { item: Item; byParent: 
     case 'command': return <CommandItem item={item} />;
     case 'edit': return <EditItem item={item} />;
     case 'subagent': return <SubagentItem item={item} byParent={byParent} />;
-    case 'error': return <ErrorLine text={item.text ?? ''} note={item.tone === 'note'} own={item.own} />;
+    case 'error': return item.retrying
+      ? <div className="act"><span className="aicon"><Icon name="refresh" size={15} /></span><span className="alabel wrap">
+        {/^reconnecting/i.test(item.text) ? item.status === 'streaming' ? 'The agent is reconnecting.' : 'The agent tried to reconnect.' : item.text}
+      </span></div>
+      : <ErrorLine text={item.text ?? ''} note={item.tone === 'note'} own={item.own} />;
     default: return null;
   }
 }
@@ -674,7 +678,7 @@ function FinalMeta({ text, cost, tests }: { text: string; cost?: number; tests: 
   );
 }
 
-const TurnView = memo(function TurnView({ turn, items, head = true, tail = true, saidBelow = false, working, blocked, onResend, onWithdraw, onBranch, onRewind }: {
+const TurnView = memo(function TurnView({ turn, items, head = true, tail = true, saidBelow = false, working, blocked, onResend, onWithdraw, onBranch, onRewind, numberedDelivery }: {
   turn: Turn;
   revision?: number;
   /**
@@ -688,6 +692,7 @@ const TurnView = memo(function TurnView({ turn, items, head = true, tail = true,
   head?: boolean;
   tail?: boolean;
   working: boolean; blocked: boolean; onResend?: (turn: Turn) => void; onWithdraw?: (turn: Turn) => void;
+  numberedDelivery: boolean;
   /** Start a new thread from the conversation as it was before this message. */
   onBranch?: (turn: Turn) => void;
   onRewind?: (turn: Turn) => void;
@@ -714,7 +719,10 @@ const TurnView = memo(function TurnView({ turn, items, head = true, tail = true,
   // Any turn that ended in an error - whether the message never reached the
   // agent or the turn it became died - is worth offering again: the words
   // are already written, retyping them is the part nobody wants.
-  const failed = d?.status === 'error' && !!turn.text;
+  const failed = d?.status === 'error' && !!turn.text
+    && (numberedDelivery
+      ? canResendProblem(d.error ?? [...turn.items].reverse().find(it => it.kind === 'error' && !it.retrying)?.text ?? '')
+      : !isMissingSavedChat(d.error));
   // Subagent children hang off their spawn card; a missing parent renders flat.
   const list = items ?? turn.items;
   const ids = new Set(list.map((i) => i.id));
@@ -867,8 +875,8 @@ const TurnView = memo(function TurnView({ turn, items, head = true, tail = true,
             // The error line says why; this only marks the turn, unless
             // nothing else says anything. A bare error turn needs neither.
             !turn.text && turn.items.some((it) => it.kind === 'error') ? null : <div className="turn-meta bad">
-              {saidBelow || turn.items.some((it) => it.kind === 'error') || !d.error ? 'Failed' : plainError(d.error)}
-              {failed && onResend && !isMissingSavedChat(d.error) && (
+              {saidBelow || turn.items.some((it) => it.kind === 'error' && !it.retrying) || !d.error ? 'Failed' : plainError(d.error, numberedDelivery)}
+              {failed && onResend && (
                 // A message that never reached the agent deserves a way to
                 // try again that does not start with retyping it.
                 <button className="resend" onClick={() => onResend(turn)}>Send again</button>
@@ -919,10 +927,11 @@ function placeOf(el: HTMLElement) {
   return { anchors, offset };
 }
 
-export function Transcript({ place, turns, status, loaded, empty, earlier, loadingEarlier, onEarlier, onResend, onWithdraw, onBranch, onRewind, pending = [], onReviewRequest, focusItem, readVisual, openAgent }: {
+export function Transcript({ place, turns, status, loaded, empty, earlier, loadingEarlier, onEarlier, onResend, onWithdraw, onBranch, onRewind, pending = [], onReviewRequest, focusItem, readVisual, openAgent, numberedDelivery = false }: {
   /** Names this chat: leaving and coming back keeps the reader where they were. */
   place?: string;
   turns: Turn[]; status: string; loaded: boolean; empty?: string;
+  numberedDelivery?: boolean;
   pending?: Permission[]; onReviewRequest?: (requestId: string) => void;
   /** The machine holds more of this conversation than is on screen. */
   earlier?: boolean; loadingEarlier?: boolean; onEarlier?: () => void | Promise<void>;
@@ -1145,7 +1154,7 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
       turn={t.id} prompt={head && !!t.text}
       force={t === openTurn || !!shownItem && t.items.some(item => item.id === shownItem.id)
         || !!cameBack.current?.anchors.some(anchor => anchor.includes(CSS.escape(t.id)))}>
-      <TurnView turn={t} revision={t.revision} items={items} head={head} tail={tail} saidBelow={saidBelow.has(t.id)}
+      <TurnView turn={t} revision={t.revision} items={items} head={head} tail={tail} saidBelow={saidBelow.has(t.id)} numberedDelivery={numberedDelivery}
         working={working && t === openTurn} blocked={status === 'blocked'}
         onResend={onResend ? resend : undefined} onWithdraw={onWithdraw ? withdraw : undefined}
         onBranch={onBranch && t !== turns[0] ? branch : undefined} onRewind={onRewind ? rewind : undefined} />

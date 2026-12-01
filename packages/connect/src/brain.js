@@ -24,7 +24,7 @@ export async function findNetworkSession(id, { machines, snapshot, rpc, waitMs =
       // Only the chats that match. A machine on an older Helm ignores
       // `find` and sends its whole list, which the match below still reads.
       const result = await rpc(env, M.SESSION_LIST, { includeDelegations: true, find: id });
-      return { env, machine: machine.name ?? env, sessions: result.sessions ?? [], answered: true };
+      return { env, machine: machine.name ?? env, sessions: result.sessions ?? [], answered: true, numberedDelivery: result.numberedDelivery === true };
     } catch {
       // An offline machine can still own the ID. Keep that candidate so a
       // short prefix cannot silently select another machine's live session.
@@ -37,10 +37,10 @@ export async function findNetworkSession(id, { machines, snapshot, rpc, waitMs =
   const deadline = Date.now() + waitMs;
   for (let delay = 1000; ; delay = Math.min(delay * 2, 10_000)) {
     const hits = [];
-    for (const { env, machine, sessions } of inventories) {
+    for (const { env, machine, sessions, numberedDelivery } of inventories) {
       for (const session of sessions) {
         if (sessionMatches(session, id)) {
-          hits.push({ env, machine, session });
+          hits.push({ env, machine, session, ...(numberedDelivery ? { numberedDelivery } : {}) });
         }
       }
     }

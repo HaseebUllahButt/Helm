@@ -31,7 +31,7 @@ import { deferredScreen } from './deferredScreen';
 import { loadAuthSync, loadAuthDurable, saveAuth, clearAuth } from './store';
 import { loadBrains, saveBrain, forgetBrain, type RememberedBrain } from './brainStore';
 import { brainHost } from '@helm/protocol/brain-host';
-import { Client, LOOPBACK_HOST, type Environment, type Session, type Project, type NativeAgent } from './client';
+import { Client, LOOPBACK_HOST, chatFolder, type Environment, type Session, type Project, type NativeAgent } from './client';
 import { busyWord, needsAttention, runningThread, settledThread, unknownThread, listedThread } from './format';
 import { saveWorkspace, forgetWorkspace, workspaceScope } from './workspaceCache';
 import { sameSession, useWorkspaceData } from './useWorkspaceData';
@@ -245,7 +245,7 @@ function Shell({ client, conn, onSignOut }: {
   const [islandPick, setIslandPick] = useState<IslandCall | null>(null);
   const [palette, setPalette] = useState(false);
   /** The keyboard new-chat box; a folder skips straight to the agent picker. */
-  const [newChat, setNewChat] = useState<{ envId?: string; folder?: string; quick?: boolean; draft?: string } | null>(null);
+  const [newChat, setNewChat] = useState<{ envId?: string; folder?: string; quick?: boolean; draft?: string; replaces?: string } | null>(null);
   const [lastFolder, setLastFolder] = useState<{ envId: string; folder: string } | null>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(`helm.last-folder:${scope}`) || 'null');
@@ -1739,7 +1739,9 @@ function Shell({ client, conn, onSignOut }: {
         ) : view.kind === 'integrations' ? (
           <IntegrationsView key={env.id} client={client} env={env} onBack={back} onOpenSession={(s) => openSession(env.id, s)} />
         ) : view.kind === 'starting' ? (
-          <StartingChatView key={view.startId} client={client} env={env} startId={view.startId} onBack={back} />
+          <StartingChatView key={view.startId} client={client} env={env} startId={view.startId} onBack={back}
+            onOpen={session => push({ kind: 'session', session })} onChooseFolder={() => setNewChat({ envId: env.id, replaces: view.startId })}
+            onSwitchAccount={folder => setNewChat({ envId: env.id, folder: folder ?? undefined, quick: !folder, replaces: view.startId })} />
         ) : view.kind === 'terminal-opening' ? (
           <StartingTerminalView key={view.openId} client={client} env={env} openId={view.openId} onBack={back} />
         ) : view.kind === 'native-agent' ? (
@@ -1830,6 +1832,8 @@ function Shell({ client, conn, onSignOut }: {
               ? undefined : () => push({ kind: 'transfer', cwd: view.session.cwd, session: view.session })}
             onSendFolder={view.session.quick || !view.session.cwd ? undefined : () => push({ kind: 'transfer', cwd: view.session.cwd })}
             onMove={viewSession && canMove(env, viewSession) ? () => setMoveChat({ envId: env.id, s: viewSession }) : undefined}
+            onNewChat={pickFolder => setNewChat({ envId: env.id, quick: !pickFolder && view.session.quick,
+              folder: pickFolder || view.session.quick ? undefined : chatFolder(view.session) })}
             onFolder={viewSession && canChangeFolder(viewSession) ? () => push({ kind: 'chat-folder', session: viewSession }) : undefined}
             session={(sessions[env.id] ?? []).find((s) => s.id === view.session.id) ?? view.session}
             onBack={back}
@@ -1900,7 +1904,7 @@ function Shell({ client, conn, onSignOut }: {
       )}
       {palette && <Palette items={paletteItems()} search={searchSaid} onClose={() => setPalette(false)} engineOf={engineOf} />}
       {screenPicker && <Palette heading="Open a screen" placeholder="Pick a machine" engineOf={engineOf}
-        none="No other machine is online. A screen shows another machine, not this one." 
+        none="No other machine is online. A screen shows another machine, not this one."
         onClose={() => setScreenPicker(false)}
         items={envs.filter((e) => e.id !== hereId)
           .map((e) => ({ e, ready: screenReadiness[e.id] ?? { state: 'checking' } as ScreenReady }))
@@ -1948,7 +1952,7 @@ function Shell({ client, conn, onSignOut }: {
           client={client} envs={envs} envId={newChat.envId} initialFolder={newChat.folder} quick={newChat.quick} near={selected} engineOf={engineOf}
           onFolder={rememberChatFolder}
           onClose={() => setNewChat(null)}
-          onStarting={(info, run) => { const chat = beginChat(client, info, run, newChat.draft); navigate([{ kind: 'env' }, { kind: 'starting', startId: chat.id }], info.envId); }}
+          onStarting={(info, run) => { const chat = beginChat(client, info, run, newChat.draft, newChat.replaces); navigate([{ kind: 'env' }, { kind: 'starting', startId: chat.id }], info.envId); }}
         />
       )}
       {help && <ShortcutsHelp onClose={() => setHelp(false)} />}

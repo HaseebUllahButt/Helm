@@ -311,6 +311,17 @@ export function saveCliAutoUpdate(on) {
   return cliAutoUpdate(cfg);
 }
 
+export function newMessageDelivery(cfg = loadSettings()) {
+  return cfg?.newMessageDelivery === true;
+}
+
+export function saveNewMessageDelivery(on) {
+  const cfg = loadSettings();
+  cfg.newMessageDelivery = on === true;
+  writeSettings(cfg);
+  return cfg.newMessageDelivery;
+}
+
 function writeSettings(cfg) {
   mkdirSync(dirname(CONFIG_FILE), { recursive: true });
   writeFileSync(CONFIG_FILE, JSON.stringify({ version: 1, ...cfg }, null, 2), { mode: 0o600 });

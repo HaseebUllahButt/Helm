@@ -1,7 +1,9 @@
 import { MEMORY_STOP } from '../cgroup-scope.js';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { Driver, checkVersion, assertFolder, waitForExit } from './index.js';
+import { createReadStream } from 'node:fs';
+import { createInterface } from 'node:readline';
+import { Driver, checkVersion, assertFolder, waitForExit, confirmInputWrite } from './index.js';
 import { MADE_WAY_NOTE } from '@helm/protocol/brief';
 import { modeFor } from '../modes.js';
 import { nonAgentClaudeTask, staleAgentCards, stoppedTask } from '../claude-tasks.js';
@@ -112,6 +114,7 @@ export function localCommandRecord(text) {
 }
 
 export class ClaudeDriver extends Driver {
+  get confirmsInputWrites() { return true; }
   static canRewind = true;
 
   async prepareRewind({ first, resumeAt }) {
@@ -199,6 +202,7 @@ export class ClaudeDriver extends Driver {
   #contextModel = null;
   /** The last message sent as a new turn, for an answer that never echoes it. */
   #lastSent = '';
+  #lastSentId = null;
   /** request_id -> resolve, for control requests we sent */
   #controls = new Map();
   #controlSeq = 0;
@@ -267,8 +271,8 @@ export class ClaudeDriver extends Driver {
 
   async #start() {
     if (this.#pipe) return;
-    assertFolder(this);
-    void checkVersion('claude', this.cmd, this.env, CLAUDE_MIN_VERSION, this.log);
+    const numbered = this.deliveryMode();
+    if (!numbered) this.#checkStart();
     if (this.procId && this.procHost?.hasProc(this.procId)) {
       const pipe = this.procHost.procPipe(this.procId);
       if (pipe) {
@@ -278,6 +282,7 @@ export class ClaudeDriver extends Driver {
       }
     }
 
+    if (numbered) this.#checkStart();
     let pipe = null;
     if (this.procId && this.procHost) {
       // No fallback to a child of the daemon: it would die with the next
@@ -301,9 +306,9 @@ export class ClaudeDriver extends Driver {
     this.#bindPipe(pipe);
   }
 
-  #write(obj) {
+  #write(obj, written) {
     if (!this.#pipe) throw new Error('claude is not running');
-    this.#pipe.write(JSON.stringify(obj) + '\n');
+    confirmInputWrite(written, this.#pipe.write(JSON.stringify(obj) + '\n', undefined, typeof written === 'function'));
     // The conversation exists on disk once it has a message, and not
     // before: a process restarted before then (a new effort, picked ahead
     // of the first message) must start the id again, because `--resume`
@@ -316,6 +321,7 @@ export class ClaudeDriver extends Driver {
     child.stderr.setEncoding('utf8');
     let tail = '';
     child.stderr.on('data', (d) => {
+      this.heartbeat();
       tail = (tail + d).slice(-4000);
       if (process.env.HELM_DEBUG_DRIVER) process.stderr.write(d);
     });
@@ -415,6 +421,7 @@ export class ClaudeDriver extends Driver {
     });
     let buf = '';
     pipe.onData((chunk) => {
+      this.heartbeat();
       buf += chunk;
       let i;
       while ((i = buf.indexOf('\n')) >= 0) {
@@ -473,16 +480,34 @@ export class ClaudeDriver extends Driver {
 
   // ----------------------------------------------------------------- verbs
 
-  async send(text) {
+  async send(text, identity) {
     await this.start();
-    this.#lastSent = text;
-    this.#write({
-      type: 'user', session_id: '', parent_tool_use_id: null, uuid: randomUUID(),
-      message: { role: 'user', content: [{ type: 'text', text }] },
-    });
+    this.#sendUser(text, [{ type: 'text', text }], identity);
     // A message sent while a prompt is open is queued behind it; the agent
     // is still waiting on the person until that prompt is answered.
     if (!this.pending.size) this.push('status', { status: 'working' });
+  }
+
+  async checkDelivery({ inputId, clientId }) {
+    if (!this.transcript || !clientId) return;
+    const file = createReadStream(this.transcript, { encoding: 'utf8' });
+    const lines = createInterface({ input: file, crlfDelay: Infinity });
+    try {
+      for await (const line of lines) {
+        if (!line.includes(clientId)) continue;
+        let event;
+        try { event = JSON.parse(line); } catch { continue; }
+        if (event.type === 'user' && event.uuid === clientId) {
+          this.push('input.consumed', { inputId });
+          return;
+        }
+      }
+    } finally { lines.close(); file.destroy(); }
+  }
+
+  #checkStart() {
+    assertFolder(this);
+    void checkVersion('claude', this.cmd, this.env, CLAUDE_MIN_VERSION, this.log);
   }
 
   /**
@@ -492,7 +517,7 @@ export class ClaudeDriver extends Driver {
    *
    * `now`: the owner wants it read at once (`steersNow`).
    */
-  async steer(text, attachments = [], { inputId, clientId, now = false } = {}) {
+  async steer(text, attachments = [], { inputId, clientId, beforeWrite, now = false, legacyEcho } = {}) {
     if (!this.#pipe || !this.#inTurn) throw new Error('claude has no active turn to steer');
     // Where Claude cannot move the running command to the background, Send
     // now stops the step (owner, 2026-11-20: "interrupt chat and then send
@@ -512,12 +537,13 @@ export class ClaudeDriver extends Driver {
     // The replay names this uuid, which is how its read is matched to the
     // right waiting message even when two say the same thing.
     const uuid = clientId ?? randomUUID();
-    this.#inputs.set(uuid, { text: resultText(content), inputId });
+    const written = beforeWrite?.();
+    this.#inputs.set(uuid, { text: resultText(content), inputId, numbered: legacyEcho !== true });
     try {
       this.#write({
         type: 'user', session_id: '', parent_tool_use_id: null, uuid,
         message: { role: 'user', content },
-      });
+      }, written);
     } catch (err) {
       this.#inputs.delete(uuid);
       throw err;
@@ -560,7 +586,7 @@ export class ClaudeDriver extends Driver {
    * image (or has no bytes) is skipped rather than sent as a placeholder
    * the model would try to read as words.
    */
-  async sendWithAttachments(text, attachments) {
+  async sendWithAttachments(text, attachments, identity) {
     await this.start();
     const content = [];
     if (text) content.push({ type: 'text', text });
@@ -571,13 +597,23 @@ export class ClaudeDriver extends Driver {
       content.push({ type: 'text', text: `[Image #${++n}]` });
       content.push({ type: 'image', source: { type: 'base64', media_type: a.mime, data: a.data } });
     }
-    if (!content.length) return this.send('(empty message)');
-    this.#lastSent = text ?? '';
-    this.#write({
-      type: 'user', session_id: '', parent_tool_use_id: null, uuid: randomUUID(),
-      message: { role: 'user', content },
-    });
+    if (!content.length) return this.send('(empty message)', identity);
+    this.#sendUser(text ?? '', content, identity);
     if (!this.pending.size) this.push('status', { status: 'working' });
+  }
+
+  #sendUser(text, content, { inputId, clientId = randomUUID(), beforeWrite, numbered = this.deliveryMode() } = {}) {
+    this.#lastSent = text;
+    this.#lastSentId = clientId;
+    if (inputId) this.#inputs.set(clientId, { text, inputId, numbered });
+    try {
+      const written = beforeWrite?.();
+      this.#write({ type: 'user', session_id: '', parent_tool_use_id: null, uuid: clientId,
+        message: { role: 'user', content } }, written);
+    } catch (error) {
+      this.#inputs.delete(clientId);
+      throw error;
+    }
   }
 
   /**
@@ -615,7 +651,17 @@ export class ClaudeDriver extends Driver {
     if (!this.#pipe) return;
     this.#interrupting = true;
     // The reply first, the tasks with it: none waits for another to answer.
-    const reply = this.#control({ subtype: 'interrupt', cancel_queued: this.#capabilities.has('interrupt_cancel_queued_v1') });
+    const reply = this.#control({ subtype: 'interrupt', cancel_queued: this.dropsHandedOnInterrupt }).then(result => {
+      const cancelled = result?.response?.cancelled;
+      if (result?.subtype !== 'success' || !Array.isArray(cancelled)) return;
+      for (const clientId of cancelled) {
+        const input = this.#inputs.get(clientId);
+        if (input?.numbered === false || !input && !this.deliveryMode()) continue;
+        this.#inputs.delete(clientId);
+        this.push('input.discarded', { clientId, inputId: input?.inputId,
+          error: 'Claude dropped this message before reading it.' });
+      }
+    });
     const tasks = background ? [...this.#running] : [];
     await Promise.all([reply, ...tasks.map((task_id) => this.#control({ subtype: 'stop_task', task_id }))]);
   }
@@ -902,18 +948,18 @@ export class ClaudeDriver extends Driver {
         if (!this.#inTurn && record.text) this.#commandCard(m.uuid ?? randomUUID(), record.text);
         return;
       }
-      // Claude echoes some commands under another name (/cost as /usage).
-      // The words the owner sent are the ones their message is matched by.
-      if (record?.kind === 'command') text = !this.#inTurn && this.#lastSent.trim().startsWith('/') ? this.#lastSent.trim() : record.text;
       const input = this.#inputs.get(m.uuid);
+      // Claude can echo a command under a different name. Keep the words
+      // sent under this number when they are available.
+      if (record?.kind === 'command') text = input?.text?.trim() || record.text;
       if (input) this.#inputs.delete(m.uuid);
       // A message written while a turn runs is read at the end of the step
       // in flight and joins that turn - the turn keeps its id. A replay
       // under a uuid helm never wrote is not one of its waiting messages.
       if (this.#inTurn) {
         if (input) this.push('input.consumed', input);
-        else if (!m.uuid) this.push('input.consumed', { text });
-        else this.push('input.observed', { clientId: m.uuid });
+        else if (m.uuid) this.push('input.observed', { clientId: m.uuid });
+        else if (!this.deliveryMode()) this.push('input.consumed', { text });
         return;
       }
       // The CLI accepted our message; this uuid is the turn. A steer that
@@ -921,7 +967,8 @@ export class ClaudeDriver extends Driver {
       this.#turnId = m.uuid;
       this.#inTurn = true;
       this.#lastSent = '';
-      this.push('turn.start', { turnId: m.uuid, text, ...(input?.inputId ? { inputId: input.inputId } : {}) });
+      this.#lastSentId = null;
+      this.push('turn.start', { turnId: m.uuid, text, ...(input?.numbered && { clientId: m.uuid }), ...(input?.inputId ? { inputId: input.inputId } : {}) });
       this.#flushCommandOutput();
       return;
     }
@@ -1091,16 +1138,41 @@ export class ClaudeDriver extends Driver {
     this.#windowFrom(m);
     this.#pushContext();
     this.#askWindow();
+    const commandAnswer = this.#commandOutput.length && !this.#inTurn;
+    const commandId = commandAnswer && (this.#inputs.has(m.uuid) ? m.uuid
+      : this.#inputs.size === 1 && this.#inputs.has(this.#lastSentId) ? this.#lastSentId : null);
+    let unattributed = false;
+    const numbered = [...this.#inputs].filter(([, input]) => input.numbered);
+    if (m.is_error && !commandId && !this.#inTurn && !this.compacting && numbered.length) {
+      const error = m.errors?.join('; ') || m.result || m.subtype || 'Claude refused this message.';
+      const uuid = this.#inputs.get(m.uuid)?.numbered ? m.uuid : this.#inputs.size === 1 ? numbered[0][0] : null;
+      if (uuid) {
+        const { inputId } = this.#inputs.get(uuid);
+        this.#inputs.delete(uuid);
+        this.push('input.failed', { inputId, error, deliveryUncertain: false });
+      } else {
+        unattributed = true;
+        for (const [, { inputId }] of numbered) this.push('input.failed', { inputId, error, deliveryUncertain: true });
+      }
+    }
     if (this.compacting) this.compactionEnded(m.is_error ? 'error' : 'ok');
     // A command answered with no echo ("/status isn't available here"):
     // its answer opens the turn under the words that asked for it.
-    if (this.#commandOutput.length && !this.#inTurn) {
+    if (commandAnswer) {
+      const input = this.#inputs.get(commandId);
+      if (input) this.#inputs.delete(commandId);
       this.#turnId = `command-${m.uuid ?? randomUUID()}`;
       this.#inTurn = true;
-      this.push('turn.start', { turnId: this.#turnId, text: this.#lastSent });
+      this.push('turn.start', { turnId: this.#turnId, text: input?.text ?? this.#lastSent,
+        ...(input ? { inputId: input.inputId, clientId: commandId } : {}) });
       this.#lastSent = '';
+      this.#lastSentId = null;
     }
     this.#flushCommandOutput();
+    if (unattributed && !this.#inTurn) {
+      this.push('status', { status: 'idle' });
+      return;
+    }
     // A result outside any turn closes nothing that is open. A failure still
     // says so - the CLI can refuse a message before it echoes it - but with no
     // turn id, never the last turn's again. A success is the last turn's

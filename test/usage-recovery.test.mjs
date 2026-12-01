@@ -14,9 +14,11 @@ mkdirSync(process.env.HELM_DIR, { recursive: true });
 writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({ version: 1, profiles: [{ id: 'fake', engine: 'claude', cmd: 'claude', env: { CLAUDE_CONFIG_DIR: process.env.HELM_DIR } }] }));
 class Provider extends Driver {
   sent = [];
+  images = [];
   constructor(options) { super(options); this.engineSessionId ||= randomUUID(); }
   async start() {}
   async send(text) { if (this.refuse) { const error = this.refuse; this.refuse = null; throw error; } this.sent.push(text); this.turn = randomUUID(); this.push('turn.start', { turnId: this.turn, text }); this.push('status', { status: 'working' }); }
+  async sendWithAttachments(text, images) { await this.send(text); this.images.push(images); }
   fail(resetAt) { this.push('turn.done', { turnId: this.turn, status: 'error', error: 'usage limit reached', resetAt }); this.push('status', { status: 'idle' }); }
   async interrupt() {}
   async kill() {}
@@ -42,6 +44,7 @@ test('reset inference accepts absolute timestamps, chooses exhausted windows and
   assert.equal(usageResetAt({ resetAt: at - 1 }, null, at), null);
   assert.equal(usageResetAt({ error: 'resets 5pm' }, null, at), null);
   assert.equal(isUsageLimit({ error: "You've hit your limit |1234567890" }), true);
+  assert.equal(isUsageLimit({ error: "You've hit your 5-hour limit · resets 3:50am (Asia/Karachi)" }), true);
   const windows = mergeUsageLimits(mergeUsageLimits(null, { claude: { rateLimitType: 'seven_day', utilization: 1, resetsAt: (at + 120000) / 1000 } }),
     { claude: { rateLimitType: 'five_hour', utilization: 1, resetsAt: (at + 60000) / 1000 } });
   assert.equal(usageResetAt({}, windows, at), at + 120000);
@@ -61,6 +64,91 @@ test('auto-continuation is opt-in, persists provider reset and resumes once when
   await f.sessions.tickLimitRecovery(resetAt + 1); assert.equal(f.drivers[0].sent.length, 2); assert.equal(s.recovery, undefined);
   const tickets = f.sessions.events.tail(s.id, 0).filter(e => e.type === 'turn.start' && e.turnId.startsWith('local-limit-'));
   assert.equal(tickets.length, 1);
+});
+
+test('a provider reply limit without a reset time lets the next message run', async t => {
+  const f = backend(); t.after(() => f.sessions.stop());
+  f.sessions.machineInputDelivery = { enabled: true };
+  const s = await f.sessions.start({ cwd: process.env.HELM_DIR, profileId: 'fake' });
+  await f.sessions.input(s.id, 'First request');
+  await f.sessions.input(s.id, 'Next request', { delivery: 'queue' });
+  const driver = f.drivers[0];
+  const turnId = driver.turn;
+  const error = 'Too many requests.';
+  driver.push('error', { kind: 'provider-reply', turnId, message: error });
+  driver.push('turn.done', { turnId, status: 'error', error, errorKind: 'provider-reply' });
+  driver.push('status', { status: 'idle' });
+  assert.equal(s.recovery, undefined);
+  assert.ok(!s.queuePaused);
+  await until(() => driver.sent.length === 2);
+  assert.deepEqual(driver.sent, ['First request', 'Next request']);
+  assert.ok(f.sessions.events.tail(s.id, 0).some(event => event.kind === 'provider-reply' && event.turnId === turnId));
+});
+
+test('manual resume sends the refused request before waiting messages, once', async t => {
+  const f = backend(); t.after(() => f.sessions.stop());
+  const s = await f.sessions.start({ cwd: process.env.HELM_DIR, profileId: 'fake' });
+  f.drivers[0].refuse = new Error('Free usage limit reached');
+  await assert.rejects(f.sessions.input(s.id, 'The original request'), /usage limit/);
+  await f.sessions.input(s.id, 'Later request', { source: 'schedule', delivery: 'queue' });
+  await Promise.all([f.sessions.recover(s.id), f.sessions.recover(s.id)]);
+  await until(() => f.drivers[0].sent.length === 1);
+  assert.deepEqual(f.drivers[0].sent, ['The original request']);
+  f.drivers[0].push('turn.done', { turnId: f.drivers[0].turn, status: 'ok' });
+  f.drivers[0].push('status', { status: 'idle' });
+  await until(() => f.drivers[0].sent.length === 2);
+  assert.deepEqual(f.drivers[0].sent, ['The original request', 'Later request']);
+});
+
+test('a queued send refused before launch waits for the folder and keeps its place', async t => {
+  const f = backend(); t.after(() => f.sessions.stop());
+  f.sessions.machineInputDelivery = { enabled: true };
+  const s = await f.sessions.start({ cwd: process.env.HELM_DIR, profileId: 'fake' });
+  await f.sessions.input(s.id, 'First request');
+  const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVQIHWP4z8DwHwAFgAI/ScLbtAAAAABJRU5ErkJggg==';
+  const original = { filename: 'original.png', mime: 'image/png', data: png };
+  const replacement = { ...original, filename: 'replacement.png' };
+  await f.sessions.input(s.id, 'Wait for its folder', { delivery: 'queue', attachments: [original] });
+  const ticket = f.sessions.events.tail(s.id, 0).find(e => e.type === 'turn.start' && e.text === 'Wait for its folder');
+  f.sessions.editQueued(s.id, ticket.turnId, 'Edit the picture', [replacement]);
+  f.sessions.editQueued(s.id, ticket.turnId, 'Use the current picture');
+  await f.sessions.input(s.id, 'Last request', { delivery: 'queue' });
+  f.drivers[0].refuse = Object.assign(new Error('the folder /tmp/project does not exist on this machine'),
+    { code: 'chat_folder_missing', deliveryNotSent: true });
+  f.drivers[0].push('turn.done', { turnId: f.drivers[0].turn, status: 'ok' });
+  f.drivers[0].push('status', { status: 'idle' });
+  await until(() => !!s.recovery?.retryTurnId);
+  assert.equal(s.queuePaused, true);
+  assert.deepEqual(f.drivers[0].sent, ['First request']);
+  await f.sessions.recover(s.id);
+  await until(() => f.drivers[0].sent.length === 2);
+  assert.deepEqual(f.drivers[0].sent, ['First request', 'Use the current picture']);
+  assert.deepEqual(f.drivers[0].images, [[replacement]]);
+  f.drivers[0].push('turn.done', { turnId: f.drivers[0].turn, status: 'ok' });
+  f.drivers[0].push('status', { status: 'idle' });
+  await until(() => f.drivers[0].sent.length === 3);
+  assert.equal(f.drivers[0].sent[2], 'Last request');
+});
+
+test('a stale Check connection does not send a continuation or clear a new warning', async t => {
+  const f = backend(); t.after(() => f.sessions.stop());
+  const s = await f.sessions.start({ cwd: process.env.HELM_DIR, profileId: 'fake' });
+  assert.deepEqual(await f.sessions.recover(s.id, { recoveryAt: 1, reconnect: true }), { skipped: true });
+  assert.deepEqual(f.drivers[0].sent, []);
+  s.recovery = { kind: 'error', message: 'Provider failed', at: 2 };
+  assert.deepEqual(await f.sessions.recover(s.id, { recoveryAt: 1, reconnect: true }), { skipped: true });
+  assert.equal(s.recovery.at, 2);
+});
+
+test('continuing after an unconfirmed send does not send a new prompt', async t => {
+  const f = backend(); t.after(() => f.sessions.stop());
+  const s = await f.sessions.start({ cwd: process.env.HELM_DIR, profileId: 'fake' });
+  s.queuePaused = true;
+  s.recovery = { kind: 'error', at: Date.now(), message: 'Helm could not confirm delivery.', deliveryUncertain: true };
+  await f.sessions.recover(s.id);
+  assert.deepEqual(f.drivers[0].sent, []);
+  assert.equal(s.queuePaused, false);
+  assert.equal(s.recovery, undefined);
 });
 
 test('working, blocked, pending approvals, archive and stop prevent automatic continuation', async t => {
@@ -87,7 +175,12 @@ test('restart restores reset choice and queued work resumes without adding an ex
 });
 
 test('disabling during continuation staging withdraws its ticket; fresh-thread identity survives restart', async t => {
-  const f = backend(); t.after(() => f.sessions.stop()); const { s, resetAt } = await limited(f); f.sessions.setAutoResumeLimited(s.id, true);
+  const f = backend(); t.after(() => f.sessions.stop());
+  const { MachineInputDelivery } = await import('../packages/connect/src/machine-input-delivery.js');
+  const delivery = new MachineInputDelivery(f.sessions, { dir: join(process.env.HELM_DIR, 'continuation-sends') });
+  t.after(() => delivery.stop());
+  assert.equal(delivery.enabled, false);
+  const { s, resetAt } = await limited(f); f.sessions.setAutoResumeLimited(s.id, true);
   const input = f.sessions.input.bind(f.sessions); let release;
   f.sessions.input = async (...args) => { await input(...args); await new Promise(resolve => { release = resolve; }); };
   const pending = f.sessions.tickLimitRecovery(resetAt + 1); await until(() => !!release);

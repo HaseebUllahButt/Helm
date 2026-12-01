@@ -15,7 +15,7 @@ before(async () => {
     import { Subagents } from './apps/web/src/session/Subagents';
     const root = createRoot(document.getElementById('root'));
     const listeners = new Set();
-    const parent = { id:'parent', title:'Security review', cwd:'/project', engine:'codex', profileId:'codex-main', status:'working' };
+    const parent = { id:'parent', title:'Security review', cwd:'/project', engine:'codex', driver:'codex', profileId:'codex-main', status:'working' };
     const child = { id:'child', title:'Review the vulnerability', cwd:'/project', engine:'claude', profileId:'claude-main', model:'opus', status:'blocked',
       delegation:{ parentId:'parent', task:'Review the vulnerability', requestedModel:'opus', depth:1, status:'blocked' } };
     const unrelated = { ...child, id:'unrelated', title:'Other thread task', delegation:{...child.delegation,parentId:'other-parent'} };
@@ -25,10 +25,14 @@ before(async () => {
       { id:'claude-main', label:'Claude personal', engine:'claude', auth:'authenticated', available:true, defaultModel:'sonnet', defaultMode:'bypassPermissions', models:['opus','sonnet'], modes:[{id:'default',label:'Ask before acting'},{id:'bypassPermissions',label:'Bypass all checks'},{id:'plan',label:'Plan first'}] },
       { id:'claude-out', label:'Claude work', engine:'claude', auth:'unauthenticated', available:false, modes:[] },
     ];
-    const client = {pendingActions:()=>[],resumeActions:async()=>[],input:(env,params)=>client.rpc(env,'session.input',params),
+    const client = {pendingActions:()=>[],resumeActions:async()=>[],input:(env,params)=>{
+      if (window.storageFull) throw new DOMException('Storage is full','QuotaExceededError');
+      return client.rpc(env,'session.deliver',params);
+    },
       on: (fn) => { listeners.add(fn); return () => listeners.delete(fn); },
       rpc: async (env, method, params) => {
         (window.calls ??= []).push({env,method,params});
+        if(method === 'session.delivery-setting') return { on:false };
         if(method === 'agent.list') return { agents };
         if(method === 'session.list') return { sessions: [...(window.includeChild ? [parent,child] : [parent]), unrelated, archived] };
         if(method === 'session.delegate') {
@@ -50,7 +54,7 @@ before(async () => {
     window.child = child;
     window.showSubagents = () => root.render(<Subagents client={client} env={{id:'local',name:'Laptop',online:true,info:{agentMessages:true}}} parent={parent}
       onClose={()=>root.render(null)} onOpen={(s)=>{window.opened=s.id}} />);
-  `, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'iife', jsx: 'automatic' });
+  `, resolveDir: process.env.HELM_PARITY_REPO || process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'iife', jsx: 'automatic' });
   browser = await chromium.launch({ headless: true, ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
   page = await browser.newPage();
   await page.setContent('<button id="launcher">Subagents</button><div id="root"></div>');
@@ -141,6 +145,28 @@ test('a failed task moves to Failed, says why first, and retries with the same a
   await page.getByRole('dialog').waitFor({state:'detached'});
 });
 
+test('OFF Ask lead sends directly when browser storage is full', async t => {
+  const view = page;
+  const button = view.getByRole('button', { name: 'Ask the chat to fix it' });
+  t.after(async () => {
+    if (await view.getByRole('dialog').count()) await view.keyboard.press('Escape');
+    await view.evaluate(() => { window.storageFull = false; window.results = undefined; });
+  });
+  await view.evaluate(() => { window.includeChild = true; window.storageFull = true; window.showSubagents(); });
+  await view.getByRole('button', { name: 'Needs approval, details' }).waitFor();
+  await view.evaluate(() => {
+    window.results = { child: { session: window.child, status: 'error', complete: true, output: '', error: 'CLI crashed' } };
+    window.sendSessionUpdate('local', { ...window.child, status:'error', delegation:{ ...window.child.delegation, status:'error' } });
+  });
+  await view.getByRole('button',{name:'Failed, details'}).click();
+  await button.click();
+  await view.waitForFunction(() => window.calls.some(call => call.method === 'session.input' && call.params.data.includes('CLI crashed')), null, { timeout: 5000 });
+  const writes = await view.evaluate(() => window.calls.filter(call => ['session.input', 'session.deliver'].includes(call.method)));
+  assert.equal(writes.length, 1);
+  assert.equal(writes[0].params.id, 'parent');
+  assert.match(writes[0].params.data, /helm delegate-result child/);
+});
+
 test('Shell back history leaves parent and child chats without cycling between them', async () => {
   const bundle = await build({ stdin: { contents: `
     import React from 'react';
@@ -203,4 +229,57 @@ test('Shell back history leaves parent and child chats without cycling between t
       assert.equal(await view.evaluate(()=>history.state.depth),parentDepth-1);
     } finally { await view.close(); }
   }
+});
+
+test('chat shows reconnect beside an approval and keeps Stop for offline helpers in the old mode', async t => {
+  const bundle = await build({ stdin: { contents: `
+    import React from 'react';
+    import { createRoot } from 'react-dom/client';
+    import { DrivenSession } from './apps/web/src/session/DrivenSession';
+    const env = { id:'local', name:'Here', online:true, info:{} };
+    const chat = { id:'parent', title:'Parent chat', cwd:'/project', engine:'codex', profileId:'work', status:'idle', driver:true,
+      team:{working:1,blocked:0,failed:0}, remoteHelpers:[{id:'away-child',machine:'away',status:'done',team:{working:1,blocked:0,failed:0}}] };
+    const recovery = {kind:'error',message:'Helm did not reconnect to the agent: timed out',at:421};
+    const request = {requestId:'approval',kind:'command',title:'echo test',options:[{id:'allow',role:'allow',label:'Allow'}],defaultTo:'allow',seq:1};
+    window.calls = [];
+    window.numbered = true;
+    const child = {id:'away-child',title:'Finished helper',engine:'codex',status:'idle',delegation:{parentId:'parent',parentMachine:'local',status:'done'},team:{working:1,blocked:0,failed:0}};
+    const client = {pendingActions:()=>[],resumeActions:async()=>[],on:()=>()=>{},subscribe:()=>{},rpc:async (envId,method,params)=>{
+      window.calls.push({method,params});
+      if (method==='session.delivery-setting') return {on:window.numbered};
+      if (method==='session.events') return {session:chat,events:[],pending:params.id==='approval-chat'?[request]:[],last:0};
+      if (method==='session.list') return {sessions:envId==='away'?[child]:[]};
+      if (method==='session.watch') return {last:0};
+      if (method==='model.list') return {models:[],modes:[]};
+      if (method==='agent.list') return {agents:[]};
+      if (method==='session.commands') return {commands:[]};
+      return {};
+    }};
+    const root = createRoot(document.getElementById('root'));
+    window.draw = (online, ask) => root.render(<DrivenSession client={client} env={env} machines={[env,{id:'away',name:'Away',online}]}
+      key={ask?'approval-chat':'parent'} session={ask?{...chat,id:'approval-chat',status:'blocked',recovery}:chat}
+      onBack={()=>{}} onClosed={()=>{}} onArchived={()=>{}} onSession={()=>{}} />);
+    window.draw(true, false);
+  `, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'iife', jsx: 'automatic' });
+  const browser = await chromium.launch({ headless: true, ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
+  t.after(() => browser.close());
+  const page = await browser.newPage();
+  page.setDefaultTimeout(10_000);
+  const errors = [];
+  page.on('pageerror', error => errors.push(error.message));
+  t.after(() => assert.deepEqual(errors, []));
+  await page.route('http://helm-helper-test/**', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><div class="session" id="root"></div>' }));
+  await page.goto('http://helm-helper-test/');
+  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  const working = page.locator('[aria-label="Helpers are still working"]');
+  await working.waitFor({ state: 'attached' });
+  await page.evaluate(() => window.draw(false, false));
+  await working.waitFor({ state: 'detached' });
+  await page.evaluate(() => window.draw(false, true));
+  await page.locator('.ask-box').getByText('echo test', { exact: true }).waitFor();
+  await page.getByRole('button', { name: 'Check connection' }).click();
+  const call = await page.evaluate(() => window.calls.find(row => row.method === 'session.recover'));
+  assert.deepEqual(call.params, { id: 'approval-chat', recoveryAt: 421, reconnect: true });
+  await page.evaluate(() => { window.numbered = false; window.draw(false, false); });
+  await page.getByRole('button', { name: 'Stop the agent' }).waitFor();
 });

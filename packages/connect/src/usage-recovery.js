@@ -10,7 +10,8 @@ export function resetTimestamp(value) {
   return value < 100_000_000_000 ? value * 1000 : value;
 }
 export function isUsageLimit(event) {
-  return /rate.?limit|usage.?limit|quota|too many requests|\b429\b|(?:you(?:'ve| have)? (?:hit|reached) (?:your )?limit)/i.test([event.error, event.message, event.errorCode, event.errorKind].filter(Boolean).join(' '));
+  return /rate.?limit|usage.?limit|quota|too many requests|\b429\b|\byou(?:['’]ve| have)? (?:hit|reached) (?:your )?(?:(?:\d+[ -](?:hour|day)|weekly|daily) )?limit\b/i
+    .test([event.error, event.message, event.errorCode, event.errorKind].filter(Boolean).join(' '));
 }
 export function mergeUsageLimits(previous, event) {
   const normalize = value => Array.isArray(value) ? value : limitWindows(value || {});

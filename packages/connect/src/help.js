@@ -124,6 +124,7 @@ export const USAGE = `helm - Control your coding agents from anywhere
                                     Show requests, unfinished work, commits and unsaved changes
   helm say <id> <text...>           Send a message from this agent (a plain prompt outside a chat)
   helm reply <message-id> <text...> Reply to an agent message
+  helm say <chat> --check <message-id> Check delivery of a saved message
   helm messages [chat-id] [--json]  Read messages in this chat and its Agents
   helm canvas <file | https://…> [--title <text>] [--session <id>]
                                     Open a project file, saved picture or live page beside the chat
@@ -392,7 +393,10 @@ const DETAILS = {
   A Claude chat with more than 200k tokens of history and an expired cache
   compacts its history first, so it does not read all of it again at full price.
   A chat whose helpers still work keeps its full history.
-  Add --full-history to keep all of the history.`,
+  Add --full-history to keep all of the history.
+  Outside a chat, use --check <message-id> to check delivery.
+  Inside a chat, use --message-id <message-id> with the same text after a timeout.
+  Use --send-new to send another message before that check finishes.`,
 
   share: `
   Spins are public links.

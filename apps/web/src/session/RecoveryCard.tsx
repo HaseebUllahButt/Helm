@@ -10,21 +10,27 @@ import { plainProblem } from './problem';
  * eye already is when a turn ends, not at the top of a long thread. The
  * original failure stays behind Details.
  */
-export function RecoveryCard({ recovery, busy, offline, onRetry, onChangeModel, autoResume, onAutoResume }: {
+export function RecoveryCard({ recovery, folder, busy, offline, onRetry, onChangeModel, onNewChat, onFolder, autoResume, onAutoResume, numberedDelivery = false }: {
   recovery: NonNullable<Session['recovery']>;
+  folder?: string;
+  numberedDelivery?: boolean;
   busy: boolean; offline: boolean;
   /** Absent while there is nothing to retry from here. */
   onRetry?: () => void;
   onChangeModel?: () => void;
+  onNewChat?: (pickFolder: boolean) => void;
+  onFolder?: () => void;
   autoResume?: boolean; onAutoResume?: (on: boolean) => void;
 }) {
   const [details, setDetails] = useState(false);
   // Hidden on this screen only; the next turn's outcome replaces it anyway.
   const [hiddenAt, setHiddenAt] = useState(0);
   if (hiddenAt === recovery.at) return null;
-  const p = plainProblem(recovery.kind, recovery.message);
+  const p = plainProblem(recovery.kind, recovery.message, numberedDelivery);
   const retry = p.action && onRetry;
   const changeModel = p.changeModel && onChangeModel;
+  const next = p.newChat === 'folder' && onFolder || p.newChat && onNewChat && (() => onNewChat(p.newChat === 'folder'));
+  const newChatLabel = p.newChat === 'account' ? 'Use another account' : p.newChat === 'folder' ? 'Choose folder' : 'New chat';
   const tone = recovery.kind === 'error' ? 'bad' : recovery.kind === 'limited' ? 'warn' : 'quiet';
   return (
     <div className={`recovery ${tone}`} role="status">
@@ -33,16 +39,18 @@ export function RecoveryCard({ recovery, busy, offline, onRetry, onChangeModel, 
         <div className="recovery-copy">
           <b>{p.title}</b>
           <p>{recovery.kind === 'limited' && recovery.resetAt ? `Limit resets ${new Date(recovery.resetAt).toLocaleString()}.${autoResume && !recovery.autoResumeCancelled ? ' Helm continues then.' : ''}` : p.text}</p>
+          {p.newChat === 'folder' && folder && !p.text.includes(folder) && <p className="recovery-folder">{folder}</p>}
           {recovery.autoResumeError && <p className="error">{errorMessage(recovery.autoResumeError)}</p>}
         </div>
         <button className="recovery-x" aria-label="Hide" onClick={() => setHiddenAt(recovery.at)}><Icon name="close" size={14} /></button>
       </div>
       {recovery.kind === 'limited' && onAutoResume && <label className="automation-option"><input type="checkbox" checked={!!autoResume} disabled={busy || offline} onChange={event => onAutoResume(event.target.checked)} /> Continue when the limit resets</label>}
       {details && p.raw && <pre className="recovery-raw">{p.raw}</pre>}
-      {(p.raw || retry || changeModel) && (
-        <div className="recovery-actions">
+      {(p.raw || retry || changeModel || next) && (
+        <div className={`recovery-actions${numberedDelivery ? ' numbered' : ''}`}>
           {p.raw && <button className="ghost" aria-expanded={details} onClick={() => setDetails(!details)}>{details ? 'Hide details' : 'Details'}</button>}
           {changeModel && <button className="ghost" disabled={busy || offline} onClick={changeModel}>Choose model</button>}
+          {next && <button className="ghost" onClick={next}>{newChatLabel}</button>}
           {retry && <button className="primary" disabled={busy || offline} title={offline ? 'The machine is offline.' : undefined} onClick={retry}>{p.action}</button>}
         </div>
       )}

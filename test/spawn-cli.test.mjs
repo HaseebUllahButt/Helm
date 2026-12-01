@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { M } from '@helm/protocol';
 import { spawnAgent } from '../packages/connect/src/spawn-cli.js';
 
-function fixture({ folders = ['/home', '/home/vm', '/home/vm/project'], histories = [] } = {}) {
+function fixture({ folders = ['/home', '/home/vm', '/home/vm/project'], histories = [], numberedDelivery = true } = {}) {
   const calls = [], dirs = new Set(['/', ...folders]);
   let time = 0;
   const rpc = async (method, p) => {
@@ -12,8 +12,9 @@ function fixture({ folders = ['/home', '/home/vm', '/home/vm/project'], historie
     if (method === M.ENV_INFO) return { home: '/home/vm' };
     if (method === M.FS_LIST) { if (!dirs.has(p.path)) throw Error('ENOENT: no such file or directory'); return { entries: [] }; }
     if (method === M.FS_MKDIR) { const path = `${p.path}/${p.name}`; assert.ok(dirs.has(p.path)); dirs.add(path); return { path }; }
-    if (method === M.SESSION_START) return { session: { id: 'remote-task', title: 'Project', status: 'starting', cwd: p.cwd } };
-    if (method === M.SESSION_INPUT) return {};
+    if (method === M.SESSION_START) return { session: { id: 'remote-task', title: 'Project', status: 'starting', cwd: p.cwd }, numberedDelivery };
+    if (method === M.SESSION_INPUT) return { ok: true };
+    if (method === M.SESSION_DELIVER) return { ok: true, delivery: { messageId: p.messageId, accepted: true, state: 'done' } };
     if (method === M.SESSION_EVENTS) return histories.shift() ?? { session: { status: 'working' }, events: [] };
     throw Error(`Unexpected RPC: ${method}`);
   };
@@ -33,6 +34,14 @@ test('spawn preflights the target folder and requires --mkdir before creating it
   const start = f.calls.find(c => c.method === M.SESSION_START).p;
   assert.equal(start.cwd, '/home/vm/project/deeper');
   assert.equal(start.profileId, 'codexp');
+});
+
+test('spawn reports the prompt it sent through main’s input method', async () => {
+  const f = fixture({ numberedDelivery: false });
+  const lines = [];
+  await spawnAgent(['VM', '~/project', 'codex', 'hi'], { ...f.deps, write: text => lines.push(text) });
+  assert.equal(lines.at(-1), 'prompted.\n');
+  assert.equal(f.calls.at(-1).method, M.SESSION_INPUT);
 });
 
 test('spawn --wait reports blocked, failed and timed out tasks without interrupting them', async () => {

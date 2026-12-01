@@ -33,10 +33,12 @@ const until = async (fn, ms = 5000) => {
   const end = Date.now() + ms;
   while (!fn()) { if (Date.now() > end) throw new Error('timed out waiting for the state'); await new Promise((r) => setTimeout(r, 5)); }
 };
-const createSessions = () => new Sessions(new Runtime(), { terminals: new OfflineHost(), nativeHost: new OfflineHost(), procHost: new OfflineHost(), nativeDiscovery: true });
+const createSessions = () => new Sessions(new Runtime(), { terminals: new OfflineHost(), nativeHost: new OfflineHost(), procHost: new OfflineHost(),
+  nativeDiscovery: true, launchAuth: async () => new Map(), launchModels: async () => null });
 const http = createServer();
 const wsServer = new WebSocketServer({ server: http });
 const seen = [];
+const requests = new EventEmitter();
 const answers = [];
 let approved = false;
 let approvalsReviewer = 'user';
@@ -50,11 +52,12 @@ let extraTurns = [];
 let listFails = false;
 let readFails = false;
 let dropAfterResume = false;
+let loseTurnReply = false;
 const status = () => approved ? { type: 'idle' } : { type: 'active', activeFlags: ['waitingOnApproval'] };
 const thread = () => ({ id: nativeId, path: emptyThread ? join(home, 'not-created-yet.jsonl') : path, cwd: root, name: 'Native terminal task', canAcceptDirectInput: true, createdAt: 1, updatedAt: 2, status: activeTurn ? {type:'active',activeFlags:[]} : status(), turns: [...extraTurns, ...(activeTurn ? [{id:activeTurn,status:'inProgress',items:[]}] : [])] });
 const broadcast = (method, params) => { for (const c of wsServer.clients) c.send(JSON.stringify({ method, params })); };
 wsServer.on('connection', (ws) => ws.on('message', (raw) => {
-  const m = JSON.parse(String(raw)); seen.push(m);
+  const m = JSON.parse(String(raw)); seen.push(m); requests.emit('request', m);
   if (!m.method) {
     answers.push(m); approved = true;
     broadcast('serverRequest/resolved', { threadId, requestId: 'same-native-request' });
@@ -77,6 +80,13 @@ wsServer.on('connection', (ws) => ws.on('message', (raw) => {
     case 'turn/start':
       emptyThread = false;
       if (approveFirstTurn) approved = false;
+      if (loseTurnReply) {
+        extraTurns = [{ id: 'accepted-once', status: 'completed', items: [{ type: 'userMessage', clientUserMessageId: m.params.clientUserMessageId },
+          { id: 'saved-reply', type: 'agentMessage', text: 'Finished while Helm was disconnected.' }] }];
+        if (loseTurnReply === 'disconnect') ws.terminate();
+        else ws.send(JSON.stringify({ id: m.id, error: { message: 'turn/start timed out', deliveryUncertain: true } }));
+        return;
+      }
       result = { turn: { id: 'native-next-turn' } }; break;
   }
   ws.send(JSON.stringify({ id: m.id, result }));
@@ -87,6 +97,89 @@ wsServer.on('connection', (ws) => ws.on('message', (raw) => {
   } }));
 }));
 await new Promise((resolve) => http.listen(socket, resolve));
+
+for (const loss of ['timeout', 'disconnect']) test(`a lost turn reply after ${loss} reads the original number without another send`, async t => {
+  approved = true;
+  loseTurnReply = loss;
+  const driver = new CodexDriver({ cmd: 'test-codex-receipts', cwd: root, env: { CODEX_HOME: home },
+    nativeSocket: socket, nativeManaged: true, engineSessionId: threadId, transcript: path, deliveryMode: () => true });
+  const log = collect(driver);
+  t.after(async () => { loseTurnReply = false; approved = false; extraTurns = []; await driver.suspend(); });
+  const before = seen.length;
+  await driver.send('This message arrived once');
+  assert.equal(seen.slice(before).filter(row => row.method === 'turn/start').length, 1);
+  assert.ok(seen.slice(before).some(row => row.method === 'thread/read' && row.params.includeTurns));
+  assert.equal(log.of('turn.done').find(e => e.turnId === 'accepted-once')?.status, 'ok');
+  assert.equal(log.of('item.delta').find(e => e.id === 'saved-reply')?.text, 'Finished while Helm was disconnected.');
+  assert.equal(driver.status, 'idle');
+});
+
+test('a migrated send cannot use an old Codex prompt with no message number', async t => {
+  extraTurns = [{ id: 'old-unmarked-turn', status: 'completed', items: [{ type: 'userMessage' }] }];
+  const driver = new CodexDriver({ cmd: 'test-codex-migrated', cwd: root, env: { CODEX_HOME: home }, nativeSocket: socket,
+    nativeManaged: true, engineSessionId: threadId, transcript: path });
+  t.after(async () => { extraTurns = []; await driver.suspend(); });
+  const log = collect(driver);
+  await driver.start();
+  await driver.checkDelivery({ inputId: 'migrated-ticket', text: 'Old prompt' });
+  assert.equal(log.of('turn.start').some(e => e.inputId === 'migrated-ticket'), false);
+  assert.deepEqual(log.of('input.consumed'), []);
+});
+
+test('a shared hosted Codex server replaces a lost rollout without replacing the other chat', async t => {
+  const live = 'live-thread', fresh = 'fresh-thread';
+  const calls = [];
+  let receive;
+  const pipe = {
+    onData(fn) { receive = fn; }, onExit() {}, detach() {},
+    write(raw) {
+      const request = JSON.parse(raw);
+      if (request.id == null) return;
+      calls.push(request);
+      const { method, params } = request;
+      const reply = method === 'thread/read' && params.threadId === threadId ? { error: { message: 'no rollout found for thread' } }
+        : { result: method === 'turn/start' ? { turn: { id: 'fresh-turn' } }
+          : { thread: { id: method === 'thread/start' ? fresh : live, status: { type: 'idle' } } } };
+      receive(JSON.stringify({ id: request.id, ...reply }) + '\n');
+    },
+  };
+  const procHost = { hasProc: () => true, procPipe: () => pipe };
+  const opts = { cmd: 'test-codex-shared-history', cwd: root, env: { CODEX_HOME: home }, procHost };
+  const other = new CodexDriver({ ...opts, engineSessionId: live });
+  const missing = new CodexDriver({ ...opts, engineSessionId: threadId, readSavedHistory: async () => ({ missing: true }) });
+  t.after(async () => { await missing.suspend(); await other.suspend(); });
+  await other.start();
+  const lost = [];
+  missing.on('historyMissing', () => lost.push(true));
+  await missing.send('Continue there');
+  assert.equal(other.threadId, live);
+  assert.equal(missing.threadId, fresh);
+  assert.deepEqual(lost, [true]);
+  assert.equal(calls.find(call => call.method === 'turn/start').params.threadId, fresh);
+});
+
+test('an idle Helm Codex chat uses its saved conversation when the shared socket is gone', async t => {
+  const calls = [];
+  let receive;
+  const pipe = {
+    onData(fn) { receive = fn; }, onExit() {}, detach() {},
+    write(raw) {
+      const request = JSON.parse(raw);
+      if (request.id == null) return;
+      calls.push(request.method);
+      const result = request.method === 'thread/resume' ? { thread: { id: threadId, path, status: { type: 'idle' } } }
+        : request.method === 'turn/start' ? { turn: { id: 'saved-turn' } } : {};
+      receive(JSON.stringify({ id: request.id, result }) + '\n');
+    },
+  };
+  const procHost = { hasProc: () => false, async openProc() {}, procPipe: () => pipe };
+  const driver = new CodexDriver({ cmd: 'test-codex-daemon', cwd: root, env: { CODEX_HOME: home }, procHost,
+    nativeSocket: join(home, 'absent.sock'), nativeManaged: true, engineSessionId: threadId, transcript: path, deliveryMode: () => true });
+  t.after(() => driver.suspend());
+  await driver.send('Continue the saved task');
+  assert.equal(driver.nativeSocket, null);
+  assert.deepEqual(calls, ['initialize', 'thread/resume', 'turn/start']);
+});
 
 test('ordinary Codex daemon sessions join the same live request without spawning, changing policy or taking a second writer', async () => {
   const first = createSessions();
@@ -364,18 +457,22 @@ test('a native turn that finished while Helm was down closes from the thread, wi
   const s = (await first.list()).find((row) => row.engineSessionId === nativeId);
   first.events.append(s.id, { type: 'turn.start', turnId: 'finished-while-away', text: 'Terminal work' });
   await first.stop();
-  extraTurns = [{ id: 'finished-while-away', status: 'completed', items: [] }];
+  extraTurns = [{ id: 'finished-while-away', status: 'completed', items: [
+    { id: 'saved-answer', type: 'agentMessage', text: 'Full reply from Codex.' },
+  ] }];
   const second = createSessions();
+  second.machineInputDelivery = { enabled: true };
   t.after(() => second.stop());
   t.after(() => second.kill(s.id));
   await second.resume();
   const done = second.history(s.id).events.filter((e) => e.type === 'turn.done' && e.turnId === 'finished-while-away');
   assert.deepEqual(done.map((e) => [e.status, e.error]), [['ok', undefined]]);
+  assert.ok(second.history(s.id).events.some(e => e.type === 'item.delta' && e.text === 'Full reply from Codex.'));
   assert.equal(second.get(s.id).status, 'idle');
   assert.equal(second.get(s.id).recovery, undefined);
 });
 
-test('a native thread closed in its terminal while Helm was down settles from its rollout, then sends what was queued', async (t) => {
+test('a native thread closed in its terminal while Helm was down settles from its rollout, then sends what was queued', { timeout: 10_000 }, async (t) => {
   nativeId = '01a11111-0000-7000-8000-000000000013';
   approved = true; activeTurn = 'closed-while-away';
   t.after(() => { activeTurn = null; loaded = true; });
@@ -389,17 +486,21 @@ test('a native thread closed in its terminal while Helm was down settles from it
     { type: 'event_msg', payload: { type: 'turn_aborted', turn_id: activeTurn, reason: 'interrupted' } },
   ].map((line) => JSON.stringify(line)).join('\n') + '\n');
   activeTurn = null; loaded = false;
-  const before = seen.length;
+  const sent = new Promise(resolve => {
+    const onRequest = m => {
+      if (m.method === 'turn/start' && m.params.input[0].text === 'Afterwards, summarise') resolve();
+    };
+    requests.on('request', onRequest);
+    t.after(() => requests.off('request', onRequest));
+  });
   const second = createSessions();
   t.after(() => second.stop());
   t.after(() => second.kill(s.id));
   await second.resume();
-  const closed = () => second.history(s.id).events.filter((e) => e.type === 'turn.done' && e.turnId === 'closed-while-away');
-  await until(() => closed().length && seen.slice(before).some((m) => m.method === 'turn/start'));
-  const done = closed();
+  await sent;
+  const done = second.history(s.id).events.filter((e) => e.type === 'turn.done' && e.turnId === 'closed-while-away');
   assert.deepEqual(done.map((e) => [e.status, e.error]), [['interrupted', undefined]], 'closed as Codex recorded it');
   assert.equal(second.get(s.id).recovery, undefined, 'no "Helm restarted" warning for a terminal-owned turn');
-  assert.ok(seen.slice(before).some((m) => m.method === 'turn/start' && m.params.input[0].text === 'Afterwards, summarise'));
 });
 
 test('a native daemon that does not answer leaves its threads unknown and holds their queue', async (t) => {

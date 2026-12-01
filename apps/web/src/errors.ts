@@ -1,5 +1,5 @@
 /** Show plain messages. Keep technical failures out of the main message. */
-export type ErrorContext = { machine?: string; fallback?: string };
+export type ErrorContext = { machine?: string; fallback?: string; numberedDelivery?: boolean };
 const reportedErrors = new Set<string>();
 
 function readableMessage(message: string): string | undefined {
@@ -18,13 +18,14 @@ function readableMessage(message: string): string | undefined {
 /** A provider's safety filter refused the reply. Same words as SAFETY_BLOCK in packages/connect/src/delegation.js. */
 export const SAFETY_BLOCK = /flagged for possible|content (?:was|has been) flagged|violates? (?:our|the) (?:usage|content) polic|appears to violate|cyber permissive/i;
 
-export function missingFolderPath(message: string): string | undefined {
-  return /\bthe folder ([^\r\n]+?) does not exist on this machine\b/i.exec(message)?.[1].trim();
+export function missingFolderPath(message: string, numberedDelivery = false): string | undefined {
+  return (/\bthe folder ([^\r\n]+?) does not exist on this machine\b/i.exec(message)
+    ?? (numberedDelivery ? /\bHelm cannot find the chat folder: ([^\r\n]+?)\. Choose a folder on this machine\./i.exec(message) : null))?.[1].trim();
 }
 
 export const isMissingSavedChat = (message?: string) => /No conversation found with session ID/i.test(message ?? '');
 
-export function errorMessage(error: unknown, { machine, fallback = 'Helm cannot finish this action. Try again.' }: ErrorContext = {}): string {
+export function errorMessage(error: unknown, { machine, fallback = 'Helm cannot finish this action. Try again.', numberedDelivery = false }: ErrorContext = {}): string {
   const value = error && typeof error === 'object' ? error as { message?: unknown; code?: unknown; status?: unknown; name?: unknown } : {};
   const message = typeof error === 'string' ? error : typeof value.message === 'string' ? value.message : '';
   const code = typeof value.code === 'string' ? value.code.toLowerCase() : '';
@@ -32,6 +33,7 @@ export function errorMessage(error: unknown, { machine, fallback = 'Helm cannot 
   const name = typeof value.name === 'string' ? value.name : '';
   const text = `${code} ${status} ${name} ${message}`;
   const where = machine || 'This machine';
+  if (code === 'account_check_pending' || code === 'start_in_use' || code === 'start_replaced') return message || fallback;
   const report = message || text;
   if (!reportedErrors.has(report)) {
     // Errors can name chats and requests, so the texts never repeat. Forget
@@ -41,7 +43,7 @@ export function errorMessage(error: unknown, { machine, fallback = 'Helm cannot 
     console.warn('Helm action failed:', error);
   }
 
-  const folder = missingFolderPath(message);
+  const folder = missingFolderPath(message, numberedDelivery);
   if (folder) return `The folder ${folder} does not exist on ${machine || 'this machine'}. Pick another folder.`;
   if (/model.*(not supported|not enabled|not available|unavailable)|does not offer/i.test(text)) return 'This account cannot use this model. Select another model.';
   if (/model.*at capacity/i.test(text)) return 'This model is busy. Try again later.';
@@ -49,6 +51,8 @@ export function errorMessage(error: unknown, { machine, fallback = 'Helm cannot 
   if (/an internal error occurred/i.test(text)) return 'The AI service did not finish this reply. Try again. Select another model if it fails again.';
   if (/image in the conversation could not be processed/i.test(text)) return 'The AI service could not read an image in this chat. Send the image again as a JPEG or PNG.';
   if (isMissingSavedChat(text)) return 'The agent cannot find its saved chat. Start a new chat and copy the details you still need.';
+  if (numberedDelivery && /chat_folder_missing|can.t access working directory|could not rebuild this chat.s worktree/i.test(text)) return 'Helm cannot find the chat folder. Restore it on the chat’s machine, then try again.';
+  if (numberedDelivery && /connect (?:ENOENT|ECONNREFUSED).*app-server-control|Codex native (?:connection closed|turn\/start timed out)/i.test(text)) return 'Helm lost its link to Codex. Check that Codex is running, then try again.';
   if (/can.t reach the API server|no response from API|connection lost mid-response|workspace routing discovery|connection error, send a message|\bEAI_AGAIN\b/i.test(text)) return 'The AI service stopped responding. Check your connection and try again.';
   if (/file is empty/i.test(text)) return 'The file is empty. Select another file.';
   if (/file is [\d.]+ MB|file.*too large/i.test(text)) return 'The file is too large. Select a file smaller than 20 MB.';

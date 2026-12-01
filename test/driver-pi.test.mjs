@@ -2,12 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, writeFileSync, chmodSync, readFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, chmodSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fakeCli, collect } from './helpers.mjs';
 import { PiDriver, OmpDriver } from '../packages/connect/src/drivers/pi.js';
 import { ManagedChat } from '../packages/connect/src/chat-cli.js';
+import { LegacyInputDelivery } from '../packages/connect/src/legacy-input-delivery.js';
+import { EventLog } from '../packages/connect/src/events.js';
 
 // The pi-family fixtures are written by hand from a recorded `omp --mode
 // rpc` session: commands answer as `{type:"response", command:<type>}` and
@@ -144,9 +146,11 @@ const text = (t) => [
   { type: 'message_update', assistantMessageEvent: { type: 'text_end', contentIndex: 0 } },
   { type: 'message_end', message: { role: 'assistant', content: [{ type: 'text', text: t }] } },
 ].forEach(out);
-const compaction = async (prefix, reason, willRetry) => {
+const compaction = async (prefix, reason, willRetry, before) => {
   state.compacting = true;
-  out({ type: prefix + 'compaction_start', reason });
+  const start = { type: prefix + 'compaction_start', reason };
+  if (before) process.stdout.write([before, start].map(frame => JSON.stringify(frame) + '\\n').join(''));
+  else out(start);
   await sleep(COMPACT_MS);
   state.compacting = false;
   out({ type: prefix + 'compaction_end', reason, result: { summary: 's' }, aborted: false, willRetry });
@@ -172,6 +176,8 @@ async function onMessage(m) {
       if (scenario.startsWith('failed-inner-follow-up')) {
         const prompt = scenario.endsWith('-rewritten') ? 'Follow-up edited by an extension' : 'Follow-up message';
         out({ type: 'message_start', message: { role: 'user', content: [{ type: 'text', text: prompt }] } });
+        out({ type: 'tool_execution_start', toolCallId: 'follow-up-tool', toolName: 'check', args: {} });
+        out({ type: 'tool_execution_end', toolCallId: 'follow-up-tool', result: { content: [] } });
         out({ type: 'turn_start' });
         const failed = { role: 'assistant', stopReason: 'error', content: [], errorMessage: 'The follow-up model refused.' };
         out({ type: 'message_end', message: failed });
@@ -183,7 +189,10 @@ async function onMessage(m) {
       ok(m);
       if (scenario === 'steer-stop') stopped?.();
       return;
-    case 'clear_queue': return ok(m, { steering: steers.splice(0), followUp: [] });
+    case 'clear_queue': {
+      const pending = steers.splice(0);
+      return ok(m, { steering: scenario === 'steer-stop' && process.env.FAKE_READ_BEFORE_STOP ? [] : pending, followUp: [] });
+    }
     case 'compact':
       await compaction('', 'manual', false);
       return ok(m, { summary: 's' });
@@ -192,6 +201,7 @@ async function onMessage(m) {
   }
   if (m.streamingBehavior === 'steer') {
     if (scenario === 'steer-refuse') return out({ id: m.id, type: 'response', command: 'prompt', success: false, error: 'not now' });
+    if (scenario === 'steer-silent') return;
     ok(m, { disposition: 'queued' });
     if (scenario === 'steer-exit') process.exit(1);
     if (scenario === 'omp-steer-error') { out({ id: m.id, type: 'response', command: 'prompt', success: false, error: 'image too big' }); return steered?.(); }
@@ -275,11 +285,21 @@ async function onMessage(m) {
     out({ type: 'agent_start' });
     text('retried');
     out({ type: 'agent_end', messages: [], willRetry: false });
+  } else if (scenario === 'retry-exhausted' || scenario === 'omp-provider-error') {
+    const message = { role: 'assistant', stopReason: 'error', content: [],
+      ...(scenario === 'omp-provider-error' ? { errorMessage: 'The model is at capacity.' } : {}) };
+    out({ type: 'agent_end', messages: [message], willRetry: false });
+    if (scenario === 'retry-exhausted') out({ type: 'auto_retry_end', success: false, finalError: 'Too many requests' });
   } else {
     text('answer');
-    out({ type: 'agent_end', messages: [], willRetry: false });
+    const end = { type: 'agent_end', messages: [], willRetry: false };
+    if (scenario === 'omp-compact') {
+      state.streaming = false;
+      await compaction('auto_', 'threshold', false, end);
+      return;
+    }
+    out(end);
     if (scenario === 'post-compact') await compaction('', 'threshold', false);
-    if (scenario === 'omp-compact') { state.streaming = false; await compaction('auto_', 'threshold', false); return; }
   }
   state.streaming = false;
   if (!scenario.startsWith('omp')) out({ type: 'agent_settled' });
@@ -354,12 +374,12 @@ test('pi: an overflow compaction and its retry stay inside the one turn', async 
 for (const [scenario, cls, error] of [
   ['retry-exhausted', PiDriver, 'Too many requests'],
   ['omp-provider-error', OmpDriver, 'The model is at capacity.'],
-]) test(`${scenario} reports the original cause without changing the turn status`, async t => {
-  const { driver, log } = livePi(t, scenario, { cls });
+]) test(`${scenario} reports the original cause when the reply fails`, async t => {
+  const { driver, log } = livePi(t, scenario, { cls, deliveryMode: () => true });
   await driver.send('Answer me');
   const done = await log.until(e => e.type === 'turn.done');
-  assert.equal(done.status, 'ok');
-  assert.equal(done.error, undefined);
+  assert.equal(done.status, 'error');
+  assert.equal(done.error, error);
   assert.deepEqual(log.of('error').map(({ turnId, message, kind }) => ({ turnId, message, kind })), [
     { turnId: done.turnId, message: error, kind: 'provider-reply' },
   ]);
@@ -379,7 +399,7 @@ test('Pi reports the failed reply before the next reply begins in the same read'
 });
 
 test('a Pi follow-up before settlement keeps the failure on the first reply', async t => {
-  const { driver, log } = livePi(t, 'failed-follow-up');
+  const { driver, log } = livePi(t, 'failed-follow-up', { deliveryMode: () => true });
   await driver.send('First message');
   await driver.send('Follow-up message');
   // The fake agent starts its follow-up only after Helm sees it was accepted.
@@ -387,6 +407,7 @@ test('a Pi follow-up before settlement keeps the failure on the first reply', as
 
   const [first, second] = log.of('turn.start');
   assert.deepEqual(log.of('turn.done').map(e => e.turnId), [first.turnId, second.turnId]);
+  assert.deepEqual(log.of('turn.done').map(e => e.status), ['error', 'ok']);
   assert.deepEqual(log.of('error').map(e => [e.turnId, e.message]), [[first.turnId, 'Too many requests']]);
   const events = log.events.map((event, i) => ({ ...event, seq: i + 1 }));
   const connection = new EventEmitter();
@@ -400,11 +421,13 @@ test('a Pi follow-up before settlement keeps the failure on the first reply', as
 });
 
 test('a Pi follow-up within the same cycle keeps its own provider failure', async t => {
-  const { driver, log } = livePi(t, 'failed-inner-follow-up');
+  const { driver, log } = livePi(t, 'failed-inner-follow-up', { deliveryMode: () => true });
   await driver.send('First message');
   await driver.send('Follow-up message');
   await driver.setEffort('high');
   const [first, second] = log.of('turn.start');
+  const receipt = log.events.findIndex(event => event.type === 'input.receipt' && event.turnId === second.turnId);
+  assert.ok(receipt >= 0 && receipt < log.events.findIndex(event => event.type === 'item.start' && event.id === 'follow-up-tool'));
   assert.deepEqual(log.of('error').map(e => [e.turnId, e.message]), [[second.turnId, 'The follow-up model refused.']]);
   const events = log.events.map((event, i) => ({ ...event, seq: i + 1 }));
   const connection = new EventEmitter();
@@ -414,12 +437,13 @@ test('a Pi follow-up within the same cycle keeps its own provider failure', asyn
   t.after(() => chat.close());
   await chat.sync();
   assert.deepEqual(log.of('turn.done').map(e => e.turnId), [first.turnId, second.turnId]);
+  assert.deepEqual(log.of('turn.done').map(e => e.status), ['ok', 'error']);
   assert.match(output, /\[error\] The follow-up model refused\./);
   assert.equal(output.match(/\[ok\]/g)?.length, 1);
 });
 
 test('a Pi follow-up rewritten by an extension keeps its own provider failure', async t => {
-  const { driver, log } = livePi(t, 'failed-inner-follow-up-rewritten');
+  const { driver, log } = livePi(t, 'failed-inner-follow-up-rewritten', { deliveryMode: () => true });
   await driver.send('First message');
   await driver.send('Follow-up message');
   await driver.setEffort('high');
@@ -569,23 +593,47 @@ test('pi: a cycle the agent starts by itself is its own turn, open through a qui
 //
 // Pi (1.5.2, core/agent-session.js) and OMP queue a prompt sent with
 // streamingBehavior 'steer' and read it after the tool calls of the
-// current step, before the next model call, echoing it as a user
-// message_start. That echo is the read.
+// current step, before the next model call. The command response has the
+// request ID. A text echo without that ID cannot identify the message.
 
-test('pi: a steered message goes in as a steer and is read when the agent echoes it', async (t) => {
-  const { driver, log } = livePi(t, 'steer');
+test('pi: a steered message goes in as a steer and reports its numbered receipt', async (t) => {
+  const { driver, log } = livePi(t, 'steer', { deliveryMode: () => true });
   await driver.send('long task');
   await log.until((e) => e.type === 'item.start' && e.id === 't1');
   await driver.steer('also check the docs', [], { inputId: 'local-1' });
   const read = await log.until((e) => e.type === 'input.consumed');
   assert.deepEqual(read, { type: 'input.consumed', text: 'also check the docs', inputId: 'local-1' });
-  // Read after the step's tool is done, and before the answer that follows it.
+  // Pi confirms the numbered request after it drains the running turn.
   const order = log.events.map((e) => e.type === 'item.done' && e.id === 't1' ? 'tool.done' : e.type);
   assert.ok(order.indexOf('tool.done') < order.indexOf('input.consumed'));
   const done = await log.until((e) => e.type === 'turn.done');
+  assert.ok(log.events.indexOf(read) < log.events.findIndex(event => event.type === 'item.start' && event.kind === 'text'),
+    'the single queued steer is confirmed by its echo before the reply');
   assert.equal(done.status, 'ok');
   assert.equal(log.of('turn.start').length, 1, 'a steer is not a turn of its own');
   assert.equal(log.of('input.failed').length, 0);
+});
+
+test('pi: checking a numbered steer leaves it unread so Stop can drop it', async t => {
+  const { cmd, dir, env } = livePi(t, 'steer-stop');
+  const child = spawn(cmd, ['--mode', 'rpc'], { cwd: dir, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+  t.after(() => child.kill());
+  const host = heldBy(child);
+  const attach = host.procPipe.bind(host);
+  const clientId = '11111111-1111-1111-1111-111111111111';
+  host.procPipe = id => ({
+    ...attach(id),
+    receipt: async () => ({ id: `helm-input-${clientId}`, command: 'prompt', success: true, disposition: 'queued' }),
+  });
+  const driver = new PiDriver({ cmd, cwd: dir, env, procHost: host, procId: 'held' });
+  const log = collect(driver);
+  await driver.send('long task');
+  await log.until(e => e.id === 't1');
+  await driver.steer('Wait for approval', [], { inputId: 'queued', clientId, legacyEcho: false });
+  await driver.checkDelivery?.({ inputId: 'queued', clientId });
+  await driver.interrupt();
+  await log.until(e => e.type === 'turn.done');
+  assert.equal(log.of('input.consumed').length, 0);
 });
 
 test('pi: a steer the agent refuses comes back as not sent', async (t) => {
@@ -596,19 +644,30 @@ test('pi: a steer the agent refuses comes back as not sent', async (t) => {
   assert.equal(log.of('input.consumed').length + log.of('input.failed').length, 0);
 });
 
+test('pi: the inbox can return while Pi has not answered a steer', { timeout: 3_000 }, async t => {
+  const { driver, log } = livePi(t, 'steer-silent', { env: { FAKE_VERSION: '1.5.2' } });
+  await driver.send('long task');
+  await log.until(e => e.type === 'item.start' && e.id === 't1');
+  void driver.steer('helper message', [], { inputId: 'waiting' }).catch(() => {});
+  assert.deepEqual(driver.pendingSteerInputs, ['waiting']);
+  await assert.rejects(driver.withdrawQueuedSteers('waiting', () => false), /Pi still holds this message/);
+  assert.deepEqual(driver.pendingSteerInputs, ['waiting']);
+});
+
 test('pi: no steer goes to an agent that is not replying', async (t) => {
   const { driver } = livePi(t, 'plain');
   await assert.rejects(driver.steer('hello'), (err) => err.deliveryNotSent === true);
 });
 
-test('pi: a steered message fails by name when the agent exits before reading it', async (t) => {
+for (const legacyEcho of [false, true]) test(`pi: an unread ${legacyEcho ? 'legacy' : 'numbered'} steer fails when the agent exits`, async (t) => {
   const { driver, log } = livePi(t, 'steer-exit');
   await driver.send('long task');
   await log.until((e) => e.type === 'item.start' && e.id === 't1');
-  await driver.steer('one more thing', [], { inputId: 'local-3' }).catch(() => {});
+  await driver.steer('one more thing', [], { inputId: 'local-3', legacyEcho }).catch(() => {});
   const failed = await log.until((e) => e.type === 'input.failed');
   assert.equal(failed.inputId, 'local-3');
-  assert.match(failed.error, /Pi exited before reading this message/);
+  assert.match(failed.error, legacyEcho ? /Pi exited before reading this message/ : /Pi stopped before confirming this message/);
+  assert.equal(Boolean(failed.deliveryUncertain), !legacyEcho);
   assert.equal(log.of('input.failed').length, 1);
 });
 
@@ -623,6 +682,44 @@ test('pi: a stop takes unread steered messages back from the agent', async (t) =
   assert.equal(done.status, 'interrupted');
   // Dropped quietly: Helm puts it back in line itself.
   assert.equal(log.of('input.consumed').length + log.of('input.failed').length, 0);
+});
+
+test('pi: a stop in legacy mode keeps two helper messages that Pi already read', async t => {
+  const { driver, log } = livePi(t, 'steer-stop', { env: { FAKE_VERSION: '1.5.2', FAKE_READ_BEFORE_STOP: '1' } });
+  await driver.send('long task');
+  await log.until(event => event.type === 'item.start' && event.id === 't1');
+  await driver.steer('First helper message', [], { inputId: 'first', legacyEcho: true, beforeWrite() {} });
+  await driver.steer('Second helper message', [], { inputId: 'second', legacyEcho: true, beforeWrite() {} });
+  await driver.interrupt();
+  await log.until(event => event.type === 'turn.done');
+  assert.deepEqual(log.of('input.consumed').map(event => event.inputId), ['first', 'second']);
+});
+
+test('Pi drops the old queue picture reference when it reads the send', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'helm-pi-picture-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { driver, log } = livePi(t, 'plain', { deliveryMode: () => false });
+  const id = 'chat', messageId = '4'.repeat(32);
+  const picture = { filename: 'photo.png', mime: 'image/png', data: 'iVBORw0KGgo=' };
+  const events = new EventLog(join(dir, 'events'));
+  let ticket;
+  const legacy = new LegacyInputDelivery({
+    events, machineInputDelivery: { enabled: false }, get: () => ({ driver: 'pi' }), turnState: () => null,
+    input: async (_id, text, { turnId }) => {
+      ticket = turnId;
+      events.append(id, { type: 'turn.start', turnId, text, queued: true });
+      return { ok: true };
+    },
+  }, { dir });
+  await legacy.deliver({ id, messageId, data: 'Look at this', attachments: [picture] });
+  assert.ok(legacy.receipt(messageId).request.attachments[0].savedPicture);
+  driver.on('event', event => {
+    if (event.type === 'input.receipt') legacy.markRead(id, event.inputId);
+  });
+  await driver.sendWithAttachments('Look at this', [picture], { inputId: ticket, numbered: false });
+  await log.until(event => event.type === 'turn.done');
+  assert.equal(legacy.receipt(messageId).request, undefined);
+  assert.equal(legacy.receipt(messageId).read, undefined);
 });
 
 test('pi: an older pi without clear_queue keeps handed messages through a stop', async (t) => {

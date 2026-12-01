@@ -12,6 +12,7 @@ import { WRITING_REMINDER } from '../packages/protocol/brief.js';
 
 process.env.HELM_DIR = mkdtempSync(join(tmpdir(), 'helm-delegation-'));
 process.env.HELM_NO_SERVICE = '1';
+delete process.env.CODEX_THREAD_ID;
 process.env.HELM_SSH_DIR = join(process.env.HELM_DIR, 'ssh');
 process.env.HELM_DB = join(process.env.HELM_DIR, 'hub.sqlite');
 process.env.HELM_PROCS_SOCKET = join(process.env.HELM_DIR, 'procs.sock');
@@ -33,10 +34,10 @@ class FakeDriver extends EventEmitter {
   constructor(opts) { super(); Object.assign(this, opts); this.engineSessionId = opts.engineSessionId ?? randomUUID(); this.status = 'idle'; }
   async start() {}
   push(type, extra = {}) { if (type === 'status') this.status = extra.status; this.emit('event', { type, ...extra }); }
-  async send(text) {
+  async send(text, { inputId } = {}) {
     this.sent = text;
     this.push('status', { status: 'working' });
-    this.push('turn.start', { turnId: this.engineSessionId, text });
+    this.push('turn.start', { turnId: this.engineSessionId, text, inputId });
     this.push('item.start', { id: 'reply', kind: 'text', turnId: this.engineSessionId });
     this.push('item.delta', { id: 'reply', text: 'Opus reviewed the task.' });
   }
@@ -454,24 +455,34 @@ test('idle child cleanup waits for nested work and unfinished replies', async t 
 });
 
 test('a follow-up arriving during child release waits for the old process to exit', async t => {
-  let release;
+  let release, markReleasing, first;
+  const releasing = new Promise(resolve => { markReleasing = resolve; });
   const { sessions, drivers } = setup(t, opts => {
     const driver = new FakeDriver(opts);
-    driver.kill = async () => { await new Promise(resolve => { release = resolve; }); driver.push('status', {status:'exited'}); };
+    if (!first) {
+      first = driver;
+      driver.kill = async () => {
+        if (!release) await new Promise(resolve => { release = resolve; markReleasing(); });
+        driver.push('status', { status: 'exited' });
+      };
+    }
     return driver;
   }, { delegationIdleMs: 10 });
   const { session: child } = await sessions.delegate({ cwd: process.env.HELM_DIR, profileId: 'claude-main', task: 'Inspect' });
   const original = drivers.get(child.id); original.finish();
-  await until(() => typeof release === 'function', 'release to start');
+  // The reaper only runs while the daemon keeps a handle open. The event is
+  // the assertion boundary, so a slow machine does not race a fixed delay.
+  const keepAlive = setTimeout(() => {}, 1000);
+  try { await releasing; } finally { clearTimeout(keepAlive); }
   const follow = sessions.input(child.id, 'Follow up');
-  await new Promise(resolve => setTimeout(resolve, 10));
-  assert.equal(drivers.get(child.id), original);
-  release(); await follow;
-  await until(() => drivers.get(child.id) !== original, 'resume');
-  const resumed = drivers.get(child.id);
+  try {
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(drivers.get(child.id), original);
+  } finally { release(); }
+  await follow;
+  const resumed = drivers.get(child.id); assert.notEqual(resumed, original);
   assert.equal(resumed.engineSessionId, original.engineSessionId);
   assert.equal(resumed.sent, 'Follow up');
-  resumed.kill = async () => resumed.push('status', {status:'exited'});
 });
 
 test('team attention updates after archive, restore and deletion', async (context) => {
@@ -987,6 +998,7 @@ test('a child works in the folder the caller names, else where its parent does',
   const { sessions } = setup(t);
   const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'codex-main' });
   const elsewhere = `${process.env.HELM_DIR}/worktree`;
+  mkdirSync(elsewhere);
   const { session: child } = await sessions.delegate({ id: parent.id, cwd: elsewhere, profileId: 'claude-main', task: 'Review there' });
   assert.equal(child.cwd, elsewhere);
   const { session: here } = await sessions.delegate({ id: parent.id, profileId: 'claude-main', task: 'Review here' });
@@ -1219,12 +1231,12 @@ test('--model cheap resolves to the account\'s small model, and fails plainly wi
   };
   const written = [];
   assert.equal(await runAgentCommand('delegate', ['claude-main', '--model', 'cheap', '--json', '--', 'Grep'], {
-    rpc, self: 'self', write: (s) => written.push(s), sleep: async () => {},
+    rpc, self: 'self', parentId: 'parent', callerThreadId: null, write: (s) => written.push(s), sleep: async () => {},
   }), 0);
   assert.equal(calls[0].params.models, true);
   assert.equal(calls[1].params.model, 'claude-haiku-5-5');
   await assert.rejects(() => runAgentCommand('delegate', ['codex-main', '--model', 'cheap', '--', 'Grep'], {
-    rpc, self: 'self', write: () => {}, sleep: async () => {},
+    rpc, self: 'self', parentId: 'parent', callerThreadId: null, write: () => {}, sleep: async () => {},
   }), /no small model; choose one from: gpt-6.1-sol/);
 });
 
@@ -1286,6 +1298,17 @@ test('CLI --wait waits past five minutes and marks a timed-out reply as unfinish
   assert.match(written.join('\n'), /child is still working\. Helm messages this chat when it ends; do not check again\./);
 });
 
+test('CLI --wait names the replacement account in its plain text output', async () => {
+  const output = [], notice = 'Helm used claude-backup because claude-main reached its limit.';
+  const rpc = async (_self, method) => method === M.AGENT_LIST ? { agents: [{ id: 'claude-main', engine: 'claude', available: true }] }
+    : method === M.SESSION_DELEGATE ? { session: { id: 'child', engine: 'claude', launchNotice: notice } }
+      : { status: 'done', complete: true, output: 'Reviewed.' };
+  assert.equal(await runAgentCommand('delegate', ['claude-main', '--wait', '--', 'Review'], {
+    rpc, self: 'self', parentId: 'parent', callerThreadId: '', write: line => output.push(line),
+  }), 0);
+  assert.deepEqual(output, [notice, 'child: done', 'Reviewed.']);
+});
+
 test('the real CLI discovers accounts and delegates through an authenticated relay', async (t) => {
   process.env.HELM_DB = join(process.env.HELM_DIR, 'relay.sqlite');
   const { startRelay } = await import('../apps/relay/src/server.js');
@@ -1309,9 +1332,9 @@ test('the real CLI discovers accounts and delegates through an authenticated rel
   const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'codex-main' });
   const daemon = new Daemon({ name: 'test-box', port });
   daemon.sessions = sessions;
-  const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
+  const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
   const { AgentMessages } = await import('../packages/connect/src/agent-messages.js');
-  daemon.inputDelivery = new InputDelivery(sessions);
+  daemon.inputDelivery = new NumberedInputDelivery(sessions);
   daemon.agentMessages = new AgentMessages({ sessions, delivery: daemon.inputDelivery, self: net.self, rpc: () => assert.fail('local messages only') });
   await daemon.dispatch(M.PROFILE_DEFAULTS, { profileId: 'claude-main', scope: 'subagent', model: 'sonnet', effort: 'high' });
   const helperOptions = await daemon.dispatch(M.MODEL_LIST, { profileId: 'claude-main' });
@@ -1502,11 +1525,11 @@ test('a direct agent exchange does not also wake the parent with a duplicate res
 
 test('a helper that ends its parent\'s follow-up without a reply still reports to the parent', async t => {
   const { AgentMessages } = await import('../packages/connect/src/agent-messages.js');
-  const { InputDelivery } = await import('../packages/connect/src/input-delivery.js');
+  const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
   const { sessions, drivers } = setup(t);
   const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'codex-main' });
   const { session: child } = await sessions.delegate({ id: parent.id, profileId: 'claude-main', task: 'Fix B1' });
-  const delivery = new InputDelivery(sessions, { dir: join(process.env.HELM_DIR, `receipts-${parent.id}`) });
+  const delivery = new NumberedInputDelivery(sessions, { dir: join(process.env.HELM_DIR, `receipts-${parent.id}`) });
   const messages = new AgentMessages({ sessions, delivery, self: 'local', dir: join(process.env.HELM_DIR, `messages-${parent.id}`), rpc: () => assert.fail('local only') });
   sessions.sentAgentMessage = (from, to, since) => messages.sentSince(from, to, since);
   drivers.get(child.id).finish();
@@ -1534,12 +1557,12 @@ test('a helper that ends its parent\'s follow-up without a reply still reports t
 
 test('reading five helper replies removes their real parent queue tickets without requeuing on retry',async t=>{
   const {AgentMessages}=await import('../packages/connect/src/agent-messages.js');
-  const {InputDelivery}=await import('../packages/connect/src/input-delivery.js');
+  const {NumberedInputDelivery}=await import('../packages/connect/src/input-delivery.js');
   const {sessions,drivers}=setup(t);
   const parent=await sessions.start({cwd:process.env.HELM_DIR,profileId:'codex-main'});
   await sessions.input(parent.id,'Keep working');
   const {session:child}=await sessions.delegate({id:parent.id,profileId:'claude-main',task:'Review'});
-  const delivery=new InputDelivery(sessions,{dir:join(process.env.HELM_DIR,`receipts-${parent.id}`)});
+  const delivery=new NumberedInputDelivery(sessions,{dir:join(process.env.HELM_DIR,`receipts-${parent.id}`)});
   const messages=new AgentMessages({sessions,delivery,self:'local',dir:join(process.env.HELM_DIR,`messages-${parent.id}`),rpc:()=>assert.fail('local only')});
   const ids=Array.from({length:5},(_,i)=>(i+1).toString(16).padStart(32,'0'));
   for(const [n,messageId]of ids.entries())await messages.send({id:child.id,to:{env:'local',id:parent.id},text:`Update ${n}`,messageId});
@@ -1607,18 +1630,19 @@ test('an exited helper fails once, keeps its history, and tells its parent', { t
   assert.equal(sessions.history(parent.id).events.filter(e => e.type === 'turn.start' && String(e.turnId).startsWith('local-result-')).length, 1);
 });
 
-test('restart fails a helper marked working even without an open turn', async t => {
+test('restart keeps a finished helper result when its saved status still says working', async t => {
   const { sessions } = setup(t);
   const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'codex-main' });
   const { session: child } = await sessions.delegate({ id: parent.id, profileId: 'claude-main', task: 'Review' });
   sessions.events.append(child.id, { type: 'turn.done', turnId: sessions.events.activeTurn(child.id).turnId, status: 'ok' });
   sessions.flush();
   const restarted = new Sessions(new EventEmitter(), { makeDriver: () => new FakeDriver({}) });
+  restarted.machineInputDelivery = { enabled: true };
   t.after(() => restarted.stop());
   await restarted.resume();
-  assert.equal(restarted.delegationResult(child.id).status, 'error');
-  assert.match(restarted.get(child.id).recovery.message, /cannot find.*after restart/);
-  assert.equal(restarted.get(child.id).delegation.status, 'error');
+  assert.equal(restarted.delegationResult(child.id).status, 'done');
+  assert.equal(restarted.get(child.id).recovery, undefined);
+  assert.equal(restarted.get(child.id).delegation.status, 'done');
 });
 
 
@@ -1634,6 +1658,31 @@ test('a helper lost in a restart names its recorded stop', async t => {
   await restarted.resume();
   assert.match(restarted.get(child.id).recovery.message,
     /cannot find the helper process after restart\. Its process stopped at .* with code 143\. Helm was restarting\./);
+});
+
+test('a live helper survives a failed check and reports only when it finishes', async t => {
+  const { sessions } = setup(t, opts => Object.assign(new FakeDriver(opts), { async suspend() {} }));
+  const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'codex-main' });
+  const { session: child } = await sessions.delegate({ id: parent.id, profileId: 'claude-main', task: 'Review' });
+  await sessions.stop();
+  let reachable = false;
+  class ReattachingDriver extends FakeDriver {
+    async start() {
+      if (!reachable) throw new Error('The agent did not answer.');
+      this.push('status', { status: 'working' });
+    }
+  }
+  const { sessions: restarted, drivers } = setup(t, opts => new ReattachingDriver(opts), {
+    procHost: Object.assign(new EventEmitter(), { hasProc: id => id === child.id, detach() {} }),
+  });
+  restarted.machineInputDelivery = { enabled: true };
+  await restarted.resume();
+  assert.equal(restarted.get(child.id).delegation.status, 'working');
+  assert.equal(restarted.history(child.id).events.some(e => e.type === 'turn.done' && e.status === 'error'), false);
+  reachable = true;
+  assert.deepEqual(await restarted.recover(child.id), { ok: true });
+  drivers.get(child.id).finish();
+  assert.equal(restarted.delegationResult(child.id).status, 'done');
 });
 
 test('loss of the process host fails an active helper without deleting its chat', async t => {

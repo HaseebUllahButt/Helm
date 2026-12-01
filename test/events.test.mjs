@@ -3,9 +3,20 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { EventLog, activeTurnFromEvents } from '../packages/connect/src/events.js';
+import { EventLog, activeTurnFromEvents, compactEvents } from '../packages/connect/src/events.js';
 import { EventFile } from '../packages/connect/src/event-file.js';
 import { apply, emptyLog } from '../apps/web/src/session/types.ts';
+
+test('a tentative provider turn stays inactive until Helm writes the message', () => {
+  const message = { type: 'turn.start', seq: 1, turnId: 'local-prompt', messageId: 'a'.repeat(32) };
+  const turn = { type: 'turn.start', seq: 2, turnId: 'provider-turn', inputId: message.turnId, tentative: true };
+  assert.equal(activeTurnFromEvents([message, turn]), null);
+  assert.equal(activeTurnFromEvents([message, turn, { type: 'turn.deliver', seq: 3, turnId: message.turnId }]), turn);
+  for (const type of ['turn.accept', 'turn.receipt']) {
+    assert.equal(activeTurnFromEvents([message, turn, { type, seq: 3, turnId: message.turnId }]), turn,
+      'a provider receipt keeps the live reply after restart');
+  }
+});
 
 test('a recovered helper turn keeps its provider link after log retention and restart', t => {
   const dir = mkdtempSync(join(tmpdir(), 'helm-events-recover-'));
@@ -356,7 +367,7 @@ test('a provider turn that a later turn superseded is not still running', () => 
 test('a legacy optimistic status ticket is retired by its local command echo', () => {
   const log = new EventLog(mkdtempSync(join(tmpdir(), 'helm-legacy-status-')));
   log.append('s', { type: 'turn.start', turnId: 'local-ticket', text: '/status' });
-  log.append('s', { type: 'turn.start', turnId: 'command-status', text: '/status', local: true });
+  log.append('s', { type: 'turn.start', turnId: 'command-status', inputId: 'local-ticket', text: '/status', local: true });
   assert.equal(log.activeTurn('s'), null);
 });
 
@@ -726,4 +737,15 @@ test('compaction leaves one row for each run of usage readings', t => {
   }
   // The next row takes the next number, as if nothing went.
   assert.equal(new EventLog(dir).append('s', { type: 'status', status: 'idle' }).seq, 307);
+});
+
+test('compacting a recovered reply keeps its replacement text once', () => {
+  const { events } = compactEvents([
+    { type: 'item.start', seq: 1, id: 'reply', kind: 'text' },
+    { type: 'item.delta', seq: 2, id: 'reply', text: 'Opening words' },
+    { type: 'item.delta', seq: 3, id: 'reply', text: 'Opening words and the full reply.', replace: true },
+    { type: 'item.delta', seq: 4, id: 'reply', text: ' Done.' },
+    { type: 'item.done', seq: 5, id: 'reply' },
+  ]);
+  assert.deepEqual(events.filter(e => e.type === 'item.delta').map(e => e.text), ['Opening words and the full reply. Done.']);
 });

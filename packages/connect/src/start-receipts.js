@@ -4,23 +4,43 @@ import { join } from 'node:path';
 import { HELM_DIR } from './paths.js';
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const fail = (message, code) => Object.assign(new Error(message), { code });
+const startNumber = id => typeof id === 'string' && /^[a-f0-9]{32}$/.test(id);
 
 /** Reserve before any setup; never repeat an uncertain start after a crash. */
 export class StartReceipts {
   active = new Map();
   constructor(sessions, dir = join(HELM_DIR, 'start-receipts')) { this.sessions = sessions; this.dir = dir; }
+  #file(key) { return join(this.dir, `${key}.json`); }
+  #read(key) { const path = this.#file(key); return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null; }
+  #write(key, record) {
+    const path = this.#file(key);
+    writeFileSync(`${path}.tmp`, JSON.stringify(record), { mode: 0o600 });
+    renameSync(`${path}.tmp`, path);
+  }
+  replace(startId, replacementId, caller = 'local') {
+    if (!startNumber(startId) || !startNumber(replacementId) || startId === replacementId) throw fail('Choose valid chat start numbers.', 'invalid_argument');
+    const key = hash([caller, startId]);
+    const held = this.#read(key);
+    if (held?.replacedBy === replacementId) return { ok: true };
+    if (this.sessions.machineInputDelivery?.enabled !== true) {
+      throw fail('Choose Try again to use the saved chat.', 'unknown_method');
+    }
+    if (this.active.has(key) || held?.result || held?.replacedBy) throw fail('This chat is already in use. Open the other chat to find your message.', 'start_in_use');
+    if (!held?.retrySafe || !['chat_folder_missing', 'account_sign_in', 'account_limit', 'account_check_pending'].includes(held.error?.code)) {
+      throw fail('Helm cannot confirm that this chat is safe to replace. Check the original chat.', 'start_in_use');
+    }
+    this.#write(key, { ...held, replacedBy: replacementId });
+    return { ok: true };
+  }
   async start(params, caller = 'local') {
     const { startId, ...request } = params;
     if (startId === undefined) return this.sessions.start(request);
     if (!/^[a-f0-9]{32}$/.test(startId)) throw fail('Choose a valid start number.', 'invalid_argument');
     const key = hash([caller, startId]), digest = hash(request);
     mkdirSync(this.dir, { recursive: true, mode: 0o700 });
-    const path = join(this.dir, `${key}.json`);
-    const write = record => {
-      writeFileSync(`${path}.tmp`, JSON.stringify(record), { mode: 0o600 });
-      renameSync(`${path}.tmp`, path);
-    };
-    const held = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8')) : null;
+    const write = record => this.#write(key, record);
+    const held = this.#read(key);
+    if (held?.replacedBy) throw fail('You moved this message to another chat.', 'start_replaced');
     if (held && held.digest !== digest) throw fail('This start number belongs to another chat.', 'start_conflict');
     if (this.active.has(key)) return this.active.get(key);
     if (held) {

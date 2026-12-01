@@ -9,6 +9,8 @@ import { PermissionSheet, type QuestionHandle } from './PermissionSheet';
 import { TodoStrip, stripTodos } from './Todos';
 import { DeliveryStatus } from './DeliveryStatus';
 import { RecoveryCard } from './RecoveryCard';
+import { plainProblem } from './problem';
+import { useNumberedDelivery } from '../useNumberedDelivery';
 import { Controls, trayPrefs, type Kind } from './Controls';
 import { Transcript, splitNote, isCompaction } from './Transcript';
 import { helperMessage, helperMessages } from './agentMessage';
@@ -17,6 +19,7 @@ import { changesOf } from './stepWords';
 import { expandPastes } from './pasteStore';
 import { Confirm, TextPrompt, Sheet } from '../Modal';
 import { useDraftStorage } from '../useDraftStorage';
+import { clearDraftSend, draftSend } from '../draftStore';
 import { loadedChat, startedEmpty } from '../startingChats';
 import { useDraftImages } from './useDraftImages';
 import { recacheCost, recacheWarning } from '@helm/usage/recache';
@@ -46,6 +49,7 @@ import { Canvas, chatPages, useCanvas } from './Canvas';
 import { CanvasContext, type VisualReader, visualPart } from './VisualReply';
 import { addSample, streamedChars, tokensPerSecond, type Sample } from './tokenRate';
 import { MovedNotice } from './MoveChat';
+import { MachineWakeRow } from '../MachineWakeRow';
 import { FolderCard } from './FolderCard';
 import { BrowserTabs } from './BrowserTabs';
 
@@ -58,7 +62,7 @@ const ENGINE_LABEL: Record<string, string> = {
 
 type Attachment = { name: string; mime: string; data: string; url: string };
 /** Words whose send failed after the composer had moved on, kept until sent or dismissed. */
-type FailedSend = { id: string; messageId: string; body: string; references: string[]; attachments: Attachment[]; history?: 'compact' | 'full'; error: string; retrying?: boolean; restoredRevision?: number };
+type FailedSend = { id: string; messageId: string; body: string; references: string[]; attachments: Attachment[]; history?: 'compact' | 'full'; error: string; checkReceipt?: boolean; retrying?: boolean; restoredRevision?: number };
 const rejectedDelivery = (error: { code?: string; deliveryRejected?: boolean }) => error.deliveryRejected || (!!error.code && !retryableDelivery(error));
 
 /**
@@ -83,7 +87,7 @@ function lastEditedDir(turns: Turn[]): string {
   return '';
 }
 
-export function DrivenSession({ client, env, machines, session, conn, onBack, onClosed, onArchived, onSession, onTranscribe, onSettings, onOpenSession, onSendTask, onSendFolder, onMove, onFolder, onOpenMachineSession, onOpenNative, reviewChildren }: {
+export function DrivenSession({ client, env, machines, session, conn, onBack, onClosed, onArchived, onSession, onTranscribe, onSettings, onOpenSession, onSendTask, onSendFolder, onMove, onFolder, onNewChat, onOpenMachineSession, onOpenNative, reviewChildren }: {
   client: Client; env: Environment; session: Session;
   /** Every machine, for settings that belong to the account and so apply on all of them. */
   machines?: Environment[];
@@ -103,12 +107,14 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   onSendTask?: () => void;
   /** Move this chat, with its conversation, to another machine. */
   onMove?: () => void;
+  onNewChat?: (pickFolder: boolean) => void;
   /** Pick another folder for this chat. Absent where a chat has no folder of its own. */
   onFolder?: () => void;
   onSendFolder?: () => void;
   onOpenMachineSession?: (machineId: string, session: Session) => void;
 }) {
-  const { log, error: logError, syncing, earlier, loadingEarlier, loadEarlier, refresh } = useSessionLog(client, env.id, session.id);
+  const numberedDelivery = useNumberedDelivery(client, env);
+  const { log, error: logError, syncing, earlier, loadingEarlier, loadEarlier, refresh } = useSessionLog(client, env.id, session.id, { numbered: numberedDelivery });
   // Just up from its placeholder with nothing said: it is empty for certain,
   // so the empty page it already showed stays put while the history loads.
   const [cameUpEmpty] = useState(() => startedEmpty(session.id));
@@ -126,10 +132,10 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const closeOnce = useCallback(() => { if (closed.current) return; closed.current = true; onClosed(); }, [onClosed]);
   useEffect(() => { if (session.deleted) closeOnce(); }, [session.deleted, closeOnce]);
   const editRevision = useRef(0);
-  const setDraft = useCallback((v: string) => {
+  const setDraft = useCallback((v: string, messageId?: string) => {
     editRevision.current += 1;
     live.set(v);
-    storage.save(v);
+    storage.save(v, messageId);
   }, [live, storage.save]);
   const [error, setError] = useState('');
   const { images: attachments, setImages: setAttachmentsRaw, loading: loadingImages, saving: savingImages } = useDraftImages<Attachment>(env.id, session.id, setError);
@@ -159,9 +165,17 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   }, []);
   const [referenceOptions, setReferenceOptions] = useState<{ id: string; title: string }[]>([]);
   const [failedSends, setFailedSends] = useState<FailedSend[]>([]);
+  const [confirmResend, setConfirmResend] = useState<Turn | null>(null);
   const failedSendSeq = useRef(0);
   const retryingSends = useRef(new Set<string>());
-  const retryDeliveryIds = useRef(new Map<string, string>());
+  const [savedRetry] = useState(() => storage.initial ? draftSend(env.id, session.id) : null);
+  const retryDraft = useRef<{ revision: number; messageId: string; checkReceipt?: boolean } | null>(savedRetry ? { revision: 0, messageId: savedRetry, checkReceipt: true } : null);
+  const editDraftParts = () => {
+    if (!retryDraft.current && !draftSend(env.id, session.id)) return;
+    retryDraft.current = null;
+    try { clearDraftSend(env.id, session.id); }
+    catch { setError('Cannot save this draft. Keep this chat open to keep your words.'); }
+  };
   const team = useThreadTeam(client, env.id, session.id, session.remoteHelpers);
   // The CLI's own subagents have no Helm session, so they ride on this one.
   const agentCount = team.length + (session.nativeCards?.length ?? 0);
@@ -195,7 +209,17 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const status = log.loaded ? log.status : session.status;
   // Starting is work in progress too: Stop is the useful button, and a
   // stale problem card from the last run is not.
-  const childrenWorking = !!session.team?.working || team.some(({ session: child }) => ['working', 'starting'].includes(child.delegation?.status ?? child.status));
+  const workingChildren = team.filter(({ session: child }) => ['working', 'starting'].includes(child.delegation?.status ?? child.status));
+  const offlineWorking = (session.remoteHelpers ?? []).reduce((count, helper) => {
+    const host = machines?.find(machine => machine.id === helper.machine);
+    const saved = team.find(({ session: child }) => child.id === helper.id)?.session;
+    return !helper.archived && (host?.online === false || saved?.offline)
+      ? count + Number(['working', 'starting'].includes(helper.status ?? '')) + (helper.team?.working ?? 0) : count;
+  }, 0);
+  const childrenWorking = !numberedDelivery
+    ? !!session.team?.working || workingChildren.length > 0
+    : (session.team?.working ?? 0) > offlineWorking || workingChildren.some(({ session: child, envId }) =>
+      !child.offline && machines?.find(machine => machine.id === envId)?.online !== false);
   // A repo still coming down is not the agent at work: nothing to stop
   // yet, and the chat reads as a new one you can already write in.
   const settingUp = session.chatWorktree?.setup === 'running';
@@ -349,7 +373,10 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         }
       }
       let before = 0;
-      if (next.length) await setAttachments((current) => { before = current.filter(isImageAttachment).length; return [...current, ...next]; });
+      if (next.length) {
+        editDraftParts();
+        await setAttachments((current) => { before = current.filter(isImageAttachment).length; return [...current, ...next]; });
+      }
       if (failures.length) setError(`Not added — ${failures.join('; ')}`);
       return numbered(next, before);
     } finally {
@@ -364,43 +391,40 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       if (machine === env.id && id === session.id) setDraft([text, live.get()].filter(Boolean).join('\n\n'));
     };
     const retried = (event: Event) => {
-      const { env: machine, id, text } = (event as CustomEvent).detail;
-      if (machine === env.id && id === session.id && live.get().trim() === String(text).trim()) setDraft('');
+      const { env: machine, id, messageId } = (event as CustomEvent).detail;
+      const held = retryDraft.current;
+      if (machine === env.id && id === session.id && held && held.messageId === messageId && held.revision === editRevision.current) setDraft('');
     };
     window.addEventListener('helm:restore-draft', restore);
     window.addEventListener('helm:retried-send', retried);
     return () => { window.removeEventListener('helm:restore-draft', restore); window.removeEventListener('helm:retried-send', retried); };
   }, [env.id, session.id]);
-  const turnsNow = useRef(log.turns);
-  turnsNow.current = log.turns;
-  const arrived = (messageId: string) => turnsNow.current.some((turn) => turn.messageId === messageId);
+  useEffect(() => {
+    if (numberedDelivery) return;
+    for (const turn of log.turns) {
+      if (turn.messageId && !turn.numbered) client.confirmDelivered?.(env.id, session.id, turn.messageId);
+    }
+  }, [client, env.id, session.id, log.last, numberedDelivery]);
   const stillSending = (messageId: string) => {
     try { return client.pendingActions().some(action => action.actionId === messageId); } catch { return false; }
   };
-  useEffect(() => {
-    try {
-      const pending = new Set(client.pendingActions().filter(action => action.env === env.id
-        && action.params.id === session.id && action.method === 'session.deliver').map(action => action.actionId));
-      if (!pending.size) return;
-      for (const turn of log.turns) {
-        if (turn.messageId && pending.has(turn.messageId)) client.confirmDelivered(env.id, session.id, turn.messageId);
-      }
-    } catch (error) { setError(errorMessage(error)); }
-  }, [client, env.id, session.id, log.last]);
   const sendText = async (body: string, atts: Attachment[], sentReferences = references) => {
     // A big, cold history: compact it first, or keep it as the owner chose.
     const history = staleHistoryNow && !body.startsWith('/') ? (keepFullHistory ? 'full' as const : 'compact' as const) : undefined;
-    const fingerprint = JSON.stringify([env.id, session.id, body, atts.map(a => [a.name, a.mime, a.data]), sentReferences.map(item => item.id), history ?? null]);
-    const messageId = retryDeliveryIds.current.get(fingerprint) ?? newMessageId();
+    const held = retryDraft.current;
+    const retry = held?.revision === editRevision.current;
+    const messageId = retry ? held.messageId : newMessageId();
+    retryDraft.current = null;
     setSentFirst(true);
     setReferences([]);
     if (!atts.length) setDraft('');
     if (atts.length) setSendingImages(true);
     const clearedAt = editRevision.current;
     try {
-      await client.input(env.id, { id: session.id, data: body, references: sentReferences.map((item) => item.id), attachments: atts.map(a => ({ filename: a.name, mime: a.mime, data: a.data })), ...(history ? { history } : {}) }, 120_000, messageId);
+      const params = { id: session.id, data: body, references: sentReferences.map(item => item.id),
+        attachments: atts.map(a => ({ filename: a.name, mime: a.mime, data: a.data })), ...(history ? { history } : {}) };
+      await client.input(env.id, params, 120_000, messageId, retry && (numberedDelivery || held.checkReceipt));
       if (history) setKeepFullHistory(false);
-      retryDeliveryIds.current.delete(fingerprint);
       setFailedSends(current => current.filter(item => item.messageId !== messageId));
       if (atts.length) {
         if (editRevision.current === clearedAt) setDraft('');
@@ -408,14 +432,6 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       }
     }
     catch (e: any) {
-      if (!rejectedDelivery(e) && arrived(messageId)) {
-        retryDeliveryIds.current.delete(fingerprint);
-        if (atts.length) {
-          if (editRevision.current === clearedAt) setDraft('');
-          await setAttachments(current => current.filter(image => !atts.includes(image)));
-        }
-        return;
-      }
       // Still saved as on its way: the app keeps sending it and the chat
       // shows it with a note. Putting the words back too would invite a
       // second copy.
@@ -426,12 +442,11 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         }
         return;
       }
-      // An explicit rejection can start a new attempt on the owner's next
-      // send. An unknown result must retain its original identity.
-      const retryId = rejectedDelivery(e) ? newMessageId() : messageId;
-      retryDeliveryIds.current.set(fingerprint, retryId);
-      const problem = errorMessage(e, { machine: env.name });
-      setError(rejectedDelivery(e) ? problem : '');
+      const rejected = rejectedDelivery(e);
+      const checkReceipt = numberedDelivery || e.noWrite === true || e.deliveryRetained === true;
+      const retryId = rejected && !checkReceipt ? newMessageId() : messageId;
+      const problem = errorMessage(e, { machine: env.name, numberedDelivery });
+      setError(rejected ? problem : '');
       setSentFirst(false);
       // Only restore the failed send if the composer is still exactly in the
       // state produced by clearing it. A newer draft or attachment edit -
@@ -439,35 +454,21 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       // must not be overwritten by a late RPC failure.
       const restore = editRevision.current === clearedAt;
       if (restore) {
-        setDraft(body);
+        setDraft(body, retryId === messageId ? messageId : undefined);
         setReferences(sentReferences);
+        retryDraft.current = { revision: editRevision.current, messageId: retryId, checkReceipt };
       }
-      if (!rejectedDelivery(e) || !restore) {
+      if (!rejected || !restore) {
         // Keep the complete request, even if the owner edits the restored
         // draft. Retrying an unknown result must use the same identity.
         failedSendSeq.current += 1;
-        const failed = { id: `failed-${failedSendSeq.current}`, messageId: retryId, body, references: sentReferences.map((item) => item.id), attachments: atts, ...(history ? { history } : {}), error: problem, ...(restore ? { restoredRevision: editRevision.current } : {}) };
+        const failed = { id: `failed-${failedSendSeq.current}`, messageId: retryId, body, checkReceipt, references: sentReferences.map((item) => item.id), attachments: atts, ...(history ? { history } : {}), error: problem, ...(restore ? { restoredRevision: editRevision.current } : {}) };
         setFailedSends((current) => [...current.filter(item => item.messageId !== messageId), failed]);
       }
     } finally { if (atts.length) setSendingImages(false); }
   };
   // The log mutates its turns in place. Its sequence changes when a late
   // confirmation arrives, even when the turns array stays the same.
-  useEffect(() => {
-    const confirmed = failedSends.filter((failed) => arrived(failed.messageId));
-    if (!confirmed.length) return;
-    const ids = new Set(confirmed.map((failed) => failed.messageId));
-    for (const [fingerprint, messageId] of retryDeliveryIds.current) {
-      if (ids.has(messageId)) retryDeliveryIds.current.delete(fingerprint);
-    }
-    if (confirmed.some((failed) => failed.restoredRevision === editRevision.current)) {
-      setDraft(''); setReferences([]);
-    }
-    const sentImages = new Set(confirmed.flatMap((failed) => failed.attachments));
-    if (sentImages.size) void setAttachments(current => current.filter(image => !sentImages.has(image)));
-    setFailedSends((current) => current.filter((failed) => !ids.has(failed.messageId)));
-    setError((current) => confirmed.some((failed) => failed.error === current) ? '' : current);
-  }, [log.last, failedSends]);
   /** Sends exactly what failed - never whatever is in the composer now. */
   const retryFailedSend = async (failed: FailedSend) => {
     if (retryingSends.current.has(failed.id)) return;
@@ -475,25 +476,16 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     setFailedSends((current) => current.map((item) => item.id === failed.id ? { ...item, retrying: true } : item));
     try {
       const revision = editRevision.current;
-      const restoredDraft = live.get() === failed.body
-        && attachments.length === failed.attachments.length
-        && attachments.every((image, i) => image === failed.attachments[i])
-        && references.length === failed.references.length
-        && references.every((item, i) => item.id === failed.references[i]);
-      await client.input(env.id, { id: session.id, data: failed.body, references: failed.references,
-        attachments: failed.attachments.map(a => ({ filename: a.name, mime: a.mime, data: a.data })), ...(failed.history ? { history: failed.history } : {}) }, 120_000, failed.messageId);
+      const restoredDraft = failed.restoredRevision === revision;
+      const params = { id: session.id, data: failed.body, references: failed.references,
+        attachments: failed.attachments.map(a => ({ filename: a.name, mime: a.mime, data: a.data })), ...(failed.history ? { history: failed.history } : {}) };
+      await client.input(env.id, params, 120_000, failed.messageId, numberedDelivery || failed.checkReceipt);
       if (restoredDraft && editRevision.current === revision) { setDraft(''); setReferences([]); }
       if (failed.attachments.length) await setAttachments(current => current.filter(image => !failed.attachments.includes(image)));
-      for (const [fingerprint, messageId] of retryDeliveryIds.current) {
-        if (messageId === failed.messageId) retryDeliveryIds.current.delete(fingerprint);
-      }
+      if (retryDraft.current?.messageId === failed.messageId) retryDraft.current = null;
       setFailedSends((current) => current.filter((item) => item.id !== failed.id));
     } catch (e: any) {
-      const messageId = rejectedDelivery(e) ? newMessageId() : failed.messageId;
-      for (const [fingerprint, previous] of retryDeliveryIds.current) {
-        if (previous === failed.messageId) retryDeliveryIds.current.set(fingerprint, messageId);
-      }
-      setFailedSends((current) => current.map((item) => item.id === failed.id ? { ...item, messageId, error: errorMessage(e, { machine: env.name }), retrying: false } : item));
+      setFailedSends((current) => current.map((item) => item.id === failed.id ? { ...item, error: errorMessage(e, { machine: env.name }), retrying: false } : item));
     } finally { retryingSends.current.delete(failed.id); }
   };
   const send = async () => {
@@ -518,18 +510,43 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
    * attachments included when their bytes were kept - so what goes out is
    * what went in, not a paraphrase typed a second time.
    */
-  const resend = (turn: Turn) => {
-    const atts = (turn.attachments ?? []).filter((a) => a.data)
-      .map((a) => ({ name: a.filename, mime: a.mime, data: a.data!, url: `data:${a.mime};base64,${a.data}` }));
-    void sendText(turn.text.trim(), atts, (turn.references ?? []).map((id) => referenceOptions.find((item) => item.id === id) ?? { id, title: id }));
+  const referencesFor = (turn: Turn) => (turn.references ?? []).map(id => referenceOptions.find(item => item.id === id) ?? { id, title: id });
+  const attachmentsFor = (turn: Turn) => (turn.attachments ?? []).filter(a => a.data)
+    .map(a => ({ name: a.filename, mime: a.mime, data: a.data!, url: `data:${a.mime};base64,${a.data}` }));
+  const retryHistory = (turn: Turn, messageId: string, atts: Attachment[]) => call(() => client.retryHistoryInput(env.id,
+    { id: session.id, data: turn.text.trim(), references: turn.references ?? [],
+      attachments: atts.map(a => ({ filename: a.name, mime: a.mime, data: a.data })), ...(turn.delivery ? { delivery: turn.delivery } : {}) }, messageId));
+  const resend = async (turn: Turn) => {
+    if (!numberedDelivery && !turn.numbered) {
+      if (turn.messageId) return retryHistory(turn, turn.messageId, attachmentsFor(turn));
+      return sendText(turn.text.trim(), attachmentsFor(turn), referencesFor(turn));
+    }
+    setConfirmResend(turn);
+  };
+  const checkResend = async (turn: Turn) => {
+    setConfirmResend(null);
+    const atts = attachmentsFor(turn);
+    if (!turn.messageId) {
+      setDraft([live.get(), turn.text.trim()].filter(Boolean).join('\n\n'));
+      setReferences(current => [...current, ...referencesFor(turn).filter(ref => !current.some(item => item.id === ref.id))].slice(0, 3));
+      if (atts.length) await setAttachments(current => [...current, ...atts]);
+      return;
+    }
+    await retryHistory(turn, turn.messageId, atts);
   };
   // A failed turn is sent again as it was written; anything else (a pause,
   // a limit, a stop) carries on from the saved conversation.
   // The last message's turn, past a bare turn holding only the error line.
-  const lastTurn = [...transcriptTurns].reverse().find((turn) => turn.text?.trim());
-  const retry = session.recovery?.kind === 'error' && lastTurn?.done?.status === 'error'
+  const recovery = session.recovery;
+  const reconnecting = numberedDelivery && !!recovery && plainProblem(recovery.kind, recovery.message, true).action === 'Check connection';
+  const lastTurn = numberedDelivery && recovery?.turnId
+    ? transcriptTurns.find((turn) => turn.id === recovery.turnId)
+    : [...transcriptTurns].reverse().find((turn) => turn.text?.trim());
+  const retry = recovery?.kind === 'error' && lastTurn?.done?.status === 'error'
+    && (!numberedDelivery || !recovery.retryTurnId && plainProblem(recovery.kind, recovery.message, true).action === 'Try again')
     ? () => resend(lastTurn)
-    : () => void call(() => client.rpc(env.id, 'session.recover', { id: session.id }));
+    : () => void call(() => client.rpc(env.id, 'session.recover', numberedDelivery
+      ? { id: session.id, recoveryAt: recovery?.at, reconnect: reconnecting } : { id: session.id }));
 
   // A queue action in flight, by ticket: the daemon's events are the source
   // of truth for what left the queue, so the button just waits it out.
@@ -826,9 +843,18 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const where = [env.name, session.quick ? 'sketch' : chatFolder(session), session.nativeCodex ? 'Live agent program' : '',
     session.brain ? engine : '', money(session.costUsd)].filter(Boolean).join(' · ');
   // Only a state that needs a look gets a line under the title.
-  const barNotice = log.loaded && (logError || (!env.online && syncing))
+  const barNotice = !numberedDelivery ? (
+    log.loaded && (logError || !env.online && syncing) ? <span className="offline" role="status">Saved chat · reconnecting…</span>
+      : !env.online && !log.loaded ? <span className="offline">Machine offline</span>
+      : env.online && conn && !conn.online && !logError ? <span className="offline">Live updates reconnecting…</span>
+      : syncing && !(cameUpEmpty && !log.loaded) ? <span role="status">Syncing chat…</span>
+      : null
+  ) : log.loaded && conn?.reachable === false ? <span className="offline" role="status">Saved chat · reconnecting…</span>
+    : !env.online ? <MachineWakeRow client={client} env={env} machines={machines ?? []}>
+      <span className="offline" role="status">{log.loaded ? 'Machine offline · Saved chat' : 'Machine offline'}</span>
+    </MachineWakeRow>
+    : log.loaded && logError
     ? <span className="offline" role="status">Saved chat · reconnecting…</span>
-    : !env.online && !log.loaded ? <span className="offline">Machine offline</span>
     : env.online && conn && !conn.online && !logError ? <span className="offline">Live updates reconnecting…</span>
     : syncing && !(cameUpEmpty && !log.loaded) ? <span role="status">Syncing chat…</span>
     : null;
@@ -921,7 +947,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       <span ref={dockAnchor} hidden />
       {firstMessage && <EmptyChat cwd={chatFolder(session)} quick={session.quick} brain={session.brain} machine={env.name} agent={engine} model={options?.labels?.[modelNow] ?? modelNow} still={cameUpEmpty} />}
       <CanvasContext.Provider value={canvasVisuals}><Transcript place={`${env.id}:${session.id}`}
-        turns={transcriptTurns} status={status} loaded={log.loaded}
+        turns={transcriptTurns} status={status} loaded={log.loaded} numberedDelivery={numberedDelivery}
         readVisual={readVisual} openAgent={openAgent}
         pending={log.pending} onReviewRequest={reviewRequest} focusItem={focusItem}
         earlier={earlier} loadingEarlier={loadingEarlier} onEarlier={loadEarlier}
@@ -936,7 +962,16 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         empty={preparing ? '' : session.alive === false ? 'Your next message continues this chat.' : sentFirst ? 'Waiting for the agent…' : undefined}
       /></CanvasContext.Provider>
 
-      <DeliveryStatus client={client} env={env.id} id={session.id} machine={env.name} />
+      {confirmResend && <Confirm
+        title="Check the earlier message?"
+        body={confirmResend.messageId
+          ? 'The agent may already have started work. Helm checks the original message number before it sends anything.'
+          : 'This message has no saved number. Check what the agent did before you send the words again.'}
+        confirmLabel={confirmResend.messageId ? 'Check message' : 'Copy to draft'}
+        onCancel={() => setConfirmResend(null)} onConfirm={() => void checkResend(confirmResend)}
+      />}
+
+      <DeliveryStatus client={client} env={env.id} id={session.id} machine={env.name} numbered={numberedDelivery} />
       {storage.error && <div className="error floating" role="alert">{storage.error}</div>}
       {failedSends.map((failed) => <div key={failed.id} className="thread-recovery failed-send" role="status"><div>
         <strong>Send not confirmed</strong>
@@ -960,12 +995,12 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         beforeSend={staleHistoryNow && <HistoryChoice stale={staleHistoryNow} keepFull={keepFullHistory} onToggle={() => setKeepFullHistory((v) => !v)} />}
         sendLabel={staleHistoryNow ? historySendLabel(keepFullHistory) : undefined}
         foot={controls.chips} statusLine={account || limits.length > 0 || session.context ? <LimitsLine windows={limits} account={account} context={session.context && <ContextLimit client={client} env={env} machines={machines} session={session} />} /> : undefined} canAttach={canAttach} preparing={preparingImages > 0 || loadingImages || savingImages || sendingImages} shrinking={preparingImages > 0}
-        onAttach={onAttach} attachments={attachments} onRemoveAttachment={(i) => setAttachments(a => a.filter((_, j) => j !== i))}
+        onAttach={onAttach} attachments={attachments} onRemoveAttachment={(i) => { editDraftParts(); return setAttachments(a => a.filter((_, j) => j !== i)); }}
         onAttachUnsupported={() => setError(`${engine} cannot receive images in this chat.`)}
         commands={commands}
         referenceOptions={referenceOptions} references={references}
-        onReference={(id) => { const item = referenceOptions.find((option) => option.id === id); if (item) setReferences((current) => [...current, item].slice(0, 3)); }}
-        onRemoveReference={(id) => setReferences((current) => current.filter((item) => item.id !== id))}
+        onReference={(id) => { const item = referenceOptions.find((option) => option.id === id); if (item) { editDraftParts(); setReferences((current) => [...current, item].slice(0, 3)); } }}
+        onRemoveReference={(id) => { editDraftParts(); setReferences((current) => current.filter((item) => item.id !== id)); }}
         helpers={helperTurns.flatMap((turn) => helperMessages(turn.text).map((report, i) => ({ id: i ? `${turn.id}:${i}` : turn.id, ...report })))}
         queued={ownQueued.map((turn) => ({
           turn, text: splitNote(turn.text).text ?? turn.text,
@@ -983,6 +1018,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         {/* Above the input, not under it: below the composer it landed in
             the home-bar zone and pushed the input up. A tap dismisses it. */}
         {(error || (!log.loaded && logError)) && <div className="error floating" role="alert" onClick={() => setError('')}>{error || logError}</div>}
+        {numberedDelivery && session.launchNotice && !error && <div className="notice" role="status">{session.launchNotice}</div>}
         {notice && !error && <div className="notice floating" role="status" onClick={() => setNotice('')}><Icon name="check" size={14} />{notice}</div>}
         {controls.sheet}
         {session.clone && session.clone.state !== 'done' && (
@@ -992,13 +1028,17 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         {/* A reply you stopped already says so in the chat ("You stopped
             after…"); a card asking to continue it was one more thing to dismiss. */}
         {session.folderLost && !working && (
-          <FolderCard key={session.folderLost.at} lost={session.folderLost} busy={busy} offline={!env.online} onPick={onFolder}
+          <FolderCard key={session.folderLost.at} lost={session.folderLost} numberedDelivery={numberedDelivery} busy={busy} offline={!env.online} onPick={onFolder}
             onUse={(cwd) => void call(async () => onSession((await client.rpc<{ session: Session }>(env.id, 'session.folder', { id: session.id, cwd }, 30_000)).session))} />
         )}
-        {session.recovery && session.recovery.kind !== 'interrupted' && !working && !pending && (
-          <RecoveryCard key={session.recovery.at} recovery={session.recovery} busy={busy} offline={!env.online} onRetry={retry} autoResume={session.autoResumeLimited}
+        {session.recovery && session.recovery.kind !== 'interrupted' && (reconnecting || !working && !pending) && (
+          <RecoveryCard key={session.recovery.at} recovery={session.recovery} folder={session.cwd} numberedDelivery={numberedDelivery} busy={busy} offline={!env.online} onRetry={retry} autoResume={session.autoResumeLimited}
             onChangeModel={controls.hasPicker('model') ? () => controls.show('model') : undefined}
-            onAutoResume={on => { void client.rpc(env.id, 'session.auto-resume', { id: session.id, on }).catch((e: any) => setError(errorMessage(e))); }} />
+            onNewChat={onNewChat}
+            onFolder={onFolder}
+            onAutoResume={(!numberedDelivery || session.driver && !session.external && !session.delegation && !session.nativeChat && !session.nativeCli) ? on => {
+              void client.rpc(env.id, 'session.auto-resume', { id: session.id, on }).catch((e: any) => setError(errorMessage(e)));
+            } : undefined} />
         )}
         {onOpenSession && childrenWaiting.length > 0 && <div className="child-requests" role="group" aria-label="Helpers need your answer">
           {childrenWaiting.map(({ session: child, envId = env.id }) => <HelperRequestCard key={`${envId}/${child.id}`} client={client} child={child}

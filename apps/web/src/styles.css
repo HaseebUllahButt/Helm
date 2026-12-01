@@ -3113,6 +3113,8 @@ button.newchat-twisty:hover { background: var(--hover); color: var(--text); }
   background: var(--code-bg); border: 1px solid var(--line); border-radius: 9px; color: var(--text-dim); max-height: 24dvh; overflow: auto;
 }
 .recovery-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.recovery-actions.numbered { flex-wrap: wrap; }
+.recovery-folder { overflow-wrap: anywhere; }
 .recovery-actions button { width: auto; margin: 0; min-height: 38px; padding: 6px 16px; border-radius: 10px; font-size: var(--t-meta); font-weight: 600; }
 .recovery-actions button.primary { min-width: 110px; }
 /* A folder that looks like the missing one, then the picker: several buttons wrap on a phone. */

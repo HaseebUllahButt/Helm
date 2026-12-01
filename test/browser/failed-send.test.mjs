@@ -13,12 +13,18 @@ before(async () => {
       import { DrivenSession } from './apps/web/src/session/DrivenSession';
       window.sends=[]; window.answers=[]; window.deliveryIds=[]; window.savedActions=[];
       const listeners=new Set();
+      window.changeDelivery=(on)=>listeners.forEach(fn=>fn('laptop','session.delivery-setting',{on}));
       window.checkDelivery=(checking)=>{window.savedActions=checking?[{env:'laptop',params:{id:'failed-send-test'}}]:[];listeners.forEach(fn=>fn('laptop','delivery',{}));};
-      window.emitTurn=(turn)=>listeners.forEach(fn=>fn('laptop','session.event',{id:'failed-send-test',events:[{seq:1,at:Date.now(),type:'turn.start',turnId:'local-confirmed',queued:true,...turn}]}));
+      window.emitTurn=(turn,received=false)=>listeners.forEach(fn=>fn('laptop','session.event',{id:'failed-send-test',events:[
+        {seq:1,at:Date.now(),type:'turn.start',turnId:'local-confirmed',queued:true,...turn},
+        ...(received?[{seq:2,at:Date.now(),type:'turn.receipt',turnId:'local-confirmed',messageId:turn.messageId}]:[]),
+        ...(turn.failed?[{seq:received?3:2,at:Date.now(),type:'turn.done',turnId:'local-confirmed',status:'error',error:'The send failed.'}]:[]),
+      ]}));
       const client={pendingActions:()=>window.savedActions,resumeActions:async()=>[],input:(env,params,_timeout,messageId)=>{window.deliveryIds.push(messageId);return client.rpc(env,'session.input',params);},on:fn=>{listeners.add(fn);return()=>listeners.delete(fn)},subscribe:()=>()=>{},rpc:async(env,method,params)=>{
         if(method==='session.messages')return {messages:[],status:'idle'};
         if(method==='session.events')return {events:[],pending:[],last:0,session:{status:'idle'}};
         if(method==='model.list')return {models:[],default:null};
+        if(method==='session.delivery-setting')return {on:false};
         if(method==='session.list')return {sessions:[{id:'other',title:'Other',driver:'codex'}]};
         if(method==='session.input'){
           window.sends.push(params);
@@ -26,8 +32,10 @@ before(async () => {
         }
         return {ok:true,pending:[]};
       }};
+      client.retryDraftInput=(env,params,messageId)=>client.input(env,params,undefined,messageId);
+      client.retryHistoryInput=client.retryDraftInput;
       createRoot(document.getElementById('root')).render(<DrivenSession client={client} env={{id:'laptop',name:'Laptop',online:true}}
-        session={{id:'failed-send-test',engine:'codex',driver:'codex',status:'idle',cwd:'/project',title:'Codex'}}
+        session={{id:'failed-send-test',engine:'codex',driver:'codex',status:'idle',cwd:'/project',title:'Codex',launchNotice:'Using the backup account.'}}
         onBack={()=>{}} onClosed={()=>{}} onArchived={()=>{}} onSession={()=>{}} />);
     `, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'iife', jsx: 'automatic',
   });
@@ -35,6 +43,43 @@ before(async () => {
   browser = await chromium.launch({ headless: true, ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
 });
 after(async () => browser?.close());
+
+test('an open chat follows delivery setting changes without a reload', async t => {
+  const page = await browser.newPage(); t.after(() => page.close());
+  await page.route('http://helm.test/**', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
+  await page.goto('http://helm.test/'); await page.addScriptTag({ content: script });
+  await page.locator('textarea').waitFor();
+  const notice = page.getByText('Using the backup account.');
+  await page.evaluate(() => window.changeDelivery(true));
+  await notice.waitFor();
+  await page.evaluate(() => window.changeDelivery(false));
+  await notice.waitFor({ state: 'detached' });
+});
+
+for (const identified of [false, true]) test(`Send again keeps references with delivery OFF (saved number: ${identified})`, async t => {
+  const p = await browser.newPage(); t.after(() => p.close());
+  p.setDefaultTimeout(5000);
+  await p.route('http://helm.test/**', r => r.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
+  await p.goto('http://helm.test/'); await p.addScriptTag({ content: script });
+  await p.locator('textarea').waitFor();
+  await p.evaluate(identified => window.emitTurn({ text: 'Use the other chat', references: ['other'], failed: true, queued: false,
+    ...(identified ? { messageId: 'a'.repeat(32) } : {}) }), identified);
+  await p.getByRole('button', { name: 'Send again' }).click();
+  await p.waitForFunction(() => window.sends.length === 1);
+  assert.deepEqual(await p.evaluate(() => window.sends[0].references), ['other']);
+  await p.evaluate(() => window.answers[0].resolve({ ok: true }));
+});
+
+test('Send again still checks a numbered receipt after the setting is OFF', async t => {
+  const page = await browser.newPage(); t.after(() => page.close());
+  await page.route('http://helm.test/**', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
+  await page.goto('http://helm.test/'); await page.addScriptTag({ content: script });
+  await page.locator('textarea').waitFor();
+  await page.evaluate(() => window.emitTurn({ text: 'This message already ran', messageId: 'a'.repeat(32), failed: true, queued: false }, true));
+  await page.getByRole('button', { name: 'Send again' }).click();
+  await page.getByRole('button', { name: 'Check message' }).waitFor();
+  assert.equal(await page.evaluate(() => window.sends.length), 0);
+});
 
 test('a failed send after the owner typed on is kept on a card, retried as sent, and cleared', async t => {
   const p = await browser.newPage(); t.after(() => p.close());
@@ -107,7 +152,7 @@ test('an unconfirmed timeout keeps the draft and offers a safe retry with the sa
   assert.equal(await box.inputValue(), '');
 });
 
-test('explicit rejections allow a new attempt, while unknown results keep their identity until confirmed', async t => {
+test('draft retry keeps the message number even after a refusal before any write', async t => {
   const p = await browser.newPage(); t.after(() => p.close());
   p.setDefaultTimeout(5000);
   await p.route('http://helm.test/**', r => r.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
@@ -116,22 +161,25 @@ test('explicit rejections allow a new attempt, while unknown results keep their 
   const send = () => p.getByRole('button', { name: 'send', exact: true }).click();
   await box.fill('repeat these words'); await send();
   await p.waitForFunction(() => window.sends.length === 1);
-  await p.evaluate(() => window.answers[0].reject(Object.assign(new Error('provider rejected it'), { code: 'provider_busy' })));
+  const firstNumber = await p.evaluate(() => window.deliveryIds[0]);
+  await p.evaluate(() => window.answers[0].reject(Object.assign(new Error('provider rejected it before launch'), { code: 'provider_busy', safeToRetry: true, noWrite: true })));
   await p.waitForFunction(() => document.querySelector('textarea').value === 'repeat these words');
-  await send(); await p.waitForFunction(() => window.sends.length === 2);
-  assert.notEqual(...await p.evaluate(() => window.deliveryIds.slice(0, 2)), 'a rejected request can make a fresh attempt');
+  await p.reload(); await p.addScriptTag({ content: script });
+  assert.equal(await box.inputValue(), 'repeat these words');
+  await send(); await p.waitForFunction(() => window.sends.length === 1);
+  assert.equal(await p.evaluate(() => window.deliveryIds[0]), firstNumber, 'the restored draft has the same message number');
   await box.fill('a newer draft');
-  await p.evaluate(() => window.answers[1].reject(new Error('unknown result')));
+  await p.evaluate(() => window.answers[0].reject(new Error('unknown result')));
   const card = p.locator('.failed-send'); await card.waitFor();
   await card.getByRole('button', { name: 'Retry send' }).click();
-  await p.waitForFunction(() => window.sends.length === 3);
-  assert.equal(...await p.evaluate(() => window.deliveryIds.slice(1, 3)), 'an uncertain retry retains its ID');
-  await p.evaluate(() => window.answers[2].resolve({ ok: true }));
+  await p.waitForFunction(() => window.sends.length === 2);
+  assert.equal(...await p.evaluate(() => window.deliveryIds.slice(0, 2)), 'an uncertain retry retains its ID');
+  await p.evaluate(() => window.answers[1].resolve({ ok: true }));
   await card.waitFor({ state: 'detached' });
   await box.fill('repeat these words'); await send();
-  await p.waitForFunction(() => window.sends.length === 4);
-  assert.notEqual(...await p.evaluate(() => [window.deliveryIds[2], window.deliveryIds[3]]), 'a later intentional repeat is a new message');
-  await p.evaluate(() => window.answers[3].resolve({ ok: true }));
+  await p.waitForFunction(() => window.sends.length === 3);
+  assert.notEqual(...await p.evaluate(() => [window.deliveryIds[1], window.deliveryIds[2]]), 'a later intentional repeat is a new message');
+  await p.evaluate(() => window.answers[2].resolve({ ok: true }));
 });
 
 test('retry keeps original attachments and leaves a newer draft in place', async t => {
@@ -206,28 +254,24 @@ test('retry keeps a replacement file and its caption in the draft', async t => {
   assert.deepEqual(await p.evaluate(() => window.sends[1].attachments), await p.evaluate(() => window.sends[0].attachments));
 });
 
-for (const when of ['before', 'after']) test(`a matching delivery ${when} a lost reply confirms that send only`, async t => {
+test('even a matching history receipt cannot clear a failed send', async t => {
   const p = await browser.newPage(); t.after(() => p.close());
   await p.route('http://helm.test/**', r => r.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
   await p.goto('http://helm.test/'); await p.addScriptTag({ content: script });
-  const box = p.locator('textarea');
-  await box.fill('continue');
+  await p.locator('textarea').fill('continue');
   await p.getByRole('button', { name: 'send', exact: true }).click();
   await p.waitForFunction(() => window.sends.length === 1);
-  const confirm = async () => {
-    await p.evaluate(() => window.emitTurn({ text: 'continue', messageId: window.deliveryIds[0] }));
-    await p.locator('.queued-row').waitFor();
-  };
-  if (when === 'before') await confirm();
   await p.evaluate(() => window.answers[0].reject(Object.assign(new Error('reply lost'), { code: 'timeout' })));
-  if (when === 'after') { await p.locator('.failed-send').waitFor(); await confirm(); }
-  await p.locator('.failed-send').waitFor({ state: 'detached' });
-  await p.waitForFunction(() => document.querySelector('textarea').value === '');
-  await box.fill('continue');
-  await p.getByRole('button', { name: 'send', exact: true }).click();
+  const card = p.locator('.failed-send');
+  await card.waitFor();
+  await p.evaluate(() => window.emitTurn({ text: 'continue', messageId: window.deliveryIds[0] }, true));
+  await p.locator('.queued-row').waitFor();
+  assert.equal(await card.count(), 1);
+  await card.getByRole('button', { name: 'Retry send' }).click();
   await p.waitForFunction(() => window.sends.length === 2);
-  assert.notEqual(...await p.evaluate(() => window.deliveryIds), 'an intentional repeat gets a new identity');
+  assert.equal(new Set(await p.evaluate(() => window.deliveryIds)).size, 1);
   await p.evaluate(() => window.answers[1].resolve({ ok: true }));
+  await card.waitFor({ state: 'detached' });
 });
 
 for (const identified of [true, false]) test(`another device's matching words cannot confirm a failed send (identified: ${identified})`, async t => {
@@ -250,7 +294,7 @@ for (const identified of [true, false]) test(`another device's matching words ca
   await card.waitFor({ state: 'detached' });
 });
 
-test('a late attached-message confirmation keeps newer writing and removes the sent image draft', async t => {
+test('a matching history entry leaves the failed message and its image draft available', async t => {
   const p = await browser.newPage(); t.after(() => p.close());
   await p.route('http://helm.test/**', r => r.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
   await p.goto('http://helm.test/'); await p.addScriptTag({ content: script });
@@ -267,9 +311,9 @@ test('a late attached-message confirmation keeps newer writing and removes the s
   await p.waitForFunction(() => window.sends.length === 1);
   await p.evaluate(() => window.answers[0].reject(Object.assign(new Error('reply lost'), { code: 'timeout' })));
   await p.locator('.failed-send').waitFor(); await box.fill('keep this newer draft [Image #1]');
-  await p.evaluate(() => window.emitTurn({ text: window.sends[0].data, messageId: window.deliveryIds[0], attachments: window.sends[0].attachments }));
-  await p.locator('.queued-row').waitFor(); await p.locator('.failed-send').waitFor({ state: 'detached' });
-  await p.locator('.slab .attach-preview').waitFor({ state: 'detached' });
+  await p.evaluate(() => window.emitTurn({ text: window.sends[0].data, messageId: window.deliveryIds[0], attachments: window.sends[0].attachments }, true));
+  await p.locator('.queued-row').waitFor();
+  assert.equal(await p.locator('.failed-send').count(), 1);
   assert.equal(await box.inputValue(), 'keep this newer draft [Image #1]');
 });
 
