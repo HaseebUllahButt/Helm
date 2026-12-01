@@ -218,7 +218,10 @@ test('a check waits for a late change, and ignored input fails once', { timeout:
   const saved = await manager.run('one', tab.id, { actions: [{ click: 'the Save button' }, { check: 'Saved' }, { check: { target: 'Name', value: 'Ada' } }, { check: { target: 'Agree', checked: true } }, { check: { url: '#done' } }, { check: 'Save button', expect: true }] });
   assert.equal(saved.failedAt, undefined, saved.error); assert.ok(saved.results.slice(1).every(step => step.pass));
   const ignored = await manager.run('one', tab.id, { actions: [{ click: 'the Ignore button' }, { check: 'Sent' }] });
-  assert.equal(ignored.failedAt, 1); assert.equal(ignored.check.pass, false); assert.match(ignored.error, /"Sent" did not come in 2000 ms/);
+  assert.equal(ignored.failedAt, 1); assert.equal(ignored.check.pass, false);
+  // The last browser read can use up the deadline. Either message must
+  // identify the failed check, and neither permits a second click.
+  assert.match(ignored.error, /"Sent" (?:did not come|could not be checked: part of the page did not answer) in 2000 ms/);
   assert.equal((await manager.run('one', tab.id, { evaluate: 'window.presses' })).value, 1, 'the click was delivered once');
 });
 

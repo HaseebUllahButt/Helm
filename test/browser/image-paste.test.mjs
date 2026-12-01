@@ -7,14 +7,14 @@ let browser, script;
 before(async () => {
   const result = await build({
     stdin: { contents: `
-      import React from 'react'; import { createRoot } from 'react-dom/client';
+      import React from 'react'; import { createRoot } from 'react-dom/client'; import { flushSync } from 'react-dom';
       import { SessionView } from './apps/web/src/App';
       import { DrivenSession } from './apps/web/src/session/DrivenSession';
       import { QueueEdit } from './apps/web/src/session/QueueEdit';
       import { clipboardImages } from './apps/web/src/session/image';
       window.clipboardImages = clipboardImages;
-      window.calls=[]; window.fail=false;
-      const client={pendingActions:()=>[],resumeActions:async()=>[],input:(env,params)=>client.rpc(env,'session.input',params),on:()=>()=>{},subscribe:()=>()=>{},rpc:async(env,method,params)=>{
+      window.calls=[]; window.messageNumbers=[]; window.fail=false;
+      const client={pendingActions:()=>[],resumeActions:async()=>[],input:(env,params,_timeout,id)=>{window.messageNumbers.push(id);return client.rpc(env,'session.input',params);},on:()=>()=>{},subscribe:()=>()=>{},rpc:async(env,method,params)=>{
         if(method==='session.messages')return {messages:[],status:'idle'};
         if(method==='session.pending')return {pending:[]};
         if(method==='session.events')return {events:[],pending:[],last:0,session:{status:'idle'}};
@@ -26,13 +26,15 @@ before(async () => {
         }
         return {ok:true,pending:[]};
       }};
+      client.retryDraftInput=(env,params,id)=>client.input(env,params,undefined,id);
       const root=createRoot(document.getElementById('root'));
-      window.showDriven=(env='laptop',id='driven-image-test')=>root.render(<DrivenSession key={env+':'+id} client={client} env={{id:env,name:'Laptop',online:true}}
+      const mount=element=>flushSync(()=>root.render(element));
+      window.showDriven=(env='laptop',id='driven-image-test')=>mount(<DrivenSession key={env+':'+id} client={client} env={{id:env,name:'Laptop',online:true}}
         session={{id,engine:'codex',driver:'codex',status:'idle',cwd:'/project',title:'Codex'}}
         onBack={()=>{}} onClosed={()=>{}} onArchived={()=>{}} onSession={()=>{}} />);
-      window.showQueue=()=>root.render(<QueueEdit turn={{id:'queued',text:'Queued'}} onCancel={()=>{}}
+      window.showQueue=()=>mount(<QueueEdit turn={{id:'queued',text:'Queued'}} onCancel={()=>{}}
         onSave={(text,attachments)=>window.saved={text,attachments}} />);
-      window.showNative=(env='laptop',id='native-image-test')=>root.render(<SessionView key={env+':'+id} client={client} env={{id:env,name:'Laptop',online:true}}
+      window.showNative=(env='laptop',id='native-image-test')=>mount(<SessionView key={env+':'+id} client={client} env={{id:env,name:'Laptop',online:true}}
         session={{id,engine:'claude',nativeChat:true,nativeCli:true,pty:true,status:'idle',cwd:'/project',title:'Native Claude'}}
         onBack={()=>{}} onClosed={()=>{}} onArchived={()=>{}} onSession={()=>{}} />);
       window.showNative();
@@ -85,10 +87,12 @@ for(const mode of ['Native','Driven']){
     await p.evaluate(()=>window.fail=true);
     await p.getByRole('button',{name:'send',exact:true}).click();
     await (mode==='Driven' ? p.locator('.failed-send') : p.getByRole('alert')).waitFor();
+    const failedId = await p.evaluate(() => window.messageNumbers[0]);
     await reload(p,mode);
     await p.waitForFunction(()=>document.querySelectorAll('.attach-preview').length===8);
     await p.getByRole('button',{name:'send',exact:true}).click();
     await p.waitForFunction(()=>window.calls.length===1&&!document.querySelector('.attach-preview'));
+    if (mode === 'Driven') assert.equal(await p.evaluate(() => window.messageNumbers[0]), failedId);
     await reload(p,mode);
     assert.equal(await p.locator('.attach-preview').count(),0);
     assert.equal(await p.locator('textarea').inputValue(),'');

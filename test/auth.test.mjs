@@ -75,6 +75,31 @@ test('a known answer comes back at once, even when due for a re-check', async ()
   assert.ok(Date.now() - started < 500);
 });
 
+test('a launch retry rechecks a signed-out Claude account after sign-in', async () => {
+  const { authStatuses } = await import('../packages/connect/src/auth.js');
+  const proof = join(dir, 'login-complete');
+  const cmd = cli('claude-login', 'if [ -f "$FAKE_LOGIN_FILE" ]; then echo \'{"loggedIn":true}\'; else echo \'{"loggedIn":false}\'; fi');
+  const p = profile('claude-login', 'claude', cmd, { env: { FAKE_LOGIN_FILE: proof } });
+  assert.equal((await authStatuses([p])).get(p.id), 'unauthenticated');
+  writeFileSync(proof, '');
+  assert.equal((await authStatuses([p], { retrySignedOut: true })).get(p.id), 'authenticated');
+});
+
+test('while a fresh Claude sign-in check runs the cached sign-out cannot decide a launch', async () => {
+  const { authStatuses } = await import('../packages/connect/src/auth.js');
+  const gate = join(dir, 'slow-login-ready');
+  const cmd = cli('claude-slow-login', 'if [ -e "$FAKE_LOGIN_GATE" ]; then read _ < "$FAKE_LOGIN_GATE"; echo \'{"loggedIn":true}\'; else echo \'{"loggedIn":false}\'; fi');
+  const p = profile('claude-slow-login', 'claude', cmd, { env: { FAKE_LOGIN_GATE: gate } });
+  assert.equal((await authStatuses([p])).get(p.id), 'unauthenticated');
+  // A named pipe keeps the fresh response pending until the test releases it.
+  const { execFileSync } = await import('node:child_process');
+  execFileSync('mkfifo', [gate]);
+  try {
+    assert.equal((await authStatuses([p], { retrySignedOut: true, waitMs: 1 })).get(p.id), 'checking');
+  } finally { writeFileSync(gate, '\n'); }
+  assert.equal((await authStatuses([p], { retrySignedOut: true })).get(p.id), 'authenticated');
+});
+
 test("the agy check hands its model list to the picker, so it isn't fetched twice", async () => {
   _resetAuthCache();
   const count = join(dir, 'agy-count');
@@ -101,4 +126,20 @@ test('Codex sign-in and sign-out replace the cached answer immediately', async (
   assert.equal((await usableProfiles([p]))[0]?.auth, 'authenticated');
   rmSync(file);
   assert.deepEqual(await usableProfiles([p]), []);
+});
+
+test('a slow fresh sign-out result can decide the next launch', async () => {
+  const { authStatuses } = await import('../packages/connect/src/auth.js');
+  const { execFileSync } = await import('node:child_process');
+  const gate = join(dir, 'signed-out-probe');
+  const cmd = cli('claude-confirm-signed-out', 'if [ -e "$GATE" ]; then read _ < "$GATE"; fi; echo \'{"loggedIn":false}\'');
+  const p = profile('claude-confirm-signed-out', 'claude', cmd, { env: { GATE: gate } });
+  assert.equal((await authStatuses([p])).get(p.id), 'unauthenticated');
+  execFileSync('mkfifo', [gate]);
+  assert.equal((await authStatuses([p], { retrySignedOut: true, waitMs: 1 })).get(p.id), 'checking');
+  writeFileSync(gate, '\n');
+  await authStatuses([p], { refresh: true });
+  const second = (await authStatuses([p], { retrySignedOut: true, waitMs: 1 })).get(p.id);
+  if (second === 'checking') writeFileSync(gate, '\n');
+  assert.equal(second, 'unauthenticated');
 });

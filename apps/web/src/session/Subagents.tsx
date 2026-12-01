@@ -1,4 +1,5 @@
 import { errorMessage } from '../errors';
+import { numberedDeliveryEnabled } from '@helm/protocol/reliable-input';
 import { Fragment, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 import { Client, type CliAgent, type Environment, type ModelList, type Session, type DelegationResult, type NativeAgent, type NativeAgentDetail, type SubagentDefaults } from '../client';
 import { loadModels, saveModels } from '../modelCache';
@@ -384,11 +385,17 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
   // whole output and acts. The owner presses it; Helm never sends it alone.
   const askLead = (child: Session, reason: string) => act('ask', async () => {
     const where = envOf(child.id) !== env.id ? ` on ${nameOf(envOf(child.id))}` : '';
-    await client.rpc(env.id, 'session.input', { id: parent.id, data: [
+    const params = { id: parent.id, data: [
       `Your helper "${child.title}" (${child.id}${where}) failed: ${reason}`,
       `Read its output with \`helm delegate-result ${child.id}\`. Find the cause. Then fix it and run the task again, or tell me what you need.`,
-    ].join('\n') }, 30_000);
-    setNotice('Sent to this chat. Its reply shows in the chat.');
+    ].join('\n') };
+    if (!await numberedDeliveryEnabled((method, request, timeout) => client.rpc(env.id, method, request, timeout))) {
+      await client.rpc(env.id, 'session.input', params, 30_000);
+      setNotice('Sent to this chat. Its reply shows in the chat.');
+      return;
+    }
+    const result = await client.input(env.id, params, 30_000);
+    setNotice(result.delivery?.accepted ? 'The agent accepted the message.' : 'Check delivery in the chat.');
   });
   const hide = (child: Session) => act('hide', async () => {
     await client.rpc(envOf(child.id), 'session.archive', { id: child.id, archived: true });

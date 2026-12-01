@@ -2,6 +2,8 @@ import { createInterface } from 'node:readline';
 import { randomUUID } from 'node:crypto';
 import { resolve } from 'node:path';
 import { M, E } from '@helm/protocol';
+import { inputDeliveryNote, newMessageId } from '@helm/protocol/reliable-input';
+import { CliInput } from './cli-input.js';
 import { parseAgentArgs, chooseAgent } from './delegation.js';
 
 const HELP = '\n/allow [request] · /always [request] · /deny [request]\n/answer [request] <question number> <choice number or text>\n/stop: Stop the current step. · /detach: Leave the agent running. · /end: Delete the Helm chat.\nOther text and commands that start with / go to the agent.\n';
@@ -24,9 +26,12 @@ export class ManagedChat {
   #ready = false;
   #syncing = null;
   #closed = false;
-  constructor(connection, id, { write = (text) => process.stdout.write(text), detach = () => {} } = {}) {
+  constructor(connection, id, { write = (text) => process.stdout.write(text), detach = () => {}, numbered } = {}) {
     Object.assign(this, { connection, id, write, detach });
+    this.input = new CliInput(connection.rpc.bind(connection), id,
+      { numbered, note: number => `Use /check ${number} or /send-new <message>.` });
     this.onEvent = (kind, payload) => {
+      if (kind === M.MESSAGE_DELIVERY_SETTING && typeof payload?.on === 'boolean') this.input.numbered = payload.on;
       if (kind !== E.SESSION_EVENT || payload?.id !== id) return;
       if (!this.#ready || this.#syncing) this.#buffer.push(...payload.events);
       else {
@@ -83,9 +88,9 @@ export class ManagedChat {
           if (event.inputId && event.text?.trimStart().startsWith('/')) {
             this.#commandEchoes.set(event.turnId, { inputId: event.inputId });
           }
-          if (attempt && !attempt.turnId && attempt.text === event.text?.trim()) {
-            attempt.turnId = event.turnId;
-          }
+          if (attempt?.messageId && event.messageId === attempt.messageId) attempt.ticket = event.turnId;
+          if (attempt?.ticket && event.inputId === attempt.ticket) attempt.turnId = event.turnId;
+          if (attempt?.text && !attempt.turnId && attempt.text === event.text?.trim()) attempt.turnId = event.turnId;
           this.write(`\nYou: ${safe(event.text)}\n`);
           break;
         case 'item.start':
@@ -110,14 +115,14 @@ export class ManagedChat {
             || earlier.kind === 'command' && earlier.turnId && earlier.turnId === event.turnId);
           if (printed) this.#lastError = null;
           if (event.status === 'error' && event.error) {
-            if (attempt?.turnId && (attempt.turnId === event.turnId || attempt.turnId === echo?.inputId)) {
+            if (attempt && [attempt.ticket, attempt.turnId].some(id => id && (id === event.turnId || id === echo?.inputId))) {
               attempt.error = event.error;
             }
             // A rejected command can close both its CLI turn and the original input.
             if (echo?.inputId) this.#commandEchoes.set(echo.inputId, { error: event.error });
             if (echo?.error === event.error) break;
           }
-          if (!this.#providerFailures.delete(event.turnId) || event.status !== 'ok') {
+          if (!this.#providerFailures.delete(event.turnId)) {
             this.write(`\n[${safe(event.status)}]${event.error && !printed ? ` ${safe(event.error)}` : ''}\n`);
           }
           break;
@@ -179,7 +184,6 @@ export class ManagedChat {
       this.#closed = true; this.detach(); return;
     }
     if (command === 'stop') { await this.connection.rpc(M.SESSION_INTERRUPT, { id: this.id }); return; }
-    if (command === 'chat-help') { this.write(HELP); return; }
     if (['allow', 'always', 'deny'].includes(command)) {
       const request = this.#request(rest);
       if (!(request.options ?? []).some((option) => option.id === command)) throw new Error('that decision is not offered by this request');
@@ -208,16 +212,29 @@ export class ManagedChat {
       return;
     }
     if (!text.trim()) return;
-    const params = { id: this.id, data: text };
-    if (!command || !reportCommandFailure) {
-      await this.connection.rpc(M.SESSION_INPUT, params);
+    const numbered = this.input.numbered;
+    if (command === 'chat-help') {
+      this.write(HELP + (this.input.hasDeliveryCommands ? '/check [message number] · /send-new <message>\n' : ''));
       return;
     }
-    const attempt = this.#commandAttempt = { text: text.trim() };
+    if (command === 'check' && this.input.canCheck(rest)) { this.write(`\n${await this.input.check(rest || undefined)}\n`); return; }
+    const startNew = command === 'send-new' && this.input.hasDeliveryCommands;
+    const body = startNew ? rest : text;
+    if (!body.trim()) return;
+    const attempt = reportCommandFailure && body.trimStart().startsWith('/')
+      ? numbered ? { messageId: newMessageId() } : { text: body.trim() } : null;
+    if (attempt) this.#commandAttempt = attempt;
     try {
-      await this.connection.rpc(M.SESSION_INPUT, params);
+      if (!numbered) {
+        this.input.preparePlainSend(startNew);
+        await this.connection.rpc(M.SESSION_INPUT, { id: this.id, data: body });
+        return;
+      }
+      const result = await this.input.send(body, { startNew, messageId: attempt?.messageId, numbered });
+      if (result.queued && result.delivery) this.write(`\n${inputDeliveryNote(result)} ${this.input.note(result.delivery.messageId)}\n`);
     } catch (error) {
-      // The command's failure can already be in the chat log while its live events are on the way.
+      if (!attempt) throw error;
+      // Read the outcome of this exact command if the live event is late.
       if (attempt.error !== error.message) await this.sync().catch(() => {});
       if (attempt.error !== error.message) throw error;
       return COMMAND_FAILURE_SHOWN;
@@ -233,9 +250,9 @@ export async function openChat(args, { rpc, cwd = process.cwd() } = {}) {
   const { options, words } = parseAgentArgs(args, { values: ['attach', 'resume', 'cwd', 'model', 'mode', 'effort', 'title'], switches: ['quick'] });
   if (options.quick && (options.cwd || options.resume)) throw new Error('--quick is a chat with no folder; it cannot take --cwd or --resume');
   if (options.attach && (words.length || options.resume || Object.keys(options).length > 1)) throw new Error('use helm chat --attach <Helm session ID>');
-  let session;
+  let session, numberedDelivery;
   if (options.attach) {
-    ({ session } = await rpc(M.SESSION_CONNECT, { id: options.attach }));
+    ({ session, numberedDelivery } = await rpc(M.SESSION_CONNECT, { id: options.attach }));
   } else {
     const [account, ...prompt] = words;
     if (!account) throw new Error('use helm chat <account> [--quick | --resume <native ID>] [-- <first message>] or helm chat --attach <Helm session ID>');
@@ -250,10 +267,10 @@ export async function openChat(args, { rpc, cwd = process.cwd() } = {}) {
         model: options.model, mode: options.mode, effort: options.effort, title: options.title,
       }, 70_000));
     }
-    ({ session } = await rpc(M.SESSION_CONNECT, { id: session.id }, 70_000));
-    return { session, prompt: prompt.join(' ') };
+    ({ session, numberedDelivery } = await rpc(M.SESSION_CONNECT, { id: session.id }, 70_000));
+    return { session, prompt: prompt.join(' '), numberedDelivery };
   }
-  return { session, prompt: '' };
+  return { session, prompt: '', numberedDelivery };
 }
 
 export async function runChat(args, { connection, input = process.stdin, output = process.stdout } = {}) {
@@ -267,7 +284,9 @@ export async function runChat(args, { connection, input = process.stdin, output 
     const opened = await openChat(args, { rpc: connection.rpc.bind(connection) });
     session = opened.session;
     output.write(`\nHelm ${session.id} · ${safe(session.engine)} · ${session.quick ? 'sketch' : safe(session.cwd)}\nThe Helm app shows the same chat and approval requests.\nReconnect: helm chat --attach ${session.id}\n${HELP}`);
-    chat = new ManagedChat(connection, session.id, { write: (text) => output.write(text), detach: () => finish() });
+    chat = new ManagedChat(connection, session.id, {
+      write: (text) => output.write(text), detach: () => finish(), numbered: opened.numberedDelivery === true,
+    });
     await connection.rpc(M.SESSION_WATCH, { id: session.id, watchId });
     await chat.sync();
     const line = text => chat.line(text, { reportCommandFailure: true });

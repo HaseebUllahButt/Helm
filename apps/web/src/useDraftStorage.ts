@@ -19,13 +19,13 @@ export function useDraftStorage(env: string, id: string) {
     window.addEventListener('helm:draft-error', onError);
     return () => window.removeEventListener('helm:draft-error', onError);
   }, [env, id]);
-  const save = useCallback((text: string) => {
+  const save = useCallback((text: string, messageId?: string) => {
     // Do not overwrite words that could not be read on entry.
     if (unseen.current) {
       reportDraftFailure(env, id, 'Cannot read the saved draft. Check browser storage and reload.', text, true);
       return false;
     }
-    try { saveDraft(env, id, text); unsaved.current = false; setError(''); return true; }
+    try { saveDraft(env, id, text, messageId); unsaved.current = false; setError(''); return true; }
     catch (failure) { reportDraftFailure(env, id, (failure as Error).message, text); return false; }
   }, [env, id]);
   return { initial: initial.text, error, save, isSaved: () => !unsaved.current };

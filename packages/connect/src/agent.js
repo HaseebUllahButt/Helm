@@ -96,7 +96,7 @@ import { webBuild } from './web-build.js';
 import { AgentMessages } from './agent-messages.js';
 import { ActionDelivery } from './action-delivery.js';
 import { NativeMessageDelivery } from './session-subagents.js';
-import { InputDelivery } from './input-delivery.js';
+import { MachineInputDelivery } from './machine-input-delivery.js';
 import { ChatEventStream } from './event-stream.js';
 import { SessionUpdates } from './session-updates.js';
 
@@ -588,9 +588,11 @@ export class Daemon {
       rpc: (env, method, params, timeout = 25_000) => hubRpc(loadNetwork() ?? this.net, env, method, params, { timeout }) });
     this.sessions.helmAsks = joinHelmAsks(this.sudo, this.phone, this.sharedKeys);
     this.sessions.sharedKeys = this.sharedKeys;
-    this.inputDelivery = new InputDelivery(this.sessions, { log: m => console.error(`[helm] ${m}`) });
-    this.agentMessages = new AgentMessages({ sessions: this.sessions, delivery: this.inputDelivery, self: this.id,
-      rpc: (env, method, params) => hubRpc(loadNetwork() ?? this.net, env, method, params, { timeout: 30_000 }),
+    this.inputDelivery = new MachineInputDelivery(this.sessions, { log: m => console.error(`[helm] ${m}`) });
+    this.nativeMessageDelivery = new NativeMessageDelivery(this.sessions);
+    this.agentMessages = new AgentMessages({ sessions: this.sessions, delivery: this.inputDelivery.numbered, self: this.id,
+      machineDelivery: this.inputDelivery,
+      rpc: (env, method, params, timeout = 30_000) => hubRpc(loadNetwork() ?? this.net, env, method, params, { timeout }),
       emit: payload => this.#emit('agent.message', payload) });
     this.sessions.sentAgentMessage = (from, to, since) => this.agentMessages.sentSince(from, to, since);
     // Helpers on other machines report to their chat's machine through these.
@@ -632,7 +634,10 @@ export class Daemon {
       self: () => this.id, name: () => this.name, network: () => loadNetwork() ?? this.net,
       words: async (p) => ownerWords(await this.sessions.list(), { dir: EVENTS_DIR, since: Number(p.since) || 0, read: p.read }),
       rpc: (env, method, params) => hubRpc(loadNetwork() ?? this.net, env, method, params, { timeout: 30_000 }),
-      agents: async () => { const profiles = await getProfiles(); return agentCatalog(profiles, await authStatuses(profiles)); },
+      agents: async (refresh = false) => {
+        const profiles = await getProfiles();
+        return agentCatalog(profiles, await authStatuses(profiles), { refresh });
+      },
       ask: (p) => askHidden(this.sessions, p),
       changed: (record) => this.broadcastFrame(T.OWNER, { record }),
       log: (line) => console.log(`[helm] ${line}`),
@@ -701,7 +706,7 @@ export class Daemon {
       // Logged here: it can fail after new chats were let through.
       .catch((error) => { console.error(`[helm] session recovery: ${error.message}`); throw Object.assign(error, { logged: true }); });
     this.sessionRecovery = Promise.race([resumed, recordsRestored])
-      .then(() => { if (!this.#stopped) { this.inputDelivery.resume(); this.sharedKeys.restore().catch(() => {}); this.schedules?.start(); this.sessions.startLimitRecovery(); this.chatMoves.start(); } })
+      .then(() => { if (!this.#stopped) { this.inputDelivery.resume(); this.nativeMessageDelivery.resume(); this.sharedKeys.restore().catch(() => {}); this.schedules?.start(); this.sessions.startLimitRecovery(); this.chatMoves.start(); } })
       .catch((error) => { if (!error?.logged) console.error(`[helm] session recovery: ${error?.message}`); });
     // Caches worth having warm, none worth being late for: they start once
     // the links are up. Re-reading the shell's aliases blocks for a moment,
@@ -735,6 +740,10 @@ export class Daemon {
     this.sessions.on('data', (delta) => this.#emit(E.SESSION_DATA, delta));
     this.sessions.on('exit', (e) => this.#emit(E.SESSION_EXIT, e));
     this.sessions.on('transcript', (ref) => this.#emit(E.SESSION_TRANSCRIPT, ref));
+    this.sessions.on('input-delivery', (payload) => {
+      this.#emit(E.SESSION_DELIVERY, payload);
+      void this.agentMessages.reportReceipt(payload.id, payload.delivery).catch(() => {});
+    });
     this.sessions.on('status', ({ session, from, to }) => {
       this.#updates.push({ session: wire(session), transition: { from, to } });
       // The bell rings when the thread settles back to idle, not when it
@@ -932,6 +941,7 @@ export class Daemon {
     this.#eventStream.stop();
     this.#updates.stop();
     this.inputDelivery?.stop();
+    this.nativeMessageDelivery?.stop();
     await this.executions.stop();
     await this.browsers?.stop();
     this.sudo?.stop();
@@ -2119,6 +2129,15 @@ export class Daemon {
       case M.CLI_VERSIONS: return this.cliUpdates.versions({ refresh: p.refresh === true });
       case M.CLI_UPDATE: return this.cliUpdates.begin({ engine: typeof p.engine === 'string' ? p.engine : undefined });
       case M.CLI_AUTO_UPDATE: return { auto: saveCliAutoUpdate(p.on === true) };
+      case M.MESSAGE_DELIVERY_SETTING:
+        if (!this.#selfOrOwner(caller)) throw new Error('Only the owner can change message delivery.');
+        if (typeof p.on === 'boolean') {
+          const changed = this.inputDelivery.enabled !== p.on;
+          this.inputDelivery.setEnabled(p.on);
+          if (changed) this.#emit(M.MESSAGE_DELIVERY_SETTING, { on: this.inputDelivery.enabled });
+        }
+        else if (p.relay) return { on: await this.agentMessages.deliveryEnabled(p.relay) };
+        return { on: this.inputDelivery.enabled };
 
       case M.ENV_BUNDLE: return makeBundle({ have: Array.isArray(p.have) ? p.have : [] });
       // Another machine runs a newer version: check now. The round itself
@@ -2360,7 +2379,7 @@ export class Daemon {
           const windows = limits.find((a) => a.aliases.includes(row.id))?.windows;
           if (windows?.length) row.limits = windows.map(({ label, used, resetsAt }) => ({ label, used, resetsAt }));
         }
-        return { agents: this.cliAgents };
+        return { agents: this.cliAgents, ...(this.inputDelivery?.enabled ? { numberedDelivery: true } : {}) };
       }
 
       case M.PROFILE_DEFAULTS: {
@@ -2422,7 +2441,7 @@ export class Daemon {
           spec.env?.[engine?.homeEnv] ?? engine?.defaultHome,
           spec.env,
           profile.wraps ? { cmd: spec.cmd, args: spec.args } : null,
-          { settled: p.settled === true },
+          { settled: p.settled === true, launchCheck: this.inputDelivery?.enabled === true },
         );
         // A live agent reports the pickers it actually has - real display
         // names, the levels this session offers - which beats what the CLI
@@ -2494,7 +2513,8 @@ export class Daemon {
         // `helm thread <id>` and the like look for one chat on every machine.
         // The whole list with every helper was megabytes on a slow link.
         if (typeof p.find === 'string' && p.find) sessions = sessions.filter((s) => sessionMatches(s, p.find));
-        if (p.projects !== true) return this.#listReply(sessions, p.have);
+        if (p.projects !== true) return { ...this.#listReply(sessions, p.have),
+          ...(p.find && this.inputDelivery?.enabled ? { numberedDelivery: true } : {}) };
         // `helm pickup` from another machine: which project each chat's
         // folder holds, worked out here where the folder is.
         const dirs = sessions.flatMap((s) => [s.cwd, s.delegation?.worktree?.repo]);
@@ -2508,7 +2528,11 @@ export class Daemon {
       case 'session.agent-receive':
         await this.sessionRecovery;
         if (!(loadNetwork() ?? this.net).machines?.[caller]) throw new Error('Agent messages must come from a paired machine.');
-        return this.agentMessages.receive(p.message, caller);
+        return this.agentMessages.receive(p.message, caller, p.legacyDelivery === true);
+      case 'session.agent-receipts':
+        return this.agentMessages.receipts(p.batch, this.#pairedCaller(caller));
+      case 'session.agent-receipt':
+        return this.agentMessages.receiveReceipt(p, this.#pairedCaller(caller));
       // Only the keeper starts a hidden helper; one asked for from outside is
       // always a card in its chat, where the owner can see it. A helper with
       // no chat had no card and no one to read its result.
@@ -2563,7 +2587,7 @@ export class Daemon {
       case 'keys.start':
       case M.SESSION_START: {
         if (p.brain) throw new Error('Use brain.open to start the single Helm brain on the VM.');
-        const { originHandoffId: _originHandoffId, delegation: _delegation, reservedSessionId: _reservedSessionId, keyPermit, keySource: _keySource, attach, ...start } = p;
+        const { originHandoffId: _originHandoffId, delegation: _delegation, reservedSessionId: _reservedSessionId, launchNotice: _launchNotice, keyPermit, keySource: _keySource, attach, ...start } = p;
         if (method === 'keys.start') {
           start.keySource = this.#pairedCaller(caller);
           if (!validToken(keyPermit)) throw new Error('This chat needs a shared key grant.');
@@ -2579,8 +2603,12 @@ export class Daemon {
         const first = attach && session.pty
           ? await this.sessions.attach(session.id, { cols: attach.cols, rows: attach.rows, watcher: attach.watcher }).catch(() => null)
           : null;
-        return first ? { session, attach: { text: first.text, position: first.position, pty: true } } : { session };
+        return { session, ...(first ? { attach: { text: first.text, position: first.position, pty: true } } : {}),
+          ...(this.inputDelivery?.enabled ? { numberedDelivery: true } : {}) };
       }
+      case M.SESSION_START_REPLACE:
+        this.startReceipts ??= new StartReceipts(this.sessions);
+        return this.startReceipts.replace(p.startId, p.replacementId, caller);
       case M.SESSION_LINK:    return this.sessions.linkChild(p.id, p.child);
       // Attaching starts a push stream of the screen (E.SESSION_DATA); the
       // reply carries the current screen so the viewer has something at once.
@@ -2588,18 +2616,19 @@ export class Daemon {
         lines: p.lines ?? 400, ansi: p.ansi ?? true, cols: p.cols, rows: p.rows,
         renew: p.renew === true, watcher: p.watcher,
       });
-      case M.SESSION_CONNECT: return { session: await this.sessions.connect(p.id) };
+      case M.SESSION_CONNECT: return { session: await this.sessions.connect(p.id),
+        ...(this.inputDelivery?.enabled ? { numberedDelivery: true } : {}) };
       case M.SESSION_DETACH:  return this.sessions.detach(p.id, p.watcher);
       case M.SESSION_RESIZE:  return this.sessions.resize(p.id, p.cols, p.rows);
       case 'session.action-status':
         await this.sessionRecovery;
         if (p.kind === 'input') {
-          this.inputDelivery ??= new InputDelivery(this.sessions);
-          return this.inputDelivery.status(p.actionId, caller);
+          this.inputDelivery ??= new MachineInputDelivery(this.sessions);
+          return p.check === true ? this.inputDelivery.check(p.actionId, caller, p.id) : this.inputDelivery.status(p.actionId, caller, p.id);
         }
         if (p.kind === 'native') {
           this.nativeMessageDelivery ??= new NativeMessageDelivery(this.sessions);
-          return this.nativeMessageDelivery.status(p.actionId, caller);
+          return this.nativeMessageDelivery.status(p.actionId, caller, { check: p.check === true });
         }
         this.actionDelivery ??= new ActionDelivery(this.sessions);
         return this.actionDelivery.status(p.actionId, caller);
@@ -2613,7 +2642,7 @@ export class Daemon {
         return this.nativeMessageDelivery.deliver(p, caller);
       case M.SESSION_DELIVER:
         await this.sessionRecovery;
-        this.inputDelivery ??= new InputDelivery(this.sessions);
+        this.inputDelivery ??= new MachineInputDelivery(this.sessions);
         return this.inputDelivery.deliver(p, caller);
       case M.SESSION_INPUT:   return this.sessions.input(p.id, p.data, { raw: p.raw, attachments: p.attachments, delivery: p.delivery, references: p.references });
       case M.SESSION_KEYS:    await this.sessions.keys(p.id, p.keys); return { ok: true };
@@ -2657,7 +2686,10 @@ export class Daemon {
       case M.SESSION_SEND_NOW: return this.sessions.sendNow(p.id, p.turnId);
       case M.SESSION_QUEUE_EDIT: return this.sessions.editQueued(p.id, p.turnId, p.text, p.attachments);
       case M.SESSION_QUEUE_REORDER: return this.sessions.reorderQueue(p.id, p.turnIds);
-      case M.SESSION_RECOVER: return this.sessions.recover(p.id);
+      case M.SESSION_RECOVER: return this.sessions.recover(p.id, { recoveryAt: p.recoveryAt, reconnect: p.reconnect === true });
+      case M.SESSION_SIGN_IN:
+        if (!this.inputDelivery?.enabled) throw new Error(`unknown method: ${method}`);
+        return { session: await this.sessions.signIn(p.profileId) };
       case M.SESSION_AUTO_RESUME: return this.sessions.setAutoResumeLimited(p.id, p.on);
       case M.SCHEDULE_LIST:
       case M.SCHEDULE_SAVE:

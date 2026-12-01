@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
+import { inputDeliveryNote } from '../packages/protocol/reliable-input.js';
 
 // A chat lives in its folder and must not die of it: a symlink removed, a
 // folder renamed, a folder deleted, or a folder changed on purpose.
@@ -26,7 +27,9 @@ writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({
 
 const { Sessions } = await import('../packages/connect/src/sessions.js');
 const { EventLog } = await import('../packages/connect/src/events.js');
-const { claudeKey, waitingFolder, recordedFolder, findMovedFolder } = await import('../packages/connect/src/chat-folder.js');
+const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
+const { MachineInputDelivery } = await import('../packages/connect/src/machine-input-delivery.js');
+const { claudeKey, recordedFolder, findMovedFolder } = await import('../packages/connect/src/chat-folder.js');
 
 class StubRuntime extends EventEmitter {
   async read() { return { text: '' }; }
@@ -37,7 +40,12 @@ class StubRuntime extends EventEmitter {
 class FakeDriver extends EventEmitter {
   constructor(opts) { super(); Object.assign(this, opts); this.engineSessionId ??= randomUUID(); this.pending = new Map(); this.status = 'idle'; }
   async start() { this.started = true; }
-  async send(text) { this.sent = (this.sent ?? []).concat(text); }
+  get recordsInputAtWrite() { return true; }
+  async send(text, { beforeWrite } = {}) {
+    if (this.refusal) throw this.refusal;
+    beforeWrite?.();
+    this.sent = (this.sent ?? []).concat(text);
+  }
   async kill() { this.killed = true; }
 }
 
@@ -54,10 +62,10 @@ let n = 0;
 function helm() {
   const events = new EventLog(join(process.env.HELM_DIR, `events-${n++}`));
   const drivers = [];
-  const make = () => {
+  const make = (hasProc = () => false) => {
     const s = new Sessions(new StubRuntime(), {
       events,
-      procHost: Object.assign(new EventEmitter(), { hasProc: () => false }),
+      procHost: Object.assign(new EventEmitter(), { hasProc }),
       makeDriver: (engine, opts) => { const d = new FakeDriver({ engine, ...opts }); drivers.push(d); return d; },
     });
     // Never walk the real home in a test: look only where the test puts folders.
@@ -172,7 +180,7 @@ test('folder renamed: the chat finds it by inode, and Claude resumes there from 
   await next.stop();
 });
 
-test('folder deleted: the chat still runs, in an empty folder, and says so once', async () => {
+test('folder deleted: the chat continues in a private empty folder and keeps its history', async () => {
   const h = helm();
   const first = h.make();
   const gone = join(work(), 'deleted-project');
@@ -184,24 +192,85 @@ test('folder deleted: the chat still runs, in an empty folder, and says so once'
 
   const next = h.make();
   await next.input(s.id, 'a helper result');
-  await until(() => h.of(s.id)?.sent?.includes('a helper result'));
-  const waiting = waitingFolder(s.id);
-  assert.equal(h.of(s.id).cwd, waiting, 'the agent starts, and the message is not lost');
-  assert.ok(existsSync(join(claudeHome, 'projects', claudeKey(waiting), `${s.engineSessionId}.jsonl`)), 'with its history');
+  const temporary = join(process.env.HELM_DIR, 'folder-missing', s.id);
+  assert.equal(h.of(s.id).cwd, temporary);
+  assert.deepEqual(h.of(s.id).sent, ['a helper result']);
   const lost = next.get(s.id).folderLost;
   assert.ok(lost && lost.path.endsWith('deleted-project'), 'the app can show the missing folder');
   const said = messages(h.events, s.id);
   assert.equal(said.length, 1);
-  assert.match(said[0].message, /deleted-project is missing, and Helm could not find where it went\./);
+  assert.match(said[0].message, /This chat works in an empty folder for now/);
   assert.notEqual(said[0].tone, 'note');
-  assert.ok(!h.events.tail(s.id, 0).some((e) => e.type === 'turn.done' && e.status === 'error'), 'no failed turn');
-
-  // The folder comes back: the next start is there again.
+  const chosen = join(work(), 'chosen-project');
+  mkdirSync(chosen);
   finish(h, next, s.id);
-  mkdirSync(gone);
-  await next.changeFolder(s.id, gone);
+  await next.changeFolder(s.id, chosen);
   assert.equal(next.get(s.id).folderLost, undefined);
+  await next.input(s.id, 'a helper result');
+  assert.equal(h.of(s.id).cwd, chosen);
+  assert.deepEqual(h.of(s.id).sent, ['a helper result']);
+  assert.ok(existsSync(join(claudeHome, 'projects', claudeKey(chosen), `${s.engineSessionId}.jsonl`)));
   await next.stop();
+});
+
+test('a shared Codex process does not keep a closed chat tied to a deleted folder', async t => {
+  const h = helm(), first = h.make();
+  const cwd = join(work(), 'codex-project');
+  mkdirSync(cwd);
+  const chat = await ranChat(h, first, cwd, 'codexa');
+  await first.stop();
+  rmSync(cwd, { recursive: true });
+
+  const next = h.make(() => true);
+  t.after(() => next.stop());
+  const inbox = new MachineInputDelivery(next, { dir: join(root, 'codex-folder-input') });
+  t.after(() => inbox.stop());
+  assert.equal(inbox.enabled, false);
+  const result = await inbox.deliver({ id: chat.id, messageId: 'a'.repeat(32), data: 'keep working' });
+  assert.equal(result.legacyDelivery, true);
+  assert.equal(h.of(chat.id).cwd, join(process.env.HELM_DIR, 'folder-missing', chat.id));
+  assert.match(next.get(chat.id).folderLost?.path ?? '', /codex-project$/);
+  assert.ok(inputDeliveryNote(result).includes(`The folder ${cwd} is gone. The agent now works in an empty folder.`));
+  assert.ok(messages(h.events, chat.id).some(event => event.message.includes('This chat works in an empty folder for now.')));
+});
+
+test('picking a shared folder releases every waiting numbered message once', async t => {
+  const h = helm();
+  const sessions = h.make();
+  t.after(() => sessions.stop());
+  const gone = work(), chosen = work();
+  const chat = await ranChat(h, sessions, gone);
+  const other = await ranChat(h, sessions, gone);
+  const original = h.of(chat.id);
+  const otherOriginal = h.of(other.id);
+  original.emit('event', { type: 'status', status: 'working' });
+  otherOriginal.emit('event', { type: 'status', status: 'working' });
+  const delivery = new NumberedInputDelivery(sessions, { dir: join(root, 'folder-delivery') });
+  t.after(() => delivery.stop());
+  const messageId = '8'.repeat(32);
+  const otherId = '9'.repeat(32);
+  await delivery.deliver({ id: chat.id, data: 'wait for the folder', delivery: 'queue', messageId });
+  await delivery.deliver({ id: other.id, data: 'wait here too', delivery: 'queue', messageId: otherId });
+  rmSync(gone, { recursive: true });
+  // A saved queue can contain an earlier refusal by a driver that could
+  // not start in a missing folder. The owner can still move both holds.
+  original.refusal = otherOriginal.refusal = Object.assign(new Error(`The folder ${gone} does not exist on this machine.`), {
+    code: 'chat_folder_missing', deliveryNotSent: true,
+  });
+  original.emit('event', { type: 'status', status: 'idle' });
+  otherOriginal.emit('event', { type: 'status', status: 'idle' });
+  await until(() => [chat, other].every(item => sessions.get(item.id).queuePaused));
+  await new Promise(setImmediate);
+  assert.equal(delivery.status(messageId).delivery.state, 'queued');
+  assert.deepEqual(original.sent, ['first']);
+  await sessions.changeFolder(chat.id, chosen);
+  assert.equal(sessions.get(other.id).queuePaused, false);
+  await until(() => h.of(chat.id).cwd === chosen && h.of(chat.id).sent?.length);
+  await until(() => h.of(other.id).cwd === chosen && h.of(other.id).sent?.length);
+  assert.equal(h.of(chat.id).cwd, chosen);
+  assert.deepEqual(h.of(chat.id).sent, ['wait for the folder']);
+  assert.deepEqual(h.of(other.id).sent, ['wait here too']);
+  assert.equal(delivery.status(messageId).delivery.accepted, false);
 });
 
 test('folder deleted, repo cloned again elsewhere: found by its git identity', async () => {

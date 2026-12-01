@@ -14,7 +14,7 @@ import { HubAuth, browserProofKey, type HubTrust } from './hubAuth';
  * is up, and the hub carries the call when it is not.
  */
 
-import { newMessageId, retryableDelivery } from '@helm/protocol/reliable-input';
+import { isLegacyInputReceipt, newMessageId, retryableDelivery } from '@helm/protocol/reliable-input';
 
 export type Status = 'idle' | 'working' | 'blocked' | 'done' | 'shell' | 'exited' | 'unknown';
 
@@ -114,6 +114,7 @@ export interface Session {
   canvas?: { requestId: string; path?: string; visual?: import('./session/types').Visual; closed?: boolean };
   engine: string;
   profileId: string;
+  launchNotice?: string;
   status: Status;
   alive?: boolean;
   /** Set on the last update of a chat that was deleted, from any device. */
@@ -130,9 +131,10 @@ export interface Session {
   /** Claude Code's own subagents (its Agent/Task tool), read from its files; no Helm session behind them. */
   nativeCards?: NativeAgent[];
   autoResumeLimited?: boolean;
-  /** The chat's folder is missing and Helm could not find it; the agent works in an empty folder. `candidates`: repos that look like it. */
+  /** The chat's folder is missing. Candidates are repos that look like it. */
   folderLost?: { path: string; at: number; candidates?: string[] };
-  recovery?: { kind: 'limited' | 'error' | 'interrupted' | 'restart'; message: string; at: number; resetAt?: number | null; autoResumeError?: string; autoResumeCancelled?: boolean };
+  recovery?: { kind: 'limited' | 'error' | 'interrupted' | 'restart'; message: string; at: number; turnId?: string;
+    retryTurnId?: string; resetAt?: number | null; autoResumeError?: string; autoResumeCancelled?: boolean };
   /** How full the conversation's context is after its latest reply (Claude, Codex). */
   context?: { used: number; window: number; at: number; /** The model that replied (`claude-opus-5-5`). */ model?: string; /** The model's whole window, before the account's "compact at" size cuts it down. */ full?: number; /** Just compacted; the new size comes with the next reply. */ compacted?: boolean; /** How long Claude keeps it cached, in ms. */ ttl?: number };
   /** The machine can compact a big, cold Claude history before a send. */
@@ -1623,6 +1625,7 @@ export class Client {
       if (!/^[a-f0-9]{32}$/.test(action?.actionId ?? '') || typeof action.env !== 'string'
         || !['session.deliver', 'session.answer-deliver', 'session.native-message-deliver'].includes(action.method) || typeof action.params?.id !== 'string'
         || (action.method === 'session.deliver' && typeof action.params.data !== 'string')
+        || (action.legacyRetryId != null && !/^[a-f0-9]{32}$/.test(action.legacyRetryId))
         || (action.method === 'session.native-message-deliver' && (typeof action.params.agentId !== 'string'
           || typeof action.params.data !== 'string' || action.params.actionId !== action.actionId))
         || (action.params.attachments !== undefined && (!Array.isArray(action.params.attachments)
@@ -1678,7 +1681,8 @@ export class Client {
   }
   private failAction(action: any, error: any) {
     // Keep the complete message until the owner can read and dismiss its failure.
-    const failed = { ...action, failure: { message: String(error.message ?? error), code: error.code } };
+    const failed = { ...action, failure: { message: String(error.message ?? error), code: error.code,
+      safeToRetry: error.safeToRetry, noWrite: error.noWrite === true } };
     this.failedDeliveryActions.set(action.actionId, failed);
     try {
       this.saveAction(failed);
@@ -1697,9 +1701,9 @@ export class Client {
     else localStorage.setItem(key, JSON.stringify(action));
     this.emit(action.env, 'delivery', { id: action.params.id });
   }
-  resumeActions(env: string, id: string) {
+  resumeActions(env: string, id: string, check = false) {
     return Promise.allSettled(this.pendingActions().filter(item => item.env === env && item.params.id === id)
-      .map(item => this.deliverAction(item)));
+      .map(item => this.deliverAction(item, undefined, check)));
   }
   /**
    * Try every unconfirmed send again, in every chat: after a reconnect, a
@@ -1717,18 +1721,120 @@ export class Client {
     const mine = (item: any) => item.env === env && item.params?.id === id;
     return this.pendingActions().some(mine) || this.failedActions().some(mine);
   }
-  /** Send a failed message again under a new number. The failure proved the old one did nothing. */
-  retryFailedAction(actionId: string) {
+  /** A missing record can still arrive. Send the saved request with its original number. */
+  async retryFailedAction(actionId: string) {
     const action = this.failedActions().find(item => item.actionId === actionId);
-    if (!action || action.method !== 'session.deliver') return Promise.reject(new Error('This message is no longer here.'));
-    const { messageId: _old, ...params } = action.params;
-    const next = newMessageId();
-    // Save the new send before clearing the failure, so the words are never only in memory.
-    const frozen = JSON.parse(JSON.stringify({ ...params, messageId: next }));
-    const fresh = { env: action.env, method: 'session.deliver', actionId: next, params: frozen, savedAt: Date.now() };
-    this.saveAction(fresh);
-    this.dismissFailedAction(actionId);
-    return this.deliverAction(fresh);
+    if (!action || action.method !== 'session.deliver') throw new Error('Helm cannot find this message.');
+    if (!action.numbered && !action.delivery && !action.failure.noWrite
+      && !['delivery_not_found', 'delivery_failed'].includes(action.failure.code)) {
+      const { messageId: _old, ...params } = action.params;
+      const next = newMessageId();
+      const fresh = { env: action.env, method: 'session.deliver', actionId: next,
+        params: { ...params, messageId: next }, savedAt: Date.now() };
+      this.saveAction(fresh);
+      this.dismissFailedAction(actionId);
+      return this.deliverAction(fresh);
+    }
+    const status = await this.checkInput(action.env, action.params.id, actionId);
+    if (await this.legacyStartFailure(action.env, action.params.id, status)) return this.retryLegacyStart(action.env, action.params, actionId, status.attemptId);
+    const retry = this.canRetryInput(status, actionId);
+    const missing = status.state === 'missing' && (status.chatScoped === true || status.legacyDelivery) && action.failure.safeToRetry !== false
+      && !['sent', 'uncertain', 'accepted', 'done'].includes(action.delivery?.state);
+    if (!retry && !missing) throw new Error(this.retryInputProblem(status));
+    const { failure: _failure, started: _started, delivery: _delivery, ...held } = action;
+    const { retry: _oldRetry, retryFrom: _oldAttempt, ...original } = held.params;
+    const next = { ...held, params: { ...original, ...(retry ? this.inputRetry(status) : {}) } };
+    this.saveAction(next);
+    this.failedDeliveryActions.delete(actionId);
+    return this.deliverAction(next);
+  }
+
+  async retryHistoryInput(env: string, params: any, messageId: string) {
+    const status = await this.checkInput(env, params.id, messageId);
+    if (await this.legacyStartFailure(env, params.id, status)) return this.retryLegacyStart(env, params, messageId, status.attemptId);
+    if (this.canRetryInput(status, messageId)) return this.input(env, { ...params, ...this.inputRetry(status) }, 120_000, messageId);
+    // Send again is an explicit new send in main. An older receiver can
+    // return missing for a message sent from another device.
+    const legacy = status.legacyDelivery || (!status.delivery && !status.result?.delivery && status.chatScoped !== true);
+    if (legacy && ['done', 'missing'].includes(status.state)) return this.input(env, params);
+    throw new Error(this.retryInputProblem(status));
+  }
+  async retryDraftInput(env: string, params: any, messageId: string) {
+    if (this.failedActions().some(action => action.env === env && action.params.id === params.id && action.actionId === messageId)) {
+      return this.retryFailedAction(messageId);
+    }
+    const status = await this.checkInput(env, params.id, messageId);
+    if (await this.legacyStartFailure(env, params.id, status)) return this.retryLegacyStart(env, params, messageId, status.attemptId);
+    if (this.canRetryInput(status, messageId)) return this.input(env, { ...params, ...this.inputRetry(status) }, 120_000, messageId);
+    if (status.state === 'missing' && (status.chatScoped === true || status.legacyDelivery)) return this.input(env, params, 120_000, messageId);
+    throw new Error(this.retryInputProblem(status));
+  }
+  private async checkInput(env: string, id: string, actionId: string) {
+    const attemptId = this.savedInput(env, id, actionId)?.legacyRetryId ?? actionId;
+    const status = await this.call<any>(env, 'session.action-status', { id, actionId: attemptId, kind: 'input', check: true });
+    if (status.delivery?.messageId === attemptId) this.receiveDelivery(env, id, status.delivery);
+    return { ...status, attemptId, delivery: this.draftDelivery(status.delivery, actionId, attemptId),
+      ...(status.state === 'done' && isLegacyInputReceipt(status) ? { legacyDelivery: true } : {}) };
+  }
+  private savedInput(env: string, id: string, actionId: string) {
+    return this.savedActions().find(action => action.method === 'session.deliver'
+      && action.env === env && action.params.id === id && action.actionId === actionId);
+  }
+  private async legacyStartFailure(env: string, id: string, status: any) {
+    if (status.state !== 'done' || status.delivery || status.result?.delivery || !status.error || status.error.noWrite !== undefined) return false;
+    // Main's rewind guard runs before it can record a send. Its old receipt
+    // has only this error and no turn number or proof about the write.
+    const rewindRefusal = status.error.message === 'This conversation is being rewound.';
+    const written = new Set<string>(), failed = new Set<string>();
+    let before = 0;
+    for (;;) {
+      const page = await this.call<any>(env, 'session.events', { id, tail: 500, ...(before ? { before } : {}) });
+      const { firstSeq, logFirst } = page;
+      if (firstSeq === 0 && !page.events?.length) return rewindRefusal;
+      if (!Number.isSafeInteger(firstSeq) || firstSeq < 1 || before && firstSeq >= before) return false;
+      for (const event of (page.events ?? []).toReversed()) {
+        // A page can repeat an older turn header without its intervening rows.
+        if (event.seq < firstSeq || !event.turnId) continue;
+        if (event.type === 'turn.start') {
+          if (event.messageId === status.attemptId && event.turnId.startsWith('local-message-')) {
+            return failed.has(event.turnId) && !written.has(event.turnId);
+          }
+          if (event.inputId && !event.tentative) written.add(event.inputId);
+        }
+        if (event.type === 'turn.receipt' || event.type === 'turn.accept' || event.type === 'turn.deliver' && !event.requeued) written.add(event.turnId);
+        if (event.type === 'turn.done' && event.status === 'error' && !event.deliveryUncertain) failed.add(event.turnId);
+      }
+      if (firstSeq <= logFirst) return rewindRefusal;
+      before = firstSeq;
+    }
+  }
+  private async retryLegacyStart(env: string, params: any, actionId: string, failedAttempt: string) {
+    // Main keeps failed receipts forever. Keep the draft number and use one
+    // repeatable queue number for this retry, even in two tabs or on reload.
+    const bytes = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(`helm:retry-start:${failedAttempt}`)));
+    const attemptId = Array.from(bytes.slice(0, 16), byte => byte.toString(16).padStart(2, '0')).join('');
+    const held = this.savedInput(env, params.id, actionId);
+    if (held?.legacyRetryId && held.legacyRetryId !== failedAttempt && !held.failure) return this.deliverAction(held);
+    const action = { env, method: 'session.deliver', actionId, params: { ...params, messageId: actionId },
+      legacyRetryId: attemptId, savedAt: Date.now() };
+    this.saveAction(action);
+    this.failedDeliveryActions.delete(actionId);
+    return this.deliverAction(action);
+  }
+  private draftDelivery(delivery: any, actionId: string, attemptId: string) {
+    return delivery?.messageId === attemptId && attemptId !== actionId ? { ...delivery, messageId: actionId } : delivery;
+  }
+  private canRetryInput(status: any, actionId: string) {
+    if (status.legacyDelivery && status.state === 'done' && status.error?.noWrite === true) return true;
+    return status.delivery?.messageId === actionId && status.delivery.state === 'failed'
+      && (status.delivery.safeToRetry === true || status.delivery.noWrite === true) && !status.delivery.accepted;
+  }
+  private inputRetry(status: any) {
+    return { retry: true, retryFrom: status.delivery?.revision ?? status.attempt ?? 0 };
+  }
+  private retryInputProblem(status: any) {
+    return status.delivery?.accepted ? 'The agent already read this message. Check its work before sending a new message.'
+      : 'The agent may have received this message. Check its work before sending again.';
   }
   nativeMessageActions(env: string, id: string, agentId: string): any[] {
     const actions = new Map(this.savedActions().filter(item => item.method === 'session.native-message-deliver'
@@ -1752,61 +1858,136 @@ export class Client {
     if (this.delivering.has(actionId)) throw new Error('Helm is still checking this message. Try again after it stops.');
     this.saveAction(action, true);
   }
-  resumeNativeMessage(action: any, timeout = 70_000): Promise<any> {
-    const done = action.confirmed ? Promise.resolve(action.result) : this.deliverAction(action, timeout);
+  resumeNativeMessage(action: any, timeout = 70_000, check = false): Promise<any> {
+    const done = action.confirmed ? Promise.resolve(action.result) : this.deliverAction(action, timeout, check);
     return done.then(result => ({ ...result, actionId: action.actionId }));
   }
   private delivering = new Map<string, Promise<any>>();
-  private deliveryProof = new Map<string, () => void>();
+  private deliveryProof = new Map<string, (delivery?: any) => void>();
+  private numberedDelivery = new Set<string>();
+
   confirmDelivered(env: string, id: string, actionId: string) {
-    let action: any;
-    try { action = JSON.parse(localStorage.getItem(this.deliveryKey() + '.' + actionId) || 'null'); } catch { return; }
-    if (!action || action.env !== env || action.params?.id !== id || action.actionId !== actionId
-      || action.method !== 'session.deliver' || action.legacy) return;
+    let action;
+    try { action = this.savedInput(env, id, actionId); } catch { return; }
+    if (!action || action.legacy || action.numbered || action.delivery || action.failure
+      || this.failedDeliveryActions.has(actionId)) return;
     this.deliveryProof.get(actionId)?.();
     this.finishAction(action);
   }
-  private deliverAction(action: any, timeout = 120_000): Promise<any> {
+  private rememberNumberedDelivery(env: string, on: boolean) {
+    if (on) this.numberedDelivery.add(env);
+    else this.numberedDelivery.delete(env);
+  }
+
+  private receiveDelivery(env: string, id: string, delivery: any) {
+    const actionId = delivery?.messageId;
+    if (typeof actionId !== 'string' || !/^[a-f0-9]{32}$/.test(actionId)) return;
+    let action: any;
+    try {
+      action = JSON.parse(localStorage.getItem(this.deliveryKey() + '.' + actionId) || 'null')
+        ?? this.savedActions().find(item => item.legacyRetryId === actionId && item.env === env && item.params.id === id);
+    } catch { return; }
+    if (!action || action.env !== env || action.params?.id !== id || (action.legacyRetryId ?? action.actionId) !== actionId
+      || action.method !== 'session.deliver' || action.legacy) return;
+    this.storeDelivery(action, this.draftDelivery(delivery, action.actionId, actionId));
+  }
+
+  private storeDelivery(action: any, delivery: any) {
+    if (delivery?.messageId !== action.actionId) return;
+    let saved: any;
+    try { saved = JSON.parse(localStorage.getItem(this.deliveryKey() + '.' + action.actionId) || 'null'); } catch { return; }
+    if (!saved || (saved.delivery?.revision ?? 0) > (delivery.revision ?? 0)) return;
+    if ((delivery.accepted === true && ['accepted', 'done', 'failed'].includes(delivery.state))
+        || (delivery.handledLocally === true && delivery.state === 'done')) {
+      this.deliveryProof.get(action.actionId)?.(delivery);
+      this.finishAction(action, { ok: true, delivery });
+    } else if (delivery.state === 'failed') {
+      this.failAction(saved, { message: delivery.reason ?? 'The agent could not take this message.', code: 'delivery_failed',
+        safeToRetry: delivery.safeToRetry, noWrite: delivery.noWrite });
+    } else if (JSON.stringify(saved.delivery) !== JSON.stringify(delivery)) {
+      try { this.saveAction({ ...saved, delivery }); }
+      catch { this.deliveryStorageError = 'Cannot save the message state. Keep this chat open.'; }
+    }
+  }
+  private deliverAction(action: any, timeout = 120_000, manualCheck = false): Promise<any> {
     const active = this.delivering.get(action.actionId);
     if (active) return active;
     // A resumed action is already saved. A full store must not block its receipt check.
     if (!action.started) this.saveAction(action);
     const stop = new AbortController();
-    const proof = new Promise(resolve => this.deliveryProof.set(action.actionId, () => {
-      stop.abort(); resolve({ ok: true, confirmed: 'log' });
+    const proof = new Promise(resolve => this.deliveryProof.set(action.actionId, delivery => {
+      stop.abort();
+      resolve(delivery ? { ok: true, confirmed: delivery.handledLocally ? 'local' : 'receipt', delivery }
+        : { ok: true, confirmed: 'log' });
     }));
-    const running = Promise.race([proof, this.checkAction(action, timeout, stop.signal)]).finally(() => {
+    const running = Promise.race([proof, this.checkAction(action, timeout, stop.signal, manualCheck)]).finally(() => {
       this.delivering.delete(action.actionId);
       this.deliveryProof.delete(action.actionId);
     });
     this.delivering.set(action.actionId, running);
     return running;
   }
-  private async checkAction(action: any, timeout: number, signal: AbortSignal): Promise<any> {
+  private async checkAction(action: any, timeout: number, signal: AbortSignal, manualCheck: boolean): Promise<any> {
     const { env, method, params, actionId } = action;
+    const attemptId = action.legacyRetryId ?? actionId;
+    const request = action.legacyRetryId ? { ...params, messageId: attemptId } : params;
     if (action.failure) throw Object.assign(new Error(action.failure.message), { code: action.failure.code, deliveryRejected: true });
     if (action.legacy) throw Object.assign(new Error('Checking delivery. Check the terminal before sending again.'), { code: 'delivery_pending' });
-    let firstAttempt = !action.started;
+    let firstAttempt = !manualCheck && !action.started;
     if (firstAttempt) { action.started = true; this.saveAction(action); }
     const deadline = Date.now() + timeout;
     let finalFailure = false;
+    const native = method === 'session.native-message-deliver';
+    const helperUncertain = () => Object.assign(new Error('The helper has not confirmed this message. Check again.'), {
+      code: 'helper_delivery_uncertain',
+    });
     while (!this.closed && !signal.aborted && Date.now() < deadline) {
       try {
         const wait = Math.max(1, Math.min(10_000, deadline - Date.now()));
         const status = firstAttempt ? { state: 'missing' } : await this.call<any>(env, 'session.action-status',
-          { actionId, kind: method === 'session.deliver' ? 'input' : method === 'session.native-message-deliver' ? 'native' : 'answer' }, wait);
+          { actionId: attemptId, kind: method === 'session.deliver' ? 'input' : method === 'session.native-message-deliver' ? 'native' : 'answer',
+            ...(method === 'session.deliver' ? { id: params.id } : {}),
+            ...(manualCheck && (method === 'session.deliver' || native) ? { check: true } : {}) }, wait);
         if (signal.aborted) return;
         firstAttempt = false;
+        if (native && status.state === 'uncertain') throw helperUncertain();
         if (status.state === 'done') {
           if (status.error) {
             finalFailure = true;
             throw Object.assign(new Error(typeof status.error === 'string' ? status.error : status.error.message),
-              { code: status.error.code ?? 'delivery_failed' });
+              { code: status.error.code ?? 'delivery_failed', safeToRetry: status.delivery?.safeToRetry ?? status.error.noWrite,
+                noWrite: status.delivery?.noWrite ?? status.error.noWrite });
+          }
+          if (method === 'session.deliver') {
+            if (isLegacyInputReceipt(status)) {
+              const result = status.result ?? { ok: true };
+              this.finishAction(action, result);
+              return result;
+            }
+            const delivery = this.draftDelivery(status.delivery ?? status.result?.delivery, actionId, attemptId)
+              ?? { messageId: actionId, state: 'sent', accepted: false };
+            this.storeDelivery(action, delivery);
+            return { ...status.result, ok: true, queued: !delivery.accepted && !delivery.handledLocally, delivery };
           }
           this.finishAction(action, status.result);
           return status.result;
         }
+        if (method === 'session.deliver' && status.delivery?.messageId === attemptId) {
+          const delivery = this.draftDelivery(status.delivery, actionId, attemptId);
+          this.storeDelivery(action, delivery);
+          return { ok: true, queued: !delivery.accepted && !delivery.handledLocally, delivery };
+        }
         if (status.state === 'missing') {
+          if (manualCheck) {
+            if (native) throw helperUncertain();
+            finalFailure = true;
+            throw Object.assign(new Error(method === 'session.deliver' ? 'Message not found on this machine.' : 'Answer not found on this machine.'),
+              { code: 'delivery_not_found', safeToRetry: !action.delivery });
+          }
+          // An attempt without a receipt must keep its number.
+          if (method === 'session.deliver' && ['sent', 'uncertain'].includes(action.delivery?.state)) {
+            return { ok: true, queued: true, delivery: action.delivery };
+          }
           // Both routes use the receiver's saved action ID. Give the web
           // backup a head start after 1.5 s without expiring the live call.
           // A backup failure must not discard a slower successful live reply.
@@ -1815,37 +1996,48 @@ export class Client {
           let result: any;
           try {
             result = method === 'session.native-message-deliver' ? await this.call(env, method, params, wait) : await Promise.any([
-              this.call(env, method, params, wait),
+              this.call(env, method, request, wait),
               new Promise((resolve, reject) => {
                 const delay = Math.min(1500, wait / 2);
                 timer = setTimeout(() => {
                   if (signal.aborted) { resolve({ ok: true }); return; }
-                  this.readHttp(env, method, params, wait - delay, backup.signal, '/api/action').then(resolve, reject);
+                  this.readHttp(env, method, request, wait - delay, backup.signal, '/api/action').then(resolve, reject);
                 }, delay);
               }),
             ]);
           } catch (error: any) {
             throw error.errors?.find((item: any) => item.code) ?? error.errors?.[0] ?? error;
           } finally { clearTimeout(timer); backup.abort(); }
-          if (method === 'session.deliver' || result.state === 'done') {
-            if (method !== 'session.deliver' && result.error) {
+          if (method === 'session.deliver') {
+            if (isLegacyInputReceipt(result)) {
+              const receipt = result;
+              this.finishAction(action, receipt);
+              return receipt;
+            }
+            const delivery = result?.delivery?.messageId === attemptId ? this.draftDelivery(result.delivery, actionId, attemptId)
+              : { messageId: actionId, state: 'sent', accepted: false };
+            this.storeDelivery(action, delivery);
+            return { ...result, ok: true, queued: !delivery.accepted && !delivery.handledLocally, delivery };
+          }
+          if (native && result.state === 'uncertain') throw helperUncertain();
+          if (result.state === 'done') {
+            if (result.error) {
               finalFailure = true;
               throw Object.assign(new Error(typeof result.error === 'string' ? result.error : result.error.message),
                 { code: result.error.code ?? 'delivery_failed' });
             }
-            this.finishAction(action, method === 'session.deliver' ? result : result.result);
-            return method === 'session.deliver' ? result : result.result;
+            this.finishAction(action, result.result);
+            return result.result;
           }
         }
       } catch (error: any) {
         if (signal.aborted) return;
+        if (native && !finalFailure && ['helper_delivery_uncertain', 'helper_delivery_unconfirmed'].includes(error?.code)) throw error;
         if (method === 'session.deliver' && error?.code === 'delivery_unsupported') {
-          // This explicit refusal means no durable input was accepted.
-          // Legacy terminal writes get one attempt, retained as uncertain if its reply is lost.
+          const { messageId: _messageId, retry: _retry, retryFrom: _retryFrom, ...input } = params;
           this.saveAction({ ...action, legacy: true });
-          const result = await this.call(env, 'session.input', Object.fromEntries(
-            Object.entries(params).filter(([key]) => key !== 'messageId')), Math.max(1, deadline - Date.now()));
-          this.saveAction(action, true);
+          const result = await this.call(env, 'session.input', input, Math.max(1, deadline - Date.now()));
+          this.finishAction(action, result);
           return result;
         }
         if (method === 'session.native-message-deliver' && error?.code === 'unknown_method') {
@@ -1877,7 +2069,8 @@ export class Client {
     }
     throw Object.assign(new Error('Checking delivery. Open this chat to check again.'), { code: 'delivery_pending' });
   }
-  input(env: string, params: any, timeout = 120_000, messageId?: string): Promise<any> {
+  input(env: string, params: any, timeout = 120_000, messageId?: string, checkSaved = false): Promise<any> {
+    if (checkSaved && messageId) return this.retryDraftInput(env, params, messageId);
     if (params.raw) return this.call(env, 'session.input', params, timeout);
     const actionId = messageId ?? newMessageId();
     const frozen = JSON.parse(JSON.stringify({ ...params, messageId: actionId }));
@@ -1885,19 +2078,32 @@ export class Client {
     if (held && JSON.stringify(held.params) !== JSON.stringify(frozen)) {
       return Promise.reject(new Error('This message number belongs to another message.'));
     }
-    return this.deliverAction(held ?? { env, method: 'session.deliver', actionId, params: frozen, savedAt: Date.now() }, timeout);
+    return this.deliverAction(held ?? { env, method: 'session.deliver', actionId, params: frozen, savedAt: Date.now(), numbered: this.numberedDelivery.has(env) }, timeout);
   }
 
-  rpc<T = any>(env: string, method: string, params: any = {}, timeout = 30_000): Promise<T> {
+  async sendNativeMessage(env: string, params: { id: string; agentId: string; data: string; actionId?: string },
+    timeout: number, prepare?: (actionId: string) => void) {
+    const held = this.nativeMessageActions(env, params.id, params.agentId)[0];
+    if (held && (held.actionId === params.actionId || (!params.actionId && !held.numbered && !this.numberedDelivery.has(env) && held.params.data === params.data))) {
+      prepare?.(held.actionId);
+      return this.resumeNativeMessage(held, timeout);
+    }
+    if (held) throw new Error('Checking the previous message. Check this helper before sending again.');
+    const actionId = params.actionId ?? newMessageId();
+    prepare?.(actionId);
+    return this.resumeNativeMessage({ env, method: 'session.native-message-deliver', actionId,
+      params: JSON.parse(JSON.stringify({ ...params, actionId })), numbered: this.numberedDelivery.has(env) }, timeout);
+  }
+
+  rpc<T = any>(env: string, method: string, params: any = {}, timeout = 30_000, prepareNativeMessage?: (actionId: string) => void): Promise<T> {
+    if (method === 'session.delivery-setting') {
+      return this.read<T>(env, method, params, timeout).then(result => {
+        this.rememberNumberedDelivery(env, (result as { on?: boolean })?.on === true);
+        return result;
+      }, error => { this.numberedDelivery.delete(env); throw error; });
+    }
     if (method === 'session.native-message') {
-      const held = this.nativeMessageActions(env, params.id, params.agentId)[0];
-      if (held && held.params.data !== params.data) {
-        return Promise.reject(new Error('Checking the previous message. Check this helper before sending again.'));
-      }
-      const actionId = held?.actionId ?? newMessageId();
-      const action = held ?? { env, method: 'session.native-message-deliver', actionId,
-        params: JSON.parse(JSON.stringify({ ...params, actionId })) };
-      return this.resumeNativeMessage(action, timeout) as Promise<T>;
+      return this.sendNativeMessage(env, params, timeout, prepareNativeMessage) as Promise<T>;
     }
     if (method === 'session.answer') {
       const held = this.pendingActions().find(item => item.env === env && item.method === 'session.answer-deliver'
@@ -2390,9 +2596,13 @@ export class Client {
         this.seenEvents.delete(this.seenOrder.shift()!);
       }
     }
+    if (kind === 'session.delivery') this.receiveDelivery(env, payload?.id, payload?.delivery);
+    if (kind === 'session.delivery-setting' && typeof payload?.on === 'boolean') this.rememberNumberedDelivery(env, payload.on);
     if (kind === 'session.event') {
       for (const event of payload?.events ?? []) {
-        if (event.type === 'turn.start' && event.messageId) this.confirmDelivered(env, payload.id, event.messageId);
+        if (event.type === 'turn.start' && event.messageId && !event.numbered && !event.tentative) {
+          this.confirmDelivered(env, payload.id, event.messageId);
+        }
       }
     }
     this.emit(env, kind, payload);

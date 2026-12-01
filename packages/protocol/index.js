@@ -127,6 +127,7 @@ export const M = {
   CLI_VERSIONS: 'cli.versions',    // { refresh? } -> { auto, running, tools[{ engine, label, version, latest?, method, canUpdate, reason?, lastChecked, lastResult? }] }
   CLI_UPDATE: 'cli.update',        // { engine? } -> { started, busy?, results[] }  now, one tool or all
   CLI_AUTO_UPDATE: 'cli.autoUpdate', // { on } -> { auto }  this machine's setting, on by default
+  MESSAGE_DELIVERY_SETTING: 'session.delivery-setting', // { on? } -> { on } for new sends to this machine
   ENV_BUNDLE: 'env.bundle',        // { have } -> { head, bundle }  this machine's saved version, for another to take
   // A machine runs a newer version: the one told checks at once, not on its
   // next two-minute round. Older machines refuse the method, which is fine.
@@ -187,6 +188,7 @@ export const M = {
   PICKER_PREFS: 'picker.prefs',    // { hidden?, last?, favs? } -> { picker }  what the new-session picker shows, shared by every device
   SESSION_LIST: 'session.list',    // { projects?: true } -> { sessions[], projects?: { [folder]: keys[] } }  keys: project-key.js
   SESSION_START: 'session.start',  // { cwd | quick: true, profileId, model?, effort?, mode?, speed?, title?, parent?, clone?: { repo, login? }, attach?: { cols, rows, watcher } } -> { session, attach?: { text, pty } }  attach: a new terminal's first screen in the same reply, its watcher already viewing. quick: no folder; runs in an empty ~/.helm/quick/<id> removed on delete. clone: the repo is cloned into cwd first; the chat is there at once with session.clone { repo, state, percent, error? }
+  SESSION_START_REPLACE: 'session.start-replace', // { startId, replacementId } -> { ok }  only a safely refused start can be claimed
   SESSION_CLONE_RETRY: 'session.cloneRetry', // { id } -> { ok }: clone again (or start the agent again) after session.clone failed
   SESSION_LINK:  'session.link',   // { id, child } -> { session }  durable parent/child handoff link
   SESSION_AGENT_MESSAGES: 'session.agent-messages', // { id, before?, limit? } -> { messages, next }
@@ -237,6 +239,7 @@ export const M = {
   SESSION_QUEUE_EDIT: 'session.queue-edit',
   SESSION_QUEUE_REORDER: 'session.queue-reorder',
   SESSION_RECOVER: 'session.recover',
+  SESSION_SIGN_IN: 'session.sign-in',
   SESSION_AUTO_RESUME: 'session.auto-resume', // { id, on } -> persisted usage-reset continuation choice
   SCHEDULE_LIST: 'schedule.list',
   SCHEDULE_SAVE: 'schedule.save',
@@ -378,6 +381,7 @@ export const E = {
   // A headless session did something; `events` are in sequence order and
   // only flow to clients that called session.watch recently.
   SESSION_EVENT: 'session.event',   // { id, events[] }
+  SESSION_DELIVERY: 'session.delivery', // { id, delivery }  state from the machine that owns the send
 };
 
 export const frame = (t, extra = {}) => JSON.stringify({ t, ...extra });

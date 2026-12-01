@@ -1,7 +1,7 @@
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
-import { Driver, waitForExit } from './index.js';
+import { Driver, waitForExit, confirmInputWrite } from './index.js';
 import { ownNode } from '../own-node.js';
 import { HELM_DIR } from '../paths.js';
 import { webchatConfig, ENGINE } from '../webchat/config.js';
@@ -39,6 +39,7 @@ export function siteText(text) {
  * answer on its way: the new daemon binds the same worker and reads on.
  */
 export class WebchatDriver extends Driver {
+  get confirmsInputWrites() { return true; }
   // Helm's brief to agents is about tools and machines; a web chat has
   // neither, so it is taken here and never sent to the site.
   static takesInstructions = true;
@@ -94,7 +95,9 @@ export class WebchatDriver extends Driver {
   #localPipe(child) {
     let tail = '', result = null, onExit = null;
     child.stderr.setEncoding('utf8');
-    child.stderr.on('data', (d) => { tail = (tail + d).slice(-4000); });
+    child.stderr.on('data', (d) => {
+      this.heartbeat();
+      tail = (tail + d).slice(-4000); });
     const finish = (r) => { if (result) return; result = r; onExit?.(r); };
     child.on('exit', (code, signal) => finish({ code, signal, stderr: tail.trim().split('\n').pop() || null }));
     child.on('error', (err) => finish({ code: -1, signal: null, stderr: err.message }));
@@ -114,6 +117,7 @@ export class WebchatDriver extends Driver {
     this.#ready = new Promise((r) => { readyNow = r; });
     let buf = '';
     pipe.onData((chunk) => {
+      this.heartbeat();
       buf += chunk;
       let i;
       while ((i = buf.indexOf('\n')) >= 0) {
@@ -131,7 +135,7 @@ export class WebchatDriver extends Driver {
         if (turn) {
           this.#turn = null;
           const error = this.#stopping ? undefined : `The web chat worker stopped${stderr ? `: ${stderr}` : ''}.`;
-          this.#finish(turn, this.#stopping ? 'interrupted' : 'error', error);
+          this.#finish(turn, this.#stopping ? 'interrupted' : 'error', error, turn.numbered);
         }
         this.#stopping = false;
         if (!this.killed) this.push('status', { status: 'exited', code, signal });
@@ -144,16 +148,16 @@ export class WebchatDriver extends Driver {
   /** After a restart: the turn the log holds open is the one the worker is still on. */
   #adopt() {
     const open = this.openTurn?.() ?? null;
-    if (open && isDriverTurn(open)) this.#turn = { turnId: open, item: null, streamed: '' };
+    if (open && isDriverTurn(open)) this.#turn = { turnId: open, item: null, streamed: '', numbered: this.deliveryMode() };
     else if (open) this.push('turn.done', { turnId: open, status: 'interrupted', error: 'helm restarted before this message reached the web chat' });
     this.push('status', { status: this.#turn ? 'working' : 'idle' });
   }
 
-  async send(text) {
+  async send(text, { inputId, beforeWrite, numbered = this.deliveryMode() } = {}) {
     const turnId = `turn-${randomUUID().slice(0, 8)}`;
-    this.push('turn.start', { turnId, text });
+    this.push('turn.start', { turnId, text, inputId, tentative: true });
     this.push('status', { status: 'working' });
-    this.#queue.push({ turnId, text: siteText(text) });
+    this.#queue.push({ turnId, text: siteText(text), beforeWrite, numbered });
     await this.#next();
   }
 
@@ -166,10 +170,17 @@ export class WebchatDriver extends Driver {
     }
     if (this.#turn || !this.#queue.length || !this.#pipe) return;
     const q = this.#queue.shift();
-    this.#turn = { turnId: q.turnId, item: null, streamed: '' };
+    let written;
+    try { written = q.beforeWrite?.(); }
+    catch (error) {
+      if (error.code !== 'delivery_pending') throw error;
+      return this.#next();
+    }
+    this.#turn = { turnId: q.turnId, item: null, streamed: '', numbered: q.numbered };
     const conversation = conversationOf(this.engineSessionId);
     const history = conversation === 'temporary' ? this.#history(q.turnId) : [];
-    this.#pipe.write(`${JSON.stringify({ type: 'ask', turnId: q.turnId, text: q.text, conversation, tab: this.#tab, history })}\n`);
+    confirmInputWrite(written, this.#pipe.write(`${JSON.stringify({ type: 'ask', turnId: q.turnId, text: q.text, conversation, tab: this.#tab, history })}\n`,
+      undefined, typeof written === 'function'));
   }
 
   /** Earlier questions and answers of this chat, newest last, for a temporary chat sent again. */
@@ -190,6 +201,10 @@ export class WebchatDriver extends Driver {
   #onMessage(m) {
     const turn = this.#turn;
     if (!turn || m.turnId !== turn.turnId) return;
+    if (!turn.received && (m.type === 'sent' || m.type === 'answer' || m.type === 'progress' && m.text)) {
+      turn.received = true;
+      this.push('input.receipt', { turnId: turn.turnId });
+    }
     if (m.type === 'sent') { this.#tab = m.tab ?? this.#tab; if (m.restarted) turn.note = RESTARTED; return; }
     if (m.type === 'progress') return this.#stream(turn, m.text);
     if (m.type === 'answer') {
@@ -233,10 +248,10 @@ export class WebchatDriver extends Driver {
     turn.streamed = text;
   }
 
-  #finish(turn, status, error) {
+  #finish(turn, status, error, deliveryUncertain = false) {
     this.#stopping = false;
     if (turn.item) this.push('item.done', { id: turn.item, status: status === 'ok' ? 'ok' : 'error' });
-    this.push('turn.done', { turnId: turn.turnId, status, ...(error ? { error } : {}) });
+    this.push('turn.done', { turnId: turn.turnId, status, ...(error ? { error } : {}), ...(deliveryUncertain ? { deliveryUncertain: true } : {}) });
     if (!this.#turn && !this.#queue.length) this.push('status', { status: 'idle' });
   }
 
@@ -253,7 +268,13 @@ export class WebchatDriver extends Driver {
   async setModel(model) { this.model = model || null; }
   async setEffort() { return { applied: false }; }
   async setMode(mode) { this.mode = mode; }
-  async compact() { this.push('error', { message: 'A web chat cannot compact its conversation. Start a new chat instead.', kind: 'settings' }); }
+  async compact(_hint, { numbered = false } = {}) {
+    if (!numbered) {
+      this.push('error', { message: 'A web chat cannot compact its conversation. Start a new chat instead.', kind: 'settings' });
+      return;
+    }
+    throw Object.assign(new Error('A web chat cannot compact its conversation. Start a new chat.'), { deliveryNotSent: true });
+  }
   async availableCommands() { return []; }
   catalog() { return null; }
 

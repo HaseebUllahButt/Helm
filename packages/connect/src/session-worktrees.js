@@ -85,10 +85,14 @@ export class SessionWorktrees {
     // A removal under way still shows the folder: an agent started now
     // finds it gone a moment later and fails.
     await this.#removing.get(s.chatWorktree?.path);
-    if (!s.chatWorktree || existsSync(expand(s.chatWorktree.path))) return;
+    if (!s.chatWorktree || s.chatWorktree.repo && existsSync(expand(s.chatWorktree.path))) return;
     let record;
     try { record = await restoreChatWorktree(s.chatWorktree); }
-    catch (err) { throw new Error(`could not rebuild this chat's worktree: ${err.message}`); }
+    catch (err) {
+      if (err.code === 'chat_folder_missing') throw err;
+      throw Object.assign(new Error(`Helm could not rebuild this chat's worktree. ${err.message}`, { cause: err }),
+        { code: 'chat_folder_missing', deliveryNotSent: true });
+    }
     if (!record) return;
     for (const o of this.#sharing(s)) o.chatWorktree = { ...record, setup: o.chatWorktree.setup };
     this.#core.save();

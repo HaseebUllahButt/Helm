@@ -3,6 +3,7 @@ import { writeFileSync, mkdirSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { HELM_DIR } from './paths.js';
+import { imageMime } from './visual.js';
 
 /**
  * What a client may attach to one message.
@@ -17,6 +18,7 @@ import { HELM_DIR } from './paths.js';
 const MAX_IMAGE_BYTES = 8 * 1024 * 1024;
 const MAX_ATTACHED_BYTES = 24 * 1024 * 1024;
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
+const CHAT_IMAGE_TYPES = new Set(['image/jpeg', 'image/png', 'image/webp', 'image/gif']);
 
 const MB = (n) => `${(n / 1024 / 1024).toFixed(1)} MB`;
 
@@ -83,6 +85,9 @@ export function acceptImages(attachments) {
     const mime = String(a.mime ?? '').toLowerCase().split(';')[0].trim();
     const filename = String(a.filename ?? 'image').slice(0, 120);
     if (!mime.startsWith('image/')) throw new Error(`${filename} is ${mime || 'of unknown type'}; only images can be attached`);
+    if (!CHAT_IMAGE_TYPES.has(mime)) {
+      throw Object.assign(new Error(`Helm cannot send ${filename} as a picture. Use JPEG, PNG, WebP, or GIF.`), { code: 'image_type', deliveryNotSent: true });
+    }
     const data = String(a.data ?? '');
     if (!data) throw new Error(`${filename} arrived with no image data`);
     // Base64 is the wire form all the way to the CLIs, so it is validated
@@ -93,6 +98,13 @@ export function acceptImages(attachments) {
     }
     const bytes = Math.floor(data.length * 3 / 4) - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0);
     if (bytes > MAX_IMAGE_BYTES) throw new Error(`${filename} is ${MB(bytes)}; the limit is ${MB(MAX_IMAGE_BYTES)}`);
+    let actual;
+    try { actual = imageMime(Buffer.from(data.slice(0, 24), 'base64')); }
+    catch { /* The file has no supported picture header. */ }
+    if (actual !== mime) {
+      throw Object.assign(new Error(`Helm cannot read ${filename} as ${mime.slice(6).toUpperCase()}. Save the picture as JPEG or PNG and attach it again.`),
+        { code: 'image_type', deliveryNotSent: true });
+    }
     total += bytes;
     if (total > MAX_ATTACHED_BYTES) throw new Error(`those attachments come to ${MB(total)}; the limit is ${MB(MAX_ATTACHED_BYTES)} a message`);
     out.push({ filename, mime, data });

@@ -42,14 +42,14 @@ class FakeDriver extends EventEmitter {
   constructor(opts) { super(); Object.assign(this, opts); this.engineSessionId ??= `provider-${FakeDriver.made.length}`; this.status = 'idle'; this.pending = new Map(); FakeDriver.made.push(this); }
   async start() {}
   push(type, payload) { if (type === 'status') this.status = payload.status; this.emit('event', { type, ...payload }); }
-  async send(text) {
+  async send(text, { inputId } = {}) {
     this.push('status', { status: 'working' });
     this.turnId = `turn-${FakeDriver.made.indexOf(this)}-${(this.count = (this.count ?? 0) + 1)}`;
-    this.push('turn.start', { turnId: this.turnId, text });
+    this.push('turn.start', { turnId: this.turnId, text, inputId });
     this.push('turn.done', { turnId: this.turnId, status: 'ok', resumeAt: 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa' });
     this.push('status', { status: 'idle' });
   }
-  async sendWithAttachments(text) { return this.send(text); }
+  async sendWithAttachments(text, _attachments, identity) { return this.send(text, identity); }
   async prepareRewind(boundary) { this.boundary = boundary; if (this.fail) throw new Error('provider failed'); await this.pause; return { engineSessionId: `rewound-${this.engineSessionId}`, transcript: null, unsent: boundary.first }; }
   async validateRewind() { if (FakeDriver.failValidation) throw new Error('candidate failed'); }
   async kill() { this.killed = true; }
@@ -64,7 +64,7 @@ function manager() {
 }
 async function conversation(cwd, engine = 'claude') {
   const sessions = manager(), s = await sessions.start({ cwd, profileId: engine });
-  await sessions.input(s.id, 'first', { attachments: [{ filename: 'photo.png', mime: 'image/png', data: Buffer.from('photo').toString('base64') }] });
+  await sessions.input(s.id, 'first', { attachments: [{ filename: 'photo.png', mime: 'image/png', data: 'iVBORw0KGgo=' }] });
   const d = FakeDriver.made.at(-1), first = d.turnId;
   writeFileSync(join(cwd, 'file'), 'after first');
   await sessions.input(s.id, 'second');
@@ -101,7 +101,7 @@ test('conversation-only rewind leaves files intact, restores exact draft attachm
   const old = sessions.events.since(s.id), cached = emptyLog(); old.forEach(e => apply(cached, e));
   const result = await sessions.rewind(s.id, first);
   assert.equal(readFileSync(join(cwd, 'file'), 'utf8'), 'after second'); assert.equal(result.draft.text, 'first');
-  assert.equal(Buffer.from(result.draft.attachments[0].data, 'base64').toString(), 'photo'); assert.equal(d.boundary.first, true);
+  assert.equal(result.draft.attachments[0].data, 'iVBORw0KGgo='); assert.equal(d.boundary.first, true);
   assert.notEqual(result.session.engineSessionId, d.engineSessionId); assert.equal(d.killed, true);
   const current = sessions.events.since(s.id); current.forEach(e => apply(cached, e)); assert.equal(cached.turns.length, 0);
   assert.ok(current[0].seq > old.at(-1).seq); assert.equal(current[0].type, 'history.reset');

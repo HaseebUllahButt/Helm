@@ -49,7 +49,7 @@ test('the optimistic bubble hands the seam to the echo that adopts it', () => {
   // point the live turn has streamed one more item.
   ev({ type: 'turn.start', turnId: 'local-7', text: '/usage', local: true });
   ev({ type: 'item.start', id: 'i2', kind: 'text', turnId: 't1' });
-  ev({ type: 'turn.start', turnId: 'command-c1', text: '/usage', local: true });
+  ev({ type: 'turn.start', turnId: 'command-c1', inputId: 'local-7', text: '/usage', local: true });
   const answer = log.turns.find((t) => t.id === 'command-c1');
   assert.ok(answer, 'the echo adopted the optimistic turn rather than duplicating it');
   assert.equal(log.turns.length, 2);

@@ -52,7 +52,11 @@ test('chat copies completed text selections, not hover or outside text', async (
   const count = await page.evaluate(() => window.copies.length);
   await page.locator('#outside').click();
   assert.equal(await page.evaluate(() => window.copies.length), count);
-  await page.evaluate(() => { window.getSelection().removeAllRanges(); document.dispatchEvent(new PointerEvent('pointerup')); });
+  await page.evaluate(() => {
+    window.getSelection().removeAllRanges();
+    document.dispatchEvent(new Event('selectionchange'));
+    document.dispatchEvent(new PointerEvent('pointerup'));
+  });
   await select('reply', true);
   assert.equal(await page.evaluate(() => window.copies.length), 4);
   await page.locator('#draft').fill('Do not copy this draft');

@@ -92,6 +92,7 @@ export interface Item {
   cwd?: string;
   changes?: Change[];
   status: ItemStatus;
+  retrying?: boolean;
   output?: string;
   exitCode?: number;
   error?: string;
@@ -126,6 +127,7 @@ export interface TurnEnd {
 export interface Turn {
   /** Stable identity of the owner's send, also kept when the CLI echoes it. */
   messageId?: string;
+  numbered?: boolean;
   checkpoint?: string;
   id: string;
   /** Last event that changed this turn; items are mutated while streaming. */
@@ -263,12 +265,25 @@ const CODEX_CONTEXT = /^(?:<environment_context>|<user_instructions>|<permission
  * (older daemons copied a chat's file in while showing it live, leaving the
  * message twice and the live reply above the copy).
  */
-const hiddenCopy = (turns: Turn[], e: HelmEvent): boolean => {
+const hiddenCopy = (turns: Turn[], e: HelmEvent, numbered: boolean): boolean => {
   if (!e.imported) return false;
   const text = String(e.text ?? '').trim();
   if (CODEX_CONTEXT.test(text)) return true;
-  return !!text && turns.some((t) => !t.done && !t.queued && t.text.trim() === text);
+  if (!numbered && !e.numbered) return !!text && turns.some(t => !t.done && !t.queued && !t.numbered && t.text.trim() === text);
+  return !!e.messageId && turns.some(t => !t.done && !t.queued && t.messageId === e.messageId);
 };
+
+function legacyEcho(turns: Turn[], id: string, e: HelmEvent) {
+  if (e.wake || id.startsWith('local-')) return;
+  const echo = commandText(e.text ?? '').trim();
+  for (const turn of turns) {
+    if (turn.done || turn.steered || turn.items.some(item => item.turnId !== id)) continue;
+    if (e.inputId != null) { if (turn.id === e.inputId) return turn; continue; }
+    if (turn.numbered || turn.delivered || !turn.id.startsWith('local-')) continue;
+    const text = turn.text.trim();
+    if (text === echo || text && echo.startsWith(text + '\n')) return turn;
+  }
+}
 
 const turnFor = (turns: Turn[], turnId?: string): Turn | undefined =>
   (turnId && turns.find((t) => t.id === turnId)) || turns[turns.length - 1];
@@ -291,7 +306,7 @@ const hostFor = (turns: Turn[], target?: Turn): Turn | undefined => {
  * Apply one event. Mutates in place for speed - deltas arrive many times a
  * second - and the hook clones the top-level object to re-render.
  */
-export function apply(state: LogState, e: HelmEvent): void {
+export function apply(state: LogState, e: HelmEvent, numbered = false): void {
   if (e.seq <= state.last) return;
   state.last = e.seq;
   switch (e.type) {
@@ -306,42 +321,22 @@ export function apply(state: LogState, e: HelmEvent): void {
     }
     case 'turn.start': {
       const id = e.turnId ?? String(e.seq);
-      if (hiddenCopy(state.turns, e)) { (state.hidden ??= new Set()).add(id); return; }
-      // helm posts the owner's message the moment it is sent, so it shows
-      // at once instead of when the agent gets round to echoing it - a
-      // message queued behind a running turn can wait minutes for that.
-      // The agent then announces the same turn under its own id, without
-      // the attachment. Adopting the local turn rather than pushing a
-      // second one is what keeps a message from showing up twice.
-      //
-      // The scan is backwards and not just at the tail: with two queued
-      // messages the first echo arrives while the second is still the last
-      // turn, so only looking at the end duplicated every queued send.
-      // The oldest still-open match takes it, so two identical queued
-      // messages stay in the order they were sent.
-      // Claude echoes a command in its own markup; it is matched as typed.
-      const echo = commandText(e.text ?? '').trim();
-      let open: Turn | undefined;
-      // A turn the agent began by itself echoes nothing the owner sent, and
-      // helm's own ticket is a message of its own: two identical waiting
-      // messages are two rows, not one.
-      for (let i = 0; !e.wake && !id.startsWith('local-') && i < state.turns.length; i++) {
-        const t = state.turns[i];
-        if (t.done || t.steered) continue;
-        // A fast review can arrive before the provider echoes its turn.
-        if (t.items.length && !t.items.every(it => it.turnId === id)) continue;
-        // An echo that names its message is that message, whatever it says.
-        if (e.inputId != null) { if (t.id === e.inputId) { open = t; break; } continue; }
-        // Matching words alone cannot prove which delivered message was read.
-        if (t.delivered) continue;
-        if (!t.id.startsWith('local-')) continue;
-        // Compared trimmed: helm strips the trailing newline off what it
-        // sends, and the CLI echoes the prompt back with it still attached.
-        // A prefix match covers the one case where the text sent and the
-        // text echoed differ on purpose: an agent that cannot see images
-        // gets their names appended before the send.
-        const mine = t.text.trim();
-        if (mine === echo || (mine && echo.startsWith(mine + '\n'))) { open = t; break; }
+      if (hiddenCopy(state.turns, e, numbered)) { (state.hidden ??= new Set()).add(id); return; }
+      let open = !e.wake && e.inputId ? state.turns.find(t => t.id === e.inputId && !t.done) : undefined;
+      if (!numbered && !open && !e.numbered) open = legacyEcho(state.turns, id, e);
+      // Older Claude daemons omit the input ID on a synthetic slash answer.
+      // Match only one open legacy bubble, before any numbered write marker.
+      if (numbered && !e.wake && !e.inputId && !e.local && id.startsWith('command-') && /^\/\S/.test(e.text?.trim() ?? '')) {
+        const candidates = state.turns.filter(t => t.id.startsWith('local-') && !t.done && !t.queued && !t.delivered
+          && !t.numbered && !t.steered && !t.items.length && t.text.trim() === e.text.trim());
+        if (candidates.length === 1) [open] = candidates;
+      }
+      const duplicate = state.turns.find(t => t.id === id);
+      if (duplicate && duplicate !== open) {
+        if (!open) return;
+        open.items.push(...duplicate.items);
+        if (duplicate.done) open.done = duplicate.done;
+        state.turns = state.turns.filter(t => t !== duplicate);
       }
       // A helm-answered turn is complete on arrival. If another turn is
       // still streaming, appending it would put every later item of that
@@ -353,6 +348,11 @@ export function apply(state: LogState, e: HelmEvent): void {
         open.revision = e.seq;
         open.id = id;
         open.queued = false;
+        if (open.steered) {
+          delete open.steered;
+          delete open.insideOf;
+          delete open.insideAt;
+        }
         open.checkpoint = e.checkpoint ?? open.checkpoint;
         if (e.local) {
           open.local = true;
@@ -362,6 +362,7 @@ export function apply(state: LogState, e: HelmEvent): void {
         return;
       }
       const turn: Turn = { id, messageId: e.messageId, revision: e.seq, text: e.text ?? '', at: e.at, items: [], attachments: e.attachments ?? [], queued: e.queued === true, delivery: e.delivery, references: e.references, checkpoint: e.checkpoint };
+      if (e.numbered) turn.numbered = true;
       if (Array.isArray(e.cause) && e.cause.length) turn.cause = e.cause;
       if (e.local) {
         turn.local = true;
@@ -429,6 +430,11 @@ export function apply(state: LogState, e: HelmEvent): void {
     case 'permission.resolved':
       state.pending = state.pending.filter((p) => p.requestId !== e.requestId);
       return;
+    case 'turn.receipt': {
+      const turn = state.turns.find(t => t.id === e.turnId || e.messageId && t.messageId === e.messageId);
+      if (turn) { turn.numbered = true; turn.revision = e.seq; }
+      return;
+    }
     case 'turn.deliver': {
       const turn = state.turns.find((t) => t.id === e.turnId);
       if (turn) { turn.delivered = e.requeued !== true; turn.revision = e.seq; }
@@ -461,6 +467,7 @@ export function apply(state: LogState, e: HelmEvent): void {
       turn.revision = e.seq;
       turn.queued = false;
       turn.steered = true;
+      turn.done = undefined;
       const host = hostFor(state.turns, turn);
       if (host && !turn.insideOf) {
         turn.insideOf = host.id;
@@ -493,7 +500,7 @@ export function apply(state: LogState, e: HelmEvent): void {
         // printing it twice reads like two things went wrong. Keep the item,
         // which sits where it happened, and let the footer say only that the
         // turn failed.
-        const shown = turn.items.some((it) => it.kind === 'error' && it.text === e.error);
+        const shown = turn.items.some((it) => it.kind === 'error' && !it.retrying && it.text === e.error);
         // A waiting message that failed - refused by the CLI, or lost when
         // it exited - leaves the queue for the transcript, where its error
         // and a resend can be seen, instead of vanishing from both.
@@ -526,10 +533,16 @@ export function apply(state: LogState, e: HelmEvent): void {
       const turn = e.kind === 'provider-reply' && e.turnId
         ? state.turns.find(t => t.id === e.turnId)
         : state.turns[state.turns.length - 1];
+      const retrying = numbered && e.kind === 'retrying';
       const note = e.tone === 'note';
-      const item: Item = { id: `err-${e.seq}`, kind: 'error', text: e.message ?? 'error', status: note ? 'ok' : 'error', startedAt: e.at, ...(note ? { tone: 'note' as const } : {}), ...(e.kind === 'folder' ? { own: true } : {}) };
+      const text = e.message ?? 'error';
+      if (retrying && /^reconnecting/i.test(text) && turn && !turn.done
+        && turn.items.some(it => it.retrying && /^reconnecting/i.test(it.text))) return;
+      const status = retrying && turn && !turn.done ? 'streaming' : retrying || note ? 'ok' : 'error';
+      const item: Item = { id: `err-${e.seq}`, kind: 'error', text, retrying, status, startedAt: e.at,
+        ...(note ? { tone: 'note' } : {}), ...(e.kind === 'folder' ? { own: true } : {}) };
       if (turn && (!turn.done || e.kind === 'provider-reply')) { turn.items.push(item); turn.revision = e.seq; }
-      else state.turns.push({ id: `sys-${e.seq}`, revision: e.seq, text: '', at: e.at, items: [item], done: { status: note ? 'ok' : 'error' } });
+      else state.turns.push({ id: `sys-${e.seq}`, revision: e.seq, text: '', at: e.at, items: [item], done: { status: retrying || note ? 'ok' : 'error' } });
       return;
     }
     default:

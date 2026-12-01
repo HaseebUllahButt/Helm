@@ -9,6 +9,7 @@ import { wire } from './session-wire.js';
 export class LimitRecovery {
   #sessions;
   #core;
+  #recovering = new Map();
   constructor(sessions, core) {
     this.#sessions = sessions;
     this.#core = core;
@@ -79,7 +80,15 @@ export class LimitRecovery {
     } finally { this.#sessions.limitRecoveryBusy = false; }
   }
 
-  async recover(id, { automatic = false, now = Date.now() } = {}) {
+  recover(id, options) {
+    const pending = this.#recovering.get(id);
+    if (pending) return pending;
+    const result = this.#recover(id, options).finally(() => this.#recovering.delete(id));
+    this.#recovering.set(id, result);
+    return result;
+  }
+
+  async #recover(id, { automatic = false, now = Date.now() } = {}) {
     const session = this.#sessions.get(id);
     if (!session.driver || ['working', 'blocked', 'starting'].includes(session.status)
       || this.#sessions.events.pending(id).length || this.#sessions.hasActiveDelegations(id)) throw new Error('this thread is still active or awaiting approval');
@@ -87,25 +96,29 @@ export class LimitRecovery {
     if (automatic && !recoveryDue(session, now)) return { skipped: true };
     const generation = session.stopGeneration ?? 0;
     const queued = this.#core.deliveryState.queue(id)?.length;
+    const uncertain = recovery?.deliveryPending || recovery?.deliveryTurnId || recovery?.deliveryUncertain;
     // Leave the durable failure in place until the continuation ticket exists.
     // Retrying after a crash uses the same ticket, never a second prompt.
-    if (automatic && (!queued || recovery.retryTurnId)) {
-      const identity = `${id}:${recovery.turnId || recovery.at}:${recovery.resetAt}`;
+    if (recovery?.retryTurnId || automatic && !queued) {
+      const identity = `${id}:${recovery.turnId || recovery.at}:${recovery.resetAt ?? ''}`;
       const turnId = `local-limit-${createHash('sha256').update(identity).digest('hex').slice(0, 32)}`;
       let prompt = 'Continue the previous task from the saved conversation. Check what already finished before taking further action.';
       let attachments = [];
       if (recovery.retryTurnId) {
-        const failed = this.#sessions.events.tail(id, 0).findLast(e => e.type === 'turn.start' && e.turnId === recovery.retryTurnId);
+        const history = this.#sessions.events.tail(id, 0);
+        const failed = history.findLast(e => e.type === 'turn.start' && e.turnId === recovery.retryTurnId);
         if (!failed) throw new Error('The refused message is no longer available. Resume manually.');
-        prompt = `${failed.text}${failed.referenceContext ? `\n\n${failed.referenceContext}` : ''}`;
-        attachments = (failed.attachments || []).map(a => ({ mime: a.mime, filename: a.filename, data: a.data || this.#sessions.events.attachment(id, a.ref) }));
+        const edit = history.findLast(e => e.type === 'turn.edit' && e.turnId === recovery.retryTurnId);
+        const imageEdit = history.findLast(e => e.type === 'turn.edit' && e.turnId === recovery.retryTurnId && e.attachments);
+        prompt = `${edit?.text ?? failed.text}${failed.referenceContext ? `\n\n${failed.referenceContext}` : ''}`;
+        attachments = (imageEdit?.attachments ?? failed.attachments ?? []).map(a => ({ mime: a.mime, filename: a.filename, data: a.data || this.#sessions.events.attachment(id, a.ref) }));
         if (attachments.some(a => !a.data)) throw new Error('A refused attachment is no longer available. Resume manually.');
       }
       await this.#sessions.input(id, prompt, { turnId, attachments, delivery: 'queue', source: 'usage-reset' });
       if (recovery.retryTurnId && this.#core.deliveryState.queue(id)?.some(item => item.turnId === turnId)) {
         this.#sessions.reorderQueue(id, [turnId, ...this.#core.deliveryState.queue(id).filter(item => item.turnId !== turnId).map(item => item.turnId)]);
       }
-      if (!recoveryDue(session, now) || session.stoppedAt || generation !== (session.stopGeneration ?? 0) || session.recovery !== recovery) {
+      if ((automatic && !recoveryDue(session, now)) || session.stoppedAt || generation !== (session.stopGeneration ?? 0) || session.recovery !== recovery) {
         this.#sessions.dequeue(id, turnId);
         return { skipped: true };
       }
@@ -115,7 +128,7 @@ export class LimitRecovery {
     session.queuePaused = false;
     this.#core.save(); this.#sessions.emit('session', session);
     if (this.#core.deliveryState.queue(id)?.length) this.#core.delivery.pump(session);
-    else if (!automatic) await this.#sessions.input(id, 'Continue the previous task from the saved conversation. Check what already finished before taking further action.');
+    else if (!automatic && !uncertain) await this.#sessions.input(id, 'Continue the previous task from the saved conversation. Check what already finished before taking further action.');
     return { ok: true, session: wire(session) };
   }
 }

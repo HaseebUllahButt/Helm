@@ -12,6 +12,7 @@ process.env.HELM_NO_SERVICE = '1';
 mkdirSync(process.env.HELM_DIR);
 const { Sessions } = await import('../packages/connect/src/sessions.js');
 const { sendHook } = await import('../packages/connect/src/claude-hooks.js');
+const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
 
 class Host extends EventEmitter {
   writes = [];
@@ -39,6 +40,32 @@ test('two app messages keep their paste and submit paired', async () => {
     await Promise.all([sessions.input('native-test', 'first'), sessions.input('native-test', 'second')]);
     assert.deepEqual(host.writes, ['\x1b[200~first\x1b[201~', '\r', '\x1b[200~second\x1b[201~', '\r']);
   } finally { await sessions.stop(); }
+});
+
+test('terminal Claude confirms only the numbered prompt, from its hook or saved transcript', async t => {
+  const host = new Host(), sessions = create(host);
+  const inbox = new NumberedInputDelivery(sessions, { dir: join(root, 'native-receipts') });
+  t.after(async () => { inbox.stop(); await sessions.stop(); });
+  await sessions.hooks;
+  const id = 'native-test';
+  const path = join(root, 'numbered-claude.jsonl');
+  await sendHook(id, { hook_event_name: 'SessionStart', transcript_path: path });
+  const first = '1'.repeat(32), second = '2'.repeat(32);
+  await inbox.deliver({ id, messageId: first, data: 'same words' });
+  await sendHook(id, { hook_event_name: 'UserPromptSubmit', prompt: 'same words' });
+  assert.equal(inbox.status(first).delivery.accepted, false);
+  const submitted = () => host.writes.findLast(text => text.startsWith('\x1b[200~')).slice(6, -6);
+  await sendHook(id, { hook_event_name: 'UserPromptSubmit', prompt: submitted() });
+  assert.equal(inbox.status(first).delivery.accepted, true, 'the numbered prompt hook confirms before the reply');
+
+  await inbox.deliver({ id, messageId: second, data: 'same words' });
+  const user = { type: 'user', uuid: 'provider-prompt', message: { content: submitted() } };
+  const reply = { type: 'assistant', parentUuid: user.uuid, message: { content: 'Reply.' } };
+  writeFileSync(path, `${JSON.stringify(user)}\n${JSON.stringify(reply)}\n`);
+  await sessions.messages(id);
+  assert.equal(inbox.status(second).delivery.accepted, true, 'the saved prompt confirms even when the hook was lost');
+  const view = await sessions.messages(id);
+  assert.equal(view.messages.find(message => message.role === 'user').text, 'same words');
 });
 
 // Recorded screens of a real Claude's typing box (see native-mode.test.mjs).
@@ -159,7 +186,7 @@ test('native images are stored on the thread host and referenced in the same ser
     await sessions.hooks;
     await Promise.all([
       sessions.input('native-test', 'look at [Image #1]', { attachments: [{ filename: '../../remote.png', mime: 'image/png', data }] }),
-      sessions.input('native-test', '' , { attachments: [{ filename: 'second.jpg', mime: 'image/jpeg', data }] }),
+      sessions.input('native-test', '' , { attachments: [{ filename: 'second.png', mime: 'image/png', data }] }),
     ]);
     assert.equal(host.writes.length, 4);
     for (const index of [0, 2]) {

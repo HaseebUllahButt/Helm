@@ -47,6 +47,13 @@ import { execFile } from 'node:child_process';
 // once: holding it made every reply's first word 50 ms late.
 export const COALESCE_MS = 50;
 
+/** Record a write after the transport takes it, including a hosted pipe's reply. */
+export function confirmInputWrite(written, result) {
+  if (typeof written !== 'function') return;
+  if (typeof result?.then === 'function') void result.then(() => written(), error => written(error));
+  else written();
+}
+
 export class Driver extends EventEmitter {
   /** itemId -> buffered text */
   #buffer = new Map();
@@ -56,7 +63,7 @@ export class Driver extends EventEmitter {
   #compaction = null;
 
   constructor({ engine, cmd, env, args = [], cwd, model, effort = null, mode, engineSessionId, transcript = null, log = () => {},
-                procHost = null, procId = null, openTurn = null, pendingEvents = null, resumeEvents = null }) {
+                procHost = null, procId = null, openTurn = null, pendingEvents = null, resumeEvents = null, deliveryMode = () => false }) {
     super();
     Object.assign(this, {
       engine, cmd, env, profileArgs: args, cwd, model, effort, mode, engineSessionId, transcript, log,
@@ -64,7 +71,7 @@ export class Driver extends EventEmitter {
       // host, `procId` the id the agent runs under there, and the two getters
       // answer what the event log still has open for the session - read
       // lazily, only when a surviving process is actually rebound.
-      procHost, procId, openTurn, pendingEvents, resumeEvents,
+      procHost, procId, openTurn, pendingEvents, resumeEvents, deliveryMode,
     });
     this.status = 'idle';
     /** requestId -> the permission.request event, until answered */
@@ -98,6 +105,9 @@ export class Driver extends EventEmitter {
     this.emit('event', { type, ...payload });
   }
 
+  /** Called only when the agent or its worker speaks. */
+  heartbeat() { if (this.deliveryMode()) this.emit('activity'); }
+
   /** The CLI started compacting; repeats while it runs say nothing new. */
   compactionStarted(turnId) {
     if (this.#compaction) return this.#compaction;
@@ -127,6 +137,7 @@ export class Driver extends EventEmitter {
   // No default sendWithAttachments on purpose: sessions checks for its
   // presence to decide whether the driver can carry image bytes, and a
   // default that quietly dropped them made every attachment vanish.
+  get recordsInputAtWrite() { return true; }
   async start() { throw new Error('not implemented'); }
   async send(_text) { throw new Error('not implemented'); }
   /** True for client-side reads that do not start or alter an agent turn. */
@@ -135,7 +146,7 @@ export class Driver extends EventEmitter {
   async availableCommands() { return []; }
   // Summarise the conversation so far into a fresh context window. The
   // default speaks the /compact both CLIs understand as user text.
-  async compact(hint) { return this.send('/compact' + (hint ? ` ${hint}` : '')); }
+  async compact(hint, identity) { return this.send('/compact' + (hint ? ` ${hint}` : ''), identity); }
   async answer(_requestId, _decision) { throw new Error('not implemented'); }
   /**
    * Stop the reply in flight. `background`: the owner pressed Stop, so the
@@ -210,7 +221,7 @@ export function assertFolder(driver) {
   if (ok) return;
   const message = `the folder ${driver.cwd} does not exist on this machine`;
   driver.push('error', { message, kind: 'spawn' });
-  throw new Error(message);
+  throw Object.assign(new Error(message), { code: 'chat_folder_missing', deliveryNotSent: true });
 }
 
 /**

@@ -579,20 +579,25 @@ test('a browser that can read compressed frames gets them in one stream', async 
 
 test('a received message confirms delivery while its receipt is still lost', async () => {
   const h = harness({ delays: { 'https://good/api/action': Infinity } }); h.start(); await h.advance(200);
+  h.client.deliver('pc', 'session.delivery-setting', { on: true }, 'numbered');
   const actionId = 'a'.repeat(32);
   let result;
   const done = h.client.input('pc', { id: 'chat', data: 'once' }, 120000, actionId).then(value => { result = value; });
   await h.advance(1600);
   assert.equal(h.client.pendingActions().length, 1);
-  h.sockets[0].message({ t: 'event', env: 'pc', kind: 'session.event', payload: {
-    id: 'wrong-chat', events: [{ type: 'turn.start', messageId: actionId }],
+  h.sockets[0].message({ t: 'event', env: 'pc', kind: 'session.delivery', payload: {
+    id: 'wrong-chat', delivery: { messageId: actionId, state: 'accepted', accepted: true },
   } });
   assert.equal(h.client.pendingActions().length, 1, 'proof must belong to this chat');
   h.sockets[0].message({ t: 'event', env: 'pc', kind: 'session.event', payload: {
     id: 'chat', events: [{ type: 'turn.start', messageId: actionId }],
   } });
+  assert.equal(h.client.pendingActions().length, 1, 'a queue ticket is not a receipt');
+  h.sockets[0].message({ t: 'event', env: 'pc', kind: 'session.delivery', payload: {
+    id: 'chat', delivery: { messageId: actionId, state: 'accepted', accepted: true },
+  } });
   await done;
-  assert.equal(result.confirmed, 'log');
+  assert.equal(result.confirmed, 'receipt');
   assert.equal(h.client.pendingActions().length, 0);
   const writes = h.sockets[0].frames.filter(frame => frame.method === 'session.deliver').length;
   const requests = h.requests.filter(req => req.url.endsWith('/api/action')).length;
@@ -611,7 +616,7 @@ test('saved delivery checks use a working direct link without another send', asy
   const done = h.client.resumeActions('pc', 'chat');
   const frame = peer.channel.frames.find(frame => frame.method === 'session.action-status');
   assert.ok(frame);
-  peer.message({ t: 'rpcResult', id: frame.id, ok: true, result: { state: 'done', result: { ok: true } } });
+  peer.message({ t: 'rpcResult', id: frame.id, ok: true, result: { state: 'done', result: { ok: true, delivery: { messageId: actionId, state: 'done', accepted: true } } } });
   await done;
   assert.equal(h.client.pendingActions().length, 0);
   assert.equal(peer.channel.frames.some(frame => frame.method === 'session.deliver'), false);
@@ -619,8 +624,24 @@ test('saved delivery checks use a working direct link without another send', asy
   h.client.close();
 });
 
+test('with the setting off the browser clears a send on the old queue receipt', async () => {
+  const h = harness(); h.start(); await h.advance(200);
+  const sent = h.client.input('pc', { id: 'chat', data: 'once' }, 120_000, 'd'.repeat(32));
+  await h.advance(1);
+  const frame = h.sockets[0].frames.find(frame => frame.method === 'session.deliver');
+  h.sockets[0].message({ t: 'rpcResult', id: frame.id, ok: true, result: { ok: true, queued: true, legacyDelivery: true } });
+  assert.equal((await sent).queued, true);
+  assert.equal(h.client.pendingActions().length, 0);
+  h.client.close();
+});
+
+function enableNumberedHelpers(client) {
+  client.deliver('pc', 'session.delivery-setting', { on: true }, 'numbered');
+}
+
 test('native helper messages retain a delivery number until the view confirms it', async () => {
   const h=harness(); h.start(); await h.advance(200);
+  enableNumberedHelpers(h.client);
   const sending=h.client.rpc('pc','session.native-message',{id:'parent',agentId:'helper',data:'once'},30000);
   await h.advance(1);
   const frame=h.sockets[0].frames.find(item=>item.method==='session.native-message-deliver');
@@ -630,7 +651,8 @@ test('native helper messages retain a delivery number until the view confirms it
   const result=await sending;
   assert.equal(result.actionId,frame.params.actionId);
   assert.equal(h.client.nativeMessageActions('pc','parent','helper')[0].confirmed,true);
-  const repeated=await h.client.rpc('pc','session.native-message',{id:'parent',agentId:'helper',data:'once'},30000);
+  await assert.rejects(h.client.rpc('pc','session.native-message',{id:'parent',agentId:'helper',data:'once'},30000),/previous message/i);
+  const repeated=await h.client.rpc('pc','session.native-message',{id:'parent',agentId:'helper',data:'once',actionId:frame.params.actionId},30000);
   assert.equal(repeated.actionId,frame.params.actionId);
   assert.equal(h.sockets[0].frames.filter(item=>item.method==='session.native-message-deliver').length,1);
   await assert.rejects(h.client.rpc('pc','session.native-message',{id:'parent',agentId:'helper',data:'different'},30000),/previous message/i);
@@ -639,20 +661,63 @@ test('native helper messages retain a delivery number until the view confirms it
   h.client.close();
 });
 
-test('a lost native helper reply checks the same receipt before any retry', async () => {
+for (const numbered of [true, false]) test(`a lost Codex helper reply checks the same receipt with delivery ${numbered ? 'ON' : 'OFF'}`, async () => {
   const h=harness({delays:{'https://good/api/action':Infinity}}); h.start(); await h.advance(200);
-  const sending=h.client.rpc('pc','session.native-message',{id:'parent',agentId:'helper',data:'once'},30000);
+  if (numbered) enableNumberedHelpers(h.client);
+  let actionId;
+  const draft = {id:'parent',agentId:'helper',data:'once'};
+  const sending=h.client.sendNativeMessage('pc',draft,30000,id=>{actionId=id;});
   await h.advance(1);
   const first=h.sockets[0].frames.find(item=>item.method==='session.native-message-deliver');
-  const blocked=h.client.rpc('pc','session.native-message',{id:'parent',agentId:'helper',data:'new'},30000);
-  await assert.rejects(blocked,/previous message/i);
+  assert.equal(actionId,first.params.actionId);
+  const repeated=h.client.sendNativeMessage('pc',{...draft,actionId},30000);
   await h.advance(10501);
   const status=h.sockets[0].frames.find(item=>item.method==='session.action-status');
   assert.equal(status.params.kind,'native');
   assert.equal(status.params.actionId,first.params.actionId);
   h.sockets[0].message({t:'rpcResult',id:status.id,ok:true,result:{state:'done',result:{ok:true}}});
   assert.equal((await sending).actionId,first.params.actionId);
+  assert.equal((await repeated).actionId,first.params.actionId);
   assert.equal(h.sockets[0].frames.filter(item=>item.method==='session.native-message-deliver').length,1);
+  assert.equal(h.sockets[0].frames.filter(item=>item.method==='session.native-message').length,0);
+  h.client.close();
+});
+
+test('Check again reads an uncertain helper send without writing it again', async t => {
+  const h = harness(); h.start(); await h.advance(200);
+  enableNumberedHelpers(h.client);
+  t.after(() => h.client.close());
+  const socket = h.sockets[0];
+  const sending = h.client.rpc('pc', 'session.native-message', { id: 'parent', agentId: 'helper', data: 'once' });
+  const pending = assert.rejects(sending, /helper has not confirmed/);
+  await h.advance(1);
+  const write = socket.frames.find(frame => frame.method === 'session.native-message-deliver');
+  socket.message({ t: 'rpcResult', id: write.id, ok: true, result: { state: 'uncertain' } });
+  await pending;
+  const [held] = h.client.nativeMessageActions('pc', 'parent', 'helper');
+  const checking = h.client.resumeNativeMessage(held, 1000, true);
+  const failed = assert.rejects(checking, /did not pass this message to the helper/);
+  await h.advance(1);
+  const check = socket.frames.find(frame => frame.method === 'session.action-status');
+  assert.deepEqual(check.params, { actionId: write.params.actionId, kind: 'native', check: true });
+  socket.message({ t: 'rpcResult', id: check.id, ok: true,
+    result: { state: 'done', error: { code: 'helper_delivery_unconfirmed', message: 'The main chat did not pass this message to the helper.' } } });
+  await failed;
+  assert.equal(socket.frames.filter(frame => frame.method === 'session.native-message-deliver').length, 1);
+  assert.equal(h.client.nativeMessageActions('pc', 'parent', 'helper').length, 0);
+});
+
+test('a receiver that loses numbered helper support is asked to update', async () => {
+  const h=harness(); h.start(); await h.advance(200);
+  enableNumberedHelpers(h.client);
+  const sending=h.client.rpc('pc','session.native-message',{id:'parent',agentId:'helper',data:'once'},30000);
+  const rejected=assert.rejects(sending,/Update this machine/);
+  await h.advance(1);
+  const frame=h.sockets[0].frames.find(item=>item.method==='session.native-message-deliver');
+  h.sockets[0].message({t:'rpcResult',id:frame.id,ok:false,error:{code:'unknown_method',message:'unknown method'}});
+  await rejected;
+  assert.equal(h.sockets[0].frames.some(item=>item.method==='session.native-message'),false);
+  assert.equal(h.client.nativeMessageActions('pc','parent','helper').length,0);
   h.client.close();
 });
 
@@ -672,8 +737,9 @@ test('an uncertain native send can be cleared only for its own helper', async ()
   h.client.close();
 });
 
-test('a message to a removed chat ends as a failure, and Retry sends it once under a new number', async () => {
+test('Retry keeps the original number when no receipt proves the message did not write', async () => {
   const h = harness({ delays: { 'https://good/api/action': Infinity } }); h.start(); await h.advance(200);
+  h.client.deliver('pc', 'session.delivery-setting', { on: true }, 'numbered');
   const actionId = 'c'.repeat(32);
   const done = h.client.input('pc', { id: 'chat', data: 'keep me' }, 120000, actionId).catch(error => error);
   await h.advance(10);
@@ -690,17 +756,87 @@ test('a message to a removed chat ends as a failure, and Retry sends it once und
   const sent = h.sockets[0].frames.filter(frame => frame.method === 'session.deliver').length;
   const retry = h.client.retryFailedAction(actionId);
   await h.advance(10);
+  const lookup = h.sockets[0].frames.findLast(frame => frame.method === 'session.action-status');
+  assert.equal(lookup.params.id, 'chat');
+  h.sockets[0].message({ t: 'rpcResult', id: lookup.id, ok: true, result: { state: 'missing', chatScoped: true } });
+  await h.advance(10);
   assert.equal(h.client.failedActions().length, 0);
   assert.equal(h.client.pendingActions().length, 1, 'the new send is saved before it goes');
   const frames = h.sockets[0].frames.filter(frame => frame.method === 'session.deliver');
   assert.equal(frames.length, sent + 1);
   const again = frames.at(-1);
-  assert.notEqual(again.params.messageId, actionId);
+  assert.equal(again.params.messageId, actionId);
   assert.equal(again.params.data, 'keep me');
-  h.sockets[0].message({ t: 'rpcResult', id: again.id, ok: true, result: { ok: true } });
+  h.sockets[0].message({ t: 'rpcResult', id: again.id, ok: true, result: { ok: true, delivery: { messageId: again.params.messageId, state: 'done', accepted: true } } });
   await retry;
   assert.equal(h.client.holdsDelivery('pc', 'chat'), false);
   h.client.close();
+});
+
+test('a transcript resend checks the old number before it can start another reply', async t => {
+  const h = harness(); h.start(); await h.advance(200);
+  t.after(() => h.client.close());
+  const messageId = 'e'.repeat(32);
+  const result = h.client.retryHistoryInput('pc', { id: 'chat', data: 'Do the work' }, messageId);
+  const rejection = assert.rejects(result, /already read/);
+  await h.advance(1);
+  const frame = h.sockets[0].frames.find(f => f.method === 'session.action-status');
+  assert.equal(frame.params.actionId, messageId);
+  assert.equal(frame.params.id, 'chat');
+  assert.equal(frame.params.check, true);
+  h.sockets[0].message({ t: 'rpcResult', id: frame.id, ok: true, result: {
+    state: 'done', delivery: { messageId, state: 'failed', accepted: true, safeToRetry: false },
+  } });
+  await rejection;
+  assert.equal(h.sockets[0].frames.filter(f => f.method === 'session.deliver').length, 0);
+});
+
+test('a transcript retry uses the server failure even when this tab missed it', async t => {
+  const h = harness(); h.start(); await h.advance(200);
+  t.after(() => h.client.close());
+  const messageId = 'a'.repeat(32);
+  const params = { id: 'chat', data: 'Unwritten draft' };
+  h.client.saveAction({ env: 'pc', method: 'session.deliver', actionId: messageId,
+    params: { ...params, messageId }, started: true });
+  const sending = h.client.retryHistoryInput('pc', params, messageId);
+  const result = sending.catch(error => error);
+  await h.advance(1);
+  const socket = h.sockets[0];
+  const check = socket.frames.find(f => f.method === 'session.action-status');
+  socket.message({ t: 'rpcResult', id: check.id, ok: true, result: { state: 'done',
+    delivery: { messageId, state: 'failed', noWrite: true, revision: 3 } } });
+  await h.advance(1);
+  const write = socket.frames.find(f => f.method === 'session.deliver');
+  assert.equal(write?.params.messageId, messageId);
+  socket.message({ t: 'rpcResult', id: write.id, ok: true, result: {
+    delivery: { messageId, state: 'accepted', accepted: true, revision: 7 },
+  } });
+  assert.equal((await result).delivery.accepted, true);
+});
+
+test('the server can clear an unwritten failure without giving it a new message number', async t => {
+  const h = harness(); h.start(); await h.advance(200);
+  t.after(() => h.client.close());
+  const actionId = 'e'.repeat(32);
+  h.client.saveAction({ env: 'pc', method: 'session.deliver', actionId,
+    params: { id: 'chat', data: 'The same request', messageId: actionId },
+    failure: { code: 'delivery_failed', message: 'Old refusal', noWrite: true, safeToRetry: true } });
+  const retry = h.client.retryFailedAction(actionId);
+  await h.advance(2);
+  const socket = h.sockets[0];
+  const check = socket.frames.find(f => f.method === 'session.action-status');
+  assert.equal(socket.frames.some(f => f.method === 'session.deliver'), false);
+  socket.message({ t: 'rpcResult', id: check.id, ok: true, result: {
+    state: 'done', delivery: { messageId: actionId, state: 'failed', noWrite: true, accepted: false },
+  } });
+  await h.advance(2);
+  const sent = socket.frames.find(f => f.method === 'session.deliver');
+  assert.equal(sent.params.messageId, actionId);
+  assert.equal(sent.params.retry, true);
+  socket.message({ t: 'rpcResult', id: sent.id, ok: true, result: {
+    delivery: { messageId: actionId, state: 'done', accepted: true },
+  } });
+  await retry;
 });
 
 test('resuming every unconfirmed send skips machines that are offline', async () => {
@@ -715,6 +851,218 @@ test('resuming every unconfirmed send skips machines that are offline', async ()
   const checks = h.sockets[0].frames.filter(frame => frame.method === 'session.action-status');
   assert.deepEqual(checks.map(frame => frame.env), ['pc'], 'a saved send asks for its receipt before it sends again');
   h.client.close();
+});
+
+for (const on of [false, true]) test(`Send after a missing check reuses the number of a delayed request with delivery ${on ? 'ON' : 'OFF'}`, async t => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { MachineInputDelivery } = await import('../packages/connect/src/machine-input-delivery.js');
+  const dir = mkdtempSync(join(tmpdir(), 'helm-delayed-send-'));
+  let writes = 0;
+  const sessions = {
+    get: () => ({ driver: 'fake' }),
+    turnState: () => null,
+    async input(id, data, { turnId }) {
+      if (on) {
+        assert.equal(ledger.numbered.claim(id, turnId), true);
+        assert.equal(ledger.numbered.sent(id, turnId), true);
+      }
+      writes++;
+      return { ok: true };
+    },
+  };
+  const ledger = new MachineInputDelivery(sessions, { dir });
+  ledger.enabled = on;
+  t.after(() => { ledger.stop(); rmSync(dir, { recursive: true, force: true }); });
+  const h = harness({ delays: { 'https://good/api/action': Infinity } }); h.start(); await h.advance(200);
+  t.after(() => h.client.close());
+  const id = 'e'.repeat(32);
+  const original = { id: 'chat', data: 'Keep these words', messageId: id };
+  h.client.saveAction({ env: 'pc', method: 'session.deliver', started: true, actionId: id, params: original });
+  const checking = h.client.resumeActions('pc', 'chat', true);
+  await h.advance(10);
+  const socket = h.sockets[0];
+  const read = socket.frames.find(frame => frame.method === 'session.action-status');
+  assert.equal(read.params.check, true);
+  socket.message({ t: 'rpcResult', id: read.id, ok: true, result: await ledger.check(id, 'local', original.id) });
+  await h.advance(20);
+  assert.equal(socket.frames.some(frame => frame.method === 'session.deliver'), false);
+  await checking;
+  assert.equal(h.client.failedActions()[0].failure.code, 'delivery_not_found');
+  const send = h.client.retryFailedAction(id);
+  await h.advance(20);
+  const again = socket.frames.findLast(frame => frame.method === 'session.action-status');
+  socket.message({ t: 'rpcResult', id: again.id, ok: true, result: await ledger.check(id, 'local', original.id) });
+  await h.advance(20);
+  const write = socket.frames.find(frame => frame.method === 'session.deliver');
+  assert.equal(write.params.data, 'Keep these words');
+  const [result] = await Promise.all([ledger.deliver(write.params), ledger.deliver(original)]);
+  assert.equal(writes, 1, 'both requests reach the server, but only one writes to the agent');
+  assert.equal(write.params.messageId, id);
+  socket.message({ t: 'rpcResult', id: write.id, ok: true, result });
+  assert.equal((await send).legacyDelivery, on ? undefined : true);
+  assert.equal(h.client.pendingActions()[0]?.delivery.state, on ? 'sent' : undefined);
+  assert.equal(h.client.failedActions().length, 0);
+});
+
+test('managed sends use one receipt rule through all delivery paths', { timeout: 20000 }, async t => {
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
+  const { StartReceipts } = await import('../packages/connect/src/start-receipts.js');
+  const { savedChatSummary } = await import('../packages/connect/src/session-text.js');
+  const { launchAccount } = await import('../packages/connect/src/session-launch.js');
+
+  for (const path of ['browser', 'two tabs', 'server', 'restart', 'reconnect', 'account fallback',
+    'fresh-chat fallback', 'folder change', 'older machine', 'early reject']) {
+    await t.test(path, async row => {
+      const dir = mkdtempSync(join(tmpdir(), 'helm-delivery-path-'));
+      row.after(() => rmSync(dir, { recursive: true, force: true }));
+      const messageId = 'c'.repeat(32), id = 'chat', data = 'Same words';
+      let writes = 0, ticket, account, originalText, prepared;
+      let resume;
+      const sessions = {
+        get: () => ({ driver: 'fake' }),
+        async input(chat, text, options) {
+          ticket = options.turnId;
+          const server = this.inputDelivery;
+          assert.equal(server.claim(chat, ticket), true);
+          if (path === 'restart' && !resume) {
+            prepared();
+            await new Promise(resolve => { resume = resolve; });
+            assert.equal(server.sent(chat, ticket), false, 'the old lease cannot send after restart');
+            return;
+          }
+          if (path === 'account fallback') {
+            const wanted = { id: 'test-work', engine: 'codex', cmd: 'codex', env: { CODEX_HOME: join(dir, 'work') } };
+            const backup = { ...wanted, id: 'test-backup', env: { CODEX_HOME: join(dir, 'backup') } };
+            const signIn = new Map([[wanted.id, 'unauthenticated'], [backup.id, 'authenticated']]);
+            account = launchAccount(wanted, [backup], signIn, () => []).profile.id;
+          }
+          if (path === 'fresh-chat fallback') {
+            originalText = savedChatSummary([{ type: 'turn.start', seq: 1, turnId: 'agent-history',
+              ownerText: text, text: 'Old context\n\nCurrent user request:\n' + text }], 1);
+          }
+          assert.equal(server.sent(chat, ticket), true);
+          writes++;
+          server.bind(chat, ticket, 'agent-turn');
+          if (path === 'early reject') server.finish(chat, 'agent-turn', 'The agent refused this message.');
+          return { ok: true };
+        },
+        async checkInputDelivery(chat, input, record) {
+          if (path === 'reconnect') {
+            assert.equal(record.providerTurnId, 'agent-turn');
+            assert.equal(input, ticket);
+            this.inputDelivery.accept(chat, input, record.providerTurnId);
+            this.inputDelivery.finish(chat, record.providerTurnId);
+          }
+        },
+      };
+      let ledger = new NumberedInputDelivery(sessions, { dir });
+      const request = { id, data, messageId };
+      const h = harness({ delays: { 'https://good/api/action': Infinity } });
+      h.start(); await h.advance(200);
+      row.after(() => h.client.close());
+      const send = h.client.input('pc', { id, data }, 20000, messageId);
+      void send.catch(() => {});
+      await h.advance(20);
+      const frame = h.sockets[0].frames.find(frame => frame.method === 'session.deliver');
+      assert.equal(frame.params.messageId, messageId);
+      const receive = () => ledger.deliver(request, 'phone');
+      const response = result => h.sockets[0].message({ t: 'rpcResult', id: frame.id, ok: true, result });
+      const stateEvent = delivery => h.sockets[0].message({ t: 'event', kind: 'session.delivery', env: 'pc', payload: { id, delivery } });
+      let other;
+
+      if (path === 'folder change') {
+        let canStart = false;
+        const starter = new StartReceipts({
+          machineInputDelivery: { enabled: true },
+          get() { throw new Error('No existing chat'); },
+          async start({ reservedSessionId }) {
+            if (!canStart) throw Object.assign(new Error('Folder missing'), { code: 'chat_folder_missing', startRetrySafe: true });
+            return { id: reservedSessionId };
+          },
+        }, join(dir, 'starts'));
+        const startId = 'd'.repeat(32), replacementId = 'e'.repeat(32);
+        await assert.rejects(starter.start({ startId, cwd: '/before' }, 'phone'), { code: 'chat_folder_missing' });
+        assert.equal(starter.replace(startId, replacementId, 'phone').ok, true);
+        canStart = true;
+        await assert.rejects(starter.start({ startId, cwd: '/before' }, 'phone'), { code: 'start_replaced' });
+        await starter.start({ startId: replacementId, cwd: '/after' }, 'phone');
+      }
+      if (path === 'older machine') {
+        response({ ok: true });
+        const result = await send;
+        assert.deepEqual({ ...result }, { ok: true });
+        assert.equal(h.client.pendingActions().length, 0);
+        assert.equal(h.sockets[0].frames.filter(frame => frame.method === 'session.deliver').length, 1);
+        return;
+      }
+      if (path === 'early reject') {
+        await assert.rejects(receive(), { code: 'delivery_failed' });
+        stateEvent(ledger.status(messageId, 'phone').delivery);
+        assert.equal(h.client.failedActions().length, 1);
+        assert.equal(ledger.status(messageId, 'phone').delivery.accepted, false);
+        await assert.rejects(receive(), { code: 'delivery_failed' });
+        assert.equal(writes, 1);
+        return;
+      }
+      if (path === 'restart') {
+        const claimed = new Promise(resolve => { prepared = resolve; });
+        const interrupted = receive();
+        await claimed;
+        assert.equal(ledger.status(messageId, 'phone').delivery.state, 'claimed');
+        ledger.stop();
+        const release = resume;
+        ledger = new NumberedInputDelivery(sessions, { dir });
+        ledger.resume();
+        release();
+        await assert.rejects(interrupted, { code: 'delivery_pending' });
+        response(await receive());
+      } else if (path === 'two tabs') {
+        other = harness({ delays: { 'https://good/api/action': Infinity } });
+        other.start(); await other.advance(200);
+        row.after(() => other.client.close());
+        const retried = other.client.input('pc', { id, data }, 20000, messageId);
+        await other.advance(20);
+        const otherFrame = other.sockets[0].frames.find(frame => frame.method === 'session.deliver');
+        assert.equal(otherFrame.params.messageId, messageId);
+        const first = receive(), second = ledger.deliver(otherFrame.params, 'phone');
+        const [left, right] = await Promise.all([first, second]);
+        assert.deepEqual(left.delivery, right.delivery);
+        response(left);
+        other.sockets[0].message({ t: 'rpcResult', id: otherFrame.id, ok: true, result: right });
+        assert.equal((await retried).delivery.accepted, false);
+      } else {
+        response(await receive());
+      }
+      assert.equal((await send).delivery.accepted, false);
+      assert.equal(h.client.pendingActions().length, 1);
+      assert.equal(ledger.accept(id, 'different-message', 'agent-turn'), null);
+      assert.equal(ledger.accept(id, ticket, 'another-agent-turn'), null);
+      stateEvent({ messageId: 'f'.repeat(32), state: 'accepted', accepted: true, revision: 10 });
+      assert.equal(h.client.pendingActions().length, 1);
+      if (path === 'reconnect') await ledger.check(messageId, 'phone');
+      else {
+        assert.equal(ledger.accept(id, ticket, 'agent-turn').accepted, true);
+        ledger.finish(id, 'agent-turn');
+      }
+      const result = await receive();
+      assert.equal(result.delivery.state, 'done');
+      assert.equal(result.delivery.messageId, messageId);
+      assert.equal(writes, 1);
+      stateEvent(result.delivery);
+      assert.equal(h.client.pendingActions().length, 0);
+      if (other) {
+        other.sockets[0].message({ t: 'event', kind: 'session.delivery', env: 'pc', payload: { id, delivery: result.delivery } });
+        assert.equal(other.client.pendingActions().length, 0);
+      }
+      if (path === 'account fallback') assert.equal(account, 'test-backup');
+      if (path === 'fresh-chat fallback') assert.equal(originalText, 'Owner: Same words');
+    });
+  }
 });
 
 test('an approval whose reply was lost is checked, not sent again, after a page reload', async () => {

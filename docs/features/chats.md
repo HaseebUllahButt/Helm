@@ -27,8 +27,9 @@ Start with a quick chat on the Fake agent (see [README](README.md)).
   a wrapper on `WebSocket.prototype.send`, `RTCDataChannel.prototype.send`
   and `fetch('/api/action')` that holds `session.deliver` and
   `session.action-status`; send; the note shows; release it; the note goes.
-  A saved chat message with the same message number also confirms delivery.
-  This proof ends the check without sending again. Live replies stay visible
+  Only an agent receipt for the message number confirms delivery. The
+  chat's machine saves each state in its [delivery record](message-delivery.md).
+  Reconnect, restart and retry use that record. Live replies stay visible
   while a history read waits. A final failed receipt keeps the full request
   until the owner dismisses its visible failure. It cannot replay as pending.
   Receipt checks must work when browser storage is full. Storage cleanup must
@@ -46,6 +47,15 @@ Start with a quick chat on the Fake agent (see [README](README.md)).
   Put technical text behind Details on failed tasks. Log each distinct error once.
   Retry an unconfirmed send with its original
   ID, text, images and chat references.
+- **Recovery:** Check connection tries to read a surviving agent again. It
+  holds waiting messages and sends no prompt. When the agent may have
+  received a message, Continue releases waiting messages and leaves the
+  uncertain message in the chat. After a limit or missing folder refuses
+  a queued message before delivery, recovery sends that message first.
+  A stale button cannot continue an older failure. When Claude or Codex
+  cannot find its saved history, a fresh conversation uses recent messages
+  from the same Helm chat, including messages the agent read during a reply.
+  The owner sees a note. A surviving conversation continues in its process.
 - **Tests:** `test/browser/chat-cycle`, `send-v2`, `send-entry-points`,
   `failed-send`, `composer-card`, `composer-handoff`; `test/message-delivery`, `user-message`,
   `stream`, `session-driver`.
@@ -168,9 +178,9 @@ Start with a quick chat on the Fake agent (see [README](README.md)).
 - **What the owner sees:** a chat never fails because its folder moved. Found
   again (renamed, moved, a symlink removed, a fresh clone): one quiet line,
   "The folder ~/a is missing. Helm found it at ~/b, so this chat works there
-  now." Not found: the agent still answers, in an empty folder of Helm's, and
-  a "Folder missing" card above the message box offers "Pick folder" and any
-  repo that looks like it. "Change folder" is in the chat's ⋯ menu and the
+  now." If Helm cannot find the folder, it starts the agent in a private
+  empty folder. The "Folder missing" card offers "Pick folder" and any repo
+  that looks like it. "Change folder" is in the chat's ⋯ menu and the
   sidebar row's ⋯ menu; agents use `helm chat-folder <id> <folder>`.
 - **Rules:** the record keeps the real path (symlinks resolved), the folder's
   inode and its git identity (`project-key.js`). Search order: the folder the
@@ -184,8 +194,8 @@ Start with a quick chat on the Fake agent (see [README](README.md)).
   chats of a path gives the same result without a new kind of record.
 - **Traps:** Claude's `--resume` looks only under the folder's own place in
   `projects/`, so Helm hard-links the conversation there before the start
-  (`chat-folder.js`); a copy would split the history in two. The empty folder
-  is under `~/.helm/folder-missing/`; it is never taken as where a folder went.
+  (`chat-folder.js`); a copy would split the history in two. Old empty folders
+  under `~/.helm/folder-missing/` never count as matches for a moved folder.
 - **Tests:** `test/chat-folder`, `chat-worktree`, `chat-move`.
 
 ## @ chats and / commands

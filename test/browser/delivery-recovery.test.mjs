@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
 import { build } from 'esbuild';
-import { InputDelivery } from '../../packages/connect/src/input-delivery.js';
+import { NumberedInputDelivery } from '../../packages/connect/src/input-delivery.js';
 import { ActionDelivery } from '../../packages/connect/src/action-delivery.js';
 
 let browser, script;
@@ -21,6 +21,7 @@ before(async () => {
       input(env, params, timeout, id) { return super.input(env, params, window.sendTimeout ?? timeout, id); }
     }
     window.client = new TestClient([location.origin], 'phone');
+    window.client.deliver('pc', 'session.delivery-setting', { on: true }, 'numbered');
     const root = createRoot(document.getElementById('root'));
     window.mount = (statusOnly = false) => root.render(<AppErrorBoundary>
       {statusOnly ? <><p>Chat remains open</p><DeliveryStatus client={window.client} env="pc" id="chat"/></> :
@@ -40,8 +41,16 @@ async function fixture(t) {
   const dir = mkdtempSync(join(tmpdir(), 'helm-delivery-ui-'));
   const state = { drop: false, reject: false, writeError: null, approvalError: null, inputs: 0, calls: [] };
   const approvals = new ActionDelivery({ answer: async () => { throw new Error('no pending request closed-request'); } }, {dir:join(dir, 'answers')});
-  const delivery = new InputDelivery({ get: () => ({ driver: 'fake' }), turnState: () => null,
-    input: async () => { state.inputs++; if (state.reject) throw Object.assign(new Error('The service refused this message.'), { code: 'delivery_failed' }); return { ok: true }; },
+  const turns = new Map();
+  const delivery = new NumberedInputDelivery({ get: () => ({ driver: 'fake' }), turnState: (_id, turnId) => turns.get(turnId),
+    async input(id, _text, { turnId }) {
+      state.inputs++; if (state.reject) throw Object.assign(new Error('The service refused this message.'), { code: 'delivery_failed' });
+      turns.set(turnId, 'open');
+      this.inputDelivery.claim(id, turnId);
+      this.inputDelivery.sent(id, turnId);
+      if (!state.awaitAgent) this.inputDelivery.accept(id, turnId, undefined, { complete: true });
+      return { ok: true };
+    },
   }, { dir });
   const server = createServer(async (req, res) => {
     if (!req.url.startsWith('/api/')) { res.end('<div id="root"></div>'); return; }
@@ -60,6 +69,7 @@ async function fixture(t) {
       } else if (call.method === 'session.events') result = { events: [], pending: [], last: 0, session: { status: 'idle' } };
       else if (call.method === 'session.messages') result = { messages: [], status: 'idle' };
       else if (call.method === 'model.list') result = { models: [] };
+      else if (call.method === 'session.delivery-setting') result = { on: true };
       res.end(JSON.stringify({ result }));
     } catch (error) {
       if (state.drop) { res.destroy(); return; }
@@ -84,24 +94,49 @@ async function fixture(t) {
 const action = (id = 'a'.repeat(32)) => ({ env: 'pc', method: 'session.deliver', actionId: id, started: true,
   params: { id: 'chat', data: 'Keep these words', references: [], attachments: [], messageId: id } });
 
-test('real Client retries text with the original request after losing every receipt', async t => {
+test('the browser checks the original message after losing every receipt', async t => {
   const { page, state } = await fixture(t);
   state.drop = true;
   await page.evaluate(() => { window.sendTimeout = 600; window.mount(); });
   const box = page.locator('textarea'); await box.fill('Send exactly once');
   await page.getByRole('button', { name: 'send', exact: true }).click();
-  const retry = page.locator('.failed-send').getByRole('button', { name: 'Retry send' });
+  const pending = page.locator('.sending-message');
+  const retry = pending.getByRole('button', { name: 'Check again' });
   await retry.waitFor();
   const id = await page.evaluate(() => window.client.pendingActions()[0].actionId);
   state.drop = false;
   await page.evaluate(() => { window.sendTimeout = 120000; });
   await retry.click();
-  await page.locator('.failed-send').waitFor({ state: 'detached' });
+  await pending.waitFor({ state: 'detached' });
   assert.equal(await box.inputValue(), '');
   assert.equal(await page.evaluate(() => window.client.pendingActions().length), 0);
   assert.equal(state.inputs, 1);
   assert.equal(new Set(state.calls.filter(call => call.method === 'session.deliver').map(call => call.params.messageId)).size, 1);
+  assert.ok(state.calls.some(call => call.method === 'session.action-status' && call.params.actionId === id));
   assert.match(id, /^[a-f0-9]{32}$/);
+});
+
+test('the browser keeps a send pending after the optimistic turn and clears it on the agent receipt', async t => {
+  const { page, state } = await fixture(t);
+  state.awaitAgent = true;
+  await page.evaluate(() => window.mount());
+  await page.locator('textarea').fill('Wait for the agent');
+  await page.getByRole('button', { name: 'send', exact: true }).click();
+  await page.waitForFunction(() => window.client.pendingActions().length === 1);
+  const pendingAfterStart = await page.evaluate(() => {
+    const [{ actionId }] = window.client.pendingActions();
+    window.client.deliver('pc', 'session.event', { id: 'chat', events: [
+      { type: 'turn.start', turnId: 'local-ticket', text: 'Wait for the agent', numbered: true, messageId: actionId, seq: 1, at: Date.now() },
+      { type: 'status', status: 'exited', seq: 2, at: Date.now() },
+    ] });
+    return window.client.pendingActions().length;
+  });
+  assert.equal(pendingAfterStart, 1);
+  await page.evaluate(() => {
+    const [{ actionId }] = window.client.pendingActions();
+    window.client.deliver('pc', 'session.delivery', { id: 'chat', delivery: { messageId: actionId, state: 'accepted', accepted: true, revision: 4 } });
+  });
+  await page.waitForFunction(() => window.client.pendingActions().length === 0);
 });
 
 test('a final receipt after reload keeps the full failed message visible until dismissed', async t => {
@@ -171,11 +206,13 @@ test('a late live turn still reaches the chat when saved receipt cleanup fails',
       if (key.startsWith('helm.pending-actions.')) throw new DOMException('Denied', 'SecurityError');
       return original.call(this, key);
     };
-    const payload = { id: 'chat', events: [{ type: 'turn.start', messageId: saved.actionId, text: 'Keep these words' }] };
-    window.client.deliver('pc', 'session.event', payload, 'late-receipt');
-    window.client.deliver('pc', 'session.event', payload, 'late-receipt');
+    const payload = { id: 'chat', events: [{ type: 'turn.receipt', messageId: saved.actionId }] };
+    window.client.deliver('pc', 'session.event', payload, 'late-turn');
+    const delivery = { id: 'chat', delivery: { messageId: saved.actionId, state: 'accepted', accepted: true, revision: 4 } };
+    window.client.deliver('pc', 'session.delivery', delivery, 'late-receipt');
+    window.client.deliver('pc', 'session.delivery', delivery, 'late-receipt');
   }, saved);
-  assert.equal((await page.evaluate(() => window.delivery)).confirmed, 'log');
+  assert.equal((await page.evaluate(() => window.delivery)).confirmed, 'receipt');
   assert.equal(await page.evaluate(() => window.received.length), 1);
   assert.equal(await page.evaluate(() => window.client.pendingActions().length), 0);
   assert.equal(await page.evaluate(saved => JSON.parse(localStorage.getItem('helm.pending-actions.phone.' + saved.actionId)).params.data, saved), 'Keep these words');
@@ -262,7 +299,7 @@ test('a late turn clears a final failure held only in memory', async t => {
     window.mount(true);
   }, saved);
   await page.locator('.failed-delivery').waitFor();
-  await page.evaluate(saved => window.client.deliver('pc', 'session.event', { id:'chat', events:[{type:'turn.start',messageId:saved.actionId}] }, 'late-memory'), saved);
+  await page.evaluate(saved => window.client.deliver('pc', 'session.delivery', { id:'chat', delivery:{ messageId:saved.actionId,state:'accepted',accepted:true,revision:4 } }, 'late-memory'), saved);
   await page.locator('.failed-delivery').waitFor({ state:'detached' });
   assert.equal(await page.evaluate(() => window.client.failedActions().length), 0);
   assert.equal(await page.evaluate(() => window.client.pendingActions().length), 0);

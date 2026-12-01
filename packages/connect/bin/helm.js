@@ -15,7 +15,7 @@ import { M, CONTROLLER_WORDS, CONTROLLER_REFUSAL } from '@helm/protocol';
 import { brainHost } from '@helm/protocol/brain-host';
 import { hubRpc, hubBroadcastRpc, mergeQueueReceipts } from '../src/hub-client.js';
 import { USAGE, OVERVIEW, commandHelp, wantsHelp } from '../src/help.js';
-import { reliableInput } from '@helm/protocol/reliable-input';
+import { inputDeliveryNote } from '@helm/protocol/reliable-input';
 import {
   render, shortId, readThread, readSnapshot, writeSnapshot, mergeSnapshot, findNetworkSession,
 } from '../src/brain.js';
@@ -689,10 +689,17 @@ async function dictate() {
     if (!text) { notify('Helm heard no speech.', true); die('Helm heard no speech.'); }
 
     if (to) {
-      const { env, machine, session } = await findSession(to);
-      await brainRpc(env, M.SESSION_INPUT, { id: session.id, data: text });
-      notify(`sent to ${session.title}: ${text}`);
-      console.log(`${machine} ${shortId(session.id)} (${session.title}) <- ${text}`);
+      const { env, machine, session, numberedDelivery } = await findSession(to);
+      const { sendCliPrompt } = await import('../src/cli-input.js');
+      const delivery = await sendCliPrompt((method, params, timeout) => brainRpc(env, method, params, timeout),
+        { id: session.id, data: text }, numberedDelivery);
+      if (delivery.legacyDelivery) {
+        notify(`sent to ${session.title}: ${text}`);
+        console.log(`${machine} ${shortId(session.id)} (${session.title}) <- ${text}`);
+        return;
+      }
+      notify(`${session.title}\n${inputDeliveryNote(delivery)}`);
+      console.log(`${machine} ${shortId(session.id)} (${session.title})\n${inputDeliveryNote(delivery)}`);
       return;
     }
     // No destination: the clipboard, which is what the owner's own script
@@ -886,13 +893,16 @@ async function say() {
     const { runMessageCommand } = await import('../src/agent-message-cli.js');
     return runMessageCommand('say', rest, { rpc: brainRpc, self: requireNetwork().self, findSession });
   }
-  const [id, ...words] = rest.filter((x) => !x.startsWith('--'));
-  const text = words.join(' ');
-  if (!text) die('Enter a message with `helm say <id> <text>`.');
-  const { env, machine, session } = await findSession(id);
-  await reliableInput((method, params, timeout) => hubRpc(requireNetwork(), env, method, params,
-    { timeout, budget: timeout }), { id: session.id, data: text }, { onRetry: () => waitingFor(machine) });
-  console.log(`Sent to ${machine} ${shortId(session.id)} (${session.title}).`);
+  const idIndex = rest.findIndex(word => !word.startsWith('--'));
+  if (idIndex < 0 || idIndex === rest.length - 1) die('Enter a message with `helm say <id> <text>`.');
+  const id = rest[idIndex];
+  const { env, machine, session, numberedDelivery } = await findSession(id);
+  const { CliInput, ownerInputCommand } = await import('../src/cli-input.js');
+  const input = new CliInput((method, params, timeout) => hubRpc(requireNetwork(), env, method, params,
+    { timeout, budget: timeout }), session.id, { onRetry: () => waitingFor(machine), numbered: numberedDelivery,
+    note: number => `Run helm say ${id} --check ${number}. Use --send-new to send another message.` });
+  const chat = `${machine} ${shortId(session.id)} (${session.title})`;
+  console.log(await ownerInputCommand(input, rest.slice(idIndex + 1), chat));
 }
 
 /**

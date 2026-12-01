@@ -26,10 +26,10 @@ class EchoDriver extends EventEmitter {
   constructor(opts) { super(); Object.assign(this, opts); this.engineSessionId = randomUUID(); this.status = 'idle'; this.sent = []; }
   async start() {}
   push(type, extra = {}) { if (type === 'status') this.status = extra.status; this.emit('event', { type, ...extra }); }
-  async send(text) {
+  async send(text, { inputId } = {}) {
     this.sent.push(text);
     this.push('status', { status: 'working' });
-    this.push('turn.start', { turnId: `t${this.sent.length}`, text });
+    this.push('turn.start', { turnId: `t${this.sent.length}`, text, inputId });
     this.push('turn.done', { turnId: `t${this.sent.length}`, status: 'ok' });
     this.push('status', { status: 'idle' });
   }
