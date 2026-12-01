@@ -65,7 +65,7 @@ std::optional<FlowControl::TransportSample> streamTransportSample(lws* wsi, size
 Server::Server(Config settings) : config(std::move(settings)), capture([this](EncodedFrame&& frame) {
   std::lock_guard<std::mutex> lock(mutex);
   if (!context || !generation || frame.generation != generation) return false;
-  if (!flow.enqueue(frame.sequence, frame.annex_b.size(), frame.pts_us, nowUs())) {
+  if (!flow.enqueue(frame.sequence, frame.annex_b.size(), frame.pts_us, nowUs(), frame.recent_switch)) {
     failed = true; lws_cancel_service(context); return false;
   }
   pending.push_back(std::move(frame));
@@ -84,9 +84,22 @@ void Server::end() {
   uint32_t old;
   { std::lock_guard<std::mutex> lock(mutex); old = generation; generation = 0; pending.clear(); pending_cursor.reset(); flow.reset(); failed = false; }
   last_write_cursor = false;
+  video_rate_limit = config.bitrate_max;
   buffered_stream_bytes = 0; stream_notsent_lowat = 0; flow_timer_due_us = 0;
   if (old) capture.endSession(old);
   lastSequence = 0; received.clear(); replies.clear(); control_ready = controller = viewOnly = false; viewer = nullptr;
+}
+void Server::nextStreamGeneration() {
+  // The service thread owns the generation counter. Capture can publish
+  // from another thread, so retire its old queue under the same lock.
+  std::lock_guard<std::mutex> lock(mutex);
+  generation = ++nextGeneration;
+  pending.clear();
+  pending_cursor.reset();
+  flow.reset();
+  failed = false;
+  last_write_cursor = false;
+  lastSequence = 0;
 }
 bool Server::message() {
   const auto& b = received;
@@ -101,6 +114,20 @@ bool Server::message() {
     input->fence(std::make_shared<ReplyFence>(wake, [reply](bool, size_t) { reply->ready.store(true, std::memory_order_release); }));
     lws_callback_on_writable(viewer); return true;
   }
+  if (b[5] == 7 || b[5] == 8) {
+    const bool rate_request = b[5] == 8;
+    if (b.size() != (rate_request ? 24u : 20u) || seq || gen > generation) return false;
+    if (gen < generation) return true;
+    if (rate_request) {
+      video_rate_limit = std::clamp<uint64_t>(u32(b.data() + 20), config.bitrate_min, config.bitrate_max);
+    } else {
+      if (nextGeneration == UINT32_MAX) return false;
+      nextStreamGeneration();
+      capture.beginSession(generation, video_rate_limit);
+    }
+    updateFlow();
+    return true;
+  }
   if (b[5] == 2) {
     if (b.size() != 20 && b.size() != 24) return false;
     const uint64_t wait = FlowControl::ackWaitUs(b.data()+20, b.size()-20);
@@ -108,10 +135,17 @@ bool Server::message() {
     { std::lock_guard<std::mutex> lock(mutex);
       if (gen == generation && seq) accepted = flow.ack(seq, nowUs(), wait);
     }
-    if (accepted) { capture.acknowledge(gen, seq); updateFlow(); }
+    if (accepted) {
+      inputGeneration = gen;
+      capture.acknowledge(gen, seq);
+      updateFlow();
+    }
     return true;
   }
-  if (b[5] != 3 || b.size() != 36 || seq || gen != generation) return false;
+  // Input already in flight can refer to the picture before recovery.
+  // Retire it once the viewer confirms a picture from the new generation.
+  if (b[5] != 3 || b.size() != 36 || seq || gen > generation) return false;
+  if (gen < inputGeneration) return true;
   if (viewOnly) return true;
   return input->apply(inputEvent(b.data()+20)) != InputStatus::invalid;
 }
@@ -128,7 +162,7 @@ void Server::updateFlow() {
     if (sample) flow.sampleTransport(*sample, now); else flow.clearTransport();
 #endif
     flow.update(now);
-    gen = generation; window = flow.window; bitrate = flow.frameBitrate(); paused = flow.paused(now);
+    gen = generation; window = flow.window; bitrate = std::min(flow.frameBitrate(), video_rate_limit); paused = flow.paused(now);
     inflight = !flow.frames.empty();
     admit_until = inflight && flow.transport_available ? flow.frames.front().captured_us + flow.transportAgeLimitUs() : 0;
 #ifdef __linux__
@@ -153,7 +187,22 @@ void Server::updateFlow() {
 }
 bool Server::timedOut() {
   std::lock_guard<std::mutex> lock(mutex);
-  return failed || flow.timedOut(nowUs());
+  if (failed) {
+    std::cerr << "Screen closed. The frame queue rejected a frame.\n";
+    return true;
+  }
+  const auto now = nowUs();
+  if (!flow.timedOut(now)) return false;
+  const auto& frame = flow.frames.front();
+  std::cerr << "Screen closed. Frame " << frame.sequence;
+  if (frame.sent) {
+    std::cerr << " has waited " << (now - frame.sent_us) / 1000 << " ms for a viewer reply";
+  } else {
+    std::cerr << " is still waiting to be sent";
+  }
+  std::cerr << ". Frame age " << flow.oldestAge(now) / 1000 << " ms, "
+            << flow.frames.size() << " pending, " << flow.bytes << " bytes.\n";
+  return true;
 }
 std::string Server::metrics() {
   std::lock_guard<std::mutex> lock(mutex);
@@ -161,6 +210,7 @@ std::string Server::metrics() {
       ",\"inflight_bytes\":" + std::to_string(flow.bytes) +
       ",\"window_frames\":" + std::to_string(flow.window) +
       ",\"target_bitrate_bps\":" + std::to_string(flow.target_bitrate) +
+      ",\"video_rate_limit_bps\":" + std::to_string(video_rate_limit) +
       ",\"min_rtt_ms\":" + std::to_string(flow.transport.min_rtt_us / 1000.0) +
       ",\"delivery_rate_bps\":" + std::to_string(flow.delivery_rate_bps) +
       ",\"notsent_bytes\":" + std::to_string(flow.transport.notsent_bytes) +
@@ -396,7 +446,7 @@ int callback(lws* wsi, lws_callback_reasons reason, void* user, void* in, size_t
           lws_set_timer_usecs(wsi, 5000000); return 0;
         }
         const std::string backend = s->input->name();
-        const std::string json = "{\"version\":1,\"backend\":\"" + backend +
+        const std::string json = "{\"version\":1,\"videoReset\":1,\"videoRate\":1,\"backend\":\"" + backend +
             "\",\"width\":" + std::to_string(s->width) + ",\"height\":" + std::to_string(s->height) +
             ",\"fps\":" + std::to_string(s->config.fps) +
             ",\"input\":{\"keyboard\":true,\"pointer\":true,\"buttons\":true,\"wheel\":true}," +
@@ -488,12 +538,12 @@ int callback(lws* wsi, lws_callback_reasons reason, void* user, void* in, size_t
 #ifdef __linux__
       if (!s->controller) configureStreamSocket(wsi);
 #endif
-      { std::lock_guard<std::mutex> lock(s->mutex); s->generation = ++s->nextGeneration; s->pending.clear(); s->pending_cursor.reset(); s->flow.reset(); s->failed=false; }
-      s->last_write_cursor = false;
-      s->lastSequence=0; s->received.clear();
+      s->nextStreamGeneration();
+      s->inputGeneration = s->generation;
+      s->received.clear();
       if (!s->viewOnly) s->input->resetLocks();
       if (s->controller) { s->control_ready = true; lws_callback_on_writable(wsi); }
-      else { s->capture.beginSession(s->generation); s->updateFlow(); }
+      else { s->capture.beginSession(s->generation, s->video_rate_limit); s->updateFlow(); }
       return 0;
     }
     case LWS_CALLBACK_RECEIVE:
@@ -541,7 +591,7 @@ int callback(lws* wsi, lws_callback_reasons reason, void* user, void* in, size_t
       if (s->viewer != wsi) return -1;
       s->flow_timer_due_us = 0;
       if (s->timedOut()) {
-        std::cerr << "Viewer flow failure, 3s frame age, or no ACK progress for 3s\n"; s->end(); return -1;
+        s->end(); return -1;
       }
       s->updateFlow();
       return 0;

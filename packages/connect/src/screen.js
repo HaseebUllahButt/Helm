@@ -31,7 +31,7 @@ const stateFile = () => join(stateDir(), 'engine.json');
 // The owner closes the window when done; a minute covers a reload or a quick reopen.
 export const IDLE_MS = 60_000;
 // Change it with the engine's options below, so a running engine restarts with them.
-const ENGINE_OPTIONS = 3;
+const ENGINE_OPTIONS = 4;
 
 export const SCREEN_URL = /^http:\/\/127\.0\.0\.1:\d{2,5}\/\?name=[^#\s]*#token=[0-9a-f]{64}$/;
 
