@@ -27,7 +27,10 @@ function terminals(t) {
   const seen = [];
   terms.on('data', (d) => seen.push(d.text));
   t.after(() => terms.closeAll());
-  return { terms, seen, text: () => seen.join('') };
+  // Use a shell that does not read the owner's startup files. Its commands
+  // and output are the same in a private home and on the local machine.
+  const open = id => terms.open(id, { cwd: process.env.HELM_DIR, cmd: '/bin/sh', args: ['-i'] });
+  return { terms, open, seen, text: () => seen.join('') };
 }
 
 /** Wait for a predicate, or give up. */
@@ -42,9 +45,9 @@ async function until(fn, ms = 5000) {
 }
 
 test('a terminal echoes what is typed and replays it to a later viewer', opts, async (t) => {
-  const { terms, text } = terminals(t);
+  const { terms, open, text } = terminals(t);
 
-  await terms.open('t1', { cwd: process.env.HELM_DIR });
+  await open('t1');
   terms.view('t1', { cols: 100, rows: 30 });
 
   terms.write('t1', 'echo helm-was-here\r');
@@ -55,9 +58,9 @@ test('a terminal echoes what is typed and replays it to a later viewer', opts, a
 });
 
 test('the program is told the size the viewer is drawing at', opts, async (t) => {
-  const { terms, text } = terminals(t);
+  const { terms, open, text } = terminals(t);
 
-  await terms.open('t2', { cwd: process.env.HELM_DIR });
+  await open('t2');
   terms.view('t2', { cols: 100, rows: 30 });
   terms.resize('t2', 132, 44);
 
@@ -68,9 +71,9 @@ test('the program is told the size the viewer is drawing at', opts, async (t) =>
 });
 
 test('output does not travel to a viewer that has gone away', opts, async (t) => {
-  const { terms, seen, text } = terminals(t);
+  const { terms, open, seen, text } = terminals(t);
 
-  await terms.open('t3', { cwd: process.env.HELM_DIR });
+  await open('t3');
   terms.view('t3');
   terms.write('t3', 'echo watching\r');
   await until(() => text().includes('watching'));
@@ -85,8 +88,8 @@ test('output does not travel to a viewer that has gone away', opts, async (t) =>
 });
 
 test('closing a terminal ends its shell and forgets it', opts, async (t) => {
-  const { terms } = terminals(t);
-  await terms.open('t4', { cwd: process.env.HELM_DIR });
+  const { terms, open } = terminals(t);
+  await open('t4');
   assert.equal(terms.has('t4'), true);
   terms.close('t4');
   assert.equal(terms.has('t4'), false);
@@ -94,8 +97,8 @@ test('closing a terminal ends its shell and forgets it', opts, async (t) => {
 });
 
 test('a connected native client keeps output after a lease gap while a disconnected viewer receives none', opts, async t => {
-  const {terms,text,seen}=terminals(t);
-  await terms.open('persistent',{cwd:process.env.HELM_DIR});
+  const {terms,open,text,seen}=terminals(t);
+  await open('persistent');
   terms.view('persistent',{viewer:'laptop',persistent:true});
   terms.view('persistent',{viewer:'phone'});
   const now = Date.now;

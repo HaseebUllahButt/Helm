@@ -43,9 +43,19 @@ before(async () => {
 after(async () => { await browser?.close(); });
 
 test('streamed text does not pull a reader scrolled up to the bottom', async () => {
-  await page.locator('.chat').evaluate((el) => { el.scrollTop = 200; el.dispatchEvent(new Event('scroll', { bubbles: true })); });
-  const before = await page.locator('.chat').evaluate(el => el.scrollTop);
+  const chat = page.locator('.chat');
+  await chat.evaluate(el => {
+    el.scrollTop = 200;
+    el.dispatchEvent(new Event('scroll', { bubbles: true }));
+  });
+  // Wait for the rows at the new scroll position to replace their placeholders.
+  const visible = chat.locator('.turn.user[data-turn-id="t2"]');
+  await visible.waitFor();
+  await page.getByRole('button', { name: 'Scroll to the latest message' }).waitFor();
+  const before = await visible.evaluate(prompt => prompt.getBoundingClientRect().top);
+  assert.ok(before >= 0 && before < 844, 'a prompt is visible above the live reply');
   await page.evaluate(() => window.stream('New streamed answer'));
   await page.getByText('New streamed answer', { exact: true }).waitFor();
-  assert.ok(Math.abs(await page.locator('.chat').evaluate(el => el.scrollTop) - before) < 2);
+  const after = await visible.evaluate(prompt => prompt.getBoundingClientRect().top);
+  assert.ok(Math.abs(after - before) < 2, `the prompt moved from ${before} to ${after}`);
 });

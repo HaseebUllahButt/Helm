@@ -538,14 +538,15 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   // a limit, a stop) carries on from the saved conversation.
   // The last message's turn, past a bare turn holding only the error line.
   const recovery = session.recovery;
-  const reconnecting = numberedDelivery && !!recovery && plainProblem(recovery.kind, recovery.message, true).action === 'Check connection';
+  const recoveryAction = recovery && plainProblem(recovery.kind, recovery.message, numberedDelivery, !!session.delegation).action;
+  const reconnecting = recoveryAction === 'Check connection';
   const lastTurn = numberedDelivery && recovery?.turnId
     ? transcriptTurns.find((turn) => turn.id === recovery.turnId)
     : [...transcriptTurns].reverse().find((turn) => turn.text?.trim());
-  const retry = recovery?.kind === 'error' && lastTurn?.done?.status === 'error'
-    && (!numberedDelivery || !recovery.retryTurnId && plainProblem(recovery.kind, recovery.message, true).action === 'Try again')
+  const retry = recoveryAction === 'Try again' && recovery?.kind === 'error' && recovery.errorCode !== 'account_auth_required' && lastTurn?.done?.status === 'error'
+    && (!numberedDelivery || !recovery.retryTurnId)
     ? () => resend(lastTurn)
-    : () => void call(() => client.rpc(env.id, 'session.recover', numberedDelivery
+    : () => void call(() => client.rpc(env.id, 'session.recover', numberedDelivery || reconnecting
       ? { id: session.id, recoveryAt: recovery?.at, reconnect: reconnecting } : { id: session.id }));
 
   // A queue action in flight, by ticket: the daemon's events are the source
@@ -951,7 +952,8 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         readVisual={readVisual} openAgent={openAgent}
         pending={log.pending} onReviewRequest={reviewRequest} focusItem={focusItem}
         earlier={earlier} loadingEarlier={loadingEarlier} onEarlier={loadEarlier}
-        onResend={isMissingSavedChat(session.recovery?.message) ? undefined : resend} onWithdraw={withdraw}
+        onResend={recovery?.errorCode === 'account_auth_required' || isMissingSavedChat(recovery?.message) ? undefined : resend}
+        onWithdraw={withdraw}
         onRewind={session.rewindSupported && !working && !busy && !pending && !queuedTurns.length ? (turn) => {
           void call(async () => {
             const check = await client.rpc<{ restoreFiles: boolean; reason?: string }>(env.id, 'session.rewind-check', { id: session.id, turnId: turn.id });
@@ -1032,7 +1034,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
             onUse={(cwd) => void call(async () => onSession((await client.rpc<{ session: Session }>(env.id, 'session.folder', { id: session.id, cwd }, 30_000)).session))} />
         )}
         {session.recovery && session.recovery.kind !== 'interrupted' && (reconnecting || !working && !pending) && (
-          <RecoveryCard key={session.recovery.at} recovery={session.recovery} folder={session.cwd} numberedDelivery={numberedDelivery} busy={busy} offline={!env.online} onRetry={retry} autoResume={session.autoResumeLimited}
+          <RecoveryCard key={session.recovery.at} recovery={session.recovery} folder={session.cwd} numberedDelivery={numberedDelivery} helper={!!session.delegation} busy={busy} offline={!env.online} onRetry={retry} autoResume={session.autoResumeLimited}
             onChangeModel={controls.hasPicker('model') ? () => controls.show('model') : undefined}
             onNewChat={onNewChat}
             onFolder={onFolder}

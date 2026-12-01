@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
@@ -20,6 +20,8 @@ const { accountKey } = await import('../packages/connect/src/settings.js');
 const { materialize } = await import('../packages/connect/src/profiles.js');
 const { ENGINES } = await import('../packages/connect/src/engines.js');
 const { DRIVERS } = await import('../packages/connect/src/session-wire.js');
+const { Sessions } = await import('../packages/connect/src/sessions.js');
+const { MachineInputDelivery } = await import('../packages/connect/src/machine-input-delivery.js');
 
 const FIXTURES = new URL('./fixtures/webchat/', import.meta.url);
 
@@ -132,6 +134,47 @@ test('a temporary chat that does not turn on sends nothing', { timeout: 60_000 }
   assert.deepEqual(await f.page('no-temp', tabs[0].id, 'window.asked'), []);
 });
 
+test('a signed-out web account leaves the guest editor untouched', async t => {
+  const f = await fixtureBrowser(t);
+  const chat = 'signed-out';
+  const browser = await f.browser(chat);
+  const site = { ...f.local('gemini'), home: `${f.base}/signed-out` };
+  await assert.rejects(askSite(browser, { site, question: 'Do not send as a guest', ...quick }), /Gemini is signed out/);
+  const [tab] = await browser.tabs();
+  assert.equal(await f.page(chat, tab.id, `document.querySelector('.ql-editor').textContent`), 'A guest can type here.');
+});
+
+test('a disconnected browser profile gives a reason before typing the question', async () => {
+  let attempts = 0;
+  const browser = { tabs: async () => [], open: async () => {
+    attempts++;
+    throw new Error('cdpSession.send: Protocol error (Target.createTarget): That profile of your browser is not connected to Helm.');
+  } };
+  await assert.rejects(askSite(browser, { site: siteFor('gemini'), question: 'Question', profile: 'test' }), {
+    message: 'Open the browser profile "test" and connect it to Helm. Then try again.',
+  });
+  assert.equal(attempts, 1);
+});
+
+test('a web chat never reuses a saved tab from another profile', async () => {
+  const calls = [];
+  const site = siteFor('gemini');
+  const conversation = `${site.home}/old`;
+  const browser = {
+    async tabs(options) {
+      calls.push(options);
+      return [{ id: 'old-tab', url: conversation, profile: 'Personal' }];
+    },
+    async open(url, options) {
+      calls.push([url, options]);
+      throw new Error('That profile of your browser is not connected to Helm.');
+    },
+    tab() { assert.fail('No step may reach the other profile'); },
+  };
+  await assert.rejects(askSite(browser, { site, question: 'Private question', profile: 'Work', tabId: 'old-tab', conversation }), /Open the browser profile "Work"/);
+  assert.deepEqual(calls, [{ profile: 'Work' }, [conversation, { profile: 'Work' }]]);
+});
+
 test('a part of the answer shows while it is written; stop presses the site stop button', { timeout: 60_000 }, async (t) => {
   const f = await fixtureBrowser(t);
   const b = await f.browser('stop');
@@ -155,6 +198,16 @@ test('the worker uses another machine\'s browser as a guest of this chat', async
   assert.equal(calls[0][0], 'laptop');
   assert.equal(calls[0][2].id, 'guest-me-c1');
   assert.deepEqual(calls[0][2].guest, { chat: 'c1', from: 'me', mode: null, title: 'Lead' });
+});
+
+test('an older browser machine cannot open a web chat without checking its profile', async () => {
+  const calls = [];
+  const browser = await browserFor({
+    rpc: async (_env, method) => { calls.push(method); return { tabs: [] }; },
+    self: () => 'me', findSession: async () => null, machine: () => 'laptop', sessionId: 'c1', machineName: 'Laptop',
+  });
+  await assert.rejects(askSite(browser, { site: siteFor('gemini'), question: 'Private question', profile: 'Work' }), /Update Helm on the browser's machine/);
+  assert.deepEqual(calls, ['browser.list']);
 });
 
 test('the worker answers each ask in order and stops on request', async () => {
@@ -184,20 +237,43 @@ test('the worker answers each ask in order and stops on request', async () => {
   assert.equal(asks[1].conversation, 'https://x/c/1');
 });
 
+test('the worker distinguishes a disconnected profile from a lost reply to Send', async () => {
+  const input = new PassThrough(), lines = [];
+  const env = { HELM_SESSION_ID: 'c1', HELM_WEBCHAT_SITE: 'gemini', HELM_WEBCHAT_PROFILE: 'test' };
+  const done = runWebchatWorker({
+    env, input, write: line => lines.push(JSON.parse(line)), self: () => 'me', machine: () => null,
+    rpc: async (_machine, method, params) => {
+      if (method === 'browser.list') return { tabs: [], profile: params.profile };
+      throw new Error('That profile of your browser is not connected to Helm.');
+    },
+    async ask(browser, options) {
+      if (options.question === 'First') return askSite(browser, options);
+      options.onSubmit();
+      throw new Error('The browser did not answer.');
+    },
+  });
+  input.write(JSON.stringify({ type: 'ask', turnId: 'turn-a', text: 'First' }) + '\n');
+  input.end(JSON.stringify({ type: 'ask', turnId: 'turn-b', text: 'Second' }) + '\n');
+  await done;
+  const failures = lines.filter(line => line.type === 'error');
+  assert.deepEqual(failures.map(line => [line.turnId, line.deliveryNotSent]), [['turn-a', true], ['turn-b', false]]);
+});
+
 /** A process host that holds one fake worker, like terminals.js does. */
 function fakeHost({ alive = false } = {}) {
   const host = new EventEmitter();
   host.written = [];
+  host.opened = 0;
   let onData = () => {}, onExit = () => {};
   host.live = alive;
   host.hasProc = () => host.live;
   let backlog = '';
-  host.openProc = async () => { host.live = true; backlog = `${JSON.stringify({ type: 'ready' })}\n`; };
+  host.openProc = async () => { host.opened++; host.live = true; backlog = `${JSON.stringify({ type: 'ready' })}\n`; };
   // Output from before a driver binds is replayed first, as the real host does.
-  host.procPipe = () => ({ write: (d) => host.written.push(JSON.parse(d)), end: () => onExit({ code: 0 }), kill: () => onExit({ code: null, signal: 'SIGTERM' }),
+  host.procPipe = () => ({ write: (d) => host.written.push(JSON.parse(d)), end: () => host.exit({ code: 0 }), kill: () => host.exit({ code: null, signal: 'SIGTERM' }),
     onData: (cb) => { onData = cb; if (backlog) { const b = backlog; backlog = ''; queueMicrotask(() => cb(b)); } }, onExit: (cb) => { onExit = cb; }, detach: () => {} });
   host.say = (m) => onData(`${JSON.stringify(m)}\n`);
-  host.exit = (r) => onExit(r);
+  host.exit = (r) => { host.live = false; onExit(r); };
   return host;
 }
 const waitFor = async (check) => { for (let i = 0; i < 200; i++) { const v = check(); if (v) return v; await new Promise((r) => setTimeout(r, 5)); } throw new Error('timed out'); };
@@ -210,6 +286,50 @@ function driver(host, extra = {}) {
   d.on('init', (i) => events.push({ type: 'init', ...i }));
   return { d, events };
 }
+
+for (const restart of [false, true]) test(`a numbered web question can retry a refused profile ${restart ? 'after Helm restarts' : 'without a restart'}`, async t => {
+  const host = fakeHost();
+  host.detach = () => {};
+  const profile = webchatProfile('neon', { site: 'gemini', profile: 'test' });
+  writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({ version: 1, profiles: [profile] }));
+  const backend = () => {
+    const sessions = new Sessions(new EventEmitter(), { nativeDiscovery: false, procHost: host,
+      makeDriver: (_engine, opts) => new WebchatDriver(opts) });
+    const delivery = new MachineInputDelivery(sessions, { dir: join(process.env.HELM_DIR, 'webchat-delivery') });
+    t.after(async () => { delivery.stop(); await sessions.stop(); });
+    return { sessions, delivery };
+  };
+  let { sessions, delivery } = backend();
+  delivery.setEnabled(true);
+  const chat = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'neon' });
+  const request = { id: chat.id, messageId: restart ? 'b'.repeat(32) : 'a'.repeat(32), data: 'What is 2+2?' };
+  const first = await delivery.deliver(request, 'phone');
+  assert.equal(first.delivery.state, 'claimed');
+  assert.equal(sessions.events.tail(chat.id, 0).some(event => event.type === 'turn.deliver'), false);
+  const turnId = host.written[0].turnId;
+  if (restart) {
+    delivery.setEnabled(false);
+    delivery.stop();
+    await sessions.stop();
+    ({ sessions, delivery } = backend());
+    await sessions.resume();
+    delivery.resume();
+    assert.equal(host.written.length, 1);
+  }
+  host.say({ type: 'error', turnId, message: 'Connect the test profile to Helm.', deliveryNotSent: true });
+  const refused = delivery.status(request.messageId, 'phone', chat.id).delivery;
+  assert.equal(refused.noWrite, true);
+  assert.equal(refused.safeToRetry, true);
+  assert.equal(sessions.get(chat.id).queuePaused, false);
+  await delivery.deliver({ ...request, retry: true, retryFrom: refused.revision }, 'phone');
+  await waitFor(() => host.written[1]);
+  assert.equal(host.written[1].text, request.data);
+  host.say({ type: 'sent', turnId: host.written[1].turnId });
+  assert.equal(delivery.status(request.messageId, 'phone', chat.id).delivery.state, 'accepted');
+  host.say({ type: 'answer', turnId: host.written[1].turnId, text: '4' });
+  assert.equal(delivery.status(request.messageId, 'phone', chat.id).delivery.state, 'done');
+  await sessions.kill(chat.id);
+});
 
 test('the driver streams the answer, keeps the conversation and sends follow-ups to it', async () => {
   const host = fakeHost();
@@ -281,4 +401,52 @@ test('stop, a worker that dies, and a Helm restart in the middle of an answer', 
   const lost = driver(fakeHost({ alive: true }), { openTurn: () => 'local-123' });
   await lost.d.start();
   assert.match(lost.events.find((e) => e.type === 'turn.done').error, /restarted before this message reached the web chat/);
+});
+
+test('an adopted worker finishes its answer and the new worker gets the next question', async () => {
+  const host = fakeHost({ alive: true });
+  const { d, events } = driver(host, { openTurn: () => 'turn-kept' });
+  await d.start();
+  await d.send('Question waiting through the update', {
+    numbered: true,
+    beforeWrite: () => assert.equal(host.opened, 1, 'the old worker must never get the question'),
+  });
+  assert.equal(host.opened, 0, 'keep the old worker while its answer is active');
+  assert.deepEqual(host.written, []);
+  const conversation = 'https://gemini.google.com/app/kept';
+  host.say({ type: 'answer', turnId: 'turn-kept', text: 'The old answer', conversation, tab: 'original-tab' });
+  const question = await waitFor(() => host.written[0]);
+  assert.equal(question.text, 'Question waiting through the update');
+  assert.equal(question.conversation, conversation);
+  assert.equal(question.tab, 'original-tab');
+  host.say({ type: 'error', turnId: question.turnId, message: 'Gemini is signed out.', deliveryNotSent: true });
+  assert.ok(events.some(e => e.type === 'turn.done' && e.turnId === 'turn-kept' && e.status === 'ok'));
+  assert.ok(events.some(e => e.type === 'turn.done' && e.turnId === question.turnId && e.deliveryNotSent));
+  assert.ok(!events.some(e => e.type === 'status' && e.status === 'exited'));
+});
+
+for (const [enabled, numbered] of [[false, false], [true, false], [true, true]]) test(`Resume sends a web helper’s refused task before its follow-up with ${numbered ? 'a numbered send' : `delivery ${enabled ? 'on' : 'off'}`}`, async t => {
+  const host = fakeHost();
+  host.detach = () => {};
+  const profile = webchatProfile('neon', { site: 'gemini', profile: 'test' });
+  writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({ version: 1, profiles: [profile] }));
+  const sessions = new Sessions(new EventEmitter(), { nativeDiscovery: false, procHost: host });
+  const delivery = new MachineInputDelivery(sessions, { dir: join(process.env.HELM_DIR, 'helper-delivery') });
+  t.after(async () => { delivery.stop(); await sessions.stop(); });
+  delivery.setEnabled(enabled);
+  const task = 'Review the saved first assignment';
+  const chat = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'neon', delegation: { task, status: 'starting' } });
+  if (numbered) await delivery.deliver({ id: chat.id, messageId: 'c'.repeat(32), data: task }, 'phone');
+  else await sessions.input(chat.id, task);
+  await sessions.input(chat.id, 'A later question', { delivery: 'queue', turnId: 'local-followup' });
+  const refusal = enabled ? 'Gemini is signed out.' : 'Connect the test profile to Helm.';
+  host.say({ type: 'error', turnId: host.written[0].turnId, message: refusal, deliveryNotSent: true });
+  assert.equal(chat.queuePaused, true);
+  assert.equal(host.written.length, 1);
+  await sessions.recover(chat.id);
+  const resumed = await waitFor(() => host.written[1]);
+  assert.equal(resumed.text, task);
+  host.say({ type: 'answer', turnId: resumed.turnId, text: 'The assignment is done.' });
+  assert.equal((await waitFor(() => host.written[2])).text, 'A later question');
+  await sessions.kill(chat.id);
 });

@@ -19,6 +19,26 @@ import { expand } from './paths.js';
 /** Same words as SAFETY_BLOCK in apps/web/src/errors.ts. */
 const SAFETY_BLOCK = /flagged for possible|content (?:was|has been) flagged|violates? (?:our|the) (?:usage|content) polic|appears to violate|cyber permissive/i;
 
+/** The original task is safe to send only while there is no evidence of a write. */
+export function unreadHelperTask(session, events) {
+  const task = session.delegation?.task;
+  if (!task) return null;
+  const starts = events.filter(e => e.type === 'turn.start' && !e.local && !e.wake);
+  const agentStarts = starts.filter(e => !String(e.turnId).startsWith('local-'));
+  if (agentStarts.some(e => !e.tentative)) return null;
+  const refusedTurns = new Set(events.filter(e => e.type === 'turn.done' && e.deliveryNotSent).map(e => e.turnId));
+  const refused = agentStarts.length > 0 && agentStarts.every(e => refusedTurns.has(e.turnId));
+  if (session.hasInput && !session.unsent && !refused) return null;
+  const start = starts.find(e => String(e.turnId).startsWith('local-') && e.text === task);
+  if (!start) return { task };
+  const related = events.filter(e => e.seq > start.seq && e.turnId === start.turnId);
+  if (related.some(e => ['turn.remove', 'turn.accept', 'turn.receipt'].includes(e.type))) return null;
+  const attempt = related.findLast(e => e.type === 'turn.deliver');
+  const end = related.findLast(e => e.type === 'turn.done');
+  if (end?.deliveryUncertain || end?.status === 'ok' || attempt && !attempt.requeued && !end?.startRefused && !refused) return null;
+  return { task, start };
+}
+
 /**
  * Only the same local Codex account, on the parent's model, starts from a
  * copy of the parent. Codex keeps its cache per model: on another model the

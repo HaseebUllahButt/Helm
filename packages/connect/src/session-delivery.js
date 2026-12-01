@@ -1,4 +1,4 @@
-import { usageResetAt, isUsageLimit } from './usage-recovery.js';
+import { usageResetAt, isUsageLimit, isAccountAuthError } from './usage-recovery.js';
 import { writeFileSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -136,7 +136,7 @@ export class SessionDelivery {
         );
       }
     }
-    if (source === 'user' && (!numbered || !this.#core.resumer.unreachable(s))) {
+    if (source === 'user' && !this.#sendHold(s)) {
       delete s.stoppedAt;
       delete s.recovery;
       s.queuePaused = false;
@@ -259,7 +259,7 @@ export class SessionDelivery {
       // tells the client which this message was: the `local-` id alone
       // cannot, since the first send into an idle session is briefly local
       // too without ever having waited.
-      let sideband = delivery !== 'queue' && !raw && compact == null && !images.length && d?.canRunWhileBusy?.(clean);
+      let sideband = !this.#sendHold(s) && delivery !== 'queue' && !raw && compact == null && !images.length && d?.canRunWhileBusy?.(clean);
       let busy = !sideband && (s.queuePaused || this.#core.deliveryState.isSending(s.id) || this.#core.deliveryState.hasSettling(s.id) || s.status === 'working' || s.status === 'blocked' || this.#core.preparing(s));
       const commandText = compact != null ? `/compact${compact ? ` ${compact}` : ''}` : clean;
       if (s.stoppedAt || stopGeneration !== (s.stopGeneration ?? 0) || !this.#core.index.has(id)) throw new Error('message cancelled because the thread was stopped');
@@ -286,7 +286,7 @@ export class SessionDelivery {
       // beside the active turn. The optimistic ticket is already durable;
       // `turn.accept` promotes it out of the queue if it proves sideband.
       let surviving = false;
-      if (delivery !== 'queue' && !d && busy && !raw && compact == null && !images.length && clean.trimStart().startsWith('/')) {
+      if (!this.#sendHold(s) && delivery !== 'queue' && !d && busy && !raw && compact == null && !images.length && clean.trimStart().startsWith('/')) {
         // Most hosted drivers use the session id. Codex is the exception:
         // every thread in one account shares a single app-server process, so
         // checking the thread id would miss the process during rebind.
@@ -298,7 +298,7 @@ export class SessionDelivery {
       }
       if (surviving) {
         d = await this.#core.driver(s);
-        sideband = !!d.canRunWhileBusy?.(clean);
+        sideband = !this.#sendHold(s) && !!d.canRunWhileBusy?.(clean);
         if (sideband) {
           const accepted = this.#sessions.events.append(id, { type: 'turn.accept', turnId });
           s.lastSeq = accepted.seq;
@@ -574,6 +574,7 @@ export class SessionDelivery {
       // message that looks merely unanswered, and the error travels back
       // to the client so the draft is offered again.
       const limited = isUsageLimit(err);
+      const auth = isAccountAuthError(err);
       const state = ledger?.state(s.id, item.turnId);
       const heldForFolder = item.queued && err?.code === 'chat_folder_missing' && state === 'claimed';
       let failed;
@@ -588,11 +589,11 @@ export class SessionDelivery {
           ...(err?.startRefused || !lease && item.messageId && noWrite ? { startRefused: true } : {}) });
       }
       s.lastSeq = failed.seq;
-      if (!s.stoppedAt && (limited || item.queued && err?.code === 'chat_folder_missing'
+      if (!s.stoppedAt && (limited || auth || item.queued && err?.code === 'chat_folder_missing'
         && (lease || this.#sessions.machineInputDelivery?.enabled === true))) {
         s.recovery = { kind: limited ? 'limited' : 'error', message: failed.error ?? failed.message, at: failed.at,
-          ...(err?.code ? { errorCode: err.code } : {}),
-          turnId: item.turnId, ...(!ledger?.state(s.id, item.turnId) ? { retryTurnId: item.turnId } : {}),
+          ...(auth || err?.code ? { errorCode: auth ? 'account_auth_required' : err.code } : {}),
+          turnId: item.turnId, ...(!ledger?.state(s.id, item.turnId) && (!auth || noWrite) ? { retryTurnId: item.turnId } : {}),
           ...(limited ? { resetAt: usageResetAt(err, s.lastLimits, failed.at) } : {}) };
         s.queuePaused = true;
         this.#core.save(); this.#sessions.emit('session', s);
@@ -780,6 +781,15 @@ export class SessionDelivery {
   resumeUnconfirmed(s) {
     const items = this.#unconfirmed.get(s.id);
     if (items?.length) this.restoreUnconfirmed(s, items);
+  }
+
+  acknowledgeLegacyUnconfirmed(s, reason) {
+    // The owner chose to continue past these sends. Close their old log
+    // entries so a restart cannot put the chat back on hold. Numbered sends
+    // can still be checked by their saved number.
+    for (const { turnId } of this.#unconfirmed.get(s.id) ?? []) {
+      if (!this.#sessions.inputDelivery?.state(s.id, turnId)) this.confirmUnconfirmed(s, turnId, false, reason);
+    }
   }
 
   processExited(s, reason) {
@@ -1007,7 +1017,7 @@ export class SessionDelivery {
     const s = this.#sessions.get(id);
     const item = (this.#core.deliveryState.queue(id) ?? []).find((x) => x.turnId === turnId);
     if (!item) return { ok: true, found: false, sent: false };
-    if (this.#core.resumer.unreachable(s)) throw new Error('Helm must reconnect to the agent before it can send this message.');
+    this.#assertSendReady(s);
     if (this.#core.preparing(s)) throw new Error(s.chatWorktree?.setup === 'running' ? 'This goes to the agent once its worktree is set up.' : 'This goes to the agent once the repo is cloned.');
     if (this.#core.deliveryState.isSending(s.id)) throw new Error('message is already being sent');
     this.#core.deliveryState.setSending(s.id);
@@ -1015,6 +1025,7 @@ export class SessionDelivery {
     try {
       const d = this.#core.drivers.get(id) ?? await this.#core.driver(s);
       this.#checkDelivery(s, item);
+      this.#assertSendReady(s);
       const busy = s.status === 'working' || s.status === 'blocked';
       if (busy && !stop && this.#canSteer(d, item)) {
         await this.#steerOne(s, d, item);
@@ -1031,6 +1042,7 @@ export class SessionDelivery {
         await this.#interruptReply(s, d);
       } else if (this.#core.deliveryState.hasSettling(id)) throw new Error('The last reply is still finishing; try again in a moment.');
       this.#checkDelivery(s, item);
+      this.#assertSendReady(s);
       const deliveredItem = this.#core.deliveryState.removeTicket(id, turnId);
       if (!deliveredItem) return { ok: true, found: false, sent: false };
       if (busy && !beside) deliveredItem.madeWay = true;
@@ -1110,6 +1122,18 @@ export class SessionDelivery {
     if (s.stoppedAt || !this.#core.index.has(s.id) || (item.stopGeneration != null && item.stopGeneration !== (s.stopGeneration ?? 0))) {
       throw new Error('message cancelled because the thread was stopped');
     }
+  }
+
+  #sendHold(s) {
+    if (this.#core.resumer.unreachable(s)) return 'Helm must reconnect to the agent before it can send this message.';
+    if (s.recovery?.errorCode === 'account_auth_required') return 'Sign in to this account, then select Resume.';
+    if (s.recovery?.retryHelperTask) return 'Continue the helper task before sending this message.';
+    return null;
+  }
+
+  #assertSendReady(s) {
+    const hold = this.#sendHold(s);
+    if (hold) throw new Error(hold);
   }
 
   /** Whether this message can join the running turn instead of waiting for it. */

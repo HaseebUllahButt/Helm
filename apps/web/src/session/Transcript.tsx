@@ -8,7 +8,7 @@ import { Icon, toolKind, type IconName } from '../Icon';
 import { userMessage } from './userMessage';
 import { splitAgentMessage, helperMessages } from './agentMessage';
 import { stripBrief } from '@helm/protocol/brief';
-import { canResendProblem, plainError } from './problem';
+import { canResendProblem, isUnknownSend, plainError } from './problem';
 import { isMissingSavedChat } from '../errors';
 import { VisualReply, Visuals, type VisualReader } from './VisualReply';
 import { ContextCard } from './ContextCard';
@@ -722,7 +722,7 @@ const TurnView = memo(function TurnView({ turn, items, head = true, tail = true,
   const failed = d?.status === 'error' && !!turn.text
     && (numberedDelivery
       ? canResendProblem(d.error ?? [...turn.items].reverse().find(it => it.kind === 'error' && !it.retrying)?.text ?? '')
-      : !isMissingSavedChat(d.error));
+      : !isMissingSavedChat(d.error) && !isUnknownSend(d.error));
   // Subagent children hang off their spawn card; a missing parent renders flat.
   const list = items ?? turn.items;
   const ids = new Set(list.map((i) => i.id));

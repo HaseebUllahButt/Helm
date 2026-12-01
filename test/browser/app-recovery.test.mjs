@@ -30,11 +30,11 @@ before(async () => {
       id: 'turn', text: 'Run the command', at: 1000, done: { status: 'error', durationMs: 3000 },
       items: [{ id: 'cmd', kind: 'command', command: 'example', output: 'working', status: 'error', exitCode, startedAt: 1000, doneAt: 4000 }],
     }]} />);
-    window.mountRecovery = (message, models, { helper, failedTurn } = {}) => {
+    window.mountRecovery = (message, models, { helper, failedTurn, errorCode } = {}) => {
       const env = { id: 'here', name: 'Here', online: true };
       const chat = { id: models.length ? 'model' : 'folder', cwd: '/project', title: 'Test chat',
         profileId: 'codex', driver: 'codex', engine: 'codex', status: 'idle',
-        recovery: { kind: 'error', message, at: Date.now() },
+        recovery: { kind: 'error', message, at: Date.now(), errorCode },
         remoteHelpers: helper ? [{ id: 'helper', machine: 'away', title: 'Remote helper', status: helper === 'online' ? 'working' : 'blocked' }] : [] };
       const listeners = new Set();
       const nested = helper === 'nested';
@@ -91,6 +91,7 @@ before(async () => {
               pending: [{ requestId, kind: 'command', title: 'Review this command' }] };
           }
           if (method === 'session.events') return { session: chat, events, pending: [], last: events.length };
+          if (method === 'session.recover') { window.recoveredChat = params.id; return {}; }
           if (method === 'model.list') return { models, default: models[0] };
           return {};
         },
@@ -118,6 +119,25 @@ async function pageFor(t) {
   await page.addScriptTag({ content: script });
   return page;
 }
+
+test('an unconfirmed send with delivery off offers Continue without sending the message again', async t => {
+  const page = await pageFor(t);
+  await page.evaluate(() => window.mountRecovery(
+    'Helm could not confirm delivery. Check the agent’s work before sending this again.', [], { failedTurn: true }));
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  assert.equal(await page.evaluate(() => window.recoveredChat), 'folder');
+  assert.equal(await page.getByRole('button', { name: 'Send again', exact: true }).count(), 0);
+});
+
+test('an expired account offers Resume without resending the failed turn', async t => {
+  const page = await pageFor(t);
+  await page.evaluate(() => window.mountRecovery('This API key has expired.', [], {
+    failedTurn: true, errorCode: 'account_auth_required',
+  }));
+  await page.getByRole('button', { name: 'Resume', exact: true }).click();
+  assert.equal(await page.evaluate(() => window.recoveredChat), 'folder');
+  assert.equal(await page.getByRole('button', { name: 'Send again', exact: true }).count(), 0);
+});
 
 test('a missing screen chunk shows recovery without clearing pairing or saved drafts', async t => {
   const page = await pageFor(t);

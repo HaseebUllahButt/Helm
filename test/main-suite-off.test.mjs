@@ -89,6 +89,14 @@ function keptFix([file, , , name], entry) {
         && error.includes("locator('.failed-delivery') to be detached"))) {
     return 'Keep a failed send when an optimistic transcript entry appears.';
   }
+  if (file === 'test/delegation.test.mjs' && name === 'restart fails a helper marked working even without an open turn'
+      && error.includes("actual: 'done'") && error.includes("expected: 'error'")) {
+    return 'Keep the saved result when a helper finished before Helm restarted.';
+  }
+  if (file === 'test/driver-pi.test.mjs' && /^(retry-exhausted|omp-provider-error) reports the original cause without changing the turn status$/.test(name)
+      && error.includes("actual: 'error'") && error.includes("expected: 'ok'")) {
+    return 'Mark a refused Pi or OMP reply as failed.';
+  }
 }
 
 async function checkPictureRejection(t, main) {
@@ -132,9 +140,13 @@ test('main tests that pass on main also pass with delivery off', async t => {
   }
   // Use the same timing fixes for both copies of these main tests.
   for (const name of ['test/agent-browser.test.mjs', 'test/browser/copy-selection.test.mjs',
-    'test/browser/send-entry-points.test.mjs', 'test/execution.test.mjs', 'test/peer-input.test.mjs']) {
+    'test/browser/send-entry-points.test.mjs', 'test/browser/transcript-performance.test.mjs',
+    'test/execution.test.mjs', 'test/peer-input.test.mjs', 'test/pty.test.mjs']) {
     copyPath(checkout, main, name);
   }
+  const delegationTest = join(main, 'test/delegation.test.mjs');
+  writeFileSync(delegationTest, readFileSync(delegationTest, 'utf8')
+    .replace('recordStop({ at: Date.now() - 60_000, id: child.id,', 'recordStop({ at: Date.now(), id: child.id,'));
   // The branch also tests a new saved draft number. Keep main's original
   // assertions here and only make its fixture finish mounting before paste.
   const pasteTest = join(main, 'test/browser/image-paste.test.mjs');

@@ -46,11 +46,11 @@ export function createBrowserRoutes({ sessions, scanApps = discoverApps, alert, 
       if (method === 'browser.profiles') return manager.profiles(p.id);
       if (method === 'browser.importLogins') return manager.importLogins(p.id, p.profileKey);
       if (method === 'browser.loginDefault') return manager.loginDefault(p.id, p.profileKey);
-      if (method === 'browser.list') return manager.list(p.id);
+      if (method === 'browser.list') return manager.list(p.id, p);
       if (method === 'browser.flows') return manager.listFlows(p.id);
       if (method === 'browser.run') return manager.runFlow(p.id, p.tabId, p.name, p.with);
       if (method === 'browser.open') return manager.open(p.id, p);
-      if (method === 'browser.action') return manager.run(p.id, p.tabId, p.action);
+      if (method === 'browser.action') return manager.run(p.id, p.tabId, p.action, p);
       if (method === 'browser.close') return manager.close(p.id, p.tabId);
       if (method === 'browser.captcha') return manager.captcha(p.id, p.tabId, { wait: p.wait, last: !!p.last });
       // The agent gives a tab to the owner for a login, a code or a payment, and takes it back.

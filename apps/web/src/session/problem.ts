@@ -27,11 +27,12 @@ export function plainError(message: string, numberedDelivery = false): string {
 }
 
 const UNKNOWN_SEND = /could not confirm delivery|the agent may have received this message/i;
+export const isUnknownSend = (message?: string) => UNKNOWN_SEND.test(message ?? '');
 export function canResendProblem(message: string) {
-  return !SAFETY_BLOCK.test(message) && !UNKNOWN_SEND.test(message) && !isMissingSavedChat(message);
+  return !SAFETY_BLOCK.test(message) && !isUnknownSend(message) && !isMissingSavedChat(message);
 }
 
-export function plainProblem(kind: Kind, message: string, numberedDelivery = false): Problem {
+export function plainProblem(kind: Kind, message: string, numberedDelivery = false, helper = false): Problem {
   const raw = message?.trim() || undefined;
   const error = () => plainError(message ?? '', numberedDelivery);
   if (kind === 'restart') return {
@@ -60,15 +61,16 @@ export function plainProblem(kind: Kind, message: string, numberedDelivery = fal
     };
   }
   if (SAFETY_BLOCK.test(message ?? '')) return { title: 'Blocked for safety', ...(!numberedDelivery && { action: 'Try again' }), text: error(), raw };
-  if (numberedDelivery && /^(?:Helm did not reconnect|Could not reconnect) to the agent:/i.test(message)) return {
+  if ((numberedDelivery || helper) && /^(?:Helm did not reconnect|Could not reconnect) to the agent:/i.test(message)) return {
     title: 'Helm lost its link to the agent', action: 'Check connection',
     text: 'The agent may still be working. Helm holds new messages until it can check the agent.', raw,
   };
-  if (numberedDelivery && UNKNOWN_SEND.test(message)) return {
+  if (isUnknownSend(message)) return {
     title: 'Message delivery unknown', action: 'Continue',
     text: 'Check the agent’s work before you send the message again. Continue to release any waiting messages.', raw,
   };
-  if (numberedDelivery && /helper process (?:exited|after restart)|lost contact with the helper process/i.test(message)) return {
+  if (/cannot find the helper process after restart/i.test(message)
+    || numberedDelivery && /helper process exited|lost contact with the helper process/i.test(message)) return {
     title: 'Helper stopped', action: 'Continue',
     text: 'The helper stopped before it finished. Continue from its saved chat.', raw,
   };

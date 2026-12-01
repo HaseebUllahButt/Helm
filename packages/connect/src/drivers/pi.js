@@ -1202,10 +1202,7 @@ class PiRpcDriver extends Driver {
     const numbered = this.deliveryMode();
     const interrupted = this.#interrupting || numbered && aborted;
     const hadFailure = this.#replyFailures.size > 0;
-    const failures = numbered && !interrupted ? new Map(this.#replyFailures) : null;
-    if (!numbered && !interrupted && !aborted) {
-      for (const [turnId, message] of this.#replyFailures) this.push('error', { kind: 'provider-reply', turnId, message });
-    }
+    const failures = !interrupted && !aborted ? new Map(this.#replyFailures) : null;
     this.#resetReplyFailures();
     // Both agents read every steered message they took before a cycle
     // ends on its own. One still here was read under other words - an

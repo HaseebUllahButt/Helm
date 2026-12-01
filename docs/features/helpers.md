@@ -85,6 +85,8 @@ and a project copy nobody kept. A helper can run on another machine
   read a surviving helper, its task stays open and Helm holds new messages.
   Check connection tries again without sending a prompt. A result already
   saved before the restart takes priority over the helper's older status.
+  A computer reboot ends the process. Continue starts the saved chat again
+  and asks the helper to check its work before it takes further action.
 - **One result per task:** once the parent has the result, a helper that
   wakes by itself later (a background watcher timing out) never gives the
   parent another turn. Those relays were nearly all "stale watcher, nothing

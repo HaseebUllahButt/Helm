@@ -231,7 +231,10 @@ export async function loadScenario(repo, { main }) {
       clear();
       boot();
       for (const [name, profileId] of Object.entries(profiles)) {
-        await sessions.start({ cwd: work, profileId, title: name, reservedSessionId: ids[name] });
+        // The fake ACP agent accepts any model. Give it one so launch does not
+        // ask the owner's OpenCode binary for a default model.
+        await sessions.start({ cwd: work, profileId, title: name, reservedSessionId: ids[name],
+          ...(name === 'acp' ? { model: 'fake/default' } : {}) });
       }
       for (const [index, step] of steps.entries()) {
         const { action, engine = 'codex', text = `Message ${index + 1}` } = step;
