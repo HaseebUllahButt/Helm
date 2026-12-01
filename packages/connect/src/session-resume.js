@@ -720,16 +720,12 @@ export class SessionResume {
       // The active turn died with the old daemon. Unsent queued tickets are
       // different: `#restoreOpenTurns` puts them back into the outbox rather
       // than closing them as though the agent had already seen them.
-      if (this.#legacyMode() && !seen.turns.some(e => e.type === 'turn.start'
-        && this.#sessions.inputDelivery?.state(s.id, e.inputId ?? e.turnId))) {
-        const stop = procId ? lastStop(procId) : null;
-        const recent = stop && Date.now() - stop.at < 7 * 24 * 3600_000 ? ` ${describeStop(stop)}` : '';
-        this.#core.delegation.processGone(s, { reason: `Helm cannot find the helper process after restart.${recent}` });
-      } else if (s.delegation && ['working', 'blocked', 'starting'].includes(s.delegation.status)) {
+      if (s.delegation && ['working', 'blocked', 'starting'].includes(s.delegation.status)) {
         const task = seen.turns.findLast(e => e.type === 'turn.start' && !e.local && !e.wake
           && e.queued !== true && !String(e.turnId).startsWith('local-'));
         const done = task && seen.turns.findLast(e => e.type === 'turn.done' && e.turnId === task.turnId && e.seq > task.seq);
-        if (done && !seen.pending.length && !activeTurnFromEvents(seen.turns)) {
+        const activeTurn = this.#legacyOnly(s, seen.turns) ? legacyActiveTurnFromEvents : activeTurnFromEvents;
+        if (done && !seen.pending.length && !activeTurn(seen.turns)) {
           // The final event reached disk before the updated helper record.
           // Keep that result and let the normal parent receipt deliver it.
           const status = done.status === 'ok' ? 'done' : done.status;

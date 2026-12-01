@@ -1630,19 +1630,21 @@ test('an exited helper fails once, keeps its history, and tells its parent', { t
   assert.equal(sessions.history(parent.id).events.filter(e => e.type === 'turn.start' && String(e.turnId).startsWith('local-result-')).length, 1);
 });
 
-test('restart keeps a finished helper result when its saved status still says working', async t => {
+for (const enabled of [true, false]) test(`restart keeps a finished helper result with delivery ${enabled ? 'on' : 'off'}`, async t => {
   const { sessions } = setup(t);
   const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'codex-main' });
   const { session: child } = await sessions.delegate({ id: parent.id, profileId: 'claude-main', task: 'Review' });
-  sessions.events.append(child.id, { type: 'turn.done', turnId: sessions.events.activeTurn(child.id).turnId, status: 'ok' });
+  const { turnId } = sessions.events.activeTurn(child.id);
+  sessions.events.append(child.id, { type: 'turn.done', turnId, status: 'ok' });
   sessions.flush();
   const restarted = new Sessions(new EventEmitter(), { makeDriver: () => new FakeDriver({}) });
-  restarted.machineInputDelivery = { enabled: true };
+  restarted.machineInputDelivery = { enabled };
   t.after(() => restarted.stop());
   await restarted.resume();
   assert.equal(restarted.delegationResult(child.id).status, 'done');
   assert.equal(restarted.get(child.id).recovery, undefined);
   assert.equal(restarted.get(child.id).delegation.status, 'done');
+  assert.equal(restarted.history(child.id).events.filter(e => e.type === 'turn.done' && e.turnId === turnId).length, 1);
 });
 
 
