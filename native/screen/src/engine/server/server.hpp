@@ -65,9 +65,10 @@ struct Server {
   size_t buffered_stream_bytes = 0;
   uint32_t stream_notsent_lowat = 0;
   uint64_t flow_timer_due_us = 0;
+  uint64_t video_rate_limit = config.bitrate_max;
   FlowControl flow;
   CaptureEncoder capture;
-  uint32_t generation = 0, lastSequence = 0, nextGeneration = 0;
+  uint32_t generation = 0, lastSequence = 0, nextGeneration = 0, inputGeneration = 0;
   uint16_t width = 0, height = 0;
   bool failed = false;
   std::vector<uint8_t> received;
@@ -75,6 +76,7 @@ struct Server {
   void release();
   void end();
   bool holdsInput() const { return viewer && !viewOnly; }
+  void nextStreamGeneration();
   bool message();
   void updateFlow();
   bool timedOut();

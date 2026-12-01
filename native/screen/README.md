@@ -17,6 +17,15 @@ Each machine builds the engine once into `~/.helm/screen`
 (packages/connect/src/screen.js). The build links the system's x264
 (GPL-2.0-or-later) and libwebsockets.
 
-To take a new release: merge its changes into these files by hand, keep
-Helm's changes above, check that `window.relayViewer.setViewOnly` still
-exists, and compare speed with `test/screen-bench/` before and after.
+When updating screen-relay, merge the upstream changes with Helm's engine and viewer changes.
+Check that `window.relayViewer.setViewOnly` still exists. Compare speed with `test/screen-bench/` before and after.
+
+The authenticated `/capabilities` reply advertises `videoReset: 1`.
+After video loss, send NSL1 type 7 on the open video socket. Set flags and sequence to zero.
+Use the active generation and an empty payload. The next generation starts with key frame 1 on that socket.
+The engine ignores duplicate requests for an older generation. Held keys and buttons keep their state.
+
+If the reply also advertises `videoRate: 1`, the video socket accepts NSL1 type 8.
+Use the same header fields and a four-byte unsigned big-endian bitrate in bits per second.
+The engine clamps it to its configured minimum and maximum. A new generation keeps the limit.
+A new socket starts with the configured maximum. The encoder can send larger individual frames.
