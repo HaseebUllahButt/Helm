@@ -1,6 +1,6 @@
 import { usageResetAt, isUsageLimit, isAccountAuthError } from './usage-recovery.js';
 import { nonAgentClaudeTask } from './claude-tasks.js';
-import { isWakeTurn, trackDelegationReply } from './delegation.js';
+import { isWakeTurn, trackDelegationReply, unreadHelperTask } from './delegation.js';
 import { priceBucket } from '@helm/usage/pricing';
 import { promptTitle } from './titles.js';
 import { missingClaudeConversation } from './session-text.js';
@@ -338,6 +338,10 @@ export class DriverEvents {
         }
         if (auth) {
           s.recovery.errorCode = 'account_auth_required';
+          s.queuePaused = true;
+        }
+        if (s.delegation && e.deliveryNotSent && unreadHelperTask(s, [...this.#sessions.events.tail(s.id, 0), e])) {
+          s.recovery.retryHelperTask = true;
           s.queuePaused = true;
         }
       } else if (!deliveryPending && !wake && !s.stoppedAt) delete s.recovery;

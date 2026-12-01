@@ -247,7 +247,7 @@ export class WebchatDriver extends Driver {
     } else if (m.type === 'error') {
       this.#turn = null;
       this.push('error', { message: m.message, kind: 'webchat' });
-      const notSent = turn.numbered && !turn.received && m.deliveryNotSent === true;
+      const notSent = !turn.received && m.deliveryNotSent === true;
       this.#finish(turn, 'error', m.message, turn.numbered && !turn.received && !notSent, notSent);
     } else return;
     void this.#next().catch(() => {});

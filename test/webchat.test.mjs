@@ -424,3 +424,29 @@ test('an adopted worker finishes its answer and the new worker gets the next que
   assert.ok(events.some(e => e.type === 'turn.done' && e.turnId === question.turnId && e.deliveryNotSent));
   assert.ok(!events.some(e => e.type === 'status' && e.status === 'exited'));
 });
+
+for (const [enabled, numbered] of [[false, false], [true, false], [true, true]]) test(`Resume sends a web helper’s refused task before its follow-up with ${numbered ? 'a numbered send' : `delivery ${enabled ? 'on' : 'off'}`}`, async t => {
+  const host = fakeHost();
+  host.detach = () => {};
+  const profile = webchatProfile('neon', { site: 'gemini', profile: 'test' });
+  writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({ version: 1, profiles: [profile] }));
+  const sessions = new Sessions(new EventEmitter(), { nativeDiscovery: false, procHost: host });
+  const delivery = new MachineInputDelivery(sessions, { dir: join(process.env.HELM_DIR, 'helper-delivery') });
+  t.after(async () => { delivery.stop(); await sessions.stop(); });
+  delivery.setEnabled(enabled);
+  const task = 'Review the saved first assignment';
+  const chat = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'neon', delegation: { task, status: 'starting' } });
+  if (numbered) await delivery.deliver({ id: chat.id, messageId: 'c'.repeat(32), data: task }, 'phone');
+  else await sessions.input(chat.id, task);
+  await sessions.input(chat.id, 'A later question', { delivery: 'queue', turnId: 'local-followup' });
+  const refusal = enabled ? 'Gemini is signed out.' : 'Connect the test profile to Helm.';
+  host.say({ type: 'error', turnId: host.written[0].turnId, message: refusal, deliveryNotSent: true });
+  assert.equal(chat.queuePaused, true);
+  assert.equal(host.written.length, 1);
+  await sessions.recover(chat.id);
+  const resumed = await waitFor(() => host.written[1]);
+  assert.equal(resumed.text, task);
+  host.say({ type: 'answer', turnId: resumed.turnId, text: 'The assignment is done.' });
+  assert.equal((await waitFor(() => host.written[2])).text, 'A later question');
+  await sessions.kill(chat.id);
+});
