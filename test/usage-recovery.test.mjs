@@ -24,11 +24,11 @@ class Provider extends Driver {
   async interrupt() {}
   async kill() {}
 }
-function backend(clear = true) {
+function backend(clear = true, options = {}) {
   if (clear) rmSync(join(process.env.HELM_DIR, 'sessions.json'), { force: true });
   const drivers = [], runtime = new EventEmitter(); runtime.watch = () => {};
   const sessions = new Sessions(runtime, { events: new EventLog(join(process.env.HELM_DIR, 'events')), nativeDiscovery: false, turnSettleMs: 5,
-    makeDriver: (_, options) => { const d = new Provider(options); drivers.push(d); return d; } });
+    makeDriver: (_, options) => { const d = new Provider(options); drivers.push(d); return d; }, ...options });
   return { sessions, drivers };
 }
 async function until(predicate) { for (let i = 0; i < 50; i++) { if (predicate()) return; await delay(5); } assert.ok(predicate(), 'bounded wait completed'); }
@@ -114,6 +114,7 @@ for (const enabled of [false, true]) test(`an expired account key holds waiting 
   assert.equal(s.recovery.errorCode, 'account_auth_required');
   assert.equal(s.queuePaused, true);
   assert.deepEqual(driver.sent, ['First request']);
+  f.sessions.events.append(s.id, { type: 'turn.start', local: true, turnId: 'local-left-open', text: 'A local send stopped before reaching the agent' });
   await f.sessions.stop();
 
   const restarted = backend(false); t.after(() => restarted.sessions.stop());
@@ -124,6 +125,41 @@ for (const enabled of [false, true]) test(`an expired account key holds waiting 
   await restarted.sessions.recover(s.id);
   await until(() => restarted.drivers[0]?.sent.length === 1);
   assert.deepEqual(restarted.drivers[0].sent, ['Next request']);
+});
+
+for (const enabled of [false, true]) test(`reconnecting preserves the sign-in hold with delivery ${enabled ? 'on' : 'off'}`, async t => {
+  const f = backend();
+  f.sessions.machineInputDelivery = { enabled };
+  const s = await f.sessions.start({ cwd: process.env.HELM_DIR, profileId: 'fake' });
+  await f.sessions.input(s.id, 'First request');
+  await f.sessions.input(s.id, 'Next request', { delivery: 'queue', turnId: 'local-next' });
+  const [driver] = f.drivers;
+  driver.push('turn.done', { turnId: driver.turn, status: 'error', error: '401 Unauthorized' });
+  driver.push('status', { status: 'idle' });
+  await f.sessions.stop();
+
+  let reachable = false;
+  const restored = [];
+  const restarted = backend(false, {
+    procHost: Object.assign(new EventEmitter(), { hasProc: id => id === s.id, detach() {} }),
+    makeDriver: (_, options) => {
+      const agent = new Provider(options);
+      agent.start = async () => { if (!reachable) throw new Error('The agent did not answer.'); };
+      restored.push(agent);
+      return agent;
+    },
+  });
+  t.after(() => restarted.sessions.stop());
+  restarted.sessions.machineInputDelivery = { enabled };
+  await restarted.sessions.resume();
+  await assert.rejects(restarted.sessions.sendNow(s.id, 'local-next'), /reconnect/);
+  reachable = true;
+  assert.deepEqual(await restarted.sessions.recover(s.id), { ok: true });
+  assert.equal(restarted.sessions.get(s.id).recovery.errorCode, 'account_auth_required');
+  assert.deepEqual(restored.at(-1).sent, []);
+  await restarted.sessions.recover(s.id);
+  await until(() => restored.at(-1).sent.length === 1);
+  assert.deepEqual(restored.at(-1).sent, ['Next request']);
 });
 
 for (const enabled of [false, true]) test(`signed-out replies and start refusals hold the next message with delivery ${enabled ? 'on' : 'off'}`, async t => {

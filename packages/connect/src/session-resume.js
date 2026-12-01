@@ -12,6 +12,8 @@ const RECONNECT_FAILED = 'Helm did not reconnect to the agent:';
 /** What a held native Codex thread says while Helm waits for its daemon. */
 const NATIVE_WAIT = 'Codex did not answer. Helm checks again until it answers, and holds new messages until then.';
 const DELIVERY_UNKNOWN = 'Helm could not confirm delivery. Check the agent\'s work before sending this again.';
+const needsOwner = s => s.queuePaused && (s.recovery?.afterReconnect
+  || s.recovery?.errorCode === 'account_auth_required' || s.recovery?.retryHelperTask);
 
 /** Run async jobs at most `n` at a time: `slot(() => work())` returns the job's promise. */
 const limiter = (n) => {
@@ -138,8 +140,7 @@ export class SessionResume {
     }
     const legacyMode = this.#legacyMode();
     if (!legacyMode && this.unreachable(s)) {
-      delete s.recovery;
-      s.queuePaused = false;
+      this.#clearReconnect(s);
     }
     this.#core.delegation.processGone(s, exit);
     const id = s.id;
@@ -206,11 +207,25 @@ export class SessionResume {
   /** A failed reattach that has since succeeded no longer needs attention. */
   reconnected(s) {
     if (!this.unreachable(s)) return;
-    delete s.recovery;
-    s.queuePaused = false;
+    this.#clearReconnect(s);
     this.#core.delivery.resumeUnconfirmed?.(s);
     this.#core.save();
     this.#sessions.emit('session', s);
+  }
+
+  #clearReconnect(s) {
+    const held = s.recovery.afterReconnect;
+    if (held) s.recovery = held;
+    else delete s.recovery;
+    s.queuePaused = !!held;
+  }
+
+  #holdReconnect(s, message) {
+    const retry = this.unreachable(s);
+    const held = retry ? s.recovery.afterReconnect : needsOwner(s) ? s.recovery : null;
+    s.queuePaused = true;
+    s.recovery = { kind: 'error', message: `${RECONNECT_FAILED} ${message}`, at: retry ? s.recovery.at : Date.now(),
+      ...(held ? { afterReconnect: held } : {}) };
   }
 
   /** Rebuild unsent tickets from the log and settle turns that cannot resume. */
@@ -320,7 +335,9 @@ export class SessionResume {
       // stop it; the daemon check settles those turns from Codex's record.
       // An echoed ticket is a leftover; the echo is the turn that counts.
       settle(e.turnId, echoed ? 'ok' : 'interrupted', echoed ? null : s.nativeSocket ? 'Codex is no longer running this turn.' : 'helm restarted', { ends: !echoed });
-      if (!echoed && !processAlive && !s.nativeSocket) s.recovery = { kind: 'restart', message: 'The agent stopped. Resume from the saved conversation.', at: Date.now() };
+      if (!echoed && !processAlive && !s.nativeSocket && !needsOwner(s)) {
+        s.recovery = { kind: 'restart', message: 'The agent stopped. Resume from the saved conversation.', at: Date.now() };
+      }
     }
     if (finished && !(processAlive && active) && s.delegation && !['done', 'error', 'interrupted'].includes(s.delegation.status)) {
       s.delegation.status = finished === 'ok' ? 'done' : finished;
@@ -510,13 +527,15 @@ export class SessionResume {
       // An echoed ticket is a leftover; the echo is the turn that counts.
       settle(e.turnId, echoed ? 'ok' : 'interrupted', echoed ? null : s.nativeSocket ? 'Codex is no longer running this turn.' : 'helm restarted', { ends: !echoed });
       if (legacy) {
-        if (!echoed && !processAlive && !s.nativeSocket) s.recovery = { kind: 'restart', message: 'The agent stopped. Resume from the saved conversation.', at: Date.now() };
+        if (!echoed && !processAlive && !s.nativeSocket && !needsOwner(s)) {
+          s.recovery = { kind: 'restart', message: 'The agent stopped. Resume from the saved conversation.', at: Date.now() };
+        }
         continue;
       }
       const folderHold = s.recovery?.errorCode === 'chat_folder_missing'
         || /cannot find the chat folder|could not rebuild this chat.s worktree/i.test(s.recovery?.message ?? '');
       if (!echoed && !processAlive && !s.nativeSocket && !s.stoppedAt && !s.recovery?.deliveryUncertain
-        && !(s.queuePaused && (s.recovery?.kind === 'limited' || folderHold))) {
+        && !needsOwner(s) && !(s.queuePaused && (s.recovery?.kind === 'limited' || folderHold))) {
         s.recovery = { kind: 'restart', message: 'The agent stopped. Resume from the saved conversation.', at: Date.now() };
         s.queuePaused = false;
       }
@@ -644,11 +663,10 @@ export class SessionResume {
       // be running, and say so - but only when there is work to hold.
       s.status = 'idle';
       if (busy) {
-        s.queuePaused = true;
-        s.recovery = { kind: 'error', message: `${RECONNECT_FAILED} ${err.message}`, at: this.unreachable(s) ? s.recovery.at : Date.now() };
+        this.#holdReconnect(s, err.message);
       } else if (this.unreachable(s)) {
         // A mark left by an earlier restart, on a thread with nothing to hold.
-        delete s.recovery; s.queuePaused = false;
+        this.#clearReconnect(s);
       }
       const event = this.#sessions.events.append(s.id, { type: 'status', status: 'idle' });
       s.lastSeq = event.seq;
@@ -741,12 +759,11 @@ export class SessionResume {
         // here: "did not answer" is not "gone", and its lead would start the
         // same work again beside a thread that may still run it.
         if (this.#inFlight(s)) {
-          s.queuePaused = true;
-          s.recovery = { kind: 'error', message: `${RECONNECT_FAILED} ${NATIVE_WAIT}`, at: Date.now() };
+          this.#holdReconnect(s, NATIVE_WAIT);
           this.#awaitDaemon(s);
         } else if (this.unreachable(s)) {
           // A mark left by an earlier restart, on a thread with nothing to hold.
-          delete s.recovery; s.queuePaused = false;
+          this.#clearReconnect(s);
         }
         s.lastSeq = this.#sessions.events.last(s.id);
         this.#sessions.emit('session', s);
@@ -798,7 +815,7 @@ export class SessionResume {
       this.#restoreOpenTurns(s, s.delegation ? this.#sessions.events.glance(s.id).turns : seen.turns, false);
       // The process a failed reconnect was about is gone; so is the mark.
       // Anything it was doing is settled just above, as "restart" if need be.
-      if (this.unreachable(s)) { delete s.recovery; s.queuePaused = false; }
+      if (this.unreachable(s)) this.#clearReconnect(s);
       // A worktree whose setup the restart cut off stays "setting up": it
       // runs again (Sessions.resume) before its agent ever starts.
       // The viewer replays the log, so record idle after closing its turns.
