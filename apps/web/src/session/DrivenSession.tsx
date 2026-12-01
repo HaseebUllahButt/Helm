@@ -952,7 +952,8 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         readVisual={readVisual} openAgent={openAgent}
         pending={log.pending} onReviewRequest={reviewRequest} focusItem={focusItem}
         earlier={earlier} loadingEarlier={loadingEarlier} onEarlier={loadEarlier}
-        onResend={isMissingSavedChat(session.recovery?.message) ? undefined : resend} onWithdraw={withdraw}
+        onResend={recovery?.errorCode === 'account_auth_required' || isMissingSavedChat(recovery?.message) ? undefined : resend}
+        onWithdraw={withdraw}
         onRewind={session.rewindSupported && !working && !busy && !pending && !queuedTurns.length ? (turn) => {
           void call(async () => {
             const check = await client.rpc<{ restoreFiles: boolean; reason?: string }>(env.id, 'session.rewind-check', { id: session.id, turnId: turn.id });
