@@ -113,11 +113,6 @@
     void grab({ gesture: true });
   }
 
-  const closeButton = document.querySelector('#helm-close-screen');
-  if (closeButton) {
-    closeButton.hidden = false;
-    closeButton.addEventListener('click', () => window.close());
-  }
   if (lockable) document.querySelector('[data-action="fullscreen"]')?.addEventListener('click', (e) => {
     if (controlButton?.getAttribute('aria-pressed') === 'false') return;
     e.stopPropagation();

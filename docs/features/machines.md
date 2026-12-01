@@ -100,7 +100,6 @@ owner's home or network to bypass this check.
   window asks again on focus and if fullscreen ends on its own. Select
   **Send all keys** to retry if the browser blocks the request. Select the
   toolbar's fullscreen button to leave fullscreen and use Super keys here.
-  Select **Close screen** to close the window.
 - **Give keys back:** Super+Ctrl+Esc releases the lock where the browser
   gets the shortcut. On niri, that shortcut belongs to the desktop. Press
   it again or go to another window and back to send Super keys again.
@@ -108,11 +107,14 @@ owner's home or network to bypass this check.
   `Mod+Q { spawn "/home/<you>/.helm/bin/helm-close-window"; }` (Helm
   writes that link with the `helm` shim).
   It is a shell script, because the `helm` command needs most of a second
-  to start; `helm screen close-window` runs the same script. When the
-  screen window has focus and `wtype` is installed, the guard types Super+Q
-  into it, so the key reaches the other machine. niri skips its binds for
-  `wtype` keys, so the guard cannot start itself again. This also works for
-  a binding with `allow-inhibiting=false` (kept on Laptop so games close).
+  to start; `helm screen close-window` runs the same script. A full-screen
+  screen window stays open: the guard types Super+Q into it with `wtype`, so
+  the key reaches the other machine. niri skips its binds for `wtype` keys,
+  so the guard cannot start itself again. This also works for a binding with
+  `allow-inhibiting=false` (kept on Laptop so games close). `wtype` puts its
+  key on the Escape key position, so the viewer reads that key's letter.
+  A screen window that is not full screen closes, like any window.
+  The guard finds full screen when the window size equals the display size.
   The guard uses the focused window's process to identify
   the screen profile. It leaves the window open if it cannot read that
   process.
