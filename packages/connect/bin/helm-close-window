@@ -2,7 +2,7 @@
 # Super+Q on niri: close the focused window, but never a Helm screen window.
 # A plain shell script, because a niri key must act at once (the helm
 # command needs most of a second to start). Bind it as:
-#   Mod+Q { spawn "~/.helm-src/packages/connect/bin/helm-close-window"; }
+#   Mod+Q { spawn "/home/<you>/.helm/bin/helm-close-window"; }
 # A window whose process cannot be read stays open.
 profile="${HELM_DIR:-$HOME/.helm}/screen-window"
 window=$(niri msg --json focused-window 2>/dev/null) || exit 0

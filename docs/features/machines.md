@@ -105,7 +105,8 @@ owner's home or network to bypass this check.
   gets the shortcut. On niri, that shortcut belongs to the desktop. Press
   it again or go to another window and back to send Super keys again.
 - **Protect Super+Q on niri:** replace the `Mod+Q` close binding with
-  `Mod+Q { spawn "~/.helm-src/packages/connect/bin/helm-close-window"; }`.
+  `Mod+Q { spawn "/home/<you>/.helm/bin/helm-close-window"; }` (Helm
+  writes that link with the `helm` shim).
   It is a shell script, because the `helm` command needs most of a second
   to start; `helm screen close-window` runs the same script. Keep the binding
   eligible for inhibition so the screen receives Super+Q while it holds
