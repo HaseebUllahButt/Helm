@@ -315,7 +315,7 @@ export class DriverEvents {
       const resetAt = limited ? usageResetAt(e, s.lastLimits, at) : null;
       // The reply already shows the provider error. Hold the queue only
       // when the provider gave us a time at which it can run again.
-      const replyOnly = numbered && e.errorKind === 'provider-reply' && !resetAt;
+      const replyOnly = e.errorKind === 'provider-reply' && !resetAt;
       if (!deliveryPending && !replyOnly && (e.status === 'error' || (e.status === 'interrupted' && !wake))) {
         // A stop the owner asked for already says so (and whether helpers
         // were stopped too); the driver's own end-of-turn keeps those words.
