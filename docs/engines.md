@@ -127,9 +127,10 @@ A new tool, or a feature for "every tool", must look at each of these:
   clean its shared temp folder (it kills a live agent).
 - **Web chats (`webchat`):** Gemini, ChatGPT and Claude.ai in a signed-in
   browser profile (`helm webchat add`). One site file per site in
-  `webchat/sites/`; only `webchat/page.js` reads its selectors. Connect the
-  chosen profile to Helm on the browser's machine. To use another profile,
-  choose it when you add a web chat account. The worker
+  `webchat/sites/`; only `webchat/page.js` reads its selectors. Use the chosen
+  profile in the owner's browser or copy its logins into Helm's window.
+  Helm's window can keep one copied profile. Connect another profile to
+  Helm to use it in the owner's browser. The worker
   runs on the process host, so an answer on its way survives a restart.
   The engine session id is the conversation address, or `temporary`: a
   temporary chat has no address, so a lost tab starts a new one with the

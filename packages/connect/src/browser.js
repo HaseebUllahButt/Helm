@@ -1,8 +1,8 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readdirSync, statSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { readFile, writeFile, rm, chmod, stat, rename } from 'node:fs/promises';
-import { join, resolve, basename } from 'node:path';
+import { join, resolve, basename, dirname } from 'node:path';
 import { HELM_DIR } from './paths.js';
 import { CAPTCHA_SLICE_MS, normalizeAction, readOnlyAction, resolveTarget, scoreTargets } from './browser-targets.js';
 import { BrowserFlows, fillParams, validateFlow } from './browser-flows.js';
@@ -89,6 +89,8 @@ const MAX_DOWNLOAD_BYTES = 128 * 1024 * 1024;
 const OWN_START_MS = 20000;
 const OWN_BROWSER_OFF = 'Your browser is not connected to Helm. Ask the owner to open it. If it is open, run helm browser mode to see why. To use Helm\'s own window, run helm browser mode window.';
 const profileDisconnected = name => new Error(`Open the browser profile "${name}" and connect it to Helm. Then try again.`);
+const copiedMark = profile => `copied:${createHash('sha256').update(JSON.stringify([profile.dataDir, profile.directory])).digest('hex')}`;
+const isCopiedMark = mark => mark?.startsWith('copied:');
 const MAX_THREAD_DOWNLOAD_BYTES = 256 * 1024 * 1024;
 const POINTER_WORDS = { click: 'Clicking', hover: 'Pointing at', type: 'Typing into', select: 'Choosing in', upload: 'Uploading into', drag: 'Dragging', scroll: 'Scrolling', point: '' };
 const POINTER_CLEARS = ['navigate', 'back', 'forward', 'reload', 'resize'];
@@ -516,6 +518,7 @@ export class BrowserManager {
   async closeShared() {
     const context = this.shared; if (!context) return;
     const sids = [...this.windowContexts].filter(([, value]) => value === context).map(([sid]) => sid);
+    if (!context.helmOwnBrowser && sids.length && await this.savedCopiedProfile(sids[0], context)) await this.saveContext(sids[0], context).catch(() => {});
     for (const sid of sids) { await this.persistTabs(sid).catch(() => {}); this.suspending.add(sid); }
     try {
       for (const sid of sids) { this.windowContexts.delete(sid); this.contexts.delete(sid); this.recovered.delete(sid); }
@@ -595,7 +598,7 @@ export class BrowserManager {
       if (context.helmOwnBrowser) { this.windowContexts.set(sessionId, context); return context; }
       // Sign-ins this chat made in its own window, before the window was shared.
       let storage; try { storage = JSON.parse(await readFile(join(this.directory, sessionId, 'storage.json'), 'utf8')); } catch { /* nothing signed in yet */ }
-      if (storage?.cookies?.length) await context.addCookies(storage.cookies).catch(() => {});
+      if (storage?.cookies?.length && !existsSync(this.copiedProfileFile(sessionId, context))) await context.addCookies(storage.cookies).catch(() => {});
     }
     if (loginSeed?.cookies?.length && !context.helmOwnBrowser) await context.addCookies(loginSeed.cookies).catch(() => {});
     this.windowContexts.set(sessionId, context);
@@ -614,7 +617,9 @@ export class BrowserManager {
       if (this.extended) context = await this.ownBrowserContext().catch(error => { if (error.message === OWN_BROWSER_OFF) return null; throw error; });
       if (!context) {
         const folder = sharedProfile(this.directory), fresh = !existsSync(folder); mkdirSync(folder, { recursive: true, mode: 0o700 });
-        if (fresh) { const choice = await this.startingProfile(); if (choice.profileKey) seed = await this.logins.readLogins(choice.profileKey, { saved: true }).catch(() => null); }
+        if (existsSync(this.copiedProfileFile(null, { helmWindow: true }))) {
+          try { seed = JSON.parse(await readFile(this.copiedWindowStorage(), 'utf8')); } catch { /* Chromium can have saved the cookies itself. */ }
+        } else if (fresh) { const choice = await this.startingProfile(); if (choice.profileKey) seed = await this.logins.readLogins(choice.profileKey, { saved: true }).catch(() => null); }
         try { context = await this.launchWindow(folder, { name: 'helm-browser' }); }
         catch (error) { throw new Error(`The browser could not open a window. ${String(error.message).split('\n')[0]}`); }
         context.helmFallback = this.extended;
@@ -802,9 +807,13 @@ export class BrowserManager {
     this.owner(sessionId);
     if (this.extended && this.relay?.connected) return { cookies: 0, note: 'Your tabs use the logins of the owner\'s own browser. Nothing to copy.' };
     const pending = (this.loginImports.get(sessionId) || Promise.resolve()).catch(() => {}).then(async () => {
-      const result = await this.logins.readLogins(profileKey, { refresh: true });
+      const context = await this.context(sessionId);
+      const copied = await this.savedCopiedProfile(sessionId, context);
+      const profile = copied && await this.logins.resolveProfile(profileKey);
+      if (copied && (!profile || copiedMark(copied) !== copiedMark(profile))) throw new Error(`Helm's window uses the copied profile "${copied.name}". Open the other profile in the owner's browser and connect it to Helm.`);
+      const result = await this.logins.readLogins(profile?.key ?? profileKey, { refresh: true });
       if (!result.cookies.length && result.failed) throw new Error(result.warnings?.[0] || 'Could not copy logins from this profile.');
-      const context = await this.context(sessionId, result); try { await context.addCookies(result.cookies); } catch { throw new Error('Could not copy these cookies into Chromium. Update Chromium and try again.'); } await this.save(sessionId);
+      try { await context.addCookies(result.cookies); } catch { throw new Error('Could not copy these cookies into Chromium. Update Chromium and try again.'); } await this.save(sessionId);
       return { cookies: result.cookies.length, sites: result.sites, failed: result.failed, profile: result.profile };
     });
     this.loginImports.set(sessionId, pending);
@@ -815,6 +824,33 @@ export class BrowserManager {
     try { await writeFile(partial, JSON.stringify(value), { mode: 0o600, flag: 'wx' }); await rename(partial, file); }
     finally { await rm(partial, { force: true }); }
   }
+  copiedProfileFile(sessionId, context) {
+    return join(context.helmWindow ? this.directory : join(this.directory, sessionId), 'webchat-copied-profile.json');
+  }
+  copiedWindowStorage() { return join(this.directory, 'webchat-copied-storage.json'); }
+  async savedCopiedProfile(sessionId, context) {
+    try { return JSON.parse(await readFile(this.copiedProfileFile(sessionId, context), 'utf8')); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; return null; }
+  }
+  async copyWebchatProfile(sessionId, context, profile) {
+    const pending = (context.helmCopyPending ?? Promise.resolve()).catch(() => {}).then(async () => {
+      const copied = await this.savedCopiedProfile(sessionId, context);
+      if (copied) {
+        if (copiedMark(copied) !== copiedMark(profile)) throw new Error(`Helm's window uses the copied profile "${copied.name}". Open "${profile.name}" in the owner's browser and connect it to Helm.`);
+        return;
+      }
+      const result = await this.logins.readLogins(profile.key, { saved: true });
+      if (!result.cookies.length && result.failed) throw new Error(result.warnings?.[0] || 'Could not copy logins from this profile.');
+      await context.addCookies(result.cookies);
+      const file = this.copiedProfileFile(sessionId, context);
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+      const { dataDir, directory, name } = profile;
+      await this.writePrivate(file, { dataDir, directory, name });
+      await this.save(sessionId);
+    });
+    context.helmCopyPending = pending;
+    try { await pending; } finally { if (context.helmCopyPending === pending) delete context.helmCopyPending; }
+  }
   async saveContext(sessionId, context) {
     // Nothing from the owner's own browser is copied out.
     if (context.helmOwnBrowser) return;
@@ -822,7 +858,8 @@ export class BrowserManager {
     // A window keeps its own sign-ins in its profile folder; only its cookies
     // are copied here. Reading site storage visits every framed site in a
     // hidden tab, which flashes on the owner's screen.
-    await this.writePrivate(join(folder, 'storage.json'), context.helmWindow ? { cookies: await context.cookies(), origins: [] } : await context.storageState({ indexedDB: true }));
+    const file = context.helmWindow && await this.savedCopiedProfile(sessionId, context) ? this.copiedWindowStorage() : join(folder, 'storage.json');
+    await this.writePrivate(file, context.helmWindow ? { cookies: await context.cookies(), origins: [] } : await context.storageState({ indexedDB: true }));
   }
   register(sessionId, page) {
     const existing = [...this.tabs.values()].find(t => t.page === page); if (existing) return existing;
@@ -902,8 +939,10 @@ export class BrowserManager {
         const context = await this.context(sessionId);
         const own = context.helmOwnBrowser;
         const savedProfile = row.profileChoice ?? (!row.profileMark ? saved : undefined);
-        const mark = own ? row.profileMark || (await this.ownProfile(sessionId, null, { connect: false, remember: false, savedProfile }).catch(() => null))?.mark : null;
-        if (own ? !connected.includes(mark) : row.profileMark || savedProfile) {
+        const copied = !own && isCopiedMark(row.profileMark) && await this.savedCopiedProfile(sessionId, context);
+        const mark = own ? row.profileMark || (await this.ownProfile(sessionId, null, { connect: false, remember: false, savedProfile }).catch(() => null))?.mark
+          : copied ? copiedMark(copied) : null;
+        if (own ? !connected.includes(mark) : row.profileMark ? mark !== row.profileMark : savedProfile) {
           defer(row, savedProfile);
           later = true;
           continue;
@@ -925,7 +964,7 @@ export class BrowserManager {
       // to answer opens empty and loads behind, as before.
       const group = this.tabGroup(sessionId); this.groupTitles.set(sessionId, group.title);
       const pages = await Promise.all(restore.map(({ context, kept, address, mark }) =>
-        kept?.page || this.newPage(context, address, { profile: mark, group }).catch(() => mark ? null : context.newPage())));
+        kept?.page || this.newPage(context, address, { profile: context.helmOwnBrowser ? mark : undefined, group }).catch(() => mark ? null : context.newPage())));
       for (const [index, { row, kept, address, mark, savedProfile }] of restore.entries()) {
         const page = pages[index];
         if (!page) { defer(row, savedProfile); later = true; continue; }
@@ -964,8 +1003,8 @@ export class BrowserManager {
     if (profile != null) {
       const place = await this.connectedProfile(sessionId, profile);
       await this.recover(sessionId);
-      const own = [...this.tabs.values()].filter(tab => tab.sessionId === sessionId && this.ownTab(tab));
-      const matches = await Promise.all(own.map(async tab => await this.tabProfileMark(tab) === place.mark
+      const tabs = [...this.tabs.values()].filter(tab => tab.sessionId === sessionId && tab.page.context() === place.context);
+      const matches = await Promise.all(tabs.map(async tab => await this.webchatTabMark(tab) === place.mark
         ? { ...this.metadata(tab), profile, profileMark: place.mark } : null));
       return { tabs: matches.filter(Boolean), profile };
     }
@@ -982,42 +1021,46 @@ export class BrowserManager {
     const sleeping = [...this.orphans?.values() ?? []].filter(entry => entry.sessionId === sessionId && !entry.tab && !this.tabs.has(entry.row.id));
     return answer([...live(), ...sleeping.map(entry => asleep(entry.row))]);
   }
-  /**
-   * Open a tab for a chat. `profile` names the owner's browser profile: in
-   * the owner's own browser the tab opens there, else Helm's window first
-   * copies that profile's logins.
-   */
+  /** Keep the named profile when a web chat opens or finds its tab. */
   async connectedProfile(sessionId, profile, remember = false) {
     if (typeof profile !== 'string' || !profile.trim()) throw new Error('Choose a browser profile.');
-    if (!this.extended || !this.relay?.connected) throw profileDisconnected(profile);
-    if (!(await this.context(sessionId)).helmOwnBrowser || !this.relay?.connected) throw profileDisconnected(profile);
     const folder = join(this.directory, sessionId);
     const file = join(folder, 'webchat-profile.json');
     let saved; try { saved = JSON.parse(await readFile(file, 'utf8')); } catch { /* no profile pinned yet */ }
     const pinned = saved?.name === profile && saved.choice?.dataDir && saved.choice?.directory ? saved.choice : null;
-    const place = await this.ownProfile(sessionId, pinned ? null : profile, { connect: false, remember, savedProfile: pinned }).catch(error => {
-      if (/connect it to Helm/.test(error.message)) throw profileDisconnected(profile);
-      throw error;
-    });
-    if (!pinned) {
-      mkdirSync(folder, { recursive: true, mode: 0o700 });
-      await this.writePrivate(file, { name: profile, choice: place.choice });
+    const context = await this.context(sessionId);
+    let place;
+    if (context.helmOwnBrowser) {
+      if (!this.relay?.connected) throw profileDisconnected(profile);
+      place = await this.ownProfile(sessionId, pinned ? null : profile, { connect: false, remember, savedProfile: pinned }).catch(error => {
+        if (/connect it to Helm/.test(error.message)) throw profileDisconnected(profile);
+        throw error;
+      });
+    } else {
+      if (this.extended && (this.relay?.connected || pinned && !saved.copied || await this.savedOwnProfile(sessionId))) throw profileDisconnected(profile);
+      const selected = pinned ? (await this.logins.listProfiles()).find(p => copiedMark(p) === copiedMark(pinned)) : await this.logins.resolveProfile(profile);
+      if (!selected) throw new Error(`No browser profile matches "${profile}".`);
+      await this.copyWebchatProfile(sessionId, context, selected);
+      place = { mark: copiedMark(selected), choice: selected, name: selected.name || profile };
     }
-    return place;
+    const copied = !context.helmOwnBrowser;
+    if (!pinned || !!saved.copied !== copied) {
+      mkdirSync(folder, { recursive: true, mode: 0o700 });
+      const { dataDir, directory, name } = place.choice;
+      await this.writePrivate(file, { name: profile, choice: { dataDir, directory, name }, copied });
+    }
+    return { ...place, context };
   }
   async open(sessionId, { url = 'about:blank', profile, requireProfile = false } = {}) {
     if (requireProfile) await this.connectedProfile(sessionId, profile);
     await this.recover(sessionId); url = httpUrl(url);
     if (profile != null && (typeof profile !== 'string' || !profile.trim())) throw new Error('name a browser profile, for example --profile work');
     let context = await this.context(sessionId), place = null;
-    if (requireProfile) {
-      if (!context.helmOwnBrowser) throw profileDisconnected(profile);
-      place = await this.connectedProfile(sessionId, profile, true);
-    }
+    if (requireProfile) { place = await this.connectedProfile(sessionId, profile, true); context = place.context; }
     else if (context.helmOwnBrowser) place = await this.ownProfile(sessionId, profile);
     else if (profile) { await this.importLogins(sessionId, profile); context = await this.context(sessionId); }
     const group = this.tabGroup(sessionId); this.groupTitles.set(sessionId, group.title);
-    const page = await this.newPage(context, url, { profile: place?.mark, group });
+    const page = await this.newPage(context, url, { profile: context.helmOwnBrowser ? place?.mark : undefined, group });
     const tab = this.register(sessionId, page);
     if (place) tab.profileMark = place.mark;
     try { if (url !== 'about:blank') await (page.helmGoing ? this.arrive(page, url) : page.goto(url, { waitUntil: 'domcontentloaded' })); else await this.blank(page); await this.settle(tab, { navigation: true }); tab.title = await page.title(); await this.persistTabs(sessionId); return { tab: { ...this.metadata(tab), ...(requireProfile ? { profile, profileMark: place.mark } : {}) }, ...(place ? { profile: place.name } : {}), ...(this.mainNote() ? { mainBrowserNote: this.mainNote() } : {}), ...(context.helmFallback ? { note: `This tab opened in Helm's window, not in the owner's browser. ${this.ownBrowserSteps(await this.addonOff()).join(' ')}` } : {}), ...(await this.look(tab)) }; }
@@ -1029,7 +1072,7 @@ export class BrowserManager {
     await this.recover(sessionId);
     if (profileMark) {
       const tab = this.tabs.get(tabId);
-      if (tab?.sessionId !== sessionId || !this.ownTab(tab) || await this.tabProfileMark(tab) !== profileMark
+      if (tab?.sessionId !== sessionId || await this.webchatTabMark(tab) !== profileMark
         || this.tabs.get(tabId) !== tab) throw profileDisconnected(profile);
     }
     const tab = this.get(sessionId, tabId);
@@ -1183,6 +1226,11 @@ export class BrowserManager {
   async tabProfileMark(tab) {
     const targetId = await this.targetIdOf(tab).catch(() => null);
     return targetId && [...this.relay?.tabs.values() ?? []].find(target => target.targetId === targetId)?.link.profile;
+  }
+  async webchatTabMark(tab) {
+    if (this.ownTab(tab)) return this.tabProfileMark(tab);
+    const profile = await this.savedCopiedProfile(tab.sessionId, tab.page.context());
+    return profile ? copiedMark(profile) : null;
   }
   ownTab(tab) { return !!tab.page?.context?.().helmOwnBrowser && !!this.relay; }
   /** Does the owner hold this tab? From Helm, or from the add-on button in the owner's browser. */
@@ -1644,7 +1692,7 @@ export class BrowserManager {
     // that is still open is that tab, closed by the owner.
     if (tab.window) {
       if (this.stopping || tab.page.context?.().helmClosed || !this.orphans?.has(tab.id)) return;
-      if (tab.profileMark && !this.relay?.profiles.includes(tab.profileMark)) {
+      if (tab.profileMark && !isCopiedMark(tab.profileMark) && !this.relay?.profiles.includes(tab.profileMark)) {
         this.recovered.delete(sessionId);
         await this.persistTabs(sessionId);
         return;

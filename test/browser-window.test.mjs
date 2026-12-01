@@ -165,6 +165,24 @@ test('a saved browser tab waits for its own profile after Helm restarts', async 
   await assert.rejects(browser.run(chat, id, { kind: 'evaluate', script: '1' }, { profile: 'Work', profileMark: 'work' }), /Open the browser profile "Work"/);
 });
 
+test('a web chat uses the copied profile in Helm’s window, including after the window closes', { timeout: 60000, skip: noChromium }, async t => {
+  const profiles = ['Work', 'Personal'].map(name => ({ key: name, name, dataDir: process.env.HELM_DIR, directory: name }));
+  const logins = {
+    listProfiles: async () => profiles,
+    resolveProfile: async key => profiles.find(p => p.key === key),
+    readLogins: async key => ({ cookies: [{ name: 'account', value: key, url }] }),
+  };
+  const { manager, url } = await setup(t, { logins });
+  const { tab } = await manager.open('one', { url, profile: 'Work', requireProfile: true });
+  const readAccount = async () => (await manager.run('one', tab.id, { kind: 'evaluate', script: 'document.cookie' }, tab)).value;
+  assert.equal(await readAccount(), 'account=Work');
+  assert.deepEqual((await manager.list('one', { profile: 'Work' })).tabs.map(t => t.id), [tab.id]);
+  await assert.rejects(manager.list('two', { profile: 'Personal' }), /uses the copied profile "Work"/);
+  await manager.closeShared();
+  assert.deepEqual((await manager.list('one', { profile: 'Work' })).tabs.map(t => t.id), [tab.id]);
+  assert.equal(await readAccount(), 'account=Work');
+});
+
 test('every chat shares one window: each has its own tabs, the owner keeps theirs, and the window closes when no chat needs it', { timeout: 60000, skip: noChromium }, async t => {
   const { manager, url, windows } = await setup(t);
   const a = await manager.open('one', { url }), b = await manager.open('two', { url: `${url}/#two` });
