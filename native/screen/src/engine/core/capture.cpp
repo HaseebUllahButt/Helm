@@ -358,6 +358,7 @@ struct CaptureEncoder::Impl {
       auto retry_after = Clock::time_point::min();
       unsigned remaining_references = 0;
       bool refining_window = false;
+      bool previous_large_change = false;
       bool last_was_refinement = true, refining = false;
       while (true) {
         if (source->drainDamage()) dirty = true;
@@ -444,12 +445,15 @@ struct CaptureEncoder::Impl {
             const int64_t elapsed_us = force_idr ? 0 : timestamp - last_pts;
             const auto intervals = (elapsed_us * settings.fps + 500000) / 1000000;
             const auto change_intervals = (timestamp - last_change_us) * settings.fps / 1000000;
-            const bool window_switch = !refinement && !force_idr && change_intervals >= 2 &&
+            const bool large_change = !refinement && !force_idr &&
                 std::count(r.mb_info.begin(), r.mb_info.end(), uint8_t(0)) >= int64_t((3 * r.mb_info.size() + 3) / 4);
+            // A switch can replace the whole screen while text is still scrolling.
+            const bool window_switch = large_change && (!previous_large_change || change_intervals >= 2);
             const bool separated = std::chrono::microseconds(timestamp - last_change_us) >= motion_settle;
             if (force_idr) r.recent_windows.clear();
             const bool familiar = (window_switch || force_idr) && r.rememberWindow();
             if (!refinement) {
+              previous_large_change = large_change;
               last_change_us = timestamp;
               refining_window = window_switch;
             }
