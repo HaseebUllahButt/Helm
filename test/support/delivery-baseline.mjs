@@ -26,7 +26,9 @@ export function git(...args) {
   return execFileSync('git', ['-C', checkout, ...args], { encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 });
 }
 
-export const baseline = git('merge-base', 'HEAD', 'origin/main').trim();
+// Use main just before the delivery feature merged. A moving main can already
+// have the new route and no longer proves what OFF must preserve.
+export const baseline = 'ffb2f4dae8a4a2f3647883509a944f1a2e42c9f5';
 
 export function baselineTree(t, dir) {
   git('worktree', 'add', '--quiet', '--detach', dir, baseline);
