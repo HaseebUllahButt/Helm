@@ -76,7 +76,7 @@ test('the window call refuses any link but a screen link', async () => {
   assert.ok(!existsSync(join(process.env.HELM_DIR, 'screen', 'engine.json')));
 });
 
-test('the niri close guard keeps screen windows and closes only the window it checked', { skip: process.platform !== 'linux' }, async (t) => {
+test('the niri close guard sends Super+Q to full-screen screen windows and closes only the window it checked', { skip: process.platform !== 'linux' }, async (t) => {
   const dir = join(base, 'niri');
   mkdirSync(dir);
   const focus = join(dir, 'focused.json');
@@ -84,6 +84,7 @@ test('the niri close guard keeps screen windows and closes only the window it ch
   writeFileSync(join(dir, 'niri'), `#!/bin/sh
 case "$*" in
   "msg --json focused-window") cat "$TEST_FOCUS";;
+  "msg --json focused-output") printf '%s' '{"name":"eDP-1","logical":{"x":0,"y":0,"width":1600,"height":900,"scale":1.2}}';;
   "msg action close-window --id "*) printf '%s\\n' "$@" > "$TEST_CLOSED";;
   *) exit 1;;
 esac
@@ -105,12 +106,17 @@ esac
     await once(child.stdout, 'data');
     return child.pid;
   };
-  close({ id: 301, pid: await start(`--user-data-dir=${profile}`) });
-  close({ id: 302, pid: null });
-  close({ id: 303, pid: await start(`brave --user-data-dir=${profile} --app=http://127.0.0.1/`, true) });
+  const full = { layout: { window_size: [1600, 900] } };
+  close({ id: 301, pid: await start(`--user-data-dir=${profile}`), ...full });
+  close({ id: 302, pid: null, ...full });
+  close({ id: 303, pid: await start(`brave --user-data-dir=${profile} --app=http://127.0.0.1/`, true), ...full });
   assert.ok(!existsSync(closed));
   assert.deepEqual(readFileSync(sent, 'utf8').trim().split('\n'), ['-M logo -k q -m logo', '-M logo -k q -m logo']);
-  close({ id: 304, pid: await start(`--user-data-dir=${profile}-other`) });
+  close({ id: 304, pid: await start(`--user-data-dir=${profile}`), layout: { window_size: [1596, 860] } });
   assert.deepEqual(readFileSync(closed, 'utf8').trim().split('\n'),
     ['msg', 'action', 'close-window', '--id', '304']);
+  close({ id: 305, pid: await start(`--user-data-dir=${profile}-other`), ...full });
+  assert.deepEqual(readFileSync(closed, 'utf8').trim().split('\n'),
+    ['msg', 'action', 'close-window', '--id', '305']);
+  assert.equal(readFileSync(sent, 'utf8').trim().split('\n').length, 2);
 });

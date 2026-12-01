@@ -59,7 +59,7 @@ export const USAGE = `helm - Control your coding agents from anywhere
   helm forward list | stop <id|port|all>
                                   List or stop forwards (a stop removes both sides)
   helm screen [status | stop]     Show or stop the screen Helm shows of this machine
-  helm screen close-window        Close the focused niri window and keep Helm screen windows open (bin/helm-close-window)
+  helm screen close-window        Close the focused niri window and keep full-screen Helm screen windows open (bin/helm-close-window)
   helm sudo [--reason <text>] -- <command>
                                   Run a command as admin after the owner allows it in the app
   helm sudo password | forget     Save or delete this machine's admin password (owner only)
