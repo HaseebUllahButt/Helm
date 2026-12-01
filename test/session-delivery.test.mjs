@@ -52,6 +52,40 @@ test('delivery off keeps an earlier read receipt when the process is gone', asyn
   assert.equal(restarted.get(chat.id).recovery, undefined);
 });
 
+test('a legacy send that the owner continued past stays closed after another restart', async t => {
+  const folder = join(root, 'events-legacy-past');
+  const make = () => {
+    const sessions = new Sessions(new Runtime(), { events: new EventLog(folder), nativeDiscovery: false,
+      makeDriver: (_engine, opts) => new Driver(opts) });
+    sessions.machineInputDelivery = { enabled: false };
+    return sessions;
+  };
+  const old = make();
+  const chat = await old.start({ cwd: root, profileId: 'fake' });
+  const turnId = 'local-legacy-unconfirmed';
+  old.events.append(chat.id, { type: 'turn.start', turnId, text: 'This may already be present', queued: true });
+  old.events.append(chat.id, { type: 'turn.deliver', turnId });
+  await old.stop();
+
+  const recovered = make();
+  recovered.procs.hasProc = id => id === chat.id;
+  await recovered.resume();
+  assert.equal(recovered.get(chat.id).recovery?.deliveryPending, true);
+  await recovered.recover(chat.id);
+  await recovered.stop();
+
+  const restarted = make();
+  restarted.procs.hasProc = id => id === chat.id;
+  t.after(() => restarted.stop());
+  await restarted.resume();
+  const history = restarted.history(chat.id).events;
+  const outcome = history.find(e => e.type === 'turn.done' && e.turnId === turnId);
+  assert.equal(outcome?.status, 'error');
+  assert.match(outcome.error, /may have received/);
+  assert.equal(history.filter(e => e.type === 'turn.deliver' && e.turnId === turnId).length, 1);
+  assert.equal(restarted.get(chat.id).recovery, undefined);
+});
+
 for (const enabled of [false, true]) test(`restart keeps a linked web chat failure with delivery ${enabled ? 'on' : 'off'}`, async t => {
   const folder = join(root, `events-web-chat-${enabled}`);
   let worker;

@@ -783,6 +783,15 @@ export class SessionDelivery {
     if (items?.length) this.restoreUnconfirmed(s, items);
   }
 
+  acknowledgeLegacyUnconfirmed(s, reason) {
+    // The owner chose to continue past these sends. Close their old log
+    // entries so a restart cannot put the chat back on hold. Numbered sends
+    // can still be checked by their saved number.
+    for (const { turnId } of this.#unconfirmed.get(s.id) ?? []) {
+      if (!this.#sessions.inputDelivery?.state(s.id, turnId)) this.confirmUnconfirmed(s, turnId, false, reason);
+    }
+  }
+
   processExited(s, reason) {
     const ledger = this.#sessions.inputDelivery;
     if (!ledger) return;

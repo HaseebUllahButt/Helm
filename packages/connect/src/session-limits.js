@@ -126,6 +126,7 @@ export class LimitRecovery {
     delete session.stoppedAt;
     delete session.recovery;
     session.queuePaused = false;
+    if (!automatic && recovery?.deliveryPending) this.#core.delivery.acknowledgeLegacyUnconfirmed(session, recovery.message);
     this.#core.save(); this.#sessions.emit('session', session);
     if (this.#core.deliveryState.queue(id)?.length) this.#core.delivery.pump(session);
     else if (!automatic && !uncertain) await this.#sessions.input(id, 'Continue the previous task from the saved conversation. Check what already finished before taking further action.');
