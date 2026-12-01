@@ -542,6 +542,9 @@ export function ensureShim(dir = join(HELM_DIR, 'bin')) {
   const shim = join(dir, 'helm');
   mkdirSync(dir, { recursive: true, mode: 0o700 });
   writeFileSync(shim, `#!/bin/sh\nexec ${JSON.stringify(ownNode())} ${JSON.stringify(cli)} "$@"\n`, { mode: 0o700 });
+  // A fixed path for the owner's niri Super+Q binding (bin/helm-close-window).
+  const close = fileURLToPath(new URL('../bin/helm-close-window', import.meta.url));
+  writeFileSync(join(dir, 'helm-close-window'), `#!/bin/sh\nexec ${JSON.stringify(close)} "$@"\n`, { mode: 0o700 });
   return dir;
 }
 

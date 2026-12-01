@@ -321,13 +321,12 @@ export const HomeRow = memo(function HomeRow({ s, machine, onOpen, note, selecte
         title={`${s.title}\n${where}`} data-where={where}
       >
         {slim ? <>{mark}{title}{status}</> : <>
-          <span className="tri-top"><i className="tri-dot" />{title}</span>
+          <span className="tri-top">{title}</span>
           <span className="tri-bot">
             {mark}
             <span className="tri-where">{[whereOf(s), machine].filter(Boolean).join(' · ')}</span>
             {note && <span className="tri-note">{note}</span>}
-            {s.branch && <><Icon name="branch" size={12} /><span className="tri-branch">{s.branch}</span></>}
-            <span className="tri-end">{status}</span>
+            <span className="tri-end">{status}<i className="tri-dot" /></span>
           </span>
         </>}
       </button>

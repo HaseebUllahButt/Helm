@@ -194,6 +194,7 @@ const screenProfile = () => join(HELM_DIR, 'screen-window');
 export const SCREEN_SITE = 'http://127.0.0.1:*,*';
 const SCREEN_SETTINGS = ['automatic_fullscreen', 'keyboard_lock', 'brave_webcompat_keyboard'];
 
+
 /** Write the screen profile's settings while no browser holds it. True when written. */
 export function seedScreenProfile(dir = screenProfile()) {
   if (profileInUse(dir)) return false;
