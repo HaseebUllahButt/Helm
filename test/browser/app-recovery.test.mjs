@@ -91,6 +91,7 @@ before(async () => {
               pending: [{ requestId, kind: 'command', title: 'Review this command' }] };
           }
           if (method === 'session.events') return { session: chat, events, pending: [], last: events.length };
+          if (method === 'session.recover') { window.recoveredChat = params.id; return {}; }
           if (method === 'model.list') return { models, default: models[0] };
           return {};
         },
@@ -118,6 +119,15 @@ async function pageFor(t) {
   await page.addScriptTag({ content: script });
   return page;
 }
+
+test('an unconfirmed send with delivery off offers Continue without sending the message again', async t => {
+  const page = await pageFor(t);
+  await page.evaluate(() => window.mountRecovery(
+    'Helm could not confirm delivery. Check the agent’s work before sending this again.', [], { failedTurn: true }));
+  await page.getByRole('button', { name: 'Continue', exact: true }).click();
+  assert.equal(await page.evaluate(() => window.recoveredChat), 'folder');
+  assert.equal(await page.getByRole('button', { name: 'Send again', exact: true }).count(), 0);
+});
 
 test('a missing screen chunk shows recovery without clearing pairing or saved drafts', async t => {
   const page = await pageFor(t);

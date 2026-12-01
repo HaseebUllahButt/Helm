@@ -97,7 +97,7 @@ export class SessionResume {
     this.#core.delegation.processGone(s, exit);
     const id = s.id;
     const tail = this.#sessions.events.tail(id, 0);
-    const closed = new Set(tail.filter((e) => ['turn.done', 'turn.remove', 'turn.accept'].includes(e.type)).map((e) => e.turnId));
+    const closed = new Set(tail.filter((e) => ['turn.done', 'turn.remove', 'turn.accept', 'turn.receipt'].includes(e.type)).map((e) => e.turnId));
     const delivered = new Map(tail.filter(e => e.type === 'turn.deliver').map(e => [e.turnId, e]));
     // A message still waiting in the queue never reached the dead process:
     // it stays queued, and goes to the next one.
@@ -222,7 +222,7 @@ export class SessionResume {
     });
     const closed = new Set(tail.filter((e) => e.type === 'turn.done').map((e) => e.turnId));
     const removed = new Set(tail.filter((e) => e.type === 'turn.remove').map((e) => e.turnId));
-    const accepted = new Set(tail.filter((e) => e.type === 'turn.accept').map((e) => e.turnId));
+    const accepted = new Set(tail.filter((e) => ['turn.accept', 'turn.receipt'].includes(e.type)).map((e) => e.turnId));
     const delivered = new Map(tail.filter((e) => e.type === 'turn.deliver').map((e) => [e.turnId, e]));
     const echoes = tail.filter((e) => e.type === 'turn.start'
       && !e.wake && !String(e.turnId).startsWith('local-') && e.queued !== true);
@@ -258,7 +258,7 @@ export class SessionResume {
       const mine = (e.text ?? '').trim();
       const echoIndex = local ? echoes.findIndex((x) => x.seq > e.seq && (x.inputId != null
         ? x.inputId === e.turnId
-        : attempt && !attempt.requeued ? !!attempt.clientId && x.turnId === attempt.clientId
+        : attempt && !attempt.requeued ? !!attempt.clientId && (x.clientId ?? x.turnId) === attempt.clientId
         : (x.text ?? '').trim() === mine || (mine && (x.text ?? '').trim().startsWith(mine + '\n'))
       )) : -1;
       const echoed = echoIndex >= 0;

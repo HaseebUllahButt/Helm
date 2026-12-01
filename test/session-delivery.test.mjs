@@ -29,6 +29,27 @@ class Driver extends EventEmitter {
   async suspend() {}
 }
 
+test('delivery off keeps an earlier read receipt when the process is gone', async t => {
+  const folder = join(root, 'events-legacy-read');
+  const options = () => ({ events: new EventLog(folder), nativeDiscovery: false,
+    makeDriver: (_engine, opts) => new Driver(opts) });
+  const old = new Sessions(new Runtime(), options());
+  const chat = await old.start({ cwd: root, profileId: 'fake' });
+  const turnId = 'local-legacy-read';
+  old.events.append(chat.id, { type: 'turn.start', turnId, text: 'Read before restart', queued: true });
+  old.events.append(chat.id, { type: 'turn.deliver', turnId });
+  old.events.append(chat.id, { type: 'turn.receipt', turnId });
+  await old.stop();
+
+  const restarted = new Sessions(new Runtime(), options());
+  restarted.machineInputDelivery = { enabled: false };
+  t.after(() => restarted.stop());
+  await restarted.resume();
+  const outcome = restarted.history(chat.id).events.find(e => e.type === 'turn.done' && e.turnId === turnId);
+  assert.equal(outcome?.status, 'ok');
+  assert.equal(restarted.get(chat.id).recovery, undefined);
+});
+
 for (const survived of [false, true]) test(`restart releases the queue when the agent exits ${survived ? 'after' : 'before'} reattach`, { timeout: 8_000 }, async t => {
   const folder = join(root, `events-dead-write-${survived}`), dir = join(root, `inbox-dead-write-${survived}`);
   const options = (makeDriver) => ({ events: new EventLog(folder), makeDriver });

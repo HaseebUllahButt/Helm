@@ -538,7 +538,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   // a limit, a stop) carries on from the saved conversation.
   // The last message's turn, past a bare turn holding only the error line.
   const recovery = session.recovery;
-  const recoveryAction = recovery && plainProblem(recovery.kind, recovery.message, numberedDelivery).action;
+  const recoveryAction = recovery && plainProblem(recovery.kind, recovery.message, numberedDelivery, !!session.delegation).action;
   const reconnecting = recoveryAction === 'Check connection';
   const lastTurn = numberedDelivery && recovery?.turnId
     ? transcriptTurns.find((turn) => turn.id === recovery.turnId)
@@ -1033,7 +1033,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
             onUse={(cwd) => void call(async () => onSession((await client.rpc<{ session: Session }>(env.id, 'session.folder', { id: session.id, cwd }, 30_000)).session))} />
         )}
         {session.recovery && session.recovery.kind !== 'interrupted' && (reconnecting || !working && !pending) && (
-          <RecoveryCard key={session.recovery.at} recovery={session.recovery} folder={session.cwd} numberedDelivery={numberedDelivery} busy={busy} offline={!env.online} onRetry={retry} autoResume={session.autoResumeLimited}
+          <RecoveryCard key={session.recovery.at} recovery={session.recovery} folder={session.cwd} numberedDelivery={numberedDelivery} helper={!!session.delegation} busy={busy} offline={!env.online} onRetry={retry} autoResume={session.autoResumeLimited}
             onChangeModel={controls.hasPicker('model') ? () => controls.show('model') : undefined}
             onNewChat={onNewChat}
             onFolder={onFolder}
