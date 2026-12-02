@@ -6,13 +6,15 @@ import { getProfiles } from './profiles.js';
 import { nativeWorking } from './native-subagents.js';
 import { ENGINES, conversationKey } from './engines.js';
 import { modelPrefs, startPrefs, subagentPrefs } from './settings.js';
-import { codexHelperFork, delegationMode, delegationOutput, isWakeTurn, resultNotice, turnOf } from './delegation.js';
+import { codexHelperFork, delegationMode, delegationOutput, isWakeTurn, resultNotice, turnOf, unreadHelperTask } from './delegation.js';
 import { nativeCodexSocket } from './drivers/codex.js';
 import { makeHelperWorktree } from './chat-worktree.js';
-import { authStatuses } from './auth.js';
+import { checkChatFolder } from './session-launch.js';
 import { wire } from './session-wire.js';
 import { clip } from './session-text.js';
 import { acceptAttachments } from './session-attachments.js';
+import { waitingFolder } from './chat-folder.js';
+import { expand } from './paths.js';
 
 const UNHOMED_DELEGATION_MS = 24 * 60 * 60_000;
 const ACTIVE = ['starting', 'working', 'blocked'];
@@ -192,7 +194,7 @@ export class SessionDelegation {
   }
 
   /** A task owned by its orchestrator, with durable output and configurable permissions. */
-  async delegate({ id, cwd, profileId, model, mode, effort, task, attachments = [], callerThreadId, worktree = false, hidden = false, tour = false, remoteParent = null }) {
+  async delegate({ id, cwd, profileId, model, mode, effort, task, attachments = [], callerThreadId, worktree = false, hidden = false, tour = false, remoteParent = null, keyPermit, keySource }) {
     if (typeof task !== 'string' || !task.trim() || (!tour && task.length > 32_000)) {
       throw new Error('a subagent task must contain 1–32000 characters');
     }
@@ -215,7 +217,11 @@ export class SessionDelegation {
     // A folder named by the caller wins (`--cwd`: a worktree beside the
     // parent's checkout); otherwise the child works where its parent does.
     let folder = cwd ?? parent?.cwd ?? (remoteParent ? remoteHelperFolder(remoteParent) : undefined);
+    // A parent whose folder is missing works in an empty one (session-folders.js); so does its helper.
+    if (!cwd && parent?.folderLost && !existsSync(expand(folder)) && existsSync(waitingFolder(parent.id))) folder = waitingFolder(parent.id);
     if (typeof folder !== 'string' || !folder.trim()) throw new Error('delegation needs a working folder');
+    const legacy = this.#sessions.machineInputDelivery?.enabled !== true;
+    if (!legacy) checkChatFolder(folder);
     // No depth cap (the owner's rule: no hidden limits on agents). Depth is
     // still counted for display, and a chain that leads back to itself - a
     // damaged index, never a real request - stops the walk.
@@ -227,19 +233,26 @@ export class SessionDelegation {
       ancestor = this.#core.index.get(ancestor.delegation.parentId);
     }
     const profiles = await getProfiles();
-    const profile = profiles.find((p) => p.id === profileId && !p.disabled);
+    const prepared = legacy ? { profile: profiles.find(p => p.id === profileId && !p.disabled), model }
+      : await this.#sessions.prepareLaunch(profileId, model, { pinned: !!keyPermit });
+    const { profile } = prepared;
     if (!profile || !ENGINES[profile.engine]?.driver) throw new Error('choose a CLI account with a headless driver');
+    profileId = profile.id;
     if (['plan', 'readonly', 'read'].includes(parentMode) && (profile.args ?? []).some((arg) => /^--(?:dangerously-skip-permissions|dangerously-bypass-approvals-and-sandbox|yolo)(?:=|$)/.test(arg))) {
       throw new Error('that CLI profile bypasses permissions; choose a profile without bypass flags');
     }
-    const auth = (await authStatuses([profile])).get(profile.id);
-    if (auth === 'unauthenticated') throw new Error(`${profile.id} is signed out; log in through its CLI first`);
+    if (legacy && (await this.#sessions.launchAuth([profile])).get(profile.id) === 'unauthenticated') {
+      throw new Error(`${profile.id} is signed out; log in through its CLI first`);
+    }
     // Keep the parent's model on the same engine so eligible forks can
     // reuse its cache. Explicit and saved helper choices still win.
     // Another engine uses its own account default.
     const defaults = subagentPrefs(profile);
-    model ||= defaults.model || (parentEngine === profile.engine
+    const explicitModel = model;
+    model = (explicitModel ? prepared.model : null) || defaults.model || (profile.source !== 'local-model' && parentEngine === profile.engine
       ? (parent ? parent.engineModel || parent.model : remoteParent.model) : null) || undefined;
+    const selection = !legacy && !explicitModel && model ? await this.#sessions.prepareLaunchModel(profile, model) : null;
+    if (selection) model = selection.model;
     effort ||= defaults.effort;
     const selectedMode = delegationMode(profile.engine, parentMode, mode, defaults.mode || startPrefs(profile)?.mode, parentEngine);
     // `--worktree`: the child gets its own checkout of the same repository
@@ -260,7 +273,8 @@ export class SessionDelegation {
       ...(checkout ? { worktree: { path: checkout.path, branch: checkout.branch, base: checkout.base, repo: checkout.repo } } : {}),
       ...(hidden && !parent ? { hidden: true } : {}) };
     const child = await this.#sessions.start({ cwd: folder, profileId, model, effort, mode: selectedMode,
-      title: clip(task.trim().split('\n')[0], 80), delegation, helperWorktree: checkout });
+      launchNotice: [prepared.notice, selection?.notice].filter(Boolean).join(' '),
+      title: clip(task.trim().split('\n')[0], 80), delegation, helperWorktree: checkout, keyPermit, keySource });
     if (parent && (parent.stopGeneration ?? 0) !== parentGeneration) {
       await this.#sessions.kill(child.id);
       throw new Error('the parent stopped before this task could start');
@@ -299,6 +313,7 @@ export class SessionDelegation {
       return;
     }
     const error = reason || `The helper process exited${code != null ? ` with code ${code}` : ''}${signal ? ` (${signal})` : ''}.`;
+    const retryHelperTask = unreadHelperTask(child, this.#sessions.events.tail(child.id, 0));
     const turn = this.#sessions.events.activeTurn(child.id);
     const event = this.#sessions.events.append(child.id, {
       type: 'turn.done', turnId: turn?.turnId || `process-exit-${randomBytes(6).toString('hex')}`,
@@ -307,7 +322,8 @@ export class SessionDelegation {
     Object.assign(child.delegation, { status: 'error', settledStatus: 'error', summary: error,
       finishedAt: Date.now(), exitCode: code, signal });
     child.status = 'idle';
-    child.recovery = { kind: 'error', message: error, at: Date.now() };
+    child.recovery = { kind: 'error', message: error, at: Date.now(), ...(retryHelperTask ? { retryHelperTask: true } : {}) };
+    if (retryHelperTask) child.queuePaused = true;
     const status = this.#sessions.events.append(child.id, { type: 'status', status: 'idle' });
     child.lastSeq = status.seq;
     delete child.nativeAgents;

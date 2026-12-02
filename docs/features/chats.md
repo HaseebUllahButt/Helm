@@ -18,9 +18,18 @@ Start with a quick chat on the Fake agent (see [README](README.md)).
   A lost reply triggers a result check. Opening the chat checks saved actions
   again. Returning to the app or restoring a connection checks again.
   The owner can also press "Check again" without closing the chat.
-  Each check keeps the original action number. The chat shows "Checking delivery" while a result is unknown.
-  A saved chat message with the same message number also confirms delivery.
-  This proof ends the check without sending again. Live replies stay visible
+  Each check keeps the original action number. The app tries every
+  unconfirmed send again every 15 s and on each reconnect, in all chats,
+  until the machine confirms it. After 3 s the chat shows the waiting words
+  with "Sending to <machine>…", or "<machine>'s link is slow. Your message
+  waits to send." at 1.5 s round trips or more. A failed send keeps its words
+  with Retry (a new number) and Dismiss. Prove (driven 2026-11-18): `$V eval`
+  a wrapper on `WebSocket.prototype.send`, `RTCDataChannel.prototype.send`
+  and `fetch('/api/action')` that holds `session.deliver` and
+  `session.action-status`; send; the note shows; release it; the note goes.
+  Only an agent receipt for the message number confirms delivery. The
+  chat's machine saves each state in its [delivery record](message-delivery.md).
+  Reconnect, restart and retry use that record. Live replies stay visible
   while a history read waits. A final failed receipt keeps the full request
   until the owner dismisses its visible failure. It cannot replay as pending.
   Receipt checks must work when browser storage is full. Storage cleanup must
@@ -32,14 +41,23 @@ Start with a quick chat on the Fake agent (see [README](README.md)).
   a driver writes its answer is a final failure. Older receipts with the exact
   `no pending request <id>` error become final failures when read. Preserve their
   request digest and never replay them. Other unknown errors stay held.
-- **Tests:** `test/action-delivery`, `input-delivery`, `http-read`;
-  `test/browser/client-actions`, `client-reconnect`, `delivery-recovery`.
+- **Tests:** `test/action-delivery`, `input-delivery`, `http-read`, `client-connectivity`;
+  `test/browser/client-reconnect`, `delivery-recovery`.
 - **Rule:** app errors use `apps/web/src/errors.ts`. Keep clear, short messages.
   Put technical text behind Details on failed tasks. Log each distinct error once.
   Retry an unconfirmed send with its original
   ID, text, images and chat references.
-- **Tests:** `test/web-errors`; `test/browser/chat-cycle`, `send-v2`, `send-entry-points`,
-  `failed-send`, `composer-card`, `composer-streaming`, `composer-handoff`; `test/message-delivery`, `user-message`,
+- **Recovery:** Check connection tries to read a surviving agent again. It
+  holds waiting messages and sends no prompt. When the agent may have
+  received a message, Continue releases waiting messages and leaves the
+  uncertain message in the chat. After a limit or missing folder refuses
+  a queued message before delivery, recovery sends that message first.
+  A stale button cannot continue an older failure. When Claude or Codex
+  cannot find its saved history, a fresh conversation uses recent messages
+  from the same Helm chat, including messages the agent read during a reply.
+  The owner sees a note. A surviving conversation continues in its process.
+- **Tests:** `test/browser/chat-cycle`, `send-v2`, `send-entry-points`,
+  `failed-send`, `composer-card`, `composer-handoff`; `test/message-delivery`, `user-message`,
   `stream`, `session-driver`.
 
 ## Queue a message while the agent works
@@ -50,6 +68,25 @@ Start with a quick chat on the Fake agent (see [README](README.md)).
   $V restart                            # the first approval and second message stay
   $V click Approve; $V wait "TOOL APPROVAL"   # "second" was delivered and asks again
   ```
+- **Rule (owner, 2026-11-20):** the owner's message must reach the agent
+  at once. A CLI that reads input mid-reply gets it at its next read
+  point. Claude gets it at once, also while it only writes, through its
+  Send now (`interrupt` with `send_now`). Where Claude can move the running
+  command to the background it does; 2.1.329 in `-p` mode cannot, so the
+  step stops (owner: "it should interrupt chat and then send message") and
+  the message carries `MADE_WAY_NOTE`. Driven 2026-11-20 with the real CLI
+  and a fake API: read 0.1 s after the send, turn ended ok. Codex reads a steer only when its tool
+  call returns (a command wait holds it up to 5 min). After 1 s Helm stops
+  the turn and starts the next one with the message and a note naming each
+  command that still runs; thinking and writing are cut, only a file edit
+  in progress is waited out. Codex commands outlive `turn/interrupt`
+  (0.171.0), so commands keep running. Pi and OpenCode read a message
+  only after the step (`stopsForNow`): the step stops, as below. OMP's
+  steer moves a running bash to the background and is read at once, so
+  it keeps the steer. Every other CLI has its reply stopped
+  and the message sent, with a hidden note to go back to the stopped work
+  (`MADE_WAY_NOTE`). Agents' messages, helpers, approvals and held
+  messages still wait for the reply to end.
 - **Traps:** each CLI reads a mid-reply message at a different moment
   (Codex after its next step, Claude after its current tools). Save the send
   boundary before calling a CLI. A lost reply does not prove delivery or
@@ -91,7 +128,7 @@ Start with a quick chat on the Fake agent (see [README](README.md)).
   this task." (driven).
 - **Traps:** the fake agent ignores the stop signal, so a stop on fake-ask
   proves nothing.
-- **Tests:** `test/browser/turn-pulse`, `chat-cycle`; `test/kick`,
+- **Tests:** `test/browser/chat-cycle`; `test/kick`,
   `restart-delivery`.
 
 ## Permission mode, model and thinking
@@ -113,8 +150,8 @@ Start with a quick chat on the Fake agent (see [README](README.md)).
   pick another model: "Claude says this conversation's prompt cache is still
   warm" with Claude's price.
 - **Tests:** `test/browser/settings-latency` (held save), `chat-shortcuts`,
-  `global-keys`, `effort-default`, `slash-model-context`; `test/chat-keys`,
-  `modes`, `session-settings`, `recache`, `driver-claude`,
+  `global-keys`; `test/chat-keys`,
+  `modes`, `session-settings`, `driver-claude`,
   `native-claude-chat`.
 
 ## Compact and send (big, idle Claude chats)
@@ -137,6 +174,30 @@ Start with a quick chat on the Fake agent (see [README](README.md)).
   the chip reads "Compact 512k"; send: a `/compact` turn, then the message.
 - **Tests:** `test/idle-history`, `driver-claude`, `agent-messages`.
 
+## A chat's folder moves or goes
+- **What the owner sees:** a chat never fails because its folder moved. Found
+  again (renamed, moved, a symlink removed, a fresh clone): one quiet line,
+  "The folder ~/a is missing. Helm found it at ~/b, so this chat works there
+  now." If Helm cannot find the folder, it starts the agent in a private
+  empty folder. The "Folder missing" card offers "Pick folder" and any repo
+  that looks like it. "Change folder" is in the chat's ⋯ menu and the
+  sidebar row's ⋯ menu; agents use `helm chat-folder <id> <folder>`.
+- **Rules:** the record keeps the real path (symlinks resolved), the folder's
+  inode and its git identity (`project-key.js`). Search order: the folder the
+  AI recorded, the same inode, then exactly one repo with the same identity;
+  several repos become choices, never a guess. A change moves every chat in
+  the old folder and below it, and a saved project, as one T3 Code project
+  moves its threads; `--only` moves one. A chat that works keeps its folder
+  until its step ends. A chat that never ran keeps the plain "folder does not
+  exist" error. Helm writes nothing into the owner's folder. There is no
+  separate project record: chats are grouped by folder path, and moving all
+  chats of a path gives the same result without a new kind of record.
+- **Traps:** Claude's `--resume` looks only under the folder's own place in
+  `projects/`, so Helm hard-links the conversation there before the start
+  (`chat-folder.js`); a copy would split the history in two. Old empty folders
+  under `~/.helm/folder-missing/` never count as matches for a moved folder.
+- **Tests:** `test/chat-folder`, `chat-worktree`, `chat-move`.
+
 ## @ chats and / commands
 - **Trap:** a new Claude sends `init` only with the first message. The `/`
   list comes from its answer to Helm's `initialize`, which also gives what
@@ -147,7 +208,7 @@ Start with a quick chat on the Fake agent (see [README](README.md)).
   reload, type `/` again: it still shows.
 - **Prove `@` (driven 2026-11-10):** two fake chats, open one,
   `$V type "@Be"`: "@Beta plan" shows above the box.
-- **Tests:** `test/commands`, `commands-devin`, `slash-title`,
+- **Tests:** `test/commands`, `slash-title`,
   `hidden-context`, `driver-claude`.
 
 ## Long chats: folds, copy, selection
@@ -191,9 +252,9 @@ Start with a quick chat on the Fake agent (see [README](README.md)).
   not with numbers from another day. On 2026-10-30 (i7-11390H, Brave),
   Helm used 5.3 s for the 32 s reply and PandaCode's own preview 10.7 s.
 - **Traps:** iPhone handles and Safari permissions still need a device.
-- **Tests:** `test/browser/activity-fold`, `chat-fold`,
-  `history-pagination`, `whole-chat`, `windowed-row`, `native-history-window`,
+- **Tests:** `test/reply-record`; `test/browser/chat-fold`,
+  `history-pagination`, `windowed-row`, `native-history-window`,
   `transcript-performance`, `copy-selection`,
-  `highlight-performance`, `markdown-loading`, `latest-first`, `chat-sync`;
+  `markdown-loading`, `latest-first`, `chat-sync`;
   `test/events` (usage readings), `test/client-connectivity` (first page);
   `test/event-stream`, `stream-routing`.

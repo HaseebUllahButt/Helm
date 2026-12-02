@@ -37,6 +37,7 @@ import { loadMessages, saveMessages } from './logCache';
 import { engineOf } from '../engines';
 import { useLiveInterval } from '../useLiveInterval';
 import { StatusChip } from '../screens/ThreadRows';
+import { BrowserTabs } from './BrowserTabs';
 
 /**
  * xterm is a third of this app's JavaScript and matters only once a terminal
@@ -364,6 +365,7 @@ export function SessionView({ client, env, machines, session, terminals = [], on
 
   const [killing, setKilling] = useState(false);
   const [naming, setNaming] = useState(false);
+  const [browserTabs, setBrowserTabs] = useState(false);
   const [opening, setOpening] = useState(false);
   const newTerminal = async () => {
     if (!onNewTerminal) return;
@@ -531,7 +533,7 @@ export function SessionView({ client, env, machines, session, terminals = [], on
 
   return (
     <>
-      <DeliveryStatus client={client} env={env.id} id={session.id} />
+      <DeliveryStatus client={client} env={env.id} id={session.id} machine={env.name} />
       <div className="bar">
         <button className="iconbtn back" aria-label="Back" onClick={onBack}><BackIcon /></button>
         {/* As in a Helm chat: the title and what needs a look now. Where it
@@ -579,6 +581,7 @@ export function SessionView({ client, env, machines, session, terminals = [], on
               <button disabled={settingBusy || sending || status === 'blocked' || !env.online} onClick={() => void nativeCommand('/config')}>Claude settings</button>
             </>}
             {onSendFolder && <button disabled={!env.online} onClick={onSendFolder}>Send folder</button>}
+            <button onClick={() => setBrowserTabs(true)}>Browser tabs</button>
             {!isExternal && onSendTask && <button disabled={!env.online} onClick={onSendTask}>Send task to another machine</button>}
             {pinnable && <button onClick={pin}>{session.pinnedAt ? 'Unpin chat' : 'Pin chat'}</button>}
             <button onClick={archive}>{session.archived ? 'Restore chat' : 'Archive chat'}</button>
@@ -608,6 +611,7 @@ export function SessionView({ client, env, machines, session, terminals = [], on
         </div>
       )}
 
+      {browserTabs && <BrowserTabs client={client} env={env.id} sessionId={session.id} title={session.title} online={env.online} onClose={() => setBrowserTabs(false)} />}
       {naming && (
         <TextPrompt
           title={isShell ? 'Name this terminal' : 'Name this chat'} value={session.title}
@@ -675,14 +679,16 @@ function NativeClaudeApprovals({ client, env, sessionId, handle, children }: {
     return <>{children({
       ask: pending ? (pending.kind === 'question' ? 'question' : 'approval') : undefined,
       banner: pending ? <div className="ask-box">
-        <PermissionSheet key={pending.requestId} variant="banner" permission={pending} busy={busy} onAnswer={d => void answer(d)} onHandle={hold} />
+        <PermissionSheet key={pending.requestId} variant="banner" permission={pending} busy={busy} onAnswer={d => void answer(d)} onHandle={hold}
+          savePassword={(password) => client.rpc(env, 'sudo.setup', { do: 'save', password }, 30_000)} />
         {error && <div className="error" role="alert">{error}</div>}
       </div> : undefined,
     })}</>;
   }
   if (!pending && !error) return null;
   return <div className="composer-wrap"><div className="composer-col">
-    {pending && <PermissionSheet key={pending.requestId} permission={pending} busy={busy} onAnswer={d => void answer(d)} />}
+    {pending && <PermissionSheet key={pending.requestId} permission={pending} busy={busy} onAnswer={d => void answer(d)}
+      savePassword={(password) => client.rpc(env, 'sudo.setup', { do: 'save', password }, 30_000)} />}
     {error && <div className="error" role="alert">{error}</div>}
   </div></div>;
 }

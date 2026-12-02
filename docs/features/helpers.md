@@ -47,8 +47,7 @@ and a project copy nobody kept. A helper can run on another machine
   "this agent cannot see images" instead.
 - **Traps:** the child's result starts a new parent turn, so fake-ask asks
   again. Close the sheet with "Close thread details"; Back may not.
-- **Tests:** `test/browser/subagents`, `sidebar`, `orchestration`,
-  `child-requests`, `todos`; `test/delegation`, `task-return`,
+- **Tests:** `test/browser/subagents`, `sidebar`, `child-requests`; `test/delegation`, `task-return`,
   `subagent-usage`.
 
 ## `helm delegate`
@@ -82,7 +81,12 @@ and a project copy nobody kept. A helper can run on another machine
   Helm keeps its history and tells its parent once. Startup checks also close
   helpers marked working when their process is gone. Exit codes and signals
   stay on the helper record when the process host reports them. A remote
-  network change does not stop local helpers.
+  network change does not stop local helpers. When a startup check cannot
+  read a surviving helper, its task stays open and Helm holds new messages.
+  Check connection tries again without sending a prompt. A result already
+  saved before the restart takes priority over the helper's older status.
+  A computer reboot ends the process. Continue starts the saved chat again
+  and asks the helper to check its work before it takes further action.
 - **One result per task:** once the parent has the result, a helper that
   wakes by itself later (a background watcher timing out) never gives the
   parent another turn. Those relays were nearly all "stale watcher, nothing
@@ -141,20 +145,25 @@ and a project copy nobody kept. A helper can run on another machine
 - **Not driven:** a parent machine offline while its helper finishes.
 - Leads stay at the first level. Each lead shows its helper count. Click its row to open or close its children.
   A removed remote helper shows **Stopped**. Its saved result stays on the parent.
-  Only a failed machine request can show a helper as offline.
+  A machine disconnect or failed read shows the helper's last known state.
+  **Review request** loads the request from the helper's own machine.
+  If the machine does not answer, use **Try again** when it comes back.
   A lead that ended its turn with children still running shows **Waiting for its helpers**.
   The list reads the same task result as the CLI. It refreshes after remote
   updates and checks again when an older machine misses an update.
-- **Tests:** `test/remote-helpers`, `test/browser/helper-tree`.
+- **Tests:** `test/remote-helpers`.
 
 ## The CLIs' own subagents
 - **Which one an agent uses (`delegationNote`):** Claude chats use their own
   Agent tool for work on the same account, short or long. Helpers keep
   the parent's model unless the owner asks for another. A fork reuses
   the parent's cached context, and a non-fork helper starts smaller than a
-  new chat (16.7k against 28k tokens in the 2026-11-06 run). Helpers run
-  in the foreground. Only when the owner asks for orchestrator mode do they
-  run in the background, so the parent stays free to talk. The owner
+  new chat (16.7k against 28k tokens in the 2026-11-06 run). Short work
+  stays in the foreground. Work that takes minutes runs in the background,
+  and the lead ends its turn, so it stays free to talk (owner, 2026-11-20:
+  "don't overemphasize it so that the model just sends everything to
+  helpers"). In orchestrator mode, only when the owner asks, all work goes
+  to background helpers. The owner
   cannot stop one built-in helper alone, only
   its parent, and accepts that: they step in by message. Another account,
   tool or machine, and worktrees go to `helm delegate`. Codex and every
@@ -180,7 +189,7 @@ and a project copy nobody kept. A helper can run on another machine
   cards work.
 - A failed child puts the parent in "Needs you".
 - **Tests:** `test/native-subagents`, `cli-subagents`;
-  `driver-codex`; `test/browser/subagents`, `orchestration`.
+  `driver-codex`; `test/browser/subagents`.
 
 ## Messages between agents
 - **Reach:** Agents → **Messages between agents**. In a chat: `helm say
@@ -198,8 +207,8 @@ and a project copy nobody kept. A helper can run on another machine
   - The lead briefs a helper like a new teammate: goal, exact files, what
     other helpers own, expected result, check to run. This follows
     Anthropic's multi-agent research lessons: vague briefs made helpers
-    repeat work or leave gaps. In orchestrator mode the lead starts helpers
-    in the background and ends its turn, so it can read messages.
+    repeat work or leave gaps. Long work goes to the background and the
+    lead ends its turn, so it can read messages.
   - Every agent gets cost habits (`usageNote`): one step for independent
     reads, a new helper for each new job, short lead chats, and
     `helm thread` instead of `helm say` to read another chat. A say to an
@@ -233,4 +242,4 @@ and a project copy nobody kept. A helper can run on another machine
   `consume:true` returns all five and clears them; a second call returns
   none.
 - **Tests:** `test/agent-messages`, `input-delivery`, `delegation`;
-  `test/browser/agent-messages`, `subagents`.
+  `test/browser/subagents`.

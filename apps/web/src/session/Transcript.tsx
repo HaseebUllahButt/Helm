@@ -8,7 +8,8 @@ import { Icon, toolKind, type IconName } from '../Icon';
 import { userMessage } from './userMessage';
 import { splitAgentMessage, helperMessages } from './agentMessage';
 import { stripBrief } from '@helm/protocol/brief';
-import { plainError } from './problem';
+import { canResendProblem, isUnknownSend, plainError } from './problem';
+import { isMissingSavedChat } from '../errors';
 import { VisualReply, Visuals, type VisualReader } from './VisualReply';
 import { ContextCard } from './ContextCard';
 import { TodoCard, isTodoItem, parseTodos } from './Todos';
@@ -182,6 +183,10 @@ function hasDetail(it: Item): boolean {
   return changesOf(it).length > 0 || !!(it.output || it.error);
 }
 
+function commandExitText(code?: number): string | undefined {
+  if (code != null && code !== 0) return `Command failed (exit code ${code})`;
+}
+
 function StepDetail({ item, byParent }: { item: Item; byParent: Map<string, Item[]> }) {
   const command = rawCommand(item);
   const out = (item.output ?? item.text ?? '').replace(/\s+$/, '');
@@ -194,11 +199,12 @@ function StepDetail({ item, byParent }: { item: Item; byParent: Map<string, Item
     </div>
   );
   if (command !== undefined) {
+    const exit = commandExitText(item.exitCode);
     return (
       <div className="step-raw">
         <code className="step-cmd">{command}</code>
         {raw && <pre className="cmd-out">{raw}</pre>}
-        {item.exitCode != null && item.exitCode !== 0 && <div className="step-exit">exit {item.exitCode}</div>}
+        {exit && <div className="step-exit">{exit}</div>}
       </div>
     );
   }
@@ -311,6 +317,7 @@ function Work({ turn, items, byParent, live, label, blocked }: {
 
 function CommandItem({ item }: { item: Item }) {
   const live = item.status === 'streaming';
+  const exit = commandExitText(item.exitCode);
   const out = (item.output ?? item.text ?? '').replace(/\s+$/, '');
   const lines = out ? out.split('\n') : [];
   // Output is folded until asked for: the command says what happened, and
@@ -324,8 +331,10 @@ function CommandItem({ item }: { item: Item }) {
         onClick={() => setOpen((v) => !v)}>
         <span className={`aicon${item.status === 'error' ? ' bad' : !live && item.exitCode === 0 ? ' done' : ''}`}><Icon name="run" size={15} /></span>
         <code className={`cmd-line${live ? ' shine' : ''}`}>{item.command}</code>
+        {/* Helm ran it for helm sudo, after the owner allowed it. */}
+        {item.name === 'sudo' && <span className="ameta">as admin</span>}
         {item.status === 'declined' && <span className="ameta">declined</span>}
-        {item.exitCode != null && item.exitCode !== 0 && <span className="ameta bad">exit {item.exitCode}</span>}
+        {exit && <span className="ameta bad">{exit}</span>}
         {live && item.elapsed != null && item.elapsed > 2 && <span className="ameta">{Math.round(item.elapsed)}s</span>}
         {!live && lines.length > 0 && <span className="ameta">{lines.length} {lines.length === 1 ? 'line' : 'lines'}</span>}
         {!live && item.exitCode === 0 && <span className="ameta ok" aria-label="succeeded"><Icon name="check" size={12} /></span>}
@@ -521,10 +530,14 @@ function TodoStep({ item }: { item: Item }) {
 }
 
 /** A failure uses the same safe messages as other app screens. */
-function ErrorLine({ text }: { text: string }) {
+function ErrorLine({ text, note, own }: { text: string; note?: boolean; own?: boolean }) {
+  if (note) return <div className="act errline note">
+    <span className="aicon"><Icon name="folder" size={15} /></span>
+    <span className="alabel wrap">{text}</span>
+  </div>;
   return <div className="act bad errline">
     <span className="aicon bad"><Icon name="alert" size={15} /></span>
-    <span className="alabel wrap">{plainError(text)}</span>
+    <span className="alabel wrap">{own ? text : plainError(text)}</span>
   </div>;
 }
 
@@ -580,7 +593,11 @@ function ItemContent({ item, byParent, commandOutput }: { item: Item; byParent: 
     case 'command': return <CommandItem item={item} />;
     case 'edit': return <EditItem item={item} />;
     case 'subagent': return <SubagentItem item={item} byParent={byParent} />;
-    case 'error': return <ErrorLine text={item.text ?? ''} />;
+    case 'error': return item.retrying
+      ? <div className="act"><span className="aicon"><Icon name="refresh" size={15} /></span><span className="alabel wrap">
+        {/^reconnecting/i.test(item.text) ? item.status === 'streaming' ? 'The agent is reconnecting.' : 'The agent tried to reconnect.' : item.text}
+      </span></div>
+      : <ErrorLine text={item.text ?? ''} note={item.tone === 'note'} own={item.own} />;
     default: return null;
   }
 }
@@ -661,7 +678,7 @@ function FinalMeta({ text, cost, tests }: { text: string; cost?: number; tests: 
   );
 }
 
-const TurnView = memo(function TurnView({ turn, items, head = true, tail = true, saidBelow = false, working, blocked, onResend, onWithdraw, onBranch, onRewind }: {
+const TurnView = memo(function TurnView({ turn, items, head = true, tail = true, saidBelow = false, working, blocked, onResend, onWithdraw, onBranch, onRewind, numberedDelivery }: {
   turn: Turn;
   revision?: number;
   /**
@@ -675,6 +692,7 @@ const TurnView = memo(function TurnView({ turn, items, head = true, tail = true,
   head?: boolean;
   tail?: boolean;
   working: boolean; blocked: boolean; onResend?: (turn: Turn) => void; onWithdraw?: (turn: Turn) => void;
+  numberedDelivery: boolean;
   /** Start a new thread from the conversation as it was before this message. */
   onBranch?: (turn: Turn) => void;
   onRewind?: (turn: Turn) => void;
@@ -701,7 +719,10 @@ const TurnView = memo(function TurnView({ turn, items, head = true, tail = true,
   // Any turn that ended in an error - whether the message never reached the
   // agent or the turn it became died - is worth offering again: the words
   // are already written, retyping them is the part nobody wants.
-  const failed = d?.status === 'error' && !!turn.text;
+  const failed = d?.status === 'error' && !!turn.text
+    && (numberedDelivery
+      ? canResendProblem(d.error ?? [...turn.items].reverse().find(it => it.kind === 'error' && !it.retrying)?.text ?? '')
+      : !isMissingSavedChat(d.error) && !isUnknownSend(d.error));
   // Subagent children hang off their spawn card; a missing parent renders flat.
   const list = items ?? turn.items;
   const ids = new Set(list.map((i) => i.id));
@@ -854,7 +875,7 @@ const TurnView = memo(function TurnView({ turn, items, head = true, tail = true,
             // The error line says why; this only marks the turn, unless
             // nothing else says anything. A bare error turn needs neither.
             !turn.text && turn.items.some((it) => it.kind === 'error') ? null : <div className="turn-meta bad">
-              {saidBelow || turn.items.some((it) => it.kind === 'error') || !d.error ? 'Failed' : plainError(d.error)}
+              {saidBelow || turn.items.some((it) => it.kind === 'error' && !it.retrying) || !d.error ? 'Failed' : plainError(d.error, numberedDelivery)}
               {failed && onResend && (
                 // A message that never reached the agent deserves a way to
                 // try again that does not start with retyping it.
@@ -906,10 +927,11 @@ function placeOf(el: HTMLElement) {
   return { anchors, offset };
 }
 
-export function Transcript({ place, turns, status, loaded, empty, earlier, loadingEarlier, onEarlier, onResend, onWithdraw, onBranch, onRewind, pending = [], onReviewRequest, focusItem, readVisual, openAgent }: {
+export function Transcript({ place, turns, status, loaded, empty, earlier, loadingEarlier, onEarlier, onResend, onWithdraw, onBranch, onRewind, pending = [], onReviewRequest, focusItem, readVisual, openAgent, numberedDelivery = false }: {
   /** Names this chat: leaving and coming back keeps the reader where they were. */
   place?: string;
   turns: Turn[]; status: string; loaded: boolean; empty?: string;
+  numberedDelivery?: boolean;
   pending?: Permission[]; onReviewRequest?: (requestId: string) => void;
   /** The machine holds more of this conversation than is on screen. */
   earlier?: boolean; loadingEarlier?: boolean; onEarlier?: () => void | Promise<void>;
@@ -1124,7 +1146,7 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
   const saidBelow = new Set<string>();
   turns.forEach((t, i) => {
     const next = turns[i + 1];
-    if (next && !next.text && next.items.some((it) => it.kind === 'error')) saidBelow.add(t.id);
+    if (next && !next.text && next.items.some((it) => it.kind === 'error' && it.tone !== 'note')) saidBelow.add(t.id);
   });
   const eagerTurns = new Set(turns.slice(-4));
   const view = (t: Turn, items?: Item[], head = true, tail = true, key: string = t.id) => (
@@ -1132,7 +1154,7 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
       turn={t.id} prompt={head && !!t.text}
       force={t === openTurn || !!shownItem && t.items.some(item => item.id === shownItem.id)
         || !!cameBack.current?.anchors.some(anchor => anchor.includes(CSS.escape(t.id)))}>
-      <TurnView turn={t} revision={t.revision} items={items} head={head} tail={tail} saidBelow={saidBelow.has(t.id)}
+      <TurnView turn={t} revision={t.revision} items={items} head={head} tail={tail} saidBelow={saidBelow.has(t.id)} numberedDelivery={numberedDelivery}
         working={working && t === openTurn} blocked={status === 'blocked'}
         onResend={onResend ? resend : undefined} onWithdraw={onWithdraw ? withdraw : undefined}
         onBranch={onBranch && t !== turns[0] ? branch : undefined} onRewind={onRewind ? rewind : undefined} />

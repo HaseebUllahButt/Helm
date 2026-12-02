@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, utimesSync } from 'node:fs';
+import { appendFileSync, mkdtempSync, mkdirSync, rmSync, writeFileSync, utimesSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -82,7 +82,7 @@ function codexFixture({ parent, child, finished = true, ageMs = 60_000 }) {
 
 test('a Codex chat lists the children its spawn edges name, with their own part of the rollout', async () => {
   const parent = randomUUID(), child = randomUUID();
-  const { rollout, t } = codexFixture({ parent, child });
+  const { rollout } = codexFixture({ parent, child });
   const [card] = await codexSubagents({ home: codexHome, threadId: parent });
   assert.equal(card.id, child);
   assert.equal(card.engine, 'codex');
@@ -94,12 +94,11 @@ test('a Codex chat lists the children its spawn edges name, with their own part 
   assert.equal(card.last, 'The intake flow saves twice.');
   assert.deepEqual(await codexSubagents({ home: codexHome, threadId: randomUUID() }), []);
 
-  // The fork's copy of the parent chat is not the child's conversation; the
-  // sealed follow-up is filled in from what Helm passed on.
-  const found = await codexChildMessages(rollout, { sent: [{ text: 'Check the quote path too', at: t + 59_000 }] });
+  // A sealed follow-up with no message number cannot confirm a Helm send.
+  const found = await codexChildMessages(rollout);
   assert.deepEqual(found.map((m) => [m.role, m.text || m.tools[0]?.name]), [
     ['user', 'New task from the main chat.'], ['assistant', 'exec'], ['assistant', 'The intake flow saves twice.'],
-    ['user', 'Check the quote path too'],
+    ['user', 'Message from the main chat.'],
   ]);
 });
 
@@ -172,9 +171,10 @@ test('a message for a helper is passed on by its parent, in words its CLI acts o
   assert.equal(unwrapCoordinator('Plain'), 'Plain');
 });
 
-test('a Codex chat shows its children, opens one, and messages it on its own thread', async (t) => {
+for (const messageId of [undefined, '1'.repeat(32)]) test(
+  `a Codex chat messages its child on its own thread ${messageId ? 'with a numbered receipt' : 'with delivery OFF'}`, async t => {
   const parentThread = randomUUID(), child = randomUUID();
-  codexFixture({ parent: parentThread, child });
+  const { rollout } = codexFixture({ parent: parentThread, child });
   const { sessions, drivers } = setup(t, parentThread);
   const parent = await sessions.start({ cwd: workdir, profileId: 'codex-main' });
   assert.equal(sessions.get(parent.id).engineSessionId, parentThread);
@@ -183,14 +183,34 @@ test('a Codex chat shows its children, opens one, and messages it on its own thr
   assert.equal(agent.canMessage, true);
   assert.deepEqual(parent.nativeCards.map((c) => c.id), [child]);
 
-  await sessions.messageNative(parent.id, child, 'Check the quote path too');
+  await sessions.messageNative(parent.id, child, 'Check the quote path too', messageId);
   // Straight to the helper's thread: the parent's model is not asked to relay it.
   assert.deepEqual(drivers.get(parent.id).toChild, [[child, 'Check the quote path too']]);
   assert.equal(drivers.get(parent.id).sent.length, 0);
   assert.equal(sessions.get(parent.id).nativeSent[child][0].text, 'Check the quote path too');
   const full = await sessions.nativeAgent(parent.id, child, { full: true });
   assert.ok(full.events.some((e) => e.type === 'turn.start' && e.text === 'Check the quote path too'));
+  assert.equal(sessions.get(parent.id).nativeSent[child][0].id, messageId);
   await assert.rejects(sessions.messageNative(parent.id, child, '   '), /write a message/);
+  if (!messageId) return;
+  const line = text => appendFileSync(rollout, JSON.stringify({ type: 'response_item', timestamp: new Date().toISOString(),
+    payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text }] } }) + '\n');
+  line('Check the quote path too');
+  assert.equal(await sessions.checkNativeDelivery({ id: parent.id, agentId: child }, messageId), undefined);
+  line(`<helm-helper-message id="${messageId}">\nCheck the quote path too\n</helm-helper-message>`);
+  assert.equal((await sessions.checkNativeDelivery({ id: parent.id, agentId: child }, messageId)).result.accepted, true);
+});
+
+test('an existing Codex helper shows the older owner message as an owner turn', async t => {
+  const parentThread = randomUUID(), child = randomUUID();
+  const { t: began } = codexFixture({ parent: parentThread, child });
+  const { sessions } = setup(t, parentThread);
+  const parent = await sessions.start({ cwd: workdir, profileId: 'codex-main' });
+  const text = 'Check the owner’s original request.';
+  parent.nativeSent = { [child]: [{ text, at: began + 59_999 }] };
+  const { events } = await sessions.nativeAgent(parent.id, child, { full: true });
+  assert.ok(events.some(e => e.type === 'turn.start' && e.text === text));
+  assert.ok(!events.some(e => e.text === 'Message from the main chat.'));
 });
 
 test('a CLI with no readable records still shows the helpers its chat started, read from the log', async (t) => {

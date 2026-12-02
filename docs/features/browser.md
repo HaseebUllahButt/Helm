@@ -43,6 +43,24 @@ Design: [`docs/browser-use.md`](../browser-use.md).
 - **Tests:** `test/agent-browser` (the page) and `test/browser-smarts`
   (frame addresses, the CLI wait loop).
 
+## Hand-off and holding a tab
+
+- **Reach:** an agent runs `helm browser handoff <tab> --note "<step>"`
+  (or `browser.handoff(note)` in a script). The owner holds a tab with the
+  add-on button or with Hold in Browser tabs, which also has Show, Close
+  and Close all. Browser tabs is in the chat menu, the ⋯ on a chat row in
+  the sidebar and on the machine screen, and the palette (in a chat).
+- **Prove:** `verify-helm`: write a `tabs.json` with two asleep rows under
+  the copy's `helm/browser/<chat>/`, open Browser tabs from the row ⋯ at
+  phone width, add a row and see it appear, and close one. Do not open
+  tabs in the copy: it has a screen and opens a window on the owner's.
+  Groups, popups, renames and the held note: the real-Chromium test in
+  `test/browser-extension` and a headless script like it.
+- **Not driven:** the add-on button in a real browser (it hides in the
+  add-on menu until pinned), and the hand-off card on a phone.
+- **Tests:** `test/browser-queue` (a held tab), `test/browser-script`
+  (the hand-off gives the tab back).
+
 ## Logins and saved flows
 
 - **Reach:** Run `helm browser profiles`, then `helm browser logins "<profile>"`.
@@ -60,10 +78,11 @@ Design: [`docs/browser-use.md`](../browser-use.md).
 ## Extended mode (the owner's own browser)
 
 - **Reach:** on by default on a machine with a screen. The Helm service
-  names the add-on in the browser's flags file at each start, so the
+  adds the add-on through the browser's flags file or Linux menu entry, so the
   browser loads it on its next start. An agent runs
   `helm browser mode extended --restart` only when the owner asks.
-  `helm browser mode` shows the state; `helm browser mode window` turns it
+  `helm browser main` lists browsers; add a name to save the main browser.
+  Settings has the same main browser list. `helm browser mode` shows the state; `helm browser mode window` turns it
   off. Settings > a machine > Your browser shows the same state, with
   Restart now, Set up (Google Chrome, Edge), Use my browser and Turn off.
   `helm browser setup` is Set up for an agent, only when the owner asks.

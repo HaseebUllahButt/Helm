@@ -37,18 +37,28 @@ function fakePeers() {
     const peer = {
       signal, sent: [], received: [], closed: false, ready, refuse: null,
       open() { opened(); },
-      send(frame, onStart) {
+      backlog: () => 0,
+      send(frame, onStart, options) {
         if (this.closed || this.refuse === 'unsent') return Promise.reject(Object.assign(new Error('closed'), { unsent: true }));
+        if (this.refuse === 'stuck') return Promise.reject(new Error('direct channel backpressure did not drain'));
         onStart?.();
         this.sent.push(frame);
+        this.options = [...(this.options ?? []), options];
         return Promise.resolve();
       },
       answer(id, result = {}) { onMessage({ t: 'rpcResult', id, ok: true, result }); },
+      deliver(frame) { onMessage(frame); },
       die() {
         if (this.closed) return;
         this.closed = true;
         failed(new Error('direct channel closed'));
         onClose();
+      },
+      fail(error) {
+        if (this.closed) return;
+        this.closed = true;
+        failed(error);
+        onClose(error);
       },
       close() { this.die(); },
       async receive(payload) { this.received.push(payload); },
@@ -59,7 +69,7 @@ function fakePeers() {
   return { made, makePeer };
 }
 
-function fixture({ info = { directRpc: 1 } } = {}) {
+function fixture({ info = { directRpc: 1 }, local = null } = {}) {
   const network = {
     self: 'local',
     machines: { local: {}, remote: { endpoints: ['http://192.168.1.9:8787'] }, third: {} },
@@ -70,7 +80,7 @@ function fixture({ info = { directRpc: 1 } } = {}) {
   const peers = fakePeers();
   const signals = [];
   const mesh = new HubMesh(() => network, () => {}, () => {}, (frame) => signals.push(frame),
-    { now: () => clock, probeEvery: 0, direct: { makePeer: peers.makePeer } });
+    { now: () => clock, probeEvery: 0, direct: { makePeer: peers.makePeer, ...(local ? { local } : {}) } });
   const link = (url) => ({ url, connected: true, sent: [], send(type, payload) { this.sent.push({ t: type, ...payload }); } });
   const hub = link('http://192.168.1.9:8787');
   mesh.up(hub);
@@ -293,6 +303,70 @@ test('an idle channel is closed, and one that will not connect backs off', async
   mesh.stop();
 });
 
+test('a forward\'s stream goes direct only when requests do, and hears only its own frames', async () => {
+  const slow = fixture();
+  const none = { onFrame() {}, onClose() {} };
+  assert.equal(slow.mesh.tunnel('remote', none), null, 'no channel yet');
+  await slow.timed(600, 40);
+  assert.equal(slow.mesh.tunnel('remote', none), null, 'a channel that is not faster is not used');
+  slow.mesh.stop();
+
+  const { mesh, timed, peers, tick } = fixture();
+  const peer = await timed(5, 600);
+  const heard = [], closes = [];
+  const stream = mesh.tunnel('remote', { onFrame: (f) => heard.push(f), onClose: (e) => closes.push(e) });
+  assert.ok(stream);
+  await stream.send(T.TUNNEL_OPEN, { port: 8080, flow: 1 });
+  assert.deepEqual(peer.sent.at(-1), { port: 8080, flow: 1, t: T.TUNNEL_OPEN, sid: stream.sid });
+  peer.deliver({ t: T.TUNNEL_READY, sid: stream.sid, flow: 1 });
+  peer.deliver({ t: T.TUNNEL_DATA, sid: 'another', data: Buffer.from('x') });
+  assert.deepEqual(heard, [{ t: T.TUNNEL_READY, sid: stream.sid, flow: 1 }]);
+  // A long stream (a screen) keeps the channel: it is in use, not idle.
+  tick(16 * 60_000);
+  mesh.direct.tick();
+  assert.equal(peer.closed, false);
+  peer.die();
+  assert.equal(closes.length, 1);
+  assert.equal(mesh.tunnel('remote', none), null, 'the channel went, so the next stream takes a hub');
+  assert.equal(peers.made.length, 1);
+  mesh.stop();
+});
+
+test('an ended stream drops its queued frames but its close, and a frame that cannot go closes the channel', async () => {
+  const { mesh, timed } = fixture();
+  const peer = await timed(5, 600);
+  const none = { onFrame() {}, onClose() {} };
+  const stream = mesh.tunnel('remote', none);
+  await stream.send(T.TUNNEL_OPEN, { port: 1 });
+  await stream.send(T.TUNNEL_CLOSE, {});
+  const [open, close] = peer.options.slice(-2);
+  assert.equal(open.skip(), false, 'live: it goes');
+  stream.close();
+  // An open still queued when the hub took over never reaches the app.
+  assert.equal(open.skip(), true);
+  assert.equal(close.skip(), false, 'the close still goes');
+
+  // A stream frame that could not leave: the far end would hold its socket
+  // while the channel stays up, so the channel goes.
+  const closes = [];
+  const next = mesh.tunnel('remote', { onFrame() {}, onClose: (e) => closes.push(e) });
+  peer.refuse = 'stuck';
+  await assert.rejects(next.send(T.TUNNEL_DATA, { data: Buffer.from('x') }));
+  assert.equal(peer.closed, true);
+  assert.equal(closes.length, 1);
+  mesh.stop();
+});
+
+test('stream bytes wait while the channel has a backlog, so pings do not queue behind video', async () => {
+  const { mesh, timed } = fixture();
+  const peer = await timed(5, 600);
+  const stream = mesh.tunnel('remote', { onFrame() {}, onClose() {} });
+  assert.equal(stream.room(), true);
+  peer.backlog = () => 256 * 1024;
+  assert.equal(stream.room(), false);
+  mesh.stop();
+});
+
 test('a direct request is checked against who the hub introduced, not what it says', () => {
   const net = { self: 'b', machines: { a: {}, b: {}, c: {} }, devices: { phone: {}, gone: {} }, revoked: { gone: true, old: true } };
   assert.equal(directCaller(net, 'a', undefined), 'a');
@@ -337,4 +411,109 @@ test('revocation clears failed-channel backoff bookkeeping', async () => {
   assert.equal(mesh.direct.used.size, 0);
   assert.equal(peers.made.length, 1);
   mesh.stop();
+});
+
+/** The same Wi-Fi, as lan-discovery.js offers it to the direct mesh. */
+function fakeLocal(ready = true) {
+  const sent = [];
+  return { sent, ready: () => ready, set: (v) => { ready = v; }, where: () => (ready ? '192.168.1.9:8787' : null), signal(env, peer, payload) { if (!ready) return null; sent.push({ env, peer, payload }); return '192.168.1.9:8787'; } };
+}
+
+test('each setup message goes through the hub and, when heard there, the local network too', async () => {
+  const local = fakeLocal();
+  const { mesh, hub, peers, answerHub } = fixture({ local });
+  mesh.call('remote', 'session.list', {}).catch(() => {});
+  await answerHub('session.list');
+  peers.made[0].signal({ type: 'offer', sdp: 'x', negotiation: 'n' });
+  assert.equal(hub.sent.filter(f => f.t === T.HUB_SIGNAL).length, 1);
+  assert.deepEqual(local.sent.map(s => [s.env, s.payload.type]), [['remote', 'offer']]);
+  assert.equal(local.sent[0].peer, hub.sent.find(f => f.t === T.HUB_SIGNAL).peer, 'one channel id on both routes');
+  mesh.stop();
+});
+
+test('a machine heard on the Wi-Fi gets a link before its hub says it takes one', async () => {
+  const local = fakeLocal();
+  const { mesh, peers } = fixture({ info: { version: 'old' }, local });
+  mesh.direct.heard('remote');
+  assert.equal(peers.made.length, 1, 'opened at once, without waiting for a request');
+  assert.equal(mesh.direct.status('remote').state, 'connecting');
+  local.set(false);
+  peers.made[0].die();
+  assert.equal(mesh.direct.status('remote').state, 'unsupported');
+  mesh.stop();
+});
+
+test('with a fresh local hint, "no answer" is retried in seconds, not after a growing wait', async () => {
+  for (const [local, reason, quick] of [[fakeLocal(), 'direct connection timed out (no answer; 1 local, 0 remote addresses; new)', true],
+    [fakeLocal(false), 'direct connection timed out (no answer; 1 local, 0 remote addresses; new)', false],
+    [fakeLocal(), 'direct connection failed', false]]) {
+    const { mesh, peers, answerHub, tick } = fixture({ local });
+    mesh.call('remote', 'session.list', {}).catch(() => {});
+    await answerHub('session.list');
+    for (let i = 0; i < 3; i++) {
+      peers.made.at(-1).fail(new Error(reason));
+      const status = mesh.direct.status('remote');
+      assert.equal(status.state, 'retrying');
+      if (quick) assert.ok(status.retryInMs <= 3_750, `try ${i + 1}: ${status.retryInMs}ms`);
+      assert.equal(!!mesh.direct.waits.get('remote').timer, quick, 'a quick retry wakes itself');
+      tick(status.retryInMs + 1);
+      mesh.direct.tick();
+    }
+    // The fourth wait: long unless the local network says the machine is near.
+    peers.made.at(-1).fail(new Error(reason));
+    const wait = mesh.direct.status('remote').retryInMs;
+    assert.ok(quick ? wait <= 3_750 : wait >= 24_000, `${reason} / local ${local.ready()}: ${wait}ms`);
+    mesh.stop();
+  }
+});
+
+test('hearing the machine on the Wi-Fi ends the wait and resends a setup in progress', async () => {
+  const local = fakeLocal(false);
+  const { mesh, peers, answerHub } = fixture({ local });
+  mesh.call('remote', 'session.list', {}).catch(() => {});
+  await answerHub('session.list');
+  peers.made[0].signal({ type: 'offer', sdp: 'x', negotiation: 'n' });
+  assert.equal(local.sent.length, 0, 'not heard yet: hub only');
+  local.set(true);
+  mesh.direct.heard('remote');
+  assert.deepEqual(local.sent.map(s => s.payload.type), ['offer'], 'resent over the Wi-Fi');
+  mesh.direct.heard('remote');
+  assert.equal(local.sent.length, 1, 'not sent twice to the same place');
+  peers.made[0].fail(new Error('direct connection failed'));
+  assert.ok(mesh.direct.status('remote').retryInMs > 3_000);
+  mesh.direct.heard('remote');
+  assert.equal(peers.made.length, 2, 'the wait is over');
+  mesh.stop();
+});
+
+test('a channel timed in milliseconds is used before a slow hub answers its first probe', async () => {
+  const { mesh, hub, peers, answerHub, answerDirect, tick } = fixture();
+  mesh.call('remote', 'session.list', {}).catch(() => {});
+  await answerHub('session.list');
+  const peer = peers.made[0];
+  peer.open();
+  await new Promise(resolve => setImmediate(resolve));
+  tick(7);
+  await answerDirect(peer);
+  // The hub probe is out and unanswered. At 7ms against "not yet", wait a little.
+  assert.equal(mesh.table()[0].direct.used, false);
+  tick(100);
+  const read = mesh.call('remote', 'session.list', {});
+  assert.equal(peer.sent.at(-1).method, 'session.list', 'went direct');
+  await answerDirect(peer, 'session.list', { sessions: ['direct'] });
+  assert.deepEqual(await read, { sessions: ['direct'] });
+  // The hub answers 8 s late: direct stays.
+  tick(8_000);
+  await answerHub();
+  assert.equal(mesh.table()[0].direct.used, true);
+  assert.equal(hub.sent.filter(f => f.method === 'session.list').length, 1);
+  mesh.stop();
+});
+
+test('helm status says whether local network finding is on and which machines it heard', () => {
+  const machines = [{ env: 'lap', name: 'Laptop', url: null }];
+  assert.equal(routeLines({ machines, lan: { on: true, heard: [{ id: 'lap', address: '192.168.1.9', ageMs: 10 }] } }).at(-1),
+    '  local network finding: on; heard Laptop at 192.168.1.9');
+  assert.equal(routeLines({ machines, lan: { on: true, heard: [] } }).at(-1), '  local network finding: on; no machine heard yet');
+  assert.equal(routeLines({ machines, lan: { on: false, reason: 'turned off', heard: [] } }).at(-1), '  local network finding: off (turned off)');
 });

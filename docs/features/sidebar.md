@@ -68,9 +68,9 @@ until `text` starts with "helm / Search anything".
 - **Rules:** the sidebar shows live and Helm-known chats only, on purpose.
 - **Rules (owner, 2026-10-28, idea A):** a Finished or Settled chat is one
   line: the agent logo, the title, and one status (its age, a green dot
-  when not opened yet, "Needs you" or "Failed"). A Running chat has its
-  status dot before the title, so the title gets the whole line; the second
-  line has the agent logo, folder, machine, branch and the clock. The top
+  when not opened yet, "Needs you" or "Failed"). A Running chat has the
+  title alone on the first line; the second line has the agent logo, folder
+  and machine, with the status dot at its right end. The top
   bar shows only the dot while connected. Shelf headers
   have no divider lines.
 - **Rules (owner, 2026-10-24):** a CLI opened in a terminal with nothing
@@ -89,8 +89,7 @@ until `text` starts with "helm / Search anything".
 - **Rules:** a machine sends a chat update only when it changes what the
   app holds. Status goes at once; counter-only changes share one update
   per chat per 0.5 s (`session-updates.js`).
-- **Tests:** `test/browser/sidebar`, `sidebar-shelves`, `sidebar-metadata`,
-  `offline-cache`; `test/seen-sync`, `pin`, `inventory`, `inventory-active`,
+- **Tests:** `test/browser/sidebar`, `sidebar-shelves`, `offline-cache`; `test/inventory`, `inventory-active`,
   `session-updates`.
 
 ## Rename, archive, delete
@@ -118,8 +117,7 @@ until `text` starts with "helm / Search anything".
   (driven 2026-10-26): open a chat, empty its box, `$V key Delete`; the
   question names that chat; `$V key Delete` again and it stays; `$V key
   Enter` and it is gone.
-- **Tests:** `test/browser/ui`; `test/delete-stays-deleted`, `titles`,
-  `slash-title`.
+- **Tests:** `test/browser/ui`; `test/delete-stays-deleted`, `slash-title`.
 
 ## Continue in a new chat
 - **Prove (driven):** on a finished chat in a folder,
@@ -144,7 +142,7 @@ until `text` starts with "helm / Search anything".
   streams. Helpers, the brain and terminals are never found.
 - **Traps:** a sleeping machine's screen is empty, not its last list.
 - **Tests:** `test/browser/ui`, `global-keys`, `sidebar`, `palette-search`;
-  `test/palette`, `machine-kind`, `search-index`.
+  `test/machine-kind`, `search-index`.
 
 ## Helm brain
 - **Reach:** the row under the machines on Home, or "Helm brain" in search.

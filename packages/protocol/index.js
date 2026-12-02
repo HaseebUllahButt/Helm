@@ -77,6 +77,7 @@ export const T = {
   // revocation has to propagate even when nothing else about the network has
   // changed.
   ROSTER: 'roster',               // daemon <-> hub { roster }
+  WAKE_STATE: 'wakeState',        // daemon <-> hub { hash } or { records[], hash? }
   // The owner's preferences (owner.js): one owner-wide record, reconciled the
   // same way - a fingerprint, and the record itself only when they differ.
   OWNER: 'owner',                 // daemon <-> hub { hash } | { record }
@@ -113,6 +114,7 @@ export const CONTROLLER_REFUSAL =
 export const M = {
   ENV_INFO: 'env.info',            // {} -> { host, os, arch, uptime, engines }
   MACHINE_STATS: 'machine.stats',  // {} -> { at, cpu{cores,model,used%}, load[], memory{total,used}, disk{total,free}, gpus[], uptime }
+  MACHINE_WAKE: 'machine.wake',    // on an online sender: { target } -> { sent }
   // Renaming goes to the machine being renamed, never to the hub the phone
   // happened to reach: a machine's roster record has exactly one author.
   ENV_RENAME: 'env.rename',        // { name } -> { id, name }
@@ -125,6 +127,7 @@ export const M = {
   CLI_VERSIONS: 'cli.versions',    // { refresh? } -> { auto, running, tools[{ engine, label, version, latest?, method, canUpdate, reason?, lastChecked, lastResult? }] }
   CLI_UPDATE: 'cli.update',        // { engine? } -> { started, busy?, results[] }  now, one tool or all
   CLI_AUTO_UPDATE: 'cli.autoUpdate', // { on } -> { auto }  this machine's setting, on by default
+  MESSAGE_DELIVERY_SETTING: 'session.delivery-setting', // { on? } -> { on } for new sends to this machine
   ENV_BUNDLE: 'env.bundle',        // { have } -> { head, bundle }  this machine's saved version, for another to take
   // A machine runs a newer version: the one told checks at once, not on its
   // next two-minute round. Older machines refuse the method, which is fine.
@@ -185,6 +188,7 @@ export const M = {
   PICKER_PREFS: 'picker.prefs',    // { hidden?, last?, favs? } -> { picker }  what the new-session picker shows, shared by every device
   SESSION_LIST: 'session.list',    // { projects?: true } -> { sessions[], projects?: { [folder]: keys[] } }  keys: project-key.js
   SESSION_START: 'session.start',  // { cwd | quick: true, profileId, model?, effort?, mode?, speed?, title?, parent?, clone?: { repo, login? }, attach?: { cols, rows, watcher } } -> { session, attach?: { text, pty } }  attach: a new terminal's first screen in the same reply, its watcher already viewing. quick: no folder; runs in an empty ~/.helm/quick/<id> removed on delete. clone: the repo is cloned into cwd first; the chat is there at once with session.clone { repo, state, percent, error? }
+  SESSION_START_REPLACE: 'session.start-replace', // { startId, replacementId } -> { ok }  only a safely refused start can be claimed
   SESSION_CLONE_RETRY: 'session.cloneRetry', // { id } -> { ok }: clone again (or start the agent again) after session.clone failed
   SESSION_LINK:  'session.link',   // { id, child } -> { session }  durable parent/child handoff link
   SESSION_AGENT_MESSAGES: 'session.agent-messages', // { id, before?, limit? } -> { messages, next }
@@ -208,6 +212,7 @@ export const M = {
   SESSION_DISCARD_EMPTY: 'session.discard-empty', // { id } -> { discarded }  safe navigation cleanup
   SESSION_TITLE:   'session.title',  // { id, title } -> { session }  the name the owner typed
   SESSION_ARCHIVE: 'session.archive', // { id, archived? } -> { session }
+  SESSION_FOLDER: 'session.folder', // { id, cwd, all? } -> { session, moved[] }  the chat works in this folder from its next step; all (default): the other chats of its old folder move too
   SESSION_PIN:     'session.pin',     // { id, pinned? } -> { session }  kept above every other chat in the sidebar
   SESSION_DISMISS_CHILD_FAILURES: 'session.dismiss-child-failures', // { id } -> { session }; acknowledge current failures, keep history
   SESSION_SEEN:    'session.seen',    // { id } -> { seenAt }  the owner looked at it, on some device
@@ -234,11 +239,15 @@ export const M = {
   SESSION_QUEUE_EDIT: 'session.queue-edit',
   SESSION_QUEUE_REORDER: 'session.queue-reorder',
   SESSION_RECOVER: 'session.recover',
+  SESSION_SIGN_IN: 'session.sign-in',
   SESSION_AUTO_RESUME: 'session.auto-resume', // { id, on } -> persisted usage-reset continuation choice
   SCHEDULE_LIST: 'schedule.list',
   SCHEDULE_SAVE: 'schedule.save',
   SCHEDULE_DELETE: 'schedule.delete',
   SCHEDULE_RUN: 'schedule.run',
+  TOOL_LIST: 'tool.list',         // { seen? } -> { tools[], seen?, at }
+  TOOL_SAVE: 'tool.save',         // { name, argv[], description?, cwd? } -> { tool, replaced }
+  TOOL_REMOVE: 'tool.remove',     // { name } -> { removed }
   SESSION_NOTIFY: 'session.notify',       // { id, on } -> { ok }  ping me when this thread finishes
   SESSION_MODE: 'session.mode',       // { id, mode } -> { session }
   SESSION_MODEL: 'session.model',
@@ -329,6 +338,17 @@ export const M = {
   FORWARD_LIST: 'forward.list',    // {} -> { forwards[], ownerSeenAt }  ownerSeenAt: when the owner last used Helm in a browser on this machine
   FORWARD_ADD: 'forward.add',      // { id, side: 'in'|'out', peer, port, localPort?, expiresAt? } -> { forward }  in: listen here; out: let the peer reach port here
   FORWARD_REMOVE: 'forward.remove', // { id, notify? } -> { removed }  notify: tell the other machine to remove its side too
+  LOCAL_MODELS_CATALOG: 'models.catalog',
+  LOCAL_MODELS_LIST: 'models.list',
+  LOCAL_MODELS_WORK: 'models.work',
+  LOCAL_MODELS_JOB: 'models.job',
+  LOCAL_MODELS_OPEN: 'models.open',
+  LOCAL_MODELS_ENDPOINT: 'models.endpoint',
+  SCREEN_STATUS: 'screen.status',  // { quick? } -> { supported, backend?, built?, running?, needsSetup?, packages?, error?, reason? }  owner only
+  SCREEN_SETUP: 'screen.setup',    // {} -> status  installs the build packages as admin, then builds the engine; owner only
+  SCREEN_START: 'screen.start',    // {} -> { port, token } | { needs: 'setup', packages } | { error }  this machine's real screen; owner only
+  SCREEN_STOP: 'screen.stop',      // {} -> { stopped }
+  SCREEN_WINDOW: 'screen.window',  // { url } -> { opened }  on the owner's computer: a screen link in its own app window
 
   // A round trip that does nothing, for measuring what one costs. The
   // terminal needs to know: how it draws depends on how far away you are.
@@ -361,6 +381,7 @@ export const E = {
   // A headless session did something; `events` are in sequence order and
   // only flow to clients that called session.watch recently.
   SESSION_EVENT: 'session.event',   // { id, events[] }
+  SESSION_DELIVERY: 'session.delivery', // { id, delivery }  state from the machine that owns the send
 };
 
 export const frame = (t, extra = {}) => JSON.stringify({ t, ...extra });

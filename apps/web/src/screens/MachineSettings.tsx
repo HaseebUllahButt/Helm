@@ -4,10 +4,48 @@ import { accountsFrom, type Account } from '../accounts';
 import { EngineMark } from '../EngineMark';
 import { PublicLinks } from '../PublicLinks';
 import { OwnBrowser } from '../OwnBrowser';
+import { AdminPassword } from '../AdminPassword';
 import { BackIcon, Icon } from '../Icon';
 import { Client, validMachineName, MACHINE_NAME_RULE, type Environment } from '../client';
 import { engineOf } from '../engines';
 import { startSummary } from './common';
+
+function MessageDeliverySetting({ client, env }: { client: Client; env: Environment }) {
+  const [on, setOn] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let current = true;
+    setOn(null);
+    setError('');
+    if (env.online) client.rpc<{ on: boolean }>(env.id, 'session.delivery-setting').then(
+      value => { if (current) setOn(value.on); },
+      error => { if (current && error.code !== 'unknown_method' && !/^unknown method:/.test(error.message)) setError(errorMessage(error)); },
+    );
+    return () => { current = false; };
+  }, [client, env.id, env.online]);
+
+  async function change() {
+    setError('');
+    setBusy(true);
+    try { setOn((await client.rpc<{ on: boolean }>(env.id, 'session.delivery-setting', { on: !on })).on); }
+    catch (error) { setError(errorMessage(error)); }
+    finally { setBusy(false); }
+  }
+
+  return <>
+    {on !== null && <div className="rows">
+      <button className="row tall toggle" role="switch" aria-checked={on} disabled={busy || !env.online} onClick={change}>
+        <span className="grow">
+          <span className="rt">New message delivery (test)</span>
+          <span className="rm">Use agent receipts for new messages on this machine.</span>
+        </span>
+        <span className={`switch${on ? ' on' : ''}`} aria-hidden="true"><i /></span>
+      </button>
+    </div>}
+    {error && <div className="error">{error}</div>}
+  </>;
+}
 
 /**
  * What a machine is called, changed from here.
@@ -178,7 +216,11 @@ export function EnvSettings({ client, env, onBack, onEdit, onRenamed }: {
         <div className="section">Machine type</div>
         <MachineKind client={client} env={env} onChanged={onRenamed} />
 
+        <MessageDeliverySetting key={env.id} client={client} env={env} />
+
         <OwnBrowser client={client} env={env} />
+
+        <AdminPassword client={client} env={env} />
 
         <div className="section">Spins</div>
         <PublicLinks client={client} env={env} />

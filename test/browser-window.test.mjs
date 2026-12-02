@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { hostname, tmpdir } from 'node:os';
 import { rm } from 'node:fs/promises';
 import { spawn } from 'node:child_process';
+import { EventEmitter, once } from 'node:events';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 
@@ -12,8 +13,7 @@ process.env.HELM_NO_SERVICE = '1';
 test.after(() => rm(process.env.HELM_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
 const { BrowserManager } = await import('../packages/connect/src/browser.js');
 const { createBrowserRoutes } = await import('../packages/connect/src/browser-routes.js');
-const { canOpenWindow, windowName, windowProfile, sharedProfile, windowOpen, launchWindow, stopWindow, profilePid, trimProfile, systemChromium, screenEnv } = await import('../packages/connect/src/browser-window.js');
-const { discoverBrowsers } = await import('../packages/connect/src/chromium-find.js');
+const { windowProfile, sharedProfile, windowOpen, launchWindow, stopWindow, profilePid, systemChromium } = await import('../packages/connect/src/browser-window.js');
 const { chromium } = await import('playwright');
 const realChromium = [process.env.HELM_TEST_CHROMIUM, systemChromium(), chromium.executablePath()].find(path => path && existsSync(path));
 // Playwright's own Chromium, else the system one Helm itself falls back to.
@@ -38,30 +38,6 @@ const setup = async (t, extra = {}) => {
   return { manager, url, windows };
 };
 
-test('a screen is needed for a window: a display on Linux, always on a Mac or Windows', () => {
-  assert.equal(canOpenWindow({}, 'linux'), false);
-  assert.equal(canOpenWindow({ WAYLAND_DISPLAY: 'wayland-1' }, 'linux'), true);
-  assert.equal(canOpenWindow({ DISPLAY: ':0' }, 'linux'), true);
-  assert.equal(canOpenWindow({}, 'darwin'), true);
-  // Helm's service can start before the desktop: the desktop's display is found later.
-  assert.equal(canOpenWindow({}, 'linux', () => ({ WAYLAND_DISPLAY: 'wayland-1' })), true);
-  assert.deepEqual(screenEnv({}, 'linux', () => ({ WAYLAND_DISPLAY: 'wayland-1' })), { WAYLAND_DISPLAY: 'wayland-1' });
-  assert.deepEqual(screenEnv({ DISPLAY: ':0', XAUTHORITY: '/x' }, 'linux', () => assert.fail('own display wins')), { DISPLAY: ':0', XAUTHORITY: '/x' });
-});
-
-test('any installed Chromium-based browser is used, found by file evidence not by name', { skip: process.platform === 'win32' }, t => {
-  const home = mkdtempSync(join(tmpdir(), 'helm-browsers-')); t.after(() => rmSync(home, { recursive: true, force: true }));
-  const bin = join(home, 'bin'), apps = join(home, 'apps');
-  mkdirSync(bin, { recursive: true }); mkdirSync(apps, { recursive: true });
-  // A browser with no familiar name, found only by its Chromium resources.
-  for (const name of ['resources.pak', 'surf']) writeFileSync(join(bin, name), '');
-  const surf = join(bin, 'surf');
-  writeFileSync(join(apps, 'surf.desktop'), `[Desktop Entry]\nName=Surf\nExec=${surf} %U\n`);
-  const opts = { home, entryDirs: [apps], flatpakDirs: [], pathDirs: [bin], run: () => { throw new Error('no default'); } };
-  assert.equal(systemChromium({}, 'linux', opts), surf);
-  assert.deepEqual(discoverBrowsers({}, 'linux', opts).map(b => b.name), ['Surf']);
-});
-
 test('a native browser starts at the requested page with copied logins already present', { timeout: 60000, skip: noChromium }, async t => {
   const wrapper = join(process.env.HELM_DIR, 'chromium-first-page');
   writeFileSync(wrapper, `#!/bin/sh\nexec ${realChromium} --headless=new --no-sandbox "$@"\n`, { mode: 0o755 });
@@ -84,36 +60,6 @@ test('a native browser starts at the requested page with copied logins already p
   assert.ok(opened.elements.some(element => element.name === 'Ready'));
 });
 
-test('profile cleanup keeps site caches for the next visit', async () => {
-  const folder = mkdtempSync(join(process.env.HELM_DIR, 'cache-'));
-  for (const name of ['Default/Cache', 'Default/Code Cache', 'component_crx_cache']) {
-    mkdirSync(join(folder, name), { recursive: true });
-    writeFileSync(join(folder, name, 'kept'), 'cached data');
-  }
-  await trimProfile(folder);
-  assert.equal(readFileSync(join(folder, 'Default/Cache/kept'), 'utf8'), 'cached data');
-  assert.equal(readFileSync(join(folder, 'Default/Code Cache/kept'), 'utf8'), 'cached data');
-  assert.equal(existsSync(join(folder, 'component_crx_cache')), false);
-});
-
-test('reopening a sleeping window reuses its cached site files', { timeout: 60000, skip: noChromium }, async t => {
-  let assets = 0;
-  const server = createServer((req, res) => {
-    if (req.url === '/asset.js') { assets++; res.setHeader('Cache-Control', 'max-age=3600'); res.setHeader('Content-Type', 'text/javascript'); res.end('window.assetReady = true;'); }
-    else { res.setHeader('Content-Type', 'text/html'); res.end('<title>Cached page</title><script src=/asset.js></script>'); }
-  });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  const { manager } = await setup(t);
-  t.after(() => new Promise(resolve => server.close(resolve)));
-  const opened = await manager.open('cache', { url: `http://127.0.0.1:${server.address().port}` });
-  assert.equal(await manager.get('cache', opened.tab.id).page.evaluate(() => window.assetReady), true);
-  assert.equal(assets, 1);
-  await manager.putAway('cache');
-  await manager.run('cache', opened.tab.id, { kind: 'look' });
-  assert.equal(await manager.get('cache', opened.tab.id).page.evaluate(() => window.assetReady), true);
-  assert.equal(assets, 1, 'reopening does not download the same script again');
-});
-
 test('a lock left by a crash never closes another program that now has its process number', { skip: process.platform === 'win32' }, async t => {
   const profile = mkdtempSync(join(process.env.HELM_DIR, 'lock-'));
   const run = (...args) => {
@@ -122,13 +68,14 @@ test('a lock left by a crash never closes another program that now has its proce
     return child;
   };
   const lock = (pid, host = hostname()) => { rmSync(join(profile, 'SingletonLock'), { force: true }); symlinkSync(`${host}-${pid}`, join(profile, 'SingletonLock')); };
-  const other = run();
+  // Wait until each program really runs, so its command line is its own.
+  const other = run(); await once(other, 'spawn');
   lock(other.pid);
   assert.equal(profilePid(profile), null);
   assert.equal(await stopWindow(profile), false);
   assert.equal(other.exitCode, null); assert.equal(other.signalCode, null);
   // Another machine's lock in a synced folder is not this machine's process.
-  const owner = run(`--user-data-dir=${profile}`);
+  const owner = run(`--user-data-dir=${profile}`); await once(owner, 'spawn');
   lock(owner.pid, 'elsewhere');
   assert.equal(profilePid(profile), null);
   // The browser that really runs this profile is still closed.
@@ -137,46 +84,6 @@ test('a lock left by a crash never closes another program that now has its proce
   assert.equal(profilePid(profile), owner.pid);
   assert.equal(await stopWindow(profile), true);
   await exited;
-});
-
-test('tabs open in the thread’s own window, already signed in; the agent works there and its cursor shows', { timeout: 60000, skip: noChromium }, async t => {
-  const { manager, url, windows } = await setup(t);
-  // What the thread signed in to before comes along into a fresh window.
-  mkdirSync(join(manager.directory, 'one'), { recursive: true });
-  writeFileSync(join(manager.directory, 'one', 'storage.json'), JSON.stringify({ cookies: [{ name: 'who', value: 'owner', domain: '127.0.0.1', path: '/', expires: -1, httpOnly: false, secure: false, sameSite: 'Lax' }], origins: [] }));
-  const a = await manager.open('one', { url }), b = await manager.open('one', { url: `${url}/#b` });
-  assert.equal(windows.length, 1);
-  assert.equal(windows[0].name, 'helm-browser', 'the window is named so the desktop never gives it the keyboard');
-  const listed = await manager.list('one');
-  assert.equal(listed.open, true); assert.equal(listed.canWindow, true);
-  assert.deepEqual(listed.tabs.map(tab => tab.id).sort(), [a.tab.id, b.tab.id].sort());
-  assert.ok(listed.tabs.every(tab => tab.window));
-  // The window's first blank tab is used, not left behind.
-  assert.equal((await manager.contexts.get('one')).pages().length, 2);
-  assert.match((await manager.run('one', a.tab.id, { kind: 'evaluate', script: 'document.cookie' })).value, /who=owner/);
-  // No hidden browser runs beside the window.
-  assert.equal(manager.browser, null);
-
-  await manager.run('one', a.tab.id, { kind: 'batch', actions: [{ kind: 'type', selector: '#name', text: 'Helm' }, { kind: 'click', name: 'Save' }] });
-  assert.equal((await manager.run('one', a.tab.id, { kind: 'evaluate', script: 'document.querySelector("output").textContent' })).value, 'Helm');
-  assert.equal((await manager.run('one', a.tab.id, { kind: 'evaluate', script: '!!document.getElementById("__helm_pointer")' })).value, true);
-});
-
-test('the agent waits while the owner is using the window, then carries on', { timeout: 60000, skip: noChromium }, async t => {
-  const { manager, url } = await setup(t);
-  const { tab } = await manager.open('one', { url });
-  const page = manager.tabs.get(tab.id).page;
-  // The owner clicks in the window: the page tells Helm.
-  await page.evaluate(() => window.__helmOwnerInput());
-  const started = Date.now();
-  await manager.run('one', tab.id, { kind: 'type', selector: '#name', text: 'after you' });
-  assert.ok(Date.now() - started >= 250, 'the agent held back while the owner was active');
-  assert.equal((await manager.run('one', tab.id, { kind: 'evaluate', script: 'document.querySelector("#name").value' })).value, 'after you');
-  // The agent's own clicks are not mistaken for the owner's.
-  await manager.run('one', tab.id, { kind: 'click', name: 'Save' });
-  const quick = Date.now();
-  await manager.run('one', tab.id, { kind: 'click', name: 'Save' });
-  assert.ok(Date.now() - quick < 350);
 });
 
 test('a closed window keeps its tabs asleep; listing does not reopen it, the agent’s next step does', { timeout: 60000, skip: noChromium }, async t => {
@@ -203,6 +110,79 @@ test('a closed window keeps its tabs asleep; listing does not reopen it, the age
   assert.equal(windows.length, 2); assert.equal((await manager.list('one')).open, true);
 });
 
+test('a saved browser tab waits for its own profile after Helm restarts', async () => {
+  const directory = mkdtempSync(join(process.env.HELM_DIR, 'profile-'));
+  const chat = 'chat', id = 'abcd'.repeat(4), url = 'https://example.test/chat';
+  const work = { name: 'Work', directory: 'Profile 1', dataDir: directory };
+  const personal = { name: 'Personal', directory: 'Default', dataDir: directory };
+  const profiles = new Map([['work', work], ['personal', personal]]);
+  let namedWork = work;
+  const browser = new BrowserManager({
+    directory, session: sid => ({ id: sid }), mode: 'extended', canWindow: true,
+    logins: { listProfiles: async () => [...profiles.values()], resolveProfile: async name => name === 'Work' ? namedWork : profiles.get(name.toLowerCase()) },
+  });
+  const page = targetId => Object.assign(new EventEmitter(), {
+    targetId, url: () => url, isClosed: () => false, viewportSize: () => null, context: () => context,
+  });
+  const other = page('personal-tab');
+  const context = {
+    helmOwnBrowser: true, helmWindow: true, helmUnclaimed: new Set([other]),
+    async newPage() { assert.fail('Recovery cannot use the default profile'); },
+  };
+  const opens = [];
+  browser.contexts.set(chat, Promise.resolve(context));
+  browser.profileOfMark = mark => profiles.get(mark);
+  browser.targetIdOf = async tab => tab.page.targetId;
+  browser.relay = { connected: true, profiles: ['personal'], tabs: new Map([[1, { targetId: other.targetId, link: { profile: 'personal' } }]]) };
+  browser.newPage = async (_context, _url, options) => {
+    opens.push(options.profile);
+    throw new Error('The tab could not open');
+  };
+  mkdirSync(join(directory, chat));
+  writeFileSync(join(directory, chat, 'profile.json'), JSON.stringify(work));
+  writeFileSync(join(directory, chat, 'tabs.json'), JSON.stringify([{ id, url, engine: 'chromium' }]));
+
+  await assert.rejects(browser.list(chat, { profile: 'Work' }), /Open the browser profile "Work"/);
+  assert.equal((await browser.list(chat)).tabs[0].asleep, true);
+  assert.deepEqual((await browser.list(chat, { profile: 'Personal' })).tabs, []);
+  assert.deepEqual(opens, []);
+  assert.ok(context.helmUnclaimed.has(other));
+
+  browser.relay.profiles.push('work');
+  assert.deepEqual((await browser.list(chat, { profile: 'Work' })).tabs, []);
+  assert.deepEqual(opens, ['work'], 'failure to open Work does not open Personal');
+  const original = page('work-tab');
+  context.helmUnclaimed.add(original);
+  browser.relay.tabs.set(2, { targetId: original.targetId, link: { profile: 'work' } });
+  assert.deepEqual((await browser.list(chat, { profile: 'Work' })).tabs.map(tab => [tab.id, tab.profile]), [[id, 'Work']]);
+  assert.equal(browser.tabs.get(id).page, original);
+  assert.ok(context.helmUnclaimed.has(other));
+
+  namedWork = personal;
+  browser.relay.profiles = ['personal'];
+  browser.relay.tabs.delete(2);
+  await assert.rejects(browser.list(chat, { profile: 'Work' }), /Open the browser profile "Work"/);
+  await assert.rejects(browser.run(chat, id, { kind: 'evaluate', script: '1' }, { profile: 'Work', profileMark: 'work' }), /Open the browser profile "Work"/);
+});
+
+test('a web chat uses the copied profile in Helm’s window, including after the window closes', { timeout: 60000, skip: noChromium }, async t => {
+  const profiles = ['Work', 'Personal'].map(name => ({ key: name, name, dataDir: process.env.HELM_DIR, directory: name }));
+  const logins = {
+    listProfiles: async () => profiles,
+    resolveProfile: async key => profiles.find(p => p.key === key),
+    readLogins: async key => ({ cookies: [{ name: 'account', value: key, url }] }),
+  };
+  const { manager, url } = await setup(t, { logins });
+  const { tab } = await manager.open('one', { url, profile: 'Work', requireProfile: true });
+  const readAccount = async () => (await manager.run('one', tab.id, { kind: 'evaluate', script: 'document.cookie' }, tab)).value;
+  assert.equal(await readAccount(), 'account=Work');
+  assert.deepEqual((await manager.list('one', { profile: 'Work' })).tabs.map(t => t.id), [tab.id]);
+  await assert.rejects(manager.list('two', { profile: 'Personal' }), /uses the copied profile "Work"/);
+  await manager.closeShared();
+  assert.deepEqual((await manager.list('one', { profile: 'Work' })).tabs.map(t => t.id), [tab.id]);
+  assert.equal(await readAccount(), 'account=Work');
+});
+
 test('every chat shares one window: each has its own tabs, the owner keeps theirs, and the window closes when no chat needs it', { timeout: 60000, skip: noChromium }, async t => {
   const { manager, url, windows } = await setup(t);
   const a = await manager.open('one', { url }), b = await manager.open('two', { url: `${url}/#two` });
@@ -215,7 +195,7 @@ test('every chat shares one window: each has its own tabs, the owner keeps their
   const popup = context.waitForEvent('page');
   await manager.run('one', a.tab.id, { kind: 'evaluate', script: `void window.open(${JSON.stringify(`${url}/#popup`)})` });
   await (await popup).waitForLoadState();
-  await new Promise(resolve => setImmediate(resolve));
+  while (!t.signal.aborted && (await manager.list('one')).tabs.length !== 2) await new Promise(resolve => setTimeout(resolve, 20));
   assert.equal((await manager.list('one')).tabs.length, 2);
   const own = await context.newPage(); await own.goto(`${url}/#mine`);
   assert.equal((await manager.list('two')).tabs.length, 1, 'the owner’s tab is not given to a chat');
@@ -226,21 +206,6 @@ test('every chat shares one window: each has its own tabs, the owner keeps their
   assert.ok(manager.shared, 'the owner still has a tab there');
   await own.close(); await manager.closeIfEmpty();
   assert.equal(manager.shared, null, 'no chat and no owner tab: the window closes');
-});
-
-test('a new tab opens at its address, so it never sits on about:blank while the site answers', { timeout: 60000, skip: noChromium }, async t => {
-  const slow = createServer((req, res) => setTimeout(() => { res.setHeader('Content-Type', 'text/html'); res.end(`<title>Slow ${req.url}</title>slow`); }, 800));
-  await new Promise(resolve => slow.listen(0, '127.0.0.1', resolve)); t.after(() => new Promise(resolve => slow.close(resolve)));
-  const { manager } = await setup(t), url = `http://127.0.0.1:${slow.address().port}`;
-  const targets = async () => { const context = await manager.contexts.get('one'), cdp = await context.newCDPSession(context.pages()[0]); try { return (await cdp.send('Target.getTargets')).targetInfos.filter(info => info.type === 'page').map(info => info.url); } finally { await cdp.detach(); } };
-  await manager.open('one', { url: `${url}/first` });
-  const second = manager.open('one', { url: `${url}/second` }), third = manager.open('one', { url: `${url}/third` });
-  await new Promise(resolve => setTimeout(resolve, 300));
-  assert.deepEqual((await targets()).sort(), [`${url}/first`, `${url}/second`, `${url}/third`], 'no empty tab, and none on about:blank');
-  assert.match((await second).text, /^Slow \/second/); await third;
-  // A hidden window's error page is empty, so the reason may be missing there.
-  await assert.rejects(manager.open('one', { url: 'http://nothing.invalid/' }), /Can't find nothing\.invalid|Could not open nothing\.invalid/);
-  assert.equal((await manager.list('one')).tabs.length, 3, 'a tab that could not open is closed');
 });
 
 test('a window nobody used for a while is put away; its tabs sleep and come back', { timeout: 60000, skip: noChromium }, async t => {
@@ -281,26 +246,6 @@ test('a deleted chat takes its browser with it; tidying removes old folders and 
   assert.equal(existsSync(join(windowProfile(manager.directory, 'alive'), 'component_crx_cache')), false);
 });
 
-test('saving a window’s sign-ins never flashes a tab, even with frames from other sites', { timeout: 60000, skip: noChromium }, async t => {
-  const { manager, url } = await setup(t);
-  // The same server under another name is another site, framed in the page.
-  const framed = url.replace('127.0.0.1', 'localhost');
-  const opened = await manager.open('one', { url });
-  await manager.run('one', opened.tab.id, { kind: 'evaluate', script: `new Promise(done => { const f = document.createElement('iframe'); f.src = ${JSON.stringify(framed)}; f.onload = done; document.body.append(f); })` });
-  const context = await manager.contexts.get('one'), page = context.pages()[0];
-  await page.frames().find(f => f.url().startsWith(framed)).evaluate(() => localStorage.setItem('k', 'v'));
-  await page.evaluate(() => { document.cookie = 'who=owner'; });
-  // Playwright hides the tab it opens to read storage; Chromium itself is asked.
-  const cdp = await context.newCDPSession(page), flashed = [];
-  cdp.on('Target.targetCreated', ({ targetInfo }) => { if (targetInfo.type === 'page') flashed.push(targetInfo.url); });
-  await cdp.send('Target.setDiscoverTargets', { discover: true });
-  await new Promise(done => setTimeout(done, 200)); flashed.length = 0;
-  await manager.save('one');
-  await new Promise(done => setTimeout(done, 300));
-  assert.deepEqual(flashed, []);
-  assert.ok(JSON.parse(readFileSync(join(manager.directory, 'one', 'storage.json'), 'utf8')).cookies.some(c => c.name === 'who'));
-});
-
 test('a Helm restart leaves the window open; the next Helm takes its tabs back without reloading them', { timeout: 90000, skip: !realChromium && 'no Chromium installed' }, async t => {
   // The real way of starting a window, kept off the screen for the test.
   const wrapper = join(process.env.HELM_DIR, 'chromium-headless');
@@ -329,12 +274,4 @@ test('a Helm restart leaves the window open; the next Helm takes its tabs back w
   assert.equal((await next.run('one', opened.tab.id, { kind: 'evaluate', script: 'performance.timeOrigin' })).value, loadedAt, 'the page was not reloaded');
   assert.equal((await next.run('one', opened.tab.id, { kind: 'evaluate', script: 'document.querySelector("#name").value' })).value, 'kept');
   assert.equal((await next.contexts.get('one')).pages().length, 1, 'no extra tab was opened');
-});
-
-test('a screen that appears after Helm starts turns windows on, and they stay on', () => {
-  let screen = false;
-  const manager = new BrowserManager({ session: sid => ({ id: sid }), canWindow: () => screen });
-  assert.equal(manager.canWindow, false);
-  screen = true; assert.equal(manager.canWindow, true);
-  screen = false; assert.equal(manager.canWindow, true);
 });

@@ -182,8 +182,10 @@ test('a failed driver setup cannot repeat through its saved start receipt', asyn
   const sessions=new Sessions(new StubRuntime(), {
     makeDriver: (engine,opts)=>Object.assign(new FakeDriver({engine,...opts}), {
       start:async()=>{ attempts++; if(!fixed) throw new Error('Agent setup stopped.'); },
+      kill: async () => { if (!fixed) throw new Error('The agent did not stop.'); },
     }),
   });
+  sessions.machineInputDelivery = { enabled: true };
   const receipts=new StartReceipts(sessions), params={quick:true,profileId:'claudea',startId:'d'.repeat(32)};
   try {
     await assert.rejects(receipts.start(params,'owner'),error=>error.startRetrySafe === false);
@@ -191,4 +193,75 @@ test('a failed driver setup cannot repeat through its saved start receipt', asyn
     await assert.rejects(receipts.start(params,'owner'),/setup stopped/);
     assert.equal(attempts,1);
   } finally { await sessions.stop(); }
+});
+
+for (const winner of ['retry', 'replacement']) test(`two tabs cannot claim the same refused start when ${winner} wins`, async t => {
+  const { StartReceipts } = await import('../packages/connect/src/start-receipts.js');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(join(tmpdir(), 'helm-start-claim-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let release, starts = 0;
+  const gate = new Promise(resolve => { release = resolve; });
+  const sessions = {
+    machineInputDelivery: { enabled: true },
+    get() { throw new Error('No saved chat'); },
+    async start() {
+      if (++starts === 1) throw Object.assign(new Error('Folder missing'), { code: 'chat_folder_missing', startRetrySafe: true });
+      return gate;
+    },
+  };
+  const original = { startId: '1'.repeat(32), cwd: '/old' }, replacementId = '2'.repeat(32);
+  const receipt = new StartReceipts(sessions, dir);
+  await assert.rejects(receipt.start(original, 'device'), { code: 'chat_folder_missing' });
+  if (winner === 'retry') {
+    const old = receipt.start(original, 'device');
+    try { assert.throws(() => receipt.replace(original.startId, replacementId, 'device'), { code: 'start_in_use' }); }
+    finally { release({ id: 'old-chat' }); }
+    assert.equal((await old).id, 'old-chat');
+    assert.throws(() => receipt.replace(original.startId, replacementId, 'device'), { code: 'start_in_use' });
+    assert.equal(starts, 2);
+  } else {
+    assert.deepEqual(receipt.replace(original.startId, replacementId, 'device'), { ok: true });
+    const restarted = new StartReceipts(sessions, dir);
+    assert.deepEqual(restarted.replace(original.startId, replacementId, 'device'), { ok: true });
+    assert.throws(() => restarted.replace(original.startId, '3'.repeat(32), 'device'), { code: 'start_in_use' });
+    const retry = restarted.start(original, 'device');
+    release({ id: 'should-not-exist' });
+    await assert.rejects(retry, { code: 'start_replaced' });
+    assert.equal(starts, 1);
+  }
+});
+
+test('OFF retries a saved start and preserves a replacement claimed before the switch', async t => {
+  const { StartReceipts } = await import('../packages/connect/src/start-receipts.js');
+  const { mkdtempSync, rmSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const dir = mkdtempSync(join(tmpdir(), 'helm-start-mode-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let ready = false, starts = 0;
+  const mode = { enabled: false };
+  const receipts = new StartReceipts({
+    machineInputDelivery: mode,
+    get() { throw new Error('No saved chat'); },
+    async start() {
+      starts++;
+      if (!ready) throw Object.assign(new Error('Folder missing'), { code: 'chat_folder_missing', startRetrySafe: true });
+      return { id: 'existing-start' };
+    },
+  }, dir);
+  const original = { startId: '1'.repeat(32), cwd: '/old' }, replacementId = '2'.repeat(32);
+  await assert.rejects(receipts.start(original, 'device'), { code: 'chat_folder_missing' });
+  assert.throws(() => receipts.replace(original.startId, replacementId, 'device'), { code: 'unknown_method' });
+  ready = true;
+  assert.equal((await receipts.start(original, 'device')).id, 'existing-start');
+  ready = false;
+  mode.enabled = true;
+  const another = { ...original, startId: '3'.repeat(32) };
+  await assert.rejects(receipts.start(another, 'device'), { code: 'chat_folder_missing' });
+  assert.deepEqual(receipts.replace(another.startId, replacementId, 'device'), { ok: true });
+  mode.enabled = false;
+  assert.deepEqual(receipts.replace(another.startId, replacementId, 'device'), { ok: true });
+  await assert.rejects(receipts.start(another, 'device'), { code: 'start_replaced' });
+  assert.equal(starts, 3);
 });

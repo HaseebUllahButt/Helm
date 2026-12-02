@@ -2,7 +2,7 @@ import { MEMORY_STOP } from '../cgroup-scope.js';
 import { piChatArgs, BASH_GUARD_MODES } from '../pi-settings.js';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { Driver, checkVersion, assertFolder, waitForExit, cliVersion, semverLess } from './index.js';
+import { Driver, checkVersion, assertFolder, waitForExit, cliVersion, semverLess, confirmInputWrite } from './index.js';
 
 /**
  * Pi and OMP, headless: `pi --mode rpc` / `omp --mode rpc`.
@@ -22,6 +22,11 @@ import { Driver, checkVersion, assertFolder, waitForExit, cliVersion, semverLess
  * `available_commands_update` pushes, advisor notices, `auto_compaction_*`
  * in place of `compaction_*`, and `prompt_result` for a prompt that never
  * reached the model.
+ *
+ * A message typed during a reply goes in as a steer (`steer()`): both
+ * read it once the current step - the model's message and every tool
+ * call in it - is done, before the next model call, and echo it as a
+ * user `message_start`. That echo is when it is read.
  *
  * When the session is busy is the agent's to say, never guessed from a
  * quiet stream. agent_end is not the end where the CLI has agent_settled
@@ -46,7 +51,13 @@ const isDriverTurn = (turnId) => /^(turn|wake)-/.test(String(turnId));
 const contentText = (content) =>
   Array.isArray(content) ? content.map((b) => (b?.type === 'text' ? b.text : '')).filter(Boolean).join('\n') : '';
 
+/** Helm attachments as pi's ImageContent; other kinds are dropped. */
+const imagesOf = (attachments) => (attachments ?? [])
+  .filter((a) => String(a?.mime ?? '').startsWith('image/') && a?.data)
+  .map((a) => ({ type: 'image', data: a.data, mimeType: a.mime }));
+
 class PiRpcDriver extends Driver {
+  get confirmsInputWrites() { return true; }
   #pipe = null;
   #hosted = false;
   #exited = null;
@@ -75,6 +86,13 @@ class PiRpcDriver extends Driver {
   #inFlight = new Set();
   /** prompt call id -> turnId, for omp's prompt_result */
   #promptCalls = new Map();
+  #legacyPromptTickets = new Map();
+  #followUps = new Map();
+  #recoveredPrompts = new Map();
+  /** messages steered into the running reply and not read yet, oldest first */
+  #steers = [];
+  /** clear_queue drops queued messages (pi >= spec.clearQueueSince) */
+  #clearsQueue = false;
   /**
    * This CLI ends a cycle with agent_settled, so agent_end is not the end.
    * Learnt from the version (pi >= spec.settledSince) or from the first
@@ -84,6 +102,12 @@ class PiRpcDriver extends Driver {
   /** user-message cycle in flight (agent_start .. agent_settled) */
   #working = false;
   #interrupting = false;
+  /** Pi can start a follow-up before it settles both prompts. Keep its errors by reply. */
+  #replyTurnId;
+  #replyEnded = false;
+  #replyFailures = new Map();
+  #replyPrompts = new Map();
+  #idleAfterRead = false;
   /** usage reported by the latest message_update, for the turn summary */
   #usage = null;
   #commands = [];
@@ -122,14 +146,17 @@ class PiRpcDriver extends Driver {
   }
 
   async #start() {
-    assertFolder(this);
+    const numbered = this.deliveryMode();
+    if (!numbered) assertFolder(this);
     if (this.spec.min) void checkVersion(this.engine, this.cmd, this.env, this.spec.min, this.log);
     // Whether agent_end is the end has to be known before the first one
     // arrives, so start waits for the answer. It runs beside the spawn and
     // is cached per binary, so only a daemon's first start pays for it.
-    const settles = this.spec.settledSince && !this.#settles
+    const settles = (this.spec.settledSince && !this.#settles) || this.spec.clearQueueSince
       ? cliVersion(this.cmd, this.env).then((v) => {
-          if (v && !semverLess(v, this.spec.settledSince)) this.#settles = true;
+          if (!v) return;
+          if (this.spec.settledSince && !semverLess(v, this.spec.settledSince)) this.#settles = true;
+          if (this.spec.clearQueueSince) this.#clearsQueue = !semverLess(v, this.spec.clearQueueSince);
         }, () => {})
       : null;
 
@@ -141,6 +168,7 @@ class PiRpcDriver extends Driver {
       }
     }
 
+    if (numbered) assertFolder(this);
     let pipe = null;
     if (this.procId && this.procHost) {
       await this.procHost.openProc(this.procId, {
@@ -225,6 +253,7 @@ class PiRpcDriver extends Driver {
     child.stderr.setEncoding('utf8');
     let tail = '';
     child.stderr.on('data', (d) => {
+      this.heartbeat();
       tail = (tail + d).slice(-4000);
       if (process.env.HELM_DEBUG_DRIVER) process.stderr.write(d);
     });
@@ -274,16 +303,26 @@ class PiRpcDriver extends Driver {
         const open = [...new Set([this.#turnId, ...this.#turnQueue].filter(Boolean))];
         this.#turnQueue = [];
         this.#turnId = null;
+        this.#resetReplyFailures();
+        this.#replyPrompts.clear();
         this.#working = false;
         this.#manualCompact = false;
         this.#inFlight.clear();
         this.#promptCalls.clear();
+        this.#legacyPromptTickets.clear();
+        this.#followUps.clear();
+        for (const { text, inputId, legacyEcho } of this.#steers.splice(0)) {
+          const failure = legacyEcho ? { error: `${this.spec.label} exited before reading this message.` }
+            : { error: `${this.spec.label} stopped before confirming this message.`, deliveryUncertain: true };
+          this.push('input.failed', { text, inputId, ...failure });
+        }
         if (this.#compacting) {
           this.push('item.done', { id: this.#compacting, status: 'error' });
           this.#compacting = null;
         }
         for (const turnId of open) {
-          this.push('turn.done', { turnId, status: 'error', error: `${this.engine} exited` });
+          this.push('turn.done', { turnId, status: 'error', error: `${this.engine} exited`,
+            ...(this.deliveryMode() ? { deliveryUncertain: true } : {}) });
         }
         this.push('status', { status: 'exited', code, signal, ...(memory ? { memory: true } : {}) });
         resolve({ code });
@@ -291,6 +330,7 @@ class PiRpcDriver extends Driver {
     });
     let buf = '';
     pipe.onData((chunk) => {
+      this.heartbeat();
       buf += chunk;
       let i;
       while ((i = buf.indexOf('\n')) >= 0) {
@@ -303,6 +343,10 @@ class PiRpcDriver extends Driver {
         }
         catch { this.log(`${this.engine}: ${line.slice(0, 200)}`); }
       }
+      if (this.#idleAfterRead) {
+        this.#idleAfterRead = false;
+        this.#maybeIdle();
+      }
     });
   }
 
@@ -314,19 +358,30 @@ class PiRpcDriver extends Driver {
    */
   async #adoptPipe(pipe) {
     this.#hosted = true;
-    this.#bindPipe(pipe);
+    const events = this.resumeEvents?.() ?? [];
     const open = this.openTurn?.() ?? null;
     if (open && !isDriverTurn(open)) {
       // helm's own ticket, never echoed: the echo goes out before the
       // prompt is written, so this message never reached the agent. A
       // /compact ticket is the exception - compact() writes no echo.
-      const ticket = (this.resumeEvents?.() ?? []).findLast((e) => e.type === 'turn.start' && e.turnId === open);
+      const ticket = events.findLast((e) => e.type === 'turn.start' && e.turnId === open);
       if (ticket?.compact == null) {
         this.push('turn.done', { turnId: open, status: 'interrupted', error: 'helm restarted before this message reached the agent' });
       }
     }
     this.#turnId = open && isDriverTurn(open) ? open : null;
     if (this.#turnId) { this.#working = true; this.#turnQueue = [this.#turnId]; }
+    const closed = new Set(events.filter(e => ['turn.receipt', 'turn.done', 'turn.accept', 'turn.remove'].includes(e.type)).map(e => e.turnId));
+    const writes = new Map(events.filter(e => e.type === 'turn.deliver').map(e => [e.turnId, e]));
+    const prompts = new Map(events.filter(e => e.type === 'turn.start' && e.tentative && e.inputId).map(e => [e.inputId, e]));
+    const helpers = new Map(events.filter(e => e.type === 'turn.start' && e.source === 'agent').map(e => [e.turnId, e.messageId]));
+    for (const [inputId, e] of this.deliveryMode() ? writes : []) {
+      if (e.requeued || !e.clientId || closed.has(inputId)) continue;
+      const prompt = prompts.get(inputId);
+      this.#recoveredPrompts.set(`helm-input-${e.clientId}`, { inputId, turnId: prompt?.turnId,
+        queued: prompt?.followUp !== false, agentMessageId: prompt ? undefined : helpers.get(inputId) });
+    }
+    this.#bindPipe(pipe);
     for (const e of this.pendingEvents?.() ?? []) {
       this.#requests.set(e.requestId, { id: e.requestId, method: e.dialogMethod });
       this.pending.set(e.requestId, e);
@@ -336,6 +391,10 @@ class PiRpcDriver extends Driver {
     // the record's remembered status may be stale either way.
     const state = await this.#call('get_state');
     if (!state?.success || !this.#pipe) return;
+    await Promise.all([...this.#recoveredPrompts.keys()].map(async id => {
+      const receipt = await pipe.receipt?.(id);
+      if (receipt) this.#recoverPrompt(receipt);
+    }));
     const d = state.data ?? {};
     this.#takeState(d);
     if (d.isStreaming || d.isCompacting) {
@@ -347,13 +406,14 @@ class PiRpcDriver extends Driver {
     // Not running, nothing asked, yet a turn is open: it ended while no
     // daemon was listening and its end was lost on the way.
     this.#working = false;
+    for (const { inputId } of this.#recoveredPrompts.values()) this.push('input.unconfirmed', { inputId });
     if (this.#turnQueue.length) this.#settleTurns(this.#turnQueue.length, 'ok');
     else this.push('status', { status: 'idle' });
   }
 
-  #write(obj) {
+  #write(obj, receiptId, written) {
     if (!this.#pipe) throw new Error(`${this.engine} is not running`);
-    this.#pipe.write(JSON.stringify(obj) + '\n');
+    confirmInputWrite(written, this.#pipe.write(JSON.stringify(obj) + '\n', receiptId, typeof written === 'function'));
   }
 
   /**
@@ -361,30 +421,28 @@ class PiRpcDriver extends Driver {
    * answer can wait behind a pre-prompt compaction) and a compaction are
    * work, so they wait as long as the work does - or until the exit.
    */
-  #call(type, fields = {}, { timeout = 20_000, id = `helm-${++this.#seq}` } = {}) {
+  #call(type, fields = {}, { timeout = 20_000, id = `helm-${++this.#seq}`, receiptId, written } = {}) {
     return new Promise((resolve) => {
       const timer = timeout ? setTimeout(() => { if (this.#calls.delete(id)) resolve(null); }, timeout) : null;
       timer?.unref?.();
       this.#calls.set(id, response => { clearTimeout(timer); resolve(response); });
-      try { this.#write({ id, type, ...fields }); }
+      try { this.#write({ id, type, ...fields }, receiptId, written); }
       catch (e) { clearTimeout(timer); this.#calls.delete(id); resolve(null); }
     });
   }
 
   // ----------------------------------------------------------------- verbs
 
-  async send(text) {
+  async send(text, identity = {}) {
     await this.#bringUp();
-    return this.#prompt(text, { message: text });
+    return this.#prompt(text, { message: text }, identity);
   }
 
-  async sendWithAttachments(text, attachments) {
-    const images = (attachments ?? [])
-      .filter((a) => String(a?.mime ?? '').startsWith('image/') && a?.data)
-      .map((a) => ({ type: 'image', data: a.data, mimeType: a.mime }));
-    if (!images.length) return this.send(text || '(empty message)');
+  async sendWithAttachments(text, attachments, identity = {}) {
+    const images = imagesOf(attachments);
+    if (!images.length) return this.send(text || '(empty message)', identity);
     await this.#bringUp();
-    return this.#prompt(text, { message: text || '', images });
+    return this.#prompt(text, { message: text || '', images }, identity);
   }
 
   /** Starting the agent is part of answering: working from here, idle again if it fails. */
@@ -406,31 +464,39 @@ class PiRpcDriver extends Driver {
     this.push('turn.start', { turnId, text: '', wake: true });
   }
 
-  async #prompt(text, fields) {
+  async #prompt(text, fields, { inputId, clientId, beforeWrite, numbered = this.deliveryMode() }) {
+    const written = beforeWrite?.();
     const turnId = `turn-${randomUUID().slice(0, 8)}`;
-    const id = `helm-${++this.#seq}`;
+    const receiptId = numbered && clientId ? `helm-input-${clientId}` : undefined;
+    const id = receiptId || `helm-${++this.#seq}`;
+    const startedBefore = this.#working;
+    if (numbered && startedBefore) this.#followUps.set(turnId, receiptId);
     this.#turnQueue.push(turnId);
     this.#turnId ??= turnId;
+    this.#replyPrompts.set(turnId, numbered ? null : text.trim());
     // Only a fresh cycle clears the counters; a followUp queued behind a
     // live turn must not zero the usage that turn is still accumulating.
     if (!this.#working) this.#usage = null;
-    this.push('turn.start', { turnId, text });
+    this.push('turn.start', { turnId, text, inputId, tentative: true, followUp: startedBefore });
     if (!this.pending.size) this.push('status', { status: 'working' });
     this.#inFlight.add(turnId);
     this.#promptCalls.set(id, turnId);
-    const startedBefore = this.#working;
+    if (!numbered && inputId?.startsWith('local-message-')) {
+      this.#legacyPromptTickets.set(turnId, { inputId, followUp: startedBefore });
+    }
     // A prompt sent while the agent is running is queued behind the current
     // cycle rather than steering it - followUp is helm's send-while-busy
     // semantics. Commands (/name) execute immediately either way.
     const r = await this.#call('prompt', {
       ...fields,
-      ...(this.#working ? { streamingBehavior: 'followUp' } : {}),
-    }, { timeout: 0, id });
+      ...(startedBefore ? { streamingBehavior: 'followUp' } : {}),
+    }, { timeout: 0, id, receiptId, written });
     this.#inFlight.delete(turnId);
     if (r && !r.success) {
       this.#promptCalls.delete(id);
       this.push('error', { message: r.error ?? `${this.engine} refused the prompt`, kind: 'turn' });
       this.#turnDone('error', r.error, turnId);
+      if (receiptId) void this.#pipe?.receipt?.(receiptId, true);
       return;
     }
     // Accepted. Usually the model is already running it; an extension
@@ -447,6 +513,168 @@ class PiRpcDriver extends Driver {
   }
 
   acceptsImages() { return true; }
+
+  /**
+   * A message for the reply in flight, read after the current step (see
+   * the header). It goes as a prompt with streamingBehavior 'steer', not
+   * as the `steer` command: if the reply ends first, the prompt starts a
+   * cycle of its own instead of waiting unread for the next prompt. The
+   * response to that request identifies which message the agent took.
+   */
+  async steer(text, attachments = [], { inputId, clientId, beforeWrite, legacyEcho = !beforeWrite, agentMessageId } = {}) {
+    if (!this.#pipe || !this.#working) {
+      throw Object.assign(new Error(`${this.spec.label} has no reply to add this message to.`), { deliveryNotSent: true });
+    }
+    const images = imagesOf(attachments);
+    const message = text || (images.length ? '' : '(empty message)');
+    const receiptId = !legacyEcho && clientId && `helm-input-${clientId}`;
+    const callId = receiptId || `helm-${++this.#seq}`;
+    // Recorded before the call: the echo can come before the answer.
+    const entry = { text: message, inputId, callId, receiptId, legacyEcho, agentMessageId, sent: null, taken: false };
+    const written = beforeWrite?.();
+    this.#steers.push(entry);
+    entry.sent = this.#call('prompt', {
+      message, ...(images.length ? { images } : {}), streamingBehavior: 'steer',
+    }, { timeout: 0, id: callId, receiptId, written });
+    const r = await entry.sent;
+    if (!this.#steers.includes(entry)) return; // read already, or failed with the exit
+    if (r?.success) {
+      entry.taken = true;
+      // An input handler took it: no echo will come, and no reply waits for it.
+      if (r.data?.disposition === 'handled') this.#steerRead(entry);
+      return;
+    }
+    this.#steers.splice(this.#steers.indexOf(entry), 1);
+    if (r && receiptId) await this.#pipe?.receipt?.(receiptId, true);
+    if (r && receiptId && !agentMessageId) {
+      this.push('input.failed', { inputId, error: r.error || `${this.spec.label} did not take the message.` });
+      return;
+    }
+    // A refusal leaves the helper unread. Let the queue send it after the reply.
+    throw Object.assign(new Error(r?.error ?? `${this.spec.label} did not take the message.`), { deliveryNotSent: !!r });
+  }
+
+  /** The agent read a steered message: from here it is part of the conversation. */
+  #steerRead(entry) {
+    const at = this.#steers.indexOf(entry);
+    if (at < 0) return;
+    this.#steers.splice(at, 1);
+    this.push('input.consumed', { text: entry.text, inputId: entry.inputId });
+    if (entry.receiptId) void this.#pipe?.receipt?.(entry.receiptId, true);
+  }
+
+  /** An echo identifies the next prompt in Pi's queue when no steer can share it. */
+  #onUserMessage(message) {
+    const text = (typeof message?.content === 'string' ? message.content : contentText(message?.content)).trim();
+    const at = Math.max(0, this.#turnQueue.indexOf(this.#replyTurnId ?? this.#turnId));
+    const prompts = this.#turnQueue.slice(at).filter(id => this.#replyPrompts.has(id));
+    if (!this.deliveryMode()) {
+      const entry = this.#steers.find(e => e.legacyEcho && e.text.trim() === text);
+      if (entry) { this.#steerRead(entry); return; }
+      const reply = prompts.find(id => this.#replyPrompts.get(id) === text)
+        ?? (this.engine === 'pi' && !this.#steers.length ? prompts[0] : undefined);
+      if (reply) {
+        this.#legacyPromptRead(reply);
+        this.#replyPrompts.delete(reply);
+        this.#replyTurnId = reply;
+        this.#replyEnded = false;
+      }
+      return;
+    }
+    const messageId = /^\[Helm agent message ([a-f0-9]{32})\]/m.exec(text)?.[1];
+    if (messageId) for (const [id, prompt] of this.#recoveredPrompts) {
+      if (prompt.agentMessageId !== messageId) continue;
+      this.#recoveredPrompts.delete(id);
+      this.push('input.consumed', { inputId: prompt.inputId });
+      void this.#pipe?.receipt?.(id, true);
+      return;
+    }
+    // A single queued steer with its own successful response takes the
+    // echo only when no ordinary prompt is waiting for an echo too.
+    if (this.#steers.length) {
+      const entry = this.#steers.find(e => messageId && e.agentMessageId === messageId || e.legacyEcho && e.text.trim() === text);
+      if (entry) { this.#steerRead(entry); return; }
+      if (this.#steers.length === 1 && !this.#replyPrompts.size && this.#steers[0].taken) this.#steerRead(this.#steers[0]);
+      return;
+    }
+    const reply = prompts[0];
+    if (!reply) return;
+    this.#replyPrompts.delete(reply);
+    this.#replyTurnId = reply;
+    this.#replyEnded = false;
+    this.#confirmFollowUp(reply);
+  }
+
+  #confirmFollowUp(turnId) {
+    if (!this.#followUps.has(turnId) || this.#steers.length) return;
+    const receipt = this.#followUps.get(turnId);
+    this.#followUps.delete(turnId);
+    this.push('input.receipt', { turnId });
+    if (receipt) void this.#pipe?.receipt?.(receipt, true);
+  }
+
+  #legacyPromptRead(turnId) {
+    const prompt = this.#legacyPromptTickets.get(turnId);
+    if (!prompt) return;
+    this.#legacyPromptTickets.delete(turnId);
+    this.push('input.receipt', { turnId, inputId: prompt.inputId });
+  }
+
+  /**
+   * Pi keeps steered messages it has not read through an abort, and puts
+   * them in front of the next prompt. Helm takes them back on a stop, so
+   * Pi must drop them too. OMP has no way to drop them: it runs them in a
+   * new cycle after the abort.
+   */
+  get dropsHandedOnInterrupt() { return this.#clearsQueue; }
+
+  get pendingSteerInputs() {
+    return this.#pendingSteers().map(entry => entry.inputId);
+  }
+
+  #pendingSteers() {
+    const recovered = [...this.#recoveredPrompts].filter(([, entry]) => !entry.turnId)
+      .map(([receiptId, entry]) => ({ ...entry, receiptId, recovered: true }));
+    return [...this.#steers, ...recovered];
+  }
+
+  /** Pull unread input back from Pi's queue. */
+  async withdrawQueuedSteers(inputId, canRestore) {
+    const unavailable = () => new Error('Pi still holds this message. Try reading the inbox after its current step.');
+    if (!this.#pipe || !this.#clearsQueue || this.#steers.some(entry => !entry.taken)) throw unavailable();
+    const probe = await this.#call('get_state');
+    const entries = this.#pendingSteers();
+    if (!entries.some(entry => entry.inputId === inputId)) return [];
+    // Pi clears the whole queue. Leave it alone if any other queued
+    // prompt cannot go back to Helm with its full payload.
+    if (probe?.data?.pendingMessageCount !== entries.length || this.#followUps.size
+      || entries.some(entry => entry.inputId !== inputId && !canRestore(entry.inputId))) throw unavailable();
+    const result = await this.#call('clear_queue');
+    if (!result?.success || !Array.isArray(result.data?.steering)) throw unavailable();
+    const remaining = this.#pendingSteers();
+    const pulled = [];
+    for (const text of result.data.steering) {
+      const messageId = /^\[Helm agent message ([a-f0-9]{32})\]/m.exec(text)?.[1];
+      const index = remaining.findIndex(entry => entry.recovered
+        ? messageId && entry.agentMessageId === messageId
+        : entry.text === text);
+      if (index >= 0) pulled.push(remaining.splice(index, 1)[0]);
+    }
+    const cleared = new Set(pulled.map(entry => entry.inputId));
+    this.#steers = this.#steers.filter(entry => !cleared.has(entry.inputId));
+    await Promise.all(pulled.map(entry => {
+      if (entry.recovered) this.#recoveredPrompts.delete(entry.receiptId);
+      return entry.receiptId && this.#pipe?.receipt?.(entry.receiptId, true, true);
+    }));
+    return [...cleared];
+  }
+
+  /**
+   * Pi reads a steer only after the tool batch, so the owner's message stops
+   * the step and goes as the next prompt (owner, 2026-11-20). OMP's steer
+   * already moves a running bash to the background and is read at once.
+   */
+  get stopsForNow() { return this.engine !== 'omp'; }
 
   /**
    * Answer an extension dialog. The wire shape depends on the method the
@@ -487,10 +715,36 @@ class PiRpcDriver extends Driver {
     if (!this.#busy() && !this.pending.size && this.status !== 'exited') this.push('status', { status: 'idle' });
   }
 
-  async interrupt() {
+  async interrupt({ preserveNumberedSteers = false } = {}) {
     if (!this.#pipe) return;
     this.#interrupting = true;
+    // Pi keeps its queue across abort. Leave numbered steers there so the
+    // next turn can read them without Helm writing the same message twice.
+    const keptSteers = preserveNumberedSteers;
+    if (!keptSteers && (this.#steers.length || this.#followUps.size) && this.#clearsQueue) await this.#dropSteers();
+    if (!this.#pipe) return;
     this.#write({ type: 'abort' });
+    return { keptSteers };
+  }
+
+  /**
+   * Take the unread steered messages back from Pi before an abort.
+   * OFF keeps the old ordered queue check. ON requires a numbered receipt.
+   */
+  async #dropSteers() {
+    await Promise.all(this.#steers.map((e) => e.sent));
+    if ((!this.#steers.length && !this.#followUps.size) || !this.#pipe) return;
+    const r = await this.#call('clear_queue');
+    if (!r?.success) return;
+    if (Array.isArray(r.data?.steering)) {
+      const unread = r.data.steering.map(text => String(text).trim());
+      for (const entry of [...this.#steers]) {
+        const at = unread.indexOf(entry.text.trim());
+        if (at >= 0) unread.splice(at, 1);
+        else if (entry.legacyEcho) this.#steerRead(entry);
+      }
+    }
+    this.#steers = [];
   }
 
   #takeState(d) {
@@ -540,18 +794,21 @@ class PiRpcDriver extends Driver {
    * the session is working for as long as the command runs - a long
    * history takes well over a minute to summarise.
    */
-  async compact(hint) {
+  async compact(hint, { beforeWrite } = {}) {
     await this.#bringUp();
+    const written = beforeWrite?.();
     this.#manualCompact = true;
     if (!this.pending.size) this.push('status', { status: 'working' });
     let r;
     try {
-      r = await this.#call('compact', hint ? { customInstructions: hint } : {}, { timeout: 0 });
+      r = await this.#call('compact', hint ? { customInstructions: hint } : {}, { timeout: 0, written });
     } finally {
       this.#manualCompact = false;
     }
     if (r && !r.success) this.push('error', { message: r.error ?? `${this.engine} could not compact`, kind: 'compact' });
     this.#maybeIdle();
+    if (!r?.success) throw new Error(r?.error ?? 'Pi could not compact this chat.');
+    return { accepted: true };
   }
 
   async kill() {
@@ -581,11 +838,53 @@ class PiRpcDriver extends Driver {
 
   // ------------------------------------------------------------- the stream
 
+  #recoverPrompt(m) {
+    const prompt = this.#recoveredPrompts.get(m.id);
+    if (!prompt || m.command !== 'prompt' || typeof m.success !== 'boolean') return;
+    if (m.success && prompt.queued && (m.disposition ?? m.data?.disposition) !== 'handled') return;
+    this.#recoveredPrompts.delete(m.id);
+    const { inputId, turnId } = prompt;
+    if (!m.success) this.push('input.failed', { inputId, error: m.error || `${this.spec.label} did not take the message.` });
+    else if (turnId) this.push('input.receipt', { turnId, inputId, complete: !this.#turnQueue.includes(turnId) });
+    else this.push('input.consumed', { inputId });
+    void this.#pipe?.receipt?.(m.id, true);
+  }
+
   #onMessage(m) {
     // A command response, correlated by id.
     if (m.type === 'response') {
       const resolve = m.id !== undefined ? this.#calls.get(m.id) : null;
-      if (resolve) { this.#calls.delete(m.id); resolve(m); }
+      if (resolve) {
+        // Settlement can arrive in the same read as the prompt response.
+        // Record acceptance before the next event, not when the caller resumes.
+        if (m.success && m.command === 'prompt') {
+          const turnId = this.#promptCalls.get(m.id);
+          this.#inFlight.delete(turnId);
+          const legacy = this.#legacyPromptTickets.get(turnId);
+          if (legacy && (!legacy.followUp || m.data?.disposition === 'handled')) this.#legacyPromptRead(turnId);
+          if (turnId && this.deliveryMode() && (!this.#followUps.has(turnId) || m.data?.disposition === 'handled')) {
+            this.#followUps.delete(turnId);
+            this.push('input.receipt', { turnId });
+            if (m.id.startsWith('helm-input-')) void this.#pipe?.receipt?.(m.id, true);
+          }
+          const steered = this.#steers.find(entry => entry.callId === m.id);
+          if (steered && !steered.legacyEcho) {
+            steered.taken = true;
+            if (m.data?.disposition === 'handled') this.#steerRead(steered);
+          }
+        }
+        this.#calls.delete(m.id);
+        resolve(m);
+        return;
+      }
+      this.#recoverPrompt(m);
+      // omp answers a prompt at once and reports a later failure as a
+      // second response under the same id.
+      const steer = m.success === false && m.id !== undefined ? this.#steers.find((e) => e.callId === m.id) : null;
+      if (steer) {
+        this.#steers.splice(this.#steers.indexOf(steer), 1);
+        this.push('input.failed', { text: steer.text, inputId: steer.inputId, error: m.error || `${this.spec.label} did not take the message.` });
+      }
       return;
     }
     switch (m.type) {
@@ -600,6 +899,13 @@ class PiRpcDriver extends Driver {
         // turn of its own, ended by the cycle's own agent_settled - never by
         // a quiet stream.
         if (!this.#working && !this.#turnQueue.length && !this.#turnId) this.#wake();
+        if (this.#replyTurnId === undefined) this.#replyTurnId = this.#turnId;
+        else if (this.#replyEnded) {
+          const at = this.#turnQueue.indexOf(this.#replyTurnId);
+          this.#replyTurnId = at >= 0 ? this.#turnQueue[at + 1] ?? null : null;
+          this.#confirmFollowUp(this.#replyTurnId);
+        } else this.#replyFailures.delete(this.#replyTurnId);
+        this.#replyEnded = false;
         this.#working = true;
         if (!this.pending.size) this.push('status', { status: 'working' });
         return;
@@ -607,6 +913,11 @@ class PiRpcDriver extends Driver {
         // The final messages carry the last word on text and usage - a
         // model that does not stream deltas still reports them here.
         const last = Array.isArray(m.messages) ? m.messages.filter((x) => x?.role === 'assistant').at(-1) : null;
+        const reply = this.#replyTurnId === undefined ? this.#turnId : this.#replyTurnId;
+        if (last?.stopReason === 'error' && reply) {
+          this.#replyFailures.set(reply, last.errorMessage || 'The AI service did not finish this reply.');
+        }
+        this.#replyEnded = !m.willRetry && !m.willContinue;
         if (last?.usage) this.#usage = last.usage;
         if (last) this.#onAssistantSnapshot(last, true);
         // willRetry (pi) / willContinue (omp) mean the cycle is not over.
@@ -620,10 +931,16 @@ class PiRpcDriver extends Driver {
       }
       case 'agent_settled':
         this.#settles = true;
-        return this.#settled(true);
+        return this.#settled(true, m.aborted);
       case 'turn_start': case 'turn_end':
         return; // the model+tool loop inside one agent cycle
       case 'message_start':
+        if (m.message?.role === 'user') this.#onUserMessage(m.message);
+        if (this.deliveryMode() && m.message?.role === 'assistant') {
+          const reply = this.#replyTurnId ?? this.#turnId;
+          this.#replyPrompts.delete(reply);
+          this.#confirmFollowUp(reply);
+        }
         this.#msgSeq += 1;
         this.#blocks = new Map();
         this.#seen = new Set();
@@ -645,6 +962,11 @@ class PiRpcDriver extends Driver {
         this.#onAssistantSnapshot(m.message, true);
         return;
       case 'tool_execution_start': {
+        if (this.deliveryMode()) {
+          const reply = this.#replyTurnId ?? this.#turnId;
+          this.#replyPrompts.delete(reply);
+          this.#confirmFollowUp(reply);
+        }
         const kind = SUBAGENT_TOOLS.has(m.toolName) ? 'subagent' : 'tool';
         this.#toolArgs.delete(m.toolCallId);
         this.push('item.start', {
@@ -692,7 +1014,8 @@ class PiRpcDriver extends Driver {
           this.#compacting = null;
         }
         // willRetry: the prompt runs again on the compacted context.
-        if (!m.willRetry) this.#maybeIdle();
+        if (m.willRetry) this.#replyEnded = false;
+        else this.#maybeIdle();
         return;
       // omp: the prompt was handled without the model (a command, an
       // extension) - no agent cycle will come to end its turn.
@@ -704,11 +1027,21 @@ class PiRpcDriver extends Driver {
         return this.#turnDone('ok', undefined, turnId);
       }
       case 'auto_retry_start':
+        this.#replyEnded = false;
         this.push('status', { status: 'working' });
         return;
-      case 'auto_retry_end':
-        if (m.success === false) this.push('error', { message: m.error ?? 'retry failed', kind: 'retry' });
+      case 'auto_retry_end': {
+        const reply = this.#replyTurnId === undefined ? this.#turnId : this.#replyTurnId;
+        if (!reply) return;
+        if (m.success === false) {
+          const error = m.finalError || m.error;
+          if (!this.#interrupting && error !== 'Retry cancelled') {
+            this.#replyFailures.set(reply, error || this.#replyFailures.get(reply) || 'The AI service could not finish the reply after several attempts.');
+            this.#replyEnded = true;
+          }
+        } else if (m.success === true) this.#replyFailures.delete(reply);
         return;
+      }
       // queue_update, bash_execution_update, summarization_retry_* - client
       // plumbing the transcript does not need.
       default: return;
@@ -864,9 +1197,18 @@ class PiRpcDriver extends Driver {
    * The agent's whole cycle settled. The front of the queue is the prompt
    * it was answering; a queued followUp becomes the live turn next.
    */
-  #settled(all = false) {
+  #settled(all = false, aborted = false) {
     this.#working = false;
-    const status = this.#interrupting ? 'interrupted' : 'ok';
+    const numbered = this.deliveryMode();
+    const interrupted = this.#interrupting || numbered && aborted;
+    const hadFailure = this.#replyFailures.size > 0;
+    const failures = !interrupted && !aborted ? new Map(this.#replyFailures) : null;
+    this.#resetReplyFailures();
+    // Both agents read every steered message they took before a cycle
+    // ends on its own. One still here was read under other words - an
+    // extension input handler can rewrite it. One not answered yet starts
+    // a cycle of its own, and its echo comes there.
+    if (!interrupted) for (const entry of this.#steers.filter((e) => e.taken)) this.#steerRead(entry);
     this.#interrupting = false;
     // agent_settled: nothing the agent accepted is still queued - a followUp
     // drained inside the same cycle is answered too. A prompt still on its
@@ -876,19 +1218,43 @@ class PiRpcDriver extends Driver {
       n = 0;
       while (n < this.#turnQueue.length && !this.#inFlight.has(this.#turnQueue[n])) n++;
     }
-    this.#settleTurns(n, status);
+    this.#settleTurns(n, interrupted ? 'interrupted' : 'ok', failures, all && (numbered || hadFailure));
+  }
+
+  #resetReplyFailures() {
+    this.#replyFailures.clear();
+    this.#replyTurnId = undefined;
+    this.#replyEnded = false;
   }
 
   /** Close the oldest n open turns; the usage so far belongs to the last. */
-  #settleTurns(n, status) {
+  #settleTurns(n, status, failures, deferIdle = false) {
     const done = this.#turnQueue.splice(0, n);
     if (!done.length && n && this.#turnId && !this.#turnQueue.includes(this.#turnId)) done.push(this.#turnId);
     if (done.length) this.flush();
     const u = this.#usage;
     done.forEach((turnId, i) => {
+      if (status === 'ok') this.#legacyPromptRead(turnId);
+      else this.#legacyPromptTickets.delete(turnId);
+      this.#replyPrompts.delete(turnId);
+      if (this.#followUps.has(turnId)) {
+        const receiptId = this.#followUps.get(turnId);
+        this.#followUps.delete(turnId);
+        if (status !== 'interrupted' && !this.#inFlight.has(turnId)) this.push('input.receipt', { turnId });
+        if (receiptId) void this.#pipe?.receipt?.(receiptId, true);
+      }
+      const error = failures?.get(turnId);
+      if (error) this.push('error', { kind: 'provider-reply', turnId, message: error });
       const last = i === done.length - 1;
+      // A surviving old host can lose its numbered response when the
+      // output buffer rolls over. An ended reply frees the queue. Only
+      // the numbered result can settle the earlier message as read.
+      const unknown = [...this.#recoveredPrompts.values()].find(prompt => prompt.turnId === turnId);
+      if (unknown) this.push('input.unconfirmed', { inputId: unknown.inputId });
       this.push('turn.done', {
-        turnId, status,
+        turnId, status: error ? 'error' : status,
+        ...(unknown ? { receiptUnknown: true } : {}),
+        ...(error ? { error, errorKind: 'provider-reply' } : {}),
         usage: last && u ? { input: u.input, output: u.output, cacheRead: u.cacheRead } : undefined,
         costUsd: last ? u?.cost?.total ?? undefined : undefined,
       });
@@ -897,12 +1263,17 @@ class PiRpcDriver extends Driver {
     if (done.length) this.#usage = null;
     if (this.pending.size) return;
     if (this.#busy()) this.push('status', { status: 'working' });
+    else if (deferIdle) this.#idleAfterRead = true;
     else this.push('status', { status: 'idle' });
   }
 
   #turnDone(status, error, which = null) {
     const turnId = which ?? this.#turnQueue[0] ?? this.#turnId;
     if (!turnId) return;
+    if (status === 'ok') this.#legacyPromptRead(turnId);
+    else this.#legacyPromptTickets.delete(turnId);
+    this.#followUps.delete(turnId);
+    this.#replyPrompts.delete(turnId);
     const at = this.#turnQueue.indexOf(turnId);
     if (at >= 0) this.#turnQueue.splice(at, 1);
     if (this.#turnId === turnId) this.#turnId = this.#turnQueue[0] ?? null;
@@ -923,7 +1294,8 @@ export class PiDriver extends PiRpcDriver {
     // agent_settled arrived in pi 0.80.4. get_state's isStreaming is true
     // from the moment a prompt is accepted for the model, which is what
     // makes it a fair test of "handled without the model".
-    super({ engine: 'pi', label: 'Pi', settledSince: '0.80.4', stateProbe: true }, opts);
+    // clear_queue arrived in pi 0.84.4.
+    super({ engine: 'pi', label: 'Pi', settledSince: '0.80.4', clearQueueSince: '0.84.4', stateProbe: true }, opts);
   }
 }
 

@@ -7,12 +7,12 @@ import { once, EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { startWork, startDurableWork } from '../packages/connect/src/work-command.js';
 import { ExecutionJobs } from '../packages/connect/src/execution.js';
+import { readExecution, writeExecution } from '../packages/connect/src/execution-store.js';
 import { parseWorkArgs, runRemoteWork, runLocalWork, readRemoteWork, cancelRemoteWork, parseCommandRef } from '../packages/connect/src/execution-cli.js';
 import { M } from '@helm/protocol';
 
 const root = mkdtempSync(join(tmpdir(), 'helm-execution-'));
 test.after(() => rmSync(root, { recursive: true, force: true }));
-const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 const spec = (code, extra = {}) => ({ argv: [process.execPath, '-e', code], cwd: root, timeout: 5000, ...extra });
 const launch = args => startWork(args, { env: { ...process.env, HELM_DIR: root } });
 const id = n => n.toString(16).padStart(32, '0');
@@ -273,16 +273,26 @@ test('a supervisor keeps output after its daemon is killed', { timeout: 15000 },
 });
 
 test('heavy work never waits: two heavy commands run at the same time', async () => {
-  const log = join(root, 'order.txt');
-  const code = name => `const fs=require('node:fs');fs.appendFileSync(${JSON.stringify(log)},${JSON.stringify(name + ' start\n')});setTimeout(()=>fs.appendFileSync(${JSON.stringify(log)},${JSON.stringify(name + ' end\n')}),350)`;
-  const a = launch(spec(code('a'), { heavy: true }));
-  const b = launch(spec(code('b'), { heavy: true }));
-  a.stdin.end(); b.stdin.end();
-  const messages = []; for (const child of [a,b]) child.on('message', m => messages.push(m));
-  const exits = await Promise.all([once(a, 'close'), once(b, 'close')]);
-  assert.ok(exits.every(([code]) => code === 0));
-  const lines = readFileSync(log, 'utf8').trim().split('\n');
-  assert.deepEqual(lines.slice(0, 2).map(l => l.split(' ')[1]), ['start', 'start'], lines.join(','));
+  // Keep both commands alive until the test has heard from both of them.
+  const commands = ['a', 'b'].map(name => launch(spec(
+    `process.stdin.resume(); console.log(${JSON.stringify(name + ' start')})`, { heavy: true, timeout: 12000 },
+  )));
+  const messages = [];
+  for (const child of commands) child.on('message', m => messages.push(m));
+  const exits = commands.map(child => once(child, 'close'));
+  let completed;
+  try {
+    const started = await Promise.all(commands.map((child, index) => Promise.race([
+      once(child.stdout, 'data').then(([data]) => data.toString().trim()),
+      exits[index].then(([code]) => { throw new Error(`Heavy command exited before it was ready (code ${code}).`); }),
+    ])));
+    assert.deepEqual(started, ['a start', 'b start']);
+    assert.ok(commands.every(child => child.exitCode === null && child.signalCode === null));
+  } finally {
+    for (const child of commands) if (!child.stdin.destroyed) child.stdin.end();
+    completed = await Promise.all(exits);
+  }
+  assert.deepEqual(completed.map(([code]) => code), [0, 0]);
   assert.ok(!messages.some(m => m.status === 'queued'));
 });
 
@@ -296,22 +306,43 @@ test('no command is refused for being one too many', async t => {
 test('output retention is bounded and paged with an explicit truncation marker', async t => {
   const jobs = makeJobs(); t.after(() => jobs.stop());
   jobs.start({ id: id(8), ...spec('process.stdout.write("x".repeat(600000))') }, 'owner');
-  await pause(400);
+  let status;
+  do { ({ status } = await jobs.read({ id: id(8), since: Number.MAX_SAFE_INTEGER, wait: 1000 }, 'owner')); }
+  while (status !== 'exited');
   const first = await jobs.read({ id: id(8) }, 'owner');
   assert.equal(first.truncated, true);
   assert.ok(first.chunks.reduce((n,c) => n + Buffer.from(c.data,'base64').length,0) <= 64 * 1024);
   assert.equal(first.more, true);
-  const r = await result(jobs, id(8)); assert.ok(r.output.length <= 256 * 1024);
+  const r = await result(jobs, id(8));
+  assert.ok(r.output.length <= 256 * 1024);
 });
 
-test('completed output expires even without another command starting', async t => {
-  const jobs = makeJobs({ retainMs: 30 }); t.after(() => jobs.stop());
-  const request = { id: id(9), ...spec('console.log("saved briefly")') };
+test('completed output expires and the exit details survive a restart', async t => {
+  const jobs = makeJobs({ launch(_spec, { directory }) {
+    const output = Buffer.from('saved briefly\n');
+    writeExecution(directory, { ...readExecution(directory), status: 'exited', exitCode: 7,
+      finishedAt: Date.now(), seq: 1, bytes: output.length,
+      chunks: [{ seq: 1, stream: 'stdout', data: output.toString('base64'), bytes: output.length }] });
+    return new EventEmitter();
+  } });
+  t.after(() => jobs.stop());
+  const request = { id: id(9), ...spec('console.log("saved briefly"); process.exitCode = 7') };
   jobs.start(request, 'owner');
-  assert.equal((await result(jobs, id(9))).exitCode, 0);
-  await pause(60);
-  await assert.rejects(() => jobs.read({ id: id(9) }, 'owner'), /expired/);
-  assert.throws(() => jobs.start(request, 'owner'), /expired/);
+  const { output, errors, ...completed } = await result(jobs, request.id);
+  assert.equal(output.trim(), 'saved briefly');
+  assert.equal(errors, '');
+  assert.equal(completed.exitCode, 7);
+  const dir = join(jobs.directory, request.id);
+  await jobs.stop();
+  const restarted = new ExecutionJobs({ directory: jobs.directory, retainMs: 0 });
+  t.after(() => restarted.stop());
+  const saved = JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8'));
+  assert.equal(saved.expired, true);
+  assert.equal(saved.chunks, undefined);
+  const read = await restarted.read({ id: request.id }, 'owner');
+  assert.deepEqual(read, { ...completed, last: 0, chunks: [], more: false, truncated: true });
+  await assert.rejects(() => restarted.read({ id: request.id }, 'other owner'), /not found/);
+  assert.throws(() => restarted.start(request, 'owner'), /expired/);
 });
 
 test('orphaned descendants cannot keep a completed command alive', async () => {
@@ -408,7 +439,38 @@ test('exec-cancel asks once and says whether the command had already finished', 
   assert.match(said, /already finished/);
 });
 
-test('a finished result is kept for an hour by default', t => {
+test('command output is kept for an hour by default', t => {
   const jobs = makeJobs(); t.after(() => jobs.stop());
   assert.equal(jobs.retainMs, 60 * 60_000);
+});
+
+test('a durable command gets saved input once, and the input file is gone after', async t => {
+  const jobs = makeJobs(); t.after(() => jobs.stop());
+  const input = Buffer.from('line one\nline two\n').toString('base64');
+  const started = jobs.start({ ...spec('let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(s.toUpperCase()))'), id: id(901), stdin: input }, 'owner');
+  assert.equal(started.stdin, true, 'the start says the input was taken');
+  const r = await result(jobs, id(901));
+  assert.equal(r.exitCode, 0);
+  assert.equal(r.output, 'LINE ONE\nLINE TWO\n\n');
+  assert.ok(!readdirSync(join(jobs.directory, id(901))).includes('stdin'));
+  assert.throws(() => jobs.start({ ...spec('0'), id: id(902), stdin: 'A'.repeat(2 * 1024 * 1024) }, 'owner'), /too large/);
+  // Without input, stdin is empty as before.
+  jobs.start({ ...spec('let s="";process.stdin.on("data",d=>s+=d).on("end",()=>console.log(JSON.stringify(s)))'), id: id(903) }, 'owner');
+  assert.equal((await result(jobs, id(903))).output, '""\n');
+});
+
+test('remote CLI sends input with the start and warns when an older machine drops it', async () => {
+  for (const takes of [true, false]) {
+    const stdout = new PassThrough(), stderr = new PassThrough(); let warned = '', sent;
+    stderr.on('data', chunk => warned += chunk);
+    const connect = async () => ({ close() {}, rpc: async (method, p) => {
+      if (method === M.EXEC_START) { sent = p.stdin; return { id: p.id, ...(takes ? { stdin: true } : {}) }; }
+      return { status: 'exited', exitCode: 0, last: 0, more: false, chunks: [] };
+    } });
+    const { runRemoteCommand } = await import('../packages/connect/src/execution-cli.js');
+    await runRemoteCommand({ machine: 'VM', argv: ['cat'], heavy: false, timeout: 5000, env: {}, stdin: Buffer.from('hi') },
+      { net: { self: 'self' }, machineId: () => 'vm', connect, stdout, stderr, parentId: null });
+    assert.equal(Buffer.from(sent, 'base64').toString(), 'hi');
+    assert.equal(/older Helm/.test(warned), !takes);
+  }
 });

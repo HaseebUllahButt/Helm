@@ -327,13 +327,16 @@ export class HubMesh {
     }
     const hub = this.estimate(link, env);
     const settled = this.now() - state.since >= SWITCH_HOLD_MS;
-    if (hub?.known && settled) {
+    if (hub && settled) {
       const faster = (a, b) => a.ms < b.ms * SWITCH_RATIO && b.ms - a.ms > SWITCH_MIN_GAIN_MS;
+      // A hub probe still out has taken at least that long. So a channel
+      // timed at 7ms wins at once over a hub that has not answered in 50ms,
+      // instead of waiting the 8 s a slow hub takes to answer at all.
       if (!state.on && faster(direct, hub)) {
         this.directUse.set(env, { on: true, since: this.now() });
         return true;
       }
-      if (state.on && faster(hub, direct)) {
+      if (state.on && hub.known && faster(hub, direct)) {
         this.directUse.set(env, { on: false, since: this.now() });
         return false;
       }
@@ -351,6 +354,21 @@ export class HubMesh {
     return sub === network.self
       || (typeof sub === 'string' && !Object.hasOwn(network.machines ?? {}, sub)
         && Object.hasOwn(network.devices ?? {}, sub) && !network.revoked?.[sub]);
+  }
+
+  /**
+   * A byte stream to that machine over the direct channel (a forward's
+   * connection, forward.js), when new requests to it go direct now - the
+   * same choice as #send. Null: take a hub. Asking keeps the channel wanted,
+   * so the next connection can go direct even when this one cannot.
+   */
+  tunnel(env, handlers) {
+    const network = this.network();
+    if (!this.direct || !Object.hasOwn(network?.machines ?? {}, env) || network.revoked?.[env]) return null;
+    this.direct.want(env);
+    const link = this.route(env);
+    if (!link || !this.#preferDirect(env, link)) return null;
+    return this.direct.tunnel(env, handlers);
   }
 
   /** Close the channels of machines taken out of the network. */
@@ -507,8 +525,10 @@ export function routeLines(report) {
   });
   const lan = report.lan;
   const names = new Map((report.machines ?? []).map((m) => [m.env, m.name]));
+  // Old machines report heard hub addresses as `url`.
+  const where = (h) => h.address ?? h.url;
   lines.push(lan?.on
-    ? `  local network: listening${lan.heard?.length ? `; heard ${lan.heard.map((h) => `${names.get(h.id) ?? h.id} at ${h.url}`).join(', ')}` : ', nobody heard yet'}`
-    : `  local network: off${lan?.reason ? ` (${lan.reason})` : ''}`);
+    ? `  local network finding: on; ${lan.heard?.length ? `heard ${lan.heard.map((h) => `${names.get(h.id) ?? h.id} at ${where(h)}`).join(', ')}` : 'no machine heard yet'}`
+    : `  local network finding: off${lan?.reason ? ` (${lan.reason})` : ''}`);
   return lines;
 }

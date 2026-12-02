@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
 import WebSocket, { WebSocketServer } from 'ws';
+import { EventEmitter, once } from 'node:events';
 
 const dir = mkdtempSync(join(tmpdir(), 'helm-link-reconnect-'));
 process.env.HELM_DIR = dir;
@@ -78,7 +79,8 @@ test('a network change keeps a healthy hub socket and probes it at once', async 
   setup.link.start();
   await setup.ready;
   setup.link.recover();
-  await new Promise(resolve => setTimeout(resolve, 160));
+  // recover() clears the round-trip time; the next pong sets it and cancels the probe timer.
+  while (setup.link.rtt == null) await new Promise(resolve => setTimeout(resolve, 5));
   assert.equal(setup.upgrades(), 1);
   assert.equal(setup.link.connected, true);
 });
@@ -273,4 +275,83 @@ test('a hub with nobody watching gets no live events after it says so, and a new
   for (const client of setup.webSockets.clients) client.terminate();
   await again;
   assert.equal(setup.link.watched, true, 'the next socket waits for that hub to say again');
+});
+
+for (const newer of [true, false]) {
+  test(`a machine link ${newer ? 'cuts and joins pieces with a hub that says lanes' : 'sends whole frames to an older hub'}`, async context => {
+    const { chunkText } = await import('../packages/protocol/frame-chunks.js');
+    const setup = await fixture(context, null);
+    const heard = [], frames = [];
+    const changed = new EventEmitter();
+    setup.daemon.onFrame = async (_link, frame) => { frames.push(frame); changed.emit('change'); };
+    setup.webSockets.on('connection', socket => {
+      socket.send(JSON.stringify({ t: 'welcome', version: 1, ...(newer ? { lanes: 1 } : {}) }));
+      socket.on('message', raw => { heard.push(JSON.parse(raw)); changed.emit('change'); });
+      if (newer) {
+        // The hub's own large frame, in pieces, with a small one between.
+        const [first, ...rest] = chunkText(JSON.stringify({ t: 'rpc', id: 'r', method: 'session.events', params: { pad: 'p'.repeat(40_000) } }), 'g', undefined);
+        socket.send(first);
+        socket.send(JSON.stringify({ t: 'pong' }));
+        for (const piece of rest) socket.send(piece);
+      }
+    });
+    const until = async match => { while (!match()) await once(changed, 'change'); };
+    setup.link.start(); await setup.ready;
+    assert.match(setup.lastUrl(), /[?&]lanes=1(&|$)/, 'the machine asks for pieces');
+    await until(() => frames.some(frame => frame.t === 'welcome'));
+    setup.link.send('rpcResult', { id: 'list', ok: true, result: 'x'.repeat(50_000) });
+    setup.link.send('event', { kind: 'session.update', payload: {} });
+    await until(() => heard.some(frame => frame.t === 'event') && (newer ? heard.some(frame => frame.t === 'dc-chunk' && frame.i === frame.n - 1) : heard.some(frame => frame.t === 'rpcResult')));
+    const pieces = heard.filter(frame => frame.t === 'dc-chunk');
+    if (newer) {
+      assert.equal(JSON.parse(pieces.map(piece => piece.data).join('')).result.length, 50_000);
+      await until(() => frames.some(frame => frame.t === 'rpc'));
+      assert.equal(frames.find(frame => frame.t === 'rpc').params.pad.length, 40_000, 'the hub\'s pieces arrive as one frame');
+      assert.ok(frames.findIndex(frame => frame.t === 'pong') < frames.findIndex(frame => frame.t === 'rpc'));
+      assert.ok(frames.every(frame => frame.t !== 'dc-chunk'));
+    } else {
+      assert.equal(pieces.length, 0, 'an older hub never sees a piece');
+      assert.equal(heard.find(frame => frame.t === 'rpcResult').result.length, 50_000);
+    }
+  });
+}
+
+test('a tunnel stream keeps room and goes first while a large chat list waits on the same link', async context => {
+  const { TunnelFrames } = await import('../packages/protocol/tunnel-frame.js');
+  const { FramePieces } = await import('../packages/protocol/frame-lanes.js');
+  const { randomBytes } = await import('node:crypto');
+  const setup = await fixture(context, null);
+  const order = [];
+  const changed = new EventEmitter();
+  let welcomed;
+  const told = new Promise(resolve => { welcomed = resolve; });
+  setup.daemon.onFrame = async (_link, frame) => { if (frame.t === 'welcome') welcomed(); };
+  let hub;
+  setup.webSockets.on('connection', socket => {
+    hub = socket;
+    socket.send(JSON.stringify({ t: 'welcome', version: 1, lanes: 1, binaryTunnel: 1 }));
+    const parts = new TunnelFrames(), pieces = new FramePieces();
+    socket.on('message', (raw, isBinary) => {
+      const frame = parts.decode(raw);
+      if (frame === undefined) return;
+      const whole = pieces.take(frame);
+      if (whole === null) return;
+      const done = whole === undefined ? frame : JSON.parse(whole);
+      if (done.t === 'ping') return;
+      order.push({ t: done.t, binary: isBinary, data: done.data });
+      changed.emit('change');
+    });
+  });
+  setup.link.start(); await setup.ready; await told;
+  // A slow hub link: the kernel takes what it can, the rest waits here.
+  hub._socket.pause();
+  setup.link.send('rpcResult', { id: 'list', ok: true, result: 'x'.repeat(16 * 1024 * 1024) });
+  assert.equal(setup.link.tunnelWritable, false, 'the whole link is full of the list');
+  assert.equal(setup.link.tunnelRoom('s'), true, 'the stream still has room');
+  const video = randomBytes(64 * 1024);
+  setup.link.send('tunnel.data', { sid: 's', data: video });
+  hub._socket.resume();
+  while (order.length < 2) await once(changed, 'change');
+  assert.deepEqual(order.map(f => f.t), ['tunnel.data', 'rpcResult'], 'the stream does not wait for the list');
+  assert.ok(order[0].binary && Buffer.isBuffer(order[0].data) && order[0].data.equals(video), 'stream bytes go binary');
 });

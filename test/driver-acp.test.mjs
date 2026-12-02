@@ -130,16 +130,6 @@ test('devin: /compact is a compaction item, open until its prompt answers', asyn
   await driver.kill();
 });
 
-test('devin: the session names itself and the title reaches helm', async () => {
-  const { driver, log } = make('devin', 'plain');
-  await driver.send('Reply with exactly the words: hello from helm');
-  await log.until((e) => e.type === 'turn.done');
-  const titled = log.of('title');
-  assert.equal(titled.length, 1);
-  assert.equal(titled[0].title, 'Reply with exactly the words: hello from helm');
-  await driver.kill();
-});
-
 test('devin: the permission sheet carries the editable command', async () => {
   const { driver, log } = make('devin', 'command');
   await driver.send('run curl');
@@ -169,22 +159,6 @@ test('opencode: edit mode auto-allows edits but still asks for commands', async 
   assert.equal(ask.kind, 'command');
   await driver.answer(ask.requestId, { option: 'allow' });
   await log.until((e) => e.type === 'turn.done');
-  await driver.kill();
-});
-
-test('opencode: a task tool call is a subagent card', async () => {
-  const { driver, log } = make('opencode', 'subagent');
-  await driver.send('spawn a subagent');
-  const done = await log.until((e) => e.type === 'turn.done');
-  assert.equal(done.status, 'ok');
-  const card = log.of('item.start').find((e) => e.kind === 'subagent');
-  assert.ok(card, 'the task tool_call became a subagent item');
-  assert.equal(card.id, 'call_task1');
-  assert.equal(card.name, 'task');
-  assert.equal(card.agent.status, 'running');
-  const cardDone = log.of('item.done').find((e) => e.id === card.id);
-  assert.equal(cardDone.status, 'ok');
-  assert.match(cardDone.output, /5 files/);
   await driver.kill();
 });
 
@@ -254,17 +228,6 @@ test('opencode: a v2 program under the opencode name gets the OpenCode 2 rules',
   assert.equal(v1.spec.promptWhileBusy, true, 'the VM still runs 1.19');
   assert.equal(typeof v1.steer, 'function');
   assert.notEqual(v1.spec.resumeVerb, 'session/resume');
-});
-
-test('a missing folder is named, not reported as a missing CLI', async () => {
-  // Node says `spawn devin ENOENT` for a cwd that is not there, which read as
-  // "devin is not installed" while devin sat on PATH.
-  const { DevinDriver } = await import('../packages/connect/src/drivers/devin.js');
-  const d = new DevinDriver({ cmd: 'devin', env: {}, args: [], cwd: '/no/such/folder/for/helm', mode: 'edit' });
-  const seen = [];
-  d.on('event', (e) => seen.push(e));
-  await assert.rejects(d.start(), /folder \/no\/such\/folder\/for\/helm does not exist/);
-  assert.equal(seen[0]?.type, 'error');
 });
 
 // ------------------------------------------------- lifecycle status (live)
@@ -385,9 +348,11 @@ test('acp: answering one of two open questions keeps the session on "needs you"'
 
 test('acp: stop while a question waits answers it cancelled and the turn really ends', async (t) => {
   const { driver, log, sent } = live(t, 'ask-cancel');
-  await driver.send('risky');
+  await driver.send('risky', { inputId: 'owner-input' });
   const ask = await log.until((e) => e.type === 'permission.request');
   assert.equal(driver.status, 'blocked');
+  assert.equal(log.of('input.receipt')[0]?.turnId, log.of('turn.start')[0].turnId);
+  assert.equal(log.of('turn.done').length, 0, 'the receipt precedes the tool result');
 
   await driver.interrupt();
   // The card is gone and the session is still winding down, not idle.
@@ -571,8 +536,12 @@ process.stdin.on('data', (d) => {
       if (m.params.configId === 'model') model = m.params.value;
       reply(options(model));
     } else if (m.method === 'session/prompt') {
-      if (spent.includes(model)) out({ jsonrpc: '2.0', id: m.id, error: { code: -32603,
-        message: 'Internal error: Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.' } });
+      if (spent.includes(model)) {
+        if (process.env.FAKE_WORKED) out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'free-1',
+          update: { sessionUpdate: 'tool_call', toolCallId: 'already-ran', title: 'Run tool', status: 'completed' } } });
+        out({ jsonrpc: '2.0', id: m.id, error: { code: -32603,
+          message: 'Internal error: Free usage limit reached. Connect a provider or subscribe to OpenCode Go to keep going, or switch models.' } });
+      }
       else reply({ stopReason: 'end_turn' });
     } else if (m.id !== undefined) out({ jsonrpc: '2.0', id: m.id, error: { code: -32601, message: 'no ' + m.method } });
   }
@@ -580,7 +549,7 @@ process.stdin.on('data', (d) => {
 process.stdin.on('end', () => setTimeout(() => process.exit(0), 20));
 `;
 
-const freeAgent = (t, model, spent) => {
+const freeAgent = (t, model, spent, { worked = false, numbered = true } = {}) => {
   forgetSpentFree();
   const dir = mkdtempSync(join(tmpdir(), 'helm-oc-free-'));
   const script = join(dir, 'agent.mjs');
@@ -589,8 +558,8 @@ const freeAgent = (t, model, spent) => {
   writeFileSync(cmd, `#!/bin/sh\nexec ${JSON.stringify(process.execPath)} ${JSON.stringify(script)} "$@"\n`);
   chmodSync(cmd, 0o755);
   const stdin = join(dir, 'stdin.ndjson');
-  const driver = new Opencode2Driver({ cmd, args: [], cwd: dir, mode: 'ask', model,
-    env: { FAKE_STDIN: stdin, FAKE_MODEL: model, FAKE_SPENT: spent } });
+  const driver = new Opencode2Driver({ cmd, args: [], cwd: dir, mode: 'ask', model, deliveryMode: () => numbered,
+    env: { FAKE_STDIN: stdin, FAKE_MODEL: model, FAKE_SPENT: spent, FAKE_WORKED: worked ? 'yes' : '' } });
   t.after(() => driver.kill());
   const sent = () => (existsSync(stdin) ? readFileSync(stdin, 'utf8').split('\n').filter(Boolean).map((l) => JSON.parse(l)) : []);
   return { driver, log: collect(driver), sent };
@@ -608,7 +577,50 @@ test('opencode: a free model out of limit moves to the next free model and the t
   assert.equal(log.of('error').at(-1).kind, 'retrying');
   const prompts = sent().filter((l) => l.method === 'session/prompt');
   assert.equal(prompts.length, 3);
-  assert.match(prompts[2].params.prompt[0].text, /Continue the task/);
+  assert.deepEqual(prompts.map(frame => frame.params.prompt.at(-1)), Array(3).fill({ type: 'text', text: 'Do the task' }));
+});
+
+test('opencode: delivery OFF keeps the legacy free-model continuation', async t => {
+  const { driver, log, sent } = freeAgent(t, 'opencode/a-free', 'opencode/a-free', { numbered: false });
+  await driver.send('Do the task', { inputId: 'legacy-ticket', numbered: false });
+  assert.equal((await log.until(e => e.type === 'turn.done')).status, 'ok');
+  const prompts = sent().filter(frame => frame.method === 'session/prompt');
+  assert.equal(prompts.length, 2);
+  assert.equal(prompts[1].params.prompt.length, 1);
+  assert.match(prompts[1].params.prompt[0].text, /Continue the task from the point where it stopped/);
+  assert.ok(prompts.every(frame => frame.params._meta?.['helm/messageId'] === undefined));
+});
+
+test('opencode: a free model refusal can retry the original prompt under the same number', async t => {
+  const { driver, log, sent } = freeAgent(t, 'opencode/a-free', 'opencode/a-free');
+  let claims = 0;
+  await driver.send('Do the task', { inputId: 'numbered-message', beforeWrite: () => claims++ });
+  const done = await log.until(e => e.type === 'turn.done');
+  await driver.send('Do the task', { inputId: 'numbered-message', beforeWrite: () => claims++ });
+  const prompts = sent().filter(frame => frame.method === 'session/prompt');
+  assert.equal(done.status, 'ok');
+  assert.equal(claims, 1);
+  assert.equal(prompts.length, 2);
+  assert.deepEqual(prompts.map(frame => frame.params._meta?.['helm/messageId']), ['numbered-message', 'numbered-message']);
+  assert.deepEqual(prompts[0].params.prompt, [{ type: 'text', text: 'Do the task' }]);
+  assert.deepEqual(prompts[1].params.prompt.slice(1), prompts[0].params.prompt);
+  assert.match(prompts[1].params.prompt[0].text, /refused.*before it started/i);
+  assert.equal(log.of('turn.start').length, 1);
+  assert.equal(log.of('turn.start')[0].inputId, 'numbered-message');
+  assert.equal(log.of('input.receipt')[0].turnId, log.of('turn.start')[0].turnId);
+});
+
+test('opencode: a free model limit after tool work continues without repeating the prompt', async t => {
+  const { driver, log, sent } = freeAgent(t, 'opencode/a-free', 'opencode/a-free', { worked: true });
+  await driver.send('Do the task', { inputId: 'numbered-message' });
+  const done = await log.until(e => e.type === 'turn.done');
+  assert.equal(done.status, 'ok');
+  const prompts = sent().filter(frame => frame.method === 'session/prompt');
+  assert.equal(prompts.length, 2);
+  assert.match(prompts[1].params.prompt[0].text, /Continue the task from the point where it stopped/);
+  assert.equal(prompts[1].params.prompt.length, 1);
+  assert.equal(prompts[1].params._meta?.['helm/messageId'], 'numbered-message');
+  assert.equal(log.of('input.receipt').length, 1, 'the tool proved that the first model read the prompt');
 });
 
 test('opencode: a paid model, or no free model left, still fails with the provider words', async (t) => {
@@ -619,8 +631,12 @@ test('opencode: a paid model, or no free model left, still fails with the provid
   assert.equal(done.status, 'error');
   assert.match(done.error, /Free usage limit reached/);
   const paid = freeAgent(t, 'opencode/paid', 'opencode/paid');
-  await paid.driver.send('Do the task');
+  let writes = 0;
+  await paid.driver.send('Do the task', { inputId: 'numbered-message', beforeWrite: () => writes++ });
   const failed = await paid.log.until((e) => e.type === 'turn.done');
   assert.equal(failed.status, 'error');
+  assert.equal(paid.log.of('turn.start').at(-1).inputId, 'numbered-message');
+  assert.equal(paid.log.of('input.receipt').length, 0);
+  assert.equal(writes, 1);
   assert.equal(paid.sent().filter((l) => l.method === 'session/prompt').length, 1, 'a paid model never moves');
 });

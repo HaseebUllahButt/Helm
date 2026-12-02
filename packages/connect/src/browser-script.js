@@ -31,7 +31,7 @@ export async function loadScript(source, file) {
  * browser call for this chat. The answer always has ok, log, steps and ms;
  * a failure adds the step that failed, its error and a page read.
  */
-export async function runBrowserScript({ source, file, tabId, args = {}, timeout = null, call, now = Date.now }) {
+export async function runBrowserScript({ source, file, tabId, args = {}, timeout = null, call, handoff = null, now = Date.now }) {
   const started = now(), lines = [], state = { steps: 0, stopped: null, current: null, last: null };
   const log = (...items) => { lines.push(items.map(show).join(' ')); };
   const stepError = (message, step, result) => Object.assign(new Error(message), { helmStep: step, helmResult: result });
@@ -75,12 +75,19 @@ export async function runBrowserScript({ source, file, tabId, args = {}, timeout
       }
     },
     close: () => send('browser.close', id, {}, 'close', 60000),
+    // The owner does a step only they may do (helm browser handoff); this waits until they choose Done.
+    handoff: async (note, { timeout: minutes } = {}) => {
+      if (state.stopped) throw new Error(`the script ${state.stopped}, so this step was not sent`);
+      if (!handoff) throw new Error('handoff works only from helm browser script');
+      const step = { number: ++state.steps, call: 'handoff', tab: id }; state.current = state.last = step;
+      try { return await handoff(id, note, minutes); } catch (error) { throw stepError(error.message, step); } finally { if (state.current === step) state.current = null; }
+    },
   });
   const browser = {
     ...handle(tabId),
     tab: id => handle(id),
     tabs: async () => (await send('browser.list', null, {}, 'tabs', 60000)).tabs,
-    open: async url => { const opened = await send('browser.open', null, { url: url || 'about:blank' }, 'open', 30000); return Object.assign(handle(opened.tab.id), { tab: opened.tab, text: opened.text, elements: opened.elements }); },
+    open: async (url, { profile } = {}) => { const opened = await send('browser.open', null, { url: url || 'about:blank', ...(profile ? { profile } : {}) }, 'open', profile ? 50000 : 30000); return Object.assign(handle(opened.tab.id), { tab: opened.tab, text: opened.text, elements: opened.elements }); },
     log, args,
   };
   const ms = () => now() - started;

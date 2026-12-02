@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, chmodSync, existsSync, readdirSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, chmodSync, existsSync, readdirSync, readFileSync } from 'node:fs';
+import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -114,6 +115,140 @@ test('a proc survives the daemon that started it, backlog intact', async (t) => 
 
   pipe2.kill('SIGTERM');
   await until(() => !second.hasProc('p1'), 4000);
+});
+
+for (const oldHost of [false, true]) test(`a surviving Pi queue moves after the ${oldHost ? 'old' : 'new'} host's output buffer rolls over`, async t => {
+  const { Sessions } = await import('../packages/connect/src/sessions.js');
+  const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
+  const project = mkdtempSync(join(dir, 'pi-'));
+  const script = join(project, 'pi.mjs');
+  const command = join(project, 'pi');
+  const prompts = join(project, 'prompts');
+  const firstSeen = join(project, 'first-seen');
+  const release = join(project, 'release');
+  const finished = join(project, 'finished');
+  writeFileSync(script, `import { appendFileSync, existsSync, writeFileSync } from 'node:fs';
+    import { createInterface } from 'node:readline';
+    const emit = value => console.log(JSON.stringify(value));
+    let writes = 0;
+    for await (const line of createInterface({ input: process.stdin })) {
+      const m = JSON.parse(line);
+      if (m.type !== 'prompt') {
+        emit({ type: 'response', id: m.id, command: m.type, success: true, data: { sessionId: 'kept' } });
+        continue;
+      }
+      appendFileSync(${JSON.stringify(prompts)}, m.message + '\\n');
+      if (++writes === 1) {
+        writeFileSync(${JSON.stringify(firstSeen)}, '');
+        while (!existsSync(${JSON.stringify(release)})) await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      emit({ type: 'response', id: m.id, command: 'prompt', success: true });
+      if (writes === 1) await new Promise(resolve => process.stdout.write(' '.repeat(300_000) + '\\n', resolve));
+      emit({ type: 'agent_start' });
+      emit({ type: 'agent_end', messages: [] });
+      emit({ type: 'agent_settled' });
+      if (writes === 1) writeFileSync(${JSON.stringify(finished)}, '');
+    }`);
+  writeFileSync(command, `#!/bin/sh\nif [ "$1" = "--version" ]; then echo 0.75.0; exit; fi\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o700 });
+  const profiles = join(dir, 'profiles.json');
+  writeFileSync(profiles, JSON.stringify({ version: 1, profiles: [{ id: 'pi-test', cmd: command, engine: 'pi', env: { PI_CODING_AGENT_DIR: project } }] }));
+  t.after(() => rmSync(profiles, { force: true }));
+  const make = host => {
+    const runtime = new EventEmitter();
+    runtime.watch = () => {};
+    const sessions = new Sessions(runtime, { procHost: host, nativeDiscovery: false,
+      launchAuth: async () => new Map([['pi-test', 'authenticated']]), launchModels: async () => null });
+    const inbox = new NumberedInputDelivery(sessions);
+    t.after(async () => { inbox.stop(); await sessions.stop(); });
+    return { sessions, inbox };
+  };
+  const makeHost = () => {
+    const host = procHost();
+    if (oldHost) {
+      const procPipe = host.procPipe.bind(host);
+      host.procPipe = id => {
+        const pipe = procPipe(id);
+        if (pipe) delete pipe.receipt;
+        return pipe;
+      };
+    }
+    return host;
+  };
+  const host1 = makeHost();
+  const first = make(host1);
+  const chat = await first.sessions.start({ cwd: project, profileId: 'pi-test' });
+  const id = (oldHost ? '3' : '1').repeat(32), nextId = (oldHost ? '4' : '2').repeat(32);
+  const sending = first.inbox.deliver({ id: chat.id, data: 'First request', messageId: id });
+  void sending.catch(() => {});
+  await until(() => existsSync(firstSeen));
+  await first.inbox.deliver({ id: chat.id, data: 'Next request', messageId: nextId, delivery: 'queue' });
+  assert.equal(first.inbox.status(id).delivery.state, 'sent');
+  first.inbox.stop();
+  await first.sessions.stop();
+  writeFileSync(release, '');
+  await until(() => existsSync(finished));
+  const host2 = makeHost();
+  assert.equal(await host2.ensure(), true);
+  const second = make(host2);
+  await second.sessions.resume();
+  second.inbox.resume();
+  assert.equal(second.inbox.status(id).delivery.accepted, !oldHost);
+  if (oldHost) assert.equal(second.inbox.status(id).delivery.state, 'uncertain');
+  await until(() => second.inbox.status(nextId).delivery.accepted);
+  assert.equal(readFileSync(prompts, 'utf8'), 'First request\nNext request\n');
+  await second.sessions.kill(chat.id);
+});
+
+for (const withdrawn of [false, true]) test(`the process host allows the same Pi input after ${withdrawn ? 'an unread withdrawal' : 'a refusal'}`, async t => {
+  const host = procHost(), id = withdrawn ? 'pi-withdrawn' : 'pi-refused';
+  await host.openProc(id, { cmd: process.execPath, args: ['-e', `
+    let writes = 0;
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const frame = JSON.parse(line);
+      writes++;
+      console.log(JSON.stringify({ type: 'response', command: frame.type, id: frame.id,
+        success: ${withdrawn} || writes > 1, data: { disposition: 'queued' } }));
+    });
+  `] });
+  const pipe = host.procPipe(id);
+  t.after(async () => { await pipe.kill(); host.detach(); });
+  const number = 'helm-input-11111111-1111-1111-1111-111111111111';
+  const frame = JSON.stringify({ type: 'prompt', id: number }) + '\n';
+  await pipe.write(frame, number);
+  assert.equal((await until(() => pipe.receipt(number))).success, withdrawn);
+  await pipe.receipt(number, true, withdrawn);
+  await pipe.write(frame, number);
+  assert.equal((await until(() => pipe.receipt(number))).success, true);
+});
+
+test('the process host writes a numbered Pi prompt once, even after the receipt is read', async t => {
+  const host = procHost();
+  const id = 'pi-duplicate';
+  await host.openProc(id, { cmd: process.execPath, args: ['-e', `
+    let writes = 0;
+    require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
+      const frame = JSON.parse(line);
+      if (frame.type === 'prompt') writes++;
+      console.log(JSON.stringify({ type: 'response', command: frame.type, id: frame.id, success: true, writes }));
+    });
+  `] });
+  let pipe = host.procPipe(id);
+  const next = procHost();
+  t.after(async () => { await pipe.kill(); host.detach(); next.detach(); });
+  const number = 'helm-input-11111111-1111-1111-1111-111111111111';
+  const frame = JSON.stringify({ type: 'prompt', id: number }) + '\n';
+  await Promise.all([pipe.write(frame, number), pipe.write(frame, number)]);
+  await until(() => pipe.receipt(number));
+  await pipe.receipt(number, true);
+  host.detach();
+  await next.ensure();
+  pipe = next.procPipe(id);
+  let output = '';
+  pipe.onData(chunk => { output += chunk; });
+  await pipe.write(frame, number);
+  await pipe.write('{"type":"get_state","id":"end"}\n');
+  const end = await until(() => output.split('\n').filter(Boolean).map(JSON.parse).find(event => event.id === 'end'));
+  assert.equal(end.writes, 1);
 });
 
 test('a turn still running across a restart reports its end', async (t) => {

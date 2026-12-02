@@ -1,11 +1,11 @@
-import { useEffect, useSyncExternalStore } from 'react';
+import { useSyncExternalStore } from 'react';
 import { Icon } from './Icon';
 import { busyWord, needsAttention, runningThread } from './format';
-import { useNow, waitingSince } from './useNow';
+import { waitingSince } from './useNow';
 
 /**
- * What a sidebar row says at its right edge, in one slot: it is working (with
- * a clock), it needs you, it failed, it finished and you have not looked yet,
+ * What a sidebar row says at its right edge, in one slot: it is working, it
+ * needs you, it failed, it finished and you have not looked yet,
  * or - when none of that is true - how long ago it last did anything.
  */
 
@@ -107,37 +107,6 @@ export function unseenFinish(s: Thread): boolean {
   return s.updatedAt > (s.seenAt ?? 0);
 }
 
-// ------------------------------------------------------------- turn clock
-
-/**
- * When the current turn began. The machine does not send a start time, only
- * when the thread last changed - which other small changes can move. So the
- * first moment this screen sees the thread working is kept, and used until it
- * stops (or has not been drawn for a while, in which case the machine's own
- * time is the better guess again).
- */
-const started = new Map<string, { from: number; last: number }>();
-const STALE_MS = 60_000;
-
-export function turnStart(s: Thread, now = Date.now()): number {
-  const known = started.get(s.id);
-  if (known && now - known.last < STALE_MS) { known.last = now; return known.from; }
-  const from = Math.min(s.updatedAt || now, now);
-  started.set(s.id, { from, last: now });
-  return from;
-}
-export const forgetTurn = (id: string) => { started.delete(id); };
-
-/** "45s", "2m 05s", "1h 05m". */
-export function clock(ms: number): string {
-  const total = Math.max(0, Math.floor(ms / 1000));
-  if (total < 60) return `${total}s`;
-  const m = Math.floor(total / 60);
-  if (m < 60) return `${m}m ${String(total % 60).padStart(2, '0')}s`;
-  const h = Math.floor(m / 60);
-  return `${h}h ${String(m % 60).padStart(2, '0')}m`;
-}
-
 /** "5m", "2h", "3d" - and "now" for the first moments. */
 export const compactAge = (ts: number | undefined, now: number) => {
   const text = waitingSince(ts, now);
@@ -145,10 +114,6 @@ export const compactAge = (ts: number | undefined, now: number) => {
 };
 
 export function ThreadStatus({ s, mood, now }: { s: Thread; mood: ThreadMood; now: number }) {
-  const live = mood === 'working';
-  // Re-draw every second, but only while something is working.
-  const tick = useNow(1000, live);
-  useEffect(() => { if (!live) forgetTurn(s.id); }, [live, s.id]);
   if (mood === 'needs') {
     return <span className="tstat needs" data-mood="needs"><Icon name="ask" size={13} /><span>Needs you</span></span>;
   }
@@ -159,10 +124,11 @@ export function ThreadStatus({ s, mood, now }: { s: Thread; mood: ThreadMood; no
     // "starting" and "compacting" are not the turn's work yet; the word says so.
     const word = s.clone?.state === 'cloning' ? `copying from GitHub ${s.clone.percent ?? 0}%`
       : s.chatWorktree?.setup === 'running' ? 'setting up' : busyWord(s.status, s.compacting);
+    if (word === 'working') return <span className="tstat working bare" data-mood="working" role="img" aria-label="Working" title="Working"><i /></span>;
     return (
       <span className="tstat working" data-mood="working">
         <i />
-        <span className="tclock">{word === 'working' ? clock(tick - turnStart(s, tick)) : word === 'compacting' ? 'shortening chat history' : word}</span>
+        <span>{word === 'compacting' ? 'shortening chat history' : word}</span>
       </span>
     );
   }

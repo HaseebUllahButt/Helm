@@ -8,12 +8,15 @@ import { ENGINES } from './engines.js';
 import { accountKey } from './settings.js';
 import { permissionCard } from './drivers/claude.js';
 import { codexTurnOutcome, nativeCodexThreads } from './drivers/codex.js';
+import { CodexDaemonSync } from './codex-daemon.js';
 import { MODES } from './modes.js';
 import { ModeFooter, MODE_LABELS, MODE_FROM_LABEL, claudeBox } from './native-mode.js';
 import { claudeLiveSessions, claudeLiveStatus, descendsFrom } from './external-process.js';
 import { WORTH_SAYING } from '@helm/usage/recache';
+import { terminalPromptNumber } from '@helm/protocol/brief';
 import { readProcess } from './takeover.js';
 import { pendingSummary, wire } from './session-wire.js';
+import { writeTerminalInput } from './terminals.js';
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -29,6 +32,17 @@ export class NativeSessions {
   constructor(sessions, core) {
     this.#sessions = sessions;
     this.#core = core;
+    this.codexDaemons = new CodexDaemonSync({ log: (line) => sessions.log(line) });
+  }
+
+  /** A Helm chat on this daemon that is at work, asks, or still has a turn open. */
+  #codexDaemonBusy(socket) {
+    for (const s of this.#core.index.values()) {
+      if (s.nativeSocket !== socket) continue;
+      if (['working', 'blocked', 'starting'].includes(s.status)) return true;
+      if (this.#sessions.events.activeTurn(s.id) || this.#sessions.events.pending(s.id).length) return true;
+    }
+    return false;
   }
 
   /** requestId -> { id, reply, raw }: a terminal Claude's question, waiting in its hook. */
@@ -60,6 +74,10 @@ export class NativeSessions {
     const s = this.#core.index.get(native);
     if (!s?.nativeCli) return reply(null);
     const name = event.hook_event_name;
+    this.#sessions.inputDelivery?.activity(s.id);
+    if (name === 'UserPromptSubmit' && s.engine === 'claude') {
+      this.#sessions.inputDelivery?.terminalReceipt(s.id, terminalPromptNumber(event.prompt));
+    }
     if (name === 'HelmSettings' && s.engine === 'pi') {
       reply(null);
       this.nativeSettings(s, event);
@@ -378,6 +396,14 @@ export class NativeSessions {
           }
         }
       }
+      // Last, so a restart it makes comes after this round has read every thread.
+      for (const [accountIndex, result] of results.entries()) {
+        const found = result.status === 'fulfilled' ? result.value : null;
+        if (!found) continue;
+        try {
+          await this.codexDaemons.sync(accountProfiles[accountIndex], () => found.busy || this.#codexDaemonBusy(found.socket));
+        } catch (err) { this.#sessions.log(`codex daemon: ${err.message}`); }
+      }
     })();
     this.nativeDiscovery = work;
     try { await work; this.nativeDiscovered = true; } finally { if (this.nativeDiscovery === work) this.nativeDiscovery = null; }
@@ -474,7 +500,7 @@ export class NativeSessions {
     await pause(100);
   }
 
-  async nativeWrite(s, text, { control = true, confirmedMode = null } = {}) {
+  async nativeWrite(s, text, { control = true, confirmedMode = null, delivery } = {}) {
     const id = s.id;
     const work = (this.nativeInputs.get(id) ?? Promise.resolve()).catch(() => {}).then(async () => {
       if (!this.#sessions.nativeTerminals.has(id)) throw new Error('This CLI is no longer running.');
@@ -482,10 +508,9 @@ export class NativeSessions {
       if (control && s.status === 'working') throw new Error('Wait until the CLI finishes its turn before changing settings.');
       if (confirmedMode && s.mode === confirmedMode) return { ok: true, session: wire(s) };
       if (text != null) {
-        await this.clearClaudeBox(s);
-        await this.#sessions.nativeTerminals.write(id, `\x1b[200~${text}\x1b[201~`);
-        await new Promise(resolve => setTimeout(resolve, 60));
-        await this.#sessions.nativeTerminals.write(id, '\r');
+        await writeTerminalInput(this.#sessions.nativeTerminals, id, `\x1b[200~${text}\x1b[201~`, {
+          submit: true, delivery, prepare: () => this.clearClaudeBox(s),
+        });
       }
       if (confirmedMode) {
         const end = Date.now() + 3500;

@@ -21,7 +21,8 @@ export function transcriptEvents(messages, { open = false, offset = null, contex
     if (m.role === 'user') {
       close();
       turnId = nextId();
-      push({ type: 'turn.start', turnId, text: m.text ?? '', at });
+      push({ type: 'turn.start', turnId, text: m.text ?? '', at,
+        ...(m.messageId ? { messageId: m.messageId } : {}), ...(m.tentative ? { tentative: true } : {}) });
       continue;
     }
     if (!turnId) {

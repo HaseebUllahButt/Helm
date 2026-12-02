@@ -1,5 +1,6 @@
 import { ENGINES } from './engines.js';
-import { materialize } from './profiles.js';
+import { materialize, loadProfiles } from './profiles.js';
+import { localProfileCatalog } from './local-model-accounts.js';
 import { listModels } from './models.js';
 import { modelPrefs, startPrefs, subagentPrefs, accountKey } from './settings.js';
 import { modesFor, defaultMode } from './modes.js';
@@ -17,6 +18,26 @@ import { expand } from './paths.js';
 
 /** Same words as SAFETY_BLOCK in apps/web/src/errors.ts. */
 const SAFETY_BLOCK = /flagged for possible|content (?:was|has been) flagged|violates? (?:our|the) (?:usage|content) polic|appears to violate|cyber permissive/i;
+
+/** The original task is safe to send only while there is no evidence of a write. */
+export function unreadHelperTask(session, events) {
+  const task = session.delegation?.task;
+  if (!task) return null;
+  const starts = events.filter(e => e.type === 'turn.start' && !e.local && !e.wake);
+  const agentStarts = starts.filter(e => !String(e.turnId).startsWith('local-'));
+  if (agentStarts.some(e => !e.tentative)) return null;
+  const refusedTurns = new Set(events.filter(e => e.type === 'turn.done' && e.deliveryNotSent).map(e => e.turnId));
+  const refused = agentStarts.length > 0 && agentStarts.every(e => refusedTurns.has(e.turnId));
+  if (session.hasInput && !session.unsent && !refused) return null;
+  const start = starts.find(e => String(e.turnId).startsWith('local-') && e.text === task);
+  if (!start) return { task };
+  const related = events.filter(e => e.seq > start.seq && e.turnId === start.turnId);
+  if (related.some(e => ['turn.remove', 'turn.accept', 'turn.receipt'].includes(e.type))) return null;
+  const attempt = related.findLast(e => e.type === 'turn.deliver');
+  const end = related.findLast(e => e.type === 'turn.done');
+  if (end?.deliveryUncertain || end?.status === 'ok' || attempt && !attempt.requeued && !end?.startRefused && !refused) return null;
+  return { task, start };
+}
 
 /**
  * Only the same local Codex account, on the parent's model, starts from a
@@ -77,7 +98,7 @@ export async function readCodexHelperHistory(file) {
 }
 
 /** Public capabilities and optional credential metadata, never secret values. */
-export async function agentCatalog(profiles, statuses, { models = true, credentials = false } = {}) {
+export async function agentCatalog(profiles, statuses, { models = true, credentials = false, refresh = false } = {}) {
   return Promise.all(profiles.filter((p) => !p.disabled && ENGINES[p.engine]?.driver).map(async (p) => {
     const auth = statuses.get(p.id) ?? 'unknown';
     const account = createHash('sha256').update(accountKey(p)).digest('hex').slice(0, 16);
@@ -90,13 +111,14 @@ export async function agentCatalog(profiles, statuses, { models = true, credenti
     const spec = materialize(p);
     const engine = ENGINES[p.engine];
     try {
-      const catalog = await listModels(p.engine, spec.env?.[engine.homeEnv] ?? engine.defaultHome,
-        spec.env, p.wraps ? { cmd: spec.cmd, args: spec.args } : null);
+      const catalog = localProfileCatalog(p) ?? await listModels(p.engine, spec.env?.[engine.homeEnv] ?? engine.defaultHome,
+        spec.env, p.wraps ? { cmd: spec.cmd, args: spec.args } : null, { refresh });
+      const smallModels = cheapModels(p.engine, catalog.selectableModels ?? catalog.models);
       const labels = Object.fromEntries((catalog.models ?? []).filter((id) => catalog.labels?.[id])
         .map((id) => [id, catalog.labels[id]]));
       return { ...row, models: catalog.models, labels,
         defaultModel: modelPrefs(p)?.default ?? catalog.default ?? null,
-        cheapModel: cheapModel(p.engine, catalog.models), refreshing: !!catalog.refreshing };
+        cheapModel: smallModels[0] ?? null, smallModels, refreshing: !!catalog.refreshing };
     } catch { return { ...row, models: [], defaultModel: null }; }
   }));
 }
@@ -135,9 +157,13 @@ const CHEAP_TIER = {
   codex: /nano|mini/i,
 };
 export function cheapModel(engine, models = []) {
+  return cheapModels(engine, models)[0] ?? null;
+}
+
+function cheapModels(engine, models = []) {
   // A tier word starts a part of the name: "gpt-5-mini", never the "mini" in "gemini".
   const want = CHEAP_TIER[engine] ?? /(?:^|[^a-z])(?:haiku|flash|mini|nano|lite|spark)/i;
-  return models.find((m) => want.test(m)) ?? null;
+  return models.filter((m) => want.test(m));
 }
 
 /**
@@ -154,12 +180,12 @@ export function cheapModel(engine, models = []) {
  * tools are not measured, so they keep helm delegate too.
  */
 const SAME_TOOL_HELPERS = {
-  claude: 'For a side task that would flood your context or truly runs in parallel on your account, short or long, use your Agent tool: a fork if it needs this chat, keep your model unless the owner asks for another, run_in_background false. Use helm delegate for another account, tool or machine, or a worktree. Keep it attached to this chat: never unset HELM_SESSION_ID or start one detached. Keep judgment calls yourself.',
+  claude: 'For a side task that would flood your context or truly runs in parallel on your account, use your Agent tool: a fork if it needs this chat, keep your model unless the owner asks for another. Use helm delegate for another account, tool or machine, or a worktree. Keep it attached to this chat: never unset HELM_SESSION_ID or start one detached. Keep judgment calls yourself.',
 };
 export function delegationNote(engine = null) {
   const route = SAME_TOOL_HELPERS[engine]
     ?? 'For a side task that would flood your context or truly runs in parallel, start a Helm helper with helm delegate, never your CLI\'s own subagent tool, so the owner can open, message and stop it. Keep it attached to this chat: never unset HELM_SESSION_ID or start one detached. Use helm delegate same and your model unless the owner names another account. Keep judgment calls yourself.';
-  return `[Helm helpers: Do the work yourself by default. ${route} Brief a helper like a new teammate: it has none of your context. Give the goal, the exact files, what other helpers own, the result you expect and the check to run. The owner: "orchestrator mode is when u give work to others and u are always there to talk to me". Use it only when the owner asks for it. Then start helpers in the background, never wait on them, end your turn and act on each result or message when it comes. Keep your helpers: the owner reads them under this chat. When done, remove your scratch folders and worktrees; Helm removes helper copies. Delete (helm delete) only test chats that are not helpers.]`;
+  return `[Helm helpers: Do the work yourself by default. Stay free to talk: run work that takes minutes (builds, tests, deploys, waits) in the background or a background helper, then end your turn. ${route} Brief a helper like a new teammate: it has none of your context. Give the goal, the exact files, what other helpers own, the result you expect and the check to run. The owner: "orchestrator mode is when u give work to others and u are always there to talk to me". Only when the owner asks, give all work to background helpers. Keep your helpers: the owner reads them under this chat. When done, remove your scratch folders and worktrees; Helm removes helper copies. Delete (helm delete) only test chats that are not helpers.]`;
 }
 
 /**
@@ -195,7 +221,7 @@ const ENGINE_WAITS = {
  * touched: the owner wants no loss of quality.
  */
 export function usageNote(engine = null) {
-  return '[Helm usage: Each step re-reads this whole chat, so a long chat makes every step cost more. Keep the same models and checks; cut only waste. Put independent reads and checks in one step: several tool calls at once, or one command. Give each new job a new helper; never give a finished helper an unrelated job. As a lead, keep your chat short: give long reading, builds and test runs to helpers. Never check a running helper or job again and again (sleep loops, watch, Monitor, ScheduleWakeup, repeated helm delegate-result or tail): each check re-reads this chat. Helm messages you when a helper ends; for your own long run, use one command that waits until it ends. To see what another chat did, read it with helm thread; helm say wakes it, and a chat idle for over an hour re-reads its whole history at full price. When the task changes and this chat is very long, tell the owner that a new chat with helm pickup costs less.' + (ENGINE_WAITS[engine] ?? '') + ']';
+  return '[Helm usage: Each step re-reads this whole chat, so a long chat makes every step cost more. Keep the same models and checks; cut only waste. Put independent reads and checks in one step: several tool calls at once, or one command. Give each new job a new helper; never give a finished helper an unrelated job. As a lead, keep your chat short: give long reading, builds and test runs to helpers. Never check a running helper or job again and again (sleep loops, watch, Monitor, ScheduleWakeup, repeated helm delegate-result or tail): each check re-reads this chat. Helm messages you when a helper ends; start your own long run once in the background, and you are told when it ends. To see what another chat did, read it with helm thread; helm say wakes it, and a chat idle for over an hour re-reads its whole history at full price. When the task changes and this chat is very long, tell the owner that a new chat with helm pickup costs less.' + (ENGINE_WAITS[engine] ?? '') + ']';
 }
 
 /**
@@ -231,8 +257,38 @@ export function helperNote(parentId) {
   return `[Helm helper: You are a helper for chat ${parentId}. It sees none of your work. Only your last message goes back to it, as the result, cut at 1500 characters. Report once, and make the report stand alone: the outcome first, then commits, paths and checks run, then what is left. Send helm say ${parentId} -- "text" only when you are blocked or need its decision, never for progress. Later notes, such as a stale background watcher timing out, never reach it; do not write them.]`;
 }
 
+/**
+ * Admin rights go through the owner's card (helm sudo, sudo.js). An agent
+ * that ran sudo itself would hang on the password prompt or ask the owner
+ * to type the password into the chat.
+ */
+export function sudoNote() {
+  return '[Helm admin: When you need admin rights, run helm sudo -- <command> with a long time limit; the owner allows it in the app. Never run sudo yourself, never ask the owner for the password, never read Helm\'s saved password.]';
+}
+
+/**
+ * What Helm adds beyond chats, in one line, so agents look before they build:
+ * the owner's named commands (helm tools), event triggers (helm when), and
+ * what only the owner's phone has (helm phone, phone.js).
+ */
+export function toolsNote() {
+  return '[Helm tools: For a capability you lack, run helm tools list: the owner\'s saved commands. Run one with helm tools run <name> [args]. To start a task on an event, see helm when --help. For an answer, photo, location or SMS code from the owner\'s phone, run helm phone ask|photo|location|code with a long time limit.]';
+}
+
+/**
+ * Only when this machine has web chat accounts (helm webchat): they look
+ * like any account in helm agents, but answer questions only.
+ */
+export function webchatNote(profiles = loadProfiles()?.profiles ?? []) {
+  const names = profiles.filter((p) => p.engine === 'webchat' && !p.disabled).map((p) => p.id);
+  if (!names.length) return '';
+  return `[Helm web chats: The accounts ${names.join(', ')} are signed-in web chats. They only answer questions: no files, tools or commands. Ask with helm delegate <account> --wait -- "question". Put all context into the question. Send follow-ups to the same helper with helm say.]`;
+}
+
 // Only notes for tools this machine can use: each one rides along in every session.
-const toolNotes = (parentId, engine) => [parentId && helperNote(parentId), delegationNote(engine), usageNote(engine), pickupNote(), agentMessageNote(), visualNote(), browserReady() && browserNote(), writingNote(), ownerNote()].filter(Boolean).join('\n');
+const sharedKeyNote = '[Helm keys: Agent tools save output. Use helm run --key NAME -- <command> so only the command receives the value. See helm keys --help.]';
+
+const toolNotes = (parentId, engine) => [parentId && helperNote(parentId), delegationNote(engine), usageNote(engine), webchatNote(), pickupNote(), agentMessageNote(), visualNote(), toolsNote(), browserReady() && browserNote(), process.platform !== 'win32' && sudoNote(), sharedKeyNote, writingNote(), ownerNote()].filter(Boolean).join('\n');
 
 export function helmBrief(net, { parentId = null, engine = null } = {}) {
   const machines = Object.values(net?.machines ?? {});
@@ -242,7 +298,7 @@ export function helmBrief(net, { parentId = null, engine = null } = {}) {
     .filter((m) => m.id !== net?.self && m.name && !seen.has(m.name) && seen.add(m.name))
     .map((m) => (m.kind ? `${m.name} (${m.kind})` : m.name));
   if (!self?.name || !others.length) return toolNotes(parentId, engine);
-  return `[Helm: you are running on ${self.name}, one of the owner's machines joined by Helm. The others: ${others.join(', ')}. Reach them through helm (helm exec, helm copy, helm spawn), not SSH: helm help lists every command and helm <command> --help explains one. For an account that only another machine has, use helm delegate --machine <name>. Never rerun a helm exec that may have started; read it with helm exec-status. Links from helm share (spins) end after 3 hours; add --keep only when the owner asks. To show the owner a dev server, run helm forward <port> yourself; send only the localhost link it prints.]
+  return `[Helm: you are running on ${self.name}, one of the owner's machines joined by Helm. The others: ${others.join(', ')}. Reach them through helm (helm exec, helm copy, helm spawn), not SSH: helm help lists every command and helm <command> --help explains one. Use helm delegate --machine <name> for its accounts. Add --wake to start an offline machine. See shared models with helm models list; use one with helm delegate local-<model> -- "task". Never rerun a helm exec that may have started; read it with helm exec-status. Links from helm share (spins) end after 3 hours; add --keep only when the owner asks. To show the owner a dev server, run helm forward <port> yourself; send only the localhost link it prints.]
 ${toolNotes(parentId, engine)}`;
 }
 

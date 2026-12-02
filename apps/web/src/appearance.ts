@@ -7,7 +7,7 @@
  * on. `system` follows the OS and keeps following it.
  */
 
-export type Theme = 'system' | 'dark' | 'light' | 'navy';
+export type Theme = 'system' | 'dark' | 'light' | 'tokyo';
 export interface Appearance {
   theme: Theme;
   /** `blue` swaps the green/red of a diff for blue/orange, for red-green colour blindness. */
@@ -22,8 +22,10 @@ export const DEFAULTS: Appearance = { theme: 'system', diff: 'green', width: 'co
 export function loadAppearance(): Appearance {
   try {
     const v = JSON.parse(localStorage.getItem(KEY) || '{}');
+    // Navy was dropped on 2026-11-24; Tokyo Night is the nearest dark blue.
+    const theme = v.theme === 'navy' ? 'tokyo' : v.theme;
     return {
-      theme: ['system', 'dark', 'light', 'navy'].includes(v.theme) ? v.theme : DEFAULTS.theme,
+      theme: ['system', 'dark', 'light', 'tokyo'].includes(theme) ? theme : DEFAULTS.theme,
       diff: v.diff === 'blue' ? 'blue' : 'green',
       width: v.width === 'wide' ? 'wide' : 'comfortable',
       density: v.density === 'compact' ? 'compact' : 'comfortable',
@@ -44,7 +46,7 @@ export function applyAppearance(a: Appearance = loadAppearance()) {
   root.dataset.density = a.density;
   // The browser bar and the installed app's status area take the page's colour.
   document.querySelector('meta[name="theme-color"]')
-    ?.setAttribute('content', theme === 'light' ? '#f3f4f7' : theme === 'navy' ? '#081b26' : '#0a0a0a');
+    ?.setAttribute('content', theme === 'light' ? '#f3f4f7' : theme === 'tokyo' ? '#16161e' : '#0a0a0a');
 }
 
 export function saveAppearance(a: Appearance) {

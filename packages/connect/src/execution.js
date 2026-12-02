@@ -7,6 +7,7 @@ import { startDurableWork, WORK_TIMEOUT_MS } from './work-command.js';
 import { readExecution, writeExecution } from './execution-store.js';
 
 const PAGE_BYTES = 64 * 1024;
+const MAX_STDIN = 1024 * 1024;
 const RETAIN_MS = 60 * 60_000;
 const ID = /^[a-f0-9]{32}$/;
 const MISSING = 'command not found; it may have expired. Do not automatically rerun it.';
@@ -39,9 +40,11 @@ export class ExecutionJobs {
   #dir(id) { if (!ID.test(id ?? '')) throw new Error('invalid command id'); return join(this.directory, id); }
   #expire(dir, job) {
     if (job.finishedAt && Date.now() - job.finishedAt >= this.retainMs && !job.expired) {
-      // Keep the identity, so an old id can never start the command again.
+      // Drop the output and keep the result and identity.
       job = { id: job.id, owner: job.owner, fingerprint: job.fingerprint, status: 'exited',
-        finishedAt: job.finishedAt, expired: true };
+        finishedAt: job.finishedAt, expired: true,
+        seq: job.seq, exitCode: job.exitCode, signal: job.signal, reason: job.reason, error: job.error,
+        ...(job.keepResult ? { keepResult: true } : {}) };
       writeExecution(dir, job);
     }
     return job;
@@ -61,7 +64,8 @@ export class ExecutionJobs {
     try { job = readExecution(dir); } catch { throw new Error(MISSING); }
     if (job.owner !== owner) throw new Error(MISSING);
     job = this.#expire(dir, job);
-    if (job.expired) throw new Error(MISSING);
+    // Older records may already have lost their exit details.
+    if (job.expired && !('exitCode' in job)) throw new Error(MISSING);
     return job;
   }
   #status(id, job) {
@@ -80,7 +84,7 @@ export class ExecutionJobs {
     return job;
   }
 
-  start(params, owner) {
+  start(params, owner, { stdin, node, keepResult = false, keys } = {}) {
     if (this.#closed) throw new Error('Helm is stopping; no command was started.');
     const { id, argv, heavy = false, timeout = WORK_TIMEOUT_MS, env = {} } = params;
     const dir = this.#dir(id), cwd = params.cwd ?? homedir();
@@ -88,40 +92,51 @@ export class ExecutionJobs {
     if (typeof cwd !== 'string' || !isAbsolute(cwd) || cwd.includes('\0')) throw new Error('command cwd must be an absolute path');
     if (typeof heavy !== 'boolean' || !Number.isInteger(timeout) || timeout < 1 || timeout > 24 * 60 * 60_000) throw new Error('invalid command timeout or heavy flag');
     if (!env || typeof env !== 'object' || Array.isArray(env) || Object.entries(env).length > 128 || Object.entries(env).some(([k,v]) => !/^[A-Za-z_][A-Za-z0-9_]*$/.test(k) || typeof v !== 'string' || v.includes('\0')) || JSON.stringify(env).length > 64 * 1024) throw new Error('invalid command environment');
-    const spec = { argv, cwd, heavy, timeout, env };
-    const fingerprint = createHash('sha256').update(JSON.stringify(spec)).digest('hex');
+    // Input for the command: helm tools run sends it base64 in params, and a
+    // trigger passes its event as a Buffer. A durable command has no live pipe
+    // to the caller, so the whole input is saved beside the job first.
+    if (params.stdin != null && (typeof params.stdin !== 'string' || params.stdin.length > Math.ceil(MAX_STDIN / 3) * 4)) throw new Error('command input is too large; the limit is 1 MB');
+    const input = stdin != null ? Buffer.from(stdin) : params.stdin != null ? Buffer.from(params.stdin, 'base64') : null;
+    const spec = { argv, cwd, heavy, timeout, env, ...(input ? { stdin: true } : {}) };
+    const fingerprint = createHash('sha256').update(JSON.stringify(keys ? { ...spec, keyPermit: params.keyPermit } : spec))
+      .update(input ? createHash('sha256').update(input).digest('hex') : '').digest('hex');
     try { mkdirSync(dir, { mode: 0o700 }); }
     catch (error) {
       if (error.code !== 'EEXIST') throw error;
       let existing;
       try { existing = readExecution(dir); } catch { throw new Error('command record is incomplete; do not rerun it'); }
       if (existing.owner !== owner || existing.fingerprint !== fingerprint) throw new Error('command id already belongs to another request');
-      if (existing.expired || (existing.finishedAt && Date.now() - existing.finishedAt >= this.retainMs)) throw new Error(MISSING);
-      return { id, status: this.#status(id, existing).status };
+      if (!(keepResult && existing.keepResult) && (existing.expired || (existing.finishedAt && Date.now() - existing.finishedAt >= this.retainMs))) throw new Error(MISSING);
+      return { id, status: this.#status(id, existing).status, ...(input ? { stdin: true } : {}) };
     }
-    const job = { id, owner, fingerprint, status: 'starting', createdAt: Date.now(), seq: 0, chunks: [], bytes: 0, exitCode: null };
+    const job = { id, owner, fingerprint, status: 'starting', createdAt: Date.now(), seq: 0, chunks: [], bytes: 0, exitCode: null,
+      ...(keepResult ? { keepResult: true } : {}) };
     writeExecution(dir, job);
     const specFile = join(dir, 'spec.json');
     const failed = error => {
-      try { rmSync(specFile, { force: true }); } catch {}
+      try { rmSync(specFile, { force: true }); rmSync(join(dir, 'stdin'), { force: true }); } catch {}
       try { writeExecution(dir, { ...job, status: 'exited', error: error.message, exitCode: 1, finishedAt: Date.now() }); } catch {}
     };
-    try { writeFileSync(specFile, JSON.stringify(spec), { mode: 0o600, flag: 'wx' }); }
+    try {
+      if (input) writeFileSync(join(dir, 'stdin'), input, { mode: 0o600, flag: 'wx' });
+      writeFileSync(specFile, JSON.stringify(spec), { mode: 0o600, flag: 'wx' });
+    }
     catch (error) { failed(error); throw error; }
     let child;
     try {
-      child = this.launch(spec, { directory: dir });
+      child = this.launch(spec, { directory: dir, ...(node ? { node } : {}), ...(keys ? { keys } : {}) });
       child.on('error', failed);
     } catch (error) { failed(error); }
     // The worker may already be running. A failed pid write must not remove
     // its command file or claim that it did not start; the worker writes it too.
     if (child?.pid) try { writeFileSync(join(dir, 'supervisor.pid'), String(child.pid), { mode: 0o600 }); } catch {}
-    return { id, status: 'starting' };
+    return { id, status: 'starting', ...(input ? { stdin: true } : {}) };
   }
 
-  async read({ id, since = 0, wait = 0 }, owner) {
+  async read({ id, since = 0, wait = 0 }, owner, { resultOnly = false } = {}) {
     if (!Number.isInteger(since) || since < 0 || !Number.isInteger(wait) || wait < 0 || wait > 10_000) throw new Error('invalid command cursor or wait');
     let job = this.#status(id, this.#load(id, owner));
+    if (resultOnly) return { status: job.status, exitCode: job.exitCode, error: job.error };
     if (wait && job.seq <= since && job.status !== 'exited' && !this.#closed) {
       await new Promise(resolve => {
         let watcher, timer;
@@ -145,7 +160,8 @@ export class ExecutionJobs {
     }
     const last = chunks.at(-1)?.seq ?? since;
     return { id, status: job.status, reason: job.reason, exitCode: job.exitCode, signal: job.signal, error: job.error,
-      chunks, last, more: job.seq > last, truncated: since < (job.chunks?.[0]?.seq ?? 1) - 1 };
+      chunks, last, more: !job.expired && job.seq > last,
+      truncated: job.expired ? since < (job.seq ?? 0) : since < (job.chunks?.[0]?.seq ?? 1) - 1 };
   }
 
   cancel({ id }, owner) {

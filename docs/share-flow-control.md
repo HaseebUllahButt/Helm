@@ -10,21 +10,60 @@ hub queue a whole download (65.6 MiB queued for a 50 MiB file).
 credit only if TUNNEL_READY echoes it. A daemon or hub that omits the field
 gets the old unbounded stream. Keep both directions of this fallback.
 
+Each hop decides its own encoding: a socket that asked `binaryTunnel=1` and
+heard `binaryTunnel: 1` in the welcome gets tunnel bytes as binary frames
+(tunnel-frame.js); any other hop gets base64 JSON. `helm forward`'s bridge
+(proxy.js) asks too.
+
 ## Rules
 
 - Each direction allows 512 KiB outstanding, in frames of at most 64 KiB.
+  An end that says `window` in TUNNEL_OPEN or TUNNEL_READY takes that much
+  (a forward and the daemon say 4 MiB, for live video over a 360-700 ms
+  trip); the hub passes the OPEN field on. No field: 512 KiB.
   The daemon acknowledges only when its local TCP write completes, and
   pauses the local app socket while waiting for credit. Uploads hold the
   visitor through a bounded PassThrough's write callback.
-- Both senders wait while the shared WebSocket's `bufferedAmount` is at
-  256 KiB (checking every 5 ms), and yield with `setImmediate` after two
-  frames. Control frames keep their normal send path, so the queue can pass
+- Both senders wait while the shared WebSocket's `bufferedAmount`, plus
+  what its large lane holds back for this stream (the daemon) or for all
+  (the hub's `openTcp`), is at 256 KiB (checking every 5 ms), and yield
+  with `setImmediate` after two frames. Control frames keep their normal send path, so the queue can pass
   the gate by one encoded frame (about 88 KiB). This gates bulk data; it is
   not a cap on control messages.
+- Binary tunnel bytes that look random (video, SSH, copies) go with
+  `compress: false`; deflate only delayed them and every small frame
+  behind them. Text bytes and base64 keep the socket's rule.
 - Ending a stream waits for its last bytes to be acknowledged before CLOSE.
   Destroy, failed opens, machine loss and hub shutdown free mappings,
   transfer leases, timers and sockets. A visitor that leaves while the port
   is opening destroys the late stream.
+
+## Small frames first
+
+Every frame on a machine-to-hub socket goes through that socket's
+FrameLanes (frame-lanes.js), never `sock.send` directly. On the slow VM
+link a 2 MB chat list held "create chat", "send message" and WebRTC
+offers for minutes. Small frames now go out at once; a large frame leaves
+in pieces, the next one only while the socket buffer is nearly empty. Frames
+with one lane key (a tunnel, events, requests, signals) keep their order.
+Tunnel streams wait in their own line and take turns with the other large
+frames piece by piece, so video never waits behind a chat list; streams
+take turns frame by frame. Only one frame of each line is part sent at a
+time: receivers keep at most eight part frames.
+
+- Pieces go only to a peer that asked (`lanes=1` on the URL and `lanes: 1`
+  in the hub's welcome, or the app's `chunks=1`). Older peers get whole
+  frames, still small first. Keep both sides of this fallback.
+- The large lane only holds frames back; it has no cap and drops nothing.
+  The joiner refuses only what `ws` refuses: one frame over 100 MiB.
+- When Caddy serves HTTPS, the hub writes to Caddy over loopback. FrameLanes
+  sees that WebSocket's buffer. Caddy's public TCP socket has a separate
+  queue. Use `ss -tin` on the public socket to see unsent bytes and retries.
+  TCP delivers the earlier bytes before the viewer can read later ones.
+- A tunnel frame carries a piece of a byte stream. The piece can end inside
+  a video frame. The screen viewer checks sequence numbers, and H.264 can
+  use earlier frames to decode later ones. The viewer can replace a picture
+  once it has decoded it.
 
 ## Benchmark
 

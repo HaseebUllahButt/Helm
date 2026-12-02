@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { ENGINES } from './engines.js';
 import { expand } from './paths.js';
 import { syncNewModels } from './settings.js';
+import { webchatModels } from './webchat/config.js';
 
 const exec = promisify(execFile);
 
@@ -64,30 +65,34 @@ function pendingRefreshes(engine, key) {
  * `launcher` is the {cmd, args} of an account run through a wrapper script
  * (discover.js wrappedEngine): its own binary can only be reached that way.
  */
-export async function listModels(engine, home, environment = {}, launcher = null, { settled = false } = {}) {
-  const key = modelsKey(engine, home, launcher);
-  if (settled) await modelsSettled(engine, home, launcher);
+export async function listModels(engine, home, environment = {}, launcher = null, { settled = false, refresh = false, launchCheck = false } = {}) {
+  const key = modelsKey(engine, home, launcher, launchCheck);
+  if (settled) await modelsSettled(engine, home, launcher, { launchCheck });
   const answer = (value) => ({ ...value, refreshing: pendingRefreshes(engine, key).length > 0 });
   const hit = cache.get(key);
+  if (refresh) return answer(await refreshModels(key, engine, home, environment, launcher, hit, launchCheck));
   if (hit && Date.now() - hit.at < CACHE_MS) return answer(hit.value);
   // Some CLIs take seconds to list (agy asks the server every time). A list
   // that has aged out is still a far better answer than a spinner: hand it
   // back and fetch the new one behind it.
   if (hit?.value) {
-    refreshModels(key, engine, home, environment, launcher, hit).catch(() => {});
+    refreshModels(key, engine, home, environment, launcher, hit, launchCheck).catch(() => {});
     return answer(hit.value);
   }
-  return answer(await refreshModels(key, engine, home, environment, launcher, hit));
+  return answer(await refreshModels(key, engine, home, environment, launcher, hit, launchCheck));
 }
 
-const modelsKey = (engine, home, launcher) => {
+const modelsKey = (engine, home, launcher, launchCheck = false) => {
   const root = expand(home ?? ENGINES[engine]?.defaultHome ?? '~');
-  return `${engine}|${root}|${launcher ? [launcher.cmd, ...launcher.args].join(' ') : ''}`;
+  const scope = engine === 'pi' && launchCheck ? 'pi-launch' : engine;
+  return `${scope}|${root}|${launcher ? [launcher.cmd, ...launcher.args].join(' ') : ''}`;
 };
 
 /** The held answer for an account, if there is one - never spawns anything. */
-export function peekModels(engine, home, launcher = null) {
-  return cache.get(modelsKey(engine, home, launcher))?.value ?? null;
+export function peekModels(engine, home, launcher = null, { fresh = false, launchCheck = false } = {}) {
+  const found = cache.get(modelsKey(engine, home, launcher, launchCheck));
+  if (fresh && found && Date.now() - found.at >= CACHE_MS) return null;
+  return found?.value ?? null;
 }
 
 // Only the CLIs whose model names say what replaces what. An aggregator
@@ -133,7 +138,7 @@ export function mergeLiveModelCatalog(catalog, live, { all = false } = {}) {
   return { models, extra };
 }
 
-function refreshModels(key, engine, home, environment, launcher, hit) {
+function refreshModels(key, engine, home, environment, launcher, hit, launchCheck = false) {
   if (inflight.has(key)) return inflight.get(key);
   discoveries.set(key, { engine, home, environment, launcher });
   const root = expand(home ?? ENGINES[engine]?.defaultHome ?? '~');
@@ -147,11 +152,12 @@ function refreshModels(key, engine, home, environment, launcher, hit) {
       }
       else if (engine === 'devin') value = await devinModels(root, environment);
       else if (engine === 'grok') value = await grokModels(root, environment);
-      else if (engine === 'pi' || engine === 'omp') value = await piModels(engine, root, environment);
+      else if (engine === 'pi' || engine === 'omp') value = await piModels(engine, root, environment, launchCheck, launcher);
       else if (engine === 'cursor') value = await cursorModels(environment);
       else if (engine === 'gemini') value = await geminiModels();
       else if (engine === 'agy') value = await agyModels(root, environment, launcher);
       else if (engine === 'kimi') value = await kimiModels(environment);
+      else if (engine === 'webchat') value = webchatModels(environment);
     } catch {
       // A transient provider or CLI failure should not make a previously known
       // model disappear from the picker. The next expiry will try discovery
@@ -239,6 +245,7 @@ function codexValue(catalog, def = null, effort = null) {
   return {
     default: def ?? parsed.default ?? null,
     models,
+    selectableModels: parsed.models,
     labels: parsed.labels,
     effort,
     efforts: parsed.efforts,
@@ -648,8 +655,8 @@ export function newestFirst(ids, releasedAt = {}) {
 }
 
 /** Resolves once catalog refreshes already in progress have ended. */
-export async function modelsSettled(engine, home, launcher = null) {
-  const pending = () => engine ? pendingRefreshes(engine, modelsKey(engine, home, launcher)) : [
+export async function modelsSettled(engine, home, launcher = null, { launchCheck = false } = {}) {
+  const pending = () => engine ? pendingRefreshes(engine, modelsKey(engine, home, launcher, launchCheck)) : [
     modelsDevInflight, anthropicInflight, codexManifestInflight, ...inflight.values(),
     ...codexRefreshes.values(), ...publicRefreshes.values(),
   ].filter(Boolean);
@@ -822,8 +829,8 @@ async function opencodeModels(root, bin = 'opencode', environment = {}) {
       env: { ...process.env, ...environment, XDG_CONFIG_HOME: root },
     }));
   }
-  const models = stdout.split('\n').map((l) => l.trim()).filter((l) => l && l.includes('/'));
-  if (def && !models.includes(def)) models.unshift(def);
+  const listedModels = stdout.split('\n').map((l) => l.trim()).filter((l) => l && l.includes('/'));
+  const models = def && !listedModels.includes(def) ? [def, ...listedModels] : listedModels;
   const signedOut = await refusedOpencodeKeys(bin, root, environment);
   const refused = (m) => signedOut.some((p) => m.startsWith(`${p}/`));
   // OpenCode lists opencode-go/ before opencode/, so with no configured
@@ -857,6 +864,7 @@ async function opencodeModels(root, bin = 'opencode', environment = {}) {
     default: startModel ?? def,
     ...(signedOut.length ? { signedOut, startModel } : {}),
     models,
+    selectableModels: listedModels.filter((model) => !refused(model)),
     labels,
     efforts: [],
     effortsByModel,
@@ -984,7 +992,7 @@ export function parsePiModelList(stdout) {
  * (<home>/models.json, models-store.json). omp answers `omp models --json`
  * with the same rows plus an explicit per-model thinking ladder and input list.
  */
-async function piModels(engine, root, environment = {}) {
+async function piModels(engine, root, environment = {}, launchCheck = false, launcher = null) {
   let def = null;
   let effort = null;
   if (engine === 'omp') {
@@ -1033,11 +1041,14 @@ async function piModels(engine, root, environment = {}) {
   if (engine === 'pi') {
     let listed = null;
     try {
-      const { stdout } = await exec(ENGINES.pi?.bin ?? 'pi', ['--list-models'], {
+      const wrapper = launchCheck ? launcher : null;
+      const { stdout } = await exec(wrapper?.cmd ?? ENGINES.pi?.bin ?? 'pi', [...(wrapper?.args ?? []), '--list-models'], {
         timeout: 20_000, maxBuffer: 8 << 20,
         env: { ...process.env, PI_CODING_AGENT_DIR: root, ...environment },
       });
-      listed = parsePiModelList(stdout);
+      if (!launchCheck || /^\s*provider\s+model\s/im.test(stdout) || /No models available\.[^\n]*\/login/i.test(stdout)) {
+        listed = parsePiModelList(stdout);
+      }
     } catch { /* older pi or no binary: fall back to the catalogs on disk */ }
     if (listed) {
       const known = {};
@@ -1066,6 +1077,7 @@ async function piModels(engine, root, environment = {}) {
       // picker is the truth, not the catalog.
       return {
         default: models.includes(def) ? def : (models[0] ?? null), models, labels, effort,
+        ...(launchCheck ? { selectableModels: models } : {}),
         efforts: [...new Set(Object.values(effortsByModel).flat())],
         effortsByModel, images: Object.values(imagesByModel).some(Boolean), imagesByModel,
       };

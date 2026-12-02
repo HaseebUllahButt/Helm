@@ -11,6 +11,7 @@
  * on one never share a draft.
  */
 const KEY = (env: string, session: string) => `helm-draft:${env}:${session}`;
+const OWNER = (env: string, session: string) => `helm-draft-send:${env}:${session}`;
 const failures = new Map<string, { message: string; text?: string; unread?: boolean }>();
 
 export function draftFailure(env: string, session: string) { return failures.get(KEY(env, session)); }
@@ -24,14 +25,36 @@ export function loadDraft(env: string, session: string): string {
   catch { throw new Error('Cannot read the saved draft. Check browser storage and reload.'); }
 }
 
-export function saveDraft(env: string, session: string, text: string) {
+export function saveDraft(env: string, session: string, text: string, messageId?: string) {
   try {
-    if (text) localStorage.setItem(KEY(env, session), text);
-    else localStorage.removeItem(KEY(env, session));
+    const owner = OWNER(env, session);
+    if (text) {
+      if (localStorage.getItem(owner) !== null) localStorage.removeItem(owner);
+      localStorage.setItem(KEY(env, session), text);
+      if (messageId) localStorage.setItem(owner, messageId);
+    } else {
+      // Keep the number if storage refuses to clear the draft.
+      localStorage.removeItem(KEY(env, session));
+      localStorage.removeItem(owner);
+    }
     failures.delete(KEY(env, session));
   } catch {
     throw new Error(text
       ? 'Cannot save this draft. Keep this chat open to keep your words.'
       : 'Cannot clear the saved draft. Old words may return.');
   }
+}
+
+export function markDraftSend(env: string, session: string, messageId: string) {
+  try { localStorage.setItem(OWNER(env, session), messageId); }
+  catch { throw new Error('Cannot save the message number. Keep this chat open.'); }
+}
+
+export function draftSend(env: string, session: string) {
+  try { return localStorage.getItem(OWNER(env, session)); }
+  catch { return null; }
+}
+
+export function clearDraftSend(env: string, session: string) {
+  localStorage.removeItem(OWNER(env, session));
 }

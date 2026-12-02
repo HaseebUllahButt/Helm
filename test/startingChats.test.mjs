@@ -207,3 +207,27 @@ test('successful input never restores accepted text when saved-start removal fai
   assert.equal(h.saved.has('helm-draft:pc:created'),false);
   assert.equal(h.saved.has('helm.startingChat.v1:'+chat.id),true);
 });
+
+test('a second tab that restores a moved draft keeps the first tab’s words', async () => {
+  const sourceId = 'a'.repeat(32), replacementId = 'b'.repeat(32);
+  const key = id => 'helm.startingChat.v1:' + id;
+  const info = { owner: 'local', envId: 'pc', startParams: { quick: true, profileId: 'fake' } };
+  const saved = new Map([
+    [key(sourceId), JSON.stringify({ ...info, id: sourceId, state: 'failed', errorCode: 'chat_folder_missing', message: 'Move these words', draft: '' })],
+    [key(replacementId), JSON.stringify({ ...info, id: replacementId, state: 'starting', message: '', draft: '',
+      replacement: { startId: sourceId, envId: 'pc' } })],
+  ]);
+  const first = fixture(saved), second = fixture(saved);
+  let release, later;
+  const firstClaim = new Promise(resolve => { release = resolve; });
+  const secondClaim = new Promise(resolve => { later = resolve; });
+  const pending = new Promise(() => {});
+  first.restoreStartingChats({ rpc: (_env, method) => method === 'session.start-replace' ? firstClaim : pending }, ['pc']);
+  second.restoreStartingChats({ rpc: (_env, method) => method === 'session.start-replace' ? secondClaim : pending }, ['pc']);
+  release();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(saved.has(key(sourceId)), false);
+  later();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(JSON.parse(saved.get(key(replacementId))).draft, 'Move these words');
+});

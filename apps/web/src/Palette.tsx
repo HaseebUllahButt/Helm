@@ -26,6 +26,8 @@ export interface PaletteItem {
   keywords?: string;
   /** Newest first when there is nothing typed. */
   at?: number;
+  /** Shown grey: it cannot be done now; `run` says why. */
+  off?: boolean;
   run: () => void;
 }
 
@@ -57,12 +59,14 @@ function score(item: PaletteItem, q: string): number {
   return total;
 }
 
-export function Palette({ items, onClose, engineOf, search, heading = 'Go anywhere', placeholder = 'Search chats, machines, and actions' }: {
+export function Palette({ items, onClose, engineOf, search, heading = 'Go anywhere', placeholder = 'Search chats, machines, and actions', none }: {
   items: PaletteItem[]; onClose: () => void; engineOf: (id?: string) => { cls: string };
   /** Asks the machines which chats said these words; the answers are listed under "Said in chats". */
   search?: (query: string, onResults?: (results: PaletteSearchResults) => void) => Promise<PaletteSearchResults>;
   /** The same box, narrowed to one job (Ctrl+Shift+T: pick a device for a terminal). */
   heading?: string; placeholder?: string;
+  /** What the box says when it has nothing to list at all. */
+  none?: string;
 }) {
   const dialog = useDialog(onClose);
   const listId = useId();
@@ -150,14 +154,14 @@ export function Palette({ items, onClose, engineOf, search, heading = 'Go anywhe
         <div className="palette-list" ref={list} role="listbox" id={listId} aria-label="Search results">
           {shown.length === 0 && (asking
             ? <div className="empty quiet" role="status">Helm is searching your chats.</div>
-            : !failedMachines.length && <div className="empty quiet">No matches. Search for a machine, folder, chat name, or chat text.</div>)}
+            : !failedMachines.length && <div className="empty quiet">{none && !items.length ? none : 'No matches. Search for a machine, folder, chat name, or chat text.'}</div>)}
           {shown.map((item, i) => {
             const head = i === 0 || shown[i - 1].group !== item.group;
             return (
               <div key={item.id}>
                 {head && <div className="palette-group">{GROUP[item.group]}</div>}
                 <button
-                  role="option" id={`${listId}-${i}`} tabIndex={-1} aria-selected={i === selected} className={`palette-row${i === selected ? ' on' : ''}`}
+                  role="option" id={`${listId}-${i}`} tabIndex={-1} aria-selected={i === selected} className={`palette-row${i === selected ? ' on' : ''}${item.off ? ' off' : ''}`}
                   onMouseMove={() => select(i)} onClick={() => go(item)}
                 >
                   {item.engine ? <EngineMark engine={engineOf(item.engine).cls} /> : <span className="pglyph"><Icon name={item.group === 'machine' ? 'machine' : 'forward'} size={15} /></span>}
@@ -198,6 +202,7 @@ const SHORTCUTS: [string, [string, string][]][] = [
     ['Ctrl/⌘ Shift E', 'Open a terminal in the chat folder, or go back'],
     ['Ctrl/⌘ Shift T', 'Pick a machine for a terminal'],
     ['Ctrl/⌘ Alt T', 'Open a terminal on the selected machine'],
+    ['Ctrl/⌘ Shift R', 'Pick a machine, then see and use its screen'],
     ['Ctrl/⌘ /', 'Show keyboard shortcuts'],
   ]],
   ['In a terminal (the Helm app window)', [
@@ -205,6 +210,9 @@ const SHORTCUTS: [string, [string, string][]][] = [
     ['Ctrl/⌘ W', 'Close this terminal'],
     ['Ctrl Tab', 'Next terminal'],
     ['Ctrl Shift Tab', 'Previous terminal'],
+  ]],
+  ['In a screen window', [
+    ['Super Ctrl Esc', 'Give the keys back to this computer (after full keyboard)'],
   ]],
   ['In the new-chat box', [
     ['Ctrl/⌘ Enter', 'Sketch, no folder'],

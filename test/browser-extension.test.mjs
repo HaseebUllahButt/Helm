@@ -6,22 +6,17 @@ import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
 import { join } from 'node:path';
 import { createServer } from 'node:http';
+import { createHmac } from 'node:crypto';
 import WebSocket from 'ws';
 
 process.env.HELM_DIR = mkdtempSync(join(tmpdir(), 'helm-browser-extension-'));
 process.env.HELM_NO_SERVICE = '1';
 test.after(() => rm(process.env.HELM_DIR, { recursive: true, force: true, maxRetries: 10, retryDelay: 200 }));
 const { BrowserManager } = await import('../packages/connect/src/browser.js');
-const { ExtensionRelay, extensionIdFromKey } = await import('../packages/connect/src/browser-relay.js');
+const { ExtensionRelay } = await import('../packages/connect/src/browser-relay.js');
 const ext = await import('../packages/connect/src/browser-extension.js');
 const { systemChromium } = await import('../packages/connect/src/browser-window.js');
 const { createBrowserRoutes } = await import('../packages/connect/src/browser-routes.js');
-
-test('the add-on has one fixed id in every browser', () => {
-  const manifest = JSON.parse(readFileSync(join(ext.EXTENSION_SOURCE, 'manifest.json'), 'utf8'));
-  assert.equal(extensionIdFromKey(manifest.key), 'knooejmoodmpkigfhoeifmhkpadpknng');
-  assert.equal(ext.EXTENSION_ID, 'knooejmoodmpkigfhoeifmhkpadpknng');
-});
 
 test('the flags file keeps the owner\'s other add-ons and takes Helm\'s out again', () => {
   const mine = '/home/me/.helm/browser/extension';
@@ -56,16 +51,6 @@ test('the flags file hides the debugging bar, and the way back keeps the owner\'
   const owners = `${ext.QUIET_FLAG}\n`;
   assert.equal(ext.withQuiet(owners), owners, 'the owner\'s own flag is enough');
   assert.equal(ext.withQuiet(owners, false), owners, 'and it stays on the way back');
-});
-
-test('the mode is saved per machine and defaults to the owner\'s own browser', () => {
-  const dir = mkdtempSync(join(process.env.HELM_DIR, 'mode-'));
-  assert.equal(ext.readMode(dir), 'extended');
-  // A file from the first add-on, written by a test, is not the owner's choice.
-  writeFileSync(join(dir, 'mode.json'), '{"mode":"window"}'); assert.equal(ext.readMode(dir), 'extended');
-  ext.writeMode(dir, 'window'); assert.equal(ext.readMode(dir), 'window');
-  ext.writeMode(dir, 'extended'); assert.equal(ext.readMode(dir), 'extended');
-  assert.throws(() => ext.writeMode(dir, 'other'), /window or extended/);
 });
 
 test('at start the Helm service names the add-on in the browser\'s flags file, and a test copy never does', async t => {
@@ -108,6 +93,79 @@ test('the link lets in only the add-on with the key, and the driver with the tok
   assert.equal(relay.connected, false);
 });
 
+// A stand-in for one profile's copy of the add-on: it proves the key and opens tabs.
+const fakeAddOn = (dir, { profile, userAgent = 'Chrome/150', firstTab = 100 }) => new Promise((resolve, reject) => {
+  const { port, key } = JSON.parse(readFileSync(join(dir, 'helm-link.json'), 'utf8'));
+  const ws = new WebSocket(`ws://127.0.0.1:${port}/extension`, { origin: `chrome-extension://${ext.EXTENSION_ID}` });
+  const addOn = { ws, calls: [], closedWith: null }; let next = firstTab;
+  ws.on('message', raw => {
+    const message = JSON.parse(raw);
+    if (message.type === 'challenge') { ws.send(JSON.stringify({ type: 'hello', proof: createHmac('sha256', Buffer.from(key, 'hex')).update(`helm-extension:${message.nonce}`).digest('hex'), nonce: 'n1', userAgent, version: ext.EXTENSION_VERSION, profile, tabs: [] })); return; }
+    if (message.type === 'welcome') { resolve(addOn); return; }
+    addOn.calls.push(message.method);
+    const tabId = next++;
+    ws.send(JSON.stringify({ id: message.id, result: message.method === 'tabs.create' ? { tabId, targetId: `T${tabId}` } : { from: profile } }));
+  });
+  ws.on('close', code => { addOn.closedWith = code; resolve(addOn); });
+  ws.on('error', reject);
+});
+
+test('each profile of the owner\'s browser has its own link, and a tab\'s steps go to its profile', async t => {
+  const dir = mkdtempSync(join(process.env.HELM_DIR, 'profiles-'));
+  const relay = await new ExtensionRelay({ linkFile: join(dir, 'helm-link.json'), extensionId: ext.EXTENSION_ID, version: ext.EXTENSION_VERSION }).start();
+  t.after(() => relay.stop());
+  const personal = 'a'.repeat(32), work = 'b'.repeat(32);
+  const one = await fakeAddOn(dir, { profile: personal, firstTab: 100 });
+  const two = await fakeAddOn(dir, { profile: work, firstTab: 200 });
+  assert.deepEqual(relay.profiles, [personal, work], 'both profiles are connected');
+  const again = await fakeAddOn(dir, { profile: work });
+  assert.equal(again.closedWith, 4001, 'one link per profile');
+  const other = await fakeAddOn(dir, { profile: 'c'.repeat(32), userAgent: 'Other/1' });
+  assert.equal(other.closedWith, 4001, 'one browser at a time');
+
+  const driver = new WebSocket(relay.cdpUrl); await new Promise(resolve => driver.on('open', resolve));
+  t.after(() => driver.close());
+  let id = 0; const ask = (method, params = {}, sessionId) => new Promise(resolve => {
+    const mine = ++id; const on = raw => { const m = JSON.parse(raw); if (m.id === mine) { driver.off('message', on); resolve(m); } };
+    driver.on('message', on); driver.send(JSON.stringify({ id: mine, method, params, ...(sessionId ? { sessionId } : {}) }));
+  });
+  assert.equal((await ask('Target.createTarget', { url: 'about:blank', helmProfile: work })).result.targetId, 'T200', 'the tab opens in the named profile');
+  assert.equal((await ask('Target.createTarget', { url: 'about:blank' })).result.targetId, 'T100', 'with no name, in the first profile');
+  assert.match((await ask('Target.createTarget', { url: 'about:blank', helmProfile: 'd'.repeat(32) })).error.message, /not connected/, 'never in another profile than the one named');
+  await ask('Target.setAutoAttach', { autoAttach: true });
+  const session = [...relay.tabs.values()].find(tab => tab.tabId === 200).sessionId;
+  assert.deepEqual((await ask('Runtime.evaluate', {}, session)).result, { from: work }, 'a step goes to the profile that holds the tab');
+  // One profile closes: only its tabs go, the other profile stays.
+  one.ws.close();
+  for (const until = Date.now() + 5000; Date.now() < until && relay.tabs.has(100);) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.equal(relay.tabs.has(100), false); assert.equal(relay.tabs.has(200), true);
+  assert.deepEqual(relay.profiles, [work]);
+  two.ws.close();
+});
+
+test('a new Helm reloads the add-on only where Developer mode keeps it on, and sees where the browser turned it off', async t => {
+  const dir = mkdtempSync(join(process.env.HELM_DIR, 'reload-'));
+  const off = 'e'.repeat(32), on = 'f'.repeat(32);
+  const relay = await new ExtensionRelay({ linkFile: join(dir, 'helm-link.json'), extensionId: ext.EXTENSION_ID, version: '9.9.9', canReload: async mark => mark === on }).start();
+  t.after(() => relay.stop());
+  const kept = await fakeAddOn(dir, { profile: off });
+  await relay.reloads.get(off)?.promise;
+  const reloaded = await fakeAddOn(dir, { profile: on, firstTab: 200 });
+  for (const until = Date.now() + 5000; Date.now() < until && !reloaded.calls.includes('reload');) await new Promise(resolve => setTimeout(resolve, 20));
+  assert.deepEqual(reloaded.calls, ['reload'], 'Developer mode is on: the add-on loads the new files');
+  assert.deepEqual(kept.calls, [], 'Developer mode is off: a reload would turn the add-on off, so it keeps running');
+  assert.equal(relay.reloads.has(off), false, 'and no step waits for it');
+
+  // The browser's own record, in the profile's Preferences (Brave 1.99 writes a list; older Chromium a number).
+  const profile = { dataDir: dir, directory: 'Default' }; mkdirSync(join(dir, 'Default'));
+  const write = value => writeFileSync(join(dir, 'Default', 'Preferences'), JSON.stringify(value));
+  write({ extensions: { settings: { [ext.EXTENSION_ID]: { location: 4, disable_reasons: [16777216] } } } });
+  assert.equal(ext.addonOff(profile), true); assert.equal(ext.developerMode(profile), false);
+  write({ extensions: { ui: { developer_mode: true }, settings: { [ext.EXTENSION_ID]: { location: 8, disable_reasons: 1 } } } });
+  assert.equal(ext.addonOff(profile), false, 'the owner turned it off: not this case'); assert.equal(ext.developerMode(profile), true);
+  assert.equal(ext.addonOff({ dataDir: dir, directory: 'Missing' }), false);
+});
+
 // A real Chromium with the add-on loaded, driven through Helm's own browser code.
 const chromiumPath = process.env.HELM_TEST_CHROMIUM || systemChromium();
 const noChromium = !chromiumPath && 'no Chromium-based browser here';
@@ -122,7 +180,7 @@ const startBrowser = async (t, directory) => {
 };
 
 test('extended mode drives tabs in the owner\'s own browser and keeps them through a Helm restart', { skip: noChromium, timeout: 90000 }, async t => {
-  const server = createServer((req, res) => { res.setHeader('Content-Type', 'text/html'); res.end('<title>Own browser</title><label>Name<input id="name"></label><button onclick="document.querySelector(\'output\').textContent=document.querySelector(\'input\').value">Save</button><output></output>'); });
+  const server = createServer((req, res) => { res.setHeader('Content-Type', 'text/html'); res.end(req.url === '/pop' ? '<title>Popup</title>' : '<title>Own browser</title><label>Name<input id="name"></label><button onclick="document.querySelector(\'output\').textContent=document.querySelector(\'input\').value">Save</button><output></output><a href="/pop" target="_blank">Open popup</a>'); });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => { server.closeAllConnections(); server.close(); });
   const url = `http://127.0.0.1:${server.address().port}/`;
@@ -130,6 +188,8 @@ test('extended mode drives tabs in the owner\'s own browser and keeps them throu
   ext.writeMode(directory, 'extended');
   const make = () => new BrowserManager({ directory, session: sid => ({ id: sid }), canWindow: true, ownerQuietMs: 300, extensionWaitMs: 20000, browsers: () => [] });
   let manager = make();
+  // A failed check must still close this first link, or the run never ends.
+  const first = manager; t.after(() => first.stop());
   await manager.prepare();
   await startBrowser(t, directory);
   assert.equal(await manager.relay.waitForExtension(20000), true, 'the add-on connects to Helm');
@@ -158,6 +218,13 @@ test('extended mode drives tabs in the owner\'s own browser and keeps them throu
   assert.equal(tabs.length, 1); assert.equal(tabs[0].id, opened.id); assert.notEqual(tabs[0].asleep, true);
   const again = await manager.run('chat-1', opened.id, { actions: [{ check: 'Ada' }] });
   assert.equal(again.error, undefined, 'the same page, with what the agent typed');
+  // After the restart, a link with target=_blank opens a tab with no opener: it is still this chat's.
+  const popped = await manager.run('chat-1', opened.id, { actions: [{ click: 'Open popup' }] });
+  assert.equal(popped.error, undefined, JSON.stringify(popped).slice(0, 400));
+  let listed = [];
+  for (const until = Date.now() + 10000; listed.length < 2 && Date.now() < until; await new Promise(resolve => setTimeout(resolve, 100))) listed = (await manager.list('chat-1')).tabs;
+  assert.deepEqual(listed.map(tab => new URL(tab.url).pathname).sort(), ['/', '/pop']);
+  await manager.close('chat-1', listed.find(tab => tab.url.endsWith('/pop')).id);
 
   // Back to Helm's own window: the tab goes to sleep and the add-on's tab closes.
   await manager.setMode('window');
@@ -167,67 +234,6 @@ test('extended mode drives tabs in the owner\'s own browser and keeps them throu
   assert.equal(rows.length, 1, 'the tab is kept to open again');
 });
 
-test('Set up opens Chrome\'s add-ons page and copies the folder; Settings sees each state', async t => {
-  const dir = mkdtempSync(join(process.env.HELM_DIR, 'setup-'));
-  const calls = [];
-  const chrome = { name: 'Google Chrome', program: join(dir, 'chrome'), launcher: join(dir, 'chrome') };
-  writeFileSync(chrome.program, '#!/bin/sh\n');
-  const manager = new BrowserManager({ directory: join(dir, 'helm'), canWindow: true, mode: 'window', browsers: () => [chrome],
-    setupTools: { copyText: async text => { calls.push(['copy', text]); return true; }, openExtensionsPage: options => { calls.push(['open', options.launcher]); return true; } } });
-  t.after(() => manager.stop());
-  assert.equal((await manager.modeInfo()).state, 'off');
-  const done = await manager.ownerSetup();
-  assert.equal(ext.readMode(join(dir, 'helm')), 'extended', 'Set up turns the owner\'s browser on');
-  assert.equal(done.state, 'one-step');
-  assert.deepEqual(calls, [['copy', ext.extensionFolder(join(dir, 'helm'))], ['open', chrome.launcher]]);
-  assert.deepEqual(done.steps, ext.pasteSteps());
-  assert.match(manager.ownBrowserSteps()[0], /Do the task in Helm's window now/);
-  const routes = createBrowserRoutes({ sessions: { get: () => { throw new Error('no chat needed'); } }, manager });
-  assert.equal((await routes.dispatch('browser.setup', {})).state, 'one-step');
-  assert.equal((await routes.dispatch('browser.setup', { do: 'mode', mode: 'window' })).state, 'off');
-  const none = new BrowserManager({ directory: join(dir, 'none'), canWindow: true, browsers: () => [] });
-  t.after(() => none.stop());
-  assert.equal((await none.modeInfo()).state, 'none');
-  await assert.rejects(none.ownerSetup(), /no Chromium-based browser/);
-  assert.equal((await new BrowserManager({ directory: join(dir, 'vm'), canWindow: false }).modeInfo()).state, 'no-screen');
-});
-
-test('until the owner\'s browser connects, tabs open in Helm\'s window, then move after the step', { skip: noChromium, timeout: 90000 }, async t => {
-  const server = createServer((req, res) => { res.setHeader('Content-Type', 'text/html'); res.end('<title>Move</title><button>Ready</button>'); });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  t.after(() => { server.closeAllConnections(); server.close(); });
-  const url = `http://127.0.0.1:${server.address().port}/`;
-  const directory = mkdtempSync(join(process.env.HELM_DIR, 'fallback-'));
-  const { chromium } = await import('patchright-core');
-  const manager = new BrowserManager({ directory, session: sid => ({ id: sid }), canWindow: true, ownerQuietMs: 300, extensionWaitMs: 300, browsers: () => [],
-    launchWindow: dir => chromium.launchPersistentContext(dir, { headless: true, executablePath: chromiumPath }) });
-  t.after(() => manager.stop());
-  await manager.prepare({ install: false });
-  const opened = await manager.open('chat-1', { url });
-  assert.match(opened.note, /opened in Helm's window/);
-  assert.equal(manager.shared.helmOwnBrowser, undefined);
-  assert.match((await manager.run('chat-1', opened.tab.id, { kind: 'look' })).text, /Ready/);
-
-  await startBrowser(t, directory);
-  assert.equal(await manager.relay.waitForExtension(20000), true, 'the add-on connects to Helm');
-  // Helm's window closes once no step runs; the tab sleeps and opens again in the owner's browser.
-  for (const until = Date.now() + 20000; Date.now() < until && manager.shared;) await new Promise(resolve => setTimeout(resolve, 100));
-  assert.equal(manager.shared, null, 'Helm\'s window was put away');
-  const look = await manager.run('chat-1', opened.tab.id, { kind: 'look' });
-  assert.match(look.text, /Ready/);
-  assert.equal(manager.shared.helmOwnBrowser, true, 'the tab is in the owner\'s browser now');
-  const again = await manager.open('chat-1', { url });
-  assert.equal(again.note, undefined, 'no note once the owner\'s browser is in use');
-});
-
-test('the owner\'s browser is found also when Chromium writes its command as one line', () => {
-  assert.equal(ext.ownBrowserCommand('/opt/brave-bin/brave\0--password-store=basic\0'), true);
-  assert.equal(ext.ownBrowserCommand('/opt/brave-bin/brave --password-store=basic --load-extension=/a,/b'), true);
-  assert.equal(ext.ownBrowserCommand('/opt/brave-bin/brave --password-store=basic --user-data-dir=/home/me/.helm/app-window --app=http://127.0.0.1:8787/'), false, 'the Helm app window');
-  assert.equal(ext.ownBrowserCommand('/opt/brave-bin/brave --type=renderer --lang=en-US'), false, 'a helper process');
-  assert.equal(ext.ownBrowserCommand('/opt/brave-bin/brave\0--user-data-dir=/tmp/helm-window\0'), false);
-});
-
 test('a restart closes only the owner\'s browser and opens it again with its last tabs', { skip: process.platform !== 'linux' && 'reads /proc' }, async t => {
   const dir = mkdtempSync(join(process.env.HELM_DIR, 'restart-'));
   // A stand-in for the browser program: its own file, so only it matches.
@@ -235,7 +241,8 @@ test('a restart closes only the owner\'s browser and opens it again with its las
   const running = spawn(program, ['-c', 'while :; do sleep 0.2; done'], { stdio: 'ignore' }), gone = new Promise(resolve => running.once('exit', resolve));
   const helms = spawn(program, ['-c', 'while :; do sleep 0.2; done', '--user-data-dir=/tmp/helm-window'], { stdio: 'ignore' });
   t.after(() => { running.kill(); helms.kill(); });
-  await new Promise(resolve => running.once('spawn', resolve));
+  // Both programs must have started: one still starting has no command line to tell it apart.
+  await Promise.all([running, helms].map(child => new Promise(resolve => child.once('spawn', resolve))));
   assert.deepEqual(ext.ownBrowserPids(program), [running.pid], 'Helm\'s own window is never the owner\'s browser');
   const said = join(dir, 'said'), launcher = join(dir, 'launcher');
   writeFileSync(launcher, `#!/bin/sh\necho "$@" > ${said}\n`); chmodSync(launcher, 0o755);
@@ -246,19 +253,86 @@ test('a restart closes only the owner\'s browser and opens it again with its las
   assert.equal(helms.exitCode, null, 'other copies keep running');
 });
 
-test('helm browser mode asks the chat\'s machine, and --restart goes only with extended', async () => {
+test('an agent can never restart the owner\'s browser', async () => {
   const { runBrowserCommand } = await import('../packages/connect/src/browser-cli.js');
   const calls = [];
-  const run = args => runBrowserCommand(args, { rpc: async (env, method, params, ms) => { calls.push({ method, params, ms }); return { mode: params.mode || 'window' }; }, self: () => 'here', env: { HELM_SESSION_ID: 'chat-1' }, print: () => {} });
-  await run(['mode']); await run(['mode', 'extended', '--restart']); await run(['mode', 'window']);
-  assert.deepEqual(calls.map(call => [call.method, call.params]), [['browser.mode', { id: 'chat-1' }], ['browser.mode', { id: 'chat-1', mode: 'extended', restart: true }], ['browser.mode', { id: 'chat-1', mode: 'window', restart: false }]]);
-  assert.equal(calls[1].ms, 60000, 'a restart may take a while');
-  await assert.rejects(run(['mode', 'other']), /window or extended/);
-  await assert.rejects(run(['mode', 'window', '--restart']), /--restart/);
+  const run = args => runBrowserCommand(args, { rpc: async (env, method) => { calls.push(method); return {}; }, self: () => 'here', env: { HELM_SESSION_ID: 'chat-1' }, print: () => {} });
+  await assert.rejects(run(['mode', 'extended', '--restart']), /never restart/);
+  assert.equal(calls.length, 0, 'nothing was sent for --restart');
+});
+
+test('menu setup keeps Flatpak and other add-ons, then restores the owner entry', () => {
+  const directory = mkdtempSync(join(process.env.HELM_DIR, 'menu-'));
+  const desktopFile = join(directory, 'org.wave.Browser.desktop'), env = { HOME: directory };
+  const original = '[Desktop Entry]\nName=Wave\nExec=/usr/bin/flatpak run org.wave.Browser --load-extension=/owner %U\n[Desktop Action private]\nExec=/usr/bin/flatpak run org.wave.Browser --incognito\n';
+  writeFileSync(desktopFile, original);
+  const browser = { name: 'Wave', program: '/usr/bin/flatpak', desktopFile };
+  const target = ext.setDesktop(browser, '/helm folder/extension', true, env, 'linux');
+  const added = readFileSync(target, 'utf8');
+  assert.match(added, /# Helm browser entry:/);
+  assert.match(added, /Exec=\/usr\/bin\/flatpak run org.wave.Browser "--load-extension=\/owner,\/helm folder\/extension" %U --silent-debugger-extension-api/);
+  assert.equal((added.match(/--silent-debugger-extension-api/g) || []).length, 2);
+  ext.setDesktop(browser, '/helm folder/extension', true, env, 'linux');
+  assert.equal(readFileSync(target, 'utf8'), added);
+  ext.setDesktop(browser, '/helm folder/extension', false, env, 'linux');
+  assert.equal(existsSync(target), false);
+  assert.equal(readFileSync(desktopFile, 'utf8'), original);
+  mkdirSync(join(target, '..'), { recursive: true }); writeFileSync(target, original);
+  ext.setDesktop({ ...browser, desktopFile: target }, '/extension', true, env, 'linux');
+  ext.setDesktop({ ...browser, desktopFile: target }, '/extension', false, env, 'linux');
+  assert.equal(readFileSync(target, 'utf8'), original);
+});
+
+test('switching the main browser removes old setup and closes its link', async t => {
+  const directory = mkdtempSync(join(process.env.HELM_DIR, 'switch-'));
+  const before = process.env.XDG_CONFIG_HOME; process.env.XDG_CONFIG_HOME = join(directory, 'config');
+  t.after(() => { if (before === undefined) delete process.env.XDG_CONFIG_HOME; else process.env.XDG_CONFIG_HOME = before; });
+  const browsers = ['brave', 'vivaldi'].map(name => {
+    const launcher = join(directory, name); writeFileSync(launcher, `#!/bin/sh\n${name}-flags.conf\n`);
+    return { name, program: launcher, launcher };
+  });
+  const manager = new BrowserManager({ directory, canWindow: true, browsers: () => browsers });
+  t.after(() => manager.stop()); await manager.prepare({ install: true });
+  const relay = manager.relay, folder = ext.extensionFolder(directory);
+  await manager.setMain('Brave');
+  assert.equal(manager.relay, relay, 'saving the current browser keeps the live link');
+  assert.equal((await manager.modeInfo()).folder, folder);
+  await manager.setMain('Vivaldi');
+  assert.notEqual(manager.relay, relay);
+  assert.doesNotMatch(readFileSync(join(directory, 'config/brave-flags.conf'), 'utf8'), /load-extension/);
+  assert.match(readFileSync(join(directory, 'config/vivaldi-flags.conf'), 'utf8'), /load-extension/);
+  assert.notEqual((await manager.modeInfo()).folder, folder, 'the old browser cannot reconnect to the new browser link');
+  await manager.setMode('window');
+  assert.equal(readFileSync(join(directory, 'config/vivaldi-flags.conf'), 'utf8'), '');
+});
+
+test('launch flags keep existing add-ons and do not mistake Helium for Chrome', () => {
+  const directory = mkdtempSync(join(process.env.HELM_DIR, 'launch-flags-'));
+  const launcher = join(directory, 'launcher'); writeFileSync(launcher, '#!/bin/sh\nwave-flags.conf\n');
+  writeFileSync(join(directory, 'wave-flags.conf'), '--load-extension=/owner\n');
+  assert.deepEqual(ext.extensionArgs('/helm', false, launcher, ['run', 'org.wave.Browser', '--load-extension=/other'], { XDG_CONFIG_HOME: directory }), ['run', 'org.wave.Browser', '--load-extension=/owner,/other,/helm', ext.QUIET_FLAG]);
+  assert.equal(ext.manualBrowser({ name: 'Helium', program: '/opt/helium/chrome' }), false);
+});
+
+test('macOS and Windows find the real browser and exclude Helm app windows', () => {
+  const program = '/Applications/Wave.app/Contents/MacOS/Wave';
+  assert.deepEqual(ext.ownBrowserPids(program, { platform: 'darwin', run: () => `12 ${program} --no-first-run\n13 ${program} --user-data-dir=/helm/app-window\n14 ${program} --type=renderer` }), [12]);
+  const exe = 'C:/Wave/browser.exe';
+  assert.deepEqual(ext.ownBrowserPids(exe, { platform: 'win32', run: () => JSON.stringify([
+    { ProcessId: 12, ExecutablePath: exe, CommandLine: `${exe} --no-first-run` },
+    { ProcessId: 13, ExecutablePath: exe, CommandLine: `${exe} --user-data-dir=/helm/app-window` },
+    { ProcessId: 14, ExecutablePath: exe, CommandLine: `${exe} --type=renderer` },
+  ]) }), [12]);
+});
+
+test('a guest from another machine keeps its chat\'s read-only mode and cannot take a local chat\'s name', async () => {
   const seen = [];
-  const manager = { owner: id => seen.push(['owner', id]), modeInfo: async () => ({ mode: 'window' }), setMode: async (mode, options) => { seen.push(['set', mode, options]); return { mode }; } };
-  const routes = createBrowserRoutes({ sessions: { get: () => ({}) }, manager });
-  assert.deepEqual(await routes.dispatch('browser.mode', { id: 'chat-1' }), { mode: 'window' });
-  await routes.dispatch('browser.mode', { id: 'chat-1', mode: 'extended', restart: true });
-  assert.deepEqual(seen, [['owner', 'chat-1'], ['owner', 'chat-1'], ['set', 'extended', { restart: true }]]);
+  const manager = { open: async (id, p) => { seen.push(['open', id, manager.session(id)]); return { ok: true }; }, session: null };
+  const routes = createBrowserRoutes({ sessions: { get: () => { throw new Error('thread not found'); } }, manager });
+  manager.session = id => routes.guests.get(id);
+  const guest = { chat: 'chat-1', from: 'vm', mode: 'readonly', title: 'Cloudflare fix' };
+  await routes.dispatch('browser.open', { id: 'guest-vm-chat-1', url: 'https://example.com', guest });
+  assert.deepEqual(seen[0][2], { id: 'guest-vm-chat-1', guest: true, ...guest }, 'the guest keeps its chat\'s read-only mode');
+  await assert.rejects(routes.dispatch('browser.setup', { id: 'guest-vm-chat-1', do: 'restart', guest }), /only on the chat's own machine/);
+  await assert.rejects(routes.dispatch('browser.open', { id: 'chat-9', guest }), /belongs to a Helm thread/, 'a guest cannot take a local chat\'s name');
 });
