@@ -2573,6 +2573,7 @@ export class CodexDriver extends Driver {
   #trackAgents(item) {
     const spawn = /spawn/i.test(item.tool ?? '');
     for (const [threadId, state] of Object.entries(item.agentsStates ?? {})) {
+      if (threadId === this.threadId) continue;
       const card = this.#subagentThreads.get(threadId) ?? (spawn ? item.id : this.#lastSpawn);
       if (!card) continue;
       this.#subagentThreads.set(threadId, card);
@@ -2590,7 +2591,7 @@ export class CodexDriver extends Driver {
   #agentActivity(item, turnId, parentId) {
     if (!parentId && turnId) this.#wake(turnId);
     const threadId = item.agentThreadId;
-    if (!threadId || !['started', 'interacted', 'interrupted', 'completed'].includes(item.kind)) return;
+    if (!threadId || threadId === this.threadId || !['started', 'interacted', 'interrupted', 'completed'].includes(item.kind)) return;
     const finished = ['completed', 'interrupted'].includes(item.kind);
     const status = item.kind === 'interrupted' ? 'shutdown' : finished ? 'completed' : 'running';
     let card = this.#subagentThreads.get(threadId);
@@ -2620,6 +2621,11 @@ export class CodexDriver extends Driver {
         else savedActive.delete(e.id);
       }
       if (e.type === 'item.update' && e.agent) {
+        if (e.agent.id === this.threadId) {
+          if (savedActive.has(e.id)) this.push('subagent.status', { id: e.id, status: 'idle' });
+          savedActive.delete(e.id);
+          continue;
+        }
         if (e.agent.id) {
           this.#subagentThreads.set(e.agent.id, e.id);
           this.#server?.alias(e.agent.id, this);
@@ -2631,6 +2637,7 @@ export class CodexDriver extends Driver {
     for (const turn of turns ?? []) for (const item of turn.items ?? []) {
       if (item.type === 'subAgentActivity' && item.agentThreadId) {
         const id = item.agentThreadId;
+        if (id === this.threadId) continue;
         this.#subagentThreads.set(id, this.#subagentThreads.get(id) ?? item.id);
         this.#server?.alias(id, this);
         active.set(id, ['started', 'interacted'].includes(item.kind));
@@ -2638,6 +2645,7 @@ export class CodexDriver extends Driver {
       }
       if (!['collabAgentToolCall', 'collabToolCall', 'subAgentActivity'].includes(item.type)) continue;
       for (const [id, state] of Object.entries(item.agentsStates ?? {})) {
+        if (id === this.threadId) continue;
         const card = this.#subagentThreads.get(id) ?? (/spawn/i.test(item.tool ?? '') ? item.id : null);
         if (!card) continue;
         this.#subagentThreads.set(id, card);
