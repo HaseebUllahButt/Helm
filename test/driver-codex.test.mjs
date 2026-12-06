@@ -100,6 +100,17 @@ test('Codex v2 interruption settles only its child and later activity keeps the 
   assert.equal(log.of('turn.done').length, 0, 'a child activity must not end the parent turn');
 });
 
+test('Codex ignores activity that names the parent as its own helper', () => {
+  const driver = new CodexDriver({ cmd: 'unused', env: {}, cwd: '/tmp' });
+  driver.threadId = 'parent';
+  const log = collect(driver);
+  driver.onNotification('item/completed', { threadId: 'parent', item: {
+    type: 'subAgentActivity', id: 'self-card', agentThreadId: 'parent', agentPath: '/root', kind: 'started',
+  } });
+  assert.equal(log.of('subagent.status').length, 0);
+  assert.equal(log.of('item.start').filter(e => e.kind === 'subagent').length, 0);
+});
+
 test('Codex rejects a failed process start and permits a later retry', { timeout: 5000 }, async () => {
   const { fake, driver, log } = make('plain');
   const script = readFileSync(fake.cmd, 'utf8');
@@ -333,6 +344,25 @@ test('reattaching Codex v2 restores a live child alias without reviving finished
   assert.equal(writes.some(r => r.params.threadId === 'old-child'), false);
   driver.onNotification('item/started', { threadId: 'live-child', turnId: 'child-turn', item: { type: 'agentMessage', id: 'reply' } });
   assert.equal(log.of('item.start').at(-1).parentId, 'live-card');
+});
+
+test('reattaching Codex clears a stale self-helper while retaining genuine helpers', async t => {
+  const { driver, log, writes } = adoptedCodex(t, { thread: { status: { type: 'idle' }, turns: [{
+    id: 'stale-log-turn', status: 'completed', items: [
+      { type: 'subAgentActivity', id: 'self-card', agentThreadId: 'recovered-thread', kind: 'started' },
+      { type: 'subAgentActivity', id: 'child-card', agentThreadId: 'child', kind: 'started' },
+    ],
+  }] } });
+  driver.resumeEvents = () => [
+    { type: 'subagent.status', id: 'self-card', status: 'working' },
+    { type: 'item.update', id: 'self-card', agent: { id: 'recovered-thread', status: 'running' } },
+  ];
+  await driver.start();
+  assert.deepEqual(log.of('subagent.status').map(e => [e.id, e.status]), [
+    ['self-card', 'idle'], ['child-card', 'working'], ['child-card', 'idle'],
+  ]);
+  assert.equal(writes.filter(r => r.method === 'thread/read' && r.params.threadId === 'recovered-thread').length, 1);
+  assert.ok(writes.some(r => r.method === 'thread/read' && r.params.threadId === 'child'));
 });
 
 test('older ephemeral Codex threads fall back to a live status read without replaying work', async (t) => {
