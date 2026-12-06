@@ -2513,6 +2513,8 @@ export class Daemon {
         // `helm thread <id>` and the like look for one chat on every machine.
         // The whole list with every helper was megabytes on a slow link.
         if (typeof p.find === 'string' && p.find) sessions = sessions.filter((s) => sessionMatches(s, p.find));
+        // A Codex chat's commands name only its thread (codex-caller.js).
+        if (typeof p.thread === 'string' && p.thread) sessions = sessions.filter((s) => s.engineSessionId === p.thread);
         if (p.projects !== true) return { ...this.#listReply(sessions, p.have),
           ...(p.find && this.inputDelivery?.enabled ? { numberedDelivery: true } : {}) };
         // `helm pickup` from another machine: which project each chat's

@@ -2037,6 +2037,10 @@ try {
     console.log(text);
     exit(0);
   }
+  if (!process.env.HELM_SESSION_ID && process.env.CODEX_THREAD_ID && loadNetwork()) {
+    const { CHAT_COMMANDS, findCodexCaller } = await import('../src/codex-caller.js');
+    if (CHAT_COMMANDS.has(cmd)) await findCodexCaller({ rpc: brainRpc, self: requireNetwork().self });
+  }
   switch (cmd) {
     case 'run':
       if (!rest.includes('--') && rest.some(arg => ['--help', '-h'].includes(arg))) {
