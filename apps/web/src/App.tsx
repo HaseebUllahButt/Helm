@@ -602,7 +602,7 @@ function Shell({ client, conn, onSignOut }: {
         });
         items.push({ id: `integrations:${e.id}`, group: 'action', title: `Connectors & skills on ${e.name}`, keywords: 'mcp servers plugins integrations', run: () => navigate([{ kind: 'env' }, { kind: 'integrations' }], e.id) });
         // A screen of the computer you sit at would only show itself.
-        if (e.id !== hereId) items.push({ id: `screen:${e.id}`, group: 'action', title: `Screen of ${e.name}`, keywords: 'remote desktop screen view control rdp vnc', run: () => { if (hereId) void openScreenOn(e.id); else askScreen.current(); } });
+        if (e.id !== hereId) items.push({ id: `screen:${e.id}`, group: 'action', title: `Screen of ${e.name}`, keywords: 'remote desktop screen view control rdp vnc', run: () => { if (hereId) void openScreenOn(e.id); else void askScreen.current(); } });
         items.push({
           id: `send:${e.id}`, group: 'action', title: `Send a project from ${e.name}`,
           keywords: 'transfer env copy move folder', run: () => navigate([{ kind: 'env' }, { kind: 'transfer-browse' }], e.id),
@@ -634,7 +634,7 @@ function Shell({ client, conn, onSignOut }: {
         run: () => saveAppearance({ ...loadAppearance(), theme: t }),
       });
     }
-    items.push({ id: 'a:screen', group: 'action', title: 'Open a screen', sub: 'See and use the desktop of a machine.', keywords: 'remote desktop screen view control rdp vnc', run: () => askScreen.current() });
+    items.push({ id: 'a:screen', group: 'action', title: 'Open a screen', sub: 'See and use the desktop of a machine.', keywords: 'remote desktop screen view control rdp vnc', run: () => void askScreen.current() });
     items.push({ id: 'a:keys', group: 'action', title: 'Keyboard shortcuts', keywords: 'keys help', run: () => setHelp(true) });
     // The open chat's browser tabs: show, hold or close them.
     if (env && viewSession && hasBrowserTabs(viewSession)) {
@@ -1118,14 +1118,33 @@ function Shell({ client, conn, onSignOut }: {
   }, [sessions, openSession]);
   // The machine this window runs on, when it is one of yours: the laptop's
   // own app window is served by the laptop at a loopback address.
+  // Helm restarts on every update, and the window can open from its cache
+  // while Helm is down, so a failed ask is tried again until Helm answers.
+  // The answer is the machine id, null from an older machine that does not
+  // say, or undefined when Helm did not answer.
   const [hereId, setHereId] = useState<string | null>(null);
-  useEffect(() => {
-    if (!LOOPBACK_HOST.test(location.hostname)) return;
-    fetch(`${location.origin}/api/health`, { signal: AbortSignal.timeout(5000) })
-      .then((r) => r.ok ? r.json() : null)
-      .then((health) => setHereId(typeof health?.machine === 'string' ? health.machine : null))
-      .catch(() => { /* an older machine does not say; the other choices still work */ });
+  const hereAsk = useRef<Promise<string | null | undefined> | null>(null);
+  const findHere = useCallback((): Promise<string | null | undefined> => {
+    if (!LOOPBACK_HOST.test(location.hostname)) return Promise.resolve(null);
+    hereAsk.current ??= fetch(`${location.origin}/api/health`, { cache: 'no-store', signal: AbortSignal.timeout(5000) })
+      .then((r) => r.ok ? r.json() : undefined)
+      .then((health) => {
+        if (!health) return undefined;
+        const id = typeof health.machine === 'string' ? health.machine : null;
+        if (id) setHereId(id);
+        return id;
+      })
+      .catch(() => undefined)
+      .finally(() => { hereAsk.current = null; });
+    return hereAsk.current;
   }, []);
+  useEffect(() => {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ask = () => void findHere().then((id) => { if (!stopped && id === undefined) timer = setTimeout(ask, 3000); });
+    ask();
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [findHere]);
   // Ctrl/Cmd+Alt+T: a new terminal right away, like a desktop's own key.
   // On the machine you are in; with none chosen, this computer when the app
   // runs on one of your machines, else where you last used a terminal, else
@@ -1185,14 +1204,15 @@ function Shell({ client, conn, onSignOut }: {
   // Each machine says first whether its screen can open, so the menu
   // lists those first and tells why for the rest.
   const [screenReadiness, setScreenReadiness] = useState<Record<string, ScreenReady>>({});
-  const askScreen = useRef<() => void>(() => {});
-  askScreen.current = () => {
+  const askScreen = useRef<() => Promise<void>>(async () => {});
+  askScreen.current = async () => {
     setPalette(false);
-    if (!hereId) {
+    const here = hereId ?? await findHere();
+    if (!here) {
       setScreenNote({ text: 'Screens open in the Helm app on a computer with Helm. This window does not run on one of your machines.' });
       return;
     }
-    const others = envs.filter((e) => e.id !== hereId);
+    const others = envs.filter((e) => e.id !== here);
     setScreenReadiness(Object.fromEntries(others.map((e) => [e.id, { state: 'checking' } as ScreenReady])));
     for (const e of others) {
       void screenReady(client, { machine: e.id, name: e.name, online: !!e.online })
@@ -1206,7 +1226,7 @@ function Shell({ client, conn, onSignOut }: {
           || document.querySelector('[aria-modal="true"]')) return;
       event.preventDefault();
       event.stopPropagation();
-      askScreen.current();
+      void askScreen.current();
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
@@ -1734,7 +1754,7 @@ function Shell({ client, conn, onSignOut }: {
             onUsage={() => push({ kind: 'usage', envId: env.id })}
             onOpen={(s) => push({ kind: 'session', session: s })}
             onNewTerminal={() => newTerminal.current(env.id, '~')}
-            onScreen={env.id === hereId ? undefined : () => { if (hereId) void openScreenOn(env.id); else askScreen.current(); }}
+            onScreen={env.id === hereId ? undefined : () => { if (hereId) void openScreenOn(env.id); else void askScreen.current(); }}
           />
         ) : view.kind === 'integrations' ? (
           <IntegrationsView key={env.id} client={client} env={env} onBack={back} onOpenSession={(s) => openSession(env.id, s)} />
