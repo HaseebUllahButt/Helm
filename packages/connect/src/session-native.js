@@ -202,15 +202,15 @@ export class NativeSessions {
    * own last status counts, so a fresh hook is never undone by an older file.
    * Questions stay with the hooks, which can answer them.
    */
-  syncNativeClaude() {
-    const homes = new Map();
+  syncNativeClaude(homes = new Map()) {
     for (const s of this.#core.index.values()) {
       if (!s.nativeChat || s.engine !== 'claude' || !s.engineSessionId || !s.nativeHome) continue;
       if (s.status !== 'working' && s.status !== 'idle') continue;
       if ([...this.hookAsks.values()].some((a) => a.id === s.id)) continue;
-      if (!homes.has(s.nativeHome)) homes.set(s.nativeHome, claudeLiveSessions(s.nativeHome));
+      const home = expand(s.nativeHome);
+      if (!homes.has(home)) homes.set(home, claudeLiveSessions(home));
       // Only this terminal's Claude: another may have resumed the same chat.
-      const owners = (homes.get(s.nativeHome).get(s.engineSessionId) ?? [])
+      const owners = (homes.get(home).get(s.engineSessionId) ?? [])
         .filter((o) => !!s.nativePid && descendsFrom(o.pid, s.nativePid));
       const live = claudeLiveStatus(owners);
       if ((live !== 'working' && live !== 'idle') || live === s.status) continue;

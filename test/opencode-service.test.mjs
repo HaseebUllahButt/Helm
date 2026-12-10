@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { createServer } from 'node:http';
 import { spawn } from 'node:child_process';
 import { once, EventEmitter } from 'node:events';
+import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
 
 const root = mkdtempSync(join(tmpdir(), 'helm-o2-service-'));
@@ -16,7 +17,6 @@ const { inventory, inventoryPage } = await import('../packages/connect/src/inven
 const { opencodeServiceSessions } = await import('../packages/connect/src/opencode-service.js');
 const { ExternalSessions } = await import('../packages/connect/src/session-external.js');
 const { Sessions } = await import('../packages/connect/src/sessions.js');
-const { loadPty } = await import('../packages/connect/src/pty.js');
 const profiles = [{ id: 'oc2', engine: 'opencode2', env: {} }];
 writeFileSync(join(root, 'helm', 'profiles.json'), JSON.stringify({ profiles }));
 const dbPath = join(root, 'data/opencode/opencode.db');
@@ -184,17 +184,29 @@ test('an idle O2 terminal exposes its exact tabs without reviving closed folders
     cwd: { [root]: { tabs: [{ sessionID: 'ses_60' }, { sessionID: 'ses_59' }, { sessionID: 'ses_58' }] }, '/closed-folder': { tabs: [{ sessionID: 'ses_61' }] } },
   }));
   const bin = join(root, 'opencode');
-  writeFileSync(bin, 'console.log("READY"); setInterval(() => {}, 1000)');
-  const pty = await loadPty();
-  const client = pty.spawn(process.execPath, [bin], { cwd: root, env: { ...process.env } });
-  await new Promise((resolve) => { const listener = client.onData((s) => { if (s.includes('READY')) { listener.dispose(); resolve(); } }); });
+  writeFileSync(bin, 'process.stdin.once("data", () => process.exit()); console.log("READY");');
+  // Use a real terminal even when this Node version has no compiled terminal add-on.
+  const args = process.platform === 'darwin'
+    ? ['-q', '/dev/null', process.execPath, bin]
+    : ['-qec', 'exec "$HELM_O2_TEST_NODE" "$HELM_O2_TEST_SCRIPT"', '/dev/null'];
+  const client = spawn('script', args, {
+    cwd: root, env: { ...process.env, HELM_O2_TEST_NODE: process.execPath, HELM_O2_TEST_SCRIPT: bin },
+    stdio: ['pipe', 'pipe', 'inherit'],
+  });
+  const lines = createInterface({ input: client.stdout });
+  const exited = once(client, 'close');
   try {
+    const [ready] = await Promise.race([
+      once(lines, 'line', { signal: AbortSignal.timeout(5000) }),
+      exited.then(([code]) => { throw new Error(`OpenCode test terminal exited before it was ready (${code})`); }),
+    ]);
+    assert.equal(ready, 'READY');
     const live = await opencodeServiceSessions({ fresh: true });
     assert.equal(live.get('ses_60'), 'idle');
     assert.equal(live.get('ses_62'), 'idle');
     assert.equal(live.has('ses_61'), false);
     active = { ses_60: { type: 'running' } };
-    assert.equal((await opencodeServiceSessions({ fresh: true })).get('ses_60'), 'working');
+    assert.equal((await opencodeServiceSessions({ fresh: true, statusOnly: true })).get('ses_60'), 'working');
     active = {};
     await opencodeServiceSessions({ fresh: true });
     writeFileSync(join(root, 'helm', 'profiles.json'), JSON.stringify({ profiles: [{ id: 'shell', engine: 'shell' }] }));
@@ -229,7 +241,9 @@ test('an idle O2 terminal exposes its exact tabs without reviving closed folders
       writeFileSync(join(root, 'helm', 'profiles.json'), JSON.stringify({ profiles }));
     }
   } finally {
-    await new Promise((resolve) => { client.onExit(resolve); client.kill(); });
+    lines.close();
+    if (client.exitCode === null) client.stdin.end('exit\n');
+    await exited;
   }
   assert.equal((await opencodeServiceSessions({ fresh: true })).has('ses_60'), false, 'saved tabs alone do not mean open');
 });

@@ -4,10 +4,10 @@ import { BASH_GUARD_MODES } from './pi-settings.js';
 import { nativeAccount } from './native-account.js';
 import { nativeCommands, nativeSettingCommand } from './native-controls.js';
 import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { basename, dirname, join, resolve } from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
-import { HELM_DIR, expand, quickDir, isQuickDir } from './paths.js';
+import { HELM_DIR, HOME, expand, quickDir, isQuickDir } from './paths.js';
 import { Checkpoints } from './checkpoints/store.js';
 import { getProfiles, loadProfiles, materialize } from './profiles.js';
 import { nativeActive } from './native-subagents.js';
@@ -21,8 +21,10 @@ import { EventLog } from './events.js';
 import { nativeCodexSocket } from './drivers/codex.js';
 import { defaultMode, modeFromAuto } from './modes.js';
 import { ModeFooter, MODE_FROM_LABEL } from './native-mode.js';
-import { TerminalHost, NativeHosts, PROC_SOCKET_PATH, watchTerminalMemory } from './terminals.js';
+import { TerminalHost, NativeHosts, PROC_SOCKET_PATH, NATIVE_SOCKET_PATH, watchTerminalMemory } from './terminals.js';
 import { inventory, scratchFolder } from './inventory.js';
+import { watchSessionChanges } from './session-changes.js';
+import { opencodeDbs } from './cli-subagents.js';
 import { opencodeServiceSessions } from './opencode-service.js';
 import { claudeLiveSessions, claudeLiveStatus, descendsFrom, dedupeNativeConversations } from './external-process.js';
 import { readProcess } from './takeover.js';
@@ -261,35 +263,142 @@ export class Sessions extends EventEmitter {
       this.emit('session', { ...wire(s), status: 'exited', alive: false });
     });
     for (const s of this.nativeTerminals.nativeSessions()) this.#natives.adoptNative(s);
-    this.nativePoll = setInterval(async () => {
-      // Chat viewers do not attach xterm. Keep a quiet long-running tool or
-      // pending question out of the terminal host's abandoned-CLI reaper.
-      for (const s of this.#index.values()) if (s.nativeChat && ['working', 'blocked'].includes(s.status)) {
-        this.nativeTerminals.renew(s.id).catch(() => {});
-      }
-      this.#natives.syncNativeClaude();
-      // A CLI's own subagents start while their parent works and can run
-      // on in the background after it settles; follow both, nothing idle.
-      for (const s of this.#index.values()) {
-        if (this.#subagents.hasNative(s) && (['working', 'starting', 'blocked'].includes(s.status) || nativeActive(s.nativeCards))) void this.#subagents.refreshNative(s);
-      }
-      // New outside O2 tabs have no Helm driver to publish their arrival.
-      // Reuse this poll to push a list refresh, including when a tab closes.
-      const openCode = JSON.stringify([...(await opencodeServiceSessions())].sort(([a], [b]) => a.localeCompare(b)));
-      if (openCode !== this.#openCodeState) {
-        this.#openCodeState = openCode;
-        this.emit('discovery');
-      }
-      if (!this.nativeDiscovery) return;
-      try {
-        await this.nativeTerminals.ensure({ spawn: false });
-        await this.#natives.discoverNativeCodex(await getProfiles());
-      } catch (err) { this.log(`native CLI discovery: ${err.message}`); }
-    }, 2500);
-    this.nativePoll.unref?.();
+    this.#stopNativeWatch = watchSessionChanges((changes) => this.#sweepNative(changes), {
+      roots: () => this.#nativeRoots(),
+      onError: (err) => this.log(`native CLI discovery: ${err.message}`),
+    });
+    this.#scheduleNativeCheck();
     this.hooks = startHookServer((native, event, reply) => this.#natives.onHook(native, event, reply))
       .then((h) => { h.server.unref(); return h; })
       .catch((err) => { this.log(`claude hooks: ${err.message}`); return null; });
+  }
+
+  #stopNativeWatch;
+  #nativeCheck;
+  #nativeViewers = () => true;
+
+  setNativeViewers(connected) { this.#nativeViewers = connected; }
+
+  #nativeClaudeHomes(saved) {
+    const homes = new Set([process.env.CLAUDE_CONFIG_DIR || ENGINES.claude.defaultHome,
+      ...saved.filter(p => p.engine === 'claude').map(p => p.env?.CLAUDE_CONFIG_DIR).filter(Boolean)]);
+    for (const s of this.#index.values()) if (s.nativeHome && s.engine === 'claude') homes.add(s.nativeHome);
+    return new Set([...homes].map(expand));
+  }
+
+  #nativeRoots() {
+    const roots = [];
+    const add = (path, group, { recursive = false, match } = {}) =>
+      roots.push({ path: resolve(expand(path)), group, recursive, match });
+    const saved = loadProfiles()?.profiles ?? [];
+    for (const home of this.#nativeClaudeHomes(saved)) {
+      add(join(home, 'sessions'), 'claude', { match: name => /^\d+\.json$/.test(name) });
+      add(join(home, 'projects'), 'claude-helpers', { recursive: true, match: name => /^agent-.*\.jsonl?$/.test(name) });
+    }
+    const codexHomes = new Set([process.env.CODEX_HOME || ENGINES.codex.defaultHome,
+      ...saved.filter(p => p.engine === 'codex').map(p => p.env?.CODEX_HOME || ENGINES.codex.defaultHome)]);
+    for (const home of codexHomes) {
+      add(home, 'codex', { match: name => /^state.*\.sqlite(?:-wal)?$/.test(name) });
+      add(join(home, 'sessions'), 'codex', { recursive: true, match: name => name.endsWith('.jsonl') });
+      add(join(home, 'app-server-control'), 'codex');
+      add(join(home, 'thread-writer-locks'), 'codex');
+    }
+    const state = process.env.XDG_STATE_HOME || join(HOME, '.local', 'state');
+    add(join(state, 'opencode'), 'opencode', { match: name => name === 'service.json' });
+    add(join(state, 'opencode', 'latest', 'tui'), 'opencode', { match: name => name === 'tabs.json' });
+    const data = new Set([process.env.XDG_DATA_HOME || join(HOME, '.local', 'share'),
+      ...saved.filter(p => p.engine === 'opencode' || p.engine === 'opencode2').map(p => p.env?.XDG_DATA_HOME).filter(Boolean)]);
+    for (const base of data) {
+      for (const dir of new Set([join(base, 'opencode'), ...opencodeDbs(base).map(dirname)])) {
+        add(dir, 'opencode-db', { match: name => /^opencode\.db(?:-wal)?$/.test(name) });
+        add(join(dir, 'storage', 'session'), 'opencode-db', { recursive: true });
+      }
+    }
+    add(dirname(NATIVE_SOCKET_PATH), 'terminal', { match: name => name === basename(NATIVE_SOCKET_PATH) ||
+      (name.startsWith('helm-native-') && name.endsWith('.sock')) });
+    add(HELM_DIR, 'all', { match: name => name === 'profiles.json' });
+    return roots;
+  }
+
+  async #sweepNative(changes) {
+    const changed = group => changes.has('all') || changes.has(group);
+    const refresh = [];
+    if (changed('claude')) {
+      const homes = new Map();
+      if (this.nativeDiscovery && this.#nativeViewers()) {
+        const seen = [];
+        for (const home of this.#nativeClaudeHomes(loadProfiles()?.profiles ?? [])) {
+          const live = claudeLiveSessions(home);
+          homes.set(home, live);
+          for (const [id, owners] of live) for (const owner of owners) seen.push(JSON.stringify([home, id, owner.pid, owner.status, owner.procStart]));
+        }
+        const state = JSON.stringify(seen.sort());
+        if (state !== this.#claudeState) {
+          this.#claudeState = state;
+          this.emit('discovery');
+        }
+      }
+      this.#natives.syncNativeClaude(homes);
+    }
+    for (const s of this.#index.values()) {
+      const group = s.engine === 'claude' ? 'claude-helpers' : ['opencode', 'opencode2'].includes(s.engine) ? 'opencode-db' : s.engine;
+      if (changed(group) && this.#subagents.hasNative(s) &&
+        (['working', 'starting', 'blocked'].includes(s.status) || nativeActive(s.nativeCards))) {
+        refresh.push(this.#subagents.refreshNative(s, { force: true }));
+      }
+    }
+    if (changed('opencode')) refresh.push(this.#checkOpenCode());
+    else if (changed('opencode-db')) refresh.push(this.#checkOpenCode(true));
+    if (this.nativeDiscovery && changed('terminal')) refresh.push(this.nativeTerminals.ensure({ spawn: false }));
+    if (this.nativeDiscovery && changed('codex')) refresh.push(this.#discoverChangedCodex());
+    const results = await Promise.allSettled(refresh);
+    for (const result of results) if (result.status === 'rejected') this.log(`native CLI discovery: ${result.reason?.message ?? result.reason}`);
+  }
+
+  async #discoverChangedCodex() {
+    const profiles = await getProfiles();
+    // A list may already be reading a snapshot taken before this file changed.
+    await this.#natives.nativeDiscovery?.catch(() => {});
+    if (!this.#stopped) await this.#natives.discoverNativeCodex(profiles);
+  }
+
+  async #checkOpenCode(statusOnly = false) {
+    const state = await opencodeServiceSessions({ fresh: !statusOnly, statusOnly });
+    if (this.#stopped) return;
+    this.#openCodeRunning = !!state.running;
+    const openCode = JSON.stringify([...state].sort(([a], [b]) => a.localeCompare(b)));
+    if (openCode === this.#openCodeState) return;
+    this.#openCodeState = openCode;
+    this.emit('discovery');
+  }
+
+  #claudeState = '[]';
+  #openCodeRunning = false;
+  #nativeRenewAt = 0;
+
+  #scheduleNativeCheck() {
+    const renewMs = Math.min(30_000, Math.max(1, Number(process.env.HELM_NATIVE_ABANDONED_MS) / 2 || 30_000));
+    this.#nativeCheck = setTimeout(async () => {
+      if (this.#stopped) return;
+      const now = Date.now();
+      const renew = now >= this.#nativeRenewAt;
+      const work = [];
+      if (renew) this.#nativeRenewAt = now + renewMs;
+      for (const s of this.#index.values()) {
+        if (renew && s.nativeChat && ['working', 'blocked'].includes(s.status)) work.push(this.nativeTerminals.renew(s.id));
+        // A quiet helper can settle as its last reply ages, without a write.
+        if (nativeActive(s.nativeCards) || (!['claude', 'codex', 'opencode', 'opencode2'].includes(s.engine) &&
+          this.#subagents.hasNative(s) && ['working', 'starting', 'blocked'].includes(s.status))) {
+          work.push(this.#subagents.refreshNative(s));
+        }
+      }
+      // OpenCode can change its in-memory status without writing a file.
+      // Only ask while a screen is open, and reuse the known terminal tabs.
+      if (this.#openCodeRunning && this.#nativeViewers()) work.push(this.#checkOpenCode(true));
+      await Promise.allSettled(work);
+      if (!this.#stopped) this.#scheduleNativeCheck();
+    }, Math.min(this.#nativeViewers() ? 2500 : 5000, renewMs));
+    this.#nativeCheck.unref?.();
   }
 
   /**
@@ -691,7 +800,7 @@ export class Sessions extends EventEmitter {
     const live = await this.runtime.listLive();
     const profiles = await getProfiles();
     // A hung Codex daemon must not stall every list: after the first, wait
-    // a second at most and let the 2.5s poll catch up behind it.
+    // a second at most and let discovery catch up behind it.
     const discovery = this.#natives.discoverNativeCodex(profiles).catch((err) => this.log(`native CLI discovery: ${err.message}`));
     if (!this.#natives.nativeDiscovered) await discovery;
     else await Promise.race([discovery, new Promise((r) => setTimeout(r, 1000).unref?.())]);
@@ -714,7 +823,7 @@ export class Sessions extends EventEmitter {
       const mark = this.#marks.get(`pane:${paneId}`);
       if (mark === 'removed') continue;
       this.#adopted.set(paneId, pane);
-      this.runtime.watch({ paneId });
+      this.runtime.watch({ paneId, workspaceId: pane.workspaceId });
       out.push({
         id: `pane:${paneId}`,
         paneId,
@@ -836,7 +945,7 @@ export class Sessions extends EventEmitter {
       }
     }
     // A session's own subagents are found once here, then followed by the
-    // poll; the first read lands as a session event, not a wait. One at a
+    // watcher; the first read lands as a session event, not a wait. One at a
     // time: just after a start that is every chat on the machine at once.
     for (const s of this.#index.values()) {
       if (this.#subagents.hasNative(s) && !s.archived && !this.#subagents.native.has(s.id)) this.#subagents.firstNativeRead(s);
@@ -2824,7 +2933,8 @@ export class Sessions extends EventEmitter {
     this.limitRecoveryTimer = null;
     for (const timer of this.#natives.modeReads) clearTimeout(timer);
     this.#natives.modeReads.clear();
-    clearInterval(this.nativePoll);
+    clearTimeout(this.#nativeCheck);
+    await this.#stopNativeWatch();
     this.#viewers.stop();
     this.#worktrees.stop();
     for (const timer of this.#reapers.values()) clearTimeout(timer);

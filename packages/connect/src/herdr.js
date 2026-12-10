@@ -15,7 +15,7 @@ export const SOCKET_PATH =
 
 /**
  * Events helm watches for every pane, without naming one. Per-pane
- * subscriptions (`pane.agent_status_changed`) are added as sessions appear;
+ * subscriptions are added to this stream as sessions appear;
  * `pane.updated` carries agent_status too and needs no pane_id, so it is the
  * safety net for panes we did not start ourselves.
  */
@@ -39,10 +39,11 @@ const GLOBAL_SUBSCRIPTIONS = [
  */
 export class Herdr extends EventEmitter {
   #seq = 0;
-  #subSock = null;
-  #subBuf = '';
+  #events = null;
+  #replacement = null;
+  #eventsTimer = null;
   #closed = false;
-  #paneSocks = new Map();
+  #panes = new Set();
 
   constructor({ socketPath = SOCKET_PATH, bin = process.env.HELM_HERDR_BIN || 'herdr' } = {}) {
     super();
@@ -157,115 +158,114 @@ export class Herdr extends EventEmitter {
 
   // ------------------------------------------------------------------ events
 
-  /**
-   * Watch one pane's agent status.
-   *
-   * These get their own connection rather than being folded into the global
-   * stream: re-subscribing means tearing the socket down and rebuilding it,
-   * and any event that lands in that window is simply lost.
-   */
   watchPane(paneId) {
-    if (this.#paneSocks.has(paneId)) return;
-    const open = () => {
-      if (this.#closed || !this.#paneSocks.has(paneId)) return;
-      const sock = connect(this.socketPath);
-      this.#paneSocks.set(paneId, sock);
-      let buf = '';
-      sock.setNoDelay(true);
-      sock.on('connect', () =>
-        sock.write(
-          JSON.stringify({
-            id: `helm_pane_${paneId}`,
-            method: 'events.subscribe',
-            params: {
-              subscriptions: [
-                { type: 'pane.agent_status_changed', pane_id: paneId },
-                { type: 'pane.scroll_changed', pane_id: paneId },
-              ],
-            },
-          }) + '\n'
-        )
-      );
-      sock.on('data', (chunk) => {
-        buf += chunk.toString('utf8');
-        let nl;
-        while ((nl = buf.indexOf('\n')) !== -1) {
-          const line = buf.slice(0, nl).trim();
-          buf = buf.slice(nl + 1);
-          if (!line) continue;
-          let msg;
-          try { msg = JSON.parse(line); } catch { continue; }
-          if (msg.error) { this.emit('events:error', msg.error); continue; }
-          const body = msg.result ?? msg;
-          if (!body?.event || body.type === 'subscription_started') continue;
-          this.emit('event', body);
-        }
-      });
-      const retry = () => {
-        if (this.#closed || this.#paneSocks.get(paneId) !== sock) return;
-        setTimeout(open, 1500);
-      };
-      sock.on('error', retry);
-      sock.on('close', retry);
-    };
-    this.#paneSocks.set(paneId, null);
-    open();
+    if (!paneId || this.#panes.has(paneId)) return;
+    this.#panes.add(paneId);
+    this.startEvents();
   }
 
   unwatchPane(paneId) {
-    this.#paneSocks.get(paneId)?.destroy();
-    this.#paneSocks.delete(paneId);
+    if (this.#panes.delete(paneId)) this.startEvents();
   }
 
-  startEvents() {
-    if (this.#closed) return;
-    this.#subSock?.destroy();
-    this.#subBuf = '';
+  startEvents() { this.#scheduleEvents(0); }
 
+  #scheduleEvents(delay) {
+    if (this.#closed || this.#eventsTimer || this.#replacement) return;
+    const current = this.#events?.panes;
+    if (current?.size === this.#panes.size && [...this.#panes].every(id => current.has(id))) return;
+    this.#eventsTimer = setTimeout(() => {
+      this.#eventsTimer = null;
+      this.#openEvents();
+    }, delay);
+    this.#eventsTimer.unref?.();
+  }
+
+  #openEvents() {
     const sock = connect(this.socketPath);
-    this.#subSock = sock;
+    const panes = new Set(this.#panes);
+    const next = { sock, panes, seen: new Map(), queued: [], timer: null, ready: false };
+    this.#replacement = next;
+    const subscriptions = [...GLOBAL_SUBSCRIPTIONS];
+    for (const pane_id of panes) {
+      subscriptions.push({ type: 'pane.agent_status_changed', pane_id }, { type: 'pane.scroll_changed', pane_id });
+    }
     sock.setNoDelay(true);
+    sock.setEncoding('utf8');
+    let buf = '';
+    const failed = () => {
+      clearTimeout(next.timer);
+      sock.destroy();
+      if (this.#replacement === next) this.#replacement = null;
+      else if (this.#events === next) this.#events = null;
+      else return;
+      this.#scheduleEvents(1500);
+    };
+    next.timer = setTimeout(failed, 5000);
+    next.timer.unref?.();
 
-    sock.on('connect', () => {
-      sock.write(
-        JSON.stringify({
-          id: 'helm_events',
-          method: 'events.subscribe',
-          params: { subscriptions: GLOBAL_SUBSCRIPTIONS },
-        }) + '\n'
-      );
-      this.emit('events:open');
-    });
+    const promote = () => {
+      if (this.#replacement !== next) return;
+      const old = this.#events;
+      this.#events = next;
+      this.#replacement = null;
+      old?.sock.destroy();
+      for (const body of next.queued) {
+        const key = JSON.stringify(body);
+        const count = next.seen.get(key) ?? 0;
+        if (count <= 1) next.seen.delete(key);
+        else next.seen.set(key, count - 1);
+        if (!count) this.emit('event', body);
+      }
+      next.queued = [];
+      next.seen.clear();
+      if (!old) this.emit('events:open');
+      this.startEvents();
+    };
 
+    sock.on('connect', () => sock.write(JSON.stringify({
+      id: `helm_events_${++this.#seq}`, method: 'events.subscribe', params: { subscriptions },
+    }) + '\n'));
     sock.on('data', (chunk) => {
-      this.#subBuf += chunk.toString('utf8');
+      buf += chunk;
       let nl;
-      while ((nl = this.#subBuf.indexOf('\n')) !== -1) {
-        const line = this.#subBuf.slice(0, nl).trim();
-        this.#subBuf = this.#subBuf.slice(nl + 1);
-        if (!line) continue;
+      while ((nl = buf.indexOf('\n')) !== -1) {
+        const line = buf.slice(0, nl);
+        buf = buf.slice(nl + 1);
         let msg;
         try { msg = JSON.parse(line); } catch { continue; }
-        if (msg.error) { this.emit('events:error', msg.error); continue; }
+        if (msg.error) { this.emit('events:error', msg.error); failed(); return; }
         const body = msg.result ?? msg;
-        if (!body?.event || body.type === 'subscription_started') continue;
-        this.emit('event', body);
+        if (body?.type === 'subscription_started' && this.#replacement === next && !next.ready) {
+          next.ready = true;
+          clearTimeout(next.timer);
+          // Let events already sent on the old socket drain before it closes.
+          // Match copies across sockets only, so repeated live events still pass.
+          if (this.#events) {
+            next.timer = setTimeout(promote, 100);
+            next.timer.unref?.();
+          } else promote();
+        } else if (body?.event && this.#events === next) {
+          if (this.#replacement) {
+            const seen = this.#replacement.seen;
+            const key = JSON.stringify(body);
+            seen.set(key, (seen.get(key) ?? 0) + 1);
+          }
+          this.emit('event', body);
+        } else if (body?.event && this.#replacement === next) next.queued.push(body);
       }
     });
-
-    const retry = () => {
-      if (this.#closed || this.#subSock !== sock) return;
-      this.#subSock = null;
-      setTimeout(() => this.startEvents(), 1500);
-    };
-    sock.on('error', retry);
-    sock.on('close', retry);
+    sock.on('error', failed);
+    sock.on('close', failed);
   }
 
   close() {
     this.#closed = true;
-    this.#subSock?.destroy();
-    for (const sock of this.#paneSocks.values()) sock?.destroy();
-    this.#paneSocks.clear();
+    clearTimeout(this.#eventsTimer);
+    clearTimeout(this.#replacement?.timer);
+    this.#events?.sock.destroy();
+    this.#replacement?.sock.destroy();
+    this.#events = this.#replacement = null;
+    this.#panes.clear();
   }
 }

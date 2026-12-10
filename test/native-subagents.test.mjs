@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, on } from 'node:events';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, utimesSync, statSync, readFileSync, openSync, writeSync, closeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -186,7 +186,10 @@ test('the team counts native subagents beside delegated children, once each', as
   const sessions = new Sessions(runtime, { makeDriver: (_engine, opts) => {
     const d = new FakeDriver(opts); drivers.set(opts.env.HELM_SESSION_ID, d); return d;
   } });
-  context.after(async () => { for (const id of drivers.keys()) await sessions.kill(id).catch(() => {}); });
+  context.after(async () => {
+    for (const id of drivers.keys()) await sessions.kill(id).catch(() => {});
+    await sessions.stop();
+  });
   const parent = await sessions.start({ cwd: workdir, profileId: 'claude-main' });
   const sid = sessions.get(parent.id).engineSessionId;
   const dir = join(claudeHome, 'projects', workdir.replace(/[^a-zA-Z0-9]/g, '-'), sid, 'subagents');
@@ -198,7 +201,14 @@ test('the team counts native subagents beside delegated children, once each', as
   assert.equal(parent.team.working, 1);
 
   const updates = [];
-  sessions.on('session', (s) => { if (s.id === parent.id) updates.push(s); });
+  let lastCards = JSON.stringify(parent.nativeCards);
+  sessions.on('session', (s) => {
+    if (s.id !== parent.id) return;
+    const cards = JSON.stringify(s.nativeCards);
+    if (cards === lastCards) return;
+    lastCards = cards;
+    updates.push(s);
+  });
   const { agent } = await sessions.nativeAgent(parent.id, 'over');
   assert.equal(agent.result, 'Done.');
   assert.deepEqual(parent.nativeCards.map((a) => [a.id, a.status]), [['live', 'working'], ['over', 'done']]);
@@ -225,9 +235,15 @@ test('the team counts native subagents beside delegated children, once each', as
   assert.deepEqual(listed.map((s) => s.id), [child.id]);
   assert.equal(listed[0].nativeCards, undefined);
 
-  // The live one finishes: one event, and the working count drops.
+  // A changed file publishes the final card without reading it from a view.
+  const controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort(), 2000);
+  context.after(() => clearTimeout(deadline));
+  const changes = on(sessions, 'session', { signal: controller.signal });
   writeAgent(dir, 'live', [user('Dig', t), reply('m1', [text('Found it.')], 'end_turn', t + 1)], { ageMs: 20_000 });
-  await sessions.nativeAgent(parent.id, 'live');
+  for await (const [chat] of changes) {
+    if (chat.id === parent.id && chat.nativeCards?.some(a => a.id === 'live' && a.status === 'done')) break;
+  }
   assert.equal(parent.nativeCards.find((a) => a.id === 'live').status, 'done');
   assert.equal(parent.team.working, 1);
   assert.equal(updates.length, 2);

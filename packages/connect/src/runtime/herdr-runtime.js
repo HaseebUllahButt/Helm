@@ -14,10 +14,23 @@ export const EXPECTED_PROTOCOL = 22;
 export class HerdrRuntime extends EventEmitter {
   capabilities = { agentState: true, rawStream: false, persistent: true };
 
+  #watched = new Map();
+
   constructor({ herdr } = {}) {
     super();
     this.herdr = herdr ?? new Herdr();
     this.herdr.on('event', (e) => this.#translate(e));
+    this.herdr.on('events:open', () => void this.#checkWatched());
+    this.herdr.on('events:error', (error) => {
+      // A restarted server can reject the full subscription before it opens.
+      if (error.code === 'pane_not_found') void this.#checkWatched();
+    });
+  }
+
+  async #checkWatched() {
+    if (!this.#watched.size) return;
+    await this.#liveCache.inflight;
+    await this.listLive({ fresh: true });
   }
 
   /**
@@ -48,11 +61,18 @@ export class HerdrRuntime extends EventEmitter {
       return;
     }
     if (event === 'pane_closed' || event === 'pane_exited') {
-      this.emit('closed', { paneId: data.pane?.pane_id ?? data.pane_id });
+      const paneId = data.pane?.pane_id ?? data.pane_id;
+      this.unwatch({ paneId });
+      this.#liveCache.at = 0;
+      this.emit('closed', { paneId });
       return;
     }
     // Closing a workspace does not deliver pane_closed for its panes.
     if (event === 'workspace_closed') {
+      for (const [paneId, handle] of this.#watched) {
+        if (handle.workspaceId === data.workspace_id) this.unwatch({ paneId });
+      }
+      this.#liveCache.at = 0;
       this.emit('closed', { workspaceId: data.workspace_id });
     }
   }
@@ -140,7 +160,10 @@ export class HerdrRuntime extends EventEmitter {
     try {
       await this.herdr.call('workspace.close', { workspace_id: handle.workspaceId });
     } catch { /* already gone is the outcome we wanted */ }
-    this.herdr.unwatchPane(handle.paneId);
+    for (const [paneId, watched] of this.#watched) {
+      if (handle.workspaceId && watched.workspaceId === handle.workspaceId) this.unwatch({ paneId });
+    }
+    this.unwatch(handle);
   }
 
   /** What the runtime believes is still alive, keyed by pane id. */
@@ -173,6 +196,7 @@ export class HerdrRuntime extends EventEmitter {
   }
 
   async #fetchLive() {
+    const watched = new Map(this.#watched);
     const live = new Map();
     try {
       const [res, agents] = await Promise.all([
@@ -197,6 +221,9 @@ export class HerdrRuntime extends EventEmitter {
           entry.status = a.status ?? entry.status;
         }
       }
+      for (const [paneId, handle] of watched) {
+        if (!live.has(paneId) && this.#watched.get(paneId) === handle) this.unwatch({ paneId });
+      }
       this.#liveCache = { at: Date.now(), value: live, inflight: this.#liveCache.inflight };
     } catch {
       /* runtime down: caller falls back to last known state */
@@ -204,9 +231,21 @@ export class HerdrRuntime extends EventEmitter {
     return live;
   }
 
-  watch(handle) { this.herdr.watchPane(handle.paneId); }
-  unwatch(handle) { this.herdr.unwatchPane(handle.paneId); }
-  stop() { this.herdr.close(); }
+  watch({ paneId, workspaceId = this.#liveCache.value?.get(paneId)?.workspaceId }) {
+    const watched = this.#watched.get(paneId);
+    if (!paneId || (watched && watched.workspaceId === workspaceId)) return;
+    this.#watched.set(paneId, { workspaceId });
+    this.herdr.watchPane(paneId);
+  }
+
+  unwatch({ paneId }) {
+    if (this.#watched.delete(paneId)) this.herdr.unwatchPane(paneId);
+  }
+
+  stop() {
+    this.#watched.clear();
+    this.herdr.close();
+  }
 
   /**
    * Agent kinds this runtime can recognise, with the version of the detection
