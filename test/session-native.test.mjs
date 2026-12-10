@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter, once } from 'node:events';
 import { spawn } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, renameSync, utimesSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -19,7 +19,7 @@ writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({ vers
   { id: 'claude', engine: 'claude', cmd: 'claude', args: [], env: { CLAUDE_CONFIG_DIR: home }, source: 'custom' },
 ] }));
 const { processStart } = await import('../packages/connect/src/procinfo.js');
-const { dedupeNativeConversations } = await import('../packages/connect/src/external-process.js');
+const { claudeLiveSessions, dedupeNativeConversations } = await import('../packages/connect/src/external-process.js');
 const { Sessions } = await import('../packages/connect/src/sessions.js');
 test.after(() => rmSync(root, { recursive: true, force: true }));
 
@@ -71,8 +71,17 @@ test('two native Claude terminals on one transcript use their own status and sho
     assert.equal(listed.filter(s => s.nativeCli).length, 2, 'different conversations with the same title and cwd stay separate');
     for (const child of children) assert.doesNotThrow(() => process.kill(child.pid, 0), 'dedupe preserves both terminal processes');
 
+    const registry = join(home, 'sessions', `${children[0].pid}.json`);
+    const sameTime = new Date(1_700_000_000_000);
+    // Claude can replace a record without changing its length or file time.
+    records[0].status = 'idle';
+    writeFileSync(registry, JSON.stringify(records[0]) + '   ');
+    utimesSync(registry, sameTime, sameTime);
+    assert.equal(claudeLiveSessions(home).get('shared').find(owner => owner.pid === children[0].pid).status, 'idle');
     records[0].status = 'waiting';
-    writeFileSync(join(home, 'sessions', `${children[0].pid}.json`), JSON.stringify(records[0]));
+    writeFileSync(`${registry}.next`, JSON.stringify(records[0]));
+    utimesSync(`${registry}.next`, sameTime, sameTime);
+    renameSync(`${registry}.next`, registry);
     const waiting = await sessions.list();
     assert.equal(waiting.find(s => s.engineSessionId === 'shared').id, 'native-0', 'permission terminal takes priority');
     assert.equal(waiting.find(s => s.id === 'native-0').status, 'blocked');
