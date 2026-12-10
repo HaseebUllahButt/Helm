@@ -134,8 +134,12 @@ export class SessionWorktrees {
   }
 
   async sweep() {
+    const visited = new Set();
     for (const s of [...this.#core.index.values()]) {
-      if (s.chatWorktree && s.chatWorktree.setup !== 'running') await this.tidy(s);
+      const worktree = s.chatWorktree;
+      if (!worktree || worktree.setup === 'running' || visited.has(worktree.path)) continue;
+      visited.add(worktree.path);
+      await this.tidy(s);
     }
   }
 

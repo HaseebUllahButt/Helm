@@ -21,7 +21,7 @@ function openTabs(root, active) {
   try {
     const saved = JSON.parse(readFileSync(join(root, 'opencode/latest/tui/tabs.json'), 'utf8'));
     const folders = new Set();
-    for (const { pid, argv } of processList()) {
+    for (const { pid, argv } of processList('/proc', { containing: 'opencode' })) {
       const normalized = argv.map((arg) => arg.replace(/\.exe$/, ''));
       if (!isInteractiveProc('opencode', normalized) && !isInteractiveProc('opencode2', normalized)) continue;
       if (processTty(pid)) folders.add(processCwd(pid));
