@@ -96,9 +96,11 @@ const parseLines = (text, { dropFirst = false, dropLast = false } = {}) => {
 };
 
 /** Head and tail records; a small file is read once, whole. */
-async function readEnds(path, size) {
+async function readEnds(path) {
   const fh = await open(path, 'r');
   try {
+    const info = await fh.stat();
+    const { size } = info;
     const read = async (start, length) => {
       const buf = Buffer.alloc(length);
       const { bytesRead } = await fh.read(buf, 0, length, start);
@@ -106,12 +108,11 @@ async function readEnds(path, size) {
     };
     if (size <= HEAD_BYTES + TAIL_BYTES) {
       const all = parseLines(await read(0, size));
-      return { head: all, tail: all };
+      return { head: all, tail: all, info, stable: identity(info) === identity(await fh.stat()) };
     }
-    return {
-      head: parseLines(await read(0, HEAD_BYTES), { dropLast: true }),
-      tail: parseLines(await read(size - TAIL_BYTES, TAIL_BYTES), { dropFirst: true }),
-    };
+    const head = parseLines(await read(0, HEAD_BYTES), { dropLast: true });
+    const tail = parseLines(await read(size - TAIL_BYTES, TAIL_BYTES), { dropFirst: true });
+    return { head, tail, info, stable: identity(info) === identity(await fh.stat()) };
   } finally {
     await fh.close();
   }
@@ -154,23 +155,31 @@ function summarise(head, tail) {
 
 // path -> { stamp, parsed, meta }; a file that has not moved is not re-read.
 const cache = new Map();
+const identity = (file) => file && `${file.dev}:${file.ino}:${file.size}:${file.mtimeMs}`;
 
 async function readAgent(dir, id, info) {
   const path = join(dir, `agent-${id}.jsonl`);
   info ??= await stat(path);
   const metaPath = join(dir, `agent-${id}.meta.json`);
   const metaInfo = await stat(metaPath).catch(() => null);
-  const identity = (file) => file && `${file.dev}:${file.ino}:${file.size}:${file.mtimeMs}`;
   const stamp = `${identity(info)}:${identity(metaInfo)}`;
   let hit = cache.get(path);
   if (hit?.stamp !== stamp) {
     const meta = await readFile(metaPath, 'utf8').then(JSON.parse).catch(() => null);
-    const { head, tail } = await readEnds(path, info.size);
-    hit = { stamp, meta: meta && typeof meta === 'object' ? meta : {}, parsed: summarise(head, tail), birth: info.birthtimeMs || info.mtimeMs };
-    cache.set(path, hit);
-    if (cache.size > 1024) cache.delete(cache.keys().next().value);
+    const file = await readEnds(path);
+    // A write may land between the directory scan and the open. Age the
+    // reply using the file that supplied it. Keep the last complete read
+    // when a writer changes that same file while we read it.
+    if (!file.stable && hit) return hit;
+    const { mtimeMs: mtime, birthtimeMs } = file.info;
+    hit = { stamp: `${identity(file.info)}:${identity(metaInfo)}`, meta: meta && typeof meta === 'object' ? meta : {},
+      parsed: summarise(file.head, file.tail), birth: birthtimeMs || mtime, mtime };
+    if (file.stable) {
+      cache.set(path, hit);
+      if (cache.size > 1024) cache.delete(cache.keys().next().value);
+    }
   }
-  return { ...hit, mtime: info.mtimeMs };
+  return hit;
 }
 
 /** The settled state, now: the file's last word, aged by its mtime. */
