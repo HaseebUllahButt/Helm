@@ -1,6 +1,6 @@
 import { errorMessage } from './errors';
 import type { Client, Session } from './client';
-import { newMessageId, retryableDelivery } from '@helm/protocol/reliable-input';
+import { newMessageId, numberedDeliveryEnabled, retryableDelivery } from '@helm/protocol/reliable-input';
 import { loadDraft, reportDraftFailure, saveDraft } from './draftStore';
 
 /**
@@ -32,6 +32,8 @@ export interface StartingChat extends StartInfo {
   owner?: string;
   state: 'starting' | 'failed' | 'started';
   error?: string;
+  errorCode?: string;
+  replacement?: { startId: string; envId: string };
   session?: Session;
   /** What was sent before the agent was ready; goes in once it is. */
   messageId?: string;
@@ -77,10 +79,15 @@ export function restoreStartingChats(client: Client, online: string[]) {
   for (const chat of chats.values()) {
     if (chat.owner !== identity || !chat.startParams || !online.includes(chat.envId) || active.has(chat.id)) continue;
     if (runs.has(chat.id)) continue;
-    runs.set(chat.id, () => client.rpc<{ session: Session }>(chat.envId, 'session.start',
-      { ...chat.startParams, startId: chat.id }, 120_000).then(r => r.session));
+    runs.set(chat.id, () => launchSaved(client, chat));
     restored.push(chat);
-    attempt(client, chat);
+    // Main retries a saved start on reload. Only the replaceable starts in
+    // numbered mode wait for the owner's choice.
+    if (!canReplaceStart(chat) && chat.errorCode !== 'start_in_use') attempt(client, chat);
+    else if (chat.errorCode !== 'start_in_use') {
+      void numberedDeliveryEnabled((method, params, wait) => client.rpc(chat.envId, method, params, wait))
+        .then(on => { if (!on && chats.get(chat.id) === chat && !active.has(chat.id)) attempt(client, chat); });
+    }
   }
   return restored;
 }
@@ -111,15 +118,46 @@ export function onStartingChat(listener: (chat: StartingChat) => void) {
 }
 
 /** Start a chat in the background and return its placeholder at once. */
-export function beginChat(client: Client, info: StartInfo, run: () => Promise<Session>, draft = ''): StartingChat {
+const canReplaceStart = (chat: StartingChat) => chat.state === 'failed' && !chat.session
+  && ['chat_folder_missing', 'account_sign_in', 'account_limit', 'account_check_pending'].includes(chat.errorCode ?? '');
+
+async function launchSaved(client: Client, chat: StartingChat) {
+  if (chat.replacement) {
+    const { startId, envId } = chat.replacement;
+    const key = storageKey + startId;
+    // The original machine decides whether Retry or this move owns the
+    // failed start. Leave the original draft in storage until it agrees.
+    await client.rpc(envId, 'session.start-replace', { startId, replacementId: chat.id });
+    const saved = JSON.parse(localStorage.getItem(key) ?? 'null') as StartingChat | null;
+    const stored = JSON.parse(localStorage.getItem(storageKey + chat.id) ?? 'null') as StartingChat | null;
+    const target = stored?.id === chat.id && stored.owner === chat.owner ? stored : null;
+    if (target && !target.replacement) {
+      Object.assign(chat, target);
+    } else {
+      if (!saved) throw new Error('Cannot find the message for this folder change. Open the chat in the other tab.');
+      const moved = saved.owner === chat.owner ? [saved.message, saved.draft] : [];
+      const next = { ...chat, ...target, draft: [...moved, target?.draft ?? chat.draft].filter(Boolean).join('\n\n'), replacement: undefined };
+      persist(next);
+      Object.assign(chat, next);
+    }
+    removeSaved(startId);
+    forgetChat(startId);
+    origins.delete(startId);
+    notify(chat);
+  }
+  return (await client.rpc<{ session: Session }>(chat.envId, 'session.start', { ...chat.startParams, startId: chat.id }, 120_000)).session;
+}
+
+export function beginChat(client: Client, info: StartInfo, run: () => Promise<Session>, draft = '', replaces?: string): StartingChat {
   const identity = owner(client);
   if (!identity) throw new Error('Cannot check this device. Sign in again.');
-  const chat: StartingChat = { ...info, owner: identity, id: newMessageId(), state: 'starting', message: '', draft, since: Date.now() };
+  const source = replaces ? chats.get(replaces) : undefined;
+  if (replaces && (!source || source.owner !== identity || !canReplaceStart(source))) throw new Error('This chat can no longer be replaced.');
+  const chat: StartingChat = { ...info, owner: identity, id: newMessageId(), state: 'starting', message: '', draft, since: Date.now(),
+    ...(source ? { replacement: { startId: source.id, envId: source.envId } } : {}) };
   persist(chat);
   chats.set(chat.id, chat);
-  runs.set(chat.id, info.startParams
-    ? () => client.rpc<{ session: Session }>(info.envId, 'session.start', { ...info.startParams, startId: chat.id }, 120_000).then(r => r.session)
-    : run);
+  runs.set(chat.id, info.startParams ? () => launchSaved(client, chat) : run);
   origins.set(chat.id, { info, run });
   attempt(client, chat);
   return chat;
@@ -195,14 +233,21 @@ function attempt(client: Client, chat: StartingChat) {
     },
   ).catch((e) => {
     active.delete(chat.id); chat.state = 'failed'; chat.error = errorMessage(e);
-    try { persist(chat); } catch { /* Keep the last saved copy. */ }
+    chat.errorCode = typeof e?.code === 'string' ? e.code : undefined;
+    try {
+      if (chat.errorCode === 'start_replaced') {
+        chat.message = chat.draft = ''; chat.messageId = undefined;
+        // The tab moving the message still needs the saved original until it
+        // has written the replacement draft. Do not delete or overwrite it.
+      } else persist(chat);
+    } catch { /* Keep the last saved copy. */ }
     notify(chat);
   });
 }
 
-export function retryChat(client: Client, id: string) {
+export function retryChat(client: Client, id: string, numbered = false) {
   const chat = chats.get(id);
-  if (chat?.state === 'failed') attempt(client, chat);
+  if (chat?.state === 'failed' && (!numbered || !canReplaceStart(chat) || localStorage.getItem(storageKey + id))) attempt(client, chat);
 }
 
 /** Queue a message for when the agent is ready. */

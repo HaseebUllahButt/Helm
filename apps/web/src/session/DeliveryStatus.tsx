@@ -17,14 +17,15 @@ const RESEND_EVERY_MS = 15_000;
  * messages to the laptop waited minutes behind a slow hub with nothing on
  * screen). A failed one keeps its words with Retry and Dismiss.
  */
-export function DeliveryStatus({ client, env, id, machine }: { client: Client; env: string; id: string; machine?: string }) {
+export function DeliveryStatus({ client, env, id, machine, numbered = false }: { client: Client; env: string; id: string; machine?: string; numbered?: boolean }) {
   const [pending, setPending] = useState<any[]>([]);
   const [failures, setFailures] = useState<any[]>([]);
   const [problem, setProblem] = useState('');
   const [now, setNow] = useState(() => Date.now());
   const [slow, setSlow] = useState(false);
-  const retry = useRef(() => {});
+  const retry = useRef((_check?: boolean) => {});
   const [retrying, setRetrying] = useState(false);
+  const [lastCheck, setLastCheck] = useState(0);
   const [resending, setResending] = useState<Set<string>>(() => new Set());
   useEffect(() => {
     let mounted = true;
@@ -40,14 +41,14 @@ export function DeliveryStatus({ client, env, id, machine }: { client: Client; e
         return false;
       }
     };
-    const resume = () => {
+    const resume = (check = false) => {
       if (running || !refresh()) return;
       running = true;
       setRetrying(true);
       // Keep the original action number. A lost reply must not send twice.
-      Promise.resolve().then(() => client.resumeActions(env, id)).catch(() => {}).finally(() => {
+      Promise.resolve().then(() => client.resumeActions(env, id, check)).catch(() => {}).finally(() => {
         running = false;
-        if (mounted) { setRetrying(false); refresh(); }
+        if (mounted) { setRetrying(false); setLastCheck(Date.now()); refresh(); }
       });
     };
     retry.current = resume;
@@ -60,14 +61,14 @@ export function DeliveryStatus({ client, env, id, machine }: { client: Client; e
     });
     const visible = () => { if (!document.hidden) resume(); };
     document.addEventListener('visibilitychange', visible);
-    window.addEventListener('online', resume);
+    window.addEventListener('online', visible);
     resume();
     return () => {
       mounted = false;
       retry.current = () => {};
       off();
       document.removeEventListener('visibilitychange', visible);
-      window.removeEventListener('online', resume);
+      window.removeEventListener('online', visible);
     };
   }, [client, env, id]);
 
@@ -89,11 +90,13 @@ export function DeliveryStatus({ client, env, id, machine }: { client: Client; e
   const messages = pending.filter(action => action.method === 'session.deliver' && typeof action.params.data === 'string');
   const others = pending.filter(action => !messages.includes(action));
   const note = slow ? `${machine ? `${machine}'s` : 'The'} link is slow. Your message waits to send.` : `Sending to ${name}…`;
+  const checked = (numbered || pending.some(action => action.delivery) || failures.some(action => action.delivery)) && lastCheck
+    ? `Last check ${new Date(lastCheck).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}` : '';
   const retryFailed = (action: any) => {
     setResending(current => new Set(current).add(action.actionId));
     // The failed words may also be back in the box. Clear them there, so one
     // tap does not become two sends.
-    window.dispatchEvent(new CustomEvent('helm:retried-send', { detail: { env, id, text: action.params.data } }));
+    window.dispatchEvent(new CustomEvent('helm:retried-send', { detail: { env, id, messageId: action.actionId } }));
     Promise.resolve().then(() => client.retryFailedAction(action.actionId))
       .catch((failure) => setProblem(errorMessage(failure, { machine })))
       .finally(() => setResending(current => { const next = new Set(current); next.delete(action.actionId); return next; }));
@@ -103,13 +106,17 @@ export function DeliveryStatus({ client, env, id, machine }: { client: Client; e
       <div>
         <p className="failed-send-text">{action.params.data}</p>
         {action.params.attachments?.length > 0 && <p>{action.params.attachments.length === 1 ? '1 attached file' : `${action.params.attachments.length} attached files`}</p>}
-        <p className="sending-note"><span className="sending-dot" aria-hidden="true" />{note}</p>
+        <p className="sending-note"><span className="sending-dot" aria-hidden="true" />{
+          action.delivery?.reason || (action.delivery?.state === 'sent' ? 'The agent has not confirmed this message.'
+            : action.delivery?.state === 'queued' ? 'Waiting for the agent.' : note)
+        }</p>
+        {checked && <p>{checked}</p>}
       </div>
-      <button disabled={retrying} onClick={() => retry.current()}>Check again</button>
+      <button disabled={retrying} onClick={() => retry.current(true)}>Check again</button>
     </div>)}
     {others.length > 0 && <div className="thread-recovery" role="status">
-      <span>{others.some(action => action.method === 'session.answer-deliver') ? `Sending your answer to ${name}…` : 'Checking delivery…'}</span>
-      <button disabled={retrying} onClick={() => retry.current()}>Check again</button>
+      <span>{others.some(action => action.method === 'session.answer-deliver') ? `Sending your answer to ${name}…` : 'Checking delivery…'}{checked && <small> · {checked}</small>}</span>
+      <button disabled={retrying} onClick={() => retry.current(true)}>Check again</button>
     </div>}
     {problem && <div className="thread-recovery" role="alert">{problem}</div>}
     {failures.map(action => <div key={action.actionId} className="thread-recovery failed-delivery" role="alert">
@@ -120,8 +127,8 @@ export function DeliveryStatus({ client, env, id, machine }: { client: Client; e
         <p>{errorMessage(action.failure, { machine })}</p>
       </div>
       <span className="failed-send-actions">
-        {action.method === 'session.deliver' && typeof action.params.data === 'string'
-          && <button disabled={resending.has(action.actionId)} onClick={() => retryFailed(action)}>{resending.has(action.actionId) ? 'Sending…' : 'Retry'}</button>}
+        {action.method === 'session.deliver' && typeof action.params.data === 'string' && action.failure.safeToRetry !== false
+          && <button disabled={resending.has(action.actionId)} onClick={() => retryFailed(action)}>{resending.has(action.actionId) ? 'Sending…' : action.failure.code === 'delivery_not_found' ? 'Send' : 'Retry'}</button>}
         <button disabled={resending.has(action.actionId)} onClick={() => {
           try { client.dismissFailedAction(action.actionId); }
           catch { setProblem('Cannot clear saved deliveries. Check this chat before sending again.'); }

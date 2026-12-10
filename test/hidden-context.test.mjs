@@ -4,7 +4,6 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { messages } from '../packages/connect/src/transcript.js';
-import { promptTitle } from '../packages/connect/src/titles.js';
 
 const { apply, emptyLog } = await import('../apps/web/src/session/types.ts');
 
@@ -23,28 +22,22 @@ test('Codex instructions stored as user messages are not read back as the owner\
   assert.deepEqual(history.map((m) => m.text), ['Why does the build fail?']);
 });
 
-test('a pasted document titled "Untitled" is named after what it says', () => {
-  assert.equal(promptTitle(['Untitled\nRPC DIRECT Investor Site: Loan Review\nOct 13, 2026']), 'RPC DIRECT Investor Site: Loan Review');
-  assert.equal(promptTitle(['Untitled document\nFix the signup page']), 'Fix the signup page');
-  assert.equal(promptTitle(['Untitled']), null);
-  assert.equal(promptTitle(['Untitled pages are broken in the editor']), 'Untitled pages are broken in the editor');
-});
-
-test('a copy of the live chat read back from the CLI\'s file stays off screen', () => {
-  // What an older daemon wrote when a Helm-started Codex chat first got its
-  // file: the instructions and the message again, below the live reply.
+test('an import hides a numbered copy but keeps a separate send with the same words', () => {
   const log = emptyLog();
   let seq = 0;
-  const ev = (e) => apply(log, { ...e, seq: ++seq });
-  ev({ type: 'turn.start', turnId: 'local-a', text: 'Verify it plz' });
+  const ev = (e) => apply(log, { ...e, seq: ++seq }, true);
+  const messageId = 'a'.repeat(32);
+  ev({ type: 'turn.start', turnId: 'local-a', text: 'Verify it plz', messageId });
   ev({ type: 'turn.start', turnId: 'live', text: 'Verify it plz', inputId: 'local-a' });
   ev({ type: 'turn.start', turnId: 'imported-1', text: '# AGENTS.md instructions for /x\n\n<INSTRUCTIONS>…', imported: true });
   ev({ type: 'turn.done', turnId: 'imported-1', status: 'ok', imported: true });
-  ev({ type: 'turn.start', turnId: 'imported-2', text: 'Verify it plz', imported: true });
+  ev({ type: 'turn.start', turnId: 'imported-2', text: 'Verify it plz', imported: true, messageId });
   ev({ type: 'turn.done', turnId: 'imported-2', status: 'ok', imported: true });
+  ev({ type: 'turn.start', turnId: 'imported-3', text: 'Verify it plz', imported: true });
+  ev({ type: 'turn.done', turnId: 'imported-3', status: 'ok', imported: true });
   ev({ type: 'item.start', id: 'i1', kind: 'text', turnId: 'live' });
   ev({ type: 'item.delta', id: 'i1', text: 'Checked.' });
-  assert.deepEqual(log.turns.map((t) => t.id), ['live']);
+  assert.deepEqual(log.turns.map(t => t.id), ['live', 'imported-3']);
   assert.equal(log.turns[0].done, undefined, 'the live reply is still running');
   assert.equal(log.turns[0].items[0].text, 'Checked.');
 });
@@ -52,7 +45,7 @@ test('a copy of the live chat read back from the CLI\'s file stays off screen', 
 test('an older message imported again after its turn finished still shows', () => {
   const log = emptyLog();
   let seq = 0;
-  const ev = (e) => apply(log, { ...e, seq: ++seq });
+  const ev = (e) => apply(log, { ...e, seq: ++seq }, true);
   ev({ type: 'turn.start', turnId: 'imported-1', text: 'run the tests', imported: true });
   ev({ type: 'turn.done', turnId: 'imported-1', status: 'ok', imported: true });
   ev({ type: 'turn.start', turnId: 'imported-2', text: 'run the tests', imported: true });

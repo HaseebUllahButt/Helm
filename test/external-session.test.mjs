@@ -10,6 +10,7 @@ import { join } from 'node:path';
 import { holdLock } from './helpers/hold-lock.mjs';
 
 const root = mkdtempSync(join(tmpdir(), 'helm-external-'));
+const projectDir = join(root, 'Maser');
 const codexHome = join(root, 'codex-home');
 const threadId = '01a0cafe-0000-7000-8000-000000000001';
 const sessionsDir = join(codexHome, 'sessions', '2026', '09', '20');
@@ -17,7 +18,7 @@ const locksDir = join(codexHome, 'thread-writer-locks');
 const transcript = join(sessionsDir, `rollout-test-${threadId}.jsonl`);
 const lock = join(locksDir, `${threadId}.lock`);
 const claudeHome = join(root, 'claude-home');
-const claudeProject = join(claudeHome, 'projects', '-tmp-Maser');
+const claudeProject = join(claudeHome, 'projects', projectDir.replaceAll('/', '-'));
 const claudeId = '11111111-2222-4333-8444-555555555555';
 const claudeTranscript = join(claudeProject, `${claudeId}.jsonl`);
 const devinData = join(root, 'data');
@@ -28,6 +29,7 @@ const devinId = 'lucky-jonquil';
 process.env.HELM_DIR = join(root, 'helm');
 process.env.HELM_NO_SERVICE = '1';
 mkdirSync(process.env.HELM_DIR, { recursive: true });
+mkdirSync(projectDir);
 mkdirSync(sessionsDir, { recursive: true });
 mkdirSync(locksDir, { recursive: true });
 mkdirSync(claudeProject, { recursive: true });
@@ -44,7 +46,7 @@ devinStore.exec(`
   );
 `);
 devinStore.prepare('INSERT INTO sessions VALUES (?, ?, ?, ?, ?, ?, ?)')
-  .run(devinId, 'Devin history', '/tmp/Maser', 'swe-test', 1, 2, 0);
+  .run(devinId, 'Devin history', projectDir, 'swe-test', 1, 2, 0);
 devinStore.prepare('INSERT INTO message_nodes VALUES (?, ?, ?, ?, ?, ?, ?)')
   .run(1, devinId, 1, null, JSON.stringify({ message_id: 'du1', role: 'user', content: 'old prompt' }), 1, null);
 devinStore.prepare('INSERT INTO message_nodes VALUES (?, ?, ?, ?, ?, ?, ?)')
@@ -52,9 +54,9 @@ devinStore.prepare('INSERT INTO message_nodes VALUES (?, ?, ?, ?, ?, ?, ?)')
 devinStore.close();
 process.env.XDG_DATA_HOME = devinData;
 writeFileSync(transcript, [
-  JSON.stringify({ type: 'session_meta', payload: { id: threadId, cwd: '/tmp/Maser', cli_version: '0.154.0' } }),
+  JSON.stringify({ type: 'session_meta', payload: { id: threadId, cwd: projectDir, cli_version: '0.154.0' } }),
   JSON.stringify({ type: 'turn_context', payload: {
-    cwd: '/tmp/Maser', model: 'gpt-5.6-sol', effort: 'high', approval_policy: 'never',
+    cwd: projectDir, model: 'gpt-5.6-sol', effort: 'high', approval_policy: 'never',
     sandbox_policy: { type: 'dangerFullAccess' },
   } }),
   JSON.stringify({ type: 'response_item', timestamp: new Date().toISOString(), payload: {
@@ -71,7 +73,7 @@ writeFileSync(transcript, [
 ].join('\n') + '\n');
 writeFileSync(lock, '');
 writeFileSync(claudeTranscript, [
-  JSON.stringify({ type: 'user', uuid: 'cu1', cwd: '/tmp/Maser', timestamp: new Date().toISOString(), message: { role: 'user', content: 'hello claude' } }),
+  JSON.stringify({ type: 'user', uuid: 'cu1', cwd: projectDir, timestamp: new Date().toISOString(), message: { role: 'user', content: 'hello claude' } }),
   JSON.stringify({ type: 'assistant', uuid: 'ca1', timestamp: new Date().toISOString(), message: { id: 'ca1', role: 'assistant', model: 'claude-test', content: [{ type: 'text', text: 'working externally' }], usage: { input_tokens: 10, output_tokens: 4, cache_read_input_tokens: 20 } } }),
 ].join('\n') + '\n');
 writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({
@@ -118,7 +120,7 @@ test('already imported completed Codex images recover once, survive reopening, a
   const data = 'aGVsbG8=';
   const text = '<image name=[Image #1] path="/tmp/old-image.png">\n\n</image>\n[Image #1] Fix this';
   const source = [
-    { type: 'session_meta', payload: { id, cwd: '/tmp/Maser' } },
+    { type: 'session_meta', payload: { id, cwd: projectDir } },
     { type: 'response_item', payload: { type: 'message', role: 'user', content: [
       { type: 'input_text', text }, { type: 'input_image', image_url: `data:image/png;base64,${data}` },
     ] } },
@@ -186,7 +188,7 @@ test('an active external Codex thread is monitored, then managed after its owner
   const profiles = [{ id: 'codex', engine: 'codex', env: { CODEX_HOME: codexHome } }];
   const found = (await inventory(profiles)).find((x) => x.id === threadId);
   assert.equal(found.active, true);
-  assert.equal(found.cwd, '/tmp/Maser');
+  assert.equal(found.cwd, projectDir);
   assert.equal(found.transcript, transcript);
 
   let driver;
@@ -195,7 +197,7 @@ test('an active external Codex thread is monitored, then managed after its owner
     makeDriver: (_engine, opts) => (driver = new FakeDriver(opts)),
   });
   const monitored = await sessions.resumeExternal({
-    engine: 'codex', account: 'codex', id: threadId, cwd: '/tmp/Maser', title: 'Maser work',
+    engine: 'codex', account: 'codex', id: threadId, cwd: projectDir, title: 'Maser work',
   });
   assert.equal(monitored.external, true);
   assert.equal(monitored.driver, 'codex');
@@ -326,7 +328,7 @@ test('an active external Claude thread is monitored and status does not take own
       makeDriver: (_engine, opts) => (driver = new FakeDriver(opts)),
     });
     const monitored = await sessions.resumeExternal({
-      engine: 'claude', account: 'claude', id: claudeId, cwd: '/tmp/Maser', title: 'Claude work',
+      engine: 'claude', account: 'claude', id: claudeId, cwd: projectDir, title: 'Claude work',
     });
     assert.equal(monitored.external, true);
     await sessions.input(monitored.id, '/status');
@@ -365,7 +367,7 @@ test('an inactive Devin history opens without starting a provider process', asyn
     },
   });
   const opened = await sessions.resumeExternal({
-    engine: 'devin', account: found.account, id: devinId, cwd: '/tmp/Maser', title: found.title,
+    engine: 'devin', account: found.account, id: devinId, cwd: projectDir, title: found.title,
   });
   assert.equal(opened.external, true);
   assert.equal(opened.driver, 'devin');

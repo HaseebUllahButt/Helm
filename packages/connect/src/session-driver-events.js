@@ -1,6 +1,6 @@
-import { usageResetAt, isUsageLimit } from './usage-recovery.js';
+import { usageResetAt, isUsageLimit, isAccountAuthError } from './usage-recovery.js';
 import { nonAgentClaudeTask } from './claude-tasks.js';
-import { isWakeTurn, trackDelegationReply } from './delegation.js';
+import { isWakeTurn, trackDelegationReply, unreadHelperTask } from './delegation.js';
 import { priceBucket } from '@helm/usage/pricing';
 import { promptTitle } from './titles.js';
 import { missingClaudeConversation } from './session-text.js';
@@ -72,7 +72,13 @@ export class DriverEvents {
     // of a message the CLI refused before it echoed it.)
     if (e.type === 'turn.done' && !e.turnId && e.status === 'ok' && !card && !this.#sessions.events.activeTurn(s.id)) return;
     if (!card) trackDelegationReply(s, e);
-    let forwarded = e, confirmedAfterAppend = null;
+    let forwarded = e;
+    const ledger = this.#sessions.inputDelivery;
+    const legacy = this.#sessions.machineInputDelivery?.enabled !== true;
+    const numbered = !legacy || ledger?.hasPending(s.id);
+    const numberedTicket = id => !!ledger?.state(s.id, id);
+    let recoveredAfterAppend;
+    if (numbered && (e.type.startsWith('item.') || e.type === 'permission.request' || e.type === 'turn.start' && !e.tentative)) ledger?.activity?.(s.id);
     // A helper started: from now on this chat's log is one place its
     // subagents are found, whatever CLI it is.
     if (e.type === 'item.start' && e.kind === 'subagent' && !s.spawned) { s.spawned = true; this.#core.save(); }
@@ -125,7 +131,8 @@ export class DriverEvents {
       // composer offers the original text for resend.
       const open = this.#sessions.events.openTurn(s.id);
       if (!e.turnId && open) forwarded = { ...e, turnId: open.turnId };
-      s.engineSessionId = null;
+      if (numbered) this.#sessions.restartSavedChat(s);
+      else s.engineSessionId = null;
       d.engineSessionId = null;
       d.resume = false;
       this.#core.save();
@@ -159,7 +166,11 @@ export class DriverEvents {
       if (helmCard) forwarded = { ...forwarded, status };
       if (s.delegation && !s.stoppedAt && ['working', 'blocked'].includes(status)) s.delegation.status = status;
       if (s.delegation) this.#core.delegation.updateTeam(s);
-      if (e.status === 'exited' && this.#core.drivers.get(s.id) === d) { this.#core.drivers.delete(s.id); this.#core.deliveryState.clearAwaitingEcho(s.id); }
+      if (e.status === 'exited' && this.#core.drivers.get(s.id) === d) {
+        this.#core.drivers.delete(s.id);
+        this.#core.deliveryState.clearAwaitingEcho(s.id);
+        if (numbered) this.#core.delivery.processExited(s, 'The agent stopped before finishing.');
+      }
       // An idle ACP connection does not own a chat resumed in O2's service.
       if (s.external && s.engine === 'opencode2') return;
       if (e.status === 'exited' && s.shared) this.#sessions.emit('session', { ...s, alive: false });
@@ -186,15 +197,31 @@ export class DriverEvents {
     }
     // The CLI used a message handed to it mid-turn: from here it is part of
     // the conversation, at this point in it.
-    if (e.type === 'input.consumed') return this.#core.delivery.consumed(s, e.text, e.inputId);
+    if (e.type === 'input.consumed') return legacy && !numberedTicket(e.inputId)
+      ? this.#core.delivery.legacyConsumed(s, e.text, e.inputId) : this.#core.delivery.consumed(s, e.inputId);
+    if (e.type === 'input.unconfirmed') return numberedTicket(e.inputId) && this.#core.delivery.finishUnconfirmed(s, e.inputId);
+    if (e.type === 'input.receipt') return this.#core.delivery.providerReceipt(s, e.turnId, e.inputId, { complete: e.complete });
+    if (e.type === 'input.local-result') return numbered && ledger?.completeLocal(s.id, e.inputId);
+    if (e.type === 'input.finished') return numbered && ledger?.finish(s.id, e.turnId, e.error, { uncertain: e.deliveryUncertain });
     if (e.type === 'input.observed') {
-      const recovered = this.#core.delivery.matchUnconfirmed(s, null, e.clientId);
-      if (recovered) this.#core.delivery.confirmUnconfirmed(s, recovered);
+      const ticket = ledger?.observed(s.id, e.clientId);
+      if (ticket) this.#core.delivery.consumed(s, ticket);
+      else {
+        const recovered = this.#core.delivery.matchUnconfirmed(s, undefined, e.clientId);
+        if (recovered) this.#core.delivery.confirmUnconfirmed(s, recovered);
+      }
       return;
     }
-    // The CLI refused or lost a message handed to it mid-turn. It fails as
-    // its own bubble rather than leaving it "sent" with nothing behind it.
-    if (e.type === 'input.failed') return this.#core.delivery.consumed(s, e.text, e.inputId, e.error || 'The CLI did not take this message.');
+    if (e.type === 'input.discarded') {
+      const ticket = e.inputId ?? ledger?.observed(s.id, e.clientId);
+      const error = Object.assign(new Error(e.error), { deliveryDiscarded: true });
+      return this.#core.delivery.consumed(s, ticket, error);
+    }
+    if (e.type === 'input.failed') {
+      const ticket = e.inputId ?? ledger?.ticket(s.id, e.turnId);
+      if (legacy && !numberedTicket(ticket)) return this.#core.delivery.legacyConsumed(s, e.text, ticket, e.error || 'The CLI did not take this message.');
+      return this.#core.delivery.consumed(s, ticket, e.error || 'The agent did not take this message.', e.deliveryUncertain);
+    }
     // Compacting is part of where the thread stands - its row, its chip and
     // the bar over the composer say so, for every CLI - from the compaction
     // item's start until it ends, the agent takes its next step, or the CLI
@@ -215,36 +242,37 @@ export class DriverEvents {
     }
     if (e.type === 'item.done') this.#core.deliveryState.removeStep(s.id, e.id);
     if (e.type === 'turn.done') this.#core.deliveryState.clearSteps(s.id);
-    // A wordless command card is an answer, not the echo of anything sent.
-    if (e.type === 'turn.start' && !e.wake && !(e.local && !e.text)) {
-      // The echo of a message sent as a new turn carries its ticket's id.
-      // A driver that knows it says so; otherwise the oldest matching text
-      // sent through this driver claims it.
-      const awaiting = this.#core.deliveryState.awaitingEcho(s.id);
-      const echo = (e.text ?? '').trim();
-      const index = awaiting?.findIndex((entry) => entry.driver === d && (e.inputId != null
-        ? entry.turnId === e.inputId
-        : entry.text === echo || (entry.text && echo.startsWith(`${entry.text}\n`)))) ?? -1;
-      if (index >= 0) {
-        const entry = awaiting[index];
-        this.#core.deliveryState.removeAwaitingEcho(s.id, entry.turnId, d);
-        this.#core.delivery.confirmed(s, entry.turnId);
-        forwarded = { ...forwarded, inputId: entry.turnId, ...(entry.source === 'agent' ? { source: 'agent' } : {}), ...(entry.checkpoint ? { checkpoint: entry.checkpoint } : {}) };
-      }
-      // Handed over too late for the turn it was typed into, the CLI runs
-      // it as the next one instead; the echo is the client's cue.
-      const steered = this.#core.deliveryState.steered(s.id);
-      const i = steered?.findIndex((x) => forwarded.inputId != null ? x.turnId === forwarded.inputId : x.text.trim() === echo) ?? -1;
-      if (i >= 0) {
-        this.#core.deliveryState.removeSteered(s.id, steered[i].turnId);
-        this.#core.delivery.confirmed(s, steered[i].turnId);
-      }
-      if (index < 0 && i < 0) {
-        const recovered = this.#core.delivery.matchUnconfirmed(s, forwarded.inputId, forwarded.turnId);
-        if (recovered) {
-          forwarded = { ...forwarded, inputId: recovered };
-          confirmedAfterAppend = recovered;
+    if (e.type === 'turn.start' && !e.wake) {
+      const marked = e.inputId ?? ledger?.observed(s.id, e.clientId);
+      if (legacy && !numberedTicket(marked)) {
+        ({ forwarded, recovered: recoveredAfterAppend } = this.#legacyStart(s, d, e, numberedTicket));
+      } else {
+        const ticket = marked ?? this.#core.delivery.matchUnconfirmed(s, undefined, e.clientId ?? e.turnId);
+        if (ticket) {
+          const entry = this.#core.deliveryState.removeAwaitingEcho(s.id, ticket, d);
+          this.#core.deliveryState.removeSteered(s.id, ticket);
+          ledger?.bind(s.id, ticket, e.turnId);
+          if (!e.tentative) {
+            entry?.accept();
+            this.#core.delivery.recordReceipt(s, ticket, e.turnId);
+            this.#core.delivery.confirmUnconfirmed(s, ticket, true);
+          }
+          forwarded = { ...e, inputId: ticket, ...(entry?.source === 'agent' ? { source: 'agent' } : {}),
+            ...(entry?.ownerText !== undefined ? { ownerText: entry.ownerText } : {}),
+            ...(entry?.checkpoint ? { checkpoint: entry.checkpoint } : {}) };
         }
+      }
+    }
+    if (numbered && e.type === 'turn.done' && e.turnId && !e.receiptUnknown) {
+      let error = e.status === 'ok' ? undefined : e.error || 'The agent stopped before finishing.';
+      const ticket = e.deliveryNotSent && ledger?.ticket(s.id, e.turnId);
+      if (ticket && error) error = Object.assign(new Error(error), { deliveryNotSent: true });
+      ledger?.finish(s.id, e.turnId, error, {
+        uncertain: e.deliveryUncertain || e.status === 'interrupted', canCheck: !!d.checkDelivery,
+      });
+      if (ticket && error) {
+        this.#core.delivery.confirmUnconfirmed(s, ticket, false, error.message);
+        this.#core.delivery.confirmed(s, ticket);
       }
     }
     if (e.type === 'title') return this.#core.titles.titled(s, e.title, 'agent');
@@ -272,7 +300,9 @@ export class DriverEvents {
     }
     if (e.type === 'turn.done' && s.forkFrom) delete s.forkFrom;
     if (e.type === 'turn.done' && card) this.#core.commandCards.get(s.id)?.delete(e.turnId);
+    const reconnected = numbered && e.type === 'turn.done' && this.#core.index.has(s.id) && !card && this.#core.resumer.unreachable(s);
     if (e.type === 'turn.done' && this.#core.index.has(s.id) && !card) {
+      if (reconnected) this.#core.resumer.reconnected(s);
       // Work the agent began by itself (a background task finishing) after it
       // had reported: it is not a new run of the task. The task keeps the
       // outcome it reported, and the wake-up is not a prompt answered.
@@ -287,18 +317,31 @@ export class DriverEvents {
       }
       // A wake-up that was cut short is not the task being stopped.
       const deliveryPending = s.recovery?.deliveryTurnId || s.recovery?.deliveryPending;
-      if (!deliveryPending && (e.status === 'error' || (e.status === 'interrupted' && !wake))) {
-        const limited = e.status === 'error' && isUsageLimit(e);
+      const at = Date.now();
+      const limited = e.status === 'error' && isUsageLimit(e);
+      const auth = e.status === 'error' && isAccountAuthError(e);
+      const resetAt = limited ? usageResetAt(e, s.lastLimits, at) : null;
+      // A transient provider error belongs to its reply. An account that
+      // needs new credentials cannot take the waiting messages.
+      const replyOnly = e.errorKind === 'provider-reply' && !resetAt && !auth;
+      if (!deliveryPending && !replyOnly && (e.status === 'error' || (e.status === 'interrupted' && !wake))) {
         // A stop the owner asked for already says so (and whether helpers
         // were stopped too); the driver's own end-of-turn keeps those words.
         const stopped = e.status === 'interrupted' && s.recovery?.kind === 'interrupted' ? s.recovery.message : 'The task was stopped.';
-        s.recovery = { kind: limited ? 'limited' : e.status, message: e.error || stopped, at: Date.now() };
+        s.recovery = { kind: limited ? 'limited' : e.status, message: e.error || stopped, at, ...(limited || numbered ? { turnId: e.turnId } : {}) };
         for (const key of ['errorCode', 'errorKind', 'retryable']) {
           if (Object.hasOwn(e, key)) s.recovery[key] = e[key];
         }
         if (limited) {
-          s.recovery.resetAt = usageResetAt(e, s.lastLimits, s.recovery.at);
-          s.recovery.turnId = e.turnId;
+          s.recovery.resetAt = resetAt;
+          s.queuePaused = true;
+        }
+        if (auth) {
+          s.recovery.errorCode = 'account_auth_required';
+          s.queuePaused = true;
+        }
+        if (s.delegation && e.deliveryNotSent && unreadHelperTask(s, [...this.#sessions.events.tail(s.id, 0), e])) {
+          s.recovery.retryHelperTask = true;
           s.queuePaused = true;
         }
       } else if (!deliveryPending && !wake && !s.stoppedAt) delete s.recovery;
@@ -336,7 +379,7 @@ export class DriverEvents {
     const event = this.#sessions.events.append(s.id, forwarded);
     s.lastSeq = event.seq;
     this.#sessions.emit('event', { id: s.id, event });
-    if (confirmedAfterAppend) this.#core.delivery.confirmUnconfirmed(s, confirmedAfterAppend, true);
+    if (recoveredAfterAppend) this.#core.delivery.confirmUnconfirmed(s, recoveredAfterAppend, true);
     if (e.type === 'subagent.status' && e.status === 'idle' && s.delegation && !this.#sessions.hasActiveDelegations(s.id)
       && !['working', 'blocked', 'starting'].includes(s.status)) {
       const done = this.#sessions.events.tail(s.id, 500).findLast(entry => entry.type === 'turn.done');
@@ -347,12 +390,37 @@ export class DriverEvents {
     if (e.type === 'status' && e.status === 'working') void this.#core.delivery.handOver(s);
     if (e.type === 'turn.done') {
       this.#sessions.emit('session', s);
+      if (reconnected && s.status === 'idle') this.#core.delivery.pump(s);
       if (s.delegation && !card) void this.#core.delegation.notifyParent(s, event);
       if (this.#core.deliveryState.hasSettling(s.id) && !this.#finishing(s)) {
         this.#core.settled(s.id);
         if (s.status === 'idle') this.#core.delivery.pump(s);
       }
     }
+  }
+
+  #legacyStart(s, driver, event, numberedTicket) {
+    if (event.local && !event.text) return { forwarded: event };
+    const state = this.#core.deliveryState;
+    const delivery = this.#core.delivery;
+    const echo = (event.text ?? '').trim();
+    const matches = (entry, inputId, prefix) => !numberedTicket(entry.turnId) && (inputId != null
+      ? entry.turnId === inputId : entry.text?.trim() === echo || prefix && entry.text && echo.startsWith(`${entry.text.trim()}\n`));
+    const entry = state.awaitingEcho(s.id).find(item => item.driver === driver && matches(item, event.inputId, true));
+    if (entry) state.removeAwaitingEcho(s.id, entry.turnId, driver);
+    const steer = state.steered(s.id).find(item => matches(item, entry?.turnId ?? event.inputId, false));
+    if (steer) state.removeSteered(s.id, steer.turnId);
+    const ticket = entry?.turnId ?? steer?.turnId ?? event.inputId;
+    if (ticket && !event.tentative) {
+      entry?.accept?.();
+      delivery.recordReceipt(s, ticket, event.turnId);
+    }
+    const recovered = !entry && !steer && !event.tentative
+      ? delivery.matchUnconfirmed(s, event.inputId, event.clientId ?? event.turnId) : undefined;
+    if (recovered && numberedTicket(recovered)) return { forwarded: event };
+    return { forwarded: ticket || recovered ? { ...event, inputId: ticket ?? recovered,
+      ...(entry?.source === 'agent' ? { source: 'agent' } : {}),
+      ...(entry?.checkpoint ? { checkpoint: entry.checkpoint } : {}) } : event, recovered };
   }
 
   /** Record a driver's turn.done; false when that turn was already closed. */

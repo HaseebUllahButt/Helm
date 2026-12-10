@@ -149,7 +149,7 @@ export function compactEvents(events) {
     const { seq: _seq, from, at: _at, text: _text, replace: _replace, ...rest } = first;
     joined.set(pieces.at(-1), {
       seq: last.seq, from: Math.min(from ?? first.seq, first.seq), at: last.at, ...rest, replace: true,
-      text: pieces.map(i => events[i].text ?? '').join(''),
+      text: pieces.reduce((text, i) => (events[i].replace ? '' : text) + (events[i].text ?? ''), ''),
     });
     for (const i of pieces.slice(0, -1)) drop.add(i);
   }
@@ -207,30 +207,26 @@ function turnStartFor(events, from) {
 
 const isTurn = (e) => typeof e?.type === 'string' && e.type.startsWith('turn.');
 
-const TURN_CONTEXT = new Set(['turn.start', 'turn.edit', 'turn.images', 'turn.deliver', 'turn.accept', 'turn.done', 'turn.remove', 'turn.recover']);
+const TURN_CONTEXT = new Set(['turn.start', 'turn.edit', 'turn.images', 'turn.deliver', 'turn.accept', 'turn.receipt', 'turn.done', 'turn.remove', 'turn.recover']);
 
-function pendingTickets(events) {
+function pendingTickets(events, legacy) {
   const pending = new Map();
-  const uncertain = new Set();
-  for (const event of events) {
-    if (event.type === 'turn.start' && event.queued) pending.set(event.turnId, event.text ?? '');
-    else if (event.type === 'turn.edit' && pending.has(event.turnId)) pending.set(event.turnId, event.text ?? '');
-    // A delivery attempt alone is not proof that the agent read the ticket.
-    else if (event.type === 'turn.deliver') {
-      if (event.requeued) uncertain.delete(event.turnId);
-      else uncertain.add(event.turnId);
-    }
-    else if (['turn.accept', 'turn.done', 'turn.remove'].includes(event.type)) {
-      pending.delete(event.turnId); uncertain.delete(event.turnId);
-    }
-    else if (event.type === 'turn.start' && !event.wake && !String(event.turnId).startsWith('local-')) {
-      // An echo that names its ticket settles exactly that one.
-      if (event.inputId != null) { pending.delete(event.inputId); uncertain.delete(event.inputId); continue; }
-      const echo = (event.text ?? '').trim();
-      for (const [turnId, text] of pending) {
-        if (uncertain.has(turnId)) continue;
-        const prefix = text.trim();
-        if (echo === prefix || (prefix && echo.startsWith(`${prefix}\n`))) { pending.delete(turnId); break; }
+  const written = new Set();
+  for (const e of events) {
+    if (e.type === 'turn.start' && e.queued) pending.set(e.turnId, { text: e.text, numbered: e.numbered });
+    else if (legacy && e.type === 'turn.edit' && pending.has(e.turnId)) pending.get(e.turnId).text = e.text;
+    else if (legacy && e.type === 'turn.deliver') {
+      if (e.requeued) written.delete(e.turnId); else written.add(e.turnId);
+    } else if (['turn.accept', 'turn.receipt', 'turn.done', 'turn.remove'].includes(e.type)) {
+      pending.delete(e.turnId); written.delete(e.turnId);
+    } else if (e.type === 'turn.start' && !e.tentative) {
+      if (e.inputId) { pending.delete(e.inputId); written.delete(e.inputId); continue; }
+      if (!legacy || e.numbered || e.wake || String(e.turnId).startsWith('local-')) continue;
+      const echo = (e.text ?? '').trim();
+      for (const [id, row] of pending) {
+        if (row.numbered || written.has(id)) continue;
+        const text = (row.text ?? '').trim();
+        if (text === echo || text && echo.startsWith(text + '\n')) { pending.delete(id); break; }
       }
     }
   }
@@ -244,6 +240,9 @@ function anchor(event) {
   if (type === 'turn.recover') result.providerTurnId = event.providerTurnId;
   if (type === 'turn.deliver' && event.requeued) result.requeued = true;
   if (type === 'turn.deliver' && event.clientId) result.clientId = event.clientId;
+  if (type === 'turn.receipt' && event.messageId) result.messageId = event.messageId;
+  if (type === 'turn.start' && event.tentative) result.tentative = true;
+  if (type === 'turn.start' && event.numbered) result.numbered = true;
   if (kind === 'visual' && event.visual) result.visual = event.visual;
   if (type === 'turn.start' || type === 'turn.edit' || type === 'turn.images') {
     if (event.messageId) result.messageId = event.messageId;
@@ -258,6 +257,8 @@ function anchor(event) {
   }
   if (type === 'turn.done') {
     if (event.error) result.error = String(event.error).slice(0, 8000);
+    if (event.deliveryUncertain) result.deliveryUncertain = true;
+    if (event.startRefused) result.startRefused = true;
     if (event.costUsd != null) result.costUsd = event.costUsd;
     if (event.durationMs != null) result.durationMs = event.durationMs;
   }
@@ -271,10 +272,10 @@ function anchor(event) {
  * Each referenced item has at most one start, each owner one of each lifecycle
  * event, so context remains bounded by the retained tail rather than log age.
  */
-function retain(tail, older, full = event => event) {
+function retain(tail, older, full = event => event, legacy) {
   const first = tail[0]?.seq ?? 0;
   const history = [...older()].reverse().concat(tail);
-  const pending = pendingTickets(history);
+  const pending = pendingTickets(history, legacy);
   const questions = new Map();
   for (const event of history) {
     if (event.type === 'permission.request') questions.set(event.requestId, event);
@@ -378,7 +379,7 @@ export class EventLog {
         // Parse those records once, then share them across retention's passes.
         const context = [...view.contextBefore(from)].map(e => isTurn(e) ? e : anchor(e)).reverse();
         const older = function* () { yield* context; };
-        Object.assign(log, retain(tail, older, event => indexed.get(event.seq) ?? event));
+        Object.assign(log, retain(tail, older, event => indexed.get(event.seq) ?? event, this.legacyDelivery?.(id) !== false));
         log.context = log.events.length - tail.length;
         if (log.events.length) log.seq = log.events[log.events.length - 1].seq;
       });
@@ -530,7 +531,7 @@ export class EventLog {
       const old = log.events, from = old.length - KEEP;
       Object.assign(log, retain(old.slice(from), function* () {
         for (let i = from - 1; i >= 0; i--) yield old[i];
-      }));
+      }, undefined, this.legacyDelivery?.(id) !== false));
       log.context = log.events.length - KEEP;
     } else if (!log.context) log.first = log.events[0]?.seq ?? 0;
     log.diskFirst ||= full.seq;
@@ -651,7 +652,7 @@ export class EventLog {
       const included = new Set(events.map((e) => e.seq));
       const itemIds = new Set(events.filter((e) => e.type.startsWith('item.')).map((e) => e.id));
       const owners = new Set(events.map((e) => e.turnId).filter(Boolean));
-      if (!before && !since) for (const turnId of pendingTickets(list)) owners.add(turnId);
+      if (!before && !since) for (const turnId of pendingTickets(list, this.legacyDelivery?.(id) !== false)) owners.add(turnId);
       const context = [];
       let contextRoom = Math.max(0, maxBytes - events.reduce((n, e) => n + sizeOf(e), 0));
       const prefix = list.contextBefore ? [...list.contextBefore(front)] : list.slice(0, front);
@@ -715,9 +716,9 @@ export class EventLog {
     if (!file) this.#files.set(id, file = new EventFile(this.#file(id), event => {
       // Exact text is needed to settle queued messages against provider echoes.
       if (isTurn(event)) {
-        const { seq, at, type, turnId, inputId, local, wake, cause, queued, text, providerTurnId, messageId, requeued, clientId } = event;
+        const { seq, at, type, turnId, inputId, local, wake, cause, queued, text, providerTurnId, messageId, requeued, clientId, tentative, numbered } = event;
         return { seq, at, type, turnId, inputId, local, wake, cause, queued, text, providerTurnId, ...(messageId ? { messageId } : {}),
-          ...(requeued ? { requeued } : {}), ...(clientId ? { clientId } : {}) };
+          ...(requeued ? { requeued } : {}), ...(clientId ? { clientId } : {}), ...(tentative ? { tentative } : {}), ...(numbered ? { numbered } : {}) };
       }
       return anchor(event);
     }));
@@ -758,7 +759,7 @@ export class EventLog {
     const hit = kept.get(fn);
     if (hit?.stamp === stamp) return hit.value;
     let events = log?.events ?? [];
-    if (!log && fn === activeTurnFromEvents && n === 0) {
+    if (!log && (fn === activeTurnFromEvents || fn === legacyActiveTurnFromEvents) && n === 0) {
       // Live-turn state needs only turn records. Share the restart scan so
       // polling a cold thread never parses its tool output and text deltas.
       // derive() keeps the answer; a scan that was not already cached need
@@ -924,6 +925,31 @@ export class EventLog {
     return this.#open(id).events.some((e) => e.type === 'turn.start' && e.turnId === turnId);
   }
 
+  /** A queue receipt is provisional until the provider starts the input. */
+  inputStartOutcome(id, turnId) {
+    const events = this.#open(id).events;
+    const done = events.findLast(event => event.turnId === turnId && event.type === 'turn.done');
+    const sent = events.findLast(event => event.turnId === turnId && event.type === 'turn.deliver');
+    const accepted = events.some(event => event.turnId === turnId && ['turn.accept', 'turn.receipt'].includes(event.type)
+      || event.type === 'turn.start' && event.inputId === turnId && !event.tentative);
+    return { sent: !!sent && !sent.requeued, accepted,
+      refusal: !accepted && done?.startRefused ? done.error : undefined,
+      queued: !done && !accepted && events.some(event => event.type === 'turn.start' && event.turnId === turnId && event.queued) };
+  }
+
+  applyQueuedInputEdit(id, turnId, request) {
+    const events = this.#open(id).events;
+    const edit = events.findLast(event => event.type === 'turn.edit' && event.turnId === turnId);
+    if (!edit) return request;
+    const images = events.findLast(event => event.type === 'turn.edit' && event.turnId === turnId && event.attachments)?.attachments;
+    if (!images) return { ...request, data: edit.text };
+    const attachments = images.map(image => ({ filename: image.filename, mime: image.mime,
+      data: image.data ?? (image.ref ? this.attachment(id, image.ref) : null) }));
+    if (attachments.some(image => !image.data)) throw new Error('A saved picture is missing. Add it again before sending.');
+    const files = (request.attachments ?? []).filter(a => a && !String(a.mime ?? '').toLowerCase().startsWith('image/'));
+    return { ...request, data: edit.text, attachments: [...files, ...attachments] };
+  }
+
   /**
    * What the log says about one turn id:
    * null (never seen), 'open', 'done', 'failed' or 'removed'.
@@ -931,16 +957,25 @@ export class EventLog {
    * A retried operation needs more than existence: a turn.start that was
    * withdrawn or failed is a turn that never reached the agent, and only a
    * turn still in flight or finished may dedupe into a no-op.
+   * Receipt callers also distinguish 'unconfirmed' from an accepted turn.
    */
-  turnState(id, turnId) {
+  turnState(id, turnId, { confirmDelivery = false } = {}) {
     const events = this.#open(id).events;
     const start = events.find((e) => e.type === 'turn.start' && e.turnId === turnId);
     if (!start) return null;
     const later = (type) => events.find(
       (e) => e.type === type && e.turnId === turnId && e.seq > start.seq,
     );
+    if (confirmDelivery && later('turn.receipt')) return 'done';
     if (later('turn.remove')) return 'removed';
     const done = later('turn.done');
+    if (confirmDelivery) {
+      const sent = events.findLast(e => e.type === 'turn.deliver' && e.turnId === turnId && e.seq > start.seq);
+      const uncertain = done?.deliveryUncertain || done?.error === 'Helm could not confirm delivery. Check the agent\'s work before sending this again.';
+      if (uncertain || done?.status === 'interrupted' || done?.status === 'ok') return 'unconfirmed';
+      if (done?.status === 'error') return 'failed';
+      return sent && !sent.requeued ? 'unconfirmed' : 'queued';
+    }
     if (done) return done.status === 'error' ? 'failed' : 'done';
     return 'open';
   }
@@ -973,7 +1008,7 @@ export class EventLog {
    * writing to out of the parsed cache, so a laptop with hundreds of threads
    * sat at full CPU re-reading them.
    */
-  activeTurn(id) { return this.derive(id, activeTurnFromEvents, 0); }
+  activeTurn(id) { return this.derive(id, this.legacyDelivery?.(id) !== false ? legacyActiveTurnFromEvents : activeTurnFromEvents, 0); }
 
   /**
    * Start a log over from empty without reusing its numbers: a client holding
@@ -1013,16 +1048,33 @@ export class EventLog {
  * and reviving one of those after a restart showed a finished chat as busy.
  */
 export function activeTurnFromEvents(events) {
-  const closed = new Set(events.filter((e) => ['turn.done', 'turn.remove', 'turn.accept'].includes(e.type)).map((e) => e.turnId));
-  const real = events.filter((e) => e.type === 'turn.start' && !String(e.turnId).startsWith('local-'));
+  const closed = new Set(events.filter((e) => ['turn.done', 'turn.remove', 'turn.accept', 'turn.receipt'].includes(e.type)).map((e) => e.turnId));
+  const writes = new Map(events.filter(e => ['turn.deliver', 'turn.accept', 'turn.receipt'].includes(e.type))
+    .map(e => [e.turnId, !e.requeued]));
+  const canBeActive = e => (!e.tentative || !e.inputId || writes.get(e.inputId)) && (!e.messageId || writes.get(e.turnId));
+  const real = events.filter((e) => e.type === 'turn.start' && !String(e.turnId).startsWith('local-') && canBeActive(e));
   const latest = real.findLast((e) => !e.local && e.queued !== true);
   if (latest && !closed.has(latest.turnId)) return latest;
   return [...events].reverse().find((e) => {
+    if (e.type !== 'turn.start' || e.local || closed.has(e.turnId) || e.queued === true || !canBeActive(e)) return false;
+    if (latest && latest.seq > e.seq) return false;
+    return !real.some(echo => echo.seq > e.seq && echo.inputId === e.turnId);
+  }) ?? null;
+}
+
+/** Previous queue rules for logs that have no live numbered send. */
+export function legacyActiveTurnFromEvents(events) {
+  const closed = new Set(events.filter(e => ['turn.done', 'turn.remove', 'turn.accept'].includes(e.type)).map(e => e.turnId));
+  const real = events.filter(e => e.type === 'turn.start' && !String(e.turnId).startsWith('local-'));
+  const latest = real.findLast(e => !e.local && e.queued !== true);
+  if (latest && !closed.has(latest.turnId)) return latest;
+  return [...events].reverse().find(e => {
     if (e.type !== 'turn.start' || e.local || closed.has(e.turnId) || e.queued === true) return false;
     if (latest && latest.seq > e.seq) return false;
     const text = (e.text ?? '').trim();
-    return !real.some((echo) => echo.seq > e.seq && (
-      (echo.text ?? '').trim() === text || (text && (echo.text ?? '').trim().startsWith(text + '\n'))
+    return !real.some(echo => echo.seq > e.seq && (
+      e.numbered ? echo.inputId === e.turnId
+        : (echo.text ?? '').trim() === text || text && (echo.text ?? '').trim().startsWith(text + '\n')
     ));
   }) ?? null;
 }

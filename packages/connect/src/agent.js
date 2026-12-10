@@ -2,7 +2,7 @@ import { StartReceipts } from './start-receipts.js';
 import { assertRestoreReviewed } from './restore-guard.js';
 import { listIntegrations, addMcp, removeMcp, connectMcp, addSkills, removeSkill, changePlugin } from './integrations.js';
 import WebSocket from 'ws';
-import { encodeTunnelFrame, decodeTunnelFrame, TunnelFrames } from '../../protocol/tunnel-frame.js';
+import { encodeTunnelFrame, decodeTunnelFrame, frameCompress, TunnelFrames } from '../../protocol/tunnel-frame.js';
 import { FrameLanes, FramePieces, laneKey } from '../../protocol/frame-lanes.js';
 import { createHash } from 'node:crypto';
 import { beginTransferActivity } from '@helm/protocol/transfer-activity';
@@ -61,7 +61,7 @@ import { codeKeyInfo, codeSigningInfo, answerCodeKeyProof } from './code-transfe
 import { Handoffs } from './handoffs.js';
 import { TaskTransfers } from './task-transfer.js';
 import { ChatMoves } from './chat-move.js';
-import { TunnelSender, TunnelReceiver, TUNNEL_SOCKET_LIMIT } from './tunnel-flow.js';
+import { TunnelSender, TunnelReceiver, TUNNEL_SOCKET_LIMIT, STREAM_WINDOW, tunnelWindow } from './tunnel-flow.js';
 import { Transfers } from './transfers.js';
 import { CliUpdater } from './cli-updates.js';
 import { selfUpdate, currentVersion, makeBundle, syncFromBundle, rebuildIfCommitted, rebuildStaleApp, watchCheckout } from './update.js';
@@ -96,7 +96,7 @@ import { webBuild } from './web-build.js';
 import { AgentMessages } from './agent-messages.js';
 import { ActionDelivery } from './action-delivery.js';
 import { NativeMessageDelivery } from './session-subagents.js';
-import { InputDelivery } from './input-delivery.js';
+import { MachineInputDelivery } from './machine-input-delivery.js';
 import { ChatEventStream } from './event-stream.js';
 import { SessionUpdates } from './session-updates.js';
 
@@ -308,12 +308,23 @@ export class Link {
   send(t, extra = {}) {
     if (this.#ws?.readyState === WebSocket.OPEN) {
       const frame = { t, ...extra };
-      this.#out.send(encodeTunnelFrame(frame, this.binaryTunnel === true), { key: laneKey(frame) });
+      const encoded = encodeTunnelFrame(frame, this.binaryTunnel === true);
+      this.#out.send(encoded, { key: laneKey(frame), compress: frameCompress(frame, encoded) });
     }
   }
 
   get tunnelWritable() {
     return this.#ws?.readyState === WebSocket.OPEN && this.#out.bufferedAmount < TUNNEL_SOCKET_LIMIT;
+  }
+
+  /**
+   * Whether tunnel streams may queue more. Only stream frames held back
+   * count, not a chat list: the large lane lets stream frames pass those
+   * (frame-lanes.js). All streams share the one budget.
+   */
+  tunnelRoom() {
+    return this.#ws?.readyState === WebSocket.OPEN
+      && (this.#ws.bufferedAmount ?? 0) + this.#out.queuedStreams < TUNNEL_SOCKET_LIMIT;
   }
 
   async #open() {
@@ -501,6 +512,8 @@ export class Daemon {
     this.forwards = new Forwards({
       network: () => loadNetwork() ?? this.net,
       rpc: (env, method, params, opts) => hubRpc(loadNetwork() ?? this.net, env, method, params, { timeout: 15_000, ...opts }),
+      // A connection goes straight to that machine when requests to it do.
+      direct: (env, handlers) => this.mesh?.tunnel(env, handlers) ?? null,
       log: (line) => console.error(`[helm] ${line}`),
     });
     const modelNetwork = () => loadNetwork() ?? this.net;
@@ -551,8 +564,8 @@ export class Daemon {
         (link ?? { send: (t, e) => this.broadcastFrame(t, e) }).send(T.SIGNAL, { peer, payload }),
       (method, params, caller) => this.dispatch(method, params, caller),
       {
-        onTunnel: (link, frame, caller) => this.#directTunnel(link, frame, caller),
-        onTunnelClose: (link) => this.copyReceiver?.dropLink(link),
+        onTunnel: (link, frame, caller) => this.directTunnel(link, frame, caller),
+        onTunnelClose: (link) => this.directChannelGone(link),
         // Every request on a direct channel is checked as a hub checks the
         // ones it forwards: against who the hub introduced, never who the
         // request says it is from. Machine offers first prove that identity
@@ -575,9 +588,11 @@ export class Daemon {
       rpc: (env, method, params, timeout = 25_000) => hubRpc(loadNetwork() ?? this.net, env, method, params, { timeout }) });
     this.sessions.helmAsks = joinHelmAsks(this.sudo, this.phone, this.sharedKeys);
     this.sessions.sharedKeys = this.sharedKeys;
-    this.inputDelivery = new InputDelivery(this.sessions, { log: m => console.error(`[helm] ${m}`) });
-    this.agentMessages = new AgentMessages({ sessions: this.sessions, delivery: this.inputDelivery, self: this.id,
-      rpc: (env, method, params) => hubRpc(loadNetwork() ?? this.net, env, method, params, { timeout: 30_000 }),
+    this.inputDelivery = new MachineInputDelivery(this.sessions, { log: m => console.error(`[helm] ${m}`) });
+    this.nativeMessageDelivery = new NativeMessageDelivery(this.sessions);
+    this.agentMessages = new AgentMessages({ sessions: this.sessions, delivery: this.inputDelivery.numbered, self: this.id,
+      machineDelivery: this.inputDelivery,
+      rpc: (env, method, params, timeout = 30_000) => hubRpc(loadNetwork() ?? this.net, env, method, params, { timeout }),
       emit: payload => this.#emit('agent.message', payload) });
     this.sessions.sentAgentMessage = (from, to, since) => this.agentMessages.sentSince(from, to, since);
     // Helpers on other machines report to their chat's machine through these.
@@ -619,7 +634,10 @@ export class Daemon {
       self: () => this.id, name: () => this.name, network: () => loadNetwork() ?? this.net,
       words: async (p) => ownerWords(await this.sessions.list(), { dir: EVENTS_DIR, since: Number(p.since) || 0, read: p.read }),
       rpc: (env, method, params) => hubRpc(loadNetwork() ?? this.net, env, method, params, { timeout: 30_000 }),
-      agents: async () => { const profiles = await getProfiles(); return agentCatalog(profiles, await authStatuses(profiles)); },
+      agents: async (refresh = false) => {
+        const profiles = await getProfiles();
+        return agentCatalog(profiles, await authStatuses(profiles), { refresh });
+      },
       ask: (p) => askHidden(this.sessions, p),
       changed: (record) => this.broadcastFrame(T.OWNER, { record }),
       log: (line) => console.log(`[helm] ${line}`),
@@ -688,7 +706,7 @@ export class Daemon {
       // Logged here: it can fail after new chats were let through.
       .catch((error) => { console.error(`[helm] session recovery: ${error.message}`); throw Object.assign(error, { logged: true }); });
     this.sessionRecovery = Promise.race([resumed, recordsRestored])
-      .then(() => { if (!this.#stopped) { this.inputDelivery.resume(); this.sharedKeys.restore().catch(() => {}); this.schedules?.start(); this.sessions.startLimitRecovery(); this.chatMoves.start(); } })
+      .then(() => { if (!this.#stopped) { this.inputDelivery.resume(); this.nativeMessageDelivery.resume(); this.sharedKeys.restore().catch(() => {}); this.schedules?.start(); this.sessions.startLimitRecovery(); this.chatMoves.start(); } })
       .catch((error) => { if (!error?.logged) console.error(`[helm] session recovery: ${error?.message}`); });
     // Caches worth having warm, none worth being late for: they start once
     // the links are up. Re-reading the shell's aliases blocks for a moment,
@@ -722,6 +740,10 @@ export class Daemon {
     this.sessions.on('data', (delta) => this.#emit(E.SESSION_DATA, delta));
     this.sessions.on('exit', (e) => this.#emit(E.SESSION_EXIT, e));
     this.sessions.on('transcript', (ref) => this.#emit(E.SESSION_TRANSCRIPT, ref));
+    this.sessions.on('input-delivery', (payload) => {
+      this.#emit(E.SESSION_DELIVERY, payload);
+      void this.agentMessages.reportReceipt(payload.id, payload.delivery).catch(() => {});
+    });
     this.sessions.on('status', ({ session, from, to }) => {
       this.#updates.push({ session: wire(session), transition: { from, to } });
       // The bell rings when the thread settles back to idle, not when it
@@ -868,14 +890,7 @@ export class Daemon {
     this.mesh?.down(link);
     this.#noteRemote(false);
     this.copyReceiver?.dropLink(link);
-    for (const [key, tunnel] of this.#tunnels) {
-      if (tunnel.link !== link) continue;
-      tunnel.release?.();
-      tunnel.sender?.stop();
-      tunnel.receiver?.stop();
-      tunnel.sock.destroy();
-      this.#tunnels.delete(key);
-    }
+    this.#dropTunnels(link);
   }
 
   /**
@@ -926,6 +941,7 @@ export class Daemon {
     this.#eventStream.stop();
     this.#updates.stop();
     this.inputDelivery?.stop();
+    this.nativeMessageDelivery?.stop();
     await this.executions.stop();
     await this.browsers?.stop();
     this.sudo?.stop();
@@ -1060,7 +1076,15 @@ export class Daemon {
     if (this.#stopped) return;
     this.routes();
     void this.#checkNetworkRecovery().catch(error => console.warn('[helm] packet-size recovery:', error.message));
-    await this.#publishSelf();
+    // `helm leave` removed the roster: this machine is in no network now.
+    // Checked first, because #publishSelf would write the kept copy back;
+    // every direct channel goes, so the other side's streams end too.
+    let left = false;
+    try { left = loadNetwork() === null; } catch { /* unreadable is not gone */ }
+    if (left) {
+      this.peers?.stop();
+      this.#dropDirectTunnels();
+    } else await this.#publishSelf();
 
     // Offer a fingerprint of what we know on every cycle. It is what makes a
     // revocation typed on one machine reach a machine that has been asleep
@@ -1777,28 +1801,9 @@ export class Daemon {
         return this.#openTunnel(link, msg);
 
       case T.TUNNEL_ACK:
-        if (this.copyReceiver?.handle(link, msg, msg.caller)) return;
-        this.#tunnels.get(this.#key(link, msg.sid))?.sender?.ack(msg.bytes);
-        return;
-      case T.TUNNEL_DATA: {
-        if (this.copyReceiver?.handle(link, msg, msg.caller)) return;
-        const tunnel = this.#tunnels.get(this.#key(link, msg.sid));
-        if (tunnel?.receiver) tunnel.receiver.write(msg.data);
-        else tunnel?.sock.write(Buffer.from(msg.data, 'base64'));
-        return;
-      }
-
-      case T.TUNNEL_CLOSE: {
-        if (this.copyReceiver?.handle(link, msg, msg.caller)) return;
-        const key = this.#key(link, msg.sid);
-        const tunnel = this.#tunnels.get(key);
-        this.#tunnels.delete(key);
-        tunnel?.release?.();
-        tunnel?.sender?.stop();
-        tunnel?.receiver?.stop();
-        tunnel?.sock.destroy();
-        return;
-      }
+      case T.TUNNEL_DATA:
+      case T.TUNNEL_CLOSE:
+        return this.#tunnelFrame(link, msg, msg.caller);
 
       case T.PING:
         return link.send(T.PONG);
@@ -1845,12 +1850,88 @@ export class Daemon {
     ].filter((p) => Number.isInteger(p) && p > 0 && p < 65536 && p !== this.port);
   }
 
-  #directTunnel(link, frame, caller) {
-    if (frame?.t === T.TUNNEL_OPEN && frame.copy === undefined) {
-      link.send(T.TUNNEL_CLOSE, { sid: frame.sid, reason: 'direct tunnels carry signed copy requests only' });
-      return;
+  /** An ack, bytes or a close for a stream on `link`: a copy's, or one #openTunnel made. */
+  #tunnelFrame(link, msg, caller) {
+    if (this.copyReceiver?.handle(link, msg, caller)) return;
+    const key = this.#key(link, msg.sid);
+    const tunnel = this.#tunnels.get(key);
+    if (msg.t === T.TUNNEL_ACK) tunnel?.sender?.ack(msg.bytes);
+    else if (msg.t === T.TUNNEL_DATA) {
+      if (tunnel?.receiver) tunnel.receiver.write(msg.data);
+      else tunnel?.sock.write(Buffer.from(msg.data, 'base64'));
+    } else if (msg.t === T.TUNNEL_CLOSE) {
+      this.#tunnels.delete(key);
+      this.#endTunnel(tunnel);
     }
-    this.copyReceiver?.handle(link, frame, caller);
+  }
+
+  #endTunnel(tunnel) {
+    tunnel?.release?.();
+    tunnel?.sender?.stop();
+    tunnel?.receiver?.stop();
+    tunnel?.sock.destroy();
+  }
+
+  /** The hub link or direct channel went, and so did every stream on it. */
+  #dropTunnels(link) {
+    for (const [key, tunnel] of this.#tunnels) {
+      if (tunnel.link !== link) continue;
+      this.#tunnels.delete(key);
+      this.#endTunnel(tunnel);
+    }
+  }
+
+  /**
+   * A stream on a direct channel: a copy, as before, or a forward's
+   * connection from another machine of this network, straight instead of
+   * through a hub (forward.js), to the same ports #openTunnel allows. The
+   * channel itself is checked on every frame (peer.js directCaller), so a
+   * removed machine loses it at once.
+   */
+  directTunnel(link, frame, caller) {
+    if (frame?.t === T.TUNNEL_OPEN) {
+      if (typeof frame.sid !== 'string' || !frame.sid || frame.sid.length > 64) return;
+      // One id, one stream: a copy and a forward never share one, or the
+      // copy would take the forward's close.
+      const key = this.#key(link, frame.sid);
+      if (this.#tunnels.has(key) || this.copyReceiver?.streams.has(key) || this.copyReceiver?.closing.has(key)) {
+        link.send(T.TUNNEL_CLOSE, { sid: frame.sid, reason: 'duplicate stream id' });
+        return;
+      }
+    }
+    if (frame?.t === T.TUNNEL_OPEN && frame.copy === undefined) {
+      // The roster on disk, not the one kept from the start: after `helm
+      // leave` this machine is in no network and opens nothing.
+      const net = loadNetwork();
+      if (!net?.machines?.[net.self] || typeof caller !== 'string' || caller === net.self
+          || !Object.hasOwn(net.machines, caller) || net.revoked?.[caller] || net.revoked?.[net.self]) {
+        link.send(T.TUNNEL_CLOSE, { sid: frame.sid, reason: 'a direct stream comes from another machine of this network only' });
+        return;
+      }
+      // Only with credit, which is what keeps its bytes behind the channel's
+      // room (peer.js tunnelRoom). Without it: the hub, as always.
+      if (frame.flow !== 1) {
+        link.send(T.TUNNEL_CLOSE, { sid: frame.sid, reason: 'a direct stream needs flow control' });
+        return;
+      }
+      return this.#openTunnel(link, frame, { direct: true });
+    }
+    this.#tunnelFrame(link, frame, caller);
+  }
+
+  /** A direct channel closed: its copies and streams end with it. */
+  directChannelGone(link) {
+    this.copyReceiver?.dropLink(link);
+    this.#dropTunnels(link);
+  }
+
+  /** This machine left its network: no direct stream outlives that. */
+  #dropDirectTunnels() {
+    for (const [key, tunnel] of this.#tunnels) {
+      if (!tunnel.direct) continue;
+      this.#tunnels.delete(key);
+      this.#endTunnel(tunnel);
+    }
   }
 
   /**
@@ -1858,39 +1939,49 @@ export class Daemon {
    * interface. This is how ssh reaches a box behind NAT: the daemon already
    * holds the outbound connection, so nothing has to accept an inbound one.
    */
-  #openTunnel(link, { sid, port, flow }) {
+  #openTunnel(link, { sid, port, flow, window }, { direct = false } = {}) {
     const wanted = Number(port) || 22;
     if (!this.#allowedTunnelPorts().includes(wanted)) {
       return link.send(T.TUNNEL_CLOSE, { sid, reason: 'port not allowed' });
     }
     const key = this.#key(link, sid);
     const sock = connectLoopback(wanted);
-    const tunnel = { sock, link, release: beginTransferActivity() };
+    const tunnel = { sock, link, direct, release: beginTransferActivity() };
     this.#tunnels.set(key, tunnel);
+    // The entry under this key, if it is still this stream's: a new stream
+    // can reuse the id while this socket's close is on its way.
+    const mine = () => this.#tunnels.get(key) === tunnel;
     const end = reason => {
       tunnel.release?.();
       tunnel.sender?.stop();
       tunnel.receiver?.stop();
-      if (!this.#tunnels.delete(key)) return;
+      if (!mine()) return;
+      this.#tunnels.delete(key);
       link.send(T.TUNNEL_CLOSE, { sid, reason });
       sock.destroy();
     };
     sock.on('connect', () => {
       const negotiated = flow === 1;
-      link.send(T.TUNNEL_READY, { sid, ...(negotiated ? { flow: 1 } : {}) });
+      // `window`: what this end takes. Offered only when the open carried an
+      // offer, so an older hub that drops it keeps both directions at 512 KiB.
+      const offer = negotiated && window !== undefined ? { window: STREAM_WINDOW } : {};
+      link.send(T.TUNNEL_READY, { sid, ...(negotiated ? { flow: 1, ...offer } : {}) });
       if (negotiated) {
         tunnel.receiver = new TunnelReceiver(sock,
-          bytes => link.send(T.TUNNEL_ACK, { sid, bytes }), err => end(err.message));
+          bytes => link.send(T.TUNNEL_ACK, { sid, bytes }), err => end(err.message), { window: STREAM_WINDOW });
+        // Bytes stay bytes: the link sends them binary to a hub that takes
+        // that, and as base64 to one that does not (tunnel-frame.js).
         tunnel.sender = new TunnelSender(sock,
-          chunk => link.send(T.TUNNEL_DATA, { sid, data: chunk.toString('base64') }), err => end(err.message),
-          { canSend: () => link.tunnelWritable !== false });
+          chunk => link.send(T.TUNNEL_DATA, { sid, data: chunk }), err => end(err.message),
+          { window: tunnelWindow(window),
+            canSend: () => (link.tunnelRoom ? link.tunnelRoom() : link.tunnelWritable !== false) });
       } else {
         sock.on('data', chunk => link.send(T.TUNNEL_DATA, { sid, data: chunk.toString('base64') }));
       }
     });
     sock.on('error', err => end(err.message));
     sock.on('close', () => {
-      if (tunnel.sender && this.#tunnels.has(key)) tunnel.sender.finish(() => end('closed'));
+      if (tunnel.sender && mine()) tunnel.sender.finish(() => end('closed'));
       else end('closed');
     });
   }
@@ -1955,7 +2046,7 @@ export class Daemon {
     // A screen shows and drives the whole desktop: the owner only.
     if (method.startsWith('screen.')) {
       if (!this.#selfOrOwner(caller)) throw new Error('Only this machine and the owner\'s devices can open its screen.');
-      if (method === M.SCREEN_STATUS) return this.screens.status();
+      if (method === M.SCREEN_STATUS) return this.screens.status({ quick: p?.quick === true });
       if (method === M.SCREEN_SETUP) {
         // Admin rights with no card: only a press of Set up on the owner's
         // own device, never this machine's helm command (an agent's).
@@ -2038,6 +2129,15 @@ export class Daemon {
       case M.CLI_VERSIONS: return this.cliUpdates.versions({ refresh: p.refresh === true });
       case M.CLI_UPDATE: return this.cliUpdates.begin({ engine: typeof p.engine === 'string' ? p.engine : undefined });
       case M.CLI_AUTO_UPDATE: return { auto: saveCliAutoUpdate(p.on === true) };
+      case M.MESSAGE_DELIVERY_SETTING:
+        if (!this.#selfOrOwner(caller)) throw new Error('Only the owner can change message delivery.');
+        if (typeof p.on === 'boolean') {
+          const changed = this.inputDelivery.enabled !== p.on;
+          this.inputDelivery.setEnabled(p.on);
+          if (changed) this.#emit(M.MESSAGE_DELIVERY_SETTING, { on: this.inputDelivery.enabled });
+        }
+        else if (p.relay) return { on: await this.agentMessages.deliveryEnabled(p.relay) };
+        return { on: this.inputDelivery.enabled };
 
       case M.ENV_BUNDLE: return makeBundle({ have: Array.isArray(p.have) ? p.have : [] });
       // Another machine runs a newer version: check now. The round itself
@@ -2279,7 +2379,7 @@ export class Daemon {
           const windows = limits.find((a) => a.aliases.includes(row.id))?.windows;
           if (windows?.length) row.limits = windows.map(({ label, used, resetsAt }) => ({ label, used, resetsAt }));
         }
-        return { agents: this.cliAgents };
+        return { agents: this.cliAgents, ...(this.inputDelivery?.enabled ? { numberedDelivery: true } : {}) };
       }
 
       case M.PROFILE_DEFAULTS: {
@@ -2341,7 +2441,7 @@ export class Daemon {
           spec.env?.[engine?.homeEnv] ?? engine?.defaultHome,
           spec.env,
           profile.wraps ? { cmd: spec.cmd, args: spec.args } : null,
-          { settled: p.settled === true },
+          { settled: p.settled === true, launchCheck: this.inputDelivery?.enabled === true },
         );
         // A live agent reports the pickers it actually has - real display
         // names, the levels this session offers - which beats what the CLI
@@ -2413,7 +2513,10 @@ export class Daemon {
         // `helm thread <id>` and the like look for one chat on every machine.
         // The whole list with every helper was megabytes on a slow link.
         if (typeof p.find === 'string' && p.find) sessions = sessions.filter((s) => sessionMatches(s, p.find));
-        if (p.projects !== true) return this.#listReply(sessions, p.have);
+        // A Codex chat's commands name only its thread (codex-caller.js).
+        if (typeof p.thread === 'string' && p.thread) sessions = sessions.filter((s) => s.engineSessionId === p.thread);
+        if (p.projects !== true) return { ...this.#listReply(sessions, p.have),
+          ...(p.find && this.inputDelivery?.enabled ? { numberedDelivery: true } : {}) };
         // `helm pickup` from another machine: which project each chat's
         // folder holds, worked out here where the folder is.
         const dirs = sessions.flatMap((s) => [s.cwd, s.delegation?.worktree?.repo]);
@@ -2427,7 +2530,11 @@ export class Daemon {
       case 'session.agent-receive':
         await this.sessionRecovery;
         if (!(loadNetwork() ?? this.net).machines?.[caller]) throw new Error('Agent messages must come from a paired machine.');
-        return this.agentMessages.receive(p.message, caller);
+        return this.agentMessages.receive(p.message, caller, p.legacyDelivery === true);
+      case 'session.agent-receipts':
+        return this.agentMessages.receipts(p.batch, this.#pairedCaller(caller));
+      case 'session.agent-receipt':
+        return this.agentMessages.receiveReceipt(p, this.#pairedCaller(caller));
       // Only the keeper starts a hidden helper; one asked for from outside is
       // always a card in its chat, where the owner can see it. A helper with
       // no chat had no card and no one to read its result.
@@ -2482,7 +2589,7 @@ export class Daemon {
       case 'keys.start':
       case M.SESSION_START: {
         if (p.brain) throw new Error('Use brain.open to start the single Helm brain on the VM.');
-        const { originHandoffId: _originHandoffId, delegation: _delegation, reservedSessionId: _reservedSessionId, keyPermit, keySource: _keySource, attach, ...start } = p;
+        const { originHandoffId: _originHandoffId, delegation: _delegation, reservedSessionId: _reservedSessionId, launchNotice: _launchNotice, keyPermit, keySource: _keySource, attach, ...start } = p;
         if (method === 'keys.start') {
           start.keySource = this.#pairedCaller(caller);
           if (!validToken(keyPermit)) throw new Error('This chat needs a shared key grant.');
@@ -2498,8 +2605,12 @@ export class Daemon {
         const first = attach && session.pty
           ? await this.sessions.attach(session.id, { cols: attach.cols, rows: attach.rows, watcher: attach.watcher }).catch(() => null)
           : null;
-        return first ? { session, attach: { text: first.text, position: first.position, pty: true } } : { session };
+        return { session, ...(first ? { attach: { text: first.text, position: first.position, pty: true } } : {}),
+          ...(this.inputDelivery?.enabled ? { numberedDelivery: true } : {}) };
       }
+      case M.SESSION_START_REPLACE:
+        this.startReceipts ??= new StartReceipts(this.sessions);
+        return this.startReceipts.replace(p.startId, p.replacementId, caller);
       case M.SESSION_LINK:    return this.sessions.linkChild(p.id, p.child);
       // Attaching starts a push stream of the screen (E.SESSION_DATA); the
       // reply carries the current screen so the viewer has something at once.
@@ -2507,18 +2618,19 @@ export class Daemon {
         lines: p.lines ?? 400, ansi: p.ansi ?? true, cols: p.cols, rows: p.rows,
         renew: p.renew === true, watcher: p.watcher,
       });
-      case M.SESSION_CONNECT: return { session: await this.sessions.connect(p.id) };
+      case M.SESSION_CONNECT: return { session: await this.sessions.connect(p.id),
+        ...(this.inputDelivery?.enabled ? { numberedDelivery: true } : {}) };
       case M.SESSION_DETACH:  return this.sessions.detach(p.id, p.watcher);
       case M.SESSION_RESIZE:  return this.sessions.resize(p.id, p.cols, p.rows);
       case 'session.action-status':
         await this.sessionRecovery;
         if (p.kind === 'input') {
-          this.inputDelivery ??= new InputDelivery(this.sessions);
-          return this.inputDelivery.status(p.actionId, caller);
+          this.inputDelivery ??= new MachineInputDelivery(this.sessions);
+          return p.check === true ? this.inputDelivery.check(p.actionId, caller, p.id) : this.inputDelivery.status(p.actionId, caller, p.id);
         }
         if (p.kind === 'native') {
           this.nativeMessageDelivery ??= new NativeMessageDelivery(this.sessions);
-          return this.nativeMessageDelivery.status(p.actionId, caller);
+          return this.nativeMessageDelivery.status(p.actionId, caller, { check: p.check === true });
         }
         this.actionDelivery ??= new ActionDelivery(this.sessions);
         return this.actionDelivery.status(p.actionId, caller);
@@ -2532,7 +2644,7 @@ export class Daemon {
         return this.nativeMessageDelivery.deliver(p, caller);
       case M.SESSION_DELIVER:
         await this.sessionRecovery;
-        this.inputDelivery ??= new InputDelivery(this.sessions);
+        this.inputDelivery ??= new MachineInputDelivery(this.sessions);
         return this.inputDelivery.deliver(p, caller);
       case M.SESSION_INPUT:   return this.sessions.input(p.id, p.data, { raw: p.raw, attachments: p.attachments, delivery: p.delivery, references: p.references });
       case M.SESSION_KEYS:    await this.sessions.keys(p.id, p.keys); return { ok: true };
@@ -2542,6 +2654,7 @@ export class Daemon {
       case M.SESSION_TITLE:   return this.sessions.rename(p.id, p.title);
       case M.SESSION_ARCHIVE: return this.sessions.archive(p.id, p.archived !== false);
       case M.SESSION_PIN:     return this.sessions.pin(p.id, p.pinned !== false);
+      case M.SESSION_FOLDER:  return this.sessions.changeFolder(p.id, p.cwd, { all: p.all !== false });
       case M.SESSION_DISMISS_CHILD_FAILURES: return this.sessions.dismissChildFailures(p.id);
       case M.SESSION_SEEN:    return this.sessions.markSeen(p.id);
       case M.SESSION_FORK: return { session: await this.sessions.fork(p.id, p.turnId) };
@@ -2575,7 +2688,10 @@ export class Daemon {
       case M.SESSION_SEND_NOW: return this.sessions.sendNow(p.id, p.turnId);
       case M.SESSION_QUEUE_EDIT: return this.sessions.editQueued(p.id, p.turnId, p.text, p.attachments);
       case M.SESSION_QUEUE_REORDER: return this.sessions.reorderQueue(p.id, p.turnIds);
-      case M.SESSION_RECOVER: return this.sessions.recover(p.id);
+      case M.SESSION_RECOVER: return this.sessions.recover(p.id, { recoveryAt: p.recoveryAt, reconnect: p.reconnect === true });
+      case M.SESSION_SIGN_IN:
+        if (!this.inputDelivery?.enabled) throw new Error(`unknown method: ${method}`);
+        return { session: await this.sessions.signIn(p.profileId) };
       case M.SESSION_AUTO_RESUME: return this.sessions.setAutoResumeLimited(p.id, p.on);
       case M.SCHEDULE_LIST:
       case M.SCHEDULE_SAVE:

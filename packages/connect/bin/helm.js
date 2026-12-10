@@ -15,7 +15,7 @@ import { M, CONTROLLER_WORDS, CONTROLLER_REFUSAL } from '@helm/protocol';
 import { brainHost } from '@helm/protocol/brain-host';
 import { hubRpc, hubBroadcastRpc, mergeQueueReceipts } from '../src/hub-client.js';
 import { USAGE, OVERVIEW, commandHelp, wantsHelp } from '../src/help.js';
-import { reliableInput } from '@helm/protocol/reliable-input';
+import { inputDeliveryNote } from '@helm/protocol/reliable-input';
 import {
   render, shortId, readThread, readSnapshot, writeSnapshot, mergeSnapshot, findNetworkSession,
 } from '../src/brain.js';
@@ -689,10 +689,17 @@ async function dictate() {
     if (!text) { notify('Helm heard no speech.', true); die('Helm heard no speech.'); }
 
     if (to) {
-      const { env, machine, session } = await findSession(to);
-      await brainRpc(env, M.SESSION_INPUT, { id: session.id, data: text });
-      notify(`sent to ${session.title}: ${text}`);
-      console.log(`${machine} ${shortId(session.id)} (${session.title}) <- ${text}`);
+      const { env, machine, session, numberedDelivery } = await findSession(to);
+      const { sendCliPrompt } = await import('../src/cli-input.js');
+      const delivery = await sendCliPrompt((method, params, timeout) => brainRpc(env, method, params, timeout),
+        { id: session.id, data: text }, numberedDelivery);
+      if (delivery.legacyDelivery) {
+        notify(`sent to ${session.title}: ${text}`);
+        console.log(`${machine} ${shortId(session.id)} (${session.title}) <- ${text}`);
+        return;
+      }
+      notify(`${session.title}\n${inputDeliveryNote(delivery)}`);
+      console.log(`${machine} ${shortId(session.id)} (${session.title})\n${inputDeliveryNote(delivery)}`);
       return;
     }
     // No destination: the clipboard, which is what the owner's own script
@@ -886,13 +893,39 @@ async function say() {
     const { runMessageCommand } = await import('../src/agent-message-cli.js');
     return runMessageCommand('say', rest, { rpc: brainRpc, self: requireNetwork().self, findSession });
   }
-  const [id, ...words] = rest.filter((x) => !x.startsWith('--'));
-  const text = words.join(' ');
-  if (!text) die('Enter a message with `helm say <id> <text>`.');
+  const idIndex = rest.findIndex(word => !word.startsWith('--'));
+  if (idIndex < 0 || idIndex === rest.length - 1) die('Enter a message with `helm say <id> <text>`.');
+  const id = rest[idIndex];
+  const { env, machine, session, numberedDelivery } = await findSession(id);
+  const { CliInput, ownerInputCommand } = await import('../src/cli-input.js');
+  const input = new CliInput((method, params, timeout) => hubRpc(requireNetwork(), env, method, params,
+    { timeout, budget: timeout }), session.id, { onRetry: () => waitingFor(machine), numbered: numberedDelivery,
+    note: number => `Run helm say ${id} --check ${number}. Use --send-new to send another message.` });
+  const chat = `${machine} ${shortId(session.id)} (${session.title})`;
+  console.log(await ownerInputCommand(input, rest.slice(idIndex + 1), chat));
+}
+
+/**
+ * Point a chat at another folder: `helm chat-folder <chat-id> [folder]`.
+ * With no folder, say where the chat works now. A relative folder is read
+ * from here only when the chat is on this machine.
+ */
+async function chatFolder() {
+  const words = rest.filter((x) => !x.startsWith('-'));
+  const [id, folder] = words;
+  if (!id) die('Pick a chat: `helm chat-folder <chat-id> [folder]`. Run helm digest to list chats.');
   const { env, machine, session } = await findSession(id);
-  await reliableInput((method, params, timeout) => hubRpc(requireNetwork(), env, method, params,
-    { timeout, budget: timeout }), { id: session.id, data: text }, { onRetry: () => waitingFor(machine) });
-  console.log(`Sent to ${machine} ${shortId(session.id)} (${session.title}).`);
+  if (!folder) {
+    const lost = session.folderLost ? `\nThe folder is missing. Pick it: helm chat-folder ${shortId(session.id)} <folder>` : '';
+    console.log(`${machine} ${shortId(session.id)} (${session.title}) works in ${session.cwd}.${lost}`);
+    return;
+  }
+  const { resolve } = await import('node:path');
+  const here = env === requireNetwork().self && !folder.startsWith('~') ? resolve(folder) : folder;
+  const r = await brainRpc(env, M.SESSION_FOLDER, { id: session.id, cwd: here, all: !rest.includes('--only') }, 30_000);
+  const others = (r.moved ?? []).filter((x) => x !== session.id).length;
+  console.log(`${machine} ${shortId(session.id)} (${session.title}) now works in ${r.session?.cwd ?? here}.`
+    + (others ? ` ${others} other ${others === 1 ? 'chat' : 'chats'} in the old folder moved too.` : ''));
 }
 
 async function deleteChat() {
@@ -2004,6 +2037,10 @@ try {
     console.log(text);
     exit(0);
   }
+  if (!process.env.HELM_SESSION_ID && process.env.CODEX_THREAD_ID && loadNetwork()) {
+    const { CHAT_COMMANDS, findCodexCaller } = await import('../src/codex-caller.js');
+    if (CHAT_COMMANDS.has(cmd)) await findCodexCaller({ rpc: brainRpc, self: requireNetwork().self });
+  }
   switch (cmd) {
     case 'run':
       if (!rest.includes('--') && rest.some(arg => ['--help', '-h'].includes(arg))) {
@@ -2523,6 +2560,10 @@ try {
       await deleteChat();
       break;
 
+    case 'chat-folder':
+      await chatFolder();
+      break;
+
     case 'webchat': {
       const { runWebchatCommand } = await import('../src/webchat-cli.js');
       process.exitCode = await runWebchatCommand(rest, { rpc: brainRpc, self: () => requireNetwork().self, findSession, machine: machineId });
@@ -2534,8 +2575,14 @@ try {
       break;
     }
     case 'screen': {
-      const net = requireNetwork();
       const verb = rest.find((a) => !a.startsWith('-')) ?? 'status';
+      if (verb === 'close-window') {
+        const { execFileSync } = await import('node:child_process');
+        const { fileURLToPath } = await import('node:url');
+        try { execFileSync(fileURLToPath(new URL('./helm-close-window', import.meta.url)), { stdio: 'inherit' }); } catch { process.exitCode = 1; }
+        break;
+      }
+      const net = requireNetwork();
       if (verb === 'stop') {
         const { stopped } = await hubRpc(net, net.self, M.SCREEN_STOP, {}, { timeout: 15_000 });
         console.log(stopped ? '\n  Stopped the screen of this machine.\n' : '\n  The screen of this machine was not on.\n');
@@ -2546,7 +2593,7 @@ try {
           const ready = r.built ? 'The screen program is built.' : r.needsSetup ? `It needs ${r.packages.length} packages first: open it once from the Helm app and press Set up.` : 'The first open builds the screen program.';
           console.log(`\n  This machine can show its screen (${r.backend} ${r.display}). ${r.running ? 'It is on now.' : 'It is off.'}\n  ${ready}\n  Open it from the Helm app: press Ctrl+Shift+R.\n`);
         }
-      } else die('usage: helm screen [status | stop]\n  Open a screen from the Helm app: press Ctrl+Shift+R.');
+      } else die('usage: helm screen [status | stop | close-window]\n  Open a screen from the Helm app: press Ctrl+Shift+R.');
       break;
     }
     case 'phone': {

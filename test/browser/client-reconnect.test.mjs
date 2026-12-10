@@ -4,6 +4,10 @@ import { createServer } from 'node:http';
 import { WebSocketServer } from 'ws';
 import { chromium } from 'playwright';
 import { build } from 'esbuild';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { NumberedInputDelivery } from '../../packages/connect/src/input-delivery.js';
 
 let browser, script;
 before(async () => {
@@ -27,7 +31,7 @@ before(async () => {
 after(async () => { await browser?.close(); });
 
 async function hub(context, reach = 1) {
-  const state = { delay: 0, upgradeDelay: 0, sockets: [], calls: [] };
+  const state = { delay: 0, upgradeDelay: 0, upgrades: 0, sockets: [], calls: [] };
   const timers = new Set();
   const later = (callback, delay) => {
     const timer = setTimeout(() => { timers.delete(timer); callback(); }, delay);
@@ -63,9 +67,9 @@ async function hub(context, reach = 1) {
     } else response.end('<!doctype html><title>Connection test</title>');
   });
   const sockets = new WebSocketServer({ noServer: true });
-  server.on('upgrade', (request, socket, head) => later(() => {
+  server.on('upgrade', (request, socket, head) => (state.upgrades++, later(() => {
     sockets.handleUpgrade(request, socket, head, connection => sockets.emit('connection', connection));
-  }, state.upgradeDelay));
+  }, state.upgradeDelay)));
   sockets.on('connection', socket => {
     state.sockets.push(socket);
     socket.on('message', raw => {
@@ -118,13 +122,13 @@ test('a real browser keeps one delivery ID when the daemon accepts a message but
     assert.equal(frame.method, 'session.deliver');
     if (!receipts.has(frame.params.messageId)) {
       accepted++;
-      receipts.set(frame.params.messageId, { ok: true });
+      receipts.set(frame.params.messageId, { ok: true, delivery: { messageId: frame.params.messageId, state: 'done', accepted: true } });
       socket.terminate(); // the next connection stands in for the new daemon
     } else socket.send(JSON.stringify({ t: 'rpcResult', id: frame.id, ok: true, result: receipts.get(frame.params.messageId) }));
   };
   const page = await pageFor(context, home);
   await page.evaluate(() => { window.result = window.client.input('laptop', { id: 'helper', data: 'change of plan' }, 10_000); });
-  assert.deepEqual(await page.evaluate(() => window.result), { ok: true });
+  assert.equal((await page.evaluate(() => window.result)).delivery.accepted, true);
   assert.equal(accepted, 1);
   assert.ok(home.calls.length >= 2);
   assert.equal(new Set(home.calls.map(call => call.frame.params.messageId)).size, 1);
@@ -133,12 +137,12 @@ test('a real browser keeps one delivery ID when the daemon accepts a message but
 
 test('a browser message started during reconnect waits and is delivered after the connection returns', async context => {
   const home = await hub(context);
-  home.onRpc = ({ socket, frame }) => socket.send(JSON.stringify({ t: 'rpcResult', id: frame.id, ok: true, result: { ok: true } }));
+  home.onRpc = ({ socket, frame }) => socket.send(JSON.stringify({ t: 'rpcResult', id: frame.id, ok: true, result: { ok: true, delivery: { messageId: frame.params.messageId, state: 'done', accepted: true } } }));
   const page = await pageFor(context, home);
   await page.evaluate(() => window.dispatchEvent(new Event('offline')));
   assert.equal(await page.evaluate(() => window.client.connected), false);
   await page.evaluate(() => { window.result = window.client.input('laptop', { id: 'helper', data: 'stop the old plan' }, 10_000); });
-  assert.deepEqual(await page.evaluate(() => window.result), { ok: true });
+  assert.equal((await page.evaluate(() => window.result)).delivery.accepted, true);
   assert.equal(home.calls.length, 1);
   assert.equal(home.calls[0].frame.method, 'session.deliver');
   await page.evaluate(() => window.client.close());
@@ -159,8 +163,9 @@ test('a frozen browser tab reconnects on resume after losing its idle hub socket
   const page = await pageFor(context, home);
   const protocol = await page.context().newCDPSession(page);
   await protocol.send('Page.setWebLifecycleState', { state: 'frozen' });
+  const closed = new Promise(resolve => home.sockets[0].once('close', resolve));
   home.sockets[0].terminate();
-  await new Promise(resolve => setTimeout(resolve, 200));
+  await closed;
   await protocol.send('Page.setWebLifecycleState', { state: 'active' });
   await page.evaluate(() => window.dispatchEvent(new PageTransitionEvent('pageshow', { persisted: true })));
   await page.waitForFunction(() => window.client.connected, undefined, { timeout: 3000 });
@@ -177,7 +182,9 @@ test('real browser keeps pending writes on the old socket during a slow hub upgr
     window.result = window.client.rpc('vm', 'session.input', { data: 'once' });
     window.client.learn([location.origin, url]);
   }, remote.url);
-  await page.waitForTimeout(200);
+  const end = Date.now() + 3000;
+  while (!remote.upgrades && Date.now() < end) await new Promise(resolve => setTimeout(resolve, 10));
+  assert.equal(remote.upgrades, 1);
   assert.equal(await page.evaluate(() => window.client.connected), true);
   assert.equal(await page.evaluate(() => window.client.relay), local.url);
   await page.waitForFunction(url => window.client.relay === url, remote.url);
@@ -280,31 +287,41 @@ test('model and effort changes avoid a silent direct peer and are delivered once
 test('a live connection can send when ordinary web requests do not answer', async context => {
   const home = await hub(context);
   home.delay = 60_000;
-  home.onRpc = ({ socket, frame }) => socket.send(JSON.stringify({ t: 'rpcResult', id: frame.id, ok: true, result: { ok: true } }));
+  home.onRpc = ({ socket, frame }) => socket.send(JSON.stringify({ t: 'rpcResult', id: frame.id, ok: true, result: { ok: true, delivery: { messageId: frame.params.messageId, state: 'done', accepted: true } } }));
   // Connect before slowing unrelated discovery; writes must not need an HTTP preflight.
   home.delay = 0;
   const page = await pageFor(context, home);
   home.delay = 60_000;
   await page.route('**/api/action', route => route.abort());
-  assert.deepEqual(await page.evaluate(() => window.client.input('laptop', { id: 'chat', data: 'live still works' })), { ok: true });
+  assert.equal((await page.evaluate(() => window.client.input('laptop', { id: 'chat', data: 'live still works' }))).delivery.accepted, true);
   assert.equal(home.calls.length, 1);
   await page.evaluate(() => window.client.close());
 });
 
-test('an uncertain terminal write is never repeated with the saved message number', async context => {
+test('two browser tabs claim the same terminal write on the server once', async context => {
   const home = await hub(context);
+  const dir = mkdtempSync(join(tmpdir(), 'helm-terminal-claim-'));
+  context.after(() => rmSync(dir, { recursive: true, force: true }));
   let terminalWrites = 0;
-  home.onRpc = ({ socket, frame }) => {
-    if (frame.method === 'session.deliver') socket.send(JSON.stringify({ t: 'rpcResult', id: frame.id, ok: false,
-      error: { error: 'Use terminal input.', message: 'Use terminal input.', code: 'delivery_unsupported' } }));
-    else { assert.equal(frame.method, 'session.input'); terminalWrites++; socket.terminate(); }
+  const delivery = new NumberedInputDelivery({
+    get: () => ({ pty: true }),
+    async input(_id, _text, { terminalDelivery }) {
+      const written = terminalDelivery.beforeWrite();
+      terminalWrites++;
+      written();
+    },
+  }, { dir });
+  context.after(() => delivery.stop());
+  home.onRpc = async ({ socket, frame }) => {
+    assert.equal(frame.method, 'session.deliver');
+    const result = await delivery.deliver(frame.params, 'phone');
+    socket.send(JSON.stringify({ t: 'rpcResult', id: frame.id, ok: true, result }));
   };
-  const page = await pageFor(context, home);
-  await page.evaluate(() => window.client.input('pc', { id: 'terminal', data: 'once' }, 5000, 'd'.repeat(32)).catch(() => {}));
+  const tabs = await Promise.all([pageFor(context, home), pageFor(context, home)]);
+  const replies = await Promise.all(tabs.map(page => page.evaluate(() => window.client.input('pc', { id: 'terminal', data: 'once' }, 5000, 'd'.repeat(32)))));
+  assert.ok(replies.every(reply => reply.delivery.state === 'sent' && reply.delivery.accepted === false));
   assert.equal(terminalWrites, 1);
-  assert.equal(await page.evaluate(() => window.client.input('pc', { id: 'terminal', data: 'once' }, 5000, 'd'.repeat(32)).catch(error => error.code)), 'delivery_pending');
-  assert.equal(terminalWrites, 1);
-  await page.evaluate(() => window.client.close());
+  await Promise.all(tabs.map(page => page.evaluate(() => window.client.close())));
 });
 
 
@@ -314,7 +331,7 @@ test('a slow direct delivery survives a failed web backup without closing its ch
   await page.route('**/api/action', async route => {
     await route.abort();
     await page.evaluate(() => {
-      window.client.receiveRpc({ id: window.deliveryFrame.id, ok: true, result: { ok: true } }, 'direct');
+      window.client.receiveRpc({ id: window.deliveryFrame.id, ok: true, result: { ok: true, delivery: { messageId: window.deliveryFrame.params.messageId, state: 'done', accepted: true } } }, 'direct');
     });
   });
   await page.evaluate(() => {
@@ -325,7 +342,7 @@ test('a slow direct delivery survives a failed web backup without closing its ch
       pc: { close() { window.directClosed = true; } },
     });
   });
-  assert.deepEqual(await page.evaluate(() => window.client.input('laptop', { id: 'chat', data: 'slow but delivered' }, 5000)), { ok: true });
+  assert.equal((await page.evaluate(() => window.client.input('laptop', { id: 'chat', data: 'slow but delivered' }, 5000))).delivery.accepted, true);
   assert.equal(await page.evaluate(() => window.directClosed), false);
   await page.evaluate(() => window.client.close());
 });

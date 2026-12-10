@@ -59,6 +59,7 @@ export const USAGE = `helm - Control your coding agents from anywhere
   helm forward list | stop <id|port|all>
                                   List or stop forwards (a stop removes both sides)
   helm screen [status | stop]     Show or stop the screen Helm shows of this machine
+  helm screen close-window        Close the focused niri window and keep full-screen Helm screen windows open (bin/helm-close-window)
   helm sudo [--reason <text>] -- <command>
                                   Run a command as admin after the owner allows it in the app
   helm sudo password | forget     Save or delete this machine's admin password (owner only)
@@ -118,10 +119,13 @@ export const USAGE = `helm - Control your coding agents from anywhere
   helm search <words...> [--json]   Find chats with these words on every machine, newest first
   helm thread <id> [-n 40]          Read recent messages from a chat
   helm delete <id>                  Delete a chat
+  helm chat-folder <id> [folder] [--only]
+                                    Show or change the folder a chat works in
   helm pickup [chat-id] [-n 3]      Show where earlier project chats stopped on every machine
                                     Show requests, unfinished work, commits and unsaved changes
   helm say <id> <text...>           Send a message from this agent (a plain prompt outside a chat)
   helm reply <message-id> <text...> Reply to an agent message
+  helm say <chat> --check <message-id> Check delivery of a saved message
   helm messages [chat-id] [--json]  Read messages in this chat and its Agents
   helm canvas <file | https://…> [--title <text>] [--session <id>]
                                     Open a project file, saved picture or live page beside the chat
@@ -259,6 +263,7 @@ Chats and agents
   say, reply       Send a message to an agent, or answer one
   messages         Read messages in this chat and its helpers
   delete           Delete a chat
+  chat-folder      Show or change a chat's folder
   brain            Open the Helm brain on the VM
   integrate        Control normal CLI commands automatically
   dictate          Record speech and turn it into text
@@ -325,6 +330,7 @@ const DETAILS = {
   Run pipelines with: helm exec <machine> --cwd <path> -- sh -lc '<script>'.
   Do not rerun a command if Helm cannot confirm that it started.
   Read it with helm exec-status <machine> <id> --wait.
+  Command output expires after one hour. You can still read the exit details.
   Stop it with helm exec-cancel.`,
 
   copy: `
@@ -388,7 +394,10 @@ const DETAILS = {
   A Claude chat with more than 200k tokens of history and an expired cache
   compacts its history first, so it does not read all of it again at full price.
   A chat whose helpers still work keeps its full history.
-  Add --full-history to keep all of the history.`,
+  Add --full-history to keep all of the history.
+  Outside a chat, use --check <message-id> to check delivery.
+  Inside a chat, use --message-id <message-id> with the same text after a timeout.
+  Use --send-new to send another message before that check finishes.`,
 
   share: `
   Spins are public links.
@@ -414,7 +423,7 @@ const DETAILS = {
   Only the owner opens a screen: in the Helm app, press Ctrl+Shift+R
   and pick a machine. Agents cannot open a screen.
     helm screen          Show if this machine can show its screen, and if it is on.
-    helm screen stop     Stop it now. It also stops after 15 minutes with no viewer.
+    helm screen stop     Stop it now. It also stops 1 minute after the window closes.
   Linux only for now: X11, or Wayland on niri, sway or Hyprland.
   The first open builds the screen program. When packages are missing,
   the app asks the owner to set them up.`,
@@ -544,6 +553,10 @@ const DETAILS = {
   Helm has no browser panel.
   The window does not take keyboard control.
   Your actions wait while the owner uses the window.
+  They also wait while the owner holds the tab (the add-on button
+  shows YOU, or the chat's tab list). Then they fail and say so.
+  Put a long act JSON or script in a file, and pass the file:
+  braces in a command can stop for approval.
     look <tab>        Read page text and numbered elements without a screenshot.
                       It reads every frame. A number always means one element.
                       It lists up to 300 controls and says when it cuts the list:
@@ -570,7 +583,7 @@ const DETAILS = {
                       Use - to read it from input. browser has look, click,
                       type, goto, key, select, scroll, point, evaluate, act,
                       check (gives true or false), captcha (waits for the
-                      owner), open, tab and tabs.
+                      owner), handoff(note), open, tab and tabs.
                       A step does not read the page: add {look: true}.
                       --timeout <ms> stops the whole script. Example:
                       while (!(await browser.check('Under $50'))) await browser.click('Next')
@@ -579,6 +592,13 @@ const DETAILS = {
                       at it, tells the owner, and waits until they solve it
                       (10 minutes; --timeout <ms> changes it). It works in
                       read-only chats. With no screen it stops at once.
+    handoff <tab> --note <what the owner does>
+                      give the tab to the owner for a step only they may
+                      do: a login, a two-step code, a payment or a send.
+                      The tab comes to the front and agent steps wait. A
+                      card in the chat asks the owner to choose Done. It
+                      waits 30 minutes (--timeout <min> changes it), then
+                      gives the tab back and reads the page.
     screenshot <tab> [<el>] --output <path>
                       only when looks matter. Give an element number or CSS
                       selector for a small, sharp picture of that part.
@@ -586,9 +606,10 @@ const DETAILS = {
     --json            print the full answer. Without it, look and act print
                       the page as text, with no element list.
     close <tab>       release the tab
+    close all         close every tab of this chat
     open <url> --profile <name>
                       open the tab in this profile of the owner's browser,
-                      in its folded Helm tab group. Later tabs of the chat
+                      in the chat's folded tab group. Later tabs of the chat
                       use it too. A profile with no open window loads in
                       the running browser, with no restart. In Helm's
                       window, it copies that profile's logins first.
@@ -644,6 +665,15 @@ const DETAILS = {
   Exit codes: 0 answered, 1 refused, 2 wrong use, 3 no answer in time,
   130 closed (Ctrl+C, helm phone cancel, or the chat ended).
   Use it only for what the owner must give: never ask for passwords.`,
+
+  'chat-folder': `
+  Use it when a project folder moved, was renamed or was deleted.
+  The chat keeps its messages, and the agent keeps its history (Claude,
+  Codex). The change starts with the next message. A chat that is working
+  keeps its folder until the step stops.
+  The other chats in the old folder move too. Add --only to move one chat.
+  When a folder is missing, Helm looks for it first. If Helm cannot find
+  it, the chat works in an empty folder and says so.`,
 
   delete: `
   Delete a chat that Helm started, including its card, row and command line copy.

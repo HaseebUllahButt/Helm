@@ -33,8 +33,10 @@ Grok effort in a live chat, Cursor effort, the Antigravity model list.
 
 Compact and send (a big history whose cache ran out, `idle-history.js`):
 Claude only. Codex: not supported; OpenAI's cache has no write premium,
-so a cold re-read costs normal input price, Codex compacts by itself near
-its limit, and its cache time is not reported. The ACP tools, Pi and OMP
+so a cold re-read costs normal input price, Codex compacts by itself, and
+its cache time is not reported. Helm starts Codex chats with a 240K compact
+limit: OpenAI bills a whole call at a higher rate past 272K prompt tokens.
+Terminal Codex chats keep the account's own limit. The ACP tools, Pi and OMP
 report no cache time either. Native terminal Claude chats: not offered.
 
 Shared local model accounts use OpenCode 1, OpenCode 2 or Pi with an
@@ -51,6 +53,12 @@ A new tool, or a feature for "every tool", must look at each of these:
 - Helper tracking and messages to a helper: `cli-subagents.js`.
 - Moving a chat to another machine: `MOVABLE` in `chat-move.js` (Claude,
   Codex).
+- A chat's folder moved or missing (`session-folders.js`): every driver
+  starts in the found folder or an empty one. History: Claude gets a hard
+  link of its conversation under the new folder; Codex resumes by id and
+  records the new folder itself. The ACP tools load by id with the new
+  folder; one that cannot find it starts a new session and says so. Pi and
+  OMP: not checked.
 - Native chat controls: `native-controls.js`. Mode lists: `modes.js`.
 - Rewind: `session-rewind.js`; checkpoints only for tools that rewind
   (`session-delivery.js`).
@@ -75,7 +83,11 @@ A new tool, or a feature for "every tool", must look at each of these:
   until the whole wake-up ended.
 - **Codex:** one app-server serves every chat on an account. Never put a
   chat's variables (`HELM_SESSION_ID` and others) in its environment; each
-  thread sets them through Codex's shell policy. At the unchanged idle
+  thread sets them through Codex's shell policy. A thread rejoined on the
+  account's own Codex server does not get that policy, so its commands lack
+  `HELM_SESSION_ID`. `helm` then finds the chat by `CODEX_THREAD_ID`
+  (codex-caller.js); without it, `helm delegate` failed and agents started
+  full chats with `helm spawn`. At the unchanged idle
   deadline, check native children and background terminals before releasing
   a chat. Unsubscribe that chat; leave other chats on the account running.
   Helm-owned servers use zero extra unload delay, so Codex does not add
@@ -102,7 +114,8 @@ A new tool, or a feature for "every tool", must look at each of these:
 - **Grok:** flags go between `agent` and `stdio`, and `--no-leader` must
   stay. Without it Helm steers a shared Grok backend.
 - **Pi:** when the version sends `agent_settled`, `agent_end` is not the
-  end: compaction runs after it.
+  end: compaction runs after it. Use the final provider error when retries
+  end. A retry that succeeds or an owner stop clears the earlier error.
 - **Pi, OMP mid-reply messages:** a `prompt` with `streamingBehavior:
   'steer'`, read after every tool call of the current step; the user
   `message_start` echo is the read. Pi keeps an unread steer through an
@@ -118,8 +131,12 @@ A new tool, or a feature for "every tool", must look at each of these:
   clean its shared temp folder (it kills a live agent).
 - **Web chats (`webchat`):** Gemini, ChatGPT and Claude.ai in a signed-in
   browser profile (`helm webchat add`). One site file per site in
-  `webchat/sites/`; only `webchat/page.js` reads its selectors. The worker
+  `webchat/sites/`; only `webchat/page.js` reads its selectors. Use the chosen
+  profile in the owner's browser or copy its logins into Helm's window.
+  Helm's window can keep one copied profile. Connect another profile to
+  Helm to use it in the owner's browser. The worker
   runs on the process host, so an answer on its way survives a restart.
+  The next question uses a worker that runs the current code.
   The engine session id is the conversation address, or `temporary`: a
   temporary chat has no address, so a lost tab starts a new one with the
   earlier answers in front. Helm's agent brief is never sent to the site

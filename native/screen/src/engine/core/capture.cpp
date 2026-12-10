@@ -9,12 +9,15 @@
 #include <cstdint>
 #include <x264.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cassert>
 #include <chrono>
 #include <condition_variable>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <deque>
 #include <limits>
 #include <mutex>
 #include <stdexcept>
@@ -39,7 +42,8 @@ static_assert(vbvBufferKbit(1000000, 120, false) == 33);
 static_assert(vbvBufferKbit(1000000, 120, true) == 66);
 static_assert(vbvBufferKbit(62500, 120, false) == 2);
 static_assert(vbvBufferKbit(62500, 120, true) == 4);
-constexpr float encoder_crf = 10;
+constexpr float motion_crf = 20;
+constexpr float still_crf = 16;
 /// Changed macroblocks above which damage conversion is split across worker threads.
 constexpr int parallel_convert_macroblocks = 512;
 using Clock = std::chrono::steady_clock;
@@ -56,6 +60,14 @@ bool hasNal(const std::vector<uint8_t>& bytes, uint8_t type) {
 }
 void require(bool ok, const char* message) {
   if (!ok) throw std::runtime_error(message);
+}
+auto converter(PixelFormat format) {
+  switch (format) {
+    case PixelFormat::BGRA: return bgraToNv12;
+    case PixelFormat::RGBA: return rgbaToNv12;
+    case PixelFormat::ARGB: return argbToNv12;
+  }
+  throw std::runtime_error("Unsupported capture pixel format");
 }
 /// Runs one job on every thread at once, the caller included, and returns when all of them finish.
 class Workers {
@@ -102,7 +114,6 @@ class Workers {
   bool stopping = false;
 };
 struct Resources {
-  PixelFormat format;
   int width, height;
   CaptureSettings settings;
   x264_t* codec = nullptr;
@@ -112,14 +123,14 @@ struct Resources {
   std::vector<std::vector<uint8_t>> scratch;
   Workers workers;
   bool frame_allocated = false;
-  uint64_t bitrate;
-  bool wide_vbv = false;
-  Resources(PixelFormat f, int w, int h, CaptureSettings s)
-      : format(f), width(w), height(h), settings(s),
+  int max_kbps = 0, buffer_kbit = 0;
+  int max_references = 1, active_references = 1;
+  float crf = motion_crf;
+  Resources(int w, int h, CaptureSettings s)
+      : width(w), height(h), settings(s),
         mb_info(size_t((w + 15) / 16) * size_t((h + 15) / 16)),
         threads(encoderThreads(h)),
-        scratch(size_t(threads), std::vector<uint8_t>(size_t(w) * 24)), workers(threads),
-        bitrate(s.start_bitrate) {}
+        scratch(size_t(threads), std::vector<uint8_t>(size_t(w) * 24)), workers(threads) {}
   ~Resources() {
     if (codec) x264_encoder_close(codec);
     if (frame_allocated) x264_picture_clean(&frame);
@@ -134,18 +145,75 @@ struct Resources {
     params.i_timebase_num = 1; params.i_timebase_den = 1000000;
     params.i_fps_num = int(settings.fps); params.i_fps_den = 1;
     params.i_threads = threads; params.b_sliced_threads = 1; params.i_keyint_max = X264_KEYINT_MAX_INFINITE; params.i_bframe = 0;
+    // Reuse pixels when a window returns. Keep the references within the
+    // decoder memory already required by this resolution and frame rate.
+    const auto blocks = static_cast<int64_t>(mb_info.size());
+    for (const x264_level_t* level = x264_levels; level->level_idc; ++level) {
+      if (blocks <= level->frame_size && blocks * settings.fps <= level->mbps) {
+        params.i_frame_reference = int(std::clamp<int64_t>(level->dpb / blocks, 1, 6));
+        break;
+      }
+    }
     params.i_scenecut_threshold = 0; params.i_sync_lookahead = 0;
-    params.rc.i_rc_method = X264_RC_CRF; params.rc.f_rf_constant = encoder_crf;
+    params.rc.i_rc_method = X264_RC_CRF; params.rc.f_rf_constant = motion_crf;
     params.rc.i_lookahead = 0; params.rc.i_vbv_max_bitrate = int(settings.start_bitrate / 1000); params.rc.i_vbv_buffer_size = vbvBufferKbit(settings.start_bitrate, settings.fps, true);
     params.analyse.b_mb_info = 1; params.analyse.b_mb_info_update = 0;
     params.b_annexb = 1; params.b_repeat_headers = 1;
     params.vui.b_fullrange = 0; params.vui.i_colmatrix = 1;
     params.vui.i_colorprim = 1; params.vui.i_transfer = 1;
     params.vui.i_chroma_loc = 1;
+    max_references = active_references = params.i_frame_reference;
+    params.i_dpb_size = max_references;
     codec = x264_encoder_open(&params);
     require(codec, "opening libx264 failed");
-    bitrate = settings.start_bitrate;
-    wide_vbv = true;
+    max_kbps = params.rc.i_vbv_max_bitrate;
+    buffer_kbit = params.rc.i_vbv_buffer_size;
+    crf = motion_crf;
+  }
+  // Compare small patches across the screen. Offset their sample positions
+  // to avoid repeatedly sampling the same row of a text line or grid.
+  using WindowSample = std::array<uint32_t, 128>;
+  std::deque<WindowSample> recent_windows;
+  bool rememberWindow() {
+    WindowSample sample;
+    for (unsigned i = 0; i < sample.size(); ++i) {
+      const int x = (97 * i % 131) * std::max(0, width - 16) / 131;
+      const int y = (61 * i % 137) * std::max(0, height - 8) / 137;
+      uint32_t hash = 2166136261u;  // FNV-1a over the visible luma patch.
+      for (int dy = 0; dy < std::min(8, height); ++dy) {
+        const auto* row = frame.img.plane[0] + (y + dy) * frame.img.i_stride[0] + x;
+        for (int dx = 0; dx < std::min(16, width); ++dx) hash = (hash ^ row[dx]) * 16777619u;
+      }
+      sample[i] = hash;
+    }
+    const auto match = std::find_if(recent_windows.begin(), recent_windows.end(), [&](const WindowSample& old) {
+      size_t different = 0;
+      for (size_t i = 0; i < sample.size(); ++i) different += sample[i] != old[i];
+      return different <= sample.size() / 8;
+    });
+    const bool found = match != recent_windows.end();
+    if (found) recent_windows.erase(match);
+    recent_windows.push_front(sample);
+    if (recent_windows.size() > size_t(max_references)) recent_windows.pop_back();
+    return found;
+  }
+  void setFrameOptions(uint64_t rate, unsigned budgets, bool wide, bool refinement, bool recent_switch) {
+    const int kbps = int(rate * budgets / 1000);
+    const int buffer = vbvBufferKbit(rate, settings.fps, wide);
+    const float quality = refinement ? still_crf : motion_crf;
+    const int refs = recent_switch ? max_references : 1;
+    if (active_references == refs && kbps == max_kbps && buffer == buffer_kbit && quality == crf) return;
+    x264_param_t params;
+    x264_encoder_parameters(codec, &params);
+    params.i_frame_reference = refs;
+    params.rc.i_vbv_max_bitrate = kbps;
+    params.rc.i_vbv_buffer_size = buffer;
+    params.rc.f_rf_constant = quality;
+    require(x264_encoder_reconfig(codec, &params) == 0, "encoder reconfiguration failed");
+    active_references = refs;
+    max_kbps = kbps;
+    buffer_kbit = buffer;
+    crf = quality;
   }
   void init() {
     openEncoder();
@@ -182,7 +250,7 @@ struct Resources {
   }
   bool convertRows(const FrameView& view, int begin, int end, std::vector<uint8_t>& buffer, bool& changed) {
     const int columns = (width + 15) / 16;
-    const auto convert = view.format == PixelFormat::BGRA ? bgraToNv12 : argbToNv12;
+    const auto convert = converter(view.format);
     for (int row = begin; row < end; ++row) {
       const int y0 = std::max(row * 16, view.y);
       const int y1 = std::min(row * 16 + 16, view.y + view.height);
@@ -202,13 +270,25 @@ struct Resources {
             const int lines = plane ? (y1 - y0) / 2 : y1 - y0;
             uint8_t* target = frame.img.plane[plane] + (plane ? y0 / 2 : y0) * frame.img.i_stride[plane] + left;
             const uint8_t* source = buffer.data() + (plane ? width * 16 : 0) + left - x0;
-            for (int line = 0; line < lines; ++line) {
-              if (std::memcmp(target, source, right - left) != 0) {
-                std::memcpy(target, source, right - left);
-                different = true;
+            if (right - left == 16) {
+              uint64_t changes = 0;
+              for (int line = 0; line < lines; ++line) {
+                uint64_t before[2], after[2];
+                std::memcpy(before, target, 16);
+                std::memcpy(after, source, 16);
+                changes |= (before[0] ^ after[0]) | (before[1] ^ after[1]);
+                std::memcpy(target, after, 16);
+                target += frame.img.i_stride[plane];
+                source += width;
               }
-              target += frame.img.i_stride[plane];
-              source += width;
+              different |= changes != 0;
+            } else {
+              for (int line = 0; line < lines; ++line) {
+                different |= std::memcmp(target, source, right - left) != 0;
+                std::memcpy(target, source, right - left);
+                target += frame.img.i_stride[plane];
+                source += width;
+              }
             }
           }
           mb_info[row * columns + block] = different ? 0 : uint8_t(X264_MBINFO_CONSTANT);
@@ -249,12 +329,10 @@ struct CaptureEncoder::Impl {
       auto source = source_factory();
       require(bool(source), "capture source factory returned null");
       require(validWaitHandle(source->fd()), "invalid capture source fd");
-      const auto format = source->pixelFormat();
-      require(format == PixelFormat::BGRA || format == PixelFormat::ARGB, "unsupported capture pixel format");
       const auto dimensions = source->dimensions();
       const int width = dimensions.first, height = dimensions.second;
       requireSurfaceSize(width, height);
-      Resources r(format, width, height, settings);
+      Resources r(width, height, settings);
       r.init();
       { std::lock_guard<std::mutex> lock(mutex);
         counters.cursor_supported = source->cursorSupported(); initialized = true; running = true;
@@ -262,41 +340,43 @@ struct CaptureEncoder::Impl {
       ready.notify_all();
       bool dirty = true, force_idr = true;
       uint64_t seen_revision = 0;
-      int64_t last_pts = -1;
+      int64_t last_pts = -1, last_change_us = 0;
       std::vector<DamageRect> rects;
       unsigned consecutive_failures = 0;
       const auto frame_interval = std::chrono::nanoseconds(1000000000LL / settings.fps);
-      const auto refinement_delay = std::chrono::milliseconds(150);
-      constexpr unsigned refinement_max_frames = 8;
+      const auto motion_settle = std::chrono::milliseconds(150);
+      std::chrono::nanoseconds refinement_delay = motion_settle;
       CaptureBucket bucket;
       const auto started = Clock::now();
       bucket.reset(ns(started.time_since_epoch()), ns(frame_interval));
-      auto last_publish = started;
+      const char* trace_option = std::getenv("HELM_SCREEN_TIMINGS");
+      const bool trace_frames = trace_option && std::strcmp(trace_option, "1") == 0;
+      auto last_publish = started, last_key = started, last_encoded = started;
+      auto refinement_interval = frame_interval;
+      double best_refinement_crf = std::numeric_limits<double>::infinity();
+      unsigned stalled_refinements = 0;
       auto retry_after = Clock::time_point::min();
+      unsigned remaining_references = 0;
+      bool refining_window = false;
+      bool previous_large_change = false;
       bool last_was_refinement = true, refining = false;
-      unsigned cascade_frames = 0;
-      uint64_t first_refinement_size = 0;
-      auto reset_refinement = [&] {
-        refining = false;
-        cascade_frames = 0;
-        first_refinement_size = 0;
-      };
       while (true) {
         if (source->drainDamage()) dirty = true;
         uint32_t gen, seq;
         uint64_t rev, rate;
-        bool admitted, cursor_active, queue_empty, refresh_cursor = false;
+        bool admitted, cursor_active, queue_empty, small_window, refresh_cursor = false;
         {
           std::lock_guard<std::mutex> lock(mutex);
           if (stopping) break;
           if (revision != seen_revision) {
             seen_revision = revision; dirty = true; force_idr = true;
-            reset_refinement();
+            refining = false;
             refresh_cursor = true;
           }
           gen = generation; rev = revision; rate = bitrate;
           cursor_active = gen != 0 && active && bool(publish_cursor);
           queue_empty = sequence == acknowledged;
+          small_window = acknowledged > 0 && window <= 3;
           admitted = gen != 0 && active && !paused &&
                      (!admit_until_us || uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
                          Clock::now().time_since_epoch()).count()) < admit_until_us) &&
@@ -313,7 +393,7 @@ struct CaptureEncoder::Impl {
         const auto now = Clock::now();
         const int64_t now_ns = ns(now.time_since_epoch());
         const bool refinement_pending = !dirty && refining;
-        const auto refinement_pace = last_was_refinement ? frame_interval : refinement_delay;
+        const auto refinement_pace = last_was_refinement ? refinement_interval : refinement_delay;
         const bool refinement_ready = !refinement_pending || now >= last_publish + refinement_pace;
         if (admitted && (dirty || (refinement_pending && queue_empty)) && now >= retry_after &&
             refinement_ready && bucket.ready(now_ns)) {
@@ -324,19 +404,20 @@ struct CaptureEncoder::Impl {
             assert(!refinement || (!force_idr && last_pts >= 0));
             dirty = false;
             auto captured = capture_start, converted = capture_start;
+            uint64_t copy_wait_ns = 0;
             if (!refinement) {
               const FrameView view = source->captureChanged(force_idr);
               captured = Clock::now();
+              copy_wait_ns = view.copy_wait_ns;
               require(view.data && view.width > 0 && view.height > 0 &&
                       view.x >= 0 && view.x <= width && view.y >= 0 && view.y <= height &&
                       view.width <= width - view.x && view.height <= height - view.y &&
                       view.stride >= view.width * 4 && view.stride <= width * 8 &&
                       !(view.x & 1) && !(view.y & 1) && !(view.width & 1) && !(view.height & 1) &&
-                      !(force_idr && (view.width != width || view.height != height)) &&
-                      view.format == r.format, "invalid capture frame");
+                      !(force_idr && (view.width != width || view.height != height)), "invalid capture frame");
               bool changed = true;
               if (force_idr) {
-                const auto convert = view.format == PixelFormat::BGRA ? bgraToNv12 : argbToNv12;
+                const auto convert = converter(view.format);
                 require(convert(view.data, view.stride, r.frame.img.plane[0], r.frame.img.i_stride[0],
                                 r.frame.img.plane[1], r.frame.img.i_stride[1], view.width, view.height),
                         "RGB conversion failed");
@@ -361,20 +442,44 @@ struct CaptureEncoder::Impl {
               }
             }
             const int64_t timestamp = std::chrono::duration_cast<std::chrono::microseconds>(capture_start.time_since_epoch()).count();
-            r.frame.i_pts = last_pts = std::max(last_pts + 1, timestamp);
-            const bool wide_vbv = refinement || force_idr;
-            if (rate != r.bitrate || wide_vbv != r.wide_vbv) {
-              x264_param_t params;
-              x264_encoder_parameters(r.codec, &params);
-              params.rc.i_vbv_max_bitrate = int(rate / 1000);
-              params.rc.i_vbv_buffer_size = vbvBufferKbit(rate, settings.fps, wide_vbv);
-              require(x264_encoder_reconfig(r.codec, &params) == 0, "encoder reconfiguration failed");
-              r.bitrate = rate;
-              r.wide_vbv = wide_vbv;
+            const int64_t elapsed_us = force_idr ? 0 : timestamp - last_pts;
+            const auto intervals = (elapsed_us * settings.fps + 500000) / 1000000;
+            const auto change_intervals = (timestamp - last_change_us) * settings.fps / 1000000;
+            const bool large_change = !refinement && !force_idr &&
+                std::count(r.mb_info.begin(), r.mb_info.end(), uint8_t(0)) >= int64_t((3 * r.mb_info.size() + 3) / 4);
+            // A switch can replace the whole screen while text is still scrolling.
+            const bool window_switch = large_change && (!previous_large_change || change_intervals >= 2);
+            const bool separated = std::chrono::microseconds(timestamp - last_change_us) >= motion_settle;
+            if (force_idr) r.recent_windows.clear();
+            const bool familiar = (window_switch || force_idr) && r.rememberWindow();
+            if (!refinement) {
+              previous_large_change = large_change;
+              last_change_us = timestamp;
+              refining_window = window_switch;
             }
-            r.frame.i_type = force_idr ? X264_TYPE_IDR : X264_TYPE_AUTO;
+
+            // Search older pictures while a previous window can still be in
+            // the reference buffer. Regular motion searches one picture.
+            if (force_idr) remaining_references = 0;
+            else if (window_switch) remaining_references = familiar ? unsigned(r.max_references) : 0;
+            else if (!refinement && remaining_references) --remaining_references;
+            const bool recent_switch = remaining_references != 0;
+
+            // Spend the elapsed source intervals on an isolated switch. A
+            // continuous animation keeps its normal motion budget.
+            const bool burst = window_switch && small_window && queue_empty;
+            const bool preview = burst && !familiar;
+            if (!refinement) refinement_delay = burst && (familiar || separated) ? frame_interval : motion_settle;
+            const auto earned = burst ? change_intervals : intervals;
+            const unsigned motion_budgets = preview ? 2 : unsigned(std::clamp<int64_t>(earned, 1, burst ? 8 : 4));
+            const bool key = force_idr || (!refinement && capture_start - last_key >= std::chrono::minutes(1));
+            const uint64_t picture_rate = preview ? std::min<uint64_t>(rate, settings.start_bitrate) : rate;
+            const bool wide_buffer = refinement || key || (burst && familiar);
+            r.setFrameOptions(picture_rate, refinement ? 8 : motion_budgets, wide_buffer, refinement, recent_switch);
+            r.frame.i_pts = last_pts = std::max(last_pts + 1, timestamp);
+            r.frame.i_type = key ? X264_TYPE_IDR : X264_TYPE_AUTO;
             r.frame.prop.mb_info = nullptr; r.frame.prop.mb_info_free = nullptr;
-            if (!refinement && !force_idr) r.frame.prop.mb_info = r.mb_info.data();
+            if (!refinement && !key) r.frame.prop.mb_info = r.mb_info.data();
             x264_nal_t* nals = nullptr;
             int nal_count = 0;
             x264_picture_t picture;
@@ -382,17 +487,26 @@ struct CaptureEncoder::Impl {
             require(size > 0 && nal_count > 0 && nals && picture.i_pts == last_pts &&
                     static_cast<size_t>(size) <= FlowControl::max_bytes,
                     "invalid or delayed encoded access unit");
-            const bool converged = refinement && picture.prop.f_crf_avg <= encoder_crf + 1 &&
-                                   uint64_t(size) <= rate / (4ull * settings.fps);
             EncodedFrame output;
             output.generation = gen; output.sequence = seq; output.pts_us = last_pts;
             output.width = uint16_t(width); output.height = uint16_t(height);
             output.keyframe = picture.b_keyframe;
+            output.recent_switch = recent_switch || refining_window;
             output.annex_b.assign(nals[0].p_payload, nals[0].p_payload + size);
-            require(!force_idr || (output.keyframe &&
+            require(!key || (output.keyframe &&
                     hasNal(output.annex_b, 5) && hasNal(output.annex_b, 7) && hasNal(output.annex_b, 8)),
                     "encoder buffered frame or omitted IDR/SPS/PPS");
             const auto encoded = Clock::now();
+            if (trace_frames) {
+              std::fprintf(stderr, "screen_frame pts_us=%lld seq=%u type=%s capture_ms=%.4f copy_wait_ms=%.4f convert_ms=%.4f "
+                           "encode_ms=%.4f bytes=%d fps=%.2f bitrate=%llu crf=%.2f\n",
+                           static_cast<long long>(last_pts), seq, key ? "key" : refinement ? "still" : "motion",
+                           ns(captured - capture_start) / 1e6, copy_wait_ns / 1e6, ns(converted - captured) / 1e6,
+                           ns(encoded - converted) / 1e6, size,
+                           seq > 1 ? 1e9 / std::max<uint64_t>(1, ns(encoded - last_encoded)) : 0.0,
+                           static_cast<unsigned long long>(rate), picture.prop.f_crf_avg);
+              last_encoded = encoded;
+            }
             bucket.spend(ns(encoded.time_since_epoch()));
             bool current;
             {
@@ -411,33 +525,41 @@ struct CaptureEncoder::Impl {
                 std::fprintf(stderr, "capture: publish rejected; awaiting new session\n");
                 { std::lock_guard<std::mutex> lock(mutex); if (generation == gen) active = false; }
                 dirty = true; force_idr = true;
-                reset_refinement();
+                refining = false;
               } else {
                 force_idr = false;
                 last_publish = Clock::now();
                 last_was_refinement = refinement;
                 if (refinement) {
-                  if (cascade_frames == 0) first_refinement_size = uint64_t(size);
-                  ++cascade_frames;
-                  refining = !converged && cascade_frames < refinement_max_frames &&
-                             uint64_t(size) * 8 > first_refinement_size;
+                  const double quality = picture.prop.f_crf_avg;
+                  if (quality + 0.5 < best_refinement_crf) {
+                    best_refinement_crf = quality;
+                    stalled_refinements = 0;
+                  } else {
+                    ++stalled_refinements;
+                  }
+                  // Stop when sharp, or when three seconds of frame budgets buy no improvement.
+                  refining = quality > still_crf + 1 && stalled_refinements < settings.fps * 3;
+                  const auto transfer = std::chrono::nanoseconds(int64_t(size) * 8000000000 / rate);
+                  refinement_interval = std::max(frame_interval, transfer);
                 } else {
-                  cascade_frames = 0;
-                  first_refinement_size = 0;
+                  best_refinement_crf = std::numeric_limits<double>::infinity();
+                  stalled_refinements = 0;
+                  if (key) last_key = capture_start;
                   refining = true;
                 }
               }
             } else {
               dirty = true;
               force_idr = true;
-              reset_refinement();
+              refining = false;
             }
             consecutive_failures = 0;
           } catch (const std::exception& error) {
             std::fprintf(stderr, "capture: %s; retrying with IDR\n", error.what());
             dirty = true;
             force_idr = true;
-            reset_refinement();
+            refining = false;
             if (++consecutive_failures >= 3) {
               throw std::runtime_error(std::string("capture failed three consecutive times: ") + error.what());
             }
@@ -501,7 +623,7 @@ bool CaptureEncoder::start(std::string& error) {
   if (!success) stop();
   return success;
 }
-void CaptureEncoder::beginSession(uint32_t generation) {
+void CaptureEncoder::beginSession(uint32_t generation, uint64_t bitrate_limit) {
   auto& i = *impl_;
   {
     std::lock_guard<std::mutex> lock(i.mutex);
@@ -509,7 +631,9 @@ void CaptureEncoder::beginSession(uint32_t generation) {
     i.generation = generation;
     i.sequence = 0;
     i.acknowledged = 0;
-    i.window = 1; i.bitrate = i.settings.start_bitrate; i.paused = false; i.admit_until_us = 0;
+    i.window = 1;
+    i.bitrate = std::min(i.settings.start_bitrate, bitrate_limit);
+    i.paused = false; i.admit_until_us = 0;
     i.active = true;
     ++i.revision;
     i.wake();

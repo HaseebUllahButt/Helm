@@ -27,6 +27,25 @@ const { EventLog } = await import('../packages/connect/src/events.js');
 const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }).trim();
 const real = (p) => realpathSync(p);
 
+test('an old worktree finds its project through its .git file', async () => {
+  const main = repo();
+  const path = join(main, '..', 'linked');
+  git(main, 'worktree', 'add', '-b', 'helm/old', path);
+  const old = { path, branch: 'helm/old', base: 'main' };
+  assert.equal(real((await restoreChatWorktree(old)).repo), real(main));
+  await assert.rejects(restoreChatWorktree({ ...old, path: join(main, '..', 'gone') }), { code: 'chat_folder_missing' });
+});
+
+test('an old worktree can open with a separate Git directory', async () => {
+  const main = repo();
+  const path = join(main, '..', 'linked');
+  git(main, 'init', '--separate-git-dir', join(main, '..', 'git-data'));
+  git(main, 'worktree', 'add', '-b', 'helm/old', path);
+  const old = { path, branch: 'helm/old', base: 'main' };
+  assert.equal(await restoreChatWorktree(old), null);
+  assert.equal(git(path, 'branch', '--show-current'), old.branch);
+});
+
 /** A repo with a workspace package, its dependencies installed, and a .env. */
 function repo({ config = { worktrees: 'per-chat' } } = {}) {
   const dir = join(mkdtempSync(join(process.env.HELM_DIR, 'work-')), 'proj');
@@ -187,9 +206,14 @@ test('the branch takes the chat\'s name while it has no commits and the name is 
   assert.ok(existsSync(a.cwd), 'the folder stays where the agent runs');
 
   const b = await s.start({ cwd: dir, profileId: 'claudea' });
+  const named = [];
+  s.on('session', (o) => { if (o.id === b.id && o.chatWorktree) named.push(o.chatWorktree.branch); });
   s.rename(b.id, 'Fix the login page');
-  await new Promise((r) => setTimeout(r, 300));
-  assert.equal(s.get(b.id).chatWorktree.branch, `helm/chat-${b.id}`, 'the name is taken');
+  // One rename at a time per chat: a free name lands only after the taken one was tried.
+  // A new title each time: the same title twice is no change and is not tried again.
+  let tries = 0;
+  await until(() => { s.rename(b.id, `Second try ${++tries}`); return s.get(b.id).chatWorktree.branch.startsWith('helm/second-try-'); });
+  assert.ok(!named.includes('helm/fix-the-login-page'), 'the name is taken');
 
   const c = await s.start({ cwd: dir, profileId: 'claudea' });
   writeFileSync(join(c.cwd, 'x.txt'), 'x');

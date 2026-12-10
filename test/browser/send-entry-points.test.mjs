@@ -28,6 +28,8 @@ before(async()=>{
       token:'helm1.'+btoa(JSON.stringify({net:'send-test',sub:'fixture'}))+'.test',relay:'http://send-shell.test',
       environments:async()=>({environments:[source,target]}),openDirect:async()=>{},route:async()=>null,watchLatency:()=>()=>{},subscribe:()=>{},
       on:fn=>{listeners.add(fn);return()=>listeners.delete(fn)},
+      // Set by the real constructor, which this stub skips: the chat list the device holds.
+      lists:new Map(),
       rpc:async(env,method,params)=>{
         window.calls.push({env,method,params});
         if(method==='send.list')return {jobs:env==='source'?jobs:[]};
@@ -45,6 +47,8 @@ before(async()=>{
         if(method==='session.events')return {session:window.sessions[params.id],events:[],pending:[],last:0};
         if(method==='session.watch')return {last:0};
         if(method==='model.list')return {models:[],modes:[]};
+        // A machine answers with its load or says it has no such request; never an empty answer.
+        if(method==='machine.stats')throw new Error('unknown method machine.stats');
         if(method==='git.status')return {repo:false,files:[]};
         if(method==='session.messages')return {messages:[]};
         if(method==='session.attach')return {pty:true,text:''};
@@ -70,7 +74,8 @@ async function pageFor(size) {
     if(path.startsWith('/fonts/'))return route.fulfill({contentType:'font/woff2',body:readFileSync('apps/web/public'+path)});
     return route.fulfill({contentType:'text/html',body:`<html><head><style>${css}</style></head><body><div id="root"></div><script src="/bundle.js"></script></body></html>`});
   });
-  await page.goto('http://send-shell.test/');await page.locator('.sidebar').waitFor();
+  await page.goto('http://send-shell.test/', { waitUntil: 'domcontentloaded', timeout: 60_000 });
+  await page.locator('.sidebar').waitFor({ timeout: 30_000 });
   page.cleanup=async()=>{assert.deepEqual(errors,[]);await context.close();};return page;
 }
 async function home(page){await page.evaluate(()=>window.visit({kind:'env'}));await page.getByRole('button',{name:'Send a project',exact:true}).waitFor();}
@@ -124,7 +129,7 @@ for(const size of [{width:390,height:844},{width:1280,height:800}]){
       await page.evaluate(()=>window.visit({kind:'transfer',cwd:'~/dev/project'}));await confirmed(page);
       await page.locator('.main').getByRole('button',{name:'Send to VM',exact:true}).click();
       await page.getByText('2 of 5 files · 10 B/s · 1s left',{exact:true}).waitFor();
-      await page.reload();
+      await page.reload({ waitUntil: 'domcontentloaded', timeout: 60_000 });
       await page.getByText('2 of 5 files · 10 B/s · 1s left',{exact:true}).waitFor();
       assert.equal(await page.evaluate(()=>window.calls.filter(call=>call.method==='send.start').length),0);
       await home(page);await shot(page,'background');

@@ -8,7 +8,7 @@ mark.
 
 | Area | File |
 |---|---|
-| Chats and the composer: send, queue, stop, modes, keys | [chats.md](chats.md) |
+| Chats and the composer: send, queue, stop, modes, keys | [chats.md](chats.md), [message delivery](message-delivery.md) |
 | Approvals, questions, "Needs you", alerts | [approvals.md](approvals.md) |
 | Phone requests: `helm phone` answers, photos, location, codes | [phone.md](phone.md) |
 | New chat, clone, accounts, models | [new-chat.md](new-chat.md) |

@@ -242,6 +242,7 @@ bool parseConfig(int argc, char** argv, Config& config) {
                    "FPS is 10 to 120; bitrates are 250000 to 100000000 bits per second with\n"
                    "min <= start <= max. Non-loopback --bind needs --token-file;\n"
                    "--public-origin also needs TLS or --behind-tls-proxy.\n"
+                   "Set HELM_SCREEN_TIMINGS=1 to log each encoded frame. Copy wait includes the wait for screen changes.\n"
                    "--check initializes the backend and exits without starting capture or the server.\n"
                    "Attach to DISPLAY using the caller's XAUTHORITY. Defaults: 127.0.0.1:8080, 60 fps,\n"
                    "1000000/8000000/40000000 bps.\n"

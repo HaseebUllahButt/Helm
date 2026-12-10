@@ -130,6 +130,10 @@ export class SessionViewers {
       const images = new Map(this.#sessions.events.tail(id, 0).filter(event => event.type === 'native.images')
         .map(event => [event.prompt, event]));
       for (const message of messages) {
+        if (s.engine === 'claude' && message.role === 'user' && message.clientId) {
+          this.#sessions.inputDelivery?.terminalReceipt(id, message.clientId);
+          delete message.clientId;
+        }
         const saved = message.role === 'user' && images.get(message.text);
         if (!saved) continue;
         message.text = saved.text;

@@ -79,6 +79,8 @@ export class AccountLimits {
     if (changed && persist) this.save();
   }
 
+  windows(profile) { return this.rows.get(accountKey(profile)) ?? []; }
+
   save() {
     mkdirSync(dirname(this.file), { recursive: true });
     for (const [file, rows] of [[this.file, this.rows], [this.resetsFile, this.resets]]) {

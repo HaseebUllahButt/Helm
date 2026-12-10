@@ -81,6 +81,11 @@ export function claudeModelCost(modelName, tokens, asOfDate) {
 
 export const CODEX_PRICING = {
   // input / cachedInput / output, $ per million tokens (standard, short context)
+  // https://developers.openai.com/api/docs/models/gpt-6.2-sol and -astra
+  // (checked 2026-12-01). Above 272K prompt tokens both bill 2x input and
+  // 1.5x output. Buckets do not keep prompt sizes, so these are floors.
+  'gpt-6.2-astra': { input: 8, cachedInput: 0.4, output: 40 },
+  'gpt-6.2-sol': { input: 2, cachedInput: 0.1, output: 10 },
   'gpt-6-astra': { input: 10, cachedInput: 1, output: 50 },
   'gpt-6.1-sol': { input: 2, cachedInput: 0.1, output: 10 },
   // https://developers.openai.com/api/docs/models/gpt-6.1-terra (checked 2026-10-27)
