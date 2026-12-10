@@ -48,7 +48,7 @@ struct FlowControl {
     }
     uint64_t forgotten_us = 0;
   };
-  WindowExtreme depth, network, peak{{}, false}, held{{}, false};
+  WindowExtreme depth, network, path_rtt, held{{}, false};
   /** Age of the oldest unacknowledged frame, sampled on service ticks; lets a stall be seen while no acknowledgements arrive. */
   WindowExtreme waiting;
   TransportSample transport;
@@ -56,7 +56,14 @@ struct FlowControl {
   uint64_t delivery_rate_bps = 0, last_transport_update_us = 0;
   std::deque<DeliverySample> delivery_samples;
   uint64_t min_bitrate = 1000000, initial_bitrate = 8000000, max_bitrate = 40000000;
-  struct Frame { uint32_t sequence; size_t bytes; uint64_t captured_us; bool sent = false; uint64_t sent_us = 0; };
+  struct Frame {
+    uint32_t sequence;
+    size_t bytes;
+    uint64_t captured_us;
+    bool sent = false;
+    uint64_t sent_us = 0;
+    bool recent_switch = false;
+  };
   std::deque<Frame> frames;
   size_t bytes = 0;
   /** Largest frame this generation; capture pauses while the byte budget left could not hold one, since enqueue rejects a frame that does not fit and the server then closes the stream. */
@@ -98,15 +105,15 @@ struct FlowControl {
   }
   /** Capture-to-acknowledgement time of an uncongested frame: the network base plus the viewer's wait, so a hold the viewer adds is not read as queue; zero when unmeasured. A queue that stands for the whole window becomes the new base because nothing drains it; the pause and the 3 s timeout bound that. */
   uint64_t baseDepthUs() const { return networkBaseDepthUs() + viewerWaitUs(); }
-  /** Largest capture-to-acknowledgement time over the last 10 s; sizes the frame window. */
-  uint64_t peakDepthUs() const { return peak.overall(0); }
   /** Smallest network depth (capture-to-acknowledgement minus viewer wait) over the last 10 s; zero when unmeasured. */
   uint64_t networkBaseDepthUs() const { return network.overall(0); }
   /** Span over which the smallest queueing delay is taken: one base round trip, at least two frame intervals. */
   uint64_t standingWindowUs() const { return std::max(baseDepthUs(), 2 * frameIntervalUs()); }
-  /** Standing queue at which capture stops: the base plus two frame intervals, or 250 ms before any acknowledgement. This mirrors the TCP-statistics rule of twice the round trip plus two frame intervals. */
+  /** Allow some jitter above the base. On long paths do not wait another full round trip before slowing down. */
   uint64_t pauseQueueUs() const {
-    return depth.empty() ? pause_age_us : baseDepthUs() + 2 * frameIntervalUs();
+    if (depth.empty()) return pause_age_us;
+    const uint64_t jitter = 2 * frameIntervalUs();
+    return jitter + (path_rtt.overall(0) > jitter ? std::min(baseDepthUs(), jitter) : baseDepthUs());
   }
   /** Oldest-frame age at which capture pauses, as /metrics reports it. With TCP statistics it also gates admission; without, it is the base depth plus the pause queue. */
   uint64_t admissionAgeUs() const {
@@ -171,7 +178,15 @@ struct FlowControl {
     return oldestAge(now) >= transportAgeLimitUs() || frames.size() >= window || senderQueueUs() >= 3 * frameIntervalUs();
   }
   bool pausedWithoutTransport(uint64_t now) const {
-    return levelOf(standingQueueUs(now)) == Pressure::paused;
+    if (levelOf(standingQueueUs(now)) == Pressure::paused) return true;
+    const uint64_t path = path_rtt.overall(0);
+    const uint64_t interval = frameIntervalUs();
+    if (path <= 2 * interval || frames.empty()) return false;
+    // A frame count cannot bound a burst of large frames. Keep one measured
+    // round trip of bytes in flight, with one interval to admit the next frame.
+    const uint64_t delivered = goodput_bps > 0 ? uint64_t(goodput_bps * 1.2) : target_bitrate;
+    const uint64_t rate = std::clamp(delivered, min_bitrate, target_bitrate);
+    return bytes >= rate * (path + interval) / 8000000;
   }
   bool paused(uint64_t now) const {
     return bytes + largest_frame > max_bytes || (transport_available ? pausedWithTransport(now) : pausedWithoutTransport(now));
@@ -180,11 +195,12 @@ struct FlowControl {
     return !frames.empty() && (now - std::min(now, last_progress_us) >= timeout_us ||
                                oldestAge(now) >= timeout_us);
   }
-  bool enqueue(uint32_t seq, size_t size, uint64_t captured, uint64_t now) {
+  bool enqueue(uint32_t seq, size_t size, uint64_t captured, uint64_t now, bool recent_switch = false) {
     if (!seq || seq != last_encoded + 1 || frames.size() >= frameLimit() ||
         !size || size > max_bytes || size > max_bytes - bytes) return false;
     if (frames.empty()) last_progress_us = now;
-    frames.push_back({seq, size, captured}); bytes += size; largest_frame = std::max(largest_frame, size); last_encoded = seq; ++encoded;
+    frames.push_back({seq, size, captured, false, 0, recent_switch});
+    bytes += size; largest_frame = std::max(largest_frame, size); last_encoded = seq; ++encoded;
     return true;
   }
   bool sent(uint32_t seq, uint64_t now) {
@@ -199,12 +215,20 @@ struct FlowControl {
   bool ack(uint32_t seq, uint64_t now, uint64_t viewer_wait_us = 0) {
     if (frames.empty() || !frames.front().sent || frames.front().sequence != seq) return false;
     const auto frame = frames.front();
-    const double rtt = double(now - std::min(now, frame.sent_us));
+    const uint64_t rtt = now - std::min(now, frame.sent_us);
+    path_rtt.push(now, viewer_wait_us <= rtt ? rtt - viewer_wait_us : rtt, base_window_us);
     ack_rtt_us = acknowledged ? ack_rtt_us * 0.875 + rtt * 0.125 : rtt;
     recordDepth(frame.captured_us, now, viewer_wait_us);
-    // Sample continuous demand only: idle gaps and tiny updates are not capacity evidence.
     if (!transport_available) {
-      if (previous_sent_us && frame.sent_us - previous_sent_us > 3 * frameIntervalUs()) {
+      // A single large frame on a drained path gives a lower bound on
+      // throughput, even when an idle desktop cannot supply eight samples.
+      if (frame.recent_switch && frames.size() == 1 && rtt > 0 && rtt <= 2 * frameIntervalUs() && frame.bytes >= 16384) {
+        const uint64_t delivered = uint64_t(frame.bytes) * 6400000 / rtt;
+        target_bitrate = std::max(target_bitrate, std::min({max_bitrate, 2 * target_bitrate, delivered}));
+      }
+      // The longer capacity sample needs continuous demand.
+      const uint64_t idle_gap = std::max({3 * frameIntervalUs(), baseDepthUs(), pause_age_us});
+      if (previous_sent_us && frame.sent_us - previous_sent_us > idle_gap) {
         sample_start_us = sample_bytes = sample_acks = 0;
       }
       if (!sample_start_us) sample_start_us = frame.sent_us;
@@ -221,7 +245,6 @@ struct FlowControl {
     const uint64_t kept_before = transport_available ? 2 * frameIntervalUs() : standingWindowUs();
     network.forget(now, kept_before);
     depth.push(now, total, base_window_us);
-    peak.push(now, total, base_window_us);
     held.push(now, wait, base_window_us);
     network.push(now, total - wait, base_window_us);
     depth.forget(now, transport_available ? 2 * frameIntervalUs() : standingWindowUs());
@@ -262,8 +285,10 @@ struct FlowControl {
     window = unsigned(std::clamp<uint64_t>(count, 2, frameLimit()));
   }
   void windowWithoutTransport() {
+    // Keep the path busy plus one frame to draw. A slow encode or a viewer backlog
+    // must not increase the number of older pictures allowed ahead of the next input.
     window = acknowledged ? unsigned(std::clamp(
-        std::ceil(double(peakDepthUs()) * frame_rate / 1000000.0) + 2.0, 2.0, double(frameLimit()))) : 1;
+        std::ceil(double(path_rtt.overall(0)) * frame_rate / 1000000.0) + 1.0, 2.0, double(frameLimit()))) : 1;
   }
   void updateWindow() { transport_available ? windowWithTransport() : windowWithoutTransport(); }
   void bitrateWithTransport(uint64_t now) {
@@ -290,7 +315,10 @@ struct FlowControl {
       depth.forget(now, standingWindowUs());
       network.forget(now, standingWindowUs());
     }
-    const bool busy = sample_start_us && sample_acks >= 8 && sample_bytes >= 65536;
+    // Count demand per delivered frame. At 500 kbit/s, even a full second cannot carry 64 KiB.
+    const uint64_t half_budget = target_bitrate / (16 * frame_rate);
+    const bool busy = sample_start_us && sample_acks >= 8 &&
+                      sample_bytes >= std::min<uint64_t>(65536, sample_acks * half_budget);
     const uint64_t interval = sample_start_us ? now - std::min(now, sample_start_us) : 0;
     if (busy && interval >= 500000) goodput_bps = double(sample_bytes) * 8000000.0 / interval;
     const Pressure state = networkPressure(now);

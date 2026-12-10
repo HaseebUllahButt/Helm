@@ -9,6 +9,7 @@ const bundle = await build({ entryPoints: [new URL('../packages/connect/src/peer
 
 async function harness({ result = 'ok' } = {}) {
   const maps = [], calls = [], sent = [];
+  const output = new EventTarget();
   let parses = 0;
   let pc;
   class Connection {
@@ -27,9 +28,13 @@ async function harness({ result = 'ok' } = {}) {
   vm.runInNewContext(bundle.outputFiles[0].text, context);
   const hub = new context.module.exports.PeerHub(() => {}, async (...args) => { calls.push(args); return result; });
   await hub.signal('browser', { type: 'offer', sdp: 'test' }, null, 'device');
-  const channel = Object.assign(new EventTarget(), { readyState: 'open', bufferedAmount: 0, close() {}, send: raw => sent.push(typeof raw === 'string' ? JSON.parse(raw) : raw) });
+  const channel = Object.assign(new EventTarget(), { readyState: 'open', bufferedAmount: 0, close() {}, send(raw) {
+    sent.push(typeof raw === 'string' ? JSON.parse(raw) : raw);
+    output.dispatchEvent(new Event('sent'));
+  } });
   pc.ondatachannel({ channel });
   return { hub, calls, sent, channel, pc, fragments: maps.at(-1), parses: () => parses,
+    nextOutput: () => new Promise(resolve => output.addEventListener('sent', resolve, { once: true })),
     send: frame => channel.onmessage({ data: JSON.stringify(frame) }) };
 }
 
@@ -76,13 +81,13 @@ test('a direct stream reaches its open device without sending chat bodies to oth
   assert.equal(h.sent.length, 2, 'sidebar updates still reach devices without an open chat');
 });
 
-test('a browser that says hello gets every later frame in one compressed stream', async t => {
+test('a browser that says hello gets every later frame in one compressed stream', { timeout: 5000 }, async t => {
   const h = await harness(); t.after(() => h.hub.stop());
   h.send({ t: 'hello', zip: 'deflate-raw' });
   h.hub.broadcast('session.update', { session: { id: 'c' } }, 'b:1');
   h.send({ t: 'rpc', id: 'one', method: 'ping' });
   h.send({ t: 'tunnel.open', sid: 's' });
-  await new Promise(resolve => setTimeout(resolve, 50));
+  while (h.sent.filter(Buffer.isBuffer).length < 2) await h.nextOutput();
   const text = h.sent.filter(item => !Buffer.isBuffer(item));
   assert.ok(text.every(item => item.t === 'dc-progress' && item.rid === 'one'), 'only reply marks go as plain text after the hello');
   const pieces = h.sent.filter(Buffer.isBuffer);

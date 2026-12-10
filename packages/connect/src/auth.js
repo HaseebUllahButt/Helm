@@ -132,20 +132,24 @@ function save() {
   } catch { /* the in-memory answer still stands */ }
 }
 
-function check(profile) {
+function check(profile, forLaunch = false) {
   const key = keyOf(profile);
   const hit = cache.get(key);
-  if (hit?.pending) return hit.pending;
+  if (hit?.pending) {
+    if (forLaunch) hit.forLaunch = true;
+    return hit.pending;
+  }
   const stamp = loginStamp(profile);
-  const pending = probeAuth(profile)
+  const entry = { status: hit?.status, at: hit?.at ?? 0, stamp: hit?.stamp, forLaunch };
+  entry.pending = probeAuth(profile)
     .catch(() => 'unknown')
     .then((status) => {
-      cache.set(key, { status, at: Date.now(), stamp });
+      cache.set(key, { status, at: Date.now(), stamp, freshForLaunch: entry.forLaunch });
       save();
       return status;
     });
-  cache.set(key, { status: hit?.status, at: hit?.at ?? 0, stamp: hit?.stamp, pending });
-  return pending;
+  cache.set(key, entry);
+  return entry.pending;
 }
 
 /**
@@ -153,17 +157,20 @@ function check(profile) {
  * the picker is waiting, so this answers from what is already known and
  * re-probes anything older than the TTL behind the answer. It waits - at
  * most `waitMs` - only for a profile never probed before, or for all of them
- * when the caller asked for a refresh.
+ * when the caller asked for a refresh. A launch can also check a saved
+ * signed-out result again, since the owner may have just signed in.
  */
-export async function authStatuses(profiles, { refresh = false, waitMs = 4000 } = {}) {
+export async function authStatuses(profiles, { refresh = false, retrySignedOut = false, waitMs = 4000 } = {}) {
   load();
   const waitFor = [];
   for (const p of profiles) {
     const hit = cache.get(keyOf(p));
     const known = hit && typeof hit.status === 'string' && hit.stamp === loginStamp(p);
-    if (refresh || !known || Date.now() - hit.at >= TTL_MS) {
-      const job = check(p);
-      if (refresh || !known) waitFor.push(job);
+    const recentCheck = known && hit.freshForLaunch && Date.now() - hit.at < PROBE_TIMEOUT_MS;
+    const checkLogin = retrySignedOut && hit?.status === 'unauthenticated' && !recentCheck;
+    if (refresh || checkLogin || !known || Date.now() - hit.at >= TTL_MS) {
+      const job = check(p, checkLogin);
+      if (refresh || checkLogin || !known) waitFor.push(job);
     }
   }
   if (waitFor.length) {
@@ -174,7 +181,12 @@ export async function authStatuses(profiles, { refresh = false, waitMs = 4000 } 
     ]);
     clearTimeout(timer);
   }
-  return new Map(profiles.map((p) => [p.id, cache.get(keyOf(p))?.status ?? 'unknown']));
+  return new Map(profiles.map(p => {
+    const hit = cache.get(keyOf(p));
+    const waiting = retrySignedOut && hit?.status === 'unauthenticated' && hit.pending;
+    if (retrySignedOut && hit && !hit.pending) hit.freshForLaunch = false;
+    return [p.id, waiting ? 'checking' : hit?.status ?? 'unknown'];
+  }));
 }
 
 /** The profiles worth offering: everything the CLI didn't say is signed out. */

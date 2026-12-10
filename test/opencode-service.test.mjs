@@ -105,13 +105,14 @@ test('completed V2 sessions stop being live while saved history stays available'
 
 test('an idle Helm conversation reopened in O2 becomes the same live monitor', async () => {
   const db = new DatabaseSync(dbPath);
+  db.prepare('UPDATE session_v2 SET directory = ? WHERE id = ?').run(root, 'ses_59');
   db.exec('CREATE TABLE session_message (id TEXT PRIMARY KEY, session_id TEXT, type TEXT, data TEXT, time_created INTEGER, seq INTEGER)');
   for (const [seq, type, text, at] of [[1, 'user', 'Earlier Helm question', 10], [2, 'assistant', 'Earlier Helm answer', 20], [3, 'user', 'New outside question', 110], [4, 'assistant', 'New outside answer', 120]]) {
     db.prepare('INSERT INTO session_message VALUES (?, ?, ?, ?, ?, ?)').run(String(seq), 'ses_59', type, JSON.stringify({ content: [{ type: 'text', text }] }), at, seq);
   }
   db.close();
   writeFileSync(join(root, 'helm/sessions.json'), JSON.stringify({ sessions: [
-    { id: 'returned-o2', engine: 'opencode2', driver: 'opencode2', profileId: 'oc2', engineSessionId: 'ses_59', transcript: dbPath, cwd: '/work/same-folder', title: 'Earlier Helm question', status: 'idle', external: false, externalImported: 2 },
+    { id: 'returned-o2', engine: 'opencode2', driver: 'opencode2', profileId: 'oc2', engineSessionId: 'ses_59', transcript: dbPath, cwd: root, title: 'Earlier Helm question', status: 'idle', external: false, externalImported: 2 },
   ] }));
   class Runtime extends EventEmitter { async listLive() { return new Map(); } }
   const drivers = [];

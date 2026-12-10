@@ -4,7 +4,7 @@ import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HELM_DIR } from '../paths.js';
-import { Driver, checkVersion, assertFolder, waitForExit } from './index.js';
+import { Driver, checkVersion, assertFolder, waitForExit, confirmInputWrite } from './index.js';
 import { modeFor } from '../modes.js';
 
 /**
@@ -58,17 +58,20 @@ const USAGE = (u) => u && ({
 });
 
 export class AgyDriver extends Driver {
+  get confirmsInputWrites() { return true; }
   #pipe = null;
   #hosted = false;
   #exited = null;
   /** prompts written, awaiting their result event */
   #turnQueue = [];
+  #numberedTurn = null;
   /** {turnId, text} accepted but not yet written - one turn in flight at a time */
   #outbox = [];
   /** step_index -> {id, kind} of the currently open streamed item */
   #open = new Map();
   /** text actually streamed this turn - the result's response is a fallback */
   #streamed = false;
+  #receivedTurn = null;
   /** last usage seen on a step, a fallback when the result lacks it */
   #stepUsage = null;
   /** cumulative usage snapshot at the previous result, for per-turn deltas */
@@ -126,14 +129,14 @@ export class AgyDriver extends Driver {
 
   async #spawn() {
     if (this.#pipe && !this.#dead) return;
-    assertFolder(this);
-    void checkVersion(this.engine, this.cmd, this.env, AGY_MIN_VERSION, this.log);
-
+    const numbered = this.deliveryMode();
+    if (!numbered) this.#checkStart();
     if (this.procId && this.procHost?.hasProc(this.procId)) {
       const pipe = this.procHost.procPipe(this.procId);
       if (pipe) return this.#adoptPipe(pipe);
     }
 
+    if (numbered) this.#checkStart();
     let pipe = null;
     if (this.procId && this.procHost) {
       await this.procHost.openProc(this.procId, {
@@ -175,6 +178,7 @@ export class AgyDriver extends Driver {
     child.stderr.setEncoding('utf8');
     let tail = '';
     child.stderr.on('data', (d) => {
+      this.heartbeat();
       tail = (tail + d).slice(-4000);
       if (process.env.HELM_DEBUG_DRIVER) process.stderr.write(d);
     });
@@ -221,7 +225,7 @@ export class AgyDriver extends Driver {
             ? undefined
             : memory ? MEMORY_STOP : (this.#initError ?? `${this.engine} exited${stderr ? `: ${stderr}` : ''}`);
           if (error) this.push('error', { message: error, kind: 'exit' });
-          this.#settleTurn(turnId, status, error);
+          this.#settleTurn(turnId, status, error, undefined, turnId === this.#numberedTurn);
         }
         this.#interrupting = false;
         for (const id of this.#open.values()) this.push('item.done', { id, status: 'error' });
@@ -233,6 +237,7 @@ export class AgyDriver extends Driver {
     });
     let buf = '';
     pipe.onData((chunk) => {
+      this.heartbeat();
       buf += chunk;
       let i;
       while ((i = buf.indexOf('\n')) >= 0) {
@@ -262,7 +267,10 @@ export class AgyDriver extends Driver {
       // undelivered rather than adopt a turn agy knows nothing about.
       this.push('turn.done', { turnId: open, status: 'interrupted', error: 'helm restarted before this message reached the agent' });
     }
-    if (open && isDriverTurn(open)) this.#turnQueue = [open];
+    if (open && isDriverTurn(open)) {
+      this.#turnQueue = [open];
+      if (this.deliveryMode()) this.#numberedTurn = open;
+    }
     this.emit('init', this.info ?? { model: this.model, effort: this.effort });
     // agy has no state to ask for; what the log holds open is the state.
     // A turn still open is running - its result is replayed or still to
@@ -271,9 +279,12 @@ export class AgyDriver extends Driver {
     this.push('status', { status: this.#turnQueue.length ? 'working' : 'idle' });
   }
 
-  #write(obj) {
+  #write(obj, written) {
     if (!this.#pipe || this.#dead) return false;
-    try { this.#pipe.write(JSON.stringify(obj) + '\n'); return true; }
+    try {
+      confirmInputWrite(written, this.#pipe.write(JSON.stringify(obj) + '\n', undefined, typeof written === 'function'));
+      return true;
+    }
     catch { return false; }
   }
 
@@ -291,13 +302,24 @@ export class AgyDriver extends Driver {
       if (this.#dead) return;
     }
     if (!this.#pipe || this.#turnQueue.length || !this.#outbox.length) return;
-    const { turnId, text } = this.#outbox.shift();
+    const { turnId, text, beforeWrite, numbered } = this.#outbox.shift();
+    let written;
+    try { written = beforeWrite?.(); }
+    catch (error) {
+      if (error.code !== 'delivery_pending') throw error;
+      return this.#pump();
+    }
     this.#turnQueue.push(turnId);
+    this.#numberedTurn = numbered ? turnId : null;
     this.#streamed = false;
-    if (!this.#write({ event: 'user', message: { content: text } })) {
-      // Could not write; keep the turn queued for the respawned process.
+    if (!this.#write({ event: 'user', message: { content: text } }, written)) {
       this.#turnQueue.pop();
-      this.#outbox.unshift({ turnId, text });
+      if (numbered) {
+        this.#settleTurn(turnId, 'error', 'Antigravity did not confirm this message.', undefined, true);
+        return;
+      }
+      // Older sends remain queued for the respawned process.
+      this.#outbox.unshift({ turnId, text, beforeWrite, numbered });
       this.#dead = true;
       await this.start();
       return this.#pump();
@@ -311,9 +333,9 @@ export class AgyDriver extends Driver {
    * app already hides from the owner's bubble (userMessage). The chat shows
    * what the owner wrote; only the agent sees the note.
    */
-  async sendWithAttachments(text, attachments) {
+  async sendWithAttachments(text, attachments, identity) {
     const images = (attachments ?? []).filter((a) => a?.data && String(a.mime ?? '').toLowerCase().startsWith('image/'));
-    if (!images.length) return this.send(text);
+    if (!images.length) return this.send(text, identity);
     if (images.some((a) => !IMAGE_EXTENSIONS[String(a.mime).toLowerCase()])) throw new Error('Antigravity needs JPEG, PNG, WebP or GIF images.');
     const dir = join(this.imageDir ?? join(HELM_DIR, 'native-images'), randomBytes(12).toString('hex'));
     mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -323,10 +345,10 @@ export class AgyDriver extends Driver {
       return `[Image #${index + 1}]: ${JSON.stringify(path)}`;
     });
     const body = String(text ?? '').trim();
-    return this.send(text, `${body}${body ? '\n\n' : ''}Read the attached image files before answering:\n${refs.join('\n')}`);
+    return this.send(text, identity, `${body}${body ? '\n\n' : ''}Read the attached image files before answering:\n${refs.join('\n')}`);
   }
 
-  async send(text, prompt = text) {
+  async send(text, { inputId, beforeWrite, numbered = this.deliveryMode() } = {}, prompt = text) {
     // Starting agy is part of answering: working from the spawn on, and
     // back to idle if it never comes up.
     if (this.#dead || this.#spawning) this.push('status', { status: 'working' });
@@ -340,8 +362,8 @@ export class AgyDriver extends Driver {
     // prompt belongs on the fresh one, not the one being torn down.
     if (this.#restartJob) await this.#restartJob;
     const turnId = `turn-${randomUUID().slice(0, 8)}`;
-    this.#outbox.push({ turnId, text: prompt });
-    this.push('turn.start', { turnId, text });
+    this.#outbox.push({ turnId, text: prompt, beforeWrite, numbered });
+    this.push('turn.start', { turnId, text, inputId, tentative: true });
     this.push('status', { status: 'working' });
     await this.#pump();
   }
@@ -414,8 +436,12 @@ export class AgyDriver extends Driver {
    * Slash commands do not exist over stream-json (/compact would end the
    * session), and there is no context-window compaction verb to call.
    */
-  async compact() {
-    this.push('error', { message: 'agy has no compaction over stream-json; continuing the conversation is the only shrink', kind: 'settings' });
+  async compact(_hint, { numbered = false } = {}) {
+    if (!numbered) {
+      this.push('error', { message: 'agy has no compaction over stream-json; continuing the conversation is the only shrink', kind: 'settings' });
+      return;
+    }
+    throw Object.assign(new Error('Antigravity cannot compact this chat. Start a new chat.'), { deliveryNotSent: true });
   }
 
   async availableCommands() { return []; }
@@ -484,6 +510,7 @@ export class AgyDriver extends Driver {
     // its own (a background task finished). It is a turn of its own, ended by
     // the `result` agy sends for it - never by a quiet stream.
     if (fresh && !this.#turnQueue.length && !this.#outbox.length && this.#pipe && !this.#dead && !this.#initWait) this.#wake();
+    this.#receipt(this.#turnQueue[0]);
 
     let open = this.#open.get(index);
     if (!open) {
@@ -541,6 +568,7 @@ export class AgyDriver extends Driver {
       }
       return;
     }
+    if (ok || r.response) this.#receipt(turnId);
 
     // A model that answered without streaming still leaves its text on the
     // result; only emit it when nothing arrived as text_delta.
@@ -568,17 +596,29 @@ export class AgyDriver extends Driver {
     const interrupted = this.#interrupting || status === 'CANCELLED' || status === 'INTERRUPTED' || status === 'ABORTED';
     this.#interrupting = false;
     const turnStatus = interrupted ? 'interrupted' : ok ? 'ok' : 'error';
-    this.#settleTurn(turnId, turnStatus, ok || interrupted ? undefined : (r.error || 'agy reported an error'), usage);
+    this.#settleTurn(turnId, turnStatus, ok || interrupted ? undefined : (r.error || 'agy reported an error'), usage,
+      turnId === this.#numberedTurn && !ok && this.#streamed);
 
     if (this.#wantRespawn) return this.#restartForArgs();
     this.#pump();
   }
 
-  #settleTurn(turnId, status, error, usage) {
+  #settleTurn(turnId, status, error, usage, deliveryUncertain = false) {
     this.flush();
-    this.push('turn.done', { turnId, status, error, usage });
+    this.push('turn.done', { turnId, status, error, usage, ...(deliveryUncertain ? { deliveryUncertain: true } : {}) });
     if (!this.#turnQueue.length && !this.#outbox.length && !this.pending.size) {
       this.push('status', { status: 'idle' });
     }
+  }
+
+  #checkStart() {
+    assertFolder(this);
+    void checkVersion(this.engine, this.cmd, this.env, AGY_MIN_VERSION, this.log);
+  }
+
+  #receipt(turnId) {
+    if (!turnId || turnId.startsWith('wake-') || this.#receivedTurn === turnId) return;
+    this.#receivedTurn = turnId;
+    this.push('input.receipt', { turnId });
   }
 }

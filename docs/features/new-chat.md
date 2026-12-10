@@ -38,14 +38,22 @@
   A refusal before setup can retry under the same start number after its
   cause is fixed. A fresh driver failure can also retry after full cleanup,
   with no clone, worktree or resumed chat setup. Never repeat partial setup.
+  Before setup, validate the folder. Choosing a replacement folder or
+  account moves the unsent text into its draft after the owner picks it.
+  A refusal for a folder, sign-in or limit waits for an owner action.
+  If Helm knows an account cannot start, use a visible signed-in account
+  of the same tool. A limit switch needs a known
+  available limit. A pinned chat keeps its account and returns the reason.
+  An account model list can replace an unavailable model with its default.
+  The chat shows which account or model Helm used.
   Codex chat setup gets 90 seconds, in its native daemon and in Helm's own;
   discovery reads keep their shorter wait. The old five-second start timeout
   can retry.
 - **After a restart (owner, 2026-11-05):** new chats and sends wait only
   until the saved chats are read back, never for old agents to reconnect.
   One stuck reconnect after a reboot held every new chat for 13 minutes.
-- **Tests:** `test/start-receipts`, `test/startingChats`, `test/reattach`; `test/browser/new-chat`, `chat-home`, `onboarding`;
-  `test/quick-chat`, `picker-prefs`, `onboarding`.
+- **Tests:** `test/start-receipts`, `test/startingChats`, `test/reattach`; `test/browser/new-chat`, `onboarding`;
+  `test/quick-chat`, `onboarding`.
 
 ## First chat setup
 
@@ -121,8 +129,7 @@
   appears without leaving the page. Check phone and desktop sizes.
 - **Tests:** `test/model-shelf`, `test/alias-accounts`, `native-account`, `profiles-refresh`,
   `engines`, `discover-wrapper`, `models`, `models-refresh`, `model-prefs`,
-  `model-follow`, `project-settings`, `session-settings`;
-  `test/browser/models`, `effort-default`.
+  `model-follow`, `project-settings`, `session-settings`.
 
 ## Shared local models
 

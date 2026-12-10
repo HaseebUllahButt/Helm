@@ -1,6 +1,8 @@
 import { posix } from 'node:path';
 import { M } from '@helm/protocol';
+import { inputDeliveryNote } from '@helm/protocol/reliable-input';
 import { chooseAgent, delegationOutput, parseAgentArgs } from './delegation.js';
+import { sendCliPrompt } from './cli-input.js';
 
 export function parseSpawnArgs(args) {
   const { words, options } = parseAgentArgs(args, {
@@ -29,11 +31,14 @@ export async function spawnAgent(args, { rpc, wake, authorize, write = () => {},
     try { return await rpc(method, params, budget); }
     catch (error) { throw new Error(`spawn on ${machine}: ${error.message}`); }
   };
-  const { agents } = await call(M.AGENT_LIST, { models: false });
+  const { agents, numberedDelivery } = await call(M.AGENT_LIST, { models: false });
   let agent;
   try { agent = chooseAgent(agents, account); }
   catch (error) { throw new Error(`${error.message} on ${machine}; accounts: ${agents.map((a) => a.id).join(', ')}`); }
-  if (!agent.available) throw new Error(`account "${agent.id}" is not signed in on ${machine}; sign in there before spawning a task`);
+  if (!agent.available && (options.key || !agents.some(a => a.id !== agent.id && a.engine === agent.engine && a.available)
+      || !numberedDelivery)) {
+    throw new Error(`account "${agent.id}" is not signed in on ${machine}; sign in there before spawning a task`);
+  }
 
   let cwd = null;
   if (!quick) {
@@ -59,14 +64,15 @@ export async function spawnAgent(args, { rpc, wake, authorize, write = () => {},
   // Leave unset choices to Sessions.start on the target: its own account
   // defaults include model, effort, permissions and speed.
   const keyPermit = options.key && await authorize(options.key, { kind: 'chat' });
-  const { session } = await call(keyPermit ? 'keys.start' : M.SESSION_START, {
+  const { session, numberedDelivery: numbered } = await call(keyPermit ? 'keys.start' : M.SESSION_START, {
     ...(keyPermit ? { keyPermit, startId: keyPermit } : {}), ...(quick ? { quick: true } : { cwd }), profileId: agent.id,
     model: options.model, mode: options.mode, effort: options.effort, title: options.title }, 60_000);
-  write(`${session.id}  ${session.title}  (${agent.engine} on ${machine}, ${quick ? 'sketch' : cwd})\n`);
+  write(`${session.launchNotice ? `${session.launchNotice}\n` : ''}${session.id}  ${session.title}  (${agent.engine} on ${machine}, ${quick ? 'sketch' : cwd})\n`);
   if (!text) return { session };
-  try { await call(M.SESSION_INPUT, { id: session.id, data: text }); }
+  let delivery;
+  try { delivery = await sendCliPrompt(call, { id: session.id, data: text }, numbered); }
   catch (error) { throw new Error(`${error.message}; session ${session.id} was started. Read it with helm thread ${session.id} before retrying`); }
-  if (!options.wait) { write('prompted.\n'); return { session }; }
+  if (!options.wait) { write(delivery.legacyDelivery ? 'prompted.\n' : `${inputDeliveryNote(delivery)}\n`); return { session }; }
 
   const deadline = now() + timeout;
   while (now() < deadline) {

@@ -88,12 +88,36 @@ owner's home or network to bypass this check.
   opens only from a page on a loopback address (the Helm app on a
   computer), because the forward listens on that computer's 127.0.0.1.
   A phone gets a note instead.
-- **Keys:** the window opens on a card: Take over (fullscreen plus keyboard
-  lock, so Super keys reach the other machine) or Only watch. Super+Ctrl+Esc,
-  leaving fullscreen or going to another window gives the keys back and
-  switches to watch only, with a "Take over again" bar. niri reserves
-  Super+Ctrl+Esc on the owner's machines. A hidden test browser has no
-  keyboard lock, so only Brave or Chrome proves the Super keys.
+- **Keys:** the window works like a virtual machine's window. It opens
+  full screen with control on and the keyboard locked, so Super keys and
+  the browser's own keys (Ctrl+W) reach the other machine. No click first:
+  screens open in their own browser profile (`~/.helm/screen-window`,
+  `seedScreenProfile` in desktop.js) that allows 127.0.0.1 pages automatic
+  fullscreen and keyboard lock. Brave hides keyboard lock behind its Shields
+  (`navigator.keyboard.lock` is missing); its `brave_webcompat_keyboard`
+  setting brings it back (tested 2026-11-23, Brave 1.99). A browser that
+  asks for a click can take the lock at the first click or key press. The
+  window asks again on focus and if fullscreen ends on its own. Select
+  **Send all keys** to retry if the browser blocks the request. Select the
+  toolbar's fullscreen button to leave fullscreen and use Super keys here.
+- **Give keys back:** Super+Ctrl+Esc releases the lock where the browser
+  gets the shortcut. On niri, that shortcut belongs to the desktop. Press
+  it again or go to another window and back to send Super keys again.
+- **Protect Super+Q on niri:** replace the `Mod+Q` close binding with
+  `Mod+Q { spawn "/home/<you>/.helm/bin/helm-close-window"; }` (Helm
+  writes that link with the `helm` shim).
+  It is a shell script, because the `helm` command needs most of a second
+  to start; `helm screen close-window` runs the same script. A full-screen
+  screen window stays open: the guard types Super+Q into it with `wtype`, so
+  the key reaches the other machine. niri skips its binds for `wtype` keys,
+  so the guard cannot start itself again. This also works for a binding with
+  `allow-inhibiting=false` (kept on Laptop so games close). `wtype` puts its
+  key on the Escape key position, so the viewer reads that key's letter.
+  A screen window that is not full screen closes, like any window.
+  The guard finds full screen when the window size equals the display size.
+  The guard uses the focused window's process to identify
+  the screen profile. It leaves the window open if it cannot read that
+  process.
 - **Desktop shortcuts on Wayland:** niri never runs its own binds for keys
   from a Wayland virtual keyboard (tested 2026-11-19: `wtype` Super+Esc did
   not open the overview). So the engine presses keys through a kernel
@@ -101,19 +125,36 @@ owner's home or network to bypass this check.
   keyboard for typed text. Set up writes a `uaccess` udev rule
   (`70-helm-screen.rules`) so the signed-in person may use it. Until then a
   Wayland screen asks for Set up; "Open without shortcuts" skips it.
-- **Speed:** every frame goes through a hub, so the delay is the path to the
-  hub and back (about 0.2 to 0.9 s from why through the VM). The owner's
-  router blocks devices on its Wi-Fi from reaching each other, so why and
-  Laptop cannot use a direct path. The engine writes to Helm's tunnel on its
-  own machine and cannot see that path, so Helm caps it at 8 Mbps.
+- **Speed:** a screen forward uses the direct channel when it is faster
+  (`helm status`, or spins.md under Route). A hub adds both legs of the
+  network path. A lost packet can hold later pictures until it arrives.
+  The engine writes to a loopback socket, so its TCP timings cover only
+  that socket. `--behind-tls-proxy` makes the engine pace the stream from
+  the viewer's acknowledgements. The viewer draws as soon as it can and
+  keeps one decoded picture while it waits to draw again. To find a slow
+  path, compare the engine's write time with the viewer's receive time.
 - **Linux only** for now: X11, or Wayland on niri, sway or Hyprland. GNOME
   and KDE on Wayland lack the screen copy the engine uses.
-- **Prove (driven 2026-11-19):** `$V open --desktop; $V key
-  Control+Shift+KeyR` shows "Open a screen" with this machine as "this
-  computer". Click it: a machine with no build packages shows "Set up the
-  screen of …". Never press Set up in a copy: it installs packages on the
-  real machine. The live picture needs two real machines.
-- **Tests:** `test/screen.test.mjs`.
+- **Not this computer:** the menu, search and the machine page leave out
+  the computer that runs the window: its screen would only show itself.
+  With no other machine online the menu says so.
+- **Menu asks first:** on open, the menu calls `screen.status { quick }` on
+  each machine (no package check). Machines that can show a screen come
+  first. The rest are grey with the reason: no desktop open, desktop not
+  supported, not Linux, older Helm, offline. Picking one says what to do
+  instead (sign in to a desktop there, or Ctrl+Shift+T for its terminal).
+  An answer that takes over 8 s counts as "can open".
+- **Stops:** the engine stops 1 minute after the last viewer goes, with
+  the forwards that carry it.
+- **Prove (driven 2026-11-23):** `$V open --desktop; $V key
+  Control+Shift+KeyR` shows "Open a screen" and "No other machine is
+  online". The copy has one machine, so to see the Set up box, let the
+  picker list this machine for a moment (App.tsx screenPicker filter): it
+  shows "Turn on shortcuts for …" with stacked buttons. Never press it in a
+  copy: it changes the real machine. The live picture needs two real
+  machines.
+- **Tests:** `test/screen.test.mjs`. Drive keyboard lock and focus changes
+  in a visible browser on a private Wayland compositor.
 
 ## Check installation and connections
 - Open Settings and select **Check connection**. Each answering machine reports
@@ -135,8 +176,7 @@ owner's home or network to bypass this check.
   hide a failed local service. A home health reply proves only its web response.
 - Reports omit addresses, keys, account data, and raw errors. A route count
   does not prove a missing machine is asleep. Check that machine separately.
-- **Tests:** `test/doctor`, `connection-history`, `help`;
-  `test/browser/connection-check`.
+- **Tests:** `test/doctor`, `connection-history`, `connection-report`.
 
 ## Send a project or a task to another machine
 - **Prove (driven 2026-10-21):** use two private Helm copies, each with its
@@ -198,7 +238,7 @@ owner's home or network to bypass this check.
 - **Traps:** if exec says the command may have started, never rerun it;
   read it with `exec-status`. A detached supervisor saves its output and
   result across daemon restarts. Output keeps only the last 256 KB for an
-  hour; the id remains reserved after that, so it cannot start the work again.
+  hour. The exit details and reserved ID remain after the output expires.
   `helm copy` needs rsync 3.2.3+ on both ends; a break resumes on rerun.
   With protected arguments, rsync receives its folder and options inside
   the byte stream. Check those before passing them to rsync, and bind the
@@ -242,5 +282,4 @@ owner's home or network to bypass this check.
 - **Traps:** keep the fixture's working folder outside `/tmp` (histories
   there are hidden).
 - **Tests:** `test/takeover`, `native-cli`, `native-launchers`,
-  `native-claude-chat`, `external-open`; `test/browser/external-open`,
-  `native-cli-tray`.
+  `native-claude-chat`, `external-open`.

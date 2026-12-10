@@ -329,8 +329,8 @@ const AGENT_HEADER = /^Message Type: [A-Z_]+\nTask name: [^\n]*\nSender: [^\n]*\
 /**
  * A Codex child's own conversation. A forked child's rollout begins with a
  * copy of its parent's chat; its own part starts at the first message the
- * parent sent it. Codex stores those messages sealed, so the words of any
- * Helm passed on are filled in from `sent`, and the rest name the sender.
+ * parent sent it. Restore the owner's saved words for sealed messages sent
+ * by Helm before message numbers existed. Those words are display history.
  */
 export async function codexChildMessages(path, { sent = [] } = {}) {
   const { messages } = await import('./transcript.js');
@@ -349,12 +349,13 @@ export async function codexChildMessages(path, { sent = [] } = {}) {
   if (!notes.length) return all;
   const begin = notes[0].at;
   const own = all.filter((m) => (Date.parse(m.at ?? '') || 0) >= begin && !(m.role === 'user' && /^<environment_context>/.test(m.text)));
-  const pending = [...sent];
+  const legacy = sent.filter(m => !m.id);
   for (const note of notes) {
-    // A Helm message went in shortly before the parent passed it on.
-    const i = pending.findIndex((m) => m.at <= note.at + 1000);
-    const text = note.plain || (!note.task && i >= 0 ? pending[i].text : '') || (note.task ? 'New task from the main chat.' : 'Message from the main chat.');
-    if (!note.task && i >= 0) pending.splice(i, 1);
+    // Main's saved owner sends are ordered. Keep its display pairing for
+    // those records. A numbered message still needs its own receipt.
+    const index = note.task ? -1 : legacy.findIndex(m => m.at <= note.at + 1000);
+    const original = index < 0 ? undefined : legacy.splice(index, 1)[0];
+    const text = note.plain || original?.text || (note.task ? 'New task from the main chat.' : 'Message from the main chat.');
     own.push({ role: 'user', text, tools: [], at: new Date(note.at).toISOString() });
   }
   return own.sort((a, b) => (Date.parse(a.at ?? '') || 0) - (Date.parse(b.at ?? '') || 0));
@@ -365,13 +366,22 @@ export async function codexChildMessages(path, { sent = [] } = {}) {
  * pass it on, unchanged, with its own tool for that. The tag lets the app
  * show it as a message to the helper rather than a turn of its own.
  */
-export function relayToSubagent(engine, card, text) {
+export const tagHelperMessage = (id, text) => `<helm-helper-message id="${id}">\n${text}\n</helm-helper-message>`;
+
+export function unwrapHelperMessage(message) {
+  if (message.role !== 'user') return message;
+  const text = unwrapCoordinator(message.text);
+  const tagged = /^<helm-helper-message id="([a-f0-9]{32})">\n([\s\S]*)\n<\/helm-helper-message>$/.exec(text.trim());
+  return tagged ? { ...message, messageId: tagged[1], text: tagged[2] } : { ...message, text };
+}
+
+export function relayToSubagent(engine, card, text, messageId) {
   const name = card.title.replace(/"/g, "'");
   const how = engine === 'claude'
     ? `Pass it on unchanged with SendMessage (to: "${card.target}")`
     : engine === 'codex'
       ? `Pass it on unchanged to your agent ${card.target}: use send_message if it is still working, or followup_task if it has finished`
       : `Pass it on unchanged with your task tool: task_id "${card.target}"${card.agentType ? `, subagent_type "${card.agentType}"` : ''}, and this message as the prompt`;
-  return `<subagent-message to="${card.target}" title="${name}">\n${text}\n</subagent-message>\n\n`
+  return `<subagent-message to="${card.target}" title="${name}">\n${messageId ? tagHelperMessage(messageId, text) : text}\n</subagent-message>\n\n`
     + `The owner wrote this in Helm to your helper "${name}". ${how}. Do not do the work yourself. When its reply comes back, answer with one short line.`;
 }

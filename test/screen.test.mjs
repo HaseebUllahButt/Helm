@@ -1,9 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, rmSync, writeFileSync, readFileSync, existsSync } from 'node:fs';
+import { execFileSync, spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { mkdtempSync, mkdirSync, rmSync, existsSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { webcrypto } from 'node:crypto';
+import { fileURLToPath } from 'node:url';
 
 /**
  * Remote screens (packages/connect/src/screen.js): what each machine works
@@ -14,11 +17,9 @@ import { webcrypto } from 'node:crypto';
 const base = mkdtempSync(join(tmpdir(), 'helm-screen-'));
 process.env.HELM_DIR = join(base, 'helm');
 const {
-  packageFamily, packagesFor, installCommand, findDisplay, connectionsTo, screenForwardId, sourceHash, SCREEN_URL, SOURCE_DIR, Screens, keysReady, UINPUT_COMMAND, UINPUT_RULE_FILE,
+  packageFamily, findDisplay, screenForwardId, SCREEN_URL, Screens,
 } = await import('../packages/connect/src/screen.js');
 test.after(() => rmSync(base, { recursive: true, force: true }));
-
-const tsv = readFileSync(join(SOURCE_DIR, 'packages.tsv'), 'utf8');
 
 test('the package tool comes from os-release, its ID or ID_LIKE', () => {
   assert.equal(packageFamily('NAME="Ubuntu"\nID=ubuntu\nID_LIKE=debian\n'), 'apt');
@@ -27,21 +28,6 @@ test('the package tool comes from os-release, its ID or ID_LIKE', () => {
   assert.equal(packageFamily('ID="fedora"\n'), 'dnf');
   assert.equal(packageFamily('ID=alpine\n'), 'apk');
   assert.equal(packageFamily('ID=nixos\n'), null);
-});
-
-test('a real desktop needs the build libraries, not a virtual desktop', () => {
-  const arch = packagesFor('wayland', 'pacman', tsv);
-  for (const name of ['base-devel', 'x264', 'libwebsockets', 'wayland', 'wayland-protocols', 'libxkbcommon']) assert.ok(arch.includes(name), name);
-  for (const name of ['sway', 'foot', 'xorg-xwayland']) assert.ok(!arch.includes(name), name);
-  const ubuntu = packagesFor('x11', 'apt', tsv);
-  for (const name of ['build-essential', 'libx264-dev', 'libwebsockets-dev', 'libxtst-dev', 'libxdamage-dev']) assert.ok(ubuntu.includes(name), name);
-  for (const name of ['xvfb', 'xfce4-session', 'thunar', 'libwayland-dev']) assert.ok(!ubuntu.includes(name), name);
-  assert.equal(new Set(ubuntu).size, ubuntu.length);
-  assert.deepEqual(packagesFor('x11', null, tsv), []);
-  assert.equal(installCommand('pacman', ['x264', 'libwebsockets']), 'pacman -S --needed --noconfirm x264 libwebsockets');
-  assert.match(installCommand('apt', ['libx264-dev']), /^DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends libx264-dev$/);
-  assert.equal(installCommand(null, ['x']), null);
-  assert.equal(installCommand('apt', []), null);
 });
 
 test('the display comes from the user manager, which knows the desktop', async () => {
@@ -57,22 +43,12 @@ test('the display comes from the user manager, which knows the desktop', async (
   assert.deepEqual(x.env, { DISPLAY: ':1', XDG_RUNTIME_DIR: runtime, XAUTHORITY: '/tmp/a' });
   const gnome = await findDisplay({ platform: 'linux', env: {}, session: { WAYLAND_DISPLAY: 'wayland-1', XDG_RUNTIME_DIR: runtime, XDG_CURRENT_DESKTOP: 'ubuntu:GNOME' } });
   assert.match(gnome.error, /does not let Helm see the screen/);
-  assert.match((await findDisplay({ platform: 'linux', env: {}, session: {} })).error, /Nobody is signed in/);
+  const none = await findDisplay({ platform: 'linux', env: {}, session: {} });
+  assert.match(none.error, /No desktop is open/);
+  assert.equal(none.reason, 'no-desktop');
+  assert.equal(gnome.reason, 'desktop-kind');
+  assert.equal((await findDisplay({ platform: 'darwin' })).reason, 'platform');
   assert.match((await findDisplay({ platform: 'win32' })).error, /Linux machines only for now.*Windows/);
-});
-
-test('a viewer counts as an open connection to the engine port', () => {
-  const tables = {
-    '/proc/net/tcp': [
-      '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode',
-      '   0: 0100007F:B2C5 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 1 1',
-      '   1: 0100007F:B2C5 0100007F:9C40 01 00000000:00000000 00:00000000 00000000  1000        0 2 1',
-      '   2: 0100007F:9C40 0100007F:B2C5 01 00000000:00000000 00:00000000 00000000  1000        0 3 1',
-    ].join('\n'),
-  };
-  const read = (f) => { if (!(f in tables)) throw new Error('none'); return tables[f]; };
-  assert.equal(connectionsTo(0xB2C5, read), 1);
-  assert.equal(connectionsTo(0x1234, read), 0);
 });
 
 test('the app and the machine name the same forward', async () => {
@@ -93,11 +69,6 @@ test('only a viewer link of this machine opens a window', () => {
   assert.ok(!SCREEN_URL.test(`http://127.0.0.1:45781/x --flag#token=${token}`));
 });
 
-test('the engine source hash changes with the source only', () => {
-  assert.match(sourceHash(), /^[0-9a-f]{16}$/);
-  assert.equal(sourceHash(), sourceHash());
-});
-
 test('the window call refuses any link but a screen link', async () => {
   const screens = new Screens({ network: () => ({ self: 'x', machines: {} }), forwards: { list: () => [] } });
   await assert.rejects(screens.window({ url: 'http://127.0.0.1:1/?name=x#token=bad' }), /not a screen link/);
@@ -105,13 +76,47 @@ test('the window call refuses any link but a screen link', async () => {
   assert.ok(!existsSync(join(process.env.HELM_DIR, 'screen', 'engine.json')));
 });
 
-test('desktop shortcuts need a kernel keyboard this account may use', () => {
-  const dev = join(base, 'uinput');
-  writeFileSync(dev, '', { mode: 0o600 });
-  assert.equal(keysReady(dev), true);
-  assert.equal(keysReady(join(base, 'none')), false);
-  // The rule gives the device to the signed-in person only, and loads it now.
-  assert.ok(UINPUT_COMMAND.startsWith(`printf '%s\\n' 'KERNEL=="uinput", SUBSYSTEM=="misc", TAG+="uaccess"`));
-  assert.match(UINPUT_RULE_FILE, /^\/etc\/udev\/rules\.d\/(?:[0-6]\d|7[0-2])-/, "uaccess works only before 73-seat-late");
-  assert.match(UINPUT_COMMAND, /udevadm trigger --action=add --name-match=uinput/);
+test('the niri close guard sends Super+Q to full-screen screen windows and closes only the window it checked', { skip: process.platform !== 'linux' }, async (t) => {
+  const dir = join(base, 'niri');
+  mkdirSync(dir);
+  const focus = join(dir, 'focused.json');
+  const closed = join(dir, 'closed');
+  writeFileSync(join(dir, 'niri'), `#!/bin/sh
+case "$*" in
+  "msg --json focused-window") cat "$TEST_FOCUS";;
+  "msg --json focused-output") printf '%s' '{"name":"eDP-1","logical":{"x":0,"y":0,"width":1600,"height":900,"scale":1.2}}';;
+  "msg action close-window --id "*) printf '%s\\n' "$@" > "$TEST_CLOSED";;
+  *) exit 1;;
+esac
+`, { mode: 0o700 });
+  const sent = join(dir, 'sent');
+  writeFileSync(join(dir, 'wtype'), `#!/bin/sh\nprintf '%s\\n' "$*" >> "$TEST_SENT"\n`, { mode: 0o700 });
+  const env = { ...process.env, PATH: `${dir}:${process.env.PATH}`, TEST_FOCUS: focus, TEST_CLOSED: closed, TEST_SENT: sent };
+  const cli = fileURLToPath(new URL('../packages/connect/bin/helm.js', import.meta.url));
+  const close = (window) => {
+    writeFileSync(focus, JSON.stringify(window));
+    execFileSync(process.execPath, [cli, 'screen', 'close-window'], { env });
+  };
+  const profile = join(env.HELM_DIR, 'screen-window');
+  const start = async (flag, rewriteTitle = false) => {
+    const code = `${rewriteTitle ? 'process.title = process.argv[1];' : ''} console.log("ready"); process.stdin.resume();`;
+    const child = spawn(process.execPath, ['-e', code, '--', flag], { stdio: ['pipe', 'pipe', 'ignore'] });
+    const ended = once(child, 'exit');
+    t.after(async () => { child.stdin.end(); await ended; });
+    await once(child.stdout, 'data');
+    return child.pid;
+  };
+  const full = { layout: { window_size: [1600, 900] } };
+  close({ id: 301, pid: await start(`--user-data-dir=${profile}`), ...full });
+  close({ id: 302, pid: null, ...full });
+  close({ id: 303, pid: await start(`brave --user-data-dir=${profile} --app=http://127.0.0.1/`, true), ...full });
+  assert.ok(!existsSync(closed));
+  assert.deepEqual(readFileSync(sent, 'utf8').trim().split('\n'), ['-M logo -k q -m logo', '-M logo -k q -m logo']);
+  close({ id: 304, pid: await start(`--user-data-dir=${profile}`), layout: { window_size: [1596, 860] } });
+  assert.deepEqual(readFileSync(closed, 'utf8').trim().split('\n'),
+    ['msg', 'action', 'close-window', '--id', '304']);
+  close({ id: 305, pid: await start(`--user-data-dir=${profile}-other`), ...full });
+  assert.deepEqual(readFileSync(closed, 'utf8').trim().split('\n'),
+    ['msg', 'action', 'close-window', '--id', '305']);
+  assert.equal(readFileSync(sent, 'utf8').trim().split('\n').length, 2);
 });

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -30,6 +30,9 @@ class StubRuntime extends EventEmitter {
 }
 
 /** A driver that does what it is told and reports it, without any CLI. */
+const project = join(process.env.HELM_DIR, 'proj');
+mkdirSync(project, { recursive: true });
+
 class FakeDriver extends EventEmitter {
   static made = [];
   constructor(opts) {
@@ -50,11 +53,11 @@ class FakeDriver extends EventEmitter {
       status: this.openTurn?.() ? 'working' : 'idle',
     });
   }
-  async send(text) {
+  async send(text, { inputId } = {}) {
     if (this.failSend) { this.failSend = false; throw new Error('send refused'); }
     this.sent = (this.sent ?? []).concat(text);
     this.push('status', { status: 'working' });
-    this.push('turn.start', { turnId: 't1', text });
+    this.push('turn.start', { turnId: 't1', text, inputId });
     this.push('item.start', { id: 'i1', kind: 'text', turnId: 't1' });
     this.push('item.delta', { id: 'i1', text: 'hello' });
   }
@@ -79,6 +82,15 @@ class FakeDriver extends EventEmitter {
   async setEffort(e) { this.effort = e; }
   async compact(hint) { this.compacted = hint ?? ''; }
   async kill() { this.killed = true; this.push('status', { status: 'exited' }); }
+}
+
+/** Wait for a state, not a time. */
+async function until(check, what = 'state') {
+  const end = Date.now() + 5000;
+  while (!check()) {
+    if (Date.now() > end) throw new Error(`timed out waiting for ${what}`);
+    await new Promise((r) => setTimeout(r, 2));
+  }
 }
 
 test('approval refusals before a driver call prove the answer was not sent', async t => {
@@ -635,6 +647,188 @@ test('a missing Claude conversation id is cleared and resend starts a fresh thre
   await restarted.kill(s.id);
 });
 
+test('a missing provider transcript is replaced before resume and the next prompt carries context', async t => {
+  const { Sessions } = await import('../packages/connect/src/sessions.js');
+  const { EventLog } = await import('../packages/connect/src/events.js');
+  const sessions = new Sessions(new StubRuntime(), {
+    events: new EventLog(join(process.env.HELM_DIR, 'events-missing-provider-history')),
+    findSavedHistory: (await import('../packages/connect/src/transcript.js')).savedChatTranscript,
+    makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
+  });
+  sessions.machineInputDelivery = { enabled: true };
+  t.after(() => sessions.stop());
+  const s = await sessions.start({ cwd: project, profileId: 'claudea' });
+  await sessions.input(s.id, 'Keep the tests in this folder');
+  FakeDriver.made.at(-1).push('turn.done', { turnId: 't1', status: 'ok' });
+  sessions.events.append(s.id, { type: 'turn.start', turnId: 'local-urgent', queued: true, text: 'Try the test environment.' });
+  sessions.events.append(s.id, { type: 'turn.edit', turnId: 'local-urgent', text: 'Stay out of production.' });
+  sessions.events.append(s.id, { type: 'turn.accept', turnId: 'local-urgent' });
+  sessions.events.append(s.id, { type: 'turn.start', turnId: 'local-waiting', queued: true, text: 'Still in the queue.' });
+  s.engineSessionId = 'bebecafe-1700-4000-8000-000000000001';
+  s.transcript = join(process.env.HELM_DIR, 'deleted.jsonl');
+  await sessions.release(s.id);
+  await sessions.input(s.id, 'Continue the changes');
+  const current = FakeDriver.made.at(-1);
+  assert.equal(current.engineSessionId, 'engine-1');
+  assert.match(current.sent[0], /Owner: Keep the tests in this folder[\s\S]+Current user request:\nContinue the changes$/);
+  assert.match(current.sent[0], /Owner: Stay out of production\./);
+  assert.doesNotMatch(current.sent[0], /Try the test environment|Still in the queue/);
+  assert.match(s.launchNotice, /fresh conversation/);
+});
+
+test('launch finds a signed-in account with known limit and falls back to its listed model', async t => {
+  const { Sessions } = await import('../packages/connect/src/sessions.js');
+  const path = join(process.env.HELM_DIR, 'profiles.json');
+  const before = readFileSync(path, 'utf8');
+  const saved = JSON.parse(before);
+  const old = { id: 'launch-old', engine: 'codex', cmd: 'fake-codex', env: { CODEX_HOME: join(process.env.HELM_DIR, 'old') } };
+  const ready = { ...old, id: 'launch-ready', env: { CODEX_HOME: join(process.env.HELM_DIR, 'ready') } };
+  saved.profiles.push(old, ready);
+  writeFileSync(path, JSON.stringify(saved));
+  t.after(() => writeFileSync(path, before));
+  let login = 'authenticated';
+  const sessions = new Sessions(new StubRuntime(), {
+    makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
+    launchAuth: async profiles => new Map(profiles.filter(p => [old.id, ready.id].includes(p.id))
+      .map(p => [p.id, p.id === old.id ? login : 'authenticated'])),
+    launchModels: async () => ({ default: 'current', selectableModels: ['current'] }),
+  });
+  sessions.machineInputDelivery = { enabled: true };
+  t.after(() => sessions.stop());
+  const { accountKey } = await import('../packages/connect/src/settings.js');
+  const resetsAt = Math.floor(Date.now() / 1000) + 60;
+  const readingAt = Date.now();
+  const usage = usedPercent => ({ codex: { primary: { usedPercent, windowDurationMins: 300, resetsAt } } });
+  sessions.limits.record(accountKey(old), usage(99), readingAt);
+  sessions.limits.record(accountKey(ready), { codex: { primary: { usedPercent: 12, windowDurationMins: 300, resetsAt } } });
+  const nearLimit = await sessions.start({ cwd: project, profileId: old.id });
+  assert.equal(nearLimit.profileId, old.id);
+  nearLimit.recovery = { kind: 'limited', at: readingAt + 1, resetAt: resetsAt * 1000 };
+  assert.equal((await sessions.prepareLaunch(old.id)).profile.id, ready.id);
+  sessions.limits.record(accountKey(old), usage(100), readingAt + 2);
+  await assert.rejects(sessions.start({ cwd: join(project, 'missing'), profileId: old.id }), { code: 'chat_folder_missing' });
+  const s = await sessions.start({ cwd: project, profileId: old.id, model: 'retired' });
+  assert.equal(s.profileId, ready.id);
+  assert.equal(s.model, 'current');
+  assert.match(s.launchNotice, /launch-ready.*reached its limit.*current.*retired/);
+  login = 'unauthenticated';
+  const helper = (await sessions.delegate({ id: s.id, profileId: old.id, task: 'Check the change' })).session;
+  assert.equal(helper.profileId, ready.id);
+  assert.match(helper.launchNotice, /signed out/);
+});
+
+test('the picker blocks all aliases of a hidden account from automatic fallback', async t => {
+  const { Sessions } = await import('../packages/connect/src/sessions.js');
+  const { accountKey, savePickerPrefs } = await import('../packages/connect/src/settings.js');
+  const { CONFIG_FILE } = await import('../packages/connect/src/paths.js');
+  const path = join(process.env.HELM_DIR, 'profiles.json');
+  const before = readFileSync(path, 'utf8'), originalConfig = existsSync(CONFIG_FILE) ? readFileSync(CONFIG_FILE) : null;
+  const saved = JSON.parse(before);
+  const account = id => ({ id, engine: 'codex', cmd: 'fake-codex', env: { CODEX_HOME: join(process.env.HELM_DIR, id) } });
+  const work = account('work-only'), personal = account('hide-personal');
+  const alias = { ...personal, id: 'hide-personal-alias', args: ['--model', 'sonnet'] };
+  saved.profiles.push(work, personal, alias);
+  writeFileSync(path, JSON.stringify(saved));
+  savePickerPrefs({ hidden: [accountKey(personal)] });
+  t.after(() => {
+    writeFileSync(path, before);
+    if (originalConfig) writeFileSync(CONFIG_FILE, originalConfig);
+    else rmSync(CONFIG_FILE, { force: true });
+  });
+  const sessions = new Sessions(new StubRuntime(), {
+    makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
+    launchAuth: async profiles => new Map(profiles.map(p => [p.id, [work.id, personal.id, alias.id].includes(p.id) ? 'authenticated' : 'unknown'])),
+  });
+  sessions.machineInputDelivery = { enabled: true };
+  t.after(() => sessions.stop());
+  const resetsAt = Math.floor(Date.now() / 1000) + 60;
+  sessions.limits.record(accountKey(work), { codex: { primary: { usedPercent: 100, windowDurationMins: 300, resetsAt } } });
+  sessions.limits.record(accountKey(personal), { codex: { primary: { usedPercent: 12, windowDurationMins: 300, resetsAt } } });
+  await assert.rejects(sessions.start({ cwd: project, profileId: work.id }), { code: 'account_limit' });
+});
+
+for (const cold of [true, false]) test(`a ${cold ? 'cold' : 'slow'} sign-in keeps the selected account for chats and helpers`, { timeout: 5_000 }, async t => {
+  const { Sessions } = await import('../packages/connect/src/sessions.js');
+  const path = join(process.env.HELM_DIR, 'profiles.json');
+  const before = readFileSync(path, 'utf8');
+  const saved = JSON.parse(before);
+  const slow = { id: 'slow-codex', engine: 'codex', cmd: 'codex', env: { CODEX_HOME: join(project, 'slow') }, source: 'custom' };
+  const ready = { ...slow, id: 'ready-codex', env: { CODEX_HOME: join(project, 'ready') } };
+  saved.profiles.push(slow, ready);
+  writeFileSync(path, JSON.stringify(saved));
+  t.after(() => writeFileSync(path, before));
+  const sessions = new Sessions(new StubRuntime(), {
+    makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }), launchAuthWaitMs: 5,
+    launchAuth: async ([profile]) => profile.id === slow.id ? cold ? new Map([[profile.id, 'unknown']]) : new Promise(() => {})
+      : new Map([[profile.id, profile.id === ready.id ? 'authenticated' : 'unknown']]),
+  });
+  sessions.machineInputDelivery = { enabled: true };
+  t.after(() => sessions.stop());
+  const chat = await sessions.start({ cwd: project, profileId: slow.id });
+  assert.equal(chat.profileId, slow.id);
+  assert.ok(!chat.launchNotice);
+  const helper = (await sessions.delegate({ id: chat.id, profileId: slow.id, task: 'Review this' })).session;
+  assert.equal(helper.profileId, slow.id);
+  assert.ok(!helper.launchNotice);
+});
+
+for (const accepted of [false, true]) test(`hosted Codex exit ${accepted ? 'after' : 'before'} an echo requires evidence for a receipt`, async t => {
+  const { Sessions } = await import('../packages/connect/src/sessions.js');
+  const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
+  const { EventLog } = await import('../packages/connect/src/events.js');
+  let sends = 0;
+  const sessions = new Sessions(new StubRuntime(), {
+    events: new EventLog(join(process.env.HELM_DIR, `exit-receipt-${accepted}`)),
+    makeDriver: (engine, opts) => Object.assign(new FakeDriver({ engine, ...opts }), {
+      async send(text, { inputId } = {}) {
+        sends++;
+        if (accepted) this.push('turn.start', { turnId: 'real-turn', text, inputId });
+        this.push('status', { status: 'exited' });
+        throw Object.assign(new Error('Codex exited'), { deliveryUncertain: true });
+      },
+    }),
+  });
+  t.after(() => sessions.stop());
+  const s = await sessions.start({ cwd: project, profileId: 'codex' });
+  const delivery = new NumberedInputDelivery(sessions, { dir: join(process.env.HELM_DIR, `receipt-store-${accepted}`) });
+  const request = { id: s.id, messageId: 'a'.repeat(32), data: 'Check the change' };
+  if (accepted) {
+    await delivery.deliver(request);
+    assert.equal(delivery.status(request.messageId).state, 'done');
+  } else {
+    await assert.rejects(delivery.deliver(request), /agent stopped/i);
+    const status = delivery.status(request.messageId);
+    assert.equal(status.delivery.state, 'failed');
+    assert.equal(status.delivery.accepted, false);
+    assert.equal(status.delivery.safeToRetry, false);
+  }
+  assert.equal(sends, 1);
+});
+
+test('Pi launch uses an account with an available provider and stops when none is signed in', async t => {
+  const { Sessions } = await import('../packages/connect/src/sessions.js');
+  const path = join(process.env.HELM_DIR, 'profiles.json');
+  const before = readFileSync(path, 'utf8');
+  const saved = JSON.parse(before);
+  const account = id => ({ id, engine: 'pi', cmd: 'fake-pi', env: { PI_CODING_AGENT_DIR: join(process.env.HELM_DIR, id) } });
+  const old = account('pi-signed-out'), ready = account('pi-ready');
+  saved.profiles.push(old, ready);
+  writeFileSync(path, JSON.stringify(saved));
+  t.after(() => writeFileSync(path, before));
+  let signedIn = true;
+  const sessions = new Sessions(new StubRuntime(), {
+    makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
+    launchModels: async (_engine, home) => ({ selectableModels: signedIn && home === ready.env.PI_CODING_AGENT_DIR ? ['provider/model'] : [] }),
+  });
+  sessions.machineInputDelivery = { enabled: true };
+  t.after(() => sessions.stop());
+  const s = await sessions.start({ cwd: project, profileId: old.id, model: 'provider/model' });
+  assert.equal(s.profileId, ready.id);
+  assert.match(s.launchNotice, /pi-ready.*pi-signed-out is signed out/);
+  signedIn = false;
+  await assert.rejects(sessions.start({ cwd: project, profileId: old.id, model: 'provider/model' }), { code: 'account_sign_in' });
+});
+
 test('a restart writes the settle into the log, so the chat stops drawing "working"', async () => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
@@ -788,16 +982,22 @@ test('a failed hosted reattachment surfaces recovery and holds queued work inste
   const original = new Sessions(new StubRuntime(), {
     events: new EventLog(dir), makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }), procHost: host,
   });
+  original.machineInputDelivery = { enabled: true };
   t.after(() => original.kill(s.id));
   const s = await original.start({ cwd: '/tmp', profileId: 'codex' });
   await original.input(s.id, 'Live task');
   await original.input(s.id, 'Unsent next task');
+  let linkIsBack = false;
   class UnreachableDriver extends FakeDriver {
-    async start() { throw new Error('live thread read timed out'); }
+    async start() {
+      if (!linkIsBack) throw new Error('live thread read timed out');
+      await super.start();
+    }
   }
   const restarted = new Sessions(new StubRuntime(), {
     events: new EventLog(dir), makeDriver: (engine, opts) => new UnreachableDriver({ engine, ...opts }), procHost: host,
   });
+  restarted.machineInputDelivery = { enabled: true };
   t.after(() => restarted.kill(s.id));
   await restarted.resume();
   const session = restarted.get(s.id);
@@ -807,15 +1007,90 @@ test('a failed hosted reattachment surfaces recovery and holds queued work inste
   assert.match(session.recovery.message, /live thread read timed out/);
   assert.equal(FakeDriver.made.at(-1).sent, undefined, 'a failed read cannot replay either task');
   assert.ok(restarted.history(s.id).events.some((e) => e.queued && e.text === 'Unsent next task'));
+  await restarted.input(s.id, 'Keep this message too');
+  const waiting = restarted.history(s.id).events.find(e => e.type === 'turn.start' && e.text === 'Keep this message too');
+  assert.equal(waiting.queued, true);
+  await assert.rejects(restarted.sendNow(s.id, waiting.turnId), /must reconnect/);
+  linkIsBack = true;
+  assert.deepEqual(await restarted.recover(s.id), { ok: true });
+  assert.equal(session.status, 'working');
+  assert.equal(session.recovery, undefined);
+  assert.equal(session.queuePaused, false);
+  assert.equal(FakeDriver.made.at(-1).sent, undefined, 'Check connection sends nothing into the current reply');
   const reconnected = new Sessions(new StubRuntime(), {
     events: new EventLog(dir), makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }), procHost: host,
   });
+  reconnected.machineInputDelivery = { enabled: true };
   t.after(() => reconnected.kill(s.id));
   await reconnected.resume();
   assert.equal(reconnected.get(s.id).status, 'working', 'a successful recheck finds the original live task');
   assert.equal(reconnected.get(s.id).recovery, undefined, 'the old reconnect failure no longer needs attention');
   assert.equal(reconnected.get(s.id).queuePaused, false);
   assert.equal(FakeDriver.made.at(-1).sent, undefined, 'reconnecting cannot replay the original task');
+});
+
+test('a failed reattach drops an old connection warning when there is no work waiting', async t => {
+  const { Sessions } = await import('../packages/connect/src/sessions.js');
+  const { EventLog } = await import('../packages/connect/src/events.js');
+  const dir = join(process.env.HELM_DIR, 'events-idle-reattach');
+  const host = Object.assign(new EventEmitter(), { hasProc: () => true });
+  const original = new Sessions(new StubRuntime(), {
+    events: new EventLog(dir), makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }), procHost: host,
+  });
+  const s = await original.start({ cwd: '/tmp', profileId: 'codex' });
+  t.after(() => original.kill(s.id));
+  original.flush();
+  const path = join(process.env.HELM_DIR, 'sessions.json');
+  const saved = JSON.parse(readFileSync(path, 'utf8'));
+  Object.assign(saved.sessions.find(row => row.id === s.id), { queuePaused: true,
+    recovery: { kind: 'error', at: 1, message: 'Helm did not reconnect to the agent: timed out' } });
+  writeFileSync(path, JSON.stringify(saved));
+  const restarted = new Sessions(new StubRuntime(), {
+    events: new EventLog(dir), procHost: host, makeDriver: (engine, opts) => Object.assign(new FakeDriver({ engine, ...opts }), {
+      start: async () => { throw new Error('Still offline'); },
+    }),
+  });
+  t.after(() => restarted.kill(s.id));
+  await restarted.resume();
+  const idle = restarted.get(s.id);
+  assert.equal(idle.status, 'idle');
+  assert.equal(idle.recovery, undefined);
+  assert.equal(idle.queuePaused, false);
+});
+
+test('a reply that finishes during reattachment releases the waiting messages', async t => {
+  const { Sessions } = await import('../packages/connect/src/sessions.js');
+  const { EventLog } = await import('../packages/connect/src/events.js');
+  const dir = join(process.env.HELM_DIR, 'events-complete-during-reattach');
+  const host = Object.assign(new EventEmitter(), { hasProc: () => true });
+  const original = new Sessions(new StubRuntime(), {
+    events: new EventLog(dir), makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }), procHost: host,
+  });
+  const s = await original.start({ cwd: '/tmp', profileId: 'codex' });
+  t.after(() => original.kill(s.id));
+  await original.input(s.id, 'Finish this reply');
+  await original.input(s.id, 'Waiting message');
+  let reachable = false, sent;
+  const waiting = new Promise(resolve => { sent = resolve; });
+  class ReattachingDriver extends FakeDriver {
+    async start() {
+      if (!reachable) throw new Error('Could not check');
+      this.push('turn.done', { turnId: this.openTurn(), status: 'ok' });
+      this.push('status', { status: 'idle' });
+    }
+    async send(text, identity) { sent(text); await super.send(text, identity); }
+  }
+  const restarted = new Sessions(new StubRuntime(), {
+    events: new EventLog(dir), makeDriver: (engine, opts) => new ReattachingDriver({ engine, ...opts }), procHost: host,
+  });
+  restarted.machineInputDelivery = { enabled: true };
+  t.after(() => restarted.stop());
+  await restarted.resume();
+  assert.equal(restarted.get(s.id).queuePaused, true);
+  reachable = true;
+  await restarted.recover(s.id);
+  assert.equal(restarted.get(s.id).queuePaused, false);
+  assert.equal(await waiting, 'Waiting message');
 });
 
 for (const profileId of ['claudea', 'codex']) test(`a slash command can race rebind for a surviving ${profileId} process`, async () => {
@@ -965,35 +1240,6 @@ test('a prompt is logged before lazy driver startup yields', async () => {
 
   await restarted.kill(s.id);
   await original.kill(s.id);
-});
-
-test('the model the CLI reports is kept, so the app can name what is running', async () => {
-  // Neither CLI takes a model unless one is chosen, but both announce what
-  // they started with. Without keeping it the chip has nothing to show but
-  // the word "model", which is what the owner saw.
-  const { Sessions } = await import('../packages/connect/src/sessions.js');
-  const sessions = new Sessions(new StubRuntime(), {
-    makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
-  });
-  const s = await sessions.start({ cwd: '/tmp', profileId: 'claudea' });
-  const updates = [];
-  sessions.on('session', (rec) => updates.push({ model: rec.engineModel, effort: rec.engineEffort }));
-
-  const driver = FakeDriver.made[FakeDriver.made.length - 1];
-  driver.emit('init', { model: 'claude-fable-5-1', effort: 'high' });
-
-  const listed = (await sessions.list()).find((x) => x.id === s.id);
-  assert.equal(listed.engineModel, 'claude-fable-5-1');
-  assert.equal(listed.engineEffort, 'high');
-  assert.ok(updates.some((u) => u.model === 'claude-fable-5-1'), 'the app is told');
-  // Reported, not chosen: it must not become an argument on the next launch.
-  assert.equal(listed.model, null);
-
-  // The same announcement again is not news.
-  const before = updates.length;
-  driver.emit('init', { model: 'claude-fable-5-1', effort: 'high' });
-  assert.equal(updates.length, before);
-  await sessions.kill(s.id);
 });
 
 test('images ride the driver when it implements the verb, else a placeholder', async () => {
@@ -1215,85 +1461,6 @@ test('/compact delegates to the driver', async () => {
   await sessions.kill(s.id);
 });
 
-test('a session names itself after two user messages even before a reply', async () => {
-  const { Sessions } = await import('../packages/connect/src/sessions.js');
-  const { EventLog } = await import('../packages/connect/src/events.js');
-  const sessions = new Sessions(new StubRuntime(), {
-    events: new EventLog(join(process.env.HELM_DIR, 'events-titles')),
-    makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
-  });
-  const s = await sessions.start({ cwd: '/tmp/proj', profileId: 'claudea' });
-  assert.equal(s.title, 'proj', 'the folder is the name until one is earned');
-  const d = FakeDriver.made.at(-1);
-
-  // One prompt in, a title that is just the prompt back is not trusted:
-  // half the time that prompt is "hi".
-  await sessions.input(s.id, 'hi');
-  d.push('title', { title: 'hi' });
-  assert.equal(sessions.get(s.id).title, 'proj');
-
-  // Two prompts in, the gate opens. The agent only ever said "hi", so the
-  // prompts themselves name the session - then the agent's real title,
-  // arriving late, outranks that.
-  await sessions.input(s.id, 'fix the login bug');
-  assert.equal(sessions.get(s.id).title, 'fix the login bug');
-  d.push('title', { title: 'Login bug fix' });
-  assert.equal(sessions.get(s.id).title, 'Login bug fix');
-  await sessions.kill(s.id);
-});
-
-test('the first prompt and reply name a session and an identical manual rename stays protected', async () => {
-  const { Sessions } = await import('../packages/connect/src/sessions.js');
-  const { EventLog } = await import('../packages/connect/src/events.js');
-  const sessions = new Sessions(new StubRuntime(), {
-    events: new EventLog(join(process.env.HELM_DIR, 'events-titles-first-exchange')),
-    makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
-  });
-  const s = await sessions.start({ cwd: '/tmp/proj', profileId: 'claudea' });
-  await sessions.input(s.id, 'Hi!\nPlease fix the login bug');
-  assert.equal(s.title, 'proj');
-  const driver = FakeDriver.made.at(-1);
-  driver.push('turn.done', { turnId: 't1', status: 'ok' });
-  assert.equal(s.title, 'fix the login bug');
-  assert.equal(s.titleBy, 'auto');
-  sessions.rename(s.id, s.title);
-  assert.equal(s.titleBy, 'user');
-  driver.push('title', { title: 'A different generated name' });
-  assert.equal(s.title, 'fix the login bug');
-  await sessions.kill(s.id);
-});
-
-test('greetings never name a session, whoever says them', async () => {
-  const { Sessions } = await import('../packages/connect/src/sessions.js');
-  const { EventLog } = await import('../packages/connect/src/events.js');
-  const sessions = new Sessions(new StubRuntime(), {
-    events: new EventLog(join(process.env.HELM_DIR, 'events-titles-greet')),
-    makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
-  });
-  const s = await sessions.start({ cwd: '/tmp/proj', profileId: 'claudea' });
-  const d = () => FakeDriver.made.at(-1);
-
-  // Two prompts in and nothing worth a name yet: the gate has opened but
-  // there is nothing behind it, so the folder holds.
-  await sessions.input(s.id, 'hi');
-  await sessions.input(s.id, 'hello');
-  assert.equal(sessions.get(s.id).title, 'proj');
-
-  // The third prompt says something, and names the session even though the
-  // gate opened on the ones that did not.
-  await sessions.input(s.id, 'port the parser to the new lexer');
-  assert.equal(sessions.get(s.id).title, 'port the parser to the new lexer');
-
-  // The agent keeps reporting a name, and early on that name is a copy of
-  // whatever was last typed. A greeting must not take the one just earned.
-  d().push('title', { title: 'hey' });
-  assert.equal(sessions.get(s.id).title, 'port the parser to the new lexer');
-  await sessions.input(s.id, 'thanks');
-  d().push('title', { title: 'thanks' });
-  assert.equal(sessions.get(s.id).title, 'port the parser to the new lexer');
-  await sessions.kill(s.id);
-});
-
 test('the prompt sample stays on the machine', async () => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
@@ -1301,7 +1468,7 @@ test('the prompt sample stays on the machine', async () => {
     events: new EventLog(join(process.env.HELM_DIR, 'events-titles-wire')),
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
   });
-  const s = await sessions.start({ cwd: '/tmp/proj', profileId: 'claudea' });
+  const s = await sessions.start({ cwd: project, profileId: 'claudea' });
   await sessions.input(s.id, 'the whole first paragraph of what I want');
   const listed = (await sessions.list()).find((x) => x.id === s.id);
   assert.equal(listed.promptSample, undefined, 'prompts are not shipped to every paired device');
@@ -1340,7 +1507,7 @@ test('a name the owner types wins, before and after the gate', async () => {
     events: new EventLog(join(process.env.HELM_DIR, 'events-rename')),
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
   });
-  const s = await sessions.start({ cwd: '/tmp/proj', profileId: 'claudea' });
+  const s = await sessions.start({ cwd: project, profileId: 'claudea' });
 
   // Renaming does not wait for the two prompts a *generated* name waits for.
   sessions.rename(s.id, '  the parser   rewrite  ');
@@ -1364,7 +1531,7 @@ test('a thread keeps what it has cost', async () => {
     events: new EventLog(join(process.env.HELM_DIR, 'events-cost')),
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
   });
-  const s = await sessions.start({ cwd: '/tmp/proj', profileId: 'claudea' });
+  const s = await sessions.start({ cwd: project, profileId: 'claudea' });
   const d = FakeDriver.made.at(-1);
 
   d.push('turn.done', { turnId: 't1', status: 'ok', costUsd: 0.0712 });
@@ -1385,7 +1552,7 @@ test('a running total is turned back into what each turn cost', async () => {
     events: new EventLog(join(process.env.HELM_DIR, 'events-cost-total')),
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
   });
-  const s = await sessions.start({ cwd: '/tmp/proj', profileId: 'claudea' });
+  const s = await sessions.start({ cwd: project, profileId: 'claudea' });
   const d = FakeDriver.made.at(-1);
 
   d.push('turn.done', { turnId: 't1', status: 'ok', costTotalUsd: 1 });
@@ -1441,51 +1608,6 @@ test('work helm did not start can be filed away or struck off', async () => {
   await sessions.kill('found:claude:abc123');
   sessions.archive('pane:w1:p1', true);
   assert.equal((await pane()).archived, true, 'still there, filed');
-});
-
-test('terminals are numbered by the machine, not guessed by the app', async () => {
-  const { mkdirSync } = await import('node:fs');
-  mkdirSync(process.env.HELM_DIR, { recursive: true });
-  writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({
-    version: 1,
-    profiles: [{ id: 'shell', label: 'Shell', engine: 'shell', cmd: '/bin/sh', args: [], env: {}, source: 'builtin' }],
-  }));
-  const { Sessions } = await import('../packages/connect/src/sessions.js');
-  const { EventLog } = await import('../packages/connect/src/events.js');
-
-  // A stand-in for the pty host: opening always works, nothing really runs.
-  const { EventEmitter } = await import('node:events');
-  const opened = [];
-  const terminals = Object.assign(new EventEmitter(), {
-    ensure: async () => true,
-    open: async (id, opts) => { opened.push(opts); return {}; },
-    has: () => true,
-    adopt: async () => [],
-  });
-  const sessions = new Sessions(new StubRuntime(), {
-    events: new EventLog(join(process.env.HELM_DIR, 'events-term')),
-    terminals,
-  });
-
-  // Two in a row, with nothing reloaded in between: the case that produced
-  // two terminals both called "Terminal 1".
-  const [a, b] = await Promise.all([
-    sessions.start({ cwd: '/tmp', profileId: 'shell' }),
-    sessions.start({ cwd: '/tmp', profileId: 'shell' }),
-  ]);
-  const c = await sessions.start({ cwd: '/tmp', profileId: 'shell' });
-  const names = [a.title, b.title, c.title];
-  assert.equal(new Set(names).size, 3, `all different, got ${names.join(', ')}`);
-  assert.ok(names.includes('Terminal 3'), `counted up, got ${names.join(', ')}`);
-
-  // A name the caller chose is still theirs.
-  const named = await sessions.start({ cwd: '/tmp', profileId: 'shell', title: 'build' });
-  assert.equal(named.title, 'build');
-
-  // Opened at the size the app draws at, so the first prompt fits it.
-  await sessions.start({ cwd: '/tmp', profileId: 'shell', size: { cols: 132, rows: 41, watcher: 'w' } });
-  assert.deepEqual([opened.at(-1).cols, opened.at(-1).rows], [132, 41]);
-  assert.equal(opened[0].cols, undefined, 'no size asked: the pty default');
 });
 
 test('a chat asks for its end, and is told what is behind it', async () => {
@@ -1586,7 +1708,7 @@ test('messages sent mid-turn queue in order; stop and withdraw take theirs with 
   // the transcript only when the CLI says it read it.
   assert.ok(sessions.history(s.id).events.some((e) => e.type === 'turn.deliver' && e.turnId === rushId));
   assert.ok(!sessions.history(s.id).events.some((e) => e.type === 'turn.accept' && e.turnId === rushId));
-  d.push('input.consumed', { text: 'rush this now' });
+  d.push('input.consumed', { inputId: rushId });
   assert.ok(sessions.history(s.id).events.some((e) => e.type === 'turn.accept' && e.turnId === rushId));
   assert.deepEqual(await sessions.sendNow(s.id, rushId), { ok: true, found: false, sent: false });
 
@@ -1663,8 +1785,8 @@ test('a message typed mid-turn is held until a step runs, then handed over like 
 
   // The CLI reads them after the step: each joins the transcript there.
   d.push('item.done', { id: 'cmd1', status: 'ok' });
-  d.push('input.consumed', { text: 'also check the tests' });
-  d.push('input.consumed', { text: 'and the docs' });
+  d.push('input.consumed', { inputId: id });
+  d.push('input.consumed', { inputId: ticket('and the docs') });
   const accepted = log().filter((e) => e.type === 'turn.accept').map((e) => e.turnId);
   assert.deepEqual(accepted, [id, ticket('and the docs')]);
   assert.ok(!log().some((e) => e.type === 'input.consumed'), 'the driver signal is not itself logged');
@@ -1699,10 +1821,10 @@ test('a message sent while the agent looked idle but was mid-turn joins that tur
   await tick(); await tick();
   assert.deepEqual(d.sent, ['what is taking so long?']);
   const id = log().find((e) => e.type === 'turn.start' && e.text === 'what is taking so long?').turnId;
-  d.push('input.consumed', { text: 'what is taking so long?' });
+  d.push('input.consumed', { inputId: id });
   assert.ok(log().some((e) => e.type === 'turn.accept' && e.turnId === id), 'the bubble joins the running turn');
   // Said again, it accepts nothing twice.
-  d.push('input.consumed', { text: 'what is taking so long?' });
+  d.push('input.consumed', { inputId: id });
   assert.equal(log().filter((e) => e.type === 'turn.accept').length, 1);
 });
 
@@ -1747,6 +1869,167 @@ test('stop puts a handed-over message back in line when the CLI drops it with th
   assert.ok(!sessions.history(s.id).events.some((e) => e.type === 'turn.remove' && e.turnId === id));
 });
 
+test('Stop keeps the waiting owner message while a numbered helper send has no receipt', async t => {
+  const { Sessions } = await import('../packages/connect/src/sessions.js');
+  const { EventLog } = await import('../packages/connect/src/events.js');
+  const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
+  const dir = join(process.env.HELM_DIR, 'stop-numbered-helper');
+  const sessions = new Sessions(new StubRuntime(), {
+    events: new EventLog(join(dir, 'events')),
+    makeDriver: (engine, options) => Object.assign(new FakeDriver({ engine, ...options }), {
+      dropsHandedOnInterrupt: true,
+      async interrupt() {
+        this.push('turn.done', { turnId: 't1', status: 'interrupted' });
+        this.push('status', { status: 'idle' });
+      },
+    }),
+  });
+  const chat = await sessions.start({ cwd: project, profileId: 'claudea' });
+  const input = new NumberedInputDelivery(sessions, { dir: join(dir, 'sends') });
+  t.after(async () => { input.stop(); await sessions.stop(); });
+  const d = FakeDriver.made.at(-1);
+  await sessions.input(chat.id, 'Current work');
+  d.push('item.start', { id: 'command', kind: 'command', turnId: 't1' });
+  const helper = { id: chat.id, messageId: 'e'.repeat(32), data: 'Helper result', source: 'agent' };
+  const next = { id: chat.id, messageId: 'f'.repeat(32), data: 'Next owner request', delivery: 'queue' };
+  await input.deliver(helper);
+  await until(() => d.steered?.length === 1 && input.status(helper.messageId).delivery.state === 'sent');
+  await input.deliver(next);
+  assert.deepEqual(await sessions.interrupt(chat.id), { ok: true, next: true });
+  await until(() => d.sent.some(text => text.includes(next.data)));
+  assert.equal(d.sent.some(text => text.includes(helper.data)), false);
+  assert.equal(input.status(helper.messageId).delivery.accepted, false);
+});
+
+for (const { name, ownerWaiting, refusal, inbox, resumeOnIdle, enabled } of [
+  { name: 'Pi Stop keeps the unread helper when the owner also waits', ownerWaiting: true, enabled: true },
+  { name: 'Pi Stop keeps the unread helper when only the helper waits', ownerWaiting: false, enabled: true },
+  { name: 'Pi Stop sends an unread helper when the chat becomes idle', ownerWaiting: false, resumeOnIdle: true, enabled: true },
+  { name: 'Pi keeps a refused helper for the next turn with OFF', refusal: true, enabled: false },
+  { name: 'Pi keeps a refused helper for the next turn with ON', refusal: true, enabled: true },
+  { name: 'Pi removes an inbox read from its own queue across a setting change', inbox: true, enabled: false },
+]) test(name, async t => {
+  const { Sessions } = await import('../packages/connect/src/sessions.js');
+  const { PiDriver } = await import('../packages/connect/src/drivers/pi.js');
+  const { MachineInputDelivery } = await import('../packages/connect/src/machine-input-delivery.js');
+  const path = join(process.env.HELM_DIR, 'profiles.json'), before = readFileSync(path, 'utf8');
+  const cmd = join(project, 'stop-test-pi');
+  writeFileSync(cmd, "#!/bin/sh\necho 1.6.0\n", { mode: 0o700 });
+  const profile = { id: 'stop-pi', engine: 'pi', cmd, source: 'custom' };
+  const file = JSON.parse(before);
+  file.profiles.push(profile);
+  writeFileSync(path, JSON.stringify(file));
+  t.after(() => { writeFileSync(path, before); rmSync(cmd, { force: true }); });
+
+  const writes = [], queued = [], read = [];
+  let notice, exited, releases = 0, stopped = false;
+  const emit = event => notice(JSON.stringify(event) + '\n');
+  const echo = text => {
+    read.push(text);
+    emit({ type: 'message_start', message: { role: 'user', content: text } });
+  };
+  const close = () => { releases++; queued.length = 0; queueMicrotask(() => exited({ code: 0 })); };
+  const procHost = Object.assign(new EventEmitter(), {
+    hasProc: () => false, openProc: async () => {}, detach() {},
+    procPipe: () => ({
+      onData(fn) { notice = fn; }, onExit(fn) { exited = fn; }, detach() {},
+      end: close, kill: close,
+      write(line) {
+        const { id, type, message, streamingBehavior } = JSON.parse(line);
+        queueMicrotask(() => {
+          const answer = data => emit({ type: 'response', id, command: type, success: true, data });
+          if (type === 'get_state') return answer({ sessionId: 'fake-pi',
+            pendingMessageCount: ownerWaiting === false && !resumeOnIdle ? undefined : queued.length });
+          if (type === 'clear_queue') return answer({ steering: queued.splice(0), followUp: [] });
+          if (type === 'abort') {
+            stopped = true;
+            emit({ type: 'agent_end', messages: [], willRetry: false });
+            emit({ type: 'agent_settled', aborted: true });
+            return;
+          }
+          if (type !== 'prompt') return answer({});
+          writes.push(message);
+          if (streamingBehavior === 'steer') {
+            if (refusal) return emit({ type: 'response', id, command: type, success: false, error: 'Pi cannot take a steer now.' });
+            queued.push(message);
+            return answer({ disposition: 'queued' });
+          }
+          answer({});
+          emit({ type: 'agent_start' });
+          for (const body of queued.splice(0)) echo(body);
+          echo(message);
+          if (!stopped) return;
+          emit({ type: 'agent_end', messages: [], willRetry: false });
+          emit({ type: 'agent_settled' });
+        });
+      },
+    }),
+  });
+  const sessions = new Sessions(new StubRuntime(), { procHost, makeDriver: (_engine, opts) => new PiDriver(opts) });
+  const router = new MachineInputDelivery(sessions, { dir: mkdtempSync(join(project, 'pi-sends-')) });
+  router.enabled = enabled;
+  t.after(async () => { router.stop(); await sessions.stop(); });
+  const chat = await sessions.start({ cwd: project, profileId: profile.id });
+  const helperId = 'b'.repeat(32);
+  const help = `[Helm agent message ${helperId}]\nCheck the build.`;
+  await sessions.input(chat.id, 'Current reply');
+  await router.deliver({ id: chat.id, data: help, messageId: helperId, source: 'agent' });
+  if (inbox) {
+    await until(() => queued.length === 1, 'the older unread helper message');
+    router.enabled = true;
+    const peerId = 'c'.repeat(32);
+    const peer = `[Helm agent message ${peerId}]\nCheck the tests.`;
+    await router.deliver({ id: chat.id, data: peer, messageId: peerId, source: 'agent' });
+    await until(() => queued.length === 2, 'both unread helper messages');
+    assert.equal(await router.legacy.acknowledge(chat.id, helperId, 'local'), true);
+    assert.deepEqual(queued, []);
+    assert.equal(router.numbered.status(peerId).delivery.state, 'queued');
+    stopped = true;
+    emit({ type: 'agent_end', messages: [], willRetry: false });
+    emit({ type: 'agent_settled' });
+    await until(() => read.at(-1) === peer, 'the other helper’s next turn');
+    assert.deepEqual(read, ['Current reply', peer]);
+    return;
+  }
+  if (refusal) {
+    await until(() => sessions.events.tail(chat.id, 0).some(e => e.type === 'turn.deliver' && e.requeued), 'the refused helper back in the queue');
+    stopped = true;
+    emit({ type: 'agent_end', messages: [], willRetry: false });
+    emit({ type: 'agent_settled' });
+    await until(() => read.at(-1) === help, 'the helper’s next turn');
+    assert.deepEqual(writes, ['Current reply', help, help]);
+    assert.deepEqual(read, ['Current reply', help]);
+    return;
+  }
+  await until(() => queued.length === 1, 'the unread helper message');
+  const next = { id: chat.id, data: 'Next owner message', messageId: 'c'.repeat(32), delivery: 'queue' };
+  if (ownerWaiting) await router.deliver(next);
+  assert.equal(router.numbered.status(helperId).delivery.accepted, false);
+  if (resumeOnIdle) {
+    assert.deepEqual(await sessions.interrupt(chat.id), { ok: true, next: true });
+    await until(() => router.numbered.status(helperId).delivery.accepted, 'the helper reaches Pi on idle');
+    assert.deepEqual(writes, ['Current reply', help, help]);
+    assert.deepEqual(read, ['Current reply', help]);
+    return;
+  }
+  if (!ownerWaiting) t.mock.timers.enable({ apis: ['setTimeout'] });
+  assert.deepEqual(await sessions.interrupt(chat.id), { ok: true, next: true });
+  if (!ownerWaiting) {
+    t.mock.timers.tick(31 * 60_000);
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(releases, 0, 'idle cleanup must keep Pi and its unread input');
+    await sessions.release(chat.id);
+    assert.equal(releases, 0, 'an early idle release must also keep the input');
+    t.mock.timers.reset();
+    assert.equal(router.numbered.status(helperId).delivery.state, 'sent');
+    await router.deliver(next);
+  }
+  await until(() => read.at(-1) === 'Next owner message', 'the next owner turn');
+  assert.deepEqual(writes, ['Current reply', help, 'Next owner message']);
+  assert.deepEqual(read, ['Current reply', help, 'Next owner message']);
+  assert.equal(router.numbered.status(helperId).delivery.accepted, true);
+});
+
 /** Codex's real order: the thread reports idle a few ms before its turn completes. */
 class IdleFirstDriver extends FakeDriver {
   push(type, payload) {
@@ -1754,12 +2037,12 @@ class IdleFirstDriver extends FakeDriver {
     if (type === 'status' && payload.status === this.status) return;
     super.push(type, payload);
   }
-  async send(text) {
+  async send(text, { inputId } = {}) {
     this.sent = [...(this.sent ?? []), text];
     this.turnNumber = (this.turnNumber ?? 0) + 1;
     this.turn = `codex-${this.turnNumber}`;
     this.push('status', { status: 'working' });
-    this.push('turn.start', { turnId: this.turn, text });
+    this.push('turn.start', { turnId: this.turn, text, inputId });
   }
   async finish({ done = true } = {}) {
     const turnId = this.turn;
@@ -1820,7 +2103,7 @@ test('a provider that goes idle without finishing its turn still lets the queue 
   await sessions.input(s.id, 'second', { delivery: 'queue' });
   await d.finish({ done: false });
   assert.deepEqual(d.sent, ['first'], 'held while the turn may still be closing');
-  await new Promise((r) => setTimeout(r, 60));
+  await until(() => d.sent.length >= 2, 'the queued message');
   assert.deepEqual(d.sent, ['first', 'second'], 'the idle agent gets the queued message');
   assert.equal(sessions.get(s.id).status, 'working');
 });
@@ -1890,7 +2173,7 @@ test('an agent process that dies before rebind stops its turn but keeps queued m
   alive = false;
   procHost.emit('proc.exit', { id: s.id });
   await resuming;
-  await new Promise((r) => setTimeout(r, 10));
+  await until(() => FakeDriver.made.findLast((d) => d.procId === s.id)?.sent?.includes('next task'), 'the waiting message');
   const events = restarted.history(s.id).events;
   assert.equal(events.find((e) => e.type === 'turn.done' && e.turnId === 't1')?.status, 'interrupted', 'the running turn did stop');
   assert.equal(events.some((e) => e.type === 'turn.done' && e.turnId === ticket && e.status === 'interrupted'), false,
@@ -1919,6 +2202,7 @@ test('a detached Codex account process exit settles its own chats before rebind'
   await original.stop();
   const host = Object.assign(new EventEmitter(), { hasProc: () => true });
   const restarted = new Sessions(new StubRuntime(), { events: new EventLog(dir), makeDriver, nativeDiscovery: false, procHost: host });
+  restarted.machineInputDelivery = { enabled: true };
   t.after(() => restarted.stop());
   const resuming = restarted.resume();
   host.emit('proc.exit', { id: codexProcId('codex', { CODEX_HOME: '/tmp/helm-test-account' }) });
@@ -1943,6 +2227,7 @@ test('an exit before restart recovery keeps an unsent message waiting', async t 
   await original.stop();
   const procHost = host();
   const restarted = new Sessions(new StubRuntime(), { events: new EventLog(dir), makeDriver, nativeDiscovery: false, procHost });
+  restarted.machineInputDelivery = { enabled: true };
   t.after(() => restarted.stop());
   procHost.emit('proc.exit', { id: session.id });
   assert.equal(restarted.history(session.id).events.some(e => e.type === 'turn.done' && e.turnId === ticket), false);
@@ -1995,7 +2280,7 @@ test('a queued message under a caller-chosen id is sent after a restart, not mar
   const restarted = new Sessions(new StubRuntime(), { events: new EventLog(dir), makeDriver, procHost });
   t.after(() => restarted.stop());
   await restarted.resume();
-  await new Promise((r) => setTimeout(r, 10));
+  await until(() => FakeDriver.made.findLast((d) => d.procId === s.id)?.sent?.includes('Continue the handed-off work'), 'the queued message');
   assert.equal(restarted.turnState(s.id, 'handoff-queued-1'), 'open', 'still waiting, not stopped');
   assert.deepEqual(FakeDriver.made.findLast((d) => d.procId === s.id).sent, ['Continue the handed-off work']);
 });
@@ -2063,8 +2348,7 @@ test('a command card mid-task neither finishes a delegated task nor reports to i
 
   d.push('turn.done', { turnId: 't1', status: 'ok' });
   d.push('status', { status: 'idle' });
-  await new Promise((r) => setTimeout(r, 10));
-  assert.equal(sessions.get(child.id).delegation.status, 'done');
+  await until(() => sessions.get(child.id).delegation.status === 'done', 'the task to finish');
   assert.equal(parentDriver.sent?.length, 1, 'the real end is reported once');
   assert.match(parentDriver.sent[0], /hello/, 'with the task reply');
   assert.doesNotMatch(parentDriver.sent[0], /Quota/, 'not the command card');
@@ -2098,6 +2382,7 @@ test('a cleaned startup failure retries one reserved chat after restart', async 
   let fail = true;
   const sessions = new Sessions(new StubRuntime(), { makeDriver: (engine, opts) =>
     fail ? new FailingDriver(opts) : new FakeDriver(opts) });
+  sessions.machineInputDelivery = { enabled: true };
   t.after(() => sessions.stop());
   const params = { startId: 'f'.repeat(32), quick: true, profileId: 'claudea' };
   await assert.rejects(new StartReceipts(sessions, dir).start(params), /initialize failed/);

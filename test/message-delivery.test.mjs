@@ -40,14 +40,14 @@ class FakeDriver extends EventEmitter {
     this.emit('event', { type, ...data });
   }
   async start() {}
-  async send(text) {
+  async send(text, { inputId } = {}) {
     this.sent.push(text);
     this.turnId = `native-${++this.turns}`;
-    this.push('turn.start', { turnId: this.turnId, text });
+    this.push('turn.start', { turnId: this.turnId, text, inputId });
     this.push('status', { status: 'working' });
     await this.onSend?.(text);
   }
-  async sendWithAttachments(text, images) { this.images = images; await this.send(text); }
+  async sendWithAttachments(text, images, identity) { this.images = images; await this.send(text, identity); }
   acceptsImages() { return true; }
   async steer(text, images = [], options = {}) {
     this.steered.push({ text, images, ...options });
@@ -318,13 +318,20 @@ for (const mode of ['turn.start', 'input.consumed', 'input.observed']) test(`a s
   await sessions.stop();
   let rebound;
   const restarted = new Sessions(new Runtime(), { events: new EventLog(sessions.events.dir), nativeDiscovery: false,
-    procHost: Object.assign(new EventEmitter(), { hasProc: () => true }),
-    makeDriver: (engine, opts) => (rebound = new FakeDriver({ engine, ...opts })) });
+    // The shared fixture index has chats from other tests. Only this
+    // chat's process survived, and only its driver can echo this send.
+    procHost: Object.assign(new EventEmitter(), { hasProc: id => id === session.id }),
+    makeDriver: (engine, opts) => {
+      const driver = new FakeDriver({ engine, ...opts });
+      if (opts.env.HELM_SESSION_ID === session.id) rebound = driver;
+      return driver;
+    } });
   t.after(() => { held.resolve(); return restarted.stop(); });
   await restarted.resume();
   const saved = restarted.get(session.id);
   assert.equal(saved.queuePaused, true);
   assert.match(saved.recovery?.message ?? '', /may have received/);
+  assert.ok(rebound);
   assert.deepEqual(rebound.sent, []);
   rebound.push('turn.done', { turnId: 'native-1', status: 'ok' });
   rebound.push('status', { status: 'idle' });
@@ -703,7 +710,7 @@ test("the app adopts a waiting command for Claude's echo of it as a skill", asyn
   ev({ type: 'turn.start', turnId: 'host', text: 'Original' });
   ev({ type: 'turn.start', turnId: 'local-a', text: '/rpc-action-items for today', queued: true });
   // A skill run as a command opens with <command-message>, a built-in one with <command-name>.
-  ev({ type: 'turn.start', turnId: 'native-a', text: '<command-message>rpc-action-items</command-message>\n<command-name>/rpc-action-items</command-name>\n<command-args>for today</command-args>' });
+  ev({ type: 'turn.start', turnId: 'native-a', inputId: 'local-a', text: '<command-message>rpc-action-items</command-message>\n<command-name>/rpc-action-items</command-name>\n<command-args>for today</command-args>' });
   assert.deepEqual(state.turns.map((turn) => [turn.id, !!turn.queued]), [['host', false], ['native-a', false]]);
 });
 

@@ -5,6 +5,7 @@ import { EngineMark } from '../EngineMark';
 import { BackIcon } from '../Icon';
 import { Confirm } from '../Modal';
 import { useDraftStorage } from '../useDraftStorage';
+import { clearDraftSend, draftSend, markDraftSend } from '../draftStore';
 import { Composer } from './Composer';
 import { Transcript } from './Transcript';
 import { apply, emptyLog, type HelmEvent, type LogState } from './types';
@@ -28,15 +29,16 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
   const [card, setCard] = useState<NativeAgent>(agent);
   const [more, setMore] = useState(false);
   const [error, setError] = useState('');
+  const [loadError, setLoadError] = useState('');
   const draftKey = `native:${JSON.stringify([parent.id, agent.id])}`;
   const storage = useDraftStorage(env.id, draftKey);
   const [draft, setDraft] = useState(storage.initial);
   const revision = useRef(0);
-  const draftRef = useRef(draft);
+  const words = useRef(draft);
   const mounted = useRef(false);
   const sendingRef = useRef(false);
   const editDraft = (text: string) => {
-    revision.current += 1; draftRef.current = text; setDraft(text);
+    revision.current += 1; words.current = text; setDraft(text);
     const saved = storage.save(text);
     if (saved) {
       try {
@@ -58,6 +60,18 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
     } catch { /* The delivery error already says storage is unavailable. */ }
   };
 
+  const resumeSaved = async (action: { actionId: string; numbered?: boolean; params?: { data?: string } }, check: boolean, isCurrent: () => boolean) => {
+    const savedRevision = revision.current;
+    const result = await client.resumeNativeMessage(action, undefined, check);
+    if (!isCurrent()) return;
+    const owner = draftSend(env.id, draftKey);
+    const unchanged = revision.current === savedRevision && result.actionId === action.actionId
+      && (owner === action.actionId || !owner && action.numbered == null && words.current.trim() === action.params?.data);
+    const cleared = unchanged ? editDraft('') : storage.isSaved();
+    if (cleared) client.ackNativeMessage(result.actionId);
+    setError(''); setUncertain(''); setSentAt(Date.now());
+  };
+
   useEffect(() => {
     mounted.current = true;
     let stopped = false;
@@ -65,14 +79,8 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
       try {
         for (const action of client.nativeMessageActions(env.id, parent.id, agent.id)) {
           if (stopped) return;
-          const savedRevision = revision.current;
           sendingRef.current = true; setSending(true); setError('Checking the previous message.');
-          const result = await client.resumeNativeMessage(action);
-          if (stopped) return;
-          const unchanged = revision.current === savedRevision && draftRef.current.trim() === action.params.data;
-          const cleared = unchanged ? editDraft('') : storage.isSaved();
-          if (cleared) client.ackNativeMessage(result.actionId);
-          setError(''); setUncertain(''); setSentAt(Date.now());
+          await resumeSaved(action, false, () => !stopped);
         }
       } catch (failure) { if (!stopped) { setError(errorMessage(failure)); showUncertain(); } }
       finally { if (!stopped) { sendingRef.current = false; setSending(false); } }
@@ -90,7 +98,7 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
         const r = await client.rpc<{ agent: NativeAgentDetail; events: HelmEvent[]; more?: boolean }>(
           env.id, 'session.native-agent', { id: parent.id, agentId: agent.id, full: true, limit: historyLimit }, 30_000);
         if (stopped) return;
-        setError('');
+        setLoadError('');
         setCard(r.agent);
         // Redrawn whole each time it moves: the record is the only one.
         const stamp = `${r.agent.status}:${r.agent.updatedAt}:${r.events.length}`;
@@ -106,7 +114,7 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
         if (r.agent.status === 'working' || r.agent.status === 'blocked' || Date.now() - sentAt < AFTER_SEND_MS) timer = setTimeout(load, POLL_MS);
       } catch (failure) {
         if (stopped) return;
-        setError(errorMessage(failure));
+        setLoadError(errorMessage(failure));
         setReadingEarlier(false);
         setLog((current) => current.loaded ? current : { ...current, loaded: true });
         timer = setTimeout(load, POLL_MS * 3);
@@ -119,19 +127,48 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
   const send = async () => {
     const text = draft.trim();
     if (!text || sendingRef.current) return;
+    if (uncertain) { setError('Check the previous helper message first.'); return; }
     const sentRevision = revision.current;
     sendingRef.current = true;
     setSending(true); setError('');
     try {
-      const result = await client.rpc<{ actionId: string }>(env.id, 'session.native-message', { id: parent.id, agentId: agent.id, data: text }, 70_000);
+      let actionId: string | undefined;
+      let marked = false;
+      const savedId = draftSend(env.id, draftKey);
+      const result = await client.rpc<{ actionId: string }>(env.id, 'session.native-message', { id: parent.id, agentId: agent.id, data: text,
+        ...(savedId ? { actionId: savedId } : {}) }, 70_000, id => {
+        actionId = id;
+        if (revision.current === sentRevision && storage.isSaved()) {
+          markDraftSend(env.id, draftKey, id);
+          marked = true;
+        }
+      });
       if (!mounted.current) return;
-      const cleared = revision.current !== sentRevision ? storage.isSaved() : editDraft('');
-      if (cleared) client.ackNativeMessage(result.actionId);
+      const unchanged = revision.current === sentRevision && (!actionId || result.actionId === actionId);
+      let cleared = storage.isSaved();
+      if (unchanged && (!actionId || marked && draftSend(env.id, draftKey) === actionId)) cleared = editDraft('');
+      else if (unchanged && !marked) setDraft('');
+      if (cleared && result.actionId) client.ackNativeMessage(result.actionId);
       setUncertain('');
       setSentAt(Date.now());
     } catch (failure) {
       if (mounted.current) { setError(errorMessage(failure)); showUncertain(); }
     } finally { if (mounted.current) { sendingRef.current = false; setSending(false); } }
+  };
+
+  const checkAgain = async () => {
+    if (sendingRef.current) return;
+    sendingRef.current = true;
+    setSending(true);
+    try {
+      const action = client.nativeMessageActions(env.id, parent.id, agent.id).find(item => item.actionId === uncertain);
+      if (action) await resumeSaved(action, true, () => mounted.current);
+      else showUncertain();
+    } catch (failure) {
+      if (mounted.current) { setError(errorMessage(failure)); showUncertain(); }
+    } finally {
+      if (mounted.current) { sendingRef.current = false; setSending(false); }
+    }
   };
 
   const engine = card.engine ?? agent.engine ?? parent.engine;
@@ -152,12 +189,18 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
         </div>
       </div>
       {error && <p className="error native-error" role="alert">{error}</p>}
+      {loadError && <p className="error native-error" role="alert">{loadError}</p>}
+      {uncertain && !sending && <button className="ghost native-error" onClick={() => void checkAgain()}>Check again</button>}
       {uncertain && !sending && <button className="ghost native-error" onClick={() => setConfirmClear(true)}>Check the previous message</button>}
       {storage.error && <p className="error native-error" role="alert">{storage.error}</p>}
       {confirmClear && <Confirm title="Clear the delivery check?"
         body="The previous message may already have reached the helper. Check the helper first. If you send it again, it may arrive twice."
         confirmLabel="I checked the helper" onCancel={() => setConfirmClear(false)} onConfirm={() => {
-          try { client.abandonNativeMessage(env.id, parent.id, agent.id, uncertain); setUncertain(''); setError(''); setConfirmClear(false); }
+          try {
+            if (draftSend(env.id, draftKey) === uncertain) clearDraftSend(env.id, draftKey);
+            client.abandonNativeMessage(env.id, parent.id, agent.id, uncertain);
+            setUncertain(''); setError(''); setConfirmClear(false);
+          }
           catch (failure) { setError(errorMessage(failure)); setConfirmClear(false); }
         }} />}
       <Transcript

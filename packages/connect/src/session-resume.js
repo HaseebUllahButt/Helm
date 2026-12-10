@@ -1,8 +1,9 @@
 import { MEMORY_STOP } from './cgroup-scope.js';
 import { loadProfiles, materialize } from './profiles.js';
 import { lastStop, describeStop } from './agent-stops.js';
-import { activeTurnFromEvents } from './events.js';
+import { activeTurnFromEvents, legacyActiveTurnFromEvents } from './events.js';
 import { existsSync } from 'node:fs';
+import { uptime } from 'node:os';
 import { hostedProcId } from './hosted-process.js';
 import { expand } from './paths.js';
 
@@ -10,6 +11,9 @@ import { expand } from './paths.js';
 const RECONNECT_FAILED = 'Helm did not reconnect to the agent:';
 /** What a held native Codex thread says while Helm waits for its daemon. */
 const NATIVE_WAIT = 'Codex did not answer. Helm checks again until it answers, and holds new messages until then.';
+const DELIVERY_UNKNOWN = 'Helm could not confirm delivery. Check the agent\'s work before sending this again.';
+const needsOwner = s => s.queuePaused && (s.recovery?.afterReconnect
+  || s.recovery?.errorCode === 'account_auth_required' || s.recovery?.retryHelperTask);
 
 /** Run async jobs at most `n` at a time: `slot(() => work())` returns the job's promise. */
 const limiter = (n) => {
@@ -35,9 +39,19 @@ const lastTaskResult = (tail) => {
 export class SessionResume {
   #sessions;
   #core;
+  #reattaching = new Map();
   constructor(sessions, core) {
     this.#sessions = sessions;
     this.#core = core;
+  }
+
+  #legacyMode() { return this.#sessions.machineInputDelivery?.enabled !== true; }
+
+  // OFF chats still finish numbered messages saved before a setting change.
+  // Use main's queue rules when there are no such tickets in the log.
+  #legacyOnly(s, tail) {
+    return this.#legacyMode() && !tail.some(e => e.type === 'turn.start'
+      && (this.#sessions.inputDelivery?.state(s.id, e.turnId) || this.#sessions.inputDelivery?.state(s.id, e.inputId)));
   }
 
   /**
@@ -81,11 +95,11 @@ export class SessionResume {
     }
   }
 
-  #settleGone(s, exit) {
+  #settleLegacyGone(s, exit) {
     this.#core.delegation.processGone(s, exit);
     const id = s.id;
     const tail = this.#sessions.events.tail(id, 0);
-    const closed = new Set(tail.filter((e) => ['turn.done', 'turn.remove', 'turn.accept'].includes(e.type)).map((e) => e.turnId));
+    const closed = new Set(tail.filter((e) => ['turn.done', 'turn.remove', 'turn.accept', 'turn.receipt'].includes(e.type)).map((e) => e.turnId));
     const delivered = new Map(tail.filter(e => e.type === 'turn.deliver').map(e => [e.turnId, e]));
     // A message still waiting in the queue never reached the dead process:
     // it stays queued, and goes to the next one.
@@ -117,6 +131,74 @@ export class SessionResume {
   }
 
   /** Whether the record is holding work because its agent could not be checked. */
+
+  #settleGone(s, exit) {
+    if (this.#legacyOnly(s, this.#sessions.events.tail(s.id, 0))) {
+      this.#settleLegacyGone(s, exit);
+      this.#core.delivery.processExited?.(s, 'The agent stopped before finishing.');
+      return;
+    }
+    const legacyMode = this.#legacyMode();
+    if (!legacyMode && this.unreachable(s)) {
+      this.#clearReconnect(s);
+    }
+    this.#core.delegation.processGone(s, exit);
+    const id = s.id;
+    const tail = this.#sessions.events.tail(id, 0);
+    const closed = new Set(tail.filter((e) => ['turn.done', 'turn.remove', 'turn.accept', 'turn.receipt'].includes(e.type)).map((e) => e.turnId));
+    const delivered = new Map(tail.filter(e => e.type === 'turn.deliver').map(e => [e.turnId, e]));
+    // A message still waiting in the queue never reached the dead process:
+    // it stays queued, and goes to the next one.
+    const waiting = new Set((this.#core.deliveryState.queue(id) ?? []).map((item) => item.turnId));
+    for (const e of tail) {
+      if (e.type !== 'turn.start' || closed.has(e.turnId) || waiting.has(e.turnId)) continue;
+      const state = this.#sessions.inputDelivery?.state(id, e.turnId);
+      if (['queued', 'claimed', 'sent', 'uncertain'].includes(state)) continue;
+      const attempt = delivered.get(e.turnId);
+      const legacy = !state && (legacyMode || this.#sessions.inputDelivery?.holdsLegacy(id, e.turnId));
+      // An exit can arrive before resume has rebuilt the in-memory queue.
+      if ((e.queued === true || !legacy && e.messageId) && (!attempt || attempt.requeued)) continue;
+      closed.add(e.turnId);
+      const uncertain = attempt && !attempt.requeued;
+      if (legacy) {
+        this.#sessions.events.append(id, { type: 'turn.done', turnId: e.turnId, status: uncertain ? 'error' : 'interrupted',
+          error: exit.memory ? MEMORY_STOP : uncertain ? DELIVERY_UNKNOWN : 'agent exited' });
+        continue;
+      }
+      const error = uncertain ? DELIVERY_UNKNOWN : exit.memory ? MEMORY_STOP : 'The agent stopped before the reply finished.';
+      const event = this.#sessions.events.append(id, { type: 'turn.done', turnId: e.turnId, status: uncertain ? 'error' : 'interrupted', error,
+        ...(uncertain ? { deliveryUncertain: true } : {}) });
+      s.lastSeq = event.seq;
+      this.#sessions.emit('event', { id, event });
+      if (uncertain && !s.delegation) {
+        s.recovery = { kind: 'error', message: error, at: event.at, deliveryUncertain: true };
+        s.queuePaused = true;
+      } else if (!s.stoppedAt && !s.delegation && !s.recovery) {
+        s.recovery = { kind: 'restart', message: error, at: event.at };
+      }
+    }
+    for (const p of this.#sessions.events.pending(id)) {
+      this.#sessions.events.append(id, { type: 'permission.resolved', requestId: p.requestId, decision: 'cancelled' });
+    }
+    this.#core.delivery.processExited?.(s, 'The agent stopped before finishing.');
+    this.#core.settled(id);
+    if (!legacyMode && s.recovery && s.status === 'idle') {
+      this.#core.save();
+      this.#sessions.emit('session', s);
+    }
+    if (s.status !== 'idle') {
+      s.status = 'idle';
+      s.updatedAt = Date.now();
+      const event = this.#sessions.events.append(id, { type: 'status', status: 'idle' });
+      s.lastSeq = event.seq;
+      this.#sessions.emit('event', { id, event });
+      this.#sessions.emit('session', s);
+      this.#core.save();
+    }
+    this.#core.delivery.pump(s);
+  }
+
+  /** Whether the record is holding work because its agent could not be checked. */
   unreachable(s) {
     return s.recovery?.kind === 'error' && [RECONNECT_FAILED, 'Could not reconnect to the agent:']
       .some(prefix => s.recovery.message?.startsWith(prefix));
@@ -125,14 +207,29 @@ export class SessionResume {
   /** A failed reattach that has since succeeded no longer needs attention. */
   reconnected(s) {
     if (!this.unreachable(s)) return;
-    delete s.recovery;
-    s.queuePaused = false;
+    this.#clearReconnect(s);
+    this.#core.delivery.resumeUnconfirmed?.(s);
     this.#core.save();
     this.#sessions.emit('session', s);
   }
 
+  #clearReconnect(s) {
+    const held = s.recovery.afterReconnect;
+    if (held) s.recovery = held;
+    else delete s.recovery;
+    s.queuePaused = !!held;
+  }
+
+  #holdReconnect(s, message) {
+    const retry = this.unreachable(s);
+    const held = retry ? s.recovery.afterReconnect : needsOwner(s) ? s.recovery : null;
+    s.queuePaused = true;
+    s.recovery = { kind: 'error', message: `${RECONNECT_FAILED} ${message}`, at: retry ? s.recovery.at : Date.now(),
+      ...(held ? { afterReconnect: held } : {}) };
+  }
+
   /** Rebuild unsent tickets from the log and settle turns that cannot resume. */
-  #restoreOpenTurns(s, tail, processAlive) {
+  #restoreLegacyOpenTurns(s, tail, processAlive) {
     const edits = new Map(tail.filter((event) => event.type === 'turn.edit').map((event) => [event.turnId, event]));
     tail = tail.map((event) => {
       const edit = event.type === 'turn.start' && edits.get(event.turnId);
@@ -140,7 +237,7 @@ export class SessionResume {
     });
     const closed = new Set(tail.filter((e) => e.type === 'turn.done').map((e) => e.turnId));
     const removed = new Set(tail.filter((e) => e.type === 'turn.remove').map((e) => e.turnId));
-    const accepted = new Set(tail.filter((e) => e.type === 'turn.accept').map((e) => e.turnId));
+    const accepted = new Set(tail.filter((e) => ['turn.accept', 'turn.receipt'].includes(e.type)).map((e) => e.turnId));
     const delivered = new Map(tail.filter((e) => e.type === 'turn.deliver').map((e) => [e.turnId, e]));
     const echoes = tail.filter((e) => e.type === 'turn.start'
       && !e.wake && !String(e.turnId).startsWith('local-') && e.queued !== true);
@@ -149,7 +246,7 @@ export class SessionResume {
     // A hosted process may still be in its current real turn. Queued local
     // turns can follow it in the log, so use the last real turn, not simply
     // the last open turn, as the one to leave running.
-    const active = processAlive ? activeTurnFromEvents(tail) : null;
+    const active = processAlive ? legacyActiveTurnFromEvents(tail) : null;
     // The provider moved past any of its turns older than its newest one;
     // those finished with the run that followed, whatever became of it.
     const latest = echoes.findLast((e) => !e.local);
@@ -176,7 +273,7 @@ export class SessionResume {
       const mine = (e.text ?? '').trim();
       const echoIndex = local ? echoes.findIndex((x) => x.seq > e.seq && (x.inputId != null
         ? x.inputId === e.turnId
-        : attempt && !attempt.requeued ? !!attempt.clientId && x.turnId === attempt.clientId
+        : attempt && !attempt.requeued ? !!attempt.clientId && (x.clientId ?? x.turnId) === attempt.clientId
         : (x.text ?? '').trim() === mine || (mine && (x.text ?? '').trim().startsWith(mine + '\n'))
       )) : -1;
       const echoed = echoIndex >= 0;
@@ -238,7 +335,9 @@ export class SessionResume {
       // stop it; the daemon check settles those turns from Codex's record.
       // An echoed ticket is a leftover; the echo is the turn that counts.
       settle(e.turnId, echoed ? 'ok' : 'interrupted', echoed ? null : s.nativeSocket ? 'Codex is no longer running this turn.' : 'helm restarted', { ends: !echoed });
-      if (!echoed && !processAlive && !s.nativeSocket) s.recovery = { kind: 'restart', message: 'The agent stopped. Resume from the saved conversation.', at: Date.now() };
+      if (!echoed && !processAlive && !s.nativeSocket && !needsOwner(s)) {
+        s.recovery = { kind: 'restart', message: 'The agent stopped. Resume from the saved conversation.', at: Date.now() };
+      }
     }
     if (finished && !(processAlive && active) && s.delegation && !['done', 'error', 'interrupted'].includes(s.delegation.status)) {
       s.delegation.status = finished === 'ok' ? 'done' : finished;
@@ -250,6 +349,215 @@ export class SessionResume {
       revive.sort((left, right) => (order.get(left.turnId) ?? Infinity) - (order.get(right.turnId) ?? Infinity));
       this.#core.deliveryState.restoreQueue(s.id, [...(this.#core.deliveryState.queue(s.id) ?? []), ...revive]);
     }
+  }
+
+  #restoreOpenTurns(s, tail, processAlive) {
+    if (s.driver === 'webchat') {
+      // The local prompt and its browser turn are two records. A browser
+      // error can end the turn before the worker sends a receipt. Close the
+      // linked prompt too, so reattach does not replace the browser error.
+      const done = new Map(tail.filter(e => e.type === 'turn.done').map(e => [e.turnId, e]));
+      const removed = new Set(tail.filter(e => e.type === 'turn.remove').map(e => e.turnId));
+      const prompts = new Set(tail.filter(e => e.type === 'turn.start').map(e => e.turnId));
+      const settled = [];
+      for (const e of tail) {
+        if (e.type !== 'turn.start' || !prompts.has(e.inputId) || done.has(e.inputId) || removed.has(e.inputId)
+          || this.#sessions.inputDelivery?.state(s.id, e.inputId)) continue;
+        const failure = done.get(e.turnId);
+        if (failure?.status !== 'error' || !failure.error) continue;
+        const event = this.#sessions.events.append(s.id, { type: 'turn.done', turnId: e.inputId, status: 'error', error: failure.error });
+        done.set(e.inputId, event);
+        settled.push(event);
+        this.#sessions.emit('event', { id: s.id, event });
+      }
+      if (settled.length) tail = tail.concat(settled);
+    }
+    if (this.#legacyOnly(s, tail)) return this.#restoreLegacyOpenTurns(s, tail, processAlive);
+    const legacyMode = this.#legacyMode();
+    // Rebuild delivery holds from the actual outstanding messages below.
+    // An old hold can survive the receipt watchdog or outlive its agent.
+    const numberedHold = !legacyMode || (s.recovery?.deliveryTurnId
+      ? this.#sessions.inputDelivery?.state(s.id, s.recovery.deliveryTurnId)
+      : s.recovery?.deliveryPending && tail.some(e => e.type === 'turn.start'
+        && ['sent', 'uncertain'].includes(this.#sessions.inputDelivery?.state(s.id, e.turnId))));
+    if (numberedHold && (s.recovery?.deliveryPending || s.recovery?.deliveryTurnId || !processAlive && s.recovery?.kind === 'restart')) {
+      delete s.recovery;
+      s.queuePaused = false;
+    }
+    const edits = new Map(tail.filter((event) => event.type === 'turn.edit').map((event) => [event.turnId, event]));
+    tail = tail.map((event) => {
+      const edit = event.type === 'turn.start' && edits.get(event.turnId);
+      return edit ? { ...event, text: edit.text, ...(edit.attachments ? { attachments: edit.attachments } : {}) } : event;
+    });
+    const closed = new Set(tail.filter((e) => e.type === 'turn.done').map((e) => e.turnId));
+    const removed = new Set(tail.filter((e) => e.type === 'turn.remove').map((e) => e.turnId));
+    const accepted = new Set(tail.filter(e => e.type === 'turn.accept' || e.type === 'turn.receipt').map(e => e.turnId));
+    const receipts = new Set(tail.filter(e => e.type === 'turn.receipt').map(e => e.turnId));
+    const delivered = new Map(tail.filter((e) => e.type === 'turn.deliver').map((e) => [e.turnId, e]));
+    const echoes = tail.filter((e) => e.type === 'turn.start'
+      && !e.wake && !e.tentative && !String(e.turnId).startsWith('local-') && e.queued !== true);
+    const legacyEchoes = this.#sessions.machineInputDelivery ? tail.filter((e) => e.type === 'turn.start'
+      && !e.wake && !String(e.turnId).startsWith('local-') && e.queued !== true
+      && (!e.tentative || closed.has(e.turnId))) : [];
+    const open = tail.filter((e) => e.type === 'turn.start'
+      && !closed.has(e.turnId) && !removed.has(e.turnId));
+    // A hosted process may still be in its current real turn. Queued local
+    // turns can follow it in the log, so use the last real turn, not simply
+    // the last open turn, as the one to leave running.
+    const browserTurn = processAlive ? this.webchatDispatch(s, tail) : null;
+    const active = processAlive ? browserTurn ?? activeTurnFromEvents(tail) : null;
+    // The provider moved past any of its turns older than its newest one;
+    // those finished with the run that followed, whatever became of it.
+    const latest = echoes.findLast((e) => !e.local);
+    const legacyLatest = legacyEchoes.findLast((e) => !e.local);
+    const revive = [], unconfirmed = [];
+    // A delegated task finishes with its newest work, not with whichever
+    // old card happens to be tidied first - and not at all while its live
+    // turn is being kept.
+    let finished = null;
+    const settle = (turnId, status, error, { ends = true, deliveryUncertain = false } = {}) => {
+      if (ends) finished = status;
+      const event = this.#sessions.events.append(s.id, { type: 'turn.done', turnId, status, ...(error ? { error } : {}),
+        ...(deliveryUncertain ? { deliveryUncertain: true } : {}) });
+      s.lastSeq = event.seq;
+      this.#sessions.emit('event', { id: s.id, event });
+    };
+
+    for (const e of open) {
+      if (e === browserTurn) continue;
+      const state = this.#sessions.inputDelivery?.state(s.id, e.turnId);
+      const legacy = !state && !this.#sessions.inputDelivery?.state(s.id, e.inputId)
+        && (legacyMode || this.#sessions.inputDelivery?.holdsLegacy(s.id, e.turnId));
+      // A local status card is not work held by the surviving CLI. Older
+      // logs can contain an unfinished card; settle it without manufacturing
+      // either an active provider turn or a restart recovery warning.
+      if (e.local === true && (legacy || !e.messageId)) { settle(e.turnId, 'ok', null, { ends: false }); continue; }
+      // A queued ticket under a caller-chosen id is still a ticket.
+      const local = String(e.turnId).startsWith('local-') || e.queued === true;
+      const attempt = delivered.get(e.turnId);
+      if (e.tentative && e.inputId && ['queued', 'claimed'].includes(this.#sessions.inputDelivery?.state(s.id, e.inputId))) {
+        settle(e.turnId, 'interrupted', null, { ends: false });
+        continue;
+      }
+      const legacyEcho = local && legacy ? legacyEchoes.findIndex(x => x.seq > e.seq && (x.inputId != null
+        ? x.inputId === e.turnId
+        : attempt && !attempt.requeued ? !!attempt.clientId && (x.clientId ?? x.turnId) === attempt.clientId
+        : (x.text ?? '').trim() === (e.text ?? '').trim() || !!e.text?.trim() && (x.text ?? '').trim().startsWith(e.text.trim() + '\n')
+      )) : -1;
+      const echoed = legacy ? legacyEcho >= 0 : local && echoes.some(x => x.seq > e.seq && (x.inputId === e.turnId
+        || !attempt?.requeued && attempt?.clientId && (x.clientId ?? x.turnId) === attempt.clientId));
+      if (legacyEcho >= 0) legacyEchoes.splice(legacyEcho, 1);
+      const hasReceipt = legacy ? accepted.has(e.turnId) || attempt && !attempt.requeued && echoed
+        : state ? state === 'accepted' || state === 'done'
+        : e.messageId ? receipts.has(e.turnId) : accepted.has(e.turnId) || echoed;
+      if (local && hasReceipt) {
+        settle(e.turnId, 'ok', null, { ends: false });
+        continue;
+      }
+      if (local && state === 'failed') {
+        settle(e.turnId, 'error', 'Helm could not send this message.', { ends: false });
+        continue;
+      }
+      if (local && (['sent', 'uncertain'].includes(state) || !state && attempt && !attempt.requeued)) {
+        if (state && !processAlive) {
+          const reason = 'The agent process stopped before it confirmed this message.';
+          this.#sessions.inputDelivery.fail(s.id, e.turnId, reason, false);
+          settle(e.turnId, 'error', reason, { ends: false });
+          if (s.recovery?.deliveryTurnId === e.turnId || s.recovery?.deliveryPending) {
+            delete s.recovery;
+            s.queuePaused = false;
+          }
+        } else if (legacy && !processAlive) settle(e.turnId, 'error', DELIVERY_UNKNOWN, { ends: false });
+        else if (!state && !processAlive) {
+          settle(e.turnId, 'error', DELIVERY_UNKNOWN, { ends: false, deliveryUncertain: true });
+          if (!s.delegation) {
+            s.recovery = { kind: 'error', message: DELIVERY_UNKNOWN, at: Date.now(), deliveryUncertain: true };
+            s.queuePaused = true;
+          }
+        } else unconfirmed.push({ turnId: e.turnId, clientId: attempt?.clientId });
+        continue;
+      }
+      const waiting = legacy ? e.queued === true
+        : state === 'queued' || state === 'claimed' || !state && (e.queued === true || e.messageId && (!attempt || attempt.requeued));
+      if (local && waiting && !echoed) {
+        // A result ticket drops the results the parent read since.
+        const kept = { text: e.text ?? '' };
+        if (this.#core.delegation.discardConsumedResult(s, e.turnId, kept)) continue;
+        // The event log is the queue. Recover the text, compact command, and
+        // image bytes from it in sequence order; the small attachment refs
+        // themselves are deliberately not enough to send to a driver.
+        let text = kept.text;
+        if (s.brain) {
+          const body = text.replace(/^\[helm [^\]\n]*\]\n\n/, '');
+          const line = this.#sessions.brief?.();
+          text = line ? `${line}\n\n${body}` : body;
+        }
+        const images = (e.attachments ?? [])
+          .map((a) => ({
+            filename: a.filename,
+            mime: a.mime,
+            data: a.data ?? (a.ref ? this.#sessions.events.attachment(s.id, a.ref) : null),
+          }))
+          .filter((a) => a.data);
+        if (!text && !images.length) {
+          settle(e.turnId, 'interrupted', 'queued message could not be restored after restart', { ends: false });
+          continue;
+        }
+        revive.push({
+          source: e.source,
+          turnId: e.turnId,
+          messageId: e.messageId,
+          text,
+          images,
+          compact: e.compact ?? null,
+          delivery: e.delivery ?? 'auto',
+          references: e.references ?? [],
+          referenceContext: e.referenceContext,
+          introduce: e.introduce === true,
+          stopGeneration: s.stopGeneration ?? 0,
+          queued: true,
+        });
+        continue;
+      }
+      if (processAlive && active?.turnId === e.turnId) continue;
+      const newer = legacy ? legacyLatest : latest;
+      if (newer && newer.seq > e.seq) { settle(e.turnId, 'ok', null, { ends: false }); continue; }
+      // Helm never owned a native thread's process, so its restart did not
+      // stop it; the daemon check settles those turns from Codex's record.
+      // An echoed ticket is a leftover; the echo is the turn that counts.
+      settle(e.turnId, echoed ? 'ok' : 'interrupted', echoed ? null : s.nativeSocket ? 'Codex is no longer running this turn.' : 'helm restarted', { ends: !echoed });
+      if (legacy) {
+        if (!echoed && !processAlive && !s.nativeSocket && !needsOwner(s)) {
+          s.recovery = { kind: 'restart', message: 'The agent stopped. Resume from the saved conversation.', at: Date.now() };
+        }
+        continue;
+      }
+      const folderHold = s.recovery?.errorCode === 'chat_folder_missing'
+        || /cannot find the chat folder|could not rebuild this chat.s worktree/i.test(s.recovery?.message ?? '');
+      if (!echoed && !processAlive && !s.nativeSocket && !s.stoppedAt && !s.recovery?.deliveryUncertain
+        && !needsOwner(s) && !(s.queuePaused && (s.recovery?.kind === 'limited' || folderHold))) {
+        s.recovery = { kind: 'restart', message: 'The agent stopped. Resume from the saved conversation.', at: Date.now() };
+        s.queuePaused = false;
+      }
+    }
+    if (finished && !(processAlive && active) && s.delegation && !['done', 'error', 'interrupted'].includes(s.delegation.status)) {
+      s.delegation.status = finished === 'ok' ? 'done' : finished;
+    }
+
+    this.#core.delivery.restoreUnconfirmed(s, unconfirmed);
+    if (revive.length) {
+      const order = new Map((s.queueOrder ?? []).map((turnId, index) => [turnId, index]));
+      revive.sort((left, right) => (order.get(left.turnId) ?? Infinity) - (order.get(right.turnId) ?? Infinity));
+      this.#core.deliveryState.restoreQueue(s.id, [...(this.#core.deliveryState.queue(s.id) ?? []), ...revive]);
+    }
+  }
+
+  /** The worker can still be opening the site when the daemon restarts. */
+  webchatDispatch(s, tail) {
+    if (s.driver !== 'webchat' || !this.#sessions.inputDelivery) return null;
+    const turn = tail.findLast(e => e.type === 'turn.start' && e.tentative && e.inputId && !e.local);
+    if (!turn || tail.some(e => e.type === 'turn.done' && e.turnId === turn.turnId)) return null;
+    return this.#sessions.inputDelivery.isDispatching(s.id, turn.inputId) ? turn : null;
   }
 
   /**
@@ -264,6 +572,39 @@ export class SessionResume {
       || !!activeTurnFromEvents(this.#sessions.events.tail(s.id, 0));
   }
 
+  #savedHelperTask(seen) {
+    return seen.turns.findLast(e => e.type === 'turn.start' && !e.local && !e.wake
+      && e.queued !== true && !String(e.turnId).startsWith('local-'));
+  }
+
+  #restoreHelperResult(s, task, seen) {
+    if (!task || seen.pending.length) return;
+    const done = seen.turns.findLast(e => e.type === 'turn.done' && e.turnId === task.turnId && e.seq > task.seq);
+    const activeTurn = this.#legacyOnly(s, seen.turns) ? legacyActiveTurnFromEvents : activeTurnFromEvents;
+    if (!done || activeTurn(seen.turns)) return;
+    // The last reply reached disk before the helper's record was saved.
+    const status = done.status === 'ok' ? 'done' : done.status;
+    Object.assign(s.delegation, { status, settledStatus: status, finishedAt: done.at });
+    if (status !== 'done' && done.error) {
+      s.delegation.summary = done.error.slice(-500);
+      if (!s.recovery || this.unreachable(s)) {
+        s.recovery = { kind: status, message: done.error, at: done.at, turnId: done.turnId };
+        s.queuePaused = false;
+      }
+    }
+    this.#restoreIdle(s);
+  }
+
+  #restoreIdle(s) {
+    if (s.status === 'idle' || this.#core.preparing(s)) return;
+    s.status = 'idle';
+    s.updatedAt = Date.now();
+    const event = this.#sessions.events.append(s.id, { type: 'status', status: 'idle' });
+    s.lastSeq = event.seq;
+    this.#sessions.emit('event', { id: s.id, event });
+    this.#sessions.emit('session', s);
+  }
+
   /**
    * Listen again to an agent process that outlived the daemon. A failed
    * check is not a failed task: an idle thread with nothing in flight stays
@@ -272,7 +613,32 @@ export class SessionResume {
    * (three, ninety seconds apart) reaches it - a machine busy enough to time
    * out a read is usually fine a minute later.
    */
-  async #reattach(s, attempt) {
+  #reattach(s, attempt) {
+    const pending = this.#reattaching.get(s.id);
+    if (pending) return pending;
+    const retryKey = `reattach:${s.id}`;
+    clearTimeout(this.#core.reapers.get(retryKey));
+    this.#core.reapers.delete(retryKey);
+    const result = this.#tryReattach(s, attempt).finally(() => this.#reattaching.delete(s.id));
+    this.#reattaching.set(s.id, result);
+    return result;
+  }
+
+  async reconnect(s) {
+    if (s.nativeSocket && this.#core.natives.nativeUnknown.has(s.profileId)) {
+      await this.#core.natives.discoverNativeCodex(loadProfiles()?.profiles ?? []);
+      if (this.#core.natives.nativeUnknown.has(s.profileId)) return { ok: false };
+      if (!this.#core.natives.nativeLoaded.has(s.engineSessionId)) {
+        this.reconnected(s);
+        this.#core.delivery.pump(s);
+        return { ok: true };
+      }
+    }
+    await this.#reattach(s, 0);
+    return { ok: !this.unreachable(s) };
+  }
+
+  async #tryReattach(s, attempt) {
     try {
       const d = await this.#core.driver(s);
       // Drivers start idle and suppress duplicate status events. Seed the
@@ -297,12 +663,10 @@ export class SessionResume {
       // be running, and say so - but only when there is work to hold.
       s.status = 'idle';
       if (busy) {
-        this.#core.delegation.processGone(s, { reason: `${RECONNECT_FAILED} ${err.message}` });
-        s.queuePaused = true;
-        s.recovery = { kind: 'error', message: `${RECONNECT_FAILED} ${err.message}`, at: Date.now() };
+        this.#holdReconnect(s, err.message);
       } else if (this.unreachable(s)) {
         // A mark left by an earlier restart, on a thread with nothing to hold.
-        delete s.recovery; s.queuePaused = false;
+        this.#clearReconnect(s);
       }
       const event = this.#sessions.events.append(s.id, { type: 'status', status: 'idle' });
       s.lastSeq = event.seq;
@@ -375,6 +739,10 @@ export class SessionResume {
       // unmatched queued tickets are rebuilt from the log for when it settles.
       const profile = profiles.find((p) => p.id === s.profileId);
       const procId = hostedProcId(s, s.driver === 'codex' && profile ? materialize(profile) : null);
+      const activeHelper = ['working', 'blocked', 'starting'].includes(s.delegation?.status);
+      const helperLog = activeHelper ? this.#sessions.events.glance(s.id) : null;
+      const helperTask = helperLog && this.#savedHelperTask(helperLog);
+      if (helperLog) this.#restoreHelperResult(s, helperTask, helperLog);
       // A thread its terminal still has open is alive even when attaching
       // to it just failed: settling its turn or replaying its queue would
       // put a second writer on work that is still running.
@@ -391,12 +759,11 @@ export class SessionResume {
         // here: "did not answer" is not "gone", and its lead would start the
         // same work again beside a thread that may still run it.
         if (this.#inFlight(s)) {
-          s.queuePaused = true;
-          s.recovery = { kind: 'error', message: `${RECONNECT_FAILED} ${NATIVE_WAIT}`, at: Date.now() };
+          this.#holdReconnect(s, NATIVE_WAIT);
           this.#awaitDaemon(s);
         } else if (this.unreachable(s)) {
           // A mark left by an earlier restart, on a thread with nothing to hold.
-          delete s.recovery; s.queuePaused = false;
+          this.#clearReconnect(s);
         }
         s.lastSeq = this.#sessions.events.last(s.id);
         this.#sessions.emit('session', s);
@@ -430,34 +797,29 @@ export class SessionResume {
       // than show a phone a question nobody can act on.
       // Only its turns and questions matter here, and most threads have
       // neither open: glancing at them leaves the rest of each log unread.
-      const seen = this.#sessions.events.glance(s.id);
+      const seen = helperLog ?? this.#sessions.events.glance(s.id);
       for (const p of seen.pending) {
         this.#sessions.events.append(s.id, { type: 'permission.resolved', requestId: p.requestId, decision: 'cancelled' });
       }
       // The active turn died with the old daemon. Unsent queued tickets are
       // different: `#restoreOpenTurns` puts them back into the outbox rather
       // than closing them as though the agent had already seen them.
-      // The process host's record says when and how it ended (agent-stops.js).
-      const stop = procId ? lastStop(procId) : null;
-      const recent = stop && Date.now() - stop.at < 7 * 24 * 3600_000 ? ` ${describeStop(stop)}` : '';
-      this.#core.delegation.processGone(s, { reason: `Helm cannot find the helper process after restart.${recent}` });
+      if (activeHelper && ['working', 'blocked', 'starting'].includes(s.delegation.status)) {
+        const stop = procId ? lastStop(procId) : null;
+        const recent = stop && Date.now() - stop.at < 7 * 24 * 3600_000 && stop.at >= (helperTask?.at ?? 0);
+        const rebooted = helperTask?.at && helperTask.at + 3000 < Date.now() - uptime() * 1000;
+        const detail = recent ? ` ${describeStop(stop)}` : rebooted ? ' The computer restarted after this helper began.' : '';
+        const reason = `Helm cannot find the helper process after restart.${detail} Continue from the saved chat.`;
+        this.#core.delegation.processGone(s, { reason });
+      }
       this.#restoreOpenTurns(s, s.delegation ? this.#sessions.events.glance(s.id).turns : seen.turns, false);
       // The process a failed reconnect was about is gone; so is the mark.
       // Anything it was doing is settled just above, as "restart" if need be.
-      if (this.unreachable(s)) { delete s.recovery; s.queuePaused = false; }
+      if (this.unreachable(s)) this.#clearReconnect(s);
       // A worktree whose setup the restart cut off stays "setting up": it
       // runs again (Sessions.resume) before its agent ever starts.
-      if (s.status !== 'idle' && !this.#core.preparing(s)) {
-        s.status = 'idle';
-        s.updatedAt = Date.now();
-        // The log is what a viewer replays for status: closing the turns
-        // above without recording the settle leaves the last `working`
-        // standing, and the session reads as busy until the next turn.
-        const event = this.#sessions.events.append(s.id, { type: 'status', status: 'idle' });
-        s.lastSeq = event.seq;
-        this.#sessions.emit('event', { id: s.id, event });
-        this.#sessions.emit('session', s);
-      }
+      // The viewer replays the log, so record idle after closing its turns.
+      this.#restoreIdle(s);
       s.lastSeq = this.#sessions.events.last(s.id);
       if (s.nativeAgents) { delete s.nativeAgents; this.#core.delegation.refreshTeam(s); }
       this.#core.delivery.pump(s);

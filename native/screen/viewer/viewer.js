@@ -272,7 +272,11 @@ var relayViewer = (() => {
 
   // viewer/main.ts
   var keys = HID_KEYS;
-  var canvas = document.querySelector("#screen");
+  var screen = document.querySelector("#screen");
+  var canvas = screen.querySelector("canvas");
+  var video = screen.querySelector("video");
+  var frameWriter;
+  var writingVideo = false;
   var ctx = canvas.getContext("2d");
   var status = document.querySelector("#status");
   var cursor = document.querySelector("#cursor");
@@ -291,8 +295,8 @@ var relayViewer = (() => {
   var cursorHotY = 0;
   var pointerPosition;
   function renderCursor() {
-    canvas.style.cursor = cursorAvailable && ready ? "none" : "default";
-    const r = canvas.getBoundingClientRect(), p = pointerPosition;
+    screen.style.cursor = cursorAvailable && ready ? "none" : "default";
+    const r = screen.getBoundingClientRect(), p = pointerPosition;
     cursor.hidden = !cursorAvailable || !ready || !p || p.pointerType === "touch" || p.clientX < r.left || p.clientX >= r.right || p.clientY < r.top || p.clientY >= r.bottom;
     if (cursor.hidden) return;
     const sx = r.width / canvas.width, sy = r.height / canvas.height;
@@ -315,7 +319,6 @@ var relayViewer = (() => {
     received: 0,
     drawn: 0,
     superseded: 0,
-    holdMs: 0,
     bytes: 0,
     decodeerrors: 0,
     outstanding: 0,
@@ -326,26 +329,14 @@ var relayViewer = (() => {
   var decoder;
   var retryTimer;
   var deadline;
-  var frameHandle = 0;
-  var drawnThisFrame = false;
-  var transportBroken = false;
+  var presentHandle = 0;
+  var nextFrame;
   var generation = 0;
   var sequence = 0;
   var lastTimestamp = -1;
   var ready = false;
   var retry = 0;
   var epoch = 0;
-  var backlogSince = null;
-  var lastCatchUp = -Infinity;
-  var CLOCK_WINDOW_MS = 5e3;
-  var JITTER_WINDOW_MS = 2e3;
-  var JITTER_QUANTILE = 0.95;
-  var MAX_HOLD_MS = 100;
-  var HOLD_DECAY = 0.05;
-  var CLOCK_JUMP_MS = 500;
-  var samples = [];
-  var lows = [];
-  var holdMs = 0;
   var buttons = 0;
   var modifiers = 0;
   var x = 0;
@@ -354,7 +345,6 @@ var relayViewer = (() => {
   var capsLock = false;
   var metaAsCtrl = stored("relay.metaCtrl") === null ? macos() : stored("relay.metaCtrl") === "1";
   var pending = /* @__PURE__ */ new Map();
-  var decoded = [];
   var held = /* @__PURE__ */ new Set();
   var latched = /* @__PURE__ */ new Map();
   var clamp = (value, low, high) => Math.max(low, Math.min(high, value));
@@ -424,17 +414,11 @@ var relayViewer = (() => {
     cursor.width = cursor.height = 1;
     renderCursor();
     clearTimeout(deadline);
-    cancelAnimationFrame(frameHandle);
-    frameHandle = 0;
-    drawnThisFrame = false;
-    backlogSince = null;
-    lastCatchUp = -Infinity;
-    samples = [];
-    lows = [];
-    holdMs = stats.holdMs = 0;
+    cancelAnimationFrame(presentHandle);
+    presentHandle = 0;
+    nextFrame?.frame.close();
+    nextFrame = void 0;
     pending.clear();
-    for (const item of decoded) item.frame.close();
-    decoded.length = 0;
     stats.outstanding = 0;
     stats.pendingBytes = 0;
     generation = 0;
@@ -460,41 +444,6 @@ var relayViewer = (() => {
       }, Math.max(0, oldest.arrived + 5e3 - performance.now()));
     }
   }
-  function observeArrival(timestamp, arrivedMs) {
-    const offset = arrivedMs - timestamp / 1e3, last = samples.at(-1);
-    if (last && Math.abs(offset - last.offset) > CLOCK_JUMP_MS) {
-      samples = [];
-      lows = [];
-      holdMs = 0;
-    }
-    const previous = samples.at(-1)?.time ?? arrivedMs, sample = { time: arrivedMs, offset, late: 0 };
-    samples.push(sample);
-    while (lows.length && lows[lows.length - 1].offset >= offset) lows.pop();
-    lows.push(sample);
-    while (samples[0].time < arrivedMs - CLOCK_WINDOW_MS) {
-      if (lows[0] === samples[0]) lows.shift();
-      samples.shift();
-    }
-    const base = lows[0].offset, recent = [];
-    sample.late = offset - base;
-    for (let i = samples.length - 1; i >= 0 && samples[i].time >= arrivedMs - JITTER_WINDOW_MS; i--) recent.push(samples[i].late);
-    recent.sort((a, b) => a - b);
-    const target = Math.min(MAX_HOLD_MS, recent[Math.floor(JITTER_QUANTILE * (recent.length - 1))]);
-    holdMs = target >= holdMs ? target : Math.max(target, holdMs - (arrivedMs - previous) * HOLD_DECAY);
-    stats.holdMs = holdMs;
-    return base;
-  }
-  function isDue(item, now) {
-    return item.timestamp / 1e3 + item.base + holdMs <= now + 1e-6;
-  }
-  function dueCount(now) {
-    let count = 0;
-    while (count < decoded.length && isDue(decoded[count], now)) count++;
-    return count;
-  }
-  function schedulePresent() {
-    if (!frameHandle) frameHandle = requestAnimationFrame(present);
-  }
   function ackFrame(item) {
     try {
       if (socket?.readyState !== WebSocket.OPEN) throw new Error("Connection closed before ACK");
@@ -505,80 +454,114 @@ var relayViewer = (() => {
       return false;
     }
   }
-  function retireDecoded() {
-    if (transportBroken || socket?.readyState !== WebSocket.OPEN) return;
-    for (const item of decoded) if (!ackFrame(item)) break;
-  }
-  function draw(item) {
+  function draw(frame, item) {
     try {
       if (item.gen !== generation) throw new Error("Stale decoded frame");
-      ctx.drawImage(item.frame, 0, 0, canvas.width, canvas.height);
+      ctx.drawImage(frame, 0, 0, canvas.width, canvas.height);
     } catch (error) {
-      item.frame.close();
       fail(`Draw failed: ${error.message}`);
       return false;
+    } finally {
+      frame.close();
     }
-    item.frame.close();
     stats.drawn++;
+    markReady();
+    if (!ackFrame(item)) return false;
+    presentHandle = requestAnimationFrame(presentLatest);
+    return true;
+  }
+  function markReady() {
     const wasReady = ready;
     ready = true;
     if (!wasReady) renderCursor();
     retry = 0;
     setStatus(viewOnly ? "Live \xB7 view only" : "Live \xB7 you have control");
-    drawnThisFrame = true;
-    return ackFrame(item);
   }
-  function presenterPhase(due, draws, backlogMs, sinceCatchUpMs, headOverstayMs) {
-    if (due <= 2) return "idle";
-    if (due > 12 || headOverstayMs > 200) return "overrun";
-    if (due - draws <= 2) return "idle";
-    return backlogMs < 500 || sinceCatchUpMs < 250 ? "backlog" : "catchUp";
-  }
-  function trimDecoded(now, draws = 0) {
-    let due = dueCount(now);
-    const phase = presenterPhase(
-      due,
-      draws,
-      now - (backlogSince ?? now),
-      now - lastCatchUp,
-      decoded.length ? now - decoded[0].arrived - holdMs : 0
-    );
-    if (phase === "idle") {
-      backlogSince = null;
-      return true;
+  function startVideo() {
+    if (typeof MediaStreamTrackGenerator !== "function" || !video.requestVideoFrameCallback) return;
+    let track;
+    try {
+      track = new MediaStreamTrackGenerator({ kind: "video" });
+      video.srcObject = new MediaStream([track]);
+      frameWriter = track.writable.getWriter();
+    } catch {
+      track?.stop();
+      video.srcObject = null;
+      return;
     }
-    backlogSince ?? (backlogSince = now);
-    if (phase === "backlog") return true;
-    do {
-      const dropped = decoded.shift();
-      dropped.frame.close();
+    video.addEventListener("error", fallBackToCanvas);
+    video.hidden = false;
+    canvas.hidden = true;
+    video.requestVideoFrameCallback(function countVideoFrame() {
+      if (!frameWriter) return;
+      stats.drawn++;
+      video.requestVideoFrameCallback(countVideoFrame);
+    });
+  }
+  function fallBackToCanvas() {
+    if (!frameWriter) return;
+    const writer = frameWriter;
+    frameWriter = void 0;
+    video.srcObject.getVideoTracks()[0].stop();
+    video.srcObject = null;
+    writer.abort().catch(() => {});
+    video.hidden = true;
+    canvas.hidden = false;
+    fail("Video output failed. Reconnecting.");
+  }
+  async function writeVideo(frame) {
+    const current = decoder;
+    writingVideo = true;
+    try {
+      await frameWriter.write(frame);
+      if (decoder === current) markReady();
+    } catch {
+      fallBackToCanvas();
+    } finally {
+      frame.close();
+      writingVideo = false;
+      if (frameWriter && nextFrame) {
+        const { frame: newest } = nextFrame;
+        nextFrame = void 0;
+        writeVideo(newest);
+      }
+    }
+  }
+  function submitVideo(frame) {
+    if (!writingVideo) {
+      writeVideo(frame);
+      return;
+    }
+    // Keep one frame while the video element takes the previous one.
+    if (nextFrame) {
+      nextFrame.frame.close();
       stats.superseded++;
-      due--;
-      if (!ackFrame(dropped)) return false;
-    } while (phase === "overrun" && due > 2);
-    if (due <= 2) backlogSince = null;
-    if (phase === "catchUp") lastCatchUp = now;
-    return true;
-  }
-  function presentDecoded(item) {
-    const now = performance.now(), immediate = !decoded.length && !drawnThisFrame;
-    decoded.push(item);
-    if (!trimDecoded(now)) return false;
-    if (immediate && isDue(decoded[0], now) && !draw(decoded.shift())) return false;
-    schedulePresent();
-    return true;
-  }
-  function present() {
-    frameHandle = 0;
-    drawnThisFrame = false;
-    const now = performance.now();
-    if (!trimDecoded(now, 1)) return;
-    let drew = false;
-    if (decoded.length && isDue(decoded[0], now)) {
-      if (!draw(decoded.shift())) return;
-      drew = true;
     }
-    if (drew || decoded.length) schedulePresent();
+    nextFrame = { frame };
+  }
+  function presentLatest() {
+    presentHandle = 0;
+    if (!nextFrame) return;
+    const { frame, item } = nextFrame;
+    nextFrame = void 0;
+    draw(frame, item);
+  }
+  function submit(frame, item) {
+    if (!presentHandle) return draw(frame, item);
+    // Decode every frame for H.264 references. Keep only the newest one
+    // while the browser waits to paint. Acknowledge each frame in order.
+    if (nextFrame) {
+      const old = nextFrame;
+      nextFrame = void 0;
+      old.frame.close();
+      stats.superseded++;
+      if (!ackFrame(old.item)) {
+        frame.close();
+        return false;
+      }
+    }
+    nextFrame = { frame, item };
+    return true;
   }
   function connect() {
     clearTimeout(retryTimer);
@@ -586,7 +569,6 @@ var relayViewer = (() => {
     const current = epoch;
     if (socket && socket.readyState < WebSocket.CLOSING) {
       release();
-      retireDecoded();
       socket.close();
     }
     reset();
@@ -597,7 +579,6 @@ var relayViewer = (() => {
     }
     const target = socketTarget(new URL(`${location.protocol}//${location.host}`), viewOnly ? "/stream?view=1" : "/stream", accessToken);
     socket = new WebSocket(target.url, target.protocols);
-    transportBroken = false;
     loadCapabilities();
     const ws = socket;
     ws.binaryType = "arraybuffer";
@@ -634,7 +615,7 @@ var relayViewer = (() => {
         stats.received++;
         stats.bytes += data.byteLength;
         const arrived = performance.now();
-        pending.set(timestamp, { gen, seq, bytes: data.byteLength, arrived, timestamp, base: observeArrival(timestamp, arrived) });
+        pending.set(timestamp, { gen, seq, bytes: data.byteLength, arrived });
         stats.outstanding = pending.size;
         stats.pendingBytes += data.byteLength;
         stats.pendingHighWater = Math.max(stats.pendingHighWater, pending.size);
@@ -643,31 +624,32 @@ var relayViewer = (() => {
           if (canvas.width !== width || canvas.height !== height) {
             canvas.width = width;
             canvas.height = height;
-            canvas.style.setProperty("--w", String(width));
-            canvas.style.setProperty("--h", String(height));
+            screen.style.setProperty("--w", String(width));
+            screen.style.setProperty("--h", String(height));
             syncSize();
           }
           const config = { codec: h264Codec(data), codedWidth: width, codedHeight: height, optimizeForLatency: true };
           const instance = new VideoDecoder({
             output(frame) {
-              let retained = false;
+              let submitted = false;
               try {
                 if (current !== epoch || decoder !== instance) return;
                 const item = pending.get(frame.timestamp);
                 if (!item || item.gen !== generation) {
                   throw new Error("Unexpected decoded frame");
                 }
-                retained = true;
                 pending.delete(frame.timestamp);
                 stats.pendingBytes -= item.bytes;
                 stats.outstanding = pending.size;
-                item.frame = frame;
-                if (!presentDecoded(item)) return;
+                if (frameWriter && !ackFrame(item)) return;
+                submitted = true;
+                if (frameWriter) submitVideo(frame);
+                else if (!submit(frame, item)) return;
                 watchPending(current);
               } catch (error) {
                 fail(`Draw failed: ${error.message}`);
               } finally {
-                if (!retained) frame.close();
+                if (!submitted) frame.close();
               }
             },
             error(error) {
@@ -686,7 +668,6 @@ var relayViewer = (() => {
     };
     ws.onerror = () => {
       if (current === epoch) {
-        transportBroken = true;
         setStatus("Connection error");
       }
     };
@@ -710,15 +691,21 @@ var relayViewer = (() => {
   function position(e) {
     pointerPosition = { clientX: e.clientX, clientY: e.clientY, pointerType: e.pointerType };
     renderCursor();
-    const r = canvas.getBoundingClientRect();
+    const r = screen.getBoundingClientRect();
     if (r.width <= 0 || r.height <= 0) return;
     const px = clamp(Math.floor((e.clientX - r.left) * canvas.width / r.width), 0, canvas.width - 1);
     const py = clamp(Math.floor((e.clientY - r.top) * canvas.height / r.height), 0, canvas.height - 1);
     x = px / (canvas.width - 1);
     y = py / (canvas.height - 1);
   }
-  canvas.addEventListener("keydown", (e) => {
-    const code = mapKey(keys[e.code]);
+  // The niri Super+Q guard types Super+Q with wtype. wtype puts its first
+  // key on the Escape key position, so trust the letter it names.
+  function keyCode(e) {
+    if (e.code === "Escape" && /^[a-z]$/i.test(e.key)) return "Key" + e.key.toUpperCase();
+    return e.code;
+  }
+  screen.addEventListener("keydown", (e) => {
+    const code = mapKey(keys[keyCode(e)]);
     if (!code) return;
     e.preventDefault();
     syncCaps(e);
@@ -728,8 +715,8 @@ var relayViewer = (() => {
     held.add(code);
     if (code < 224) releaseLatched();
   });
-  canvas.addEventListener("keyup", (e) => {
-    const code = mapKey(keys[e.code]);
+  screen.addEventListener("keyup", (e) => {
+    const code = mapKey(keys[keyCode(e)]);
     if (!code) return;
     e.preventDefault();
     syncCaps(e);
@@ -737,43 +724,43 @@ var relayViewer = (() => {
     if (!held.delete(code)) return;
     if (!dropLatch(code)) releaseKey(code);
   });
-  canvas.addEventListener("pointermove", (e) => {
+  screen.addEventListener("pointermove", (e) => {
     position(e);
     sendInput({ type: "pointerMove", x, y });
   });
-  canvas.addEventListener("pointerleave", () => {
+  screen.addEventListener("pointerleave", () => {
     pointerPosition = null;
     renderCursor();
   });
-  new ResizeObserver(renderCursor).observe(canvas);
+  new ResizeObserver(renderCursor).observe(screen);
   window.addEventListener("scroll", renderCursor, { passive: true });
   var buttonMap = { 0: 1, 1: 2, 2: 3 };
-  canvas.addEventListener("pointerdown", (e) => {
+  screen.addEventListener("pointerdown", (e) => {
     const button = buttonMap[e.button];
     if (!button) return;
     e.preventDefault();
-    canvas.focus();
+    screen.focus();
     position(e);
     buttons |= 1 << button - 1;
-    canvas.setPointerCapture(e.pointerId);
+    screen.setPointerCapture(e.pointerId);
     sendInput({ type: "buttonDown", button, x, y });
   });
-  canvas.addEventListener("pointerup", (e) => {
+  screen.addEventListener("pointerup", (e) => {
     const button = buttonMap[e.button];
     if (!button) return;
     e.preventDefault();
     position(e);
     buttons &= ~(1 << button - 1);
     sendInput({ type: "buttonUp", button, x, y });
-    if (!buttons && canvas.hasPointerCapture(e.pointerId)) {
-      canvas.releasePointerCapture(e.pointerId);
+    if (!buttons && screen.hasPointerCapture(e.pointerId)) {
+      screen.releasePointerCapture(e.pointerId);
     }
   });
-  canvas.addEventListener("pointercancel", release);
-  canvas.addEventListener("lostpointercapture", () => {
+  screen.addEventListener("pointercancel", release);
+  screen.addEventListener("lostpointercapture", () => {
     if (buttons) release();
   });
-  canvas.addEventListener("contextmenu", (e) => e.preventDefault());
+  screen.addEventListener("contextmenu", (e) => e.preventDefault());
   var WHEEL_LINES_PER_NOTCH = 3;
   var WHEEL_PIXELS_PER_NOTCH = 100;
   var wheelRemainder = [0, 0];
@@ -785,7 +772,7 @@ var relayViewer = (() => {
     if (e.deltaMode === 2) return delta;
     return delta / WHEEL_PIXELS_PER_NOTCH;
   }
-  canvas.addEventListener("wheel", (e) => {
+  screen.addEventListener("wheel", (e) => {
     e.preventDefault();
     position(e);
     for (const axis of [0, 1]) {
@@ -799,7 +786,7 @@ var relayViewer = (() => {
       sendInput({ type: "wheel", axis: axis ? "horizontal" : "vertical", delta: clamp(whole * 120, -1200, 1200), x, y });
     }
   }, { passive: false });
-  canvas.addEventListener("blur", release);
+  screen.addEventListener("blur", release);
   window.addEventListener("blur", () => {
     release();
     pointerPosition = null;
@@ -863,7 +850,6 @@ var relayViewer = (() => {
       document.querySelector("#hud").textContent = hudText(0, 0, METRICS_UNAVAILABLE);
       release();
       epoch++;
-      retireDecoded();
       if (socket) socket.close();
       reset();
       clearTimeout(retryTimer);
@@ -908,16 +894,16 @@ var relayViewer = (() => {
   var dprQuery;
   function syncSize() {
     if (scaleMode !== "actual") {
-      canvas.style.width = canvas.style.height = "";
+      screen.style.width = screen.style.height = "";
       return;
     }
     const ratio = window.devicePixelRatio || 1;
-    canvas.style.width = `${canvas.width / ratio}px`;
-    canvas.style.height = `${canvas.height / ratio}px`;
+    screen.style.width = `${canvas.width / ratio}px`;
+    screen.style.height = `${canvas.height / ratio}px`;
   }
   function applyScale() {
     document.body.classList.toggle("actual", scaleMode === "actual");
-    canvas.style.imageRendering = sharpPixels ? "pixelated" : "";
+    screen.style.imageRendering = sharpPixels ? "pixelated" : "";
     scaleButtons.fit.setAttribute("aria-pressed", String(scaleMode === "fit"));
     scaleButtons.actual.setAttribute("aria-pressed", String(scaleMode === "actual"));
     scaleButtons.sharp.setAttribute("aria-pressed", String(sharpPixels));
@@ -992,21 +978,30 @@ var relayViewer = (() => {
   new MutationObserver(syncStatus).observe(status, { childList: true, characterData: true, subtree: true });
   syncStatus();
   toggle.addEventListener("click", () => setExpanded(actions.hidden));
-  canvas.addEventListener("pointerdown", () => showPanel(null));
+  screen.addEventListener("pointerdown", () => showPanel(null));
   var toolbarActions = {
     fullscreen: () => (document.fullscreenElement ? document.exitFullscreen() : document.documentElement.requestFullscreen()).catch(() => {
     }),
     scale: () => showPanel("scale"),
     keys: () => showPanel("keys"),
     connection: () => showPanel("connection"),
-    screenshot: () => canvas.toBlob((blob) => {
-      if (!blob) return;
-      const link = document.createElement("a");
-      link.href = URL.createObjectURL(blob);
-      link.download = `desktop-${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}.png`;
-      link.click();
-      setTimeout(() => URL.revokeObjectURL(link.href), 1e3);
-    }, "image/png"),
+    screenshot: () => {
+      let picture = canvas;
+      if (frameWriter && video.readyState >= video.HAVE_CURRENT_DATA) {
+        picture = document.createElement("canvas");
+        picture.width = canvas.width;
+        picture.height = canvas.height;
+        picture.getContext("2d").drawImage(video, 0, 0, picture.width, picture.height);
+      }
+      picture.toBlob((blob) => {
+        if (!blob) return;
+        const link = document.createElement("a");
+        link.href = URL.createObjectURL(blob);
+        link.download = `desktop-${(/* @__PURE__ */ new Date()).toISOString().replace(/[:.]/g, "-")}.png`;
+        link.click();
+        setTimeout(() => URL.revokeObjectURL(link.href), 1e3);
+      }, "image/png");
+    },
     control: () => setViewOnly(!viewOnly),
     stats: (button) => {
       const panel = document.querySelector("#stats");
@@ -1027,15 +1022,15 @@ var relayViewer = (() => {
     if (button.dataset.scale === "sharp") toggleSharp();
     else setScale(button.dataset.scale);
   });
-  function keepCanvasFocus(e) {
+  function keepScreenFocus(e) {
     if (e.target.closest("[data-hold]") || e.target.closest("[data-keys]") || e.target.closest("#meta-ctrl")) e.preventDefault();
   }
-  panels.keys.addEventListener("pointerdown", keepCanvasFocus);
-  panels.keys.addEventListener("mousedown", keepCanvasFocus);
+  panels.keys.addEventListener("pointerdown", keepScreenFocus);
+  panels.keys.addEventListener("mousedown", keepScreenFocus);
   panels.keys.addEventListener("click", (e) => {
     if (e.target.closest("#meta-ctrl")) {
       toggleMeta();
-      canvas.focus();
+      screen.focus();
       return;
     }
     const hold = e.target.closest("[data-hold]");
@@ -1045,7 +1040,7 @@ var relayViewer = (() => {
         latched.set(code, hold);
         hold.setAttribute("aria-pressed", "true");
       }
-      canvas.focus();
+      screen.focus();
       return;
     }
     const button = e.target.closest("[data-keys]");
@@ -1056,7 +1051,7 @@ var relayViewer = (() => {
     for (const code of pressed.reverse()) releaseKey(code);
     if (codes.some((code) => code < 224)) releaseLatched();
     showPanel(null);
-    canvas.focus();
+    screen.focus();
   });
   panels.connection.addEventListener("submit", (e) => {
     e.preventDefault();
@@ -1074,6 +1069,7 @@ var relayViewer = (() => {
   applyMeta();
   applyControl();
   watchDpr();
+  startVideo();
   connect();
   return __toCommonJS(main_exports);
 })();

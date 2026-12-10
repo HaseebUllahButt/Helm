@@ -59,6 +59,27 @@ The owner uses the same browser window. Helm has no browser panel.
   scrolls, the agent's next step waits until they are still for 2.5 s (at
   most 20 s). Closing the window keeps its tabs as asleep; listing tabs
   never opens it.
+- **The owner can hold a tab.** Hold in the chat's Browser tabs list, or a
+  click on the add-on button (it shows YOU), makes the agent's page-changing
+  steps wait until the owner gives the tab back. A step waits only within
+  its own call time, then fails with a line that says the owner holds the
+  tab: there is no hidden wait. The hold is per tab, kept in `tabs.json`,
+  so it survives a restart. In the owner's browser the add-on keeps it too.
+  A held tab shows a note at its top (`drawHeld`), because the add-on
+  button sits in the browser's add-on menu until the owner pins it.
+- **Hand-off (`helm browser handoff <tab> --note`).** For a login, a code,
+  a payment or a send, the agent gives the tab to the owner: it comes to
+  the front and is held. The owner answers Done on a `helm phone ask` card
+  in the chat, which brings the notice, the waiting box and restarts for
+  free. The tab goes back to the agent however the wait ends, and the agent
+  gets a page read. The idea comes from ego lite's `handOffTaskSpace`.
+- **A chat's tabs in the app.** The chat menu, the ⋯ on a chat row (sidebar
+  and machine screen) and the palette have Browser tabs. The list asks
+  again every 3 s while it is open. Show
+  brings a tab to the front (the add-on's `tabs.show`; `Page.bringToFront`
+  stays ignored for agents), Hold, Close, and Close all
+  (`helm browser close all`). Other machines' tabs a chat uses with
+  `--machine` are not listed there.
 - **It cleans up after itself.** A chat's tabs that nobody used for 10
   minutes close, unless the owner is looking at one; they sleep and come
   back with the next step. The window closes when no chat has a tab there
@@ -162,8 +183,19 @@ The idea comes from opencode's Browse (MIT).
   debugging port, and Patchright connects to it as to Helm's window. So
   look, act, point, checks and flows work the same.
 - **Only Helm's tabs.** The add-on attaches only to tabs it opened and to
-  popups from them. They open in the background, in a folded "Helm" tab
-  group. The owner's other tabs are never visible to Helm.
+  popups from them. They open in the background, in a folded tab group
+  for each chat: the chat's name (24 letters at most) and a colour from its
+  id. A chat finds its group by its own tabs (the chat id travels with the
+  name), so two chats with one name stay apart, and a renamed chat's group
+  takes the new name. Popups join their opener's group. A target=_blank
+  link opens a tab with no opener tab: the add-on takes its source from
+  `webNavigation`, and after a Helm restart, when Patchright loses the
+  opener, Helm asks the add-on which tab opened it. The add-on opens one
+  link at a time; two links at once shared one key and Helm dropped the one
+  that proved itself. A tab with no group name (an older Helm) goes to a
+  group called "Helm". Helm's own window has no tab groups:
+  Chromium's debugging channel cannot make them. The owner's other tabs are
+  never visible to Helm.
 - **The profile the owner names.** Each open profile runs its own copy of
   the add-on, and each copy connects with its own mark. Helm finds the
   profile folder by that mark in the add-on's storage files there
@@ -234,7 +266,14 @@ The idea comes from opencode's Browse (MIT).
   it: they work in Helm's window and point the owner to Settings once.
   Helm does not add launch flags or menu changes to these browsers; their debugging bar stays.
 - **Restarts.** An add-on of another version loads Helm's copy when it
-  connects. The add-on keeps its tabs when Helm restarts and reconnects
+  connects, but only in a profile with Developer mode on. A reload loads
+  the add-on as "unpacked", also when the flags file loaded it, and
+  Chromium turns an unpacked add-on off while Developer mode is off
+  (disable reason `1 << 24` in the profile's Preferences). On 2026-11-30
+  this turned the add-on off in the owner's Brave, so a popup fix never
+  ran there. Without Developer mode the older add-on keeps running until
+  the browser starts again; `helm browser mode` says so, and says where
+  the browser turned the add-on off. The add-on keeps its tabs when Helm restarts and reconnects
   every second for a minute, then every 30 s. Helm takes the tabs back by
   address, as with its own window. When the add-on disconnects, the chats'
   tabs go to sleep.

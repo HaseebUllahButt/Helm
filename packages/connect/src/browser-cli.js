@@ -2,17 +2,20 @@ import { readFile, writeFile } from 'node:fs/promises';
 import { resolve } from 'node:path';
 import { parseAgentArgs } from './agent-args.js';
 import { runBrowserScript } from './browser-script.js';
+import { runPhoneCommand } from './phone-cli.js';
 import { CAPTCHA_SLICE_MS } from './browser-targets.js';
 
 export async function runBrowserCommand(args, { rpc, self, findSession, machine, env = process.env, print = console.log, readInput = readStdin, exit = setExit } = {}) {
   const { words, options } = parseAgentArgs(args, { values: ['session', 'output', 'budget', 'note', 'within', 'frame', 'timeout', 'profile', 'machine'], switches: ['full-page', 'default', 'clear-default', 'restart', 'json'] });
   const show = value => print(options.json ? JSON.stringify(value, null, 2) : browserOutput(value));
   const [command = 'tabs', tabId, source] = words;
-  if (['help', '--help'].includes(command)) { print('helm browser open <url> [--profile <name>] [--machine <name>] | tabs | look <tab> [--within <CSS selector>] [--frame <number>] | act <tab> <JSON> | flows | run <tab> <name> key=value ... | script <tab> <file or -> [key=value ...] [--timeout <ms>] | point <tab> <element # or CSS selector> [--note <text>] | captcha <tab> [--timeout <ms>] | screenshot <tab> [<element # or CSS selector>] --output <path> | close <tab> | profiles | logins <profile> [--default] | logins --clear-default | mode [window|extended] | main [name] | setup [--session <chat-id>]'); return; }
+  if (['help', '--help'].includes(command)) { print('helm browser open <url> [--profile <name>] [--machine <name>] | tabs | look <tab> [--within <CSS selector>] [--frame <number>] | act <tab> <JSON> | flows | run <tab> <name> key=value ... | script <tab> <file or -> [key=value ...] [--timeout <ms>] | point <tab> <element # or CSS selector> [--note <text>] | captcha <tab> [--timeout <ms>] | handoff <tab> --note <what the owner does> [--timeout <min>] | screenshot <tab> [<element # or CSS selector>] --output <path> | close <tab|all> | profiles | logins <profile> [--default] | logins --clear-default | mode [window|extended] | main [name] | setup [--session <chat-id>]'); return; }
   const sessionId = options.session || env.HELM_SESSION_ID || env.HELM_NATIVE_SESSION;
   if (!sessionId && command !== 'main') throw new Error('run browser commands in a Helm chat, or pass --session <chat-id>');
   let target = options.session ? await findSession(sessionId) : { env: self(), session: { id: sessionId } };
   let id = target.session.id;
+  // A hand-off asks the owner on a card in this chat, on the chat's own machine.
+  const home = { env: target.env, id };
   // --machine: use the browser of another machine, for example the owner's
   // signed-in browser on a laptop when this machine has no screen. That
   // machine keeps the tabs for this chat as a guest.
@@ -55,13 +58,20 @@ export async function runBrowserCommand(args, { rpc, self, findSession, machine,
     if (!tabId || !source) throw new Error('script needs a tab and a file (- reads the script from input)');
     const timeout = options.timeout == null ? null : Number(options.timeout);
     if (timeout != null && !(Number.isInteger(timeout) && timeout > 0)) throw new Error('--timeout needs a whole number of milliseconds');
-    result = await runBrowserScript({ source: source === '-' ? await readInput() : await readFile(resolve(source), 'utf8'), file: source, tabId, args: keyValues(words.slice(3)), timeout, call: (method, params, ms) => rpc(target.env, method, { id, ...params }, ms) });
+    const handoff = (tab, note, minutes) => handOff({ rpc, env: target.env, id, tabId: tab, note, timeout: minutes, ask: ownerAsk({ rpc, home, env }) });
+    result = await runBrowserScript({ source: source === '-' ? await readInput() : await readFile(resolve(source), 'utf8'), file: source, tabId, args: keyValues(words.slice(3)), timeout, handoff, call: (method, params, ms) => rpc(target.env, method, { id, ...params }, ms) });
     show(result); exit(result.ok ? 0 : 1, !!timeout && !result.ok); return result;
   }
   // A profile that is not open yet takes up to 15 s to load.
   else if (command === 'open') result = await rpc(target.env, 'browser.open', { id, url: tabId || 'about:blank', ...(options.profile ? { profile: options.profile } : {}) }, options.profile ? 50000 : 30000);
+  else if (command === 'close' && tabId === 'all') {
+    const { tabs = [] } = await rpc(target.env, 'browser.list', { id });
+    for (const tab of tabs) await rpc(target.env, 'browser.close', { id, tabId: tab.id });
+    result = { closed: tabs.length };
+  }
   else if (command === 'close') result = await rpc(target.env, 'browser.close', { id, tabId });
   else if (command === 'captcha') result = await waitForCaptcha({ rpc, env: target.env, id, tabId, timeout: options.timeout });
+  else if (command === 'handoff') result = await handOff({ rpc, env: target.env, id, tabId, note: options.note, timeout: options.timeout, ask: ownerAsk({ rpc, home, env }) });
   else if (['look', 'act', 'screenshot', 'point'].includes(command)) {
     if (command === 'point' && !source) throw new Error('point needs an element number or CSS selector');
     let action = command === 'look' ? { kind: 'look', budget: Number(options.budget ?? 6000), ...(options.within ? { within: options.within } : {}), ...(options.frame != null ? { frame: /^\d+$/.test(options.frame) ? Number(options.frame) : options.frame } : {}) } : command === 'screenshot' ? { kind: 'screenshot', fullPage: !!options['full-page'], ...(source == null ? {} : /^\d+$/.test(source) ? { ref: Number(source) } : { selector: source }) }
@@ -91,6 +101,38 @@ export function browserOutput(result) {
   const head = rest && typeof rest === 'object' && !Object.keys(rest).length ? '' : JSON.stringify(rest, null, 2);
   return [head, page].filter(Boolean).join('\n\n');
 }
+
+/**
+ * The agent gives a tab to the owner for a step only they may do: a login, a
+ * two-step code, a payment or a send. The tab comes to the front and is held,
+ * so no agent step changes it. A card in the chat asks the owner to choose
+ * Done. The tab goes back to the agent however the wait ends.
+ */
+export async function handOff({ rpc, env, id, tabId, note, timeout, ask }) {
+  if (!tabId) throw new Error('handoff needs a tab: helm browser handoff <tab> --note "<what the owner does>"');
+  if (typeof note !== 'string' || !note.trim()) throw new Error('say what the owner must do: --note "Sign in to GitHub"');
+  if (timeout != null && !(Number(timeout) > 0)) throw new Error('--timeout is in minutes');
+  const start = await rpc(env, 'browser.handoff', { id, tabId, note });
+  if (!start?.handedOff) return start;
+  const where = start.tab?.title || start.tab?.url || 'the browser';
+  let answer, back;
+  try { answer = await ask(`In the browser tab "${where}": ${note.trim().replace(/[.!?]$/, '')}. Choose Done when you finish.`, timeout); }
+  catch (error) { answer = { code: 1, message: `Helm could not ask the owner: ${error.message} Tell the owner what to do in the tab, then wait for them.` }; }
+  finally { back = await rpc(env, 'browser.handoff', { id, tabId, release: true }).catch(error => ({ error: `The tab was not given back: ${error.message}` })); }
+  const done = answer.code === 0;
+  return { done, ...(done ? {} : { note: answer.message || 'The owner did not finish.' }), ...(done && answer.text && answer.text !== 'Done' ? { ownerSaid: answer.text } : {}), ...back };
+}
+
+/** Ask the owner on a card in the chat (helm phone ask), with one answer: Done. */
+const ownerAsk = ({ rpc, home, env }) => async (question, minutes) => {
+  let text = '', said = '';
+  const code = await runPhoneCommand(['ask', question, '--choice', 'Done', ...(minutes != null ? ['--timeout', String(minutes)] : [])], {
+    rpc, self: () => home.env, env: { ...env, HELM_SESSION_ID: home.id },
+    out: { write: line => { text += line; } }, err: { write: line => { said += line; } },
+  });
+  const message = said.split('\n').map(line => line.trim()).filter(line => line && !/^Waiting for|^Helm is not answering/.test(line)).pop() || '';
+  return { code, text: text.trim(), message };
+};
 
 /** The name a chat has on another machine whose browser it uses. */
 export const guestId = (machine, chat) => `guest-${String(machine).replace(/[^\w-]/g, '').slice(0, 40)}-${String(chat).replace(/[^\w-]/g, '').slice(0, 100)}`;

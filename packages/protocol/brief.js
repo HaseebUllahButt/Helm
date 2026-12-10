@@ -26,6 +26,11 @@ export const withReminder = (text) => `${text}\n\n${WRITING_REMINDER}`;
  */
 export const MADE_WAY_NOTE = '<helm_note>Helm stopped your last reply so that this message reached you at once. Answer it. Then continue the stopped work, unless this message changes it.</helm_note>';
 
+const TERMINAL_RECEIPT = /\n\n<helm_input_number>([a-f0-9-]{36})<\/helm_input_number>\s*$/;
+export const numberTerminalPrompt = (text, number) => `${text}\n\n<helm_input_number>${number}</helm_input_number>`;
+export const terminalPromptNumber = text => TERMINAL_RECEIPT.exec(text ?? '')?.[1];
+export const stripTerminalPromptNumber = text => text.replace(TERMINAL_RECEIPT, '');
+
 export function stripBrief(text) {
   text = text.replace(REMINDER_TAIL, '');
   const tagged = HELM_BRIEF_TAGGED.exec(text);

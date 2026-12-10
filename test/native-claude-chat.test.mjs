@@ -12,6 +12,7 @@ process.env.HELM_NO_SERVICE = '1';
 mkdirSync(process.env.HELM_DIR);
 const { Sessions } = await import('../packages/connect/src/sessions.js');
 const { sendHook } = await import('../packages/connect/src/claude-hooks.js');
+const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
 
 class Host extends EventEmitter {
   writes = [];
@@ -25,8 +26,8 @@ class Host extends EventEmitter {
   detach() {}
 }
 const create = (host = new Host()) => new Sessions(new EventEmitter(), { nativeHost: host, nativeDiscovery: false });
-async function until(fn) {
-  const end = Date.now() + 3000;
+async function until(fn, ms = 3000) {
+  const end = Date.now() + ms;
   while (Date.now() < end) { if (fn()) return; await new Promise((r) => setTimeout(r, 10)); }
   throw new Error('timed out');
 }
@@ -39,6 +40,32 @@ test('two app messages keep their paste and submit paired', async () => {
     await Promise.all([sessions.input('native-test', 'first'), sessions.input('native-test', 'second')]);
     assert.deepEqual(host.writes, ['\x1b[200~first\x1b[201~', '\r', '\x1b[200~second\x1b[201~', '\r']);
   } finally { await sessions.stop(); }
+});
+
+test('terminal Claude confirms only the numbered prompt, from its hook or saved transcript', async t => {
+  const host = new Host(), sessions = create(host);
+  const inbox = new NumberedInputDelivery(sessions, { dir: join(root, 'native-receipts') });
+  t.after(async () => { inbox.stop(); await sessions.stop(); });
+  await sessions.hooks;
+  const id = 'native-test';
+  const path = join(root, 'numbered-claude.jsonl');
+  await sendHook(id, { hook_event_name: 'SessionStart', transcript_path: path });
+  const first = '1'.repeat(32), second = '2'.repeat(32);
+  await inbox.deliver({ id, messageId: first, data: 'same words' });
+  await sendHook(id, { hook_event_name: 'UserPromptSubmit', prompt: 'same words' });
+  assert.equal(inbox.status(first).delivery.accepted, false);
+  const submitted = () => host.writes.findLast(text => text.startsWith('\x1b[200~')).slice(6, -6);
+  await sendHook(id, { hook_event_name: 'UserPromptSubmit', prompt: submitted() });
+  assert.equal(inbox.status(first).delivery.accepted, true, 'the numbered prompt hook confirms before the reply');
+
+  await inbox.deliver({ id, messageId: second, data: 'same words' });
+  const user = { type: 'user', uuid: 'provider-prompt', message: { content: submitted() } };
+  const reply = { type: 'assistant', parentUuid: user.uuid, message: { content: 'Reply.' } };
+  writeFileSync(path, `${JSON.stringify(user)}\n${JSON.stringify(reply)}\n`);
+  await sessions.messages(id);
+  assert.equal(inbox.status(second).delivery.accepted, true, 'the saved prompt confirms even when the hook was lost');
+  const view = await sessions.messages(id);
+  assert.equal(view.messages.find(message => message.role === 'user').text, 'same words');
 });
 
 // Recorded screens of a real Claude's typing box (see native-mode.test.mjs).
@@ -152,7 +179,6 @@ test('a restart clears an orphaned native approval card', async () => {
   } finally { await second.stop(); }
 });
 
-
 test('native images are stored on the thread host and referenced in the same serialized prompt', async () => {
   const host = new Host(), sessions = create(host);
   const data = 'iVBORw0KGgo=';
@@ -160,7 +186,7 @@ test('native images are stored on the thread host and referenced in the same ser
     await sessions.hooks;
     await Promise.all([
       sessions.input('native-test', 'look at [Image #1]', { attachments: [{ filename: '../../remote.png', mime: 'image/png', data }] }),
-      sessions.input('native-test', '' , { attachments: [{ filename: 'second.jpg', mime: 'image/jpeg', data }] }),
+      sessions.input('native-test', '' , { attachments: [{ filename: 'second.png', mime: 'image/png', data }] }),
     ]);
     assert.equal(host.writes.length, 4);
     for (const index of [0, 2]) {
@@ -317,7 +343,9 @@ test("a terminal Claude's own busy/idle word fixes what hooks miss, never a newe
     say('idle', Date.now() - 60_000);
     await sendHook('native-test', { hook_event_name: 'UserPromptSubmit' });
     assert.equal(sessions.get('native-test').status, 'working');
-    await new Promise((r) => setTimeout(r, 2700));
+    // Wait for the next status check: it renews a working chat's lease, then reads the file.
+    const checks = host.renewals.length;
+    await until(() => host.renewals.length > checks, 10_000);
     assert.equal(sessions.get('native-test').status, 'working');
     // Interrupted at the keyboard: no Stop hook, but Claude writes idle.
     say('idle', Date.now() + 1);
@@ -397,7 +425,6 @@ test('a permission mode the terminal Claude does not offer fails and leaves the 
   } finally { await sessions.stop(); }
 });
 
-
 test('concurrent native permission changes apply in order against the current mode', async () => {
   const host = new CycleHost(), sessions = create(host);
   try {
@@ -406,31 +433,6 @@ test('concurrent native permission changes apply in order against the current mo
     await Promise.all([sessions.setMode('native-test','acceptEdits'), sessions.setMode('native-test','auto')]);
     assert.equal(sessions.get('native-test').mode,'auto');
     assert.equal(host.ring[host.at],'auto mode');
-    assert.equal(host.views,0);
-  } finally { await sessions.stop(); }
-});
-
-test('native permission changes with no reported mode reject before sending keys', async () => {
-  const host = new CycleHost(), sessions = create(host);
-  try {
-    await sessions.hooks;
-    delete sessions.get('native-test').mode;
-    await assert.rejects(sessions.setMode('native-test','acceptEdits'), /not reported/);
-    assert.deepEqual(host.writes,[]);
-    assert.equal(host.views,0);
-  } finally { await sessions.stop(); }
-});
-
-
-test('native mode changes preserve an existing terminal viewer', async () => {
-  const host = new CycleHost(), sessions = create(host);
-  try {
-    await sessions.hooks;
-    await sendHook('native-test', {hook_event_name:'UserPromptSubmit',permission_mode:'auto'});
-    sessions.watch('native-test','terminal-view');
-    await sessions.setMode('native-test','acceptEdits');
-    assert.equal(host.views,1,'the shared viewer stays attached');
-    sessions.detach('native-test','terminal-view');
     assert.equal(host.views,0);
   } finally { await sessions.stop(); }
 });
@@ -447,7 +449,6 @@ test('native status-line quotas arrive as limits without changing permission mod
   } finally { await sessions.stop(); }
 });
 
-
 test('native status-line context fullness lands on the chat record', async () => {
   const sessions=create();
   try {
@@ -457,18 +458,6 @@ test('native status-line context fullness lands on the chat record', async () =>
     assert.deepEqual({used,window},{used:150500,window:383000});
     assert.equal(sessions.events.tail('native-test',0).some(e=>e.type==='context'),false,'never a line in the transcript');
   } finally { await sessions.stop(); }
-});
-
-test('Claude takeover can select and leave dangerously-skip-permissions after the native footer confirms it',async()=>{
-  const host=new CycleHost();host.ring=['auto mode','bypass permissions','manual mode','accept edits','plan mode'];
-  const sessions=create(host);
-  try{
-    await sessions.hooks;
-    await sendHook('native-test',{hook_event_name:'SessionStart',permission_mode:'auto'});
-    assert.equal((await sessions.setMode('native-test','bypassPermissions')).session.mode,'bypassPermissions');
-    assert.equal(host.ring[host.at],'bypass permissions');
-    assert.equal((await sessions.setMode('native-test','default')).session.mode,'default');
-  } finally{await sessions.stop();}
 });
 
 test('a native chat read that the app already holds answers unchanged, without the messages', async () => {

@@ -1,0 +1,456 @@
+{
+  "run": "local-mx3earsr-2bf5",
+  "when": "2026-11-30T15:02:08.825Z",
+  "host": "local",
+  "route": "loopback",
+  "size": "1920x1080",
+  "seconds": 60,
+  "period": 8000,
+  "fpsCap": 60,
+  "engine": "/home/haseeb/.helm/tmp/screen-climb/bench/engines/b3fe357d7575ca0f/relay-engine",
+  "engineArgs": [],
+  "clock": {
+    "offsetMs": 0,
+    "rttMs": 0
+  },
+  "frameDelayMs": {
+    "decoded": {
+      "n": 347,
+      "median": 242,
+      "p95": 396,
+      "max": 617
+    },
+    "drawn": {
+      "n": 346,
+      "median": 246,
+      "p95": 409,
+      "max": 640
+    }
+  },
+  "inputToPictureMs": {
+    "click:busy": {
+      "drawn": {
+        "n": 13,
+        "median": 302.9,
+        "p95": 410.6,
+        "max": 519.8
+      },
+      "decoded": {
+        "n": 13,
+        "median": 302.6,
+        "p95": 407.7,
+        "max": 485.5
+      },
+      "timeouts": 0
+    },
+    "key:busy": {
+      "drawn": {
+        "n": 14,
+        "median": 430.8,
+        "p95": 696.2,
+        "max": 1528.3
+      },
+      "decoded": {
+        "n": 14,
+        "median": 421.6,
+        "p95": 673.8,
+        "max": 1458.9
+      },
+      "timeouts": 0
+    },
+    "move:busy": {
+      "drawn": {
+        "n": 12,
+        "median": 331.3,
+        "p95": 463.8,
+        "max": 581.9
+      },
+      "decoded": {
+        "n": 12,
+        "median": 330.9,
+        "p95": 411.7,
+        "max": 524.9
+      },
+      "timeouts": 0
+    },
+    "move:idle": {
+      "drawn": {
+        "n": 9,
+        "median": 119.6,
+        "p95": 213.9,
+        "max": 213.9
+      },
+      "decoded": {
+        "n": 9,
+        "median": 119.3,
+        "p95": 213.5,
+        "max": 213.5
+      },
+      "timeouts": 0
+    },
+    "click:idle": {
+      "drawn": {
+        "n": 9,
+        "median": 128.9,
+        "p95": 321.1,
+        "max": 321.1
+      },
+      "decoded": {
+        "n": 9,
+        "median": 128.6,
+        "p95": 279.5,
+        "max": 279.5
+      },
+      "timeouts": 0
+    },
+    "key:idle": {
+      "drawn": {
+        "n": 8,
+        "median": 104.8,
+        "p95": 273.5,
+        "max": 273.5
+      },
+      "decoded": {
+        "n": 8,
+        "median": 50.7,
+        "p95": 273.3,
+        "max": 273.3
+      },
+      "timeouts": 0
+    }
+  },
+  "fps": {
+    "distinctSourceFramesShown": 12.6,
+    "decodedMoving": 11.8,
+    "decodedStill": 6
+  },
+  "kbps": {
+    "moving": 394,
+    "still": 176
+  },
+  "cpuPercentOneCore": {
+    "engine": 26.7,
+    "compositor": 5.4
+  },
+  "quality": {
+    "bySinceStillMs": {
+      "300": {
+        "n": 3,
+        "ssim": 0.7635,
+        "worstTile": 0.0928,
+        "psnr": 20.89,
+        "terminal": 0.5448,
+        "text": 0.9796,
+        "gradient": 0.9848
+      },
+      "1000": {
+        "n": 4,
+        "ssim": 0.7825,
+        "worstTile": 0.1249,
+        "psnr": 21.54,
+        "terminal": 0.5826,
+        "text": 0.9799,
+        "gradient": 0.985
+      },
+      "3000": {
+        "n": 4,
+        "ssim": 0.84,
+        "worstTile": 0.3654,
+        "psnr": 22.94,
+        "terminal": 0.6972,
+        "text": 0.9799,
+        "gradient": 0.9853
+      }
+    },
+    "drift": {
+      "firstThirdSsim": 0.8127,
+      "lastThirdSsim": 0.7569
+    },
+    "samples": [
+      {
+        "at": 4.7,
+        "sinceStill": 300,
+        "stream": "1920x1080",
+        "ssim": 0.7635,
+        "worstTile": 0.0901,
+        "psnr": 20.78,
+        "terminal": 0.6181,
+        "text": 0.8146,
+        "gradient": 0.9862
+      },
+      {
+        "at": 5.7,
+        "sinceStill": 1000,
+        "stream": "1920x1080",
+        "ssim": 0.8127,
+        "worstTile": 0.2102,
+        "psnr": 21.76,
+        "terminal": 0.7099,
+        "text": 0.8285,
+        "gradient": 0.9867
+      },
+      {
+        "at": 7.4,
+        "sinceStill": 3000,
+        "stream": "1920x1080",
+        "ssim": 0.855,
+        "worstTile": 0.3739,
+        "psnr": 23,
+        "terminal": 0.7817,
+        "text": 0.8565,
+        "gradient": 0.9873
+      },
+      {
+        "at": 20.9,
+        "sinceStill": 300,
+        "stream": "1920x1080",
+        "ssim": 0.7636,
+        "worstTile": 0.0998,
+        "psnr": 21.21,
+        "terminal": 0.5448,
+        "text": 0.9796,
+        "gradient": 0.9848
+      },
+      {
+        "at": 21.4,
+        "sinceStill": 1000,
+        "stream": "1920x1080",
+        "ssim": 0.7794,
+        "worstTile": 0.0998,
+        "psnr": 21.54,
+        "terminal": 0.5763,
+        "text": 0.9796,
+        "gradient": 0.985
+      },
+      {
+        "at": 23.5,
+        "sinceStill": 3000,
+        "stream": "1920x1080",
+        "ssim": 0.8325,
+        "worstTile": 0.3654,
+        "psnr": 22.91,
+        "terminal": 0.6823,
+        "text": 0.9796,
+        "gradient": 0.9853
+      },
+      {
+        "at": 36.9,
+        "sinceStill": 300,
+        "stream": "1920x1080",
+        "ssim": 0.7533,
+        "worstTile": 0.0928,
+        "psnr": 20.89,
+        "terminal": 0.5245,
+        "text": 0.9799,
+        "gradient": 0.9839
+      },
+      {
+        "at": 37.9,
+        "sinceStill": 1000,
+        "stream": "1920x1080",
+        "ssim": 0.7825,
+        "worstTile": 0.1249,
+        "psnr": 21.5,
+        "terminal": 0.5826,
+        "text": 0.9799,
+        "gradient": 0.9844
+      },
+      {
+        "at": 39.5,
+        "sinceStill": 3000,
+        "stream": "1920x1080",
+        "ssim": 0.84,
+        "worstTile": 0.2573,
+        "psnr": 22.94,
+        "terminal": 0.6972,
+        "text": 0.9799,
+        "gradient": 0.9852
+      },
+      {
+        "at": 53.5,
+        "sinceStill": 1000,
+        "stream": "1920x1080",
+        "ssim": 0.7425,
+        "worstTile": 0.0542,
+        "psnr": 20.89,
+        "terminal": 0.5043,
+        "text": 0.9799,
+        "gradient": 0.9813
+      },
+      {
+        "at": 55.3,
+        "sinceStill": 3000,
+        "stream": "1920x1080",
+        "ssim": 0.7569,
+        "worstTile": 0.0621,
+        "psnr": 21.14,
+        "terminal": 0.5329,
+        "text": 0.9799,
+        "gradient": 0.9816
+      }
+    ]
+  },
+  "probe": {
+    "frameFormat": "I420",
+    "viewerStats": {
+      "received": 567,
+      "drawn": 565,
+      "superseded": 1,
+      "holdMs": 82.82400000095367,
+      "bytes": 2404797,
+      "decodeerrors": 0,
+      "outstanding": 1,
+      "pendingBytes": 1586,
+      "pendingHighWater": 6
+    },
+    "medianMs": 0.3,
+    "p95Ms": 1.7,
+    "unreadableFrames": 5,
+    "errors": []
+  },
+  "loadAverage": {
+    "viewerMachine": [
+      23.3,
+      22.9,
+      18.3
+    ],
+    "host": [
+      23.3,
+      22.9,
+      18.3
+    ]
+  },
+  "keys": "virtual keyboard (kernel keyboard hidden)",
+  "series": [
+    {
+      "at": 0,
+      "decodeMs": {
+        "n": 52,
+        "median": 256,
+        "p95": 376,
+        "max": 426
+      },
+      "drawMs": {
+        "n": 52,
+        "median": 263,
+        "p95": 377,
+        "max": 426
+      },
+      "inputMs": {
+        "n": 10,
+        "median": 331.3,
+        "p95": 463.2,
+        "max": 463.2
+      },
+      "fps": 5.8,
+      "kbps": 317,
+      "engineCpu": 20.8
+    },
+    {
+      "at": 10,
+      "decodeMs": {
+        "n": 80,
+        "median": 231,
+        "p95": 372,
+        "max": 441
+      },
+      "drawMs": {
+        "n": 79,
+        "median": 245,
+        "p95": 390,
+        "max": 442
+      },
+      "inputMs": {
+        "n": 11,
+        "median": 394.8,
+        "p95": 581.9,
+        "max": 581.9
+      },
+      "fps": 8.8,
+      "kbps": 448,
+      "engineCpu": 33.6
+    },
+    {
+      "at": 20,
+      "decodeMs": {
+        "n": 30,
+        "median": 296,
+        "p95": 513,
+        "max": 617
+      },
+      "drawMs": {
+        "n": 30,
+        "median": 300,
+        "p95": 527,
+        "max": 640
+      },
+      "inputMs": {
+        "n": 9,
+        "median": 227.7,
+        "p95": 696.2,
+        "max": 696.2
+      },
+      "fps": 2.7,
+      "kbps": 237,
+      "engineCpu": 16.6
+    },
+    {
+      "at": 30,
+      "decodeMs": {
+        "n": 85,
+        "median": 254,
+        "p95": 466,
+        "max": 543
+      },
+      "drawMs": {
+        "n": 85,
+        "median": 255,
+        "p95": 466,
+        "max": 544
+      },
+      "inputMs": {
+        "n": 9,
+        "median": 283.3,
+        "p95": 430.8,
+        "max": 430.8
+      },
+      "fps": 8.5,
+      "kbps": 334,
+      "engineCpu": 30
+    },
+    {
+      "at": 40,
+      "decodeMs": {
+        "n": 85,
+        "median": 199,
+        "p95": 377,
+        "max": 414
+      },
+      "drawMs": {
+        "n": 85,
+        "median": 216,
+        "p95": 380,
+        "max": 415
+      },
+      "inputMs": {
+        "n": 15,
+        "median": 230.6,
+        "p95": 417.6,
+        "max": 626.6
+      },
+      "fps": 8.4,
+      "kbps": 251,
+      "engineCpu": 36.6
+    }
+  ],
+  "engineLogTail": [
+    "keys: virtual-keyboard",
+    "Relay listening on 127.0.0.1:43729",
+    "{\"ready\":true,\"pid\":2924511,\"port\":43729}",
+    "x264 [warning]: VBV underflow (frame 241, -584 bits)",
+    "x264 [warning]: VBV underflow (frame 463, -490 bits)"
+  ],
+  "pageConsole": [
+    "warning: WebSocket connection to 'ws://127.0.0.1:43729/stream?view=1' failed: WebSocket is closed before the connection is established."
+  ]
+}
