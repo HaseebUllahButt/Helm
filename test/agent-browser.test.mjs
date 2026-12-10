@@ -16,7 +16,7 @@ test.after(() => rmSync(process.env.HELM_DIR, { recursive: true, force: true }))
 const { BrowserManager, browserReady } = await import('../packages/connect/src/browser.js');
 const { systemChromium } = await import('../packages/connect/src/browser-window.js');
 const { createBrowserRoutes } = await import('../packages/connect/src/browser-routes.js');
-const { runBrowserCommand } = await import('../packages/connect/src/browser-cli.js');
+const { runBrowserCommand, browserOutput } = await import('../packages/connect/src/browser-cli.js');
 
 test('Mac Chrome is ready without Linux browsers or a Playwright download', () => {
   const browser = new URL('../packages/connect/src/browser.js', import.meta.url).href;
@@ -358,6 +358,65 @@ test('browser point CLI builds a guide action', async () => {
   assert.deepEqual(calls[0][2].action, { kind: 'look', budget: 6000, within: '#rest', frame: 2 });
   assert.equal(calls[1][3], 105000, 'a longer call waits longer for its answer');
 
+});
+
+test('an element screenshot is a small, sharp picture of that element only', { timeout: 30000 }, async t => {
+  const server = createServer((req, res) => { res.setHeader('Content-Type', 'text/html'); res.end('<title>Parts</title><body style="margin:0;height:3000px;background:#e61914"><div style="height:1500px"></div><button id="go" style="display:block;width:200px;height:60px;border:0;background:#173be8;color:#173be8">Go</button></body>'); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const manager = new BrowserManager({ directory: join(process.env.HELM_DIR, 'part-shot'), session: id => ({ id }), canWindow: false });
+  t.after(async () => { await manager.stop(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
+  const opened = await manager.open('part', { url: `http://127.0.0.1:${server.address().port}` });
+  const page = manager.get('part', opened.tab.id).page;
+  const read = await manager.run('part', opened.tab.id, { kind: 'look' });
+  const ref = read.elements.find(e => e.name === 'Go').ref;
+  const measure = source => page.evaluate(async image => {
+    const bitmap = await createImageBitmap(await (await fetch(image)).blob());
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height), context = canvas.getContext('2d');
+    context.drawImage(bitmap, 0, 0);
+    return { width: bitmap.width, height: bitmap.height, corner: [...context.getImageData(1, 1, 1, 1).data] };
+  }, source);
+  for (const target of [{ ref }, { selector: '#go' }]) {
+    const shot = measure((await manager.run('part', opened.tab.id, { kind: 'screenshot', ...target })).image);
+    const { width, height, corner } = await shot;
+    assert.deepEqual([width, height], [200, 60], 'only the button, scrolled into view');
+    assert.ok(corner[2] > 200 && corner[0] < 50, 'the picture shows the blue button, not the red page');
+  }
+  await assert.rejects(manager.run('part', opened.tab.id, { kind: 'screenshot', ref: 9999 }), /not on the page now/);
+});
+
+test('a resize in a real window comes back to the window size', { timeout: 30000 }, async t => {
+  const server = createServer((req, res) => { res.setHeader('Content-Type', 'text/html'); res.end('<title>Wide</title><h1>Wide</h1>'); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const manager = new BrowserManager({ directory: join(process.env.HELM_DIR, 'resize-back'), session: id => ({ id }), canWindow: false });
+  t.after(async () => { await manager.stop(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
+  const opened = await manager.open('wide', { url: `http://127.0.0.1:${server.address().port}` });
+  const tab = manager.get('wide', opened.tab.id), width = () => tab.page.evaluate(() => innerWidth);
+  tab.window = true; // A tab in the owner's window: Helm never fixes the page size there.
+  await manager.run('wide', tab.id, { resize: { width: 390, height: 844 } });
+  assert.equal(await width(), 390); assert.deepEqual((await manager.run('wide', tab.id, { kind: 'look' })).tab.viewport, { width: 390, height: 844 });
+  await manager.run('wide', tab.id, { resize: 'window' });
+  assert.equal(await width(), 1280, 'resize "window" fills the window again'); assert.equal(tab.emulated, null);
+  await manager.run('wide', tab.id, { resize: { width: 390, height: 844 } });
+  tab.agentDoneAt = 0; manager.ownerInput(tab.page);
+  await tab.page.waitForFunction(() => innerWidth === 1280);
+});
+
+test('browser CLI prints a page read as text without the element list', async () => {
+  const read = { tab: { id: 't1', url: 'http://x/' }, text: 'Shop\nhttp://x/\nHello\n\n[1] button "Buy"', elements: [{ ref: 1, role: 'button', name: 'Buy', inViewport: true }] };
+  assert.equal(browserOutput(read), '{\n  "tab": {\n    "id": "t1",\n    "url": "http://x/"\n  }\n}\n\nShop\nhttp://x/\nHello\n\n[1] button "Buy"');
+  const failed = browserOutput({ results: [{ ok: true }, { text: 'inner', elements: [{ ref: 2 }] }], failedAt: 2, error: 'no Save', candidates: [{ ref: 5, name: 'Save draft' }], text: 'Page', elements: [{ ref: 5 }] });
+  assert.match(failed, /"failedAt": 2/); assert.match(failed, /"error": "no Save"/); assert.match(failed, /Save draft/); assert.match(failed, /"text": "inner"/);
+  assert.doesNotMatch(failed, /"elements"/); assert.ok(failed.endsWith('\n\nPage'));
+  assert.equal(browserOutput({ ok: true, page: { text: 'Done' } }), '{\n  "ok": true\n}\n\nDone', 'a script answer prints its page as text too');
+  assert.equal(browserOutput({ text: 'Only text', elements: [] }), 'Only text');
+  assert.equal(browserOutput({ tabs: [] }), '{\n  "tabs": []\n}', 'other answers stay JSON');
+  const printed = [], rpc = async () => read;
+  await runBrowserCommand(['look', 'tab'], { env: { HELM_SESSION_ID: 's1' }, self: () => 'me', rpc, print: line => printed.push(line) });
+  await runBrowserCommand(['look', 'tab', '--json'], { env: { HELM_SESSION_ID: 's1' }, self: () => 'me', rpc, print: line => printed.push(line) });
+  assert.equal(printed[0], browserOutput(read)); assert.deepEqual(JSON.parse(printed[1]), read, '--json keeps the full answer');
+  const calls = [], out = join(process.env.HELM_DIR, 'part.jpg');
+  for (const target of ['7', '#go']) await runBrowserCommand(['screenshot', 'tab', target, '--output', out], { env: { HELM_SESSION_ID: 's1' }, self: () => 'me', rpc: async (...args) => { calls.push(args[2].action); return { image: 'data:image/jpeg;base64,aGVsbG8=' }; }, print: () => {} });
+  assert.deepEqual(calls, [{ kind: 'screenshot', fullPage: false, ref: 7 }, { kind: 'screenshot', fullPage: false, selector: '#go' }]);
 });
 
 test('a viewport screenshot shows the page while its web font is still loading', { timeout: 30000 }, async t => {

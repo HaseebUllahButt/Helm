@@ -557,7 +557,8 @@ const DETAILS = {
                       a call 30 s. Add "timeout" (ms) to a step or a batch for more.
                       Kinds: click, type, goto, check, key, scroll, hover, select,
                       upload (with files), evaluate (page script), wait (CSS
-                      selector), resize, dialog, console, network, back,
+                      selector), resize ({"resize":{"width":390,"height":844}};
+                      {"resize":"window"} fills the owner's window again), dialog, console, network, back,
                       forward, reload; or
                       kind/ref, selector, role/name and coordinates.
                       A failed batch stops and lists candidate elements.
@@ -578,7 +579,13 @@ const DETAILS = {
                       at it, tells the owner, and waits until they solve it
                       (10 minutes; --timeout <ms> changes it). It works in
                       read-only chats. With no screen it stops at once.
-    screenshot        only when visuals matter; close <tab> releases it
+    screenshot <tab> [<el>] --output <path>
+                      only when looks matter. Give an element number or CSS
+                      selector for a small, sharp picture of that part.
+                      --full-page takes the whole page.
+    --json            print the full answer. Without it, look and act print
+                      the page as text, with no element list.
+    close <tab>       release the tab
     open <url> --profile <name>
                       open the tab in this profile of the owner's browser,
                       in its folded Helm tab group. Later tabs of the chat
