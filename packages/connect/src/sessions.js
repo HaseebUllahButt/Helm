@@ -823,7 +823,7 @@ export class Sessions extends EventEmitter {
       const mark = this.#marks.get(`pane:${paneId}`);
       if (mark === 'removed') continue;
       this.#adopted.set(paneId, pane);
-      this.runtime.watch({ paneId });
+      this.runtime.watch({ paneId, workspaceId: pane.workspaceId });
       out.push({
         id: `pane:${paneId}`,
         paneId,
