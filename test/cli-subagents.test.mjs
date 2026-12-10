@@ -102,6 +102,18 @@ test('a Codex chat lists the children its spawn edges name, with their own part 
   ]);
 });
 
+test('a cached Codex helper changes status when its rollout records the end', async () => {
+  const parent = randomUUID(), child = randomUUID();
+  const { rollout } = codexFixture({ parent, child, finished: false });
+  const read = (now) => codexSubagents({ home: codexHome, threadId: parent, now });
+  assert.equal((await read())[0].status, 'working');
+  assert.equal((await read())[0].status, 'working');
+  appendFileSync(rollout, line('event_msg', { type: 'task_complete', last_agent_message: 'Finished.' }, Date.now()) + '\n');
+  const [card] = await read(Date.now() + 6000);
+  assert.equal(card.status, 'done');
+  assert.equal(card.last, 'Finished.');
+});
+
 test('an OpenCode chat lists child sessions by parent id, finished once the last reply completes', () => {
   const dir = join(dataHome, 'opencode');
   mkdirSync(dir, { recursive: true });

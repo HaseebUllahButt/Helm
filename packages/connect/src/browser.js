@@ -1781,6 +1781,10 @@ export class BrowserManager {
       await this.save(sid); await this.persistTabs(sid); const context = await this.contexts.get(sid); this.suspending.add(sid); try { await context?.close(); } finally { this.suspending.delete(sid); } this.contexts.delete(sid); this.recovered.delete(sid);
     }
     if (this.browser && !this.headlessInUse()) await this.shutdownBrowser();
+    if (!this.browser && !this.shared && !this.contexts.size) {
+      clearInterval(this.timer);
+      this.timer = null;
+    }
   }
   /** Is the owner looking at one of these tabs right now? */
   async watched(tabs) {

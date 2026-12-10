@@ -279,7 +279,7 @@ const REBUILT = /(^|\/)(dist|build|out|coverage|\.next|\.nuxt|\.turbo|\.cache|\.
 export async function uncommitted(record, { ignored = false } = {}) {
   const dir = expand(record.path);
   const main = await mainCheckout(dir);
-  const raw = await git(dir, ['status', '--porcelain=v1', '-z', '--untracked-files=normal', ...(ignored ? ['--ignored'] : [])]);
+  const raw = await git(dir, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=normal', ...(ignored ? ['--ignored'] : [])]);
   return raw.split('\0').filter(Boolean).some((line) => {
     if (!line.startsWith('?? ') && !line.startsWith('!! ')) return true;
     const rel = line.slice(3).replace(/\/$/, '');
@@ -326,9 +326,11 @@ export async function dropMergedBranch(record) {
   // A base branch deleted since (a helper's parent, merged) gives way to what
   // the repo has checked out now, as restoreChatWorktree does. A tip that
   // branch holds loses nothing when its own branch goes.
-  const now = await baseOf(repo).catch(() => null);
-  const base = await git(repo, ['rev-parse', '--verify', '--quiet', `${record.base}^{commit}`]).catch(() => null)
-    ?? (now && now !== record.branch ? await git(repo, ['rev-parse', '--verify', '--quiet', `${now}^{commit}`]).catch(() => null) : null);
+  let base = await git(repo, ['rev-parse', '--verify', '--quiet', `${record.base}^{commit}`]).catch(() => null);
+  if (!base) {
+    const now = await baseOf(repo).catch(() => null);
+    if (now && now !== record.branch) base = await git(repo, ['rev-parse', '--verify', '--quiet', `${now}^{commit}`]).catch(() => null);
+  }
   if (!base || !await exec('git', ['-C', repo, 'merge-base', '--is-ancestor', tip, base]).then(() => true, () => false)) return false;
   await git(repo, ['branch', '-D', record.branch]);
   return true;

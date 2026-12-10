@@ -18,16 +18,19 @@ const run = (cmd, args) => {
 };
 
 /** Every process this user can see, with its arguments. A root can be supplied for private fixtures. */
-export function processList(procRoot = '/proc') {
+export function processList(procRoot = '/proc', { containing } = {}) {
   if (LINUX) {
-    const native = discoverProcesses(procRoot);
+    const native = containing ? null : discoverProcesses(procRoot);
     if (native !== null) return native;
     const list = [];
     let pids = [];
     try { pids = readdirSync(procRoot).filter((x) => /^\d+$/.test(x)); } catch { return list; }
     for (const pid of pids) {
       let argv = null;
-      try { argv = readFileSync(join(procRoot, String(Number(pid)), 'cmdline'), 'utf8').split('\0').filter(Boolean); } catch { /* gone or hidden */ }
+      try {
+        const line = readFileSync(join(procRoot, String(Number(pid)), 'cmdline'), 'utf8');
+        if (!containing || line.includes(containing)) argv = line.split('\0').filter(Boolean);
+      } catch { /* gone or hidden */ }
       if (argv?.length) list.push({ pid: Number(pid), argv });
     }
     return list;
@@ -36,7 +39,7 @@ export function processList(procRoot = '/proc') {
   // recognise a CLI by name and flags.
   return run('ps', ['-axww', '-o', 'pid=,command=']).split('\n').map((line) => {
     const m = /^\s*(\d+)\s+(.*)$/.exec(line);
-    return m ? { pid: Number(m[1]), argv: m[2].trim().split(/\s+/) } : null;
+    return m && (!containing || m[2].includes(containing)) ? { pid: Number(m[1]), argv: m[2].trim().split(/\s+/) } : null;
   }).filter(Boolean);
 }
 
