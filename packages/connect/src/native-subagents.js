@@ -158,10 +158,13 @@ const cache = new Map();
 async function readAgent(dir, id, info) {
   const path = join(dir, `agent-${id}.jsonl`);
   info ??= await stat(path);
-  const stamp = `${info.size}:${info.mtimeMs}`;
+  const metaPath = join(dir, `agent-${id}.meta.json`);
+  const metaInfo = await stat(metaPath).catch(() => null);
+  const identity = (file) => file && `${file.dev}:${file.ino}:${file.size}:${file.mtimeMs}`;
+  const stamp = `${identity(info)}:${identity(metaInfo)}`;
   let hit = cache.get(path);
   if (hit?.stamp !== stamp) {
-    const meta = await readFile(join(dir, `agent-${id}.meta.json`), 'utf8').then(JSON.parse).catch(() => null);
+    const meta = await readFile(metaPath, 'utf8').then(JSON.parse).catch(() => null);
     const { head, tail } = await readEnds(path, info.size);
     hit = { stamp, meta: meta && typeof meta === 'object' ? meta : {}, parsed: summarise(head, tail), birth: info.birthtimeMs || info.mtimeMs };
     cache.set(path, hit);
