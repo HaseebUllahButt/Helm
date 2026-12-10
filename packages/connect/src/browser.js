@@ -709,6 +709,8 @@ export class BrowserManager {
     if (!tab || tab.agentActing || this.now() - (tab.agentDoneAt || 0) < 300) return;
     tab.ownerAt = tab.actedAt = tab.lastUsed = this.now();
     if (tab.pointer?.by === 'guide') { tab.pointer = null; void page.evaluate(clearPointer).catch(() => {}); }
+    // The owner uses the tab: the page fills their window again.
+    if (tab.emulated) void this.resize(tab, { resize: 'window' }).catch(() => {});
   }
   /** Agent steps wait while the owner is using the window, up to 20 seconds. */
   async ownerQuiet(tab) {
@@ -728,7 +730,21 @@ export class BrowserManager {
   }
   /** Is any thread still using the hidden browser? */
   headlessInUse() { return [...this.contexts.keys()].some(sid => !this.windowContexts.has(sid)) && !this.canWindow; }
+  /**
+   * A hidden tab takes the size. A tab in a real window keeps the window's
+   * size: the page takes the size in its top-left corner, until
+   * {"resize":"window"} or the owner uses the tab.
+   */
+  async resize(tab, action) {
+    const back = action.resize === 'window' || action.resize === false;
+    const size = back ? null : { width: integer(action.width, 240, 1920), height: integer(action.height, 200, 1200) };
+    if (!tab.window) return tab.page.setViewportSize(size || { width: 1280, height: 800 });
+    const cdp = await (tab.captureCdp ||= tab.page.context().newCDPSession(tab.page));
+    tab.emulated = size;
+    await (size ? cdp.send('Emulation.setDeviceMetricsOverride', { ...size, deviceScaleFactor: 0, mobile: false }) : cdp.send('Emulation.clearDeviceMetricsOverride'));
+  }
   async viewSize(tab) {
+    if (tab.emulated) return tab.emulated;
     const size = tab.page.viewportSize(); if (size) return size;
     const [width, height] = await tab.page.evaluate(() => [innerWidth, innerHeight]);
     return tab.windowSize = { width, height };
@@ -833,7 +849,7 @@ export class BrowserManager {
     });
     return tab;
   }
-  metadata(tab) { const live = tab.page?.url(); return { id: tab.id, engine: tab.engine, url: tab.problem?.url || tab.pending || (live && live !== 'about:blank' ? live : tab.url || live || 'about:blank'), title: tab.title, viewport: tab.page?.viewportSize() || tab.windowSize || { width: 1280, height: 800 }, window: !!tab.window, dialog: tab.dialog ? { type: tab.dialog.type(), message: tab.dialog.message().slice(0, 2000) } : null, downloads: tab.downloads.map(({ path, ...d }) => d), problem: tab.problem || null }; }
+  metadata(tab) { const live = tab.page?.url(); return { id: tab.id, engine: tab.engine, url: tab.problem?.url || tab.pending || (live && live !== 'about:blank' ? live : tab.url || live || 'about:blank'), title: tab.title, viewport: tab.emulated || tab.page?.viewportSize() || tab.windowSize || { width: 1280, height: 800 }, window: !!tab.window, dialog: tab.dialog ? { type: tab.dialog.type(), message: tab.dialog.message().slice(0, 2000) } : null, downloads: tab.downloads.map(({ path, ...d }) => d), problem: tab.problem || null }; }
   discardDownloads(tab) { for (const record of tab.downloads) { record.discarded = true; if (record.path) void rm(record.path, { force: true }).catch(() => {}); } }
   async finishDownload(tab, record) {
     if (record.discarded || this.tabs.get(tab.id) !== tab) { await rm(record.path, { force: true }); return; }
@@ -1299,7 +1315,7 @@ export class BrowserManager {
         } finally { if (target?.dispose) await target.dispose(); await files.cleanup(); }
       } else if (kind === 'evaluate') { live(); const script = text(action.script, 20000), value = await (tab.patched ? page.evaluate(script, undefined, undefined, false) : page.evaluate(script)); await this.settle(tab); return { value, ...(!inBatch && action.look !== false ? await this.look(tab) : {}) }; }
       else if (kind === 'wait') { if (action.selector) await page.locator(text(action.selector, 2000)).first().waitFor({ state: action.state || 'visible', timeout: left() }); else await page.getByText(text(action.text, 2000)).first().waitFor({ timeout: left() }); }
-      else if (kind === 'resize') { live(); await page.setViewportSize({ width: integer(action.width, 240, 1920), height: integer(action.height, 200, 1200) }); }
+      else if (kind === 'resize') { live(); await this.resize(tab, action); }
       else if (kind === 'dialog') { if (!tab.dialog) throw new Error('no dialog is open'); const dialog = tab.dialog; tab.dialog = null; action.accept ? await dialog.accept(action.text ?? '') : await dialog.dismiss(); }
       else throw new Error(kind ? `unknown browser action: ${kind}` : `unknown browser action ${JSON.stringify(Object.keys(action))}; use a kind such as goto, click, type, evaluate or wait`);
     } catch (error) {
@@ -1373,9 +1389,10 @@ export class BrowserManager {
     if (!Array.isArray(action.files) || !action.files.length || action.files.length > 20) throw new Error('upload 1–20 host files');
     return { paths: action.files.map(f => resolve(text(f, 4000))), cleanup: async () => {} };
   }
-  async capture(tab, { fullPage = false, maxWidth = 1280 } = {}) {
-    let bytes;
-    if (fullPage) bytes = await tab.page.screenshot({ type: 'jpeg', quality: 75, fullPage: true, scale: 'css', timeout: 10000 });
+  async capture(tab, action = {}) {
+    const { fullPage = false } = action; let bytes;
+    if (action.ref != null || action.selector) bytes = await this.captureElement(tab, action);
+    else if (fullPage) bytes = await tab.page.screenshot({ type: 'jpeg', quality: 75, fullPage: true, scale: 'css', timeout: 10000 });
     else {
       // Capture what is visible now. Playwright waits for every web font,
       // which can hold a screenshot for seconds after the page is readable.
@@ -1386,6 +1403,26 @@ export class BrowserManager {
     }
     if (bytes.length > 3 * 1024 * 1024) throw new Error('screenshot exceeds 3 MiB; capture the viewport instead');
     return { image: `data:image/jpeg;base64,${bytes.toString('base64')}` };
+  }
+  /**
+   * One element: a small picture at the screen's full sharpness, at most
+   * 1568 pixels on its long side (the most an AI model keeps). It is cut to
+   * the visible part, so the owner's window never changes size.
+   */
+  async captureElement(tab, action) {
+    const target = await this.target(tab, action);
+    try {
+      await target.scrollIntoViewIfNeeded({ timeout: STEP_MS });
+      const box = await target.boundingBox({ timeout: STEP_MS });
+      if (!box) throw new Error('that element is not visible; look at the page again');
+      const { x, y, width, height, ratio } = await tab.page.evaluate(() => ({ x: scrollX, y: scrollY, width: innerWidth, height: innerHeight, ratio: devicePixelRatio }));
+      const left = Math.max(0, box.x), top = Math.max(0, box.y), right = Math.min(width, box.x + box.width), bottom = Math.min(height, box.y + box.height);
+      if (right - left < 1 || bottom - top < 1) throw new Error('that element is not on screen; scroll to it first');
+      const scale = Math.min(1, 1568 / (Math.max(right - left, bottom - top) * ratio));
+      const cdp = await (tab.captureCdp ||= tab.page.context().newCDPSession(tab.page));
+      const { data } = await cdp.send('Page.captureScreenshot', { format: 'jpeg', quality: 75, fromSurface: true, captureBeyondViewport: false, clip: { x: x + left, y: y + top, width: right - left, height: bottom - top, scale } });
+      return Buffer.from(data, 'base64');
+    } finally { if (target?.dispose) await target.dispose(); }
   }
   /** Read Chromium's buffered console only when asked. Leaving Runtime on
    * makes sites inspect logged objects in pages and workers. */
@@ -1543,5 +1580,5 @@ export function browserReady({ env = process.env, platform = process.platform, f
 export function browserNote(directory = join(HELM_DIR, 'browser'), { screen = canOpenWindow() } = {}) {
   // Extended mode: the owner's own browser already has their logins. It needs a screen.
   const logins = !screen ? 'This machine has no screen, and sites show its hidden browser more CAPTCHAs. For a site that needs the owner\'s login, add --machine <the owner\'s computer> to each helm browser command: it uses their signed-in browser there.' : readMode(directory) === 'extended' ? 'Your tabs open in the owner\'s own browser, signed in: never ask for logins. For a profile the owner names, add --profile "<name>" to helm browser open. If a tab opens in Helm\'s window, follow the reply\'s note.' : 'When a site needs a login, pick the fitting profile from helm browser profiles and run helm browser logins "<profile>".';
-  return `[Helm browser: Use helm browser on this machine (helm browser --help). localhost reaches your dev servers. With a screen, all chats share one window: close your tabs when done. Use a service's command tool or API key before its website: no login, no CAPTCHA. Use helm browser script for loops and ifs. For an owner step, point with helm browser point; do not click. For a CAPTCHA, run helm browser captcha <tab>; never solve it. Never ask for passwords. ${logins} Never restart the owner's browser or give it a debugging port. Respect the request on signed-in sites.]`;
+  return `[Helm browser: Use helm browser on this machine (helm browser --help). localhost reaches your dev servers. With a screen, all chats share one window: close your tabs when done. Use a service's command tool or API key before its website: no login, no CAPTCHA. Read pages with look and act: they give text and numbered controls. Take a screenshot only to check looks, and of one element when you can. Use helm browser script for loops and ifs. For an owner step, point with helm browser point; do not click. For a CAPTCHA, run helm browser captcha <tab>; never solve it. Never ask for passwords. ${logins} Never restart the owner's browser or give it a debugging port. Respect the request on signed-in sites.]`;
 }
