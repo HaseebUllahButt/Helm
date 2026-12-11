@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, existsSync, mkdirSync, rmSync, symlinkSync, readFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync, existsSync, mkdirSync, renameSync, rmSync, symlinkSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
@@ -47,6 +47,17 @@ test('a file with spaces in its name survives the null-separated parse', async (
   writeFileSync(join(dir, 'my notes.txt'), 'hi\n');
   const s = await status(dir);
   assert.ok(s.files.some((f) => f.path === 'my notes.txt'));
+});
+
+test('status can read a checkout whose path contains a line break', async t => {
+  const dir = repo();
+  t.after(() => rmSync(join(dir, '..'), { recursive: true, force: true }));
+  const renamed = dir + '\nsecond line';
+  renameSync(dir, renamed);
+  const result = await status(renamed);
+  assert.equal(result.root, renamed);
+  assert.equal(result.worktree, false);
+  assert.deepEqual(result.files, []);
 });
 
 test('a diff is the change against HEAD, for tracked and untracked files alike', async () => {

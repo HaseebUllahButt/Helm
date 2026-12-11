@@ -19,6 +19,7 @@ function directoryStamp(path) {
 export function watchSessionChanges(run, { roots, onError = () => {}, fallbackMs = FALLBACK_MS, watchDir = watch } = {}) {
   const watched = new Map();
   let pending = new Set();
+  let refresh = false;
   let timer, running, stopped = false;
 
   function queue(group) {
@@ -29,7 +30,14 @@ export function watchSessionChanges(run, { roots, onError = () => {}, fallbackMs
       timer = null;
       const changes = pending;
       pending = new Set();
-      running = Promise.resolve().then(() => !stopped && run(changes)).catch(onError).finally(() => {
+      running = Promise.resolve().then(() => {
+        if (stopped) return;
+        if (refresh) {
+          refresh = false;
+          try { update(); } catch (error) { onError(error); }
+        }
+        return run(changes);
+      }).catch(onError).finally(() => {
         running = null;
         if (pending.size) queue(pending.values().next().value);
       });
@@ -58,15 +66,16 @@ export function watchSessionChanges(run, { roots, onError = () => {}, fallbackMs
               if (waitingFor && name && name !== waitingFor) return;
               const moved = event === 'rename' && (!name || waitingFor || name === basename(dir) ||
                 (recursive && (directoryStamp(join(dir, name)) || watched.has(`${group}\0${path}\0${join(dir, name)}`))));
-              if (moved) {
-                try { update(); } catch (error) { onError(error); }
-              }
+              // A batch can create many folders. Walk the trees once before
+              // scanning their contents, including files written before the watch.
+              if (moved) refresh = true;
               if (moved || !name || waitingFor || !match || match(name)) queue(group);
             });
             watched.set(key, { stamp, handle });
             handle.on('error', () => {
               if (watched.get(key)?.handle !== handle) return;
               close(key);
+              refresh = true;
               queue(group);
             });
           } catch { /* Retry at the next safety sweep. */ }
@@ -97,7 +106,7 @@ export function watchSessionChanges(run, { roots, onError = () => {}, fallbackMs
   }
 
   function sweep() {
-    try { update(); } catch (error) { onError(error); }
+    refresh = true;
     queue('all');
   }
   sweep();
