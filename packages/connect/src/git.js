@@ -51,15 +51,24 @@ function branchLine(line) {
 
 export async function status(cwd) {
   const dir = await folder(cwd);
-  const root = await toplevel(dir);
-  if (!root) return { repo: false };
+  const location = await git(dir, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--absolute-git-dir', '--git-common-dir'])
+    .then(s => s.trimEnd().split('\n').map(line => line.trim())).catch(() => []);
+  let [root, gitDir, common] = location;
+  // Paths can contain line breaks, and older Git may reject --path-format.
+  if (location.length !== 3) {
+    root = await toplevel(dir);
+    if (!root) return { repo: false };
+    const dirs = await Promise.all([
+      git(root, ['rev-parse', '--absolute-git-dir']).then(s => s.trim()),
+      git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir']).then(s => s.trim()).catch(() => ''),
+    ]);
+    [gitDir, common] = dirs;
+  }
 
-  const [raw, numstat, head, gitDir, common] = await Promise.all([
-    git(root, ['status', '--porcelain=v1', '-b', '-z']),
+  const [raw, numstat, head] = await Promise.all([
+    git(root, ['--no-optional-locks', 'status', '--porcelain=v1', '-b', '-z']),
     git(root, ['diff', '--numstat', '-z', 'HEAD']).catch(() => git(root, ['diff', '--numstat', '-z']).catch(() => '')),
     git(root, ['log', '-1', '--format=%h%x00%s']).catch(() => ''),
-    git(root, ['rev-parse', '--absolute-git-dir']).then((s) => s.trim()),
-    git(root, ['rev-parse', '--path-format=absolute', '--git-common-dir']).then((s) => s.trim()).catch(() => ''),
   ]);
 
   const parts = raw.split('\0');

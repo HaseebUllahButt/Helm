@@ -140,6 +140,39 @@ test('the safety sweep sees a new transcript when the watcher misses its event',
   assert.deepEqual(await found, [new Set(['all']), true]);
 });
 
+test('a burst of new session folders is scanned once and watched for later writes', async t => {
+  const dir = join(root, 'watch-burst');
+  mkdirSync(dir);
+  const events = new EventEmitter();
+  const watched = new Map();
+  let scans = 0;
+  const stop = watchSessionChanges(changes => events.emit('sweep', changes), {
+    roots: () => {
+      scans++;
+      return [{ path: dir, group: 'codex', recursive: true, match: name => name.endsWith('.jsonl') }];
+    },
+    watchDir: (path, options, changed) => {
+      watched.set(path, changed);
+      return Object.assign(new EventEmitter(), { close() { watched.delete(path); } });
+    },
+  });
+  t.after(stop);
+  const next = () => once(events, 'sweep', { signal: AbortSignal.timeout(2000) });
+  await next();
+  const batch = next();
+  for (const name of ['first', 'second', 'third']) {
+    mkdirSync(join(dir, name));
+    watched.get(dir)('rename', name);
+    writeFileSync(join(dir, name, 'session.jsonl'), '{}\n');
+  }
+  assert.deepEqual((await batch)[0], new Set(['codex']));
+  assert.equal(scans, 2);
+  const changed = next();
+  watched.get(join(dir, 'second'))('change', 'session.jsonl');
+  assert.deepEqual((await changed)[0], new Set(['codex']));
+  assert.equal(scans, 2);
+});
+
 test('a new native Codex transcript publishes the chat without a list request', async t => {
   const dir = join(home, 'sessions', 'new-day');
   const sessions = createSessions();
