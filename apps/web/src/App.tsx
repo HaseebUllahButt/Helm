@@ -1517,9 +1517,6 @@ function Shell({ client, conn, onSignOut }: {
               type="button" className="iconbtn rail-new" onClick={() => setNewChat({})}
               disabled={!envs.some((e) => e.online)} aria-label="New chat" title="New chat (Ctrl+N)"
             ><Icon name="plus" size={17} /></button>
-            <button type="button" className="iconbtn rail-new" onClick={quickChat} aria-label="Chat now" title="Chat now">
-              <Icon name="chat" size={17} />
-            </button>
             {railRows.map((row) => {
               const { env: e, s, word, cls } = row;
               const open = isOpen({ env: e, s });
@@ -1557,10 +1554,7 @@ function Shell({ client, conn, onSignOut }: {
               title="Search chats, machines, and folders"
             >
               <Icon name="search" size={15} />
-              <span className="grow">Search</span>
-            </button>
-            <button type="button" className="home-search quick" onClick={quickChat} title="Name a project or describe the work">
-              <Icon name="chat" size={16} />Chat now
+              <span className="grow">Search anything</span>
             </button>
             <button
               type="button" className="home-search new" onClick={() => setNewChat({})}
