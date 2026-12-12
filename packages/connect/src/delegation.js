@@ -272,7 +272,7 @@ export function sudoNote() {
  * what only the owner's phone has (helm phone, phone.js).
  */
 export function toolsNote() {
-  return '[Helm tools: For a capability you lack, run helm tools list: the owner\'s saved commands. Run one with helm tools run <name> [args]. To start a task on an event, see helm when --help. For an answer, photo, location or SMS code from the owner\'s phone, run helm phone ask|photo|location|code with a long time limit.]';
+  return '[Helm tools: Use helm tools find <words> for Helm commands and saved tools across all machines. Run helm tools run [--machine <name> --wake] <tool> [args]. Use helm when for events. Use helm phone ask|photo|location|code with a long time limit.]';
 }
 
 /**
@@ -290,6 +290,11 @@ const sharedKeyNote = '[Helm keys: Agent tools save output. Use helm run --key N
 
 const toolNotes = (parentId, engine) => [parentId && helperNote(parentId), delegationNote(engine), usageNote(engine), webchatNote(), pickupNote(), agentMessageNote(), visualNote(), toolsNote(), browserReady() && browserNote(), process.platform !== 'win32' && sudoNote(), sharedKeyNote, writingNote(), ownerNote()].filter(Boolean).join('\n');
 
+export function quickChatNote(s) {
+  if (!s.quick || s.engine === 'webchat' || s.delegation) return '';
+  return `[Helm sketch: When the owner names a project or describes project work, move this chat there before working. Check later requests too. Keep general questions here. Run helm chat-folder --find "project words" to see local matches and Git account folders. Check related names and the project contents. Reuse the right folder with helm chat-folder --use "full path". For a new project, infer a short name from the work. Run helm chat-folder --new "account folder" "name" inside the right GitHub account, beside related projects. Use the personal account for personal work. Never guess between plausible projects or accounts. Ask only if still unclear. Creating a local folder needs no GitHub publication. Use the returned path for all commands and edits now. Carry over only your own relevant files without overwriting anything. Once this chat has a project, stay there.]`;
+}
+
 export function helmBrief(net, { parentId = null, engine = null } = {}) {
   const machines = Object.values(net?.machines ?? {});
   const self = net?.machines?.[net?.self];
@@ -298,7 +303,7 @@ export function helmBrief(net, { parentId = null, engine = null } = {}) {
     .filter((m) => m.id !== net?.self && m.name && !seen.has(m.name) && seen.add(m.name))
     .map((m) => (m.kind ? `${m.name} (${m.kind})` : m.name));
   if (!self?.name || !others.length) return toolNotes(parentId, engine);
-  return `[Helm: you are running on ${self.name}, one of the owner's machines joined by Helm. The others: ${others.join(', ')}. Reach them through helm (helm exec, helm copy, helm spawn), not SSH: helm help lists every command and helm <command> --help explains one. Use helm delegate --machine <name> for its accounts. Add --wake to start an offline machine. See shared models with helm models list; use one with helm delegate local-<model> -- "task". Never rerun a helm exec that may have started; read it with helm exec-status. Links from helm share (spins) end after 3 hours; add --keep only when the owner asks. To show the owner a dev server, run helm forward <port> yourself; send only the localhost link it prints.]
+  return `[Helm: you are running on ${self.name}, one of the owner's machines joined by Helm. The others: ${others.join(', ')}. Work on any joined machine. Use helm exec, helm copy or helm spawn, never SSH. Run helm <command> --help for options. Find accounts with helm agents --model <words>. Use helm delegate --machine <name> to start a helper there. Add --wake to start an offline machine. See shared models with helm models list; use one with helm delegate local-<model> -- "task". Never rerun a helm exec that may have started; read it with helm exec-status. Links from helm share (spins) end after 3 hours; add --keep only when the owner asks. To show the owner a dev server, run helm forward <port> yourself; send only the localhost link it prints.]
 ${toolNotes(parentId, engine)}`;
 }
 

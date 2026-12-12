@@ -72,7 +72,7 @@ interface Row {
   sub?: string;
   group?: string;
   engine?: string;
-  icon?: 'machine' | 'folder' | 'repo' | 'quill' | 'plus' | 'back' | 'github' | 'lock';
+  icon?: 'machine' | 'folder' | 'repo' | 'chat' | 'plus' | 'back' | 'github' | 'lock';
   quiet?: boolean;
   tag?: string;
   disabled?: boolean;
@@ -508,10 +508,10 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
       }
       else for (const e of home ?? []) add(e.path, e.name, e.isRepo, 0);
       if (step === 'into') return out;
-      const quickRow: Row = { id: QUICK_ROW, title: 'No folder · sketch', sub: 'Ask a short question.', icon: 'quill', pick: pickQuick };
+      const quickRow: Row = { id: QUICK_ROW, title: 'Chat now', icon: 'chat', pick: pickQuick };
       const githubRow: Row = { id: GITHUB_ROW, title: 'Copy from GitHub', icon: 'github', pick: () => go('github') };
       if (!query || matches(githubRow, query)) out.unshift(githubRow);
-      if (!query || matches(quickRow, query)) out.unshift(quickRow);
+      if (!query || matches({ ...quickRow, sub: 'sketch no folder quick' }, query)) out.unshift(quickRow);
       // Offered once the typed name is not a folder that is already there.
       const known = [...(hits ?? []), ...(home ?? []), ...(inside[newParent] ?? [])];
       if (query && (!searching || hits !== null) && !known.some((f) => f.path === newPath)) {
@@ -664,7 +664,7 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
           <span className="newchat-steps">
             <span className={step === 'machine' ? 'on' : ''}>{machine?.name ?? 'Machine'}</span>
             <Icon name="forward" size={12} />
-            <span className={step === 'folder' || step === 'github' || step === 'into' ? 'on' : ''}>{step === 'cli' ? quick ? 'Sketch' : leaf(folder) : step === 'github' || step === 'into' ? 'GitHub' : 'Folder'}</span>
+            <span className={step === 'folder' || step === 'github' || step === 'into' ? 'on' : ''}>{step === 'cli' ? quick ? 'Chat now' : leaf(folder) : step === 'github' || step === 'into' ? 'GitHub' : 'Folder'}</span>
             <Icon name="forward" size={12} />
             <span className={step === 'cli' ? 'on' : ''}>Agent</span>
           </span>
@@ -676,13 +676,13 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
             : step === 'folder' ? <>Pick a folder on <b>{machine?.name}</b>.</>
             : step === 'github' ? <>Pick a GitHub project.</>
             : step === 'into' ? <>Pick a folder for <b>{chosen.split('/')[1] ?? chosen}</b>.</>
-            : quick ? <>Pick an agent for a <b>sketch</b>.</>
+            : quick ? <>Pick an agent to start chatting.</>
             : <>Pick an agent in <b>{leaf(folder)}</b>.</>}
         </h2>
         {step === 'cli' && <details className="newchat-note">
           <summary>First chat help</summary>
           <p>Pick an agent. Send a short question. Wait for its reply before you give it project work.</p>
-          <p>For a first check, use “No folder · sketch” on the folder step.</p>
+          <p>For a first check, use “Chat now” on the folder step.</p>
           <p>Helm uses the agent accounts on {machine?.name}. Open the agent in a terminal there and sign in first.</p>
           <p>If the chat cannot start, run <code>helm doctor</code> on that machine. Follow its checks, then try again.</p>
         </details>}
@@ -742,7 +742,7 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
               <button type="button" className="ghost" onClick={reloadGh}><Icon name="refresh" size={14} />Check again</button>
             </div>
           )}
-          {busy && step !== 'github' && <div className="empty quiet">{step === 'into' ? `Helm is checking the folder for ${chosen.split('/')[1] ?? chosen}.` : step === 'folder' ? `Helm is creating ${newPath}.` : quick ? `Helm is starting ${rows[selected]?.title} for a sketch.` : `Helm is starting ${rows[selected]?.title} in ${leaf(folder)}.`}</div>}
+          {busy && step !== 'github' && <div className="empty quiet">{step === 'into' ? `Helm is checking the folder for ${chosen.split('/')[1] ?? chosen}.` : step === 'folder' ? `Helm is creating ${newPath}.` : quick ? `Helm is starting ${rows[selected]?.title} for this chat.` : `Helm is starting ${rows[selected]?.title} in ${leaf(folder)}.`}</div>}
           {!busy && loading && !rows.length && <div className="empty quiet">{step === 'cli' ? 'Helm is looking for agents.' : step === 'github' ? 'Helm is checking GitHub.' : 'Helm is looking for folders.'}</div>}
           {!busy && !loading && (!rows.length || (viewHidden && rows.every(row => row.quiet))) && step !== 'github' && (
             <div className="empty quiet">
@@ -781,16 +781,17 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
                     role="option" id={`${listId}-${i}`} tabIndex={-1} aria-selected={i === selected}
                     aria-disabled={row.disabled || undefined} disabled={row.disabled}
                     aria-expanded={row.folder && !row.disabled ? row.folder.open : undefined}
-                    className={`palette-row${row.quiet ? ' quiet' : ''}${i === selected ? ' on' : ''}`}
+                    className={`palette-row${row.id === QUICK_ROW ? ' chat-now' : ''}${row.quiet ? ' quiet' : ''}${i === selected ? ' on' : ''}`}
                     onMouseMove={() => { if (i !== selected) point(i); }} onClick={() => row.pick()}
                   >
                     {row.quiet ? <span className="newchat-quiet-glyph">{row.icon && <Icon name={row.icon} size={14} />}</span>
                       : row.engine ? <EngineMark engine={engineOf(row.engine).cls} />
-                      : !row.disabled && <span className="pglyph"><Icon name={row.icon ?? 'folder'} size={15} /></span>}
+                      : !row.disabled && <span className="pglyph"><Icon name={row.icon ?? 'folder'} size={row.id === QUICK_ROW ? 20 : 15} /></span>}
                     <span className="grow">
                       <span className="palette-title">{row.title}{row.tag && <span className="tag">{row.tag}</span>}</span>
                       {row.sub && <span className="palette-sub">{row.sub}</span>}
                     </span>
+                    {row.id === QUICK_ROW && <Icon name="forward" size={17} />}
                   </button>
                   {row.hide && (
                     <button

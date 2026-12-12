@@ -38,6 +38,8 @@ test('every provider is Running while busy, Needs you when blocked, and Done onl
     assert.equal(at({ status: 'starting' }), 'running', `${engine} starting`);
     assert.equal(at({ status: 'working' }), 'running', `${engine} working, thinking, tools or compaction`);
     assert.equal(at({ team: { working: 1, blocked: 0, failed: 0 } }), 'running', `${engine} child work`);
+    assert.equal(at({ team: { working: 0, background: true } }), 'running', `${engine} command still running`);
+    assert.equal(settledThread({ status: 'idle', team: { background: true } }), false);
     assert.equal(at({ status: 'blocked' }), 'needs you', `${engine} approval`);
     assert.equal(at({ status: 'working', team: { working: 0, blocked: 1, failed: 0 } }), 'needs you', `${engine} child approval`);
     assert.equal(at({ recovery: { kind: 'error' } }), 'needs you', `${engine} failed turn`);

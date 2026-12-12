@@ -4,7 +4,7 @@ import { watchAccounts } from '../accountsCache';
 import { type Client, type Environment, type ModelList, type Session } from '../client';
 import { EngineMark } from '../EngineMark';
 import { engineOf } from '../engines';
-import { Icon } from '../Icon';
+import { BackIcon, Icon } from '../Icon';
 import { loadModels, saveModels } from '../modelCache';
 import { followModelRefresh } from '../modelRefresh';
 import { ChoiceSheet, Controls, trayPrefs, type Kind } from '../session/Controls';
@@ -45,7 +45,8 @@ type Picks = { model?: string; effort?: string; mode?: string; speed?: string };
  * thinking, permissions. Under it, one row per machine opens that machine.
  * Chats themselves stay in the sidebar.
  */
-export function Home({ client, machines, brain, near, onOpenMachine, onDashboard, onStart }: {
+export function Home({ client, machines, brain, near, onOpenMachine, onDashboard, onStart, onBack }: {
+  onBack?: () => void;
   client: Client;
   machines: HomeMachine[];
   brain: HomeBrain;
@@ -171,6 +172,11 @@ export function Home({ client, machines, brain, near, onOpenMachine, onDashboard
   };
 
   return (
+    <>
+    {onBack && <div className="bar">
+      <button type="button" className="iconbtn back" aria-label="Back" onClick={onBack}><BackIcon /></button>
+      <div className="titles"><h1>Chat now</h1></div>
+    </div>}
     <div className="scroll"><div className="pad column home">
       <div className="home-hero">
         <h2 className="home-title">What should we build?</h2>
@@ -205,7 +211,7 @@ export function Home({ client, machines, brain, near, onOpenMachine, onDashboard
         <form className="home-ask" onSubmit={(e) => { e.preventDefault(); start(); }}>
           <textarea
             ref={box} rows={2} value={text} autoFocus
-            placeholder={machine ? 'Ask anything…' : 'No machine is online.'} aria-label="Ask anything"
+            placeholder={machine ? 'Name a project or describe the work…' : 'No machine is online.'} aria-label="Ask anything"
             disabled={!machine} onChange={(e) => setText(e.target.value)} onKeyDown={onKey}
           />
           <div className="home-ask-bar">
@@ -222,7 +228,7 @@ export function Home({ client, machines, brain, near, onOpenMachine, onDashboard
               </button>
               {agent && <span className="home-chip-rest" onClickCapture={() => setSheet(null)}>{controls.chips}</span>}
             </span>
-            <button type="submit" className="home-send" disabled={!ready} aria-label="Start sketch" title="Start sketch (Enter)">
+            <button type="submit" className="home-send" disabled={!ready} aria-label="Start chat" title="Start chat (Enter)">
               <Icon name="arrow-up" size={16} />
             </button>
           </div>
@@ -277,5 +283,6 @@ export function Home({ client, machines, brain, near, onOpenMachine, onDashboard
         </button>
       </div>
     </div></div>
+    </>
   );
 }

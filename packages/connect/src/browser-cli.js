@@ -6,9 +6,10 @@ import { runPhoneCommand } from './phone-cli.js';
 import { CAPTCHA_SLICE_MS } from './browser-targets.js';
 
 export async function runBrowserCommand(args, { rpc, self, findSession, machine, env = process.env, print = console.log, readInput = readStdin, exit = setExit } = {}) {
-  const { words, options } = parseAgentArgs(args, { values: ['session', 'output', 'budget', 'note', 'within', 'frame', 'timeout', 'profile', 'machine'], switches: ['full-page', 'default', 'clear-default', 'restart'] });
+  const { words, options } = parseAgentArgs(args, { values: ['session', 'output', 'budget', 'note', 'within', 'frame', 'timeout', 'profile', 'machine'], switches: ['full-page', 'default', 'clear-default', 'restart', 'json'] });
+  const show = value => print(options.json ? JSON.stringify(value, null, 2) : browserOutput(value));
   const [command = 'tabs', tabId, source] = words;
-  if (['help', '--help'].includes(command)) { print('helm browser open <url> [--profile <name>] [--machine <name>] | tabs | look <tab> [--within <CSS selector>] [--frame <number>] | act <tab> <JSON> | flows | run <tab> <name> key=value ... | script <tab> <file or -> [key=value ...] [--timeout <ms>] | point <tab> <element # or CSS selector> [--note <text>] | captcha <tab> [--timeout <ms>] | handoff <tab> --note <what the owner does> [--timeout <min>] | screenshot <tab> --output <path> | close <tab|all> | profiles | logins <profile> [--default] | logins --clear-default | mode [window|extended] | main [name] | setup [--session <chat-id>]'); return; }
+  if (['help', '--help'].includes(command)) { print('helm browser open <url> [--profile <name>] [--machine <name>] | tabs | look <tab> [--within <CSS selector>] [--frame <number>] | act <tab> <JSON> | flows | run <tab> <name> key=value ... | script <tab> <file or -> [key=value ...] [--timeout <ms>] | point <tab> <element # or CSS selector> [--note <text>] | captcha <tab> [--timeout <ms>] | handoff <tab> --note <what the owner does> [--timeout <min>] | screenshot <tab> [<element # or CSS selector>] --output <path> | close <tab|all> | profiles | logins <profile> [--default] | logins --clear-default | mode [window|extended] | main [name] | setup [--session <chat-id>]'); return; }
   const sessionId = options.session || env.HELM_SESSION_ID || env.HELM_NATIVE_SESSION;
   if (!sessionId && command !== 'main') throw new Error('run browser commands in a Helm chat, or pass --session <chat-id>');
   let target = options.session ? await findSession(sessionId) : { env: self(), session: { id: sessionId } };
@@ -59,7 +60,7 @@ export async function runBrowserCommand(args, { rpc, self, findSession, machine,
     if (timeout != null && !(Number.isInteger(timeout) && timeout > 0)) throw new Error('--timeout needs a whole number of milliseconds');
     const handoff = (tab, note, minutes) => handOff({ rpc, env: target.env, id, tabId: tab, note, timeout: minutes, ask: ownerAsk({ rpc, home, env }) });
     result = await runBrowserScript({ source: source === '-' ? await readInput() : await readFile(resolve(source), 'utf8'), file: source, tabId, args: keyValues(words.slice(3)), timeout, handoff, call: (method, params, ms) => rpc(target.env, method, { id, ...params }, ms) });
-    print(JSON.stringify(result, null, 2)); exit(result.ok ? 0 : 1, !!timeout && !result.ok); return result;
+    show(result); exit(result.ok ? 0 : 1, !!timeout && !result.ok); return result;
   }
   // A profile that is not open yet takes up to 15 s to load.
   else if (command === 'open') result = await rpc(target.env, 'browser.open', { id, url: tabId || 'about:blank', ...(options.profile ? { profile: options.profile } : {}) }, options.profile ? 50000 : 30000);
@@ -73,7 +74,7 @@ export async function runBrowserCommand(args, { rpc, self, findSession, machine,
   else if (command === 'handoff') result = await handOff({ rpc, env: target.env, id, tabId, note: options.note, timeout: options.timeout, ask: ownerAsk({ rpc, home, env }) });
   else if (['look', 'act', 'screenshot', 'point'].includes(command)) {
     if (command === 'point' && !source) throw new Error('point needs an element number or CSS selector');
-    let action = command === 'look' ? { kind: 'look', budget: Number(options.budget ?? 6000), ...(options.within ? { within: options.within } : {}), ...(options.frame != null ? { frame: /^\d+$/.test(options.frame) ? Number(options.frame) : options.frame } : {}) } : command === 'screenshot' ? { kind: 'screenshot', fullPage: !!options['full-page'] }
+    let action = command === 'look' ? { kind: 'look', budget: Number(options.budget ?? 6000), ...(options.within ? { within: options.within } : {}), ...(options.frame != null ? { frame: /^\d+$/.test(options.frame) ? Number(options.frame) : options.frame } : {}) } : command === 'screenshot' ? { kind: 'screenshot', fullPage: !!options['full-page'], ...(source == null ? {} : /^\d+$/.test(source) ? { ref: Number(source) } : { selector: source }) }
       : command === 'point' ? { kind: 'point', ...(/^\d+$/.test(source) ? { ref: Number(source) } : { selector: source }), ...(options.note ? { note: options.note } : {}) } : JSON.parse(source || '{}');
     // A call may ask for more time than the usual minute.
     result = await rpc(target.env, 'browser.action', { id, tabId, action }, Math.max(60000, (Number(action.timeout) || 0) + 15000));
@@ -83,7 +84,22 @@ export async function runBrowserCommand(args, { rpc, self, findSession, machine,
       const path = resolve(options.output); await writeFile(path, Buffer.from(match[1], 'base64')); result = { output: path };
     }
   } else throw new Error(`unknown browser command: ${command}`);
-  print(JSON.stringify(result, null, 2)); return result;
+  show(result); return result;
+}
+
+/**
+ * A page read prints as plain text. Its controls are already lines in that
+ * text, so the element list (about four times longer as JSON) is left out.
+ * --json prints everything.
+ */
+export function browserOutput(result) {
+  const slim = value => Array.isArray(value) ? value.map(slim) : value && typeof value === 'object'
+    ? Object.fromEntries(Object.entries(value).filter(([key]) => !(key === 'elements' && typeof value.text === 'string')).map(([key, item]) => [key, slim(item)])) : value;
+  const rest = slim(result); let page = '';
+  if (typeof rest?.text === 'string') { page = rest.text; delete rest.text; }
+  else if (typeof rest?.page?.text === 'string') { page = rest.page.text; delete rest.page.text; if (!Object.keys(rest.page).length) delete rest.page; }
+  const head = rest && typeof rest === 'object' && !Object.keys(rest).length ? '' : JSON.stringify(rest, null, 2);
+  return [head, page].filter(Boolean).join('\n\n');
 }
 
 /**

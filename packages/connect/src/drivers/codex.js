@@ -853,6 +853,7 @@ export class CodexDriver extends Driver {
     this.threadId = this.engineSessionId ?? null;
     this.monitorOnly = !!opts.monitorOnly;
     this.nativeManaged = !!opts.nativeManaged;
+    this.projectSelected = !!opts.projectSelected;
     this.helperFork = opts.helperFork || null;
     this.helperHistory = opts.helperHistory || null;
     this.readSavedHistory = opts.readSavedHistory;
@@ -1027,7 +1028,7 @@ export class CodexDriver extends Driver {
     let res = forked ?? (this.threadId
       ? nativeEmpty
         ? await server.call('thread/read', { threadId: this.threadId, includeTurns: false })
-        : await server.call('thread/resume', { threadId: this.threadId, excludeTurns: true, ...(this.nativeSocket ? {} : common) })
+        : await server.call('thread/resume', { threadId: this.threadId, excludeTurns: true, ...(this.nativeSocket && !this.projectSelected ? {} : common) })
       : await server.call('thread/start', common));
     if (this.helperFork && this.threadId && res.result?.thread?.ephemeral === false) {
       res = await server.call('thread/resume', { threadId: this.threadId, excludeTurns: true, ...common });
@@ -1176,6 +1177,7 @@ export class CodexDriver extends Driver {
    * it as "thread not found". The thread is loaded once and the call retried.
    */
   async #callThread(method, params, beforeWrite, numbered = this.deliveryMode()) {
+    if (this.projectSelected && method === 'turn/start') params.cwd = this.cwd;
     let server;
     try { server = await this.#link(); }
     catch (error) { throw Object.assign(error, { deliveryNotSent: true }); }
@@ -2077,6 +2079,38 @@ export class CodexDriver extends Driver {
   /** codex's service tier - what the TUI calls /fast. Also per-turn. */
   async setSpeed(speed) { this.speed = speed || null; }
 
+  async #hasCommands(server, threadId, { allowMissing = false } = {}) {
+    const work = await server.call('thread/backgroundTerminals/list', { threadId }, 10_000);
+    // Unknown is neither evidence of work nor proof it is safe to stop.
+    if (allowMissing && work.error && /thread .*not (?:loaded|found)|no rollout|thread .*does not exist/i.test(work.error.message)) return false;
+    if (work.error || !Array.isArray(work.result?.data)) return null;
+    return !!(work.result.data.length || work.result.nextCursor);
+  }
+
+  #backgroundRead;
+  async refreshBackground() {
+    const server = this.#server, revision = this.#turnStateRevision;
+    if (!server || !this.threadId || this.status !== 'idle') return;
+    if (this.#backgroundRead?.server === server && this.#backgroundRead.revision === revision) return;
+    const read = this.#backgroundRead = { server, revision };
+    try {
+      // Check the command list, even for a silent process. Ignore an answer
+      // from before another turn, a reconnect or a newer check.
+      let active = false;
+      for (const threadId of [this.threadId, ...this.#subagentThreads.keys()]) {
+        const result = await this.#hasCommands(server, threadId, { allowMissing: true }).catch(() => null);
+        // Repeated idle reports can also change the revision. A new turn
+        // either made us busy or started its own read when it finished.
+        if (server !== this.#server || read !== this.#backgroundRead || this.status !== 'idle') return;
+        if (result) { active = true; break; }
+        if (result === null) active = null;
+      }
+      if (active !== null) this.emit('background', active);
+    } finally {
+      if (this.#backgroundRead === read) this.#backgroundRead = null;
+    }
+  }
+
   /** An idle parent may still own commands or native helpers. */
   async canRelease() {
     if (!this.#server || !this.threadId) return true;
@@ -2088,13 +2122,9 @@ export class CodexDriver extends Driver {
         this.log(`Keep the Codex chat running: ${state.error.message}`); return false;
       }
       if (state.result?.thread?.status?.type !== 'idle') return false;
-      const work = await this.#server.call('thread/backgroundTerminals/list', { threadId }, 10_000);
-      // Unknown background state is not proof that it is safe to stop.
-      if (work.error || !Array.isArray(work.result?.data)) {
-        this.log(`Keep the Codex chat running. Codex cannot confirm background work: ${work.error?.message ?? 'no command list'}`);
-        return false;
-      }
-      if (work.result.data.length || work.result.nextCursor) return false;
+      const commands = await this.#hasCommands(this.#server, threadId);
+      if (commands === null) this.log('Keep the Codex chat running. Codex cannot confirm background work.');
+      if (commands !== false) return false;
     }
     return this.status === 'idle' && !this.pending.size;
   }
@@ -2163,7 +2193,7 @@ export class CodexDriver extends Driver {
         case 'thread/status/changed': {
           const flags = p.status?.activeFlags ?? [];
           const blocked = flags.includes('waitingOnApproval') || flags.includes('waitingOnUserInput');
-          if (blocked || p.status?.type === 'active' || p.status?.type === 'idle') {
+          if (blocked || ['active', 'idle', 'notLoaded'].includes(p.status?.type)) {
             this.push('subagent.status', { id: parentId, status: blocked ? 'blocked' : p.status.type === 'active' ? 'working' : 'idle' });
             this.push('item.update', { id: parentId, agent: { status: blocked ? 'blocked' : p.status.type === 'active' ? 'running' : 'completed' } });
           }

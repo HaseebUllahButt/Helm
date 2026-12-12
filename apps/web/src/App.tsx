@@ -146,6 +146,7 @@ export function App() {
 // ------------------------------------------------------------------- shell
 
 export type MainView =
+  | { kind: 'quick' }
   | { kind: 'env' }
   | { kind: 'integrations' }
   // Every machine summed, or one machine's own scope. Same screen, same
@@ -189,7 +190,7 @@ export type MainView =
   | { kind: 'terminal-opening'; openId: string };
 
 const VIEW_KINDS: Record<MainView['kind'], true> = {
-  env: true, integrations: true, usage: true, dashboard: true, brain: true, new: true,
+  quick: true, env: true, integrations: true, usage: true, dashboard: true, brain: true, new: true,
   browse: true, 'transfer-browse': true, 'chat-folder': true, transfer: true, verify: true,
   start: true, settings: true, 'network-settings': true, links: true, schedules: true, tools: true,
   updates: true, owner: true, models: true, devices: true, 'app-settings': true,
@@ -572,6 +573,12 @@ function Shell({ client, conn, onSignOut }: {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  const quickChat = () => {
+    const box = document.querySelector<HTMLTextAreaElement>('.main.showing .home-ask textarea');
+    if (box) box.focus();
+    else navigate([{ kind: 'quick' }], null);
+  };
+
   /** Everything the palette can find, built when it opens. */
   const paletteItems = (): PaletteItem[] => {
     const items: PaletteItem[] = [];
@@ -602,7 +609,7 @@ function Shell({ client, conn, onSignOut }: {
         });
         items.push({ id: `integrations:${e.id}`, group: 'action', title: `Connectors & skills on ${e.name}`, keywords: 'mcp servers plugins integrations', run: () => navigate([{ kind: 'env' }, { kind: 'integrations' }], e.id) });
         // A screen of the computer you sit at would only show itself.
-        if (e.id !== hereId) items.push({ id: `screen:${e.id}`, group: 'action', title: `Screen of ${e.name}`, keywords: 'remote desktop screen view control rdp vnc', run: () => { if (hereId) void openScreenOn(e.id); else askScreen.current(); } });
+        if (e.id !== hereId) items.push({ id: `screen:${e.id}`, group: 'action', title: `Screen of ${e.name}`, keywords: 'remote desktop screen view control rdp vnc', run: () => { if (hereId) void openScreenOn(e.id); else void askScreen.current(); } });
         items.push({
           id: `send:${e.id}`, group: 'action', title: `Send a project from ${e.name}`,
           keywords: 'transfer env copy move folder', run: () => navigate([{ kind: 'env' }, { kind: 'transfer-browse' }], e.id),
@@ -613,8 +620,8 @@ function Shell({ client, conn, onSignOut }: {
     if (brainEnv) items.push({ id: 'a:brain', group: 'action', title: 'Helm brain', keywords: 'brain network agent', run: () => void openBrain() });
     // A chat in no folder, on the machine on screen (or asked, when that one is not there).
     items.push({
-      id: 'a:quick', group: 'action', title: 'Sketch', sub: 'Ask a short question without a folder.', keywords: 'start new agent question scratch quick chat',
-      run: () => setNewChat({ envId: envs.find((e) => e.id === selected && e.online)?.id, quick: true }),
+      id: 'a:quick', group: 'action', title: 'Chat now', keywords: 'start new agent question scratch quick chat project sketch no folder',
+      run: quickChat,
     });
     const go = (id: string, title: string, keywords: string, stack: MainView[]) =>
       items.push({ id, group: 'action', title, keywords, run: () => navigate(stack) });
@@ -634,7 +641,7 @@ function Shell({ client, conn, onSignOut }: {
         run: () => saveAppearance({ ...loadAppearance(), theme: t }),
       });
     }
-    items.push({ id: 'a:screen', group: 'action', title: 'Open a screen', sub: 'See and use the desktop of a machine.', keywords: 'remote desktop screen view control rdp vnc', run: () => askScreen.current() });
+    items.push({ id: 'a:screen', group: 'action', title: 'Open a screen', sub: 'See and use the desktop of a machine.', keywords: 'remote desktop screen view control rdp vnc', run: () => void askScreen.current() });
     items.push({ id: 'a:keys', group: 'action', title: 'Keyboard shortcuts', keywords: 'keys help', run: () => setHelp(true) });
     // The open chat's browser tabs: show, hold or close them.
     if (env && viewSession && hasBrowserTabs(viewSession)) {
@@ -1118,14 +1125,33 @@ function Shell({ client, conn, onSignOut }: {
   }, [sessions, openSession]);
   // The machine this window runs on, when it is one of yours: the laptop's
   // own app window is served by the laptop at a loopback address.
+  // Helm restarts on every update, and the window can open from its cache
+  // while Helm is down, so a failed ask is tried again until Helm answers.
+  // The answer is the machine id, null from an older machine that does not
+  // say, or undefined when Helm did not answer.
   const [hereId, setHereId] = useState<string | null>(null);
-  useEffect(() => {
-    if (!LOOPBACK_HOST.test(location.hostname)) return;
-    fetch(`${location.origin}/api/health`, { signal: AbortSignal.timeout(5000) })
-      .then((r) => r.ok ? r.json() : null)
-      .then((health) => setHereId(typeof health?.machine === 'string' ? health.machine : null))
-      .catch(() => { /* an older machine does not say; the other choices still work */ });
+  const hereAsk = useRef<Promise<string | null | undefined> | null>(null);
+  const findHere = useCallback((): Promise<string | null | undefined> => {
+    if (!LOOPBACK_HOST.test(location.hostname)) return Promise.resolve(null);
+    hereAsk.current ??= fetch(`${location.origin}/api/health`, { cache: 'no-store', signal: AbortSignal.timeout(5000) })
+      .then((r) => r.ok ? r.json() : undefined)
+      .then((health) => {
+        if (!health) return undefined;
+        const id = typeof health.machine === 'string' ? health.machine : null;
+        if (id) setHereId(id);
+        return id;
+      })
+      .catch(() => undefined)
+      .finally(() => { hereAsk.current = null; });
+    return hereAsk.current;
   }, []);
+  useEffect(() => {
+    let stopped = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const ask = () => void findHere().then((id) => { if (!stopped && id === undefined) timer = setTimeout(ask, 3000); });
+    ask();
+    return () => { stopped = true; clearTimeout(timer); };
+  }, [findHere]);
   // Ctrl/Cmd+Alt+T: a new terminal right away, like a desktop's own key.
   // On the machine you are in; with none chosen, this computer when the app
   // runs on one of your machines, else where you last used a terminal, else
@@ -1185,14 +1211,15 @@ function Shell({ client, conn, onSignOut }: {
   // Each machine says first whether its screen can open, so the menu
   // lists those first and tells why for the rest.
   const [screenReadiness, setScreenReadiness] = useState<Record<string, ScreenReady>>({});
-  const askScreen = useRef<() => void>(() => {});
-  askScreen.current = () => {
+  const askScreen = useRef<() => Promise<void>>(async () => {});
+  askScreen.current = async () => {
     setPalette(false);
-    if (!hereId) {
+    const here = hereId ?? await findHere();
+    if (!here) {
       setScreenNote({ text: 'Screens open in the Helm app on a computer with Helm. This window does not run on one of your machines.' });
       return;
     }
-    const others = envs.filter((e) => e.id !== hereId);
+    const others = envs.filter((e) => e.id !== here);
     setScreenReadiness(Object.fromEntries(others.map((e) => [e.id, { state: 'checking' } as ScreenReady])));
     for (const e of others) {
       void screenReady(client, { machine: e.id, name: e.name, online: !!e.online })
@@ -1206,7 +1233,7 @@ function Shell({ client, conn, onSignOut }: {
           || document.querySelector('[aria-modal="true"]')) return;
       event.preventDefault();
       event.stopPropagation();
-      askScreen.current();
+      void askScreen.current();
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
@@ -1413,7 +1440,7 @@ function Shell({ client, conn, onSignOut }: {
   // so it has to open the main pane on a phone without one being selected -
   // and what devices hold keys, and the settings they live under, belong to
   // no machine either.
-  const showMain = wide || !!selected || view.kind === 'usage' || view.kind === 'dashboard' || view.kind === 'devices'
+  const showMain = wide || view.kind === 'quick' || !!selected || view.kind === 'usage' || view.kind === 'dashboard' || view.kind === 'devices'
     || view.kind === 'network-settings' || view.kind === 'app-settings' || view.kind === 'updates'
     || view.kind === 'links' || view.kind === 'schedules' || view.kind === 'tools' || view.kind === 'owner';
 
@@ -1686,10 +1713,9 @@ function Shell({ client, conn, onSignOut }: {
               { kind: 'env' }, { kind: 'settings' }, { kind: 'models', account },
             ], envId)}
           />
-        ) : !env ? (
-          // A wide screen with no machine open: Home, where the logo leads.
+        ) : !showMain ? null : !env || view.kind === 'quick' ? (
           <Home
-            client={client} near={lastMachine.current}
+            client={client} near={lastMachine.current} onBack={!wide ? back : undefined}
             machines={homeMachines}
             onDashboard={() => push({ kind: 'dashboard' })}
             brain={brainRow()}
@@ -1734,7 +1760,7 @@ function Shell({ client, conn, onSignOut }: {
             onUsage={() => push({ kind: 'usage', envId: env.id })}
             onOpen={(s) => push({ kind: 'session', session: s })}
             onNewTerminal={() => newTerminal.current(env.id, '~')}
-            onScreen={env.id === hereId ? undefined : () => { if (hereId) void openScreenOn(env.id); else askScreen.current(); }}
+            onScreen={env.id === hereId ? undefined : () => { if (hereId) void openScreenOn(env.id); else void askScreen.current(); }}
           />
         ) : view.kind === 'integrations' ? (
           <IntegrationsView key={env.id} client={client} env={env} onBack={back} onOpenSession={(s) => openSession(env.id, s)} />
@@ -1778,7 +1804,7 @@ function Shell({ client, conn, onSignOut }: {
             title="Chat folder" action="Use this folder"
             onInto={(path) => push({ kind: 'chat-folder', session: view.session, path })}
             onPick={async (cwd) => {
-              const r = await client.rpc<{ session: Session }>(env.id, 'session.folder', { id: view.session.id, cwd }, 30_000);
+              const r = await client.rpc<{ session: Session }>(env.id, 'session.folder', { id: view.session.id, cwd, all: !view.session.quick }, view.session.quick ? 180_000 : 30_000);
               onSessionChanged(env.id)(r.session);
               loadSessions(env.id);
               const stack = nav.current.stack;

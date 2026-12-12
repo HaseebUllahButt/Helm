@@ -1,6 +1,24 @@
 # Chats and the composer
 
-Start with a quick chat on the Fake agent (see [README](README.md)).
+Start with a sketch on the Fake agent (see [README](README.md)).
+
+## Start a sketch and choose the project
+- Open **New chat**, pick a machine and select **Chat now**. Home and the
+  palette also start this kind of chat. Name a project
+  or describe the work. General questions can stay in the sketch.
+- Agents that can run commands use `helm chat-folder --find "words"`.
+  It checks projects, local folders and Git account folders on this machine.
+  The agent checks the match and runs `helm chat-folder --use "path"` or
+  `helm chat-folder --new "account folder" "name"`. A new folder stays local.
+  Web chats cannot run commands. Use **Change folder** to pick a folder by hand.
+- Only that sketch moves. Its agent uses the printed path for the current
+  step. The next message opens the same conversation there. Helm keeps files
+  in place. The agent carries over relevant work. A project can give the chat
+  its own worktree as usual.
+- **Prove** with the private Fake agent. Open Chat now, send a message and
+  use the private Helm command with the chat ID in `HELM_SESSION_ID`.
+  Check the folder notice and send again after a restart.
+- **Tests** include `test/chat-folder.test.mjs` and `test/quick-chat.test.mjs`.
 
 ## Send and reply
 - **Prove (driven 2026-10-15):**

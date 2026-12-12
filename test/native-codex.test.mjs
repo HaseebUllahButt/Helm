@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { WebSocketServer } from 'ws';
 import { appendFileSync, existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
@@ -24,6 +24,7 @@ writeFileSync(path, [
 writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({ version: 1, profiles: [
   { id: 'native-codex', engine: 'codex', label: 'Codex', cmd: 'codex', args: [], env: { CODEX_HOME: home }, source: 'custom' },
 ] }));
+const { watchSessionChanges } = await import('../packages/connect/src/session-changes.js');
 const { Sessions } = await import('../packages/connect/src/sessions.js');
 const { CodexDriver } = await import('../packages/connect/src/drivers/codex.js');
 const { UNUSED_MS } = await import('../packages/connect/src/session-worktrees.js');
@@ -97,6 +98,99 @@ wsServer.on('connection', (ws) => ws.on('message', (raw) => {
   } }));
 }));
 await new Promise((resolve) => http.listen(socket, resolve));
+
+test('the watcher finds a new session tree and follows a replaced directory', async t => {
+  const dir = join(root, 'watch-tree');
+  const transcript = join(dir, 'day', 'session.jsonl');
+  const events = new EventEmitter();
+  const stop = watchSessionChanges(changes => events.emit('sweep', changes), {
+    roots: () => [{ path: dir, group: 'codex', recursive: true, match: name => name.endsWith('.jsonl') }],
+    fallbackMs: 30_000,
+  });
+  t.after(stop);
+  const next = () => once(events, 'sweep', { signal: AbortSignal.timeout(2000) });
+  await next();
+  for (const text of ['first', 'replacement']) {
+    const appeared = next();
+    mkdirSync(join(dir, 'day'), { recursive: true });
+    writeFileSync(transcript, text);
+    assert.deepEqual((await appeared)[0], new Set(['codex']));
+    const updated = next();
+    appendFileSync(transcript, ' next message');
+    assert.deepEqual((await updated)[0], new Set(['codex']));
+    if (text === 'first') rmSync(dir, { recursive: true });
+  }
+});
+
+test('the safety sweep sees a new transcript when the watcher misses its event', async t => {
+  const dir = join(root, 'missed-event');
+  const transcript = join(dir, 'session.jsonl');
+  mkdirSync(dir);
+  const events = new EventEmitter();
+  const stop = watchSessionChanges(changes => events.emit('sweep', changes, existsSync(transcript)), {
+    roots: () => [{ path: dir, group: 'codex' }],
+    watchDir: () => Object.assign(new EventEmitter(), { close() {} }),
+    fallbackMs: 250,
+  });
+  t.after(stop);
+  const next = () => once(events, 'sweep', { signal: AbortSignal.timeout(2000) });
+  assert.deepEqual(await next(), [new Set(['all']), false]);
+  const found = next();
+  writeFileSync(transcript, 'new session');
+  assert.deepEqual(await found, [new Set(['all']), true]);
+});
+
+test('a burst of new session folders is scanned once and watched for later writes', async t => {
+  const dir = join(root, 'watch-burst');
+  mkdirSync(dir);
+  const events = new EventEmitter();
+  const watched = new Map();
+  let scans = 0;
+  const stop = watchSessionChanges(changes => events.emit('sweep', changes), {
+    roots: () => {
+      scans++;
+      return [{ path: dir, group: 'codex', recursive: true, match: name => name.endsWith('.jsonl') }];
+    },
+    watchDir: (path, options, changed) => {
+      watched.set(path, changed);
+      return Object.assign(new EventEmitter(), { close() { watched.delete(path); } });
+    },
+  });
+  t.after(stop);
+  const next = () => once(events, 'sweep', { signal: AbortSignal.timeout(2000) });
+  await next();
+  const batch = next();
+  for (const name of ['first', 'second', 'third']) {
+    mkdirSync(join(dir, name));
+    watched.get(dir)('rename', name);
+    writeFileSync(join(dir, name, 'session.jsonl'), '{}\n');
+  }
+  assert.deepEqual((await batch)[0], new Set(['codex']));
+  assert.equal(scans, 2);
+  const changed = next();
+  watched.get(join(dir, 'second'))('change', 'session.jsonl');
+  assert.deepEqual((await changed)[0], new Set(['codex']));
+  assert.equal(scans, 2);
+});
+
+test('a new native Codex transcript publishes the chat without a list request', async t => {
+  const dir = join(home, 'sessions', 'new-day');
+  const sessions = createSessions();
+  loaded = false;
+  t.after(async () => {
+    await sessions.stop();
+    loaded = true;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  assert.equal((await sessions.list()).some(row => row.engineSessionId === threadId), false);
+  const announced = once(sessions, 'session', { signal: AbortSignal.timeout(2000) });
+  loaded = true;
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'rollout.jsonl'), '');
+  const [chat] = await announced;
+  assert.equal(chat.engineSessionId, threadId);
+  assert.equal(chat.alive, true);
+});
 
 for (const loss of ['timeout', 'disconnect']) test(`a lost turn reply after ${loss} reads the original number without another send`, async t => {
   approved = true;

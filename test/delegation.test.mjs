@@ -381,10 +381,15 @@ test('an idle child waiting on its own background command is not released until 
   const { session: child } = await sessions.delegate({ id: parent.id, profileId: 'claude-main', task: 'Run the checks' });
   const original = drivers.get(child.id);
   original.backgroundTasks = 1;
+  original.emit('background', true);
   original.finish();
+  assert.equal(sessions.get(child.id).team.working, 0, 'a command is not a helper');
+  assert.equal(parent.team.working, 1, 'the helper still has a command');
   await new Promise(resolve => setTimeout(resolve, 40));
   assert.equal(original.status, 'idle', 'releasing it would end the command it is waiting on');
   original.backgroundTasks = 0;
+  original.emit('background', false);
+  assert.equal(parent.team.working, 0);
   await until(() => original.status === 'exited', 'release');
 });
 
@@ -992,6 +997,38 @@ test('helm delegate same runs the helper on the account this chat runs as', asyn
   await runAgentCommand('delegate', ['same', '--json', '--', 'Look around'], { rpc, self: 'me', parentId: 'parent', ownAccount: 'claude-main', write: () => {} });
   assert.equal(calls.find((c) => c.method === M.SESSION_DELEGATE).params.profileId, 'claude-main');
   await assert.rejects(() => runAgentCommand('delegate', ['same', '--', 'x'], { rpc, self: 'me', parentId: null, ownAccount: '', write: () => {} }), /works inside a Helm chat/);
+});
+
+test('a rejoined Codex chat with no HELM_SESSION_ID is found by its thread and starts helpers', async () => {
+  const { findCodexCaller } = await import('../packages/connect/src/codex-caller.js');
+  const rows = [{ id: 'other', engine: 'codex', engineSessionId: 'thread-b', profileId: 'codex' },
+    { id: 'brain', engine: 'codex', engineSessionId: 'thread-a', profileId: 'codex', cwd: '/home/u/assistant' }];
+  const env = { CODEX_THREAD_ID: 'thread-a' };
+  const found = await findCodexCaller({ self: 'me', env, rpc: async (_self, method, params) => {
+    assert.equal(method, M.SESSION_LIST);
+    return { sessions: rows.filter((s) => s.engineSessionId === params.thread) };
+  } });
+  assert.equal(found.id, 'brain');
+  assert.deepEqual(env, { CODEX_THREAD_ID: 'thread-a', HELM_SESSION_ID: 'brain', HELM_ENGINE: 'codex', HELM_PROFILE_ID: 'codex', HELM_CWD: '/home/u/assistant' });
+  // A chat id already set wins; an unknown thread changes nothing.
+  assert.equal(await findCodexCaller({ self: 'me', env: { HELM_SESSION_ID: 'x', CODEX_THREAD_ID: 'thread-a' }, rpc: async () => { throw new Error('no call'); } }), null);
+  const lost = { CODEX_THREAD_ID: 'thread-z' };
+  assert.equal(await findCodexCaller({ self: 'me', env: lost, rpc: async () => ({ sessions: rows }) }), null);
+  assert.deepEqual(lost, { CODEX_THREAD_ID: 'thread-z' });
+
+  const calls = [];
+  const rpc = async (_self, method, params) => {
+    calls.push({ method, params });
+    if (method === M.AGENT_LIST) return { agents: [{ id: 'claudea', engine: 'claude', available: true }] };
+    if (method === M.SESSION_DELEGATE) return { session: { id: 'child', engine: 'claude', status: 'working' } };
+    throw new Error(method);
+  };
+  await runAgentCommand('delegate', ['claudea', '--machine', 'why', '--json', '--', 'Find songs'], { rpc, self: 'me', machine: () => 'why',
+    parentId: env.HELM_SESSION_ID, callerThreadId: env.CODEX_THREAD_ID, ownAccount: env.HELM_PROFILE_ID, write: () => {} });
+  const ask = calls.find((c) => c.method === M.SESSION_DELEGATE).params;
+  assert.equal(ask.id, 'brain');
+  assert.equal(ask.machine, 'why');
+  assert.equal(ask.callerThreadId, 'thread-a');
 });
 
 test('a child works in the folder the caller names, else where its parent does', async (t) => {

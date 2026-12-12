@@ -1,6 +1,7 @@
 import { accessSync, constants, fstatSync } from 'node:fs';
 import { delimiter, isAbsolute, join, resolve } from 'node:path';
 import { M } from '@helm/protocol';
+import { commandIndex, unknownCommand } from './help.js';
 import { Tools, checkTool } from './tools.js';
 import { runLocalWork, runRemoteCommand } from './execution-cli.js';
 import { WORK_TIMEOUT_MS } from './work-command.js';
@@ -10,7 +11,7 @@ import { WORK_TIMEOUT_MS } from './work-command.js';
  * find and run. Each machine keeps its own tools; list asks every machine,
  * the way `helm schedule list` does.
  */
-export const TOOLS_USAGE = 'helm tools list [--json] | show <name> | run <name> [args] | add <name> [--description <text>] [--machine <name>] [--cwd <path>] -- <command> | remove <name> [--machine <name>]';
+export const TOOLS_USAGE = 'Run helm tools --help for find, list, show, run, add and remove.';
 
 const MAX_INPUT = 1024 * 1024;
 
@@ -19,7 +20,7 @@ export const shellWord = (w) => /^[A-Za-z0-9_@%+=:,./-]+$/.test(w) ? w : `'${w.r
 const when = (at) => new Date(at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' });
 
 /** Pull `--flag value` pairs out of the words before the first plain word that ends them. */
-function takeFlags(words, names, { stopAtWord = false } = {}) {
+function takeFlags(words, names, { stopAtWord = false, allowWake = false } = {}) {
   const flags = {}, rest = [];
   for (let i = 0; i < words.length; i++) {
     const w = words[i];
@@ -28,7 +29,8 @@ function takeFlags(words, names, { stopAtWord = false } = {}) {
       const value = words[++i];
       if (value == null || value.startsWith('--')) throw new Error(`Give a value after ${w}.`);
       flags[w.slice(2)] = value;
-    } else if (w === '--json') flags.json = true;
+    } else if (allowWake && w === '--wake') flags.wake = true;
+    else if (w === '--json') flags.json = true;
     else if (w.startsWith('--')) throw new Error(`Unknown option ${w}.\n${TOOLS_USAGE}`);
     else rest.push(w);
   }
@@ -72,13 +74,51 @@ export async function readInput(stdin = process.stdin, { firstByteMs = 1000, lim
   });
 }
 
+const terms = text => text.toLowerCase().match(/[\p{L}\p{N}]+/gu) ?? [];
+const filler = new Set('a an the on for my to from in with of and how do i can helm take get'.split(' '));
+
+/** Search public descriptions only. A saved command can contain private arguments. */
+function searchTools(query, saved, builtins) {
+  const all = [...new Set(terms(query))];
+  const specific = all.filter(w => !filler.has(w));
+  const words = specific.length ? specific : all;
+  const matches = [];
+  const has = (list, word) => list.some(t => t === word || (word.length >= 3 && t.startsWith(word)));
+  const add = (entry, forms = []) => {
+    const names = terms(entry.name);
+    const summary = terms(entry.description);
+    // Match words within one use of the command. Return that syntax so
+    // agents can often skip a second call to read the full help.
+    let usage, other = [], best = -1;
+    for (const form of forms) {
+      const text = terms(form.text);
+      const count = words.filter(word => has(text, word)).length;
+      if (count > best) { best = count; usage = form.syntax; other = text; }
+    }
+    let score = 0, hits = 0;
+    for (const word of words) {
+      const points = has(names, word) ? 4 : has(summary, word) ? 2 : has(other, word) ? 1 : 0;
+      if (points) { hits++; score += points; }
+    }
+    if (hits) matches.push({ entry: usage ? { ...entry, usage } : entry, score, hits });
+  };
+  for (const tool of saved) add(tool);
+  if (builtins) for (const { forms, ...cmd } of commandIndex()) add({ kind: 'helm', ...cmd }, forms);
+  matches.sort((a, b) => b.hits - a.hits || b.score - a.score);
+  return matches.filter(m => m.hits === matches[0].hits).map(m => m.entry);
+}
+
+const machineFlag = machine => ` --machine ${shellWord(machine.name)}`;
+const runHint = (machine, name, online = true) =>
+  `helm tools run${machineFlag(machine)}${online ? '' : ' --wake'} ${name}`;
+
 /**
  * @param {string[]} args  the words after `helm tools`
  * @param {object} deps    net, rpc(env, method, params, timeout), machineId(name), write, store,
  *                         runLocal(args), runRemote(options), input()
  */
 export async function runToolsCommand(args, {
-  net, rpc, machineId, write = console.log, store = new Tools(),
+  net, rpc, machineId, wake, write = console.log, store = new Tools(),
   runLocal = runLocalWork, runRemote = (options) => runRemoteCommand(options, { net, machineId: () => options.machineId }),
   input = readInput,
 } = {}) {
@@ -89,6 +129,13 @@ export async function runToolsCommand(args, {
   const byName = (name) => {
     const id = machineId(name);
     return net.machines?.[id] ?? { id, name };
+  };
+
+  const wakeSelected = async flags => {
+    if (!flags.wake) return;
+    if (!flags.machine) throw new Error('Use --wake with --machine <name>.');
+    const target = machineId(flags.machine);
+    if (target !== net.self) net = await wake(target) ?? net;
   };
 
   /** One machine's tools. This machine reads its own file, so it works with Helm stopped. */
@@ -135,6 +182,7 @@ export async function runToolsCommand(args, {
     const rows = await gather(on ? byName(on) : undefined);
     const hits = rows.flatMap((r) => r.tools.filter((t) => t.name === name).map((tool) => ({ ...r, tool })));
     if (!hits.length) {
+      if (on && !rows[0].online && ['run', 'show'].includes(verb)) throw new Error(`${rows[0].machine.name} is offline. Add --wake after --machine ${shellWord(on)} to check its current tools.`);
       const older = rows.filter((r) => r.older).map((r) => r.machine.name);
       throw new Error(`No tool "${name}" found.${older.length ? ` These machines run an older Helm with no tools: ${older.join(', ')}.` : ''} Run helm tools list.`);
     }
@@ -144,52 +192,64 @@ export async function runToolsCommand(args, {
     return hits[0];
   };
 
-  if (verb === 'list' || verb === 'ls') {
-    const { flags, rest } = takeFlags(words, []);
-    if (rest.length) throw new Error(TOOLS_USAGE);
-    const rows = await gather();
+  if (['find', 'list', 'ls'].includes(verb)) {
+    const { flags, rest } = takeFlags(words, ['--machine'], { allowWake: true });
+    const query = rest.join(' ').trim();
+    if (verb === 'find' && !query) throw new Error('Give a task. Try helm tools find screenshot.');
+    await wakeSelected(flags);
+    const rows = await gather(flags.machine ? byName(flags.machine) : undefined);
+    const saved = rows.flatMap(r => r.tools.map(t => ({
+      kind: 'saved', name: t.name, machine: r.machine.name, machineId: r.machine.id, online: r.online,
+      description: t.description ?? '', run: runHint(r.machine, t.name, r.online),
+      ...(r.seenAt ? { lastSeen: r.seenAt } : {}),
+      ...(verb === 'find' ? {} : { command: t.argv, ...(t.cwd ? { cwd: t.cwd } : {}) }),
+    })));
+    const tools = query ? searchTools(query, saved, verb === 'find') : saved;
+    const offline = rows.filter(r => !r.online).map(r => r.machine.name);
+    const olderHelm = rows.filter(r => r.older).map(r => r.machine.name);
     if (flags.json) {
-      write(JSON.stringify({
-        tools: rows.flatMap((r) => r.tools.map((t) => ({
-          name: t.name, machine: r.machine.name, machineId: r.machine.id, online: r.online,
-          description: t.description ?? '', command: t.argv, ...(t.cwd ? { cwd: t.cwd } : {}),
-          ...(r.seenAt ? { lastSeen: r.seenAt } : {}),
-        }))),
-        offline: rows.filter((r) => !r.online).map((r) => r.machine.name),
-        olderHelm: rows.filter((r) => r.older).map((r) => r.machine.name),
-      }));
+      write(JSON.stringify({ tools, offline, olderHelm }));
       return 0;
     }
-    if (!rows.some((r) => r.tools.length)) write('\n  No machine has tools. Add one with: helm tools add <name> -- <command>');
-    for (const r of rows) {
-      if (!r.tools.length) continue;
-      const state = r.online ? 'online' : `offline${r.seenAt ? `, last seen ${when(r.seenAt)}` : ''}`;
-      write(`\n  ${r.machine.name}  (${state})`);
-      const width = Math.max(...r.tools.map((t) => t.name.length));
-      for (const t of r.tools) write(`    ${t.name.padEnd(width)}  ${t.description || shellWord(t.argv[0])}`);
+    if (!tools.length) write(query ? 'No matching tools. Try fewer words or run helm help.' : 'No saved tools found. Run helm tools add <name> -- <command>.');
+    if (verb === 'find') {
+      for (const t of tools) {
+        const hint = t.kind === 'helm' ? t.usage ?? t.help : t.run;
+        write(`  ${hint}${t.online === false ? ' (offline)' : ''}  ${t.description}`.trimEnd());
+      }
+    } else {
+      // Group only identical descriptions. The same name can mean different things.
+      const groups = new Map();
+      for (const t of tools) {
+        const label = t.description || shellWord(t.command[0]);
+        const key = JSON.stringify([t.name, label]);
+        if (!groups.has(key)) groups.set(key, { name: t.name, label, hosts: [] });
+        groups.get(key).hosts.push(t.machine + (t.online ? '' : ` (offline, last seen ${when(t.lastSeen)})`));
+      }
+      for (const { name, label, hosts } of groups.values()) write(`  ${name}  ${label}\n    ${hosts.join(', ')}`);
+      if (tools.length) write('  Run helm tools show <name> or helm tools run [--machine <name>] <name> [args].');
     }
-    const unknown = rows.filter((r) => !r.online && !r.seenAt).map((r) => r.machine.name);
-    if (unknown.length) write(`\n  Offline, tools not known: ${unknown.join(', ')}.`);
-    const older = rows.filter((r) => r.older).map((r) => r.machine.name);
-    if (older.length) write(`\n  Older Helm, no tools: ${older.join(', ')}.`);
-    if (rows.some((r) => r.tools.length)) write('\n  Run one with: helm tools run <name> [args]. See one with: helm tools show <name>.');
-    write('');
+    const missing = rows.filter(r => !r.online && !tools.some(t => t.machineId === r.machine.id));
+    for (const r of missing) write(`  ${r.machine.name} is offline. ${r.seenAt ? `Last checked ${when(r.seenAt)}.` : 'No saved list.'}`);
+    if (olderHelm.length) write(`  Update Helm to list tools on ${olderHelm.join(', ')}.`);
     return 0;
   }
 
   if (verb === 'show') {
-    const { flags, rest } = takeFlags(words, ['--machine']);
+    const { flags, rest } = takeFlags(words, ['--machine'], { allowWake: true });
     if (rest.length !== 1) throw new Error('Give one tool name: helm tools show <name> [--machine <name>].');
+    await wakeSelected(flags);
     const hit = await find(rest[0], flags.machine);
     const t = hit.tool;
-    if (flags.json) { write(JSON.stringify({ machine: hit.machine.name, machineId: hit.machine.id, online: hit.online, tool: t })); return 0; }
+    const run = runHint(hit.machine, t.name, hit.online);
+    if (flags.json) { write(JSON.stringify({ machine: hit.machine.name, machineId: hit.machine.id, online: hit.online, run, tool: t })); return 0; }
     write(`\n  ${t.name}  (on ${hit.machine.name}, ${hit.online ? 'online' : 'offline'})`);
     if (t.description) write(`  What:     ${t.description}`);
     write(`  Command:  ${t.argv.map(shellWord).join(' ')}`);
     write(`  Folder:   ${t.cwd ?? 'the folder you run it from (the home folder on another machine)'}`);
     if (t.createdAt) write(`  Added:    ${when(t.createdAt)}`);
-    write(`  Run it:   helm tools run ${t.name} [args]`);
-    write(`  Remove:   helm tools remove ${t.name}${hit.machine.id === net.self ? '' : ` --machine ${hit.machine.name}`}\n`);
+    write(`  Run it:   ${run} [args]`);
+    write(`  Remove:   helm tools remove ${t.name}${machineFlag(hit.machine)}\n`);
     return 0;
   }
 
@@ -220,8 +280,8 @@ export async function runToolsCommand(args, {
     }
     write(`\n  ${saved.replaced ? 'Changed' : 'Added'} the tool "${tool.name}" on ${target.name}.`);
     if (here && !onPath(argv[0])) write(`  Note: ${argv[0]} is not a program here yet. The tool fails until it is.`);
-    write(`  Every agent can run it with: helm tools run ${tool.name} [args]`);
-    write(`  Remove it with: helm tools remove ${tool.name}${here ? '' : ` --machine ${target.name}`}\n`);
+    write(`  Run ${runHint(target, tool.name)} [args]`);
+    write(`  Remove it with: helm tools remove ${tool.name}${machineFlag(target)}\n`);
     return 0;
   }
 
@@ -236,19 +296,21 @@ export async function runToolsCommand(args, {
       await gather(hit.machine).catch(() => {});
     }
     write(`\n  Removed the tool "${hit.tool.name}" from ${hit.machine.name}.`);
-    write(`  Add it again with: helm tools add ${hit.tool.name}${hit.machine.id === net.self ? '' : ` --machine ${hit.machine.name}`}${hit.tool.description ? ` --description ${shellWord(hit.tool.description)}` : ''} -- ${hit.tool.argv.map(shellWord).join(' ')}\n`);
+    write(`  Add it again with: helm tools add ${hit.tool.name}${machineFlag(hit.machine)}${hit.tool.cwd ? ` --cwd ${shellWord(hit.tool.cwd)}` : ''}${hit.tool.description ? ` --description ${shellWord(hit.tool.description)}` : ''} -- ${hit.tool.argv.map(shellWord).join(' ')}\n`);
     return 0;
   }
 
   if (verb === 'run') {
     // Options for helm come before the name. Every word after it goes to the tool.
-    const { flags, rest } = takeFlags(words, ['--machine', '--timeout'], { stopAtWord: true });
+    const { flags, rest } = takeFlags(words, ['--machine', '--timeout'], { stopAtWord: true, allowWake: true });
     const [name, ...extra] = rest;
     if (extra[0] === '--') extra.shift();
     const timeout = flags.timeout ? Number(flags.timeout) : WORK_TIMEOUT_MS;
     if (!Number.isInteger(timeout) || timeout < 1 || timeout > 24 * 60 * 60_000) throw new Error('--timeout is milliseconds, from 1 to 86400000.');
+    if (name) await wakeSelected(flags);
+    // Always read the command from the machine after it wakes. Never run a cached copy.
     const hit = await find(name, flags.machine);
-    if (!hit.online) throw new Error(`${hit.machine.name} is offline, so "${name}" cannot run now. Try again when it is online.`);
+    if (!hit.online) throw new Error(`${hit.machine.name} is offline, so "${name}" cannot run now. Try ${runHint(hit.machine, name, false)}.`);
     const argv = [...hit.tool.argv, ...extra];
     // On this machine the tool runs like helm run: it keeps this shell's
     // settings and reads its input as it comes.
@@ -260,5 +322,5 @@ export async function runToolsCommand(args, {
       heavy: false, timeout, env: {}, ...(stdin ? { stdin } : {}) });
   }
 
-  throw new Error(TOOLS_USAGE);
+  throw new Error(unknownCommand(verb, ['list', 'find', 'show', 'run', 'add', 'remove'], 'helm tools'));
 }

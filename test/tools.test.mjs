@@ -5,6 +5,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
+import { wantsHelp } from '../packages/connect/src/help.js';
 import { Tools, checkTool } from '../packages/connect/src/tools.js';
 import { runToolsCommand, readInput, shellWord } from '../packages/connect/src/tools-cli.js';
 
@@ -33,7 +34,7 @@ function fixture(t, { self = 'aa11' } = {}) {
   };
   const lines = [], local = [], remote = [];
   const run = (...args) => runToolsCommand(args, {
-    net, rpc, store: stores[self], write: (l) => lines.push(l),
+    net, rpc, wake: async id => { offline.delete(id); }, store: stores[self], write: (l) => lines.push(l),
     machineId: (n) => { const m = Object.values(net.machines).find((x) => x.name === n || x.id === n); if (!m) throw new Error(`No machine called "${n}"`); return m.id; },
     runLocal: async (args) => { local.push(args); return 5; },
     runRemote: async (options) => { remote.push(options); return 7; },
@@ -77,6 +78,15 @@ test('helm tools add, list and remove work across machines', async (t) => {
   assert.deepEqual(listed.offline, ['Off']);
   assert.deepEqual(listed.olderHelm, ['Old']);
 
+  f.clear();
+  await f.run('find', 'Gemini', 'question', '--machine', 'VM', '--json');
+  const match = JSON.parse(f.text()).tools;
+  assert.deepEqual(match.filter(t => t.kind === 'saved').map(t => [t.machineId, t.name]), [['bb22', 'ask-neon']]);
+  assert.ok(match.some(t => t.kind === 'helm' && t.name === 'webchat'));
+  assert.ok(!f.text().includes('/home/me'), 'search does not expose command arguments');
+  f.clear();
+  await f.run('find', 'browser', 'screenshot', '--json');
+  assert.equal(JSON.parse(f.text()).tools[0].name, 'browser');
   await f.run('remove', 'ask-neon');
   assert.equal(f.stores.bb22.get('ask-neon'), null);
   await assert.rejects(f.run('remove', 'ask-neon'), /No tool "ask-neon" found/);
@@ -90,9 +100,23 @@ test('an offline machine still shows its last known tools, heard here or through
   f.offline.add('cc33');
   f.clear();
   await f.run('list');
-  assert.match(f.text(), /Off {2}\(offline, last seen [^)]+\)\n {4}gpu-burn {2}Load the GPU\./);
+  assert.match(f.text(), /gpu-burn {2}Load the GPU\.\n {4}Off \(offline, last seen [^)]+\)/);
   await assert.rejects(f.run('run', 'gpu-burn'), /Off is offline, so "gpu-burn" cannot run now/);
   await assert.rejects(f.run('remove', 'gpu-burn'), /Off is offline/);
+
+  // A wake can land after the cached command was changed or removed.
+  f.stores.cc33.save({ name: 'gpu-burn', argv: ['new-command'] });
+  f.stores.aa11.save({ name: 'gpu-burn', argv: ['local-command'] });
+  f.clear();
+  await f.run('find', 'load the GPU', '--machine', 'Off', '--json');
+  const found = JSON.parse(f.text()).tools[0];
+  assert.equal(found.online, false);
+  assert.deepEqual(JSON.parse(f.text()).offline, ['Off']);
+  const args = found.run.split(' ').slice(2);
+  assert.equal(wantsHelp([...args, '--help'], 'tools'), false);
+  assert.equal(await f.run(...args, '--help'), 7);
+  assert.deepEqual(f.remote.map(r => [r.machineId, r.argv]), [['cc33', ['new-command', '--help']]]);
+  assert.equal(f.local.length, 0);
 
   // VM heard about Off; a machine that never saw Off learns it from VM.
   const g = fixture(t, { self: 'bb22' });

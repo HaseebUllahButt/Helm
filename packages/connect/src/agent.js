@@ -71,7 +71,7 @@ import { GitTours } from './git-tour.js';
 import { worktreeNote } from './chat-worktree.js';
 import { createGithubMonitor } from './github.js';
 import { createGithubRepos } from './github-repos.js';
-import { agentCatalog, markShown, helmBrief } from './delegation.js';
+import { agentCatalog, markShown, helmBrief, quickChatNote } from './delegation.js';
 import { loadOwner, mergeOwner, ownerHash, editOwner } from '../../protocol/owner.js';
 import { OwnerKeeper, ownerWords, askHidden } from './owner-keeper.js';
 import { SearchIndex } from './search-index.js';
@@ -578,6 +578,7 @@ export class Daemon {
     );
 
     this.sessions = new Sessions(this.runtime, { log: (m) => console.error(`[helm] ${m}`) });
+    this.sessions.setNativeViewers(() => this.live.some(link => link.watched));
     this.sessions.localModelAccounts = this.localModelAccounts;
     // helm sudo: cards Helm asks itself, answered through Sessions.answer.
     this.sudo = new AdminRuns({ sessions: this.sessions, machineName: () => this.name, log: (m) => console.error(`[helm] ${m}`) });
@@ -627,7 +628,7 @@ export class Daemon {
       publicOrigin: () => { const host = publicHosts(loadNetwork() ?? this.net)[0]; return host ? `https://${this.schedules.shareName}.${host}` : null; } }); }
     catch (error) { console.error(`[helm] schedules unavailable: ${error.message}`); }
     // A chat in its own worktree is also told where its work goes back to.
-    this.sessions.delegationBrief = (s) => [helmBrief(loadNetwork() ?? this.net, { parentId: s?.delegation?.parentId ?? null, engine: s?.engine ?? null }), worktreeNote(s)].filter(Boolean).join('\n');
+    this.sessions.delegationBrief = (s) => [helmBrief(loadNetwork() ?? this.net, { parentId: s?.delegation?.parentId ?? null, engine: s?.engine ?? null }), quickChatNote(s), worktreeNote(s)].filter(Boolean).join('\n');
     // What was said in every chat here, for the search box (search-index.js).
     this.search = new SearchIndex({ log: (line) => console.log(`[helm] ${line}`) });
     this.keeper = new OwnerKeeper({
@@ -2513,6 +2514,8 @@ export class Daemon {
         // `helm thread <id>` and the like look for one chat on every machine.
         // The whole list with every helper was megabytes on a slow link.
         if (typeof p.find === 'string' && p.find) sessions = sessions.filter((s) => sessionMatches(s, p.find));
+        // A Codex chat's commands name only its thread (codex-caller.js).
+        if (typeof p.thread === 'string' && p.thread) sessions = sessions.filter((s) => s.engineSessionId === p.thread);
         if (p.projects !== true) return { ...this.#listReply(sessions, p.have),
           ...(p.find && this.inputDelivery?.enabled ? { numberedDelivery: true } : {}) };
         // `helm pickup` from another machine: which project each chat's
@@ -2652,7 +2655,7 @@ export class Daemon {
       case M.SESSION_TITLE:   return this.sessions.rename(p.id, p.title);
       case M.SESSION_ARCHIVE: return this.sessions.archive(p.id, p.archived !== false);
       case M.SESSION_PIN:     return this.sessions.pin(p.id, p.pinned !== false);
-      case M.SESSION_FOLDER:  return this.sessions.changeFolder(p.id, p.cwd, { all: p.all !== false });
+      case M.SESSION_FOLDER:  return this.sessions.changeFolder(p.id, p.cwd, { all: p.all !== false, sketch: p.sketch === true, name: p.name });
       case M.SESSION_DISMISS_CHILD_FAILURES: return this.sessions.dismissChildFailures(p.id);
       case M.SESSION_SEEN:    return this.sessions.markSeen(p.id);
       case M.SESSION_FORK: return { session: await this.sessions.fork(p.id, p.turnId) };

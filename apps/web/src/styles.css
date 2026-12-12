@@ -2764,7 +2764,6 @@ kbd { font: 600 12px var(--mono); padding: 3px 8px; border-radius: 6px; backgrou
   transition: border-color 0.15s var(--ease), background 0.15s var(--ease);
 }
 .home-search svg { flex: none; color: var(--icon); }
-/* Search and New chat share one slim line: the search box, then a square plus. */
 .side-actions { display: flex; gap: 6px; margin: 0 0 8px; }
 .phone-machines { display: none; }
 @media (max-width: 899px) {
@@ -2790,6 +2789,12 @@ kbd { font: 600 12px var(--mono); padding: 3px 8px; border-radius: 6px; backgrou
 .newchat-steps svg { flex: none; opacity: 0.6; }
 .newchat-row { display: flex; align-items: center; gap: 2px; }
 .newchat-row .palette-row { flex: 1; min-width: 0; }
+.chat-now .pglyph {
+  width: 32px; height: 32px; border-radius: 10px;
+}
+.chat-now.on { background: var(--hover); }
+.chat-now .palette-title, .chat-now .rt-text { font-size: 16px; font-weight: 620; }
+.chat-now > svg { color: var(--icon); }
 .newchat-row .palette-row:disabled { opacity: 0.5; }
 .newchat-twisty { flex: none; width: 26px; height: 32px; display: inline-flex; align-items: center; justify-content: center; color: var(--mutedfg); border-radius: 7px; }
 .newchat-twisty svg { transition: transform 0.12s var(--ease); }

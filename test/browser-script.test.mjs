@@ -13,7 +13,7 @@ for (const [key, file] of Object.entries({ HELM_DB: 'test.db', HELM_SSH_DIR: 'ss
 test.after(() => rmSync(process.env.HELM_DIR, { recursive: true, force: true }));
 const { BrowserManager } = await import('../packages/connect/src/browser.js');
 const { createBrowserRoutes } = await import('../packages/connect/src/browser-routes.js');
-const { runBrowserCommand } = await import('../packages/connect/src/browser-cli.js');
+const { runBrowserCommand, browserOutput } = await import('../packages/connect/src/browser-cli.js');
 
 const scripts = mkdtempSync(join(process.env.HELM_DIR, 'scripts-'));
 let named = 0;
@@ -22,7 +22,7 @@ const file = (source, ext = 'js') => { const path = join(scripts, `script-${++na
 const cli = (routes, chat, extra = {}) => async args => {
   const printed = [], exits = [];
   const result = await runBrowserCommand(args, { env: { HELM_SESSION_ID: chat }, self: () => 'local', print: text => printed.push(text), exit: (...a) => exits.push(a), rpc: (env, method, params) => routes.dispatch(method, params), ...extra });
-  assert.deepEqual(JSON.parse(printed.at(-1)), JSON.parse(JSON.stringify(result)), 'the CLI prints the answer as JSON');
+  assert.equal(printed.at(-1), browserOutput(JSON.parse(JSON.stringify(result))), 'the CLI prints the answer, with the page as text');
   return { result, exits };
 };
 

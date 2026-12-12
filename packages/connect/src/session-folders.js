@@ -4,7 +4,8 @@ import { collapse, expand, isQuickDir } from './paths.js';
 import { ENGINES } from './engines.js';
 import { missingFolderNote } from '@helm/protocol/reliable-input';
 import { projectKeysFor } from './project-key.js';
-import { indexedFolders } from './fs.js';
+import { worktreeNote } from './chat-worktree.js';
+import { indexedFolders, makeDir } from './fs.js';
 import { listProjects, removeProject, saveProject } from './settings.js';
 import { conversationFile } from './chat-move.js';
 import { claudeTranscript, findMovedFolder, folderStamp, linkClaudeHistory, movedPath, realFolder,
@@ -180,23 +181,70 @@ export class SessionFolders {
     return moved;
   }
 
+  #placing = new Set();
+
+  // The agent can choose a project during its first reply. It keeps running
+  // until that step ends. The next delivery reopens it in the project.
+  async #place(s, parent, name) {
+    if (isQuickDir(parent)) throw new Error('Pick a project outside the sketch folder.');
+    this.#core.rewinder.assertRewindUnlocked(s.id, parent);
+    this.#placing.add(s.id);
+    try {
+      const target = name === undefined ? parent : expand((await makeDir({ path: parent, name })).path);
+      const plan = await this.#core.worktrees.plan({ cwd: target });
+      if (this.#core.index.get(s.id) !== s) throw new Error('This chat closed.');
+      const made = plan && await this.#core.worktrees.make(plan, s.id);
+      if (made?.error) throw new Error('Helm could not make a working copy. This chat is still a sketch.');
+      if (this.#core.index.get(s.id) !== s) {
+        if (made) await this.#core.worktrees.dropped({ chatWorktree: made.record });
+        throw new Error('This chat closed.');
+      }
+      if (!isDir(target)) throw new Error('The project folder is missing.');
+      // Clients merge updates. An omitted flag would leave the chat a sketch.
+      const before = { cwd: s.cwd, introducedTo: s.introducedTo, delegationIntroduced: s.delegationIntroduced };
+      s.quick = false;
+      delete s.introducedTo;
+      delete s.delegationIntroduced;
+      s.cwd = made?.cwd ?? target;
+      if (made) s.chatWorktree = made.record;
+      this.#core.save();
+      if (!this.#core.flush()) {
+        Object.assign(s, before, { quick: true });
+        delete s.chatWorktree;
+        if (made) await this.#core.worktrees.dropped({ chatWorktree: made.record });
+        this.#core.save();
+        throw new Error('Helm could not save the new chat folder.');
+      }
+      this.note(s, s.cwd);
+      this.#sessions.emit('session', s);
+      this.say(s, `This chat now works in ${collapse(target)}.`, true);
+      if (plan?.setup) await this.#core.worktrees.setup(s, plan.setup);
+      return { session: s, moved: [s.id], note: worktreeNote(s) };
+    } finally {
+      this.#placing.delete(s.id);
+    }
+  }
+
   /**
    * The owner, or an agent, picks a chat's folder. `all` moves every chat
    * that was in the old folder with it. Refused while the chat works: its
    * step finishes first.
    */
-  async change(id, folder, { all = true } = {}) {
+  async change(id, folder, { all = true, sketch = false, name } = {}) {
     const s = this.#sessions.get(id);
     if (!s.driver) throw new Error('Only an agent chat can change its folder.');
-    if (s.quick) throw new Error('This chat has no folder.');
+    if (this.#placing.has(id)) throw new Error('Helm is already choosing a folder for this chat.');
+    if (sketch && !s.quick) throw new Error(`This chat already works in ${s.cwd}.`);
     if (s.external || s.nativeCli) throw new Error('This chat runs in a terminal. Open it in Helm first.');
     const wanted = String(folder ?? '').trim();
     if (!wanted) throw new Error('Name the folder.');
     const target = realFolder(resolve(expand(wanted)));
     if (!isDir(target)) throw new Error(`The folder ${collapse(target)} does not exist on this machine.`);
+    if (s.quick && sketch) return this.#place(s, target, name);
     if (BUSY.has(s.status) || this.#core.deliveryState.isSending(id) || this.#sessions.events.activeTurn(id)) {
       throw new Error('The chat is working. Change the folder when it stops.');
     }
+    if (s.quick) return this.#place(s, target);
     const from = expand(s.cwd);
     if (from === target && !s.folderLost) return { session: s, moved: [] };
     const released = await this.#core.release(s);

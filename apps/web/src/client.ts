@@ -125,7 +125,7 @@ export interface Session {
   seenAt?: number;
   queueOrder?: string[];
   /** Delegated children's states, plus native subagents; a card only adds to `working`. */
-  team?: { working: number; blocked: number; failed: number };
+  team?: { background?: boolean; working: number; blocked: number; failed: number };
   /** The helper's machine did not answer. The state is from its last update. */
   offline?: boolean;
   /** Claude Code's own subagents (its Agent/Task tool), read from its files; no Helm session behind them. */
@@ -203,7 +203,7 @@ export interface Session {
     parentMachine?: string };
   /** This chat's helpers on other machines, with the state each one last sent. */
   removed?: boolean;
-  remoteHelpers?: { result?: DelegationResult; removed?: boolean; team?: { working: number; blocked: number; failed: number }; machine: string; id: string; title?: string; status?: string; startedAt?: number; finishedAt?: number; dismissedFailureAt?: number; archived?: boolean }[];
+  remoteHelpers?: { result?: DelegationResult; removed?: boolean; team?: { background?: boolean; working: number; blocked: number; failed: number }; machine: string; id: string; title?: string; status?: string; startedAt?: number; finishedAt?: number; dismissedFailureAt?: number; archived?: boolean }[];
   taskTransfer?: TaskReturnState & { handoffId: string; role: 'source' | 'destination'; machineId: string; machineName: string };
   parent?: { machineId: string; sessionId: string };
   /** Set while Helm moves this chat to another machine with its conversation. */

@@ -135,6 +135,16 @@ The owner uses the same browser window. Helm has no browser panel.
   script still answers with a page read. A script has no step count limit
   and no time limit unless `--timeout`. The idea comes from Browser Use
   (MIT), where the model writes Python cells.
+- **The CLI prints a page read as text.** A read's controls are already
+  lines in its text; the same list as JSON was about four times longer and
+  agents filtered it by hand. `--json` prints the full answer. Agents read
+  pages as text and take a screenshot only to check looks, of one element
+  when they can: a picture stays in the chat and costs again on each step.
+- **A resize never fixes the size of the owner's window.** A hidden tab
+  takes the size. In a window, the page takes it in the top-left corner
+  (Chromium's device emulation), and `{"resize":"window"}` or any owner
+  input in that tab fills the window again. Playwright's own resize stays
+  until the tab closes, so it is not used there.
 - **Show me** (`helm browser point`) highlights an element and changes
   nothing, so it works in read-only chats. Read-only agents can read,
   navigate, wait and check; a batch holding any change is refused before
@@ -307,7 +317,9 @@ The idea comes from opencode's Browse (MIT).
   can trigger a site's control checks. Logs from an earlier page are not
   kept unless the agent read them before navigation.
 - A viewport screenshot captures the visible page without waiting for fonts.
-  A full-page screenshot still waits for fonts.
+  A full-page screenshot still waits for fonts. An element screenshot
+  (`screenshot <tab> <element>`) is cut to the visible part of that element,
+  at full screen sharpness up to 1568 pixels, the most a model keeps.
 - Each chat's cookies and site storage are saved privately under
   `~/.helm/browser` and come back after a restart. Actions, half-done
   navigation and form contents are not replayed.

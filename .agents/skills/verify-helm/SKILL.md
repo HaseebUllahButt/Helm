@@ -17,7 +17,7 @@ $V up                       # private Helm, its own folder, sockets, port
 $V open                     # hidden browser, 390x844 phone, signed in
 $V click "New chat"         # by visible text, label or placeholder
 $V click "verify-<name>"    # the machine
-$V click "No folder · sketch"
+$V click "Chat now"
 $V click "fake"
 $V click "Ask anything"; $V type "hello"; $V click send
 $V wait "done."             # the fake reply: "working on it done."

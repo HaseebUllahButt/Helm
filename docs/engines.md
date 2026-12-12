@@ -83,7 +83,11 @@ A new tool, or a feature for "every tool", must look at each of these:
   until the whole wake-up ended.
 - **Codex:** one app-server serves every chat on an account. Never put a
   chat's variables (`HELM_SESSION_ID` and others) in its environment; each
-  thread sets them through Codex's shell policy. At the unchanged idle
+  thread sets them through Codex's shell policy. A thread rejoined on the
+  account's own Codex server does not get that policy, so its commands lack
+  `HELM_SESSION_ID`. `helm` then finds the chat by `CODEX_THREAD_ID`
+  (codex-caller.js); without it, `helm delegate` failed and agents started
+  full chats with `helm spawn`. At the unchanged idle
   deadline, check native children and background terminals before releasing
   a chat. Unsubscribe that chat; leave other chats on the account running.
   Helm-owned servers use zero extra unload delay, so Codex does not add

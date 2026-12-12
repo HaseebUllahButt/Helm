@@ -8,6 +8,9 @@ let latest = new Map();
 let pending;
 let checkedAt = 0;
 let profile;
+let pendingStatusOnly;
+let tabs = new Map();
+let tabsFor;
 
 /** V2's service owns many chats; its cwd and pid cannot identify one of them. */
 export function opencodeServiceActive(id) { return latest.get(id) === 'working'; }
@@ -21,7 +24,7 @@ function openTabs(root, active) {
   try {
     const saved = JSON.parse(readFileSync(join(root, 'opencode/latest/tui/tabs.json'), 'utf8'));
     const folders = new Set();
-    for (const { pid, argv } of processList()) {
+    for (const { pid, argv } of processList('/proc', { containing: 'opencode' })) {
       const normalized = argv.map((arg) => arg.replace(/\.exe$/, ''));
       if (!isInteractiveProc('opencode', normalized) && !isInteractiveProc('opencode2', normalized)) continue;
       if (processTty(pid)) folders.add(processCwd(pid));
@@ -36,14 +39,19 @@ function openTabs(root, active) {
   } catch { /* Older clients need not keep tab state. */ }
 }
 
-export async function opencodeServiceSessions({ fresh = false } = {}) {
+export async function opencodeServiceSessions({ fresh = false, statusOnly = false } = {}) {
+  if (pending) {
+    if (!fresh || statusOnly || !pendingStatusOnly) return pending;
+    await pending;
+    return opencodeServiceSessions({ fresh });
+  }
   if (!fresh && Date.now() - checkedAt < 1000) return latest;
-  if (pending) return pending;
-  pending = readActive().finally(() => { pending = null; checkedAt = Date.now(); });
+  pendingStatusOnly = statusOnly;
+  pending = readActive(statusOnly).finally(() => { pending = null; checkedAt = Date.now(); });
   return pending;
 }
 
-async function readActive() {
+async function readActive(statusOnly) {
   const active = new Map();
   profile = null;
   try {
@@ -59,7 +67,12 @@ async function readActive() {
     profile = { id: 'opencode2-service', label: 'OpenCode 2', engine: 'opencode2',
       cmd: argv[0], args: argv.slice(1, at + 1), env: {}, source: 'service' };
     active.running = true;
-    openTabs(root, active);
+    if (!statusOnly || tabsFor !== service.pid) {
+      tabs = new Map();
+      openTabs(root, tabs);
+      tabsFor = service.pid;
+    }
+    for (const [id, status] of tabs) active.set(id, status);
     const response = await fetch(new URL('/api/session/active', url), {
       headers: service.password ? { Authorization: `Basic ${Buffer.from(`opencode:${service.password}`).toString('base64')}` } : {},
       signal: AbortSignal.timeout(1500), redirect: 'error',

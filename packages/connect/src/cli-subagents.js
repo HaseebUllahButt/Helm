@@ -27,6 +27,7 @@ import { nativeStatus } from './native-subagents.js';
 const MAX_AGENTS = 24;
 const MAX_LINE = 160;
 const TAIL_BYTES = 128 << 10;
+const codexRolloutCache = new Map();
 
 const oneLine = (s, max = MAX_LINE) => {
   const t = String(s ?? '').replace(/\s+/g, ' ').trim();
@@ -77,7 +78,10 @@ export function codexStateDb(home) {
 }
 
 /** Where a Codex child's last turn got to, from its rollout's own markers. */
-async function codexPhase(path) {
+async function codexPhase(path, info) {
+  const stamp = `${info.dev}:${info.ino}:${info.size}:${info.mtimeMs}:${info.ctimeMs}`;
+  const cached = codexRolloutCache.get(path);
+  if (cached?.stamp === stamp) return cached.result;
   let phase = null, model = null, last = '';
   for (const rec of await tailRecords(path)) {
     const p = rec.payload ?? {};
@@ -93,7 +97,10 @@ async function codexPhase(path) {
       if (text) last = text;
     }
   }
-  return { phase, model, last };
+  const result = { phase, model, last: oneLine(last, 200) };
+  codexRolloutCache.set(path, { stamp, result });
+  if (codexRolloutCache.size > 1024) codexRolloutCache.delete(codexRolloutCache.keys().next().value);
+  return result;
 }
 
 export async function codexSubagents({ home, threadId, now = Date.now() }) {
@@ -111,10 +118,10 @@ export async function codexSubagents({ home, threadId, now = Date.now() }) {
   }) ?? [];
   const out = [];
   for (const r of rows) {
-    if (!r.rollout || !existsSync(r.rollout)) continue;
+    if (!r.rollout) continue;
     try {
       const info = await stat(r.rollout);
-      const { phase, model, last } = await codexPhase(r.rollout);
+      const { phase, model, last } = await codexPhase(r.rollout, info);
       const status = nativeStatus(phase ?? 'working', info.mtimeMs, now);
       // Codex names each helper (a nickname) and its task (the agent path).
       const task = r.path ? r.path.split('/').filter(Boolean).at(-1)?.replace(/_/g, ' ') : '';
@@ -123,7 +130,7 @@ export async function codexSubagents({ home, threadId, now = Date.now() }) {
         title: oneLine(task || r.title || r.prompt, 80) || r.nickname || 'Helper',
         agentType: r.nickname || r.role || null, model: r.model || model || null, status,
         startedAt: Math.round(Number(r.created) || info.birthtimeMs || info.mtimeMs), updatedAt: Math.round(info.mtimeMs),
-        branch: null, toolUseId: null, last: oneLine(last, 200),
+        branch: null, toolUseId: null, last,
         target: r.path || r.nickname || r.id, path: r.rollout,
       });
     } catch { /* vanished mid-read */ }
@@ -272,7 +279,17 @@ export async function cursorSubagents({ home, chatId, now = Date.now() }) {
  */
 export function eventSubagents(events, { engine, now = Date.now() } = {}) {
   const cards = new Map();
+  const spawns = new Map();
   for (const e of events) {
+    // A streamed tool call can end before the CLI starts a helper. Only a
+    // helper with its own status can keep working after its turn ends.
+    if (e.type === 'turn.done') {
+      for (const card of spawns.get(e.turnId) ?? []) {
+        if (!card.reported && card.status === 'working') card.status = 'interrupted';
+      }
+      spawns.delete(e.turnId);
+      continue;
+    }
     // Codex marks every agent call a `subagent` item - waiting on one,
     // messaging one - but only a spawn is a new helper.
     if (e.type === 'item.start' && e.kind === 'subagent' && !e.parentId && !(engine === 'codex' && !/spawn/i.test(e.name ?? ''))) {
@@ -285,6 +302,8 @@ export function eventSubagents(events, { engine, now = Date.now() } = {}) {
         status: 'working', startedAt: e.at ?? now, updatedAt: e.at ?? now, branch: null, toolUseId: e.id, last: '',
         threadId: null, prompt: typeof input.prompt === 'string' ? input.prompt : typeof input.message === 'string' ? input.message : '',
       });
+      if (!spawns.has(e.turnId)) spawns.set(e.turnId, []);
+      spawns.get(e.turnId).push(cards.get(e.id));
       continue;
     }
     const card = e.id && cards.get(e.id);

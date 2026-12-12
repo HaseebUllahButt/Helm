@@ -215,7 +215,7 @@ const SHORTCUTS: [string, [string, string][]][] = [
     ['Super Ctrl Esc', 'Give the keys back to this computer (after full keyboard)'],
   ]],
   ['In the new-chat box', [
-    ['Ctrl/⌘ Enter', 'Sketch, no folder'],
+    ['Ctrl/⌘ Enter', 'Chat now'],
     ['Ctrl/⌘ Shift Enter', 'Create a folder with the typed name'],
     ['→ ←', 'Open or close a folder'],
   ]],

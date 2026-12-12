@@ -253,7 +253,7 @@ test('reload restores a queued first message with the same start and delivery nu
   const page = await pageFor(t, ['laptop']);
   await page.evaluate(() => { window.startGate = () => new Promise(() => {}); });
   await page.keyboard.press('Control+Shift+o');
-  await page.getByRole('option', { name: /No folder/ }).click();
+  await page.getByRole('option', { name: 'Chat now', exact: true }).click();
   await page.getByRole('option', { name: /Claude/ }).first().click();
   const box = page.getByRole('textbox', { name: /Message/ });
   await box.fill('keep queued words');
