@@ -1,7 +1,7 @@
 # Sidebar, shelves, search and the brain
 
 On a phone the sidebar is the Home screen. To get there, press `click Back`
-until `text` starts with "helm / Search / Sketch".
+until `text` starts with "helm / Search / Chat now".
 
 ## Home (computer)
 - **Rules (owner, 2026-10-27):** the helm logo top left is the way home. A

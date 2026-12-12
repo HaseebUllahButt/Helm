@@ -2764,9 +2764,14 @@ kbd { font: 600 12px var(--mono); padding: 3px 8px; border-radius: 6px; backgrou
   transition: border-color 0.15s var(--ease), background 0.15s var(--ease);
 }
 .home-search svg { flex: none; color: var(--icon); }
-.side-actions .home-search.quick { width: auto; flex: none; padding-inline: 7px; gap: 4px; color: var(--text); }
+.side-actions .home-search.quick { width: auto; flex: none; padding-inline: 7px; gap: 5px; font-weight: 550; color: var(--text); }
+.side-actions .home-search.quick svg { color: var(--primary-q); }
 .side-actions .home-search:first-child { min-width: 0; }
 .side-actions { display: flex; gap: 6px; margin: 0 0 8px; }
+@media (min-width: 900px) {
+  .side-actions { gap: 4px; }
+  .side-actions .home-search:first-child { padding-inline: 5px; gap: 4px; justify-content: center; }
+}
 .phone-machines { display: none; }
 @media (max-width: 899px) {
   .phone-machines { display: block; margin-bottom: 12px; }
@@ -2791,6 +2796,12 @@ kbd { font: 600 12px var(--mono); padding: 3px 8px; border-radius: 6px; backgrou
 .newchat-steps svg { flex: none; opacity: 0.6; }
 .newchat-row { display: flex; align-items: center; gap: 2px; }
 .newchat-row .palette-row { flex: 1; min-width: 0; }
+.chat-now .pglyph {
+  width: 32px; height: 32px; border-radius: 10px;
+  color: var(--primary-q); background: color-mix(in srgb, var(--primary-q) 15%, transparent);
+}
+.chat-now .palette-title, .chat-now .rt-text { font-size: 16px; font-weight: 620; }
+.chat-now > svg { color: var(--icon); }
 .newchat-row .palette-row:disabled { opacity: 0.5; }
 .newchat-twisty { flex: none; width: 26px; height: 32px; display: inline-flex; align-items: center; justify-content: center; color: var(--mutedfg); border-radius: 7px; }
 .newchat-twisty svg { transition: transform 0.12s var(--ease); }

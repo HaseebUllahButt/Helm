@@ -6,8 +6,8 @@
 - **Prove (driven 2026-10-15):**
   ```sh
   $V key Control+n
-  $V click "verify-<you>"; $V click "No folder · sketch"; $V click "fake"
-  $V text | tail -8         # "What is on your mind?", last line "fake"
+  $V click "verify-<you>"; $V click "Chat now"; $V click "fake"
+  $V text | tail -8         # "Name a project or describe the work.", last line "fake"
   ```
 - **Folders open at once** from the list the device keeps; the machine's
   answer replaces it. Prove it slow (driven 2026-10-16): `$V eval` a wrapper
@@ -24,7 +24,7 @@
   again (same folder, agent and settings, and the unsent text), so it is
   never an empty page. Prove (driven 2026-10-26): new fake chat, type
   "keep me" without sending, open another chat, `$V key Control+BracketLeft`
-  (headless Chrome ignores Alt+Left): "What is on your mind?" with "keep me"
+  (headless Chrome ignores Alt+Left): "Name a project or describe the work." with "keep me"
   in the box, and `rpc session.list` holds one new "Sketch".
 - **First message:** open the chat as soon as it exists. Do not wait for
   the first message receipt. Keep an uncertain send under its saved message
@@ -57,7 +57,7 @@
 
 ## First chat setup
 
-- **Reach:** New chat, pick a machine, then “No folder · sketch”.
+- **Reach:** New chat, pick a machine, then “Chat now”.
   Open “First chat help”. Follow the short question and reply check.
 - **Saved accounts:** discovery keeps saved accounts when a tool or shell alias is missing.
   An installer can briefly remove a binary. Removing an account needs an explicit user action.
