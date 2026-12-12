@@ -1,3 +1,5 @@
+import type { NativeAgent } from '../client';
+import { helperOpen } from './helperOpen';
 import { WindowedRow, useEarlierOnScroll } from './WindowedRow';
 import { useCopySelection } from '../useCopySelection';
 import { createContext, Fragment, useContext, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -56,7 +58,8 @@ function CompactItem({ item }: { item: Item }) {
 
 type ItemFocus = { id: string; visit: number; start?: boolean };
 /** Opens the chat of the helper a spawn step started, when Helm knows that helper. */
-const OpenAgent = createContext<((item: Item) => (() => void) | null) | undefined>(undefined);
+type AgentLink = (item: Item) => { card: NativeAgent; active: boolean; open: (main: boolean) => void } | null;
+const OpenAgent = createContext<AgentLink | undefined>(undefined);
 const Requests = createContext<{ pending: Permission[]; review?: (id: string) => void; focusItem?: ItemFocus }>({ pending: [] });
 
 /**
@@ -484,7 +487,7 @@ function SubagentItem({ item, byParent }: { item: Item; byParent: Map<string, It
   // While it runs, what it is doing now beats what it was asked: the engine
   // rewrites `description` as the child works, and nothing showed it.
   const doing = live && item.agent?.description ? item.agent.description : task;
-  const head = (
+  const label = (
     <>
       <span className={`aicon${item.status === 'error' ? ' bad' : ''}`}><Icon name="subagents" size={15} /></span>
       <span className={`alabel${live ? ' shine' : ''}`}>
@@ -497,12 +500,25 @@ function SubagentItem({ item, byParent }: { item: Item; byParent: Map<string, It
       {live && item.elapsed != null && item.elapsed > 2 && <span className="ameta">{Math.round(item.elapsed)}s</span>}
       {item.status === 'error' && <span className="ameta bad">failed</span>}
       {item.status === 'declined' && <span className="ameta">stopped</span>}
+    </>
+  );
+  const head = (
+    <>
+      {open ? (
+        <button type="button" className="helper-link" aria-current={open.active || undefined} {...helperOpen(open.open)}>
+          <span className="aicon"><Icon name="subagents" size={16} /></span>
+          <span className="alabel"><b>{open.card.title || task || 'Helper'}</b></span>
+          {live && item.agent?.lastTool && <span className="ameta helper-meta">{item.agent.lastTool}</span>}
+          {model && <span className="ameta helper-meta">{String(model)}</span>}
+          {used && <span className="ameta helper-meta">{used}</span>}
+          <span className="ameta">{open.card.status === 'working' ? 'Working' : open.card.status === 'blocked' ? 'Needs you'
+            : open.card.status === 'error' ? 'Failed' : open.card.status === 'interrupted' ? 'Stopped' : 'Finished'}</span>
+          <Icon name="sidebar" size={14} />
+        </button>
+      ) : label}
       {request && requests.review && <button className="subagent-request" onClick={event => {
         event.preventDefault(); event.stopPropagation(); requests.review?.(request.requestId);
       }}>{request.kind === 'question' ? 'Answer question' : 'Review request'}<Icon name="forward" size={13} /></button>}
-      {open && !request && <button className="subagent-request subagent-open" onClick={event => {
-        event.preventDefault(); event.stopPropagation(); open();
-      }}>Open<Icon name="forward" size={13} /></button>}
     </>
   );
   if (!kids.length && !out) return <div className="act">{head}</div>;
@@ -945,7 +961,7 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
   focusItem?: { id: string; visit: number };
   readVisual?: VisualReader;
   /** The chat of the helper a spawn step started, if Helm knows it. */
-  openAgent?: (item: Item) => (() => void) | null;
+  openAgent?: AgentLink;
 }) {
   const requestKey = pending.map(request => request.requestId).join('\0');
   // Text deltas clone the pending array too. Only changed requests should

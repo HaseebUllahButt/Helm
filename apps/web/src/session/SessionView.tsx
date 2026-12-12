@@ -18,6 +18,7 @@ import { CompactionLine, GoneImage } from './Transcript';
 import { CanvasContext, VisualReply, Visuals, type CanvasVisuals, type VisualReader, visualPart } from './VisualReply';
 import { useChatKeys, useDeleteKey } from './chatKeys';
 import { Canvas, chatPages, useCanvas } from './Canvas';
+import { useNativePanel } from './NativeAgentView';
 import { isImageAttachment, numbered, prepareAttachment } from './image';
 import { useDraftImages } from './useDraftImages';
 import { useDraftStorage } from '../useDraftStorage';
@@ -95,6 +96,7 @@ export function SessionView({ client, env, machines, session, terminals = [], on
   const team = useThreadTeam(client, env.id, session.id);
   const agentCount = team.length + (session.nativeCards?.length ?? 0);
   const canvas = useCanvas(client, env, session, !isShell);
+  const native = useNativePanel(client, env, session, canvas.open, onOpenNative, () => setDetails('agents'));
   const canvasVisuals = useMemo(() => isShell ? undefined : { shown: canvas.open ? canvas.visual?.ref : undefined, show: canvas.showVisual },
     [isShell, canvas.open, canvas.visual?.ref, canvas.showVisual]);
   const [status, setStatus] = useState(session.status);
@@ -591,9 +593,10 @@ export function SessionView({ client, env, machines, session, terminals = [], on
         ))}
       </div>
 
+      {native.panel}
       {details && <ThreadDetails client={client} env={env} team={team} session={session} tab={details} nativeOnly={!session.nativeChat}
         git={git.status} gitCwd={session.quick ? '' : session.cwd} reloadGit={git.reload} onClose={() => setDetails(null)}
-        onOpenNative={onOpenNative ? (agent) => { setDetails(null); onOpenNative(agent); } : undefined} />}
+        onOpenNative={native.open && ((agent, main) => { setDetails(null); native.open?.(agent, main); })} />}
       {!isShell && canvas.open && <Canvas client={client} env={env} cwd={session.quick ? '' : session.cwd} changed={changedPaths} path={canvas.path} onPath={canvas.setPath}
           visual={canvas.visual} onVisual={canvas.setVisual} read={readVisual} onClose={() => canvas.setOpen(false)}
           pages={chatPages((messages ?? []).map((m) => m.visual && { visual: m.visual, at: typeof m.at === 'number' ? m.at : Date.parse(m.at ?? '') }))} />}

@@ -24,7 +24,7 @@ export function ThreadDetails({ client, env, machines, session, tab, git, gitCwd
   gitCwd?: string;
   /** A terminal CLI Helm cannot start helpers for: only the helpers it ran itself. */
   nativeOnly?: boolean;
-  onOpen?: (session: Session, envId?: string) => void; onOpenNative?: (agent: NativeAgent) => void; reviewAttention?: boolean; onNativeAttention?: () => void;
+  onOpen?: (session: Session, envId?: string) => void; onOpenNative?: (agent: NativeAgent, main?: boolean) => void; reviewAttention?: boolean; onNativeAttention?: () => void;
 }) {
   const ref = useDialog(onClose);
   if (tab === 'changes' && git?.repo) return <div className="thread-details-back" onClick={(event) => { if (event.target === event.currentTarget) onClose(); }}>

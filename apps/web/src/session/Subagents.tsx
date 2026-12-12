@@ -1,3 +1,4 @@
+import { helperOpen } from './helperOpen';
 import { errorMessage } from '../errors';
 import { numberedDeliveryEnabled } from '@helm/protocol/reliable-input';
 import { Fragment, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
@@ -53,7 +54,7 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
   /** Every machine: a helper can run on another one (helm delegate --machine). */
   machines?: Environment[];
   /** Open one of the CLI's own subagents as a chat. */
-  onOpenNative?: (agent: NativeAgent) => void;
+  onOpenNative?: (agent: NativeAgent, main?: boolean) => void;
   embedded?: boolean; reviewAttention?: boolean; onNativeAttention?: () => void; nativeOnly?: boolean;
   /** The helpers the chat already holds. They show at once; the machines' answers replace them. */
   team?: TeamMember[];
@@ -510,9 +511,9 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
     const detail = open && nativeDetail?.id === agent.id ? nativeDetail : null;
     return <li key={key} className={`delegation-branch${open ? ' selected' : ''}`}>
       <div className="delegation-row">
-        <button type="button" className="delegation-task" title={onOpenNative ? 'Open helper chat' : undefined}
+        <button type="button" className="delegation-task"
           aria-expanded={onOpenNative ? undefined : open} aria-controls={onOpenNative ? undefined : `task-detail-${key}`}
-          onClick={() => onOpenNative ? onOpenNative(agent) : toggle()}>
+          {...(onOpenNative ? helperOpen(main => onOpenNative(agent, main)) : { onClick: toggle })}>
           <EngineMark engine={agent.engine ?? parent.engine} />
           <span className="grow"><b>{agent.title}</b>
             <small>{[agent.agentType || 'subagent', agent.model || 'Agent default', agent.branch].filter(Boolean).join(' · ')}</small></span>
@@ -533,7 +534,7 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
           <ol>{detail.activity.map((line, index) => <li key={index}>{line}</li>)}</ol>
         </details>}
         {onOpenNative && <div className="delegation-actions">
-          <button type="button" className="ghost" onClick={() => onOpenNative(agent)}>{agent.canMessage ? 'Open and message' : 'Open chat'}</button>
+          <button type="button" className="ghost" onClick={() => onOpenNative(agent, true)}>Open in main view</button>
         </div>}
         {errorBox(`native:${agent.id}`)}
       </div>}
