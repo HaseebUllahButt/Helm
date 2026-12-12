@@ -164,6 +164,15 @@ test('the log finds every spawn, never a wait or a message, and keeps what the d
     { type: 'item.start', id: 'inner', kind: 'subagent', parentId: 'spawn1', name: 'spawnAgent', at: 6 },
   ], { engine: 'codex' });
   assert.deepEqual(cards.map((c) => [c.id, c.title, c.status, c.threadId, c.fromLog]), [['spawn1', 'Audit the flow', 'working', 'thread-1', true]]);
+  const started = id => ({ type: 'item.start', id, kind: 'subagent', name: 'Agent', turnId: 'wake-1' });
+  const replay = [started('lost'), started('live'), { type: 'subagent.status', id: 'live', status: 'working' },
+    { type: 'turn.done', turnId: 'other', status: 'ok' }];
+  const states = () => eventSubagents(replay, { engine: 'claude' }).map(c => c.status);
+  assert.deepEqual(states(), ['working', 'working']);
+  replay.push({ type: 'turn.done', turnId: 'wake-1', status: 'ok' });
+  assert.deepEqual(states(), ['interrupted', 'working']);
+  replay.push({ type: 'subagent.status', id: 'live', status: 'idle' });
+  assert.deepEqual(states(), ['interrupted', 'done']);
   // OpenCode's task answers with the child session it ran in.
   const [task] = eventSubagents([
     { type: 'item.start', id: 'call_1', kind: 'subagent', name: 'task', input: { description: 'Reply apple' } },

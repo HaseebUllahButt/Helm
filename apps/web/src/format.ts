@@ -50,7 +50,7 @@ export const bytes = (n?: number | null) =>
  */
 export interface ThreadState {
   status?: string;
-  team?: { working?: number; blocked?: number; failed?: number };
+  team?: { background?: boolean; working?: number; blocked?: number; failed?: number };
   recovery?: { kind?: string } | null;
   /** Started on a repo still coming down from GitHub; a failed one waits for "Try again". */
   clone?: { state?: string } | null;
@@ -73,7 +73,7 @@ export const needsAttention = (s: ThreadState) =>
   || s.clone?.state === 'failed';
 
 /** Running describes work in progress, not a process waiting for input. */
-export const runningThread = (s: ThreadState) => busyStatus(s.status) || !!s.team?.working;
+export const runningThread = (s: ThreadState) => busyStatus(s.status) || !!s.team?.background || !!s.team?.working;
 
 /** Settled and waiting for the next message - the only state "done" may show. */
 export const settledThread = (s: ThreadState) =>

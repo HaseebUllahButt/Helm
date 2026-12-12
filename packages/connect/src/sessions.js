@@ -386,6 +386,7 @@ export class Sessions extends EventEmitter {
       if (renew) this.#nativeRenewAt = now + renewMs;
       for (const s of this.#index.values()) {
         if (renew && s.nativeChat && ['working', 'blocked'].includes(s.status)) work.push(this.nativeTerminals.renew(s.id));
+        if (s.team?.background && s.status === 'idle') void this.#drivers.get(s.id)?.refreshBackground?.();
         // A quiet helper can settle as its last reply ages, without a write.
         if (nativeActive(s.nativeCards) || (!['claude', 'codex', 'opencode', 'opencode2'].includes(s.engine) &&
           this.#subagents.hasNative(s) && ['working', 'starting', 'blocked'].includes(s.status))) {
@@ -1739,6 +1740,7 @@ export class Sessions extends EventEmitter {
       // getters answer what the log still has open - read only when the
       // driver actually finds its process there to rebind.
       procHost: this.procs, procId: s.rewindProcId || s.id,
+      claudeCommands: s.claudeCommands,
       openTurn: () => (s.driver === 'webchat' && this.#resumer.webchatDispatch(s, this.events.tail(s.id, 0))
         || this.events.activeTurn(s.id))?.turnId ?? null,
       pendingEvents: () => this.events.pending(s.id),
@@ -1752,6 +1754,15 @@ export class Sessions extends EventEmitter {
 
   #bindDriver(s, d, profile) {
     this.#drivers.set(s.id, d);
+    // A CLI can accept input while its command is still running. Keep the
+    // command separate from both the input state and the number of helpers.
+    d.on('background', (background, commands) => {
+      if (this.#drivers.get(s.id) !== d || this.#index.get(s.id) !== s) return;
+      if (commands) s.claudeCommands = commands;
+      if (!!s.team?.background !== background) this.#delegation.refreshTeam(s, { background });
+      else if (!commands) return;
+      this.#save();
+    });
     d.on('activity', () => {
       if (this.#drivers.get(s.id) === d) this.inputDelivery?.activity(s.id);
     });
@@ -1765,6 +1776,8 @@ export class Sessions extends EventEmitter {
         catch (err) { this.log(`account limits: ${err.message}`); }
       }
       this.#driverEvents.onDriverEvent(s, d, e);
+      if (e.status === 'idle' && (e.type === 'status' || e.type === 'subagent.status')
+        && this.#drivers.get(s.id) === d) void d.refreshBackground?.();
     });
     // Both CLIs announce what they actually started with. Keep it: when the
     // owner has not picked a model, this is the only way to say which one is
@@ -1772,6 +1785,8 @@ export class Sessions extends EventEmitter {
     // chosen, so it stays separate from `model` and never becomes an
     // argument on the next launch.
     d.on('init', (info) => {
+      // An adopted idle driver need not emit a status change.
+      if (this.#drivers.get(s.id) === d) void d.refreshBackground?.();
       if (!info) return;
       let changed = false;
       if (s.nativeManaged && s.nativeSocket && !d.nativeSocket) {
@@ -1812,7 +1827,7 @@ export class Sessions extends EventEmitter {
     await this.#retiring.get(s.id);
     const d = this.#drivers.get(s.id);
     if (!d) return true;
-    if (d.status !== 'idle' || s.status !== 'idle' || d.pending?.size || d.backgroundTasks > 0 || d.pendingSteerInputs?.length
+    if (d.status !== 'idle' || s.status !== 'idle' || d.pending?.size || s.team?.background || d.backgroundTasks > 0 || d.pendingSteerInputs?.length
       || this.#deliveryState.isSending(s.id) || this.#deliveryState.hasQueue(s.id) && !waitingForFolder(s)
       || this.events.pending(s.id).length || this.events.activeTurn(s.id)) return false;
     clearTimeout(this.#reapers.get(s.id));

@@ -138,6 +138,7 @@ export function useThreadTeam(client: Client, envId: string, parentId: string, r
 
 export const helperState = (session: Session) => {
   const state = session.delegation?.status ?? session.status;
+  if (['done', 'idle'].includes(state) && session.team?.background) return 'working';
   return ['done', 'idle'].includes(state) && !!(session.team?.working || session.team?.blocked)
     ? 'waiting' : state;
 };

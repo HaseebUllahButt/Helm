@@ -161,11 +161,21 @@ export class ClaudeDriver extends Driver {
    * not finished, however idle it looks.
    */
   get backgroundTasks() { return this.#running.size; }
-  /**
-   * Background commands and passive watches use the same task frames as
-   * helpers. They stay in the transcript without keeping the chat working
-   * or creating a child-task alarm.
-   */
+  // Keep a passive watch connected, but count only commands as background work.
+  #shellTools = new Set();
+  #shellTasks = new Map();
+  #savedCommands;
+  get backgroundCommands() { return this.#shellTasks.size > 0; }
+
+  #finishTask(id) {
+    this.#running.delete(id);
+    if (this.#shellTasks.delete(id)) this.#reportCommands();
+  }
+
+  #reportCommands() {
+    this.emit('background', this.backgroundCommands, [...this.#shellTasks]);
+  }
+
   #nonAgentTasks = new Set();
   /** Top-level tool steps announced this turn, from the stream or the full message. */
   #toolStarts = new Set();
@@ -216,6 +226,7 @@ export class ClaudeDriver extends Driver {
     this.engineSessionId ??= randomUUID();
     this.resume = !!opts.engineSessionId && !opts.unsent;
     this.instructions = opts.instructions || null;
+    this.#savedCommands = opts.claudeCommands;
     this.delegated = !!opts.delegated;
     // Helm is an interactive chat client using Claude's stream protocol.
     // Print mode otherwise labels it sdk-cli. Claude sends that label with
@@ -362,12 +373,19 @@ export class ClaudeDriver extends Driver {
       for (const e of replay) {
         if (e.type === 'item.update' && e.agent?.id) { this.#tasks.set(e.agent.id, e.id); this.#linkTask(e.agent.id, e.id); }
         const stopped = e.type === 'item.done' && e.status === 'ok' && stoppedTask(e.result);
-        if (stopped) this.#running.delete(stopped);
+        if (stopped) { this.#running.delete(stopped); this.#shellTasks.delete(stopped); }
+        if (e.type === 'item.start' && (e.name === 'Bash' || e.kind === 'command')) this.#shellTools.add(e.id);
         if ((e.type === 'item.start' && nonAgentClaudeTask(e))
           || (e.type === 'item.update' && nonAgentClaudeTask(e.agent))) this.#nonAgentTasks.add(e.id);
         if (e.type === 'item.update' && e.agent?.status) agents.set(e.id, e.agent.status);
         if (e.type === 'item.update' && e.agent?.id && e.agent.status) {
-          if (e.agent.status === 'running') this.#running.add(e.agent.id); else this.#running.delete(e.agent.id);
+          if (e.agent.status === 'running') {
+            this.#running.add(e.agent.id);
+            if (e.agent.type === 'local_bash' || this.#shellTools.has(e.id)) this.#shellTasks.set(e.agent.id, e.id);
+          } else {
+            this.#running.delete(e.agent.id);
+            this.#shellTasks.delete(e.agent.id);
+          }
         }
         if (e.type !== 'item.start' || e.turnId !== this.#turnId || !['text', 'thinking'].includes(e.kind)) continue;
         const match = /^(.*)#(\d+)$/.exec(e.id);
@@ -377,6 +395,18 @@ export class ClaudeDriver extends Driver {
         scope.messageId = match[1];
         scope.blocks.set(Number(match[2]), e.id);
       }
+      // A command may predate the log tail. Conversely an old start in the
+      // log may belong to a different process. Prefer the surviving process's
+      // saved command ids when available. Older Helm has only the log.
+      if (this.#savedCommands) {
+        for (const id of this.#shellTasks.keys()) this.#running.delete(id);
+        this.#shellTasks = new Map(this.#savedCommands);
+        for (const [id, tool] of this.#shellTasks) {
+          this.#running.add(id);
+          if (tool) { this.#tasks.set(id, tool); this.#nonAgentTasks.add(tool); }
+        }
+      }
+      this.#reportCommands();
       // A saved "working" for a card whose helper ended, or that a newer
       // SendMessage call took over, is cleared here.
       const stale = staleAgentCards(replay);
@@ -389,6 +419,7 @@ export class ClaudeDriver extends Driver {
       markReady();
       this.emit('init', this.info ?? { model: this.model, effort: this.effort });
     } else {
+      this.#reportCommands();
       this.once('init', markReady);
     }
     this.#initialized = this.#initialize();
@@ -663,7 +694,13 @@ export class ClaudeDriver extends Driver {
       }
     });
     const tasks = background ? [...this.#running] : [];
-    await Promise.all([reply, ...tasks.map((task_id) => this.#control({ subtype: 'stop_task', task_id }))]);
+    await Promise.all([reply, ...tasks.map(async task_id => {
+      const result = await this.#control({ subtype: 'stop_task', task_id });
+      if (result?.subtype === 'success') {
+        this.#finishTask(task_id);
+        this.#endTask(task_id);
+      }
+    })]);
   }
 
   /**
@@ -846,6 +883,10 @@ export class ClaudeDriver extends Driver {
     if (m.subtype === 'task_started') {
       if (m.task_id && m.tool_use_id) { this.#tasks.set(m.task_id, m.tool_use_id); this.#linkTask(m.task_id, m.tool_use_id); }
       if (m.task_id) this.#running.add(m.task_id);
+      if (m.task_id && (m.task_type === 'local_bash' || this.#shellTools.has(m.tool_use_id))) {
+        this.#shellTasks.set(m.task_id, m.tool_use_id);
+        this.#reportCommands();
+      }
       if (m.tool_use_id) {
         const service = this.#nonAgentTasks.has(m.tool_use_id)
           || nonAgentClaudeTask({ type: m.task_type, ambient: m.ambient, skipTranscript: m.skip_transcript });
@@ -858,6 +899,7 @@ export class ClaudeDriver extends Driver {
       return;
     }
     if (m.subtype === 'task_progress' || m.subtype === 'task_updated') {
+      if (this.#tasks.has(m.task_id) && !this.#running.has(m.task_id)) return;
       const id = this.#tasks.get(m.task_id) ?? m.tool_use_id;
       if (id) {
         if (!this.#nonAgentTasks.has(id)) this.push('subagent.status', { id, status: 'working' });
@@ -873,7 +915,7 @@ export class ClaudeDriver extends Driver {
     }
     if (m.subtype === 'task_notification') {
       if (['completed', 'failed', 'stopped'].includes(m.status)) {
-        this.#running.delete(m.task_id);
+        this.#finishTask(m.task_id);
         if (!this.#inTurn && m.summary) this.#woke.push({ summary: m.summary.length > 200 ? `${m.summary.slice(0, 199)}…` : m.summary, status: m.status });
       }
       const id = this.#tasks.get(m.task_id) ?? m.tool_use_id;
@@ -977,7 +1019,7 @@ export class ClaudeDriver extends Driver {
       // TaskStop on a helper sends no task_notification: its success is the
       // only sign that the helper ended.
       const stopped = !block.is_error && stoppedTask(m.tool_use_result);
-      if (stopped && this.#taskTools.has(stopped)) { this.#running.delete(stopped); this.#endTask(stopped); }
+      if (stopped) { this.#finishTask(stopped); this.#endTask(stopped); }
       const output = resultText(block.content);
       this.push('item.done', {
         id: block.tool_use_id,
@@ -1030,6 +1072,7 @@ export class ClaudeDriver extends Driver {
         if (b.type === 'tool_use') {
           scope.blocks.set(e.index, b.id);
           if (!parentId) this.#toolStarts.add(b.id);
+          if (b.name === 'Bash') this.#shellTools.add(b.id);
           if (nonAgentClaudeTask(b)) this.#nonAgentTasks.add(b.id);
           // Task spawns a subagent: the card is the child, and what it runs
           // arrives tagged with this block's id as their parent.
@@ -1075,6 +1118,7 @@ export class ClaudeDriver extends Driver {
     if (m.error) this.push('error', { message: resultText(m.message?.content) || m.error, kind: m.error });
     for (const block of m.message?.content ?? []) {
       if (block.type === 'tool_use') {
+        if (block.name === 'Bash') this.#shellTools.add(block.id);
         if (nonAgentClaudeTask(block)) this.#nonAgentTasks.add(block.id);
         // A sidechain tool_use may never have streamed as a content_block;
         // item.start is deduped downstream, so announce it defensively.

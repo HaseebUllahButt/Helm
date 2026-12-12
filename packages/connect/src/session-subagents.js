@@ -233,6 +233,10 @@ export class SessionSubagents {
   nativeCards(s) {
     return (this.native.get(s.id)?.cards ?? []).map((card) => {
       const state = this.hookState(s, card);
+      // Claude reports live tasks separately. A saved spawn without a live
+      // task cannot keep a finished chat working, even after a restart.
+      if (!state && card.fromLog && s.driver === 'claude' && !s.external && s.status === 'idle'
+        && ['working', 'blocked'].includes(card.status)) return { ...card, status: 'interrupted', canMessage: false };
       const shown = ['working', 'blocked', 'error'].includes(state) && state !== card.status ? { ...card, status: state } : card;
       return { ...shown, canMessage: this.#canMessage(s, card) };
     });
@@ -312,7 +316,9 @@ export class SessionSubagents {
       if (sig === n.sig) return;
       n.sig = sig;
       n.cards = agents;
+      const previous = s.team?.working;
       this.#core.delegation.refreshTeam(s);
+      if (previous !== s.team?.working) this.#core.save();
     } catch (err) { this.#sessions.log(`native subagents: ${err.message}`); }
   }
 

@@ -648,9 +648,11 @@ test('Claude counts the work it left running after its turn, also across a reatt
   frame({ subtype: 'task_started', task_id: 'bash-1', tool_use_id: 'toolu_bash', task_type: 'local_bash', description: 'checks' });
   frame({ subtype: 'task_started', task_id: 'watch-1', tool_use_id: 'toolu_watch', task_type: 'monitor', description: 'log' });
   assert.equal(driver.backgroundTasks, 2);
+  assert.equal(driver.backgroundCommands, true);
   frame({ subtype: 'task_progress', task_id: 'bash-1' });
   frame({ subtype: 'task_notification', task_id: 'bash-1', status: 'completed', summary: 'exit 0' });
   assert.equal(driver.backgroundTasks, 1);
+  assert.equal(driver.backgroundCommands, false, 'a passive watch alone is not work');
   frame({ subtype: 'task_notification', task_id: 'watch-1', status: 'stopped' });
   assert.equal(driver.backgroundTasks, 0);
   await driver.suspend();
@@ -662,7 +664,20 @@ test('Claude counts the work it left running after its turn, also across a reatt
     ] }).driver;
   await again.start();
   assert.equal(again.backgroundTasks, 1, 'the one still running before the restart');
+  assert.equal(again.backgroundCommands, true);
+  frame({ subtype: 'task_notification', task_id: 'bash-a', status: 'completed' });
+  assert.equal(again.backgroundCommands, false);
   await again.suspend();
+
+  const restored = make('plain', { procId: 'alive', procHost: { hasProc: () => true, procPipe: () => pipe }, openTurn: () => null,
+    claudeCommands: [['live', 'live-tool']], resumeEvents: () => [
+      { type: 'item.update', id: 'old-tool', agent: { id: 'old', status: 'running', type: 'local_bash' } },
+    ] }).driver;
+  await restored.start();
+  assert.equal(restored.backgroundCommands, true, 'sleep started before the log tail');
+  frame({ subtype: 'task_notification', task_id: 'live', status: 'completed' });
+  assert.equal(restored.backgroundCommands, false, 'a start from a previous process cannot revive it');
+  await restored.suspend();
 });
 
 test('reattaching Claude does not revive a background shell command as a helper', async () => {
@@ -916,6 +931,7 @@ test('Stop also stops the commands and watches Claude left running; a stop for t
     [['interrupt', undefined], ['stop_task', 'bash-1'], ['stop_task', 'watch-1']]);
   answer();
   await stopped;
+  assert.equal(driver.backgroundCommands, false, 'a confirmed stop can have no later notice');
   writes.length = 0;
   const replyOnly = driver.interrupt();
   assert.deepEqual(stops().map(w => w.request.subtype), ['interrupt']);
