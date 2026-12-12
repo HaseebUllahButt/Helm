@@ -18,7 +18,7 @@ import { CompactionLine, GoneImage } from './Transcript';
 import { CanvasContext, VisualReply, Visuals, type CanvasVisuals, type VisualReader, visualPart } from './VisualReply';
 import { useChatKeys, useDeleteKey } from './chatKeys';
 import { Canvas, chatPages, useCanvas } from './Canvas';
-import { useNativePanel } from './NativeAgentView';
+import { useHelperPanel } from './HelperPanel';
 import { isImageAttachment, numbered, prepareAttachment } from './image';
 import { useDraftImages } from './useDraftImages';
 import { useDraftStorage } from '../useDraftStorage';
@@ -96,7 +96,7 @@ export function SessionView({ client, env, machines, session, terminals = [], on
   const team = useThreadTeam(client, env.id, session.id);
   const agentCount = team.length + (session.nativeCards?.length ?? 0);
   const canvas = useCanvas(client, env, session, !isShell);
-  const native = useNativePanel(client, env, session, canvas.open, onOpenNative, () => setDetails('agents'));
+  const native = useHelperPanel({ client, env, parent: session, canvasOpen: canvas.open, openMain: onOpenNative, showAgents: () => setDetails('agents') });
   const canvasVisuals = useMemo(() => isShell ? undefined : { shown: canvas.open ? canvas.visual?.ref : undefined, show: canvas.showVisual },
     [isShell, canvas.open, canvas.visual?.ref, canvas.showVisual]);
   const [status, setStatus] = useState(session.status);

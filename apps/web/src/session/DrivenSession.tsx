@@ -46,7 +46,7 @@ import { ContextLimit } from './ContextLimit';
 import { useAccountLimits } from './useAccountLimits';
 import { useChatKeys, useDeleteKey } from './chatKeys';
 import { Canvas, chatPages, useCanvas } from './Canvas';
-import { useNativePanel } from './NativeAgentView';
+import { useHelperPanel } from './HelperPanel';
 import { CanvasContext, type VisualReader, visualPart } from './VisualReply';
 import { addSample, streamedChars, tokensPerSecond, type Sample } from './tokenRate';
 import { MovedNotice } from './MoveChat';
@@ -88,7 +88,8 @@ function lastEditedDir(turns: Turn[]): string {
   return '';
 }
 
-export function DrivenSession({ client, env, machines, session, conn, onBack, onClosed, onArchived, onSession, onTranscribe, onSettings, onOpenSession, onSendTask, onSendFolder, onMove, onFolder, onNewChat, onOpenMachineSession, onOpenNative, reviewChildren }: {
+export function DrivenSession({ client, env, machines, session, conn, onBack, onClosed, onArchived, onSession, onTranscribe, onSettings, onOpenSession, onSendTask, onSendFolder, onMove, onFolder, onNewChat, onOpenMachineSession, onOpenNative, reviewChildren, embedded = false }: {
+  embedded?: boolean;
   client: Client; env: Environment; session: Session;
   /** Every machine, for settings that belong to the account and so apply on all of them. */
   machines?: Environment[];
@@ -152,8 +153,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const [menu, setMenu] = useState<null | 'more'>(null);
   const [browserTabs, setBrowserTabs] = useState(false);
   const [details, setDetails] = useState<DetailsTab | null>(reviewChildren ? 'agents' : null);
-  const canvas = useCanvas(client, env, session, !session.brain);
-  const native = useNativePanel(client, env, session, canvas.open, onOpenNative, () => setDetails('agents'));
+  const canvas = useCanvas(client, env, session, !session.brain && !embedded);
   const canvasVisuals = useMemo(() => session.brain ? undefined : { shown: canvas.open ? canvas.visual?.ref : undefined, show: canvas.showVisual },
     [session.brain, canvas.open, canvas.visual?.ref, canvas.showVisual]);
   useEffect(() => { if (reviewChildren) setDetails('agents'); }, [reviewChildren]);
@@ -179,6 +179,13 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     catch { setError('Cannot save this draft. Keep this chat open to keep your words.'); }
   };
   const team = useThreadTeam(client, env.id, session.id, session.remoteHelpers);
+  const helpers = useHelperPanel({
+    client, env, parent: session, canvasOpen: canvas.open, openMain: onOpenNative, showAgents: () => setDetails('agents'),
+    team, machines, openChat: onOpenSession,
+    renderChat: (child, machine, close) => <DrivenSession key={JSON.stringify([machine.id, child.id])} embedded
+      client={client} env={machine} machines={machines} session={child}
+      onClosed={close} onArchived={close} onBack={close} onSession={() => { /* useThreadTeam follows the child. */ }} />,
+  });
   // The CLI's own subagents have no Helm session, so they ride on this one.
   const agentCount = team.length + (session.nativeCards?.length ?? 0);
   // A spawn step in the chat opens the helper it started, by the tool call
@@ -186,13 +193,13 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const nativeCards = session.nativeCards;
   // The screen above passes a new onOpenNative each time it draws. Read
   // through a ref, so every tool row in the chat does not redraw with it.
-  const openNative = useRef(native.open);
-  openNative.current = native.open;
+  const openNative = useRef(helpers.open);
+  openNative.current = helpers.open;
   const canOpenNative = !!onOpenNative;
   const openAgent = useCallback((item: Item) => {
     const card = canOpenNative && nativeCards?.find((agent) => agent.toolUseId === item.id || (!!item.agent?.id && agent.id === item.agent.id));
-    return card ? { card, active: native.activeId === card.id, open: (main: boolean) => openNative.current?.(card, main) } : null;
-  }, [nativeCards, canOpenNative, native.activeId]);
+    return card ? { card, active: helpers.activeId === card.id, open: (main: boolean) => openNative.current?.(card, main) } : null;
+  }, [nativeCards, canOpenNative, helpers.activeId]);
   useEffect(() => {
     let stale = false;
     // The sidebar's own list, as this device holds it: no request.
@@ -743,14 +750,14 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as Element)?.closest?.('.helper-panel')) return;
+      if (embedded !== !!(e.target as Element)?.closest?.('.helper-panel')) return;
       if (e.key !== 'Tab' || !e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || document.querySelector('[aria-modal="true"]')) return;
       e.preventDefault();
       cycle();
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [cycle]);
+  }, [cycle, embedded]);
   // How long the turn in flight has been going - "working" alone cannot
   // tell a turn that just started from one that has been thinking for a
   // while. The open turn's own start beats the record's last transition,
@@ -768,12 +775,12 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     pending: savingSetting?.kind, busy, onPick: pick, ...prefs });
   // Pressed again over its own panel, the agents key closes it; over the
   // Git tab it switches to agents.
-  useChatKeys({
+  useChatKeys(embedded ? {} : {
     effort: () => controls.step('effort'),
     model: () => controls.step('model'),
     agents: () => setDetails((open) => open === 'agents' ? null : 'agents'),
   });
-  useDeleteKey(() => { void kill(); });
+  useDeleteKey(embedded ? null : () => { void kill(); });
   const limits = useAccountLimits(client, env.id, session.engine, session.brain ? null : session.profileId, log.limits);
   // Which account this chat runs on: with several logins per CLI the mark
   // alone does not say whose plan is being spent. It sits with that plan's
@@ -865,7 +872,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
 
   return (
     <>
-      <div className="bar session-bar">
+      {!embedded && <div className="bar session-bar">
         <button className="iconbtn back" aria-label={parentThread && onOpenSession ? 'Back to main chat' : 'Back'}
           onClick={parentThread && onOpenSession ? openParent : onBack}><BackIcon /></button>
         {/* The bar holds only the title and what needs a look now. Where the
@@ -940,7 +947,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
             <p className="menu-facts">{where}</p>
           </div>
         )}
-      </div>
+      </div>}
 
       {browserTabs && <BrowserTabs client={client} env={env.id} sessionId={session.id} title={session.title} online={env.online} onClose={() => setBrowserTabs(false)} />}
       <MovedNotice client={client} session={session} onOpenSession={onOpenMachineSession} />
@@ -1056,13 +1063,13 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         </div>}
       </LiveComposer>
 
-      {canvas.open && !session.brain && <Canvas client={client} env={env} cwd={canvasCwd} changed={canvasCwd === gitCwd ? changedPaths : []} path={canvas.path} onPath={canvas.setPath}
+      {!embedded && canvas.open && !session.brain && <Canvas client={client} env={env} cwd={canvasCwd} changed={canvasCwd === gitCwd ? changedPaths : []} path={canvas.path} onPath={canvas.setPath}
           visual={canvas.visual} onVisual={canvas.setVisual} read={readVisual} onClose={() => canvas.setOpen(false)}
           pages={chatPages(log.turns.flatMap((turn) => turn.items.map((item) => item.visual && { visual: item.visual, at: item.startedAt })))} />}
-      {native.panel}
+      {helpers.panel}
       {details && <ThreadDetails onNativeAttention={() => { setDetails(null); setReviewNative(true); }} reviewAttention={!!reviewChildren} key={reviewChildren} client={client} env={env} machines={machines} team={team} session={session} tab={details} git={git.status} gitCwd={gitCwd} reloadGit={git.reload} onClose={() => setDetails(null)}
-        onOpen={onOpenSession ? (item, envId) => { setDetails(null); onOpenSession(item, envId); } : undefined}
-        onOpenNative={native.open && ((agent, main) => { setDetails(null); native.open?.(agent, main); })} />}
+        onOpen={helpers.openSession && ((item, envId, main) => { setDetails(null); helpers.openSession?.(item, envId, main); })}
+        onOpenNative={helpers.open && ((agent, main) => { setDetails(null); helpers.open?.(agent, main); })} />}
       {editingQueue && <QueueEdit turn={editingQueue} busy={!!queueBusy} onCancel={() => setEditingQueue(null)} onSave={async (text, attachments) => {
         if (await queueAction(editingQueue, 'session.queue-edit', { text, attachments })) setEditingQueue(null);
       }} />}

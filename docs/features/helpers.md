@@ -7,6 +7,17 @@ Every helper has a parent chat: `helm delegate` from a plain shell or through
 and a project copy nobody kept. A helper can run on another machine
 (below); a separate chat there is `helm spawn`.
 
+## Helper tabs
+
+- Select a helper in Agents or a native helper in the chat. A wide screen
+  keeps the parent visible. The second helper adds tabs to the same header.
+  Hover over a tab for its status and latest report. Drag the divider to resize.
+- Use Ctrl/Cmd-click on a helper or **Open in main view** for a full chat.
+  Narrow screens and chats with an open canvas use the main view.
+- Closing a tab or the panel leaves the work running. Each window remembers
+  its own open tabs by parent, machine and helper. Only the selected helper
+  opens a live conversation. The parent supplies status for the others.
+
 ## Start a subagent from the app
 - **Reach:** **Agents** in the chat header, or Ctrl/⌘+Shift+A.
 - **Prove (driven 2026-10-15):** in a fake-ask chat:
@@ -154,11 +165,6 @@ and a project copy nobody kept. A helper can run on another machine
 - **Tests:** `test/remote-helpers`.
 
 ## The CLIs' own subagents
-- **Open a native helper** from its name in the chat or in Agents.
-  On wide screens the helper opens beside its parent. Drag the divider
-  to resize. Select **Open in main view**, Ctrl/Cmd-click or middle-click
-  to use the full chat. Narrow screens and chats with an open canvas
-  use the main view. The arrow beside a step still shows its activity.
 - **Which one an agent uses (`delegationNote`):** For parallel work or a
   large side task in the same folder on the same account, Claude uses
   Agent and Codex uses `spawn_agent`. Keep the lead's model unless the

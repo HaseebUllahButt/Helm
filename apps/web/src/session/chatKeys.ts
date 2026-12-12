@@ -42,6 +42,7 @@ export function useChatKeys(on: Partial<Record<ChatKey, () => void>>) {
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       const which = chatKey(e);
+      if (which !== 'agents' && (e.target as HTMLElement | null)?.closest?.('.helper-panel')) return;
       if (!which || (e.target as HTMLElement | null)?.closest?.('.xterm')) return;
       const run = handlers.current[which];
       if (!run) return;
@@ -81,7 +82,7 @@ export function useDeleteKey(run: (() => void) | null) {
     const onKey = (e: KeyboardEvent) => {
       // A sidebar row that has focus takes the key for its own chat.
       if (e.defaultPrevented || !handler.current || !deleteKey(e, e.target as DeleteTarget)) return;
-      if ((e.target as HTMLElement | null)?.closest?.('.tri-row') || document.querySelector('[aria-modal="true"]')) return;
+      if ((e.target as HTMLElement | null)?.closest?.('.tri-row, .helper-panel') || document.querySelector('[aria-modal="true"]')) return;
       e.preventDefault();
       handler.current();
     };
