@@ -620,7 +620,7 @@ function Shell({ client, conn, onSignOut }: {
     if (brainEnv) items.push({ id: 'a:brain', group: 'action', title: 'Helm brain', keywords: 'brain network agent', run: () => void openBrain() });
     // A chat in no folder, on the machine on screen (or asked, when that one is not there).
     items.push({
-      id: 'a:quick', group: 'action', title: 'Sketch', sub: 'Name a project or describe the work.', keywords: 'start new agent question scratch quick chat project',
+      id: 'a:quick', group: 'action', title: 'Chat now', keywords: 'start new agent question scratch quick chat project sketch no folder',
       run: quickChat,
     });
     const go = (id: string, title: string, keywords: string, stack: MainView[]) =>
@@ -1517,8 +1517,8 @@ function Shell({ client, conn, onSignOut }: {
               type="button" className="iconbtn rail-new" onClick={() => setNewChat({})}
               disabled={!envs.some((e) => e.online)} aria-label="New chat" title="New chat (Ctrl+N)"
             ><Icon name="plus" size={17} /></button>
-            <button type="button" className="iconbtn rail-new" onClick={quickChat} aria-label="Sketch" title="Sketch">
-              <Icon name="quill" size={17} />
+            <button type="button" className="iconbtn rail-new" onClick={quickChat} aria-label="Chat now" title="Chat now">
+              <Icon name="chat" size={17} />
             </button>
             {railRows.map((row) => {
               const { env: e, s, word, cls } = row;
@@ -1560,7 +1560,7 @@ function Shell({ client, conn, onSignOut }: {
               <span className="grow">Search</span>
             </button>
             <button type="button" className="home-search quick" onClick={quickChat} title="Name a project or describe the work">
-              <Icon name="quill" size={15} />Sketch
+              <Icon name="chat" size={16} />Chat now
             </button>
             <button
               type="button" className="home-search new" onClick={() => setNewChat({})}

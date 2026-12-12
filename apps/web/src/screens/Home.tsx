@@ -175,7 +175,7 @@ export function Home({ client, machines, brain, near, onOpenMachine, onDashboard
     <>
     {onBack && <div className="bar">
       <button type="button" className="iconbtn back" aria-label="Back" onClick={onBack}><BackIcon /></button>
-      <div className="titles"><h1>Sketch</h1></div>
+      <div className="titles"><h1>Chat now</h1></div>
     </div>}
     <div className="scroll"><div className="pad column home">
       <div className="home-hero">
@@ -228,7 +228,7 @@ export function Home({ client, machines, brain, near, onOpenMachine, onDashboard
               </button>
               {agent && <span className="home-chip-rest" onClickCapture={() => setSheet(null)}>{controls.chips}</span>}
             </span>
-            <button type="submit" className="home-send" disabled={!ready} aria-label="Start sketch" title="Start sketch (Enter)">
+            <button type="submit" className="home-send" disabled={!ready} aria-label="Start chat" title="Start chat (Enter)">
               <Icon name="arrow-up" size={16} />
             </button>
           </div>
