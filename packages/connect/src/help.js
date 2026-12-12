@@ -348,7 +348,9 @@ const DETAILS = {
   delegate: `
   Start a helper for this chat.
   The owner sees a card to open, message or stop the helper.
-  Claude chats use their Agent tool for work on the same account.
+  For work in this folder on the same account, Claude uses Agent.
+  Codex uses spawn_agent when available. Use helm delegate for work
+  that must continue after the Codex turn ends.
     <account>        Use same for this chat's account. If that account
                      is out of limit, same uses another account of the
                      same tool that has limit left.

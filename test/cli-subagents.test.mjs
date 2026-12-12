@@ -270,6 +270,9 @@ test('Codex v2 children show their own reply and status through the Helm subagen
   const working = await sessions.nativeAgent(parent.id, 'v2-start');
   assert.equal(working.agent.status, 'working');
   assert.equal(working.agent.threadId, 'v2-child');
+  assert.equal(working.agent.canMessage, true);
+  await sessions.messageNative(parent.id, 'v2-start', 'Check again');
+  assert.deepEqual(drivers.get(parent.id).toChild, [['v2-child', 'Check again']]);
   source.onNotification('item/started', { threadId: 'v2-child', turnId: 'child-turn', item: { type: 'agentMessage', id: 'v2-reply' } });
   source.onNotification('item/agentMessage/delta', { threadId: 'v2-child', itemId: 'v2-reply', delta: 'The child reply.' });
   source.onNotification('item/completed', { threadId: 'v2-child', item: { type: 'agentMessage', id: 'v2-reply', text: 'The child reply.' } });
@@ -277,7 +280,12 @@ test('Codex v2 children show their own reply and status through the Helm subagen
   const done = await sessions.nativeAgent(parent.id, 'v2-start', { full: true });
   assert.equal(done.agent.status, 'done');
   assert.equal(parent.team.working, 0);
-  assert.ok(done.events.some(e => e.type === 'item.delta' && e.text === 'The child reply.'));
+  assert.deepEqual(done.events.filter(e => e.text).map(e => e.text), ['root/check', 'Check again', 'The child reply.']);
+  // The owner can still use the open card after Codex saves the child.
+  codexFixture({ parent: parent.engineSessionId, child: 'v2-child' });
+  assert.equal((await sessions.nativeAgent(parent.id, 'v2-start')).agent.id, 'v2-child');
+  await sessions.messageNative(parent.id, 'v2-start', 'One more check');
+  assert.deepEqual(parent.nativeSent['v2-child'].map(m => m.text), ['Check again', 'One more check']);
   assert.equal(parent.nativeCards.length, 1);
 });
 

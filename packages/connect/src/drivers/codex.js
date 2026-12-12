@@ -810,8 +810,6 @@ export class CodexDriver extends Driver {
   #completedReviews = null;
   /** spawned child threadId -> the collab item that spawned it */
   #subagentThreads = new Map();
-  /** the most recent spawn_agent item; later collab calls name its child */
-  #lastSpawn = null;
   /** server request id -> { method, params } */
   #requests = new Map();
   /** Questions taken from the log, not yet confirmed by the server holding them. */
@@ -2507,20 +2505,7 @@ export class CodexDriver extends Driver {
       // | wait | close_agent). The card is the child; what it does arrives on
       // the child's own threadId, which we alias back to here.
       case 'collabAgentToolCall':
-      case 'collabToolCall':
-      case 'subAgentActivity': {
-        this.#trackAgents(item);
-        // Live traffic: spawnAgent carries no receiverThreadIds - the child
-        // thread id shows up on the `wait` call that follows it. Parent the
-        // child to the spawn card, not the wait that happened to name it.
-        const isSpawn = /spawn/i.test(item.tool ?? '');
-        const children = item.receiverThreadIds ?? (item.agentThreadId ? [item.agentThreadId] : []);
-        if (isSpawn) this.#lastSpawn = item.id;
-        const parent = isSpawn ? item.id : (this.#lastSpawn ?? item.id);
-        for (const t of children) {
-          if (!this.#subagentThreads.has(t)) this.#subagentThreads.set(t, parent);
-          this.#server?.alias(t, this);
-        }
+      case 'collabToolCall': {
         this.#items.set(item.id, { kind: 'subagent' });
         this.push('item.start', {
           ...base, kind: 'subagent',
@@ -2528,6 +2513,7 @@ export class CodexDriver extends Driver {
           input: item.prompt || item.model ? { prompt: item.prompt, model: item.model } : undefined,
           agent: { status: 'running' },
         });
+        this.#trackAgents(item);
         return;
       }
       case 'agentMessage':
@@ -2585,8 +2571,7 @@ export class CodexDriver extends Driver {
         this.push('item.done', { id: item.id, status, changes: this.#changes(item.changes) });
         break;
       case 'collabAgentToolCall':
-      case 'collabToolCall':
-      case 'subAgentActivity': {
+      case 'collabToolCall': {
         this.#trackAgents(item);
         const states = Object.values(item.agentsStates ?? {});
         const summary = states.map((s) => s?.message).filter(Boolean).join('\n');
@@ -2600,14 +2585,30 @@ export class CodexDriver extends Driver {
     this.#items.delete(item.id);
   }
 
-  #trackAgents(item) {
+  // A spawn may report its child only on completion, in either field.
+  // A wait can name several children. Never guess which spawn owns one.
+  *#agentStates(item) {
     const spawn = /spawn/i.test(item.tool ?? '');
-    for (const [threadId, state] of Object.entries(item.agentsStates ?? {})) {
-      if (threadId === this.threadId) continue;
-      const card = this.#subagentThreads.get(threadId) ?? (spawn ? item.id : this.#lastSpawn);
+    const states = item.agentsStates ?? {};
+    const ids = new Set(Object.keys(states));
+    if (spawn && item.status !== 'failed') {
+      for (const id of item.receiverThreadIds ?? []) ids.add(id);
+    }
+    for (const id of ids) {
+      if (!id || id === this.threadId || id === item.senderThreadId) continue;
+      const known = this.#subagentThreads.get(id);
+      const card = known ?? (spawn ? item.id : null);
       if (!card) continue;
-      this.#subagentThreads.set(threadId, card);
-      this.#server?.alias(threadId, this);
+      if (!known) {
+        this.#subagentThreads.set(id, card);
+        this.#server?.alias(id, this);
+      }
+      if (states[id] || !known) yield [id, card, states[id] ?? { status: 'pendingInit' }];
+    }
+  }
+
+  #trackAgents(item) {
+    for (const [threadId, card, state] of this.#agentStates(item)) {
       const status = ['pendingInit', 'running'].includes(state?.status) ? 'working'
         : ['completed', 'shutdown', 'notFound'].includes(state?.status) ? 'idle'
           : state?.status === 'errored' ? 'error' : null;
@@ -2619,12 +2620,13 @@ export class CodexDriver extends Driver {
 
   /** v2 reports the child's life, rather than a spawn tool's running state. */
   #agentActivity(item, turnId, parentId) {
-    if (!parentId && turnId) this.#wake(turnId);
     const threadId = item.agentThreadId;
     if (!threadId || threadId === this.threadId || !['started', 'interacted', 'interrupted', 'completed'].includes(item.kind)) return;
     const finished = ['completed', 'interrupted'].includes(item.kind);
     const status = item.kind === 'interrupted' ? 'shutdown' : finished ? 'completed' : 'running';
     let card = this.#subagentThreads.get(threadId);
+    if (!card && finished) return;
+    if (!finished && !parentId && turnId) this.#wake(turnId);
     if (!card) {
       card = item.id;
       this.#subagentThreads.set(threadId, card);
@@ -2668,18 +2670,15 @@ export class CodexDriver extends Driver {
       if (item.type === 'subAgentActivity' && item.agentThreadId) {
         const id = item.agentThreadId;
         if (id === this.threadId) continue;
+        const running = ['started', 'interacted'].includes(item.kind);
+        if (!running && !this.#subagentThreads.has(id)) continue;
         this.#subagentThreads.set(id, this.#subagentThreads.get(id) ?? item.id);
         this.#server?.alias(id, this);
-        active.set(id, ['started', 'interacted'].includes(item.kind));
+        active.set(id, running);
         continue;
       }
-      if (!['collabAgentToolCall', 'collabToolCall', 'subAgentActivity'].includes(item.type)) continue;
-      for (const [id, state] of Object.entries(item.agentsStates ?? {})) {
-        if (id === this.threadId) continue;
-        const card = this.#subagentThreads.get(id) ?? (/spawn/i.test(item.tool ?? '') ? item.id : null);
-        if (!card) continue;
-        this.#subagentThreads.set(id, card);
-        this.#server?.alias(id, this);
+      if (!['collabAgentToolCall', 'collabToolCall'].includes(item.type)) continue;
+      for (const [id, , state] of this.#agentStates(item)) {
         active.set(id, ['running', 'pendingInit'].includes(state?.status));
       }
     }

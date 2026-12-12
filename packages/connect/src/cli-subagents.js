@@ -325,7 +325,7 @@ export function eventSubagents(events, { engine, now = Date.now() } = {}) {
       if (e.output) card.last = oneLine(String(e.output).replace(/<\/?subagent\b[^>]*>/g, ''), 200);
       // OpenCode's task names the child session it ran in.
       const child = /sessionID="([A-Za-z0-9_-]+)"/.exec(String(e.output ?? ''))?.[1];
-      if (child) card.threadId = child;
+      if (child && ['opencode', 'opencode2'].includes(engine)) card.threadId = child;
     }
   }
   return [...cards.values()].map(({ reported, ...card }) => card);

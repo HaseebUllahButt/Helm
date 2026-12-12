@@ -154,21 +154,14 @@ and a project copy nobody kept. A helper can run on another machine
 - **Tests:** `test/remote-helpers`.
 
 ## The CLIs' own subagents
-- **Which one an agent uses (`delegationNote`):** Claude chats use their own
-  Agent tool for work on the same account, short or long. Helpers keep
-  the parent's model unless the owner asks for another. A fork reuses
-  the parent's cached context, and a non-fork helper starts smaller than a
-  new chat (16.7k against 28k tokens in the 2026-11-06 run). Short work
-  stays in the foreground. Work that takes minutes runs in the background,
-  and the lead ends its turn, so it stays free to talk (owner, 2026-11-20:
-  "don't overemphasize it so that the model just sends everything to
-  helpers"). In orchestrator mode, only when the owner asks, all work goes
-  to background helpers. The owner
-  cannot stop one built-in helper alone, only
-  its parent, and accepts that: they step in by message. Another account,
-  tool or machine, and worktrees go to `helm delegate`. Codex and every
-  other tool keep `helm delegate`; Codex's own child had no cached input
-  (below), and the others are not measured.
+- **Which one an agent uses (`delegationNote`):** For parallel work or a
+  large side task in the same folder on the same account, Claude uses
+  Agent and Codex uses `spawn_agent`. Keep the lead's model unless the
+  owner asks for another. Fork only when the helper needs the chat.
+  Use `helm delegate` for another account, tool, machine or worktree,
+  when the CLI lacks native helpers, or when work must continue after
+  the Codex turn ends. Only give all work to helpers when the owner asks.
+  The owner can message a native helper. Stopping it stops the parent too.
 - **Claude proof (driven 2026-11-06, real Haiku chat in `verify-helm up
   --real`):** asked for "a helper", the chat used Agent on Haiku. Agents
   showed "Count .conf files in /etc · Finished". A message typed in its
@@ -181,12 +174,11 @@ and a project copy nobody kept. A helper can run on another machine
   call can leave delivery uncertain. Check the helper, then use **Check the
   previous message** to clear that check. The message may already have arrived.
   Older machines must update before the app can send a helper message.
-- **Codex proof (driven 2026-10-27):** a private real chat started one v2
-  child with `fork_turns="all"`. Agents showed one finished child. Its
-  view showed its own task and "OK" reply, including after a private
-  daemon restart. The child's input had no cached tokens, so Helm leaves
-  `multi_agent_v2` unchanged. Do not enable it merely because the child
-  cards work.
+- **Codex:** Let Codex select its helper version. A fork can copy the
+  chat without reusing cached input (measured on 2026-10-27). Match
+  helpers by child ID. Older versions report it in the spawn result.
+  Newer versions send activity for the same child across several turns.
+  Keep the original card usable when Codex saves the child's own record.
 - A failed child puts the parent in "Needs you".
 - **Tests:** `test/native-subagents`, `cli-subagents`;
   `driver-codex`; `test/browser/subagents`.
