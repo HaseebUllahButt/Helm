@@ -911,6 +911,12 @@ async function say() {
  * from here only when the chat is on this machine.
  */
 async function chatFolder() {
+  if (['--find', '--use', '--new'].includes(rest[0])) {
+    const { quickProject } = await import('../src/quick-project.js');
+    const env = requireNetwork().self;
+    console.log(await quickProject(rest, (method, params, timeout) => brainRpc(env, method, params, timeout)));
+    return;
+  }
   const words = rest.filter((x) => !x.startsWith('-'));
   const [id, folder] = words;
   if (!id) die('Pick a chat: `helm chat-folder <chat-id> [folder]`. Run helm digest to list chats.');

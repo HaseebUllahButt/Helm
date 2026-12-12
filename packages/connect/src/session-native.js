@@ -2,7 +2,7 @@ import { nativeAccount } from './native-account.js';
 import { nativeControlCommand } from './native-controls.js';
 import { basename } from 'node:path';
 import { randomBytes } from 'node:crypto';
-import { expand } from './paths.js';
+import { expand, isQuickDir } from './paths.js';
 import { getProfiles } from './profiles.js';
 import { ENGINES } from './engines.js';
 import { accountKey } from './settings.js';
@@ -343,7 +343,7 @@ export class NativeSessions {
             delete s.mode;
           }
           Object.assign(s, { engine: 'codex', engineSessionId: thread.id,
-            profileId: thread.profileId, cwd: thread.cwd, transcript: thread.path,
+            profileId: thread.profileId, cwd: s.quick === false && isQuickDir(thread.cwd) ? s.cwd : thread.cwd, transcript: thread.path,
             driver: 'codex', nativeSocket: thread.nativeSocket, nativeCodex: true,
             shared: true, external: false, externalActive: false, externalSource: true, adopted: false,
             updatedAt: thread.updatedAt * 1000 });

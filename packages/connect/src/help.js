@@ -667,7 +667,12 @@ const DETAILS = {
   Use it only for what the owner must give: never ask for passwords.`,
 
   'chat-folder': `
-  Use it when a project folder moved, was renamed or was deleted.
+  Run helm chat-folder --find "project words" to list matches and Git account folders.
+  In a sketch, run helm chat-folder --use "path" to use an existing project.
+  Run helm chat-folder --new "account folder" "name" to make a local project there.
+  Only this chat moves. Files stay in place. Use the path Helm prints for this step.
+
+  Use the chat ID to change a folder after the agent stops.
   The chat keeps its messages, and the agent keeps its history (Claude,
   Codex). The change starts with the next message. A chat that is working
   keeps its folder until the step stops.

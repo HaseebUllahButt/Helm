@@ -135,7 +135,7 @@ export function Browse({ client, env, path, title = 'Pick a folder', action = 'S
                 <button className="row" onClick={onQuick}>
                   <span className="grow">
                     <span className="rt"><span className="rt-text">Start a sketch</span></span>
-                    <span className="rm">Ask a question without a project folder.</span>
+                    <span className="rm">Name a project or describe the work.</span>
                   </span>
                   <span className="chev"><Icon name="forward" size={15} /></span>
                 </button>
