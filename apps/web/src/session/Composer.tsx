@@ -377,7 +377,9 @@ function ComposerBody({ ask, compacting, draft, setDraft, onSend, onKey, onStop,
   // opened the session to answer.
   useEffect(() => {
     if (touch) return;
-    const frame = requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
+    const frame = requestAnimationFrame(() => {
+      if (!document.activeElement?.closest('.helper-tabs')) ref.current?.focus({ preventScroll: true });
+    });
     return () => cancelAnimationFrame(frame);
   }, []);
   // A new chat swaps its "starting" box for the live chat's box while you
@@ -458,7 +460,8 @@ function ComposerBody({ ask, compacting, draft, setDraft, onSend, onKey, onStop,
     const mine = (e: DragEvent) => {
       const target = e.target as Element | null;
       const area = slabRef.current?.closest('.main');
-      return !!area && !!target?.closest && area.contains(target) && !target.closest('.xterm, .slab, .helper-panel')
+      return !!area && !!target?.closest && area.contains(target) && !target.closest('.xterm, .slab')
+        && target.closest('.helper-panel') === slabRef.current?.closest('.helper-panel')
         && Array.from(e.dataTransfer?.types ?? []).includes('Files');
     };
     const over = (e: DragEvent) => {
@@ -618,7 +621,7 @@ function ComposerBody({ ask, compacting, draft, setDraft, onSend, onKey, onStop,
             {splitTags(draft, liveTag).map((part, i) => part.tag ? <mark key={i}>{part.text}</mark> : part.text)}{'\n'}
           </div>
           <textarea
-            ref={ref} rows={1} value={draft} autoFocus={!touch}
+            ref={ref} rows={1} value={draft} autoFocus={!touch && !document.activeElement?.closest('.helper-tabs')}
             onScroll={(e) => { if (marksRef.current) marksRef.current.scrollTop = e.currentTarget.scrollTop; }}
             enterKeyHint={touch ? 'enter' : 'send'}
             placeholder={placeholder} aria-label={`Message ${engine}`} data-composer=""

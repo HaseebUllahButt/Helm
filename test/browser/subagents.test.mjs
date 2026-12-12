@@ -177,7 +177,9 @@ test('Shell back history leaves parent and child chats without cycling between t
       driver:'codex',status:'idle',turns:1,hasInput:true,updatedAt:Date.now()};
     const child = {...parent,id:'child',title:'Child history chat',delegation:{parentId:'parent',task:'Child task',status:'done'}};
     const grandchild = {...child,id:'grandchild',title:'Grandchild history chat',delegation:{parentId:'child',task:'Nested task',status:'done'}};
-    const sessions = [parent,child,grandchild];
+    const first = {...child,id:'first',title:'First review'};
+    const second = {...child,id:'second',title:'Second review'};
+    const sessions = [parent,child,grandchild,first,second];
     const client = {pendingActions:()=>[],resumeActions:async()=>[],input:(env,params)=>client.rpc(env,'session.input',params),relay:'http://helm-history-test',subscribe:()=>{},on:()=>()=>{},watchLatency:()=>()=>{},
       openDirect:async()=>{},route:async()=>null,environments:async()=>({environments:[env]}),
       rpc:async(env,method,p={})=>{
@@ -204,9 +206,9 @@ test('Shell back history leaves parent and child chats without cycling between t
       const openChild = async title=>{
         await view.locator('.session-bar').getByRole('button',{name:'Agents',exact:true}).click();
         await view.getByRole('dialog',{name:'Agents',exact:true}).waitFor();
-        const task = view.getByRole('button',{name:new RegExp(title)});
+        const task = view.getByRole('dialog',{name:'Agents',exact:true}).getByRole('button',{name:new RegExp(title)});
         const expands = await task.getAttribute('aria-expanded') !== null;
-        await task.click();
+        await task.click({modifiers: width >= 1000 && !expands ? ['Control'] : []});
         if (expands) {
           await task.locator('..').getByRole('button',{name:'Done, details',exact:true}).click();
           await view.getByRole('button',{name:'Open chat',exact:true}).click();
@@ -214,6 +216,29 @@ test('Shell back history leaves parent and child chats without cycling between t
         await heading(title).waitFor();
       };
       const parentDepth = await view.evaluate(()=>history.state.depth);
+      if (width >= 1000) {
+        const panel = view.locator('.helper-panel');
+        const openTab = async title => {
+          await view.getByRole('button',{name:'Agents',exact:true}).click();
+          await view.getByRole('dialog',{name:'Agents',exact:true}).getByRole('button',{name:title}).click();
+        };
+        await openTab(/First review/);
+        await panel.locator('textarea').fill('First draft');
+        await openTab(/Second review/);
+        const secondTab = panel.getByRole('tab',{name:/Second review/});
+        await secondTab.waitFor();
+        await panel.locator('textarea').fill('Second draft');
+        await secondTab.press('ArrowLeft');
+        const firstTab = panel.getByRole('tab',{name:/First review/});
+        await firstTab.focus();
+        assert.equal(await panel.locator('textarea').inputValue(),'First draft');
+        await firstTab.press('ArrowRight');
+        assert.equal(await panel.locator('textarea').inputValue(),'Second draft');
+        await panel.getByRole('button',{name:'Close tab Second review'}).click();
+        assert.equal(await panel.locator('textarea').inputValue(),'First draft');
+        await panel.getByRole('button',{name:'Close helper panel'}).click();
+        assert.equal(await view.evaluate(()=>history.state.depth), parentDepth);
+      }
       await openChild('Child history chat');
       await openChild('Grandchild history chat');
       await view.getByRole('button',{name:'Back to main chat',exact:true}).click();

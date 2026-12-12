@@ -3050,6 +3050,31 @@ button.newchat-twisty:hover { background: var(--hover); color: var(--text); }
 .helper-panel .session-bar .titles { flex-direction: column; align-items: stretch; gap: 2px; }
 .helper-panel .session-bar .titles > .sub { max-width: 100%; margin: 0; padding: 0 0 0 26px; }
 .helper-panel .session-bar .crumb { flex: none; }
+.helper-bar { min-width: 0; gap: 3px; }
+.helper-tabs {
+  flex: 1; display: flex; gap: 3px; min-width: 0; overflow-x: auto; scrollbar-width: thin;
+  scrollbar-color: var(--ring-focus) transparent; overscroll-behavior-inline: contain;
+}
+.helper-tab {
+  display: flex; flex: 1 0 98px; max-width: 190px; align-items: center; min-width: 0;
+  border-radius: 8px; color: var(--text-dim); font-size: var(--t-meta);
+}
+.helper-tab:hover { background: var(--hover); }
+.helper-tab:has([aria-selected=true]) { background: color-mix(in srgb, var(--primary-q) 13%, transparent); color: var(--primary-q); }
+.helper-tab [role=tab] { display: flex; min-width: 0; flex: 1; align-items: center; gap: 7px; padding: 9px 0 9px 9px; color: inherit; }
+.helper-tab span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.helper-tab i { background: var(--mutedfg); width: 6px; height: 6px; border-radius: 50%; flex: none; }
+.helper-tab:is([data-status=working], [data-status=starting]) i { background: var(--sky); }
+.helper-tab:is([data-status=blocked], [data-status=waiting]) i { background: var(--need); }
+.helper-tab[data-status=error] i { background: var(--red); }
+.helper-tab[data-status=done] i { background: var(--ok); }
+.helper-tab .tab-close { flex: none; padding: 6px; display: flex; color: inherit; border-radius: 6px; }
+@media (hover: hover) {
+  .helper-tab:not(:hover, :focus-within, :has([aria-selected=true])) .tab-close { display: none; }
+  .helper-tab:not(:hover, :focus-within, :has([aria-selected=true])) [role=tab] { padding-right: 7px; }
+}
+.helper-tab .tab-close:hover { background: var(--hover); color: var(--text); }
+.helper-tab button:focus-visible { outline-offset: -2px; }
 .side-dock-full .helper-expand { display: none; }
 @media (pointer: coarse) { .helper-link { min-height: 44px; } }
 .thread-details-launch { position: relative; }
