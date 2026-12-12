@@ -2764,7 +2764,8 @@ kbd { font: 600 12px var(--mono); padding: 3px 8px; border-radius: 6px; backgrou
   transition: border-color 0.15s var(--ease), background 0.15s var(--ease);
 }
 .home-search svg { flex: none; color: var(--icon); }
-/* Search and New chat share one slim line: the search box, then a square plus. */
+.side-actions .home-search.quick { width: auto; flex: none; padding-inline: 7px; gap: 4px; color: var(--text); }
+.side-actions .home-search:first-child { min-width: 0; }
 .side-actions { display: flex; gap: 6px; margin: 0 0 8px; }
 .phone-machines { display: none; }
 @media (max-width: 899px) {

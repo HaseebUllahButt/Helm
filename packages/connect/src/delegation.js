@@ -290,6 +290,11 @@ const sharedKeyNote = '[Helm keys: Agent tools save output. Use helm run --key N
 
 const toolNotes = (parentId, engine) => [parentId && helperNote(parentId), delegationNote(engine), usageNote(engine), webchatNote(), pickupNote(), agentMessageNote(), visualNote(), toolsNote(), browserReady() && browserNote(), process.platform !== 'win32' && sudoNote(), sharedKeyNote, writingNote(), ownerNote()].filter(Boolean).join('\n');
 
+export function quickChatNote(s) {
+  if (!s.quick || s.engine === 'webchat' || s.delegation) return '';
+  return `[Helm sketch: When the owner names a project or describes project work, move this chat there before working. Check later requests too. Keep general questions here. Run helm chat-folder --find "project words" to see local matches and Git account folders. Check related names and the project contents. Reuse the right folder with helm chat-folder --use "full path". For a new project, infer a short name from the work. Run helm chat-folder --new "account folder" "name" inside the right GitHub account, beside related projects. Use the personal account for personal work. Never guess between plausible projects or accounts. Ask only if still unclear. Creating a local folder needs no GitHub publication. Use the returned path for all commands and edits now. Carry over only your own relevant files without overwriting anything. Once this chat has a project, stay there.]`;
+}
+
 export function helmBrief(net, { parentId = null, engine = null } = {}) {
   const machines = Object.values(net?.machines ?? {});
   const self = net?.machines?.[net?.self];

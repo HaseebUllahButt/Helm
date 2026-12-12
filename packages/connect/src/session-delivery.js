@@ -405,6 +405,14 @@ export class SessionDelivery {
    */
   async #deliver(s, item, d = null) {
     if (this.#core.delegation.discardConsumedResult(s, item.turnId, item)) return;
+    // Close the old process before claiming the next message. Its exit
+    // must not count as a failure of the new delivery.
+    const previous = this.#core.drivers.get(s.id);
+    if (!s.quick && previous?.inSketch && previous.status === 'idle' && !previous.pending?.size
+      && !previous.backgroundTasks && !previous.pendingSteerInputs?.length) {
+      await this.#sessions.release(s.id);
+      d = null;
+    }
     const ledger = this.#sessions.inputDelivery;
     if (ledger?.claim(s.id, item.turnId) === false) return;
     const lease = ledger?.lease(s.id, item.turnId);

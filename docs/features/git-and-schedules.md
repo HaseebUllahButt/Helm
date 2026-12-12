@@ -51,8 +51,8 @@ edited files in; with none, the Git sheet says so.
 
 ## A worktree per chat (`helm.json`)
 - **Rules:** a repo opts in with a committed `helm.json` at its root:
-  `{"worktrees": "per-chat", "setup": "<optional command>"}`. Never for
-  quick chats, the brain, clones, hidden helpers, a folder that is already
+  `{"worktrees": "per-chat", "setup": "<optional command>"}`. A sketch gets its copy
+  when it joins the project. Never for the brain, clones, hidden helpers, a folder that is already
   a linked worktree, or the checkout Helm runs from. Only the branch is
   renamed after the chat; the folder keeps its `-chat-<id>` name because
   the CLI files its conversation under that path.

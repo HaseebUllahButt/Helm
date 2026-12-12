@@ -1,7 +1,7 @@
 import { M } from '@helm/protocol';
 
 // Commands that act for the chat that runs them.
-export const CHAT_COMMANDS = new Set(['delegate', 'delegate-result', 'say', 'reply', 'messages', 'handoff', 'transfer', 'dispatch', 'delete', 'share', 'pickup']);
+export const CHAT_COMMANDS = new Set(['delegate', 'delegate-result', 'say', 'reply', 'messages', 'handoff', 'transfer', 'dispatch', 'delete', 'share', 'pickup', 'chat-folder']);
 
 /**
  * A Codex chat that Helm rejoined on the account's own Codex server runs its

@@ -1,15 +1,15 @@
 # Sidebar, shelves, search and the brain
 
 On a phone the sidebar is the Home screen. To get there, press `click Back`
-until `text` starts with "helm / Search anything".
+until `text` starts with "helm / Search / Sketch".
 
 ## Home (computer)
 - **Rules (owner, 2026-10-27):** the helm logo top left is the way home. A
   wide screen opens on the first machine once; after that no machine is
-  picked by itself. Home is a quick-chat box, one plain row per machine
+  picked by itself. Home has a sketch box, one plain row per machine
   (no cards: chats stay in the sidebar), then the Helm brain row. The box starts on the machine open
   before Home and has the message box's chips: machine, agent, model,
-  thinking, permissions. Enter starts the quick chat at once and sends the
+  thinking, permissions. Enter starts the sketch at once and sends the
   text when the agent is up (`sendWhenReady`). A chip's list drops under the
   box, so the box never moves.
 - **Prove (driven 2026-10-27):** `open --desktop`, `$V click Home`, open the

@@ -3,7 +3,7 @@ import { reportedMode } from './native-settings.js';
 import { BASH_GUARD_MODES } from './pi-settings.js';
 import { nativeAccount } from './native-account.js';
 import { nativeCommands, nativeSettingCommand } from './native-controls.js';
-import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync, rmSync } from 'node:fs';
+import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync, rmdirSync, rmSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -1719,6 +1719,7 @@ export class Sessions extends EventEmitter {
       engineSessionId: s.engineSessionId,
       nativeSocket: s.nativeSocket,
       nativeManaged: s.nativeManaged,
+      projectSelected: s.quick === false,
       unsent: !!s.unsent,
       // helm's brief to the agent - which CLI accounts it can delegate to -
       // as standing instructions rather than glued onto the owner's first
@@ -1744,6 +1745,8 @@ export class Sessions extends EventEmitter {
       resumeEvents: () => this.events.tail(s.id, 0),
       log: (m) => this.log(`[${s.id}] ${m}`),
     });
+    // A hosted CLI can survive a restart in the original sketch folder.
+    d.inSketch = !!s.quick || (s.quick === false && s.engine !== 'codex' && !!this.procs.hasProc?.(s.id));
     return this.#bindDriver(s, d, profile);
   }
 
@@ -2754,9 +2757,16 @@ export class Sessions extends EventEmitter {
    * it, or a child it started, still works there. Archiving keeps it.
    */
   #dropQuickDir(s) {
-    if (!s.quick || !isQuickDir(s.cwd)) return;
-    const dir = expand(s.cwd);
+    // Once a sketch joins a project, only remove its original empty folder.
+    // The project and any earlier files in the sketch belong to the owner.
+    if (s.quick == null) return;
+    const dir = s.quick ? expand(s.cwd) : quickDir(s.id);
+    if (!isQuickDir(dir)) return;
     if ([...this.#index.values()].some((o) => o !== s && expand(o.cwd ?? '') === dir)) return;
+    if (!s.quick) {
+      try { rmdirSync(dir); } catch { /* missing or still holds work */ }
+      return;
+    }
     try { rmSync(dir, { recursive: true, force: true }); }
     catch (err) { this.log(`[${s.id}] could not remove ${dir}: ${err.message}`); }
   }

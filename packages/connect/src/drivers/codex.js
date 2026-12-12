@@ -853,6 +853,7 @@ export class CodexDriver extends Driver {
     this.threadId = this.engineSessionId ?? null;
     this.monitorOnly = !!opts.monitorOnly;
     this.nativeManaged = !!opts.nativeManaged;
+    this.projectSelected = !!opts.projectSelected;
     this.helperFork = opts.helperFork || null;
     this.helperHistory = opts.helperHistory || null;
     this.readSavedHistory = opts.readSavedHistory;
@@ -1027,7 +1028,7 @@ export class CodexDriver extends Driver {
     let res = forked ?? (this.threadId
       ? nativeEmpty
         ? await server.call('thread/read', { threadId: this.threadId, includeTurns: false })
-        : await server.call('thread/resume', { threadId: this.threadId, excludeTurns: true, ...(this.nativeSocket ? {} : common) })
+        : await server.call('thread/resume', { threadId: this.threadId, excludeTurns: true, ...(this.nativeSocket && !this.projectSelected ? {} : common) })
       : await server.call('thread/start', common));
     if (this.helperFork && this.threadId && res.result?.thread?.ephemeral === false) {
       res = await server.call('thread/resume', { threadId: this.threadId, excludeTurns: true, ...common });
@@ -1176,6 +1177,7 @@ export class CodexDriver extends Driver {
    * it as "thread not found". The thread is loaded once and the call retried.
    */
   async #callThread(method, params, beforeWrite, numbered = this.deliveryMode()) {
+    if (this.projectSelected && method === 'turn/start') params.cwd = this.cwd;
     let server;
     try { server = await this.#link(); }
     catch (error) { throw Object.assign(error, { deliveryNotSent: true }); }
