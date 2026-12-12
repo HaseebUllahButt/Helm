@@ -670,7 +670,13 @@ export class ExternalSessions {
 
   async #readExternalTranscript(s) {
     if (!s.transcript) return;
-    const { messages, reset, changedFrom, revision, digests } = await this.readTranscript(s);
+    const transcript = await this.readTranscript(s).catch(error => {
+      // Native Codex can report a path before it writes the first message.
+      if (error.code === 'ENOENT' && s.engine === 'codex' && s.nativeSocket) return null;
+      throw error;
+    });
+    if (!transcript) return;
+    const { messages, reset, changedFrom, revision, digests } = transcript;
     let rebuild = null;
     s.externalTranscriptRevision = revision;
     const state = this.#transcripts.get(s);

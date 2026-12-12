@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
 import { EventEmitter, once } from 'node:events';
 import { WebSocketServer } from 'ws';
-import { appendFileSync, existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -118,7 +118,7 @@ test('the watcher finds a new session tree and follows a replaced directory', as
     const updated = next();
     appendFileSync(transcript, ' next message');
     assert.deepEqual((await updated)[0], new Set(['codex']));
-    if (text === 'first') rmSync(dir, { recursive: true });
+    if (text === 'first') renameSync(dir, join(root, 'watch-tree-old'));
   }
 });
 
@@ -398,6 +398,30 @@ test('Helm-created Codex sessions use the existing daemon while preserving the e
   assert.equal(s.engineSessionId, nativeId);
   assert.equal(s.nativeManaged, true);
   await sessions.stop();
+});
+
+test('a quick Codex chat opens before its transcript exists', async t => {
+  nativeId = '01a11111-0000-7000-8000-000000000022';
+  emptyThread = true;
+  approved = true;
+  const sessions = createSessions();
+  const transcript = thread().path;
+  t.after(async () => {
+    await sessions.stop();
+    rmSync(transcript, { force: true });
+    emptyThread = false;
+  });
+
+  const chat = await sessions.start({ quick: true, profileId: 'native-codex' });
+  await sessions.list({ includeDetected: true });
+  await sessions.prepareHistory(chat.id);
+  assert.equal(sessions.history(chat.id).events.some(event => event.type === 'turn.start'), false);
+
+  writeFileSync(transcript, JSON.stringify({ type: 'response_item', payload: {
+    type: 'message', role: 'user', content: [{ type: 'input_text', text: 'First saved message' }],
+  } }) + '\n');
+  await sessions.prepareHistory(chat.id);
+  assert.equal(sessions.history(chat.id).events.find(event => event.type === 'turn.start')?.text, 'First saved message');
 });
 
 test('a Helm-started chat is not copied in a second time when its rollout appears', async () => {
