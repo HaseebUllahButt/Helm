@@ -166,26 +166,16 @@ function cheapModels(engine, models = []) {
   return models.filter((m) => want.test(m));
 }
 
-/**
- * Keep helpers visible to the owner, at the lowest usage. Claude's own Agent
- * tool is cheaper for short work on the same account: a fork reuses the
- * parent's cached context, and Claude runs its helpers with its own savings.
- * Its helpers show as cards the owner can open and message, but not stop one
- * by one; the owner accepts that for long work too, and steps in by message.
- * Helpers run in the foreground; only in orchestrator mode, when the owner
- * asks for it, do they run in the background so the parent stays free to
- * talk. Codex
- * keeps helm delegate: Helm's same-account fork reuses the cache, and
- * Codex's own child had no cached input (docs/features/helpers.md). Other
- * tools are not measured, so they keep helm delegate too.
- */
+// Claude and Codex both show their own helpers under the parent chat.
+// Use Helm for a separate account, machine, or project copy.
 const SAME_TOOL_HELPERS = {
+  codex: 'For parallel work or a large side task on this account in this folder, use native spawn_agent. Keep your model unless the owner asks for another. Fork only if the helper needs this chat and Codex supports it. Use native tools to message the helper or wait for its result. Use helm delegate for another account, tool, machine, worktree, work that must continue after your turn, or if native helpers are unavailable. Keep Helm helpers attached. Never unset HELM_SESSION_ID. Keep judgment calls yourself.',
   claude: 'For a side task that would flood your context or truly runs in parallel on your account, use your Agent tool: a fork if it needs this chat, keep your model unless the owner asks for another. Use helm delegate for another account, tool or machine, or a worktree. Keep it attached to this chat: never unset HELM_SESSION_ID or start one detached. Keep judgment calls yourself.',
 };
 export function delegationNote(engine = null) {
   const route = SAME_TOOL_HELPERS[engine]
     ?? 'For a side task that would flood your context or truly runs in parallel, start a Helm helper with helm delegate, never your CLI\'s own subagent tool, so the owner can open, message and stop it. Keep it attached to this chat: never unset HELM_SESSION_ID or start one detached. Use helm delegate same and your model unless the owner names another account. Keep judgment calls yourself.';
-  return `[Helm helpers: Do the work yourself by default. Stay free to talk: run work that takes minutes (builds, tests, deploys, waits) in the background or a background helper, then end your turn. ${route} Brief a helper like a new teammate: it has none of your context. Give the goal, the exact files, what other helpers own, the result you expect and the check to run. The owner: "orchestrator mode is when u give work to others and u are always there to talk to me". Only when the owner asks, give all work to background helpers. Keep your helpers: the owner reads them under this chat. When done, remove your scratch folders and worktrees; Helm removes helper copies. Delete (helm delete) only test chats that are not helpers.]`;
+  return `[Helm helpers: Do the work yourself by default. Stay free to talk: run work that takes minutes (builds, tests, deploys, waits) in the background or a background helper, then end your turn. ${route} Give each helper the goal, the exact files, what other helpers own, the result you expect and the check to run. The owner: "orchestrator mode is when u give work to others and u are always there to talk to me". Only when the owner asks, give all work to background helpers. Keep your helpers: the owner reads them under this chat. When done, remove your scratch folders and worktrees; Helm removes helper copies. Delete (helm delete) only test chats that are not helpers.]`;
 }
 
 /**
@@ -197,7 +187,7 @@ export function delegationNote(engine = null) {
  * Kept to a few lines: it rides along in every session.
  */
 export function agentMessageNote() {
-  return '[Helm agent messages: Talk to other agents with helm say and helm reply. The reader has none of your context: name the files, commits and exact ask, and drop your own shorthand. Send only what the reader must act on; never trade acknowledgements or progress notes. Never stop another chat\'s agent process (kill, pkill): it loses that chat\'s work. Ask that chat with helm say, or ask the owner.]';
+  return '[Helm agent messages: Use helm say and helm reply for other Helm chats. The reader has none of your context: name the files, commits and exact ask, and drop your own shorthand. Send only what the reader must act on; never trade acknowledgements or progress notes. Never stop another chat\'s agent process (kill, pkill): it loses that chat\'s work. Ask that chat with helm say, or ask the owner.]';
 }
 
 /**

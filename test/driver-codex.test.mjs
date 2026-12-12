@@ -10,6 +10,7 @@ const helmDir = mkdtempSync(join(tmpdir(), 'helm-driver-codex-'));
 process.env.HELM_DIR = helmDir;
 test.after(() => rmSync(helmDir, { recursive: true, force: true }));
 const { CodexDriver, CodexServer, formatRateLimits } = await import('../packages/connect/src/drivers/codex.js');
+const { eventSubagents } = await import('../packages/connect/src/cli-subagents.js');
 
 // One app-server is shared per account home; every test gets its own so the
 // fake replays the right recording.
@@ -78,7 +79,6 @@ test('Codex v2 activity keeps one card per child and nests each reply under the 
       assert.equal(log.of('subagent.status').findLast(e => e.id === card.id).status, 'idle');
       assert.equal(log.of('item.done').filter(e => e.id === card.id).length, 1);
     }
-    const { eventSubagents } = await import('../packages/connect/src/cli-subagents.js');
     assert.deepEqual(eventSubagents(log.events, { engine: 'codex' }).map(c => [c.threadId, c.status]), [['child-a', 'done'], ['child-b', 'done']]);
   } finally { await driver.kill(); rmSync(fake.dir, { recursive: true, force: true }); }
 });
@@ -100,13 +100,16 @@ test('Codex v2 interruption settles only its child and later activity keeps the 
   assert.equal(log.of('turn.done').length, 0, 'a child activity must not end the parent turn');
 });
 
-test('Codex ignores activity that names the parent as its own helper', () => {
+test('Codex ignores self activity and late completions for unknown helpers', () => {
   const driver = new CodexDriver({ cmd: 'unused', env: {}, cwd: '/tmp' });
   driver.threadId = 'parent';
   const log = collect(driver);
-  driver.onNotification('item/completed', { threadId: 'parent', item: {
-    type: 'subAgentActivity', id: 'self-card', agentThreadId: 'parent', agentPath: '/root', kind: 'started',
-  } });
+  for (const [agentThreadId, kind] of [['parent', 'started'], ['old-child', 'completed']]) {
+    driver.onNotification('item/started', { threadId: 'parent', turnId: 'old', item: {
+      type: 'subAgentActivity', id: 'ignored', agentThreadId, kind,
+    } });
+  }
+  assert.equal(log.of('turn.start').length, 0);
   assert.equal(log.of('subagent.status').length, 0);
   assert.equal(log.of('item.start').filter(e => e.kind === 'subagent').length, 0);
 });
@@ -979,12 +982,15 @@ test('question answers preserve commas and keep older clients working', async t 
 test('simultaneous native Codex helpers keep separate request targets and settle separately', () => {
   const driver = new CodexDriver({ cmd: 'unused', cwd: '/tmp', engineSessionId: 'parent' });
   const log = collect(driver);
-  for (const id of ['a', 'b']) {
-    const item = { type: 'collabAgentToolCall', id: 'spawn-' + id, tool: 'spawn_agent', status: 'completed',
-      agentsStates: { ['thread-' + id]: { status: 'running' } } };
-    driver.onNotification('item/started', { threadId: 'parent', turnId: 'turn', item });
-    driver.onNotification('item/completed', { threadId: 'parent', turnId: 'turn', item });
-  }
+  driver.threadId = 'parent';
+  const spawn = id => ({ type: 'collabAgentToolCall', id: 'spawn-' + id, tool: 'spawnAgent' });
+  const send = (method, item) => driver.onNotification(method, { threadId: 'parent', turnId: 'turn', item });
+  for (const id of ['a', 'b']) send('item/started', { ...spawn(id), status: 'inProgress' });
+  send('item/completed', { ...spawn('b'), status: 'completed', agentsStates: { 'thread-b': { status: 'running' } } });
+  send('item/completed', { ...spawn('a'), status: 'completed', receiverThreadIds: ['thread-a'] });
+  send('item/started', { type: 'collabAgentToolCall', id: 'wait', tool: 'wait', agentsStates: { unrelated: { status: 'running' } } });
+  assert.deepEqual(eventSubagents(log.events, { engine: 'codex' }).map(c => [c.id, c.threadId, c.status]),
+    [['spawn-a', 'thread-a', 'working'], ['spawn-b', 'thread-b', 'working']]);
   driver.onServerRequest({ id: 42, method: 'item/tool/requestUserInput', params: { threadId: 'thread-a', itemId: 'question', questions: [] } });
   assert.equal(log.of('permission.request').at(-1).parentId, 'spawn-a');
   driver.onNotification('turn/completed', { threadId: 'thread-b', turn: { status: 'completed' } });

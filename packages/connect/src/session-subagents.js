@@ -163,6 +163,15 @@ const logSubagents = (engine) => {
  */
 const hookState = (s, card) => s.nativeAgents?.[card.toolUseId] ?? s.nativeAgents?.[card.id];
 
+// A Codex helper first appears under its spawn ID. Its saved record uses
+// the child ID. An open view can still send the original spawn ID.
+function nativeCard(s, id) {
+  return s.nativeCards?.find(card => card.id === id)
+    ?? (s.engine === 'codex' && id && s.nativeCards?.find(card => card.toolUseId === id || card.threadId === id));
+}
+
+const messageTarget = (card) => card.engine === 'codex' && card.fromLog ? card.threadId : card.id;
+
 // The newest messages a native subagent's window shows; a long run is
 // thousands, and the end is what the owner opened it for.
 const NATIVE_MESSAGES = 600;
@@ -244,7 +253,12 @@ export class SessionSubagents {
 
   /** A parent that can pass a message on: its CLI has a tool for it, and Helm can type into it. */
   #canMessage(s, card) {
-    return !card.fromLog && !!card.target && ['claude', 'codex', 'opencode', 'opencode2'].includes(s.engine) && !!(s.driver || s.nativeChat);
+    if (!s.driver && !s.nativeChat) return false;
+    if (s.engine === 'codex') {
+      const id = messageTarget(card);
+      return !!id && id !== s.engineSessionId;
+    }
+    return !card.fromLog && !!card.target && ['claude', 'opencode', 'opencode2'].includes(s.engine);
   }
 
   async #engineEnv(s) {
@@ -312,7 +326,7 @@ export class SessionSubagents {
       }
       agents.sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id));
       if (s.engine === 'claude') this.#dropEnded(s, agents);
-      const sig = JSON.stringify(agents.map((a) => [a.id, a.status, a.title, a.model, a.last, a.branch, a.toolUseId]));
+      const sig = JSON.stringify(agents.map((a) => [a.id, a.status, a.title, a.model, a.last, a.branch, a.toolUseId, a.threadId]));
       if (sig === n.sig) return;
       n.sig = sig;
       n.cards = agents;
@@ -346,10 +360,10 @@ export class SessionSubagents {
     const s = this.#sessions.get(id);
     if (!this.hasNative(s)) throw new Error('this chat has no subagents');
     await this.refreshNative(s, { force: true });
-    const card = s.nativeCards?.find((a) => a.id === agentId);
+    const card = nativeCard(s, agentId);
     if (!card) throw new Error('no such subagent');
-    const raw = this.native.get(s.id)?.cards.find((a) => a.id === agentId) ?? card;
-    const sent = (s.nativeSent?.[agentId] ?? []);
+    const raw = this.native.get(s.id)?.cards.find((a) => a.id === card.id) ?? card;
+    const sent = (s.nativeSent?.[messageTarget(card)] ?? []);
     let agent = { ...card, result: card.last, activity: [], task: raw.prompt ?? '' };
     if (s.engine === 'claude' && !raw.fromLog) {
       const detail = await nativeSubagent(this.native.get(s.id)?.dir, agentId);
@@ -359,7 +373,7 @@ export class SessionSubagents {
     if (!full) return { agent };
     let found;
     if (raw.fromLog) {
-      return { agent, events: this.#logAgentEvents(s, raw, card.status === 'working'), more: false };
+      return { agent, events: this.#logAgentEvents(s, raw, ['working', 'blocked'].includes(card.status), sent), more: false };
     } else if (s.engine === 'claude') {
       // The whole conversation, drawn like any chat: a window onto the file
       // Claude writes, re-read each time it is asked for.
@@ -406,25 +420,41 @@ export class SessionSubagents {
    * A subagent's run as the chat's log recorded it: the step that started
    * it, then everything that ran inside it, as one turn of its own.
    */
-  #logAgentEvents(s, card, open) {
+  #logAgentEvents(s, card, open, sent) {
     const all = this.#sessions.events.tail(s.id, 0);
     const inside = new Set([card.id]);
     const out = [];
     let seq = 0;
-    const push = (event) => out.push({ ...event, turnId: 'agent', parentId: undefined, seq: ++seq });
+    let turnId = 'agent';
+    const push = (event) => out.push({ ...event, turnId, parentId: undefined, seq: ++seq });
     const start = all.find((e) => e.type === 'item.start' && e.id === card.id);
     push({ type: 'turn.start', text: card.prompt || card.title, at: start?.at });
+    // Until the child has a saved record, its own input is absent from
+    // the parent log. Place each owner message before the next reply.
+    let next = 0;
+    const messagesThrough = (at) => {
+      while (next < sent.length && sent[next].at <= at) {
+        const m = sent[next++];
+        push({ type: 'turn.done', status: 'ok' });
+        turnId = 'agent-' + (m.id ?? next);
+        push({ type: 'turn.start', text: m.text, at: m.at, messageId: m.id, tentative: !!m.id && !m.accepted });
+      }
+    };
     let reply = '';
     for (const e of all) {
-      if (e.type === 'item.start' && e.parentId && inside.has(e.parentId)) { inside.add(e.id); push(e); continue; }
+      if (e.type === 'item.start' && e.parentId && inside.has(e.parentId)) inside.add(e.id);
       if (e.id === card.id && e.type === 'item.done' && e.output) reply = e.output;
-      if (e.id && e.id !== card.id && inside.has(e.id) && e.type.startsWith('item.')) push(e);
+      if (e.id && e.id !== card.id && inside.has(e.id) && e.type.startsWith('item.')) {
+        if (e.type === 'item.start') messagesThrough(e.at);
+        push(e);
+      }
     }
     if (reply) {
       push({ type: 'item.start', id: `${card.id}:reply`, kind: 'text' });
       push({ type: 'item.delta', id: `${card.id}:reply`, text: reply });
       push({ type: 'item.done', id: `${card.id}:reply`, status: 'ok' });
     }
+    messagesThrough(Infinity);
     if (!open) push({ type: 'turn.done', status: 'ok' });
     return out;
   }
@@ -445,7 +475,7 @@ export class SessionSubagents {
       if (!body) throw new Error('write a message first');
       if (body.length > 32_000) throw new Error('that message is too long');
       await this.refreshNative(s, { force: true });
-      card = s.nativeCards?.find((a) => a.id === agentId);
+      card = nativeCard(s, agentId);
       if (!card) throw new Error('no such subagent');
       if (!card.canMessage) throw new Error(s.driver || s.nativeChat
         ? `${ENGINES[s.engine]?.label ?? s.engine} cannot pass messages to its helpers.`
@@ -464,9 +494,11 @@ export class SessionSubagents {
     // Codex takes it straight on the helper's own thread, no model in the
     // way; the rest are asked to pass it on.
     let result = {};
+    const target = messageTarget(card);
+    const at = Date.now();
     if (s.engine === 'codex') {
-      if (messageId) result = await d.messageSubagent(card.id, body, messageId, beforeWrite);
-      else await d.messageSubagent(card.id, body);
+      if (messageId) result = await d.messageSubagent(target, body, messageId, beforeWrite);
+      else await d.messageSubagent(target, body);
       void this.refreshNative(s, { force: true });
     } else {
       const data = relayToSubagent(s.engine, card, body, messageId);
@@ -478,10 +510,10 @@ export class SessionSubagents {
       }
     }
     s.nativeSent ??= {};
-    const sent = s.nativeSent[agentId] ?? [];
-    if (messageId) s.nativeSent[agentId] = [...sent.filter(m => m.id !== messageId),
-      { id: messageId, text: body, accepted: result?.accepted === true, at: Date.now() }].slice(-20);
-    else s.nativeSent[agentId] = [...sent, { text: body, at: Date.now() }].slice(-20);
+    const sent = s.nativeSent[target] ?? [];
+    if (messageId) s.nativeSent[target] = [...sent.filter(m => m.id !== messageId),
+      { id: messageId, text: body, accepted: result?.accepted === true, at }].slice(-20);
+    else s.nativeSent[target] = [...sent, { text: body, at }].slice(-20);
     this.#core.save();
     return { ok: true, ...(messageId ? { queued: result?.accepted !== true } : {}), ...result };
   }
