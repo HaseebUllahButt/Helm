@@ -13,16 +13,36 @@ export async function runAgentCommand(command, args, { rpc, self, wake, machine:
   parentId = process.env.HELM_SESSION_ID, callerThreadId = process.env.CODEX_THREAD_ID,
   authorize, ownAccount = process.env.HELM_PROFILE_ID, write = console.log, warn = console.error, sleep = pause } = {}) {
   const { options, words } = parseAgentArgs(args, {
-    values: command === 'delegate' ? ['model', 'mode', 'effort', 'parent', 'cwd', 'timeout', 'machine'] : command === 'delegate-result' ? ['timeout'] : ['machine'],
+    values: command === 'delegate' ? ['model', 'mode', 'effort', 'parent', 'cwd', 'timeout', 'machine'] : command === 'delegate-result' ? ['timeout'] : ['machine', 'model'],
     repeat: command === 'delegate' ? ['key'] : [],
-    switches: command === 'agents' ? ['json', 'refresh'] : command === 'delegate' ? ['wait', 'json', 'worktree', 'wake'] : ['wait', 'json'],
+    switches: command === 'agents' ? ['json', 'refresh', 'wake'] : command === 'delegate' ? ['wait', 'json', 'worktree', 'wake'] : ['wait', 'json'],
   });
   // `--machine`: the accounts, and the helper, of another machine.
   const target = options.machine ? findMachine(options.machine) : self;
   const away = target !== self;
   if (command === 'agents') {
-    if (words.length) throw new Error('helm agents [--machine <name>] [--json] [--refresh]');
+    if (words.length) throw new Error('helm agents [--machine <name>] [--wake] [--model <words>] [--json] [--refresh]');
+    if (options.wake && !options.machine) throw new Error('Use --wake with --machine <name>.');
+    if (options.wake && away) await wake(target);
     const result = await rpc(target, M.AGENT_LIST, { refresh: !!options.refresh }, 60_000);
+    if (options.model) {
+      const terms = options.model.toLowerCase().split(/\s+/).filter(Boolean);
+      if (!terms.length) throw new Error('Give a model name. Try helm agents --model opus.');
+      const agents = result.agents.flatMap(a => {
+        if (!a.available) return [];
+        const models = (a.models ?? []).filter(id => {
+          const text = `${id} ${a.labels?.[id] ?? ''}`.toLowerCase();
+          return terms.every(word => text.includes(word));
+        });
+        return models.length ? [{ id: a.id, engine: a.engine, models, limits: a.limits ?? [] }] : [];
+      });
+      if (options.json) write(JSON.stringify({ agents }));
+      else if (!agents.length) write('No available account lists this model. Add --refresh to check again.');
+      else for (const a of agents) {
+        write(`${a.id}${a.limits.length ? `  ${limitLine(a.limits)} left` : ''}  ${a.models.join(', ')}`);
+      }
+      return 0;
+    }
     if (options.json) write(JSON.stringify(result));
     else {
       const { formatCredential } = await import('./credentials.js');
@@ -62,7 +82,12 @@ export async function runAgentCommand(command, args, { rpc, self, wake, machine:
     const localModels = account.startsWith('local-');
     let { agents } = await rpc(target, M.AGENT_LIST, { models: cheap, localModels }, cheap ? 60_000 : undefined);
     let agent = chooseAgent(agents, account);
-    if (!agent.available) throw new Error(`${agent.id} is signed out; log in through its CLI first`);
+    if (!agent.available) {
+      const other = agents.filter(a => a.engine === agent.engine && a.shown && a.available);
+      const next = other.length ? `Use an available account such as ${other.map(a => a.id).join(' or ')}.`
+        : 'Run helm agents to check the other accounts.';
+      throw new Error(`${agent.id} is signed out. ${next}`);
+    }
     // `same` is not a hand pick: when this chat's account is out of limit,
     // the helper goes to another account of the same tool with limit left.
     if (named === 'same') {
@@ -112,10 +137,15 @@ export async function runAgentCommand(command, args, { rpc, self, wake, machine:
   let result;
   do {
     const owner = options.parent ?? parentId;
-    result = await rpc(self, M.SESSION_DELEGATION_RESULT, { id,
-      ...(owner ? { consume: true, parentId: owner,
-        ...(!options.parent && callerThreadId ? { callerThreadId } : {}) } : {}),
-    });
+    try {
+      result = await rpc(self, M.SESSION_DELEGATION_RESULT, { id,
+        ...(owner ? { consume: true, parentId: owner,
+          ...(!options.parent && callerThreadId ? { callerThreadId } : {}) } : {}),
+      });
+    } catch (error) {
+      if (/^unknown session:/i.test(error.message)) throw new Error(`No helper chat matches "${id}". Run helm messages to check the ID.`);
+      throw error;
+    }
     // Approval is a result, not an unbounded tool wait. The parent can tell
     // the owner to open the child's card, then fetch the result again.
     if (!options.wait || result.complete || result.status === 'blocked') break;

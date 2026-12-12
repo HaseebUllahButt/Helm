@@ -250,12 +250,18 @@ owner's home or network to bypass this check.
   `copy-transport`, `copy-arguments`, `copy-binary`, `bulk-transfer`.
 
 ## Tools: `helm tools`
-- **Reach:** `helm tools add|list|show|run|remove`, and **Settings >
+- **Reach:** `helm tools find|add|list|show|run|remove`, and **Settings >
   Tools** (also in the palette). The app lists and removes; adding is
   only through the command, on the machine that has the program.
 - **Rules:** each machine keeps its own tools in `~/.helm/tools.json`.
-  `list` asks every machine; what it hears is kept in `tools-seen.json`,
-  so an offline machine still shows its last known tools. A tool on this
+  `find` searches Helm commands and saved descriptions. It never searches
+  private command arguments. `list` shows saved tools. Both ask every
+  machine unless you give `--machine`. Helm keeps the last answers in
+  `tools-seen.json`. Offline results show the last known tools.
+  With `run --machine <name> --wake`, Helm wakes the machine first and
+  reads the current command from it. Never run a cached command.
+  Helm passes all options after the tool name to the tool, including
+  `--help`. Use `show` to inspect a command without running it. A tool on this
   machine runs like `helm run` (this shell's settings, live input). On
   another machine it runs like `helm exec`: the caller reads all piped
   input first (1 MB, sent with `exec.start` as `stdin`). An older Helm

@@ -14,7 +14,7 @@ import { HELM_DIR, expand } from '../src/paths.js';
 import { M, CONTROLLER_WORDS, CONTROLLER_REFUSAL } from '@helm/protocol';
 import { brainHost } from '@helm/protocol/brain-host';
 import { hubRpc, hubBroadcastRpc, mergeQueueReceipts } from '../src/hub-client.js';
-import { USAGE, OVERVIEW, commandHelp, wantsHelp } from '../src/help.js';
+import { USAGE, OVERVIEW, commandHelp, wantsHelp, unknownCommand } from '../src/help.js';
 import { inputDeliveryNote } from '@helm/protocol/reliable-input';
 import {
   render, shortId, readThread, readSnapshot, writeSnapshot, mergeSnapshot, findNetworkSession,
@@ -2030,7 +2030,7 @@ async function leave() {
 // `helm help <command>` and `helm <command> --help` print that command's
 // usage and details. run and chat pass their arguments on to another program.
 const helpFor = cmd === 'help' || cmd === '--help' || cmd === '-h' ? rest[0]
-  : cmd && !['run', 'chat'].includes(cmd) && wantsHelp(rest) ? cmd : null;
+  : cmd && !['run', 'chat'].includes(cmd) && wantsHelp(rest, cmd) ? (cmd === 'tool' ? 'tools' : cmd) : null;
 
 try {
   if (helpFor === '--all') {
@@ -2039,7 +2039,7 @@ try {
   }
   if (helpFor) {
     const text = commandHelp(helpFor, USAGE);
-    if (!text) die(`No command "${helpFor}" - helm help lists them all.`);
+    if (!text) die(unknownCommand(helpFor));
     console.log(text);
     exit(0);
   }
@@ -2167,9 +2167,10 @@ try {
     case 'tools':
     case 'tool': {
       const { runToolsCommand } = await import('../src/tools-cli.js');
-      const net = requireNetwork();
+      let net = requireNetwork();
       try {
         process.exitCode = await runToolsCommand(rest, { net, machineId,
+          wake: async target => { net = await wakeTarget(target); return net; },
           rpc: (env, method, params, timeout) => hubRpc(net, env, method, params, { timeout, budget: timeout }) });
       } catch (error) { die(error.message); }
       break;
@@ -2694,9 +2695,7 @@ try {
       break;
 
     default:
-      console.error(`helm: unknown command "${cmd}"\n`);
-      usage();
-      exit(1);
+      die(unknownCommand(cmd));
   }
 } catch (err) {
   die(err?.message || String(err));

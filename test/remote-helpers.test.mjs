@@ -165,7 +165,10 @@ test('helm delegate --machine reads that machine\'s accounts and asks this chat\
   const calls = [];
   const rpc = async (env, method, params) => {
     calls.push({ env, method, params });
-    if (method === M.AGENT_LIST) return { agents: [{ id: 'claude-opus', engine: 'claude', available: true }] };
+    if (method === M.AGENT_LIST) return { agents: [
+      { id: 'claude-opus', engine: 'claude', available: true, models: ['opus-v2', 'other'] },
+      { id: 'claude', engine: 'claude', available: false, models: ['opus-v1'] },
+    ] };
     return { session: { id: 'child', engine: 'claude', machine: 'laptop-id' } };
   };
   const lines = [];
@@ -183,6 +186,12 @@ test('helm delegate --machine reads that machine\'s accounts and asks this chat\
   calls.length = 0;
   await runAgentCommand('agents', ['--machine', 'laptop', '--json'], { rpc, self: 'self', machine, write: () => {} });
   assert.equal(calls[0].env, 'laptop-id');
+  const asleep = new Set(['laptop-id']);
+  await runAgentCommand('agents', ['--machine', 'laptop', '--wake', '--model', 'Opus', '--json'], {
+    self: 'self', machine, write: line => lines.push(line), wake: async id => { asleep.delete(id); },
+    rpc: (id, ...args) => { if (asleep.has(id)) throw new Error('offline'); return rpc(id, ...args); },
+  });
+  assert.deepEqual(JSON.parse(lines.at(-1)).agents.map(a => [a.id, a.models]), [['claude-opus', ['opus-v2']]]);
 });
 
 
