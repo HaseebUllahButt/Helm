@@ -3033,8 +3033,25 @@ button.newchat-twisty:hover { background: var(--hover); color: var(--text); }
 .child-request-error p { margin: 4px 0; }
 .child-request-error button { width: auto; }
 .subagent-request { display: inline-flex; align-items: center; gap: 4px; flex: none; padding: 5px 8px; color: var(--need-text); font-size: var(--t-meta); }
-.subagent-request.subagent-open { color: var(--text-dim); }
-.subagent-request.subagent-open:hover { color: var(--text); }
+.helper-link {
+  display: flex; flex: 1; min-width: 0; align-items: center; gap: 6px; min-height: 34px;
+  padding-right: 8px; border-radius: var(--radius-sm); text-align: left; font: inherit; color: var(--mutedfg);
+}
+.helper-link:hover, .helper-link:focus-visible { background: var(--hover); color: var(--text); }
+.helper-link:is(:hover, :focus-visible) .alabel b { color: var(--text); }
+.helper-link > svg { flex: none; transform: scaleX(-1); }
+.helper-link[aria-current] { background: color-mix(in srgb, var(--primary-q) 12%, transparent); }
+.helper-link[aria-current] :is(.alabel b, .aicon), .helper-link[aria-current] > svg { color: var(--primary-q); }
+.helper-link { container-type: inline-size; }
+@container (max-width: 450px) { .helper-link .helper-meta { display: none; } }
+@media (max-width: 999px) { .helper-link > svg { display: none; } }
+.helper-panel.side-dock-side { border-left-color: var(--ring-2); }
+.helper-panel .session-bar .titles .crumb-title { text-overflow: ellipsis; }
+.helper-panel .session-bar .titles { flex-direction: column; align-items: stretch; gap: 2px; }
+.helper-panel .session-bar .titles > .sub { max-width: 100%; margin: 0; padding: 0 0 0 26px; }
+.helper-panel .session-bar .crumb { flex: none; }
+.side-dock-full .helper-expand { display: none; }
+@media (pointer: coarse) { .helper-link { min-height: 44px; } }
 .thread-details-launch { position: relative; }
 .thread-details-back { position: fixed; inset: 0; z-index: 60; background: #0005; display: flex; justify-content: flex-end; }
 .thread-details { width: min(680px, 52vw); height: 100%; display: flex; flex-direction: column; background: var(--bg); border-left: 1px solid var(--line); box-shadow: -12px 0 40px #0002; }

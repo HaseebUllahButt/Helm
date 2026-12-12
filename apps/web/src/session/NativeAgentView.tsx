@@ -2,7 +2,8 @@ import { errorMessage } from '../errors';
 import { useEffect, useRef, useState } from 'react';
 import type { Client, Environment, NativeAgent, NativeAgentDetail, Session } from '../client';
 import { EngineMark } from '../EngineMark';
-import { BackIcon } from '../Icon';
+import { BackIcon, Icon } from '../Icon';
+import { SideDock, useWide } from './SideDock';
 import { Confirm } from '../Modal';
 import { useDraftStorage } from '../useDraftStorage';
 import { clearDraftSend, draftSend, markDraftSend } from '../draftStore';
@@ -15,6 +16,30 @@ const POLL_MS = 3000;
 // keep looking that long even while its record still says finished.
 const AFTER_SEND_MS = 90_000;
 
+// The canvas and helper share the right edge. Keep an open canvas intact
+// by using the main view while it owns that space.
+export function useNativePanel(client: Client, env: Environment, parent: Session, canvasOpen: boolean,
+  openMain: ((agent: NativeAgent) => void) | undefined, showAgents: () => void) {
+  const wide = useWide();
+  const [helper, setHelper] = useState<NativeAgent | null>(null);
+  const close = () => setHelper(null);
+  useEffect(() => { if (canvasOpen) setHelper(null); }, [canvasOpen]);
+  const open = openMain && ((agent: NativeAgent, main = false) => {
+    if (main || !wide || canvasOpen) openMain(agent);
+    else setHelper(agent);
+  });
+  // Keep the original ID for the draft even when Codex saves the child
+  // under its own ID after the owner opened the spawn step.
+  const current = helper && parent.nativeCards?.find(a => a.id === helper.id || a.toolUseId === helper.id);
+  const panel = helper && !canvasOpen && openMain && (
+    <SideDock label="Helper" widthKey="helm.helper-width" className="helper-panel" escapeCloses onClose={close}>
+      <NativeAgentView key={helper.id} client={client} env={env} parent={parent} agent={helper} liveStatus={current?.status}
+        onBack={() => { close(); showAgents(); }} onClose={close} onExpand={() => openMain(helper)} />
+    </SideDock>
+  );
+  return { open, panel, activeId: current?.id ?? helper?.id };
+}
+
 /**
  * One of the CLI's own subagents, opened like any chat: its whole
  * conversation, read from the record its CLI keeps. A message typed here
@@ -22,8 +47,9 @@ const AFTER_SEND_MS = 90_000;
  * started it, with their own tool for that), and it carries on with
  * everything it knew.
  */
-export function NativeAgentView({ client, env, parent, agent, onBack }: {
+export function NativeAgentView({ client, env, parent, agent, onBack, onClose, onExpand, liveStatus }: {
   client: Client; env: Environment; parent: Session; agent: NativeAgent; onBack: () => void;
+  onClose?: () => void; onExpand?: () => void; liveStatus?: NativeAgent['status'];
 }) {
   const [log, setLog] = useState<LogState>(emptyLog);
   const [card, setCard] = useState<NativeAgent>(agent);
@@ -122,7 +148,7 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
     };
     void load();
     return () => { stopped = true; clearTimeout(timer); };
-  }, [client, env.id, parent.id, agent.id, sentAt, historyLimit]);
+  }, [client, env.id, parent.id, agent.id, sentAt, historyLimit, liveStatus]);
 
   const send = async () => {
     const text = draft.trim();
@@ -179,7 +205,7 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
   return (
     <>
       <div className="bar session-bar">
-        <button className="iconbtn back" aria-label="Back" onClick={onBack}><BackIcon /></button>
+        <button className="iconbtn back" aria-label={onClose ? 'Back to agents' : 'Back'} title={onClose ? 'Back to agents' : 'Back to main chat'} onClick={onBack}><BackIcon /></button>
         <div className="titles">
           <div className="crumb">
             <EngineMark engine={engine} />
@@ -187,6 +213,8 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
           </div>
           <span className="sub">{[state, card.agentType || 'helper', card.model || 'Agent default'].join(' · ')}</span>
         </div>
+        {onExpand && <button className="iconbtn helper-expand" title="Open in main view" aria-label="Open in main view" onClick={onExpand}><Icon name="expand" /></button>}
+        {onClose && <button className="iconbtn" title="Close helper panel" aria-label="Close helper panel" onClick={onClose}><Icon name="close" /></button>}
       </div>
       {error && <p className="error native-error" role="alert">{error}</p>}
       {loadError && <p className="error native-error" role="alert">{loadError}</p>}

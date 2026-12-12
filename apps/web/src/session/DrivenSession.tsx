@@ -46,6 +46,7 @@ import { ContextLimit } from './ContextLimit';
 import { useAccountLimits } from './useAccountLimits';
 import { useChatKeys, useDeleteKey } from './chatKeys';
 import { Canvas, chatPages, useCanvas } from './Canvas';
+import { useNativePanel } from './NativeAgentView';
 import { CanvasContext, type VisualReader, visualPart } from './VisualReply';
 import { addSample, streamedChars, tokensPerSecond, type Sample } from './tokenRate';
 import { MovedNotice } from './MoveChat';
@@ -102,7 +103,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   onSettings?: () => void;
   /** Open a branch, subagent, or its parent conversation. */
   onOpenSession?: (s: Session, envId?: string) => void;
-  /** Open one of Claude Code's own subagents as a read-only chat. */
+  /** Open a native helper in the main view. */
   onOpenNative?: (agent: NativeAgent) => void;
   onSendTask?: () => void;
   /** Move this chat, with its conversation, to another machine. */
@@ -152,6 +153,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const [browserTabs, setBrowserTabs] = useState(false);
   const [details, setDetails] = useState<DetailsTab | null>(reviewChildren ? 'agents' : null);
   const canvas = useCanvas(client, env, session, !session.brain);
+  const native = useNativePanel(client, env, session, canvas.open, onOpenNative, () => setDetails('agents'));
   const canvasVisuals = useMemo(() => session.brain ? undefined : { shown: canvas.open ? canvas.visual?.ref : undefined, show: canvas.showVisual },
     [session.brain, canvas.open, canvas.visual?.ref, canvas.showVisual]);
   useEffect(() => { if (reviewChildren) setDetails('agents'); }, [reviewChildren]);
@@ -184,13 +186,13 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const nativeCards = session.nativeCards;
   // The screen above passes a new onOpenNative each time it draws. Read
   // through a ref, so every tool row in the chat does not redraw with it.
-  const openNative = useRef(onOpenNative);
-  openNative.current = onOpenNative;
+  const openNative = useRef(native.open);
+  openNative.current = native.open;
   const canOpenNative = !!onOpenNative;
   const openAgent = useCallback((item: Item) => {
     const card = canOpenNative && nativeCards?.find((agent) => agent.toolUseId === item.id || (!!item.agent?.id && agent.id === item.agent.id));
-    return card ? () => openNative.current?.(card) : null;
-  }, [nativeCards, canOpenNative]);
+    return card ? { card, active: native.activeId === card.id, open: (main: boolean) => openNative.current?.(card, main) } : null;
+  }, [nativeCards, canOpenNative, native.activeId]);
   useEffect(() => {
     let stale = false;
     // The sidebar's own list, as this device holds it: no request.
@@ -741,6 +743,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if ((e.target as Element)?.closest?.('.helper-panel')) return;
       if (e.key !== 'Tab' || !e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || document.querySelector('[aria-modal="true"]')) return;
       e.preventDefault();
       cycle();
@@ -1056,9 +1059,10 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       {canvas.open && !session.brain && <Canvas client={client} env={env} cwd={canvasCwd} changed={canvasCwd === gitCwd ? changedPaths : []} path={canvas.path} onPath={canvas.setPath}
           visual={canvas.visual} onVisual={canvas.setVisual} read={readVisual} onClose={() => canvas.setOpen(false)}
           pages={chatPages(log.turns.flatMap((turn) => turn.items.map((item) => item.visual && { visual: item.visual, at: item.startedAt })))} />}
+      {native.panel}
       {details && <ThreadDetails onNativeAttention={() => { setDetails(null); setReviewNative(true); }} reviewAttention={!!reviewChildren} key={reviewChildren} client={client} env={env} machines={machines} team={team} session={session} tab={details} git={git.status} gitCwd={gitCwd} reloadGit={git.reload} onClose={() => setDetails(null)}
         onOpen={onOpenSession ? (item, envId) => { setDetails(null); onOpenSession(item, envId); } : undefined}
-        onOpenNative={onOpenNative ? (agent) => { setDetails(null); onOpenNative(agent); } : undefined} />}
+        onOpenNative={native.open && ((agent, main) => { setDetails(null); native.open?.(agent, main); })} />}
       {editingQueue && <QueueEdit turn={editingQueue} busy={!!queueBusy} onCancel={() => setEditingQueue(null)} onSave={async (text, attachments) => {
         if (await queueAction(editingQueue, 'session.queue-edit', { text, attachments })) setEditingQueue(null);
       }} />}

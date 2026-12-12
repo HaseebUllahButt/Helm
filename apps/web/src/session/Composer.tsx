@@ -422,6 +422,7 @@ function ComposerBody({ ask, compacting, draft, setDraft, onSend, onKey, onStop,
   useEffect(() => {
     if (!onTranscribe) return;
     const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.target as Element)?.closest?.('.helper-panel')) return;
       if (e.ctrlKey && e.shiftKey && e.code === 'Space') { e.preventDefault(); dictation.toggle(); }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -457,7 +458,7 @@ function ComposerBody({ ask, compacting, draft, setDraft, onSend, onKey, onStop,
     const mine = (e: DragEvent) => {
       const target = e.target as Element | null;
       const area = slabRef.current?.closest('.main');
-      return !!area && !!target?.closest && area.contains(target) && !target.closest('.xterm, .slab')
+      return !!area && !!target?.closest && area.contains(target) && !target.closest('.xterm, .slab, .helper-panel')
         && Array.from(e.dataTransfer?.types ?? []).includes('Files');
     };
     const over = (e: DragEvent) => {

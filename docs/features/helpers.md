@@ -154,6 +154,11 @@ and a project copy nobody kept. A helper can run on another machine
 - **Tests:** `test/remote-helpers`.
 
 ## The CLIs' own subagents
+- **Open a native helper** from its name in the chat or in Agents.
+  On wide screens the helper opens beside its parent. Drag the divider
+  to resize. Select **Open in main view**, Ctrl/Cmd-click or middle-click
+  to use the full chat. Narrow screens and chats with an open canvas
+  use the main view. The arrow beside a step still shows its activity.
 - **Which one an agent uses (`delegationNote`):** For parallel work or a
   large side task in the same folder on the same account, Claude uses
   Agent and Codex uses `spawn_agent`. Keep the lead's model unless the
