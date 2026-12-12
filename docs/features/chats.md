@@ -3,8 +3,8 @@
 Start with a sketch on the Fake agent (see [README](README.md)).
 
 ## Start a sketch and choose the project
-- Open **Chat now** beside Search or from the palette. Home and **New chat**
-  with **Chat now** start the same kind of chat. Name a project
+- Open **New chat**, pick a machine and select **Chat now**. Home and the
+  palette also start this kind of chat. Name a project
   or describe the work. General questions can stay in the sketch.
 - Agents that can run commands use `helm chat-folder --find "words"`.
   It checks projects, local folders and Git account folders on this machine.
