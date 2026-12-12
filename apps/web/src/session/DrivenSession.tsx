@@ -214,7 +214,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     const host = machines?.find(machine => machine.id === helper.machine);
     const saved = team.find(({ session: child }) => child.id === helper.id)?.session;
     return !helper.archived && (host?.online === false || saved?.offline)
-      ? count + Number(['working', 'starting'].includes(helper.status ?? '')) + (helper.team?.working ?? 0) : count;
+      ? count + Number(helper.team?.background || ['working', 'starting'].includes(helper.status ?? '')) + (helper.team?.working ?? 0) : count;
   }, 0);
   const childrenWorking = !numberedDelivery
     ? !!session.team?.working || workingChildren.length > 0
@@ -225,7 +225,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const settingUp = session.chatWorktree?.setup === 'running';
   const preparing = (!!session.clone && session.clone.state !== 'done') || settingUp;
   const cloning = session.clone?.state === 'cloning';
-  const working = (busyStatus(status) && !preparing) || childrenWorking;
+  const working = (busyStatus(status) && !preparing) || !!session.team?.background || childrenWorking;
   const [reviewingRequest, setReviewingRequest] = useState(() => session.ask?.requestId ?? '');
   useEffect(() => { setReviewingRequest(session.ask?.requestId ?? ''); }, [session.id]);
   const pending = log.pending.find(request => request.requestId === reviewingRequest) ?? log.pending[0];

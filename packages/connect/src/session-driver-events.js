@@ -115,11 +115,13 @@ export class DriverEvents {
         this.#core.save();
       }
     }
-    // A helper started or moved on: its card follows now, not at the next poll.
-    if (e.type === 'subagent.status' || (e.type === 'item.start' && e.kind === 'subagent')
-      || (e.type === 'item.done' && s.nativeCards?.some((card) => card.toolUseId === e.id))) void this.#core.subagents.refreshNative(s);
     if ((e.type === 'turn.done' && e.status === 'interrupted') || (e.type === 'status' && e.status === 'exited')) {
-      if (s.nativeAgents) { delete s.nativeAgents; this.#core.delegation.refreshTeam(s); this.#core.save(); }
+      if (e.status === 'exited') delete s.claudeCommands;
+      if (s.nativeAgents || (e.status === 'exited' && s.team?.background)) {
+        delete s.nativeAgents;
+        this.#core.delegation.refreshTeam(s, { background: e.status === 'exited' ? false : s.team?.background });
+        this.#core.save();
+      }
     }
     const staleClaudeConversation = s.engine === 'claude'
       && e.type === 'turn.done'
@@ -378,6 +380,13 @@ export class DriverEvents {
     }
     const event = this.#sessions.events.append(s.id, forwarded);
     s.lastSeq = event.seq;
+    // Read after append so the last helper cannot leave a stale working card.
+    const finishedHelper = e.type === 'subagent.status' && e.status !== 'working'
+      || e.type === 'turn.done' && s.nativeCards?.some(c => c.fromLog && c.status === 'working');
+    if (finishedHelper || e.type === 'subagent.status' || (e.type === 'item.start' && e.kind === 'subagent')
+      || (e.type === 'item.done' && s.nativeCards?.some((card) => card.toolUseId === e.id))) {
+      void this.#core.subagents.refreshNative(s, { force: !!finishedHelper });
+    }
     this.#sessions.emit('event', { id: s.id, event });
     if (recoveredAfterAppend) this.#core.delivery.confirmUnconfirmed(s, recoveredAfterAppend, true);
     if (e.type === 'subagent.status' && e.status === 'idle' && s.delegation && !this.#sessions.hasActiveDelegations(s.id)

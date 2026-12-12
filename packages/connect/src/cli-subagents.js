@@ -279,7 +279,17 @@ export async function cursorSubagents({ home, chatId, now = Date.now() }) {
  */
 export function eventSubagents(events, { engine, now = Date.now() } = {}) {
   const cards = new Map();
+  const spawns = new Map();
   for (const e of events) {
+    // A streamed tool call can end before the CLI starts a helper. Only a
+    // helper with its own status can keep working after its turn ends.
+    if (e.type === 'turn.done') {
+      for (const card of spawns.get(e.turnId) ?? []) {
+        if (!card.reported && card.status === 'working') card.status = 'interrupted';
+      }
+      spawns.delete(e.turnId);
+      continue;
+    }
     // Codex marks every agent call a `subagent` item - waiting on one,
     // messaging one - but only a spawn is a new helper.
     if (e.type === 'item.start' && e.kind === 'subagent' && !e.parentId && !(engine === 'codex' && !/spawn/i.test(e.name ?? ''))) {
@@ -292,6 +302,8 @@ export function eventSubagents(events, { engine, now = Date.now() } = {}) {
         status: 'working', startedAt: e.at ?? now, updatedAt: e.at ?? now, branch: null, toolUseId: e.id, last: '',
         threadId: null, prompt: typeof input.prompt === 'string' ? input.prompt : typeof input.message === 'string' ? input.message : '',
       });
+      if (!spawns.has(e.turnId)) spawns.set(e.turnId, []);
+      spawns.get(e.turnId).push(cards.get(e.id));
       continue;
     }
     const card = e.id && cards.get(e.id);

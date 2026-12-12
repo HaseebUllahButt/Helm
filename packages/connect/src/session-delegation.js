@@ -113,7 +113,7 @@ export class SessionDelegation {
    * driver does not know about. Those cards only add to `working` - one that
    * failed or stopped has no Helm session to answer, so it never asks for you.
    */
-  refreshTeam(parent) {
+  refreshTeam(parent, { background = parent.team?.background } = {}) {
     // A helper here for a chat on another machine belongs to that machine's team.
     const children = [...this.#core.index.values()].filter((session) => session.delegation?.parentId === parent.id
       && !session.delegation.parentMachine && !session.archived);
@@ -142,11 +142,11 @@ export class SessionDelegation {
     ...remote.map((helper) => ({ state: helper.status, team: helper.team,
       failed: helper.dismissedFailureAt !== (helper.finishedAt ?? 0) && !helper.told && !resultTold(helper) }))];
     parent.team = rows.reduce((team, row) => {
-      team.working += Number(['working', 'starting'].includes(row.state)) + (row.team?.working ?? 0);
+      team.working += Number(row.team?.background || ['working', 'starting'].includes(row.state)) + (row.team?.working ?? 0);
       team.blocked += Number(row.state === 'blocked') + (row.team?.blocked ?? 0);
       team.failed += Number(row.state === 'error' && row.failed) + (row.team?.failed ?? 0);
       return team;
-    }, { working: native.filter(([, state]) => state === 'working').length + unreported,
+    }, { ...(background ? { background: true } : {}), working: native.filter(([, state]) => state === 'working').length + unreported,
       blocked: native.filter(([, state]) => state === 'blocked').length,
       failed: native.filter(([id, state]) => state === 'error' && !parent.dismissedNativeFailures?.[id]).length });
     this.#sessions.emit('session', parent);

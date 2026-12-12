@@ -261,10 +261,20 @@ test('idle Codex release checks background commands and keeps unknown state runn
     reply: request => request.method === 'thread/backgroundTerminals/list' ? work : undefined,
   });
   await driver.start();
+  const activity = [];
+  driver.on('background', active => activity.push(active));
+  const checking = driver.refreshBackground();
+  driver.onNotification('thread/status/changed', { threadId: 'recovered-thread', status: { type: 'idle' } });
+  await checking;
+  assert.deepEqual(activity, [true], 'a second idle notice must not discard the command list');
   assert.equal(await driver.canRelease(), false);
   work = { error: { code: -32601, message: 'Method not found' } };
+  await driver.refreshBackground();
+  assert.deepEqual(activity, [true], 'an unknown answer cannot settle a command');
   assert.equal(await driver.canRelease(), false);
   work = { result: { data: [], nextCursor: null } };
+  await driver.refreshBackground();
+  assert.deepEqual(activity, [true, false]);
   assert.equal(await driver.canRelease(), true);
   assert.equal(writes.some(r => r.method === 'thread/unsubscribe'), false);
 });

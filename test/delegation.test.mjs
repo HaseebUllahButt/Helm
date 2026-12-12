@@ -381,10 +381,15 @@ test('an idle child waiting on its own background command is not released until 
   const { session: child } = await sessions.delegate({ id: parent.id, profileId: 'claude-main', task: 'Run the checks' });
   const original = drivers.get(child.id);
   original.backgroundTasks = 1;
+  original.emit('background', true);
   original.finish();
+  assert.equal(sessions.get(child.id).team.working, 0, 'a command is not a helper');
+  assert.equal(parent.team.working, 1, 'the helper still has a command');
   await new Promise(resolve => setTimeout(resolve, 40));
   assert.equal(original.status, 'idle', 'releasing it would end the command it is waiting on');
   original.backgroundTasks = 0;
+  original.emit('background', false);
+  assert.equal(parent.team.working, 0);
   await until(() => original.status === 'exited', 'release');
 });
 

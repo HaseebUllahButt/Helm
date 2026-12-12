@@ -821,7 +821,11 @@ export class SessionResume {
       // The viewer replays the log, so record idle after closing its turns.
       this.#restoreIdle(s);
       s.lastSeq = this.#sessions.events.last(s.id);
-      if (s.nativeAgents) { delete s.nativeAgents; this.#core.delegation.refreshTeam(s); }
+      delete s.claudeCommands;
+      if (s.nativeAgents || s.team?.background || s.team?.working) {
+        delete s.nativeAgents;
+        this.#core.delegation.refreshTeam(s, { background: false });
+      }
       this.#core.delivery.pump(s);
     }
     this.#core.save();
