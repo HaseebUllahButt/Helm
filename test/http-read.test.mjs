@@ -156,3 +156,37 @@ test('web reads use the remaining browser deadline with a bounded server wait', 
     mock.mock.restore(); heldRead = undefined;
   }
 });
+
+test('phone access stays with its device, delivers once and ends on disconnect', async () => {
+  const machine = 'Bearer ' + N.machineToken(N.loadNetwork());
+  const post = (action, authorization, body = {}) => fetch(base + '/api/phone-control/' + action, {
+    method: 'POST', headers: { authorization, 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const name = 'Infinix';
+  const device = N.issueDevice(N.loadNetwork(), 'test phone');
+  const args = ['tap', '112', '90'];
+  assert.equal((await post('receive', 'Phone wrong')).status, 403);
+  assert.equal((await post('control', 'Bearer ' + phone.token, { name, args })).status, 403);
+  const link = await post('connect', machine, { name, device: device.id });
+  assert.equal(link.status, 200);
+  const invite = 'Invite ' + (await link.json()).code;
+  const receiver = 'Phone ' + (await (await post('pair', invite)).json()).secret;
+  assert.equal((await post('pair', invite)).status, 403);
+  assert.equal((await post('control', machine, { name, args })).status, 409);
+  assert.equal((await post('disconnect', 'Bearer ' + phone.token, { name })).status, 403);
+  const read = post('receive', receiver);
+  // Wait for the private test hub to accept the phone's connection.
+  const online = async () => (await (await post('list', machine)).json()).phones.some(p => p.name === name && p.online);
+  const deadline = Date.now() + 2000;
+  while (!await online()) assert.ok(Date.now() < deadline, 'phone did not connect');
+  const result = post('control', machine, { name, args });
+  const job = await (await read).json();
+  assert.deepEqual(job.args, args);
+  assert.equal((await post('answer', receiver, { id: 'different' })).status, 409);
+  const answer = { id: job.id, result: { text: 'done' } };
+  assert.equal((await post('answer', receiver, answer)).status, 200);
+  assert.deepEqual((await (await result).json()).result, answer.result);
+  assert.equal((await post('answer', receiver, answer)).status, 409);
+  assert.equal((await post('disconnect', machine, { name })).status, 200);
+  assert.equal((await post('receive', receiver)).status, 403);
+});

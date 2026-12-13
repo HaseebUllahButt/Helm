@@ -73,6 +73,9 @@ export const USAGE = `helm - Control your coding agents from anywhere
   helm phone code ["<site>"]      Get a one-time sign-in code the owner pastes
   helm phone list | cancel <id|all>
                                   Show or close open phone requests
+  helm phone control <phone> [status | open <app> | look | shot | tap <x> <y>]
+                                  Use a linked Android phone over Wi-Fi or mobile data
+  helm phone disconnect <phone>   Stop agent access to a phone
   helm schedule list | show <id>  List scheduled tasks on every machine, or show one
   helm schedule pause | resume | remove <id>
                                   Stop a task for a while, start it again, or delete it
@@ -244,7 +247,7 @@ Machines and devices
   sudo             Run a command as admin after the owner allows it
   schedule, when   List scheduled tasks and set tasks to start on an event
   tools            Find and run tools by task
-  phone            Ask the owner's phone: an answer, photo, place or code
+  phone            Ask the owner or use a linked Android phone
   keys             Save, list and remove shared keys
   copy             Copy files to another machine; resume if stopped
   send, receive    Send a folder with the other machine's permission
@@ -681,7 +684,18 @@ const DETAILS = {
   the answer as JSON.
   Exit codes: 0 answered, 1 refused, 2 wrong use, 3 no answer in time,
   130 closed (Ctrl+C, helm phone cancel, or the chat ended).
-  Use it only for what the owner must give: never ask for passwords.`,
+  Use it only for what the owner must give: never ask for passwords.
+
+  Android control uses the visible screen. On Android, open Devices and
+  select Set up phone control. Run helm devices to find a phone by name.
+  Run helm phone control <phone> followed by one action:
+    open <package|whatsapp|business|calculator>   Open an app
+    look | shot                   Read words and tap points, or save a picture
+    tap <x> <y> | swipe <x1> <y1> <x2> <y2> | back
+    text "<words>"               Replace text in the selected field
+    draft <number> "<words>"     Open a WhatsApp draft with the country code
+  Check the result after each action. Do not send without the owner's request.
+  Tap Stop in the notification to turn off control.`,
 
   'chat-folder': `
   Run helm chat-folder --find "project words" to list matches and Git account folders.

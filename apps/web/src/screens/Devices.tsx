@@ -23,6 +23,10 @@ export function DevicesView({ client, onBack }: { client: Client; onBack: () => 
   const [error, setError] = useState('');
   const [removing, setRemoving] = useState<Device | null>(null);
   const [signingOut, setSigningOut] = useState(false);
+  const control = devices?.find(device => device.self)?.control;
+  const [phoneName, setPhoneName] = useState('');
+  const [phoneSetup, setPhoneSetup] = useState(false);
+  const [phoneLink, setPhoneLink] = useState('');
   const [busy, setBusy] = useState(false);
   const [invite, setInvite] = useState<{ link: string; expiresAt: number } | null>(null);
   const [copied, setCopied] = useState(false);
@@ -40,6 +44,11 @@ export function DevicesView({ client, onBack }: { client: Client; onBack: () => 
       .catch((e) => setError(errorMessage(e)));
   }, [client]);
   useEffect(load, [load]);
+  useEffect(() => {
+    const refresh = () => { if (!document.hidden) load(); };
+    document.addEventListener('visibilitychange', refresh);
+    return () => document.removeEventListener('visibilitychange', refresh);
+  }, [load]);
 
   // Resolves to whether the hub really closed it. The screen leaves the link
   // either way - it also dies on its own, and a failure must not strand the
@@ -189,6 +198,41 @@ export function DevicesView({ client, onBack }: { client: Client; onBack: () => 
 
         <div className="rows"><AddMachine client={client} /></div>
 
+        {/Android/i.test(navigator.userAgent) && (control ? (<>
+          <a className="action" href="intent://control/#Intent;scheme=helmphone;package=dev.helm.phone;end">Open phone control</a>
+          <button className="action" disabled={busy} onClick={async () => {
+            setBusy(true);
+            try { await client.unlinkPhone(control.name); setPhoneLink(''); setPhoneSetup(false); load(); }
+            catch (e) { setError(errorMessage(e)); }
+            finally { setBusy(false); }
+          }}>Disconnect phone control</button>
+        </>) : (
+          <div className="column">
+            <button className="action" onClick={() => { setPhoneSetup(!phoneSetup); setPhoneLink(''); }}>
+              {phoneSetup ? 'Close phone setup' : 'Set up phone control'}
+            </button>
+            {phoneSetup && <div className="setup-open">
+              <p className="note">Install the Helm component once. Return here to name this phone. Agents can see and use its screen while control is on.</p>
+              <button className="action" onClick={() => client.downloadPhoneControl().catch(e => setError(errorMessage(e)))}>
+                Download Helm for Android
+              </button>
+              {phoneLink ? (
+                <a className="action" href={`intent://control/#Intent;scheme=helmphone;package=dev.helm.phone;S.link=${encodeURIComponent(phoneLink)};end`}>
+                  Open Android setup
+                </a>
+              ) : <>
+                <input className="field" aria-label="Phone name" placeholder="Phone name" maxLength={40}
+                  value={phoneName} onChange={e => setPhoneName(e.target.value)} />
+                <button className="action" disabled={busy || !phoneName.trim()} onClick={async () => {
+                  setBusy(true); setError('');
+                  try { setPhoneLink(await client.linkPhone(phoneName.trim())); }
+                  catch (e) { setError(errorMessage(e)); }
+                  finally { setBusy(false); }
+                }}>Connect this phone</button>
+              </>}
+            </div>}
+          </div>
+        ))}
         <div className="section">Paired devices</div>
         <div className="rows">
           {devices === null && !error && <div className="empty quiet">Loading devices…</div>}
@@ -202,6 +246,7 @@ export function DevicesView({ client, onBack }: { client: Client; onBack: () => 
                     {!d.online && !d.self && d.lastSeen != null && now - d.lastSeen > STALE_MS
                       && <span className="tag">Last seen over 30 days ago</span>}
                   </span>
+                  {d.control && <span className="rm">{d.control.name} · Phone control {d.control.online ? 'online' : 'paused or offline'}</span>}
                   <span className="rm" title={`paired ${ago(d.addedAt)}`}>
                     {d.online || d.self ? 'online' : d.lastSeen != null ? `last seen ${ago(d.lastSeen)}` : 'not seen lately'}
                   </span>
