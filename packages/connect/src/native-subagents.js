@@ -25,6 +25,10 @@ const DONE_GRACE_MS = 5_000;
 // (an interrupted parent, a closed terminal). A quiet tool call can hold a
 // subagent silent for minutes, so this errs long, never forever.
 export const NATIVE_STALE_MS = 10 * 60_000;
+// A helper that ended its turn while its own background job runs wakes
+// again when the job ends. A server it left running never ends, so stop
+// waiting after this long without a write.
+const BACKGROUND_MS = 30 * 60_000;
 // The newest runs a thread shows; a session that spawned hundreds keeps its
 // payload small, and the oldest are history no one is waiting on.
 const MAX_AGENTS = 24;
@@ -124,8 +128,15 @@ function summarise(head, tail) {
   const prompt = first ? lines(first.message.content).text : '';
   let phase = null, model = null, final = null, error = null;
   const activity = [];
+  // Background jobs the helper started and has not been told about yet.
+  const jobs = new Set();
   for (const rec of tail) {
     const msg = rec.message;
+    if (rec.type === 'user' && msg) {
+      const raw = typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content ?? '');
+      for (const [, id] of raw.matchAll(/running in background with ID: ([\w-]+)/g)) jobs.add(id);
+      for (const [, id] of raw.matchAll(/<task-id>([\w-]+)<\/task-id>/g)) jobs.delete(id);
+    }
     if (rec.type === 'assistant' && msg) {
       model = msg.model ?? model;
       const { text, tools } = lines(msg.content);
@@ -145,6 +156,7 @@ function summarise(head, tail) {
       if (phase === 'working' && text) final = null; // a follow-up opens a new answer
     }
   }
+  if (phase === 'done' && jobs.size) phase = 'background';
   return {
     phase, model, prompt,
     startedAt: when(head.find((r) => r.timestamp)?.timestamp),
@@ -186,6 +198,7 @@ async function readAgent(dir, id, info) {
 export function nativeStatus(phase, mtime, now = Date.now()) {
   const quiet = now - mtime;
   if (phase === 'done') return quiet < DONE_GRACE_MS ? 'working' : 'done';
+  if (phase === 'background') return quiet < BACKGROUND_MS ? 'working' : 'done';
   if (phase === 'error' || phase === 'interrupted') return phase;
   return quiet > NATIVE_STALE_MS ? 'interrupted' : 'working';
 }
