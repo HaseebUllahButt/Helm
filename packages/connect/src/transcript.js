@@ -590,6 +590,9 @@ function claudeParser(sidechain = false) {
     // Tool results arrive as user turns; they are not something you said.
     if (rec.type === 'user' && !text) return;
     if (rec.type === 'user' && text.startsWith('<')) return;
+    // Claude's own notes, such as "a background job ended", start with a
+    // marker. They wake the agent; nobody wrote them.
+    if (rec.type === 'user' && (rec.isMeta || text.startsWith('[SYSTEM NOTIFICATION'))) return;
 
     const message = {
       role: rec.type, text: clip(text), tools,

@@ -977,7 +977,8 @@ export class ClaudeDriver extends Driver {
       let text = resultText(m.message?.content);
       // Background news the CLI queued behind the owner's message comes back
       // as a replay too. It wakes Claude; it is not a message from the owner.
-      if (/^\s*<task-notification>/.test(text) && !text.replace(/<task-notification>[\s\S]*?<\/task-notification>/g, '').trim()) {
+      const notice = text.replace(/^\s*\[SYSTEM NOTIFICATION[\s\S]*?(?=<task-notification>)/, '');
+      if (/^\s*<task-notification>/.test(notice) && !notice.replace(/<task-notification>[\s\S]*?<\/task-notification>/g, '').trim()) {
         if (!this.#inTurn) this.#wake(m);
         return;
       }
