@@ -222,9 +222,9 @@ export class UsageReader {
    * offers as facets. `by` names the dimensions worth grouping - anything not
    * asked for is summed away here rather than on the phone.
    */
-  async report(profiles, { model = null, since = null, until = null, by = ['engine', 'model'], rebuild = false, tz = 0 } = {}) {
+  async report(profiles, { prices, model = null, since = null, until = null, by = ['engine', 'model'], rebuild = false, tz = 0 } = {}) {
     const { buckets, stats, accounts } = await this.collect(profiles, { rebuild });
-    return foldBuckets(buckets, { model, since, until, by, accounts, scan: stats, tz });
+    return foldBuckets(buckets, { prices, model, since, until, by, accounts, scan: stats, tz });
   }
 }
 
@@ -235,7 +235,7 @@ export class UsageReader {
  * stored copy still windows and facets exactly like a fresh one.
  */
 export function foldBuckets(buckets, {
-  since = null, until = null, model: selectedModel = null, by = ['engine', 'model'],
+  prices, since = null, until = null, model: selectedModel = null, by = ['engine', 'model'],
   accounts = [], scan = {}, at = null, tz = 0,
 } = {}) {
   const daily = new Map();
@@ -257,38 +257,42 @@ export function foldBuckets(buckets, {
 
     // Rates change on a UTC date, so pricing reads the bucket's own day.
     const utcDay = stamp.slice(0, 10);
+    const pricedAt = stamp.length === 13 ? `${stamp}:00:00Z` : utcDay;
     // Two homes holding one copied Claude folder estimate the same day; it
     // counts once. The app does the same across machines with `estimates`.
     const estimateId = project === ESTIMATED_FOLDER ? `${model}|${utcDay}|${b.claudeDaily ?? ''}` : null;
     if (estimateId && estimates.has(estimateId)) continue;
-    // A CLI that prices its own calls (Pi, OMP) is believed for a model
-    // Helm has no rate for, a free one included: its zero is a price.
-    const cost = b.billedUsd != null && b.billedUsd > 0
-      ? { total: b.billedUsd, billed: true }
-      : priceBucket(b.engine, model, b, utcDay)
-        ?? (SELF_PRICED.has(b.engine) && b.billedUsd != null ? { total: b.billedUsd, billed: true } : null);
-    const rates = cacheRatesFor(model, b.engine, utcDay);
+    // Pi and OMP report free usage as zero. OpenCode also writes zero
+    // when it has no price, so look up its model before accepting zero.
+    const recorded = b.billedUsd != null && (b.billedUsd > 0 || SELF_PRICED.has(b.engine));
+    const cost = recorded ? { total: b.billedUsd } : priceBucket(b.engine, model, b, pricedAt);
+    const custom = !cost && prices && Object.hasOwn(prices, model) ? prices[model] : null;
+    const override = customCost(b, custom);
+    // Empty database rows have no tokens to price.
+    const empty = !b.total && !b.input && !b.output && !b.cacheRead && !b.cacheWrite;
+    const priced = cost ?? override ?? (empty ? { total: 0 } : null);
+    const rates = override ? custom : recorded && !b.billedUsd ? null : cacheRatesFor(model, b.engine, pricedAt);
 
-    addInto(totals, b, cost, rates);
+    addInto(totals, b, priced, rates);
 
     const day = daily.get(date) || blankTotals();
-    addInto(day, b, cost, rates);
+    addInto(day, b, priced, rates);
     daily.set(date, day);
 
     const dims = {
       engine: b.engine,
       account: b.account,
       model,
-      provider: providerOf(model),
+      provider: providerOf(model, b.engine),
       project,
     };
     const gkey = by.map((d) => dims[d] ?? '').join('\x01');
     const g = groups.get(gkey) || { ...Object.fromEntries(by.map((d) => [d, dims[d] ?? ''])), ...blankTotals() };
-    addInto(g, b, cost, rates);
+    addInto(g, b, priced, rates);
     groups.set(gkey, g);
     if (estimateId) {
       const row = { id: estimateId, date, ...Object.fromEntries(by.map((d) => [d, dims[d] ?? ''])), ...blankTotals() };
-      addInto(row, b, cost, rates);
+      addInto(row, b, priced, rates);
       estimates.set(estimateId, row);
     }
   }
@@ -317,6 +321,16 @@ export function localDay(stamp, tz = 0) {
   if (stamp.length < 13 || !tz) return stamp.slice(0, 10);
   const ms = Date.parse(`${stamp}:00:00Z`) + tz * 60_000;
   return Number.isFinite(ms) ? new Date(ms).toISOString().slice(0, 10) : stamp.slice(0, 10);
+}
+
+function customCost(bucket, prices) {
+  if (!prices) return null;
+  let total = 0;
+  for (const key of ['input', 'output', 'cacheRead', 'cacheWrite']) {
+    if (!Number.isFinite(prices[key]) || prices[key] < 0) return null;
+    total += (bucket[key] || 0) * prices[key] / 1e6;
+  }
+  return Number.isFinite(total) ? { total } : null;
 }
 
 function blankTotals() {

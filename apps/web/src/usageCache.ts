@@ -20,24 +20,23 @@ const KEEP_MS = 7 * 24 * 60 * 60_000;
 
 const key = (env: string, scope: string) => `usage:${env}:${scope}`;
 
-interface Stored { at: number; report: UsageReport; since?: string }
+interface Stored { at: number; report: UsageReport; version?: string }
 
 /** What this device last heard from that machine, or null. Never throws. */
-export async function loadUsage(env: string, scope = 'all', since?: string): Promise<{ report: UsageReport; at: number } | null> {
+export async function loadUsage(env: string, scope = 'all', version?: string): Promise<{ report: UsageReport; at: number } | null> {
   try {
     const rec = await txn<Stored | undefined>('kv', 'readonly', (s) => s.get(key(env, scope)));
     if (!rec?.report || Date.now() - rec.at > KEEP_MS) return null;
-    // Rolling windows need the same calendar boundary, without accumulating
-    // a new permanent cache key for every day the app is opened.
-    if (since !== undefined && rec.since !== since) return null;
+    // The selected dates and the device’s prices must match.
+    if (version !== undefined && rec.version !== version) return null;
     return { report: rec.report, at: rec.at };
   } catch { return null; }
 }
 
 /** Remember what the machine just said. Never throws. */
-export async function saveUsage(env: string, report: UsageReport, scope = 'all', since?: string): Promise<void> {
+export async function saveUsage(env: string, report: UsageReport, scope = 'all', version?: string): Promise<void> {
   try {
-    await txn('kv', 'readwrite', (s) => s.put({ at: Date.now(), report, since } satisfies Stored, key(env, scope)));
+    await txn('kv', 'readwrite', (s) => s.put({ at: Date.now(), report, version } satisfies Stored, key(env, scope)));
   } catch { /* a browser that will not store is not a reason to fail a screen */ }
 }
 

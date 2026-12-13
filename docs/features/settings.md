@@ -40,10 +40,12 @@
   the same machine, dates and time zone. Check widths of 390, 960 and 1280.
   Usage and Dashboard share account rows. Check both screens.
   Today has no chart. All shows weekly totals after 62 days.
-- **Traps:** A missing price shows "Unpriced". A plus sign marks a partial cost. With
-  `up --real` this is the owner's real spend. Devin spend can be five
-  minutes late. Costs are API prices, not money spent. Pi and OMP chats
-  carry the cost Pi wrote down, so a free model shows $0, not "unpriced".
+- **Traps:** A plus sign marks a partial cost. Use Add prices to fill missing
+  rates. The browser saves these rates and sends them with each report request.
+  Machines and hubs use them only for models with no known price.
+  Pi and OMP can report a price of zero. Keep that price.
+  Costs use pay-per-use rates before plan allowances. Devin data can be five
+  minutes late. With `up --real` the screen shows the owner's usage.
 - **Tests:** `test/browser/usage`; `test/usage`, `usage-sync`,
   `usage-estimates`, `cost-accounting`, `devin-usage`.
 

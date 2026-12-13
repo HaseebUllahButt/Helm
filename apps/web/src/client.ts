@@ -331,6 +331,8 @@ export interface ModelList {
  * were spent. On a subscription that is not what you paid - it is the
  * API-equivalent figure, and the screen says so.
  */
+export type UsagePrices = Record<string, { input: number; output: number; cacheRead: number; cacheWrite: number }>;
+
 export interface UsageTotals {
   input: number;
   output: number;
@@ -1567,7 +1569,7 @@ export class Client {
    * after that, because the daemon keeps a per-file index. The timeout is
    * generous for exactly that first call.
    */
-  usage(env: string, opts: { model?: string; since?: string; until?: string; by?: string[]; rebuild?: boolean } = {}) {
+  usage(env: string, opts: { prices?: UsagePrices; model?: string; since?: string; until?: string; by?: string[]; rebuild?: boolean } = {}) {
     // Days are cut at this device's midnight, not the machine's or UTC's.
     const tz = -new Date().getTimezoneOffset();
     return this.rpc<UsageReport>(env, 'usage.report', { ...opts, tz }, 120_000);
