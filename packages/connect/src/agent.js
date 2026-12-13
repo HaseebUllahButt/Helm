@@ -2818,6 +2818,7 @@ export class Daemon {
         const rollup = await this.#usageRollup(!!p.rebuild);
         this.#shareUsage(rollup);
         return foldBuckets(rollup.buckets, {
+          prices: p.prices,
           model: typeof p.model === 'string' ? p.model : null,
           since: p.since ?? null,
           until: p.until ?? null,
