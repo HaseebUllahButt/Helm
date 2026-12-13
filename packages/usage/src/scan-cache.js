@@ -21,6 +21,7 @@
 // back buckets; pricing lives with the caller, which is the point.
 
 import { open, stat, readFile, writeFile, rename } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
 import { existsSync } from 'node:fs';
 
 /** A file untouched for this long is treated as immutable and not re-stat'ed. */
@@ -65,6 +66,11 @@ export const splitKey = (key) => {
     : { date: key.slice(0, a), model: key.slice(a + 1, b), project: key.slice(b + 1) };
 };
 
+// A rewrite in place can grow the file without changing its inode. Check
+// the seam before adding a tail. Never save transcript text in the index.
+const SEAM = 256;
+const fingerprint = bytes => createHash('sha256').update(bytes).digest('base64');
+
 /**
  * Read complete lines from `startByte` to the end of the file.
  *
@@ -73,13 +79,20 @@ export const splitKey = (key) => {
  * the size would skip past the torn remainder and lose that record forever.
  * The partial tail is simply left for the next pass.
  */
-export async function foldLinesFrom(filePath, startByte, onLine) {
+export async function foldLinesFrom(filePath, startByte, onLine, previous) {
   let fh;
   try { fh = await open(filePath, 'r'); } catch { return { consumed: startByte, size: 0, read: 0 }; }
   try {
     const { size } = await fh.stat();
     if (startByte >= size) return { consumed: startByte, size, read: 0 };
     const buf = Buffer.allocUnsafe(CHUNK);
+    let tail = Buffer.alloc(0);
+    if (previous) {
+      const len = Math.min(SEAM, startByte);
+      const { bytesRead } = await fh.read(buf, 0, len, startByte - len);
+      if (bytesRead !== len || fingerprint(buf.subarray(0, len)) !== previous) return { rewritten: true };
+      tail = Buffer.from(buf.subarray(0, len));
+    }
     let pos = startByte;
     let carry = Buffer.alloc(0);
     while (pos < size) {
@@ -95,9 +108,15 @@ export async function foldLinesFrom(filePath, startByte, onLine) {
         if (nl > from) onLine(data.subarray(from, nl).toString('utf8'));
         from = nl + 1;
       }
+      // Keep only the end of the complete records, even if the last
+      // line spans chunks or the file ends halfway through a record.
+      if (from >= SEAM) tail = data.subarray(from - SEAM, from);
+      else if (from) tail = Buffer.concat([tail, data.subarray(0, from)]).subarray(-SEAM);
       carry = data.subarray(from);
     }
-    return { consumed: pos - carry.length, size, read: pos - startByte };
+    const consumed = pos - carry.length;
+    const boundary = tail.length ? fingerprint(tail) : undefined;
+    return { consumed, size, read: pos - startByte, boundary };
   } catch {
     return { consumed: startByte, size: 0, read: 0 };
   } finally {
@@ -163,12 +182,15 @@ export class FileRollupCache {
       if (!b) b = entry.buckets[key] = blankTokens();
       for (const f of FIELDS) if (tokens[f]) b[f] = (b[f] || 0) + tokens[f];
     };
-    const { consumed, size, read } = await foldLinesFrom(filePath, startByte, (line) => {
+    const result = await foldLinesFrom(filePath, startByte, (line) => {
       if (!parser.wants(line)) return;
       let d;
       try { d = JSON.parse(line); } catch { return; }
       try { parser.line(d, entry.state, add); } catch { /* one bad record is not a bad file */ }
-    });
+    }, entry.boundary);
+    if (result.rewritten) return result;
+    const { consumed, size, read, boundary } = result;
+    entry.boundary = boundary;
     // Bound anything the parser carries forward, so state cannot grow without limit.
     if (Array.isArray(entry.state?.seen) && entry.state.seen.length > DEDUPE_RING) {
       entry.state.seen = entry.state.seen.slice(-DEDUPE_RING);
@@ -228,6 +250,7 @@ export class FileRollupCache {
     for (const filePath of files) {
       stats.files++;
       const entry = this.entries.get(filePath);
+      const current = entry && entry.version === this.parser.version && !entry.gone;
       // Sealed files are still stat'ed. Skipping that was the point of the
       // seal, but a thread resumed after a week appends to the file it was
       // sealed in, and the cached mtime it was judged by never moves - so
@@ -235,7 +258,7 @@ export class FileRollupCache {
       // a thousand files cost 40ms.
       let st;
       try { st = await stat(filePath); } catch { continue; }
-      if (!rebuild && !entry?.gone && this.#matches(entry, st)) {
+      if (!rebuild && current && this.#matches(entry, st)) {
         if (entry.sealed) stats.sealed++;
         else stats.hits++;
         stats.bytesSkipped += st.size;
@@ -244,7 +267,7 @@ export class FileRollupCache {
       }
       // Grown in place with everything we already read still intact: read the
       // tail only. Anything else (shrunk, replaced, first sight) starts over.
-      const appended = !rebuild && entry && !entry.gone && st.size > entry.size && entry.ino === st.ino && entry.bytes <= st.size;
+      const appended = !rebuild && current && entry.boundary && st.size > entry.size && entry.ino === st.ino && entry.bytes <= st.size;
       work.push({ filePath, st, appended: !!appended });
     }
 
@@ -254,21 +277,22 @@ export class FileRollupCache {
         const item = work[i++];
         if (!item) break;
         const { filePath, st, appended } = item;
-        let entry;
-        if (appended) {
-          entry = this.entries.get(filePath);
-          stats.appended++;
-          stats.bytesSkipped += entry.bytes;
-        } else {
-          entry = { buckets: {}, bytes: 0, state: this.parser.initState() };
+        let entry = this.entries.get(filePath);
+        const start = appended ? entry.bytes : 0;
+        let result = appended && await this.#read(filePath, entry, start);
+        if (!result || result.rewritten) {
+          entry = { buckets: {}, bytes: 0, state: this.parser.initState(), version: this.parser.version };
+          result = await this.#read(filePath, entry, 0);
           stats.parsed++;
+        } else {
+          stats.appended++;
+          stats.bytesSkipped += start;
         }
-        const { read } = await this.#read(filePath, entry, appended ? entry.bytes : 0);
         entry.mtimeMs = st.mtimeMs;
         entry.size = st.size;
         entry.ino = st.ino;
         entry.sealed = now - st.mtimeMs > this.sealAfterMs;
-        stats.bytesRead += read;
+        stats.bytesRead += result.read;
         this.entries.set(filePath, entry);
       }
     };
@@ -312,7 +336,7 @@ export class FileRollupCache {
     for (const [p, e] of this.entries) {
       files[p] = {
         m: e.mtimeMs, s: e.size, i: e.ino, b: e.bytes, k: e.sealed ? 1 : 0,
-        u: e.buckets, t: e.state, ...(e.gone ? { g: 1 } : {}),
+        h: e.boundary, v: e.version, u: e.buckets, t: e.state, ...(e.gone ? { g: 1 } : {}),
       };
     }
     return { id: this.id, files };
@@ -324,7 +348,7 @@ export class FileRollupCache {
     for (const [p, e] of Object.entries(data.files)) {
       this.entries.set(p, {
         mtimeMs: e.m, size: e.s, ino: e.i, bytes: e.b, sealed: !!e.k,
-        buckets: e.u || {}, state: e.t || this.parser.initState(), gone: !!e.g,
+        boundary: e.h, version: e.v, buckets: e.u || {}, state: e.t || this.parser.initState(), gone: !!e.g,
       });
     }
     return true;

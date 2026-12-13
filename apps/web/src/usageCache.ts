@@ -1,5 +1,5 @@
 import { txn } from './idb';
-import type { UsageReport } from './client';
+import type { UsageReport, UsageTotals } from './client';
 
 /**
  * A machine's usage figures, remembered on the device.
@@ -49,7 +49,8 @@ export async function saveUsage(env: string, report: UsageReport, scope = 'all',
  * than quietly under-reporting. That is the same courtesy `helm digest` pays a
  * sleeping machine.
  */
-export function mergeReports(parts: { env: string; report: UsageReport }[]): UsageReport {
+export function mergeReports(parts: { env: string; report: UsageReport }[]): UsageReport & { machineTotals: Map<string, UsageTotals> } {
+  const machineTotals = new Map<string, UsageTotals>();
   const totals = blank();
   const daily = new Map<string, ReturnType<typeof blank> & { date: string }>();
   const groups = new Map<string, any>();
@@ -58,7 +59,9 @@ export function mergeReports(parts: { env: string; report: UsageReport }[]): Usa
   let at = 0;
   const estimates = new Map<string, NonNullable<UsageReport['estimates']>[number]>();
 
-  for (const { report } of parts) {
+  for (const { env, report } of parts) {
+    const machine = { ...report.totals };
+    machineTotals.set(env, machine);
     add(totals, report.totals);
     at = Math.max(at, report.at || 0);
     for (const d of report.daily || []) {
@@ -81,6 +84,7 @@ export function mergeReports(parts: { env: string; report: UsageReport }[]): Usa
     for (const e of report.estimates || []) {
       if (!estimates.has(e.id)) { estimates.set(e.id, e); continue; }
       add(totals, e, -1);
+      add(machine, e, -1);
       const day = daily.get(e.date);
       if (day) add(day, e, -1);
       const group = groups.get(['engine', 'account', 'model', 'provider', 'project'].map((d) => (e as any)[d] ?? '').join('\0'));
@@ -93,7 +97,7 @@ export function mergeReports(parts: { env: string; report: UsageReport }[]): Usa
   }
 
   return {
-    totals,
+    totals, machineTotals,
     daily: [...daily.values()].sort((a, b) => a.date.localeCompare(b.date)),
     groups: [...groups.values()].sort((a, b) => b.costUsd - a.costUsd),
     accounts,
