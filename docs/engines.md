@@ -34,8 +34,8 @@ Grok effort in a live chat, Cursor effort, the Antigravity model list.
 Compact and send (a big history whose cache ran out, `idle-history.js`):
 Claude only. Codex: not supported; OpenAI's cache has no write premium,
 so a cold re-read costs normal input price, Codex compacts by itself, and
-its cache time is not reported. Helm starts Codex chats with a 240K compact
-limit: OpenAI bills a whole call at a higher rate past 272K prompt tokens.
+its cache time is not reported. Helm starts Codex chats with a 258K compact
+limit, the same as Codex's own usable window (95% of 272K).
 Terminal Codex chats keep the account's own limit. The ACP tools, Pi and OMP
 report no cache time either. Native terminal Claude chats: not offered.
 
