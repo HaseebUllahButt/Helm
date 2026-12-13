@@ -1,4 +1,3 @@
-import { helperOpen } from './helperOpen';
 import { errorMessage } from '../errors';
 import { numberedDeliveryEnabled } from '@helm/protocol/reliable-input';
 import { Fragment, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
@@ -50,11 +49,11 @@ const offeredOf = (agents: CliAgent[], profileId?: string | null) => {
  * subagents its CLI ran, with no task form.
  */
 export function Subagents({ client, env, machines = [], parent, onClose, onOpen, onOpenNative, embedded = false, reviewAttention = false, onNativeAttention, nativeOnly = false, team }: {
-  client: Client; env: Environment; parent: Session; onClose: () => void; onOpen?: (session: Session, envId?: string, main?: boolean) => void;
+  client: Client; env: Environment; parent: Session; onClose: () => void; onOpen?: (session: Session, envId?: string) => void;
   /** Every machine: a helper can run on another one (helm delegate --machine). */
   machines?: Environment[];
   /** Open one of the CLI's own subagents as a chat. */
-  onOpenNative?: (agent: NativeAgent, main?: boolean) => void;
+  onOpenNative?: (agent: NativeAgent) => void;
   embedded?: boolean; reviewAttention?: boolean; onNativeAttention?: () => void; nativeOnly?: boolean;
   /** The helpers the chat already holds. They show at once; the machines' answers replace them. */
   team?: TeamMember[];
@@ -443,7 +442,7 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
           title="Send this failure to the chat. It reads the helper's output and fixes the cause.">{acting === 'ask' ? 'Sending…' : 'Ask the chat to fix it'}</button>}
         {complete && !child.removed && <button type="button" className="ghost" disabled={!!acting} onClick={() => void retry(child)}>
           {acting === 'retry' ? 'Retrying…' : 'Retry task'}</button>}
-        {canOpen && <button type="button" className="ghost" onClick={() => onOpen!(child, envOf(child.id), true)}>Open chat</button>}
+        {canOpen && <button type="button" className="ghost" onClick={() => onOpen!(child, envOf(child.id))}>Open chat</button>}
       </div>}
       {!result ? <p className="note" role="status">Loading result…</p>
         : text ? <>
@@ -462,7 +461,7 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
         {task.length > 240 && <button type="button" className="linkish" onClick={() => setFullTask(!fullTask)}>{fullTask ? 'Show less' : 'Show the whole task'}</button>}
       </div>}
       <div className="delegation-actions">
-        {!failed && canOpen && <button type="button" className="ghost" onClick={() => onOpen!(child, envOf(child.id), true)}>Open chat</button>}
+        {!failed && canOpen && <button type="button" className="ghost" onClick={() => onOpen!(child, envOf(child.id))}>Open chat</button>}
         {complete && !child.removed ? <>
           {state === 'interrupted' && <button type="button" className="ghost" disabled={!!acting} onClick={() => void retry(child)}>
             {acting === 'retry' ? 'Retrying…' : 'Retry task'}</button>}
@@ -486,10 +485,8 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
     const toggle = () => select(open ? '' : child.id);
     return <li key={child.id} className={`delegation-branch${open ? ' selected' : ''}`}>
       <div className="delegation-row">
-        <button type="button" className="delegation-task"
-          {...(nested.length ? { title: 'Show helpers', onClick: () => setExpanded(now => {
-            const next = new Set(now); if (next.has(child.id)) next.delete(child.id); else next.add(child.id); return next;
-          }) } : onOpen && !child.removed && !offline(child) ? helperOpen(main => onOpen(child, envOf(child.id), main)) : { onClick: toggle })}
+        <button type="button" className="delegation-task" title={nested.length ? 'Show helpers' : onOpen && !child.removed && !offline(child) ? 'Open helper chat' : undefined}
+          onClick={() => nested.length ? setExpanded((now) => { const next = new Set(now); if (next.has(child.id)) next.delete(child.id); else next.add(child.id); return next; }) : child.removed ? toggle() : onOpen && !child.removed && !offline(child) ? onOpen(child, envOf(child.id)) : toggle()}
           aria-expanded={nested.length ? unfolded : undefined}>
           <EngineMark engine={child.engine} />
           <span className="grow"><b>{child.title}</b>{nested.length > 0 && <small>{nested.length} {nested.length === 1 ? 'helper' : 'helpers'} <Icon name={unfolded ? 'up' : 'down'} size={12} /></small>}<small>{offline(child) ? `${nameOf(where ?? '')} is offline`
@@ -513,9 +510,9 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
     const detail = open && nativeDetail?.id === agent.id ? nativeDetail : null;
     return <li key={key} className={`delegation-branch${open ? ' selected' : ''}`}>
       <div className="delegation-row">
-        <button type="button" className="delegation-task"
+        <button type="button" className="delegation-task" title={onOpenNative ? 'Open helper chat' : undefined}
           aria-expanded={onOpenNative ? undefined : open} aria-controls={onOpenNative ? undefined : `task-detail-${key}`}
-          {...(onOpenNative ? helperOpen(main => onOpenNative(agent, main)) : { onClick: toggle })}>
+          onClick={() => onOpenNative ? onOpenNative(agent) : toggle()}>
           <EngineMark engine={agent.engine ?? parent.engine} />
           <span className="grow"><b>{agent.title}</b>
             <small>{[agent.agentType || 'subagent', agent.model || 'Agent default', agent.branch].filter(Boolean).join(' · ')}</small></span>
@@ -536,7 +533,7 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
           <ol>{detail.activity.map((line, index) => <li key={index}>{line}</li>)}</ol>
         </details>}
         {onOpenNative && <div className="delegation-actions">
-          <button type="button" className="ghost" onClick={() => onOpenNative(agent, true)}>Open in main view</button>
+          <button type="button" className="ghost" onClick={() => onOpenNative(agent)}>{agent.canMessage ? 'Open and message' : 'Open chat'}</button>
         </div>}
         {errorBox(`native:${agent.id}`)}
       </div>}

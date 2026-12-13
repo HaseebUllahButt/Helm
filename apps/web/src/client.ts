@@ -2739,6 +2739,29 @@ export class Client {
     }
   }
 
+  async downloadPhoneControl() {
+    const { apk } = await this.http<{ apk: string }>('/api/phone-control/installer', { method: 'POST' });
+    const bytes = Uint8Array.from(atob(apk), c => c.charCodeAt(0));
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([bytes], { type: 'application/vnd.android.package-archive' }));
+    link.download = 'Helm.apk';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  }
+
+  unlinkPhone(name: string) {
+    return this.http('/api/phone-control/disconnect', { method: 'POST', body: JSON.stringify({ name }) });
+  }
+
+  async linkPhone(name: string) {
+    const base = this.relay;
+    if (!base.startsWith('https://')) throw new Error('Open Helm on your phone over HTTPS.');
+    const { code } = await this.httpAt<{ code: string }>(base, '/api/phone-control/connect', {
+      method: 'POST', body: JSON.stringify({ name }),
+    });
+    return `${base}/#phone=${code}`;
+  }
+
   devices(base = this.relay) { return this.httpAt<{ devices: Device[] }>(base, '/api/devices'); }
 
   /** An invite for adding another machine. Carries the network key. */
@@ -2854,6 +2877,7 @@ export const validMachineName = (value: string) =>
   /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value.trim());
 
 export interface Device {
+  control?: { name: string; online: boolean };
   id: string;
   label: string;
   addedAt: number;

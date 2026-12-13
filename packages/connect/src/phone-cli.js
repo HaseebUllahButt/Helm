@@ -40,6 +40,11 @@ export async function runPhoneCommand(args, {
 } = {}) {
   const print = (line) => out.write(`${line}\n`);
   const say = (line) => err.write(`${line}\n`);
+  if (['control', 'connect', 'disconnect'].includes(args[0])) {
+    const { androidPhone } = await import('./phone-android.js');
+    try { await androidPhone(args, print); return 0; }
+    catch (error) { say(error.message); return EXIT.usage; }
+  }
   let parsed;
   try { parsed = parsePhoneArgs(args); } catch (error) { say(error.message); say(`Use: ${PHONE_USAGE}`); return EXIT.usage; }
   const { options, words } = parsed;

@@ -326,6 +326,8 @@ test('every block of one Claude reply is kept: what it said and each call it mad
     // Older versions: growing snapshots of the same reply.
     line('assistant', 'msg_2', [{ type: 'text', text: 'Part 4' }]),
     line('assistant', 'msg_2', [{ type: 'text', text: 'Part 4 works.' }, { type: 'tool_use', name: 'Bash', input: { command: 'ls' } }]),
+    // Claude's own note that a background job ended: nobody wrote it.
+    line('user', undefined, '[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is an automated background-task event.\n\n<task-notification>\n<task-id>b1</task-id>\n</task-notification>'),
   ].join('\n') + '\n');
   const m = await messages({ engine: 'claude', path, sessionId: 'x', all: true });
   assert.deepEqual(m.map((x) => [x.role, x.text, x.tools.map((t) => t.name)]), [

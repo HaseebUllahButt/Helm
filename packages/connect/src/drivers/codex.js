@@ -44,12 +44,11 @@ const THINKING_NOTES = 'detailed';
 // Codex must not hold the same chat for another thirty minutes.
 const SERVER_ARGS = ['app-server', '--stdio', '-c', 'thread_unload_delay_secs=0'];
 /**
- * OpenAI bills a whole request at a higher rate once its prompt passes 272K
- * tokens (2x input, 1.5x output, gpt-6.2-sol and -astra). Codex summarizes a
- * chat when its last call reached this size, and tool output can add to the
- * next prompt before that check, so the limit keeps 32K tokens spare.
+ * Codex summarizes a chat when its last call reached this size. It matches
+ * Codex's own usable window (95% of 272K), so a chat Helm starts and a
+ * terminal chat compact at the same point.
  */
-export const CODEX_COMPACT_LIMIT = 240_000;
+export const CODEX_COMPACT_LIMIT = 258_000;
 const MAX_OUTPUT = 32_000;
 /** A diff is read in a fold on a phone, and `events.js` caps it there too. */
 const MAX_DIFF = 8_000;

@@ -377,9 +377,7 @@ function ComposerBody({ ask, compacting, draft, setDraft, onSend, onKey, onStop,
   // opened the session to answer.
   useEffect(() => {
     if (touch) return;
-    const frame = requestAnimationFrame(() => {
-      if (!document.activeElement?.closest('.helper-tabs')) ref.current?.focus({ preventScroll: true });
-    });
+    const frame = requestAnimationFrame(() => ref.current?.focus({ preventScroll: true }));
     return () => cancelAnimationFrame(frame);
   }, []);
   // A new chat swaps its "starting" box for the live chat's box while you
@@ -424,7 +422,6 @@ function ComposerBody({ ask, compacting, draft, setDraft, onSend, onKey, onStop,
   useEffect(() => {
     if (!onTranscribe) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.target as Element)?.closest?.('.helper-panel')) return;
       if (e.ctrlKey && e.shiftKey && e.code === 'Space') { e.preventDefault(); dictation.toggle(); }
     };
     window.addEventListener('keydown', onKeyDown);
@@ -461,7 +458,6 @@ function ComposerBody({ ask, compacting, draft, setDraft, onSend, onKey, onStop,
       const target = e.target as Element | null;
       const area = slabRef.current?.closest('.main');
       return !!area && !!target?.closest && area.contains(target) && !target.closest('.xterm, .slab')
-        && target.closest('.helper-panel') === slabRef.current?.closest('.helper-panel')
         && Array.from(e.dataTransfer?.types ?? []).includes('Files');
     };
     const over = (e: DragEvent) => {
@@ -621,7 +617,7 @@ function ComposerBody({ ask, compacting, draft, setDraft, onSend, onKey, onStop,
             {splitTags(draft, liveTag).map((part, i) => part.tag ? <mark key={i}>{part.text}</mark> : part.text)}{'\n'}
           </div>
           <textarea
-            ref={ref} rows={1} value={draft} autoFocus={!touch && !document.activeElement?.closest('.helper-tabs')}
+            ref={ref} rows={1} value={draft} autoFocus={!touch}
             onScroll={(e) => { if (marksRef.current) marksRef.current.scrollTop = e.currentTarget.scrollTop; }}
             enterKeyHint={touch ? 'enter' : 'send'}
             placeholder={placeholder} aria-label={`Message ${engine}`} data-composer=""

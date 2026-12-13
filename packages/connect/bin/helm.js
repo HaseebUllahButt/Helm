@@ -2115,6 +2115,7 @@ try {
 
     case 'devices':
       listDevices();
+      await (await import('../src/phone-android.js')).listPhones(console.log);
       break;
 
     case 'machines':

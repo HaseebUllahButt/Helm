@@ -262,7 +262,7 @@ export function sudoNote() {
  * what only the owner's phone has (helm phone, phone.js).
  */
 export function toolsNote() {
-  return '[Helm tools: Use helm tools find <words> for Helm commands and saved tools across all machines. Run helm tools run [--machine <name> --wake] <tool> [args]. Use helm when for events. Use helm phone ask|photo|location|code with a long time limit.]';
+  return '[Helm tools: Use helm tools find <words> for Helm commands and saved tools across all machines. Run helm tools run [--machine <name> --wake] <tool> [args]. Use helm when for events. Use helm phone ask|photo|location|code with a long time limit. Use helm devices and helm phone control <phone> for Android. Read helm phone --help first.]';
 }
 
 /**

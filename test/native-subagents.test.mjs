@@ -84,6 +84,20 @@ test('end_turn settles as done once the file is quiet, with the whole final repl
   assert.equal((await nativeSubagents(dir)).find((a) => a.id === 'd2').status, 'working');
 });
 
+test('a subagent that ended its turn to wait for its own background job stays working until told', async () => {
+  const dir = agentDir();
+  const t = Date.now() - 60_000;
+  const started = { type: 'user', isSidechain: true, timestamp: at(t + 2), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_bg',
+    content: 'Command running in background with ID: btluh6wo9. Output is being written to: /tmp/x.output' }] } };
+  const waiting = [user('Run the slow check', t), reply('m1', [tool('Bash', { command: 'sleep 40', run_in_background: true })], 'tool_use', t + 1), started,
+    reply('m2', [text('Started it in the background. Waiting.')], 'end_turn', t + 3)];
+  writeAgent(dir, 'b1', waiting, { ageMs: 30_000 });
+  assert.equal((await nativeSubagents(dir))[0].status, 'working');
+  const told = user('<task-notification>\n<task-id>btluh6wo9</task-id>\n<status>completed</status>\n</task-notification>', t + 40);
+  writeAgent(dir, 'b1', [...waiting, told, reply('m3', [text('ok')], 'end_turn', t + 41)], { ageMs: 10_000 });
+  assert.equal((await nativeSubagents(dir))[0].status, 'done');
+});
+
 test('an unfinished subagent that went quiet reads as stopped, never working forever', async () => {
   const dir = agentDir();
   const t = Date.now() - NATIVE_STALE_MS - 120_000;

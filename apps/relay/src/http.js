@@ -1,3 +1,4 @@
+import { phoneRequest, dropPhone, phoneInfo } from './phone-control.js';
 import { timingSafeEqual } from 'node:crypto';
 import { gzip } from 'node:zlib';
 import { q, now, newId, newInviteCode } from './db.js';
@@ -596,6 +597,12 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
       });
     }
 
+    if (path.startsWith('/api/phone-control/')) {
+      const action = path.slice('/api/phone-control/'.length);
+      const caller = ['pair', 'receive', 'answer'].includes(action) ? null : identify(clientTokenFrom(req.headers.authorization), req);
+      return phoneRequest(req, res, action, caller, readBody, (status, body) => json(res, status, body));
+    }
+
     // ---------------------------------------------------- authenticated routes
 
     const who = identify(clientTokenFrom(req.headers.authorization), req);
@@ -805,6 +812,7 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
         devices: Object.values(net.devices).map((d) => ({
           ...d,
           self: d.id === claims.sub,
+          control: phoneInfo(net.id, d.id),
           online: live.has(d.id),
           lastSeen: live.has(d.id) ? now() : seen.get(d.id) ?? null,
         })),
@@ -823,6 +831,7 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
         });
       }
       revoke(net, id);
+      if (kind === 'devices') dropPhone(net.id, id);
       if (kind === 'devices') q.seenDelete.run(id);
       // Close what they have open, not just what they open next: a machine's
       // daemon socket, and every client socket a removed device holds.

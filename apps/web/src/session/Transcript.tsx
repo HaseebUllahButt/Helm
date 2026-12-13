@@ -1,5 +1,4 @@
 import type { NativeAgent } from '../client';
-import { helperOpen } from './helperOpen';
 import { WindowedRow, useEarlierOnScroll } from './WindowedRow';
 import { useCopySelection } from '../useCopySelection';
 import { createContext, Fragment, useContext, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -58,7 +57,7 @@ function CompactItem({ item }: { item: Item }) {
 
 type ItemFocus = { id: string; visit: number; start?: boolean };
 /** Opens the chat of the helper a spawn step started, when Helm knows that helper. */
-type AgentLink = (item: Item) => { card: NativeAgent; active: boolean; open: (main: boolean) => void } | null;
+type AgentLink = (item: Item) => { card: NativeAgent; open: () => void } | null;
 const OpenAgent = createContext<AgentLink | undefined>(undefined);
 const Requests = createContext<{ pending: Permission[]; review?: (id: string) => void; focusItem?: ItemFocus }>({ pending: [] });
 
@@ -505,7 +504,7 @@ function SubagentItem({ item, byParent }: { item: Item; byParent: Map<string, It
   const head = (
     <>
       {open ? (
-        <button type="button" className="helper-link" aria-current={open.active || undefined} {...helperOpen(open.open)}>
+        <button type="button" className="helper-link" title="Open helper chat" onClick={event => { event.preventDefault(); open.open(); }}>
           <span className="aicon"><Icon name="subagents" size={16} /></span>
           <span className="alabel"><b>{open.card.title || task || 'Helper'}</b></span>
           {live && item.agent?.lastTool && <span className="ameta helper-meta">{item.agent.lastTool}</span>}
@@ -513,7 +512,7 @@ function SubagentItem({ item, byParent }: { item: Item; byParent: Map<string, It
           {used && <span className="ameta helper-meta">{used}</span>}
           <span className="ameta">{open.card.status === 'working' ? 'Working' : open.card.status === 'blocked' ? 'Needs you'
             : open.card.status === 'error' ? 'Failed' : open.card.status === 'interrupted' ? 'Stopped' : 'Finished'}</span>
-          <Icon name="sidebar" size={14} />
+          <Icon name="forward" size={14} />
         </button>
       ) : label}
       {request && requests.review && <button className="subagent-request" onClick={event => {

@@ -201,12 +201,12 @@ test('Codex reports how full the context is from the latest call, not the runnin
   driver.onNotification('thread/tokenUsage/updated', { ...usage({ totalTokens: 5 }, {}), threadId: 'helper' });
   driver.onNotification('thread/tokenUsage/updated', { threadId: 'ctx-thread', tokenUsage: { last: { totalTokens: 7 } } });
   assert.deepEqual(log.of('context'), [
-    { type: 'context', used: 30_000, window: 240_000 },
-    { type: 'context', used: 60_000, window: 240_000 },
+    { type: 'context', used: 30_000, window: 258_000 },
+    { type: 'context', used: 60_000, window: 258_000 },
   ]);
   // After a compaction the latest call is empty: the ring says compacted.
   driver.onNotification('thread/tokenUsage/updated', usage({ totalTokens: 0, inputTokens: 0, outputTokens: 0 }, { totalTokens: 90_000 }));
-  assert.deepEqual(log.of('context').at(-1), { type: 'context', used: 0, window: 240_000, compacted: true });
+  assert.deepEqual(log.of('context').at(-1), { type: 'context', used: 0, window: 258_000, compacted: true });
 });
 
 function adoptedCodex(t, { thread, afterRead, error, unsupportedTurns = false, reply: override } = {}) {
@@ -781,7 +781,7 @@ test('plain: initialize, thread/start, turn/start; text streams as deltas', asyn
   assert.deepEqual(sent[0].params.clientInfo.name, 'helm');
   assert.equal(sent[1].method, 'initialized');
   assert.equal(sent[2].method, 'thread/start');
-  assert.deepEqual(sent[2].params, { cwd: fake.dir, approvalPolicy: 'on-request', approvalsReviewer: 'user', sandbox: 'workspace-write', config: { 'features.apps': false, model_auto_compact_token_limit: 240_000, thread_unload_delay_secs: 0 } });
+  assert.deepEqual(sent[2].params, { cwd: fake.dir, approvalPolicy: 'on-request', approvalsReviewer: 'user', sandbox: 'workspace-write', config: { 'features.apps': false, model_auto_compact_token_limit: 258_000, thread_unload_delay_secs: 0 } });
   assert.equal(sent[3].method, 'turn/start');
   assert.deepEqual(sent[3].params.input, [{ type: 'text', text: 'Reply with exactly the words: hello from helm', text_elements: [] }]);
   assert.equal(sent[3].params.effort, 'low');
@@ -843,7 +843,7 @@ test('each thread names its own session; the shared app-server names none', asyn
   await driver.send('Reply with exactly the words: hello from helm');
   await log.until((e) => e.type === 'turn.done');
   const start = fake.stdinLines().find((l) => l.method === 'thread/start');
-  assert.deepEqual(start.params.config, { 'features.apps': false, model_auto_compact_token_limit: 240_000, thread_unload_delay_secs: 0, ...Object.fromEntries(Object.entries(ids).map(([k, v]) => [`shell_environment_policy.set.${k}`, v])) });
+  assert.deepEqual(start.params.config, { 'features.apps': false, model_auto_compact_token_limit: 258_000, thread_unload_delay_secs: 0, ...Object.fromEntries(Object.entries(ids).map(([k, v]) => [`shell_environment_policy.set.${k}`, v])) });
   const serverEnv = readFileSync(envFile, 'utf8');
   for (const k of Object.keys(ids)) assert.doesNotMatch(serverEnv, new RegExp(`^${k}=`, 'm'));
   await driver.kill();

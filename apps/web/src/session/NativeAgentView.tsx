@@ -22,9 +22,8 @@ const AFTER_SEND_MS = 90_000;
  * started it, with their own tool for that), and it carries on with
  * everything it knew.
  */
-export function NativeAgentView({ client, env, parent, agent, onBack, embedded, liveStatus }: {
+export function NativeAgentView({ client, env, parent, agent, onBack }: {
   client: Client; env: Environment; parent: Session; agent: NativeAgent; onBack: () => void;
-  embedded?: boolean; liveStatus?: NativeAgent['status'];
 }) {
   const [log, setLog] = useState<LogState>(emptyLog);
   const [card, setCard] = useState<NativeAgent>(agent);
@@ -123,7 +122,7 @@ export function NativeAgentView({ client, env, parent, agent, onBack, embedded, 
     };
     void load();
     return () => { stopped = true; clearTimeout(timer); };
-  }, [client, env.id, parent.id, agent.id, sentAt, historyLimit, liveStatus]);
+  }, [client, env.id, parent.id, agent.id, sentAt, historyLimit]);
 
   const send = async () => {
     const text = draft.trim();
@@ -179,8 +178,8 @@ export function NativeAgentView({ client, env, parent, agent, onBack, embedded, 
 
   return (
     <>
-      {!embedded && <div className="bar session-bar">
-        <button className="iconbtn back" aria-label="Back" title="Back to main chat" onClick={onBack}><BackIcon /></button>
+      <div className="bar session-bar">
+        <button className="iconbtn back" aria-label="Back" onClick={onBack}><BackIcon /></button>
         <div className="titles">
           <div className="crumb">
             <EngineMark engine={engine} />
@@ -188,7 +187,7 @@ export function NativeAgentView({ client, env, parent, agent, onBack, embedded, 
           </div>
           <span className="sub">{[state, card.agentType || 'helper', card.model || 'Agent default'].join(' · ')}</span>
         </div>
-      </div>}
+      </div>
       {error && <p className="error native-error" role="alert">{error}</p>}
       {loadError && <p className="error native-error" role="alert">{loadError}</p>}
       {uncertain && !sending && <button className="ghost native-error" onClick={() => void checkAgain()}>Check again</button>}
