@@ -34,19 +34,20 @@
 - **Tests:** `test/owner-preferences`, `owner-sync`.
 
 ## Usage & cost
-- **Prove (driven 2026-11-11):** `$V key Control+Shift+4; $V text | head -20`
-  shows "At pay-per-use prices · last 7 days", "Cost per day" and "Usage by
-  group"; `$V rpc usage.report '{}'` gives the same totals. The layout
-  follows the pane width, not the window: check 390, 960 and 1280 wide.
-  Usage and Dashboard share one look (cards, tiles, meters): look at both
-  after a change to either. "Today" has no chart; "All" past two months
-  shows one bar a week.
-- **Traps:** an unpriced model shows "unpriced" or "–", never $0. With
-  `up --real` this is the owner's real spend. Devin spend can be five
-  minutes late. Costs are API prices, not money spent. Pi and OMP chats
-  carry the cost Pi wrote down, so a free model shows $0, not "unpriced".
+- **Prove:** Use `$V key Control+Shift+4`. Select cost, tokens and turns.
+  Check that the chart and the sorted list change together. Select a model
+  to see its history. Compare the totals with `$V rpc usage.report` for
+  the same machine, dates and time zone. Check widths of 390, 960 and 1280.
+  Usage and Dashboard share account rows. Check both screens.
+  Today has no chart. All shows weekly totals after 62 days.
+- **Traps:** A plus sign marks a partial cost. Use Add prices to fill missing
+  rates. The browser saves these rates and sends them with each report request.
+  Machines and hubs use them only for models with no known price.
+  Pi and OMP can report a price of zero. Keep that price.
+  Costs use pay-per-use rates before plan allowances. Devin data can be five
+  minutes late. With `up --real` the screen shows the owner's usage.
 - **Tests:** `test/browser/usage`; `test/usage`, `usage-sync`,
-  `cost-accounting`, `devin-usage`.
+  `usage-estimates`, `cost-accounting`, `devin-usage`.
 
 ## Dashboard and the limit balancer
 - **Reach:** Ctrl/⌘+Shift+D, the palette ("Dashboard"), Settings →

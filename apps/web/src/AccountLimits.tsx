@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { Client, Environment } from './client';
 import type { LimitWindow } from './session/limits';
 import { resetPhrase, whenPhrase } from './session/limits';
+import { cost, money } from './usageFormat';
 import { EngineMark } from './EngineMark';
 
 export interface LimitAccount {
@@ -61,7 +62,7 @@ interface Row {
   key: string; account: LimitAccount;
   /** Every machine's report this row stands for: one account, read in several places. */
   members: LimitAccount[];
-  machines: { env: Environment; at: number }[]; windows: Reading[]; spends: (PlanSpend & { alone?: boolean })[]; shared?: string[];
+  machines: { env: Environment; at: number }[]; windows: Reading[]; spends: PlanSpend[]; shared?: string[];
   resets?: BankedResets;
 }
 
@@ -73,7 +74,6 @@ const readPlans = (): Record<string, number> => {
 const WINDOW_MS: Record<string, number> = { '5h': 5 * 3_600_000, '7d': 7 * 86_400_000 };
 /** The allowance windows as a person says them. */
 const WINDOW_NAMES: Record<string, string> = { '5h': '5 hours', '7d': 'Week' };
-const money = (n: number) => n >= 1000 ? `$${(n / 1000).toFixed(1)}k` : n >= 1 ? `$${n.toFixed(2)}` : `$${n.toFixed(3)}`;
 const nameOf = (a: LimitAccount) => a.displayLabel || a.label;
 /** "/home/me/.claude" and "~/.claude" name the same login home. */
 const tilde = (p: string) => p.replace(/^\/(home|Users)\/[^/|]+/, '~');
@@ -143,17 +143,17 @@ export function AccountLimits({ targets, limits, spend = [], win }: {
   const loose: Row[] = [];
   for (const s of spend) {
     const owners = rows.filter(({ members }) => members.some(a => a.engine === s.engine
-      && (tilde(a.account).startsWith(`${s.key}|`) || a.aliases.includes(s.profileId))));
+      && (tilde(a.account.split('|')[1] ?? '') === s.key.slice(s.engine.length + 1) || a.aliases.includes(s.profileId))));
     // The same account read on several machines is still one account.
     if (owners.length && owners.every(o => o.account.account === owners[0].account.account)) {
       const row = owners[0];
       // One account used from homes with different names (~/.claude-personal
       // here, ~/.claude there) is still one bill: add the homes together.
       const same = row.spends[0];
-      if (same) row.spends[0] = { ...same, costUsd: same.costUsd + s.costUsd, unpriced: same.unpriced || s.unpriced, alone: same.alone && owners.length === 1 };
-      else row.spends.push({ ...s, alone: owners.length === 1 });
+      if (same) row.spends[0] = { ...same, costUsd: same.costUsd + s.costUsd, unpriced: same.unpriced || s.unpriced };
+      else row.spends.push(s);
     }
-    else if (s.costUsd > 0) loose.push({ key: `spend:${s.key}`, spends: [s], windows: [], machines: [],
+    else if (s.costUsd > 0 || s.unpriced) loose.push({ key: `spend:${s.key}`, spends: [s], windows: [], machines: [],
       members: [], shared: owners.map(o => nameOf(o.account)),
       account: { account: s.key, engine: s.engine, label: (owners.length ? s.key.split('|')[1] : s.profileId) || 'default', aliases: [], windows: [] } });
   }
@@ -175,7 +175,7 @@ export function AccountLimits({ targets, limits, spend = [], win }: {
       // A window past its reset says nothing true about now, so it is not
       // drawn. An account with nothing live and nothing spent is one line.
       const live = row.windows.filter(w => !w.resetsAt || w.resetsAt * 1000 > now);
-      const spends = row.spends.filter(s => s.costUsd > 0 || plans[s.key]);
+      const spends = row.spends.filter(s => s.costUsd > 0 || s.unpriced || plans[s.key]);
       const banked = row.resets && bankedLine(row.resets, now);
       const at = Math.max(0, ...row.machines.map(m => m.at));
       const where = row.machines.map(({ env: m, at }) => `${m.name}${failed[m.id] ? ' (unavailable)' : ''}${at ? ` ${age(at, now)} ago` : ''}`).join(' · ');
@@ -218,16 +218,11 @@ export function AccountLimits({ targets, limits, spend = [], win }: {
         {(banked || spends.length > 0) && <div className="usage-account-meta">
         {banked && <p className="usage-resets" title="A banked reset sets your Codex limits back to full at once.">{banked}</p>}
         {spends.map(s => {
-          const weekly = perWeek === null ? null : s.costUsd * perWeek;
-          const week = live.find(w => w.label === '7d' && w.resetsAt);
-          // What the whole week's allowance buys at API rates, from this
-          // week's spend and how much of the allowance it used.
-          const worth = weekly !== null && week && week.used > 0 && s.alone ? weekly / (week.used / 100) : null;
+          const weekly = perWeek === null || s.unpriced ? null : s.costUsd * perWeek;
           const price = plans[s.key];
           const weeklyPrice = price ? (price * 12) / 52 : null;
           return <div className="usage-value" key={s.key}>
-            <span><b>{money(s.costUsd)}{s.unpriced ? '+' : ''}</b> at pay-per-use prices{weekly !== null && win !== '7d' ? ` · ≈ ${money(weekly)} a week` : ''}
-              {worth !== null && <> · full week ≈ <b>{money(worth)}</b></>}</span>
+            <span><b>{cost(s)}</b>{(!s.unpriced || s.costUsd > 0) && ' at pay-per-use prices'}{weekly !== null && win !== '7d' ? ` · ≈ ${money(weekly)} a week` : ''}</span>
             {weekly !== null && weeklyPrice && <span><b className="usage-plan-mult">{(weekly / weeklyPrice).toFixed(1)}×</b> the plan price</span>}
             <details className="usage-plan">
               <summary>{price ? `Plan $${price}/month` : 'Add plan price'}</summary>

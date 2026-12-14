@@ -28,10 +28,12 @@ import { ClaudeStatsMemory, estimateMissing } from './claude-stats.js';
  * `cache_creation`; both are cache writes and are counted together.
  */
 export const claudeParser = {
+  // Re-read existing files once. The older filter skipped spaced JSON.
+  version: 2,
   initState: () => ({ seen: [] }),
   // A cheap reject before JSON.parse: most lines in a transcript are not
   // assistant turns, and parsing all of them is the bulk of a cold scan.
-  wants: (line) => line.includes('"type":"assistant"') || line.includes('"role":"assistant"'),
+  wants: (line) => line.includes('"assistant"'),
   line: (d, state, add) => {
     if (d.type !== 'assistant' && d.message?.role !== 'assistant') return;
     const msg = d.message || d;

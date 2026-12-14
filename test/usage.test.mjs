@@ -84,6 +84,11 @@ test('resuming a grown transcript counts exactly what a cold read would', async 
     'an incremental fold and a cold fold must agree exactly',
   );
   assert.equal(incremental.fold().get(bucketKey({ date: '2026-09-10T10', model: 'claude-opus-5', project: '/work/repo' })).turns, 35);
+  // Rewriting the same records with whitespace grows the file in place.
+  // Reading from the previous offset would count the last turns twice.
+  writeFileSync(f, (body + more).replaceAll('":"', '": "'));
+  await incremental.scan([f]);
+  assert.deepEqual(incremental.fold(), cold.fold());
   rmSync(dir, { recursive: true, force: true });
 });
 
@@ -116,7 +121,8 @@ test('a message the CLI wrote twice is counted once', async () => {
   const dir = tmp();
   const f = join(dir, 'dup.jsonl');
   const turn = claudeTurn('same-id', '2026-09-10', 'claude-opus-5', usage(100, 10, 0, 0));
-  writeFileSync(f, turn + turn + claudeTurn('other', '2026-09-10', 'claude-opus-5', usage(100, 10, 0, 0)));
+  const spaced = claudeTurn('other', '2026-09-10', 'claude-opus-5', usage(100, 10)).replaceAll('":"', '": "');
+  writeFileSync(f, turn + turn + spaced);
   const cache = new FileRollupCache({ id: 'claude', parser: claudeParser });
   await cache.scan([f]);
   const b = [...cache.fold().values()][0];

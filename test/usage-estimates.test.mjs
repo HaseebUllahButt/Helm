@@ -69,6 +69,9 @@ test('one estimated day counts once, on one machine and across machines', async 
   const merged = mergeReports([{ env: 'laptop', report: one }, { env: 'pc', report: one }]);
   assert.equal(merged.totals.total, one.totals.total * 2 - 3e6, 'two machines with one copied file estimate once');
   assert.ok(Math.abs(merged.totals.costUsd - (one.totals.costUsd * 2 - one.estimates.reduce((n, e) => n + e.costUsd, 0))) < 1e-9);
+  assert.equal(merged.machineTotals.get('laptop').total, one.totals.total);
+  assert.equal(merged.machineTotals.get('pc').total, one.totals.total - 3e6);
+  assert.equal(one.totals.total, DAYS.reduce((n, [, t]) => n + t, 0), 'switching back to one machine still includes its estimate');
   const estGroup = merged.groups.find((g) => g.project === ESTIMATED_FOLDER);
   assert.equal(estGroup.total, 3e6);
   assert.equal(merged.daily.find((d) => d.date === '2026-08-02').total, 2e6);

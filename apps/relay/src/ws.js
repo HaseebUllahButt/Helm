@@ -188,6 +188,7 @@ export function createWsLayer() {
     if (!row) return null;
     try {
       const report = foldBuckets(JSON.parse(row.buckets), {
+        prices: params.prices,
         model: typeof params.model === 'string' ? params.model : null,
         since: params.since ?? null,
         until: params.until ?? null,
