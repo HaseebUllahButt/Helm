@@ -18,6 +18,7 @@ before(async () => {
     function Probe() {
       const state = useSessionLog(client, 'machine', 'chat', { wholeChat: window.wholeChat === true });
       window.state = state; window.renders++;
+      if (window.renders === 1) window.firstReply = state.log.turns[0]?.items[0]?.text;
       return <><output>{state.log.turns.flatMap(t => t.items).filter(i => i.kind === 'text').map(i => i.text).join('')}</output>
         <button onClick={state.loadEarlier}>Earlier</button></>;
     }
@@ -65,6 +66,7 @@ test('a saved chat opens at the latest reply without replaying missed events', a
     window.mount();
   });
   await page.waitForFunction(() => window.release && document.querySelector('output').textContent === 'Saved reply');
+  assert.equal(await page.evaluate(() => window.firstReply), 'Saved reply');
   await page.evaluate(() => window.release());
   await ready(page);
   assert.equal(await page.locator('output').innerText(), 'Latest finished reply');

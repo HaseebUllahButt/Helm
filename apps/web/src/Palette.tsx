@@ -43,17 +43,17 @@ const SAID_AFTER_MS = 250;
 const SAID_MIN_CHARS = 2;
 
 /** 0 for no match; higher is better. Every word must match somewhere. */
-function score(item: PaletteItem, q: string): number {
-  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-  if (!words.length) return 1;
+function score(item: PaletteItem, words: string[]): number {
   const title = item.title.toLowerCase();
-  const rest = `${item.sub ?? ''} ${item.keywords ?? ''}`.toLowerCase();
+  let rest: string | undefined;
+  let parts: string[] | undefined;
   let total = 0;
   for (const w of words) {
     if (title.startsWith(w)) total += 6;
-    else if (title.split(/[\s/._-]+/).some((t) => t.startsWith(w))) total += 4;
-    else if (title.includes(w)) total += 3;
-    else if (rest.includes(w)) total += 2;
+    else if (title.includes(w)) {
+      parts ??= title.split(/[\s/._-]+/);
+      total += parts.some((t) => t.startsWith(w)) ? 4 : 3;
+    } else if ((rest ??= `${item.sub ?? ''} ${item.keywords ?? ''}`.toLowerCase()).includes(w)) total += 2;
     else return 0;
   }
   return total;
@@ -103,8 +103,9 @@ export function Palette({ items, onClose, engineOf, search, heading = 'Go anywhe
       const threads = items.filter((i) => i.group === 'thread').sort((a, b) => (b.at ?? 0) - (a.at ?? 0)).slice(0, 8);
       return [...threads, ...machines, ...actions];
     }
+    const words = q.trim().toLowerCase().split(/\s+/);
     return items
-      .map((item) => ({ item, s: score(item, q) }))
+      .map((item) => ({ item, s: score(item, words) }))
       .filter((x) => x.s > 0)
       .sort((a, b) => b.s - a.s || (b.item.at ?? 0) - (a.item.at ?? 0))
       .map((x) => x.item);

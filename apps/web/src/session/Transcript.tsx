@@ -1195,17 +1195,34 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
     if (next && !next.text && next.items.some((it) => it.kind === 'error' && it.tone !== 'note')) saidBelow.add(t.id);
   });
   const eagerTurns = new Set(turns.slice(-4));
-  const view = (t: Turn, items?: Item[], head = true, tail = true, key: string = t.id) => (
-    <WindowedRow key={key} enabled={turns.length > 24} eager={eagerTurns.has(t)}
-      turn={t.id} prompt={head && !!t.text}
-      force={t === openTurn || !!shownItem && t.items.some(item => item.id === shownItem.id)
-        || !!cameBack.current?.anchors.some(anchor => anchor.includes(CSS.escape(t.id)))}>
-      <TurnView turn={t} revision={t.revision} items={items} head={head} tail={tail} saidBelow={saidBelow.has(t.id)} numberedDelivery={numberedDelivery}
-        working={working && t === openTurn} blocked={status === 'blocked'}
-        onResend={onResend ? resend : undefined} onWithdraw={onWithdraw ? withdraw : undefined}
-        onBranch={onBranch && t !== turns[0] ? branch : undefined} onRewind={onRewind ? rewind : undefined} />
-    </WindowedRow>
-  );
+  // Reuse the element as well as the answer. A live word should not
+  // run the row hooks or compare every prop on thousands of old turns.
+  // A hosted answer can split a turn into several slices. Keep those
+  // on the normal render path since their boundaries can move.
+  const rows = useMemo(() => new WeakMap<Turn, {
+    revision?: number; below: boolean; prompt: boolean; node: ReactNode;
+  }>(), [numberedDelivery, status === 'blocked', !!onResend, !!onWithdraw, !!onBranch, !!onRewind]);
+  const view = (t: Turn, items?: Item[], head = true, tail = true, key: string = t.id) => {
+    const eager = eagerTurns.has(t), enabled = turns.length > 24;
+    const active = t === openTurn;
+    const force = active || !!shownItem && t.items.some(item => item.id === shownItem.id)
+      || !!cameBack.current?.anchors.some(anchor => anchor.includes(CSS.escape(t.id)));
+    const branchable = !!onBranch && t !== turns[0];
+    const below = saidBelow.has(t.id);
+    const stable = enabled && !items && !force && !eager && t !== turns[0];
+    const saved = stable && rows.get(t);
+    if (saved && saved.revision === t.revision && saved.below === below && saved.prompt === !!t.text) return saved.node;
+    const node = (
+      <WindowedRow key={key} enabled={enabled} eager={eager} turn={t.id} prompt={head && !!t.text} force={force}>
+        <TurnView turn={t} revision={t.revision} items={items} head={head} tail={tail} saidBelow={below} numberedDelivery={numberedDelivery}
+          working={working && active} blocked={status === 'blocked'}
+          onResend={onResend ? resend : undefined} onWithdraw={onWithdraw ? withdraw : undefined}
+          onBranch={branchable ? branch : undefined} onRewind={onRewind ? rewind : undefined} />
+      </WindowedRow>
+    );
+    if (stable) rows.set(t, { revision: t.revision, below, prompt: !!t.text, node });
+    return node;
+  };
   // A turn split around a hosted answer draws as slices. The same slice of
   // an unchanged turn must be the same list, or every slice draws again on
   // each streamed word anywhere in the chat.

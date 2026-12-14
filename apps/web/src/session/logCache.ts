@@ -142,14 +142,20 @@ function trim(events: HelmEvent[]): { events: HelmEvent[]; first: number } {
   return { events: [...context, ...tail].sort((a, b) => a.seq - b.seq), first: tail[0].seq };
 }
 
+function eventRecord(rec?: Record) {
+  if (rec?.shape !== SHAPE || rec.kind === 'messages' || !Array.isArray(rec.events)) return null;
+  return { last: rec.last ?? 0, first: rec.first ?? rec.events[0]?.seq ?? 0, events: rec.events };
+}
+
+/** A hover or press may have finished the disk read before the first render. */
+export function peekCached(env: string, sessionId: string) {
+  return eventRecord(hot.get(`${env}:${sessionId}`)?.record);
+}
+
 /** The stored log for a session, or null on a miss / version skew / any failure. */
-export async function loadCached(env: string, sessionId: string): Promise<{ last: number; first: number; events: HelmEvent[] } | null> {
+export async function loadCached(env: string, sessionId: string) {
   try {
-    const key = `${env}:${sessionId}`;
-    const rec = await readRecord(key);
-    if (!rec || rec.shape !== SHAPE || rec.kind === 'messages' || !Array.isArray(rec.events)) return null;
-    // Returning to an unchanged chat must not rewrite the whole record.
-    return { last: rec.last ?? 0, first: rec.first ?? rec.events[0]?.seq ?? 0, events: rec.events };
+    return eventRecord(await readRecord(`${env}:${sessionId}`));
   } catch {
     return null;
   }
