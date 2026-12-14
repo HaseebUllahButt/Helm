@@ -1991,12 +1991,13 @@ export class Sessions extends EventEmitter {
    * happened while it was away. Every shape is budgeted in bytes by
    * `events.window`, so no reply is ever too big to arrive.
    */
-  history(id, { since = 0, limit = 500, tail = 0, before = 0, pageBytes = 0 } = {}) {
+  history(id, { since = 0, limit = 500, tail = 0, before = 0, pageBytes = 0, deferOutput = false } = {}) {
     const s = this.get(id);
     const back = tail > 0 || before > 0;
     const w = this.events.window(s.id, {
       since,
       before,
+      deferOutput,
       tail: tail ? Math.max(1, Math.min(Number(tail), 1000)) : 0,
       // A device fetching a whole chat behind the first screen asks for
       // bigger pages: each page redraws the chat, so 17 small ones stalled

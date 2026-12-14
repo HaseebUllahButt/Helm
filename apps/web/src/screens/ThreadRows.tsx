@@ -11,6 +11,7 @@ import { chatFolder, type Session } from '../client';
 import { shownTitle, unknownThread } from '../format';
 import { engineOf } from '../engines';
 import { fadeWhenCut } from '../fadeWhenCut';
+import { warmChat } from '../session/useSessionLog';
 import { deleteKey } from '../session/chatKeys';
 import { waitingLine } from '../WaitingIsland';
 
@@ -288,8 +289,8 @@ export function NeedCard({ s, machine, selected = false, onOpen, onPick, onDismi
  * gets the whole line; the second line has the agent, folder, machine,
  * branch and its clock.
  */
-export const HomeRow = memo(function HomeRow({ s, machine, onOpen, note, selected = false, slim = false, actions }: {
-  s: Session; machine: string; onOpen: () => void; note?: string; selected?: boolean;
+export const HomeRow = memo(function HomeRow({ envId, s, machine, onOpen, note, selected = false, slim = false, actions }: {
+  envId: string; s: Session; machine: string; onOpen: () => void; note?: string; selected?: boolean;
   /** One line: the title, its status and the agent. */
   slim?: boolean;
   /** Rename, archive, delete - the same ⋯ the machine screen's rows have. */
@@ -311,12 +312,20 @@ export const HomeRow = memo(function HomeRow({ s, machine, onOpen, note, selecte
   const title = <span className={`tri-title${name.cut ? ' cut' : ''}`} ref={fadeWhenCut}>{name.text}</span>;
   const status = note && slim ? <span className="tstat quiet" data-mood="quiet">{note}</span> : chip ?? <ThreadStatus s={s} mood={mood} now={now} />;
   const mark = <EngineMark engine={eng.cls} className="tri-mark" />;
+  const hover = useRef<ReturnType<typeof setTimeout>>();
+  const cancelHover = () => clearTimeout(hover.current);
+  useEffect(() => cancelHover, [envId, s.id]);
   // A row with focus takes the Delete key for its own chat, before the open chat can.
   const [ending, setEnding] = useState(false);
   return (
     <div className={`row tall rowx tri-row mood-${mood}${slim ? ' slim' : ''}${selected ? ' active' : ''}`}>
       <button
         className={`rowmain thread-row tri${slim ? ' slim' : ''}${selected ? ' active' : ''}`} aria-current={selected ? 'page' : undefined} onClick={onOpen}
+        onPointerEnter={e => {
+          if (!selected && e.pointerType === 'mouse') hover.current = setTimeout(() => warmChat(envId, s), 150);
+        }}
+        onPointerLeave={cancelHover}
+        onPointerDown={() => { cancelHover(); if (!selected) warmChat(envId, s); }}
         onKeyDown={actions?.onDelete ? (e) => { if (deleteKey(e, e.currentTarget)) { e.preventDefault(); setEnding(true); } } : undefined}
         title={`${s.title}\n${where}`} data-where={where}
       >

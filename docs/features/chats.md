@@ -237,7 +237,14 @@ Start with a sketch on the Fake agent (see [README](README.md)).
   page goes on the link alone. Its helper list, models, commands, limits
   and changed files wait for it, four seconds at most. A new read that a
   chat screen sends on open must join that list in `client.ts`. The `@` list
-  uses the chat list the device holds; it sends no request.
+  uses the chat list the device holds. It sends no request.
+- Hovering a chat warms only the saved copy. A remote history read can
+  import an external chat. Start that read only on navigation.
+- The app asks for `deferOutput` on first pages. Large successful command
+  and tool results stay on the machine until the reader opens the step.
+  Read one event after `seq - 1`. Check its number, time, type and item ID
+  before saving it for offline use. Keep errors and plans inline. Older
+  machines, live updates and the CLI still send the result directly.
 - **Usage readings:** a page holds one usage reading, the newest. A run of
   readings is one row that says in `from` where the run began, in pages and
   in compacted files. An idle Codex chat ended in 462 readings and opened

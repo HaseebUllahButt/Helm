@@ -114,7 +114,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   onOpenMachineSession?: (machineId: string, session: Session) => void;
 }) {
   const numberedDelivery = useNumberedDelivery(client, env);
-  const { log, error: logError, syncing, earlier, loadingEarlier, loadEarlier, refresh } = useSessionLog(client, env.id, session.id, { numbered: numberedDelivery });
+  const { log, readOutput, error: logError, syncing, earlier, loadingEarlier, loadEarlier, refresh } = useSessionLog(client, env.id, session.id, { numbered: numberedDelivery });
   // Just up from its placeholder with nothing said: it is empty for certain,
   // so the empty page it already showed stays put while the history loads.
   const [cameUpEmpty] = useState(() => startedEmpty(session.id));
@@ -949,7 +949,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       {firstMessage && <EmptyChat cwd={chatFolder(session)} quick={session.quick} brain={session.brain} machine={env.name} agent={engine} model={options?.labels?.[modelNow] ?? modelNow} still={cameUpEmpty} />}
       <CanvasContext.Provider value={canvasVisuals}><Transcript place={`${env.id}:${session.id}`}
         turns={transcriptTurns} status={status} loaded={log.loaded} numberedDelivery={numberedDelivery}
-        readVisual={readVisual} openAgent={openAgent}
+        readVisual={readVisual} readOutput={readOutput} openAgent={openAgent}
         pending={log.pending} onReviewRequest={reviewRequest} focusItem={focusItem}
         earlier={earlier} loadingEarlier={loadingEarlier} onEarlier={loadEarlier}
         onResend={recovery?.errorCode === 'account_auth_required' || isMissingSavedChat(recovery?.message) ? undefined : resend}

@@ -47,9 +47,9 @@ export function LiveComposer({ live, ...props }: Omit<ComponentProps<typeof Comp
   const actions = useComposerActions(props);
   // The log changes in place. Compare values, rather than array identity,
   // so text arriving in the transcript does not rebuild an unchanged editor.
-  const historyKey = JSON.stringify(props.history);
-  const queueKey = JSON.stringify(props.queued);
-  const helperKey = JSON.stringify(props.helpers);
+  const historyKey = useMemo(() => JSON.stringify(props.history), [props.history]);
+  const queueKey = useMemo(() => JSON.stringify(props.queued), [props.queued]);
+  const helperKey = useMemo(() => JSON.stringify(props.helpers), [props.helpers]);
   const history = useMemo(() => props.history, [historyKey]);
   const queued = useMemo(() => props.queued, [queueKey]);
   const helpers = useMemo(() => props.helpers, [helperKey]);

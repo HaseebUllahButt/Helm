@@ -35,7 +35,7 @@ export function WindowedRow({ children, enabled, eager = false, force = false, t
     const node = box.current, root = node?.closest('.chat');
     if (!enabled || !node || !root) return;
     const change = (inside: boolean) => {
-      pin.current = inside && !rendered.current && root.scrollHeight - root.scrollTop - root.clientHeight < 80;
+      pin.current = inside && !rendered.current && root.scrollHeight - root.scrollTop - root.clientHeight < 2;
       visible.current = inside;
       if (!inside) {
         const selection = window.getSelection();
