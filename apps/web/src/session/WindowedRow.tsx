@@ -35,6 +35,9 @@ export function WindowedRow({ children, enabled, eager = false, force = false, t
     const node = box.current, root = node?.closest('.chat');
     if (!enabled || !node || !root) return;
     const change = (inside: boolean) => {
+      // The observer reports every placeholder once on mount. An empty
+      // row outside the window has no selection or height to measure.
+      if (!inside && !rendered.current && !visible.current) return;
       pin.current = inside && !rendered.current && root.scrollHeight - root.scrollTop - root.clientHeight < 2;
       visible.current = inside;
       if (!inside) {
@@ -51,8 +54,9 @@ export function WindowedRow({ children, enabled, eager = false, force = false, t
     return observe(root, node, change);
   }, [enabled]);
   useLayoutEffect(() => {
+    if (!shown) return;
     const node = box.current, root = node?.closest('.chat');
-    if (!shown || !node || !root) return;
+    if (!node || !root) return;
     const measure = () => {
       const next = node.getBoundingClientRect().height;
       const delta = next - height.current;

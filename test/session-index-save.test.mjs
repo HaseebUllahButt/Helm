@@ -39,3 +39,30 @@ test('a burst of changes is written once, compact, and nothing is lost', async (
   await sessions.stop();
   assert.equal(saved()[0].notifyDone, false);
 });
+
+test('later changes inside a saved helper reply and its delivery notes survive restart', async () => {
+  const helper = { id: 'helper', engine: 'codex', driver: 'codex', status: 'idle', cwd: root,
+    delegation: { parentId: 'parent', notifiedTurns: ['one'] },
+    delegationReply: { output: 'first', textIds: ['a'] } };
+  writeFileSync(file, JSON.stringify({ version: 1, sessions: [helper] }));
+  const sessions = open();
+  const row = sessions.get('helper');
+  sessions.setNotifyDone('helper', true);
+  assert.ok(sessions.flush());
+  row.delegation.notifiedTurns.push('two');
+  row.delegationReply.output = 'second 🐈\n"reply"';
+  row.delegationReply.textIds.push('b');
+  sessions.setNotifyDone('helper', false);
+  assert.ok(sessions.flush());
+  assert.deepEqual(saved()[0].delegationReply, row.delegationReply);
+  assert.deepEqual(saved()[0].delegation, row.delegation);
+  row.nativeCards = [{ title: 'from disk' }];
+  sessions.markSeen('helper');
+  await sessions.stop();
+  const restarted = open();
+  const fresh = restarted.get('helper');
+  assert.deepEqual(fresh.delegation, row.delegation);
+  assert.deepEqual(fresh.delegationReply, row.delegationReply);
+  assert.equal(fresh.nativeCards, undefined);
+  await restarted.stop();
+});

@@ -2,7 +2,7 @@ import { errorMessage } from '../errors';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Client, Session } from '../client';
 import { apply, emptyLog, type HelmEvent, type Item, type LogState, type Permission } from './types';
-import { loadCached, loadMessages, saveCached } from './logCache';
+import { loadCached, loadMessages, peekCached, saveCached } from './logCache';
 
 const TAIL = 200;
 const CATCH_UP = 1000;
@@ -72,8 +72,25 @@ export function beginChatRead(client: Client, env: string, session: Session) {
  * read. Explicit wholeChat callers may still request background loading.
  */
 export function useSessionLog(client: Client, env: string, sessionId: string, { wholeChat = false, numbered = false } = {}) {
+  // Show the warmed copy on the first screen, before effects run. Keep
+  // its own event array so live messages cannot change the saved record.
+  const warmed = useRef<Kept | undefined>();
   const [state, setState] = useState<LogState>(() => {
-    const view = kept.get(`${env}:${sessionId}`);
+    let view = kept.get(`${env}:${sessionId}`);
+    if (!view) {
+      const cached = peekCached(env, sessionId);
+      if (cached?.events.length) {
+        try {
+          const log = emptyLog();
+          const raw = [...cached.events].sort((a, b) => a.seq - b.seq);
+          for (const event of raw) apply(log, event, numbered);
+          if (log.turns.length) {
+            log.loaded = true;
+            view = warmed.current = { log, raw, first: cached.first, logFirst: 0, numbered };
+          }
+        } catch { /* Reload a damaged record from the machine. */ }
+      }
+    }
     return view ? { ...view.log, pending: [...view.log.pending] } : emptyLog();
   });
   const [error, setError] = useState('');
@@ -85,9 +102,11 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
   useEffect(() => {
     let stopped = false, fetching = false, pagingBack = false, renewing = false, refreshAgain = false;
     const key = `${env}:${sessionId}`;
-    const view = kept.get(key);
+    const saved = warmed.current;
+    warmed.current = undefined;
+    const view = saved ?? kept.get(key);
     const openingPage = opening.get(client);
-    let firstRead = !view && openingPage?.key === key ? openingPage.page : undefined;
+    let firstRead = (!view || saved) && openingPage?.key === key ? openingPage.page : undefined;
     if (firstRead) opening.delete(client);
     kept.delete(key);
     let log = view?.log ?? emptyLog(), raw: HelmEvent[] = view?.raw ?? [], first = view?.first ?? 0, windowVersion = 0, visibilityVersion = 0;
@@ -100,6 +119,7 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
     let dirty = false, retryDelay = 1000, urgentPaint = false;
     let paint: ReturnType<typeof setTimeout> | undefined;
     let writer: ReturnType<typeof setTimeout> | undefined;
+    let checkpoint: ReturnType<typeof setTimeout> | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let networkRead = false, filling = false, logFirst = view?.logFirst ?? 0, liveVersion = 0;
     let more = !!logFirst && !!first && logFirst < first;
@@ -118,6 +138,7 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
     };
     const persist = () => {
       clearTimeout(writer); writer = undefined;
+      clearTimeout(checkpoint); checkpoint = undefined;
       if (!dirty || !raw.length) return;
       dirty = false;
       void saveCached(env, sessionId, log.last, [...raw], first);
@@ -139,7 +160,11 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
       // event in order; priority changes painting, never conversation order.
       if (urgent && !urgentPaint) { clearTimeout(paint); paint = undefined; urgentPaint = true; }
       paint ??= setTimeout(publish, urgentPaint ? 16 : 150);
-      writer ??= setTimeout(persist, 2000);
+      // Save a burst once it goes quiet. A continuous reply still gets
+      // checkpoints, and hiding or leaving the chat always flushes it.
+      clearTimeout(writer);
+      writer = setTimeout(persist, 2000);
+      checkpoint ??= setTimeout(persist, 30_000);
     };
     const consume = (events: HelmEvent[]) => {
       for (const event of events) {
@@ -179,8 +204,13 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
     // end instead drops the history behind it, and the reader who was up
     // there lands at the front of the new window. Only a reset log or a very
     // long gap opens at the end.
+    // The saved screen can be far behind. Always ask for the latest
+    // page first, even if the hover finished before navigation.
+    let needTail = !!saved;
     const read = async (): Promise<History> => {
-      if (log.loaded && log.last > 0) {
+      const tail = needTail;
+      needTail = false;
+      if (!tail && log.loaded && log.last > 0) {
         const after = log.last;
         const events: HelmEvent[] = [];
         for (let page = 0; page < CATCH_UP_PAGES; page++) {

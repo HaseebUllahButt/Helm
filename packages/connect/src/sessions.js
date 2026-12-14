@@ -6,6 +6,7 @@ import { nativeCommands, nativeSettingCommand } from './native-controls.js';
 import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync, rmdirSync, rmSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { EventEmitter } from 'node:events';
 import { HELM_DIR, HOME, expand, quickDir, isQuickDir } from './paths.js';
 import { Checkpoints } from './checkpoints/store.js';
@@ -666,6 +667,39 @@ export class Sessions extends EventEmitter {
     pendingSaves.add(this.#flushSave);
   }
 
+  // Finished helpers hold most of the bytes on a busy machine. Reuse
+  // their encoded rows across saves. Replies and delivery flags change in
+  // place, even after completion, so compare with a separate snapshot.
+  #savedHelpers = new WeakMap();
+  #indexBytes() {
+    const parts = [Buffer.from('{"version":1,"sessions":[')];
+    const comma = Buffer.from(',');
+    for (const session of this.#index.values()) {
+      if (parts.length > 1) parts.push(comma);
+      const saved = this.#savedHelpers.get(session);
+      if (saved && isDeepStrictEqual(saved.snapshot, session)) {
+        parts.push(saved.bytes);
+        continue;
+      }
+      // Subagent cards come from Claude's files, never from the saved list.
+      const row = Object.hasOwn(session, 'nativeCards') ? { ...session, nativeCards: undefined } : session;
+      const bytes = Buffer.from(JSON.stringify(row));
+      parts.push(bytes);
+      if (row.delegation && row === session) {
+        try {
+          this.#savedHelpers.set(session, { snapshot: structuredClone(session), bytes });
+        } catch { this.#savedHelpers.delete(session); } // An unsaved callback need not prevent a save.
+      }
+    }
+    const rest = JSON.stringify({
+      external: Object.fromEntries(this.#marks),
+      seen: Object.fromEntries(this.#seen),
+      removedAt: Object.fromEntries(this.#removedAt),
+    });
+    parts.push(Buffer.from('],' + rest.slice(1)));
+    return Buffer.concat(parts);
+  }
+
   /** Write a waiting index change now. Nothing waiting, nothing written. */
   flush() {
     if (!this.#saveTimer) return true;
@@ -674,18 +708,7 @@ export class Sessions extends EventEmitter {
     pendingSaves.delete(this.#flushSave);
     try {
       mkdirSync(HELM_DIR, { recursive: true });
-      writeFileSync(
-        `${INDEX_FILE}.tmp`,
-        JSON.stringify({
-          version: 1,
-          // Subagent cards are re-read from Claude's files, never remembered.
-          sessions: [...this.#index.values()].map(({ nativeCards, ...s }) => s),
-          external: Object.fromEntries(this.#marks),
-          seen: Object.fromEntries(this.#seen),
-          removedAt: Object.fromEntries(this.#removedAt),
-        }),
-        { mode: 0o600 }
-      );
+      writeFileSync(`${INDEX_FILE}.tmp`, this.#indexBytes(), { mode: 0o600 });
       renameSync(`${INDEX_FILE}.tmp`, INDEX_FILE);
       return true;
     } catch (error) {
@@ -844,7 +867,7 @@ export class Sessions extends EventEmitter {
     }
 
     for (const s of this.#index.values()) {
-      await this.#external.monitorService(s, detectedById.get(`${s.engine}:${s.engineSessionId}`))
+      if (s.engine === 'opencode2') await this.#external.monitorService(s, detectedById.get(`${s.engine}:${s.engineSessionId}`))
         .catch(err => this.log(`OpenCode 2 monitor: ${err.message}`));
       if (s.external) {
         const profile = profiles.find((p) => p.id === s.profileId);
@@ -871,6 +894,9 @@ export class Sessions extends EventEmitter {
         continue;
       }
       if (s.driver) {
+        // Skip building a private helper row and reading its pending
+        // questions for each sidebar refresh. Still reserve its native id.
+        if (!parentId && !includeDelegations && s.delegation && !s.pinnedAt && !this.#delegation.unhomedDelegation(s)) continue;
         out.push(this.#drivenRow(s));
         continue;
       }
@@ -926,6 +952,9 @@ export class Sessions extends EventEmitter {
     }
     if (!parentId) {
       const known = new Set(out.filter((s) => s.engineSessionId).map((s) => conversationKey(s.engine, s.engineSessionId)));
+      for (const s of this.#index.values()) {
+        if (s.delegation && s.engineSessionId) known.add(conversationKey(s.engine, s.engineSessionId));
+      }
       for (const x of detected) {
         // V2 service chats have no terminal for the native discovery path.
         if (!includeDetected && !x.serviceActive) continue;
@@ -933,7 +962,7 @@ export class Sessions extends EventEmitter {
         const mark = this.#marks.get(id);
         // Removed stays removed - unless it was used again in a terminal since.
         const reused = mark === 'removed' && this.#removedAt.get(id) && x.updatedAt > this.#removedAt.get(id) + 60_000;
-        if ((mark === 'removed' && !reused) || known.has(conversationKey(x.engine, x.id)) || this.isDelegatedConversation(x.engine, x.id)) continue;
+        if ((mark === 'removed' && !reused) || known.has(conversationKey(x.engine, x.id))) continue;
         // A test's chat under /tmp is not one the owner had.
         if (scratchFolder(x.cwd)) continue;
         // A shared V2 service can own several exact IDs in the same folder.
@@ -957,14 +986,18 @@ export class Sessions extends EventEmitter {
   /** The ids of a chat's helpers that are not archived, and with `nested` theirs too. */
   #team(parentId, nested) {
     const team = new Set();
-    const visit = (id) => {
-      for (const s of this.#index.values()) {
-        if (s.archived || s.delegation?.parentId !== id || team.has(s.id) || s.id === parentId) continue;
-        team.add(s.id);
-        if (nested) visit(s.id);
-      }
-    };
-    visit(parentId);
+    const children = new Map();
+    for (const s of this.#index.values()) {
+      const parent = s.delegation?.parentId;
+      if (s.archived || !parent || s.id === parentId || (!nested && parent !== parentId)) continue;
+      if (!children.has(parent)) children.set(parent, []);
+      children.get(parent).push(s.id);
+    }
+    // Set iteration visits each newly added child once, even in a cycle.
+    for (const id of children.get(parentId) ?? []) team.add(id);
+    if (nested) for (const id of team) {
+      for (const child of children.get(id) ?? []) team.add(child);
+    }
     return team;
   }
 
