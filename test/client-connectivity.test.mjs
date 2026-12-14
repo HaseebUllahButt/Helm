@@ -100,7 +100,7 @@ function harness({ endpoints = ['https://good'], delays = {}, statuses = {}, rea
   const client = new context.module.exports.Client(endpoints, 'test-token', undefined, auth);
   client.on((env, kind, payload) => events.push({ env, kind, payload }));
   const start = () => client.connect().catch(error => error.message);
-  return { client, sockets, peers, events, requests, document, advance, start,
+  return { client, sockets, peers, events, requests, document, advance, start, sleep: ms => { now += ms; },
     window: kind => windows.get(kind)?.(), visible: () => documents.get('visibilitychange')?.() };
 }
 
@@ -305,6 +305,16 @@ test('an open but silent relay is replaced, while slow responding relays stay co
   const alive = harness({ pong: 12000 }); alive.start(); await alive.advance(61000);
   assert.equal(alive.sockets.length, 1); assert.equal(alive.client.connected, true);
   alive.client.close();
+});
+
+test('a visible tab checks a silent connection promptly after the computer sleeps', async () => {
+  const h = harness({ pong: false });
+  h.start(); await h.advance(10);
+  h.sleep(60_000);
+  await h.advance(1500);
+  assert.equal(h.sockets.length, 2);
+  assert.equal(h.client.connected, true);
+  h.client.close();
 });
 
 test('foreground checks a sleeping socket with fresh patience and offline/online recovers promptly', async () => {

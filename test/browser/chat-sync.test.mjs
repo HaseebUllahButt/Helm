@@ -215,7 +215,7 @@ test('chat reads recover through HTTP when a direct channel stays open but silen
   const bundle=await build({stdin:{contents:`
     import { Client } from './apps/web/src/client';
     window.checkRoute = async method => {
-      const client=new Client(['http://helm.test'], 'test-token'), calls=[];
+      const client=new Client([location.origin], 'test-token'), calls=[];
       window.fetch=async()=>{calls.push('http');return {ok:true,json:async()=>({result:{latest:true}})};}
       client.ws={readyState:WebSocket.OPEN,send:frame=>{
         calls.push('hub');const msg=JSON.parse(frame),pending=client.pending.get(msg.id);
@@ -228,7 +228,11 @@ test('chat reads recover through HTTP when a direct channel stays open but silen
     };
   `,resolveDir:process.cwd(),loader:'ts'},bundle:true,write:false,format:'iife'});
   const context=await browser.newContext();t.after(()=>context.close());
-  const page=await context.newPage();await page.addScriptTag({content:bundle.outputFiles[0].text});
+  const page=await context.newPage();
+  // HTTP is only available to a page served by the same local Helm.
+  await page.route('http://localhost/**', route => route.fulfill({ contentType: 'text/html', body: '<main></main>' }));
+  await page.goto('http://localhost/');
+  await page.addScriptTag({content:bundle.outputFiles[0].text});
   for(const method of ['session.events','session.watch','session.list','session.messages']){
     assert.deepEqual(await page.evaluate(method=>window.checkRoute(method),method),{calls:['direct','http'],result:{latest:true}});
   }

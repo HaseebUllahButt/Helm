@@ -19,6 +19,7 @@ import { StartingChatView } from './session/StartingChatView';
 import { StartingTerminalView } from './session/StartingTerminalView';
 import { beginTerminal, type StartingTerminal } from './startingTerminals';
 import { beginChat, startingChatsError, restoreStartingChats, forgetChat, onStartingChat, sendWhenReady, startAgain, type StartingChat } from './startingChats';
+import { beginChatRead } from './session/useSessionLog';
 import { loadDraft } from './draftStore';
 import { EngineMark } from './EngineMark';
 import { SidebarSunset } from './SidebarSunset';
@@ -362,13 +363,16 @@ function Shell({ client, conn, onSignOut }: {
   /** A real move: new view, new history entry, phone-back returns from it. */
   const navigate = (next: MainView[], sel = nav.current.selected) => {
     autoPicked.current = null;
+    const top = next.at(-1);
+    const current = nav.current.stack.at(-1);
+    if (sel && top?.kind === 'session' && (current?.kind !== 'session'
+      || current.session.id !== top.session.id || nav.current.selected !== sel)) beginChatRead(client, sel, top.session);
     discardEmpty(nav.current, next);
     const depth = nav.current.depth + 1;
     nav.current = { stack: next, selected: sel, depth };
     setStack(next);
     setSelected(sel);
     history.pushState({ helm: 1, depth, stack: next, selected: sel }, '');
-    const top = next.at(-1);
     saveWorkspace(scope, { view: sel && top?.kind === 'session' && top.session.engine !== 'shell'
       ? { envId: sel, session: top.session } : undefined });
   };
@@ -589,9 +593,10 @@ function Shell({ client, conn, onSignOut }: {
         run: () => openEnv(e.id),
       });
       const liveThreads = agentsOf(e.id);
-      const snapshotThreads = !e.online
+      const liveIds = !e.online ? new Set(liveThreads.map(thread => thread.id)) : null;
+      const snapshotThreads = liveIds
         ? (snap?.machines?.[e.id]?.sessions ?? []).filter((thread) => listedThread(thread) && thread.engine !== 'shell'
-          && !thread.archived && !liveThreads.some((liveThread) => liveThread.id === thread.id))
+          && !thread.archived && !liveIds.has(thread.id))
         : [];
       for (const s of [...liveThreads, ...snapshotThreads]) {
         if (s.brain) continue; // "Helm brain" below opens it the checked way
@@ -1315,7 +1320,7 @@ function Shell({ client, conn, onSignOut }: {
   const isOpen = ({ env: e, s }: { env: Environment; s: Session }) => selected === e.id && view.kind === 'session' && view.session.id === s.id;
   const homeRow = (x: { env: Environment; s: Session }, slim = false) => {
     const calls = rowCallsFor(x.env, x.s);
-    return <HomeRow key={x.s.id} s={x.s} machine={x.env.name} slim={slim} selected={isOpen(x)} onOpen={calls.onOpen} actions={calls.actions} />;
+    return <HomeRow envId={x.env.id} key={x.s.id} s={x.s} machine={x.env.name} slim={slim} selected={isOpen(x)} onOpen={calls.onOpen} actions={calls.actions} />;
   };
   // A chat you have open is a chat you have seen, including what it finishes while you watch.
   const openId = view.kind === 'session' ? view.session.id : null;
@@ -1327,7 +1332,8 @@ function Shell({ client, conn, onSignOut }: {
   if (reviewing.current.open !== openId) reviewing.current = { open: openId, keep: false };
   if (openStamp && (isUnread(openStamp) || !settledThread(openStamp))) reviewing.current.keep = true;
   const finishedNow = doneNow.filter(({ s }) => isUnread(s) || (s.id === openId && reviewing.current.keep));
-  const settledNow = doneNow.filter((x) => !finishedNow.includes(x));
+  const finishedSet = new Set(finishedNow);
+  const settledNow = doneNow.filter((x) => !finishedSet.has(x));
   // Pinned chats sit above every other shelf, whatever they are doing, and
   // leave the other shelves (owner, 2026-10-31). The newest pin is on top.
   // The waiting box still sees them; the folded rail and Ctrl+Tab put them first.
