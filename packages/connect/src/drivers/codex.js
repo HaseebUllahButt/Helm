@@ -316,6 +316,9 @@ export function codexOnlineOff(env = {}) {
 }
 
 /** One app-server process, shared by every thread on the same account. */
+/** What a send waits on when Stop ends the wait. */
+const STOPPED = Symbol('stopped');
+
 export class CodexServer {
   #child = null;
   #pipe = null;
@@ -337,6 +340,8 @@ export class CodexServer {
    * Saved to disk, as the server outlives this daemon and the next one too.
    */
   #held = new Map();
+  /** A check that the server still answers, after a call it never answered. */
+  #probing = false;
 
   constructor(cmd, env, log, procHost, nativeSocket = null, nativeProxy = false) {
     Object.assign(this, { cmd, env, log, procHost, nativeSocket, nativeProxy });
@@ -578,9 +583,11 @@ export class CodexServer {
   // short, but give chat setup time to finish before the UI's 120 s wait.
   // Helm's own app-server gets the same limit for opening a chat: an answer
   // that never came held a reconnect, and the chats behind it, for minutes.
-  // Turns stay unlimited there; they can rightly run for hours.
+  // Every other call there gets a minute. A turn can run for hours, but
+  // turn/start answers as soon as the turn begins: a frozen server once held
+  // a message on "working" with no reply, and Stop could not end it.
   call(method, params, timeout = /^thread\/(start|resume|fork)$/.test(method) ? 90_000
-    : this.nativeSocket ? 5000 : null, written) {
+    : this.nativeSocket ? 5000 : 60_000, written) {
     const id = ++this.#seq;
     return new Promise((resolve) => {
       let timer;
@@ -588,11 +595,32 @@ export class CodexServer {
       if (timeout != null) timer = setTimeout(() => {
         if (!this.#calls.delete(id)) return;
         resolve({ error: { message: `Codex ${this.nativeSocket ? 'native ' : ''}${method} timed out`, deliveryUncertain: true } });
+        void this.#restartIfFrozen(method);
       }, timeout);
       timer?.unref?.();
       try { confirmInputWrite(written, this.write({ jsonrpc: '2.0', id, method, params }, typeof written === 'function')); }
       catch (e) { clearTimeout(timer); this.#calls.delete(id); resolve({ error: { message: e.message, deliveryNotSent: true } }); }
     });
+  }
+
+  /**
+   * Helm's own app-server left a call unanswered. A server that also ignores
+   * a quick check is frozen: every chat on it waits forever, so it is stopped
+   * and the next message starts a new one. A server that answers is busy, and
+   * its running turns stay untouched. The owner's own Codex is never stopped.
+   */
+  async #restartIfFrozen(method) {
+    if (this.nativeSocket || this.#probing) return;
+    const child = this.#child, pipe = this.#pipe;
+    if (!child && !pipe) return;
+    this.#probing = true;
+    let check;
+    try { check = await this.call('thread/loaded/list', {}, 15_000); } finally { this.#probing = false; }
+    if (!check.error?.deliveryUncertain || this.#child !== child || this.#pipe !== pipe) return;
+    this.log(`codex: the app-server did not answer ${method} or a check; restarting it`);
+    for (const d of this.#drivers.values()) d.push('error', { message: 'Codex stopped answering, so Helm restarted it.', kind: 'exit' });
+    if (pipe) void pipe.kill('SIGKILL');
+    else child.kill('SIGKILL');
   }
 
   notify(method, params) { this.write(params ? { jsonrpc: '2.0', method, params } : { jsonrpc: '2.0', method }); }
@@ -829,6 +857,8 @@ export class CodexDriver extends Driver {
   #nativeSubscribed = false;
   /** turn/start or review/start calls awaiting their reply. */
   #opening = 0;
+  /** Ends each wait for a turn/start or review/start answer, for Stop. */
+  #openingStops = new Set();
   /** Codex turn id -> the visible turn it belongs to (a /review's card). */
   #shownTurns = new Map();
   /** The /review card waiting to learn its Codex turn id. */
@@ -1334,9 +1364,7 @@ export class CodexDriver extends Driver {
     };
     const wasWorking = this.status === 'working';
     if (!this.pending.size) this.push('status', { status: 'working' });
-    this.#opening++;
-    let res;
-    try { res = await this.#callThread('turn/start', params, beforeWrite, numbered); } finally { this.#opening--; }
+    const res = await this.#openTurn('turn/start', params, beforeWrite, numbered);
     if (res.error) {
       this.push('error', { message: res.error.message, kind: 'turn' });
       // Only unwind the status this call set: when a turn was already
@@ -1364,6 +1392,31 @@ export class CodexDriver extends Driver {
       return;
     }
     await this.#linkSend(res, text, inputId);
+  }
+
+  /**
+   * Starts a turn and waits for Codex to say it began. Stop ends the wait:
+   * the message then reads as not confirmed, and a turn that Codex starts
+   * after the Stop is stopped too.
+   */
+  async #openTurn(method, params, beforeWrite, numbered) {
+    this.#opening++;
+    let stop;
+    const stopped = new Promise((resolve) => { stop = () => resolve(STOPPED); });
+    this.#openingStops.add(stop);
+    const call = this.#callThread(method, params, beforeWrite, numbered);
+    try {
+      const res = await Promise.race([call, stopped]);
+      if (res !== STOPPED) return res;
+      void call.then((late) => {
+        const turnId = late?.result?.turn?.id;
+        if (turnId) void this.#server?.call('turn/interrupt', { threadId: this.threadId, turnId });
+      }, () => {});
+      return { error: { message: 'Stopped before Codex confirmed this message.', deliveryUncertain: true } };
+    } finally {
+      this.#opening--;
+      this.#openingStops.delete(stop);
+    }
   }
 
   async #linkSend(res, text, inputId) {
@@ -1497,10 +1550,9 @@ export class CodexDriver extends Driver {
       // the chat reads as busy for good.
       this.#pendingReview = commandTurn;
       if (this.nativeSocket) this.#nativeTurnStarts.add(commandTurn);
-      this.#opening++;
       let res;
-      try { res = await this.#callThread('review/start', { threadId: this.threadId, target }, beforeWrite); }
-      finally { this.#opening--; this.#pendingReview = null; }
+      try { res = await this.#openTurn('review/start', { threadId: this.threadId, target }, beforeWrite); }
+      finally { this.#pendingReview = null; }
       if (res.error) {
         const deliveryUncertain = !!res.error.deliveryUncertain || [...this.#shownTurns.values()].includes(commandTurn);
         // Close the review card. The send path owns the receipt for the
@@ -1724,9 +1776,7 @@ export class CodexDriver extends Driver {
     };
     const wasWorking = this.status === 'working';
     if (!this.pending.size) this.push('status', { status: 'working' });
-    this.#opening++;
-    let res;
-    try { res = await this.#callThread('turn/start', params, beforeWrite, numbered); } finally { this.#opening--; }
+    const res = await this.#openTurn('turn/start', params, beforeWrite, numbered);
     if (res.error) {
       this.push('error', { message: res.error.message, kind: 'turn' });
       if (!wasWorking) this.push('status', { status: 'idle' });
@@ -2053,6 +2103,7 @@ export class CodexDriver extends Driver {
   }
 
   async interrupt({ background = false } = {}) {
+    for (const stop of this.#openingStops) stop();
     if (!this.#server) return;
     // A Stop while Helm moves the turn on for a message ends it there.
     if (this.#moving) this.#moveStop = true;

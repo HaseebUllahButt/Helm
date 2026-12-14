@@ -447,7 +447,9 @@ function scriptedCodex(t, { openTurn = null, transcript, reply }) {
     onExit: () => {},
     write(data) {
       const request = JSON.parse(data); writes.push(request);
-      emit({ id: request.id, ...(reply(request, notify) ?? { result: {} }) });
+      // false: a frozen server that never answers.
+      const answer = reply(request, notify);
+      if (answer !== false) emit({ id: request.id, ...(answer ?? { result: {} }) });
     },
     end() {}, kill() {},
   };
@@ -472,6 +474,19 @@ test('answering one Codex approval keeps the next request blocked', async t => {
   assert.equal(driver.status, 'blocked');
   await driver.answer([...driver.pending.keys()][0], { option: 'deny' });
   assert.equal(driver.status, 'working');
+});
+
+test('Stop ends a send that a frozen Codex never answers', async t => {
+  const { driver, log } = scriptedCodex(t, { reply(request) {
+    if (request.method === 'thread/read') return { result: { thread: { status: { type: 'idle' }, turns: [] } } };
+    if (request.method === 'turn/start') return false;
+  } });
+  await driver.start();
+  const sent = driver.send('Make the cards');
+  await log.until(e => e.type === 'status' && e.status === 'working');
+  await driver.interrupt();
+  await assert.rejects(sent, e => e.deliveryUncertain === true);
+  assert.equal(driver.status, 'idle');
 });
 
 test('Stop reports only the unread numbered Codex steer as dropped', async t => {
@@ -1337,18 +1352,38 @@ test('native Codex setup survives the discovery timeout while reads still time o
   assert.match((await hung).error.message, /timed out/);
 });
 
-test("Helm's own Codex gives up on opening a chat that never answers, but lets turns run", async t => {
+test("Helm's own Codex gives up on opening a chat that never answers", async t => {
   const pipe = { onData() {}, onExit() {}, write() {}, end() {}, kill() {} };
   const server = new CodexServer('unused', {}, () => {}, { hasProc: () => true, procPipe: () => pipe });
   await server.ensure();
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  let turnSettled = false;
-  void server.call('turn/start', {}).then(() => { turnSettled = true; });
   for (const method of ['thread/start', 'thread/resume', 'thread/fork']) {
     const hung = server.call(method, {});
     t.mock.timers.tick(90_001);
     assert.equal((await hung).error.message, `Codex ${method} timed out`);
   }
-  await Promise.resolve();
-  assert.equal(turnSettled, false, 'a turn has no time limit');
+});
+
+test("Helm restarts its own Codex only when a message and a check both go unanswered", async t => {
+  for (const answersCheck of [false, true]) {
+    const kills = [];
+    let receive;
+    const pipe = {
+      onData(cb) { receive = cb; }, onExit() {}, end() {}, kill(signal) { kills.push(signal); },
+      write(data) {
+        const request = JSON.parse(data);
+        if (answersCheck && request.method === 'thread/loaded/list') queueMicrotask(() => receive(`${JSON.stringify({ id: request.id, result: { data: [] } })}\n`));
+      },
+    };
+    const server = new CodexServer('unused', {}, () => {}, { hasProc: () => true, procPipe: () => pipe });
+    await server.ensure();
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const sent = server.call('turn/start', {});
+    t.mock.timers.tick(60_001);
+    assert.equal((await sent).error.deliveryUncertain, true);
+    t.mock.timers.tick(15_001);
+    await new Promise(setImmediate);
+    assert.deepEqual(kills, answersCheck ? [] : ['SIGKILL']);
+    t.mock.timers.reset();
+  }
 });
