@@ -420,36 +420,8 @@ if [ -f "$DIR/packages/connect/src/update.js" ]; then
 fi
 
 
-printf '\n%s\n' "-------------------------------------------------------------"
 if [ "$ON_PATH" = no ]; then
-  say "$BIN_DIR is not on your PATH yet. Add this to your shell rc:"
+  say "Run this now to use helm in this terminal:"
   printf '\n    export PATH="$HOME/.local/bin:$PATH"\n\n'
-  say "then open a new shell, or run helm by its full path below."
 fi
-
-cat <<'NEXT'
-  Helm is installed and active.
-
-  Joining your network:
-
-    helm join
-
-  Paste the private join link from Settings on any paired device. That's it:
-  this computer stays connected, and its browser/app opens already signed in.
-
-  To create your first always-on home instead, install Caddy and run helm setup.
-
-  Commands worth remembering:
-
-    helm add controller          a link to open on a phone or browser
-    helm add pc                  a private join link for another computer
-    helm add vm                  a private join link for another always-on machine
-    helm join                    paste the link on the machine being added
-    helm open                    open the app here, already signed in
-    helm status                  check your machines
-
-  Full VM, HTTPS and phone instructions:
-
-    SETUP.md inside the Helm install folder
-NEXT
-printf '%s\n\n' "-------------------------------------------------------------"
+say "Setup guide: $DIR/SETUP.md"

@@ -1,110 +1,37 @@
-# helm
+# Helm
 
-Control the coding agents on all your computers from one app on your
-phone.
+Use one app to talk to the coding agents on your computers. Your Helm home is
+an always-on Linux VM that you run. Use Helm on a phone, in a browser, or on a
+computer that runs agents.
 
-Available for noncommercial use. See [License](#license) for permitted uses.
+## Get started
 
-Every Helm network belongs to its owner. You run it on your own always-on VM;
-there is no Helm cloud account and no dependency on the person who made Helm.
+| What you want to do | Where to start |
+| --- | --- |
+| Try Helm on one computer | Install Helm, then run `helm open`. |
+| Reach your agents from anywhere | [Set up your first Helm home](SETUP.md#create-your-first-helm-home). |
+| Add a computer to your Helm network | [Install Helm and join with a private link](SETUP.md#add-a-computer). |
+| Add a phone or browser | [Open a private pairing link](SETUP.md#add-a-phone-or-browser). |
 
-```bash
-curl -fsSL https://raw.githubusercontent.com/HaseebUllahButt/helm/main/install.sh | bash
-helm setup
-```
+### Install Helm on Linux or macOS
 
-`helm setup` detects the VM's public IP, gives it a free address such as
-`https://203-0-113-42.sslip.io`, configures Caddy HTTPS, installs Helm as a
-background process, and prints one private pairing link. No website, domain
-purchase, or DNS account is needed.
-
-> The repository is not public yet, so the curl command will work after the
-> first push. For the VM and HTTPS steps, follow [SETUP.md](SETUP.md).
-
-## The idea
-
-Coding agents often stop to ask a question. Helm lets you see the question and
-answer it without returning to the computer running the agent.
-
-```text
-computer → directory → session
-```
-
-Sessions show which computer, directory, CLI, and account they use. A blocked
-session moves to the top.
-
-More in [docs/](docs/): the shared [browser](docs/browser-use.md),
-[Edit from here](docs/rewind.md) and [visual replies](docs/visual-replies.md),
-plus [why Helm is built this way](docs/intent.md).
-
-## How it connects
-
-Your VM is the **Helm home**. It has one stable HTTPS address and stays online.
-Every other computer connects outward to it, so home routers need no port
-forwarding.
-
-```text
-phone or browser ──▶ your VM ◀── laptop
-                         ▲          laptop dialled out
-                         └──────── another machine
-```
-
-Different users run different Helm homes and never share a database, key, or
-account. A network can have **more than one** always-on VM; every computer
-dials all of them, and devices fail over if one goes down.
-
-## Adding things
-
-`helm setup` makes this VM the home. After that, every command is named for
-what you are adding:
+Install Git and a current version of Node.js 22 or newer with npm. Then run:
 
 ```bash
-helm add controller    a phone or browser: controls machines, runs nothing
-helm add pc            a laptop or desktop: runs agents, and controls others
-helm add vm            another always-on machine, dialled by the rest
+curl -fsSL https://raw.githubusercontent.com/HaseebUllahButt/Helm/main/install.sh | bash
+export PATH="$HOME/.local/bin:$PATH"
 ```
 
-**Settings** on any paired device makes the same invites. On the new computer:
+Helm starts in the background. Run `helm open` to open the app signed in.
+You can try it locally before you set up a home or join a network.
 
-```bash
-helm join
-# Paste: https://helm.example.com/#join=ABCD-1234
-```
+### How your machines connect
 
-The link remembers which kind you asked for. A pc dials out and needs no
-address of its own; a vm also claims a free HTTPS address and configures Caddy.
-Join links are single-use and expire after ten minutes. `helm join` installs
-Helm as a background service; pass `--foreground` to run it in the terminal
-instead. The old `helm join CODE https://home.example` format still works.
+Your computers connect out to your Helm home over HTTPS. Keep the home online
+so your phone can reach those computers from outside your Wi-Fi. You can add
+a [second home](SETUP.md#add-a-second-home) for when one is down.
 
-If you already own a domain, run `helm setup https://helm.your-domain.com`
-after pointing it at the VM and configuring Caddy.
-
-On a computer that has joined, `helm open` (or `127.0.0.1:8787`, or the Linux
-app launcher) opens the app signed in with no link. macOS runs Helm as a
-LaunchAgent at login. If the browser asks for local network access, allow it.
-
-The older `helm up`, `helm invite`, `helm link` and `helm login` commands
-remain available for scripts and existing setups.
-
-### Pair a phone
-
-```bash
-helm add controller
-```
-
-It prints a QR code and one private link such as
-`https://helm.example.com/#pair=abc123`. Scan it or open it on the phone.
-**Settings → Devices → Pair another device** shows the same code in the app.
-The link expires after ten minutes; the paired device stays until removed.
-
-- **Android/Chrome:** open the link, pair, then choose **Install Helm app**.
-- **iPhone/iPad:** the order matters, because the installed app does not share
-  Safari's storage. Open the Helm address, use **Share → Add to Home Screen**
-  first, then open the installed app and paste the pairing link there.
-
-Prompts and approvals need a live connection and are never replayed
-automatically.
+Helm is available for noncommercial use. See the [license](#license).
 
 ## How a session runs
 
