@@ -116,8 +116,8 @@ async function printDeviceLink(args = rest) {
   console.log(`\n  Scan this code with the phone you want to add, or open the link on it:\n`);
   console.log(terminalQr(pairUrl).split('\n').map((line) => `    ${line}`).join('\n'));
   console.log(`\n    ${pairUrl}\n`);
-  console.log(`  It expires in ${valid} minute${valid === 1 ? '' : 's'}.`);
-  console.log('  The device stays signed in until you remove it.\n');
+  console.log(`  Keep this link private. It expires in ${valid} minute${valid === 1 ? '' : 's'}.`);
+  console.log('  Run helm add controller to make a new link.\n');
 }
 
 /**
@@ -162,11 +162,12 @@ const ago = (t) => {
  */
 function checkHome(home) {
   let url;
-  try { url = new URL(home); } catch { die(`The home address is not valid: ${home}`); }
+  try { url = new URL(home); } catch { die('Use an HTTPS address such as https://helm.example.com.'); }
   if (url.protocol !== 'https:') die('Start the Helm home address with https://.');
-  if (url.pathname !== '/' || url.search || url.hash) {
-    die('Use an address without a path, such as https://helm.example.com.');
+  if (url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+    die('Use only the HTTPS address, such as https://helm.example.com.');
   }
+  return url.origin;
 }
 
 async function up() {
@@ -273,19 +274,11 @@ async function inviteMachine(role) {
   const net = requireNetwork();
   const { base: where, value } = await postToHome(net, '/api/invite', { role });
   const { code } = value;
-  console.log(`\n  Run this on the ${role === 'vm' ? 'VM' : 'computer'} you want to add:\n`);
+  const target = role === 'vm' ? 'VM' : 'computer';
   const link = `${where}/#join=${encodeURIComponent(code)}`;
-  console.log('    helm join');
-  console.log(`    Paste this link: ${link}\n`);
-  console.log(`  Or run: helm join '${link}'\n`);
-  if (role === 'vm') {
-    console.log('  This machine gets its own HTTPS address.');
-    console.log('  Other machines can connect to it and this home.');
-  } else {
-    console.log('  This machine connects to this Helm home without its own address.');
-  }
-  console.log('  The invitation works once and expires in 10 minutes.');
-  console.log('  Keep the invitation private. It contains the network key.\n');
+  console.log(`\n  Install Helm on the new ${target}, then run:\n`);
+  console.log(`    helm join '${link}'\n`);
+  console.log('  Keep this command private. It works once and expires in 10 minutes.\n');
 }
 
 async function joinCmd() {
@@ -300,7 +293,9 @@ async function joinCmd() {
   let code = input;
   let linkAt;
   if (/^https?:\/\//i.test(input || '')) {
-    const link = new URL(input);
+    let link;
+    try { link = new URL(input); }
+    catch { die('Copy the full private link from helm add pc or helm add vm.'); }
     code = new URLSearchParams(link.hash.replace(/^#\/?/, '')).get('join');
     if (!code || link.username || link.password || link.pathname !== '/' || link.search) {
       die('Use the private computer invite link with #join= in it.');
@@ -427,7 +422,13 @@ async function startInstalled() {
   if (!installed) die('Helm cannot start the background service on this platform.');
   await waitForLocal(net);
   await installLocalApp(net);
-  console.log('\n  Helm is active. Run helm join, then paste your private join link.\n');
+  console.log('\n  Helm is running.');
+  console.log('    helm open   Open Helm on this computer.');
+  if (net.provisional) {
+    console.log('    helm join   Paste a private link to join your network.');
+    console.log('    helm setup  Create a home on an always-on Linux VM.');
+  }
+  console.log();
 }
 
 async function waitForLocal(net) {
@@ -477,17 +478,18 @@ async function setup({ alreadyJoined = false } = {}) {
   let home = alreadyJoined
     ? cleanEndpoint(strFlag('advertise'))
     : cleanEndpoint(rest.find((a, i) => !a.startsWith('--') && !flagValues.has(i)));
-  if (!home) {
+  const localPort = port();
+  if (flagOf('port') === true || !Number.isInteger(localPort) || localPort < 1 || localPort > 65535) {
+    die('Set --port to a port number from 1 to 65535.');
+  }
+  if (home) {
+    home = checkHome(home);
+  } else {
     const { claimFreeHttps } = await import('../src/caddy.js');
-    home = await claimFreeHttps(port(), {
-      found: (hostname) => {
-        console.log(`Using free address: https://${hostname}`);
-        console.log('You do not need a website, paid domain or DNS setup.');
-        console.log('Setting up HTTPS with Caddy. Enter your password if sudo asks.');
-      },
+    home = await claimFreeHttps(localPort, {
+      found: (hostname) => console.log(`Setting up HTTPS at https://${hostname} with Caddy.`),
     });
   }
-  checkHome(home);
 
   // Join the existing mesh before the service starts, so it comes up already
   // holding the shared key rather than founding a network of its own. Skipped
@@ -505,7 +507,7 @@ async function setup({ alreadyJoined = false } = {}) {
         useHubDb();
         const { join: joinNet } = await import('../src/serve.js');
         const net = await joinNet({
-          code: joinCode, at: joinAt, name: strFlag('name', hostname()), port: port(),
+          code: joinCode, at: joinAt, name: strFlag('name', hostname()), port: localPort,
         });
         console.log(`joined (${Object.keys(net.machines).length} machines).`);
       } catch (err) {
@@ -516,20 +518,27 @@ async function setup({ alreadyJoined = false } = {}) {
     }
   }
 
+  console.log('Starting Helm in the background.');
   const { installService } = await import('../src/service.js');
+  const name = strFlag('name');
   const result = await installService({
     mode: 'serve',
-    args: ['--advertise', home, '--host', '127.0.0.1', '--port', String(port())],
+    args: [
+      '--advertise', home, '--host', '127.0.0.1', '--port', String(localPort),
+      ...(name ? ['--name', name] : []),
+    ],
   });
   if (!result.installed) return;
 
-  process.stdout.write('Waiting for your Helm home... ');
+  console.log(`Checking that devices can reach ${home}.`);
   let ready = false;
   for (let i = 0; i < 60; i++) {
     try {
       const res = await fetch(`${home}/api/health`, { signal: AbortSignal.timeout(2000) });
       const net = loadNetwork();
-      if (res.ok && net && allEndpoints(net).map(cleanEndpoint).includes(home)) {
+      const health = res.ok ? await res.json() : null;
+      if (net && health?.network === net.id && health.machine === net.self
+          && net.machines[net.self]?.endpoints?.some((url) => cleanEndpoint(url) === home)) {
         ready = true;
         break;
       }
@@ -537,12 +546,11 @@ async function setup({ alreadyJoined = false } = {}) {
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
   if (!ready) {
-    console.log('not reachable');
-    die(`Nothing answered at ${home}\n` +
-        '  helm:   journalctl --user -u helm-serve -n 50\n' +
-        '  https:  sudo journalctl -u caddy -n 50   (ports 80 and 443 must be open)');
+    die(`Cannot reach this Helm home at ${home}.\n` +
+        '  Run helm doctor to check the local service.\n' +
+        `  Check that ports 80 and 443 are open and HTTPS forwards to 127.0.0.1:${localPort}.\n` +
+        '  Read HTTPS logs with sudo journalctl -u caddy -n 50. Then run helm setup again.');
   }
-  console.log('ready');
 
   // The thing `helm setup` means: this machine is the network's home. Say so
   // on its record too - it answers "what is this machine for" the same way
@@ -552,6 +560,7 @@ async function setup({ alreadyJoined = false } = {}) {
     const net = loadNetwork();
     if (net) {
       net.role = 'vm';
+      delete net.provisional;
       describeSelf(net, { kind: 'vm' });
       saveNetwork(net);
     }
@@ -566,7 +575,9 @@ async function setup({ alreadyJoined = false } = {}) {
     console.log('  Devices can use this VM if another home stops working.\n');
     return;
   }
-  await printDeviceLink();
+  console.log(`\n  Your Helm home is ready at ${home}.`);
+  await printDeviceLink([]);
+  console.log('  Run helm add pc to add a computer. Run helm open to open the app here.\n');
 }
 
 function listDevices() {

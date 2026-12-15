@@ -8,7 +8,8 @@
 /** Every command and option, for helm help --all and the per-command lookup below. */
 export const USAGE = `helm - Control your coding agents from anywhere
 
-  helm setup [https-url]             Set up this VM as your Helm home
+  helm setup [https-url] [--port N]   Set up an always-on Linux VM as your Helm home
+  helm setup [https-url] --join <CODE> --at <url>   Add this VM to a network
   helm open                          Open the app here, signed in
   helm app [--remove]                Add Helm to this desktop's applications
 
@@ -290,6 +291,14 @@ Run helm help <command> for its options, or helm help --all for all of them.
 `;
 
 const DETAILS = {
+  setup: `
+  Install Caddy and open TCP ports 80 and 443 on the VM.
+  Run helm setup to get a free HTTPS address and a private link.
+  Scan the code or open the link on your phone.
+  Run helm add controller if the link expires.
+  Pass your own HTTPS address if it already forwards to Helm.
+  Run helm join on a computer if you already have a private join link.
+`,
   models: `
   Helm checks free GPU memory on each answering machine by default.
   Run the model on a Linux machine with Ollama and a systemd user service.

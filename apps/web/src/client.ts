@@ -1388,7 +1388,17 @@ export class Client {
         this.stopPresencePoll();
         if (!this.reachPoll) this.reachPoll = setInterval(() => this.refreshReachability(), 15_000);
         for (const env of this.subscribed) if (!this.quiet.has(env)) ws.send(JSON.stringify({ t: 'subscribe', env }));
-        heartbeat = setInterval(beat, 5000);
+        // The laptop can sleep with the tab still focused. A missed
+        // heartbeat then gives us the only wake signal.
+        let previousBeat = Date.now();
+        heartbeat = setInterval(() => {
+          const previous = previousBeat;
+          previousBeat = Date.now();
+          if (!document.hidden && previousBeat - previous > 15_000 && previousBeat - lastReceived > 15_000) {
+            this.wokeAt = previousBeat;
+            probeSocket(true);
+          } else beat();
+        }, 5000);
         for (const [env, peer] of this.peers) if (!peer.ready) this.dropDirect(env, peer);
         this.retryDirectNow();
         this.emit('', 'connection', { online: true, hub });

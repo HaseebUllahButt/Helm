@@ -59,7 +59,7 @@ type ItemFocus = { id: string; visit: number; start?: boolean };
 /** Opens the chat of the helper a spawn step started, when Helm knows that helper. */
 type AgentLink = (item: Item) => { card: NativeAgent; open: () => void } | null;
 const OpenAgent = createContext<AgentLink | undefined>(undefined);
-const Requests = createContext<{ pending: Permission[]; review?: (id: string) => void; focusItem?: ItemFocus }>({ pending: [] });
+const Requests = createContext<{ readOutput?: (item: Item) => Promise<void>; pending: Permission[]; review?: (id: string) => void; focusItem?: ItemFocus }>({ pending: [] });
 
 /**
  * The conversation, live.
@@ -106,10 +106,29 @@ function ThinkingItem({ item }: { item: Item }) {
   );
 }
 
+// A finished result stays on the machine until its detail is open.
+function useOutput(item: Item, open: boolean) {
+  const { readOutput } = useContext(Requests);
+  const ref = item.deferredOutput;
+  const [failed, setFailed] = useState(false);
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    if (!open || !ref || !readOutput) return;
+    let active = true;
+    setFailed(false);
+    void readOutput(item).then(() => { if (active) redraw(n => n + 1); },
+      () => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [open, item, ref, readOutput]);
+  return ref && open ? failed ? 'Could not load the output. Close and reopen this step to try again.' : 'Loading output…' : '';
+}
+
 function ToolItem({ item }: { item: Item }) {
   const live = item.status === 'streaming';
   const summary = toolSummary(item);
-  const out = item.output ?? '';
+  const [open, setOpen] = useState(false);
+  const loading = useOutput(item, open);
+  const out = loading || item.output || '';
   const body = out || (item.error ? plainError(item.error) : '');
   const head = (
     <>
@@ -122,9 +141,9 @@ function ToolItem({ item }: { item: Item }) {
       {item.status === 'declined' && <span className="ameta">declined</span>}
     </>
   );
-  if (!body) return <div className="act">{head}</div>;
+  if (!body && !item.deferredOutput) return <div className="act">{head}</div>;
   return (
-    <details className="actgroup">
+    <details className="actgroup" onToggle={e => setOpen(e.currentTarget.open)}>
       <summary>{head}<span className="achev"><Icon name="forward" size={13} /></span></summary>
       <pre className="aout">{body.length > 4000 ? body.slice(0, 4000) + '\n…' : body}</pre>
     </details>
@@ -182,7 +201,7 @@ function hasDetail(it: Item): boolean {
   if (it.kind === 'edit') return (it.changes ?? []).length > 0;
   if (isTodoItem(it)) return !!parseTodos(it);
   if (it.kind === 'thinking') return !!it.text;
-  return changesOf(it).length > 0 || !!(it.output || it.error);
+  return changesOf(it).length > 0 || !!(it.deferredOutput || it.output || it.error);
 }
 
 function commandExitText(code?: number): string | undefined {
@@ -191,7 +210,7 @@ function commandExitText(code?: number): string | undefined {
 
 function StepDetail({ item, byParent }: { item: Item; byParent: Map<string, Item[]> }) {
   const command = rawCommand(item);
-  const out = (item.output ?? item.text ?? '').replace(/\s+$/, '');
+  const out = useOutput(item, true) || (item.output ?? item.text ?? '').replace(/\s+$/, '');
   const body = out || (item.error ? plainError(item.error) : '');
   const raw = body.length > 4000 ? '…\n' + body.slice(-4000) : body;
   if (item.name === 'codexReview') return (
@@ -320,16 +339,17 @@ function Work({ turn, items, byParent, live, label, blocked }: {
 function CommandItem({ item }: { item: Item }) {
   const live = item.status === 'streaming';
   const exit = commandExitText(item.exitCode);
-  const out = (item.output ?? item.text ?? '').replace(/\s+$/, '');
+  const [open, setOpen] = useState(false);
+  const out = useOutput(item, open) || (item.output ?? item.text ?? '').replace(/\s+$/, '');
   const lines = out ? out.split('\n') : [];
+  const lineCount = item.deferredOutput?.lines ?? lines.length;
   // Output is folded until asked for: the command says what happened, and
   // a wall of its output is what made a conversation unreadable. While it
   // runs, its last few lines show it is alive.
-  const [open, setOpen] = useState(false);
   const shown = open ? lines : live ? lines.slice(-3) : [];
   return (
     <div className={`cmd${item.status === 'error' ? ' bad' : ''}`}>
-      <button type="button" className="cmd-head" disabled={!lines.length} aria-expanded={lines.length ? open : undefined}
+      <button type="button" className="cmd-head" disabled={!lineCount} aria-expanded={lineCount ? open : undefined}
         onClick={() => setOpen((v) => !v)}>
         <span className={`aicon${item.status === 'error' ? ' bad' : !live && item.exitCode === 0 ? ' done' : ''}`}><Icon name="run" size={15} /></span>
         <code className={`cmd-line${live ? ' shine' : ''}`}>{item.command}</code>
@@ -338,9 +358,9 @@ function CommandItem({ item }: { item: Item }) {
         {item.status === 'declined' && <span className="ameta">declined</span>}
         {exit && <span className="ameta bad">{exit}</span>}
         {live && item.elapsed != null && item.elapsed > 2 && <span className="ameta">{Math.round(item.elapsed)}s</span>}
-        {!live && lines.length > 0 && <span className="ameta">{lines.length} {lines.length === 1 ? 'line' : 'lines'}</span>}
+        {!live && lineCount > 0 && <span className="ameta">{lineCount} {lineCount === 1 ? 'line' : 'lines'}</span>}
         {!live && item.exitCode === 0 && <span className="ameta ok" aria-label="succeeded"><Icon name="check" size={12} /></span>}
-        {lines.length > 0 && !live && <span className={`achev${open ? ' open' : ''}`}><Icon name="forward" size={13} /></span>}
+        {lineCount > 0 && !live && <span className={`achev${open ? ' open' : ''}`}><Icon name="forward" size={13} /></span>}
       </button>
       {shown.length > 0 && <pre className="cmd-out">{shown.join('\n')}</pre>}
     </div>
@@ -942,7 +962,7 @@ function placeOf(el: HTMLElement) {
   return { anchors, offset };
 }
 
-export function Transcript({ place, turns, status, loaded, empty, earlier, loadingEarlier, onEarlier, onResend, onWithdraw, onBranch, onRewind, pending = [], onReviewRequest, focusItem, readVisual, openAgent, numberedDelivery = false }: {
+export function Transcript({ place, turns, status, loaded, empty, earlier, loadingEarlier, onEarlier, onResend, onWithdraw, onBranch, onRewind, pending = [], onReviewRequest, focusItem, readVisual, readOutput, openAgent, numberedDelivery = false }: {
   /** Names this chat: leaving and coming back keeps the reader where they were. */
   place?: string;
   turns: Turn[]; status: string; loaded: boolean; empty?: string;
@@ -959,6 +979,7 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
   onRewind?: (turn: Turn) => void;
   focusItem?: { id: string; visit: number };
   readVisual?: VisualReader;
+  readOutput?: (item: Item) => Promise<void>;
   /** The chat of the helper a spawn step started, if Helm knows it. */
   openAgent?: AgentLink;
 }) {
@@ -971,10 +992,20 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
   const reveal = useCallback((id: string) => setRevealed((r) => ({ id, visit: (r?.visit ?? 0) + 1 })), []);
   useEffect(() => setRevealed(undefined), [focusItem]);
   const shownItem = revealed ?? focusItem;
-  const requests = useMemo(() => ({ pending, review: onReviewRequest, focusItem: shownItem }), [requestKey, onReviewRequest, shownItem]);
+  const requests = useMemo(() => ({ pending, review: onReviewRequest, focusItem: shownItem, readOutput }), [requestKey, onReviewRequest, shownItem, readOutput]);
   const box = useRef<HTMLDivElement>(null);
   useCopySelection(box);
   const stuck = useRef(true);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    // Keep the latest line above the keyboard as the composer grows.
+    const resize = new ResizeObserver(() => {
+      if (stuck.current && el.clientHeight) el.scrollTop = el.scrollHeight;
+    });
+    resize.observe(el);
+    return () => resize.disconnect();
+  }, []);
   const cameBack = useRef(place ? places.get(place) : undefined);
   useLayoutEffect(() => {
     const el = box.current;
@@ -1047,7 +1078,7 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
   const onScroll = () => {
     const el = box.current;
     if (!el) return;
-    stuck.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    stuck.current = el.scrollHeight - el.scrollTop - el.clientHeight < 2;
     setAway(!stuck.current);
     if (stuck.current) setUnread(false);
     cancelAnimationFrame(holdFrame.current);
@@ -1164,17 +1195,34 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
     if (next && !next.text && next.items.some((it) => it.kind === 'error' && it.tone !== 'note')) saidBelow.add(t.id);
   });
   const eagerTurns = new Set(turns.slice(-4));
-  const view = (t: Turn, items?: Item[], head = true, tail = true, key: string = t.id) => (
-    <WindowedRow key={key} enabled={turns.length > 24} eager={eagerTurns.has(t)}
-      turn={t.id} prompt={head && !!t.text}
-      force={t === openTurn || !!shownItem && t.items.some(item => item.id === shownItem.id)
-        || !!cameBack.current?.anchors.some(anchor => anchor.includes(CSS.escape(t.id)))}>
-      <TurnView turn={t} revision={t.revision} items={items} head={head} tail={tail} saidBelow={saidBelow.has(t.id)} numberedDelivery={numberedDelivery}
-        working={working && t === openTurn} blocked={status === 'blocked'}
-        onResend={onResend ? resend : undefined} onWithdraw={onWithdraw ? withdraw : undefined}
-        onBranch={onBranch && t !== turns[0] ? branch : undefined} onRewind={onRewind ? rewind : undefined} />
-    </WindowedRow>
-  );
+  // Reuse the element as well as the answer. A live word should not
+  // run the row hooks or compare every prop on thousands of old turns.
+  // A hosted answer can split a turn into several slices. Keep those
+  // on the normal render path since their boundaries can move.
+  const rows = useMemo(() => new WeakMap<Turn, {
+    revision?: number; below: boolean; prompt: boolean; node: ReactNode;
+  }>(), [numberedDelivery, status === 'blocked', !!onResend, !!onWithdraw, !!onBranch, !!onRewind]);
+  const view = (t: Turn, items?: Item[], head = true, tail = true, key: string = t.id) => {
+    const eager = eagerTurns.has(t), enabled = turns.length > 24;
+    const active = t === openTurn;
+    const force = active || !!shownItem && t.items.some(item => item.id === shownItem.id)
+      || !!cameBack.current?.anchors.some(anchor => anchor.includes(CSS.escape(t.id)));
+    const branchable = !!onBranch && t !== turns[0];
+    const below = saidBelow.has(t.id);
+    const stable = enabled && !items && !force && !eager && t !== turns[0];
+    const saved = stable && rows.get(t);
+    if (saved && saved.revision === t.revision && saved.below === below && saved.prompt === !!t.text) return saved.node;
+    const node = (
+      <WindowedRow key={key} enabled={enabled} eager={eager} turn={t.id} prompt={head && !!t.text} force={force}>
+        <TurnView turn={t} revision={t.revision} items={items} head={head} tail={tail} saidBelow={below} numberedDelivery={numberedDelivery}
+          working={working && active} blocked={status === 'blocked'}
+          onResend={onResend ? resend : undefined} onWithdraw={onWithdraw ? withdraw : undefined}
+          onBranch={branchable ? branch : undefined} onRewind={onRewind ? rewind : undefined} />
+      </WindowedRow>
+    );
+    if (stable) rows.set(t, { revision: t.revision, below, prompt: !!t.text, node });
+    return node;
+  };
   // A turn split around a hosted answer draws as slices. The same slice of
   // an unchanged turn must be the same list, or every slice draws again on
   // each streamed word anywhere in the chat.

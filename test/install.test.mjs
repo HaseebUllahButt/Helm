@@ -601,7 +601,7 @@ test('interrupted installation never rewinds a branch the owner selected afterwa
 
 test('the standalone installer retains a previous release that the updater can restore', t => {
   const m = machine(t);
-  for (const name of ['update.js','release.js','service.js','network-recovery.js','paths.js','web-build.js']) {
+  for (const name of ['update.js','release.js','service.js','network-recovery.js','own-node.js','paths.js','web-build.js']) {
     m.put(m.source, 'packages/connect/src/' + name, readFileSync(new URL('../packages/connect/src/' + name, import.meta.url)));
   }
   m.put(m.source, 'package.json', '{"name":"private-installer-fixture","type":"module"}');

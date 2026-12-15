@@ -91,7 +91,24 @@ function recall(key: string): Record | undefined {
   if (entry) { hot.delete(key); hot.set(key, entry); }
   return entry?.record;
 }
+// A press and the screen it opens can ask for the same saved chat.
+// Share only concurrent reads. Never put an old read over a newer save.
+const reading = new Map<string, Promise<Record | undefined>>();
+function readRecord(key: string) {
+  const cached = recall(key);
+  if (cached) return Promise.resolve(cached);
+  const current = reading.get(key);
+  if (current) return current;
+  const read = txn<Record | undefined>('session-logs', 'readonly', s => s.get(key)).then(record => {
+    if (reading.get(key) !== read) return record;
+    if (record?.shape === SHAPE) remember(record);
+    return record;
+  }).finally(() => { if (reading.get(key) === read) reading.delete(key); });
+  reading.set(key, read);
+  return read;
+}
 async function write(record: Record): Promise<void> {
+  reading.delete(record.key);
   remember(record);
   const next = (writes.get(record.key) ?? Promise.resolve()).then(async () => {
     const fresh = !(await known(record.key));
@@ -125,17 +142,20 @@ function trim(events: HelmEvent[]): { events: HelmEvent[]; first: number } {
   return { events: [...context, ...tail].sort((a, b) => a.seq - b.seq), first: tail[0].seq };
 }
 
+function eventRecord(rec?: Record) {
+  if (rec?.shape !== SHAPE || rec.kind === 'messages' || !Array.isArray(rec.events)) return null;
+  return { last: rec.last ?? 0, first: rec.first ?? rec.events[0]?.seq ?? 0, events: rec.events };
+}
+
+/** A hover or press may have finished the disk read before the first render. */
+export function peekCached(env: string, sessionId: string) {
+  return eventRecord(hot.get(`${env}:${sessionId}`)?.record);
+}
+
 /** The stored log for a session, or null on a miss / version skew / any failure. */
-export async function loadCached(env: string, sessionId: string): Promise<{ last: number; first: number; events: HelmEvent[] } | null> {
+export async function loadCached(env: string, sessionId: string) {
   try {
-    const key = `${env}:${sessionId}`;
-    const cached = recall(key);
-    const rec = cached ?? await txn<Record | undefined>('session-logs', 'readonly', (s) => s.get(key));
-    if (!rec || rec.shape !== SHAPE || rec.kind === 'messages' || !Array.isArray(rec.events)) return null;
-    if (!cached) remember(rec);
-    // No LRU touch here: it rewrote the whole payload to change one number,
-    // and the save that follows every open's refresh stamps `at` anyway.
-    return { last: rec.last ?? 0, first: rec.first ?? rec.events[0]?.seq ?? 0, events: rec.events };
+    return eventRecord(await readRecord(`${env}:${sessionId}`));
   } catch {
     return null;
   }
@@ -158,10 +178,8 @@ export async function saveCached(env: string, sessionId: string, last: number, e
 export async function loadMessages<T>(env: string, sessionId: string): Promise<T[] | null> {
   try {
     const key = `msg:${env}:${sessionId}`;
-    const cached = recall(key);
-    const rec = cached ?? await txn<Record | undefined>('session-logs', 'readonly', (s) => s.get(key));
+    const rec = await readRecord(key);
     if (!rec || rec.shape !== SHAPE || !Array.isArray(rec.messages)) return null;
-    if (!cached) remember(rec);
     return rec.messages as T[];
   } catch {
     return null;

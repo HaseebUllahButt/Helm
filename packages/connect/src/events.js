@@ -573,7 +573,7 @@ export class EventLog {
    * they drop items they have no start for - but tolerating it and showing
    * it are different things.
    */
-  window(id, { since = 0, tail = 0, before = 0, maxBytes = MAX_PAGE } = {}) {
+  window(id, { since = 0, tail = 0, before = 0, maxBytes = MAX_PAGE, deferOutput = false } = {}) {
     this.flushDelta(id);
     const log = this.#open(id);
     // Memory holds the newest part. Paging back, or catching up from further
@@ -584,7 +584,31 @@ export class EventLog {
     if (before > 0 && before <= log.diskFirst) list = [];
     if (!fromDisk && since > 0) list = list.filter((e) => e.seq > since);
 
-    const shaped = (e) => forWire(this.#hydrate(id, e));
+    // Only the app asks for light first pages. Keep failures, plans, live
+    // progress and unknown item kinds inline. A normal read from seq - 1
+    // still returns the original result, including on older machines.
+    let folded;
+    const shaped = (e) => {
+      const row = forWire(this.#hydrate(id, e));
+      if (!deferOutput || !tail || before || since || row.type !== 'item.done' || row.status !== 'ok'
+        || row.error || row.exitCode || typeof row.output !== 'string' || row.output.length < 2048) return row;
+      if (!folded) {
+        folded = new Set();
+        const tools = new Set();
+        for (const event of list) {
+          if (event.type === 'history.reset') tools.clear();
+          if (event.type === 'item.start') {
+            if (event.kind === 'command' || event.kind === 'tool'
+              && !['plan', 'TodoWrite', 'compact', 'contextCompaction', 'codexReview'].includes(event.name)) tools.add(event.id);
+            else tools.delete(event.id);
+          }
+          if (event.type === 'item.done' && tools.delete(event.id)) folded.add(event.seq);
+        }
+      }
+      if (!folded.has(row.seq)) return row;
+      const { output, ...rest } = row;
+      return { ...rest, deferredOutput: output.trimEnd().split('\n').length };
+    };
     const fullContext = e => indexed ? indexed.get(e.seq) ?? e : e;
     // Bytes on the wire, not string units: Urdu or Chinese text is up to
     // three bytes a character, and a page of it was three times its budget.

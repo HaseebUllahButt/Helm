@@ -66,6 +66,33 @@ test('events are numbered, persisted, and replayable from a sequence number', ()
   assert.equal(again.append('s1', { type: 'turn.done' }).seq, 3);
 });
 
+test('a light chat page can recover folded tool output and keeps plans and failures visible', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'helm-folded-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const log = new EventLog(dir);
+  const output = 'first line\n' + 'a'.repeat(8200) + '\nlast line';
+  log.append('chat', { type: 'turn.start', turnId: 'turn', text: 'Run checks' });
+  for (const id of ['command', 'Read', 'plan', 'failed']) {
+    log.append('chat', { type: 'item.start', turnId: 'turn', id, kind: id === 'command' ? 'command' : 'tool', name: id });
+    log.append('chat', { type: 'item.done', id, status: id === 'failed' ? 'error' : 'ok', output });
+  }
+  const page = log.window('chat', { tail: 200, deferOutput: true });
+  const state = emptyLog();
+  for (const row of page.events) apply(state, row);
+  const [command, read, plan, failed] = state.turns[0].items;
+  for (const item of [command, read]) {
+    assert.equal(item.output, undefined);
+    assert.equal(item.deferredOutput.lines, 3);
+    const [original] = log.window('chat', { since: item.deferredOutput.seq - 1 }).events;
+    assert.equal(original.id, item.id);
+    assert.equal(original.at, item.deferredOutput.at);
+    assert.equal(original.output, output);
+  }
+  assert.equal(plan.output, output);
+  assert.equal(failed.output, output);
+  assert.equal(log.window('chat', { tail: 200 }).events.filter(e => e.output === output).length, 4);
+});
+
 test('older pages read their payloads and selected owners instead of every old tool payload', t => {
   const dir = mkdtempSync(join(tmpdir(), 'helm-events-offsets-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
