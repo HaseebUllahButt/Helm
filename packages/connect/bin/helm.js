@@ -140,6 +140,11 @@ async function openApp() {
 /** Point the relay's local database at this machine's helm directory. */
 const useHubDb = () => { process.env.HELM_DB = join(HELM_DIR, 'hub.sqlite'); };
 
+const runtimeLabel = info => info.name === 'helm' ? 'Helm' : `herdr ${info.version} (protocol ${info.protocol})`;
+const serviceLogs = () => platform() === 'darwin'
+  ? '  Read logs with: tail -f ~/Library/Logs/helm/serve.log'
+  : '  Read logs with: journalctl --user -u helm-serve -f';
+
 const short = (id) => id.slice(0, 8);
 const ago = (t) => {
   if (!t) return 'never';
@@ -177,7 +182,7 @@ async function up() {
     const { installed, unit } = await installService({ mode: 'serve', args });
     if (installed) {
       console.log(`\n  Helm installed ${unit}. Helm starts when this machine starts.`);
-      console.log('  Read logs with: journalctl --user -u helm-serve -f');
+      console.log(serviceLogs());
       console.log('  Stop it with: helm service uninstall --serve\n');
     }
     return;
@@ -312,14 +317,13 @@ async function joinCmd() {
   // agents never shows up in the app as one that can.
   process.stdout.write('Checking agent software... ');
   try {
-    const { createRuntime } = await import('../src/runtime/index.js');
-    const rt = await createRuntime();
-    const info = await rt.ensureReady();
-    rt.stop();
-    console.log(`herdr ${info.version} (protocol ${info.protocol})`);
+    const { startRuntime } = await import('../src/runtime/index.js');
+    const { runtime, info } = await startRuntime();
+    runtime.stop();
+    console.log(runtimeLabel(info));
   } catch (err) {
     console.log('failed');
-    die(`${err.message}\n  install it with: curl -fsSL https://herdr.dev/install.sh | sh`);
+    die(err.message);
   }
 
   process.stdout.write('Finding agent accounts... ');
@@ -387,7 +391,7 @@ async function joinCmd() {
       console.log('\n  This computer and its web app joined the network.');
       console.log(`  Open http://127.0.0.1:${localPort}/ or run helm open.`);
       console.log('  Check status with: helm status');
-      console.log('  Read logs with: journalctl --user -u helm-serve -f');
+      console.log(serviceLogs());
       console.log('  Stop the service, then run helm up to use this terminal.\n');
       return;
     }
@@ -432,7 +436,9 @@ async function startInstalled() {
 }
 
 async function waitForLocal(net) {
-  for (let i = 0; i < 40; i++) {
+  // launchd can throttle a second start for ten seconds after installation.
+  const attempts = platform() === 'darwin' ? 120 : 40;
+  for (let i = 0; i < attempts; i++) {
     try {
       const res = await fetch(`http://127.0.0.1:${net.port ?? 8787}/api/health`, {
         signal: AbortSignal.timeout(1000),
@@ -2454,12 +2460,13 @@ try {
           ? 'routes:   the Helm running here is too old to say - update it'
           : 'routes:   Helm is not running here, so nothing is being routed');
       }
+      let panes = false;
       try {
-        const { createRuntime } = await import('../src/runtime/index.js');
-        const rt = await createRuntime();
-        const info = await rt.ensureReady();
-        rt.stop();
-        console.log(`runtime:  herdr ${info.version} (protocol ${info.protocol})`);
+        const { startRuntime } = await import('../src/runtime/index.js');
+        const { runtime, info } = await startRuntime();
+        runtime.stop();
+        panes = info.name !== 'helm';
+        console.log(`runtime:  ${runtimeLabel(info)}`);
       } catch (err) {
         console.log(`runtime:  unavailable - ${err.message}`);
       }
@@ -2478,7 +2485,7 @@ try {
         host.detach();
         console.log(`terminals: own pty${up ? `, host running (${open} open)` : ', host idle'}`);
       } else {
-        console.log(`terminals: herdr panes (slow) - no pty: ${ptyUnavailable()}`);
+        console.log(`terminals: ${panes ? 'herdr panes (slow)' : 'unavailable'} - no pty: ${ptyUnavailable()}`);
         console.log('           Install a compiler, then run install.sh again to add fast terminal support.');
       }
       break;

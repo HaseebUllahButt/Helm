@@ -41,6 +41,25 @@ own address. Helm uses the HTTPS setup you already have.
    `helm join` and paste the private link. Use it within ten minutes.
 4. Run `helm open` on the new computer to open the app signed in.
 
+### Windows
+
+Use Windows Subsystem for Linux (WSL 2) to run Helm and your agents.
+To control another computer from a Windows browser, [pair the browser](#add-a-phone-or-browser) instead.
+
+1. [Install Ubuntu in WSL 2](https://learn.microsoft.com/windows/wsl/install).
+2. Open Ubuntu. Run `systemctl --user show-environment > /dev/null`.
+   If it fails, [enable systemd and restart WSL](https://learn.microsoft.com/windows/wsl/systemd).
+3. Install Git, Node and npm inside Ubuntu. Check that `node -p process.platform` prints `linux`.
+4. [Install Helm](README.md#install-helm-on-linux-or-macos) from your Ubuntu home folder.
+   Use Ubuntu for the join command too.
+5. Open `http://127.0.0.1:8787/` in your Windows browser. Keep Ubuntu running while you use Helm.
+
+### Mac
+
+Helm starts when you sign in. After you move or upgrade Node, run the installer
+again to refresh the login service. If startup fails, run
+`tail -n 50 ~/Library/Logs/helm/serve.log`.
+
 ## Add a phone or browser
 
 1. Open **Settings → Devices → Pair another device** in Helm, or run
@@ -52,11 +71,12 @@ On **Android**, open the link before you select **Install Helm app**.
 
 On **iPhone or iPad**, follow these steps to use Helm from your Home Screen:
 
-1. Copy the full pairing link.
-2. Open your Helm home address in Safari.
-3. Tap **Share → Add to Home Screen**.
-4. Open Helm from your Home Screen. Paste the link into **Pairing link or code**.
-5. Tap **Pair this device**.
+1. Update iOS or iPadOS to use Safari 17 or newer for [device keys](https://webkit.org/blog/14445/).
+2. Open your Helm home address in Safari without the `#pair` part.
+3. Tap **Share → Add to Home Screen**. Turn on **Open as Web App** if you see it. Tap **Add**.
+4. Open Helm from your Home Screen. Safari and the app can have separate sign-ins.
+5. Copy a fresh pairing link. Paste the full link into **Pairing link or code** in the app.
+6. Tap **Pair this device**. Close Helm and open it again to check that it stayed signed in.
 
 ## Add a second home
 

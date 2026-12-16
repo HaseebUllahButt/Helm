@@ -151,6 +151,7 @@ export async function diagnose({
         checks.push(check('app-version', 'warning', 'The app and running Helm use different versions.', 'Check Settings > Updates. Let the current update finish.'));
       }
       if (value?.sync?.reason || value?.sync?.diverged) checks.push(check('updates', 'warning', 'Automatic updates need attention.', 'Open Settings > Updates to see the reason.'));
+      if (value?.terminals === 'unavailable') checks.push(check('terminals', 'warning', 'Helm cannot open terminals.', 'Run the Helm installer again on this computer.'));
       if (value?.terminals === 'panes') checks.push(check('terminals', 'warning', 'Terminals use the slower fallback.', 'Check terminal support in the installer before reinstalling.'));
     }
     if (routes.status === 'rejected' || !Array.isArray(routes.value?.machines)) {

@@ -15,7 +15,14 @@ computer that runs agents.
 
 ### Install Helm on Linux or macOS
 
-Install Git and a current version of Node.js 22 or newer with npm. Then run:
+Install Git and a current version of Node.js 22 or newer with npm.
+On a Mac, use Terminal while signed in. Choose the Node installer for
+your Mac, x64 for Intel or arm64 for Apple silicon. If Git is missing,
+run `xcode-select --install` first.
+
+On Windows, [use Ubuntu in WSL 2](SETUP.md#windows) for this step.
+
+Run these commands in your terminal.
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/HaseebUllahButt/Helm/main/install.sh | bash
@@ -24,6 +31,8 @@ export PATH="$HOME/.local/bin:$PATH"
 
 Helm starts in the background. Run `helm open` to open the app signed in.
 You can try it locally before you set up a home or join a network.
+If a new terminal cannot find Helm, add the export line to your shell
+profile. Use `~/.zshrc` for zsh or `~/.bashrc` for Bash.
 
 ### How your machines connect
 
@@ -46,8 +55,10 @@ the same account.
 configured otherwise; plan mode is not supported. A change mid-conversation
 really changes what the agent may do.
 
-Plain terminals, and agents started at the keyboard, run in
-[herdr](https://herdr.dev) panes and show as a terminal.
+Helm runs its own terminals. If you already use [Herdr](https://herdr.dev),
+Helm can show its panes and their agent status. Herdr also runs shells
+if the terminal add-on fails. Without either, chats still work but terminals
+are unavailable. Run `helm status` to check this computer.
 
 ### Conversations started outside Helm
 
@@ -342,7 +353,7 @@ into the same network.
 
 ## Development
 
-Requirements: Node 22+ and [herdr](https://herdr.dev) for terminals. Claude
+Requirements: Node 22+ with npm and Git. Claude
 Code 2.1.260+ and codex-cli 0.154+ on machines that run agents (older CLIs get
 a warning).
 

@@ -34,7 +34,7 @@ export function checkLinuxPackage(folder) {
     || !/^[0-9a-f]{40}$/.test(manifest.commit)) fail('The Linux package description is not supported.');
   const actual = inventory(folder);
   if (JSON.stringify(actual) !== JSON.stringify(manifest.files)) fail('The Linux package files changed.');
-  for (const path of ['bin/node', 'bin/herdr', 'bin/helm', 'app/apps/web/dist/index.html', 'app/apps/web/dist/build.json', 'app/package-lock.json']) {
+  for (const path of ['bin/node', 'bin/helm', 'app/apps/web/dist/index.html', 'app/apps/web/dist/build.json', 'app/package-lock.json']) {
     if (!actual[path]?.sha256) fail('The Linux package is incomplete.');
   }
   const stamp = JSON.parse(readFileSync(join(folder, 'app/apps/web/dist/build.json'), 'utf8'));
@@ -81,14 +81,12 @@ export function copyDependencies(source, target) {
 }
 
 /** Use installed files only. Never install packages or build inside a project copy. */
-export function createLinuxPackage({ source, destination, node, herdr }) {
+export function createLinuxPackage({ source, destination, node }) {
   if (process.platform !== 'linux' || process.arch !== 'x64') fail('Build this package only on Linux x86_64.');
-  source = realpathSync(source); destination = resolve(destination); node = realpathSync(node); herdr = realpathSync(herdr);
+  source = realpathSync(source); destination = resolve(destination); node = realpathSync(node);
   if (inside(source, destination) || existsSync(destination)) fail('Choose a new package folder outside the checkout.');
   const version = run(node, ['--version']);
   if (version !== 'v22.23.3') fail('Use Node.js 22.23.3 for this Linux package.');
-  const herdrVersion = run(herdr, ['--version']);
-  if (herdrVersion !== 'herdr 0.9.1') fail('Use herdr 0.9.1 for this Linux package.');
   const nodeLicense = join(dirname(dirname(node)), 'LICENSE');
   if (!existsSync(nodeLicense)) fail('Keep the Node.js license beside its installed bin folder.');
   const commit = git(source, ['rev-parse', 'HEAD']);
@@ -105,12 +103,12 @@ export function createLinuxPackage({ source, destination, node, herdr }) {
     mkdirSync(join(stage, 'licenses'));
     cpSync(nodeLicense, join(stage, 'licenses/node.txt'));
     mkdirSync(join(stage, 'bin'));
-    cpSync(node, join(stage, 'bin/node')); cpSync(herdr, join(stage, 'bin/herdr'));
-    writeFileSync(join(stage, 'bin/helm'), `#!/bin/sh\nset -eu\nPACKAGE_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)\nexport PATH="$PACKAGE_ROOT/bin:$PATH"\nexport HELM_HERDR_BIN="$PACKAGE_ROOT/bin/herdr"\nexec "$PACKAGE_ROOT/bin/node" "$PACKAGE_ROOT/app/packages/connect/bin/helm.js" "$@"\n`, { mode: 0o755 });
+    cpSync(node, join(stage, 'bin/node'));
+    writeFileSync(join(stage, 'bin/helm'), `#!/bin/sh\nset -eu\nPACKAGE_ROOT=$(CDPATH= cd -- "$(dirname -- "$0")/.." && pwd)\nexport PATH="$PACKAGE_ROOT/bin:$PATH"\nexec "$PACKAGE_ROOT/bin/node" "$PACKAGE_ROOT/app/packages/connect/bin/helm.js" "$@"\n`, { mode: 0o755 });
     run(join(stage, 'bin/node'), ['--input-type=module', '-e', `await import('@homebridge/node-pty-prebuilt-multiarch'); await import('node-datachannel');`], join(stage, 'app'));
     const host = JSON.parse(run(node, ['-p', 'JSON.stringify(process.report.getReport().header)']));
     const manifest = { format: 1, kind: 'linux-x64-source-runtime', commit, node: version,
-      herdr: herdrVersion, system: { platform: 'linux', arch: 'x64', glibc: host.glibcVersionRuntime }, files: inventory(stage) };
+      system: { platform: 'linux', arch: 'x64', glibc: host.glibcVersionRuntime }, files: inventory(stage) };
     writeFileSync(join(stage, 'artifact.json'), JSON.stringify(manifest, null, 2) + '\n', { mode: 0o600 });
     checkLinuxPackage(stage);
     renameSync(stage, destination);
@@ -120,14 +118,14 @@ export function createLinuxPackage({ source, destination, node, herdr }) {
 
 if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
   try {
-    const [action, folder, node, herdr] = process.argv.slice(2);
+    const [action, folder, node, destination] = process.argv.slice(2);
     if (action === 'check' && folder) checkLinuxPackage(folder);
-    else if (action === 'send' && folder && node && herdr && !node.startsWith('-')) {
+    else if (action === 'send' && folder && node && destination && !node.startsWith('-')) {
       checkLinuxPackage(folder);
-      execFileSync('helm', ['copy', node, realpathSync(folder), '--target-folder', herdr], { stdio: 'inherit' });
+      execFileSync('helm', ['copy', node, realpathSync(folder), '--target-folder', destination], { stdio: 'inherit' });
     }
-    else if (action === 'create' && folder && node && herdr) createLinuxPackage({ source: resolve(dirname(fileURLToPath(import.meta.url)), '..'), destination: folder, node, herdr });
-    else fail('Use: node scripts/linux-package.mjs create <folder> <node-binary> <herdr-binary>, check <folder>, or send <folder> <machine> <destination>.');
+    else if (action === 'create' && folder && node) createLinuxPackage({ source: resolve(dirname(fileURLToPath(import.meta.url)), '..'), destination: folder, node });
+    else fail('Use: node scripts/linux-package.mjs create <folder> <node-binary>, check <folder>, or send <folder> <machine> <destination>.');
     console.log('The Linux package check passed.');
   } catch (error) { console.error(error.message); process.exitCode = 1; }
 }

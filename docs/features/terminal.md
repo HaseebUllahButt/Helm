@@ -14,10 +14,9 @@ Helm restart. Whoever typed last sets the size.
   $V click more; $V click "Close terminal"; $V click Close    # back, no "Terminal 1"
   ```
 - **Traps:** `text` shows only the prompt; read `.xterm-rows` or take a
-  `shot`. Ctrl/⌘+Shift+S does not open Settings from a terminal. With no pty
-  the button says "terminal (slow: no pty on this machine)". On Node 26 the
-  pty part is built from source; without it `helm status` says "herdr panes
-  (slow)".
+  `shot`. Ctrl/⌘+Shift+S does not open Settings from a terminal. If the terminal add-on fails to load, Helm uses Herdr panes
+  when available. Without either, chats still work. Run `helm status` to
+  check terminal support.
 - **Tests:** `test/terminal-browser`, `terminal-host`, `pty`,
   `shared-terminal`, `proc-host`.
 

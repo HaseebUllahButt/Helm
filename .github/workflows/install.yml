@@ -1,0 +1,70 @@
+name: Install Helm
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - install.sh
+      - packages/connect/src/service.js
+      - packages/connect/src/runtime/**
+      - packages/connect/package.json
+      - apps/web/src/hubAuth.ts
+      - test/browser/hub-auth.test.mjs
+      - .github/workflows/install.yml
+permissions:
+  contents: read
+jobs:
+  mac:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-15-intel, macos-15]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install the PR with the system Bash and no Herdr
+        run: |
+          git branch install-check HEAD
+          HELM_REPO="file://$PWD" HELM_BRANCH=install-check /bin/bash install.sh
+          cd "$HOME/.helm-src"
+          node -e 'require("@homebridge/node-pty-prebuilt-multiarch")'
+          node --test test/pty.test.mjs
+          "$HOME/.local/bin/helm" start
+          curl -fsS http://127.0.0.1:8787/api/health > /dev/null
+      - name: Check the device key after WebKit reloads
+        if: matrix.runner == 'macos-15'
+        run: |
+          cd "$HOME/.helm-src"
+          node_modules/.bin/playwright install webkit
+          HELM_TEST_WEBKIT=1 node --test test/browser/hub-auth.test.mjs
+      - name: Diagnose a failed Mac startup
+        if: failure()
+        run: |
+          launchctl print "gui/$(id -u)/dev.helm.serve" | grep -E 'state =|last exit code|runs =' || true
+          plutil -lint "$HOME/Library/LaunchAgents/dev.helm.serve.plist"
+          plutil -extract ProgramArguments json -o - "$HOME/Library/LaunchAgents/dev.helm.serve.plist"
+          grep -E '^helm:|^.*Error:|^ +at ' "$HOME/Library/Logs/helm/serve.log" | tail -20 || true
+      - name: Stop the login service
+        if: always()
+        run: |
+          if test -x "$HOME/.local/bin/helm"; then
+            "$HOME/.local/bin/helm" service uninstall --serve
+          fi
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Check that Git Bash stops before creating an install
+        shell: bash
+        run: |
+          export HELM_INSTALL_DIR="$HOME/windows-check"
+          if bash install.sh > result.txt 2>&1; then exit 1; fi
+          grep 'WSL 2' result.txt
+          test ! -e "$HELM_INSTALL_DIR"

@@ -38,7 +38,7 @@ export interface Environment {
     platform?: string;
     arch?: string;
     /** 'pty' when terminals are helm's own; 'panes' is the slow fallback. */
-    terminals?: 'pty' | 'panes';
+    terminals?: 'pty' | 'panes' | 'unavailable';
     /** This machine holds a Groq key, so it can transcribe what you say. */
     voice?: boolean;
     /** Named agent messages and reply history. */

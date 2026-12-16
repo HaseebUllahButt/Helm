@@ -563,7 +563,7 @@ export class Sessions extends EventEmitter {
   async terminalBackend() {
     if (this.terminals.usable) return 'pty';
     const { loadPty } = await import('./pty.js');
-    if (!(await loadPty())) return 'panes';
+    if (!(await loadPty())) return this.runtime.capabilities?.panes === false ? 'unavailable' : 'panes';
     this.terminals.ensure().catch(() => {});
     return 'pty';
   }
@@ -1192,12 +1192,15 @@ export class Sessions extends EventEmitter {
       }
     }
 
-    // A plain shell is a terminal, and helm can run one itself - far better
-    // than borrowing a herdr pane and reading its screen back. Where the pty
-    // addon is missing the old path still works, slowly.
-    if (spec.plain && await this.terminals.ensure()) {
-      return this.#startTerminal({ dir, profileId, title, env: spec.env, parent: lineage, originHandoffId, size, reservedSessionId });
+    // A terminal-only CLI can run in the same host as a shell. Pass its
+    // arguments directly and bypass the wrappers that would adopt it twice.
+    const localOnly = this.runtime.capabilities?.panes === false;
+    if ((spec.plain || localOnly) && await this.terminals.ensure()) {
+      const program = spec.plain ? null : { cmd: spec.cmd, args: spec.args };
+      return this.#startTerminal({ dir, profileId, title: title || (program && profile.label), env: spec.env,
+        parent: lineage, originHandoffId, size, reservedSessionId: id, program, chatWorktree });
     }
+    if (localOnly) throw new Error('Terminal support is missing. Run the Helm installer again on this computer.');
 
     const handle = await this.runtime.createSession({
       cwd: dir,
@@ -1291,11 +1294,12 @@ export class Sessions extends EventEmitter {
       command: [spec.cmd, ...args].map(quote).join(' ') });
   }
 
-  async #startTerminal({ dir, profileId, title, env, parent = null, originHandoffId = null, size = null, reservedSessionId }) {
+  async #startTerminal({ dir, profileId, title, env, parent = null, originHandoffId = null, size = null, reservedSessionId, program, chatWorktree }) {
     this.#rewinder.assertRewindUnlocked(null, dir);
     const session = {
       id: reservedSessionId ?? randomBytes(6).toString('hex'),
       pty: true,
+      chatWorktree,
       profileId,
       engine: 'shell',
       cwd: dir,
@@ -1314,7 +1318,8 @@ export class Sessions extends EventEmitter {
     try {
       // Opened at the size the app draws at, so the first prompt fits it.
       const fits = size?.cols > 0 && size?.rows > 0 ? { cols: size.cols, rows: size.rows } : {};
-      await this.terminals.open(session.id, { cwd: dir, env, ...fits });
+      await this.terminals.open(session.id, { cwd: dir, ...program, ...fits,
+        env: program ? { ...env, HELM_NATIVE_BYPASS: '1' } : env });
     } catch (err) {
       this.#forgetSession(session.id);
       throw err;
