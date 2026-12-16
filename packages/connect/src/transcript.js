@@ -5,7 +5,7 @@ import { join, basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { offThread } from '@helm/usage/off-thread';
-import { stripTerminalPromptNumber, terminalPromptNumber } from '@helm/protocol/brief';
+import { isCodexContext, stripTerminalPromptNumber, terminalPromptNumber } from '@helm/protocol/brief';
 import { expand, HOME } from './paths.js';
 import { ENGINES } from './engines.js';
 import { readUsageMessages } from './usage-native.js';
@@ -21,8 +21,6 @@ import { RULES, transcriptLines, transcriptReader } from './transcript-native.js
  */
 
 const MAX_TEXT = 8000;
-/** What Codex sends ahead of the owner's words and stores as a user message. */
-const CODEX_CONTEXT = /^(?:<environment_context>|<user_instructions>|<permissions instructions>|<skills_instructions>|# AGENTS\.md instructions for )/;
 
 // ------------------------------------------------------------------ locating
 
@@ -387,7 +385,7 @@ function codexParser() {
     if (!text && !tools.length && !attachments.length) return;
     // Codex records the context it sends - the folder's AGENTS.md, the
     // machine's details - as user messages. The owner never typed them.
-    if (p.role === 'user' && CODEX_CONTEXT.test(text)) return;
+    if (p.role === 'user' && isCodexContext(text)) return;
     out.push({ role: p.role, text: clip(text), tools, at: rec.timestamp, sourceId: p.id ?? rec.id,
       ...(attachments.length ? { attachments, rawText: clip(rawText) } : {}),
     });
