@@ -1915,6 +1915,15 @@ button.usage-share:hover { background: var(--usage-fill); }
   border-radius: 16px; padding: 18px;
   box-shadow: var(--shadow);
 }
+button.ghost.codex-login, .codex-login-back .modal-title { display: flex; align-items: center; justify-content: center; gap: 9px; }
+button.ghost.codex-login { width: auto; margin: 8px auto; min-height: 42px; padding: 8px 14px; }
+.codex-login-back { z-index: 500; }
+.codex-login-back .modal { max-height: 90dvh; overflow: auto; text-align: center; overflow-wrap: anywhere; }
+.codex-login-back .modal-body { margin: 14px 0; }
+.codex-login-back a { color: var(--text); text-decoration: underline; text-underline-offset: 4px; }
+.codex-code { display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 10px; margin: 14px 0; padding: 10px; background: var(--accent); border-radius: 10px; }
+.codex-code code { user-select: all; font: 600 20px var(--mono); letter-spacing: .06em; color: var(--text); }
+.codex-code button.ghost { width: auto; margin: 0; padding: 8px 12px; }
 .modal-title { font-size: var(--t-title); font-weight: 600; color: var(--text); margin-bottom: 8px; letter-spacing: -0.01em; }
 .modal-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; margin: -4px -6px 10px 0; }
 .modal-head .modal-title { margin: 0; }

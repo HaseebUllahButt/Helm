@@ -1,3 +1,5 @@
+import { CodexLogin } from './CodexLogin';
+import type { LoginChoice } from './accountsCache';
 import { errorMessage } from './errors';
 import { useDialog } from './useDialog';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -186,6 +188,7 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
   const [anchor, setAnchor] = useState<{ id: string; path: string } | null>(null);
 
   // CLI step.
+  const [logins, setLogins] = useState<LoginChoice[]>([]);
   const [accounts, setAccounts] = useState<Account[] | null>(null);
   const [picker, setPicker] = useState<(PickerPrefs & { onMachine: boolean }) | null>(null);
   const [viewHidden, setViewHidden] = useState(false);
@@ -223,7 +226,7 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
   useEffect(() => {
     if (!machine) return;
     let stale = false;
-    setAccountError(''); setAccounts(null); setPicker(null);
+    setLogins([]); setAccountError(''); setAccounts(null); setPicker(null);
     // The remembered list first, so the agent step never waits on a slow
     // machine; the machine's own answer replaces it when it lands.
     const stop = watchAccounts(client, machine.id, (r) => {
@@ -231,6 +234,7 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
       const local = loadPrefs()[machine.id];
       const prefs: PickerPrefs = r.picker ?? { hidden: local?.hidden ?? [], last: local?.account ?? null };
       setPicker({ ...prefs, onMachine: !!r.picker });
+      setLogins(r.codexSignIns ?? []);
       setAccounts(accountsFrom(r.profiles));
     }, (message) => { if (!stale) { setAccounts((now) => now ?? []); setAccountError(message); } });
     return () => { stale = true; stop(); };
@@ -683,14 +687,16 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
           <summary>First chat help</summary>
           <p>Pick an agent. Send a short question. Wait for its reply before you give it project work.</p>
           <p>For a first check, use “Chat now” on the folder step.</p>
-          <p>Helm uses the agent accounts on {machine?.name}. Open the agent in a terminal there and sign in first.</p>
+          <p>Helm uses the agent accounts on {machine?.name}. Select Log in to Codex if available. For other agents, sign in on that machine.</p>
           <p>If the chat cannot start, run <code>helm doctor</code> on that machine. Follow its checks, then try again.</p>
         </details>}
         {step === 'cli' && accountError && <div className="banner warn" role="alert">
           Helm could not check agents on {machine?.name}. {accountError}
           <button type="button" className="ghost" onClick={() => setAccountCheck(n => n + 1)}>Check agents again</button>
         </div>}
-        {step === 'cli' && accounts !== null && !accounts.length && !accountError && <div className="newchat-signin">
+        {step === 'cli' && machine && !accountError && <CodexLogin key={machine.id} client={client} env={machine} choices={logins}
+          onReady={() => { setQ(''); setAt(0); }} />}
+        {step === 'cli' && accounts !== null && !accounts.length && !logins.length && !accountError && <div className="newchat-signin">
           <p>No agent account is ready on {machine?.name}.</p>
           <p>Install an agent on that machine. Open it in a terminal and sign in. Then check again.</p>
           <p>Run <code>helm doctor</code> there if the account still does not appear.</p>
