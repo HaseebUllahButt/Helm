@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { EventEmitter } from 'node:events';
 import { brainHost } from '@helm/protocol/brain-host';
 
 const root = mkdtempSync(join(tmpdir(), 'helm-network-brain-'));
@@ -134,7 +133,7 @@ test('retiring a former machine brain preserves its session and event history', 
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const saved = { id: 'former', title: 'Brain', cwd: '/work', engine: 'codex', driver: 'codex', brain: true, status: 'idle' };
   writeFileSync(join(root, 'sessions.json'), JSON.stringify({ version: 1, sessions: [saved] }));
-  const sessions = new Sessions(new EventEmitter());
+  const sessions = new Sessions();
   try {
     sessions.events.append(saved.id, { type: 'turn.start', turnId: 'old-turn', text: 'Owner-confirmed project location' });
     sessions.retireBrains();

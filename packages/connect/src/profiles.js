@@ -128,10 +128,7 @@ export async function currentProfiles() {
   return saved.profiles;
 }
 
-/**
- * Turn a profile into the pieces herdr needs: the environment a workspace is
- * created with, and the agent kind plus native arguments.
- */
+/** Resolve the command, arguments and environment for a profile. */
 export function materialize(profile) {
   const secrets = readSecrets();
   const env = {};
@@ -143,14 +140,12 @@ export function materialize(profile) {
     const ref = profile.secretRefs?.[name] ?? name;
     if (secrets[ref]) env[name] = secrets[ref];
   }
-  // herdr's env map cannot remove an inherited variable, so an alias that did
-  // `unset FOO` is honoured by blanking it - which is what the CLIs check.
+  // A blank value masks an inherited variable that the alias unsets.
   for (const name of profile.unset || []) env[name] = '';
 
   const engine = ENGINES[profile.engine];
   return {
     env,
-    kind: engine?.plain ? null : profile.engine,
     cmd: expand(profile.cmd),
     args: profile.args || [],
     plain: !!engine?.plain,

@@ -18,7 +18,6 @@ import {
 } from '@helm/protocol/network';
 import { wakeState, wakeHash, WAKE_EXEC } from '@helm/protocol/wake-state';
 import { localWakeAdapters, sendWake, wakeExecArgs } from './wake-machine.js';
-import { startRuntime } from './runtime/index.js';
 import { logReader, nativeFeatures } from './log-index-native.js';
 import { BASH_GUARD_MODES } from './pi-settings.js';
 import { modesFor, defaultMode } from './modes.js';
@@ -552,13 +551,8 @@ export class Daemon {
 
   async start() {
     await this.#checkNetworkRecovery();
-    // What every link reports about this machine starts being worked out now,
-    // beside the wait for herdr, instead of after it - see describe().
     this.#versionP = currentVersion().catch(() => null);
     import('./pty.js').then((m) => m.loadPty()).catch(() => {});
-    const { runtime, info } = await startRuntime();
-    this.runtime = runtime;
-    this.runtimeInfo = info;
 
     this.peers = new PeerHub(
       (peer, payload, link) =>
@@ -578,7 +572,7 @@ export class Daemon {
       }
     );
 
-    this.sessions = new Sessions(this.runtime, { log: (m) => console.error(`[helm] ${m}`) });
+    this.sessions = new Sessions({ log: (m) => console.error(`[helm] ${m}`) });
     this.sessions.setNativeViewers(() => this.live.some(link => link.watched));
     this.sessions.localModelAccounts = this.localModelAccounts;
     // helm sudo: cards Helm asks itself, answered through Sessions.answer.
@@ -738,7 +732,6 @@ export class Daemon {
       }
     });
     this.sessions.on('discovery', () => this.#updates.push({}));
-    this.sessions.on('digest', (digest) => this.#emit(E.DIGEST, { digest }));
     this.sessions.on('data', (delta) => this.#emit(E.SESSION_DATA, delta));
     this.sessions.on('exit', (e) => this.#emit(E.SESSION_EXIT, e));
     this.sessions.on('transcript', (ref) => this.#emit(E.SESSION_TRANSCRIPT, ref));
@@ -982,7 +975,6 @@ export class Daemon {
     this.#tunnels.clear();
     await this.copyReceiver?.stop();
     this.peers?.stop();
-    this.runtime?.stop();
     this.usage?.stop();
     // Hosted agents are detached by Sessions.stop() and rebound at boot;
     // local ones are stopped as before. Awaiting this is important during a
@@ -1582,7 +1574,7 @@ export class Daemon {
     // answer changes only when an update lands, and an update restarts us.
     this.#about ??= Promise.all([
       this.#versionP ?? currentVersion().catch(() => null),
-      this.sessions.terminalBackend().catch(() => 'panes'),
+      this.sessions.terminalBackend().catch(() => 'unavailable'),
     ]);
     const [version, terminals] = await this.#about;
     this.version = version;
@@ -1608,10 +1600,9 @@ export class Daemon {
       platform: platform(),
       arch: arch(),
       release: release(),
-      runtime: this.runtimeInfo,
+      runtime: { name: 'helm' },
       logReader,
       rustFeatures: nativeFeatures,
-      // 'pty' or 'panes': what a terminal here will actually be.
       terminals,
       // Whether this machine can turn a recording into words. The composer
       // only offers a microphone when something in the network can, so a

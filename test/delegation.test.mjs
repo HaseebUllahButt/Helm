@@ -52,9 +52,7 @@ class FakeDriver extends EventEmitter {
 
 function setup(t, make = (opts) => new FakeDriver(opts), options = {}) {
   const drivers = new Map();
-  const runtime = new EventEmitter();
-  runtime.listLive = async () => new Map();
-  const sessions = new Sessions(runtime, { ...options, makeDriver: (_engine, opts) => {
+  const sessions = new Sessions({ ...options, makeDriver: (_engine, opts) => {
     const d = make(opts); drivers.set(opts.env.HELM_SESSION_ID, d); return d;
   } });
   t.after(async () => {
@@ -280,7 +278,7 @@ test("a chat's helper list answers from the index, without scanning processes or
   const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'codex-main' });
   const { session: child } = await sessions.delegate({ id: parent.id, profileId: 'codex-main', task: 'Check the list' });
   drivers.get(child.id).finish();
-  sessions.runtime.listLive = async () => { throw new Error('the helper list should not scan processes'); };
+  t.mock.method(sessions.nativeTerminals, 'ensure', () => { throw new Error('the helper list should not scan processes'); });
   const listed = await sessions.list({ parentId: parent.id });
   assert.deepEqual(listed.map((s) => s.id), [child.id]);
   assert.equal(listed[0].alive, true);
@@ -324,7 +322,7 @@ test('Codex delegates to Claude with the selected model, folder, lineage and dur
   assert.equal(sessions.hasActiveDelegations(parent.id), false);
   assert.equal(sessions.delegationResult(child.id).output, 'Opus reviewed the task.');
   assert.equal(sessions.delegationResult(child.id).status, 'done');
-  const restarted = new Sessions(new EventEmitter(), { makeDriver: () => assert.fail('reading must not launch a CLI') });
+  const restarted = new Sessions({ makeDriver: () => assert.fail('reading must not launch a CLI') });
   t.after(() => restarted.stop());
   assert.equal(restarted.get(child.id).delegation.parentId, parent.id);
   assert.equal(restarted.delegationResult(child.id).complete, true);
@@ -602,7 +600,7 @@ test('collecting a completed result removes its queued notice and survives resta
   writeFileSync(join(process.env.HELM_DIR, 'events', `${parent.id}.jsonl`),
     sessions.history(parent.id).events.filter(e => !(e.type === 'turn.remove' && e.turnId === ticket.turnId))
       .map(e => JSON.stringify(e)).join('\n') + '\n');
-  const restarted = new Sessions(new EventEmitter(), { makeDriver: () => assert.fail('collected results must not launch an agent') });
+  const restarted = new Sessions({ makeDriver: () => assert.fail('collected results must not launch an agent') });
   t.after(() => restarted.stop());
   await restarted.resume();
   assert.ok(restarted.get(child.id).delegation.consumedSeq > 0);
@@ -830,7 +828,7 @@ test('legacy child results do not wake old threads on completion or daemon resta
   drivers.get(child.id).finish('interrupted');
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(drivers.get(parent.id).sent, undefined);
-  const restarted = new Sessions(new EventEmitter(), { makeDriver: () => assert.fail('historical results must not launch a CLI') });
+  const restarted = new Sessions({ makeDriver: () => assert.fail('historical results must not launch a CLI') });
   context.after(() => restarted.stop());
   await restarted.resume();
   await new Promise((resolve) => setImmediate(resolve));
@@ -864,9 +862,8 @@ test('archived tasks disappear from their parent list and badge without losing h
   assert.deepEqual((await sessions.list()).find((s) => s.id === parent.id).delegations, []);
   assert.deepEqual(updates.findLast((s) => s.id === parent.id).delegations, []);
   assert.equal(sessions.delegationResult(child.id).output, 'Opus reviewed the task.');
-  const restarted = new Sessions(new EventEmitter());
+  const restarted = new Sessions();
   t.after(() => restarted.stop());
-  restarted.runtime.listLive = async () => new Map();
   assert.deepEqual(await restarted.list({ parentId: parent.id }), []);
   sessions.archive(child.id, false);
   assert.deepEqual((await sessions.list({ parentId: parent.id })).map((s) => s.id), [child.id]);
@@ -879,7 +876,7 @@ test('a long streamed reply survives event trimming and a daemon restart', async
   const d = drivers.get(session.id);
   for (let i = 0; i < 2100; i++) d.push('item.delta', { id: 'reply', text: 'x'.repeat(20) });
   d.finish();
-  const restarted = new Sessions(new EventEmitter());
+  const restarted = new Sessions();
   t.after(() => restarted.stop());
   const result = restarted.delegationResult(session.id);
   assert.equal(result.complete, true);
@@ -1137,7 +1134,7 @@ test('the parent notice holds only the final message and the command for the ful
   assert.equal(result.output, 'Let me look at the tests.\n\nAll tests pass.', 'delegate-result keeps the full output');
   assert.equal(result.final, 'All tests pass.');
   // After a restart the final message comes from the saved reply.
-  const restarted = new Sessions(new EventEmitter());
+  const restarted = new Sessions();
   t.after(() => restarted.stop());
   assert.equal(restarted.delegationResult(child.id).final, 'All tests pass.');
 });
@@ -1674,7 +1671,7 @@ for (const enabled of [true, false]) test(`restart keeps a finished helper resul
   const { turnId } = sessions.events.activeTurn(child.id);
   sessions.events.append(child.id, { type: 'turn.done', turnId, status: 'ok' });
   sessions.flush();
-  const restarted = new Sessions(new EventEmitter(), { makeDriver: () => new FakeDriver({}) });
+  const restarted = new Sessions({ makeDriver: () => new FakeDriver({}) });
   restarted.machineInputDelivery = { enabled };
   t.after(() => restarted.stop());
   await restarted.resume();
@@ -1857,7 +1854,7 @@ test('helpers that end while their chat works reach it in one turn, and a restar
   sessions.flush();
   await sessions.stop();
   const made = new Map();
-  const restarted = new Sessions(new EventEmitter(), { makeDriver: (_engine, opts) => {
+  const restarted = new Sessions({ makeDriver: (_engine, opts) => {
     const d = new FakeDriver(opts); made.set(opts.env.HELM_SESSION_ID, d); return d;
   } });
   t.after(() => restarted.stop());

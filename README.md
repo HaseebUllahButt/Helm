@@ -55,10 +55,9 @@ the same account.
 configured otherwise; plan mode is not supported. A change mid-conversation
 really changes what the agent may do.
 
-Helm runs its own terminals. If you already use [Herdr](https://herdr.dev),
-Helm can show its panes and their agent status. Herdr also runs shells
-if the terminal add-on fails. Without either, chats still work but terminals
-are unavailable. Run `helm status` to check this computer.
+Helm runs terminals in a separate process. Open terminals survive a Helm
+restart. Chats still work if the terminal add-on is missing. Run
+`helm status` to check terminal support.
 
 ### Conversations started outside Helm
 

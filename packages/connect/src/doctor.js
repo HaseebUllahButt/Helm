@@ -152,7 +152,6 @@ export async function diagnose({
       }
       if (value?.sync?.reason || value?.sync?.diverged) checks.push(check('updates', 'warning', 'Automatic updates need attention.', 'Open Settings > Updates to see the reason.'));
       if (value?.terminals === 'unavailable') checks.push(check('terminals', 'warning', 'Helm cannot open terminals.', 'Run the Helm installer again on this computer.'));
-      if (value?.terminals === 'panes') checks.push(check('terminals', 'warning', 'Terminals use the slower fallback.', 'Check terminal support in the installer before reinstalling.'));
     }
     if (routes.status === 'rejected' || !Array.isArray(routes.value?.machines)) {
       checks.push(check('routes', 'warning', 'Helm could not report its machine connections.', 'Check helm status and Settings > Updates.'));

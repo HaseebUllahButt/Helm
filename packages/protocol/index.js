@@ -367,12 +367,7 @@ export const M = {
 export const E = {
   SEND_UPDATE: 'send.update', // { job } source-owned durable send progress
   GIT_MONITOR: 'git.monitor',      // { id, snapshot, watching } background GitHub watch update
-  // Terminal output, pushed while a viewer is attached.
-  //
-  // From a pty helm owns this is the raw byte stream, appended as it arrives.
-  // From a herdr pane it is the *rendered screen*, sampled: `reset` then means
-  // the program redrew and `text` replaces everything rather than being
-  // appended.
+  // The host pushes terminal bytes while a viewer is attached.
   SESSION_DATA: 'session.data',     // { id, text, reset? }
   SESSION_EXIT: 'session.exit',     // { id, code }
   SESSION_UPDATE: 'session.update', // { session }

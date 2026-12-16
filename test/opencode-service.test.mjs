@@ -71,12 +71,11 @@ test('V2 service identifies exact live IDs beyond the recent page and leaves idl
 });
 
 test('live service chats appear in the ordinary Running list without opening them first', async () => {
-  class Runtime extends EventEmitter { async listLive() { return new Map([['outside-terminal', { engine: 'opencode2', cwd: '/work/same-folder', status: 'idle' }]]); } watch() {} }
-  const sessions = new Sessions(new Runtime(), { makeDriver: () => { throw Error('detection must not start a provider'); } });
+  const sessions = new Sessions({ makeDriver: () => { throw Error('detection must not start a provider'); } });
   try {
     const rows = await sessions.list();
     const live = rows.find((s) => s.engineSessionId === 'ses_64');
-    assert.equal(live?.externalActive, true, 'a terminal in the same folder cannot hide an exact live service ID');
+    assert.equal(live?.externalActive, true);
     assert.equal(live.status, 'working');
     assert.ok(!rows.some((s) => s.engineSessionId === 'ses_63'), 'inactive history stays off Running');
     const old = await sessions.resumeExternal({ engine: 'opencode2', account: 'oc2:opencode', id: 'ses_63' });
@@ -114,7 +113,6 @@ test('an idle Helm conversation reopened in O2 becomes the same live monitor', a
   writeFileSync(join(root, 'helm/sessions.json'), JSON.stringify({ sessions: [
     { id: 'returned-o2', engine: 'opencode2', driver: 'opencode2', profileId: 'oc2', engineSessionId: 'ses_59', transcript: dbPath, cwd: root, title: 'Earlier Helm question', status: 'idle', external: false, externalImported: 2 },
   ] }));
-  class Runtime extends EventEmitter { async listLive() { return new Map(); } }
   const drivers = [];
   class Driver extends EventEmitter {
     constructor(opts) { super(); Object.assign(this, opts); this.status = 'idle'; drivers.push(this); }
@@ -122,7 +120,7 @@ test('an idle Helm conversation reopened in O2 becomes the same live monitor', a
     async send(text) { this.sent = text; }
     async kill() { this.killed = true; }
   }
-  const sessions = new Sessions(new Runtime(), { makeDriver: (_, opts) => new Driver(opts) });
+  const sessions = new Sessions({ makeDriver: (_, opts) => new Driver(opts) });
   sessions.events.append('returned-o2', { type: 'turn.start', turnId: 'managed', text: 'Earlier Helm question', at: 10 });
   sessions.events.append('returned-o2', { type: 'turn.done', turnId: 'managed', status: 'ok', at: 100 });
   await sessions.connect('returned-o2');
@@ -217,8 +215,7 @@ test('an idle O2 terminal exposes its exact tabs without reviving closed folders
       id: `missed-${n}`, engine: 'opencode2', driver: 'opencode2', profileId: 'oc2', engineSessionId: `ses_${n}`,
       transcript: dbPath, cwd: '/work/same-folder', status: 'idle', external: false, updatedAt: 100,
     })) }));
-    class Runtime extends EventEmitter { async listLive() { return new Map(); } }
-    const sessions = new Sessions(new Runtime());
+    const sessions = new Sessions();
     try {
       await Promise.race([
         once(sessions, 'discovery'),

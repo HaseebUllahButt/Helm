@@ -5,7 +5,8 @@ on:
     paths:
       - install.sh
       - packages/connect/src/service.js
-      - packages/connect/src/runtime/**
+      - packages/connect/src/pty.js
+      - packages/connect/src/terminals.js
       - packages/connect/package.json
       - apps/web/src/hubAuth.ts
       - test/browser/hub-auth.test.mjs
@@ -27,7 +28,7 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
-      - name: Install the PR with the system Bash and no Herdr
+      - name: Install Helm with the system Bash
         run: |
           git branch install-check HEAD
           HELM_REPO="file://$PWD" HELM_BRANCH=install-check /bin/bash install.sh

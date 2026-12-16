@@ -133,8 +133,7 @@ async function recentFiles(dir, filter, since = 0, limit = 12) {
 /**
  * Find the transcript a running session is writing to.
  *
- * herdr does not tell us this - it tracks terminals, not the agent's files -
- * so we match on the engine's own layout: the newest transcript for this
+ * Match the newest transcript for this
  * account, in this directory, written since the session started.
  */
 export async function locate({ engine, home, cwd, startedAt = 0 }) {

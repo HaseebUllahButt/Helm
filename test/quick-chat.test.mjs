@@ -19,12 +19,6 @@ writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({
   ],
 }));
 
-class StubRuntime extends EventEmitter {
-  async read() { return { text: '' }; }
-  watch() {}
-  async listLive() { return new Map(); }
-}
-
 class FakeDriver extends EventEmitter {
   constructor(opts) {
     super();
@@ -45,7 +39,7 @@ const setup = async (name) => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
   const drivers = [];
-  const make = () => new Sessions(new StubRuntime(), {
+  const make = () => new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, `events-${name}`)),
     procHost: Object.assign(new EventEmitter(), { hasProc: () => false }),
     makeDriver: (engine, opts) => { const d = new FakeDriver({ engine, ...opts }); drivers.push(d); return d; },
@@ -125,7 +119,7 @@ test('a quick chat that fails to start leaves no folder behind', async () => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
   const before = existsSync(QUICK_DIR) ? readdirSync(QUICK_DIR).length : 0;
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, 'events-fail')),
     makeDriver: (engine, opts) => Object.assign(new FakeDriver({ engine, ...opts }), {
       start: async () => { throw new Error('agent would not start'); },
@@ -141,7 +135,7 @@ test('a reserved chat is saved before its driver starts', async () => {
   let entering, release;
   const entered = new Promise(resolve => { entering = resolve; });
   const proceed = new Promise(resolve => { release = resolve; });
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     makeDriver: (engine, opts) => Object.assign(new FakeDriver({engine, ...opts}), {
       start: async () => { entering(); await proceed; },
     }),
@@ -149,7 +143,7 @@ test('a reserved chat is saved before its driver starts', async () => {
   const starting = sessions.start({quick:true, profileId:'claudea',reservedSessionId:'abcdef123456'});
   await entered;
   // A second index reader models restart before the driver handshake finishes.
-  const restored = new Sessions(new StubRuntime());
+  const restored = new Sessions();
   assert.equal(restored.get('abcdef123456').id,'abcdef123456');
   release();
   assert.equal((await starting).id,'abcdef123456');
@@ -179,7 +173,7 @@ test('a failed driver setup cannot repeat through its saved start receipt', asyn
   const { StartReceipts } = await import('../packages/connect/src/start-receipts.js');
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   let fixed=false, attempts=0;
-  const sessions=new Sessions(new StubRuntime(), {
+  const sessions=new Sessions({
     makeDriver: (engine,opts)=>Object.assign(new FakeDriver({engine,...opts}), {
       start:async()=>{ attempts++; if(!fixed) throw new Error('Agent setup stopped.'); },
       kill: async () => { if (!fixed) throw new Error('The agent did not stop.'); },

@@ -14,7 +14,7 @@ test.after(() => rmSync(root, { recursive: true, force: true }));
 const file = join(process.env.HELM_DIR, 'sessions.json');
 const saved = () => JSON.parse(readFileSync(file, 'utf8')).sessions;
 class Host extends EventEmitter { nativeSessions() { return []; } has() { return false; } async write() {} async view() { return ''; } unview() {} detach() {} }
-const open = () => new Sessions(new EventEmitter(), { nativeHost: new Host(), nativeDiscovery: false });
+const open = () => new Sessions({ nativeHost: new Host(), nativeDiscovery: false });
 
 test('a burst of changes is written once, compact, and nothing is lost', async () => {
   writeFileSync(file, JSON.stringify({ version: 1, sessions: [{ id: 'a', engine: 'claude', cwd: root, status: 'idle', createdAt: 1, updatedAt: 1 }] }, null, 2));

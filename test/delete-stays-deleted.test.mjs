@@ -38,9 +38,7 @@ class FakeDriver extends EventEmitter {
 }
 
 test('a deleted chat does not come back as one the CLI remembers', async (t) => {
-  const runtime = new EventEmitter();
-  runtime.listLive = async () => new Map();
-  const sessions = new Sessions(runtime, { makeDriver: (_e, opts) => new FakeDriver(opts) });
+  const sessions = new Sessions({ makeDriver: (_e, opts) => new FakeDriver(opts) });
   t.after(() => sessions.stop());
   const chat = await sessions.start({ cwd: project, profileId: 'claude' });
   const ids = async () => (await sessions.list({ includeDetected: true })).map((s) => s.id);

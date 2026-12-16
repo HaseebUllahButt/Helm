@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, statSync, symlinkSync, existsSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, existsSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -35,7 +35,6 @@ function repo() {
   git(main, 'add', '.'); git(main, 'commit', '-qm', 'base'); git(main, 'worktree', 'add', '-qb', `test-${fixture}`, cwd);
   return { main, cwd };
 }
-class Runtime extends EventEmitter { async listLive() { return new Map(); } async read() { return { text: '' }; } watch() {} }
 class Host extends EventEmitter { hasProc() { return false; } async list() { return []; } nativeSessions() { return []; } async ensure() { return false; } has() { return false; } }
 class FakeDriver extends EventEmitter {
   static made = [];
@@ -58,7 +57,7 @@ const managers = [];
 test.after(async () => { await Promise.all(managers.map(s => s.stop())); rmSync(home, { recursive: true, force: true }); });
 function manager() {
   if (managers.length) return managers[0];
-  const sessions = new Sessions(new Runtime(), { events: new EventLog(join(home, `events-${++fixture}`)), procHost: new Host(), terminals: new Host(), nativeHost: new Host(), nativeDiscovery: false,
+  const sessions = new Sessions({ events: new EventLog(join(home, `events-${++fixture}`)), procHost: new Host(), terminals: new Host(), nativeHost: new Host(), nativeDiscovery: false,
     makeDriver: (_engine, opts) => new FakeDriver(opts) });
   managers.push(sessions); return sessions;
 }
@@ -92,7 +91,7 @@ test('main checkout, changed HEAD, symlink parents and ignored collisions are re
   mkdirSync(join(cwd, 'dir')); writeFileSync(join(cwd, 'dir', 'child'), 'safe'); captureFiles(cwd, snapshot);
   rmSync(join(cwd, 'dir'), { recursive: true }); const outside = join(home, 'outside'); mkdirSync(outside); writeFileSync(join(outside, 'child'), 'untouched'); symlinkSync(outside, join(cwd, 'dir'));
   assert.throws(() => restoreFiles(cwd, snapshot), /Unsafe checkpoint parent/); assert.equal(readFileSync(join(outside, 'child'), 'utf8'), 'untouched');
-  rmSync(join(cwd, 'dir')); mkdirSync(join(cwd, 'dir')); writeFileSync(join(cwd, 'dir', 'child'), 'other');
+  unlinkSync(join(cwd, 'dir')); mkdirSync(join(cwd, 'dir')); writeFileSync(join(cwd, 'dir', 'child'), 'other');
   git(cwd, 'add', '.'); git(cwd, 'commit', '-qm', 'new head'); assert.throws(() => restoreFiles(cwd, snapshot), /HEAD changed/);
 });
 
@@ -411,7 +410,7 @@ test('session constructor recovers an interrupted rewind before binding a provid
   managers.splice(managers.indexOf(sessions), 1);
   writeFileSync(join(home, 'sessions.json'), JSON.stringify({ version: 1, sessions: [{ ...s, engineSessionId: 'candidate-wrong' }] }));
   const before = FakeDriver.made.length;
-  const restarted = new Sessions(new Runtime(), { events: new EventLog(sessions.events.dir), procHost: new Host(), terminals: new Host(), nativeHost: new Host(), nativeDiscovery: false,
+  const restarted = new Sessions({ events: new EventLog(sessions.events.dir), procHost: new Host(), terminals: new Host(), nativeHost: new Host(), nativeDiscovery: false,
     makeDriver: (_engine, opts) => new FakeDriver(opts) });
   managers.push(restarted);
   await restarted.hooks;

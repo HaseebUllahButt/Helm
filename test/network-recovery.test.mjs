@@ -10,7 +10,7 @@ const root = await mkdtemp(join(tmpdir(), 'helm-network-recovery-'));
 Object.assign(process.env, { HELM_DIR: join(root, 'state'), HELM_DB: join(root, 'db'),
   HELM_SSH_DIR: join(root, 'ssh'), HELM_PROCS_SOCKET: join(root, 'procs.sock'),
   HELM_TERMINALS_SOCKET: join(root, 'terminals.sock'), HELM_NATIVE_SOCKET: join(root, 'native.sock'),
-  HERDR_SOCKET_PATH: join(root, 'herdr.sock'), HELM_NO_SERVICE: '1' });
+  HELM_NO_SERVICE: '1' });
 const { ensureTcpRecovery, configuredTcpRecovery, TCP_RECOVERY_FILE, TCP_RECOVERY_SCRIPT,
   ensureFastTcp, FAST_TCP_FILE, FAST_TCP_SCRIPT } = await import('../packages/connect/src/network-recovery.js');
 const exec = promisify(execFile);

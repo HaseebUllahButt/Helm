@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -31,12 +31,6 @@ const { NumberedInputDelivery } = await import('../packages/connect/src/input-de
 const { MachineInputDelivery } = await import('../packages/connect/src/machine-input-delivery.js');
 const { claudeKey, recordedFolder, findMovedFolder } = await import('../packages/connect/src/chat-folder.js');
 
-class StubRuntime extends EventEmitter {
-  async read() { return { text: '' }; }
-  watch() {}
-  async listLive() { return new Map(); }
-}
-
 class FakeDriver extends EventEmitter {
   constructor(opts) { super(); Object.assign(this, opts); this.engineSessionId ??= randomUUID(); this.pending = new Map(); this.status = 'idle'; }
   async start() { this.started = true; }
@@ -63,7 +57,7 @@ function helm() {
   const events = new EventLog(join(process.env.HELM_DIR, `events-${n++}`));
   const drivers = [];
   const make = (hasProc = () => false) => {
-    const s = new Sessions(new StubRuntime(), {
+    const s = new Sessions({
       events,
       procHost: Object.assign(new EventEmitter(), { hasProc }),
       makeDriver: (engine, opts) => { const d = new FakeDriver({ engine, ...opts }); drivers.push(d); return d; },
@@ -137,7 +131,7 @@ test('symlink removed: an older chat moves to the folder the AI recorded, and ke
   first.pin(s.id, false);
   first.flush();
   claudeConversation(real, s.engineSessionId);
-  rmSync(link);
+  unlinkSync(link);
 
   const next = h.make();
   await next.input(s.id, 'carry on');

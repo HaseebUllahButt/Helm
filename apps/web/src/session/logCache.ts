@@ -15,11 +15,8 @@ import { txn } from '../idb';
  * session holds the whole event array; only the most recently opened
  * sessions are kept.
  *
- * The herdr-pane chats keep their read-back messages here too, under their
- * own key. They are a different shape - whole messages re-read from the CLI's
- * transcript rather than an event stream - but the reason for caching them is
- * the same: a chat you have already read should not be a blank screen while
- * the network answers.
+ * Native chats keep whole messages under a separate key so that a
+ * previous view can appear while the app waits for a new transcript.
  */
 
 /** Stored event shape version; bump when HelmEvent changes incompatibly. */
@@ -174,7 +171,7 @@ export async function saveCached(env: string, sessionId: string, last: number, e
   }
 }
 
-/** The messages of a herdr-pane chat, or null on a miss or any failure. */
+/** The messages of a native chat, or null on a miss or any failure. */
 export async function loadMessages<T>(env: string, sessionId: string): Promise<T[] | null> {
   try {
     const key = `msg:${env}:${sessionId}`;
@@ -186,7 +183,7 @@ export async function loadMessages<T>(env: string, sessionId: string): Promise<T
   }
 }
 
-/** Replace a herdr-pane chat's stored messages. Never throws. */
+/** Replace a native chat's stored messages. Never throws. */
 export async function saveMessages(env: string, sessionId: string, messages: unknown[]): Promise<void> {
   try {
     const key = `msg:${env}:${sessionId}`;

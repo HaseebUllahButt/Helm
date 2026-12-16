@@ -92,12 +92,9 @@ const IDLE_REAP_MS = 30 * 60_000;
 const DELEGATION_IDLE_MS = 30_000;
 
 /**
- * Rows helm does not own: a herdr pane it did not start (`pane:`), and a past
- * session read out of a CLI's own history (`found:`). They are real work and
- * belong in the list, but helm has no record of its own to archive or delete -
- * so what the owner does with one is kept beside the sessions as a mark.
+ * Keep archive and delete marks for chats found in a CLI's history.
  */
-const EXTERNAL = /^(pane:|found:)/;
+const EXTERNAL = /^found:/;
 /** A look at a chat Helm did not start is forgotten after this long. */
 const SEEN_KEEP_MS = 30 * 86_400_000;
 
@@ -108,7 +105,6 @@ const EXTERNAL_INFO_COMMANDS = [
 
 /**
  * The quick keys above the phone keyboard, as the bytes a terminal expects.
- * herdr takes these by name; a pty takes what a keyboard would have sent.
  */
 const NAMED_KEYS = {
   Enter: '\r', Escape: '\x1b', Tab: '\t', Backspace: '\x7f', Space: ' ',
@@ -123,21 +119,7 @@ const KEY_BYTES = (key) => {
   return key;
 };
 
-/** herdr requires agent names to match [a-z][a-z0-9_-]{0,31} and be unique. */
-const agentName = (profileId) =>
-  (profileId.toLowerCase().replace(/[^a-z0-9_-]/g, '-').replace(/^[^a-z]+/, 'a') +
-    '-' + randomBytes(2).toString('hex')).slice(0, 32);
-
-/**
- * helm's view of sessions.
- *
- * Two kinds live here. Agent sessions are driven headless (`drivers/`):
- * helm owns the process, and what the agent does arrives as a stream of
- * events kept in `EventLog`. Terminal sessions, and agents someone started
- * at the keyboard, are herdr panes: herdr owns those processes and this
- * class only maps a helm session to the workspace/pane behind it, so that a
- * daemon restart reconnects to work that never stopped running.
- */
+/** Drivers run chats. The terminal host keeps shells and interactive CLIs alive across restarts. */
 export class Sessions extends EventEmitter {
   // Session updates can arrive after archive from provider and recovery tasks.
   // Apply the same helper visibility rule as list() to every published update.
@@ -151,8 +133,6 @@ export class Sessions extends EventEmitter {
     return super.emit(kind, ...args);
   }
   #index = new Map();
-  /** paneId -> what the runtime last told us about a pane we do not own */
-  #adopted = new Map();
   /** sessionId -> live driver */
   #drivers = new Map();
   checkpoints = new Checkpoints();
@@ -163,7 +143,7 @@ export class Sessions extends EventEmitter {
   #retiring = new Map();
   /** external id -> 'archived' | 'removed', for rows helm does not own */
   #marks = new Map();
-  /** When the owner last looked at a chat Helm did not start (pane:, found:). */
+  /** When the owner last looked at a chat Helm did not start. */
   #seen = new Map();
   /** When a row was removed, so new activity in its CLI can bring it back. */
   #removedAt = new Map();
@@ -171,13 +151,12 @@ export class Sessions extends EventEmitter {
   /** sessionId -> open command cards (turn.start with local: true). */
   #commandCards = new Map();
 
-  constructor(runtime, { events = new EventLog(), makeDriver = null, launchAuth = makeDriver ? async () => new Map() : authStatuses,
+  constructor({ events = new EventLog(), makeDriver = null, launchAuth = makeDriver ? async () => new Map() : authStatuses,
     launchAuthWaitMs = 4_000,
     launchModels = makeDriver ? async () => null : listModels, findSavedHistory = makeDriver ? async () => ({}) : savedChatTranscript,
     log = () => {}, terminals = new TerminalHost(), procHost = null, nativeHost = null, nativeDiscovery = !process.env.HELM_NO_SERVICE, turnSettleMs = 1500, waiterGraceMs = 3000, delegationIdleMs = DELEGATION_IDLE_MS, reattachRetryMs = 90_000, reattachConcurrency = 4, nativeRetryMs = 2500 } = {}) {
     super();
     this.#makeParts();
-    this.runtime = runtime;
     this.turnSettleMs = turnSettleMs;
     this.waiterGraceMs = waiterGraceMs;
     this.delegationIdleMs = delegationIdleMs;
@@ -210,10 +189,6 @@ export class Sessions extends EventEmitter {
         if (!pending.reasks) this.events.append(s.id, { type: 'permission.resolved', requestId: pending.requestId });
       }
     }
-    runtime.on('status', (e) => this.#onStatus(e));
-    runtime.on('closed', (e) => this.#onClosed(e));
-    // A pty's bytes go out on the same event a watched pane's text does, so
-    // the client has one thing to listen to.
     this.terminals.on('data', (d) => this.emit('data', d));
     this.terminals.on('exit', ({ id, code }) => {
       const s = this.#index.get(id);
@@ -436,7 +411,6 @@ export class Sessions extends EventEmitter {
       setContext: this.#setContext.bind(this),
       get lastDetected() { return sessions.#lastDetected; },
       inventory: this.#inventory.bind(this),
-      handle: this.#handle.bind(this),
       save: this.#save.bind(this),
       forgetSession: this.#forgetSession.bind(this),
       flush: () => this.flush(),
@@ -554,28 +528,13 @@ export class Sessions extends EventEmitter {
       : available;
   }
 
-  /**
-   * What a terminal on this machine will be: helm's own pty, or the slow
-   * herdr-pane fallback. While the app is loading machine details, start the
-   * pty host in the background so the first terminal does not have to wait
-   * for its process and socket to come up.
-   */
+  /** Warm up the terminal host while the app loads machine details. */
   async terminalBackend() {
     if (this.terminals.usable) return 'pty';
     const { loadPty } = await import('./pty.js');
-    if (!(await loadPty())) return this.runtime.capabilities?.panes === false ? 'unavailable' : 'panes';
+    if (!(await loadPty())) return 'unavailable';
     this.terminals.ensure().catch(() => {});
     return 'pty';
-  }
-
-  /** The runtime handle for a stored session record. */
-  #handle(s) {
-    return {
-      paneId: s.paneId,
-      workspaceId: s.workspaceId,
-      tabId: s.tabId,
-      agentName: s.agentName,
-    };
   }
 
   // ------------------------------------------------------------- persistence
@@ -719,93 +678,6 @@ export class Sessions extends EventEmitter {
     }
   }
 
-  // ------------------------------------------------------------------ events
-
-  #onStatus({ paneId, status }) {
-    if (!status) return;
-    const session = this.#byPane(paneId);
-    if (!session) {
-      // A pane we do not own changed state; still worth telling the phone,
-      // especially when it just became blocked.
-      const pane = this.#adopted.get(paneId);
-      if (pane && pane.status !== status) {
-        pane.status = status;
-        this.emit('status', { session: this.get(`pane:${paneId}`), from: null, to: status });
-      }
-      return;
-    }
-    // A plain shell has no agent, so herdr classifies it as 'unknown'. That is
-    // not a state worth showing - `list()` already reports a live shell as
-    // 'shell' - so ignore agent-status updates for one entirely.
-    if (session.engine === 'shell') return;
-
-    const previous = session.status;
-    // `pane_updated` repeats the current status on unrelated changes; only a
-    // real transition is worth writing to disk and waking every client for.
-    if (status === previous) return;
-    session.status = status;
-    session.updatedAt = Date.now();
-    this.#save();
-    this.emit('session', session);
-
-    // `blocked` is the one the phone cares about: the agent has stopped and
-    // is waiting on a human.
-    this.emit('status', { session, from: previous, to: status });
-    this.#digest(session).catch(() => {});
-  }
-
-  #onClosed({ paneId, workspaceId }) {
-    // Closing a workspace reports only the workspace id, not its panes.
-    const session = paneId
-      ? this.#byPane(paneId)
-      : this.#byWorkspace(workspaceId);
-    if (!session || session.status === 'exited') return;
-    session.status = 'exited';
-    session.exitedAt = Date.now();
-    this.#save();
-    this.emit('session', session);
-    this.#digest(session).catch(() => {});
-  }
-
-  #byPane(paneId) {
-    if (!paneId) return null;
-    for (const s of this.#index.values()) if (s.paneId === paneId) return s;
-    return null;
-  }
-
-  #byWorkspace(workspaceId) {
-    if (!workspaceId) return null;
-    for (const s of this.#index.values()) if (s.workspaceId === workspaceId) return s;
-    return null;
-  }
-
-  /**
-   * A rolling summary of what this session is doing, built from the pane's own
-   * output. This is what the cross-environment brain reads; it costs nothing
-   * because herdr already holds the scrollback.
-   */
-  async #digest(session) {
-    let tail = '';
-    try {
-      const read = await this.runtime.read(this.#handle(session), { lines: 40 });
-      tail = (read.text ?? '').trim();
-    } catch { /* pane may have gone away mid-read */ }
-
-    const lines = tail.split('\n').map((l) => l.trimEnd()).filter(Boolean);
-    this.emit('digest', {
-      sessionId: session.id,
-      cwd: session.cwd,
-      engine: session.engine,
-      summary: lines.slice(-12).join('\n').slice(0, 4000),
-      state: {
-        status: session.status,
-        profileId: session.profileId,
-        title: session.title,
-        updatedAt: session.updatedAt,
-      },
-    });
-  }
-
   // ------------------------------------------------------------------- verbs
 
   async list({ includeDelegations = false, parentId = null, includeDetected = false, nested = false } = {}) {
@@ -819,9 +691,6 @@ export class Sessions extends EventEmitter {
       const children = [...this.#index.values()].filter((s) => team.has(s.id));
       if (children.every((s) => s.driver && !s.external)) return this.#shape(children.map((s) => this.#drivenRow(s)), { parentId, team });
     }
-    // The runtime is the authority on what is still alive; our index only
-    // remembers which of those panes are ours.
-    const live = await this.runtime.listLive();
     const profiles = await getProfiles();
     // A hung Codex daemon must not stall every list: after the first, wait
     // a second at most and let discovery catch up behind it.
@@ -838,33 +707,6 @@ export class Sessions extends EventEmitter {
     if (detected.length) this.#lastDetected = { at: Date.now(), byId: detectedById };
 
     const out = [];
-    const ours = new Set([...this.#index.values()].map((s) => s.paneId));
-
-    // Anything running that helm did not start is still yours, so show it.
-    this.#adopted.clear();
-    for (const [paneId, pane] of live) {
-      if (ours.has(paneId)) continue;
-      const mark = this.#marks.get(`pane:${paneId}`);
-      if (mark === 'removed') continue;
-      this.#adopted.set(paneId, pane);
-      this.runtime.watch({ paneId, workspaceId: pane.workspaceId });
-      out.push({
-        id: `pane:${paneId}`,
-        paneId,
-        workspaceId: pane.workspaceId,
-        tabId: pane.tabId,
-        agentName: pane.agentName,
-        engine: pane.engine ?? 'shell',
-        profileId: null,
-        cwd: pane.cwd,
-        title: pane.agentName ?? pane.title ?? paneId,
-        status: pane.engine ? (pane.status ?? 'unknown') : 'shell',
-        archived: mark === 'archived',
-        alive: true,
-        adopted: true,
-        updatedAt: Date.now(),
-      });
-    }
 
     for (const s of this.#index.values()) {
       if (s.engine === 'opencode2') await this.#external.monitorService(s, detectedById.get(`${s.engine}:${s.engineSessionId}`))
@@ -938,17 +780,8 @@ export class Sessions extends EventEmitter {
           ...pendingSummary(this.events.pending(s.id)) });
         continue;
       }
-      const pane = live.get(s.paneId);
-      // herdr is the authority on what is still running, so no pane means the
-      // process is gone - whatever the session was last seen doing. Keeping
-      // the remembered status here is how a machine that rebooted mid-turn
-      // ended up showing "needs you" for a session nobody could answer.
-      // A plain shell has no agent for the runtime to classify, so its status
-      // would always read 'unknown'. Say what it actually is.
-      const status = !pane ? 'exited'
-        : s.engine === 'shell' ? 'shell'
-        : (pane.status ?? s.status ?? 'unknown');
-      out.push({ ...wire(s), archived: !!s.archived, alive: !!pane, status, cwd: pane?.cwd ?? s.cwd, adopted: false });
+      // Keep history from older installations without reporting an unreachable prompt as live.
+      out.push({ ...wire(s), alive: false, status: 'exited', adopted: false });
     }
     if (!parentId) {
       const known = new Set(out.filter((s) => s.engineSessionId).map((s) => conversationKey(s.engine, s.engineSessionId)));
@@ -965,9 +798,6 @@ export class Sessions extends EventEmitter {
         if ((mark === 'removed' && !reused) || known.has(conversationKey(x.engine, x.id))) continue;
         // A test's chat under /tmp is not one the owner had.
         if (scratchFolder(x.cwd)) continue;
-        // A shared V2 service can own several exact IDs in the same folder.
-        // Only terminal-owned chats can use the folder fallback.
-        if (x.active && !x.serviceActive && out.some((s) => s.paneId && s.alive && s.engine === x.engine && expand(s.cwd) === expand(x.cwd))) continue;
         out.push({ id, engine: x.engine, engineSessionId: x.id, account: x.account,
           title: x.title, cwd: x.cwd, quick: isQuickDir(x.cwd) || undefined, profileId: x.account, model: x.model, engineModel: x.model, engineEffort: x.effort, mode: x.mode,
           status: x.status, turns: x.turns, alive: !!x.active, externalActive: !!x.active,
@@ -1170,14 +1000,14 @@ export class Sessions extends EventEmitter {
     if (ENGINES[profile.engine]?.driver) return this.#startDriven({ cwd, quick, profile, title, model, effort, mode, speed, auto, brain, parent: lineage, originHandoffId, delegation, originAutomationId, cloning, own, startRetrySafe: !clone && !own, reservedSessionId, chatWorktree: helperWorktree, launchNotice });
     if (brain) throw new Error(`${profile.engine} cannot be the brain: it has no headless driver`);
 
+    if (!await this.terminals.ensure()) throw new Error('Terminal support is missing. Run the Helm installer again on this computer.');
     const spec = materialize(profile);
     // What was chosen in the app, in the CLI's own words. An explicit choice
     // goes after the alias's own arguments so it wins if the two disagree.
     spec.args = [...spec.args, ...optionArgs(profile.engine, { model, auto, effort })];
     let dir = expand(cwd);
-    const named = dir;
     // A CLI in a terminal has no chat to show progress in: its worktree and
-    // setup are done before its pane opens, and problems go to the log.
+    // setup are done before its terminal opens, and problems go to the log.
     const id = reservedSessionId ?? randomBytes(6).toString('hex');
     let chatWorktree;
     if (own && !spec.plain) {
@@ -1194,68 +1024,13 @@ export class Sessions extends EventEmitter {
 
     // A terminal-only CLI can run in the same host as a shell. Pass its
     // arguments directly and bypass the wrappers that would adopt it twice.
-    const localOnly = this.runtime.capabilities?.panes === false;
-    if ((spec.plain || localOnly) && await this.terminals.ensure()) {
-      const program = spec.plain ? null : { cmd: spec.cmd, args: spec.args };
-      return this.#startTerminal({ dir, profileId, title: title || (program && profile.label), env: spec.env,
-        parent: lineage, originHandoffId, size, reservedSessionId: id, program, chatWorktree });
-    }
-    if (localOnly) throw new Error('Terminal support is missing. Run the Helm installer again on this computer.');
-
-    const handle = await this.runtime.createSession({
-      cwd: dir,
-      env: spec.env,
-      label: title || `${profile.label} · ${named.split('/').pop()}`,
-    });
-
-    const session = {
-      id,
-      workspaceId: handle.workspaceId,
-      paneId: handle.paneId,
-      tabId: handle.tabId,
-      profileId,
-      engine: profile.engine,
-      model: model || null,
-      auto: !!auto,
-      cwd: dir,
-      title: title || `${named.split('/').pop() || named}`,
-      titleBy: title ? 'user' : null,
-      status: 'starting',
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-      parent: lineage,
-      originHandoffId: originHandoffId || undefined,
-      chatWorktree,
-      launchNotice: launchNotice || undefined,
-    };
-
-    if (spec.plain) {
-      // A plain shell pane is already the thing we wanted; nothing to start.
-      session.status = 'idle';
-    } else {
-      const { agentName: name } = await this.runtime.startAgent(handle, {
-        kind: spec.kind, args: spec.args, name: agentName(profileId),
-      });
-      session.agentName = name;
-      handle.agentName = name;
-      session.status = 'working';
-    }
-
-    this.#index.set(session.id, session);
-    this.#save();
-    this.runtime.watch(handle);
-    this.emit('session', session);
-    return session;
+    const program = spec.plain ? null : { cmd: spec.cmd, args: spec.args };
+    return this.#startTerminal({ dir, profileId, title: title || (program && profile.label), env: spec.env,
+      parent: lineage, originHandoffId, size, reservedSessionId: id, program, chatWorktree });
   }
 
   // ---------------------------------------------------------------- terminals
 
-  /**
-   * A terminal helm owns. Unlike a herdr pane it does not outlive the daemon:
-   * the shell is our child, so a restart ends it. `list()` reports that
-   * honestly as `exited` and the app offers a new one, which is better than
-   * reconnecting you to something that is no longer there.
-   */
   /**
    * The next free "Terminal N".
    *
@@ -2408,7 +2183,6 @@ export class Sessions extends EventEmitter {
   /** Persist the child created by a remote code handoff on the parent host. */
   linkChild(id, child = {}) {
     const s = this.get(id);
-    if (String(id).startsWith('pane:')) throw new Error('a pane session cannot own a handoff link');
     if (!child || typeof child !== 'object') throw new Error('invalid handoff child');
     const text = (value, max = 200) => typeof value === 'string' && value.length > 0
       && value.length <= max && !/[\u0000-\u001f\u007f]/.test(value) ? value : null;
@@ -2598,29 +2372,7 @@ export class Sessions extends EventEmitter {
     return [...new Set(chats.map((s) => s.model))].slice(0, count);
   }
 
-  /**
-   * A session record for an id.
-   *
-   * Ids prefixed `pane:` refer to work helm did not start - an agent you
-   * launched at the keyboard. They have no stored record, so we build one from
-   * the pane id itself. This is what lets the phone act as a view onto
-   * everything running on the machine, not just what it started.
-   */
   get(id) {
-    if (id.startsWith('pane:')) {
-      const paneId = id.slice(5);
-      const adopted = this.#adopted.get(paneId);
-      return {
-        id, paneId,
-        workspaceId: adopted?.workspaceId ?? paneId.split(':')[0],
-        tabId: adopted?.tabId,
-        agentName: adopted?.agentName,
-        engine: adopted?.engine ?? 'unknown',
-        cwd: adopted?.cwd ?? '~',
-        title: adopted?.title ?? paneId,
-        adopted: true,
-      };
-    }
     const s = this.#index.get(id);
     if (!s) throw new Error(`unknown session: ${id}`);
     return s;
@@ -2702,11 +2454,6 @@ export class Sessions extends EventEmitter {
     return [...this.#index.values()].find(s => s.originAutomationId === identity) || null;
   }
 
-  /**
-   * The viewer's size. A pty renders for it; a herdr pane has its own
-   * geometry that the phone does not get to choose, so this is a no-op there
-   * rather than an error - the terminal view sends it either way.
-   */
   resize(id, cols, rows) {
     const s = this.get(id);
     if (s.pty) this.#terminal(s).resize(id, cols, rows);
@@ -2715,16 +2462,9 @@ export class Sessions extends EventEmitter {
 
   keys(id, keys) {
     const s = this.get(id);
-    if (s.driver) throw new Error('a headless session has no terminal');
-    const bytes = keys.map(KEY_BYTES).join('');
-    if (s.pty) {
-      this.#terminal(s).write(id, bytes);
-      return { ok: true };
-    }
-    // The same bytes, down the same road typing takes. herdr's own key
-    // names ("esc", lower case) are not the ones the app sends, and a name
-    // it does not know was silently dropped - every quick key but a few.
-    return this.runtime.sendText(this.#handle(s), bytes);
+    if (!s.pty) throw new Error('This chat has no connected terminal.');
+    this.#terminal(s).write(id, keys.map(KEY_BYTES).join(''));
+    return { ok: true };
   }
 
   /** `deleted` on the last session event tells every device with this chat open to leave it. */
@@ -2791,18 +2531,10 @@ export class Sessions extends EventEmitter {
       this.emit('session', { ...s, status: 'exited', alive: false, deleted: true });
       return { ok: true };
     }
-    if (s.pty) {
-      await this.#terminal(s).close(id);
-      this.#forgetSession(id);
-      this.#save();
-      this.emit('session', { ...s, status: 'exited', alive: false, deleted: true });
-      return { ok: true };
-    }
-    await this.runtime.close(this.#handle(s));
-    if (!s.adopted) {
-      this.#forgetSession(id);
-      this.#save();
-    }
+    if (s.pty) await this.#terminal(s).close(id);
+    this.#forgetSession(id);
+    this.#save();
+    this.emit('session', { ...s, status: 'exited', alive: false, deleted: true });
     return { ok: true };
   }
 
@@ -2902,9 +2634,7 @@ export class Sessions extends EventEmitter {
   /** Hide a session from the active list without stopping or deleting it. */
   archive(id, archived = true) {
     this.#rewinder.assertRewindUnlocked(id);
-    // Nothing of helm's to write on, so the mark is the record. Archiving one
-    // of these is the only way to get a machine's own terminal panes and a
-    // CLI's year of history out of the way without pretending they are gone.
+    // Keep archive marks separate from a CLI's own history.
     if (EXTERNAL.test(id)) return this.#mark(id, archived ? 'archived' : null);
     const s = this.get(id);
     s.archived = !!archived;

@@ -17,8 +17,7 @@ import { scopeCommand, scopeEnv, scopePrefix, stoppedForMemory, CODEX_SCOPE_PREF
  *
  * Not inside HELM_DIR, because a unix socket path is capped at about 107
  * bytes by the kernel and a helm directory nested a few levels deep blows
- * through that - `listen` then fails with EINVAL and terminals quietly fall
- * back to the slow path. The runtime directory is short and per-user; the
+ * through that - `listen` then fails with EINVAL and terminals cannot start. The runtime directory is short and per-user; the
  * name carries a hash of HELM_DIR so a sandboxed daemon never reaches the
  * real one's terminals.
  */
@@ -199,8 +198,7 @@ export class TerminalHost extends EventEmitter {
    * terminals to reconcile, and starting one just to be told so would leave a
    * process behind on every restart.
    *
-   * Returns false when no host can be had - a machine without the pty addon,
-   * say - so the caller can fall back to a herdr pane rather than fail.
+   * Returns false when the terminal host is unavailable.
    */
   async ensure({ spawn = true } = {}) {
     if (this.#sock && !this.#sock.destroyed) return this.usable;
