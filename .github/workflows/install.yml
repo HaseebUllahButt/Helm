@@ -47,6 +47,8 @@ jobs:
         run: |
           launchctl print "gui/$(id -u)/dev.helm.serve" | grep -E 'state =|last exit code|runs =' || true
           plutil -lint "$HOME/Library/LaunchAgents/dev.helm.serve.plist"
+          plutil -extract ProgramArguments json -o - "$HOME/Library/LaunchAgents/dev.helm.serve.plist"
+          grep -E '^helm:|^.*Error:|^ +at ' "$HOME/Library/Logs/helm/serve.log" | tail -20 || true
       - name: Stop the login service
         if: always()
         run: |

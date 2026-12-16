@@ -284,14 +284,21 @@ export async function startService({ port = 8787 } = {}) {
   if (platform() === 'darwin' && process.env.HELM_NO_SERVICE !== '1' && existsSync(launchFile)) {
     // Homebrew moves Node when it upgrades. Refresh only the executable
     // paths and keep the owner's arguments and other login settings.
-    const temp = `${launchFile}.${process.pid}.tmp`;
-    writeFileSync(temp, readFileSync(launchFile), { flag: 'wx', mode: 0o600 });
-    try {
-      for (const [key, value] of [['ProgramArguments.0', process.execPath], ['ProgramArguments.1', binPath], ['EnvironmentVariables.PATH', macPath()]]) {
-        await exec('/usr/bin/plutil', ['-replace', key, '-string', value, temp]);
-      }
-      renameSync(temp, launchFile);
-    } finally { rmSync(temp, { force: true }); }
+    const plist = (...args) => exec('/usr/bin/plutil', args);
+    const { stdout } = await plist('-convert', 'json', '-o', '-', launchFile);
+    const { ProgramArguments: saved, EnvironmentVariables: env } = JSON.parse(stdout);
+    if (!Array.isArray(saved) || saved[2] !== 'up') throw new Error(`Check the Helm login service in ${launchFile}.`);
+    const path = macPath();
+    if (saved[0] !== process.execPath || saved[1] !== binPath || env?.PATH !== path) {
+      const temp = `${launchFile}.${process.pid}.tmp`;
+      writeFileSync(temp, readFileSync(launchFile), { flag: 'wx', mode: 0o600 });
+      try {
+        const args = [process.execPath, binPath, ...saved.slice(2)];
+        await plist('-replace', 'ProgramArguments', '-json', JSON.stringify(args), temp);
+        await plist('-replace', 'EnvironmentVariables.PATH', '-string', path, temp);
+        renameSync(temp, launchFile);
+      } finally { rmSync(temp, { force: true }); }
+    }
     return loadMacService();
   }
   if (platform() === 'linux' && process.env.HELM_NO_SERVICE !== '1') {
