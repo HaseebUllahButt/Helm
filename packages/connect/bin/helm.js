@@ -120,20 +120,35 @@ async function printDeviceLink(args = rest) {
   console.log('  Run helm add controller to make a new link.\n');
 }
 
-/**
- * The app, on the machine you are sitting at.
- *
- * No pairing link: the local key in ~/.helm signs this browser in, which is
- * the same trust as being able to read the network key beside it. This is
- * what makes a laptop a controller for every other machine, the VM included.
- */
-async function openApp() {
+// Use the desktop that ran the command. Never send a browser ticket to
+// stdout, a remote terminal, or an address outside the signed roster.
+function browserOpener() {
+  if (process.env.SSH_CONNECTION || process.env.SSH_TTY) return null;
+  if (platform() === 'darwin') return '/usr/bin/open';
+  if (process.env.WSL_DISTRO_NAME) return 'explorer.exe';
+  return process.env.DISPLAY || process.env.WAYLAND_DISPLAY ? 'xdg-open' : null;
+}
+
+async function openApp(home) {
   const net = requireNetwork();
-  const url = `http://127.0.0.1:${net.port ?? 8787}/#local=${encodeURIComponent(localKey())}`;
-  console.log(`\n    ${url}\n`);
-  const opener = platform() === 'darwin' ? 'open' : 'xdg-open';
+  const local = `http://127.0.0.1:${net.port ?? 8787}/`;
+  const opener = browserOpener();
+  if (!opener) { console.log(`  Open ${local} on this computer.`); return; }
+  const base = home ? new URL(home).origin : orderedEndpoints(net).find(url => url.startsWith('https://'));
+  let url = local;
+  if (base?.startsWith('https://') && !net.provisional && net.role === 'pc') {
+    try {
+      const credential = await hubCredential(net, base, { timeout: 5000 });
+      const res = await fetch(base + '/api/auth/browser', {
+        method: 'POST', redirect: 'error', headers: { authorization: 'Bearer ' + credential },
+        signal: AbortSignal.timeout(5000),
+      });
+      const ticket = res.ok && (await res.json()).ticket;
+      if (/^desktop-[a-f0-9]{64}$/.test(ticket)) url = base + '/#pair=' + ticket;
+    } catch { /* An older or unreachable home still has the local app. */ }
+  }
   const child = spawn(opener, [url], { stdio: 'ignore', detached: true });
-  child.on('error', () => console.log('  (open that in a browser)\n'));
+  child.on('error', () => console.log(`  Open ${local} on this computer.`));
   child.unref();
 }
 
@@ -374,6 +389,7 @@ async function joinCmd() {
         console.log('    helm up --install --host 127.0.0.1');
       }
       await installLocalApp(net);
+      if (process.stdin.isTTY && browserOpener() && !rest.includes('--no-open')) await openApp(at);
       console.log('\n  This computer and its web app joined the network.');
       console.log(`  Open http://127.0.0.1:${localPort}/ or run helm open.`);
       console.log('  Check status with: helm status');

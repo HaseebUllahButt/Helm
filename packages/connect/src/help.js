@@ -17,7 +17,7 @@ export const USAGE = `helm - Control your coding agents from anywhere
   helm add pc                        Add a computer to run agents and control machines
   helm add vm                        Add a VM that other machines connect to
   helm join                          Paste a private link to join a network
-  helm join <private-link>           Join a network with the copied link
+  helm join <private-link>           Join and open Helm signed in. Use --no-open to skip the browser.
   helm start                         Start Helm in the background
 
   helm join <CODE> <home-url> --foreground   Run Helm in this terminal

@@ -39,7 +39,8 @@ own address. Helm uses the HTTPS setup you already have.
    on a joined computer.
 3. Copy the join command and run it on the new computer. You can also run
    `helm join` and paste the private link. Use it within ten minutes.
-4. Run `helm open` on the new computer to open the app signed in.
+4. Helm opens your browser signed in. Run `helm open` to open it again.
+   Use `helm join <private-link> --no-open` to skip the browser.
 
 ### Windows
 
@@ -52,7 +53,7 @@ To control another computer from a Windows browser, [pair the browser](#add-a-ph
 3. Install Git, Node and npm inside Ubuntu. Check that `node -p process.platform` prints `linux`.
 4. [Install Helm](README.md#install-helm-on-linux-or-macos) from your Ubuntu home folder.
    Use Ubuntu for the join command too.
-5. Open `http://127.0.0.1:8787/` in your Windows browser. Keep Ubuntu running while you use Helm.
+5. Keep Ubuntu running while you use Helm. Run `helm open` in Ubuntu to reopen your Windows browser.
 
 ### Mac
 
