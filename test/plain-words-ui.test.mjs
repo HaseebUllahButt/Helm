@@ -8,7 +8,7 @@ const load = async (path) => {
   const { code } = await transform(source, { loader: 'ts', format: 'esm' });
   return import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 };
-const { apply, emptyLog } = await load('../apps/web/src/session/types.ts');
+const { apply, emptyLog } = await import('../apps/web/src/session/types.ts');
 
 test('reconnect notices stay separate from the result of the reply', () => {
   const state = emptyLog();

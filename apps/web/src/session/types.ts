@@ -6,6 +6,8 @@
  * events build: turns of items, and the prompts still waiting on a person.
  */
 
+import { isCodexContext, stripBrief, WRITING_REMINDER } from '@helm/protocol/brief';
+
 export interface HelmEvent { seq: number; at: number; type: string; [k: string]: any }
 
 export type ItemKind = 'text' | 'thinking' | 'tool' | 'command' | 'edit' | 'subagent' | 'error' | 'visual';
@@ -285,9 +287,6 @@ const findItem = (turns: Turn[], id: string, revision: number): Item | undefined
   return undefined;
 };
 
-/** What Codex sends ahead of the owner's words and stores as a user message. */
-const CODEX_CONTEXT = /^(?:<environment_context>|<user_instructions>|<permissions instructions>|<skills_instructions>|# AGENTS\.md instructions for )/;
-
 /**
  * A turn copied in from the CLI's own file that is not a message to show:
  * Codex's instructions, or a copy of a message still being answered live
@@ -297,7 +296,20 @@ const CODEX_CONTEXT = /^(?:<environment_context>|<user_instructions>|<permission
 const hiddenCopy = (turns: Turn[], e: HelmEvent, numbered: boolean): boolean => {
   if (!e.imported) return false;
   const text = String(e.text ?? '').trim();
-  if (CODEX_CONTEXT.test(text)) return true;
+  if (isCodexContext(text)) return true;
+  // Codex records Helm's reminder but drops the send ID. A late import
+  // can also contain earlier replies from the same file. Compare only
+  // against live sends, never against another imported message.
+  if (!e.messageId && text.endsWith(WRITING_REMINDER)) {
+    const owner = stripBrief(text).trim();
+    if (turns.some(t => {
+      if (t.queued || t.id.startsWith('imported-') || (t.done && !e.sourceId)) return false;
+      if (t.text.trim() === text) return true;
+      if ((t.attachments?.length ?? 0) !== (e.attachments?.length ?? 0)) return false;
+      const original = t.attachments?.length ? t.text.replace(/^(?:\[Image #\d+\]\s*)+/, '') : t.text;
+      return !!owner && original.trim() === owner;
+    })) return true;
+  }
   if (!numbered && !e.numbered) return !!text && turns.some(t => !t.done && !t.queued && !t.numbered && t.text.trim() === text);
   return !!e.messageId && turns.some(t => !t.done && !t.queued && t.messageId === e.messageId);
 };
