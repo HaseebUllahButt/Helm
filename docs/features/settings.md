@@ -129,3 +129,25 @@
   both.
 - **Tests:** `test/integrations`. Design:
   [`docs/integrations.md`](../integrations.md).
+
+## Guest access
+
+- Open Settings and select Guest access. Use the command palette or
+  `helm guest --help` for the other ways in. The VM holds all guest links.
+  Select tools on one or more machines. A link with a loopback address
+  works only on the VM. Use a public HTTPS home for other people.
+- Keep guests out of pairing. The first tab to select **Open workspace**
+  exchanges the link for temporary access. Reload in that tab to reconnect.
+  Closing it loses access. Create a new link for a different browser.
+  Guest code and conversations stay in the page. Copy them before leaving.
+- Each Python run starts with empty temporary storage. The tool requires
+  Linux with systemd user scopes, Bubblewrap, Python 3 and libseccomp.
+  Chat uses a shared local model or a paid OpenAI API profile. Select an
+  API profile only if the guest can spend from that account. Guest chats
+  have no tools. The owner's terminal agents and login sessions stay private.
+- **Prove** in a private Helm. Choose Python and create a link. Open it
+  in a fresh browser and run the sample. Check for “Hello from Helm!”.
+  Try the link in another browser. It must refuse access. Extend the link,
+  then revoke it during a run. The workspace must close.
+- **Tests** in `test/hub-authz.test.mjs` cover reuse, machine selection,
+  expiry, restarts and revocation.

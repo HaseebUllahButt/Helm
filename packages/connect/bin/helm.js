@@ -2162,6 +2162,42 @@ try {
       await redesignate();
       break;
 
+    case 'guest': {
+      const net = requireNetwork();
+      const all = Object.values(net.machines);
+      const home = brainHost(all) ?? (all.length === 1 ? all[0] : null);
+      if (!home) die('Choose a VM for your Helm home first.');
+      const [action, id] = rest;
+      const target = name => {
+        if (!name) die('Name a machine.');
+        const matches = all.filter(m => m.id === name || m.name.toLowerCase() === name.toLowerCase());
+        if (matches.length !== 1) die('Give the full name or ID of one machine.');
+        return matches[0].id;
+      };
+      if (action === 'tools') {
+        const tools = await hubRpc(net, target(id), M.GUEST_OPTIONS);
+        console.log(tools.join('\n') || 'No guest tools available.');
+        break;
+      }
+      if (!['create', 'list', 'revoke', 'extend'].includes(action)) die('See helm guest --help.');
+      const params = { action, id, minutes: Number(strFlag('minutes')), label: strFlag('name') };
+      if (action === 'create') {
+        const tool = strFlag('tool');
+        if (!tool) die('Choose a tool with --tool. See helm guest tools <machine>.');
+        params.targets = allFlags('machine').map(name => ({ machine: target(name), tool }));
+      }
+      const result = await hubRpc(net, home.id, M.GUEST_MANAGE, params);
+      if (result.local) console.error('Only ' + home.name + ' can open these links. Add an HTTPS address to share them.');
+      if (result.url) console.log(result.url);
+      if (result.revoked) console.log('Guest access ended.');
+      if (result.links?.length === 0) console.log('No active guest links.');
+      for (const link of result.links ?? (result.expires ? [result] : [])) {
+        const tools = link.targets.map(t => t.name + ' / ' + t.tool).join(', ');
+        console.log(link.id, link.label, tools, link.seen ? 'used' : 'unused', 'ends', new Date(link.expires).toISOString());
+      }
+      break;
+    }
+
     case 'spin':
     case 'share':
       await shareCmd();

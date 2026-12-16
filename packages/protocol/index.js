@@ -332,6 +332,11 @@ export const M = {
   DISPATCH_SUBMIT: 'dispatch.submit', // { targetMachineId, params } -> queue receipt
   DISPATCH_STATUS: 'dispatch.status', // { handoffId } -> queue receipt
 
+  GUEST_MANAGE: 'guest.manage',
+  GUEST_OPTIONS: 'guest.options',
+  GUEST_RUN: 'guest.run',
+  GUEST_CANCEL: 'guest.cancel',
+
   // Public links: a name, a local port, maybe a password (protocol/share.js).
   // The hub asks every machine for its list when a link is opened.
   SHARE_LIST: 'share.list',        // { forHub?, members? } -> { shares[], features? }  hashes and private links only for a hub that asks

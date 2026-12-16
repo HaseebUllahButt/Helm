@@ -11,38 +11,47 @@ import { addWindowClose } from './windowClose';
 import { warmModels } from './modelCache';
 import { takeSharedText } from './session/phoneShare';
 
-clearRefreshMarker();
-// A text message shared to the installed app, for a helm phone code card.
-takeSharedText();
+if (location.hash.startsWith('#guest=')) {
+  applyAppearance();
+  void import('./GuestWorkspace').then(({ default: GuestWorkspace }) => {
+    createRoot(document.getElementById('root')!).render(<GuestWorkspace />);
+  });
+} else startOwnerApp();
 
-// Before the first render, so a light-theme device never flashes dark.
-applyAppearance();
-watchSystemTheme();
-blockBrowserKeys();
-addWindowClose();
-void warmModels();
+function startOwnerApp() {
+  clearRefreshMarker();
+  // A text message shared to the installed app, for a helm phone code card.
+  takeSharedText();
 
-createRoot(document.getElementById('root')!).render(
-  <StrictMode><AppErrorBoundary><App /><AppUpdate /></AppErrorBoundary></StrictMode>
-);
+  // Before the first render, so a light-theme device never flashes dark.
+  applyAppearance();
+  watchSystemTheme();
+  blockBrowserKeys();
+  addWindowClose();
+  void warmModels();
 
-// Registering the worker is what makes this installable to a home screen,
-// and it is the only thing a push notification can arrive on. The rule is a
-// secure context rather than https in particular: `helm open` serves the app
-// on http://127.0.0.1, which a browser still counts as secure, and a laptop
-// is exactly where an OS-level notification earns its keep. A bare LAN
-// address is neither, and correctly keeps getting neither.
-const refreshWorker = () => {
-  if (!('serviceWorker' in navigator) || !window.isSecureContext) return;
-  navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(() => {});
-};
+  createRoot(document.getElementById('root')!).render(
+    <StrictMode><AppErrorBoundary><App /><AppUpdate /></AppErrorBoundary></StrictMode>
+  );
 
-if ('serviceWorker' in navigator && window.isSecureContext) {
-  window.addEventListener('load', refreshWorker);
-}
+  // Registering the worker is what makes this installable to a home screen,
+  // and it is the only thing a push notification can arrive on. The rule is a
+  // secure context rather than https in particular: `helm open` serves the app
+  // on http://127.0.0.1, which a browser still counts as secure, and a laptop
+  // is exactly where an OS-level notification earns its keep. A bare LAN
+  // address is neither, and correctly keeps getting neither.
+  const refreshWorker = () => {
+    if (!('serviceWorker' in navigator) || !window.isSecureContext) return;
+    navigator.serviceWorker.register('/sw.js', { updateViaCache: 'none' }).catch(() => {});
+  };
 
-document.addEventListener('visibilitychange', () => {
-  if (document.visibilityState === 'visible') {
-    refreshWorker();
+  if ('serviceWorker' in navigator && window.isSecureContext) {
+    window.addEventListener('load', refreshWorker);
   }
-});
+
+  document.addEventListener('visibilitychange', () => {
+    if (document.visibilityState === 'visible') {
+      refreshWorker();
+    }
+  });
+}

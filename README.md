@@ -11,6 +11,7 @@ computer that runs agents.
 | Try Helm on one computer | Install Helm, then run `helm open`. |
 | Reach your agents from anywhere | [Set up your first Helm home](SETUP.md#create-your-first-helm-home). |
 | Add a computer to your Helm network | [Install Helm and join with a private link](SETUP.md#add-a-computer). |
+| Give a guest temporary access to selected tools | [Create or revoke a guest link](docs/features/settings.md#guest-access). |
 | Add a phone or browser | [Open a private pairing link](SETUP.md#add-a-phone-or-browser). |
 
 ### Install Helm on Linux or macOS
