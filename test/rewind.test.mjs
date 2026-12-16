@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, statSync, symlinkSync, existsSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, existsSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -92,7 +92,7 @@ test('main checkout, changed HEAD, symlink parents and ignored collisions are re
   mkdirSync(join(cwd, 'dir')); writeFileSync(join(cwd, 'dir', 'child'), 'safe'); captureFiles(cwd, snapshot);
   rmSync(join(cwd, 'dir'), { recursive: true }); const outside = join(home, 'outside'); mkdirSync(outside); writeFileSync(join(outside, 'child'), 'untouched'); symlinkSync(outside, join(cwd, 'dir'));
   assert.throws(() => restoreFiles(cwd, snapshot), /Unsafe checkpoint parent/); assert.equal(readFileSync(join(outside, 'child'), 'utf8'), 'untouched');
-  rmSync(join(cwd, 'dir')); mkdirSync(join(cwd, 'dir')); writeFileSync(join(cwd, 'dir', 'child'), 'other');
+  unlinkSync(join(cwd, 'dir')); mkdirSync(join(cwd, 'dir')); writeFileSync(join(cwd, 'dir', 'child'), 'other');
   git(cwd, 'add', '.'); git(cwd, 'commit', '-qm', 'new head'); assert.throws(() => restoreFiles(cwd, snapshot), /HEAD changed/);
 });
 

@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -137,7 +137,7 @@ test('symlink removed: an older chat moves to the folder the AI recorded, and ke
   first.pin(s.id, false);
   first.flush();
   claudeConversation(real, s.engineSessionId);
-  rmSync(link);
+  unlinkSync(link);
 
   const next = h.make();
   await next.input(s.id, 'carry on');

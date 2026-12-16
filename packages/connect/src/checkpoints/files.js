@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
@@ -130,7 +130,11 @@ export function restoreFiles(cwd, directory, options) {
   const temporaryIndex = `${index}.helm-rewind-${token}`;
   try {
     writeFileSync(fd, `helm-rewind:${token}\n`);
-    for (const name of current) rmSync(safePath(saved.root, name), { force: true });
+    // Remove the directory entry itself, including a link with a missing target.
+    for (const name of current) {
+      const file = safePath(saved.root, name);
+      try { unlinkSync(file); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+    }
     for (const entry of saved.files) {
       const file = safePath(saved.root, entry.name);
       mkdirSync(dirname(file), { recursive: true });
