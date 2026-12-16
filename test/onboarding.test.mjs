@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { generateKeyPairSync } from 'node:crypto';
 import { createServer, request } from 'node:http';
 
 const root = mkdtempSync(join(tmpdir(), 'helm-onboarding-'));
@@ -62,6 +63,24 @@ test('public and installed apps inherit only the same network on this computer',
   assert.equal(options.headers.get('access-control-allow-private-network'), 'true');
   assert.equal(options.headers.get('access-control-allow-origin'), headers.origin);
   assert.equal((await post('/api/auth/local', {}, headers)).status, 403, 'local key stays private');
+});
+
+test('only a joined machine can open a browser and its ticket works once without rotating phone access', async () => {
+  const net = N.loadNetwork();
+  const { q } = await import('@helm/relay/db');
+  const before = q.authGet.get();
+  const proofKey = generateKeyPairSync('ed25519').publicKey.export({ type: 'spki', format: 'der' }).toString('base64url');
+  const start = token => post('/api/auth/browser', {}, { authorization: 'Bearer ' + token });
+  assert.equal((await start('invalid')).status, 401);
+  const { ticket } = await (await start(N.machineToken(net))).json();
+  assert.match(ticket, /^desktop-[a-f0-9]{64}$/);
+  const login = () => post('/api/auth/login', { password: ticket, proofKey });
+  const attempts = await Promise.all([login(), login()]);
+  assert.deepEqual(attempts.map(r => r.status).sort(), [200, 403]);
+  const browser = await attempts.find(r => r.ok).json();
+  assert.equal(N.authenticate(N.loadNetwork(), browser.token).proofKey, proofKey);
+  assert.equal((await start(browser.token)).status, 403);
+  assert.deepEqual(q.authGet.get(), before);
 });
 
 test('the first join replaces only the temporary install network and clears its invitations', async (t) => {

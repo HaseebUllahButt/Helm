@@ -27,6 +27,12 @@ owner's home or network to bypass this check.
   machine's private range only: at start with `sudo -n`, and with a password
   prompt in `helm network-repair`. `helm status` warns while a rule is
   missing. Other firewalls are left alone.
+  A desktop join opens the browser unless the command has `--no-open`.
+  The machine requests a single-use browser ticket from its authenticated
+  home. The ticket lasts one minute and travels in the URL fragment.
+  This keeps the public web address when the browser blocks local access.
+  Older homes and offline computers use the local page. Test both paths
+  with `test/onboarding` and `test/browser/onboarding`.
   A browser stays signed in until it is removed.
   Its credential still carries a seven-day expiry, because older Helm refuses
   one without it; newer Helm ignores the expiry.

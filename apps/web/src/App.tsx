@@ -95,6 +95,21 @@ export function App() {
   const [conn, setConn] = useState<{ online: boolean; reachable: boolean; error?: string }>({ online: false, reachable: true });
   const [notice, setNotice] = useState('');
 
+  // The join command can open a new tab while an earlier tab still
+  // shows the pairing screen. Both use this origin's browser key.
+  useEffect(() => {
+    if (auth) {
+      if (location.hash.startsWith('#pair=desktop-')) history.replaceState(null, '', location.pathname + location.search);
+      return;
+    }
+    const receive = () => {
+      const saved = loadAuthSync();
+      if (saved) setAuth(current => current ?? saved);
+    };
+    window.addEventListener('storage', receive);
+    return () => window.removeEventListener('storage', receive);
+  }, [auth]);
+
   // localStorage was empty: check the durable copy. It must never replace a
   // pairing made while it was being read - that read can take long enough
   // for a person to pair in the meantime, and then a stale "nothing stored"
