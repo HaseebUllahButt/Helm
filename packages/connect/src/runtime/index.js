@@ -1,3 +1,7 @@
+import { EventEmitter } from 'node:events';
+import { accessSync, constants } from 'node:fs';
+import { delimiter, join } from 'node:path';
+
 /**
  * SessionRuntime — the contract helm needs from whatever actually owns the
  * terminals.
@@ -23,8 +27,31 @@
  * @property {string} [agentName]
  */
 
-/** Pick a runtime. Only one exists today; the seam is the point. */
-export async function createRuntime(kind = process.env.HELM_RUNTIME || 'herdr', opts = {}) {
+// Helm owns its chats and terminals. Only external panes need Herdr.
+// Keep old pane records readable as exited when that program is absent.
+class LocalRuntime extends EventEmitter {
+  capabilities = { panes: false };
+  async ensureReady() { return { name: 'helm' }; }
+  async listLive() { return new Map(); }
+  watch() {}
+  stop() {}
+  async close() {}
+  async read() { throw new Error('This terminal is no longer connected. Open a new terminal.'); }
+  async sendText() { return this.read(); }
+  async sendPrompt() { return this.read(); }
+}
+
+function hasHerdr() {
+  return (process.env.PATH || '').split(delimiter).some(dir => {
+    if (!dir) return false;
+    try { accessSync(join(dir, 'herdr'), constants.X_OK); return true; }
+    catch { return false; }
+  });
+}
+
+export async function createRuntime(kind = process.env.HELM_RUNTIME, opts = {}) {
+  if (!kind) kind = process.env.HELM_HERDR_BIN || opts.herdr || hasHerdr() ? 'herdr' : 'helm';
+  if (kind === 'helm') return new LocalRuntime();
   if (kind === 'herdr') {
     const { HerdrRuntime } = await import('./herdr-runtime.js');
     return new HerdrRuntime(opts);

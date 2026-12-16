@@ -1,10 +1,9 @@
 import { writeFileSync, mkdirSync, rmSync, existsSync, readFileSync, renameSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { join } from 'node:path';
+import { join, dirname, delimiter } from 'node:path';
 import { platform, userInfo } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { delimiter } from 'node:path';
 import { HOME } from './paths.js';
 import { ensureFastTcp, ensureTcpRecovery } from './network-recovery.js';
 import { OWN_NAME } from './own-node.js';
@@ -16,6 +15,10 @@ const unitDir = join(HOME, '.config/systemd/user');
 const binPath = fileURLToPath(new URL('../bin/helm.js', import.meta.url));
 const LAUNCH_LABEL = 'dev.helm.serve';
 const launchFile = join(HOME, 'Library/LaunchAgents', `${LAUNCH_LABEL}.plist`);
+// npm and agent launchers must find the same Node as the service, even
+// when both Intel and Apple silicon Homebrew installations exist.
+const macPath = () => [...new Set([join(HOME, '.local/bin'), dirname(process.execPath),
+  ...(process.env.PATH || '').split(':'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'].filter(Boolean))].join(':');
 const launchDomain = () => `gui/${userInfo().uid}`;
 const xml = (value) => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;')
   .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&apos;');
@@ -105,7 +108,7 @@ export async function installService({ mode = 'agent', args = [] } = {}) {
   const fast = await ensureFastTcp();
   if (fast.repair) console.warn(`  fast sending on lossy links needs setup: run ${fast.repair}`);
   if (platform() === 'darwin') {
-    const searchPath = [join(HOME, '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin', process.env.PATH].filter(Boolean).join(':');
+    const searchPath = macPath();
     const logs = join(HOME, 'Library/Logs/helm');
     mkdirSync(logs, { recursive: true });
     mkdirSync(join(HOME, 'Library/LaunchAgents'), { recursive: true });
@@ -119,9 +122,7 @@ export async function installService({ mode = 'agent', args = [] } = {}) {
 <key>StandardOutPath</key><string>${xml(join(logs, 'serve.log'))}</string>
 <key>StandardErrorPath</key><string>${xml(join(logs, 'serve.log'))}</string>
 </dict></plist>\n`);
-    await exec('launchctl', ['bootout', `${launchDomain()}/${LAUNCH_LABEL}`]).catch(() => {});
-    await exec('launchctl', ['bootstrap', launchDomain(), launchFile]);
-    return { installed: true, unit: LAUNCH_LABEL };
+    return loadMacService();
   }
   if (platform() !== 'linux') {
     console.log(
@@ -258,12 +259,26 @@ export async function resumeServices(units) {
   for (const unit of units) await exec('systemctl', ['--user', 'start', unit]);
 }
 
+async function loadMacService() {
+  await exec('launchctl', ['bootout', `${launchDomain()}/${LAUNCH_LABEL}`]).catch(() => {});
+  await exec('launchctl', ['bootstrap', launchDomain(), launchFile]);
+  return { installed: true, unit: LAUNCH_LABEL };
+}
+
 /** Reinstalling preserves an existing home's listen/advertise arguments. */
 export async function startService({ port = 8787 } = {}) {
   if (platform() === 'darwin' && process.env.HELM_NO_SERVICE !== '1' && existsSync(launchFile)) {
-    await exec('launchctl', ['bootout', `${launchDomain()}/${LAUNCH_LABEL}`]).catch(() => {});
-    await exec('launchctl', ['bootstrap', launchDomain(), launchFile]);
-    return { installed: true, unit: LAUNCH_LABEL };
+    // Homebrew moves Node when it upgrades. Refresh only the executable
+    // paths and keep the owner's arguments and other login settings.
+    const temp = `${launchFile}.${process.pid}.tmp`;
+    writeFileSync(temp, readFileSync(launchFile), { flag: 'wx', mode: 0o600 });
+    try {
+      for (const [key, value] of [['ProgramArguments.0', process.execPath], ['ProgramArguments.1', binPath], ['EnvironmentVariables.PATH', macPath()]]) {
+        await exec('/usr/bin/plutil', ['-replace', key, '-string', value, temp]);
+      }
+      renameSync(temp, launchFile);
+    } finally { rmSync(temp, { force: true }); }
+    return loadMacService();
   }
   if (platform() === 'linux' && process.env.HELM_NO_SERVICE !== '1') {
     for (const unit of [SERVE_UNIT, AGENT_UNIT]) {
