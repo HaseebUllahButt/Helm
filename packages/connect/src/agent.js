@@ -18,7 +18,7 @@ import {
 } from '@helm/protocol/network';
 import { wakeState, wakeHash, WAKE_EXEC } from '@helm/protocol/wake-state';
 import { localWakeAdapters, sendWake, wakeExecArgs } from './wake-machine.js';
-import { createRuntime } from './runtime/index.js';
+import { startRuntime } from './runtime/index.js';
 import { logReader, nativeFeatures } from './log-index-native.js';
 import { BASH_GUARD_MODES } from './pi-settings.js';
 import { modesFor, defaultMode } from './modes.js';
@@ -556,8 +556,9 @@ export class Daemon {
     // beside the wait for herdr, instead of after it - see describe().
     this.#versionP = currentVersion().catch(() => null);
     import('./pty.js').then((m) => m.loadPty()).catch(() => {});
-    this.runtime = await createRuntime();
-    this.runtimeInfo = await this.runtime.ensureReady();
+    const { runtime, info } = await startRuntime();
+    this.runtime = runtime;
+    this.runtimeInfo = info;
 
     this.peers = new PeerHub(
       (peer, payload, link) =>

@@ -126,16 +126,23 @@ test('pane close, workspace close and a new pane list release stale subscription
 });
 
 test('a machine without Herdr can start and list its own chats', async t => {
-  const { createRuntime } = await import('../packages/connect/src/runtime/index.js');
+  const { startRuntime } = await import('../packages/connect/src/runtime/index.js');
   const env = process.env;
   process.env = { ...env, PATH: '' };
   delete process.env.HELM_RUNTIME;
   delete process.env.HELM_HERDR_BIN;
   let runtime;
-  try { runtime = await createRuntime(); }
+  try {
+    ({ runtime } = await startRuntime());
+    process.env.HELM_HERDR_BIN = '/missing/old-herdr-bin';
+    const fallback = await startRuntime();
+    assert.equal(fallback.info.name, 'helm');
+    fallback.runtime.stop();
+    await assert.rejects(startRuntime('herdr'), /not found/);
+  }
   finally { process.env = env; }
   t.after(() => runtime.stop());
-  assert.equal((await runtime.ensureReady()).name, 'helm');
+  assert.equal(runtime.capabilities.panes, false);
   assert.equal((await runtime.listLive()).size, 0);
   await assert.rejects(runtime.sendText({ paneId: 'old' }, 'hello'), /no longer connected/);
 });

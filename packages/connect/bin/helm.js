@@ -317,10 +317,9 @@ async function joinCmd() {
   // agents never shows up in the app as one that can.
   process.stdout.write('Checking agent software... ');
   try {
-    const { createRuntime } = await import('../src/runtime/index.js');
-    const rt = await createRuntime();
-    const info = await rt.ensureReady();
-    rt.stop();
+    const { startRuntime } = await import('../src/runtime/index.js');
+    const { runtime, info } = await startRuntime();
+    runtime.stop();
     console.log(runtimeLabel(info));
   } catch (err) {
     console.log('failed');
@@ -2463,10 +2462,9 @@ try {
       }
       let panes = false;
       try {
-        const { createRuntime } = await import('../src/runtime/index.js');
-        const rt = await createRuntime();
-        const info = await rt.ensureReady();
-        rt.stop();
+        const { startRuntime } = await import('../src/runtime/index.js');
+        const { runtime, info } = await startRuntime();
+        runtime.stop();
         panes = info.name !== 'helm';
         console.log(`runtime:  ${runtimeLabel(info)}`);
       } catch (err) {

@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
-import { execFileSync, spawn } from 'node:child_process';
+import { joinHub } from './helpers/join-hub.mjs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -9,7 +10,7 @@ import { join } from 'node:path';
 // reaches the VM's hub at once, and an edit made on the VM reaches the laptop
 // when it next offers its fingerprint, the way a machine that was off catches
 // up. Two private machines, each with its own HELM_DIR; nothing of the
-// owner's is touched. Needs a real daemon, which needs herdr.
+// owner's is touched.
 
 const root = mkdtempSync(join(tmpdir(), 'helm-owner-sync-'));
 const A = join(root, 'A');
@@ -26,12 +27,9 @@ process.env.HELM_PROCS_SOCKET = join(B, 'procs.sock');
 process.env.HELM_TERMINALS_SOCKET = join(B, 'terminals.sock');
 process.env.HELM_NATIVE_SOCKET = join(B, 'native.sock');
 
-let herdrRunning = false;
-try {
-  herdrRunning = /status:\s*running/.test(
-    execFileSync(process.env.HELM_HERDR_BIN || 'herdr', ['status'], { timeout: 5000 }).toString()
-  );
-} catch { /* not installed */ }
+process.env.HELM_RUNTIME = 'helm';
+process.env.HELM_NO_SYSTEMD_RUN = '1';
+test.after(() => rmSync(root, { recursive: true, force: true }));
 
 const until = async (check, ms) => {
   const deadline = Date.now() + ms;
@@ -40,26 +38,9 @@ const until = async (check, ms) => {
 };
 
 test('an edit on one machine reaches the other, both ways', {
-  skip: !herdrRunning && 'herdr is not running',
   timeout: 90_000,
 }, async (t) => {
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-  const hubA = spawn(process.execPath, ['test/hub.mjs', String(PA), 'new'], {
-    env: { ...process.env, HELM_DIR: A, HELM_DB: join(A, 'hub.sqlite'), NAME: 'vm' },
-    stdio: ['ignore', 'ignore', 'inherit'],
-  });
-  t.after(() => hubA.kill());
-  for (let i = 0; i < 50; i++) {
-    try { if ((await fetch(`http://127.0.0.1:${PA}/api/health`)).ok) break; } catch { /* starting */ }
-    await sleep(100);
-  }
-
-  const netA = JSON.parse(readFileSync(join(A, 'network.json'), 'utf8'));
-  const N = await import('@helm/protocol/network');
-  const machines = { ...netA.machines };
-  machines[netA.self] = { ...machines[netA.self], endpoints: [`http://127.0.0.1:${PA}`] };
-  N.joinNetwork({ id: netA.id, key: netA.key, name: 'laptop', port: PB, machines, devices: {}, revoked: {} });
-
+  await joinHub(t, A, PA, PB);
   const { startRelay } = await import('@helm/relay');
   const hubB = await startRelay({ port: PB, host: '127.0.0.1', dbFile: process.env.HELM_DB });
   t.after(() => hubB.stop());
@@ -68,7 +49,10 @@ test('an edit on one machine reaches the other, both ways', {
   const O = await import('../packages/protocol/owner.js');
   const daemon = new Daemon({ name: 'laptop', port: PB, advertiseLan: false });
   await daemon.start();
-  t.after(() => daemon.stop());
+  t.after(async () => {
+    await daemon.sessions.terminals.shutdown();
+    await daemon.stop();
+  });
   const linked = () => daemon.live.some((l) => l.url.includes(String(PA)));
   assert.ok(await until(linked, 10_000), 'the laptop dials the VM');
 
@@ -88,6 +72,6 @@ test('an edit on one machine reaches the other, both ways', {
   { env: { ...process.env, HELM_DIR: A } });
   assert.ok(await until(() => O.loadOwner().lines.includes('Short replies'), 25_000), 'the laptop catches up');
   assert.equal(O.loadOwner().where, 'vm');
-  const brief = daemon.sessions.delegationBrief();
+  const brief = daemon.sessions.delegationBrief({ engine: 'codex' });
   assert.match(brief, /\[Helm owner: What the owner wants from every agent:\n- Plain English\n- Short replies\]/);
 });

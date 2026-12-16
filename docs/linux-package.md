@@ -1,7 +1,7 @@
 # Current Linux package
 
-This package carries committed Helm source, its built web app, dependencies,
-Node.js 22.23.3, and herdr 0.9.1. It needs no npm install or compiler at startup.
+This package carries committed Helm source, its built web app, dependencies
+and Node.js 22.23.3. It needs no npm install or compiler at startup.
 It keeps the source checkout and local machine state separate. It does not
 include accounts, keys, or the owner's data folder.
 
@@ -18,7 +18,7 @@ a private stage and replaces workspace links with links inside the package.
 It never installs packages into a source checkout.
 
 ```sh
-node scripts/linux-package.mjs create /path/outside/checkout/linux-package /path/to/node-22.23.3/bin/node /path/to/herdr
+node scripts/linux-package.mjs create /path/outside/checkout/linux-package /path/to/node-22.23.3/bin/node
 node scripts/linux-package.mjs check /path/outside/checkout/linux-package
 node scripts/linux-package.mjs send /path/outside/checkout/linux-package Laptop '~/.helm/incoming-linux-package'
 ```
@@ -28,7 +28,7 @@ or update the receiving machine. Keep the existing install until you check
 startup from the new package. Do not overlay a running package folder.
 
 Run `bin/helm` from the received folder. The launcher selects its own Node.js
-and herdr binaries. It does not create or start a service by itself. Choose a
+binary. It does not create or start a service by itself. Choose a
 private `HELM_DIR` for a first check. Do not point an untested package at live
 machine state. Use your existing source install for service setup and source
 updates; rebuilding newer source versions still needs npm and build tools.
