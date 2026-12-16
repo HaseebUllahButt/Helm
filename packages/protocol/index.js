@@ -178,7 +178,8 @@ export const M = {
   INTEGRATIONS_SKILLS_REMOVE: 'integrations.skills.remove', // { name, profileId?, folder? } -> { ok }; shared by default
   INTEGRATIONS_PLUGINS_ADD: 'integrations.plugins.add', // { profileId, name, scope?, cwd? } -> { ok }
   INTEGRATIONS_PLUGINS_REMOVE: 'integrations.plugins.remove', // { profileId, name, scope?, cwd? } -> { ok }
-  PROFILE_LIST: 'profile.list',    // {} -> { profiles[] }
+  CODEX_LOGIN: 'codex.login',      // { profileId, action: start | status | cancel, id? }
+  PROFILE_LIST: 'profile.list',    // {} -> { profiles[], codexSignIns[] }
   AGENT_LIST: 'agent.list',        // { refresh?, models? } -> { agents[] } credential-free CLI capabilities
   PROFILE_DEFAULTS: 'profile.defaults', // { profileId, effort?, mode?, speed? } -> { defaults }
   MODEL_LIST: 'model.list',        // { profileId, id?, all? } -> { default, models[], more?[], prefs?, effort?, efforts? }

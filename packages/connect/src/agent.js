@@ -27,6 +27,7 @@ import { listModels, mergeLiveModelCatalog, followNewModels, setAsideSignedOut }
 import { nativeControls, nativeModelChoices, nativeEffortChoices } from './native-controls.js';
 import { nativeClaudeAccount, nativeAccount } from './native-account.js';
 import { readProcess } from './takeover.js';
+import { codexLogin, codexSignIns } from './codex-login.js';
 import { usableProfiles, authStatuses } from './auth.js';
 import { listCommands } from './commands.js';
 import { contextLimit } from './context-limit.js';
@@ -2336,6 +2337,12 @@ export class Daemon {
       case M.INTEGRATIONS_PLUGINS_ADD: return changePlugin(p);
       case M.INTEGRATIONS_PLUGINS_REMOVE: return changePlugin(p, true);
 
+      case M.CODEX_LOGIN: {
+        const net = loadNetwork() ?? this.net;
+        if (!caller || !net.devices?.[caller] || net.revoked?.[caller]) throw new Error('Sign in from a paired Helm device.');
+        return codexLogin(await getProfiles(), caller, p);
+      }
+
       case M.PROFILE_LIST: {
         // Asked for the list means somebody is looking at what this machine
         // can run - the one moment a stale answer is a wrong one. Discovery
@@ -2354,6 +2361,7 @@ export class Daemon {
           profiles: profiles.map((x) => ({
             ...x, account: accountKey(x), prefs: modelPrefs(x, cfg), defaults: startPrefs(x, cfg),
           })),
+          codexSignIns: codexSignIns(found, profiles),
           picker: pickerPrefs(cfg),
         };
       }

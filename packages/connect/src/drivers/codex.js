@@ -668,6 +668,9 @@ export class CodexServer {
       const d = threadId && this.#route(threadId);
       if (d) d.onNotification(m.method, m.params);
       else if (threadId && this.#hosted && (m.method === 'serverRequest/resolved' || REVIEW_NOTIFICATIONS.has(m.method))) this.#hold(threadId, m);
+      else if (!threadId && m.method === 'account/login/completed') {
+        for (const d of this.#drivers.values()) d.onLoginCompleted?.(m.params);
+      }
       else if (!threadId && m.method === 'account/rateLimits/updated') {
         for (const d of this.#drivers.values()) d.onRateLimits(m.params?.rateLimits);
       }

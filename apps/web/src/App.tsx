@@ -16,6 +16,7 @@ import { BrowserTabs, hasBrowserTabs } from './session/BrowserTabs';
 import { canChangeFolder } from './session/FolderCard';
 import { NativeAgentView } from './session/NativeAgentView';
 import { StartingChatView } from './session/StartingChatView';
+import { FirstCodexLogin } from './CodexLogin';
 import { StartingTerminalView } from './session/StartingTerminalView';
 import { beginTerminal, type StartingTerminal } from './startingTerminals';
 import { beginChat, startingChatsError, restoreStartingChats, forgetChat, onStartingChat, sendWhenReady, startAgain, type StartingChat } from './startingChats';
@@ -1644,6 +1645,7 @@ function Shell({ client, conn, onSignOut }: {
                 <div className="empty quiet" role="status">
                   You have no chats yet.
                   <div className="note">Select New chat to start.</div>
+                  {envs.length === 1 && envs[0].online && <FirstCodexLogin key={envs[0].id} client={client} env={envs[0]} />}
                 </div>
               </div>
             )}
