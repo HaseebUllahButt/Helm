@@ -4472,3 +4472,11 @@ img.ProseMirror-separator { display: inline !important; border: none !important;
 .sending-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--mutedfg); animation: sending-pulse 1.4s ease-in-out infinite; }
 @keyframes sending-pulse { 50% { opacity: 0.3; } }
 @media (prefers-reduced-motion: reduce) { .sending-dot { animation: none; } }
+
+.guest-page { height: 100%; overflow: auto; }
+.guest-page h1 { font-size: 24px; line-height: 1.25; margin: 0; }
+.guest-page textarea.field { font: 16px/1.5 var(--mono); resize: vertical; height: auto; }
+.guest-page pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.guest-page .link-form, .guest-form, .guest-link { margin: 12px 0; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
+.guest-form .guest-choice { display: flex; align-items: center; gap: 10px; min-height: 40px; font-size: var(--t-body); color: var(--text); }
+.guest-choice input { width: 18px; height: 18px; accent-color: var(--primary); }

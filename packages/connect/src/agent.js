@@ -1,3 +1,4 @@
+import { GuestWork } from './guest-work.js';
 import { StartReceipts } from './start-receipts.js';
 import { assertRestoreReviewed } from './restore-guard.js';
 import { listIntegrations, addMcp, removeMcp, connectMcp, addSkills, removeSkill, changePlugin } from './integrations.js';
@@ -496,6 +497,7 @@ export class Daemon {
     if (!net) throw new Error('this machine is not in a network - run `helm up`');
     this.net = net;
     this.port = port;
+    this.guestWork = new GuestWork();
     this.extra = extra;
     // What was supplied by hand, as opposed to by a tunnel that may go away.
     this.advertised = advertised ?? [];
@@ -943,6 +945,7 @@ export class Daemon {
     this.sudo?.stop();
     this.phone?.stop();
     this.sharedKeys?.stop();
+    this.guestWork.stop();
     clearInterval(this.#brainTimer);
     clearTimeout(this.#compactTimer);
     clearTimeout(this.#keeperFirst);
@@ -1373,6 +1376,7 @@ export class Daemon {
 
   attachHub(hub) {
     this.localOnline = hub.online;
+    this.guests = hub.guests;
     // Direct channels to other machines, with the hubs as the backup. Off
     // with `"directRoutes": false` in ~/.helm/config.json.
     this.mesh = new HubMesh(loadNetwork, hub.meshChanged, hub.meshEvent, hub.meshSignal,
@@ -2071,6 +2075,12 @@ export class Daemon {
       if (!caller || !net.devices?.[caller] || net.revoked?.[caller]) throw new Error('Approve shared keys in the Helm app.');
     }
     switch (method) {
+      case M.GUEST_MANAGE:
+        if (!this.#selfOrOwner(caller)) this.#pairedCaller(caller);
+        return this.guests.manage(p);
+      case M.GUEST_OPTIONS: return this.guestWork.options(this.localModels);
+      case M.GUEST_RUN: return this.guestWork.run(p, this.localModels);
+      case M.GUEST_CANCEL: this.guestWork.cancel(p.id); return { ok: true };
       case 'keys.exec':
       case M.EXEC_START: {
         if (p.sessionId && ['plan', 'readonly', 'read'].includes(this.sessions.get(p.sessionId).mode)) {

@@ -51,6 +51,10 @@ export function SettingsView({ client, envs, onBack, onVoice, onOpen, onUnpair }
             <span className="grow"><span className="rt">Agent defaults</span></span>
             <span className="chev"><Icon name="forward" size={15} /></span>
           </button>
+          <button className="row" onClick={() => onOpen({ kind: 'guests' })}>
+            <span className="grow"><span className="rt">Guest access</span></span>
+            <span className="chev"><Icon name="forward" size={15} /></span>
+          </button>
           <button className="row" onClick={() => onOpen({ kind: 'links' })}>
             <span className="grow"><span className="rt">Spins</span></span>
             <span className="chev"><Icon name="forward" size={15} /></span>

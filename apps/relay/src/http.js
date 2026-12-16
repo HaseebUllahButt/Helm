@@ -388,7 +388,7 @@ const HTTP_READ_METHODS = new Set([
   'project.list', 'net.routes',
 ]);
 
-export function makeHttpHandler({ online, kick, connectedDevices = () => new Set(), callEnv }) {
+export function makeHttpHandler({ online, kick, connectedDevices = () => new Set(), callEnv, guests }) {
   // A desktop opens the public website after joining. A browser that
   // blocks loopback can still prove it came from that computer. Keep this
   // separate from the phone password and never reuse a machine invite.
@@ -613,6 +613,12 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
         id: net.id, key: net.key, self: net.self, ...roster(net),
         endpoints: allEndpoints(net), role: row.role ?? 'pc', admission,
       });
+    }
+
+    if (path === '/api/guest' && guests && req.method === 'POST') {
+      const body = await readBody(req, 256 * 1024).catch(() => null);
+      if (!body) return reply(res, 400, { error: 'Send less than 256 KB.' });
+      return guests.visit(body, (code, value) => reply(res, code, value));
     }
 
     if (path.startsWith('/api/phone-control/')) {

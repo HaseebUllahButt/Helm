@@ -77,6 +77,7 @@ const VerifyView = deferredScreen('Check setup', () => import('./Transfer').then
 const DevicesView = deferredScreen('Devices', () => import('./screens/Devices').then(m => ({ default: m.DevicesView })));
 const EnvSettings = deferredScreen('Machine settings', () => import('./screens/MachineSettings').then(m => ({ default: m.EnvSettings })));
 const SettingsView = deferredScreen('Settings', () => import('./screens/Settings').then(m => ({ default: m.SettingsView })));
+const GuestAccess = deferredScreen('Guest access', () => import('./GuestAccess'));
 const LinksView = deferredScreen('Links', () => import('./screens/Settings').then(m => ({ default: m.LinksView })));
 const SchedulesView = deferredScreen('Schedules', () => import('./screens/Schedules').then(m => ({ default: m.SchedulesView })));
 const ToolsView = deferredScreen('Tools', () => import('./screens/Tools').then(m => ({ default: m.ToolsView })));
@@ -185,6 +186,7 @@ export type MainView =
   | { kind: 'network-settings' }
   | { kind: 'schedules' }
   // Every machine's public and private links (`helm share`) in one list.
+  | { kind: 'guests' }
   | { kind: 'links' }
   | { kind: 'tools' }
   // Which helm each machine runs, and updating them from here.
@@ -209,7 +211,7 @@ export type MainView =
 const VIEW_KINDS: Record<MainView['kind'], true> = {
   quick: true, env: true, integrations: true, usage: true, dashboard: true, brain: true, new: true,
   browse: true, 'transfer-browse': true, 'chat-folder': true, transfer: true, verify: true,
-  start: true, settings: true, 'network-settings': true, links: true, schedules: true, tools: true,
+  start: true, settings: true, 'network-settings': true, links: true, guests: true, schedules: true, tools: true,
   updates: true, owner: true, models: true, devices: true, 'app-settings': true,
   session: true, 'native-agent': true, starting: true,
   'terminal-opening': true,
@@ -653,6 +655,7 @@ function Shell({ client, conn, onSignOut }: {
     go('a:cost', 'Cost', 'usage tokens spend', [{ kind: 'usage' }]);
     go('a:dashboard', 'Dashboard', 'machines compute cpu memory gpu load limits balancer accounts', [{ kind: 'dashboard' }]);
     go('a:defaults', 'Agent defaults', 'model thinking permissions', [{ kind: 'app-settings' }, { kind: 'network-settings' }]);
+    go('a:guests', 'Guest access', 'temporary link invite revoke', [{ kind: 'app-settings' }, { kind: 'guests' }]);
     go('a:links', 'Spins', 'share spin private forward port', [{ kind: 'app-settings' }, { kind: 'links' }]);
     go('a:schedules', 'Schedules', 'trigger event task webhook', [{ kind: 'app-settings' }, { kind: 'schedules' }]);
     go('a:tools', 'Tools', 'tools commands registry scripts agents helm tools', [{ kind: 'app-settings' }, { kind: 'tools' }]);
@@ -1181,7 +1184,7 @@ function Shell({ client, conn, onSignOut }: {
   instantTerminal.current = () => {
     const online = envs.filter((e) => e.online);
     const current = nav.current.stack.at(-1);
-    const global = !current || ['usage', 'dashboard', 'brain', 'links', 'schedules', 'tools', 'updates', 'owner', 'models', 'devices', 'app-settings', 'network-settings'].includes(current.kind)
+    const global = !current || ['usage', 'dashboard', 'brain', 'guests', 'links', 'schedules', 'tools', 'updates', 'owner', 'models', 'devices', 'app-settings', 'network-settings'].includes(current.kind)
       && !(current.kind === 'usage' && current.envId);
     const chosen = !global && nav.current.selected !== autoPicked.current ? nav.current.selected : null;
     const lastUsed = (e: Environment) => Math.max(0, ...(sessions[e.id] ?? []).filter(ownTerminal).map((s) => s.updatedAt ?? 0));
@@ -1464,7 +1467,7 @@ function Shell({ client, conn, onSignOut }: {
   // no machine either.
   const showMain = wide || view.kind === 'quick' || !!selected || view.kind === 'usage' || view.kind === 'dashboard' || view.kind === 'devices'
     || view.kind === 'network-settings' || view.kind === 'app-settings' || view.kind === 'updates'
-    || view.kind === 'links' || view.kind === 'schedules' || view.kind === 'tools' || view.kind === 'owner';
+    || view.kind === 'guests' || view.kind === 'links' || view.kind === 'schedules' || view.kind === 'tools' || view.kind === 'owner';
 
   // Honest connection words. A dropped socket with a hub that still answers
   // HTTP is "reconnecting", quietly; only a long silence from everything
@@ -1721,6 +1724,8 @@ function Shell({ client, conn, onSignOut }: {
           <DevicesView client={client} onBack={back} />
         ) : view.kind === 'updates' ? (
           <UpdatesView client={client} envs={envs} onBack={back} onRefresh={loadEnvs} onOpenSession={openSession} />
+        ) : view.kind === 'guests' ? (
+          <GuestAccess client={client} envs={envs} onBack={back} />
         ) : view.kind === 'links' ? (
           <LinksView client={client} envs={envs} onBack={back} />
         ) : view.kind === 'schedules' ? (
