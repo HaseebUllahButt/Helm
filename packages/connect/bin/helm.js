@@ -437,7 +437,9 @@ async function startInstalled() {
 }
 
 async function waitForLocal(net) {
-  for (let i = 0; i < 40; i++) {
+  // launchd can throttle a second start for ten seconds after installation.
+  const attempts = platform() === 'darwin' ? 120 : 40;
+  for (let i = 0; i < attempts; i++) {
     try {
       const res = await fetch(`http://127.0.0.1:${net.port ?? 8787}/api/health`, {
         signal: AbortSignal.timeout(1000),

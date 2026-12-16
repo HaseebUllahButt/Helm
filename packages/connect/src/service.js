@@ -1,5 +1,6 @@
 import { writeFileSync, mkdirSync, rmSync, existsSync, readFileSync, renameSync } from 'node:fs';
 import { execFile } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { join, dirname, delimiter } from 'node:path';
 import { platform, userInfo } from 'node:os';
@@ -253,15 +254,28 @@ export async function pauseServices() {
 
 export async function resumeServices(units) {
   if (platform() === 'darwin') {
-    if (units.length) await exec('launchctl', ['bootstrap', launchDomain(), launchFile]);
+    if (units.length) await bootstrapMacService();
     return;
   }
   for (const unit of units) await exec('systemctl', ['--user', 'start', unit]);
 }
 
+// bootout returns before launchd releases the old service label. During
+// that interval bootstrap reports EIO (5), even for a valid login service.
+async function bootstrapMacService() {
+  const deadline = Date.now() + 15_000;
+  for (;;) {
+    try { return await exec('launchctl', ['bootstrap', launchDomain(), launchFile]); }
+    catch (error) {
+      if (error.code !== 5 || Date.now() >= deadline) throw error;
+      await delay(250);
+    }
+  }
+}
+
 async function loadMacService() {
   await exec('launchctl', ['bootout', `${launchDomain()}/${LAUNCH_LABEL}`]).catch(() => {});
-  await exec('launchctl', ['bootstrap', launchDomain(), launchFile]);
+  await bootstrapMacService();
   return { installed: true, unit: LAUNCH_LABEL };
 }
 
