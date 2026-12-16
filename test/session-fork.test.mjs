@@ -21,11 +21,6 @@ writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({
   ],
 }));
 
-class StubRuntime extends EventEmitter {
-  async read() { return { text: '' }; }
-  watch() {}
-  async listLive() { return new Map(); }
-}
 class FakeDriver extends EventEmitter {
   static made = [];
   constructor(opts) {
@@ -45,7 +40,7 @@ class FakeDriver extends EventEmitter {
 const { Sessions } = await import('../packages/connect/src/sessions.js');
 const { EventLog } = await import('../packages/connect/src/events.js');
 const events = new EventLog(join(process.env.HELM_DIR, 'events'));
-const sessions = new Sessions(new StubRuntime(), { events, makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
+const sessions = new Sessions({ events, makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
 
 const ANSWER_1 = 'aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaaa';
 const ANSWER_2 = 'bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbbb';

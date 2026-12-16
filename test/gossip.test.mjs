@@ -28,7 +28,6 @@ process.env.HELM_NO_SERVICE = '1';
 process.env.HELM_TERMINALS_SOCKET = join(B, 'terminals.sock');
 process.env.HELM_PROCS_SOCKET = join(B, 'procs.sock');
 process.env.HELM_NATIVE_SOCKET = join(B, 'native.sock');
-process.env.HELM_RUNTIME = 'helm';
 process.env.HELM_NO_SYSTEMD_RUN = '1';
 test.after(() => rmSync(root, { recursive: true, force: true }));
 

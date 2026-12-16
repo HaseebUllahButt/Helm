@@ -38,7 +38,7 @@ export class SessionDelivery {
    * Send a prompt to the agent, or raw text to the terminal.
    *
    * `raw` matters: from the terminal view every keystroke - arrows, ctrl-c,
-   * a bare newline - has to reach the pane untouched, whereas the chat view
+   * a bare newline - has to reach the terminal untouched, whereas the chat view
    * wants a whole message handed to the agent as a prompt.
    */
   async input(id, text, { raw = false, attachments = [], turnId: requestedTurnId = null, messageId, delivery = 'auto', references = [], source = 'user', history, terminalDelivery } = {}) {
@@ -342,17 +342,7 @@ export class SessionDelivery {
       await writeTerminalInput(this.#core.terminal(s), id, text, { delivery: terminalDelivery });
       return { ok: true };
     }
-    const handle = this.#core.handle(s);
-    const written = terminalDelivery?.beforeWrite();
-    if (s.agentName && !raw) {
-      this.#core.titles.prompted(s, text);
-      const result = await this.#sessions.runtime.sendPrompt(handle, text);
-      written?.();
-      return result;
-    }
-    const result = await this.#sessions.runtime.sendText(handle, text);
-    written?.();
-    return result;
+    throw new Error('This chat has no connected terminal.');
   }
 
   /**

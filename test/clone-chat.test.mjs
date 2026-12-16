@@ -18,12 +18,6 @@ writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({
   profiles: [{ id: 'claudea', label: 'Claude · personal', engine: 'claude', cmd: 'claude', args: [], env: {}, source: 'alias' }],
 }));
 
-class StubRuntime extends EventEmitter {
-  async read() { return { text: '' }; }
-  watch() {}
-  async listLive() { return new Map(); }
-}
-
 class FakeDriver extends EventEmitter {
   constructor(opts) { super(); Object.assign(this, opts); this.engineSessionId = 'engine-clone'; this.pending = new Map(); }
   async start() { this.started = true; }
@@ -59,7 +53,7 @@ const setup = async (name) => {
   const drivers = [];
   const cloner = fakeCloner();
   const make = () => {
-    const s = new Sessions(new StubRuntime(), {
+    const s = new Sessions({
       events: new EventLog(join(process.env.HELM_DIR, `events-${name}`)),
       procHost: Object.assign(new EventEmitter(), { hasProc: () => false }),
       makeDriver: (engine, opts) => { const d = new FakeDriver({ engine, ...opts }); drivers.push(d); return d; },

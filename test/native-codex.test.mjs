@@ -28,13 +28,12 @@ const { watchSessionChanges } = await import('../packages/connect/src/session-ch
 const { Sessions } = await import('../packages/connect/src/sessions.js');
 const { CodexDriver } = await import('../packages/connect/src/drivers/codex.js');
 const { UNUSED_MS } = await import('../packages/connect/src/session-worktrees.js');
-class Runtime extends EventEmitter { async listLive() { return new Map(); } }
 class OfflineHost extends EventEmitter { async ensure() { return false; } has() { return false; } hasProc() { return false; } nativeSessions() { return []; } detach() {} }
 const until = async (fn, ms = 5000) => {
   const end = Date.now() + ms;
   while (!fn()) { if (Date.now() > end) throw new Error('timed out waiting for the state'); await new Promise((r) => setTimeout(r, 5)); }
 };
-const createSessions = () => new Sessions(new Runtime(), { terminals: new OfflineHost(), nativeHost: new OfflineHost(), procHost: new OfflineHost(),
+const createSessions = () => new Sessions({ terminals: new OfflineHost(), nativeHost: new OfflineHost(), procHost: new OfflineHost(),
   nativeDiscovery: true, launchAuth: async () => new Map(), launchModels: async () => null });
 const http = createServer();
 const wsServer = new WebSocketServer({ server: http });

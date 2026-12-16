@@ -10,8 +10,6 @@ import { takeFirstScreen } from './startingTerminals';
  *
  * They go down the same road as typing (`session.input`, raw), so a button
  * behaves exactly like the key it is named after on every kind of terminal.
- * Asking the machine to press a key *by name* depended on the terminal
- * backend knowing that name, and the pane fallback did not know most of them.
  * Arrows, Home and End change with the program's cursor-key mode (`app`):
  * vim, less and full-screen agents switch it on and expect ESC O A, not ESC [ A.
  */
@@ -42,12 +40,7 @@ const TERMKEYS: TermKey[] = [
  * Attaching says how big we are drawing and gets back everything worth
  * showing; after that the daemon pushes output as it happens (`session.data`).
  *
- * Two kinds of session arrive here. helm's own terminals are a pty, so the
- * pushes are the raw byte stream and every one is an append - and because the
- * program is told our size, it renders for this screen instead of being
- * reflowed into it. A herdr pane (an agent someone started at the keyboard)
- * is still sampled as a rendered screen, where `reset` means the program
- * redrew and the text replaces what we have.
+ * The program renders at the viewer’s size. Each update adds output.
  */
 
 export function Terminal({ client, env, sessionId }: {
@@ -147,24 +140,14 @@ export function Terminal({ client, env, sessionId }: {
       return true;
     });
 
-    let seen = '';
     let stopped = false;
-    let isPty = false;
     // A terminal just opened from here brought its first screen with it.
     const first = takeFirstScreen(sessionId);
     const watcher = first?.watcher ?? globalThis.crypto?.randomUUID?.() ?? `terminal-${Date.now()}-${Math.random()}`;
 
     const show = (text: string, reset: boolean) => {
-      if (reset) {
-        xterm.reset();
-        xterm.write(text);
-        seen = isPty ? '' : text;
-      } else {
-        xterm.write(text);
-        // PTY snapshots always replace the terminal on attach; retaining a
-        // second copy of every output chunk only grows memory for long sessions.
-        if (!isPty) seen += text;
-      }
+      if (reset) xterm.reset();
+      xterm.write(text);
     };
 
     /**
@@ -194,11 +177,10 @@ export function Terminal({ client, env, sessionId }: {
       const version = outputVersion, startPosition = position;
       buffered = [];
       try {
-        const r = await client.rpc<{ text: string | null; pty?: boolean; position?: number }>(env, 'session.attach', {
-          id: sessionId, lines: 400, ansi: true, cols: xterm.cols, rows: xterm.rows, renew, watcher,
+        const r = await client.rpc<{ text: string | null; position?: number }>(env, 'session.attach', {
+          id: sessionId, cols: xterm.cols, rows: xterm.rows, renew, watcher,
         });
         if (stopped) return;
-        isPty = !!r.pty;
         if (r.text == null) return;
         if (r.position === undefined && version !== outputVersion) {
           // An older host gives no boundary. Read again instead of guessing
@@ -207,7 +189,7 @@ export function Terminal({ client, env, sessionId }: {
           return;
         }
         if (r.position !== undefined && startPosition !== undefined && r.position < startPosition) return;
-        if (isPty || r.text !== seen) show(r.text, true);
+        show(r.text, true);
         position = r.position;
         if (position !== undefined) {
           for (const piece of buffered.sort((a, b) => (a.position ?? 0) - (b.position ?? 0))) {
@@ -287,13 +269,12 @@ export function Terminal({ client, env, sessionId }: {
     window.visualViewport?.addEventListener('resize', refit);
 
     // Tell the far end what we are drawing at, so the program lays itself out
-    // for this screen. A herdr pane ignores it; its geometry is not ours.
+    // for this screen.
     const resized = xterm.onResize(({ cols, rows }) => {
       client.rpc(env, 'session.resize', { id: sessionId, cols, rows }, 10_000).catch(() => {});
     });
 
     if (first) {
-      isPty = true;
       show(first.text, true); position = first.position;
       if (first.later.some(piece => first.position === undefined || piece.position === undefined)) void attach();
       else for (const piece of first.later) drawPiece(piece);

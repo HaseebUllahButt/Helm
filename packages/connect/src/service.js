@@ -136,27 +136,12 @@ export async function installService({ mode = 'agent', args = [] } = {}) {
   mkdirSync(unitDir, { recursive: true });
 
   // systemd hands a unit a minimal PATH, which will not include the places a
-  // single-binary tool installs itself. Carry the paths that matter, and pin
-  // the runtime binary outright if we can find it now.
+  // single-binary tool installs itself. Include the paths used by agent programs.
   const searchPath = [
     join(HOME, '.local/bin'), join(HOME, 'bin'),
     '/usr/local/bin', '/usr/bin', '/bin',
     ...(process.env.PATH ?? '').split(delimiter),
   ].filter((p, i, a) => p && a.indexOf(p) === i).join(':');
-
-  let herdrBin = '';
-  if (process.env.HELM_HERDR_BIN?.trim()) {
-    herdrBin = `Environment=${systemdArg(`HELM_HERDR_BIN=${process.env.HELM_HERDR_BIN.trim()}`)}\n`;
-  } else {
-    try {
-      // Resolve against the PATH we put in the unit. A login shell can rewrite
-      // PATH and select a different Herdr install than helm's own launcher.
-      const { stdout } = await exec('sh', ['-c', 'command -v herdr'], {
-        env: { ...process.env, PATH: searchPath },
-      });
-      if (stdout.trim()) herdrBin = `Environment=${systemdArg(`HELM_HERDR_BIN=${stdout.trim()}`)}\n`;
-    } catch { /* fall back to PATH lookup at run time */ }
-  }
 
   writeFileSync(
     join(unitDir, UNIT),
@@ -176,7 +161,7 @@ Restart=always
 RestartSec=3
 Environment=NODE_ENV=production
 Environment=${systemdArg(`PATH=${searchPath}`)}
-${herdrBin}
+
 [Install]
 WantedBy=default.target
 `

@@ -3,23 +3,8 @@ import { EventEmitter } from 'node:events';
 import { homedir } from 'node:os';
 import { scopeCommand, scopeEnv } from './cgroup-scope.js';
 
-/**
- * Terminals helm owns.
- *
- * The alternative, and what this replaces, was to let herdr own every
- * terminal and read its *rendered screen* back on a timer. That cost a full
- * screen read every 120ms, and because a full-screen program repaints rather
- * than appends, the common case was the whole screen crossing the network
- * several times a second. It also meant two emulators in series: herdr's
- * renderer, then xterm in the browser, which would answer control queries
- * (device attributes, cursor position) that were never addressed to it and
- * send those answers back as keystrokes - the junk that appeared at the
- * prompt before anyone had typed.
- *
- * A pty is the thing xterm was built to talk to. Bytes out, bytes in, and a
- * size that can actually change. herdr keeps the panes you start at the
- * keyboard; this is for the terminal inside the app.
- */
+// Send the original terminal bytes to xterm. Rendering a screen twice
+// can send cursor position replies back to the shell as keystrokes.
 
 /** Output is gathered for this long before being sent, to make one frame of many writes. */
 const FLUSH_MS = 16;

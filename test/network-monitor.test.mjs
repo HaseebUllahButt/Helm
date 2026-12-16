@@ -8,7 +8,7 @@ import { EventEmitter } from 'node:events';
 const dir = mkdtempSync(join(tmpdir(), 'helm-net-monitor-'));
 Object.assign(process.env, { HELM_DIR: dir, HELM_DB: join(dir, 'hub.sqlite'), HELM_SSH_DIR: join(dir, 'ssh'),
   HELM_PROCS_SOCKET: join(dir, 'procs.sock'), HELM_TERMINALS_SOCKET: join(dir, 'terminals.sock'),
-  HELM_NATIVE_SOCKET: join(dir, 'native.sock'), HERDR_SOCKET_PATH: join(dir, 'herdr.sock'), HELM_NO_SERVICE: '1' });
+  HELM_NATIVE_SOCKET: join(dir, 'native.sock'), HELM_NO_SERVICE: '1' });
 const { NetworkMonitor, networkSignature } = await import('../packages/connect/src/network-monitor.js');
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 

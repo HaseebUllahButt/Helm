@@ -397,9 +397,6 @@ code, pre, kbd { font-family: var(--mono); }
 .iconbtn svg { display: block; flex: none; }
 .iconbtn:hover:not(:disabled) { color: var(--text); background: var(--accent); }
 .iconbtn:disabled { opacity: 0.35; }
-.iconbtn .slowmark {
-  position: absolute; top: 3px; right: 3px; font: 700 9px/1 var(--mono); color: var(--amber-text);
-}
 .back { padding: 0; margin-left: -4px; color: var(--text-dim); }
 
 .menu {

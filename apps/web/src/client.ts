@@ -37,8 +37,7 @@ export interface Environment {
     sharedKeys?: boolean;
     platform?: string;
     arch?: string;
-    /** 'pty' when terminals are helm's own; 'panes' is the slow fallback. */
-    terminals?: 'pty' | 'panes' | 'unavailable';
+    terminals?: 'pty' | 'unavailable';
     /** This machine holds a Groq key, so it can transcribe what you say. */
     voice?: boolean;
     /** Named agent messages and reply history. */
@@ -49,7 +48,7 @@ export interface Environment {
     remoteHelpers?: boolean;
     /** Can send a wake signal on a local network. */
     wakeSender?: boolean;
-    runtime?: { version: string };
+    runtime?: { name: string };
     /** Which helm this machine runs; null where it is not a git checkout. */
     version?: { commit: string; full?: string; time?: number; dirty?: boolean; dir?: string; branch: string; subject: string; updatable: boolean } | null;
     /** This machine and another both have their own saved changes. */
@@ -90,7 +89,6 @@ export interface Profile {
 }
 
 export interface Session {
-  paneId?: string;
   /** When the agent began summarising its conversation, while it still is. */
   compacting?: number | boolean;
   id: string;
@@ -146,7 +144,7 @@ export interface Session {
   rewindSupported?: boolean;
   /** A managed provider shared by the terminal client and paired apps. */
   shared?: boolean;
-  /** Set on a terminal helm owns: a pty, not a herdr pane. */
+  /** The terminal host owns this chat. */
   pty?: boolean;
   /** A normal local CLI launch; app and laptop share its native terminal. */
   nativeCli?: boolean;

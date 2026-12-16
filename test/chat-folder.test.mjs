@@ -31,12 +31,6 @@ const { NumberedInputDelivery } = await import('../packages/connect/src/input-de
 const { MachineInputDelivery } = await import('../packages/connect/src/machine-input-delivery.js');
 const { claudeKey, recordedFolder, findMovedFolder } = await import('../packages/connect/src/chat-folder.js');
 
-class StubRuntime extends EventEmitter {
-  async read() { return { text: '' }; }
-  watch() {}
-  async listLive() { return new Map(); }
-}
-
 class FakeDriver extends EventEmitter {
   constructor(opts) { super(); Object.assign(this, opts); this.engineSessionId ??= randomUUID(); this.pending = new Map(); this.status = 'idle'; }
   async start() { this.started = true; }
@@ -63,7 +57,7 @@ function helm() {
   const events = new EventLog(join(process.env.HELM_DIR, `events-${n++}`));
   const drivers = [];
   const make = (hasProc = () => false) => {
-    const s = new Sessions(new StubRuntime(), {
+    const s = new Sessions({
       events,
       procHost: Object.assign(new EventEmitter(), { hasProc }),
       makeDriver: (engine, opts) => { const d = new FakeDriver({ engine, ...opts }); drivers.push(d); return d; },

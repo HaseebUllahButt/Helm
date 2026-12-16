@@ -27,7 +27,7 @@ machine -> folder -> chat. Each chat runs one profile: a CLI on an account.
 - **Agents run headless through each CLI's own protocol** and give a typed
   event stream. Reading a terminal and typing `y`/`n` blind was the old way
   and made the screen dead while the agent worked. Helm runs terminals in its own
-  host and can also connect to existing Herdr panes.
+  host.
 
 ## Two invariants you can break without noticing
 
@@ -95,7 +95,5 @@ machine -> folder -> chat. Each chat runs one profile: a CLI on an account.
   compromise, review machines and devices added before removal. Revoking a
   signer also blocks browser credentials that it signed.
 
-- **A herdr pane read includes old scrollback,** so an old warning reads as
-  current. Read the live screen.
 - **Reviews:** a second model's review has been confidently wrong here. Run
   the code before trusting a claim either way.

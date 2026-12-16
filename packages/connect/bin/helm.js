@@ -140,7 +140,6 @@ async function openApp() {
 /** Point the relay's local database at this machine's helm directory. */
 const useHubDb = () => { process.env.HELM_DB = join(HELM_DIR, 'hub.sqlite'); };
 
-const runtimeLabel = info => info.name === 'helm' ? 'Helm' : `herdr ${info.version} (protocol ${info.protocol})`;
 const serviceLogs = () => platform() === 'darwin'
   ? '  Read logs with: tail -f ~/Library/Logs/helm/serve.log'
   : '  Read logs with: journalctl --user -u helm-serve -f';
@@ -312,19 +311,6 @@ async function joinCmd() {
   const positionalAt = rest[codeIndex + 1]?.startsWith('--') ? null : rest[codeIndex + 1];
   const at = linkAt || strFlag('at', positionalAt || process.env.HELM_AT);
   if (!at) die('Set --at to https://host.example, or http://127.0.0.1:8787 for this machine.');
-
-  // Check the runtime before joining, so a machine that cannot actually run
-  // agents never shows up in the app as one that can.
-  process.stdout.write('Checking agent software... ');
-  try {
-    const { startRuntime } = await import('../src/runtime/index.js');
-    const { runtime, info } = await startRuntime();
-    runtime.stop();
-    console.log(runtimeLabel(info));
-  } catch (err) {
-    console.log('failed');
-    die(err.message);
-  }
 
   process.stdout.write('Finding agent accounts... ');
   const { refreshProfiles } = await import('../src/profiles.js');
@@ -2460,19 +2446,6 @@ try {
           ? 'routes:   the Helm running here is too old to say - update it'
           : 'routes:   Helm is not running here, so nothing is being routed');
       }
-      let panes = false;
-      try {
-        const { startRuntime } = await import('../src/runtime/index.js');
-        const { runtime, info } = await startRuntime();
-        runtime.stop();
-        panes = info.name !== 'helm';
-        console.log(`runtime:  ${runtimeLabel(info)}`);
-      } catch (err) {
-        console.log(`runtime:  unavailable - ${err.message}`);
-      }
-
-      // Which terminal you actually get. The fallback works but is slow
-      // enough to notice, and it used to be invisible until you used it.
       const { loadPty, ptyUnavailable } = await import('../src/pty.js');
       if (await loadPty()) {
         const { TerminalHost } = await import('../src/terminals.js');
@@ -2485,8 +2458,8 @@ try {
         host.detach();
         console.log(`terminals: own pty${up ? `, host running (${open} open)` : ', host idle'}`);
       } else {
-        console.log(`terminals: ${panes ? 'herdr panes (slow)' : 'unavailable'} - no pty: ${ptyUnavailable()}`);
-        console.log('           Install a compiler, then run install.sh again to add fast terminal support.');
+        console.log(`terminals: unavailable - no pty: ${ptyUnavailable()}`);
+        console.log('           Install a compiler, then run install.sh again to add terminal support.');
       }
       break;
     }

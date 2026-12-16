@@ -87,11 +87,6 @@ writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({
 
 test.after(() => rmSync(root, { recursive: true, force: true }));
 
-class Runtime extends EventEmitter {
-  async listLive() { return new Map(); }
-  watch() {}
-}
-
 class FakeDriver extends EventEmitter {
   constructor(opts) {
     super();
@@ -133,7 +128,7 @@ test('already imported completed Codex images recover once, survive reopening, a
   ].map(x => JSON.stringify(x)).join('\n');
   writeFileSync(path, source);
   const { Sessions } = await import('../packages/connect/src/sessions.js');
-  const sessions = new Sessions(new Runtime(), { makeDriver: () => { throw Error('history must not start an agent'); } });
+  const sessions = new Sessions({ makeDriver: () => { throw Error('history must not start an agent'); } });
   const session = await sessions.resumeExternal({ engine: 'codex', account: 'codex', id });
   // Recreate the log written by the old parser, before opening imported images.
   sessions.events.remove(session.id);
@@ -160,7 +155,7 @@ test('already imported completed Codex images recover once, survive reopening, a
   assert.equal(readFileSync(path, 'utf8'), source, 'the provider transcript is untouched');
   await sessions.prepareHistory(session.id);
   assert.equal(sessions.history(session.id).last, correction.seq, 'reopening does not append duplicate corrections');
-  const reopened = new Sessions(new Runtime(), { makeDriver: () => { throw Error('must not launch'); } });
+  const reopened = new Sessions({ makeDriver: () => { throw Error('must not launch'); } });
   await reopened.prepareHistory(session.id);
   assert.equal(reopened.history(session.id).events.find(e => e.type === 'turn.images').attachments[0].data, data);
   assert.equal(reopened.history(session.id).last, correction.seq);
@@ -193,7 +188,7 @@ test('an active external Codex thread is monitored, then managed after its owner
 
   let driver;
   const { Sessions } = await import('../packages/connect/src/sessions.js');
-  const sessions = new Sessions(new Runtime(), {
+  const sessions = new Sessions({
     makeDriver: (_engine, opts) => (driver = new FakeDriver(opts)),
   });
   const monitored = await sessions.resumeExternal({
@@ -262,7 +257,7 @@ test('Claude registry identifies append-per-write terminals and rejects stale or
   assert.equal((await find()).status, 'working', 'registry beats old completed transcript');
   let driver;
   const { Sessions } = await import('../packages/connect/src/sessions.js');
-  const sessions = new Sessions(new Runtime(), { makeDriver: (_engine, opts) => (driver = new FakeDriver(opts)) });
+  const sessions = new Sessions({ makeDriver: (_engine, opts) => (driver = new FakeDriver(opts)) });
   const opened = await sessions.resumeExternal({ engine: 'claude', account: 'claude', id });
   await assert.rejects(sessions.input(opened.id, 'wait for completion'), /still owns|started outside Helm/);
   assert.equal(driver, undefined);
@@ -324,7 +319,7 @@ test('an active external Claude thread is monitored and status does not take own
 
     let driver;
     const { Sessions } = await import('../packages/connect/src/sessions.js');
-    const sessions = new Sessions(new Runtime(), {
+    const sessions = new Sessions({
       makeDriver: (_engine, opts) => (driver = new FakeDriver(opts)),
     });
     const monitored = await sessions.resumeExternal({
@@ -360,7 +355,7 @@ test('an inactive Devin history opens without starting a provider process', asyn
   assert.equal(found.transcript, devinDb);
 
   const { Sessions } = await import('../packages/connect/src/sessions.js');
-  const sessions = new Sessions(new Runtime(), {
+  const sessions = new Sessions({
     makeDriver: () => {
       started = true;
       return new FakeDriver({ engineSessionId: devinId });
@@ -388,7 +383,7 @@ test('detected sessions enter working and done without opening or stopping the e
   t.after(() => held.release());
   writeFileSync(join(codexHome, 'session_index.jsonl'), JSON.stringify({ id, thread_name: 'Fix external status' }) + '\n');
   const { Sessions } = await import('../packages/connect/src/sessions.js');
-  const sessions = new Sessions(new Runtime(), { makeDriver: () => { throw Error('must not launch'); } });
+  const sessions = new Sessions({ makeDriver: () => { throw Error('must not launch'); } });
   const foundId = `found:codex:${id}`;
   const get = async () => (await sessions.list({ includeDetected: true })).find((s) => s.id === foundId);
   assert.equal((await get()).status, 'working');
@@ -424,7 +419,7 @@ test('a lock file that no program holds is not a running Codex chat', { skip: pr
   const found = (await inventory([{ id: 'codex', engine: 'codex', env: { CODEX_HOME: codexHome } }])).find((x) => x.id === id);
   assert.equal(found.active, false);
   const { Sessions } = await import('../packages/connect/src/sessions.js');
-  const sessions = new Sessions(new Runtime(), { makeDriver: () => { throw Error('must not launch'); } });
+  const sessions = new Sessions({ makeDriver: () => { throw Error('must not launch'); } });
   const row = (await sessions.list({ includeDetected: true })).find((s) => s.id === `found:codex:${id}`);
   assert.notEqual(row?.status, 'working');
   assert.notEqual(row?.alive, true);
