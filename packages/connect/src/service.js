@@ -7,9 +7,17 @@ import { platform, userInfo } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { HOME } from './paths.js';
 import { ensureFastTcp, ensureTcpRecovery } from './network-recovery.js';
+import { configureWsl } from './wsl-service.js';
 import { OWN_NAME } from './own-node.js';
 
 const exec = promisify(execFile);
+async function windowsStartup(unit, remove = false) {
+  try { await configureWsl(unit, remove); }
+  catch (err) {
+    console.warn('Helm could not ' + (remove ? 'remove' : 'set up') + ' Windows sign-in. ' +
+      'Keep Ubuntu open. Check Windows access in Ubuntu. ' + (err.code || ''));
+  }
+}
 const AGENT_UNIT = 'helm-agent.service';
 const SERVE_UNIT = 'helm-serve.service';
 const unitDir = join(HOME, '.config/systemd/user');
@@ -189,6 +197,7 @@ WantedBy=default.target
       `    sudo loginctl enable-linger ${userInfo().username}`
     );
   }
+  await windowsStartup(UNIT);
   return { installed: true, unit: UNIT, lingering };
 }
 
@@ -206,6 +215,7 @@ export async function uninstallService({ mode = 'agent' } = {}) {
   await (await import('./update.js')).removeUpdateTimer().catch(() => {});
   const file = join(unitDir, UNIT);
   if (existsSync(file)) rmSync(file);
+  await windowsStartup(UNIT, true);
   await exec('systemctl', ['--user', 'daemon-reload']).catch(() => {});
   return { removed: true };
 }
@@ -292,6 +302,7 @@ export async function startService({ port = 8787 } = {}) {
         await exec('systemctl', ['--user', 'daemon-reload']);
         await exec('systemctl', ['--user', 'enable', unit]);
         await exec('systemctl', ['--user', 'restart', unit]);
+        await windowsStartup(unit);
         return { installed: true, unit };
       }
     }
