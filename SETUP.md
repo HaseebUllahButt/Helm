@@ -53,7 +53,10 @@ To control another computer from a Windows browser, [pair the browser](#add-a-ph
 3. Install Git, Node and npm inside Ubuntu. Check that `node -p process.platform` prints `linux`.
 4. [Install Helm](README.md#install-helm-on-linux-or-macos) from your Ubuntu home folder.
    Use Ubuntu for the join command too.
-5. Keep Ubuntu running while you use Helm. Run `helm open` in Ubuntu to reopen your Windows browser.
+5. Helm starts Ubuntu in the background when you sign in to Windows. You can close the Ubuntu terminal.
+   If Helm cannot set up Windows sign-in, keep Ubuntu open. Run `helm start` in Ubuntu to try again.
+   Run `helm open` to reopen your Windows browser. Run `helm service uninstall --serve` to remove automatic startup.
+   Keep the computer awake and connected for phone access.
 
 ### Mac
 

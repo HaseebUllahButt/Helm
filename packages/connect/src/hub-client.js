@@ -14,7 +14,10 @@ import { hubCredential, hubAddresses, secureHubAddress } from '@helm/protocol/ne
  */
 export function hubUrls(net, env) {
   const own = env && env !== net.self ? net.machines?.[env]?.endpoints ?? [] : [];
-  return hubAddresses(net, own);
+  // Loopback already reaches our hub. Calling its public address again
+  // stalls every offline lookup on networks that block traffic back in.
+  const local = new Set((net.machines?.[net.self]?.endpoints ?? []).map(url => url.trim().replace(/\/+$/, '')));
+  return hubAddresses(net, own).filter((url, index) => index === 0 || !local.has(url));
 }
 
 /** A controller connection, sharing the daemon's provider rather than spawning one. */
