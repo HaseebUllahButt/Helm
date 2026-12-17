@@ -129,5 +129,9 @@ test('a machine that did not answer keeps its last known state, dated', () => {
     const text = render(merged, { roster: { vm: { name: 'vm', online: true }, lap: { name: 'laptop', online: false } } });
     assert.match(text, /laptop \(offline · last seen 3h ago\)/);
     assert.match(text, /refactor/);
+    const now = Date.now();
+    const woke = render(merged, { now, connections: { lap: { lastSeen: now - 120000 } } });
+    assert.match(woke, /laptop \(offline · last seen 2m ago\)/);
+    assert.equal(merged.machines.lap.at, t0);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
