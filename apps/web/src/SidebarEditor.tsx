@@ -61,7 +61,7 @@ export function SidebarEditor({ value, close, save }: {
             onClick={() => scene === 'photo' && !look.photo ? input.current?.click() : set({...look, scene})}>
             {scene === 'plain' || (scene === 'photo' && !look.photo)
               ? <Icon name={scene === 'plain' ? 'sidebar' : 'image'} size={20}/>
-              : <SidebarScene look={{...look, scene, motion: false}}/>}
+              : <SidebarScene look={{...look, scene, light: 'art', motion: false}}/>}
             <span>{scenes[scene]}</span>
             {scene === look.scene && <i><Icon name="check" size={13}/></i>}
           </button>)}
@@ -78,8 +78,8 @@ export function SidebarEditor({ value, close, save }: {
           <button disabled={busy} onClick={() => set({...look, scene: 'harbour', photo: undefined})}>Remove photo</button>
         </div>}
         {!plain && !photo && <>
-          <div className="scene-label">Sky{look.light === 'auto' && <small>Follows your clock</small>}</div>
-          <div className="scene-lights" role="group" aria-label="Sky">
+          <div className="scene-label">Lighting{look.light === 'art' && <small>Original colours</small>}{look.light === 'auto' && <small>Follows your clock</small>}</div>
+          <div className="scene-lights" role="group" aria-label="Lighting">
             {lights.map(light => {
               const [top, mid, low] = skies[light === 'auto' ? 'day' : light];
               return <button key={light} aria-pressed={light === look.light} onClick={() => set({...look, light})}>
