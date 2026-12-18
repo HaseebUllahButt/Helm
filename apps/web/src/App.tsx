@@ -266,7 +266,7 @@ function Shell({ client, conn, onSignOut }: {
       each opens the waiting box at the top on that chat. */
   const [islandPing, setIslandPing] = useState<IslandCall | null>(null);
   const [islandPick, setIslandPick] = useState<IslandCall | null>(null);
-  const { header, save: saveHeader } = useSidebarHeader(client, scope);
+  const { header, save: saveHeader, label: headerLabel } = useSidebarHeader(client, scope);
   const [editHeader, setEditHeader] = useState(false);
   const [palette, setPalette] = useState(false);
   /** The keyboard new-chat box; a folder skips straight to the agent picker. */
@@ -1735,6 +1735,7 @@ function Shell({ client, conn, onSignOut }: {
         {view.kind === 'app-settings' ? (
           <SettingsView
             onHeader={() => setEditHeader(true)}
+            headerLabel={headerLabel}
             client={client} envs={envs} onBack={back}
             onVoice={markVoice}
             onOpen={(v) => push(v)} onUnpair={() => setUnpairing(true)}

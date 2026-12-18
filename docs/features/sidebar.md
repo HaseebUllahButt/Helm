@@ -10,7 +10,9 @@ until `text` starts with "helm / Search anything".
   Motion respects the device setting for reduced motion. Plain hides the art.
 - **Save on all devices** shares the header, including the selected photo.
   **Reset** restores the original view. Save it to reset all devices.
+  Settings shows **Waiting to sync** until Helm confirms the save.
   An offline save applies on reconnect unless another device saved a newer choice.
+  A setting imported from an older app never takes priority over a save.
   A photo from before this change stays on its device until you save it.
 - **Check:** Choose Alpine, Aurora and Tall. Save and reload. Check the
   picture at phone and desktop widths. Collapse and reopen the sidebar.

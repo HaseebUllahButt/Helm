@@ -11,11 +11,7 @@ export const skies = {
   violet: ['#140c38','#6720a8','#fb8cca','#e7b6ff'],
 };
 export type Sky = keyof typeof skies;
-// The paintings follow the top-to-bottom order of previews.webp.
-export const scenes = {
-  harbour: 'Harbour', alpine: 'Alpine', city: 'City', cranes: 'Cranes', irises: 'Irises',
-  mesa: 'Mesa', orbit: 'Orbit', plain: 'Plain', photo: 'Photo',
-};
+export const scenes = { alpine: 'Alpine', irises: 'Irises', plain: 'Plain', photo: 'Photo' };
 // Change this when replacing artwork. The service worker keeps each version.
 export const sceneUrl = (name: string) => `/scenes/${name}.webp?v=2`;
 export interface HeaderStyle {
@@ -26,7 +22,7 @@ export interface HeaderStyle {
   photo?: string;
   position: number;
 }
-export const original: HeaderStyle = { scene: 'harbour', light: 'art', size: 'medium', motion: true, position: 50 };
+export const original: HeaderStyle = { scene: 'alpine', light: 'art', size: 'medium', motion: true, position: 50 };
 export function parseHeader(v: any): HeaderStyle {
   if (!v) return original;
   const photo = typeof v.photo === 'string' && v.photo.startsWith('data:image/jpeg;base64,') ? v.photo : undefined;
