@@ -652,7 +652,6 @@ function Shell({ client, conn, onSignOut }: {
     });
     const go = (id: string, title: string, keywords: string, stack: MainView[]) =>
       items.push({ id, group: 'action', title, keywords, run: () => navigate(stack) });
-    items.push({ id: 'a:header', group: 'action', title: 'Customize sidebar', keywords: 'header appearance photo scene sky wallpaper', run: () => setEditHeader(true) });
     go('a:settings', 'Settings', 'preferences', [{ kind: 'app-settings' }]);
     go('a:owner', 'Your preferences', 'owner plain english keeper agents', [{ kind: 'app-settings' }, { kind: 'owner' }]);
     go('a:updates', 'Updates', 'version upgrade machines', [{ kind: 'app-settings' }, { kind: 'updates' }]);
@@ -1550,20 +1549,12 @@ function Shell({ client, conn, onSignOut }: {
                 <b className="wordmark">helm</b>
               </button>
             </div>
-            {/* Live is just the dot, even with some machines off: the machines
-                list below already says who is online. Words appear only when
-                this device cannot reach Helm. */}
-            {(() => {
-              const online = envs.filter((e) => e.online).length;
-              const live = status === 'live';
-              return <span className={`conn ${status}`} title={conn.error ? errorMessage(conn.error) : (live ? `Connected · ${online} of ${envs.length} machines online` : status)}
-                role="status" aria-label={live ? `Connected, ${online} of ${envs.length} machines online` : undefined}>
-                <i />{live ? '' : status}
-              </span>;
-            })()}
+            {status !== 'live' && (
+              <span className={`conn ${status}`} title={conn.error ? errorMessage(conn.error) : status} role="status">
+                <i />{status}
+              </span>
+            )}
             <span className="side-tools">
-              <button className="iconbtn scene-toggle" title="Customize sidebar" aria-label="Customize sidebar"
-                onClick={() => setEditHeader(true)}><Icon name="image" size={17}/></button>
               <button
                 className="iconbtn settings-toggle" title="Settings" aria-label="Settings"
                 onClick={() => navigate([{ kind: 'app-settings' }])}
