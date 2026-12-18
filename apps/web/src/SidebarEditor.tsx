@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react';
 import { Icon } from './Icon';
 import { Sheet } from './Modal';
-import { original, scenes, sceneUrl, SidebarScene, skies, type HeaderStyle } from './SidebarSunset';
+import { collections, original, scenes, sceneUrl, SidebarScene, skies, type Collection, type HeaderStyle } from './SidebarSunset';
 
 const lights = ['auto', ...Object.keys(skies)] as HeaderStyle['light'][];
 const views = Object.keys(scenes) as HeaderStyle['scene'][];
@@ -28,6 +28,9 @@ export function SidebarEditor({ value, close, save }: {
 }) {
   const [draft, set] = useState<HeaderStyle>();
   const look = draft ?? value;
+  const { name, credit, collection } = scenes[look.scene];
+  const [browse, setBrowse] = useState<Collection>();
+  const active = browse ?? (look.scene === original.scene ? collections[0] : collection);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
@@ -57,17 +60,27 @@ export function SidebarEditor({ value, close, save }: {
         </SidebarScene>
       </div>
       <div className="scene-options">
-        <div className="scene-label">Artwork</div>
-        {/* Both thumbnails use the preview files, so switching art needs no fetch. */}
-        <div className="scene-views" role="group" aria-label="Artwork">
-          {views.map(scene => <button key={scene} aria-pressed={scene === look.scene} disabled={busy}
+        <div className="scene-credit" aria-live="polite">
+          {credit ? <a href={credit.url} target="_blank" rel="noopener noreferrer">
+            <span><strong>{credit.title}</strong><small>{credit.artist}</small></span>
+            <small>The Met ↗</small>
+          </a> : <strong>{name}</strong>}
+        </div>
+        <div className="segmented scene-collections" role="group" aria-label="Collection">
+          {collections.map(group => <button key={group} aria-pressed={active === group}
+            className={active === group ? 'on' : ''} onClick={() => setBrowse(group)}>{group}</button>)}
+        </div>
+        {/* Only load the open collection. The thumbnails are also the preview files. */}
+        <div className="scene-views" role="group" aria-label="Artwork" data-collection={active}>
+          {views.filter(scene => scenes[scene].collection === active).map(scene =>
+            <button key={scene} aria-pressed={scene === look.scene} disabled={busy}
             onClick={() => scene === 'photo' && !look.photo ? input.current?.click() : set({...look, scene})}>
             {scene === 'plain' || (scene === 'photo' && !look.photo)
               ? <Icon name={scene === 'plain' ? 'sidebar' : 'image'} size={20}/>
               : <span className="scene-thumb">
                   <img src={scene === 'photo' ? look.photo : sceneUrl(scene)} alt=""/>
                 </span>}
-            <span>{scenes[scene]}</span>
+            <span>{scenes[scene].name}</span>
             {scene === look.scene && <i><Icon name="check" size={13}/></i>}
           </button>)}
         </div>
@@ -109,7 +122,7 @@ export function SidebarEditor({ value, close, save }: {
         {error && <p role="alert">{error}</p>}
       </div>
       <div className="scene-footer">
-        <button disabled={busy} onClick={() => { set({ ...original, photo: look.photo }); setError(''); }}>Reset</button>
+        <button disabled={busy} onClick={() => { set({ ...original, photo: look.photo }); setBrowse('More'); setError(''); }}>Reset</button>
         <button className="primary" disabled={busy} onClick={apply}>Save on all devices</button>
       </div>
     </div>

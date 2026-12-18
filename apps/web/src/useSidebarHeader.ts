@@ -104,7 +104,7 @@ export function useSidebarHeader(client: Client, scope: string) {
   }, [client, take, publish]);
 
   const status = header.pending ? 'Waiting to sync' : header.version ? 'Saved' : '';
-  return { header: header.look, save, label: [scenes[header.look.scene], status].filter(Boolean).join(' · ') };
+  return { header: header.look, save, label: [scenes[header.look.scene].name, status].filter(Boolean).join(' · ') };
 }
 
 // The editor can keep a previous photo while previewing another scene.
