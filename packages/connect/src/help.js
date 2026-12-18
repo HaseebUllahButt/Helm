@@ -142,6 +142,8 @@ export const USAGE = `helm - Control your coding agents from anywhere
                                     Show or change the folder a chat works in
   helm pickup [chat-id] [-n 3]      Show where earlier project chats stopped on every machine
                                     Show requests, unfinished work, commits and unsaved changes
+  helm coworkers [--edit <files...> | --clear] [--json]
+                                    Show other agents at work in this folder and their planned edits
   helm say <id> <text...>           Send a message from this agent (a plain prompt outside a chat)
   helm reply <message-id> <text...> Reply to an agent message
   helm say <chat> --check <message-id> Check delivery of a saved message
@@ -280,6 +282,7 @@ Chats and agents
   delegate-result  Read a helper's result
   webchat          Use a signed-in web chat (Gemini, ChatGPT, Claude.ai) as an account
   say, reply       Send a message to an agent, or answer one
+  coworkers        Check who else works in this folder
   messages         Read messages in this chat and its helpers
   delete           Delete a chat
   chat-folder      Show or change a chat's folder
@@ -416,6 +419,12 @@ const DETAILS = {
   dispatch: `
   Add --wake to wake an offline machine and wait up to 5 minutes for it.
   Run helm dispatch-status <id> to check a task after Helm accepts it.`,
+
+  coworkers: `
+  In a chat, use paths from the chat folder. Outside a chat, see the current folder.
+  Use --edit to add files to your plan and see who else plans to edit them.
+  Helm does not lock files. Use helm say <id> -- "text" to agree on changes.
+  Use --clear to clear your plan. Helm also clears it when your agent goes idle.`,
 
   say: `
   Messages wait for the receiver's next turn.

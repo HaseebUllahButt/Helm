@@ -195,6 +195,14 @@ and a project copy nobody kept. A helper can run on another machine
 - **Reach:** Agents → **Messages between agents**. In a chat: `helm say
   <chat-id> -- "q"`, `helm reply <message-id> -- "a"`, `helm messages
   --json`. Outside a chat `helm say` is a plain owner message.
+- **Shared folders:** Run `helm coworkers` to see other agents at work in
+  this folder on this machine. Separate worktrees have separate lists.
+  Before editing, run `helm coworkers --edit src/file.js` to share paths
+  from the chat folder. The command lists overlaps. Agree on changes with
+  `helm say`. File plans survive a restart and clear on idle or `--clear`.
+  Terminal chats can appear in the list without support for messages.
+  To check, run two fake-slow chats in one folder. Announce the same file
+  from each chat. Check the warning, restart Helm and check again.
 - **Rules:**
   - Only the message travels, not history. It waits for the next turn and
     never interrupts. It does not also wake the parent with a result. No

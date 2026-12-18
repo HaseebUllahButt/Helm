@@ -4,7 +4,7 @@ import { BASH_GUARD_MODES } from './pi-settings.js';
 import { nativeAccount } from './native-account.js';
 import { nativeCommands, nativeSettingCommand } from './native-controls.js';
 import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync, rmdirSync, rmSync } from 'node:fs';
-import { basename, dirname, join, resolve } from 'node:path';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
 import { EventEmitter } from 'node:events';
@@ -860,6 +860,41 @@ export class Sessions extends EventEmitter {
       .sort((a, b) => rank(a) - rank(b) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
   }
 
+  // Publish and compare in one synchronous step. Two agents starting together
+  // cannot both see an empty list. Plans are advice, never file locks.
+  coworkers(id, { cwd, files } = {}) {
+    const self = id ? this.get(id) : null;
+    const folder = self?.cwd || (typeof cwd === 'string' && cwd && realFolder(cwd));
+    if (!folder) throw new Error('Choose a chat folder.');
+    const busy = s => ['working', 'blocked', 'starting'].includes(s.status) || this.#deliveryState.isSending(s.id);
+    if (files !== undefined) {
+      if (!self || !busy(self) || self.stoppedAt || self.archived) throw new Error('Share file names from a working chat.');
+      if (!Array.isArray(files)) throw new Error('Give a list of files.');
+      const paths = files.map(file => {
+        if (typeof file !== 'string' || !file || /[\x00-\x1f]/.test(file)) throw new Error('Give a file name.');
+        const path = relative(folder, realFolder(resolve(folder, file)));
+        if (!path || path === '..' || path.startsWith('..' + sep) || isAbsolute(path)) throw new Error('Choose files inside the chat folder.');
+        return path;
+      });
+      if (paths.length) self.editFiles = [...new Set([...(self.editFiles ?? []), ...paths])];
+      else delete self.editFiles;
+      this.#save();
+    }
+    const mine = self?.editFiles ?? [];
+    const agents = [];
+    for (const s of this.#index.values()) {
+      if (s === self || !busy(s) || s.stoppedAt || s.archived || s.delegation?.hidden || !s.cwd
+        || ENGINES[s.engine]?.answersOnly || (!s.driver && !s.nativeCli)) continue;
+      // Helm resolves its own folders when starting or moving a chat.
+      if (s.cwd !== folder && (!(s.external || s.nativeCli || s.nativeSocket) || realFolder(expand(s.cwd)) !== folder)) continue;
+      const contact = !!s.driver && !s.external && !s.nativeChat && !s.nativeCli;
+      const editing = s.editFiles ?? [];
+      agents.push({ id: s.id, engine: s.engine, title: s.title, status: s.status, contact,
+        files: editing, overlap: editing.filter(file => mine.includes(file)) });
+    }
+    return { folder, files: mine, agents };
+  }
+
   // Helpers a chat delegates to (session-delegation.js)
   dismissChildFailures(id) { return this.#delegation.dismissChildFailures(id); }
   isDelegatedConversation(engine, id) { return this.#delegation.isDelegatedConversation(engine, id); }
@@ -1198,12 +1233,9 @@ export class Sessions extends EventEmitter {
     try {
       driver = await this.#driver(session);
       await driver.start();
-      // A model the agent refused is corrected by a settings event mid-start
-      // (the record then carries what is actually running). When the refused
-      // value was the account's stored default it is stale - providers retire
-      // names - so drop it rather than fail the same way on every new
-      // session. An explicit pick that missed is left alone.
-      if (model && session.model !== model) {
+      // An alias can come back as a full model ID. Only a confirmed
+      // refusal can invalidate the account default, never a timeout or rename.
+      if (model && driver.refusedModel === model && session.model !== model) {
         try {
           const prefs = modelPrefs(profile);
           if (prefs?.default === model) {

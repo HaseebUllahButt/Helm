@@ -119,7 +119,7 @@ export function Home({ client, machines, brain, near, onOpenMachine, onDashboard
 
   // What a new chat on this account starts with, unless picked here.
   const now: Picks = {
-    model: agent?.prefs?.default || undefined,
+    model: (catalog ? catalog.prefs?.default : agent?.prefs?.default) || undefined,
     effort: agent?.defaults?.effort || undefined,
     mode: agent?.defaults?.mode && agent.defaults.mode !== 'plan' ? agent.defaults.mode : undefined,
     speed: agent?.defaults?.speed || undefined,
@@ -150,7 +150,7 @@ export function Home({ client, machines, brain, near, onOpenMachine, onDashboard
     const env = machine.id;
     const params = {
       quick: true, profileId: agent.profile.id,
-      model: now.model || undefined, effort: now.effort || undefined,
+      model: picks.model || undefined, effort: now.effort || undefined,
       mode: now.mode && now.mode !== 'plan' ? now.mode : undefined, speed: now.speed || undefined,
     };
     try { onStart(

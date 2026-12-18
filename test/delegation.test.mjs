@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, existsSync
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { WRITING_REMINDER } from '../packages/protocol/brief.js';
+import { stripBrief, WRITING_REMINDER } from '../packages/protocol/brief.js';
 
 process.env.HELM_DIR = mkdtempSync(join(tmpdir(), 'helm-delegation-'));
 process.env.HELM_NO_SERVICE = '1';
@@ -1102,6 +1102,31 @@ test('agents get the tool instructions as standing instructions, not in the owne
   assert.equal(drivers.get(parent.id).sent, `Continue\n\n${WRITING_REMINDER}`);
   const child = await sessions.delegate({ id: parent.id, profileId: 'claude-main', task: 'Review' });
   assert.equal(drivers.get(child.session.id).instructions, `${drivers.get(parent.id).instructions} helper of ${parent.id}`);
+});
+
+test('agents sharing a folder see overlapping edits before writing, only while working', async t => {
+  const { sessions, drivers } = setup(t);
+  sessions.delegationBrief = () => 'Helm';
+  const cwd = process.env.HELM_DIR;
+  const a = await sessions.start({ cwd, profileId: 'codex-main' });
+  const b = await sessions.start({ cwd, profileId: 'claude-main' });
+  const apart = await sessions.start({ quick: true, profileId: 'codex-main' });
+  await sessions.input(a.id, 'Fix the form');
+  await sessions.input(apart.id, 'Other work');
+  await sessions.input(b.id, 'Fix the menu');
+  assert.ok(drivers.get(b.id).sent.includes(a.id));
+  assert.equal(stripBrief(drivers.get(b.id).sent), 'Fix the menu');
+  const first = sessions.coworkers(a.id, { files: ['form.js', './menu.js'] });
+  assert.deepEqual(first.agents.map(agent => agent.id), [b.id]);
+  const second = sessions.coworkers(b.id, { files: ['menu.js'] });
+  assert.deepEqual(second.agents[0].overlap, ['menu.js']);
+  assert.deepEqual(sessions.coworkers(a.id).agents[0].overlap, ['menu.js']);
+  assert.throws(() => sessions.coworkers(b.id, { files: ['../other.js'] }));
+  sessions.coworkers(b.id, { files: [] });
+  assert.deepEqual(sessions.coworkers(a.id).agents[0].files, []);
+  drivers.get(a.id).finish();
+  assert.deepEqual(sessions.coworkers(b.id).agents, []);
+  assert.deepEqual(sessions.coworkers(a.id).files, []);
 });
 
 test('the parent notice holds only the final message and the command for the full output', async (t) => {
