@@ -448,7 +448,7 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
     // The chat opens now and says it is starting; the agent comes up behind it.
     const params = {
       ...(quick ? { quick: true } : { cwd: folder }), profileId: a.profile.id,
-      model: a.prefs?.default || undefined,
+      // The machine reads its current default. A cached account can be out of date.
       effort: a.defaults?.effort || undefined,
       mode: a.defaults?.mode && a.defaults.mode !== 'plan' ? a.defaults.mode : undefined,
       speed: a.defaults?.speed || undefined,

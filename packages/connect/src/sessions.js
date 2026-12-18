@@ -1198,12 +1198,9 @@ export class Sessions extends EventEmitter {
     try {
       driver = await this.#driver(session);
       await driver.start();
-      // A model the agent refused is corrected by a settings event mid-start
-      // (the record then carries what is actually running). When the refused
-      // value was the account's stored default it is stale - providers retire
-      // names - so drop it rather than fail the same way on every new
-      // session. An explicit pick that missed is left alone.
-      if (model && session.model !== model) {
+      // An alias can come back as a full model ID. Only a confirmed
+      // refusal can invalidate the account default, never a timeout or rename.
+      if (model && driver.refusedModel === model && session.model !== model) {
         try {
           const prefs = modelPrefs(profile);
           if (prefs?.default === model) {

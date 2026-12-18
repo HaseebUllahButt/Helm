@@ -32,7 +32,6 @@ export function Start({ client, env, cwd, quick = false, onBack, onStarted }: {
   const [logins, setLogins] = useState<LoginChoice[]>([]);
   const [accounts, setAccounts] = useState<Account[] | null>(null);
   const [key, setKey] = useState<string>('');
-  const [model, setModel] = useState('');
   const [effort, setEffort] = useState('');
   const [mode, setMode] = useState('');
   const [speed, setSpeed] = useState('');
@@ -114,7 +113,6 @@ export function Start({ client, env, cwd, quick = false, onBack, onStarted }: {
   // the same picker from a phone or laptop starts the same CLI configuration.
   useEffect(() => {
     if (!account) return;
-    setModel(account.prefs?.default ?? '');
     setEffort(account.defaults?.effort ?? '');
     setMode(account.defaults?.mode === 'plan' ? '' : account.defaults?.mode ?? '');
     setSpeed(account.defaults?.speed ?? '');
@@ -127,7 +125,7 @@ export function Start({ client, env, cwd, quick = false, onBack, onStarted }: {
     try {
       const r = await client.rpc<{ session: Session }>(env.id, 'session.start', {
         ...(quick ? { quick: true } : { cwd }), profileId: account.profile.id,
-        model: model || undefined, effort: effort || undefined,
+        effort: effort || undefined,
         mode: mode || undefined, speed: speed || undefined,
       }, 70_000);
       onStarted(r.session);

@@ -2483,7 +2483,7 @@ export class Daemon {
         // `models` is the cached catalogue object - copy before folding in
         // prefs/extras so the cache never carries one session's answer.
         let filtered = applyModelPrefs({ ...models }, prefs, { all: !!p.all });
-        if (extra.length) filtered.more = [...(filtered.more ?? []), ...extra];
+        if (extra.length) filtered.more = [...(filtered.more ?? []), ...extra.filter(id => id !== prefs?.default)];
         // Models behind a refused sign-in go last; the settings editor still sees all.
         if (!p.all) filtered = setAsideSignedOut(filtered);
         // A stored default the running agent refuses must not read as the

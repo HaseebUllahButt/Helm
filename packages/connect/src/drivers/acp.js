@@ -558,6 +558,7 @@ export class AcpDriver extends Driver {
     if (!this.#pipe || !this.engineSessionId || !requested) return;
     const r = await this.#setOption('model', model);
     if (r.error) {
+      if (!r.error.timeout) this.refusedModel = requested;
       this.#refused('model', requested, r.error);
       if (this.model === (requested || null)) this.model = before;
       return false;
