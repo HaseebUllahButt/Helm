@@ -69,6 +69,8 @@ test('a command skips remote HTTP addresses and waits while its hubs restart', a
   net.machines.aabbccddeeff = { id: 'aabbccddeeff', name: 'home-pc', endpoints: ['http://192.168.10.64:8787', 'https://home.example.invalid'] };
   const { hubRpc, hubUrls } = await import('../packages/connect/src/hub-client.js');
   const { forwardHubs } = await import('../packages/connect/src/forward.js');
+  net.machines[net.self].endpoints = ['https://this-hub.example.invalid/'];
+  assert.deepEqual(hubUrls(net, 'aabbccddeeff'), [`http://127.0.0.1:${closed}`, 'https://home.example.invalid']);
   const err = await hubRpc(net, 'aabbccddeeff', 'env.info', {}, { timeout: 3000, budget: 6000 }).then(() => null, (e) => e);
   assert.equal(err?.code, 'unreachable', err?.message);
   assert.doesNotMatch(err.message, /Use HTTPS/);

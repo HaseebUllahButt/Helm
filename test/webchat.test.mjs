@@ -293,7 +293,7 @@ for (const restart of [false, true]) test(`a numbered web question can retry a r
   const profile = webchatProfile('neon', { site: 'gemini', profile: 'test' });
   writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({ version: 1, profiles: [profile] }));
   const backend = () => {
-    const sessions = new Sessions(new EventEmitter(), { nativeDiscovery: false, procHost: host,
+    const sessions = new Sessions({ nativeDiscovery: false, procHost: host,
       makeDriver: (_engine, opts) => new WebchatDriver(opts) });
     const delivery = new MachineInputDelivery(sessions, { dir: join(process.env.HELM_DIR, 'webchat-delivery') });
     t.after(async () => { delivery.stop(); await sessions.stop(); });
@@ -430,7 +430,7 @@ for (const [enabled, numbered] of [[false, false], [true, false], [true, true]])
   host.detach = () => {};
   const profile = webchatProfile('neon', { site: 'gemini', profile: 'test' });
   writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({ version: 1, profiles: [profile] }));
-  const sessions = new Sessions(new EventEmitter(), { nativeDiscovery: false, procHost: host });
+  const sessions = new Sessions({ nativeDiscovery: false, procHost: host });
   const delivery = new MachineInputDelivery(sessions, { dir: join(process.env.HELM_DIR, 'helper-delivery') });
   t.after(async () => { delivery.stop(); await sessions.stop(); });
   delivery.setEnabled(enabled);

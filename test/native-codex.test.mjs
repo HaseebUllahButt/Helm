@@ -28,13 +28,12 @@ const { watchSessionChanges } = await import('../packages/connect/src/session-ch
 const { Sessions } = await import('../packages/connect/src/sessions.js');
 const { CodexDriver } = await import('../packages/connect/src/drivers/codex.js');
 const { UNUSED_MS } = await import('../packages/connect/src/session-worktrees.js');
-class Runtime extends EventEmitter { async listLive() { return new Map(); } }
 class OfflineHost extends EventEmitter { async ensure() { return false; } has() { return false; } hasProc() { return false; } nativeSessions() { return []; } detach() {} }
 const until = async (fn, ms = 5000) => {
   const end = Date.now() + ms;
   while (!fn()) { if (Date.now() > end) throw new Error('timed out waiting for the state'); await new Promise((r) => setTimeout(r, 5)); }
 };
-const createSessions = () => new Sessions(new Runtime(), { terminals: new OfflineHost(), nativeHost: new OfflineHost(), procHost: new OfflineHost(),
+const createSessions = () => new Sessions({ terminals: new OfflineHost(), nativeHost: new OfflineHost(), procHost: new OfflineHost(),
   nativeDiscovery: true, launchAuth: async () => new Map(), launchModels: async () => null });
 const http = createServer();
 const wsServer = new WebSocketServer({ server: http });
@@ -422,6 +421,30 @@ test('a quick Codex chat opens before its transcript exists', async t => {
   } }) + '\n');
   await sessions.prepareHistory(chat.id);
   assert.equal(sessions.history(chat.id).events.find(event => event.type === 'turn.start')?.text, 'First saved message');
+});
+
+test('opening a live chat after Codex writes its first file keeps one copy of the reply', async t => {
+  nativeId = '01a11111-0000-7000-8000-000000000023';
+  emptyThread = true;
+  approved = true;
+  const sessions = createSessions();
+  const transcript = thread().path;
+  t.after(async () => {
+    await sessions.stop();
+    rmSync(transcript, { force: true });
+    emptyThread = false;
+  });
+  const chat = await sessions.start({ quick: true, profileId: 'native-codex' });
+  await sessions.list({ includeDetected: true });
+  await sessions.prepareHistory(chat.id);
+  await sessions.input(chat.id, 'Continue this native thread');
+  writeFileSync(transcript, [
+    ['user', 'Continue this native thread'], ['assistant', 'Working on it'],
+  ].map(([role, text]) => JSON.stringify({ type: 'response_item', payload: {
+    type: 'message', role, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }],
+  } })).join('\n') + '\n');
+  await sessions.prepareHistory(chat.id);
+  assert.equal(sessions.history(chat.id).events.some(event => event.imported), false);
 });
 
 test('a Helm-started chat is not copied in a second time when its rollout appears', async () => {

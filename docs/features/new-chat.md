@@ -103,6 +103,13 @@
 - **Tests:** `test/github-repos`, `test/clone-chat`.
 
 ## Accounts, models, defaults
+- **Codex sign-in.** On a machine with Codex installed and signed out, select
+  Log in to Codex on the agent step, Home, or in Settings. Select Sign in
+  with a device code. Open the OpenAI page on a signed-in device. Approve
+  access, return to Helm and select Done. Check that Codex appears without
+  a reload. Cancel ends the attempt. Use `codex logout` on the machine to sign out.
+  The login belongs to the machine account. Only the device that started
+  the request can read its code. Older machines omit the sign-in choices.
 - **Prove (driven):** `$V rpc profile.list` lists `fake` and `fake-ask`;
   `$V rpc agent.list` gives CLI details. `$V key Control+Shift+s; $V click
   "Agent defaults"` shows rows for "Devin · fake" and "Devin · fake-ask".

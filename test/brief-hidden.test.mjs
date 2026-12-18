@@ -38,9 +38,7 @@ class EchoDriver extends EventEmitter {
 
 test('Helm\'s brief reaches a CLI without an instructions channel, but never shows as the owner\'s words', async (t) => {
   const drivers = new Map();
-  const runtime = new EventEmitter();
-  runtime.listLive = async () => new Map();
-  const sessions = new Sessions(runtime, { makeDriver: (_engine, opts) => { const d = new EchoDriver(opts); drivers.set(opts.env.HELM_SESSION_ID, d); return d; } });
+  const sessions = new Sessions({ makeDriver: (_engine, opts) => { const d = new EchoDriver(opts); drivers.set(opts.env.HELM_SESSION_ID, d); return d; } });
   t.after(() => sessions.stop());
   sessions.delegationBrief = () => '[Helm: you are running on Laptop.]\n[Helm: use helpers.]';
   const chat = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'oc2' });

@@ -19,11 +19,6 @@ const { EventLog } = await import('../packages/connect/src/events.js');
 const { PhoneRequests, findCode } = await import('../packages/connect/src/phone.js');
 const { joinHelmAsks } = await import('../packages/connect/src/helm-asks.js');
 
-class StubRuntime extends EventEmitter {
-  async read() { return { text: '' }; }
-  watch() {}
-  async listLive() { return new Map(); }
-}
 class FakeDriver extends EventEmitter {
   constructor(opts) { super(); Object.assign(this, opts); this.status = 'idle'; this.engineSessionId = 'engine-1'; this.pending = new Map(); this.sent = []; }
   push(type, payload) { if (type === 'status') this.status = payload.status; this.emit('event', { type, ...payload }); }
@@ -38,7 +33,7 @@ let n = 0;
 const newId = () => `phone-test${String(++n).padStart(8, '0')}`;
 
 async function setup(t, { now } = {}) {
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, `events-${Math.random().toString(36).slice(2)}`)),
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
   });

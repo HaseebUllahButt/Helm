@@ -25,7 +25,7 @@ class Host extends EventEmitter {
   unview() {}
   detach() {}
 }
-const create = (host = new Host()) => new Sessions(new EventEmitter(), { nativeHost: host, nativeDiscovery: false });
+const create = (host = new Host()) => new Sessions({ nativeHost: host, nativeDiscovery: false });
 async function until(fn, ms = 3000) {
   const end = Date.now() + ms;
   while (Date.now() < end) { if (fn()) return; await new Promise((r) => setTimeout(r, 10)); }

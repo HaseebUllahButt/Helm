@@ -45,8 +45,7 @@ class Provider extends Driver {
 }
 function backend(ProviderClass = Provider) {
   const drivers = [];
-  const runtime = new EventEmitter(); runtime.listLive = async () => new Map(); runtime.watch = () => {};
-  const sessions = new Sessions(runtime, {
+  const sessions = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, randomUUID())),
     makeDriver: (engine, options) => { const driver = new ProviderClass({ engine, ...options }); drivers.push(driver); return driver; },
   });
@@ -230,7 +229,7 @@ test('concurrent managed joins share a single startup and preserve shared state 
   await Promise.all([a.rpc(M.SESSION_CONNECT, { id: session.id }), b.rpc(M.SESSION_CONNECT, { id: session.id })]);
   assert.equal(drivers.length, 1);
   assert.equal(provider.starts, starts + 1);
-  const restored = new Sessions(new EventEmitter(), { makeDriver: () => { throw Error('history must not launch'); } });
+  const restored = new Sessions({ makeDriver: () => { throw Error('history must not launch'); } });
   assert.equal(restored.get(session.id).shared, true);
   a.close(); b.close(); await sessions.kill(session.id);
 });

@@ -1,7 +1,8 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
-import { execFileSync, spawn } from 'node:child_process';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { joinHub } from './helpers/join-hub.mjs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -11,8 +12,6 @@ import { join } from 'node:path';
 // answers with a roster that teaches the daemon nothing, the daemon still has
 // to send its own, or the two sides disagree forever - and the removed phone
 // keeps working on the VM.
-//
-// Needs a real daemon, which needs herdr. Skipped when herdr is not running.
 
 const root = mkdtempSync(join(tmpdir(), 'helm-gossip-'));
 const A = join(root, 'A');
@@ -26,48 +25,28 @@ process.env.HELM_DB = join(B, 'hub.sqlite');
 process.env.HELM_SSH_DIR = join(B, 'ssh');
 process.env.HELM_NO_SERVICE = '1';
 
-let herdrRunning = false;
-try {
-  herdrRunning = /status:\s*running/.test(
-    execFileSync(process.env.HELM_HERDR_BIN || 'herdr', ['status'], { timeout: 5000 }).toString()
-  );
-} catch { /* not installed */ }
+process.env.HELM_TERMINALS_SOCKET = join(B, 'terminals.sock');
+process.env.HELM_PROCS_SOCKET = join(B, 'procs.sock');
+process.env.HELM_NATIVE_SOCKET = join(B, 'native.sock');
+process.env.HELM_NO_SYSTEMD_RUN = '1';
+test.after(() => rmSync(root, { recursive: true, force: true }));
 
 test('a revocation made on a dialling-out machine reaches the hub it dials', {
-  skip: !herdrRunning && 'herdr is not running',
   timeout: 120_000,
 }, async (t) => {
-  t.after(() => rmSync(root, { recursive: true, force: true }));
-
-  // Hub A: the "VM", in its own process so it has its own HELM_DIR.
-  const hubA = spawn(process.execPath, ['test/hub.mjs', String(PA), 'new'], {
-    env: { ...process.env, HELM_DIR: A, HELM_DB: join(A, 'hub.sqlite'), NAME: 'vm' },
-    stdio: ['ignore', 'ignore', 'inherit'],
-  });
-  t.after(() => hubA.kill());
-  for (let i = 0; i < 50; i++) {
-    try { if ((await fetch(`http://127.0.0.1:${PA}/api/health`)).ok) break; } catch { /* starting */ }
-    await sleep(100);
-  }
-
-  // Machine B: the "laptop", joined with A's key and knowing A's address.
-  const netA = JSON.parse(readFileSync(join(A, 'network.json'), 'utf8'));
+  const tokenA = await joinHub(t, A, PA, PB);
   const N = await import('@helm/protocol/network');
-  const machines = { ...netA.machines };
-  machines[netA.self] = { ...machines[netA.self], endpoints: [`http://127.0.0.1:${PA}`] };
-  N.joinNetwork({
-    id: netA.id, key: netA.key, name: 'laptop', port: PB, machines, devices: {}, revoked: {},
-  });
-
   const { startRelay } = await import('@helm/relay');
   const hubB = await startRelay({ port: PB, host: '127.0.0.1', dbFile: process.env.HELM_DB });
   t.after(() => hubB.stop());
   const { Daemon } = await import('../packages/connect/src/agent.js');
   const daemon = new Daemon({ name: 'laptop', port: PB, advertiseLan: false });
   await daemon.start();
-  t.after(() => daemon.stop());
+  t.after(async () => {
+    await daemon.sessions.terminals.shutdown();
+    await daemon.stop();
+  });
 
-  const tokenA = N.machineToken(netA);
   const onlineAtA = async () => {
     const res = await fetch(`http://127.0.0.1:${PA}/api/network`, {
       headers: { authorization: `Bearer ${tokenA}` },

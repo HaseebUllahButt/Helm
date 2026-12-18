@@ -8,7 +8,8 @@
 /** Every command and option, for helm help --all and the per-command lookup below. */
 export const USAGE = `helm - Control your coding agents from anywhere
 
-  helm setup [https-url]             Set up this VM as your Helm home
+  helm setup [https-url] [--port N]   Set up an always-on Linux VM as your Helm home
+  helm setup [https-url] --join <CODE> --at <url>   Add this VM to a network
   helm open                          Open the app here, signed in
   helm app [--remove]                Add Helm to this desktop's applications
 
@@ -16,7 +17,7 @@ export const USAGE = `helm - Control your coding agents from anywhere
   helm add pc                        Add a computer to run agents and control machines
   helm add vm                        Add a VM that other machines connect to
   helm join                          Paste a private link to join a network
-  helm join <private-link>           Join a network with the copied link
+  helm join <private-link>           Join and open Helm signed in. Use --no-open to skip the browser.
   helm start                         Start Helm in the background
 
   helm join <CODE> <home-url> --foreground   Run Helm in this terminal
@@ -44,6 +45,13 @@ export const USAGE = `helm - Control your coding agents from anywhere
   helm models list                  Show shared models, their addresses and memory use
   helm models stop <model> [--machine <name>]        Stop a shared model
   helm redesignate [machine] <kind> what a machine is for: pc or vm
+  helm guest tools <machine>       List tools a guest can use
+  helm guest create --machine <name> --tool <tool> --minutes <n> [--name <guest>]
+    Repeat --machine for more machines. The first tab to open the workspace keeps access.
+    OpenAI tools use your paid API account. Local models and Python run on the chosen machine.
+  helm guest list                  Show active guest links and their IDs
+  helm guest extend <id> --minutes <n>   Add time to a guest link
+  helm guest revoke <id>           End guest access now
   helm spin <port> [options]         same as helm share; make a public link
   helm share <port> [--name <n>] [--password [pw]] [--private] [--for <hours>] [--keep]
     Make a Spin, a public link that ends after 3 hours unless you use --keep.
@@ -281,6 +289,7 @@ Chats and agents
 
 Pages and links
   browser          Use browser tabs that the owner also sees
+  guest            Give temporary access to selected tools on your machines
   share, spin      Make a public link (a Spin) to a port here
   preview          Take a screenshot of an HTML file; report script errors
   render           Save a picture or HTML page in this chat
@@ -290,6 +299,14 @@ Run helm help <command> for its options, or helm help --all for all of them.
 `;
 
 const DETAILS = {
+  setup: `
+  Install Caddy and open TCP ports 80 and 443 on the VM.
+  Run helm setup to get a free HTTPS address and a private link.
+  Scan the code or open the link on your phone.
+  Run helm add controller if the link expires.
+  Pass your own HTTPS address if it already forwards to Helm.
+  Run helm join on a computer if you already have a private join link.
+`,
   models: `
   Helm checks free GPU memory on each answering machine by default.
   Run the model on a Linux machine with Ollama and a systemd user service.

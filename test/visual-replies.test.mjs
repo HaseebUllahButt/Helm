@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { EventEmitter } from 'node:events';
 import { mkdtempSync, writeFileSync, existsSync, rmSync, mkdirSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -45,7 +44,7 @@ test('a visual persists across daemon restarts without owning provider work; ret
     { id: 'managed1', engine: 'codex', driver: 'codex', status: 'idle', cwd: '/tmp', title: 'Managed' },
     { id: 'native1', engine: 'claude', nativeCli: true, status: 'idle', cwd: '/tmp', title: 'Native' },
   ] }));
-  const make = () => new Sessions(new EventEmitter(), { makeDriver: () => { throw new Error('must not start a provider'); } });
+  const make = () => new Sessions({ makeDriver: () => { throw new Error('must not start a provider'); } });
   let sessions = make();
   t.after(() => sessions.stop());
   const updates = [];
@@ -145,7 +144,7 @@ test('a PDF becomes page pictures on the publishing machine; the canvas reads on
   assert.throws(() => validateVisual({ ...pdfParams, file: Buffer.from('PRIVATE').toString('base64') }), /must be a PDF/);
 
   writeFileSync(file('sessions.json'), JSON.stringify({ version: 1, sessions: [{ id: 'pdf1', engine: 'claude', nativeCli: true, status: 'idle', cwd: '/tmp', title: 'PDF' }] }));
-  const sessions = new Sessions(new EventEmitter(), { makeDriver: () => { throw new Error('must not start a provider'); } });
+  const sessions = new Sessions({ makeDriver: () => { throw new Error('must not start a provider'); } });
   t.after(() => sessions.stop());
   const { visual } = sessions.renderVisual('pdf1', pdfParams);
   assert.equal(visual.kind, 'pdf');
@@ -185,7 +184,7 @@ test('agents open project files beside chat with guarded paths, saved selection 
     { id: 'file1', engine: 'codex', driver: 'codex', status: 'working', cwd: join(repo, 'docs') },
     { id: 'quick1', engine: 'codex', driver: 'codex', status: 'idle', cwd: repo, quick: true },
   ] }));
-  const make = () => new Sessions(new EventEmitter(), { makeDriver: () => { throw new Error('must not start a provider'); } });
+  const make = () => new Sessions({ makeDriver: () => { throw new Error('must not start a provider'); } });
   let sessions = make();
   t.after(() => sessions.stop());
   const pushed = [];
@@ -216,7 +215,7 @@ test('agents open project files beside chat with guarded paths, saved selection 
 
 test('Download saves the original file in pieces, with its own name, for PDFs, pictures and project files', async t => {
   writeFileSync(file('sessions.json'), JSON.stringify({ version: 1, sessions: [{ id: 'dl1', engine: 'claude', nativeCli: true, status: 'idle', cwd: '/tmp', title: 'Download' }] }));
-  const sessions = new Sessions(new EventEmitter(), { makeDriver: () => { throw new Error('must not start a provider'); } });
+  const sessions = new Sessions({ makeDriver: () => { throw new Error('must not start a provider'); } });
   t.after(() => sessions.stop());
   const jpeg = Buffer.from('ffd8ffc0000b080002000301011100ffd9', 'hex');
   const page = { data: jpeg.toString('base64'), width: 3, height: 2 };

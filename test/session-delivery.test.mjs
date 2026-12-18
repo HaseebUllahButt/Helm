@@ -15,11 +15,6 @@ writeFileSync(join(root, 'profiles.json'), JSON.stringify({ version: 1, profiles
 const { Sessions } = await import('../packages/connect/src/sessions.js');
 const { EventLog } = await import('../packages/connect/src/events.js');
 const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
-class Runtime extends EventEmitter {
-  async listLive() { return new Map(); }
-  async read() { return { text: '' }; }
-  watch() {}
-}
 class Driver extends EventEmitter {
   constructor(opts) { super(); Object.assign(this, opts); this.status = 'idle'; this.pending = new Map(); this.engineSessionId = 'fake'; }
   async start() {}
@@ -35,7 +30,7 @@ test('delivery off keeps an earlier read receipt when the process is gone', asyn
   const folder = join(root, 'events-legacy-read');
   const options = () => ({ events: new EventLog(folder), nativeDiscovery: false,
     makeDriver: (_engine, opts) => new Driver(opts) });
-  const old = new Sessions(new Runtime(), options());
+  const old = new Sessions(options());
   const chat = await old.start({ cwd: root, profileId: 'fake' });
   const turnId = 'local-legacy-read';
   old.events.append(chat.id, { type: 'turn.start', turnId, text: 'Read before restart', queued: true });
@@ -43,7 +38,7 @@ test('delivery off keeps an earlier read receipt when the process is gone', asyn
   old.events.append(chat.id, { type: 'turn.receipt', turnId });
   await old.stop();
 
-  const restarted = new Sessions(new Runtime(), options());
+  const restarted = new Sessions(options());
   restarted.machineInputDelivery = { enabled: false };
   t.after(() => restarted.stop());
   await restarted.resume();
@@ -55,7 +50,7 @@ test('delivery off keeps an earlier read receipt when the process is gone', asyn
 test('a legacy send that the owner continued past stays closed after another restart', async t => {
   const folder = join(root, 'events-legacy-past');
   const make = () => {
-    const sessions = new Sessions(new Runtime(), { events: new EventLog(folder), nativeDiscovery: false,
+    const sessions = new Sessions({ events: new EventLog(folder), nativeDiscovery: false,
       makeDriver: (_engine, opts) => new Driver(opts) });
     sessions.machineInputDelivery = { enabled: false };
     return sessions;
@@ -91,7 +86,7 @@ for (const enabled of [false, true]) test(`restart keeps a linked web chat failu
   let worker;
   const options = () => ({ events: new EventLog(folder), nativeDiscovery: false,
     makeDriver: (_engine, opts) => (worker = new Driver(opts)) });
-  const old = new Sessions(new Runtime(), options());
+  const old = new Sessions(options());
   const chat = await old.start({ cwd: root, profileId: 'web' });
   const turnId = 'local-browser-prompt';
   const message = 'Open the browser profile "test" and connect it to Helm. Then try again.';
@@ -101,7 +96,7 @@ for (const enabled of [false, true]) test(`restart keeps a linked web chat failu
   assert.equal(old.get(chat.id).recovery?.message, message);
   await old.stop();
 
-  const restarted = new Sessions(new Runtime(), options());
+  const restarted = new Sessions(options());
   restarted.machineInputDelivery = { enabled };
   restarted.procs.hasProc = id => id === chat.id;
   t.after(() => restarted.stop());
@@ -115,7 +110,7 @@ for (const enabled of [false, true]) test(`restart keeps a linked web chat failu
 for (const survived of [false, true]) test(`restart releases the queue when the agent exits ${survived ? 'after' : 'before'} reattach`, { timeout: 8_000 }, async t => {
   const folder = join(root, `events-dead-write-${survived}`), dir = join(root, `inbox-dead-write-${survived}`);
   const options = (makeDriver) => ({ events: new EventLog(folder), makeDriver });
-  const old = new Sessions(new Runtime(), options((_engine, opts) => Object.assign(new Driver(opts), {
+  const old = new Sessions(options((_engine, opts) => Object.assign(new Driver(opts), {
     async send() { this.status = 'working'; this.emit('event', { type: 'status', status: 'working' }); },
   })));
   t.after(() => old.stop());
@@ -135,7 +130,7 @@ for (const survived of [false, true]) test(`restart releases the queue when the 
   await old.stop();
 
   let reattached;
-  const restarted = new Sessions(new Runtime(), options((_engine, opts) => {
+  const restarted = new Sessions(options((_engine, opts) => {
     const driver = new Driver(opts);
     if (opts.procId === chat.id) reattached ??= driver;
     return driver;
@@ -161,7 +156,7 @@ for (const survived of [false, true]) test(`restart releases the queue when the 
 test('durable sends keep their identities in queued history and across a restart', async t => {
   const folder = join(root, 'events');
   const options = () => ({ events: new EventLog(folder), makeDriver: (_engine, opts) => new Driver(opts) });
-  const original = new Sessions(new Runtime(), options()); t.after(() => original.stop());
+  const original = new Sessions(options()); t.after(() => original.stop());
   const session = await original.start({ cwd: root, profileId: 'fake' });
   const inbox = new NumberedInputDelivery(original, { dir: join(root, 'inbox') });
   const first = { id: session.id, data: 'same words', messageId: 'a'.repeat(32) };
@@ -172,7 +167,7 @@ test('durable sends keep their identities in queued history and across a restart
   assert.equal(starts()[1].queued, true);
   const queuedId = starts()[1].turnId;
   await original.stop();
-  const restarted = new Sessions(new Runtime(), options()); t.after(() => restarted.stop()); await restarted.resume();
+  const restarted = new Sessions(options()); t.after(() => restarted.stop()); await restarted.resume();
   const restored = restarted.history(session.id).events.filter(e => e.type === 'turn.start' && e.messageId);
   assert.deepEqual(restored.map(e => e.messageId), [first.messageId, second.messageId]);
   const replay = new NumberedInputDelivery(restarted, { dir: join(root, 'inbox') }); await replay.deliver(second, 'device-two');
@@ -195,7 +190,7 @@ test('the receipt rule holds through a restart before send, tentative echo, and 
       started();
     },
   }) });
-  const before = new Sessions(new Runtime(), options(true)); t.after(() => before.stop());
+  const before = new Sessions(options(true)); t.after(() => before.stop());
   before.events.legacyDelivery = id => !before.inputDelivery?.hasPending(id);
   const chat = await before.start({ cwd: root, profileId: 'fake' });
   const inbox = new NumberedInputDelivery(before, { dir });
@@ -213,7 +208,7 @@ test('the receipt rule holds through a restart before send, tentative echo, and 
   inbox.stop();
   await assert.rejects(interrupted, { code: 'delivery_pending' });
   await before.stop();
-  const after = new Sessions(new Runtime(), options(false)); t.after(() => after.stop());
+  const after = new Sessions(options(false)); t.after(() => after.stop());
   const resumed = new NumberedInputDelivery(after, { dir });
   await after.resume();
   assert.equal(resumed.status(request.messageId).state, 'checking');

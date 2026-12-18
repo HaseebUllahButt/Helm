@@ -26,11 +26,6 @@ const { ClaudeDriver } = await import('../packages/connect/src/drivers/claude.js
 const tick = () => new Promise((resolve) => setImmediate(resolve));
 const deferred = () => { let resolve, reject; const promise = new Promise((yes, no) => { resolve = yes; reject = no; }); return { promise, resolve, reject }; };
 
-class Runtime extends EventEmitter {
-  async listLive() { return new Map(); }
-  async read() { return { text: '' }; }
-  watch() {}
-}
 class FakeDriver extends EventEmitter {
   constructor(opts) { super(); Object.assign(this, opts); this.engineSessionId = `engine-${Math.random().toString(36).slice(2)}`; this.status = 'idle'; this.pending = new Map(); this.sent = []; this.steered = []; this.turns = 0; }
   push(type, data) {
@@ -67,7 +62,7 @@ class FakeDriver extends EventEmitter {
 }
 async function setup(t, engine) {
   const drivers = new Map();
-  const sessions = new Sessions(new Runtime(), {
+  const sessions = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, `events-${Math.random().toString(36).slice(2)}`)),
     makeDriver: (name, opts) => { const driver = new FakeDriver({ engine: name, ...opts }); drivers.set(opts.env.HELM_SESSION_ID, driver); return driver; },
   });
@@ -275,7 +270,7 @@ test('restart does not replay a queued send while its outcome is unknown', async
   const id = ticket('Queued send');
   await sessions.stop();
   const made = [];
-  const restarted = new Sessions(new Runtime(), { events: new EventLog(sessions.events.dir), nativeDiscovery: false,
+  const restarted = new Sessions({ events: new EventLog(sessions.events.dir), nativeDiscovery: false,
     procHost: Object.assign(new EventEmitter(), { hasProc: () => false }),
     makeDriver: (engine, opts) => { const d = new FakeDriver({ engine, ...opts }); made.push(d); return d; } });
   t.after(() => { held.resolve(); return restarted.stop(); });
@@ -295,7 +290,7 @@ test('restart preserves an uncertain mid-turn handover without sending it again'
   const id = ticket('Uncertain handover');
   await sessions.stop();
   const made = [];
-  const restarted = new Sessions(new Runtime(), { events: new EventLog(sessions.events.dir), nativeDiscovery: false,
+  const restarted = new Sessions({ events: new EventLog(sessions.events.dir), nativeDiscovery: false,
     procHost: Object.assign(new EventEmitter(), { hasProc: () => false }),
     makeDriver: (engine, opts) => { const d = new FakeDriver({ engine, ...opts }); made.push(d); return d; } });
   t.after(() => { held.resolve(); return restarted.stop(); });
@@ -317,7 +312,7 @@ for (const mode of ['turn.start', 'input.consumed', 'input.observed']) test(`a s
   assert.ok(clientId, 'save a provider message identity before handing it over');
   await sessions.stop();
   let rebound;
-  const restarted = new Sessions(new Runtime(), { events: new EventLog(sessions.events.dir), nativeDiscovery: false,
+  const restarted = new Sessions({ events: new EventLog(sessions.events.dir), nativeDiscovery: false,
     // The shared fixture index has chats from other tests. Only this
     // chat's process survived, and only its driver can echo this send.
     procHost: Object.assign(new EventEmitter(), { hasProc: id => id === session.id }),
@@ -387,7 +382,7 @@ test('restart during Stop keeps a handed message uncertain', async t => {
   await entered.promise;
   await sessions.stop();
   const made = [];
-  const restarted = new Sessions(new Runtime(), { events: new EventLog(sessions.events.dir), nativeDiscovery: false,
+  const restarted = new Sessions({ events: new EventLog(sessions.events.dir), nativeDiscovery: false,
     procHost: Object.assign(new EventEmitter(), { hasProc: () => false }),
     makeDriver: (engine, opts) => { const d = new FakeDriver({ engine, ...opts }); made.push(d); return d; } });
   t.after(async () => { driver.finish('interrupted'); held.resolve(); await stopping; await restarted.stop(); });
@@ -411,7 +406,7 @@ test('a handed message returns after a confirmed Stop and restart', async t => {
   session.queuePaused = false;
   await sessions.stop();
   const made = [];
-  const restarted = new Sessions(new Runtime(), { events: new EventLog(sessions.events.dir), nativeDiscovery: false,
+  const restarted = new Sessions({ events: new EventLog(sessions.events.dir), nativeDiscovery: false,
     procHost: Object.assign(new EventEmitter(), { hasProc: () => false }),
     makeDriver: (engine, opts) => { const d = new FakeDriver({ engine, ...opts }); made.push(d); return d; } });
   t.after(() => restarted.stop());

@@ -3,7 +3,6 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { EventEmitter } from 'node:events';
 import { fileURLToPath } from 'node:url';
 import { execFileSync } from 'node:child_process';
 
@@ -108,8 +107,7 @@ rl.question('Permission: allow harmless operation? [y/n] ', answer=>{
   assert.equal(identity.cwd, root);
   assert.equal(identity.account, join(root, 'personal-account'));
   assert.equal(identity.pid, meta.nativePid);
-  class Runtime extends EventEmitter { async listLive() { return new Map(); } }
-  const first = new Sessions(new Runtime(), { nativeHost: host, nativeDiscovery: false });
+  const first = new Sessions({ nativeHost: host, nativeDiscovery: false });
   await first.adoptTerminals();
   assert.equal(first.get(meta.id).nativeCli, true);
   const rows = await first.list();
@@ -124,7 +122,7 @@ rl.question('Permission: allow harmless operation? [y/n] ', answer=>{
   client.kill('SIGTERM');
   await first.stop();
   const secondHost = new TerminalHost({ socketPath: NATIVE_SOCKET_PATH, unit: 'helm-native-test' });
-  const second = new Sessions(new Runtime(), { nativeHost: secondHost, nativeDiscovery: false });
+  const second = new Sessions({ nativeHost: secondHost, nativeDiscovery: false });
   t.after(async () => { await second.stop(); });
   await second.adoptTerminals();
   const snapshot = await second.attach(meta.id);

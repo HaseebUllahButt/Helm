@@ -27,10 +27,27 @@ need() { command -v "$1" >/dev/null 2>&1; }
 
 step "checking what is already here"
 
-need git || die "git is required.  sudo apt install git   (or your package manager)"
+case "$OSTYPE" in
+  msys*|cygwin*|win32*|mingw*) die "Open Ubuntu in WSL 2. Run the installer there with Linux Git and Node." ;;
+  darwin*)
+    git --version >/dev/null 2>&1 || die "Run xcode-select --install. Finish the installation and try again."
+    launchctl print "gui/$(id -u)" >/dev/null 2>&1 || die "Sign in to your Mac. Run the installer in Terminal."
+    ;;
+  linux*)
+    need git || die "Install Git and run the installer again."
+    if [ -n "${WSL_DISTRO_NAME:-}${WSL_INTEROP:-}" ]; then
+      systemctl --user show-environment >/dev/null 2>&1 ||
+        die "Enable systemd in WSL 2. Restart WSL and try again. See https://learn.microsoft.com/windows/wsl/systemd."
+    fi
+    ;;
+  *) die "Run this installer on Linux, macOS or Ubuntu in WSL 2." ;;
+esac
 
 need node || die "Install Node 22 or newer, then run this installer again. See https://nodejs.org."
 need npm || die "Install npm with Node, then run this installer again."
+if [ -n "${WSL_DISTRO_NAME:-}${WSL_INTEROP:-}" ] && [ "$(node -p process.platform)" != linux ]; then
+  die "Install Linux Node and npm inside WSL. Run the installer from Ubuntu."
+fi
 NODE_MAJOR=$(node -p 'process.versions.node.split(".")[0]') || die "Cannot run Node."
 case "$NODE_MAJOR" in
   ''|*[!0-9]*) die "Cannot read the Node version." ;;
@@ -173,9 +190,6 @@ trap cleanup_release EXIT
 recover_release || die "Cannot finish installation recovery. Keep the saved files in $JOURNAL."
 
 git check-ref-format --branch "$BRANCH" >/dev/null 2>&1 || die "Choose a valid Helm branch with HELM_BRANCH."
-if ! need herdr && [ ! -x "$BIN_DIR/herdr" ]; then
-  need curl || die "Install curl, then run this installer again."
-fi
 
 # ------------------------------------------------------------------ fetch
 
@@ -255,65 +269,33 @@ git -C "$STAGE" fetch --quiet -- "$LIVE_DIR" "$TARGET"
 git -C "$STAGE" checkout --quiet --detach "$TARGET"
 DIR="$STAGE"
 
-# Install terminal software only after the checkout passes all safety checks.
-if need herdr || [ -x "$BIN_DIR/herdr" ]; then
-  say "herdr $("${BIN_DIR}/herdr" --version 2>/dev/null || herdr --version 2>/dev/null || echo present)"
-else
-  step "installing herdr (it runs the agent terminals)"
-  curl -fsSL https://herdr.dev/install.sh | sh || die "Cannot install herdr. Install it and run this installer again."
-  need herdr || [ -x "$BIN_DIR/herdr" ] || die "Cannot find herdr after installation. Install it and run this installer again."
-fi
-
 step "installing dependencies"
 # Dev dependencies included on purpose: the web app is built from source here,
 # and vite lives in devDependencies. Skipping them gets you a working daemon
 # and no app to point a phone at.
-(cd "$DIR" && npm ci --include=dev --silent --no-fund --no-audit) || die "Cannot install the saved dependencies with npm ci."
+(cd "$DIR" && npm ci --include=dev --include=optional --loglevel=error --no-fund --no-audit) || die "Cannot install the saved dependencies with npm ci."
 
 step "building the chat reader"
 (cd "$DIR" && node scripts/build-log-reader.mjs) || die "could not build the chat reader"
 
 step "building the app"
-(cd "$DIR" && npm --workspace @helm/web run build --silent) >/dev/null 2>&1 \
-  || die "could not build the web app - run 'npm --workspace @helm/web run build' in $DIR to see why"
+(cd "$DIR" && npm --workspace @helm/web run build --silent) >/dev/null \
+  || die "Cannot build the web app. Check the build error above."
 say "built apps/web/dist"
 
 # ---------------------------------------------------------------- terminals
 
-# The terminal in the app needs a pty, which is a compiled addon. It ships
-# prebuilt binaries, but only up to whatever node ABI was current when it was
-# published - node 26 is ABI 147 and the newest prebuilt is 131 - so on a
-# recent node there is nothing to load and helm falls back to reading a herdr
-# pane's rendered screen on a timer, which is slow enough to notice.
-#
-# This used to only *report* that, which meant a machine quietly ran on the
-# slow path until someone went looking. If there is a compiler here, build
-# the thing. It takes about half a minute.
+# npm installs a matching terminal binary on both Mac architectures.
+# A missing optional add-on must not stop a machine from running chats.
 step "checking terminal support"
-
-pty_loads() {
-  (cd "$DIR" && node -e 'import("@homebridge/node-pty-prebuilt-multiarch").then(()=>process.exit(0),()=>process.exit(1))') 2>/dev/null
-}
-
-PTY_DIR="$DIR/node_modules/@homebridge/node-pty-prebuilt-multiarch"
-
-if pty_loads; then
-  say "fast terminals (pty)"
-elif (need cc || need gcc || need g++) && need make && need python3 && [ -d "$PTY_DIR" ]; then
-  say "no prebuilt pty for $(node -v) - building one (about 30s)"
-  if (cd "$PTY_DIR" && npx --yes node-gyp rebuild) >/dev/null 2>&1 && pty_loads; then
-    say "fast terminals (pty, compiled here)"
-  else
-    say "! the pty build failed - terminals will use the slow fallback."
-    say "  see why with:  cd $PTY_DIR && npx node-gyp rebuild"
-  fi
+if (cd "$DIR" && node -e 'require("@homebridge/node-pty-prebuilt-multiarch")') 2>/dev/null; then
+  say "Helm terminals are ready."
 else
-  say "! no pty support - terminals will use the slow fallback."
-  say "  it needs a compiler to build one:"
-  say "    debian/ubuntu:  sudo apt install -y build-essential python3"
-  say "    fedora:         sudo dnf install -y gcc-c++ make python3"
-  say "    arch:           sudo pacman -S --needed base-devel python"
-  say "  then re-run this installer."
+  say "Helm can run chats. Its terminal add-on did not load."
+  case "$OSTYPE" in
+    darwin*) say "Run xcode-select --install. Then run this installer again." ;;
+    *) say "Install a C++ compiler, make and Python 3. Then run this installer again." ;;
+  esac
 fi
 
 # Check the prepared app before publishing anything.
@@ -384,7 +366,7 @@ mkdir -p "$BIN_DIR"
 {
   cat <<'LAUNCHER'
 #!/usr/bin/env bash
-# herdr can be outside the PATH of a non-login shell.
+# Include local commands in non-login shells.
 export PATH="$HOME/.local/bin:$PATH"
 LAUNCHER
   printf 'NODE_BIN=%q\n' "$NODE_BIN"
@@ -420,36 +402,8 @@ if [ -f "$DIR/packages/connect/src/update.js" ]; then
 fi
 
 
-printf '\n%s\n' "-------------------------------------------------------------"
 if [ "$ON_PATH" = no ]; then
-  say "$BIN_DIR is not on your PATH yet. Add this to your shell rc:"
+  say "Run this now to use helm in this terminal:"
   printf '\n    export PATH="$HOME/.local/bin:$PATH"\n\n'
-  say "then open a new shell, or run helm by its full path below."
 fi
-
-cat <<'NEXT'
-  Helm is installed and active.
-
-  Joining your network:
-
-    helm join
-
-  Paste the private join link from Settings on any paired device. That's it:
-  this computer stays connected, and its browser/app opens already signed in.
-
-  To create your first always-on home instead, install Caddy and run helm setup.
-
-  Commands worth remembering:
-
-    helm add controller          a link to open on a phone or browser
-    helm add pc                  a private join link for another computer
-    helm add vm                  a private join link for another always-on machine
-    helm join                    paste the link on the machine being added
-    helm open                    open the app here, already signed in
-    helm status                  check your machines
-
-  Full VM, HTTPS and phone instructions:
-
-    SETUP.md inside the Helm install folder
-NEXT
-printf '%s\n\n' "-------------------------------------------------------------"
+say "Setup guide: $DIR/SETUP.md"

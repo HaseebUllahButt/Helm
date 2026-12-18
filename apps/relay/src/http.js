@@ -388,7 +388,11 @@ const HTTP_READ_METHODS = new Set([
   'project.list', 'net.routes',
 ]);
 
-export function makeHttpHandler({ online, kick, connectedDevices = () => new Set(), callEnv }) {
+export function makeHttpHandler({ online, kick, connectedDevices = () => new Set(), callEnv, guests }) {
+  // A desktop opens the public website after joining. A browser that
+  // blocks loopback can still prove it came from that computer. Keep this
+  // separate from the phone password and never reuse a machine invite.
+  const browserTickets = new Map();
   return async function handle(req, res) {
     const url = new URL(req.url, 'http://localhost');
     const path = url.pathname;
@@ -520,6 +524,20 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
         return json(res, 200, localSignIn(net, body.label, body.proofKey));
       }
 
+      if (typeof body.password === 'string' && body.password.startsWith('desktop-')) {
+        const ticket = browserTickets.get(body.password);
+        browserTickets.delete(body.password);
+        const current = loadNetwork();
+        if (!ticket || !body.proofKey || ticket.expires <= now() || current?.id !== ticket.network ||
+            current.revoked?.[current.self] || current.revoked?.[ticket.machine] || !current.machines[ticket.machine]) {
+          return json(res, 403, { error: 'Open Helm again on the joined computer.' });
+        }
+        const { id, token } = issueDevice(current, body.label || 'this computer', body.proofKey);
+        q.seenSet.run(id, now());
+        announceNewDevice(current.devices[id]);
+        return json(res, 200, { token, deviceId: id, network: current.id, endpoints: allEndpoints(current), trust: hubTrust(current) });
+      }
+
       const expected = currentPassword();
       if (!expected) {
         return json(res, 403, {
@@ -595,6 +613,12 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
         id: net.id, key: net.key, self: net.self, ...roster(net),
         endpoints: allEndpoints(net), role: row.role ?? 'pc', admission,
       });
+    }
+
+    if (path === '/api/guest' && guests && req.method === 'POST') {
+      const body = await readBody(req, 256 * 1024).catch(() => null);
+      if (!body) return reply(res, 400, { error: 'Send less than 256 KB.' });
+      return guests.visit(body, (code, value) => reply(res, code, value));
     }
 
     if (path.startsWith('/api/phone-control/')) {
@@ -765,6 +789,16 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
 
     if (path === '/api/push/status' && req.method === 'GET') {
       return json(res, 200, { subscribed: q.pushForDevice.all(claims.sub).length > 0 });
+    }
+
+    if (path === '/api/auth/browser' && req.method === 'POST') {
+      if (claims.role !== ROLE.MACHINE || !net.machines[claims.sub] || net.provisional) {
+        return json(res, 403, { error: 'Open Helm on a joined computer.' });
+      }
+      const ticket = 'desktop-' + newId(32);
+      browserTickets.set(ticket, { machine: claims.sub, network: net.id, expires: now() + 60_000 });
+      setTimeout(() => browserTickets.delete(ticket), 60_000).unref();
+      return json(res, 200, { ticket });
     }
 
     if (path === '/api/auth/rotate' && req.method === 'POST') {

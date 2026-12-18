@@ -418,14 +418,11 @@ export function EnvView({ client, env, wide, sessions, remembered, rememberedAt,
         </div>
         <button
           className="iconbtn mono"
-          // A machine with no pty falls back to sampling a herdr pane's
-          // screen, which is slow enough to be worth saying before you open
-          // one and wonder what is wrong with it.
-          title={env.info.terminals === 'panes' ? 'Open terminal (slow on this machine)' : 'terminal'}
-          aria-label={env.info.terminals === 'panes' ? 'Open terminal (slow on this machine)' : 'terminal'}
+          title="terminal"
+          aria-label="terminal"
           disabled={!env.online}
           onClick={openTerminal}
-        ><Icon name="terminal" size={18} />{env.info.terminals === 'panes' && <b className="slowmark" aria-hidden="true">!</b>}</button>
+        ><Icon name="terminal" size={18} /></button>
         {onScreen && (
           <button className="iconbtn" title={`Open the screen of ${env.name} (Ctrl+Shift+R)`} aria-label={`Open the screen of ${env.name}`}
             disabled={!env.online} onClick={onScreen}><Icon name="machine" size={18} /></button>

@@ -59,8 +59,7 @@ test('two native Claude terminals on one transcript use their own status and sho
     async renew() {}
     detach() {}
   }
-  class Runtime extends EventEmitter { async listLive() { return new Map(); } }
-  const sessions = new Sessions(new Runtime(), { nativeHost: new Host(), nativeDiscovery: false });
+  const sessions = new Sessions({ nativeHost: new Host(), nativeDiscovery: false });
   try {
     await sessions.hooks;
     const listed = await sessions.list({ includeDetected: true });

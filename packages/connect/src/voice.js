@@ -32,8 +32,8 @@ const KEY_FILES = [
 const MODEL = process.env.HELM_VOICE_MODEL || 'whisper-large-v3-turbo';
 const ENDPOINT = 'https://api.groq.com/openai/v1/audio/transcriptions';
 // What the speaker is likely to say. Names that Whisper has never heard -
-// helm, herdr, Codex, sslip - come back mangled without it.
-const PROMPT = 'helm, herdr, Codex, Claude Code, opencode, OpenCode 2, Devin, sslip.io, PWA, repo, daemon.';
+// Helm, Codex, sslip - come back mangled without it.
+const PROMPT = 'Helm, Codex, Claude Code, opencode, OpenCode 2, Devin, sslip.io, PWA, repo, daemon.';
 
 /** What a device needs to call Groq itself: one place for model and prompt. */
 export function directVoice() {

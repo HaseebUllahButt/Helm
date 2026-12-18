@@ -14,7 +14,7 @@ const bashBin = tool('bash');
 // Run the real installer. Only Git and basic file tools are real. All installs,
 // builds and starts are fake. PATH cannot reach the owner's installed software;
 // Git can use only local files. Each test owns its home and its repositories.
-function machine(t, { unusualPaths = false, herdr = true } = {}) {
+function machine(t, { unusualPaths = false } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'helm-install-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const suffix = unusualPaths ? ' space\'"$HOME`touch INJECTED`$(touch INJECTED)' : '';
@@ -27,7 +27,7 @@ function machine(t, { unusualPaths = false, herdr = true } = {}) {
   for (const folder of [home, bin, source]) mkdirSync(folder, { recursive: true });
   writeFileSync(log, '');
   const env = {
-    HOME: home, PATH: bin, LANG: 'C', LC_ALL: 'C', TMPDIR: root,
+    HOME: home, PATH: bin, OSTYPE: 'linux-gnu', LANG: 'C', LC_ALL: 'C', TMPDIR: root,
     HELM_DIR: join(root, 'state'), HELM_INSTALL_DIR: dir,
     HELM_REPO: pathToFileURL(remote).href, HELM_BRANCH: 'main',
     GIT_CONFIG_NOSYSTEM: '1', GIT_CONFIG_GLOBAL: '/dev/null',
@@ -46,7 +46,7 @@ function machine(t, { unusualPaths = false, herdr = true } = {}) {
   symlinkSync(gitBin, join(bin, 'git'));
   const fakeHeader = `#!${process.execPath}\nimport { appendFileSync, writeFileSync, mkdirSync, chmodSync } from 'node:fs';\nimport { join } from 'node:path';\nconst args = process.argv.slice(2);\nappendFileSync(process.env.INSTALL_CALLS, JSON.stringify({ tool: process.argv[1].split('/').at(-1), args, cwd: process.cwd() }) + '\\n');\n`;
   executable('node', fakeHeader + `
-if (args[0] === '-p') console.log(process.env.FAKE_NODE_MAJOR || '26');
+if (args[0] === '-p') console.log(args[1] === 'process.platform' ? process.env.FAKE_PLATFORM || 'linux' : process.env.FAKE_NODE_MAJOR || '26');
 else if (args[0] === '-v') console.log('v26.0.0');
 else if (args[0] === '--input-type=module') {
   if (process.env.FAKE_NO_FEATURES) process.exit(1);
@@ -73,17 +73,7 @@ if (args[0] === 'ci') { mkdirSync('node_modules/example', {recursive:true}); wri
 if (args[0] === '--workspace') { mkdirSync('apps/web/dist', {recursive:true}); writeFileSync('apps/web/dist/index.html', 'app'); process.exit(process.env.FAKE_BUILD_FAIL ? 1 : 0); }
 process.exit(91);
 `);
-  executable('curl', fakeHeader + `
-if (process.env.FAKE_CURL_FAIL) process.exit(1);
-if (!process.env.FAKE_CURL_EMPTY) console.log(\`mkdir -p "$HOME/.local/bin"
-cat > "$HOME/.local/bin/herdr" <<'HERDR'
-#!/bin/sh
-echo herdr-test
-HERDR
-chmod +x "$HOME/.local/bin/herdr"\`);
-`);
   executable('npx', fakeHeader + 'process.exit(92);\n');
-  if (herdr) executable('herdr', fakeHeader + "console.log('herdr-test');\n");
   git(source, 'init', '--quiet', '--initial-branch=main');
   const put = (cwd, file, content) => {
     mkdirSync(dirname(join(cwd, file)), { recursive: true });
@@ -122,8 +112,7 @@ function refused(m, result, message) {
   assert.equal(result.error, undefined);
   assert.notEqual(result.status, 0, result.stdout + result.stderr);
   assert.match(result.stdout + result.stderr, message);
-  assert.equal(m.calls().some(({ tool, args }) => tool === 'curl' || tool === 'herdr'
-    || tool === 'npm' && args[0] !== '--version'
+  assert.equal(m.calls().some(({ tool, args }) => tool === 'npm' && args[0] !== '--version'
     || tool === 'node' && (args[0] === 'scripts/build-log-reader.mjs' || args[0]?.endsWith('/helm.js'))), false);
   assert.equal(existsSync(join(m.home, '.local/bin/helm')), false);
 }
@@ -132,7 +121,7 @@ test('fresh install uses the saved dependency list and starts the quoted launche
   const m = machine(t);
   passed(m.run());
   assert.deepEqual(m.calls().filter((c) => c.tool === 'npm' && c.args[0] !== '--version').map((c) => c.args), [
-    ['ci', '--include=dev', '--silent', '--no-fund', '--no-audit'],
+    ['ci', '--include=dev', '--include=optional', '--loglevel=error', '--no-fund', '--no-audit'],
     ['--workspace', '@helm/web', 'run', 'build', '--silent'],
   ]);
   assert.equal(readFileSync(join(m.dir, 'package-lock.json'), 'utf8'), readFileSync(join(m.source, 'package-lock.json'), 'utf8'));
@@ -140,8 +129,8 @@ test('fresh install uses the saved dependency list and starts the quoted launche
 });
 
 for (const kind of ['unstaged', 'staged', 'deleted', 'untracked']) {
-  test(`refuses ${kind} files before installing terminal software or dependencies`, (t) => {
-    const m = machine(t, { herdr: false });
+  test(`refuses ${kind} files before installing dependencies`, (t) => {
+    const m = machine(t);
     m.clone();
     const before = m.git(m.dir, 'rev-parse', 'HEAD');
     m.publish();
@@ -200,7 +189,7 @@ test('keeps local commits which are ahead of the remote', (t) => {
 });
 
 test('refuses divergent commits without merging or losing local commits', (t) => {
-  const m = machine(t, { herdr: false });
+  const m = machine(t);
   m.clone();
   m.put(m.dir, 'local.txt', 'local commit\n');
   m.git(m.dir, 'add', 'local.txt');
@@ -213,7 +202,7 @@ test('refuses divergent commits without merging or losing local commits', (t) =>
 });
 
 test('refuses a different branch and preserves its selection', (t) => {
-  const m = machine(t, { herdr: false });
+  const m = machine(t);
   m.clone();
   m.git(m.dir, 'checkout', '--quiet', '-b', 'chosen');
   refused(m, m.run(), /Keep branch chosen/);
@@ -249,7 +238,7 @@ test('fast forwards a linked worktree without changing the primary checkout', (t
 
 for (const state of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-merge', 'rebase-apply', 'sequencer', 'BISECT_LOG']) {
   test(`refuses an unfinished Git operation (${state})`, (t) => {
-    const m = machine(t, { herdr: false });
+    const m = machine(t);
     m.clone();
     const marker = join(m.dir, '.git', state);
     if (state === 'rebase-merge' || state === 'rebase-apply' || state === 'sequencer') mkdirSync(marker);
@@ -260,7 +249,7 @@ for (const state of ['MERGE_HEAD', 'CHERRY_PICK_HEAD', 'REVERT_HEAD', 'rebase-me
 }
 
 test('refuses a detached checkout', (t) => {
-  const m = machine(t, { herdr: false });
+  const m = machine(t);
   m.clone();
   m.git(m.dir, 'checkout', '--quiet', '--detach');
   const head = m.git(m.dir, 'rev-parse', 'HEAD');
@@ -269,7 +258,7 @@ test('refuses a detached checkout', (t) => {
 });
 
 test('refuses a checkout from another source before fetching', (t) => {
-  const m = machine(t, { herdr: false });
+  const m = machine(t);
   m.clone();
   m.git(m.dir, 'remote', 'set-url', 'origin', 'file:///not-the-requested-repository');
   refused(m, m.run(), /checkout uses another source/);
@@ -278,7 +267,7 @@ test('refuses a checkout from another source before fetching', (t) => {
 
 for (const kind of ['nonempty', 'nested', 'file', 'broken-link']) {
   test(`refuses an unsafe existing install path (${kind})`, (t) => {
-    const m = machine(t, { herdr: false });
+    const m = machine(t);
     let dir = m.dir;
     if (kind === 'file') writeFileSync(dir, 'keep file');
     else if (kind === 'broken-link') symlinkSync(join(m.root, 'missing'), dir);
@@ -303,7 +292,7 @@ test('allows an existing empty folder', (t) => {
 });
 
 test('does not overwrite ignored files when a remote commit tracks their paths', (t) => {
-  const m = machine(t, { herdr: false });
+  const m = machine(t);
   m.clone();
   m.put(m.dir, 'ignored.txt', 'keep ignored file\n');
   m.put(m.source, 'ignored.txt', 'remote tracked file\n');
@@ -316,9 +305,9 @@ test('does not overwrite ignored files when a remote commit tracks their paths',
   assert.equal(readFileSync(join(m.dir, 'ignored.txt'), 'utf8'), 'keep ignored file\n');
 });
 
-for (const problem of ['old-node', 'no-features', 'missing-npm', 'broken-npm', 'bad-version', 'missing-curl', 'missing-node', 'missing-git']) {
+for (const problem of ['old-node', 'no-features', 'missing-npm', 'broken-npm', 'bad-version', 'missing-node', 'missing-git']) {
   test(`checks runtime requirements before changing files (${problem})`, (t) => {
-    const m = machine(t, { herdr: false });
+    const m = machine(t);
     m.clone();
     m.publish();
     const head = m.git(m.dir, 'rev-parse', 'HEAD');
@@ -328,34 +317,28 @@ for (const problem of ['old-node', 'no-features', 'missing-npm', 'broken-npm', '
     if (problem === 'missing-npm') rmSync(join(m.bin, 'npm'));
     if (problem === 'broken-npm') overrides.FAKE_NPM_BROKEN = '1';
     if (problem === 'bad-version') overrides.FAKE_NODE_MAJOR = 'unknown';
-    if (problem === 'missing-curl') rmSync(join(m.bin, 'curl'));
     if (problem === 'missing-node') rmSync(join(m.bin, 'node'));
     if (problem === 'missing-git') rmSync(join(m.bin, 'git'));
-    refused(m, m.run(overrides), /Node|node|npm|curl|git/);
+    refused(m, m.run(overrides), /node|npm|git/i);
     assert.equal(m.git(m.dir, 'rev-parse', 'HEAD'), head);
     assert.equal(existsSync(join(m.dir, '.git/FETCH_HEAD')), false);
   });
 }
 
-test('installs missing terminal software only after the safe update', (t) => {
-  const m = machine(t, { herdr: false });
-  m.clone();
-  const target = m.publish();
-  passed(m.run());
-  assert.equal(m.git(m.dir, 'rev-parse', 'HEAD'), target);
-  assert.equal(existsSync(join(m.home, '.local/bin/herdr')), true);
-  assert.equal(m.calls().filter((c) => c.tool === 'curl').length, 1);
+test('rejects Windows shells and WSL without a user service before creating a checkout', t => {
+  const m = machine(t);
+  refused(m, m.run({ OSTYPE: 'msys' }), /WSL 2/);
+  refused(m, m.run({ OSTYPE: 'linux-gnu', WSL_DISTRO_NAME: 'Ubuntu' }), /systemd/);
+  writeFileSync(join(m.bin, 'systemctl'), '#!/bin/sh\nexit 0\n', { mode: 0o755 });
+  refused(m, m.run({ OSTYPE: 'linux-gnu', WSL_DISTRO_NAME: 'Ubuntu', FAKE_PLATFORM: 'win32' }), /Linux Node/);
+  assert.equal(existsSync(m.dir), false);
 });
 
-for (const problem of ['FAKE_CURL_FAIL', 'FAKE_CURL_EMPTY']) {
-  test(`stops when terminal software installation fails (${problem})`, (t) => {
-    const m = machine(t, { herdr: false });
-    const result = m.run({ [problem]: '1' });
-    assert.notEqual(result.status, 0);
-    assert.match(result.stderr, /Cannot install herdr|Cannot find herdr/);
-    assert.equal(m.calls().some((c) => c.tool === 'npm' && c.args[0] === 'ci'), false);
-  });
-}
+test('installs without a terminal add-on or an external installer', t => {
+  const m = machine(t);
+  passed(m.run({ FAKE_NO_PTY: '1' }));
+  assert.equal(m.calls().some(c => c.tool === 'npx'), false);
+});
 
 for (const problem of ['FAKE_CI_FAIL', 'FAKE_READER_FAIL', 'FAKE_BUILD_FAIL', 'FAKE_START_FAIL']) {
   test(`reports an installation failure (${problem})`, (t) => {
@@ -402,7 +385,7 @@ test('relative install paths remain valid when the launcher runs elsewhere', (t)
 
 for (const flag of ['--assume-unchanged', '--skip-worktree']) {
   test(`refuses tracked files hidden from Git status (${flag})`, (t) => {
-    const m = machine(t, { herdr: false });
+    const m = machine(t);
     m.clone();
     m.git(m.dir, 'update-index', flag, 'tracked.txt');
     m.put(m.dir, 'tracked.txt', 'keep hidden edit\n');
@@ -416,7 +399,7 @@ for (const flag of ['--assume-unchanged', '--skip-worktree']) {
 
 
 test('refuses a missing saved dependency list before installing software', (t) => {
-  const m = machine(t, { herdr: false });
+  const m = machine(t);
   m.git(m.source, 'rm', 'package-lock.json');
   m.git(m.source, 'commit', '--quiet', '-m', 'Remove dependency list');
   m.git(m.source, 'push', '--quiet', 'origin', 'main');
@@ -424,7 +407,7 @@ test('refuses a missing saved dependency list before installing software', (t) =
 });
 
 test('stops a failed fetch before installing software', (t) => {
-  const m = machine(t, { herdr: false });
+  const m = machine(t);
   m.clone();
   const head = m.git(m.dir, 'rev-parse', 'HEAD');
   rmSync(m.remote, { recursive: true });
@@ -433,7 +416,7 @@ test('stops a failed fetch before installing software', (t) => {
 });
 
 test('refuses unsaved submodule edits even when local settings hide them', (t) => {
-  const m = machine(t, { herdr: false });
+  const m = machine(t);
   m.clone();
   const nested = join(m.dir, 'nested-repo');
   m.git(m.root, 'clone', '--quiet', m.env.HELM_REPO, nested);
@@ -601,7 +584,7 @@ test('interrupted installation never rewinds a branch the owner selected afterwa
 
 test('the standalone installer retains a previous release that the updater can restore', t => {
   const m = machine(t);
-  for (const name of ['update.js','release.js','service.js','network-recovery.js','paths.js','web-build.js']) {
+  for (const name of ['update.js','release.js','service.js','network-recovery.js','own-node.js','paths.js','web-build.js']) {
     m.put(m.source, 'packages/connect/src/' + name, readFileSync(new URL('../packages/connect/src/' + name, import.meta.url)));
   }
   m.put(m.source, 'package.json', '{"name":"private-installer-fixture","type":"module"}');

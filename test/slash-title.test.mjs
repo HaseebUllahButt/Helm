@@ -16,12 +16,6 @@ writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({
   profiles: [{ id: 'devina', label: 'Devin', engine: 'devin', cmd: 'devin', args: [], env: {}, source: 'alias' }],
 }));
 
-class StubRuntime extends EventEmitter {
-  async read() { return { text: '' }; }
-  watch() {}
-  async listLive() { return new Map(); }
-}
-
 class FakeDriver extends EventEmitter {
   static made = [];
   constructor(opts) {
@@ -41,7 +35,7 @@ class FakeDriver extends EventEmitter {
 const { Sessions } = await import('../packages/connect/src/sessions.js');
 const { EventLog } = await import('../packages/connect/src/events.js');
 const events = new EventLog(join(process.env.HELM_DIR, 'events'));
-const sessions = new Sessions(new StubRuntime(), { events, makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
+const sessions = new Sessions({ events, makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
 
 test('slash input goes to the driver and prompts stay at zero', async () => {
   const s = await sessions.start({ cwd: '/tmp', profileId: 'devina' });

@@ -75,12 +75,6 @@ function repo({ config = { worktrees: 'per-chat' } } = {}) {
   return dir;
 }
 
-class StubRuntime extends EventEmitter {
-  async read() { return { text: '' }; }
-  watch() {}
-  async listLive() { return new Map(); }
-}
-
 class FakeDriver extends EventEmitter {
   constructor(opts) { super(); Object.assign(this, opts); this.engineSessionId = `engine-${Math.random().toString(36).slice(2, 8)}`; this.pending = new Map(); this.status = 'idle'; }
   async start() { this.started = true; }
@@ -95,7 +89,7 @@ class FakeDriver extends EventEmitter {
 let n = 0;
 function sessions() {
   const drivers = [];
-  const s = new Sessions(new StubRuntime(), {
+  const s = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, `events-${n++}`)),
     procHost: Object.assign(new EventEmitter(), { hasProc: () => false }),
     makeDriver: (engine, opts) => { const d = new FakeDriver({ engine, ...opts }); drivers.push(d); return d; },
@@ -458,7 +452,7 @@ test('a restart closes an idle agent whose folder was removed by hand, and does 
   const events = new EventLog(join(process.env.HELM_DIR, 'events-gone'));
   const closed = [];
   const drivers = [];
-  const make = () => new Sessions(new StubRuntime(), {
+  const make = () => new Sessions({
     events,
     // Every hosted agent outlived the old daemon.
     procHost: Object.assign(new EventEmitter(), { hasProc: () => true, procPipe: () => null, close: async (id) => { closed.push(id); } }),
