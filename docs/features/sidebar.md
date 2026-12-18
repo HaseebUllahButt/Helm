@@ -5,7 +5,8 @@ until `text` starts with "helm / Search anything".
 
 ## Sidebar header
 - Open Settings and select **Customize sidebar** under Appearance.
-  Pick a scene and a sky. Auto uses the device clock.
+  Pick a scene and its lighting. Art keeps the original colours.
+  Auto uses the device clock.
   Motion respects the device setting for reduced motion. Plain hides the art.
 - **Save** keeps these choices on this device. **Reset** restores the original
   view. Select Photo, Remove photo and Save to delete the stored picture.
