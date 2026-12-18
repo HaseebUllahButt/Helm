@@ -90,14 +90,6 @@
 .scene-preview :not([data-scene="plain"]) > .scene-title { color: white; text-shadow: 0 1px 4px #0006; }
 .scene-preview .scene-title button { color: inherit; background: #80849b38; border-radius: 50%; }
 .scene-options { padding: 0 18px; font-size: 14px; }
-.scene-credit { display: flex; align-items: center; min-height: 52px; }
-.scene-credit a { display: flex; width: 100%; gap: 8px; align-items: center; justify-content: space-between; color: inherit; text-decoration: none; }
-.scene-credit a:hover strong { text-decoration: underline; }
-.scene-credit strong { font-weight: 600; }
-.scene-credit small { display: block; color: var(--mutedfg); font-size: 12px; white-space: nowrap; }
-.scene-credit span small { margin-top: 2px; }
-.segmented.scene-collections { width: 100%; margin: 0 0 12px; }
-.scene-collections button { flex: 1; padding: 4px 2px; font-size: 13px; }
 .scene-label, .scene-line { display: flex; justify-content: space-between; align-items: center; font-weight: 550; }
 .scene-label { padding: 12px 0 9px; }
 .scene-label small { font-weight: 400; color: var(--mutedfg); }
@@ -106,8 +98,7 @@
   position: relative; overflow: hidden; height: 44px; border-radius: 10px; font-size: 12px;
   background: var(--accent); display: flex; gap: 7px; justify-content: center; align-items: center;
 }
-.scene-views button:has(.scene-thumb) { height: 64px; }
-.scene-views[data-collection="More"] button:has(.scene-thumb) { height: 80px; }
+.scene-views button:has(.scene-thumb) { height: 80px; }
 .scene-thumb { position: absolute; inset: 0; }
 .scene-thumb img { width: 100%; height: 100%; object-fit: cover; }
 .scene-thumb::after { content: ''; position: absolute; inset: 40% 0 0; background: linear-gradient(transparent, #080816ee); }
