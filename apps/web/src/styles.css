@@ -1,3 +1,4 @@
+@import './sidebar-scene.css';
 @import './waiting-panel.css';
 @import '@xterm/xterm/css/xterm.css';
 @import './session/side-dock.css';
@@ -322,49 +323,9 @@ code, pre, kbd { font-family: var(--mono); }
 }
 .sidebar .bar.side { background: inherit; padding-left: 14px; }
 
-/* The sunset band behind the sidebar's top bar (SidebarSunset.tsx). It
-   fades into the sidebar, so the bar above it has no fill and no edge. */
 .sidebar { position: relative; }
-.sidebar-sunset {
-  position: absolute; inset: 0 0 auto; height: 96px; z-index: 0; overflow: hidden; pointer-events: none;
-  mask-image: linear-gradient(to bottom, #000 0%, #000 52%, transparent 100%);
-  -webkit-mask-image: linear-gradient(to bottom, #000 0%, #000 52%, transparent 100%);
-}
-.sidebar-sunset svg { display: block; width: 100%; height: 100%; }
-.sidebar:has(.sidebar-sunset) .bar.side { background: none; border-bottom-color: transparent; }
-.sidebar:has(.sidebar-sunset) > :not(.sidebar-sunset) { position: relative; z-index: 1; }
-.sidebar.collapsed .sidebar-sunset { display: none; }
-/* One sky per time of day (skyAt in SidebarSunset.tsx). Night is the
-   default; light theme has its own four near the end of this file. */
-:root, .sidebar-sunset[data-sky="night"] {
-  --sunset-top: #0a1430; --sunset-mid: #13295a; --sunset-low: #2456a6; --sunset-horizon: #5b9be6;
-  --sunset-glow: #4f8fff; --sunset-cloud: #a9ccff; --sunset-sea-top: #0f1d3a; --sunset-sea: var(--sidebar);
-  --sunset-shine: #9cc6ff; --sunset-star: #ffffff; --sunset-stars: 1;
-}
-.sidebar-sunset[data-sky="dawn"] {
-  --sunset-top: #14203a; --sunset-mid: #3b4a63; --sunset-low: #d98a6a; --sunset-horizon: #f6c27e;
-  --sunset-glow: #ffb48a; --sunset-cloud: #ffd9c0; --sunset-sea-top: #222a38; --sunset-shine: #ffd8a8;
-  --sunset-stars: .5;
-}
-.sidebar-sunset[data-sky="day"] {
-  --sunset-top: #2f6fb8; --sunset-mid: #4f8fd6; --sunset-low: #8cbbe8; --sunset-horizon: #cfe3f5;
-  --sunset-glow: #ffffff; --sunset-cloud: #ffffff; --sunset-sea-top: #1d3550; --sunset-shine: #ffffff;
-  --sunset-stars: 0;
-}
-.sidebar-sunset[data-sky="sunset"] {
-  --sunset-top: #12203a; --sunset-mid: #4b2130; --sunset-low: #b4452b; --sunset-horizon: #f08a3c;
-  --sunset-glow: #ff8a3d; --sunset-cloud: #ffc98a; --sunset-sea-top: #2b1b20; --sunset-shine: #ffc070;
-  --sunset-stars: .8;
-}
 .side-tools { display: flex; align-items: center; flex: none; }
 .side-tools .iconbtn { padding-inline: 6px; min-width: 30px; }
-/* The sky is bright by day, and grey icons faded into it. Over any sky the
-   sidebar's buttons are white with a soft shadow; the pale light-theme skies
-   take the dark text colour instead. */
-.sidebar:has(.sidebar-sunset) .bar.side .iconbtn { color: #fff; filter: drop-shadow(0 1px 2px rgb(0 0 0 / .55)); }
-.sidebar:has(.sidebar-sunset) .bar.side .iconbtn:hover:not(:disabled) { background: rgb(0 0 0 / .28); }
-:root[data-theme="light"] .sidebar:has(.sidebar-sunset) .bar.side .iconbtn { color: var(--text); filter: none; }
-:root[data-theme="light"] .sidebar:has(.sidebar-sunset) .bar.side .iconbtn:hover:not(:disabled) { background: rgb(255 255 255 / .55); }
 .bar .titles { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 1px; }
 .bar h1 {
   margin: 0; font-size: var(--t-title); font-weight: 600; letter-spacing: -0.017em; line-height: 1.3;
@@ -2321,23 +2282,6 @@ button.sheet-editlink:hover { color: var(--text); text-decoration-color: current
 }
 
 /* The marks keep their dark tile and their own colours in every theme. */
-/* The four skies in pale colours: no dark band on a light page. */
-:root[data-theme="light"] .sidebar-sunset[data-sky="night"] {
-  --sunset-top: #5a7bb0; --sunset-mid: #7f9cc8; --sunset-low: #a9bfe0; --sunset-horizon: #cfdcf0;
-  --sunset-glow: #b8cff5; --sunset-cloud: #eef4ff; --sunset-sea-top: #a9bddb; --sunset-shine: #ffffff;
-}
-:root[data-theme="light"] .sidebar-sunset[data-sky="dawn"] {
-  --sunset-top: #b7cbe6; --sunset-mid: #e9d3d0; --sunset-low: #f5c3a4; --sunset-horizon: #fadbaa;
-  --sunset-glow: #ffc79a; --sunset-cloud: #fff4ea; --sunset-sea-top: #e6d2c8; --sunset-shine: #fff4e0;
-}
-:root[data-theme="light"] .sidebar-sunset[data-sky="day"] {
-  --sunset-top: #8fb6e6; --sunset-mid: #aecbf0; --sunset-low: #c9dcf6; --sunset-horizon: #e1ecfb;
-  --sunset-glow: #9cc4ff; --sunset-cloud: #ffffff; --sunset-sea-top: #b9d0ee; --sunset-shine: #ffffff;
-}
-:root[data-theme="light"] .sidebar-sunset[data-sky="sunset"] {
-  --sunset-top: #a9c8e8; --sunset-mid: #f1c8b8; --sunset-low: #f6a77b; --sunset-horizon: #f9c27a;
-  --sunset-glow: #ffb070; --sunset-cloud: #fff2e0; --sunset-sea-top: #eccab6; --sunset-shine: #fff4d6;
-}
 :root[data-theme="light"] .mark { background: #1d2027; }
 /* A letter mark takes its colour from the text token, which is dark here. */
 :root[data-theme="light"] .mark:not(.claude):not(.codex):not(.opencode):not(.opencode2):not(.devin):not(.agy):not(.grok):not(.cursor):not(.pi):not(.muse):not(.gemini):not(.kimi):not(.omp):not(.vibe):not(.shell) { color: #b9bfcb; }
@@ -2795,15 +2739,12 @@ kbd { font: 600 12px var(--mono); padding: 3px 8px; border-radius: 6px; backgrou
   transition: border-color 0.15s var(--ease), background 0.15s var(--ease);
 }
 .home-search svg { flex: none; color: var(--icon); }
-.side-actions { display: flex; gap: 6px; margin: 0 0 8px; }
+
 .phone-machines { display: none; }
 @media (max-width: 899px) {
   .phone-machines { display: block; margin-bottom: 12px; }
   .sidebar .phone-machines .row.machine { min-height: 44px; }
 }
-.side-actions .home-search { margin: 0; height: 32px; gap: 7px; padding: 0 8px 0 10px; font-size: var(--t-meta); border-radius: 9px; }
-.side-actions .home-search.new { flex: none; width: 32px; padding: 0; justify-content: center; }
-.side-actions .home-search.new svg { color: inherit; }
 .home-search .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .home-search:hover { border-color: var(--line-2); color: var(--text-dim); }
 @media (min-width: 900px) {
