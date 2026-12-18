@@ -702,7 +702,7 @@ export class SessionResume {
   }
 
   /**
-   * Re-watch every surviving pane after a daemon restart. `onRestored` runs
+   * Reconnect to running chats after a daemon restart. `onRestored` runs
    * once every saved chat is back in order, before the agents reconnect: a
    * slow reconnect must hold only its own chat, never new chats or sends.
    */
@@ -733,7 +733,7 @@ export class SessionResume {
         await this.#core.external.refreshExternalActivity(s);
         continue;
       }
-      if (!s.driver) { this.#sessions.runtime.watch(this.#core.handle(s)); continue; }
+      if (!s.driver) continue;
       // An agent process the host kept is still running whatever it was
       // running: its active turn and questions are still answerable. Any
       // unmatched queued tickets are rebuilt from the log for when it settles.

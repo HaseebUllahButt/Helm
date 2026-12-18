@@ -1,3 +1,4 @@
+import { guestAccess } from './guests.js';
 import { loadNetwork } from '@helm/protocol/network';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -42,7 +43,9 @@ export async function startRelay({
     : { password: null, expiresAt: 0 };
 
   const { wss, online, reachable, attachMesh, meshChanged, meshEvent, meshSignal, connectedDevices, kick, callEnv, openTcp, stop: stopWs } = createWsLayer();
-  const api = makeHttpHandler({ online: reachable, kick, connectedDevices, callEnv });
+  const { db } = await import('./db.js');
+  const guests = guestAccess({ db, network: loadNetwork, online: reachable, callEnv, port });
+  const api = makeHttpHandler({ online: reachable, kick, connectedDevices, callEnv, guests });
   // Public links on <name>.<this host> - see share.js.
   const shares = (await import('./share.js')).createShareRoute({ online, callEnv, openTcp });
 
@@ -266,9 +269,9 @@ export async function startRelay({
     });
   });
   return {
-    server, port, online, attachMesh, meshChanged, meshEvent, meshSignal,
+    server, port, guests, online, attachMesh, meshChanged, meshEvent, meshSignal,
     password: auth.password,
     expiresAt: auth.expiresAt,
-    stop: () => { stopWs(); server.close(); },
+    stop: () => { guests.stop(); stopWs(); server.close(); },
   };
 }

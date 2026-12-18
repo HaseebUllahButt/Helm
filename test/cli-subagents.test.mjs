@@ -37,9 +37,7 @@ class FakeDriver extends EventEmitter {
 }
 function setup(t, engineSessionId) {
   const drivers = new Map();
-  const runtime = new EventEmitter();
-  runtime.listLive = async () => new Map();
-  const sessions = new Sessions(runtime, { makeDriver: (_engine, opts) => {
+  const sessions = new Sessions({ makeDriver: (_engine, opts) => {
     const d = new FakeDriver({ ...opts, engineSessionId: opts.engineSessionId ?? engineSessionId }); drivers.set(opts.env.HELM_SESSION_ID, d); return d;
   } });
   t.after(async () => { for (const id of drivers.keys()) await sessions.kill(id).catch(() => {}); });

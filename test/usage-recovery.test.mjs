@@ -26,8 +26,8 @@ class Provider extends Driver {
 }
 function backend(clear = true, options = {}) {
   if (clear) rmSync(join(process.env.HELM_DIR, 'sessions.json'), { force: true });
-  const drivers = [], runtime = new EventEmitter(); runtime.watch = () => {};
-  const sessions = new Sessions(runtime, { events: new EventLog(join(process.env.HELM_DIR, 'events')), nativeDiscovery: false, turnSettleMs: 5,
+  const drivers = [];
+  const sessions = new Sessions({ events: new EventLog(join(process.env.HELM_DIR, 'events')), nativeDiscovery: false, turnSettleMs: 5,
     makeDriver: (_, options) => { const d = new Provider(options); drivers.push(d); return d; }, ...options });
   return { sessions, drivers };
 }

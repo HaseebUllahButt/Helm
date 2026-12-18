@@ -26,8 +26,8 @@ machine -> folder -> chat. Each chat runs one profile: a CLI on an account.
 - **Passwords only start pairing and last minutes. A paired device never has to sign in again.** The owner chose this on 2026-11-03: never sign the owner out.
 - **Agents run headless through each CLI's own protocol** and give a typed
   event stream. Reading a terminal and typing `y`/`n` blind was the old way
-  and made the screen dead while the agent worked. herdr still owns plain
-  terminals and agents started at the keyboard.
+  and made the screen dead while the agent worked. Helm runs terminals in its own
+  host.
 
 ## Two invariants you can break without noticing
 
@@ -95,7 +95,5 @@ machine -> folder -> chat. Each chat runs one profile: a CLI on an account.
   compromise, review machines and devices added before removal. Revoking a
   signer also blocks browser credentials that it signed.
 
-- **A herdr pane read includes old scrollback,** so an old warning reads as
-  current. Read the live screen.
 - **Reviews:** a second model's review has been confidently wrong here. Run
   the code before trusting a claim either way.

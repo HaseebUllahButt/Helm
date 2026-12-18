@@ -18,12 +18,6 @@ writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({
     { id: 'codex', label: 'Codex', engine: 'codex', cmd: 'codex', args: [], env: {}, source: 'alias' }],
 }));
 
-class StubRuntime extends EventEmitter {
-  async read() { return { text: '' }; }
-  watch() {}
-  async listLive() { return new Map(); }
-}
-
 class FakeDriver extends EventEmitter {
   static failStarts = new Set();
   constructor(opts) {
@@ -57,7 +51,7 @@ const setup = (name, extra = {}) => {
   const make = async () => {
     const { Sessions } = await import('../packages/connect/src/sessions.js');
     const { EventLog } = await import('../packages/connect/src/events.js');
-    return new Sessions(new StubRuntime(), {
+    return new Sessions({
       events: new EventLog(join(process.env.HELM_DIR, `events-${name}`)),
       // Every hosted process survived the restart.
       procHost: Object.assign(new EventEmitter(), { hasProc: () => true, procPipe: () => null }),
@@ -159,7 +153,7 @@ test('reconnects run a few at a time, not all at once', async () => {
   let running = 0, peak = 0;
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
-  const again = new Sessions(new StubRuntime(), {
+  const again = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, 'events-concurrency')),
     procHost: Object.assign(new EventEmitter(), { hasProc: () => true, procPipe: () => null }),
     reattachConcurrency: 2,
@@ -185,7 +179,7 @@ test('one account reconnecting slowly does not hold back another account', async
   let running = 0, peak = 0;
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
-  const again = new Sessions(new StubRuntime(), {
+  const again = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, 'events-per-account')),
     procHost: Object.assign(new EventEmitter(), { hasProc: () => true, procPipe: () => null }),
     reattachConcurrency: 1,
@@ -210,7 +204,7 @@ test('a reconnect that never answers does not hold back a new chat', async () =>
   const stuck = new Promise((resolve) => { answer = resolve; });
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
-  const again = new Sessions(new StubRuntime(), {
+  const again = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, 'events-stuck-reconnect')),
     procHost: Object.assign(new EventEmitter(), { hasProc: () => true, procPipe: () => null }),
     makeDriver: (engine, opts) => {

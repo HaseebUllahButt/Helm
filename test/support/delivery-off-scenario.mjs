@@ -105,9 +105,12 @@ export async function loadScenario(repo, { main }) {
     const clear = () => rmSync(join(root, 'sessions.json'), { force: true });
     const boot = () => {
       const host = new Host();
-      const runtime = Object.assign(new EventEmitter(), { watch() {}, listLive: async () => new Map() });
-      sessions = new Sessions(runtime, { events, terminals: host, procHost: host, nativeHost: host, nativeDiscovery: false,
-        turnSettleMs: 1, makeDriver: (_engine, opts) => newAgent(opts, opts.env.HELM_SESSION_ID) });
+      const options = { events, terminals: host, procHost: host, nativeHost: host, nativeDiscovery: false,
+        turnSettleMs: 1, makeDriver: (_engine, opts) => newAgent(opts, opts.env.HELM_SESSION_ID) };
+      // The fixed comparison revision takes a separate event source.
+      sessions = main
+        ? new Sessions(Object.assign(new EventEmitter(), { watch() {}, listLive: async () => new Map() }), options)
+        : new Sessions(options);
       sessions.folderCandidates = async () => [];
       const captureCheckpoint = sessions.checkpoints.capture.bind(sessions.checkpoints);
       sessions.checkpoints.capture = async (chat, item, ...args) => item.images.length

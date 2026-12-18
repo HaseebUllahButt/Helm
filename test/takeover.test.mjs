@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
 import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -135,9 +134,8 @@ test('take over waits for the running step, then moves the same CLI into a share
   await until(() => /PID=\d+/.test(screen));
   const original = Number(screen.match(/PID=(\d+)/)[1]);
 
-  class Runtime extends EventEmitter { async listLive() { return new Map(); } watch() {} }
   const host = new TerminalHost({ socketPath: NATIVE_SOCKET_PATH, unit: 'helm-native-test' });
-  const sessions = new Sessions(new Runtime(), { nativeHost: host, nativeDiscovery: false, makeDriver: () => ({ start() {}, kill() {}, on() {} }) });
+  const sessions = new Sessions({ nativeHost: host, nativeDiscovery: false, makeDriver: () => ({ start() {}, kill() {}, on() {} }) });
   t.after(() => sessions.stop());
   const updates = []; sessions.on('session', (s) => updates.push(s));
   const external = await sessions.resumeExternal({ engine: 'claude', account: 'claude', id: conversation, cwd: work });
@@ -172,13 +170,12 @@ test('take over waits for the running step, then moves the same CLI into a share
 });
 
 test('a takeover wait saved before restart does not remain stuck', async t => {
-  class Runtime extends EventEmitter { async listLive() { return new Map(); } watch() {} }
   const options = { nativeDiscovery: false, makeDriver: () => { throw new Error('must not start a driver'); } };
-  const original = new Sessions(new Runtime(), options);
+  const original = new Sessions(options);
   const external = await original.resumeExternal({ engine: 'claude', account: 'claude', id: conversation, cwd: work });
   external.takeover = 'waiting';
   await original.stop();
-  const restarted = new Sessions(new Runtime(), options);
+  const restarted = new Sessions(options);
   t.after(() => restarted.stop());
   await restarted.resume();
   assert.notEqual(restarted.get(external.id).takeover, 'waiting');

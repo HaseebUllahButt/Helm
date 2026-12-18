@@ -492,7 +492,7 @@ async function ensurePty(dir) {
   if (await ptyLoads(dir)) return;
   say('building the terminal engine');
   await gentle('npx', ['--yes', 'node-gyp', 'rebuild'], { cwd: pkg, timeout: 10 * 60_000 }).catch(() => {});
-  if (!(await ptyLoads(dir))) say('the terminal engine did not build - terminals use the slower fallback');
+  if (!(await ptyLoads(dir))) say('The terminal add-on did not build. Run helm status to check terminal support.');
 }
 
 /** Files that decide what npm installs. */
@@ -710,7 +710,7 @@ async function applyCommit(dir, git, { head, tip, rebuild = true, restart = true
     // which stays available until startup has passed.
     if (rebuild) await timed('prepare the new release', () => prepareRelease(dir, tip, async (folder) => {
       if (!keepPackages) {
-        await timed('install packages', () => gentle('npm', ['ci', '--include=dev', '--silent', '--no-fund', '--no-audit'], { cwd: folder }));
+        await timed('install packages', () => gentle('npm', ['ci', '--include=dev', '--include=optional', '--silent', '--no-fund', '--no-audit'], { cwd: folder }));
         await timed('check the terminal engine', () => ensurePty(folder));
       } else if (!app) {
         // The app build needs packages. Workspace links are relative, so

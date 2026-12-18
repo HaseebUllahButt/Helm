@@ -51,12 +51,6 @@ test('subagent defaults persist per account without changing normal defaults', a
   assert.throws(() => saveSubagentPrefs(profile, { mode: 'plan' }), /plan mode is not supported/);
 });
 
-class StubRuntime extends EventEmitter {
-  async read() { return { text: '' }; }
-  watch() {}
-  async listLive() { return new Map(); }
-}
-
 class FakeDriver extends EventEmitter {
   static made = [];
   constructor(opts) {
@@ -131,7 +125,7 @@ test('a new session starts with the account default; a pick always wins', async 
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { saveModelPrefs } = await import('../packages/connect/src/settings.js');
   const { getProfiles } = await import('../packages/connect/src/profiles.js');
-  const sessions = new Sessions(new StubRuntime(), { makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
+  const sessions = new Sessions({ makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
   t.after(() => sessions.stop());
   const [oc, , dv] = await getProfiles();
 
@@ -151,7 +145,7 @@ test('a new session uses machine-held CLI defaults and starts notifications on',
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { saveStartPrefs } = await import('../packages/connect/src/settings.js');
   const { getProfiles } = await import('../packages/connect/src/profiles.js');
-  const sessions = new Sessions(new StubRuntime(), { makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
+  const sessions = new Sessions({ makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
   t.after(() => sessions.stop());
   const [oc] = await getProfiles();
   saveStartPrefs(oc, { effort: 'high', mode: 'edit', speed: 'fast' });

@@ -1,6 +1,5 @@
 // A real replaceable daemon process. The relay and proc host have separate
 // lifetimes, just as they do when Helm's service is upgraded.
-import { EventEmitter } from 'node:events';
 import WebSocket from 'ws';
 import { Sessions } from '../../packages/connect/src/sessions.js';
 import { Daemon } from '../../packages/connect/src/agent.js';
@@ -9,13 +8,8 @@ import { AgentMessages } from '../../packages/connect/src/agent-messages.js';
 import { requireNetwork, machineToken } from '@helm/protocol/network';
 import { M, T } from '@helm/protocol';
 
-class Runtime extends EventEmitter {
-  async listLive() { return new Map(); }
-  async read() { return { text: '' }; }
-  watch() {}
-}
 const net = requireNetwork();
-const sessions = new Sessions(new Runtime(), { nativeDiscovery: false, log: text => process.stderr.write(text + '\n') });
+const sessions = new Sessions({ nativeDiscovery: false, log: text => process.stderr.write(text + '\n') });
 const inputDelivery = new MachineInputDelivery(sessions);
 await sessions.adoptTerminals();
 await sessions.resume();

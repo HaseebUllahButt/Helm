@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter, once } from 'node:events';
+import { once } from 'node:events';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -37,7 +37,7 @@ test('saved quick-chat artifact subscriptions are repaired without ending actual
     seq: 1, at: 1, type: 'item.start', id: 'artifact', kind: 'tool', name: 'Artifact',
   }) + '\n');
   const { Sessions } = await import('../packages/connect/src/sessions.js');
-  const sessions = new Sessions(new EventEmitter(), { makeDriver: () => { throw Error('history must not launch'); } });
+  const sessions = new Sessions({ makeDriver: () => { throw Error('history must not launch'); } });
   t.after(() => sessions.stop());
   const s = sessions.get('quick1');
   assert.equal(s.status, 'idle');
@@ -60,10 +60,10 @@ test('dismissing a saved native and delegated failure survives daemon restart', 
     delegation: { parentId: 'dismiss-parent', status: 'error', finishedAt: 100 },
   }] }));
   const { Sessions } = await import('../packages/connect/src/sessions.js');
-  const sessions = new Sessions(new EventEmitter(), { makeDriver: () => { throw Error('history must not launch'); } });
+  const sessions = new Sessions({ makeDriver: () => { throw Error('history must not launch'); } });
   sessions.dismissChildFailures('dismiss-parent');
   sessions.stop();
-  const restored = new Sessions(new EventEmitter(), { makeDriver: () => { throw Error('history must not launch'); } });
+  const restored = new Sessions({ makeDriver: () => { throw Error('history must not launch'); } });
   t.after(() => restored.stop());
   assert.equal(restored.get('dismiss-parent').team.failed, 0);
   assert.equal(restored.get('dismiss-parent').nativeAgents.failed, 'error');
@@ -88,7 +88,7 @@ test('a shell failure whose start was trimmed is repaired from the account trans
     nativeAgents: { 'trimmed-bash': 'error', 'real-agent': 'error' }, team: { working: 0, blocked: 0, failed: 2 },
   }] }));
   const { Sessions } = await import('../packages/connect/src/sessions.js');
-  const sessions = new Sessions(new EventEmitter(), { makeDriver: () => { throw Error('history must not launch'); } });
+  const sessions = new Sessions({ makeDriver: () => { throw Error('history must not launch'); } });
   t.after(() => sessions.stop());
   await once(sessions, 'session', { signal: AbortSignal.timeout(3000) });
   assert.deepEqual(sessions.get('trimmed-parent').nativeAgents, { 'real-agent': 'error' });

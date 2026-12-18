@@ -84,4 +84,4 @@ those exact files. Copying the current dependency folder would not meet that
 requirement. The checked web package remains useful with a working source
 install. It is not a complete ready-built installer. A separate
 [current Linux package](linux-package.md) pins Node.js 22.23.3 and carries
-matching dependencies and the terminal runtime.
+matching dependencies and the terminal add-on.

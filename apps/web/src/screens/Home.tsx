@@ -1,3 +1,5 @@
+import { CodexLogin } from '../CodexLogin';
+import type { LoginChoice } from '../accountsCache';
 import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
 import { accountsFrom, loadPrefs, savePrefs, type Account, type PickerPrefs } from '../accounts';
 import { watchAccounts } from '../accountsCache';
@@ -61,6 +63,7 @@ export function Home({ client, machines, brain, near, onOpenMachine, onDashboard
   const online = envs.filter((env) => env.online);
   const [picked, setPicked] = useState<string | null>(() => near ?? savedPick());
   const machine = online.find((e) => e.id === picked) ?? online.find((e) => e.id === savedPick()) ?? online[0] ?? null;
+  const [logins, setLogins] = useState<LoginChoice[]>([]);
   const [accounts, setAccounts] = useState<Account[] | null>(null);
   const [picker, setPicker] = useState<(PickerPrefs & { onMachine: boolean }) | null>(null);
   const [account, setAccount] = useState('');
@@ -73,13 +76,14 @@ export function Home({ client, machines, brain, near, onOpenMachine, onDashboard
 
   // The machine's agents: what this device remembers first, then its answer.
   useEffect(() => {
-    setAccounts(null); setPicker(null); setAccount('');
+    setLogins([]); setAccounts(null); setPicker(null); setAccount('');
     if (!machine) return;
     let stale = false;
     const stop = watchAccounts(client, machine.id, (r) => {
       if (stale) return;
       const local = loadPrefs()[machine.id];
       setPicker({ ...(r.picker ?? { hidden: local?.hidden ?? [], last: local?.account ?? null }), onMachine: !!r.picker });
+      setLogins(r.codexSignIns ?? []);
       setAccounts(accountsFrom(r.profiles));
     }, (message) => { if (!stale) { setAccounts((now) => now ?? []); setError(message); } });
     return () => { stale = true; stop(); };
@@ -234,6 +238,7 @@ export function Home({ client, machines, brain, near, onOpenMachine, onDashboard
           </div>
         </form>
       </div>
+      {machine && <CodexLogin key={machine.id} client={client} env={machine} choices={logins} onReady={() => setAccount('')} />}
       {error && <p className="error" role="alert">{error}</p>}
       {moved?.until !== undefined && <p className="home-balance" role="status">
         {agentName(moved.from ?? moved.account)} is out of limit{moved.until ? `, back ${whenPhrase(moved.until * 1000, limits.now)}` : ''}.

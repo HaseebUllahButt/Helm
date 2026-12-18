@@ -1,7 +1,6 @@
 # Terminal
 
-Helm's terminals are its own (a real pty), not screen copies. They survive a
-Helm restart. Whoever typed last sets the size.
+The terminal host keeps terminals running across Helm restarts. Whoever typed last sets the size.
 
 ## Open, type, close
 - **Prove (driven 2026-10-15):**
@@ -14,10 +13,9 @@ Helm restart. Whoever typed last sets the size.
   $V click more; $V click "Close terminal"; $V click Close    # back, no "Terminal 1"
   ```
 - **Traps:** `text` shows only the prompt; read `.xterm-rows` or take a
-  `shot`. Ctrl/⌘+Shift+S does not open Settings from a terminal. With no pty
-  the button says "terminal (slow: no pty on this machine)". On Node 26 the
-  pty part is built from source; without it `helm status` says "herdr panes
-  (slow)".
+  `shot`. Ctrl/⌘+Shift+S does not open Settings from a terminal. If the terminal
+  add-on fails to load, chats still work. Run `helm status` to
+  check terminal support.
 - **Tests:** `test/terminal-browser`, `terminal-host`, `pty`,
   `shared-terminal`, `proc-host`.
 
@@ -39,13 +37,6 @@ reason and "Try again" show there. Its first screen comes back with the start
 (`session.start` with `attach`), so the app does not ask again.
 - **Tests:** `test/browser/global-keys` ("on screen at once"),
   `test/terminal-browser`, `test/session-driver` ("numbered by the machine").
-
-## The owner's own terminal panes
-- **Traps:** the private copy sees the owner's real herdr panes (`rpc
-  session.list` ids like `pane:wD:p1`, marked `adopted`). Never open, type
-  into or close them. A Helm upgrade does not restart the terminal host; a
-  dead one can show nothing.
-- **Tests:** `test/native-hosts`, `reattach`.
 
 ## "View in terminal" from a chat
 - **Not yet driven;** the fake agent runs no commands.

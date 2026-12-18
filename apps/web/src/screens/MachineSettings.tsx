@@ -1,3 +1,5 @@
+import { CodexLogin } from '../CodexLogin';
+import type { LoginChoice } from '../accountsCache';
 import { errorMessage } from '../errors';
 import { useEffect, useState, type FormEvent } from 'react';
 import { accountsFrom, type Account } from '../accounts';
@@ -194,12 +196,13 @@ export function EnvSettings({ client, env, onBack, onEdit, onRenamed }: {
   client: Client; env: Environment; onBack: () => void; onEdit: (a: Account) => void;
   onRenamed: () => void;
 }) {
+  const [logins, setLogins] = useState<LoginChoice[]>([]);
   const [accounts, setAccounts] = useState<Account[] | null>(null);
   const [error, setError] = useState('');
 
   useEffect(() => {
     client.rpc(env.id, 'profile.list')
-      .then((r: any) => setAccounts(accountsFrom(r.profiles)))
+      .then((r: any) => { setLogins(r.codexSignIns ?? []); setAccounts(accountsFrom(r.profiles)); })
       .catch((e) => setError(errorMessage(e)));
   }, [client, env.id]);
 
@@ -226,8 +229,11 @@ export function EnvSettings({ client, env, onBack, onEdit, onRenamed }: {
         <PublicLinks client={client} env={env} />
 
         <div className="section">Agent accounts</div>
+        <CodexLogin key={env.id} client={client} env={env} choices={logins} onReady={r => {
+          setLogins(r.codexSignIns ?? []); setAccounts(accountsFrom(r.profiles));
+        }} />
         {accounts === null && !error && <div className="empty quiet">Finding agents…</div>}
-        {accounts?.length === 0 && <div className="empty quiet">{env.name} has no agents.</div>}
+        {accounts?.length === 0 && !logins.length && <div className="empty quiet">{env.name} has no agents.</div>}
         <div className="rows">
           {accounts?.map((a) => {
             const e = engineOf(a.engine);

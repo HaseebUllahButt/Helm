@@ -1,141 +1,113 @@
-# Set up a Helm home
+# Set up Helm
 
-This guide is written so either a person or a coding agent can complete it.
+- [Create your first Helm home](#create-your-first-helm-home) to connect your computers and phone.
+- [Add a computer](#add-a-computer) to a Helm network you already use.
+- [Add a phone or browser](#add-a-phone-or-browser) to control your computers.
 
-## Goal
+## Create your first Helm home
 
-Turn an always-on Linux VM into one private Helm home. At the end, return one
-working pairing link to the owner. Do not create an account on a shared Helm
-server.
+Use an always-on Linux VM with a stable public IPv4 address and a user with
+`sudo` access. Open TCP ports 80 and 443 in the VM firewall and cloud firewall.
+Keep port 8787 private.
 
-## Before starting
+1. Install Caddy. On Ubuntu or Debian, run:
 
-You need:
+   ```bash
+   sudo apt update
+   sudo apt install caddy
+   ```
 
-- an Ubuntu, Debian, or similar Linux VM with a stable public IPv4 address;
-- SSH access with `sudo`;
-- TCP ports 80 and 443 open in the VM firewall and cloud firewall.
+2. [Install Helm](README.md#install-helm-on-linux-or-macos) as your regular user.
+3. Run `helm setup` on the VM. Helm makes a free HTTPS address and configures
+   Caddy. Enter your password if `sudo` asks.
+4. Scan the code or open the private link that Helm prints.
+   [See the iPhone and iPad steps](#add-a-phone-or-browser) if you want a Home Screen app.
 
-You do not need a website, domain, DNS account, or Helm account. Do not expose
-port 8787 publicly. Caddy will be the only public entry point.
+Use `helm add controller` on the VM for a fresh link. Run `helm add pc` when
+you are ready to connect another computer.
 
-## 1. Install Caddy
+### Use your own domain
 
-Install the `caddy` package using its official instructions for the VM's Linux
-distribution. Helm uses it to create and renew HTTPS certificates. Do not add a
-Caddy site by hand when using the normal `helm setup` command.
+Point your domain at the VM and set up HTTPS to forward to
+`127.0.0.1:8787`. Then run `helm setup https://helm.example.com` with your
+own address. Helm uses the HTTPS setup you already have.
 
-## 2. Install Helm
+## Add a computer
+
+1. [Install Helm](README.md#install-helm-on-linux-or-macos) on the new computer.
+2. Open **Settings → Devices → Add a computer** in Helm, or run `helm add pc`
+   on a joined computer.
+3. Copy the join command and run it on the new computer. You can also run
+   `helm join` and paste the private link. Use it within ten minutes.
+4. Helm opens your browser signed in. Run `helm open` to open it again.
+   Use `helm join <private-link> --no-open` to skip the browser.
+
+### Windows
+
+Use Windows Subsystem for Linux (WSL 2) to run Helm and your agents.
+To control another computer from a Windows browser, [pair the browser](#add-a-phone-or-browser) instead.
+
+1. [Install Ubuntu in WSL 2](https://learn.microsoft.com/windows/wsl/install).
+2. Open Ubuntu. Run `systemctl --user show-environment > /dev/null`.
+   If it fails, [enable systemd and restart WSL](https://learn.microsoft.com/windows/wsl/systemd).
+3. Install Git, Node and npm inside Ubuntu. Check that `node -p process.platform` prints `linux`.
+4. [Install Helm](README.md#install-helm-on-linux-or-macos) from your Ubuntu home folder.
+   Use Ubuntu for the join command too.
+5. Helm starts Ubuntu in the background when you sign in to Windows. You can close the Ubuntu terminal.
+   If Helm cannot set up Windows sign-in, keep Ubuntu open. Run `helm start` in Ubuntu to try again.
+   Run `helm open` to reopen your Windows browser. Run `helm service uninstall --serve` to remove automatic startup.
+   Keep the computer awake and connected for phone access.
+
+### Mac
+
+Helm starts when you sign in. After you move or upgrade Node, run the installer
+again to refresh the login service. If startup fails, run
+`tail -n 50 ~/Library/Logs/helm/serve.log`.
+
+## Add a phone or browser
+
+1. Open **Settings → Devices → Pair another device** in Helm, or run
+   `helm add controller` on a joined computer.
+2. Scan the QR code or open the private link. Keep the link private.
+   If it expires, make a new one.
+
+On **Android**, open the link before you select **Install Helm app**.
+
+On **iPhone or iPad**, follow these steps to use Helm from your Home Screen:
+
+1. Update iOS or iPadOS to use Safari 17 or newer for [device keys](https://webkit.org/blog/14445/).
+2. Open your Helm home address in Safari without the `#pair` part.
+3. Tap **Share → Add to Home Screen**. Turn on **Open as Web App** if you see it. Tap **Add**.
+4. Open Helm from your Home Screen. Safari and the app can have separate sign-ins.
+5. Copy a fresh pairing link. Paste the full link into **Pairing link or code** in the app.
+6. Tap **Pair this device**. Close Helm and open it again to check that it stayed signed in.
+
+## Add a second home
+
+1. Prepare an always-on Linux VM with Caddy, open ports 80 and 443, and install Helm.
+2. Run `helm add vm` on a joined computer.
+3. Run the join command on the new VM. Helm sets up HTTPS for that VM.
+
+To use your own HTTPS address, configure the proxy first and add
+`--advertise https://helm2.example.com` to the join command.
+Paired devices find the second home automatically.
+
+## Check a setup problem
+
+Run `helm doctor` on the home. If the public address fails, check that
+TCP ports 80 and 443 are open and read the Caddy logs:
 
 ```bash
-curl -fsSL https://raw.githubusercontent.com/HaseebUllahButt/helm/main/install.sh | bash
-export PATH="$HOME/.local/bin:$PATH"
-```
-
-The public repository must exist before this command can work. From a private
-checkout, run `npm install` and use `node packages/connect/bin/helm.js` instead.
-
-## 3. Create the Helm home
-
-```bash
-helm setup
-```
-
-This detects the public IPv4 address and creates a free address such as
-`https://203-0-113-42.sslip.io`. It adds an isolated Helm site to Caddy,
-installs the user-level background process, waits for the public health check,
-and prints a private link containing `#pair=`. Caddy setup may ask for the VM
-user's `sudo` password.
-
-If you already own a domain, point it at the VM, configure Caddy to proxy to
-`127.0.0.1:8787`, then run `helm setup https://your-name.example`.
-
-If setup cannot reach the address, inspect both sides:
-
-```bash
-helm doctor
-journalctl --user -u helm-serve -n 50
 sudo journalctl -u caddy -n 50
 ```
 
-Also open the `/api/health` path under the address Helm printed. Do not report
-success until it returns HTTP 200.
-
-On Linux, Helm turns on TCP packet-size recovery when it has root or
-passwordless sudo. This helps connections on Wi-Fi, campus or VPN routes that
-silently drop large packets. Tests never change this system setting. If
-`helm status` says packet recovery needs setup, run:
+If the local service fails or stops when you log out, run:
 
 ```bash
-helm network-repair
+journalctl --user -u helm-serve -n 50
+loginctl show-user "$(id -un)" -p Linger
 ```
 
-This may ask for your sudo password. It works without a restart and survives
-reboot; background services never ask for a password.
-
-## 4. Return the link
-
-If a fresh controller link is needed, run:
-
-```bash
-helm add controller
-```
-
-Return the complete `https://.../#pair=...` link to the owner through a private
-channel. The fragment contains a short-lived secret. Do not put it in public
-logs, issues, commits, or chat rooms.
-
-Tell the owner:
-
-- open the link on mobile to pair the PWA;
-- run `helm add controller` again if it expires;
-- run `helm add pc` when adding another computer, and `helm add vm` for
-  another always-on home;
-- on a computer that has already joined, `helm open` opens the app signed in,
-  with no link at all.
-
-## 5. Add another computer
-
-From Settings on any paired phone, browser or app, make a computer invite.
-You can also make one on a connected computer:
-
-```bash
-helm add pc
-```
-
-The curl installer starts Helm automatically. On the new computer, run
-`helm join` and paste the private invite link. It joins and keeps running;
-opening its browser or app signs in without another pairing code.
-
-## 5a. Add a second always-on VM (optional)
-
-A network can hold more than one home, so devices keep working when any one VM
-is down. On an existing machine, get a code with `helm add vm`. On the new VM,
-after installing Caddy and Helm, run the command that code was printed with:
-
-```bash
-helm join
-# Paste the private link made for this VM.
-```
-
-The link says "vm", so that machine also takes its own free HTTPS address
-(or pass an explicit `https://…`), adds a Helm site to its Caddy, and starts
-serving. (`helm setup --join <CODE> --at <url>` does the same, for existing
-scripts.) Paired devices find the second home by themselves. Running it again
-on a member VM only re-advertises it; to move a VM to another network, run
-`helm leave` first.
-
-## Verification checklist for agents
-
-Before handing off, verify all of these:
-
-```bash
-helm status
-systemctl --user is-active helm-serve
-loginctl show-user "$USER" -p Linger
-```
-
-Also request `/api/health` under the printed public address. Then generate a
-fresh `helm add controller`. Report the public home address, pairing link, service status,
-whether `Linger=yes`, and whether the health check passed. Never report or copy
-the network key from `~/.helm/network.json`.
+If `Linger=no`, run `sudo loginctl enable-linger "$(id -un)"` to keep Helm
+running when you log out. If `helm status` reports slow or failing connections
+on Linux, run `helm network-repair`.

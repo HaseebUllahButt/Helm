@@ -143,3 +143,39 @@ test('a slow fresh sign-out result can decide the next launch', async () => {
   if (second === 'checking') writeFileSync(gate, '\n');
   assert.equal(second, 'unauthenticated');
 });
+
+test('a Codex device code belongs only to its requesting device and cannot replace an existing login', async () => {
+  const { codexLogin, codexSignIns } = await import('../packages/connect/src/codex-login.js');
+  const cmd = cli('device-login', `
+if [ "$1" = login ]; then
+  if [ -e "$CODEX_HOME/auth.json" ]; then echo "Logged in using ChatGPT"; exit 0; fi
+  echo "Not logged in"; exit 1
+fi
+exec node -e '
+require("node:readline").createInterface({input:process.stdin}).on("line", raw => {
+  const {id,method,params} = JSON.parse(raw)
+  if (id == null) return
+  if (method === "account/login/start" && params.type !== "chatgptDeviceCode") process.exit(1)
+  const result = method === "account/login/start"
+    ? {type:params.type, userCode:"TEST-12345", loginId:"private", verificationUrl:"https://auth.openai.com/codex/device"}
+    : {}
+  console.log(JSON.stringify({id,result}))
+})'`);
+  const home = mkdtempSync(join(dir, 'device-'));
+  const p = profile('device', 'codex', cmd, { env: { CODEX_HOME: home } });
+  const call = (caller, action, id) => codexLogin([p], caller, { profileId: p.id, action, id });
+  assert.deepEqual(codexSignIns([p, { ...p, id: 'alias' }], []), [{id: p.id, label: p.label}]);
+  const challenge = await call('phone', 'start');
+  try {
+    assert.equal(challenge.code, 'TEST-12345');
+    assert.equal(challenge.loginId, undefined);
+    await assert.rejects(call('laptop', 'start'), /Another device/);
+    assert.equal((await call('laptop', 'cancel', challenge.id)).state, 'expired');
+    assert.deepEqual(await call('phone', 'status', challenge.id), { state: 'waiting' });
+  } finally {
+    await call('phone', 'cancel', challenge.id);
+  }
+  writeFileSync(join(home, 'auth.json'), '{}');
+  assert.deepEqual(await call('phone', 'start'), { state: 'done' });
+  assert.deepEqual(codexSignIns([p], await usableProfiles([p])), []);
+});

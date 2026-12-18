@@ -152,7 +152,7 @@ test('the session manager puts secrets only in a fresh terminal environment', as
     async write(id, text) { this.written.push({ id, text }); }
   }
   const terminals = new Terminals();
-  const sessions = new Sessions(new EventEmitter(), { terminals, nativeDiscovery: false });
+  const sessions = new Sessions({ terminals, nativeDiscovery: false });
   try {
     const first = await sessions.integrationTerminal({ cwd: sandbox, title: 'Existing terminal', env: {}, command: 'echo first' });
     const second = await sessions.integrationTerminal({ cwd: sandbox, title: 'Connect account', env: { API_TOKEN: 'private-token' }, command: 'codex mcp login remote --no-browser' });

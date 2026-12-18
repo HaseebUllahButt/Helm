@@ -1,3 +1,4 @@
+import { GuestWork } from './guest-work.js';
 import { StartReceipts } from './start-receipts.js';
 import { assertRestoreReviewed } from './restore-guard.js';
 import { listIntegrations, addMcp, removeMcp, connectMcp, addSkills, removeSkill, changePlugin } from './integrations.js';
@@ -18,7 +19,6 @@ import {
 } from '@helm/protocol/network';
 import { wakeState, wakeHash, WAKE_EXEC } from '@helm/protocol/wake-state';
 import { localWakeAdapters, sendWake, wakeExecArgs } from './wake-machine.js';
-import { createRuntime } from './runtime/index.js';
 import { logReader, nativeFeatures } from './log-index-native.js';
 import { BASH_GUARD_MODES } from './pi-settings.js';
 import { modesFor, defaultMode } from './modes.js';
@@ -28,6 +28,7 @@ import { listModels, mergeLiveModelCatalog, followNewModels, setAsideSignedOut }
 import { nativeControls, nativeModelChoices, nativeEffortChoices } from './native-controls.js';
 import { nativeClaudeAccount, nativeAccount } from './native-account.js';
 import { readProcess } from './takeover.js';
+import { codexLogin, codexSignIns } from './codex-login.js';
 import { usableProfiles, authStatuses } from './auth.js';
 import { listCommands } from './commands.js';
 import { contextLimit } from './context-limit.js';
@@ -496,6 +497,7 @@ export class Daemon {
     if (!net) throw new Error('this machine is not in a network - run `helm up`');
     this.net = net;
     this.port = port;
+    this.guestWork = new GuestWork();
     this.extra = extra;
     // What was supplied by hand, as opposed to by a tunnel that may go away.
     this.advertised = advertised ?? [];
@@ -552,12 +554,8 @@ export class Daemon {
 
   async start() {
     await this.#checkNetworkRecovery();
-    // What every link reports about this machine starts being worked out now,
-    // beside the wait for herdr, instead of after it - see describe().
     this.#versionP = currentVersion().catch(() => null);
     import('./pty.js').then((m) => m.loadPty()).catch(() => {});
-    this.runtime = await createRuntime();
-    this.runtimeInfo = await this.runtime.ensureReady();
 
     this.peers = new PeerHub(
       (peer, payload, link) =>
@@ -577,7 +575,7 @@ export class Daemon {
       }
     );
 
-    this.sessions = new Sessions(this.runtime, { log: (m) => console.error(`[helm] ${m}`) });
+    this.sessions = new Sessions({ log: (m) => console.error(`[helm] ${m}`) });
     this.sessions.setNativeViewers(() => this.live.some(link => link.watched));
     this.sessions.localModelAccounts = this.localModelAccounts;
     // helm sudo: cards Helm asks itself, answered through Sessions.answer.
@@ -737,7 +735,6 @@ export class Daemon {
       }
     });
     this.sessions.on('discovery', () => this.#updates.push({}));
-    this.sessions.on('digest', (digest) => this.#emit(E.DIGEST, { digest }));
     this.sessions.on('data', (delta) => this.#emit(E.SESSION_DATA, delta));
     this.sessions.on('exit', (e) => this.#emit(E.SESSION_EXIT, e));
     this.sessions.on('transcript', (ref) => this.#emit(E.SESSION_TRANSCRIPT, ref));
@@ -948,6 +945,7 @@ export class Daemon {
     this.sudo?.stop();
     this.phone?.stop();
     this.sharedKeys?.stop();
+    this.guestWork.stop();
     clearInterval(this.#brainTimer);
     clearTimeout(this.#compactTimer);
     clearTimeout(this.#keeperFirst);
@@ -981,7 +979,6 @@ export class Daemon {
     this.#tunnels.clear();
     await this.copyReceiver?.stop();
     this.peers?.stop();
-    this.runtime?.stop();
     this.usage?.stop();
     // Hosted agents are detached by Sessions.stop() and rebound at boot;
     // local ones are stopped as before. Awaiting this is important during a
@@ -1379,6 +1376,7 @@ export class Daemon {
 
   attachHub(hub) {
     this.localOnline = hub.online;
+    this.guests = hub.guests;
     // Direct channels to other machines, with the hubs as the backup. Off
     // with `"directRoutes": false` in ~/.helm/config.json.
     this.mesh = new HubMesh(loadNetwork, hub.meshChanged, hub.meshEvent, hub.meshSignal,
@@ -1581,7 +1579,7 @@ export class Daemon {
     // answer changes only when an update lands, and an update restarts us.
     this.#about ??= Promise.all([
       this.#versionP ?? currentVersion().catch(() => null),
-      this.sessions.terminalBackend().catch(() => 'panes'),
+      this.sessions.terminalBackend().catch(() => 'unavailable'),
     ]);
     const [version, terminals] = await this.#about;
     this.version = version;
@@ -1607,10 +1605,9 @@ export class Daemon {
       platform: platform(),
       arch: arch(),
       release: release(),
-      runtime: this.runtimeInfo,
+      runtime: { name: 'helm' },
       logReader,
       rustFeatures: nativeFeatures,
-      // 'pty' or 'panes': what a terminal here will actually be.
       terminals,
       // Whether this machine can turn a recording into words. The composer
       // only offers a microphone when something in the network can, so a
@@ -2078,6 +2075,12 @@ export class Daemon {
       if (!caller || !net.devices?.[caller] || net.revoked?.[caller]) throw new Error('Approve shared keys in the Helm app.');
     }
     switch (method) {
+      case M.GUEST_MANAGE:
+        if (!this.#selfOrOwner(caller)) this.#pairedCaller(caller);
+        return this.guests.manage(p);
+      case M.GUEST_OPTIONS: return this.guestWork.options(this.localModels);
+      case M.GUEST_RUN: return this.guestWork.run(p, this.localModels);
+      case M.GUEST_CANCEL: this.guestWork.cancel(p.id); return { ok: true };
       case 'keys.exec':
       case M.EXEC_START: {
         if (p.sessionId && ['plan', 'readonly', 'read'].includes(this.sessions.get(p.sessionId).mode)) {
@@ -2344,6 +2347,12 @@ export class Daemon {
       case M.INTEGRATIONS_PLUGINS_ADD: return changePlugin(p);
       case M.INTEGRATIONS_PLUGINS_REMOVE: return changePlugin(p, true);
 
+      case M.CODEX_LOGIN: {
+        const net = loadNetwork() ?? this.net;
+        if (!caller || !net.devices?.[caller] || net.revoked?.[caller]) throw new Error('Sign in from a paired Helm device.');
+        return codexLogin(await getProfiles(), caller, p);
+      }
+
       case M.PROFILE_LIST: {
         // Asked for the list means somebody is looking at what this machine
         // can run - the one moment a stale answer is a wrong one. Discovery
@@ -2362,6 +2371,7 @@ export class Daemon {
           profiles: profiles.map((x) => ({
             ...x, account: accountKey(x), prefs: modelPrefs(x, cfg), defaults: startPrefs(x, cfg),
           })),
+          codexSignIns: codexSignIns(found, profiles),
           picker: pickerPrefs(cfg),
         };
       }

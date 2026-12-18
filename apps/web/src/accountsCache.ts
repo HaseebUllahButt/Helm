@@ -19,7 +19,8 @@ const KEEP_MS = 14 * 24 * 60 * 60_000;
 const key = (env: string) => `accounts:${env}`;
 
 /** The whole `profile.list` reply: profiles plus the machine's picker choices. */
-export interface ProfileList { profiles: any[]; picker?: any }
+export interface LoginChoice { id: string; label: string }
+export interface ProfileList { profiles: any[]; picker?: any; codexSignIns?: LoginChoice[] }
 interface Stored { at: number; list: ProfileList }
 
 /** What this device last heard, or null. Never throws. */
@@ -38,9 +39,16 @@ export async function saveAccounts(env: string, list: ProfileList): Promise<void
   } catch { /* the network path still works */ }
 }
 
+// A login in New chat also changes the picker behind it.
+const listeners = new Set<(env: string, list: ProfileList) => void>();
+export function signedIn(env: string, list: ProfileList) {
+  void saveAccounts(env, list);
+  for (const listener of listeners) listener(env, list);
+}
+
 /**
  * The remembered list first (if there is one), then the machine's own
- * answer. `apply` runs once or twice; `fresh` says which. A failure to reach
+ * answer. `apply` runs for each answer and after a login. A failure to reach
  * the machine goes to `onError` - after the remembered list is up, so the
  * screen is usable while it says so. Returns a function that stops both.
  */
@@ -62,7 +70,13 @@ export function watchAccounts(
       apply(r, true);
     })
     .catch((e) => { if (!stale) onError(errorMessage(e)); });
-  return () => { stale = true; };
+  const listener = (machine: string, list: ProfileList) => {
+    if (machine !== env) return;
+    stale = true; // Discard an older request still in flight.
+    apply(list, true);
+  };
+  listeners.add(listener);
+  return () => { stale = true; listeners.delete(listener); };
 }
 
 /** Ask ahead of time - from the folder screen - so the agent step is ready. */

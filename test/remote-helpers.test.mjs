@@ -47,9 +47,7 @@ class FakeDriver extends EventEmitter {
 
 function setup(t) {
   const drivers = new Map();
-  const runtime = new EventEmitter();
-  runtime.listLive = async () => new Map();
-  const sessions = new Sessions(runtime, { makeDriver: (_engine, opts) => {
+  const sessions = new Sessions({ makeDriver: (_engine, opts) => {
     const d = new FakeDriver(opts); drivers.set(opts.env.HELM_SESSION_ID, d); return d;
   } });
   // The VM holds the chat, the laptop the helper. Calls from the laptop

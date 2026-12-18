@@ -653,13 +653,11 @@ export class ExternalSessions {
   }
 
   /** Mark the CLI's history as already shown, without copying any of it. */
-  async skipExternalTranscript(s) {
+  async skipExternalTranscript(s, transcript) {
     if (!s.transcript) return;
-    const { messages, revision, digests } = await this.readTranscript(s).catch(() => ({}))
-      .finally(() => this.releaseTranscript(s));
+    const { messages, revision, digests } = transcript ?? await this.readTranscript(s).catch(() => ({}));
+    this.releaseTranscript(s);
     if (!messages) return;
-    const state = this.#transcripts.get(s);
-    if (state) { state.reset = false; state.changedFrom = Infinity; }
     s.externalTranscriptRevision = revision;
     s.externalImported = messages.length;
     this.#saveTranscriptDigests(s, digests, 0, messages);
@@ -676,6 +674,12 @@ export class ExternalSessions {
       throw error;
     });
     if (!transcript) return;
+    // A phone can open history after Codex announces the path but before
+    // the file exists. Check again after reading it. Helm already records
+    // the live chat, including images, from the first send.
+    if (s.nativeManaged && s.hasInput && !s.external && !s.externalImported) {
+      return this.skipExternalTranscript(s, transcript);
+    }
     const { messages, reset, changedFrom, revision, digests } = transcript;
     let rebuild = null;
     s.externalTranscriptRevision = revision;

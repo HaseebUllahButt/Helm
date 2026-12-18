@@ -242,8 +242,7 @@ for (const text of ['/status', 'Hello Claude']) test(`OFF daemon sends main’s 
     write(line) { const value = JSON.parse(line); if (value.type === 'user') sent = value; },
     end() { exited({ code: 0 }); } };
   const host = { hasProc: () => false, openProc: async () => {}, procPipe: () => pipe };
-  const runtime = Object.assign(new EventEmitter(), { watch() {}, listLive: async () => new Map() });
-  const sessions = new Sessions(runtime, { nativeDiscovery: false, events: new EventLog(join(dir, 'events')),
+  const sessions = new Sessions({ nativeDiscovery: false, events: new EventLog(join(dir, 'events')),
     makeDriver: (_engine, opts) => new ClaudeDriver({ ...opts, env, procHost: host }) });
   const delivery = MachineInputDelivery ? new MachineInputDelivery(sessions, { dir: join(dir, 'sends') })
     : new InputDelivery(sessions, { dir: join(dir, 'sends') });
@@ -569,7 +568,6 @@ for (const { reason, expected, queued, steer, oldReceipt } of [
   writeFileSync(join(root, 'profiles.json'), JSON.stringify({ version: 1,
     profiles: [{ id: 'refused-send', engine: 'claude', cmd: 'fake-claude', source: 'custom',
       env: { CLAUDE_CONFIG_DIR: join(dir, 'claude') } }] }));
-  const runtime = Object.assign(new EventEmitter(), { watch() {}, listLive: async () => new Map() });
   const rewindEntered = Promise.withResolvers(), rewindReady = Promise.withResolvers();
   let driver, refusal;
   const writes = [];
@@ -599,7 +597,7 @@ for (const { reason, expected, queued, steer, oldReceipt } of [
       this.push('status', { status: 'idle' });
     }
   }
-  const sessions = new Sessions(runtime, { events: new EventLog(join(dir, 'events')), nativeDiscovery: false,
+  const sessions = new Sessions({ events: new EventLog(join(dir, 'events')), nativeDiscovery: false,
     makeDriver: (_engine, options) => (driver = new Agent(options)) });
   const options = { dir: join(dir, 'sends') };
   const inputDelivery = MachineInputDelivery ? new MachineInputDelivery(sessions, options) : new InputDelivery(sessions, options);
@@ -941,8 +939,7 @@ for (const numbered of [false, true]) test(numbered
       },
     };
   } };
-  const runtime = Object.assign(new EventEmitter(), { watch() {}, listLive: async () => new Map() });
-  const sessions = new Sessions(runtime, { events: new EventLog(join(root, 'omp-inbox-events')), nativeDiscovery: false,
+  const sessions = new Sessions({ events: new EventLog(join(root, 'omp-inbox-events')), nativeDiscovery: false,
     makeDriver: (_engine, options) => new OmpDriver({ ...options, procHost: host }) });
   const options = { dir: join(root, 'omp-inbox-sends') };
   const inputDelivery = MachineInputDelivery ? new MachineInputDelivery(sessions, options) : new InputDelivery(sessions, options);
@@ -980,7 +977,6 @@ test('a current CLI can send twice to the old queue without a receipt check', { 
   rmSync(index, { force: true });
   writeFileSync(join(root, 'profiles.json'), JSON.stringify({ version: 1,
     profiles: [{ id: 'pi', engine: 'pi', cmd: 'fake-pi', source: 'custom' }] }));
-  const runtime = Object.assign(new EventEmitter(), { watch() {}, listLive: async () => new Map() });
   const writes = [];
   class BusyAgent extends Driver {
     async start() { this.engineSessionId ||= 'fixture-pi'; }
@@ -997,7 +993,7 @@ test('a current CLI can send twice to the old queue without a receipt check', { 
       this.push('status', { status: 'working' });
     }
   }
-  const sessions = new Sessions(runtime, { events: new EventLog(join(root, 'old-cli-events')), nativeDiscovery: false,
+  const sessions = new Sessions({ events: new EventLog(join(root, 'old-cli-events')), nativeDiscovery: false,
     makeDriver: (_engine, opts) => new BusyAgent(opts) });
   const options = { dir: join(root, 'old-cli-sends') };
   const inputDelivery = MachineInputDelivery ? new MachineInputDelivery(sessions, options) : new InputDelivery(sessions, options);
@@ -1028,8 +1024,7 @@ test('OFF keeps the selected account for chats and helpers even near the limit',
     async send() {}
     async kill() {}
   }
-  const runtime = Object.assign(new EventEmitter(), { watch() {}, listLive: async () => new Map() });
-  const sessions = new Sessions(runtime, { events: new EventLog(join(root, 'launch-events')), nativeDiscovery: false,
+  const sessions = new Sessions({ events: new EventLog(join(root, 'launch-events')), nativeDiscovery: false,
     makeDriver: (_engine, opts) => new Agent(opts), launchAuthWaitMs: 10,
     launchAuth: async ([p]) => new Map([[p.id, p.id === 'chosen' ? 'checking' : 'authenticated']]) });
   t.after(async () => { await sessions.stop(); rmSync(index, { force: true }); });
@@ -1177,8 +1172,7 @@ for (const { on, queued, edited, review } of [
     },
   };
   const host = { hasProc: () => false, openProc: async () => {}, procPipe: () => pipe };
-  const runtime = Object.assign(new EventEmitter(), { watch() {}, listLive: async () => new Map() });
-  const sessions = new Sessions(runtime, { events: new EventLog(join(root, `${id}-events`)), nativeDiscovery: false,
+  const sessions = new Sessions({ events: new EventLog(join(root, `${id}-events`)), nativeDiscovery: false,
     makeDriver: (_engine, opts) => new CodexDriver({ ...opts, env, procHost: host }), launchAuth: async () => new Map(),
     launchModels: async () => ({ selectableModels: ['unavailable', 'available'] }) });
   const inputDelivery = MachineInputDelivery
@@ -1333,8 +1327,7 @@ for (const [name, cls, fixture] of [...drivers, ['webchat', 'WebchatDriver', nul
       profiles: [{ id: engine, engine, cmd: fake.cmd, env, source: 'custom' }] }));
     const eventDir = join(fake.dir, 'events');
     const open = () => {
-      const runtime = Object.assign(new EventEmitter(), { watch() {}, listLive: async () => new Map() });
-      const sessions = new Sessions(runtime, { events: new EventLog(eventDir), procHost: host, nativeDiscovery: false,
+      const sessions = new Sessions({ events: new EventLog(eventDir), procHost: host, nativeDiscovery: false,
         makeDriver: (_engine, options) => new Driver({ ...options, cmd: fake.cmd, env: { ...options.env, ...env } }) });
       const options = { dir: join(fake.dir, 'sends') };
       const delivery = MachineInputDelivery ? new MachineInputDelivery(sessions, options) : new InputDelivery(sessions, options);
@@ -1371,7 +1364,6 @@ for (const ownerWaiting of [true, false]) test(`OFF Stop keeps the waiting helpe
   rmSync(index, { force: true });
   writeFileSync(join(root, 'profiles.json'), JSON.stringify({ version: 1,
     profiles: [{ id: 'pi', engine: 'pi', cmd: 'fake-pi', source: 'custom' }] }));
-  const runtime = Object.assign(new EventEmitter(), { watch() {}, listLive: async () => new Map() });
   let driver;
   class StoppingAgent extends Driver {
     dropsHandedOnInterrupt = true;
@@ -1398,7 +1390,7 @@ for (const ownerWaiting of [true, false]) test(`OFF Stop keeps the waiting helpe
       this.push('status', { status: 'idle' });
     }
   }
-  const sessions = new Sessions(runtime, { events: new EventLog(join(root, 'stop-events')), nativeDiscovery: false,
+  const sessions = new Sessions({ events: new EventLog(join(root, 'stop-events')), nativeDiscovery: false,
     makeDriver: (_engine, opts) => (driver = new StoppingAgent(opts)) });
   const options = { dir: join(root, `stop-sends-${ownerWaiting}`) };
   const delivery = MachineInputDelivery ? new MachineInputDelivery(sessions, options) : new InputDelivery(sessions, options);

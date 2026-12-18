@@ -107,6 +107,23 @@ test('opening the website and installed app inherits the terminal join without p
   await app.getByText('Signed in to the joined network', { exact: true }).waitFor();
   assert.equal(await app.evaluate(() => window.auth.deviceId), auth.deviceId);
 
+  // A fresh desktop browser can block access to the local service.
+  // The machine opens its own website with a one-time ticket after join.
+  const localBase = 'http://127.0.0.1:' + hubPort;
+  const blocked = await browser.newContext({ ignoreHTTPSErrors: true });
+  await blocked.route(localBase + '/**', route => route.abort());
+  const ticket = await fetch(localBase + '/api/auth/browser', {
+    method: 'POST', headers: { authorization: 'Bearer ' + N.machineToken(N.loadNetwork()) },
+  }).then(r => r.json());
+  const tab = await blocked.newPage();
+  await tab.goto(remoteOrigin + '/#pair=' + ticket.ticket);
+  await tab.getByText('Signed in to the joined network', { exact: true }).waitFor({timeout: 5000});
+  assert.equal(new URL(tab.url()).hash, '');
+  assert.ok(N.authenticate(N.loadNetwork(), await tab.evaluate(() => window.auth.token)));
+  await tab.reload();
+  await tab.getByText('Signed in to the joined network', { exact: true }).waitFor({timeout: 5000});
+  await blocked.close();
+
   await page.evaluate(() => window.showAdd());
   await page.getByLabel('Computer kind').selectOption('vm');
   await page.getByRole('button', { name: 'Create join command' }).click();

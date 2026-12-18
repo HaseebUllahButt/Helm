@@ -17,7 +17,6 @@ mkdirSync(process.env.HELM_DIR);
 const { profiles, rows } = externalFixtures(root);
 writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({ version: 1, profiles }));
 const { Sessions } = await import('../packages/connect/src/sessions.js');
-class Runtime extends EventEmitter { async listLive() { return new Map(); } watch() {} }
 class Driver extends EventEmitter {
   constructor(options) { super(); Object.assign(this, options); this.status = 'idle'; }
   async send(text) { this.sent = text; }
@@ -27,7 +26,7 @@ test.after(() => rmSync(root, { recursive: true, force: true }));
 
 for (const row of rows) test(`${row.engine}: saved outside history opens with the managed tray, then continues the same conversation`, async () => {
   let driver;
-  const sessions = new Sessions(new Runtime(), { makeDriver: (_engine, options) => (driver = new Driver(options)) });
+  const sessions = new Sessions({ makeDriver: (_engine, options) => (driver = new Driver(options)) });
   try {
     const opened = await sessions.resumeExternal({ engine: row.engine, account: row.engine, id: row.id });
     assert.equal(opened.driver, row.engine, 'opening chooses the managed chat screen');
@@ -54,7 +53,7 @@ test('outside histories saved by an older Helm regain the tray and their message
     id, engine: row.engine, engineSessionId: row.id, profileId: row.engine,
     cwd: row.cwd, transcript: row.path, external: true, externalSource: true, status: 'idle',
   }] }));
-  const sessions = new Sessions(new Runtime(), { makeDriver: () => { throw Error('must stay read-only'); } });
+  const sessions = new Sessions({ makeDriver: () => { throw Error('must stay read-only'); } });
   try {
     assert.equal(sessions.get(id).driver, row.engine);
     await sessions.prepareHistory(id);

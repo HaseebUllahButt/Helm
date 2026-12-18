@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync, chmodSync, existsSync, readdirSync, readFileSync } from 'node:fs';
-import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -154,10 +153,10 @@ for (const oldHost of [false, true]) test(`a surviving Pi queue moves after the 
   writeFileSync(profiles, JSON.stringify({ version: 1, profiles: [{ id: 'pi-test', cmd: command, engine: 'pi', env: { PI_CODING_AGENT_DIR: project } }] }));
   t.after(() => rmSync(profiles, { force: true }));
   const make = host => {
-    const runtime = new EventEmitter();
-    runtime.watch = () => {};
-    const sessions = new Sessions(runtime, { procHost: host, nativeDiscovery: false,
+    const sessions = new Sessions({ procHost: host, nativeDiscovery: false,
       launchAuth: async () => new Map([['pi-test', 'authenticated']]), launchModels: async () => null });
+    // The machine chooses numbered delivery before any driver reconnects.
+    sessions.machineInputDelivery = { enabled: true };
     const inbox = new NumberedInputDelivery(sessions);
     t.after(async () => { inbox.stop(); await sessions.stop(); });
     return { sessions, inbox };
@@ -180,7 +179,8 @@ for (const oldHost of [false, true]) test(`a surviving Pi queue moves after the 
   const id = (oldHost ? '3' : '1').repeat(32), nextId = (oldHost ? '4' : '2').repeat(32);
   const sending = first.inbox.deliver({ id: chat.id, data: 'First request', messageId: id });
   void sending.catch(() => {});
-  await until(() => existsSync(firstSeen));
+  // The program can read the prompt before the host confirms the write.
+  await until(() => existsSync(firstSeen) && first.inbox.status(id).delivery.state === 'sent');
   await first.inbox.deliver({ id: chat.id, data: 'Next request', messageId: nextId, delivery: 'queue' });
   assert.equal(first.inbox.status(id).delivery.state, 'sent');
   first.inbox.stop();

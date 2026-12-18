@@ -23,12 +23,6 @@ writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({
   ],
 }));
 
-class StubRuntime extends EventEmitter {
-  async read() { return { text: '' }; }
-  watch() {}
-  async listLive() { return new Map(); }
-}
-
 /** A driver that does what it is told and reports it, without any CLI. */
 const project = join(process.env.HELM_DIR, 'proj');
 mkdirSync(project, { recursive: true });
@@ -95,7 +89,7 @@ async function until(check, what = 'state') {
 
 test('approval refusals before a driver call prove the answer was not sent', async t => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
-  const sessions = new Sessions(new StubRuntime(), { makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
+  const sessions = new Sessions({ makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
   t.after(() => sessions.stop());
   await assert.rejects(sessions.answer('missing-chat', 'request', { option: 'allow' }), { deliveryNotSent: true });
   const chat = await sessions.start({ cwd: '/tmp', profileId: 'claudea' });
@@ -105,7 +99,7 @@ test('approval refusals before a driver call prove the answer was not sent', asy
 
 test('app discovery gets live agent roots and skips the shared Codex server', async t => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
-  const sessions = new Sessions(new StubRuntime(), { makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
+  const sessions = new Sessions({ makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
   t.after(() => sessions.stop());
   const agent = await sessions.start({ cwd: '/tmp', profileId: 'claudea' });
   const codex = await sessions.start({ cwd: '/tmp', profileId: 'codex' });
@@ -118,7 +112,7 @@ test('app discovery gets live agent roots and skips the shared Codex server', as
 test('deleting a driven chat releases its cached helpers and tool links', async t => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { SessionSubagents } = await import('../packages/connect/src/session-subagents.js');
-  const sessions = new Sessions(new StubRuntime(), { makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
+  const sessions = new Sessions({ makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
   t.after(() => sessions.stop());
   const session = await sessions.start({ cwd: '/tmp', profileId: 'codex' });
   let cache, ready;
@@ -145,7 +139,7 @@ test('deleting a driven chat releases its cached helpers and tool links', async 
 test('explicit queue mode survives tool steps and supports edits, ordering, and context references', async () => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, 'events-queue-controls')),
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
   });
@@ -179,7 +173,7 @@ test('explicit queue mode survives tool steps and supports edits, ordering, and 
 test('rate limits pause queued work and recovery resumes it once', async () => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, 'events-recovery-controls')),
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
   });
@@ -203,7 +197,7 @@ test('a usage reading that repeats the last one is not written to the chat again
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
   const events = new EventLog(join(process.env.HELM_DIR, 'events-limits-repeat'));
-  const sessions = new Sessions(new StubRuntime(), { events, makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
+  const sessions = new Sessions({ events, makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
   t.after(() => sessions.stop());
   const session = await sessions.start({ cwd: '/tmp', profileId: 'codex' });
   const driver = FakeDriver.made.at(-1);
@@ -216,7 +210,7 @@ test('a usage reading that repeats the last one is not written to the chat again
 test('provider error metadata survives in the recovery record without replaying work', async (t) => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, 'events-provider-error')),
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
   });
@@ -250,13 +244,13 @@ test('a restart closes a stopped chat\'s question and turn without reading its w
     procHost: Object.assign(new EventEmitter(), { hasProc: () => false }),
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
   });
-  const original = new Sessions(new StubRuntime(), options(new EventLog(directory)));
+  const original = new Sessions(options(new EventLog(directory)));
   const session = await original.start({ cwd: '/tmp', profileId: 'claudea' });
   const idle = await original.start({ cwd: '/tmp', profileId: 'claudea' });
   await original.input(session.id, 'Work');
   FakeDriver.made.find((d) => d.env?.HELM_SESSION_ID === session.id).ask();
   const events = new CountingLog(directory);
-  const restarted = new Sessions(new StubRuntime(), options(events));
+  const restarted = new Sessions(options(events));
   await restarted.resume();
   assert.equal(events.whole, 0);
   const log = events.tail(session.id, 0);
@@ -283,7 +277,7 @@ test('queue order, edited text and reference snapshots survive a daemon restart'
       return driver;
     },
   });
-  const original = new Sessions(new StubRuntime(), options());
+  const original = new Sessions(options());
   const reference = await original.start({ cwd: '/tmp', profileId: 'claudea' });
   await original.input(reference.id, 'Original architecture notes');
   const session = await original.start({ cwd: '/tmp', profileId: 'claudea' });
@@ -293,7 +287,7 @@ test('queue order, edited text and reference snapshots survive a daemon restart'
   const tickets = original.history(session.id).events.filter((event) => event.type === 'turn.start' && event.queued);
   original.editQueued(session.id, tickets[0].turnId, 'Edited queued text');
   original.reorderQueue(session.id, tickets.map((ticket) => ticket.turnId).reverse());
-  const restarted = new Sessions(new StubRuntime(), options());
+  const restarted = new Sessions(options());
   await restarted.resume();
   const deadline = Date.now() + 2000;
   while (drivers.get(session.id).sent?.at(-1) !== 'Second queued' && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
@@ -329,7 +323,7 @@ test('a queued message edited to add, keep and drop pictures sends exactly those
     makeDriver: (engine, opts) => { const d = new ImageDriver({ engine, ...opts }); drivers.set(opts.env.HELM_SESSION_ID, d); return d; },
   });
   const png = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNkYAAAAAYAAjCB0C8AAAAASUVORK5CYII=';
-  const original = new Sessions(new StubRuntime(), options());
+  const original = new Sessions(options());
   const session = await original.start({ cwd: '/tmp', profileId: 'claudea' });
   await original.input(session.id, 'Work');
   await original.input(session.id, 'Compare [Image #1]', { delivery: 'queue',
@@ -338,7 +332,7 @@ test('a queued message edited to add, keep and drop pictures sends exactly those
   original.editQueued(session.id, ticket.turnId, 'Compare [Image #1] with [Image #2]', [
     { filename: 'kept.png', mime: 'image/png', data: png }, { filename: 'new.png', mime: 'image/png', data: png }]);
   assert.throws(() => original.editQueued(session.id, ticket.turnId, 'x', [{ filename: 'a.txt', mime: 'text/plain', data: 'aGk=' }]), /only images/);
-  const restarted = new Sessions(new StubRuntime(), options());
+  const restarted = new Sessions(options());
   await restarted.resume();
   const driver = drivers.get(session.id);
   driver.push('turn.done', { turnId: 't1', status: 'ok' });
@@ -354,7 +348,7 @@ test('a queued message edited to add, keep and drop pictures sends exactly those
 test('returned context is delivered once and destination input stays locked after return', async () => {
   const { Sessions, wire } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, 'events-return')),
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
   });
@@ -392,7 +386,7 @@ class FailingDriver extends EventEmitter {
 
 test('a failed driver startup does not leave a phantom session', async () => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
-  const sessions = new Sessions(new StubRuntime(), { makeDriver: (engine, opts) => new FailingDriver({ engine, ...opts }) });
+  const sessions = new Sessions({ makeDriver: (engine, opts) => new FailingDriver({ engine, ...opts }) });
   const before = (await sessions.list()).length;
 
   await assert.rejects(
@@ -417,7 +411,7 @@ test('a refused account default is dropped so the next start does not fail the s
       this.started = true;
     }
   }
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     makeDriver: (engine, opts) => new RefusingDriver({ engine, ...opts }),
   });
 
@@ -444,7 +438,7 @@ test('a headless session: start, stream, watch, prompt, resume, kill', async (t)
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
   const events = new EventLog(join(process.env.HELM_DIR, 'events'));
-  const sessions = new Sessions(new StubRuntime(), { events, makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
+  const sessions = new Sessions({ events, makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
 
   const updates = [];
   const pushed = [];
@@ -544,7 +538,7 @@ test('a headless session: start, stream, watch, prompt, resume, kill', async (t)
 
 test('discardEmpty only removes unused ordinary chats', async () => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
-  const sessions = new Sessions(new StubRuntime(), { makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
+  const sessions = new Sessions({ makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
 
   const empty = await sessions.start({ cwd: '/tmp', profileId: 'claudea' });
   assert.deepEqual(await sessions.discardEmpty(empty.id), { ok: true, discarded: true });
@@ -567,7 +561,7 @@ test('discardEmpty only removes unused ordinary chats', async () => {
 
 test('a moved chat stays when left unused, and its old copy takes no messages', async () => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
-  const sessions = new Sessions(new StubRuntime(), { makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
+  const sessions = new Sessions({ makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
   const here = await sessions.start({ cwd: '/tmp', profileId: 'claudea' });
   sessions.setMove(here.id, { movedFrom: { machineId: 'aa11', machineName: 'Laptop', sessionId: 'old1' } });
   assert.deepEqual(await sessions.discardEmpty(here.id), { ok: true, discarded: false });
@@ -585,9 +579,9 @@ test('a moved chat stays when left unused, and its old copy takes no messages', 
 
 test('a daemon restart lists a driven session as idle and resumable', async (t) => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
-  const sessions = new Sessions(new StubRuntime(), { makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
+  const sessions = new Sessions({ makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
   const s = await sessions.start({ cwd: '/tmp', profileId: 'claudea' });
-  const again = new Sessions(new StubRuntime(), { makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
+  const again = new Sessions({ makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
   again.resume();
   const listed = (await again.list()).find((x) => x.id === s.id);
   assert.equal(listed.alive, false);
@@ -615,7 +609,7 @@ test('a missing Claude conversation id is cleared and resend starts a fresh thre
   }
 
   const makeDriver = (engine, opts) => new NoEchoDriver({ engine, ...opts });
-  const sessions = new Sessions(new StubRuntime(), { events, makeDriver });
+  const sessions = new Sessions({ events, makeDriver });
   const s = await sessions.start({ cwd: '/tmp', profileId: 'claudea' });
   const first = FakeDriver.made.at(-1);
   const staleId = s.engineSessionId;
@@ -637,7 +631,7 @@ test('a missing Claude conversation id is cleared and resend starts a fresh thre
   saved.sessions.find((row) => row.id === s.id).engineSessionId = staleId;
   writeFileSync(indexPath, JSON.stringify(saved));
 
-  const restarted = new Sessions(new StubRuntime(), { events, makeDriver });
+  const restarted = new Sessions({ events, makeDriver });
   restarted.resume();
   await restarted.input(s.id, 'resend');
   const second = FakeDriver.made.at(-1);
@@ -650,7 +644,7 @@ test('a missing Claude conversation id is cleared and resend starts a fresh thre
 test('a missing provider transcript is replaced before resume and the next prompt carries context', async t => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, 'events-missing-provider-history')),
     findSavedHistory: (await import('../packages/connect/src/transcript.js')).savedChatTranscript,
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
@@ -687,7 +681,7 @@ test('launch finds a signed-in account with known limit and falls back to its li
   writeFileSync(path, JSON.stringify(saved));
   t.after(() => writeFileSync(path, before));
   let login = 'authenticated';
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
     launchAuth: async profiles => new Map(profiles.filter(p => [old.id, ready.id].includes(p.id))
       .map(p => [p.id, p.id === old.id ? login : 'authenticated'])),
@@ -735,7 +729,7 @@ test('the picker blocks all aliases of a hidden account from automatic fallback'
     if (originalConfig) writeFileSync(CONFIG_FILE, originalConfig);
     else rmSync(CONFIG_FILE, { force: true });
   });
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
     launchAuth: async profiles => new Map(profiles.map(p => [p.id, [work.id, personal.id, alias.id].includes(p.id) ? 'authenticated' : 'unknown'])),
   });
@@ -757,7 +751,7 @@ for (const cold of [true, false]) test(`a ${cold ? 'cold' : 'slow'} sign-in keep
   saved.profiles.push(slow, ready);
   writeFileSync(path, JSON.stringify(saved));
   t.after(() => writeFileSync(path, before));
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }), launchAuthWaitMs: 5,
     launchAuth: async ([profile]) => profile.id === slow.id ? cold ? new Map([[profile.id, 'unknown']]) : new Promise(() => {})
       : new Map([[profile.id, profile.id === ready.id ? 'authenticated' : 'unknown']]),
@@ -777,7 +771,7 @@ for (const accepted of [false, true]) test(`hosted Codex exit ${accepted ? 'afte
   const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
   let sends = 0;
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, `exit-receipt-${accepted}`)),
     makeDriver: (engine, opts) => Object.assign(new FakeDriver({ engine, ...opts }), {
       async send(text, { inputId } = {}) {
@@ -816,7 +810,7 @@ test('Pi launch uses an account with an available provider and stops when none i
   writeFileSync(path, JSON.stringify(saved));
   t.after(() => writeFileSync(path, before));
   let signedIn = true;
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
     launchModels: async (_engine, home) => ({ selectableModels: signedIn && home === ready.env.PI_CODING_AGENT_DIR ? ['provider/model'] : [] }),
   });
@@ -833,7 +827,7 @@ test('a restart writes the settle into the log, so the chat stops drawing "worki
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
   const dir = join(process.env.HELM_DIR, 'events-restart-status');
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     events: new EventLog(dir),
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
   });
@@ -842,7 +836,7 @@ test('a restart writes the settle into the log, so the chat stops drawing "worki
   assert.equal(sessions.get(s.id).status, 'working');
 
   // The daemon dies mid-turn: the next one opens the same record and log.
-  const again = new Sessions(new StubRuntime(), {
+  const again = new Sessions({
     events: new EventLog(dir),
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
   });
@@ -884,7 +878,7 @@ test('queued prompts and attachments are replayed after a daemon restart', async
   }
 
   const makeDriver = (engine, opts) => new RecoveryDriver({ engine, ...opts });
-  const original = new Sessions(new StubRuntime(), {
+  const original = new Sessions({
     events: new EventLog(dir), makeDriver, procHost: procHost(),
   });
   const s = await original.start({ cwd: '/tmp', profileId: 'claudea' });
@@ -905,7 +899,7 @@ test('queued prompts and attachments are replayed after a daemon restart', async
 
   // The old daemon and its driver are gone; only the event log and stored
   // attachment bytes are available to the replacement.
-  const restarted = new Sessions(new StubRuntime(), {
+  const restarted = new Sessions({
     events: new EventLog(dir), makeDriver, procHost: procHost(),
   });
   const driversBeforeRestart = FakeDriver.made.length;
@@ -945,7 +939,7 @@ for (const profileId of ['claudea', 'codex']) test(`a surviving ${profileId} pro
   const procHost = (alive) => Object.assign(new EventEmitter(), {
     hasProc: (id) => alive && (profileId !== 'codex' || id === sharedId),
   });
-  const original = new Sessions(new StubRuntime(), {
+  const original = new Sessions({
     events: new EventLog(dir), makeDriver, procHost: procHost(false),
   });
   const s = await original.start({ cwd: '/tmp', profileId });
@@ -955,7 +949,7 @@ for (const profileId of ['claudea', 'codex']) test(`a surviving ${profileId} pro
   const activeTurn = original.history(s.id).events.find((e) => e.type === 'turn.start' && e.turnId === 't1');
   const queuedTurn = original.history(s.id).events.find((e) => e.type === 'turn.start' && e.queued);
 
-  const restarted = new Sessions(new StubRuntime(), {
+  const restarted = new Sessions({
     events: new EventLog(dir), makeDriver, procHost: procHost(true),
   });
   await restarted.resume();
@@ -979,7 +973,7 @@ test('a failed hosted reattachment surfaces recovery and holds queued work inste
   const { EventLog } = await import('../packages/connect/src/events.js');
   const dir = join(process.env.HELM_DIR, 'events-failed-reattach');
   const host = Object.assign(new EventEmitter(), { hasProc: () => true });
-  const original = new Sessions(new StubRuntime(), {
+  const original = new Sessions({
     events: new EventLog(dir), makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }), procHost: host,
   });
   original.machineInputDelivery = { enabled: true };
@@ -994,7 +988,7 @@ test('a failed hosted reattachment surfaces recovery and holds queued work inste
       await super.start();
     }
   }
-  const restarted = new Sessions(new StubRuntime(), {
+  const restarted = new Sessions({
     events: new EventLog(dir), makeDriver: (engine, opts) => new UnreachableDriver({ engine, ...opts }), procHost: host,
   });
   restarted.machineInputDelivery = { enabled: true };
@@ -1017,7 +1011,7 @@ test('a failed hosted reattachment surfaces recovery and holds queued work inste
   assert.equal(session.recovery, undefined);
   assert.equal(session.queuePaused, false);
   assert.equal(FakeDriver.made.at(-1).sent, undefined, 'Check connection sends nothing into the current reply');
-  const reconnected = new Sessions(new StubRuntime(), {
+  const reconnected = new Sessions({
     events: new EventLog(dir), makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }), procHost: host,
   });
   reconnected.machineInputDelivery = { enabled: true };
@@ -1034,7 +1028,7 @@ test('a failed reattach drops an old connection warning when there is no work wa
   const { EventLog } = await import('../packages/connect/src/events.js');
   const dir = join(process.env.HELM_DIR, 'events-idle-reattach');
   const host = Object.assign(new EventEmitter(), { hasProc: () => true });
-  const original = new Sessions(new StubRuntime(), {
+  const original = new Sessions({
     events: new EventLog(dir), makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }), procHost: host,
   });
   const s = await original.start({ cwd: '/tmp', profileId: 'codex' });
@@ -1045,7 +1039,7 @@ test('a failed reattach drops an old connection warning when there is no work wa
   Object.assign(saved.sessions.find(row => row.id === s.id), { queuePaused: true,
     recovery: { kind: 'error', at: 1, message: 'Helm did not reconnect to the agent: timed out' } });
   writeFileSync(path, JSON.stringify(saved));
-  const restarted = new Sessions(new StubRuntime(), {
+  const restarted = new Sessions({
     events: new EventLog(dir), procHost: host, makeDriver: (engine, opts) => Object.assign(new FakeDriver({ engine, ...opts }), {
       start: async () => { throw new Error('Still offline'); },
     }),
@@ -1063,7 +1057,7 @@ test('a reply that finishes during reattachment releases the waiting messages', 
   const { EventLog } = await import('../packages/connect/src/events.js');
   const dir = join(process.env.HELM_DIR, 'events-complete-during-reattach');
   const host = Object.assign(new EventEmitter(), { hasProc: () => true });
-  const original = new Sessions(new StubRuntime(), {
+  const original = new Sessions({
     events: new EventLog(dir), makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }), procHost: host,
   });
   const s = await original.start({ cwd: '/tmp', profileId: 'codex' });
@@ -1080,7 +1074,7 @@ test('a reply that finishes during reattachment releases the waiting messages', 
     }
     async send(text, identity) { sent(text); await super.send(text, identity); }
   }
-  const restarted = new Sessions(new StubRuntime(), {
+  const restarted = new Sessions({
     events: new EventLog(dir), makeDriver: (engine, opts) => new ReattachingDriver({ engine, ...opts }), procHost: host,
   });
   restarted.machineInputDelivery = { enabled: true };
@@ -1107,7 +1101,7 @@ for (const profileId of ['claudea', 'codex']) test(`a slash command can race reb
   }
   const makeDriver = (engine, opts) => new SidebandDriver({ engine, ...opts });
   const originalHost = Object.assign(new EventEmitter(), { hasProc: () => false });
-  const original = new Sessions(new StubRuntime(), {
+  const original = new Sessions({
     events: new EventLog(dir), makeDriver, procHost: originalHost,
   });
   const s = await original.start({ cwd: '/tmp', profileId });
@@ -1119,7 +1113,7 @@ for (const profileId of ['claudea', 'codex']) test(`a slash command can race reb
   const procHost = Object.assign(new EventEmitter(), {
     hasProc: (id) => { seen.push(id); return id === expected; },
   });
-  const restarted = new Sessions(new StubRuntime(), {
+  const restarted = new Sessions({
     events: new EventLog(dir), makeDriver, procHost,
   });
   await restarted.input(s.id, '/status');
@@ -1138,7 +1132,7 @@ for (const profileId of ['claudea', 'codex']) test(`a hosted completed ${profile
   const dir = join(process.env.HELM_DIR, `events-completed-hosted-restart-${profileId}`);
   const makeDriver = (engine, opts) => new FakeDriver({ engine, ...opts });
   const procHost = Object.assign(new EventEmitter(), { hasProc: () => true });
-  const original = new Sessions(new StubRuntime(), { events: new EventLog(dir), makeDriver, procHost });
+  const original = new Sessions({ events: new EventLog(dir), makeDriver, procHost });
   const s = await original.start({ cwd: '/tmp', profileId });
   original.events.append(s.id, { type: 'turn.start', turnId: 'command-old-status', text: '/status', local: true });
   await original.input(s.id, 'finished turn');
@@ -1146,7 +1140,7 @@ for (const profileId of ['claudea', 'codex']) test(`a hosted completed ${profile
   d.push('turn.done', { turnId: 't1', status: 'ok' });
   d.push('status', { status: 'idle' });
   d.push('status', { status: 'working' }); // A row left busy by an older release.
-  const restarted = new Sessions(new StubRuntime(), { events: new EventLog(dir), makeDriver, procHost });
+  const restarted = new Sessions({ events: new EventLog(dir), makeDriver, procHost });
   await restarted.resume();
   assert.equal(FakeDriver.made.at(-1).openTurn(), null);
   assert.equal(restarted.get(s.id).status, 'idle');
@@ -1163,7 +1157,7 @@ test('a caller-chosen turn id makes a retried input a no-op', async () => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
   const log = new EventLog(join(process.env.HELM_DIR, 'events-turnid'));
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     events: log,
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
   });
@@ -1223,11 +1217,11 @@ test('a prompt is logged before lazy driver startup yields', async () => {
   const dir = join(process.env.HELM_DIR, 'events-before-driver');
   const makeDriver = (engine, opts) => new FakeDriver({ engine, ...opts });
   const procHost = () => Object.assign(new EventEmitter(), { hasProc: () => false });
-  const original = new Sessions(new StubRuntime(), {
+  const original = new Sessions({
     events: new EventLog(dir), makeDriver, procHost: procHost(),
   });
   const s = await original.start({ cwd: '/tmp', profileId: 'claudea' });
-  const restarted = new Sessions(new StubRuntime(), {
+  const restarted = new Sessions({
     events: new EventLog(dir), makeDriver, procHost: procHost(),
   });
   restarted.resume();
@@ -1253,7 +1247,7 @@ test('images ride the driver when it implements the verb, else a placeholder', a
   const { EventLog } = await import('../packages/connect/src/events.js');
 
   // A driver without sendWithAttachments: the model gets words, not bytes.
-  const plain = new Sessions(new StubRuntime(), {
+  const plain = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, 'events-plain')),
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
   });
@@ -1270,7 +1264,7 @@ test('images ride the driver when it implements the verb, else a placeholder', a
   class ImageDriver extends FakeDriver {
     async sendWithAttachments(text, attachments) { this.gotAttachments = { text, attachments }; }
   }
-  const rich = new Sessions(new StubRuntime(), {
+  const rich = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, 'events-rich')),
     makeDriver: (engine, opts) => new ImageDriver({ engine, ...opts }),
   });
@@ -1292,7 +1286,7 @@ test('images ride the driver when it implements the verb, else a placeholder', a
   class BlindDriver extends ImageDriver {
     acceptsImages() { return false; }
   }
-  const blind = new Sessions(new StubRuntime(), {
+  const blind = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, 'events-blind')),
     makeDriver: (engine, opts) => new BlindDriver({ engine, ...opts }),
   });
@@ -1311,7 +1305,7 @@ test('images ride the driver when it implements the verb, else a placeholder', a
     async start() { this.#up = true; }
     acceptsImages() { return this.#up || null; }
   }
-  const late = new Sessions(new StubRuntime(), {
+  const late = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, 'events-late')),
     makeDriver: (engine, opts) => new LateDriver({ engine, ...opts }),
   });
@@ -1320,7 +1314,7 @@ test('images ride the driver when it implements the verb, else a placeholder', a
   class SlowDriver extends LateDriver {
     async start() { await gate; return super.start(); }
   }
-  const slow = new Sessions(new StubRuntime(), {
+  const slow = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, 'events-slow')),
     makeDriver: (engine, opts) => new SlowDriver({ engine, ...opts }),
   });
@@ -1348,7 +1342,7 @@ test('an attached image survives a restart, and nonsense is refused', async () =
 
   const dir = join(process.env.HELM_DIR, 'events-durable');
   const data = 'iVBORw0KGgo=';
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     events: new EventLog(dir),
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
   });
@@ -1379,7 +1373,7 @@ test('attached documents are saved on the machine and named to the agent', async
   class ImageDriver extends FakeDriver {
     async sendWithAttachments(text, attachments) { this.gotAttachments = { text, attachments }; }
   }
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, 'events-files')),
     makeDriver: (engine, opts) => new ImageDriver({ engine, ...opts }),
   });
@@ -1407,7 +1401,7 @@ test('attached documents are saved on the machine and named to the agent', async
 
 test('model and effort switch mid-session on the live driver', async () => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
   });
   const s = await sessions.start({ cwd: '/tmp', profileId: 'claudea' });
@@ -1427,7 +1421,7 @@ test('model and effort switch mid-session on the live driver', async () => {
 
 test('refused model and effort changes are not saved and the same chat can continue', async () => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
   });
   const s = await sessions.start({ cwd: '/tmp', profileId: 'claudea', model: 'opus' });
@@ -1449,7 +1443,7 @@ test('refused model and effort changes are not saved and the same chat can conti
 test('/compact delegates to the driver', async () => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, 'events-slash')),
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
   });
@@ -1464,7 +1458,7 @@ test('/compact delegates to the driver', async () => {
 test('the prompt sample stays on the machine', async () => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, 'events-titles-wire')),
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
   });
@@ -1488,7 +1482,7 @@ test('transcript digests stay on the machine', async () => {
 test('a name typed at start is never overwritten by a generated one', async () => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, 'events-titles-user')),
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
   });
@@ -1503,7 +1497,7 @@ test('a name typed at start is never overwritten by a generated one', async () =
 test('a name the owner types wins, before and after the gate', async () => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, 'events-rename')),
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
   });
@@ -1520,14 +1514,13 @@ test('a name the owner types wins, before and after the gate', async () => {
   assert.equal(sessions.get(s.id).title, 'the parser rewrite');
 
   assert.throws(() => sessions.rename(s.id, '   '), /needs a name/);
-  assert.throws(() => sessions.rename('pane:nope:1', 'x'), /external session/);
   await sessions.kill(s.id);
 });
 
 test('a thread keeps what it has cost', async () => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, 'events-cost')),
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
   });
@@ -1548,7 +1541,7 @@ test('a running total is turned back into what each turn cost', async () => {
   // those counted turn one again on every later turn.
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, 'events-cost-total')),
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
   });
@@ -1573,26 +1566,10 @@ test('a running total is turned back into what each turn cost', async () => {
 test('work helm did not start can be filed away or struck off', async () => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
-  // A machine with a pane helm never started, which is what the runtime
-  // reports for anything the owner opened at the keyboard.
-  class WithPane extends StubRuntime {
-    async listLive() {
-      return new Map([['w1:p1', { workspaceId: 'w1', tabId: 'w1:t1', cwd: '/tmp/x', engine: 'claude', status: 'idle' }]]);
-    }
-  }
-  const sessions = new Sessions(new WithPane(), {
+  const sessions = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, 'events-external')),
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
   });
-
-  const pane = () => sessions.list().then((l) => l.find((x) => x.id === 'pane:w1:p1'));
-  assert.equal((await pane()).archived, false, 'listed, and not filed away');
-
-  // Archiving one is reversible and says so in the list.
-  sessions.archive('pane:w1:p1', true);
-  assert.equal((await pane()).archived, true);
-  sessions.archive('pane:w1:p1', false);
-  assert.equal((await pane()).archived, false);
 
   // A thread read out of a CLI's own history has no record and no process:
   // "delete" means stop listing it, and nothing else.
@@ -1604,10 +1581,8 @@ test('work helm did not start can be filed away or struck off', async () => {
   sessions.archive('found:codex:def456', true);
   assert.equal(sessions.marks()['found:codex:def456'], 'archived');
 
-  // And a dismissed pane stops being listed at all.
-  await sessions.kill('found:claude:abc123');
-  sessions.archive('pane:w1:p1', true);
-  assert.equal((await pane()).archived, true, 'still there, filed');
+  sessions.archive('found:codex:def456', false);
+  assert.equal(sessions.marks()['found:codex:def456'], undefined);
 });
 
 test('a chat asks for its end, and is told what is behind it', async () => {
@@ -1620,7 +1595,7 @@ test('a chat asks for its end, and is told what is behind it', async () => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
   const events = new EventLog(mkdtempSync(join(tmpdir(), 'helm-history-')));
-  const sessions = new Sessions(new StubRuntime(), { events, makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
+  const sessions = new Sessions({ events, makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
   const s = await sessions.start({ cwd: '/tmp', profileId: 'claudea' });
   events.append(s.id, { type: 'turn.start', turnId: 't1', text: 'one long turn' });
   for (let i = 0; i < 40; i++) {
@@ -1651,7 +1626,7 @@ test('messages sent mid-turn queue in order; stop and withdraw take theirs with 
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
   const events = new EventLog(join(process.env.HELM_DIR, 'events-queue'));
-  const sessions = new Sessions(new StubRuntime(), { events, makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
+  const sessions = new Sessions({ events, makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
   const tick = () => new Promise((r) => setTimeout(r, 0));
 
   const s = await sessions.start({ cwd: '/tmp', profileId: 'claudea' });
@@ -1757,7 +1732,7 @@ test('a message typed mid-turn is held until a step runs, then handed over like 
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
   const events = new EventLog(join(process.env.HELM_DIR, 'events-steer'));
-  const sessions = new Sessions(new StubRuntime(), { events, makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
+  const sessions = new Sessions({ events, makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
   const tick = () => new Promise((r) => setTimeout(r, 0));
   const s = await sessions.start({ cwd: '/tmp', profileId: 'claudea' });
   const d = FakeDriver.made.at(-1);
@@ -1810,7 +1785,7 @@ test('a message sent while the agent looked idle but was mid-turn joins that tur
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
   const events = new EventLog(join(process.env.HELM_DIR, 'events-absorbed'));
-  const sessions = new Sessions(new StubRuntime(), { events, makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
+  const sessions = new Sessions({ events, makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
   const tick = () => new Promise((r) => setTimeout(r, 0));
   const s = await sessions.start({ cwd: '/tmp', profileId: 'claudea' });
   const d = FakeDriver.made.at(-1);
@@ -1832,7 +1807,7 @@ test('stop drops a message handed over but not yet used', async () => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
   const events = new EventLog(join(process.env.HELM_DIR, 'events-steer-stop'));
-  const sessions = new Sessions(new StubRuntime(), { events, makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
+  const sessions = new Sessions({ events, makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
   const tick = () => new Promise((r) => setTimeout(r, 0));
   const s = await sessions.start({ cwd: '/tmp', profileId: 'claudea' });
   const d = FakeDriver.made.at(-1);
@@ -1849,7 +1824,7 @@ test('stop puts a handed-over message back in line when the CLI drops it with th
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
   const events = new EventLog(join(process.env.HELM_DIR, 'events-steer-stop-next'));
-  const sessions = new Sessions(new StubRuntime(), { events, makeDriver: (engine, opts) => Object.assign(new FakeDriver({ engine, ...opts }), { dropsHandedOnInterrupt: true }) });
+  const sessions = new Sessions({ events, makeDriver: (engine, opts) => Object.assign(new FakeDriver({ engine, ...opts }), { dropsHandedOnInterrupt: true }) });
   const tick = () => new Promise((r) => setTimeout(r, 0));
   const s = await sessions.start({ cwd: '/tmp', profileId: 'claudea' });
   const d = FakeDriver.made.at(-1);
@@ -1874,7 +1849,7 @@ test('Stop keeps the waiting owner message while a numbered helper send has no r
   const { EventLog } = await import('../packages/connect/src/events.js');
   const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
   const dir = join(process.env.HELM_DIR, 'stop-numbered-helper');
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     events: new EventLog(join(dir, 'events')),
     makeDriver: (engine, options) => Object.assign(new FakeDriver({ engine, ...options }), {
       dropsHandedOnInterrupt: true,
@@ -1965,7 +1940,7 @@ for (const { name, ownerWaiting, refusal, inbox, resumeOnIdle, enabled } of [
       },
     }),
   });
-  const sessions = new Sessions(new StubRuntime(), { procHost, makeDriver: (_engine, opts) => new PiDriver(opts) });
+  const sessions = new Sessions({ procHost, makeDriver: (_engine, opts) => new PiDriver(opts) });
   const router = new MachineInputDelivery(sessions, { dir: mkdtempSync(join(project, 'pi-sends-')) });
   router.enabled = enabled;
   t.after(async () => { router.stop(); await sessions.stop(); });
@@ -2058,7 +2033,7 @@ class IdleFirstDriver extends FakeDriver {
 test('a turn that reports idle before it finishes does not let the next message in early', async (t) => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, 'events-idle-first')),
     makeDriver: (engine, opts) => new IdleFirstDriver({ engine, ...opts }),
   });
@@ -2091,7 +2066,7 @@ test('a turn that reports idle before it finishes does not let the next message 
 test('a provider that goes idle without finishing its turn still lets the queue move', async (t) => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, 'events-idle-no-done')),
     makeDriver: (engine, opts) => new IdleFirstDriver({ engine, ...opts }),
     turnSettleMs: 30,
@@ -2113,7 +2088,7 @@ test('older turns a provider never closed do not read as live or stopped after a
   const { EventLog } = await import('../packages/connect/src/events.js');
   const dir = join(process.env.HELM_DIR, 'events-superseded-restart');
   const makeDriver = (engine, opts) => new FakeDriver({ engine, ...opts });
-  const original = new Sessions(new StubRuntime(), {
+  const original = new Sessions({
     events: new EventLog(dir), makeDriver, procHost: Object.assign(new EventEmitter(), { hasProc: () => false }),
   });
   const s = await original.start({ cwd: '/tmp', profileId: 'claudea' });
@@ -2128,7 +2103,7 @@ test('older turns a provider never closed do not read as live or stopped after a
   ]) original.events.append(s.id, e);
 
   // The hosted process survived and is idle.
-  const alive = new Sessions(new StubRuntime(), {
+  const alive = new Sessions({
     events: new EventLog(dir), makeDriver, procHost: Object.assign(new EventEmitter(), { hasProc: () => true }),
   });
   await alive.resume();
@@ -2140,7 +2115,7 @@ test('older turns a provider never closed do not read as live or stopped after a
   original.events.append(s.id, { type: 'turn.start', turnId: 'echo-3', text: 'Old' });
   original.events.append(s.id, { type: 'turn.start', turnId: 'echo-4', text: 'Newest' });
   original.events.append(s.id, { type: 'turn.done', turnId: 'echo-4', status: 'ok' });
-  const dead = new Sessions(new StubRuntime(), {
+  const dead = new Sessions({
     events: new EventLog(dir), makeDriver, procHost: Object.assign(new EventEmitter(), { hasProc: () => false }),
   });
   await dead.resume();
@@ -2155,7 +2130,7 @@ test('an agent process that dies before rebind stops its turn but keeps queued m
   const { EventLog } = await import('../packages/connect/src/events.js');
   const dir = join(process.env.HELM_DIR, 'events-proc-gone-queue');
   const makeDriver = (engine, opts) => new FakeDriver({ engine, ...opts });
-  const original = new Sessions(new StubRuntime(), {
+  const original = new Sessions({
     events: new EventLog(dir), makeDriver, procHost: Object.assign(new EventEmitter(), { hasProc: () => false }),
   });
   const s = await original.start({ cwd: '/tmp', profileId: 'claudea' });
@@ -2166,7 +2141,7 @@ test('an agent process that dies before rebind stops its turn but keeps queued m
 
   let alive = true;
   const procHost = Object.assign(new EventEmitter(), { hasProc: () => alive });
-  const restarted = new Sessions(new StubRuntime(), { events: new EventLog(dir), makeDriver, procHost });
+  const restarted = new Sessions({ events: new EventLog(dir), makeDriver, procHost });
   t.after(() => restarted.stop());
   const resuming = restarted.resume();
   // The process exits while the new daemon is still binding to it.
@@ -2193,7 +2168,7 @@ test('a detached Codex account process exit settles its own chats before rebind'
   t.after(() => writeFileSync(profilesPath, previousProfiles));
   const dir = join(process.env.HELM_DIR, 'events-codex-account-exit');
   const makeDriver = (engine, opts) => new FakeDriver({ engine, ...opts });
-  const original = new Sessions(new StubRuntime(), { events: new EventLog(dir), makeDriver, nativeDiscovery: false,
+  const original = new Sessions({ events: new EventLog(dir), makeDriver, nativeDiscovery: false,
     procHost: Object.assign(new EventEmitter(), { hasProc: () => false }) });
   const first = await original.start({ cwd: '/tmp', profileId: 'codex' });
   const second = await original.start({ cwd: '/tmp', profileId: 'codex' });
@@ -2201,7 +2176,7 @@ test('a detached Codex account process exit settles its own chats before rebind'
   for (const s of [first, second, other]) await original.input(s.id, `Work ${s.id}`);
   await original.stop();
   const host = Object.assign(new EventEmitter(), { hasProc: () => true });
-  const restarted = new Sessions(new StubRuntime(), { events: new EventLog(dir), makeDriver, nativeDiscovery: false, procHost: host });
+  const restarted = new Sessions({ events: new EventLog(dir), makeDriver, nativeDiscovery: false, procHost: host });
   restarted.machineInputDelivery = { enabled: true };
   t.after(() => restarted.stop());
   const resuming = restarted.resume();
@@ -2219,14 +2194,14 @@ test('an exit before restart recovery keeps an unsent message waiting', async t 
   const dir = join(process.env.HELM_DIR, 'events-exit-before-recovery');
   const makeDriver = (engine, opts) => new FakeDriver({ engine, ...opts });
   const host = () => Object.assign(new EventEmitter(), { hasProc: () => false });
-  const original = new Sessions(new StubRuntime(), { events: new EventLog(dir), makeDriver, nativeDiscovery: false, procHost: host() });
+  const original = new Sessions({ events: new EventLog(dir), makeDriver, nativeDiscovery: false, procHost: host() });
   const session = await original.start({ cwd: '/tmp', profileId: 'claudea' });
   await original.input(session.id, 'Active work');
   await original.input(session.id, 'Still waiting', { delivery: 'queue' });
   const ticket = original.history(session.id).events.find(e => e.type === 'turn.start' && e.text === 'Still waiting').turnId;
   await original.stop();
   const procHost = host();
-  const restarted = new Sessions(new StubRuntime(), { events: new EventLog(dir), makeDriver, nativeDiscovery: false, procHost });
+  const restarted = new Sessions({ events: new EventLog(dir), makeDriver, nativeDiscovery: false, procHost });
   restarted.machineInputDelivery = { enabled: true };
   t.after(() => restarted.stop());
   procHost.emit('proc.exit', { id: session.id });
@@ -2241,7 +2216,7 @@ test('a message sent while a restart is still rebinding shares the one connectio
   const { EventLog } = await import('../packages/connect/src/events.js');
   const dir = join(process.env.HELM_DIR, 'events-rebind-single-driver');
   const makeDriver = (engine, opts) => new FakeDriver({ engine, ...opts });
-  const original = new Sessions(new StubRuntime(), {
+  const original = new Sessions({
     events: new EventLog(dir), makeDriver, procHost: Object.assign(new EventEmitter(), { hasProc: () => false }),
   });
   const s = await original.start({ cwd: '/tmp', profileId: 'claudea' });
@@ -2251,7 +2226,7 @@ test('a message sent while a restart is still rebinding shares the one connectio
   d.push('turn.done', { turnId: 't1', status: 'ok' });
   d.push('status', { status: 'idle' });
 
-  const restarted = new Sessions(new StubRuntime(), {
+  const restarted = new Sessions({
     events: new EventLog(dir), makeDriver, procHost: Object.assign(new EventEmitter(), { hasProc: () => true }),
   });
   t.after(() => restarted.stop());
@@ -2270,14 +2245,14 @@ test('a queued message under a caller-chosen id is sent after a restart, not mar
   const dir = join(process.env.HELM_DIR, 'events-named-ticket-restart');
   const makeDriver = (engine, opts) => new FakeDriver({ engine, ...opts });
   const procHost = Object.assign(new EventEmitter(), { hasProc: () => false });
-  const original = new Sessions(new StubRuntime(), { events: new EventLog(dir), makeDriver, procHost });
+  const original = new Sessions({ events: new EventLog(dir), makeDriver, procHost });
   const s = await original.start({ cwd: '/tmp', profileId: 'claudea' });
   t.after(() => original.kill(s.id));
   await original.input(s.id, 'active turn');
   await original.input(s.id, 'Continue the handed-off work', { turnId: 'handoff-queued-1' });
   assert.equal(original.history(s.id).events.at(-1).queued, true);
 
-  const restarted = new Sessions(new StubRuntime(), { events: new EventLog(dir), makeDriver, procHost });
+  const restarted = new Sessions({ events: new EventLog(dir), makeDriver, procHost });
   t.after(() => restarted.stop());
   await restarted.resume();
   await until(() => FakeDriver.made.findLast((d) => d.procId === s.id)?.sent?.includes('Continue the handed-off work'), 'the queued message');
@@ -2289,7 +2264,7 @@ test('a delegated task stays working when a restart tidies an old card beside it
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
   const dir = join(process.env.HELM_DIR, 'events-delegation-restart');
-  const original = new Sessions(new StubRuntime(), {
+  const original = new Sessions({
     events: new EventLog(dir), makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
     procHost: Object.assign(new EventEmitter(), { hasProc: () => false }),
   });
@@ -2306,7 +2281,7 @@ test('a delegated task stays working when a restart tidies an old card beside it
 
   // The real driver drops a repeated status, so the rebind's "working"
   // cannot repair a delegation the restore wrongly finished.
-  const restarted = new Sessions(new StubRuntime(), {
+  const restarted = new Sessions({
     events: new EventLog(dir), makeDriver: (engine, opts) => new IdleFirstDriver({ engine, ...opts }),
     procHost: Object.assign(new EventEmitter(), { hasProc: () => true }),
   });
@@ -2323,7 +2298,7 @@ test('a delegated task stays working when a restart tidies an old card beside it
 test('a command card mid-task neither finishes a delegated task nor reports to its parent', async (t) => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, 'events-command-card-delegation')),
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
   });
@@ -2360,12 +2335,12 @@ test('opening a chat whose folder was removed does not start its agent there', a
   const { mkdirSync } = await import('node:fs');
   const folder = join(process.env.HELM_DIR, 'merged-helper-worktree'); mkdirSync(folder);
   const events = new EventLog(join(process.env.HELM_DIR, 'events-missing-folder'));
-  const first = new Sessions(new StubRuntime(), { events, makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
+  const first = new Sessions({ events, makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
   const session = await first.start({ cwd: folder, profileId: 'claudea' });
   await first.stop();
   rmSync(folder, { recursive: true, force: true });
   let made = 0;
-  const later = new Sessions(new StubRuntime(), { events, makeDriver: (engine, opts) => { made += 1; return new FakeDriver({ engine, ...opts }); } });
+  const later = new Sessions({ events, makeDriver: (engine, opts) => { made += 1; return new FakeDriver({ engine, ...opts }); } });
   assert.deepEqual(await later.commands(session.id), []);
   assert.equal(made, 0, 'no agent is started just to fill the / menu');
   assert.equal(later.history(session.id).events.filter((e) => e.type === 'error').length, 0, 'nothing red is added to the chat');
@@ -2380,7 +2355,7 @@ test('a cleaned startup failure retries one reserved chat after restart', async 
   const dir = join(process.env.HELM_DIR, 'retry-receipts');
   mkdirSync(dir, { recursive: true });
   let fail = true;
-  const sessions = new Sessions(new StubRuntime(), { makeDriver: (engine, opts) =>
+  const sessions = new Sessions({ makeDriver: (engine, opts) =>
     fail ? new FailingDriver(opts) : new FakeDriver(opts) });
   sessions.machineInputDelivery = { enabled: true };
   t.after(() => sessions.stop());

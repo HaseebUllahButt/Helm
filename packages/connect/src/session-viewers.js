@@ -6,9 +6,6 @@ import { ENGINES } from './engines.js';
 import { withVisualMessages } from './visual.js';
 import { wire } from './session-wire.js';
 
-// A pane read costs the runtime ~90ms, so this is close to as fast as the
-// screen can be sampled without the reads piling up on each other.
-const WATCH_POLL_MS = 120;
 const TRANSCRIPT_POLL_MS = 400;
 // Viewers renew while they are open; this is how long a vanished one costs.
 const WATCH_TTL_MS = 60_000;
@@ -90,7 +87,7 @@ export class SessionViewers {
       if (!engine || engine.plain) return { messages: [], source: null };
 
       // A session helm started knows its account. One it adopted from the
-      // keyboard does not - `claudeaa` in a pane looks the same as `claude` -
+      // keyboard does not - `claudeaa` in a terminal looks the same as `claude` -
       // so try every account home this engine has here and take the newest
       // transcript that matches the directory.
       const homes = profile
@@ -151,18 +148,12 @@ export class SessionViewers {
     return { messages: shown, version, hasMore, status: s.status, source: s.transcript };
   }
 
-  async read(id, { lines = 200, source = 'recent', ansi = false } = {}) {
+  async read(id) {
     const s = this.#sessions.get(id);
-    if (s.driver) throw new Error('a headless session has no terminal');
-    if (s.pty) return { text: await this.#core.terminal(s).view(id), session: wire(s) };
-    const res = await this.#sessions.runtime.read(this.#core.handle(s), { lines, source, ansi });
-    return { text: res.text, session: s };
+    if (!s.pty) throw new Error('This chat has no connected terminal.');
+    return { text: await this.#core.terminal(s).view(id), session: wire(s) };
   }
 
-  // ------------------------------------------------------------- streaming
-
-  /** id -> { timer, last, expires, lines, ansi } for terminals being watched */
-  #watchers = new Map();
   /** id -> { expires, path, poll } for transcripts being watched */
   #transcripts = new Map();
   #stopped = false;
@@ -170,9 +161,6 @@ export class SessionViewers {
   /** Stop watches and release their saved state when a chat is removed. */
   forget(id) {
     this.#watching.delete(id);
-    const screen = this.#watchers.get(id);
-    clearTimeout(screen?.timer);
-    this.#watchers.delete(id);
     const transcript = this.#transcripts.get(id);
     clearInterval(transcript?.poll);
     this.#transcripts.delete(id);
@@ -180,13 +168,11 @@ export class SessionViewers {
   }
 
   /**
-   * End every screen and transcript poll. A poll left running after the
+   * End every transcript poll. A poll left running after the
    * daemon stopped kept saving the chat list over the next one's.
    */
   stop() {
     this.#stopped = true;
-    for (const w of this.#watchers.values()) clearTimeout(w.timer);
-    this.#watchers.clear();
     for (const [id, t] of this.#transcripts) {
       clearInterval(t.poll);
       this.#core.external?.releaseTranscript?.(this.#core.index.get(id));
@@ -194,88 +180,21 @@ export class SessionViewers {
     this.#transcripts.clear();
   }
 
-  /**
-   * Start pushing a session's screen to whoever is looking at it.
-   *
-   * The runtime hands back rendered text, not a byte stream, and it does not
-   * tell us when a pane's output changes - so somebody has to poll it. Doing
-   * that here, next to the runtime's own socket, costs one local read; doing
-   * it from the phone (which is what used to happen) cost the same read plus
-   * two trips through the hub every time, which on a distant VM is most of a
-   * second per redraw. Only the difference travels, and only when there is one.
-   *
-   * A watch lives as long as viewers keep renewing it; a phone that vanishes
-   * mid-session stops costing anything within a minute.
-   */
-  async attach(id, { lines = 400, ansi = true, cols, rows, renew = false, watcher = 'legacy' } = {}) {
+  /** Renew the viewer without sending the same terminal output twice. */
+  async attach(id, { cols, rows, renew = false, watcher = 'legacy' } = {}) {
     const s = this.#sessions.get(id);
-    if (s.driver) throw new Error('a headless session has no terminal');
-    // helm's own terminal needs no polling: the pty pushes as it writes. The
-    // reply is everything worth drawing, and the viewer replaces its screen
-    // with it, so a reconnect cannot paint the same bytes twice - which is
-    // also why a renewal deliberately returns nothing to draw.
-    if (s.pty) {
-      this.#sessions.watch(id, watcher);
-      const terminal = this.#core.terminal(s);
-      const screen = renew
-        ? (await terminal.renew(id), { text: null })
-        : terminal.snapshot ? await terminal.snapshot(id, { cols, rows }) : { text: await terminal.view(id, { cols, rows }) };
-      return { ...screen, pty: true, session: wire(s) };
-    }
-    const existing = this.#watchers.get(id);
-    if (existing) {
-      existing.expires = Date.now() + WATCH_TTL_MS;
-      const res = await this.#sessions.runtime.read(this.#core.handle(s), { lines, source: 'recent', ansi });
-      existing.last = res.text ?? '';
-      return { text: existing.last, session: s };
-    }
-
-    const w = { last: '', expires: Date.now() + WATCH_TTL_MS, lines, ansi, busy: false, timer: null };
-    this.#watchers.set(id, w);
-    let res;
-    try { res = await this.#sessions.runtime.read(this.#core.handle(s), { lines, source: 'recent', ansi }); }
-    catch (error) {
-      if (this.#watchers.get(id) === w) this.#watchers.delete(id);
-      throw error;
-    }
-    w.last = res.text ?? '';
-    if (this.#stopped || this.#watchers.get(id) !== w) return { text: w.last, session: s };
-
-    const tick = async () => {
-      if (this.#watchers.get(id) !== w) return;
-      if (Date.now() > w.expires) { this.#sessions.detach(id); return; }
-      if (!w.busy) {
-        w.busy = true;
-        try {
-          const r = await this.#sessions.runtime.read(this.#core.handle(s), { lines, source: 'recent', ansi });
-          if (this.#watchers.get(id) !== w) return;
-          const text = r.text ?? '';
-          if (text !== w.last) {
-            const delta = text.startsWith(w.last)
-              ? { id, text: text.slice(w.last.length), reset: false }
-              : { id, text, reset: true };
-            w.last = text;
-            this.#sessions.emit('data', delta);
-          }
-        } catch { /* pane may have gone away; the next tick or expiry handles it */ }
-        w.busy = false;
-      }
-      if (this.#watchers.get(id) !== w) return;
-      w.timer = setTimeout(tick, WATCH_POLL_MS);
-      w.timer.unref?.();
-    };
-    w.timer = setTimeout(tick, WATCH_POLL_MS);
-    w.timer.unref?.();
-    return { text: w.last, session: s };
+    if (!s.pty) throw new Error('This chat has no connected terminal.');
+    this.#sessions.watch(id, watcher);
+    const terminal = this.#core.terminal(s);
+    const screen = renew
+      ? (await terminal.renew(id), { text: null })
+      : terminal.snapshot ? await terminal.snapshot(id, { cols, rows }) : { text: await terminal.view(id, { cols, rows }) };
+    return { ...screen, pty: true, session: wire(s) };
   }
 
   detach(id, watcher = 'legacy') {
     this.#sessions.unwatch(id, watcher);
     if (!this.#sessions.watching(id)) this.#core.terminal(this.#core.index.get(id) ?? {}).unview(id);
-    const w = this.#watchers.get(id);
-    if (!w) return { ok: true };
-    clearTimeout(w.timer);
-    this.#watchers.delete(id);
     return { ok: true };
   }
 

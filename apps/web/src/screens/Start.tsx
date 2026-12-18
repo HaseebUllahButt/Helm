@@ -1,3 +1,5 @@
+import { CodexLogin } from '../CodexLogin';
+import type { LoginChoice } from '../accountsCache';
 import { errorMessage } from '../errors';
 import { useEffect, useRef, useState } from 'react';
 import { Sheet } from '../Modal';
@@ -27,6 +29,7 @@ export function Start({ client, env, cwd, quick = false, onBack, onStarted }: {
   quick?: boolean;
   onBack: () => void; onStarted: (s: Session) => void;
 }) {
+  const [logins, setLogins] = useState<LoginChoice[]>([]);
   const [accounts, setAccounts] = useState<Account[] | null>(null);
   const [key, setKey] = useState<string>('');
   const [model, setModel] = useState('');
@@ -58,6 +61,7 @@ export function Start({ client, env, cwd, quick = false, onBack, onStarted }: {
   // The remembered list paints at once; the machine's answer replaces it.
   useEffect(() => watchAccounts(client, env.id, (r: any, fresh) => {
     const list = accountsFrom(r.profiles);
+    setLogins(r.codexSignIns ?? []);
     setAccounts(list);
     const local = prefs.current[env.id];
     let picker: PickerPrefs = { hidden: local?.hidden ?? [], last: local?.account ?? null };
@@ -146,6 +150,10 @@ export function Start({ client, env, cwd, quick = false, onBack, onStarted }: {
       </div>
       <div className="scroll"><div className="pad column">
         <div className="section">agent</div>
+        <CodexLogin key={env.id} client={client} env={env} choices={logins} onReady={r => {
+          const list = accountsFrom(r.profiles);
+          setKey(list.find(a => a.engine === 'codex' && !hidden.has(a.key))?.key ?? key);
+        }} />
         {accounts === null && <div className="empty quiet">{env.online ? 'Finding agents…' : `Helm cannot reach ${env.name}.`}</div>}
         {shown?.length === 0 && (accounts?.length ?? 0) > 0 && (
           <div className="empty quiet">All agents are hidden. Select the controls above to show agents.</div>
@@ -174,7 +182,7 @@ export function Start({ client, env, cwd, quick = false, onBack, onStarted }: {
             Set {engineOf(account.engine).label} · {accountName(account)} the default on {env.name}
           </button>
         )}
-        {accounts?.length === 0 && (
+        {accounts?.length === 0 && !logins.length && (
           <div className="empty quiet">
             {env.name} has no agents.
             <div className="note" style={{ marginTop: 6 }}>Install an agent program there. Run <code>helm profiles --refresh</code></div>

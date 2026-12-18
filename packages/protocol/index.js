@@ -178,7 +178,8 @@ export const M = {
   INTEGRATIONS_SKILLS_REMOVE: 'integrations.skills.remove', // { name, profileId?, folder? } -> { ok }; shared by default
   INTEGRATIONS_PLUGINS_ADD: 'integrations.plugins.add', // { profileId, name, scope?, cwd? } -> { ok }
   INTEGRATIONS_PLUGINS_REMOVE: 'integrations.plugins.remove', // { profileId, name, scope?, cwd? } -> { ok }
-  PROFILE_LIST: 'profile.list',    // {} -> { profiles[] }
+  CODEX_LOGIN: 'codex.login',      // { profileId, action: start | status | cancel, id? }
+  PROFILE_LIST: 'profile.list',    // {} -> { profiles[], codexSignIns[] }
   AGENT_LIST: 'agent.list',        // { refresh?, models? } -> { agents[] } credential-free CLI capabilities
   PROFILE_DEFAULTS: 'profile.defaults', // { profileId, effort?, mode?, speed? } -> { defaults }
   MODEL_LIST: 'model.list',        // { profileId, id?, all? } -> { default, models[], more?[], prefs?, effort?, efforts? }
@@ -331,6 +332,11 @@ export const M = {
   DISPATCH_SUBMIT: 'dispatch.submit', // { targetMachineId, params } -> queue receipt
   DISPATCH_STATUS: 'dispatch.status', // { handoffId } -> queue receipt
 
+  GUEST_MANAGE: 'guest.manage',
+  GUEST_OPTIONS: 'guest.options',
+  GUEST_RUN: 'guest.run',
+  GUEST_CANCEL: 'guest.cancel',
+
   // Public links: a name, a local port, maybe a password (protocol/share.js).
   // The hub asks every machine for its list when a link is opened.
   SHARE_LIST: 'share.list',        // { forHub?, members? } -> { shares[], features? }  hashes and private links only for a hub that asks
@@ -367,12 +373,7 @@ export const M = {
 export const E = {
   SEND_UPDATE: 'send.update', // { job } source-owned durable send progress
   GIT_MONITOR: 'git.monitor',      // { id, snapshot, watching } background GitHub watch update
-  // Terminal output, pushed while a viewer is attached.
-  //
-  // From a pty helm owns this is the raw byte stream, appended as it arrives.
-  // From a herdr pane it is the *rendered screen*, sampled: `reset` then means
-  // the program redrew and `text` replaces everything rather than being
-  // appended.
+  // The host pushes terminal bytes while a viewer is attached.
   SESSION_DATA: 'session.data',     // { id, text, reset? }
   SESSION_EXIT: 'session.exit',     // { id, code }
   SESSION_UPDATE: 'session.update', // { session }

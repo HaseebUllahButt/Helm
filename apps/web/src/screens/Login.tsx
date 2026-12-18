@@ -160,9 +160,17 @@ export function Login({ notice, onDone }: { notice?: string; onDone: (a: Auth) =
 
   const submit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!endpoint) { setError('Paste the link from `helm link`.'); return; }
-    if (!secret) { setError('Enter the pairing code.'); return; }
-    await connect(endpoint, secret);
+    if (!endpoint) { setError('Paste the link from helm add controller.'); return; }
+    const input = secret.trim();
+    if (!input) { setError('Enter the pairing link or code.'); return; }
+    if (selfHosted && /^https?:\/\//i.test(input)) {
+      const target = pairingTarget(input);
+      if (!target?.password) { setError('Paste a link from helm add controller.'); return; }
+      if (target.endpoint !== endpoint) { setError('Open the Helm address in your pairing link.'); return; }
+      await connect(endpoint, target.password);
+      return;
+    }
+    await connect(endpoint, input);
   };
 
   if (checking || busy) {
@@ -210,10 +218,11 @@ export function Login({ notice, onDone }: { notice?: string; onDone: (a: Auth) =
 
           {!secretInLink && (
             <>
-              <div className="section">pairing code</div>
+              <label className="section" htmlFor="pairing-code">{selfHosted ? 'Pairing link or code' : 'Pairing code'}</label>
               <input
-                type="password" value={password} autoFocus={!!selfHosted}
-                onChange={(e) => setPassword(e.target.value)}
+                id="pairing-code" type="password" value={password} autoFocus={!!selfHosted}
+                autoCapitalize="off" autoCorrect="off"
+                onChange={(e) => { setPassword(e.target.value); setError(''); }}
               />
             </>
           )}
@@ -224,7 +233,7 @@ export function Login({ notice, onDone }: { notice?: string; onDone: (a: Auth) =
           </button>
           {error && <div className="error">{error}</div>}
           <p className="note" style={{ marginTop: 14, textAlign: 'center' }}>
-            Open Devices on a paired device to get a link. Or run <code>helm link</code> on a joined computer.
+            Get a link in <b>Settings → Devices</b> or run <code>helm add controller</code>.
           </p>
           {!isLocal && !/Android|iPhone|iPad|iPod/.test(navigator.userAgent) && (
             <p className="note" style={{ textAlign: 'center' }}>

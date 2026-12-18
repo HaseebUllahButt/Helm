@@ -3,6 +3,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HELM_DIR } from './paths.js';
+import { ConnectionHistory } from './connection-history.js';
 import { ownNode } from './own-node.js';
 import { M } from '@helm/protocol';
 import { stripBrief } from '@helm/protocol/brief';
@@ -398,7 +399,8 @@ const collapse = (p) => String(p ?? '').replace(/^\/home\/[^/]+/, '~');
  * short: this is prepended to what the owner types, so every line has to earn
  * a place in every message.
  */
-export function render(snap, { roster = {}, now = Date.now(), limit = 12 } = {}) {
+export function render(snap, { roster = {}, now = Date.now(), limit = 12,
+  connections = new ConnectionHistory(join(HELM_DIR, 'connection-history.json')).states } = {}) {
   const out = [];
   const ids = Object.keys({ ...roster, ...(snap?.machines ?? {}) });
   if (!ids.length) return 'No machines in this network yet.';
@@ -409,7 +411,10 @@ export function render(snap, { roster = {}, now = Date.now(), limit = 12 } = {})
     const name = roster[id]?.name ?? entry?.name ?? id.slice(0, 6);
     const online = !!roster[id]?.online;
     const sessions = entry?.sessions ?? [];
-    const when = online ? '' : ` · last seen ${ago(entry?.at, now)}`;
+    // A brief wake can connect the machine without refreshing its chat list.
+    const seen = connections[id]?.lastSeen;
+    const at = Number.isFinite(seen) && seen <= now && seen > (entry?.at ?? 0) ? seen : entry?.at;
+    const when = online ? '' : ` · last seen ${ago(at, now)}`;
     out.push(`${name} (${online ? 'online' : 'offline'}${when})`);
     if (entry?.folders?.length) {
       out.push('  Known folders (last observed; verify before using):');
