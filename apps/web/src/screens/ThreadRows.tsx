@@ -13,6 +13,7 @@ import { engineOf } from '../engines';
 import { fadeWhenCut } from '../fadeWhenCut';
 import { warmChat } from '../session/useSessionLog';
 import { deleteKey } from '../session/chatKeys';
+import { recoveryLabel } from '../WaitingRecovery';
 import { waitingLine } from '../WaitingIsland';
 
 /**
@@ -227,15 +228,10 @@ const dirName = (p = '') => p.replace(/\/+$/, '').split('/').pop() || '~';
 /** Where a thread runs, in a word: its folder, or "quick chat" when it has none. */
 export const whereOf = (s: Session) => (s.quick ? 'sketch' : dirName(chatFolder(s)));
 
-/**
- * A chat that waits on you, as a plain sidebar row: a breathing dot, the
- * title, and what it wants. A row with a question or a request opens the
- * waiting box at the top (`onPick`); a failure opens the chat at the failed
- * helper. The ⋯ is the same menu as every other row, with what this chat
- * needs first: see why a helper failed, or dismiss that failure.
- */
-export function NeedCard({ s, machine, selected = false, onOpen, onPick, onDismiss, onReview, actions }: {
+/** Keep the action and its context in one target. Opening the chat is optional. */
+export function NeedCard({ s, machine, helperFailure, selected = false, onOpen, onPick, onDismiss, onReview, actions }: {
   s: Session; machine: string; selected?: boolean; onOpen: () => void; onPick?: () => void;
+  helperFailure?: boolean;
   onDismiss: () => Promise<void>;
   /** Open the chat at the helper that failed or waits. */
   onReview?: () => void;
@@ -249,31 +245,41 @@ export function NeedCard({ s, machine, selected = false, onOpen, onPick, onDismi
     catch (error: any) { setDismissError(errorMessage(error, { fallback: 'Helm cannot clear this failure alert. Try again.' })); }
     finally { setDismissing(false); }
   };
-  const eng = engineOf(s.engine);
-  const n = s.pending ?? 0;
   const ask = s.status === 'blocked' ? s.ask : null;
-  const problem = s.status !== 'blocked' && s.recovery ? plainProblem(s.recovery.kind, s.recovery.message) : null;
-  const line = waitingLine(s);
-  const failed = s.team?.failed ?? 0;
+  const problem = s.status !== 'blocked' && s.recovery
+    ? plainProblem(s.recovery.kind, s.recovery.message, true, !!s.delegation) : null;
+  const cloneError = s.status !== 'blocked' && s.clone?.state === 'failed'
+    ? errorMessage(s.clone.error, { fallback: 'Could not copy the project.' }) : '';
+  const line = ask?.text || cloneError || (problem?.title === 'Task failed' ? problem.text : problem?.title)
+    || (helperFailure && !ask ? s.delegation?.summary || 'Helper failed' : waitingLine(s));
+  const failed = helperFailure ? 1 : s.team?.failed ?? 0;
+  const failure = problem || cloneError || (!ask && !s.team?.blocked && failed);
+  const action = !onPick ? 'Open' : failure ? recoveryLabel(s)
+    : ask?.kind === 'question' ? (ask.multiSelect ? 'Choose' : 'Answer')
+    : ask?.phone === 'ask' ? 'Answer' : 'Review';
+  const icon = failure ? 'alert' : ask?.kind === 'command' ? 'terminal'
+    : ask?.kind === 'edit' || ask?.kind === 'plan' ? ask.kind : 'ask';
   const extra = [
+    ...(onPick ? [{ label: 'Open chat', onClick: onOpen }] : []),
     ...(failed && onReview ? [{ label: failed === 1 ? 'See why the helper failed' : 'See why the helpers failed', onClick: onReview }] : []),
     ...(s.team?.blocked && onReview ? [{ label: 'Answer the helper', onClick: onReview }] : []),
-    ...(failed ? [{ label: dismissing ? 'Dismissing…' : failed === 1 ? 'Dismiss failure' : 'Dismiss failures', onClick: () => void dismiss(), disabled: dismissing }] : []),
+    ...(failed ? [{ label: dismissing ? 'Dismissing…' : helperFailure ? 'Dismiss all helper failures in this chat' : failed === 1 ? 'Dismiss failure' : 'Dismiss failures', onClick: () => void dismiss(), disabled: dismissing }] : []),
   ];
   return (
-    <div className={`need${s.recovery && s.status !== 'blocked' ? ' need-recovery' : ''}${selected ? ' active' : ''}`}>
+    <div className={`need${failure ? ' need-recovery' : ''}${selected ? ' active' : ''}`}>
       <div className="need-row">
-        <button className="need-main" onClick={ask && onPick ? onPick : onOpen} title={problem?.text ?? `${s.title}\n${line}`}>
-          <span className="need-t">
-            <i className="need-dot" />
-            <span className="need-title">{s.title}</span>
-            {n > 1 && <span className="need-n">{n}</span>}
-          </span>
-          <span className="need-k">
-            <EngineMark engine={eng.cls} />
+        <button className="need-main" onClick={onPick ?? onOpen} title={`${s.title} · ${machine}\n${line}`} aria-haspopup={onPick ? 'dialog' : undefined}>
+          <Icon name={icon} size={17} />
+          <span className="need-info">
+            <span className="need-context">
+              <span className="need-title">{s.title}</span>
+              {s.delegation && <span className="need-helper">· Helper</span>}
+              <span className="need-machine">· {machine}</span>
+              {(s.pending ?? 0) > 1 && <span className="need-count">{s.pending}</span>}
+            </span>
             <span className="need-what">{line}</span>
-            <span className="need-m">{machine}</span>
           </span>
+          <span className="need-action">{action}</span>
         </button>
         {(actions || extra.length > 0) && <ThreadActions s={s} {...actions} extra={extra} buttonClass="need-more" />}
       </div>

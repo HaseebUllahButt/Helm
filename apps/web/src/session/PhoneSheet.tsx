@@ -19,11 +19,12 @@ const KIND_LABEL: Record<string, string> = { ask: 'Question', photo: 'Photo', lo
  * the owner sends or refuses. It answers with its own calls, so a photo or
  * a code is never kept in browser storage.
  */
-export function PhoneSheet({ permission: p, variant = 'sheet', envId, onSent }: {
+export function PhoneSheet({ permission: p, variant = 'sheet', envId, onSent, check }: {
   permission: Permission; variant?: PhoneVariant;
   /** The chat's machine. The card names it too; the waiting box knows it already. */
   envId?: string;
   /** The answer arrived. `said` is a short line for the waiting box. */
+  check?: () => Promise<void>;
   onSent?: (said: string) => void;
 }) {
   const phone = p.phone!;
@@ -57,6 +58,7 @@ export function PhoneSheet({ permission: p, variant = 'sheet', envId, onSent }: 
 
   const call = async (method: string, params: any, said: string, timeout = 30_000) => {
     if (!env) throw new Error('Helm does not know the machine of this chat. Open the chat and try again.');
+    await check?.();
     await phoneRpc()(env, method, { requestId: p.requestId, ...params }, timeout);
     onSent?.(said);
   };
@@ -106,6 +108,7 @@ export function PhoneSheet({ permission: p, variant = 'sheet', envId, onSent }: 
       data = await asBase64(photo.file); mime = photo.file.type || 'image/jpeg';
     }
     const pieces = Math.max(1, Math.ceil(data.length / PIECE));
+    if (pieces > 1) await check?.();
     for (let i = 0; i < pieces; i++) {
       setProgress(Math.round((i / pieces) * 100));
       const last = i === pieces - 1;

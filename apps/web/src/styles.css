@@ -1,3 +1,4 @@
+@import './waiting-panel.css';
 @import '@xterm/xterm/css/xterm.css';
 @import './session/side-dock.css';
 @import './session/phone.css';
@@ -2123,47 +2124,41 @@ button.sheet-editlink:hover { color: var(--text); text-decoration-color: current
 .linkish.addproject { margin-top: 10px; }
 .linkish.more:hover, .linkish.addproject:hover { color: var(--text); }
 
-/* A chat that waits on you: a plain sidebar row. A white dot that breathes
-   says "waiting" without a colour; the second line says what it wants. */
-.need { position: relative; display: flex; flex-direction: column; width: 100%; text-align: left; border-radius: 8px; }
-.need-row { display: flex; align-items: stretch; min-width: 0; }
-.need-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px; padding: 8px 10px 9px; border-radius: 8px; text-align: left; color: inherit; }
+/* One target opens the request. The menu stays separate, also on touch screens. */
+.need { position: relative; width: 100%; text-align: left; border-radius: 8px; }
+.need + .need { border-top: 1px solid var(--line); }
+.need-row, .need-main, .need-context { display: flex; align-items: center; min-width: 0; }
+.need-main {
+  flex: 1; gap: 9px; min-height: 53px; padding: 7px 4px 7px 8px;
+  border-radius: 8px; text-align: left; color: var(--text);
+}
 .need-main:hover, .need.active .need-main { background: var(--select); }
-.need-t { display: flex; align-items: center; gap: 9px; min-width: 0; }
-/* It breathes three times, then stays still: endless motion redraws the
-   window for as long as anything waits. */
-.need-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--hi); animation: need-breathe 2.4s ease-in-out 3; }
-@keyframes need-breathe {
-  0%, 100% { box-shadow: 0 0 0 0 color-mix(in srgb, var(--hi) 45%, transparent); }
-  50% { box-shadow: 0 0 0 5px color-mix(in srgb, var(--hi) 0%, transparent); }
+.need-main > svg { flex: none; color: var(--text-dim); }
+.need-recovery .need-main > svg { color: var(--red); }
+.need-info { flex: 1; min-width: 0; line-height: 1.4; }
+.need-context { gap: 4px; font-size: var(--t-micro); color: var(--text-dim); white-space: nowrap; }
+.need-title, .need-machine, .need-what { display: block; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.need-machine { max-width: 48%; min-width: 24px; }
+.need-count { padding: 0 5px; border-radius: 9px; background: var(--pill-bg); color: var(--pill-fg); }
+.need-what {
+  font-size: var(--t-body); font-weight: 550; white-space: normal; overflow-wrap: anywhere;
+  display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2;
 }
-.need-recovery .need-dot { background: var(--mutedfg); animation: none; }
-.need-title { flex: 1; min-width: 0; font-size: var(--t-body); font-weight: 500; color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; line-height: 1.35; }
-.need-n {
-  flex: none; min-width: 18px; height: 18px; padding: 0 5px; border-radius: 9px;
-  display: inline-flex; align-items: center; justify-content: center;
-  background: var(--pill-bg); color: var(--pill-fg); font-size: var(--t-micro); font-weight: 600;
+@media (min-width: 900px) {
+  .sidebar .need-main { padding-inline: 4px 0; gap: 5px; }
+  .sidebar .need-action { padding-inline: 6px; font-size: var(--t-micro); }
+  .sidebar .need-what { font-size: var(--t-meta); }
+  .sidebar .need-context:has(.need-helper) .need-machine { max-width: 40%; }
 }
-.need-k { display: flex; align-items: center; gap: 6px; min-width: 0; margin-left: 16px; font-size: var(--t-micro); color: var(--text-dim); }
-.need-k .mark { flex: none; width: 16px; height: 16px; border-radius: 5px; background: none; }
-.need-k .mark svg { width: 12px; height: 12px; }
-/* What it wants comes first; a long machine name gives way. */
-.need-what { flex: 0 1 auto; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.need-m { flex: 0 4 auto; min-width: 24px; margin-left: auto; padding-left: 6px; color: var(--mutedfg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-/* The ⋯ holds no column of its own: it shows over the row's right end. */
-/* The ⋯ takes the machine name's place on the second line, so it never
-   covers the title or the count. */
-.need-more {
-  position: absolute; right: 6px; bottom: 6px; width: 26px; height: 22px; border-radius: 7px; color: var(--mutedfg);
-  display: inline-flex; align-items: center; justify-content: center; opacity: 0; background: none;
+.need-action {
+  flex: none; display: grid; place-items: center; min-height: 34px; padding: 5px 9px;
+  border: 1px solid var(--line-2); border-radius: 9px; font-size: var(--t-meta);
 }
-.need:hover .need-more, .need-more[aria-expanded="true"], .need-more:focus-visible { opacity: 1; }
-.need:is(:hover, :has(.need-more[aria-expanded="true"]), :has(.need-more:focus-visible)) .need-m { visibility: hidden; }
+.need-main:hover .need-action { border-color: var(--text-dim); }
+.need-more { flex: none; width: 28px; height: 34px; border-radius: 7px; display: grid; place-items: center; color: var(--mutedfg); }
 .need-more:hover, .need-more[aria-expanded="true"] { background: var(--hover); color: var(--text); }
-@media (pointer: coarse) { .need-more { opacity: .6; } .need-m { padding-right: 26px; } }
 .need .row-menu { top: 100%; right: 4px; }
 .menu .menu-line { border: 0; height: 1px; margin: 4px 6px; background: var(--line); }
-@media (prefers-reduced-motion: reduce) { .need-dot { animation: none; } }
 
 /* A run of finished tool calls, folded into what it did. */
 .actgroup.steps > summary .alabel { color: var(--mutedfg); }
