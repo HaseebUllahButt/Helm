@@ -19,7 +19,7 @@ const ASSETS = 'helm-assets';
 const MAX_ASSETS = 60;
 const SHELL = [
   '/', '/index.html', '/manifest.webmanifest',
-  '/icon.svg', '/favicon.svg', '/icon-180.png', '/icon-192.png', '/favicon-32.png',
+  '/icon.svg?v=9', '/favicon.svg?v=9', '/icon-180.png?v=9', '/icon-192.png?v=9', '/favicon-32.png?v=9',
   '/fonts/archivo-semiexpanded-600.woff2', '/fonts/geist-latin-var.woff2',
 ];
 
@@ -199,8 +199,8 @@ self.addEventListener('push', (event) => {
       tag: data.tag || 'helm',
       renotify: true,
       requireInteraction: !data.tag?.startsWith('helm-done-'),
-      icon: '/icon-192.png',
-      badge: '/favicon-32.png',
+      icon: '/icon-192.png?v=9',
+      badge: '/favicon-32.png?v=9',
       data,
     });
   })());
