@@ -243,7 +243,7 @@ test('a queued send refused before launch waits for the folder and keeps its pla
   await until(() => !!s.recovery?.retryTurnId);
   assert.equal(s.queuePaused, true);
   assert.deepEqual(f.drivers[0].sent, ['First request']);
-  await f.sessions.recover(s.id);
+  await f.sessions.recoveryAction(s.id, { ...s.recovery }, 'Retry');
   await until(() => f.drivers[0].sent.length === 2);
   assert.deepEqual(f.drivers[0].sent, ['First request', 'Use the current picture']);
   assert.deepEqual(f.drivers[0].images, [[replacement]]);
@@ -260,6 +260,8 @@ test('a stale Check connection does not send a continuation or clear a new warni
   assert.deepEqual(f.drivers[0].sent, []);
   s.recovery = { kind: 'error', message: 'Provider failed', at: 2 };
   assert.deepEqual(await f.sessions.recover(s.id, { recoveryAt: 1, reconnect: true }), { skipped: true });
+  assert.deepEqual(await f.sessions.recoveryAction(s.id, { ...s.recovery, message: 'Old failure' }, 'Resume'), { skipped: true });
+  assert.deepEqual(f.drivers[0].sent, []);
   assert.equal(s.recovery.at, 2);
 });
 
@@ -268,6 +270,10 @@ test('continuing after an unconfirmed send does not send a new prompt', async t 
   const s = await f.sessions.start({ cwd: process.env.HELM_DIR, profileId: 'fake' });
   s.queuePaused = true;
   s.recovery = { kind: 'error', at: Date.now(), message: 'Helm could not confirm delivery.', deliveryUncertain: true };
+  assert.deepEqual(await f.sessions.recoveryAction(s.id, s.recovery, 'Check'), { confirmed: false });
+  assert.deepEqual(await f.sessions.recoveryAction(s.id, s.recovery, 'Retry'), { skipped: true });
+  assert.equal(s.queuePaused, true);
+  assert.equal(s.recovery.deliveryUncertain, true);
   await f.sessions.recover(s.id);
   assert.deepEqual(f.drivers[0].sent, []);
   assert.equal(s.queuePaused, false);

@@ -10,7 +10,8 @@ import { plainProblem, type Problem } from './problem';
  * eye already is when a turn ends, not at the top of a long thread. The
  * original failure stays behind Details.
  */
-export function RecoveryCard({ recovery, folder, busy, offline, onRetry, onChangeModel, onNewChat, onFolder, autoResume, onAutoResume, numberedDelivery = false, helper = false }: {
+export function RecoveryCard({ compactAction, recovery, folder, busy, offline, onRetry, onChangeModel, onNewChat, onFolder, autoResume, onAutoResume, numberedDelivery = false, helper = false }: {
+  compactAction?: string;
   recovery: NonNullable<Session['recovery']>;
   folder?: string;
   numberedDelivery?: boolean;
@@ -30,7 +31,9 @@ export function RecoveryCard({ recovery, folder, busy, offline, onRetry, onChang
   const p: Problem = recovery.errorCode === 'account_auth_required'
     ? { title: 'Check this account', action: 'Resume', text: errorMessage(recovery.message), raw: recovery.message }
     : plainProblem(recovery.kind, recovery.message, numberedDelivery, helper);
-  const retry = p.action && onRetry;
+  const retry = (compactAction || p.action) && onRetry;
+  const text = compactAction === 'Check status'
+    ? 'Check whether the agent received this message. Helm will not send it again.' : p.text;
   const changeModel = p.changeModel && onChangeModel;
   const next = p.newChat === 'folder' && onFolder || p.newChat && onNewChat && (() => onNewChat(p.newChat === 'folder'));
   const newChatLabel = p.newChat === 'account' ? 'Use another account' : p.newChat === 'folder' ? 'Choose folder' : 'New chat';
@@ -41,11 +44,11 @@ export function RecoveryCard({ recovery, folder, busy, offline, onRetry, onChang
         <span className="recovery-icon"><Icon name={recovery.kind === 'interrupted' ? 'stop' : recovery.kind === 'restart' ? 'refresh' : 'alert'} size={16} /></span>
         <div className="recovery-copy">
           <b>{p.title}</b>
-          <p>{recovery.kind === 'limited' && recovery.resetAt ? `Limit resets ${new Date(recovery.resetAt).toLocaleString()}.${autoResume && !recovery.autoResumeCancelled ? ' Helm continues then.' : ''}` : p.text}</p>
+          <p>{recovery.kind === 'limited' && recovery.resetAt ? `Limit resets ${new Date(recovery.resetAt).toLocaleString()}.${autoResume && !recovery.autoResumeCancelled ? ' Helm continues then.' : ''}` : text}</p>
           {p.newChat === 'folder' && folder && !p.text.includes(folder) && <p className="recovery-folder">{folder}</p>}
           {recovery.autoResumeError && <p className="error">{errorMessage(recovery.autoResumeError)}</p>}
         </div>
-        <button className="recovery-x" aria-label="Hide" onClick={() => setHiddenAt(recovery.at)}><Icon name="close" size={14} /></button>
+        {!compactAction && <button className="recovery-x" aria-label="Hide" onClick={() => setHiddenAt(recovery.at)}><Icon name="close" size={14} /></button>}
       </div>
       {recovery.kind === 'limited' && onAutoResume && <label className="automation-option"><input type="checkbox" checked={!!autoResume} disabled={busy || offline} onChange={event => onAutoResume(event.target.checked)} /> Continue when the limit resets</label>}
       {details && p.raw && <pre className="recovery-raw">{p.raw}</pre>}
@@ -54,7 +57,7 @@ export function RecoveryCard({ recovery, folder, busy, offline, onRetry, onChang
           {p.raw && <button className="ghost" aria-expanded={details} onClick={() => setDetails(!details)}>{details ? 'Hide details' : 'Details'}</button>}
           {changeModel && <button className="ghost" disabled={busy || offline} onClick={changeModel}>Choose model</button>}
           {next && <button className="ghost" onClick={next}>{newChatLabel}</button>}
-          {retry && <button className="primary" disabled={busy || offline} title={offline ? 'The machine is offline.' : undefined} onClick={retry}>{p.action}</button>}
+          {retry && <button className="primary" disabled={busy || offline} title={offline ? 'The machine is offline.' : undefined} onClick={retry}>{compactAction || p.action}</button>}
         </div>
       )}
     </div>

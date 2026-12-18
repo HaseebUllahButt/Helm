@@ -18,7 +18,7 @@ import { PhoneSheet } from './PhoneSheet';
  * composer (still used by the subagent panel); `banner` is the same content
  * as the top of the composer card, with the answer typed in the composer.
  */
-export type AskVariant = 'sheet' | 'banner';
+export type AskVariant = 'sheet' | 'banner' | 'island';
 
 /** What the composer needs from a question banner, to send a typed answer. */
 export interface QuestionHandle { submit: (text: string) => 'sent' | 'wait' }
@@ -147,7 +147,7 @@ export function PermissionSheet({ permission: p, onAnswer, busy: answering, vari
         </>
       )}
       <div className="sheet-body">
-        {p.kind === 'command' && !editing && <pre className="sheet-cmd">{banner ? '' : '❯ '}{original}</pre>}
+        {p.kind === 'command' && !editing && <pre className={variant === 'island' ? 'sheet-cmd island-cmd' : 'sheet-cmd'}>{banner ? '' : '❯ '}{original}</pre>}
         {p.kind === 'plan' && !editing && <Markdown text={original} className="prose plan" />}
         {editing && (
           <textarea
@@ -364,6 +364,7 @@ function QuestionSheet({ permission: p, onAnswer, busy, variant, onHandle }: {
     return () => onHandle(null);
   }, [onHandle]);
   useEffect(() => {
+    if (variant === 'island') return;
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
       const emptyComposer = el?.tagName === 'TEXTAREA' && el.hasAttribute('data-composer') && !(el as HTMLTextAreaElement).value;
@@ -377,7 +378,7 @@ function QuestionSheet({ permission: p, onAnswer, busy, variant, onHandle }: {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [variant]);
 
   if (!q) return null;
   const chosen = picked[key(q)] ?? [];
@@ -417,7 +418,7 @@ function QuestionSheet({ permission: p, onAnswer, busy, variant, onHandle }: {
             const on = chosen.includes(o.label);
             return (
               <button key={o.label} role={q.multiSelect ? 'checkbox' : 'radio'} aria-checked={on} disabled={busy}
-                className={`q-opt${on ? ' on' : ''}${q.multiSelect ? ' multi' : ''}`} onClick={() => choose(q, o.label)}>
+                className={`q-opt${variant === 'island' ? ' island-opt' : ''}${on ? ' on' : ''}${q.multiSelect ? ' multi' : ''}`} onClick={() => choose(q, o.label)}>
                 <kbd className="q-num" title={`Choose answer ${i + 1} (Ctrl/⌘ Alt ${i + 1})`}>{i + 1}</kbd>
                 <span className="grow">
                   <span className="q-label">{o.label}</span>
@@ -436,7 +437,7 @@ function QuestionSheet({ permission: p, onAnswer, busy, variant, onHandle }: {
             placeholder={q.options.length ? 'Type another answer' : 'Type your answer'}
             aria-label="Your own answer"
             onChange={(e) => type(q, e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); confirm(); } }}
+            onKeyDown={(e) => { if (!e.nativeEvent.isComposing && e.key === 'Enter') { e.preventDefault(); confirm(); } }}
           />
         </div>}
         {preview && <pre className="q-preview">{preview}</pre>}

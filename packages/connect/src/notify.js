@@ -75,7 +75,7 @@ export function askPreview(event) {
     : line(event.title || event.tool);
   // A command shown whole can be allowed from the notice; a cut one is read in the chat.
   const whole = kind === 'command' && !admin && !!text && text === String(event.detail ?? '').trim();
-  return { kind, text, more: question ? Math.max(0, (event.questions?.length ?? 1) - 1) : 0, ...(whole ? { whole } : {}) };
+  return { kind, text, ...(question && event.questions?.[0]?.multiSelect ? { multiSelect: true } : {}), more: question ? Math.max(0, (event.questions?.length ?? 1) - 1) : 0, ...(whole ? { whole } : {}) };
 }
 
 /** A page in the chat's browser shows a CAPTCHA: the owner solves it, and the agent waits. */

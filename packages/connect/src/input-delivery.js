@@ -157,6 +157,13 @@ export class NumberedInputDelivery {
     return row?.id === id && rowTicket(row) === ticket ? row : null;
   }
 
+  async checkTicket(id, ticket) {
+    const row = this.#byTicket(id, ticket);
+    if (!row?.messageId) return false;
+    const result = await this.check(row.messageId, undefined, id);
+    return result.delivery?.accepted === true;
+  }
+
   state(id, ticket) { return this.#byTicket(id, ticket)?.state; }
   hasPending(id) { return this.#inProgress.has(id); }
 
