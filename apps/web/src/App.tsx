@@ -23,7 +23,8 @@ import { beginChat, startingChatsError, restoreStartingChats, forgetChat, onStar
 import { beginChatRead } from './session/useSessionLog';
 import { loadDraft } from './draftStore';
 import { EngineMark } from './EngineMark';
-import { SidebarSunset } from './SidebarSunset';
+import { loadHeader, SidebarScene } from './SidebarSunset';
+import { SidebarEditor } from './SidebarEditor';
 import { WatchHelpers, attentionRows, rowId, type Teams, type AttentionRow } from './WaitingHelpers';
 import { WaitingIsland, waitingKey, type IslandCall } from './WaitingIsland';
 import { MachineUpdateNotice } from './MachineUpdateNotice';
@@ -264,6 +265,8 @@ function Shell({ client, conn, onSignOut }: {
       each opens the waiting box at the top on that chat. */
   const [islandPing, setIslandPing] = useState<IslandCall | null>(null);
   const [islandPick, setIslandPick] = useState<IslandCall | null>(null);
+  const [header, setHeader] = useState(loadHeader);
+  const [editHeader, setEditHeader] = useState(false);
   const [palette, setPalette] = useState(false);
   /** The keyboard new-chat box; a folder skips straight to the agent picker. */
   const [newChat, setNewChat] = useState<{ envId?: string; folder?: string; quick?: boolean; draft?: string; replaces?: string } | null>(null);
@@ -649,6 +652,7 @@ function Shell({ client, conn, onSignOut }: {
     });
     const go = (id: string, title: string, keywords: string, stack: MainView[]) =>
       items.push({ id, group: 'action', title, keywords, run: () => navigate(stack) });
+    items.push({ id: 'a:header', group: 'action', title: 'Customize sidebar', keywords: 'header appearance photo scene sky wallpaper', run: () => setEditHeader(true) });
     go('a:settings', 'Settings', 'preferences', [{ kind: 'app-settings' }]);
     go('a:owner', 'Your preferences', 'owner plain english keeper agents', [{ kind: 'app-settings' }, { kind: 'owner' }]);
     go('a:updates', 'Updates', 'version upgrade machines', [{ kind: 'app-settings' }, { kind: 'updates' }]);
@@ -1536,40 +1540,60 @@ function Shell({ client, conn, onSignOut }: {
   return (
     <div className="shell">
       <aside className={`sidebar${!showMain ? ' showing' : ''}${wide && sidebarCollapsed ? ' collapsed' : ''}`}>
-        <SidebarSunset />
-        <div className="bar side">
-          {/* The logo goes home: on a wide screen the machines overview,
-              on a phone this list. Nothing else leaves a machine. */}
-          <div className="brand">
-            <button type="button" className="brand-home" onClick={goHome} title="Home" aria-label="Home">
-              <img src="/favicon.svg?v=9" alt="" />
-              <b className="wordmark">helm</b>
+        <SidebarScene look={header}>
+          <div className="bar side">
+            {/* The logo goes home: on a wide screen the machines overview,
+                on a phone this list. Nothing else leaves a machine. */}
+            <div className="brand">
+              <button type="button" className="brand-home" onClick={goHome} title="Home" aria-label="Home">
+                <img src="/favicon.svg?v=9" alt="" />
+                <b className="wordmark">helm</b>
+              </button>
+            </div>
+            {/* Live is just the dot, even with some machines off: the machines
+                list below already says who is online. Words appear only when
+                this device cannot reach Helm. */}
+            {(() => {
+              const online = envs.filter((e) => e.online).length;
+              const live = status === 'live';
+              return <span className={`conn ${status}`} title={conn.error ? errorMessage(conn.error) : (live ? `Connected · ${online} of ${envs.length} machines online` : status)}
+                role="status" aria-label={live ? `Connected, ${online} of ${envs.length} machines online` : undefined}>
+                <i />{live ? '' : status}
+              </span>;
+            })()}
+            <span className="side-tools">
+              <button className="iconbtn scene-toggle" title="Customize sidebar" aria-label="Customize sidebar"
+                onClick={() => setEditHeader(true)}><Icon name="image" size={17}/></button>
+              <button
+                className="iconbtn settings-toggle" title="Settings" aria-label="Settings"
+                onClick={() => navigate([{ kind: 'app-settings' }])}
+              ><Gear /></button>
+              <button
+                className="iconbtn collapse-toggle"
+                title={sidebarCollapsed ? 'Expand sidebar (Ctrl+S)' : 'Collapse sidebar (Ctrl+S)'}
+                aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-keyshortcuts="Control+S Meta+S"
+                onClick={() => collapseSidebar(!sidebarCollapsed)}
+              ><Icon name="sidebar" size={17} /></button>
+            </span>
+          </div>
+          <div className="side-actions">
+            <button
+              type="button" className="home-search" onClick={() => setPalette(true)}
+              aria-label="Search chats, machines, and folders" aria-keyshortcuts="/ Control+K Meta+K"
+              title="Search chats, machines, and folders"
+            >
+              <Icon name="search" size={17} />
+              <span className="grow">Search anything</span>
+            </button>
+            <button
+              type="button" className="home-search new" onClick={() => setNewChat({})}
+              disabled={!envs.some((e) => e.online)}
+              aria-label="New chat" aria-keyshortcuts="Control+N Meta+N Control+Shift+N Meta+Shift+N Control+Shift+O Meta+Shift+O" title="New chat (Ctrl+N); in current folder (Ctrl+Shift+N)"
+            >
+              <Icon name="plus" size={20} />
             </button>
           </div>
-          {/* Live is just the dot, even with some machines off: the machines
-              list below already says who is online. Words appear only when
-              this device cannot reach Helm. */}
-          {(() => {
-            const online = envs.filter((e) => e.online).length;
-            const live = status === 'live';
-            return <span className={`conn ${status}`} title={conn.error ? errorMessage(conn.error) : (live ? `Connected · ${online} of ${envs.length} machines online` : status)}
-              role="status" aria-label={live ? `Connected, ${online} of ${envs.length} machines online` : undefined}>
-              <i />{live ? '' : status}
-            </span>;
-          })()}
-          <span className="side-tools">
-            <button
-              className="iconbtn settings-toggle" title="Settings" aria-label="Settings"
-              onClick={() => navigate([{ kind: 'app-settings' }])}
-            ><Gear /></button>
-            <button
-              className="iconbtn collapse-toggle"
-              title={sidebarCollapsed ? 'Expand sidebar (Ctrl+S)' : 'Collapse sidebar (Ctrl+S)'}
-              aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-keyshortcuts="Control+S Meta+S"
-              onClick={() => collapseSidebar(!sidebarCollapsed)}
-            ><Icon name="sidebar" size={17} /></button>
-          </span>
-        </div>
+        </SidebarScene>
 
         {/* Folded, the sidebar keeps the inbox: a new chat, the pinned chats,
             then each chat that needs you or finished - or, after Alt+2, each
@@ -1609,24 +1633,6 @@ function Shell({ client, conn, onSignOut }: {
                 No machine answers. Check the VM (virtual machine). Check this device’s internet connection.
               </div>
             )}
-
-            <div className="side-actions">
-            <button
-              type="button" className="home-search" onClick={() => setPalette(true)}
-              aria-label="Search chats, machines, and folders" aria-keyshortcuts="/ Control+K Meta+K"
-              title="Search chats, machines, and folders"
-            >
-              <Icon name="search" size={15} />
-              <span className="grow">Search anything</span>
-            </button>
-            <button
-              type="button" className="home-search new" onClick={() => setNewChat({})}
-              disabled={!envs.some((e) => e.online)}
-              aria-label="New chat" aria-keyshortcuts="Control+N Meta+N Control+Shift+N Meta+Shift+N Control+Shift+O Meta+Shift+O" title="New chat (Ctrl+N); in current folder (Ctrl+Shift+N)"
-            >
-              <Icon name="plus" size={17} />
-            </button>
-            </div>
 
             {!wide && envs.length > 0 && <div className="phone-machines">
               <Fold shelf title="Machines" count={envs.length}
@@ -1736,6 +1742,7 @@ function Shell({ client, conn, onSignOut }: {
         <MachineUpdateNotice envs={envs} onOpen={() => push({ kind: 'updates' })} />
         {view.kind === 'app-settings' ? (
           <SettingsView
+            onHeader={() => setEditHeader(true)}
             client={client} envs={envs} onBack={back}
             onVoice={markVoice}
             onOpen={(v) => push(v)} onUnpair={() => setUnpairing(true)}
@@ -1986,6 +1993,7 @@ function Shell({ client, conn, onSignOut }: {
           }}>Undo</button>
         </div>
       )}
+      {editHeader && <SidebarEditor value={header} close={() => setEditHeader(false)} save={next => { setHeader(next); setEditHeader(false); }} />}
       {palette && <Palette items={paletteItems()} search={searchSaid} onClose={() => setPalette(false)} engineOf={engineOf} />}
       {screenPicker && <Palette heading="Open a screen" placeholder="Pick a machine" engineOf={engineOf}
         none="No other machine is online. A screen shows another machine, not this one."

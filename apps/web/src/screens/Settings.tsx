@@ -26,9 +26,9 @@ const AppearanceSettings = lazy(() => import('../AppearanceSettings').then((m) =
  * the gear instead of under the machine list, where it outweighed the
  * machines themselves.
  */
-export function SettingsView({ client, envs, onBack, onVoice, onOpen, onUnpair }: {
+export function SettingsView({ client, envs, onHeader, onBack, onVoice, onOpen, onUnpair }: {
   client: Client; envs: Environment[]; onBack: () => void; onVoice: (envIds: string[]) => void;
-  onOpen: (v: MainView) => void; onUnpair: () => void;
+  onHeader: () => void; onOpen: (v: MainView) => void; onUnpair: () => void;
 }) {
   return (
     <>
@@ -91,6 +91,10 @@ export function SettingsView({ client, envs, onBack, onVoice, onOpen, onUnpair }
           <Suspense fallback={<div className="row appearance"><span className="grow"><span className="rt">Appearance</span></span></div>}>
             <AppearanceSettings />
           </Suspense>
+          <button className="row" onClick={onHeader}>
+            <span className="grow"><span className="rt">Customize sidebar</span></span>
+            <span className="chev"><Icon name="forward" size={15} /></span>
+          </button>
           <Notifications client={client} />
           <InstallPwa />
         </div>

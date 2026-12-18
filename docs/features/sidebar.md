@@ -3,6 +3,16 @@
 On a phone the sidebar is the Home screen. To get there, press `click Back`
 until `text` starts with "helm / Search anything".
 
+## Sidebar header
+- Select the picture button beside Settings, or find **Customize sidebar**
+  in Settings or search. Pick a scene and a sky. Auto uses the device clock.
+  Motion respects the device setting for reduced motion. Plain hides the art.
+- **Save** keeps these choices on this device. **Reset** restores the original
+  view. Select Photo, Remove photo and Save to delete the stored picture.
+- **Check:** Choose Alpine, Aurora and Tall. Save and reload. Check the
+  picture at phone and desktop widths. Collapse and reopen the sidebar.
+  Check that Home, search, Settings and New chat still work.
+
 ## Home (computer)
 - **Rules (owner, 2026-10-27):** the helm logo top left is the way home. A
   wide screen opens on the first machine once; after that no machine is
