@@ -1,6 +1,6 @@
 import { CodexLogin } from '../CodexLogin';
 import type { LoginChoice } from '../accountsCache';
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { accountsFrom, loadPrefs, savePrefs, type Account, type PickerPrefs } from '../accounts';
 import { watchAccounts } from '../accountsCache';
 import { type Client, type Environment, type ModelList, type Session } from '../client';
@@ -45,12 +45,13 @@ type Picks = { model?: string; effort?: string; mode?: string; speed?: string };
  * Home on a wide screen, where the logo leads. The box starts a quick chat
  * at once, with the same chips as the message box: machine, agent, model,
  * thinking, permissions. Under it, one row per machine opens that machine.
- * Chats themselves stay in the sidebar.
+ * Waiting chats also appear here so the owner can answer without leaving Home.
  */
-export function Home({ client, machines, brain, near, onOpenMachine, onDashboard, onStart, onBack }: {
+export function Home({ client, machines, needs, brain, near, onOpenMachine, onDashboard, onStart, onBack }: {
   onBack?: () => void;
   client: Client;
   machines: HomeMachine[];
+  needs?: ReactNode;
   brain: HomeBrain;
   /** The machine open before Home: the box starts there. */
   near: string | null;
@@ -245,6 +246,11 @@ export function Home({ client, machines, brain, near, onOpenMachine, onDashboard
         {moved.from && <> This chat uses {agentName(moved.account)}. <button type="button" className="linkish"
           onClick={() => { setAccount(moved.from!.key); box.current?.focus(); }}>Use {agentName(moved.from)} anyway</button></>}
       </p>}
+
+      {needs && <>
+        <div className="section">Needs you</div>
+        <div className="home-needs">{needs}</div>
+      </>}
 
       <div className="section home-machines-head">Machines
         <button type="button" className="linkish" onClick={onDashboard} title="Machine load and account limits (Ctrl+Shift+D)">Dashboard</button>

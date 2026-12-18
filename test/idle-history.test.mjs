@@ -44,7 +44,11 @@ class Driver extends EventEmitter {
     this.emit('event', { type: 'turn.start', turnId: 'native', text });
     this.status = 'working'; this.emit('event', { type: 'status', status: 'working' });
   }
-  async compact(hint) { return this.send('/compact' + (hint ? ` ${hint}` : '')); }
+  // Claude does not echo a /compact when it is sent; it starts compacting.
+  async compact(hint) {
+    this.sent.push('/compact' + (hint ? ` ${hint}` : ''));
+    this.status = 'working'; this.emit('event', { type: 'status', status: 'working' });
+  }
   async kill() {}
   async suspend() {}
 }
@@ -71,6 +75,11 @@ test('the owner chose compact: Claude compacts the cold history first, then read
   assert.equal(result.compacted, 510_000);
   assert.deepEqual(f.starts(), ['/compact', 'Next step please']);
   assert.deepEqual(f.driver().sent, ['/compact'], 'the message waits until the compaction ends');
+  // Claude echoes the /compact after it compacts. That must not reopen it.
+  const compact = f.sessions.history(f.session.id).events.find((e) => e.type === 'turn.start' && e.text === '/compact');
+  f.driver().emit('event', { type: 'input.consumed', inputId: compact.turnId });
+  const after = f.sessions.history(f.session.id).events.filter((e) => e.turnId === compact.turnId).map((e) => e.type);
+  assert.equal(after.includes('turn.accept'), false, 'the finished /compact stays finished');
 });
 
 test('the owner chose full history, or sent with an app that offers no choice: nothing is compacted', async (t) => {

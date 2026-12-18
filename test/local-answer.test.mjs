@@ -129,3 +129,21 @@ test('a compaction left open by a restart stops once the agent takes its next st
   assert.equal(item('c1').doneAt, 4);
   assert.equal(item('b1').status, 'streaming');
 });
+
+test('a late accept for a finished /compact leaves it above the reply it came before', () => {
+  const log = emptyLog();
+  let seq = 0;
+  const ev = (e) => apply(log, { ...e, seq: ++seq });
+  // The order a cold Claude chat logged on 2026-12-18 when Send compacted first.
+  ev({ type: 'turn.start', turnId: 'local-c', text: '/compact', queued: false, compact: '' });
+  ev({ type: 'turn.done', turnId: 'local-c', status: 'ok' });
+  ev({ type: 'turn.start', turnId: 'local-m', text: 'next job', queued: true });
+  ev({ type: 'turn.start', turnId: 'wake-1', text: '', wake: true });
+  ev({ type: 'turn.accept', turnId: 'local-c' });
+  ev({ type: 'turn.done', turnId: 'wake-1', status: 'ok' });
+  ev({ type: 'turn.start', turnId: 'r1', text: 'next job', inputId: 'local-m' });
+  const compact = log.turns.find((t) => t.text === '/compact');
+  assert.equal(compact.done?.status, 'ok', 'it stays finished');
+  assert.equal(compact.insideOf, undefined, 'it is not moved into a later turn');
+  assert.equal(compact.steered, undefined);
+});

@@ -24,7 +24,8 @@ import { beginChatRead } from './session/useSessionLog';
 import { loadDraft } from './draftStore';
 import { EngineMark } from './EngineMark';
 import { SidebarSunset } from './SidebarSunset';
-import { WaitingIsland, type IslandCall } from './WaitingIsland';
+import { WatchHelpers, attentionRows, rowId, type Teams, type AttentionRow } from './WaitingHelpers';
+import { WaitingIsland, waitingKey, type IslandCall } from './WaitingIsland';
 import { MachineUpdateNotice } from './MachineUpdateNotice';
 import { sameSends, sending, useSendPart, useSendWatch } from './send/store';
 import { LiveSendActivity, SendNotice } from './send/SendActivity';
@@ -531,7 +532,7 @@ function Shell({ client, conn, onSignOut }: {
         // later with `asked`; that fills in the notice already showing, or
         // raises one for a second prompt in a thread that was already waiting.
         const s = update;
-        if ((payload?.transition?.to === 'blocked' || payload?.asked) && s && listedThread(s)) {
+        if ((payload?.transition?.to === 'blocked' || payload?.asked) && s && !s.archived) {
           const top = nav.current.stack[nav.current.stack.length - 1];
           const looking = top?.kind === 'session' && top.session.id === s.id;
           if (!looking) {
@@ -1110,7 +1111,18 @@ function Shell({ client, conn, onSignOut }: {
     setRemembered((prev) => prev.filter((b) => b.envId !== envId));
   };
 
-  const blocked = envs.flatMap((e) => agentsOf(e.id).filter(needsAttention).map((s) => ({ env: e, s })));
+  const [teams, setTeams] = useState<Teams>({});
+  const publishTeam = useCallback((key: string, team?: Teams[string]) => {
+    setTeams(old => {
+      if (old[key] === team) return old;
+      const next = { ...old };
+      if (team) next[key] = team;
+      else delete next[key];
+      return next;
+    });
+  }, []);
+  const roots = envs.flatMap((e) => agentsOf(e.id).filter(needsAttention).map((s) => ({ env: e, s })));
+  const blocked = attentionRows(roots, teams, envs);
   // Home is one list across every machine: what needs you, and what is
   // running. A brain has its own place under "brains".
   const everyone = envs.flatMap((e) => agentsOf(e.id).filter((s) => !s.brain).map((s) => ({ env: e, s })));
@@ -1358,13 +1370,39 @@ function Shell({ client, conn, onSignOut }: {
   // The waiting box still sees them; the folded rail and Ctrl+Tab put them first.
   type Row = { env: Environment; s: Session };
   const unpinned = (x: Row) => !x.s.pinnedAt;
-  const pinnedNow = everyone.filter(({ env: machine, s }) => !!s.pinnedAt && (machine.online || !liveEnvsSeen.current))
+  const waiting = ({ env: e, s }: Row) => ({
+    envId: e.id, machine: e.name, s, current: isOpen({ env: e, s }),
+    online: conn.online && e.online && !s.offline,
+  });
+  const pickNeed = (row: Row) => setIslandPick({
+    envId: row.env.id, id: row.s.id, at: Date.now(), requestKey: waitingKey(waiting(row)),
+  });
+  const needRow = (row: AttentionRow) => {
+    const { env: e, s, lead } = row;
+    const owner = lead ?? row;
+    return <NeedCard key={rowId(row)} s={s} machine={e.name} selected={isOpen(row)}
+      onOpen={() => openSession(e.id, s)} onPick={() => pickNeed(row)}
+      onReview={() => openSession(owner.env.id, owner.s, true)}
+      helperFailure={!!lead && s.status !== 'blocked' && !!s.recovery}
+      actions={rowCallsFor(e, s).actions}
+      onDismiss={async () => {
+        await client.rpc(owner.env.id, 'session.dismiss-child-failures', { id: owner.s.id });
+        await Promise.all((owner.s.remoteHelpers ?? []).filter(h => !h.archived && h.team?.failed)
+          .map(h => client.rpc(h.machine, 'session.dismiss-child-failures', { id: h.id })));
+      }} />;
+  };
+  const byId = new Map(blocked.map(row => [rowId(row), row]));
+  const pinnedNow = everyone.filter(({ env: machine, s }) => !!s.pinnedAt && (machine.online || !liveEnvsSeen.current || needsAttention(s)))
     .sort((a, b) => (b.s.pinnedAt ?? 0) - (a.s.pinnedAt ?? 0));
-  const needShelf = blocked.filter(unpinned);
+  const pinnedNeed = (x: Row) => byId.get(rowId(x)) ?? blocked.find(r => r.root && rowId(r.root) === rowId(x));
+  const needShelf = blocked.filter(x => unpinned(x) && !(x.root?.s.pinnedAt && pinnedNeed(x.root) === x));
   const finishedShelf = finishedNow.filter(unpinned);
   const runningShelf = runningNow.filter(unpinned);
   const settledShelf = settledNow.filter(unpinned);
-  const pinnedRow = (x: Row) => homeRow(x, !runningThread(x.s) || needsAttention(x.s));
+  const pinnedRow = (x: Row) => {
+    const need = pinnedNeed(x);
+    return need ? needRow(need) : homeRow(x, !runningThread(x.s));
+  };
   // Alt+1, Alt+2 and Alt+3 open the top chat of Finished, Running and
   // Settled, in sidebar order. The folded rail then shows the pinned chats
   // and the picked group: Needs you with Finished (the default), Running on
@@ -1375,7 +1413,7 @@ function Shell({ client, conn, onSignOut }: {
   const [pickedShelf, setPickedShelf] = useState<Group>('finished');
   type RailRow = Row & { need: boolean; word: string; cls: string };
   const railRowsFor = (group: Group): RailRow[] => [
-    ...pinnedNow.map((x) => blocked.includes(x) ? { ...x, need: true, word: 'needs you', cls: 'rail-need' }
+    ...pinnedNow.map((x) => pinnedNeed(x) ? { ...pinnedNeed(x)!, need: true, word: 'needs you', cls: 'rail-need' }
       : finishedNow.includes(x) ? { ...x, need: false, word: 'finished', cls: 'rail-finished' }
       : runningNow.includes(x) ? { ...x, need: false, word: 'working', cls: 'rail-working' }
       : { ...x, need: false, word: 'pinned', cls: 'rail-settled' }),
@@ -1387,7 +1425,7 @@ function Shell({ client, conn, onSignOut }: {
   ];
   const railRows = railRowsFor(pickedShelf);
   const openRailRow = ({ env: e, s, need }: RailRow) =>
-    openSession(e.id, s, need && s.status !== 'blocked' && !s.recovery && !!(s.team?.blocked || s.team?.failed));
+    need ? pickNeed({ env: e, s }) : openSession(e.id, s);
   const walk = useRef<{ rows: (group: Group) => RailRow[]; open: (row: RailRow) => void }>({ rows: railRowsFor, open: openRailRow });
   walk.current = { rows: railRowsFor, open: openRailRow };
   const shelfOf = useRef<(x: Row) => Group | null>(() => null);
@@ -1504,7 +1542,7 @@ function Shell({ client, conn, onSignOut }: {
               on a phone this list. Nothing else leaves a machine. */}
           <div className="brand">
             <button type="button" className="brand-home" onClick={goHome} title="Home" aria-label="Home">
-              <img src="/favicon.svg?v=8" alt="" />
+              <img src="/favicon.svg?v=9" alt="" />
               <b className="wordmark">helm</b>
             </button>
           </div>
@@ -1610,21 +1648,7 @@ function Shell({ client, conn, onSignOut }: {
 
             {needShelf.length > 0 && (
               <Fold shelf attention defaultOpen title="Needs you" count={needShelf.length} remember="sidebar:needs">
-                {needShelf.map(({ env: e, s }) => (
-                  <NeedCard
-                    key={s.id} s={s} machine={e.name} selected={isOpen({ env: e, s })}
-                    onOpen={() => openSession(e.id, s, s.status !== 'blocked' && !s.recovery && !!(s.team?.blocked || s.team?.failed))}
-                    onReview={() => openSession(e.id, s, true)}
-                    actions={rowCallsFor(e, s).actions}
-                    onPick={isOpen({ env: e, s }) ? undefined : () => setIslandPick({ envId: e.id, id: s.id, at: Date.now() })}
-                    onDismiss={async () => {
-                      await client.rpc(e.id, 'session.dismiss-child-failures', { id: s.id });
-                      // A failure under a helper on another machine is cleared on that machine.
-                      await Promise.all((s.remoteHelpers ?? []).filter((h) => !h.archived && h.team?.failed)
-                        .map((h) => client.rpc(h.machine, 'session.dismiss-child-failures', { id: h.id }).catch(() => { /* offline: the count stays */ })));
-                    }}
-                  />
-                ))}
+                {needShelf.map(needRow)}
               </Fold>
             )}
 
@@ -1743,6 +1767,7 @@ function Shell({ client, conn, onSignOut }: {
           />
         ) : !showMain ? null : !env || view.kind === 'quick' ? (
           <Home
+            needs={blocked.length ? blocked.map(needRow) : null}
             client={client} near={lastMachine.current} onBack={!wide ? back : undefined}
             machines={homeMachines}
             onDashboard={() => push({ kind: 'dashboard' })}
@@ -1770,6 +1795,12 @@ function Shell({ client, conn, onSignOut }: {
           />
         ) : view.kind === 'env' ? (
           <EnvView
+            needs={list => {
+              const ids = new Set(list.map(s => s.id));
+              const rows = blocked.filter(x => x.env.id === env.id && ids.has(x.s.id)
+                || x.root?.env.id === env.id && ids.has(x.root.s.id));
+              return rows.length ? rows.map(needRow) : null;
+            }}
             key={env.id}
             client={client} env={env} wide={wide} onBack={back}
             sendJobs={sends.done} sendTarget={envs.find(e => e.id !== env.id && e.name.toLowerCase() === 'vm')?.name ?? envs.find(e => e.id !== env.id && e.online)?.name}
@@ -1929,12 +1960,11 @@ function Shell({ client, conn, onSignOut }: {
         )}
       </section>
 
-      {/* Every chat that waits on you, except the one on screen: its own
-          card in the chat is the notice for that one. */}
+      {roots.filter(({ s }) => s.team?.blocked || s.team?.failed).map(row =>
+        <WatchHelpers key={rowId(row)} client={client} row={row} publish={publishTeam} />)}
       <WaitingIsland
         client={client} ping={islandPing} pick={islandPick}
-        items={blocked.filter(({ env: e, s }) => !(view.kind === 'session' && selected === e.id && view.session.id === s.id))
-          .map(({ env: e, s }) => ({ envId: e.id, machine: e.name, s }))}
+        items={blocked.map(waiting)}
         onOpen={(envId, s) => openSession(envId, s, s.status !== 'blocked' && !s.recovery && !!(s.team?.blocked || s.team?.failed))}
       />
 

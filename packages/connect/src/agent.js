@@ -2703,6 +2703,7 @@ export class Daemon {
       case M.SESSION_SEND_NOW: return this.sessions.sendNow(p.id, p.turnId);
       case M.SESSION_QUEUE_EDIT: return this.sessions.editQueued(p.id, p.turnId, p.text, p.attachments);
       case M.SESSION_QUEUE_REORDER: return this.sessions.reorderQueue(p.id, p.turnIds);
+      case M.SESSION_RECOVERY_ACTION: return this.sessions.recoveryAction(p.id, p.recovery, p.action, p.clone, p.updatedAt);
       case M.SESSION_RECOVER: return this.sessions.recover(p.id, { recoveryAt: p.recoveryAt, reconnect: p.reconnect === true });
       case M.SESSION_SIGN_IN:
         if (!this.inputDelivery?.enabled) throw new Error(`unknown method: ${method}`);

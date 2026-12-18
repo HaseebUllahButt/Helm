@@ -88,7 +88,8 @@ function dedupeDetected(list: Session[], found: InventorySession[]): InventorySe
  */
 const botThread = (s: Session) => /^whatsapp-/i.test(s.title);
 
-export function EnvView({ client, env, wide, sessions, remembered, rememberedAt, reload, onBack, onNewSession, onAddProject, onSendProject, onIntegrations, onCheckProject, onStart, onSettings, onUsage, onOpen, onNewTerminal, onScreen, onResume, resuming, sendJobs = [], sendTarget }: {
+export function EnvView({ needs, client, env, wide, sessions, remembered, rememberedAt, reload, onBack, onNewSession, onAddProject, onSendProject, onIntegrations, onCheckProject, onStart, onSettings, onUsage, onOpen, onNewTerminal, onScreen, onResume, resuming, sendJobs = [], sendTarget }: {
+  needs?: (sessions: Session[]) => React.ReactNode;
   client: Client; env: Environment; wide: boolean; sessions: Session[]; sendJobs?: SendJob[]; sendTarget?: string;
   /** What this machine last said it was running, while it cannot be asked. */
   remembered?: Session[]; rememberedAt?: number;
@@ -519,7 +520,7 @@ export function EnvView({ client, env, wide, sessions, remembered, rememberedAt,
         {blocked.length > 0 && (
           <div>
             <div className="section attention">needs you</div>
-            <div className="rows plain">{blocked.map(row)}</div>
+            <div className="rows plain">{needs?.(blocked) ?? blocked.map(row)}</div>
           </div>
         )}
         {working.length > 0 && (

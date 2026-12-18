@@ -470,7 +470,8 @@ export class SessionDelivery {
       }
       if (item.compact != null) {
         if (!d.recordsInputAtWrite) mark(true);
-        echo = this.#expectEcho(s, d, item, item.text, lease);
+        // Helm closes the command once it is sent, so its late echo must not reopen it.
+        echo = this.#expectEcho(s, d, item, item.text, lease, true);
         const result = await d.compact(item.compact, identity);
         if (result?.accepted) {
           this.#core.deliveryState.removeAwaitingEcho(s.id, echo.turnId, d);
@@ -683,9 +684,9 @@ export class SessionDelivery {
   }
 
   /** Remember a message sent as a new turn until its echo names it. */
-  #expectEcho(s, driver, item, text, lease) {
+  #expectEcho(s, driver, item, text, lease, closed = false) {
     const entry = { turnId: item.turnId, driver, ownerText: item.text, checkpoint: item.checkpoint, source: item.source,
-      ...(!lease ? { text: text.trim() } : {}),
+      ...(!lease ? { text: text.trim() } : {}), ...(closed ? { closed: true } : {}),
       accept: () => { entry.accepted = true; } };
     // A CLI that never echoes must not grow this without end.
     this.#core.deliveryState.addAwaitingEcho(s.id, entry);
@@ -1331,6 +1332,13 @@ export class SessionDelivery {
     const steered = this.#core.deliveryState.steered(s.id);
     const held = steered.find(x => x.turnId === inputId);
     const awaiting = this.#core.deliveryState.awaitingEcho(s.id).find(x => x.turnId === inputId);
+    // A /compact is closed when it is sent. Its echo comes after the
+    // compaction; turning that into an accept moved the finished bubble
+    // under the next reply, where it stayed while the reply ran.
+    if (awaiting?.closed && !held && !error) {
+      this.#core.deliveryState.removeAwaitingEcho(s.id, inputId, awaiting.driver);
+      return;
+    }
     if (!held && !awaiting) {
       const recovered = this.matchUnconfirmed(s, inputId);
       if (recovered) return this.confirmUnconfirmed(s, recovered, false, error);

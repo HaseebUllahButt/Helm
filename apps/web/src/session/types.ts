@@ -525,7 +525,10 @@ export function apply(state: LogState, e: HelmEvent, numbered = false): void {
       // now, not a queue row, at the point the turn had reached - the rest
       // of the turn's work flows below it, the way it does in the CLI.
       const turn = indexOfTurns(state.turns).byId.get(e.turnId);
-      if (!turn) return;
+      // A receipt can correct a failed send, but a turn that ended well
+      // stays where it is. Older machines accepted a /compact after it
+      // ended, and the bubble then stuck under the next reply.
+      if (!turn || turn.done?.status === 'ok') return;
       turn.revision = e.seq;
       turn.queued = false;
       turn.steered = true;

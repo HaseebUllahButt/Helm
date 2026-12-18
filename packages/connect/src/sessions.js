@@ -456,6 +456,31 @@ export class Sessions extends EventEmitter {
   cancelLimitContinuation(session) { return this.#limitRecovery.cancelLimitContinuation(session); }
   startLimitRecovery() { return this.#limitRecovery.startLimitRecovery(); }
   tickLimitRecovery(now) { return this.#limitRecovery.tickLimitRecovery(now); }
+  // A separate method keeps older machines from treating a check as a resume.
+  async recoveryAction(id, expected, action, clone, updatedAt) {
+    const s = this.get(id);
+    if (s.archived || s.status === 'blocked' || s.status === 'working') return { skipped: true };
+    if (clone) {
+      if (action !== 'Retry' || s.clone?.state !== 'failed' || s.updatedAt !== updatedAt
+        || JSON.stringify(s.clone) !== JSON.stringify(clone)) return { skipped: true };
+      return this.retryClone(id);
+    }
+    const r = s.recovery;
+    if (!r || !expected || !Number.isFinite(r.at) || s.movedAway || s.moving
+      || ['at', 'kind', 'message', 'turnId', 'retryTurnId', 'retryHelperTask', 'deliveryTurnId', 'deliveryUncertain', 'deliveryPending', 'errorCode']
+        .some(key => expected[key] !== r[key])) return { skipped: true };
+    if (r.deliveryPending || r.deliveryUncertain || r.deliveryTurnId || /could not confirm delivery|the agent may have received this message/i.test(r.message)) {
+      if (action !== 'Check') return { skipped: true };
+      const ticket = r.deliveryTurnId ?? r.turnId;
+      const confirmed = ticket && await this.inputDelivery?.checkTicket(id, ticket);
+      return { confirmed: !!confirmed };
+    }
+    const reconnect = this.#resumer.unreachable(s);
+    const intent = reconnect ? 'Check' : r.retryTurnId || r.retryHelperTask ? 'Retry' : 'Resume';
+    if (action !== intent) return { skipped: true };
+    return this.recover(id, { recoveryAt: r.at, reconnect });
+  }
+
   recover(id, options) {
     const s = this.get(id);
     if (!options?.automatic && (!s.recovery || options?.recoveryAt != null && options.recoveryAt !== s.recovery.at

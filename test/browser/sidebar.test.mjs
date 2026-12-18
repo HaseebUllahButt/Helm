@@ -158,7 +158,9 @@ test('Running counts only working threads and excludes idle native sessions', as
   const sidebar = page.locator('.sidebar');
   const runningSection = sidebar.locator('.foldwrap').filter({ has: page.locator('.fold-title', { hasText: /^Running$/ }) });
   await runningSection.getByText('Busy', { exact: true }).waitFor();
-  // Phone Home gives each machine a direct entry, including offline ones.
+  // The folded list shows online machines. Expand it for offline machines.
+  assert.equal(await sidebar.locator('.phone-machines .row.machine').count(), 2);
+  await sidebar.locator('.phone-machines .fold-title').click();
   assert.equal(await sidebar.locator('.phone-machines .row.machine').count(), 3);
   assert.equal(await runningSection.getByText('Idle alive', { exact: true }).count(), 0);
   assert.equal(await runningSection.getByText('External idle', { exact: true }).count(), 0);
@@ -174,6 +176,9 @@ test('Running counts only working threads and excludes idle native sessions', as
   await page.locator('.main.showing .session-bar').filter({ hasText: 'Stale work' }).waitFor();
   await page.goBack();
   await page.locator('.sidebar.showing').waitFor();
+  // The machine summary is on wide Home. The phone only mounts the sidebar.
+  await page.setViewportSize({ width: 1280, height: 844 });
+  await sidebar.getByRole("button", { name: "Home", exact: true }).click();
   const readout = await page.locator('.main .home .home-state').textContent();
   assert.match(readout, /1 running/);
   assert.match(readout, /1 needs you/);

@@ -36,7 +36,7 @@ Pick **fake-ask** in New chat: every message asks to run `echo hi` first.
   carries the password: answers are kept on disk (browser storage and
   `~/.helm/action-delivery`) until they arrive. Allow with no saved
   password is refused and keeps the card open; Deny still works. The
-  waiting box sends such a card to its chat.
+  waiting box shows the password field only after you open it.
 - **Trap (2026-11-16):** the first version kept "Add a note" on this card.
   The owner typed the password there and pressed Deny, and the note went to
   the agent in plain text. Now the card has no note box, the app sends no
@@ -78,8 +78,7 @@ Pick **fake-ask** in New chat: every message asks to run `echo hi` first.
 - **Answers:** keep the selected answers as a list for Codex. Keep the
   joined text for older agents. A comma inside one answer never creates
   another answer in updated Codex copies.
-- **Not yet driven;** the fake agent never asks questions, so use a real
-  chat you made. To look at the card alone, run `test/browser/composer-card`
+- To check the card alone, run `test/browser/composer-card`
   with `HELM_TEST_SCREENSHOT_DIR` set. Several questions are sent only when
   all are answered.
 - **Traps:** Codex deny and question paths were built from its docs and are
@@ -87,12 +86,14 @@ Pick **fake-ask** in New chat: every message asks to run `echo hi` first.
 - **Tests:** `test/driver-claude`, `driver-codex`, `native-claude-chat`.
 
 ## "Needs you" on Home
-- **Rules (owner, 2026-10-28):** no yellow for "needs you" anywhere; it is
-  white (`--need`). Yellow stays for warnings. A waiting chat is a plain row
-  with a white dot that breathes three times, then stays still (endless
-  motion redraws the window); its second line says what it wants.
-  A row with a request opens the waiting box; a failure opens the chat.
-  A row with a helper failure also has a ⋯ with "Dismiss failure".
+- Keep the actual question or failure in a compact row on Home, in the
+  sidebar, in Pinned and on each machine. Use the same waiting box for
+  all actions. Opening a chat stays optional.
+- A helper can run on another machine. Use its machine, chat and request
+  together. If only a team count is available, show the helper review.
+- Retry repeats a refused request. Resume continues a saved task. Check
+  status only reads the receipt. An older machine must never interpret
+  a check as a request to send again.
 - **Helper failures (owner, 2026-11-11):** a failed helper asks for the owner
   only while no agent has its result. Once Helm told the parent agent, or
   the agent read it, the agent handles it; the card in the chat still shows it.
@@ -110,17 +111,17 @@ Pick **fake-ask** in New chat: every message asks to run `echo hi` first.
   12 s without a dimmed screen and without keys. Opened by a click, it dims
   the screen and takes keys: Ctrl+Enter says yes, Ctrl+1..9 or
   Ctrl+Alt+1..9 answers, Esc closes. A command, plan or tool is answered
-  there; a single one-choice question shows its answers; a file change and
-  anything else open the chat. After an answer the next chat comes in.
+  there. Text, choices, grouped questions, changes and phone requests
+  use the same cards as the chat. A new alert cannot replace an open
+  question. Check the exact request again before sending. After an answer the next chat comes in.
   Titles lead, scrubbed of links and paths. A system notice may carry a
   question or the first line of a finished reply, never a command, address
   or path.
 - **Prove (driven 2026-10-28):** with two fake-ask chats waiting, click a
   sidebar row, `$V key Control+Enter`, `$V wait Allowed`: the other chat
   slides in; `$V click "Allow once"` and the box goes.
-- **Not driven:** questions in the real app (the fake agent never asks);
-  `test/browser/waiting-island` covers them. System notices: the hidden
-  browser blocks them.
+- The fake Claude CLI can play `test/fixtures/claude/question.ndjson`.
+  The hidden browser blocks system notices.
 - **Traps:** a tap can be lost while the app shows its sign-in screen.
 - **Tests:** `test/notify`, `desktop-notify`, `notification-route`, `push`;
   `test/browser/waiting-island`, `git-notifications`.
