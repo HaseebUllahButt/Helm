@@ -1,12 +1,13 @@
 import { useRef, useState } from 'react';
 import { Icon } from './Icon';
 import { Sheet } from './Modal';
-import { headerKey, original, scenes, SidebarScene, skies, type HeaderStyle } from './SidebarSunset';
+import { original, scenes, sceneUrl, SidebarScene, skies, type HeaderStyle } from './SidebarSunset';
 
 const lights = ['auto', ...Object.keys(skies)] as HeaderStyle['light'][];
 const views = Object.keys(scenes) as HeaderStyle['scene'][];
+const paintings = views.filter(scene => scene !== 'plain' && scene !== 'photo');
 
-// Store just the small header image on this device. Keep enough height to
+// Save just the small header image. Keep enough height to
 // reposition a portrait without saving the full camera file or its metadata.
 async function readPhoto(file: File) {
   const image = new Image();
@@ -15,18 +16,19 @@ async function readPhoto(file: File) {
     image.src = url;
     await image.decode();
     const canvas = document.createElement('canvas');
-    const scale = Math.min(1, 1000 / image.naturalWidth, 1400 / image.naturalHeight);
+    const scale = Math.min(1, 768 / image.naturalWidth, 1024 / image.naturalHeight);
     canvas.width = Math.max(1, Math.round(image.naturalWidth * scale));
     canvas.height = Math.max(1, Math.round(image.naturalHeight * scale));
     canvas.getContext('2d')!.drawImage(image, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/jpeg', .83);
+    return canvas.toDataURL('image/jpeg', .77);
   } finally { URL.revokeObjectURL(url); }
 }
 
 export function SidebarEditor({ value, close, save }: {
-  value: HeaderStyle; close: () => void; save: (next: HeaderStyle) => void;
+  value: HeaderStyle; close: () => void; save: (next: HeaderStyle) => Promise<void>;
 }) {
-  const [look, set] = useState(value);
+  const [draft, set] = useState<HeaderStyle>();
+  const look = draft ?? value;
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const input = useRef<HTMLInputElement>(null);
@@ -36,14 +38,15 @@ export function SidebarEditor({ value, close, save }: {
     setBusy(true); setError('');
     try {
       const photo = await readPhoto(file);
-      set(previous => ({ ...previous, scene: 'photo', photo, position: 50 }));
+      set(previous => ({ ...(previous ?? value), scene: 'photo', photo, position: 50 }));
     } catch { setError('Cannot open this picture. Try another file.'); }
     finally { setBusy(false); }
   };
-  const apply = () => {
-    try { localStorage.setItem(headerKey, JSON.stringify(look)); }
-    catch { setError('This device cannot save the header. Check the space for site data.'); return; }
-    save(look);
+  const apply = async () => {
+    setBusy(true); setError('');
+    try { await save(look); close(); }
+    catch { setError('Cannot save the sidebar. Check your connection and try again.'); }
+    finally { setBusy(false); }
   };
   return <Sheet label="Sidebar header" onClose={close}>
     <div className="scene-editor">
@@ -61,7 +64,11 @@ export function SidebarEditor({ value, close, save }: {
             onClick={() => scene === 'photo' && !look.photo ? input.current?.click() : set({...look, scene})}>
             {scene === 'plain' || (scene === 'photo' && !look.photo)
               ? <Icon name={scene === 'plain' ? 'sidebar' : 'image'} size={20}/>
-              : <SidebarScene look={{...look, scene, light: 'art', motion: false}}/>}
+              : scene === 'photo' ? <SidebarScene look={{...look, scene, light: 'art', motion: false}}/>
+              : <span className="scene-thumb" style={{
+                  backgroundImage: `url(${sceneUrl('previews')})`, backgroundSize: `auto ${paintings.length * 100}%`,
+                  backgroundPosition: `center ${paintings.indexOf(scene) * 100 / (paintings.length - 1)}%`,
+                }}/>}
             <span>{scenes[scene]}</span>
             {scene === look.scene && <i><Icon name="check" size={13}/></i>}
           </button>)}
@@ -105,7 +112,7 @@ export function SidebarEditor({ value, close, save }: {
       </div>
       <div className="scene-footer">
         <button disabled={busy} onClick={() => { set({ ...original, photo: look.photo }); setError(''); }}>Reset</button>
-        <button className="primary" disabled={busy} onClick={apply}>Save</button>
+        <button className="primary" disabled={busy} onClick={apply}>Save on all devices</button>
       </div>
     </div>
   </Sheet>;

@@ -74,6 +74,7 @@ import { createGithubMonitor } from './github.js';
 import { createGithubRepos } from './github-repos.js';
 import { agentCatalog, markShown, helmBrief, quickChatNote } from './delegation.js';
 import { loadOwner, mergeOwner, ownerHash, editOwner } from '../../protocol/owner.js';
+import { sidebarVersion, syncSidebar, watchSidebar } from '../../protocol/sidebar.js';
 import { OwnerKeeper, ownerWords, askHidden } from './owner-keeper.js';
 import { SearchIndex } from './search-index.js';
 import { EVENTS_DIR } from './events.js';
@@ -477,6 +478,7 @@ export class Daemon {
   #stopped = false;
   #reconcile = null;
   #stopWatch = null;
+  #stopSidebar = null;
   /** This process's half of an event id; a restart must not reuse ids. */
   #boot = Math.random().toString(36).slice(2, 8);
   #emitted = 0;
@@ -828,6 +830,7 @@ export class Daemon {
     this.lan.start().catch((err) => console.error('[helm] local network discovery:', err?.message || err));
     this.networkMonitor = new NetworkMonitor(reason => this.#networkChanged(reason));
     void this.networkMonitor.start().catch(error => console.warn('[helm] network monitor:', error.message));
+    this.#stopSidebar = watchSidebar(({ version }) => this.broadcastFrame(T.SIDEBAR, { version }));
     // Start the fingerprint exchange the moment our roster changes instead of
     // at the next tick: a removal typed on this machine reaches the hubs in a
     // second, not up to fifteen. The tick below remains the net under it.
@@ -963,6 +966,7 @@ export class Daemon {
     this.search?.close();
     this.github?.stop();
     this.#stopWatch?.();
+    this.#stopSidebar?.();
     this.lan?.stop();
     this.networkMonitor?.stop();
     for (const link of this.#links.values()) link.stop();
@@ -1095,6 +1099,7 @@ export class Daemon {
       this.broadcastFrame(T.ROSTER, { hash: rosterHash(net) });
       for (const link of this.#links.values()) link.ownerOffered = false;
       this.broadcastFrame(T.OWNER, { hash: ownerHash(loadOwner()) });
+      this.broadcastFrame(T.SIDEBAR, sidebarVersion());
       this.broadcastFrame(T.WAKE_STATE, { hash: wakeHash(wakeState.records(net)) });
       // A direct WebRTC channel is authenticated once, when the hub makes the
       // introduction. Revocation has to reach it too, or a removed phone
@@ -1289,6 +1294,7 @@ export class Daemon {
       link.send(T.WAKE_STATE, { records: Object.values(wakeState.records(net)) });
     }
     link.send(T.OWNER, { hash: ownerHash(loadOwner()) });
+    link.send(T.SIDEBAR, sidebarVersion());
     if (!local) this.mesh?.up(link);
     // One way into each machine's hub: whichever of a heard address and the
     // roster's came up first, the other is dropped now rather than at the
@@ -1750,6 +1756,10 @@ export class Daemon {
         } catch (error) { console.warn('[helm] Could not save wake details:', error.message); }
         return;
       }
+
+      case T.SIDEBAR:
+        syncSidebar(msg, part => link.send(T.SIDEBAR, part));
+        return;
 
       // The owner's preferences: the roster's exchange above, for one record
       // any machine may write (protocol/owner.js).

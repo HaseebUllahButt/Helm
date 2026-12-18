@@ -8,8 +8,10 @@ until `text` starts with "helm / Search anything".
   Pick a scene and its lighting. Art keeps the original colours.
   Auto uses the device clock.
   Motion respects the device setting for reduced motion. Plain hides the art.
-- **Save** keeps these choices on this device. **Reset** restores the original
-  view. Select Photo, Remove photo and Save to delete the stored picture.
+- **Save on all devices** shares the header, including the selected photo.
+  **Reset** restores the original view. Save it to reset all devices.
+  An offline save applies on reconnect unless another device saved a newer choice.
+  A photo from before this change stays on its device until you save it.
 - **Check:** Choose Alpine, Aurora and Tall. Save and reload. Check the
   picture at phone and desktop widths. Collapse and reopen the sidebar.
   Check that Home, search, Settings and New chat still work.

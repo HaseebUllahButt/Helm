@@ -23,7 +23,8 @@ import { beginChat, startingChatsError, restoreStartingChats, forgetChat, onStar
 import { beginChatRead } from './session/useSessionLog';
 import { loadDraft } from './draftStore';
 import { EngineMark } from './EngineMark';
-import { loadHeader, SidebarScene } from './SidebarSunset';
+import { SidebarScene } from './SidebarSunset';
+import { useSidebarHeader } from './useSidebarHeader';
 import { SidebarEditor } from './SidebarEditor';
 import { WatchHelpers, attentionRows, rowId, type Teams, type AttentionRow } from './WaitingHelpers';
 import { WaitingIsland, waitingKey, type IslandCall } from './WaitingIsland';
@@ -265,7 +266,7 @@ function Shell({ client, conn, onSignOut }: {
       each opens the waiting box at the top on that chat. */
   const [islandPing, setIslandPing] = useState<IslandCall | null>(null);
   const [islandPick, setIslandPick] = useState<IslandCall | null>(null);
-  const [header, setHeader] = useState(loadHeader);
+  const { header, save: saveHeader } = useSidebarHeader(client, scope);
   const [editHeader, setEditHeader] = useState(false);
   const [palette, setPalette] = useState(false);
   /** The keyboard new-chat box; a folder skips straight to the agent picker. */
@@ -1984,7 +1985,7 @@ function Shell({ client, conn, onSignOut }: {
           }}>Undo</button>
         </div>
       )}
-      {editHeader && <SidebarEditor value={header} close={() => setEditHeader(false)} save={next => { setHeader(next); setEditHeader(false); }} />}
+      {editHeader && <SidebarEditor value={header} close={() => setEditHeader(false)} save={saveHeader} />}
       {palette && <Palette items={paletteItems()} search={searchSaid} onClose={() => setPalette(false)} engineOf={engineOf} />}
       {screenPicker && <Palette heading="Open a screen" placeholder="Pick a machine" engineOf={engineOf}
         none="No other machine is online. A screen shows another machine, not this one."
