@@ -5,7 +5,6 @@ import { original, scenes, sceneUrl, SidebarScene, skies, type HeaderStyle } fro
 
 const lights = ['auto', ...Object.keys(skies)] as HeaderStyle['light'][];
 const views = Object.keys(scenes) as HeaderStyle['scene'][];
-const paintings = views.filter(scene => scene !== 'plain' && scene !== 'photo');
 
 // Save just the small header image. Keep enough height to
 // reposition a portrait without saving the full camera file or its metadata.
@@ -58,17 +57,16 @@ export function SidebarEditor({ value, close, save }: {
         </SidebarScene>
       </div>
       <div className="scene-options">
-        <div className="scene-label">Scene</div>
-        <div className="scene-views" role="group" aria-label="Scene">
+        <div className="scene-label">Artwork</div>
+        {/* Both thumbnails use the preview files, so switching art needs no fetch. */}
+        <div className="scene-views" role="group" aria-label="Artwork">
           {views.map(scene => <button key={scene} aria-pressed={scene === look.scene} disabled={busy}
             onClick={() => scene === 'photo' && !look.photo ? input.current?.click() : set({...look, scene})}>
             {scene === 'plain' || (scene === 'photo' && !look.photo)
               ? <Icon name={scene === 'plain' ? 'sidebar' : 'image'} size={20}/>
-              : scene === 'photo' ? <SidebarScene look={{...look, scene, light: 'art', motion: false}}/>
-              : <span className="scene-thumb" style={{
-                  backgroundImage: `url(${sceneUrl('previews')})`, backgroundSize: `auto ${paintings.length * 100}%`,
-                  backgroundPosition: `center ${paintings.indexOf(scene) * 100 / (paintings.length - 1)}%`,
-                }}/>}
+              : <span className="scene-thumb">
+                  <img src={scene === 'photo' ? look.photo : sceneUrl(scene)} alt=""/>
+                </span>}
             <span>{scenes[scene]}</span>
             {scene === look.scene && <i><Icon name="check" size={13}/></i>}
           </button>)}
@@ -82,7 +80,7 @@ export function SidebarEditor({ value, close, save }: {
           <label>Position<input type="range" value={look.position} min={0} max={100}
             onChange={e => set({...look, position: Number(e.target.value)})}/></label>
           <button disabled={busy} onClick={() => input.current?.click()}>Change photo</button>
-          <button disabled={busy} onClick={() => set({...look, scene: 'harbour', photo: undefined})}>Remove photo</button>
+          <button disabled={busy} onClick={() => set({...look, scene: original.scene, photo: undefined})}>Remove photo</button>
         </div>}
         {!plain && !photo && <>
           <div className="scene-label">Lighting{look.light === 'art' && <small>Original colours</small>}{look.light === 'auto' && <small>Follows your clock</small>}</div>

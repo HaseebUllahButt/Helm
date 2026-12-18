@@ -66,9 +66,12 @@ test('an edit on one machine reaches the other, both ways', {
     await once(phone, 'open');
     phone.send(JSON.stringify({ t: 'rpc', id: 'read', method: M.SIDEBAR_GET, params: {} }));
     assert.ok(await until(() => frames.some(f => f.id === 'read' && f.ok), 5000));
-    const look = { scene: 'city', light: 'auto', size: 'medium', position: 50, motion: false };
-    const first = saveSidebar({ look });
-    const event = await until(() => frames.find(f => f.kind === 'sidebar'), 5000);
+    const look = { scene: 'irises', light: 'auto', size: 'medium', position: 50, motion: false };
+    const imported = saveSidebar({ look: { ...look, scene: 'alpine' }, legacy: true, base: '' });
+    const first = saveSidebar({ look, base: '' });
+    assert.equal(first.look.scene, 'irises', 'a phone save before the first read beats an imported preference');
+    assert.equal(saveSidebar({ look: imported.look, legacy: true, base: '' }), first);
+    const event = await until(() => frames.find(f => f.kind === 'sidebar' && f.payload.version === first.version), 5000);
     assert.deepEqual(event.payload, first);
     phone.send(JSON.stringify({ t: 'rpc', id: 'save', method: M.SIDEBAR_SET, params: { look: { ...look, scene: 'plain' } } }));
     assert.ok(await until(() => readSidebar()?.look.scene === 'plain', 5000));

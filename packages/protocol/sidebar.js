@@ -60,12 +60,14 @@ function store(record, source) {
   return record;
 }
 
-// An offline save can only replace the version the device saw. This also
-// prevents an old browser preference from overwriting the first shared one.
+// An imported browser setting is a fallback. It must never beat a real
+// save, even if the phone went offline before it read the fallback.
+const imported = version => version?.startsWith('0000000000001-');
 export function saveSidebar({ look, base, seen, legacy }, source) {
   const previous = readSidebar();
   if (!network) throw new Error('Connect to Helm to save the sidebar.');
-  if (base !== undefined && base !== (previous?.version ?? '')) return previous;
+  if (legacy && previous) return previous;
+  if (base !== undefined && previous && !imported(previous.version) && previous.version > base) return previous;
   // When a device switches hubs its last read can be ahead of this hub.
   // Imported local choices always sort before explicit saves.
   const time = v => validVersion(v) ? Number(v.slice(0, 13)) : 0;
