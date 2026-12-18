@@ -192,6 +192,7 @@ export const M = {
   SESSION_START_REPLACE: 'session.start-replace', // { startId, replacementId } -> { ok }  only a safely refused start can be claimed
   SESSION_CLONE_RETRY: 'session.cloneRetry', // { id } -> { ok }: clone again (or start the agent again) after session.clone failed
   SESSION_LINK:  'session.link',   // { id, child } -> { session }  durable parent/child handoff link
+  SESSION_COWORKERS: 'session.coworkers', // { id?, cwd?, files?, callerThreadId? } -> { folder, files, agents }
   SESSION_AGENT_MESSAGES: 'session.agent-messages', // { id, before?, limit? } -> { messages, next }
   SESSION_AGENT_ADDRESS: 'session.agent-address', // { id, callerThreadId? } -> { address }
   SESSION_AGENT_SEND: 'session.agent-send', // { id, to?, replyTo?, text, messageId, asUser? } -> { message }

@@ -2533,6 +2533,9 @@ export class Daemon {
         const dirs = sessions.flatMap((s) => [s.cwd, s.delegation?.worktree?.repo]);
         return { sessions, projects: await projectKeysFor(dirs) };
       }
+      case 'session.coworkers':
+        if (p.files !== undefined) this.agentMessages.address(p.id, p.callerThreadId);
+        return this.sessions.coworkers(p.id, p);
       case 'session.agent-address': return { address: this.agentMessages.address(p.id, p.callerThreadId) };
       case 'session.agent-messages': return this.agentMessages.list(p.id, p);
       case 'session.agent-send':

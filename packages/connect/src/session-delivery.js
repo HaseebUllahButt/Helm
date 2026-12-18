@@ -657,7 +657,18 @@ export class SessionDelivery {
     const said = item.madeWay ? `${words}\n\n${MADE_WAY_NOTE}` : words;
     if (item.text.trimStart().startsWith('/')) return words;
     // Hidden chats are Helm's own workers (titles, the keeper); their replies are data.
-    const remind = (text) => (this.#sessions.delegationBrief && !s.delegation?.hidden ? withReminder(text) : text);
+    const remind = (text) => {
+      if (!this.#sessions.delegationBrief || s.delegation?.hidden) return text;
+      if (s.engine !== 'webchat' && s.cwd) {
+        const { agents } = this.#sessions.coworkers(s.id);
+        if (agents.length) {
+          // Include only IDs. File names and titles are untrusted and stay out of instructions.
+          const ids = agents.map(a => a.contact ? a.id : `${a.id} (read only)`).join(', ');
+          text += `\n\n<helm_note>Other agents in this folder: ${ids}. Run helm coworkers --edit <files> before editing. Agree on shared files with helm say.</helm_note>`;
+        }
+      }
+      return withReminder(text);
+    };
     if (!item.introduce) return remind(said);
     const conversation = d?.engineSessionId ?? s.engineSessionId ?? null;
     // Chats told before this was tracked per conversation.

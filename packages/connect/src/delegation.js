@@ -187,7 +187,7 @@ export function delegationNote(engine = null) {
  * Kept to a few lines: it rides along in every session.
  */
 export function agentMessageNote() {
-  return '[Helm agent messages: Use helm say and helm reply for other Helm chats. The reader has none of your context: name the files, commits and exact ask, and drop your own shorthand. Send only what the reader must act on; never trade acknowledgements or progress notes. Never stop another chat\'s agent process (kill, pkill): it loses that chat\'s work. Ask that chat with helm say, or ask the owner.]';
+  return '[Helm agent messages: Before editing, run helm coworkers --edit <files> to share your plan and check for other agents in this folder. Run helm coworkers to check again before you commit. Use helm say <id> -- "text" and helm reply to agree on shared files. Keep other edits intact. The reader has none of your context: name the files, commits and exact ask, and drop your own shorthand. Send only what the reader must act on; never trade acknowledgements or progress notes. Never stop another chat\'s agent process (kill, pkill): it loses that chat\'s work. Ask that chat with helm say, or ask the owner.]';
 }
 
 /**
