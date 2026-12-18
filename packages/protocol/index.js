@@ -81,6 +81,7 @@ export const T = {
   // The owner's preferences (owner.js): one owner-wide record, reconciled the
   // same way - a fingerprint, and the record itself only when they differ.
   OWNER: 'owner',                 // daemon <-> hub { hash } | { record }
+  SIDEBAR: 'sidebar',             // daemon <-> hub { version } | { record }
 
   // daemon -> every connected hub, like NOTIFY: the machine's whole usage
   // rollup, so a hub can keep answering for it after it goes to sleep. Small
@@ -266,6 +267,8 @@ export const M = {
   // The owner's preferences, the same list on every machine (owner.js), and
   // the keeper that updates it from chats on one machine (owner-keeper.js).
   OWNER_GET: 'owner.get',          // {} -> { record, keeper }
+  SIDEBAR_GET: 'sidebar.get',      // device -> hub { version? } -> { record? }, subscribe to sidebar changes
+  SIDEBAR_SET: 'sidebar.set',      // device -> hub { look, base?, seen?, legacy? } -> { version } or conflicting { record }
   OWNER_SET: 'owner.set',          // { lines?, keeper? } -> { record, keeper }
   OWNER_KEEP: 'owner.keep',        // {} -> { record, keeper }  run the keeper now, on its machine
   OWNER_WORDS: 'owner.words',      // { since, read } -> { chats[] }  what the owner wrote here since

@@ -10,6 +10,7 @@ import {
   loadNetwork, saveNetwork, roster, mergeRoster, rosterHash, watchNetwork, isRevoked,
 } from '@helm/protocol/network';
 import { loadOwner, mergeOwner, ownerHash } from '../../../packages/protocol/owner.js';
+import { readSidebar, saveSidebar, syncSidebar, watchSidebar } from '../../../packages/protocol/sidebar.js';
 import { wakeState, wakeHash } from '@helm/protocol/wake-state';
 import { fanOut, isNew } from './notify.js';
 import { desktop } from './desktop-notify.js';
@@ -76,6 +77,13 @@ export function createWsLayer() {
     lanesFor(sock).send(encoded,
       { key: laneKey(frame), rid: t === T.RPC_RESULT ? extra?.id : undefined, compress: frameCompress(frame, encoded) });
   };
+
+  const stopSidebar = watchSidebar((record, source) => {
+    for (const sock of online.values()) send(sock, T.SIDEBAR, { version: record.version });
+    for (const sock of clients.keys()) {
+      if (sock.sidebar && sock !== source) send(sock, T.EVENT, { env: '', kind: 'sidebar', payload: record });
+    }
+  });
 
   /** Whether a browser or another hub here wants this machine's live events. */
   function watched(envId) {
@@ -580,6 +588,10 @@ export function createWsLayer() {
         return;
       }
 
+      case T.SIDEBAR:
+        syncSidebar(msg, part => send(sock, T.SIDEBAR, part));
+        return;
+
       case T.OWNER: {
         // The owner's preferences (owner.js): the roster's fingerprint
         // exchange, for one owner-wide record that any machine may edit.
@@ -699,6 +711,20 @@ export function createWsLayer() {
         if (sock.ownerHere && OWNER_METHODS.has(msg.method)) noteOwnerSeen();
         // Hub-owned methods are answered from this hub's own store and are
         // never dispatched to an environment.
+        if (msg.method === M.SIDEBAR_GET || msg.method === M.SIDEBAR_SET) {
+          try {
+            sock.sidebar = true;
+            const writing = msg.method === M.SIDEBAR_SET;
+            const record = writing ? saveSidebar(msg.params, sock) : readSidebar();
+            // The sender already has the photo. Only send it on a changed read or a conflict.
+            const known = writing ? record?.look === msg.params.look : record?.version === msg.params?.version;
+            const result = known ? { version: record?.version } : { record };
+            send(sock, T.RPC_RESULT, { id: msg.id, ok: true, result });
+          } catch (err) {
+            send(sock, T.RPC_RESULT, { id: msg.id, ok: false, error: { message: err.message } });
+          }
+          return;
+        }
         if (msg.method === M.DISPATCH_SUBMIT || msg.method === M.DISPATCH_STATUS) {
           try {
             const result = msg.method === M.DISPATCH_SUBMIT
@@ -1124,6 +1150,7 @@ export function createWsLayer() {
     clearInterval(uploadProgress);
     clearInterval(redeliver);
     stopWatch();
+    stopSidebar();
   };
 
   // --------------------------------------------------- the hub itself asking

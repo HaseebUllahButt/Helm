@@ -108,8 +108,8 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
-  // A hashed bundle never changes under its name: cache-first, forever.
-  if (url.pathname.startsWith('/assets/')) {
+  // Hashed bundles and versioned sidebar paintings have stable contents.
+  if (url.pathname.startsWith('/assets/') || (url.pathname.startsWith('/scenes/') && url.searchParams.has('v'))) {
     let cacheWrite = Promise.resolve();
     const result = caches.match(request).then((hit) => hit ?? fetch(request).then((res) => {
       if (res.ok && res.type === 'basic') {
