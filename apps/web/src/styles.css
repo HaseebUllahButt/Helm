@@ -396,7 +396,6 @@ code, pre, kbd { font-family: var(--mono); }
   color: var(--mutedfg); white-space: nowrap;
 }
 .conn i { width: 7px; height: 7px; border-radius: 50%; background: var(--icon); }
-.conn.live i { background: var(--ok); box-shadow: var(--ok-glow); }
 .conn.reconnecting i, .conn.connecting i { background: var(--sky); }
 .conn.offline { color: var(--red); }
 .conn.offline i { background: var(--red); }

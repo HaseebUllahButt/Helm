@@ -4,8 +4,8 @@ On a phone the sidebar is the Home screen. To get there, press `click Back`
 until `text` starts with "helm / Search anything".
 
 ## Sidebar header
-- Select the picture button beside Settings, or find **Customize sidebar**
-  in Settings or search. Pick a scene and a sky. Auto uses the device clock.
+- Open Settings and select **Customize sidebar** under Appearance.
+  Pick a scene and a sky. Auto uses the device clock.
   Motion respects the device setting for reduced motion. Plain hides the art.
 - **Save** keeps these choices on this device. **Reset** restores the original
   view. Select Photo, Remove photo and Save to delete the stored picture.
