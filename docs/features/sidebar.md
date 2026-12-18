@@ -5,7 +5,10 @@ until `text` starts with "helm / Search anything".
 
 ## Sidebar header
 - Open Settings and select **Customize sidebar** under Appearance.
-  Pick a scene and its lighting. Art keeps the original colours.
+  Classical, Flowers and Scenery use details from public-domain works in
+  [The Met Open Access collection](https://www.metmuseum.org/hubs/open-access).
+  Select the title under the preview to see the full work at The Met.
+  More has Alpine, Irises, Plain and Photo. Art keeps the original colours.
   Auto uses the device clock.
   Motion respects the device setting for reduced motion. Plain hides the art.
 - **Save on all devices** shares the header, including the selected photo.
@@ -14,7 +17,8 @@ until `text` starts with "helm / Search anything".
   An offline save applies on reconnect unless another device saved a newer choice.
   A setting imported from an older app never takes priority over a save.
   A photo from before this change stays on its device until you save it.
-- **Check:** Choose Alpine, Aurora and Tall. Save and reload. Check the
+- **Check:** Choose Socrates under Classical. Check its title and artist.
+  Choose Aurora and Tall. Save and reload. Check the
   picture at phone and desktop widths. Collapse and reopen the sidebar.
   Check that Home, search, Settings and New chat still work.
 

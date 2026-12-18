@@ -11,7 +11,37 @@ export const skies = {
   violet: ['#140c38','#6720a8','#fb8cca','#e7b6ff'],
 };
 export type Sky = keyof typeof skies;
-export const scenes = { alpine: 'Alpine', irises: 'Irises', plain: 'Plain', photo: 'Photo' };
+export const collections = ['Classical', 'Flowers', 'Scenery', 'More'] as const;
+export type Collection = typeof collections[number];
+
+// Each museum image is a detail of the public-domain scan from The Met.
+function artwork(collection: Exclude<Collection, 'More'>, name: string, id: number, artist: string, title = name) {
+  return { collection, name, credit: { artist, title, url: `https://www.metmuseum.org/art/collection/search/${id}` } };
+}
+function option(name: string) {
+  return { collection: 'More' as const, name, credit: null };
+}
+export const scenes = {
+  chariot: artwork('Classical', 'The Chariot', 438026, 'Giovanni Battista Tiepolo', 'The Chariot of Aurora'),
+  socrates: artwork('Classical', 'Socrates', 436105, 'Jacques Louis David', 'The Death of Socrates'),
+  rome: artwork('Classical', 'Ancient Rome', 437244, 'Giovanni Paolo Panini'),
+  musicians: artwork('Classical', 'The Musicians', 435844, 'Caravaggio'),
+  orion: artwork('Classical', 'Blind Orion', 437326, 'Nicolas Poussin', 'Blind Orion Searching for the Rising Sun'),
+  toledo: artwork('Classical', 'Toledo', 436575, 'El Greco', 'View of Toledo'),
+  cypresses: artwork('Scenery', 'Cypresses', 436535, 'Vincent van Gogh', 'Wheat Field with Cypresses'),
+  peak: artwork('Scenery', 'Lander’s Peak', 10154, 'Albert Bierstadt', 'The Rocky Mountains, Lander’s Peak'),
+  venice: artwork('Scenery', 'Venice', 437853, 'J. M. W. Turner', 'Venice, from the Porch of Madonna della Salute'),
+  olives: artwork('Scenery', 'Olive Trees', 437998, 'Vincent van Gogh'),
+  jungle: artwork('Scenery', 'Jungle', 438822, 'Henri Rousseau', 'The Repast of the Lion'),
+  oxbow: artwork('Scenery', 'The Oxbow', 10497, 'Thomas Cole'),
+  bouquet: artwork('Flowers', 'Bouquet', 437379, 'Odilon Redon', 'Bouquet of Flowers'),
+  blueiris: artwork('Flowers', 'Blue Irises', 436528, 'Vincent van Gogh', 'Irises'),
+  roses: artwork('Flowers', 'Roses', 436534, 'Vincent van Gogh'),
+  vase: artwork('Flowers', 'Vase of Flowers', 437382, 'Odilon Redon', 'Vase of Flowers (Pink Background)'),
+  sunflowers: artwork('Flowers', 'Sunflowers', 436524, 'Vincent van Gogh'),
+  blossoms: artwork('Flowers', 'Apple Blossoms', 11051, 'Martin Johnson Heade', 'Hummingbird and Apple Blossoms'),
+  alpine: option('Alpine'), irises: option('Irises'), plain: option('Plain'), photo: option('Photo'),
+};
 // Change this when replacing artwork. The service worker keeps each version.
 export const sceneUrl = (name: string) => `/scenes/${name}.webp?v=2`;
 export interface HeaderStyle {
