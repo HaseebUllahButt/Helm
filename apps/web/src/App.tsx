@@ -49,7 +49,6 @@ import { shareHopTarget, clearShareHop, ShareHop } from './screens/ShareHop';
 import { type Auth, Login } from './screens/Login';
 import { EnvView } from './screens/EnvView';
 import { Home, type HomeBrain } from './screens/Home';
-import { MachineWakeRow } from './MachineWakeRow';
 import { BrainView } from './screens/Brain';
 import { Start } from './screens/Start';
 import { SessionView as SessionViewScreen } from './session/SessionView';
@@ -1517,25 +1516,7 @@ function Shell({ client, conn, onSignOut }: {
   const downFor = downSince ? Date.now() - downSince : 0;
   const status = conn.online ? 'live' : conn.reachable ? 'reconnecting' : downFor > 12_000 ? 'offline' : 'connecting';
 
-  const dashboardRow = (
-    <button key="dashboard" type="button" className="row" onClick={() => navigate([{ kind: 'dashboard' }])}>
-      <span className="grow"><span className="rt"><span className="rt-text">Dashboard</span></span></span>
-      <span className="rm">Load and limits</span>
-      <span className="chev"><Icon name="forward" size={15} /></span>
-    </button>
-  );
   const homeMachines = envs.map((e) => ({ env: e, running: workingThreadsOn(e).length, waiting: e.online ? waitingCountOn(e) : 0 }));
-
-  const phoneMachineRow = (e: Environment) => (
-    <MachineWakeRow key={e.id} client={client} env={e} machines={envs}>
-      <button type="button" className={`row machine${e.online ? '' : ' offline'}`} onClick={() => openEnv(e.id)}>
-        <span className={`mdot ${e.online ? 'on' : 'off'}`} />
-        <span className="grow"><span className="rt"><span className="rt-text">{e.name}</span></span></span>
-        <span className="rm">{e.online ? 'Online' : 'Offline'}</span>
-        <span className="chev"><Icon name="forward" size={15} /></span>
-      </button>
-    </MachineWakeRow>
-  );
 
   return (
     <div className="shell">
@@ -1626,14 +1607,6 @@ function Shell({ client, conn, onSignOut }: {
               </div>
             )}
 
-            {!wide && envs.length > 0 && <div className="phone-machines">
-              <Fold shelf title="Machines" count={envs.length}
-                note={`${envs.filter((e) => e.online).length} online`}
-                peek={<div className="rows plain">{envs.filter((e) => e.online).map(phoneMachineRow)}{dashboardRow}</div>}>
-                <div className="rows plain">{envs.map(phoneMachineRow)}{dashboardRow}</div>
-              </Fold>
-            </div>}
-
             {pinnedNow.length > 0 && (
               <Fold
                 shelf defaultOpen title="Pinned" count={pinnedNow.length} remember="sidebar:pinned"
@@ -1671,7 +1644,7 @@ function Shell({ client, conn, onSignOut }: {
 
             {/* A first open, or every chat gone: say so, and where to start.
                 Only once a machine has answered, so loading never looks like
-                nothing. Machines live on Home and in search, not here. */}
+                nothing. Search and Dashboard list the machines. */}
             {!envs.length && !error && (
               <div className="rows plain">
                 <div className="empty quiet">

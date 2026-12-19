@@ -559,7 +559,6 @@ code, pre, kbd { font-family: var(--mono); }
 .machine-wake-row { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
 .machine-wake-button { min-height: 44px; padding-inline: 12px; }
 .machine-wake-message { grid-column: 1 / -1; padding: 0 10px 8px; color: var(--text-dim); }
-.sidebar .row.machine.active::after { display: none; }
 
 .mark {
   width: 26px; height: 26px; border-radius: 7px; flex: none;
@@ -1917,6 +1916,10 @@ button.ghost.codex-login { width: auto; margin: 8px auto; min-height: 42px; padd
   --mutedfg: #9e9e9e; --text: #ededed; --text-dim: #c0c0c0;
 }
 @keyframes island-in { from { opacity: 0; transform: translateX(-50%) translateY(-10px) scale(.92); } }
+@media (max-width: 899px) {
+  .sidebar.showing:has(~ .island) .wordmark { display: none; }
+  .main.showing:has(.settings-page):has(~ .island) { padding-top: calc(env(safe-area-inset-top) + 54px); }
+}
 /* On a wide screen it sits over the middle of the chat, not of the window. */
 @media (min-width: 900px) {
   .island { left: calc(var(--sidebar-w) + (100vw - var(--sidebar-w)) / 2); width: 300px; }
@@ -2331,6 +2334,31 @@ button.sheet-editlink:hover { color: var(--text); text-decoration-color: current
 :root[data-density="compact"] .row.rowx .rowmain { padding-block: 5px; }
 :root[data-density="compact"] .row .rm { font-size: var(--t-micro); }
 
+.settings-page .settings-links {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 8px;
+}
+.settings-page .settings-links > :nth-child(2)::before { display: none; }
+.settings-page .settings-links .row { gap: 4px; }
+.settings-page .settings-links .rt { white-space: normal; }
+.settings-page > .section { margin-top: 16px; }
+.settings-page > .rows > .row { min-height: 44px; padding-block: 5px; }
+.settings-page .settings-tools { margin-top: 12px; }
+.settings-tools > details { padding-inline: 10px; overflow-wrap: anywhere; }
+.settings-tools > details[open] { padding-bottom: 10px; }
+.settings-tools > details > summary {
+  cursor: pointer; line-height: 44px; font-weight: 500; font-size: var(--t-body); color: var(--text);
+}
+.settings-tools > details > summary::marker { color: var(--icon); font-size: 11px; }
+.settings-page > .destructive { margin-top: 8px; min-height: 44px; }
+@media (max-width: 370px) {
+  .settings-links .chev { display: none; }
+  .settings-page .row.appearance { flex-wrap: wrap; gap: 4px; }
+  .settings-page .appearance .grow { min-width: max-content; }
+}
+@media (max-width: 440px) {
+  .settings-page .segmented button { padding-inline: 7px; }
+}
+
 /* The appearance controls sit inside a settings row. */
 .row.appearance { align-items: center; height: auto; padding-block: 8px; gap: 10px; }
 .row.appearance .segmented { flex: none; }
@@ -2739,11 +2767,6 @@ kbd { font: 600 12px var(--mono); padding: 3px 8px; border-radius: 6px; backgrou
 }
 .home-search svg { flex: none; color: var(--icon); }
 
-.phone-machines { display: none; }
-@media (max-width: 899px) {
-  .phone-machines { display: block; margin-bottom: 12px; }
-  .sidebar .phone-machines .row.machine { min-height: 44px; }
-}
 .home-search .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .home-search:hover { border-color: var(--line-2); color: var(--text-dim); }
 @media (min-width: 900px) {
@@ -3243,7 +3266,7 @@ button.newchat-twisty:hover { background: var(--hover); color: var(--text); }
 /* A row with its menu open sits above the rows around it. */
 .row.rowx.tri-row:has(.rowend[aria-expanded="true"]) { z-index: 5; }
 
-/* Shelves: Needs you, Running, Settled, Machines. A quiet label, and a
+/* Chat shelves. A quiet label, and a
    count only when folded away (or when it is the one to look at). */
 .section.fold.shelf {
   margin: 14px 0 2px; padding: 0 4px; min-height: 24px;
@@ -3269,12 +3292,18 @@ button.newchat-twisty:hover { background: var(--hover); color: var(--text); }
 .shelf-more:hover { background: var(--hover); color: var(--text); }
 .foldwrap > .need:last-child { margin-bottom: 4px; }
 
-/* Sidebar machines: one line - the dot, the name, and a word only when there is news. */
-.sidebar .row.machine { min-height: 34px; padding: 6px 10px; }
-.sidebar .row.machine .rt { font-size: var(--t-body); }
-.sidebar .row.machine .rt-text { font-family: inherit; font-weight: 500; }
-.sidebar .row.machine .rm { flex: none; font-size: var(--t-micro); }
-.sidebar .row.machine .mdot { margin: 0 2px; }
+@media (max-width: 899px) {
+  .sidebar .side-pad { flex: none; padding: 4px 12px 0; }
+  .sidebar .side-bottom { padding: 0 12px max(12px, env(safe-area-inset-bottom)); }
+  .sidebar .section.fold.shelf { margin: 2px 0 0; font-size: var(--t-meta); }
+  .sidebar .section.shelf .fold-toggle { min-height: 44px; gap: 8px; }
+  .sidebar .tri-title { font-size: 15px; }
+  .sidebar .rowx .rowmain.thread-row.tri { min-height: 44px; gap: 4px; }
+  .sidebar .rowx .rowmain.thread-row.tri.slim { gap: 8px; }
+}
+@media (max-width: 899px) and (pointer: coarse) {
+  .sidebar .row.rowx.tri-row .rowend { min-width: 44px; }
+}
 
 /* Accounts: one panel, a row per account with hairlines between - the name
    with its engine's mark and the age of the reading on the left, each

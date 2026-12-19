@@ -53,8 +53,8 @@ export function SharedKeys({ client, envs }: { client: Client; envs: Environment
   };
 
   return (
-    <section className="admin-password" aria-label="Shared keys">
-      <div className="section">Shared keys</div>
+    <details className="admin-password">
+      <summary>Shared keys</summary>
       {!env && <p className="note">Connect a machine that supports shared keys.</p>}
       {env && !info && !error && <p className="note">Reading shared keys…</p>}
       {info && !info.keys.length && <p className="note">No shared keys.</p>}
@@ -103,6 +103,6 @@ export function SharedKeys({ client, envs }: { client: Client; envs: Environment
         </>
       )}
       {error && <p className="error" role="alert">{error}</p>}
-    </section>
+    </details>
   );
 }

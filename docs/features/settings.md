@@ -51,8 +51,7 @@
 
 ## Dashboard and the limit balancer
 - **Reach:** Ctrl/⌘+Shift+D, the palette ("Dashboard"), Settings →
-  Dashboard, the Dashboard link over Home's machines, and the phone's
-  Machines list. `helm machines --load` and `helm agents` give the same
+  Dashboard, and the Dashboard link on computer Home. `helm machines --load` and `helm agents` give the same
   numbers to agents.
 - **What it shows:** compute online (machines, CPU, memory, GPUs), each
   machine's load (`machine.stats`, read only while the screen is open; GPUs
