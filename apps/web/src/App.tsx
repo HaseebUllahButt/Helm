@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Confirm } from './Modal';
 import { openScreen, showScreen, screenReady, type ScreenReady } from './screen';
 import { useNow } from './useNow';
-import { isUnread, markSeen, seenHere, unseenFinish, useSeenVersion } from './threadStatus';
+import { hasMessages, isUnread, markSeen, seenHere, unseenFinish, useSeenVersion } from './threadStatus';
 import { usePageHidden } from './usePageHidden';
 import { Palette, ShortcutsHelp, type PaletteItem, type PaletteSearchResults } from './Palette';
 import { NewChat } from './NewChat';
@@ -1345,7 +1345,7 @@ function Shell({ client, conn, onSignOut }: {
   // lists are all there is, and they show, marked as saved.
   // A chat that cloned a repo stays listed before its first message: the
   // owner leaves it while the repo comes down and comes back to it here.
-  const doneNow = everyone.filter(({ env: machine, s }) => ((s.driver || s.adopted) && ((s.turns ?? 0) > 0 || !!s.clone) || s.nativeCli && s.alive && !s.blank)
+  const doneNow = everyone.filter(({ env: machine, s }) => ((s.driver || s.adopted) && (hasMessages(s) || !!s.clone) || s.nativeCli && s.alive && !s.blank)
     && (machine.online || !liveEnvsSeen.current)
     && settledThread(s)
     && tick - (s.updatedAt ?? 0) < DONE_FOR_MS).sort(byNewest);
