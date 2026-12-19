@@ -158,10 +158,7 @@ test('Running counts only working threads and excludes idle native sessions', as
   const sidebar = page.locator('.sidebar');
   const runningSection = sidebar.locator('.foldwrap').filter({ has: page.locator('.fold-title', { hasText: /^Running$/ }) });
   await runningSection.getByText('Busy', { exact: true }).waitFor();
-  // The folded list shows online machines. Expand it for offline machines.
-  assert.equal(await sidebar.locator('.phone-machines .row.machine').count(), 2);
-  await sidebar.locator('.phone-machines .fold-title').click();
-  assert.equal(await sidebar.locator('.phone-machines .row.machine').count(), 3);
+  assert.equal(await sidebar.locator('.row.machine').count(), 0);
   assert.equal(await runningSection.getByText('Idle alive', { exact: true }).count(), 0);
   assert.equal(await runningSection.getByText('External idle', { exact: true }).count(), 0);
   assert.equal(await runningSection.getByText('Shared idle', { exact: true }).count(), 0);

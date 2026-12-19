@@ -64,7 +64,8 @@
   .sidebar .sidebar-scene .bar.side { padding-left: 11px; padding-right: 7px; }
 }
 @media (max-width: 899px) {
-  .sidebar-scene .side-tools .iconbtn { width: 40px; height: 40px; }
+  .sidebar > .sidebar-scene { --scene-btn: 44px; }
+  .sidebar-scene .side-tools .iconbtn { width: 44px; height: 44px; }
   .sidebar-scene .side-tools .iconbtn svg { width: 20px; height: 20px; }
 }
 @media (prefers-reduced-motion: no-preference) {

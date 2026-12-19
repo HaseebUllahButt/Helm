@@ -8,9 +8,7 @@ home. Return materialization refuses folders outside that home. Never use the
 owner's home or network to bypass this check.
 
 ## Machines and devices
-- **Reach:** Open a machine from Home on a computer, from the machine list on
-  phone Home, or from search on any screen.
-- Phone Home shows online machines. Expand **Machines** to see offline machines too.
+- Open a machine from search or Settings → Dashboard. On a computer, you can also use Home.
 - **Prove (driven 2026-10-15):** `$V click "Search anything"; $V type
   verify-<you>; $V key Enter` opens its screen. `$V key
   Control+Shift+s; $V click "Devices & pairing"; $V text` shows "Linux
@@ -57,8 +55,8 @@ owner's home or network to bypass this check.
 
 ## Wake an offline machine
 
-- On phone Home, expand **Machines**. On a computer, open Home or
-  Dashboard. **Wake** appears next to an offline machine when Helm can see
+- Open Settings → Dashboard or use Home on a computer.
+  **Wake** appears next to an offline machine when Helm can see
   an online sender on its last wired network.
 - Run `helm wake <machine>` to send a signal. Add `--wait <minutes>`
   to wait for the machine to connect. Add `--wake` to `exec`, `spawn`,
@@ -163,7 +161,7 @@ owner's home or network to bypass this check.
   in a visible browser on a private Wayland compositor.
 
 ## Check installation and connections
-- Open Settings and select **Check connection**. Each answering machine reports
+- Open Settings → Connection details → **Check connection**. Each answering machine reports
   its paths to the others. A failed read identifies the device-to-machine step.
   A route proves a path is present, not that a chat or agent can run.
 - Open **Recent connection changes** for observations from each machine. The
