@@ -384,10 +384,11 @@ code, pre, kbd { font-family: var(--mono); }
 .menu-facts { margin: 4px 6px 2px; padding: 8px 4px 2px; border-top: 1px solid var(--line); font-size: var(--t-meta); color: var(--mutedfg); overflow-wrap: anywhere; max-width: 300px; }
 
 .brand { display: flex; align-items: center; gap: 9px; flex: 1; min-width: 0; }
-.brand-home { display: inline-flex; align-items: center; gap: 9px; min-width: 0; border-radius: 8px; }
-.brand img { width: 22px; height: 22px; border-radius: 6px; flex: none; }
-.brand b { font-size: var(--t-body); font-weight: 600; letter-spacing: -0.012em; }
-.brand .wordmark { font-family: var(--display); font-size: 17px; letter-spacing: 0.01em; color: var(--text); }
+.brand-home { display: inline-flex; align-items: center; min-height: 36px; border-radius: 6px; }
+.wordmark {
+  display: inline-block; background: #000; color: #fff; border-radius: .26em;
+  padding: .24em .4em; font: 600 19px/1.1 "Helm Display", var(--sans); letter-spacing: -.02em;
+}
 
 /* Connection state, as words. Reconnecting is motion (sky); only a long
    silence from everything is red. */
@@ -846,8 +847,8 @@ pre.snippet {
 .auth { min-height: 100%; display: flex; align-items: center; justify-content: center; padding: 24px; }
 .auth-card { width: 100%; max-width: 380px; }
 .auth-brand { text-align: center; margin-bottom: 26px; }
-.auth-brand img { width: 56px; height: 56px; border-radius: 15px; }
-.auth-brand h1 { margin: 14px 0 4px; font: 600 24px/1.2 var(--display); letter-spacing: 0.01em; }
+.auth-brand .wordmark { font-size: 28px; margin: 0 0 12px; }
+.auth-brand h1:not(.wordmark) { margin: 14px 0 4px; font: 600 24px/1.2 "Helm Display", var(--sans); letter-spacing: 0.01em; }
 .auth-brand p { margin: 0; color: var(--mutedfg); font-size: var(--t-body); }
 .pair-ticket {
   display: flex; align-items: center; gap: 10px; margin: 0 0 14px; padding: 12px 14px;
@@ -1917,7 +1918,7 @@ button.ghost.codex-login { width: auto; margin: 8px auto; min-height: 42px; padd
 }
 @keyframes island-in { from { opacity: 0; transform: translateX(-50%) translateY(-10px) scale(.92); } }
 @media (max-width: 899px) {
-  .sidebar.showing:has(~ .island) .wordmark { display: none; }
+  .sidebar.showing ~ .island:not(.open) { width: min(300px, calc(100vw - 168px)); }
   .main.showing:has(.settings-page):has(~ .island) { padding-top: calc(env(safe-area-inset-top) + 54px); }
 }
 /* On a wide screen it sits over the middle of the chat, not of the window. */
@@ -2998,9 +2999,6 @@ button.newchat-twisty:hover { background: var(--hover); color: var(--text); }
   color: var(--primary-q); font-size: var(--t-meta); font-weight: 550; cursor: pointer;
 }
 .makedefault:hover { text-decoration: underline; }
-
-/* The wordmark stays lettered like a hull. */
-.brand .wordmark, .auth-brand h1 { font-family: "Helm Display", var(--sans); }
 
 .team-summary { flex: none; margin: 8px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); overflow: hidden; max-height: 32vh; overflow-y: auto; }
 .team-summary summary { position: sticky; top: 0; z-index: 1; background: var(--card); padding: 12px 14px; cursor: pointer; font-size: var(--t-meta); }

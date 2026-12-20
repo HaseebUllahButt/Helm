@@ -8,7 +8,7 @@
  */
 // Bump this whenever the shell changes so an installed PWA cannot stay on a
 // previous bundle forever when its page has been left open for days.
-const CACHE = 'helm-shell-auto-update-20261104';
+const CACHE = 'helm-shell-wordmark-v10';
 const NAVIGATION_TIMEOUT_MS = 250;
 /**
  * Hashed bundles live apart from the shell: their names change every deploy,
@@ -19,7 +19,7 @@ const ASSETS = 'helm-assets';
 const MAX_ASSETS = 60;
 const SHELL = [
   '/', '/index.html', '/manifest.webmanifest',
-  '/icon.svg?v=9', '/favicon.svg?v=9', '/icon-180.png?v=9', '/icon-192.png?v=9', '/favicon-32.png?v=9',
+  '/icon.svg?v=10', '/favicon.svg?v=10', '/icon-180.png?v=10', '/icon-192.png?v=10', '/favicon-32.png?v=10',
   '/fonts/archivo-semiexpanded-600.woff2', '/fonts/geist-latin-var.woff2',
 ];
 
@@ -199,8 +199,8 @@ self.addEventListener('push', (event) => {
       tag: data.tag || 'helm',
       renotify: true,
       requireInteraction: !data.tag?.startsWith('helm-done-'),
-      icon: '/icon-192.png?v=9',
-      badge: '/favicon-32.png?v=9',
+      icon: '/icon-192.png?v=10',
+      badge: '/badge-96.png?v=10',
       data,
     });
   })());
