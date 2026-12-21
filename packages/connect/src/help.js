@@ -142,6 +142,9 @@ export const USAGE = `helm - Control your coding agents from anywhere
                                     Show or change the folder a chat works in
   helm pickup [chat-id] [-n 3]      Show where earlier project chats stopped on every machine
                                     Show requests, unfinished work, commits and unsaved changes
+  helm map [name ...] [--code] [--cwd <folder>]
+                                  Find functions, callers and tests in local code
+  helm map --clear [--cwd <folder>]  Clear the saved map for this project
   helm coworkers [--edit <files...> | --clear] [--json]
                                     Show other agents at work in this folder and their planned edits
   helm say <id> <text...>           Send a message from this agent (a plain prompt outside a chat)
@@ -286,6 +289,7 @@ Chats and agents
   delegate-result  Read a helper's result
   webchat          Use a signed-in web chat (Gemini, ChatGPT, Claude.ai) as an account
   say, reply       Send a message to an agent, or answer one
+  map              Find functions, callers and tests
   coworkers        Check who else works in this folder
   messages         Read messages in this chat and its helpers
   delete           Delete a chat
@@ -426,6 +430,18 @@ const DETAILS = {
   Add --wake to wake an offline machine and wait up to 5 minutes for it.
   Run helm dispatch-status <id> to check a task after Helm accepts it.`,
 
+  map: `
+  Run helm map in a project to build or refresh its map.
+  Run helm map NAME to find a function and its direct calls, including tests.
+  Give several names to find them together. Names are case sensitive.
+  Add --code to read the function and nearby lines at each call.
+  Example: helm map eventSubagents --code
+  Helm reads JavaScript, TypeScript, JSX, TSX and Java files.
+  It checks local changes on each use. It does no work between calls.
+  Chats and worktrees on this machine share saved results for identical files.
+  Every lookup uses the files in your copy. --clear clears the shared results.
+  Check possible matches by hand. Java calls match by name only.
+  Use text search for other languages, missing calls and indirect uses.`,
   coworkers: `
   In a chat, use paths from the chat folder. Outside a chat, see the current folder.
   Use --edit to add files to your plan and see who else plans to edit them.
