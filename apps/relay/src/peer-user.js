@@ -13,8 +13,10 @@ import { execFileSync } from 'node:child_process';
  *
  * Linux lists every TCP socket with its owner in /proc/net/tcp{,6}. The
  * caller's socket is the one whose local port is our peer port and whose
- * remote port is our own port. All such sockets must belong to us; one that
- * does not, or none at all, is refused. macOS uses lsof, which shows only
+ * remote port is our own port. All such sockets must belong to us or to
+ * root; one that does not, or none at all, is refused. Root may pass: it can
+ * read the local key file anyway, and WSL's relay for a Windows browser runs
+ * as root. macOS uses lsof, which shows only
  * this user's sockets unless it runs as root, so a missing socket is refused
  * the same way. Other systems are refused.
  */
@@ -52,7 +54,7 @@ function check(peerPort, ownPort) {
 
 const portOf = (cell) => parseInt(String(cell).split(':').pop(), 16);
 
-/** True when every caller socket in /proc/net/tcp text is owned by `uid`, and there is one. */
+/** True when every caller socket in /proc/net/tcp text is owned by `uid` or root, and there is one. */
 export function procOwnersMatch(texts, peerPort, ownPort, uid) {
   const owners = [];
   for (const text of texts) {
@@ -62,7 +64,7 @@ export function procOwnersMatch(texts, peerPort, ownPort, uid) {
       if (portOf(cells[1]) === peerPort && portOf(cells[2]) === ownPort) owners.push(Number(cells[7]));
     }
   }
-  return owners.length > 0 && owners.every((owner) => owner === uid);
+  return owners.length > 0 && owners.every((owner) => owner === uid || owner === 0);
 }
 
 /** The same rule for `lsof -F un` output: `u<uid>` then `n<local>-><remote>` lines. */
@@ -78,5 +80,5 @@ export function lsofOwnersMatch(out, peerPort, ownPort, uid) {
       if (port(local) === peerPort && port(remote) === ownPort) owners.push(owner);
     }
   }
-  return owners.length > 0 && owners.every((o) => o === uid);
+  return owners.length > 0 && owners.every((o) => o === uid || o === 0);
 }

@@ -13,6 +13,7 @@ import { ROLE } from '@helm/protocol/identity';
 import { fanOut } from './notify.js';
 import { desktop } from './desktop-notify.js';
 import { sameUserPeer } from './peer-user.js';
+import { takeOpenLink } from '@helm/protocol/open-links';
 
 /** Compare two secrets without leaking where they first differ. */
 const safeEqual = (a, b) => {
@@ -404,6 +405,20 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
     // forget it and quietly go back to answering everyone.
     const origin = allowedOrigin(req, loadNetwork());
     const json = (r, code, body) => reply(r, code, body, origin);
+
+    // A secret link for this computer's own browser, kept off the command
+    // line (@helm/protocol/open-links). Checked before it is spent, so a
+    // refused caller cannot use up the owner's link.
+    const opening = /^\/api\/open\/([a-f0-9]{32})$/.exec(path);
+    if (opening && req.method === 'GET') {
+      if (forwarded(req) || !isLoopback(req) || !LOOPBACK_HOST.test(String(req.headers.host)) || !sameUserPeer(req)) {
+        return reply(res, 403, { error: 'only a browser of this computer\'s owner may open that' });
+      }
+      const target = takeOpenLink(opening[1]);
+      if (!target) return reply(res, 410, { error: 'This link was used or is too old. Run the command again.' });
+      res.writeHead(302, { location: target, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', ...SECURITY_HEADERS });
+      return res.end();
+    }
 
     if (path === '/api/auth/desktop') {
       const net = loadNetwork();

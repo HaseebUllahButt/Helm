@@ -191,7 +191,8 @@ test('only the same user at the other end of a loopback socket counts as local',
   ].join('\n');
   assert.equal(procOwnersMatch([head + row(1000)], 54321, 8787, 1000), true);
   assert.equal(procOwnersMatch([head + row(1001)], 54321, 8787, 1000), false);
-  assert.equal(procOwnersMatch([head + row(0)], 54321, 8787, 1000), false);
+  // Root can read the key file anyway, and WSL's relay for Windows browsers is root.
+  assert.equal(procOwnersMatch([head + row(0)], 54321, 8787, 1000), true);
   // No caller socket found at all: refuse.
   assert.equal(procOwnersMatch([head], 54321, 8787, 1000), false);
   // A second socket on the same ports owned by someone else: refuse.
@@ -201,4 +202,32 @@ test('only the same user at the other end of a loopback socket counts as local',
   assert.equal(lsofOwnersMatch(lsof(501), 54321, 8787, 501), true);
   assert.equal(lsofOwnersMatch(lsof(502), 54321, 8787, 501), false);
   assert.equal(lsofOwnersMatch('', 54321, 8787, 501), false);
+});
+
+// A secret browser link (sign-in ticket, screen key) never goes on a command
+// line; the browser opens a one-use local link instead.
+test('a one-use open link sends the owner\'s browser on once, then refuses', async (t) => {
+  const PORT5 = PORT + 7;
+  const { createNetwork } = await import('@helm/protocol/network');
+  const { saveOpenLink } = await import('@helm/protocol/open-links');
+  const { startRelay } = await import('@helm/relay');
+  createNetwork({ name: 'test-open', port: PORT5 });
+  const hub = await startRelay({ port: PORT5, host: '127.0.0.1' });
+  t.after(() => hub.stop());
+
+  const target = 'https://home.example/#pair=desktop-' + 'a'.repeat(64);
+  const id = saveOpenLink(target);
+  const open = (headers = {}) => fetch(`http://127.0.0.1:${PORT5}/api/open/${id}`, { redirect: 'manual', headers });
+
+  // A proxied request is refused and does not spend the link.
+  assert.equal((await open({ 'x-forwarded-for': '203.0.113.9' })).status, 403);
+  const first = await open();
+  assert.equal(first.status, 302);
+  assert.equal(first.headers.get('location'), target);
+  assert.equal((await open()).status, 410);
+
+  // An old link is refused.
+  const { takeOpenLink } = await import('@helm/protocol/open-links');
+  const old = saveOpenLink(target);
+  assert.equal(takeOpenLink(old, Date.now() + 61_000), null);
 });
