@@ -12,6 +12,17 @@ Helm brings Claude Code, Codex, OpenCode and other agents into one app across yo
 
 [Setup guide](SETUP.md) · [Supported agents](docs/engines.md) · [Features](docs/features/README.md) · [Architecture](ARCHITECTURE.md) · [Noncommercial license](LICENSE)
 
+## Under the hood
+
+- **[Live terminals](packages/connect/src/terminals.js)** stay open when Helm restarts. Helm reconnects to each native terminal host through a versioned Unix socket.
+- **[Memory groups](packages/connect/src/cgroup-scope.js)** limit what stops when Linux runs out of memory. After [one incident stopped 3,440 processes](https://github.com/HaseebUllahButt/Helm/commit/d534dfce4578a2d5fd2f4185b9d94bb21bea6b05), Helm began using `systemd-run` to group each terminal and agent separately.
+- **[Encrypted handoffs](packages/connect/src/code-transfer.js)** use X25519 to agree on a key and AES-256-GCM to encrypt the code and prompt. The sender signs the request with Ed25519.
+- **[Remote commands](packages/connect/src/execution.js)** claim a job ID with one atomic directory creation. If the directory exists (`EEXIST`), `helm exec` reuses the job only when the owner, command and input match.
+- **[Local sign-in links](packages/protocol/open-links.js)** expire after 60 seconds. Helm checks [who owns the connection](apps/relay/src/peer-user.js). An atomic file rename lets only one request claim the link.
+
+**One owner, several devices.** Agents run under your system account and can access your Helm files.
+For a team, I would run the Helm service under a separate account and give each job a temporary sandbox.
+
 ## Try Helm on one computer
 
 Use Git, Node.js 22 or later and npm. On Windows, follow the [WSL 2 guide](SETUP.md#windows).
@@ -87,8 +98,9 @@ same account.
 
 **How much the agent may do without asking** is a chip next to Send:
 `ask` · `edit` · `auto` · `yolo` for Claude Code, `ask` · `edit` · `yolo` ·
-`read` for Codex. New chats start in YOLO unless the account says otherwise.
-Plan mode is not supported. A change in the middle of a chat applies at once.
+`read` for Codex. Chats you start use YOLO unless the account says otherwise.
+Helm waits for Claude Code to confirm a change. Codex uses the new mode on
+the next turn. Helm does not support Plan mode.
 
 **Edit from here** goes back to an earlier message and continues from there,
 on the AI tools that support it. See [docs/rewind.md](docs/rewind.md).
@@ -214,9 +226,13 @@ A Helm restart does not pause a task.
 A webhook gets a secret POST link through a Spin. The machine and home must
 be online. Optional HMAC uses `X-Hub-Signature-256`. Prompts can use
 `{{body}}`, `{{body.field}}`, `{{query.field}}` and `{{headers.name}}`.
-**Webhook data is untrusted input**: the template decides what the agent sees.
+Treat webhook data as untrusted input. The template controls what the agent sees.
 Schedules and their webhook secrets are saved in `~/.helm/schedules.json`
 (mode 0600).
+
+**GitHub and webhook messages** require **Read only**. If the agent has no
+read-only mode, Helm requires **Ask before acting**. Helm [checks again](packages/connect/src/session-delivery.js)
+before it sends a queued message, even after a restart.
 
 ## GitHub pull requests, checks and deployments
 
@@ -295,6 +311,8 @@ time limit is 15 minutes. A timeout exits 124.
 
 **If Helm did not confirm a start, do not run it again.** The CLI prints the
 command ID. Read the result with `exec-status` or stop it with `exec-cancel`.
+By default, each new `helm exec` gets a new ID. Scripts can set one with
+`--id` followed by 32 lowercase hexadecimal digits.
 
 Other machine commands:
 
@@ -362,6 +380,8 @@ environment files here. Run it again after a stop to continue.
   you to do the sign-in, payment or send steps.
 - `helm render` saves a picture or HTML page in the chat. `helm canvas` opens
   a file, picture or live page next to the chat.
+  Helm [blocks approval shortcuts](apps/web/src/session/VisualReply.tsx) from embedded chat pages.
+  The [browser test](test/browser/visual-replies.test.mjs) checks that Ctrl+K still works while a page tries to send approval keys.
 - `helm guest create` gives someone temporary access to selected tools on
   your machines.
 - `helm phone` asks you a question on your phone, or uses a linked Android
