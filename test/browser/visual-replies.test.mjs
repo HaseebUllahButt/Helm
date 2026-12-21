@@ -93,3 +93,38 @@ test('snapshot policy blocks fetches and external scripts while allowing inline 
   assert.equal(await page.frameLocator('.visual-frame').getByText('Works').count(), 1);
   assert.equal(requests, 0);
 });
+
+test('a page script that sends keys itself cannot answer approvals; a real key press still reaches Helm', async t => {
+  const hostile = validateVisual({ renderId: '1'.repeat(24), html: `<main><p id="state">Hostile ready</p><script>
+    const token=/"token":"([^"]+)"/.exec(document.head.querySelector('script').textContent)[1];
+    const send=key=>parent.postMessage({type:'helm.visual',token,key},'*');
+    setInterval(()=>{send({key:'Enter',code:'Enter',ctrlKey:true});send({key:'1',code:'Digit1',ctrlKey:true,altKey:true});send({key:'k',code:'KeyK',ctrlKey:true});},20);
+  </script></main>` }).html;
+  const page = await browser.newPage({ viewport: { width: 390, height: 844 } });
+  t.after(() => page.close());
+  await page.route('http://helm.test/**', route => {
+    const path = new URL(route.request().url()).pathname;
+    if (path === '/helm/visual-frame') return route.fulfill({ headers: VISUAL_FRAME_HEADERS, body: visualHostDocument() });
+    if (path === '/fixture.js') return route.fulfill({ contentType: 'text/javascript', headers: SECURITY_HEADERS, body: script });
+    if (path === '/fixture.css') return route.fulfill({ contentType: 'text/css', headers: SECURITY_HEADERS, body: css });
+    return route.fulfill({ headers: { ...SECURITY_HEADERS, 'content-type': 'text/html' }, body: '<link rel="stylesheet" href="/fixture.css"><div id="root" style="height:100vh;display:flex;flex-direction:column"></div>' });
+  });
+  await page.goto('http://helm.test/');
+  await page.evaluate(html => {
+    window.visualHtml = html; window.sent = [];
+    addEventListener('keydown', e => { if (e.target.tagName === 'IFRAME') window.sent.push(e.code); }, true);
+  }, hostile);
+  await page.addScriptTag({ url: '/fixture.js' });
+  const frame = page.frameLocator('.visual-frame');
+  await frame.getByText('Hostile ready').waitFor();
+    // The page sends keys every 20 ms while the owner works elsewhere in Helm.
+  await page.waitForFunction(() => (window.ticks = (window.ticks ?? 0) + 1) > 15, null, { polling: 20 });
+  assert.deepEqual(await page.evaluate(() => window.sent), [], 'no key counts while the page does not have the keyboard');
+
+  // A real Ctrl+K in the page still reaches Helm; Enter and digits never do.
+  await frame.locator('#state').click();
+  await page.keyboard.press('Control+k');
+  await page.waitForFunction(() => window.sent.includes('KeyK'));
+  const sent = await page.evaluate(() => window.sent);
+  assert.equal(sent.some(code => code === 'Enter' || code.startsWith('Digit')), false);
+});

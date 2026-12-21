@@ -367,6 +367,8 @@ function QuestionSheet({ permission: p, onAnswer, busy, variant, onHandle }: {
     if (variant === 'island') return;
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
+      // A key sent on from a page in the chat (VisualReply) never answers.
+      if (el?.tagName === 'IFRAME') return;
       const emptyComposer = el?.tagName === 'TEXTAREA' && el.hasAttribute('data-composer') && !(el as HTMLTextAreaElement).value;
       if (!emptyComposer && (/^(INPUT|TEXTAREA|SELECT)$/.test(el?.tagName ?? '') || el?.isContentEditable)) return;
       if (e.defaultPrevented || e.getModifierState('AltGraph') || !(e.ctrlKey || e.metaKey) || !e.altKey || e.shiftKey || e.repeat || e.isComposing || document.querySelector('[aria-modal="true"]')) return;

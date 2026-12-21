@@ -146,7 +146,8 @@ export function WaitingIsland({ client, items, ping, pick, onOpen }: {
       if (document.querySelector('[aria-modal="true"]:not(.island)')) return;
       if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); return; }
       if (!(e.ctrlKey || e.metaKey) || e.getModifierState('AltGraph') || e.shiftKey) return;
-      if ((e.target as HTMLElement)?.matches?.('input,textarea,select,[contenteditable]')) return;
+      // A key sent on from a page in the chat (VisualReply) never approves.
+      if ((e.target as HTMLElement)?.matches?.('input,textarea,select,[contenteditable],iframe')) return;
       // Use the visible buttons, including their edits and disabled state.
       const digit = /^Digit([1-9])$/.exec(e.code)?.[1];
       const button = digit ? box.current?.querySelectorAll<HTMLButtonElement>('.q-opt')[Number(digit) - 1]

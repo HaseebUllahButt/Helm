@@ -54,8 +54,13 @@ export function VisualFrame({ html, title, height = 420, expanded = false, onEsc
       if (typeof event.data.height === 'number' && Number.isFinite(event.data.height)) setMeasured(Math.max(120, Math.min(1200, Math.ceil(event.data.height))));
       if (event.data.escape) escape.current?.();
       // A Ctrl/Cmd key pressed in the page: Helm's own shortcuts still work.
+      // The page's own scripts can read the token and send keys too, so a key
+      // counts only while the page has the keyboard and right after a real
+      // key press, and never one that answers a question or an approval
+      // (Enter, digits, Alt).
       const key = event.data.key;
-      if (key && typeof key.key === 'string' && typeof key.code === 'string' && (key.ctrlKey || key.metaKey)) {
+      if (key && typeof key.key === 'string' && typeof key.code === 'string' && (key.ctrlKey || key.metaKey)
+        && document.activeElement === ref.current && document.hasFocus() && navigator.userActivation?.isActive && !key.altKey && !/^(Enter|NumpadEnter|Digit\d|Numpad\d)$/.test(key.code) && !/^(Enter|\d)$/.test(key.key)) {
         ref.current?.dispatchEvent(new KeyboardEvent('keydown', { key: key.key, code: key.code, ctrlKey: !!key.ctrlKey, metaKey: !!key.metaKey, shiftKey: !!key.shiftKey, altKey: !!key.altKey, bubbles: true, cancelable: true }));
       }
       if (typeof event.data.href === 'string' && /^https?:\/\//i.test(event.data.href) && navigator.userActivation?.isActive) window.open(event.data.href, '_blank', 'noopener,noreferrer');
