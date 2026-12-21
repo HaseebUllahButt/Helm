@@ -193,7 +193,11 @@ owner's home or network to bypass this check.
   Interrupted-job and signed-receipt recovery are also covered by the tests.
 - **Traps:** current Send streams files without the old snapshot size or
   file-count caps. It keeps source files. Sending again keeps files created
-  on the target.
+  on the target. Send and Send task leave working .env files here unless
+  you select them or add --include-env. Git history may contain old copies.
+  Folder copies skip private paths such as .ssh, .helm and .npmrc.
+  Helm checks common settings files up to 1 MB for likely passwords and
+  keys. This check cannot find every secret.
   Older targets show a compatibility message: their copy has no atomic
   publication or signed completion receipt. A lost start reply needs **Check
   status**, not another send. A stopped send's **Retry** uses its original

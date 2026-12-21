@@ -320,7 +320,7 @@ export class Handoffs {
       }
       if (record.returnToSource && !record.checkpoint) {
         record.checkpoint = taskCheckpoint(join(`${this.file}.checkpoints`, p.handoffId),
-          p.precopied ? createCodeSnapshot(record.folder, { includeEnv: record.includeEnv }) : openCodeSnapshot(p.envelope, p.handoffId));
+          p.precopied ? createCodeSnapshot(record.folder, { includeEnv: record.includeEnv, sentFolder: record.precopied }) : openCodeSnapshot(p.envelope, p.handoffId));
         this.#put(record);
       }
       if (!record.sessionId) {
@@ -444,7 +444,7 @@ export class Handoffs {
     if (!source?.codePubkey) throw new Error('the original machine has no pinned return encryption key');
     const endActivity = beginTransferActivity();
     try {
-      const snapshot = canonicalSnapshot(createCodeSnapshot(record.folder, { includeEnv: record.includeEnv }));
+      const snapshot = canonicalSnapshot(createCodeSnapshot(record.folder, { includeEnv: record.includeEnv, sentFolder: record.precopied }));
       const checkpointDirectory = join(`${this.file}.checkpoints`, record.handoffId);
       const commit = taskCheckpoint(checkpointDirectory, snapshot, record.checkpoint);
       const changed = new Set(checkpointChanges(checkpointDirectory, record.checkpoint, commit));

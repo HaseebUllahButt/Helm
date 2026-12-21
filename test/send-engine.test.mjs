@@ -49,7 +49,7 @@ test('encrypted tunnel publishes atomically, preserves modes/symlinks/env, and u
   const f=await fixture(); try {
     const source=join(f.dir,'project'); mkdirSync(source); writeFileSync(join(source,'app'),'first'); chmodSync(join(source,'app'),0o751); writeFileSync(join(source,'.env'),'synthetic'); symlinkSync('missing',join(source,'broken'));
     let initial;
-    const {job}=f.engine.start({path:source,targetMachineId:'bb22'},'phone');
+    const {job}=f.engine.start({path:source,targetMachineId:'bb22',includeEnv:true},'phone');
     assert.equal(existsSync(join(f.home,'project')),false); initial=await f.engine.wait(job.id); assert.equal(initial.phase,'done',initial.error);
     assert.equal(readFileSync(join(initial.target.path,'.env'),'utf8'),'synthetic'); assert.equal(statSync(join(initial.target.path,'app')).mode&0o777,0o751);
     assert.equal(readdirSync(initial.target.path).includes('broken'),true);
@@ -105,9 +105,9 @@ test('Git history, staged/dirty/untracked files travel; ignored caches and exclu
     execFileSync('git',['-C',source,'add','.']); execFileSync('git',['-C',source,'-c','user.name=Fixture','-c','user.email=fixture@example.com','commit','-qm','first']);
     writeFileSync(join(source,'tracked'),'dirty'); writeFileSync(join(source,'new'),'new'); writeFileSync(join(source,'.env.local'),'synthetic'); mkdirSync(join(source,'cache')); writeFileSync(join(source,'cache','ignored'),'ignored');
     const plan=await f.engine.plan({path:source},'phone'); assert.equal(plan.git.dirty,true); assert.equal(plan.defaultTarget,'bb22'); assert.deepEqual(plan.envFiles,['.env.local']);
-    const first=await finished(f,source); assert.equal(existsSync(join(first.target.path,'.git','HEAD')),true); assert.equal(existsSync(join(first.target.path,'cache')),false);
+    const first=await finished(f,source,{includeEnv:true}); assert.equal(existsSync(join(first.target.path,'.git','HEAD')),true); assert.equal(existsSync(join(first.target.path,'cache')),false);
     writeFileSync(join(source,'.env.local'),'changed secret');
-    const excluded=await finished(f,source,{includeEnv:false}); assert.equal(readFileSync(join(excluded.target.path,'.env.local'),'utf8'),'synthetic');
+    const excluded=await finished(f,source); assert.equal(readFileSync(join(excluded.target.path,'.env.local'),'utf8'),'synthetic');
     assert.equal(execFileSync('git',['-C',excluded.target.path,'rev-parse','HEAD'],{encoding:'utf8'}).toString().trim(),execFileSync('git',['-C',source,'rev-parse','HEAD']).toString().trim());
   } finally { await f.close(); }
 });
@@ -224,7 +224,7 @@ test('task.send uses the engine once, includes its marker in the atomic commit, 
   const f=await fixture();try {
     const {TaskTransfers}=await import('../packages/connect/src/task-transfer.js');
     const {Handoffs}=await import('../packages/connect/src/handoffs.js');
-    const source=join(f.dir,'task-code');mkdirSync(source);writeFileSync(join(source,'app'),'code');writeFileSync(join(source,'.env'),'synthetic');
+    const source=join(f.dir,'task-code');mkdirSync(source);writeFileSync(join(source,'.env.example'),'TEMPLATE=');writeFileSync(join(source,'app'),'code');writeFileSync(join(source,'.env'),'synthetic');
     const starts=[],inputs=[], destination={id:'fake-task',status:'working'};
     const handoffs=new Handoffs({network:()=>({...f.net,self:'bb22'}),file:join(f.dir,'handoffs.json'),profiles:async()=>[{id:'fixture',engine:'codex'}],sessions:{start:async p=>{starts.push(p);return destination;},input:async(...a)=>inputs.push(a), get:()=>destination, history:async()=>({events:[{type:'turn.done',status:'ok'}],pending:[]}), setTaskTransfer:(_id,taskTransfer)=>{destination.taskTransfer=taskTransfer;}}});
     const sender=new TaskTransfers({network:()=>f.net,sessions:{get:()=>null},sendEngine:f.engine,directory:join(f.dir,'tasks'),enqueue:async()=>{},rpc:async(target,method,p)=> {
@@ -239,9 +239,10 @@ test('task.send uses the engine once, includes its marker in the atomic commit, 
     while(result.status==='copying') {if(Date.now()>until)throw new Error('task timed out');await new Promise(r=>setTimeout(r,20));result=await sender.send(params,'phone');}
     assert.equal(result.status,'running');await sender.send(params,'phone');assert.equal(starts.length,1);assert.equal(inputs.length,1);
     assert.equal(existsSync(join(result.receipt.folder,'.helm','handoff',`${params.handoffId}.json`)),true);
-    assert.equal(readFileSync(join(result.receipt.folder,'.env'),'utf8'),'synthetic');assert.deepEqual(f.metrics(),{opens:1,credentials:1});
+    assert.equal(existsSync(join(result.receipt.folder,'.env')),false);assert.deepEqual(f.metrics(),{opens:1,credentials:1});
     writeFileSync(join(result.receipt.folder,'app'),'remote edit');destination.status='done';await sender.collect(params.handoffId);
     assert.equal(readFileSync(join(source,'app'),'utf8'),'remote edit');assert.equal(sender.status(params,'phone').return.status,'returned');
+    assert.equal(readFileSync(join(source,'.env.example'),'utf8'),'TEMPLATE=');
   }finally {await f.close();}
 });
 

@@ -43,6 +43,28 @@ test('unchanged files and prototype-like names survive while remote additions an
   assert.deepEqual(applyReturnedSnapshot(folder, baseline, returned, 'return'), { status: 'returned', changed: 0, conflicts: [] });
 });
 
+test('a late conflict rolls back additions, edits and deletions without undoing a new local edit', () => {
+  const folder = join(root, 'late');
+  mkdirSync(folder);
+  const before = { removed: 'old', edited: 'old' };
+  for (const path of Object.keys(before)) writeFileSync(join(folder, path), 'old', { mode: 0o600 });
+  const after = snapshot({ edited: 'new', 'nested/new': 'new', last: 'new' });
+  const file = after.files.at(-1), bytes = file.data;
+  let reads = 0;
+  Object.defineProperty(file, 'data', { get() {
+    if (++reads === 2) writeFileSync(join(folder, 'last'), 'concurrent');
+    return bytes;
+  } });
+  const baseline = snapshotBaseline(snapshot(before));
+  const result = applyReturnedSnapshot(folder, baseline, after, 'return');
+  assert.deepEqual(result, { status: 'conflict', conflicts: ['last'], changed: 0 });
+  assert.equal(readFileSync(join(folder, 'last'), 'utf8'), 'concurrent');
+  assert.equal(readFileSync(join(folder, 'removed'), 'utf8'), 'old');
+  assert.equal(readFileSync(join(folder, 'edited'), 'utf8'), 'old');
+  assert.equal(statSync(join(folder, 'edited')).mode & 0o777, 0o600);
+  assert.equal(existsSync(join(folder, 'nested')), false);
+});
+
 test('Git checkpoints are deterministic across storage locations and isolate deletions and executable changes', () => {
   const first = join(root, 'git-first');
   const second = join(root, 'git-second');

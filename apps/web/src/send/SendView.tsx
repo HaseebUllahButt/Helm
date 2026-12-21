@@ -48,7 +48,7 @@ export function SendProgress({ job }: { job: SendJob }) {
       ? `${count(job.changed.files)} changed files · ${bytes(job.changed.bytes)}` : 'Helm is sending only changes.'}</p>}
   </div>;
 }
-export function SendView({ client, source, folder, jobId: initialJobId, onBack, onJob, onAgain, onOpenFolder, onStartChat, initialIncludeEnv = true, preferredTargetId, onTask }: Props) {
+export function SendView({ client, source, folder, jobId: initialJobId, onBack, onJob, onAgain, onOpenFolder, onStartChat, initialIncludeEnv = false, preferredTargetId, onTask }: Props) {
   const { store, jobs, errors } = useSends(client, [source]);
   const [jobId, setJobId] = useState(initialJobId);
   const [plan, setPlan] = useState<SendPlan | null>(null);
@@ -181,6 +181,7 @@ export function SendView({ client, source, folder, jobId: initialJobId, onBack, 
             <span>{plan.envFiles.length} .env {plan.envFiles.length === 1 ? 'file' : 'files'} {includeEnv ? 'included' : 'staying here'}</span></label>}
           <p className="note">Files stay on {source.name}.</p>
           <LeftBehind left={plan.left} />
+          {plan.git && !includeEnv && <p className="note">Git history can include old .env files.</p>}
           {onTask && <details className="send-details"><summary>Options</summary><button className="linkish" disabled={uncertain || !target?.online || !source.online} onClick={() => target && onTask({ targetMachineId: target.machineId, includeEnv })}>Send a task with these files</button></details>}
           {target && !target.online && <p className="note" role="status">{target.name} is offline. Try again when it is online.</p>}
           <div className="send-actions"><button className="primary big" disabled={!target?.online || !source.online || uncertain}

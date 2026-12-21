@@ -7,6 +7,7 @@ import { tmpdir } from 'node:os';
 import { join, basename, dirname } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { scanSend } from '../packages/connect/src/send-plan.js';
+import { privateFiles } from '../packages/connect/src/transfer-secrets.js';
 import { BULK_SKIP_DIRS } from '../packages/connect/src/bulk-transfer.js';
 
 const git = (root, ...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8' });
@@ -51,6 +52,17 @@ function compare(plan, expected) {
   for (const key of ['files', 'bytes', 'envFiles', 'left']) assert.deepEqual(plan[key], expected[key], key);
 }
 
+test('folder sends stop on embedded settings passwords without printing the password', async t => {
+  const root = fixture(t);
+  const password = 'synthetic-password-123';
+  put(root, 'docker-compose.yml', '  DB_PASSWORD: ' + password);
+  await assert.rejects(scanSend(root), error => error.message.includes('docker-compose.yml') && !error.message.includes(password));
+  put(root, 'docker-compose.yml', '  DB_PASSWORD: $' + '{DB_PASSWORD}');
+  put(root, '.ssh/private');
+  put(root, '.npmrc');
+  assert.equal((await scanSend(root)).files, 1);
+});
+
 test('nested trees preserve serial counts, env order, skip order and symlink sizes', async t => {
   const root = fixture(t);
   put(root, 'a/.ENVrc'); put(root, 'a/b/c/data', 'hello'); put(root, 'a/node_modules/hidden');
@@ -62,7 +74,7 @@ test('nested trees preserve serial counts, env order, skip order and symlink siz
     const plan = await scanSend(root, { includeEnv });
     compare(plan, reference(root, { includeEnv }));
     assert.equal(plan.left.length, 40);
-    assert.deepEqual(plan.excludes, [...BULK_SKIP_DIRS.map(n => `${n}/`), ...(!includeEnv ? ['.[eE][nN][vV]*'] : [])]);
+    assert.deepEqual(plan.excludes, [...privateFiles, ...BULK_SKIP_DIRS.map(n => `${n}/`), ...(!includeEnv ? ['.[eE][nN][vV]*'] : [])]);
     assert.equal(plan.filterFile, null);
   }
 });
