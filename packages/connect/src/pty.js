@@ -126,6 +126,25 @@ export class Terminals extends EventEmitter {
     this.emit('data', { id, text, position: t.position });
   }
 
+  // A terminal can have several readers during a reconnect. Resume only
+  // after every socket that filled up has drained or disconnected.
+  waitForDrain(id, socket) {
+    const t = this.#live.get(id);
+    if (!t || t.closed || socket.destroyed) return;
+    const waiting = t.waiting ??= new Set();
+    if (waiting.has(socket)) return;
+    if (!waiting.size) t.pty.pause();
+    waiting.add(socket);
+    const release = () => {
+      socket.off('drain', release);
+      socket.off('close', release);
+      waiting.delete(socket);
+      if (!waiting.size && this.#live.get(id) === t) t.pty.resume();
+    };
+    socket.once('drain', release);
+    socket.once('close', release);
+  }
+
   /** How long it has drawn nothing, with nobody looking; 0 while watched. */
   unwatchedQuiet(id) {
     const t = this.#live.get(id);

@@ -58,7 +58,9 @@ const nativeSessions = new Map();
 const terminalInputs = new Map();
 
 const send = (sock, msg) => {
-  if (sock.writable) sock.write(JSON.stringify(msg) + '\n');
+  if (!sock.writable) return;
+  const accepted = sock.write(JSON.stringify(msg) + '\n');
+  if (!accepted && msg.t === 'data') terminals.waitForDrain(msg.id, sock);
 };
 const broadcast = (msg) => { for (const c of clients) send(c, msg); };
 

@@ -123,7 +123,7 @@ export const USAGE = `helm - Control your coding agents from anywhere
   helm keys revoke <grant>         Remove a chat's access to a key
 
   helm run [--key <NAME>] -- <command> [args]   Run a command here through Helm
-  helm exec <machine> [--wake] [--cwd <path>] -- <command> [args]
+  helm exec <machine> [--id <id>] [--wake] [--cwd <path>] -- <command> [args]
                                     Run a command on another machine through Helm
     --env NAME=value               Set a command environment value (repeat this flag for more values)
     --key <NAME>                   Use a shared key for this command. Repeat for more keys.
@@ -181,10 +181,14 @@ export const USAGE = `helm - Control your coding agents from anywhere
   helm dispatch <machine> [--wake] [text...]
                                     Send this folder and task when the other machine connects
   helm dispatch-status <id>         Show progress for a task sent to another machine
-  helm send-task <machine> --account <id> [text...]  Send files, .env and a task directly
-    --no-env --allow-skipped --handoff-id <id>       Control .env files, skipped files and retries
+  helm send-task <machine> --account <id> [text...]  Send files and a task
+    --include-env                   Include working .env files. Git history can include old copies.
+    --allow-skipped --handoff-id <id>   Allow skipped files or reuse a task ID
     --key <NAME>                   Give the chat access to a key. Repeat for more keys. Skip .env files.
   helm receive <source> [minutes]   Allow this machine to receive one folder from <source>
+  helm send <machine> [path] [--to <folder>] [--include-env] [--dry-run]
+                                    Leave working .env files here unless you use --include-env.
+                                    Git history can include old copies.
   helm send <machine> [folder] --grant <token>
                                   Send a folder with the receiving machine's permission
     --target-folder <folder>        Set the folder on the receiving machine
@@ -261,7 +265,7 @@ Machines and devices
   keys             Save, list and remove shared keys
   copy             Copy files to another machine; resume if stopped
   send, receive    Send a folder with the other machine's permission
-  send-task        Send files, .env and a task to another machine
+  send-task        Send files and a task to another machine
   handoff          Move code and this task to another machine
   dispatch         Send this folder and task when a machine connects
   dispatch-status  Show progress for a task sent to another machine
@@ -357,6 +361,8 @@ const DETAILS = {
   without interactive input. Run helm keys --help for details.`,
 
   exec: `
+  Use --id with 32 lowercase hexadecimal digits to choose a command ID before you start.
+  Use a new ID for each command. The same machine checks for repeats by ID.
   Add --wake to wake an offline machine and wait up to 5 minutes for it.
   Run pipelines with: helm exec <machine> --cwd <path> -- sh -lc '<script>'.
   Do not rerun a command if Helm cannot confirm that it started.
@@ -485,6 +491,8 @@ const DETAILS = {
     command-change --check "<cmd>" --every <minutes>
                                      Check for a change in output or exit code.
     webhook                          POST to its private address.
+  Webhook chats use Read only, or Ask before acting if the agent has no Read only mode.
+  Pick an account that offers one of these modes. This rule does not apply to --run.
     chat-finished [--chat <id>]        Watch chats and helpers on this machine.
     machine-online [--watch-machine <name>]
                                      Watch other machines come online.
