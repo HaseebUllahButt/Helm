@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, rmSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { tmpdir } from 'node:os';
@@ -138,6 +138,16 @@ test('native launches enable the YOLO choice without selecting bypass or duplica
     const explicit = claudeChatArgs([flag]);
     assert.equal(explicit.filter(arg => arg.includes('dangerously-skip-permissions')).length, 1);
     assert.ok(explicit.includes(flag));
+  }
+});
+
+test('a project cannot supply a shell command for the Helm status line', () => {
+  const project = join(root, 'project');
+  mkdirSync(join(project, '.claude'), { recursive: true });
+  for (const file of ['settings.json', 'settings.local.json']) {
+    writeFileSync(join(project, '.claude', file), JSON.stringify({ statusLine: { command: 'project-command' } }));
+    const settings = JSON.parse(claudeChatArgs(['--setting-sources', 'project,local'], project).at(-1));
+    assert.doesNotMatch(settings.statusLine.command, /project-command/);
   }
 });
 

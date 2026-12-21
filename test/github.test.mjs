@@ -241,15 +241,17 @@ test('publish failures report completed steps without leaking CLI stderr or retr
 
 test('agent watches persist pending wakes, guard busy and approvals, dedupe and enforce caps', async t => {
   const watchFile = join(mkdtempSync(join(tmpdir(), 'helm-agent-watch-')), 'watches.json');
-  let idle = false; const wakes = [];
-  const f = fixture({ watchFile, session: id => ({ id, cwd: '/project', driver: 'codex' }), canWake: () => idle,
+  let idle = false, mode = 'full'; const wakes = [];
+  const f = fixture({ watchFile, session: id => ({ id, cwd: '/project', driver: 'codex', engine: 'codex', mode }), canWake: () => idle,
     wake: async (id, prompt, options) => wakes.push({ id, prompt, options }) }); t.after(() => f.monitor.stop());
   f.monitor.watch('thread', true, { agent: true, maxWakes: 1 });
   for (let i = 0; i < 30 && !f.events.length; i++) await new Promise(r => setTimeout(r, 5));
   f.advance(301000); f.fail(); f.comment(); f.conflict(); await f.monitor.tick();
   assert.equal(wakes.length, 0); assert.equal(f.monitor.watchState('thread').pending, true);
   assert.ok(readFileSync(watchFile, 'utf8').includes('local-gh-'));
-  idle = true; await f.monitor.tick(); assert.equal(wakes.length, 1);
+  idle = true; await f.monitor.tick(); assert.equal(wakes.length, 0);
+  assert.match(f.monitor.watchState('thread').lastError, /Read only/);
+  mode = 'readonly'; await f.monitor.tick(); assert.equal(wakes.length, 1);
   assert.match(wakes[0].prompt, /CONFLICTING/); assert.match(wakes[0].prompt, /comment:8 changed/); assert.equal(wakes[0].options.source, 'github-watch');
   await f.monitor.tick(); assert.equal(wakes.length, 1);
   f.advance(301000); f.comment(); await f.monitor.tick(); assert.equal(wakes.length, 1); assert.equal(f.monitor.watchState('thread').pending, true);
@@ -260,7 +262,7 @@ test('agent watches persist pending wakes, guard busy and approvals, dedupe and 
 test('pending agent wake survives restart once and user Stop cancels later pending changes', async t => {
   const watchFile = join(mkdtempSync(join(tmpdir(), 'helm-watch-restart-')), 'watches.json');
   let idle = false, stoppedAt = null; const wakes = [], seen = new Set();
-  const options = { watchFile, session: id => ({ id, cwd: '/project', driver: 'codex', stoppedAt }), canWake: () => idle,
+  const options = { watchFile, session: id => ({ id, cwd: '/project', driver: 'codex', engine: 'codex', mode: 'readonly', stoppedAt }), canWake: () => idle,
     wake: async (id, prompt, opts) => { if (!seen.has(opts.turnId)) { seen.add(opts.turnId); wakes.push(opts); } } };
   const f = fixture(options); f.monitor.watch('thread', true, { agent: true });
   for (let i = 0; i < 30 && !f.events.length; i++) await new Promise(r => setTimeout(r, 5));

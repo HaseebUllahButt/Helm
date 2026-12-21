@@ -168,11 +168,21 @@ async function modelControl(t, version = '2.1.302') {
 }
 
 test('answering one Claude approval keeps the next question blocked', async t => {
-  const { driver } = await modelControl(t);
+  const { driver, reply } = await modelControl(t);
   driver.push('permission.request', { requestId: 'permission', kind: 'permission', raw: { input: {} } });
   driver.push('permission.request', { requestId: 'question', kind: 'question', raw: { input: {} } });
   driver.push('status', { status: 'blocked' });
-  await driver.setMode('bypassPermissions');
+  const before = driver.mode;
+  const rejected = driver.setMode('bypassPermissions');
+  assert.equal(driver.pending.size, 2);
+  await assert.rejects(driver.setMode('auto'), /Wait for Claude/);
+  reply({ subtype: 'error' });
+  await assert.rejects(rejected, /did not confirm/);
+  assert.equal(driver.mode, before);
+  assert.equal(driver.pending.size, 2);
+  const change = driver.setMode('bypassPermissions');
+  reply({ subtype: 'success' });
+  await change;
   assert.equal(driver.pending.size, 1);
   assert.ok(driver.pending.has('question'));
   assert.equal(driver.status, 'blocked');

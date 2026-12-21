@@ -89,7 +89,8 @@ edited files in; with none, the Git sheet says so.
 - **Not yet driven;** needs a GitHub repo and account. Merge needs an
   explicit choice.
 - **Traps:** a passing check does not prove a deploy. GitHub text is
-  untrusted for the agent.
+  untrusted for the agent. Pending GitHub messages wait for Read only
+  or, for agents without it, Ask before acting.
 - **Tests:** `test/github`; `test/browser/git-notifications`. Run with `npm run test:automation`.
 
 ## Schedules
@@ -114,7 +115,12 @@ edited files in; with none, the Git sheet says so.
   consecutive check failures or task failures pause the trigger and send
   a notice. Resume takes a new starting sample. A restart keeps the saved
   run, event samples and accepted POST IDs.
-- **Webhooks.** Run `helm when show <id> --link` to read the private address.
+- **Webhooks.** New webhook chats use Read only. If the agent lacks that
+  mode, Helm uses Ask before acting. Other accounts cannot take webhook
+  messages. For an existing chat, select the required mode before dispatch.
+  If Helm pauses the task, resume it to retry. Commands still take the
+  original bytes on standard input.
+  Run `helm when show <id> --link` to read the private address.
   Reuse the same `Idempotency-Key` when you retry a POST. The address uses
   the machine's webhook Spin when available and localhost otherwise. Stop
   on the Spin pauses its webhook tasks (see [spins.md](spins.md)).

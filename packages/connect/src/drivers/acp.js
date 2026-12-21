@@ -314,6 +314,7 @@ export class AcpDriver extends Driver {
     const mode = this.spec.acpMode(this.mode);
     if (mode) {
       const r = await this.#setOption('mode', mode);
+      this.modeUnconfirmed = !!r.error;
       if (r.error) this.#refused('mode', mode, r.error);
       else this.#takeOptions(r.result);
     }
@@ -701,7 +702,7 @@ export class AcpDriver extends Driver {
         // is a plain stdout line, not JSON-RPC. The spec claims those.
         if (this.spec.onStdoutLine?.(this, line)) continue;
         try { this.#onMessage(JSON.parse(line)); }
-        catch { this.log(`${this.engine}: ${line.slice(0, 200)}`); }
+        catch { this.unreadableMessage(); }
       }
     });
   }
@@ -1091,18 +1092,18 @@ export class AcpDriver extends Driver {
   }
 
   async setMode(id) {
-    const before = this.mode;
-    this.mode = id;
     const mode = this.spec.acpMode(id);
     if (this.#pipe && this.engineSessionId && mode) {
+      this.modeUnconfirmed = true;
       const r = await this.#setOption('mode', mode);
       if (r.error) {
         this.#refused('mode', mode, r.error);
-        if (this.mode === id) this.mode = before;
         return { applied: false };
       }
+      this.modeUnconfirmed = false;
+      this.mode = id;
       this.#takeOptions(r.result);
-    }
+    } else this.mode = id;
     return {};
   }
 

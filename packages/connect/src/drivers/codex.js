@@ -535,7 +535,7 @@ export class CodexServer {
         let stderr = '';
         child.stderr.setEncoding('utf8');
         child.stderr.on('data', (d) => { stderr = (stderr + d).slice(-4000); });
-        readJsonLines(child.stdout, (m) => this.#onMessage(m), (line) => this.log(`codex: ${line.slice(0, 200)}`));
+        readJsonLines(child.stdout, (m) => this.#onMessage(m), () => this.unreadableMessage());
         const finish = (code, detail = stderr, message = 'codex exited') => {
           if (this.#child !== child) return;
           this.#child = null;
@@ -643,7 +643,7 @@ export class CodexServer {
       while ((line = lines.read()) !== null) {
         if (!line.trim()) continue;
         try { this.#onMessage(JSON.parse(line)); }
-        catch { this.log(`codex: ${line.slice(0, 200)}`); }
+        catch { this.unreadableMessage(); }
       }
     });
   }
