@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { HELM_DIR } from './paths.js';
 import { runAsAdmin } from './sudo.js';
 import { openAppWindow } from './desktop.js';
+import { localOpenUrl } from '@helm/protocol/open-links';
 
 /**
  * Remote screens: the owner sees and uses another machine's real desktop.
@@ -438,7 +439,8 @@ export class Screens {
     if (display.error) return { opened: false };
     const env = { ...process.env, ...display.env };
     if (!env.DBUS_SESSION_BUS_ADDRESS && display.env.XDG_RUNTIME_DIR) env.DBUS_SESSION_BUS_ADDRESS = `unix:path=${display.env.XDG_RUNTIME_DIR}/bus`;
-    return { opened: openAppWindow(url, { env }) };
+    // The screen key stays off the browser's command line (@helm/protocol/open-links).
+    return { opened: openAppWindow(localOpenUrl(this.network()?.port ?? 8787, url), { env }) };
   }
 
   #name(id) { return this.network()?.machines?.[id]?.name ?? id; }

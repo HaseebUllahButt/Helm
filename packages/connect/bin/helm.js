@@ -13,6 +13,7 @@ import {
 import { HELM_DIR, expand } from '../src/paths.js';
 import { M, CONTROLLER_WORDS, CONTROLLER_REFUSAL } from '@helm/protocol';
 import { brainHost } from '@helm/protocol/brain-host';
+import { localOpenUrl } from '@helm/protocol/open-links';
 import { hubRpc, hubBroadcastRpc, mergeQueueReceipts } from '../src/hub-client.js';
 import { USAGE, OVERVIEW, commandHelp, wantsHelp, unknownCommand } from '../src/help.js';
 import { inputDeliveryNote } from '@helm/protocol/reliable-input';
@@ -144,7 +145,9 @@ async function openApp(home) {
         signal: AbortSignal.timeout(5000),
       });
       const ticket = res.ok && (await res.json()).ticket;
-      if (/^desktop-[a-f0-9]{64}$/.test(ticket)) url = base + '/#pair=' + ticket;
+      // The ticket stays off the browser's command line, where every
+      // account on this computer could read it (@helm/protocol/open-links).
+      if (/^desktop-[a-f0-9]{64}$/.test(ticket)) url = localOpenUrl(net.port ?? 8787, base + '/#pair=' + ticket);
     } catch { /* An older or unreachable home still has the local app. */ }
   }
   const child = spawn(opener, [url], { stdio: 'ignore', detached: true });

@@ -12,6 +12,8 @@ import { possibleWakers, wakeState } from '@helm/protocol/wake-state';
 import { ROLE } from '@helm/protocol/identity';
 import { fanOut } from './notify.js';
 import { desktop } from './desktop-notify.js';
+import { sameUserPeer } from './peer-user.js';
+import { takeOpenLink } from '@helm/protocol/open-links';
 
 /** Compare two secrets without leaking where they first differ. */
 const safeEqual = (a, b) => {
@@ -32,6 +34,7 @@ export const forwarded = (req) => Object.keys(req.headers).some(k => k === 'forw
 function localPage(req) {
   if (forwarded(req)) return false;
   if (!isLoopback(req) || !LOOPBACK_HOST.test(String(req.headers.host))) return false;
+  if (!sameUserPeer(req)) return false;
   const origin = req.headers.origin;
   if (!origin) return true;
   try { return LOOPBACK_HOST.test(new URL(origin).host); } catch { return false; }
@@ -39,6 +42,7 @@ function localPage(req) {
 
 function desktopOrigin(req, net) {
   if (forwarded(req) || !isLoopback(req) || !LOOPBACK_HOST.test(String(req.headers.host))) return null;
+  if (!sameUserPeer(req)) return null;
   const origin = req.headers.origin;
   if (!origin || !net) return null;
   return allEndpoints(net).some((endpoint) => {
@@ -402,6 +406,20 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
     const origin = allowedOrigin(req, loadNetwork());
     const json = (r, code, body) => reply(r, code, body, origin);
 
+    // A secret link for this computer's own browser, kept off the command
+    // line (@helm/protocol/open-links). Checked before it is spent, so a
+    // refused caller cannot use up the owner's link.
+    const opening = /^\/api\/open\/([a-f0-9]{32})$/.exec(path);
+    if (opening && req.method === 'GET') {
+      if (forwarded(req) || !isLoopback(req) || !LOOPBACK_HOST.test(String(req.headers.host)) || !sameUserPeer(req)) {
+        return reply(res, 403, { error: 'only a browser of this computer\'s owner may open that' });
+      }
+      const target = takeOpenLink(opening[1]);
+      if (!target) return reply(res, 410, { error: 'This link was used or is too old. Run the command again.' });
+      res.writeHead(302, { location: target, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', ...SECURITY_HEADERS });
+      return res.end();
+    }
+
     if (path === '/api/auth/desktop') {
       const net = loadNetwork();
       const trusted = desktopOrigin(req, net);
@@ -480,7 +498,7 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
       if (req.headers.origin) {
         try { localOrigin = LOOPBACK.test(new URL(req.headers.origin).host); } catch { localOrigin = false; }
       }
-      if (!isLoopback(req) || forwarded(req) || !localHost || !sameSite || !localOrigin) {
+      if (!isLoopback(req) || forwarded(req) || !localHost || !sameSite || !localOrigin || !sameUserPeer(req)) {
         res.writeHead(403, { 'content-type': 'application/json', ...SECURITY_HEADERS });
         return res.end(JSON.stringify({ error: 'only a page served by this machine may do that' }));
       }
