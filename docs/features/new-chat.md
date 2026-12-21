@@ -44,7 +44,10 @@
   If Helm knows an account cannot start, use a visible signed-in account
   of the same tool. A limit switch needs a known
   available limit. A pinned chat keeps its account and returns the reason.
-  An account model list can replace an unavailable model with its default.
+  The machine reads the account default at launch. A cached picker sends
+  only a manual model choice. A partial list cannot replace a saved model.
+  A signed-out provider can force a switch. Only a confirmed refusal can
+  clear a saved model. A timeout or a different name for it keeps the default.
   The chat shows which account or model Helm used.
   Codex chat setup gets 90 seconds, in its native daemon and in Helm's own;
   discovery reads keep their shorter wait. The old five-second start timeout

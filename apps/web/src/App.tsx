@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Confirm } from './Modal';
 import { openScreen, showScreen, screenReady, type ScreenReady } from './screen';
 import { useNow } from './useNow';
-import { isUnread, markSeen, seenHere, unseenFinish, useSeenVersion } from './threadStatus';
+import { hasMessages, isUnread, markSeen, seenHere, unseenFinish, useSeenVersion } from './threadStatus';
 import { usePageHidden } from './usePageHidden';
 import { Palette, ShortcutsHelp, type PaletteItem, type PaletteSearchResults } from './Palette';
 import { NewChat } from './NewChat';
@@ -23,7 +23,9 @@ import { beginChat, startingChatsError, restoreStartingChats, forgetChat, onStar
 import { beginChatRead } from './session/useSessionLog';
 import { loadDraft } from './draftStore';
 import { EngineMark } from './EngineMark';
-import { SidebarSunset } from './SidebarSunset';
+import { SidebarScene } from './SidebarSunset';
+import { useSidebarHeader } from './useSidebarHeader';
+import { SidebarEditor } from './SidebarEditor';
 import { WatchHelpers, attentionRows, rowId, type Teams, type AttentionRow } from './WaitingHelpers';
 import { WaitingIsland, waitingKey, type IslandCall } from './WaitingIsland';
 import { MachineUpdateNotice } from './MachineUpdateNotice';
@@ -47,7 +49,6 @@ import { shareHopTarget, clearShareHop, ShareHop } from './screens/ShareHop';
 import { type Auth, Login } from './screens/Login';
 import { EnvView } from './screens/EnvView';
 import { Home, type HomeBrain } from './screens/Home';
-import { MachineWakeRow } from './MachineWakeRow';
 import { BrainView } from './screens/Brain';
 import { Start } from './screens/Start';
 import { SessionView as SessionViewScreen } from './session/SessionView';
@@ -264,6 +265,8 @@ function Shell({ client, conn, onSignOut }: {
       each opens the waiting box at the top on that chat. */
   const [islandPing, setIslandPing] = useState<IslandCall | null>(null);
   const [islandPick, setIslandPick] = useState<IslandCall | null>(null);
+  const { header, save: saveHeader, label: headerLabel } = useSidebarHeader(client, scope);
+  const [editHeader, setEditHeader] = useState(false);
   const [palette, setPalette] = useState(false);
   /** The keyboard new-chat box; a folder skips straight to the agent picker. */
   const [newChat, setNewChat] = useState<{ envId?: string; folder?: string; quick?: boolean; draft?: string; replaces?: string } | null>(null);
@@ -1342,7 +1345,7 @@ function Shell({ client, conn, onSignOut }: {
   // lists are all there is, and they show, marked as saved.
   // A chat that cloned a repo stays listed before its first message: the
   // owner leaves it while the repo comes down and comes back to it here.
-  const doneNow = everyone.filter(({ env: machine, s }) => ((s.driver || s.adopted) && ((s.turns ?? 0) > 0 || !!s.clone) || s.nativeCli && s.alive && !s.blank)
+  const doneNow = everyone.filter(({ env: machine, s }) => ((s.driver || s.adopted) && (hasMessages(s) || !!s.clone) || s.nativeCli && s.alive && !s.blank)
     && (machine.online || !liveEnvsSeen.current)
     && settledThread(s)
     && tick - (s.updatedAt ?? 0) < DONE_FOR_MS).sort(byNewest);
@@ -1513,63 +1516,56 @@ function Shell({ client, conn, onSignOut }: {
   const downFor = downSince ? Date.now() - downSince : 0;
   const status = conn.online ? 'live' : conn.reachable ? 'reconnecting' : downFor > 12_000 ? 'offline' : 'connecting';
 
-  const dashboardRow = (
-    <button key="dashboard" type="button" className="row" onClick={() => navigate([{ kind: 'dashboard' }])}>
-      <span className="grow"><span className="rt"><span className="rt-text">Dashboard</span></span></span>
-      <span className="rm">Load and limits</span>
-      <span className="chev"><Icon name="forward" size={15} /></span>
-    </button>
-  );
   const homeMachines = envs.map((e) => ({ env: e, running: workingThreadsOn(e).length, waiting: e.online ? waitingCountOn(e) : 0 }));
-
-  const phoneMachineRow = (e: Environment) => (
-    <MachineWakeRow key={e.id} client={client} env={e} machines={envs}>
-      <button type="button" className={`row machine${e.online ? '' : ' offline'}`} onClick={() => openEnv(e.id)}>
-        <span className={`mdot ${e.online ? 'on' : 'off'}`} />
-        <span className="grow"><span className="rt"><span className="rt-text">{e.name}</span></span></span>
-        <span className="rm">{e.online ? 'Online' : 'Offline'}</span>
-        <span className="chev"><Icon name="forward" size={15} /></span>
-      </button>
-    </MachineWakeRow>
-  );
 
   return (
     <div className="shell">
       <aside className={`sidebar${!showMain ? ' showing' : ''}${wide && sidebarCollapsed ? ' collapsed' : ''}`}>
-        <SidebarSunset />
-        <div className="bar side">
-          {/* The logo goes home: on a wide screen the machines overview,
-              on a phone this list. Nothing else leaves a machine. */}
-          <div className="brand">
-            <button type="button" className="brand-home" onClick={goHome} title="Home" aria-label="Home">
-              <img src="/favicon.svg?v=9" alt="" />
-              <b className="wordmark">helm</b>
+        <SidebarScene look={header}>
+          <div className="bar side">
+            {/* The logo goes home: on a wide screen the machines overview,
+                on a phone this list. Nothing else leaves a machine. */}
+            <div className="brand">
+              <button type="button" className="brand-home" onClick={goHome} title="Home" aria-label="Home">
+                <b className="wordmark">helm</b>
+              </button>
+            </div>
+            {status !== 'live' && (
+              <span className={`conn ${status}`} title={conn.error ? errorMessage(conn.error) : status} role="status">
+                <i />{status}
+              </span>
+            )}
+            <span className="side-tools">
+              <button
+                className="iconbtn settings-toggle" title="Settings" aria-label="Settings"
+                onClick={() => navigate([{ kind: 'app-settings' }])}
+              ><Gear /></button>
+              <button
+                className="iconbtn collapse-toggle"
+                title={sidebarCollapsed ? 'Expand sidebar (Ctrl+S)' : 'Collapse sidebar (Ctrl+S)'}
+                aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-keyshortcuts="Control+S Meta+S"
+                onClick={() => collapseSidebar(!sidebarCollapsed)}
+              ><Icon name="sidebar" size={17} /></button>
+            </span>
+          </div>
+          <div className="side-actions">
+            <button
+              type="button" className="home-search" onClick={() => setPalette(true)}
+              aria-label="Search chats, machines, and folders" aria-keyshortcuts="/ Control+K Meta+K"
+              title="Search chats, machines, and folders"
+            >
+              <Icon name="search" size={17} />
+              <span className="grow">Search anything</span>
+            </button>
+            <button
+              type="button" className="home-search new" onClick={() => setNewChat({})}
+              disabled={!envs.some((e) => e.online)}
+              aria-label="New chat" aria-keyshortcuts="Control+N Meta+N Control+Shift+N Meta+Shift+N Control+Shift+O Meta+Shift+O" title="New chat (Ctrl+N); in current folder (Ctrl+Shift+N)"
+            >
+              <Icon name="plus" size={20} />
             </button>
           </div>
-          {/* Live is just the dot, even with some machines off: the machines
-              list below already says who is online. Words appear only when
-              this device cannot reach Helm. */}
-          {(() => {
-            const online = envs.filter((e) => e.online).length;
-            const live = status === 'live';
-            return <span className={`conn ${status}`} title={conn.error ? errorMessage(conn.error) : (live ? `Connected · ${online} of ${envs.length} machines online` : status)}
-              role="status" aria-label={live ? `Connected, ${online} of ${envs.length} machines online` : undefined}>
-              <i />{live ? '' : status}
-            </span>;
-          })()}
-          <span className="side-tools">
-            <button
-              className="iconbtn settings-toggle" title="Settings" aria-label="Settings"
-              onClick={() => navigate([{ kind: 'app-settings' }])}
-            ><Gear /></button>
-            <button
-              className="iconbtn collapse-toggle"
-              title={sidebarCollapsed ? 'Expand sidebar (Ctrl+S)' : 'Collapse sidebar (Ctrl+S)'}
-              aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-keyshortcuts="Control+S Meta+S"
-              onClick={() => collapseSidebar(!sidebarCollapsed)}
-            ><Icon name="sidebar" size={17} /></button>
-          </span>
-        </div>
+        </SidebarScene>
 
         {/* Folded, the sidebar keeps the inbox: a new chat, the pinned chats,
             then each chat that needs you or finished - or, after Alt+2, each
@@ -1610,32 +1606,6 @@ function Shell({ client, conn, onSignOut }: {
               </div>
             )}
 
-            <div className="side-actions">
-            <button
-              type="button" className="home-search" onClick={() => setPalette(true)}
-              aria-label="Search chats, machines, and folders" aria-keyshortcuts="/ Control+K Meta+K"
-              title="Search chats, machines, and folders"
-            >
-              <Icon name="search" size={15} />
-              <span className="grow">Search anything</span>
-            </button>
-            <button
-              type="button" className="home-search new" onClick={() => setNewChat({})}
-              disabled={!envs.some((e) => e.online)}
-              aria-label="New chat" aria-keyshortcuts="Control+N Meta+N Control+Shift+N Meta+Shift+N Control+Shift+O Meta+Shift+O" title="New chat (Ctrl+N); in current folder (Ctrl+Shift+N)"
-            >
-              <Icon name="plus" size={17} />
-            </button>
-            </div>
-
-            {!wide && envs.length > 0 && <div className="phone-machines">
-              <Fold shelf title="Machines" count={envs.length}
-                note={`${envs.filter((e) => e.online).length} online`}
-                peek={<div className="rows plain">{envs.filter((e) => e.online).map(phoneMachineRow)}{dashboardRow}</div>}>
-                <div className="rows plain">{envs.map(phoneMachineRow)}{dashboardRow}</div>
-              </Fold>
-            </div>}
-
             {pinnedNow.length > 0 && (
               <Fold
                 shelf defaultOpen title="Pinned" count={pinnedNow.length} remember="sidebar:pinned"
@@ -1673,7 +1643,7 @@ function Shell({ client, conn, onSignOut }: {
 
             {/* A first open, or every chat gone: say so, and where to start.
                 Only once a machine has answered, so loading never looks like
-                nothing. Machines live on Home and in search, not here. */}
+                nothing. Search and Dashboard list the machines. */}
             {!envs.length && !error && (
               <div className="rows plain">
                 <div className="empty quiet">
@@ -1736,6 +1706,8 @@ function Shell({ client, conn, onSignOut }: {
         <MachineUpdateNotice envs={envs} onOpen={() => push({ kind: 'updates' })} />
         {view.kind === 'app-settings' ? (
           <SettingsView
+            onHeader={() => setEditHeader(true)}
+            headerLabel={headerLabel}
             client={client} envs={envs} onBack={back}
             onVoice={markVoice}
             onOpen={(v) => push(v)} onUnpair={() => setUnpairing(true)}
@@ -1986,6 +1958,7 @@ function Shell({ client, conn, onSignOut }: {
           }}>Undo</button>
         </div>
       )}
+      {editHeader && <SidebarEditor value={header} close={() => setEditHeader(false)} save={saveHeader} />}
       {palette && <Palette items={paletteItems()} search={searchSaid} onClose={() => setPalette(false)} engineOf={engineOf} />}
       {screenPicker && <Palette heading="Open a screen" placeholder="Pick a machine" engineOf={engineOf}
         none="No other machine is online. A screen shows another machine, not this one."

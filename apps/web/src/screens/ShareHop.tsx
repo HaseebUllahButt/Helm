@@ -70,8 +70,7 @@ export function ShareHop({ client, target, onDone }: { client: Client; target: S
     <div className="auth">
       <div className="auth-card">
         <div className="auth-brand">
-          <img src="/icon.svg?v=9" alt="" />
-          <h1>helm</h1>
+          <h1 className="wordmark">helm</h1>
           <p>{error ? `Helm cannot open ${target.name}: ${error}` : `Opening ${target.name}…`}</p>
         </div>
         {error && <button className="primary" onClick={onDone}>Open Helm</button>}

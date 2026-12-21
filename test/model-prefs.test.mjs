@@ -139,6 +139,19 @@ test('a new session starts with the account default; a pick always wins', async 
 
   const s3 = await sessions.start({ cwd: '/tmp', profileId: 'dv' });
   assert.equal(s3.model, null, 'an account with no prefs starts as before');
+
+  // A partial list differs from a known sign-in failure.
+  for (const engine of ['pi', 'opencode', 'opencode2']) {
+    const profile = { ...oc, engine };
+    saveModelPrefs(profile, { default: 'zen/new' });
+    const catalog = { default: 'other/old', selectableModels: ['other/old'] };
+    sessions.launchModels = async () => catalog;
+    assert.equal((await sessions.prepareLaunchModel(profile)).model, 'zen/new', engine);
+    assert.equal((await sessions.prepareLaunchModel(profile, 'zen/new')).model, 'zen/new', engine);
+    catalog.signedOut = ['zen'];
+    assert.equal((await sessions.prepareLaunchModel(profile)).model, 'other/old', engine);
+    saveModelPrefs(profile, {});
+  }
 });
 
 test('a new session uses machine-held CLI defaults and starts notifications on', async t => {

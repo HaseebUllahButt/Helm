@@ -362,7 +362,10 @@ export function removeProject(path) {
 export function applyModelPrefs(models, prefs, { all = false } = {}) {
   if (!prefs) return models;
   const out = { ...models };
-  if (prefs.default) out.default = prefs.default;
+  if (prefs.default) {
+    out.default = prefs.default;
+    if (!out.models.includes(prefs.default)) out.models = [prefs.default, ...out.models];
+  }
   if (all || !prefs.approved?.length) return out;
   const ok = new Set([...prefs.approved, prefs.default].filter(Boolean));
   const keep = out.models.filter((m) => ok.has(m));

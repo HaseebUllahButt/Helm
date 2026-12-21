@@ -411,8 +411,17 @@ test('a quick Codex chat opens before its transcript exists', async t => {
     emptyThread = false;
   });
 
+  const { saveModelPrefs } = await import('../packages/connect/src/settings.js');
+  const profile = { engine: 'codex', env: { CODEX_HOME: home } };
+  saveModelPrefs(profile, { default: 'saved-model' });
+  t.after(() => saveModelPrefs(profile, {}));
+  sessions.machineInputDelivery = { enabled: true };
+  sessions.launchModels = async () => ({ selectableModels: ['older-model'] });
+  const before = seen.length;
   const chat = await sessions.start({ quick: true, profileId: 'native-codex' });
+  assert.equal(seen.slice(before).find(m => m.method === 'thread/start').params.model, 'saved-model');
   await sessions.list({ includeDetected: true });
+  assert.equal(chat.model, 'saved-model');
   await sessions.prepareHistory(chat.id);
   assert.equal(sessions.history(chat.id).events.some(event => event.type === 'turn.start'), false);
 

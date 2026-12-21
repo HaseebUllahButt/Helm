@@ -180,6 +180,7 @@ export class DriverEvents {
       if (status !== s.status && this.#core.index.has(s.id)) {
         const previous = s.status;
         s.status = status;
+        if (s.editFiles && (status === 'idle' || previous === 'idle')) delete s.editFiles;
         s.updatedAt = Date.now();
         this.#core.save();
         this.#sessions.emit('session', s);

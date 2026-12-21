@@ -407,6 +407,7 @@ test('a refused account default is dropped so the next start does not fail the s
   // refusal and corrects the record to the value actually running.
   class RefusingDriver extends FakeDriver {
     async start() {
+      if (this.model === 'opus-gone') this.refusedModel = this.model;
       this.push('settings', { model: 'claude-fable-5-1' });
       this.started = true;
     }
@@ -429,6 +430,11 @@ test('a refused account default is dropped so the next start does not fail the s
   assert.equal(s2.model, 'claude-fable-5-1');
   assert.equal(loadSettings().models?.['claude|~/.claude-personal|']?.default, 'claude-fable-5-1');
 
+  saveModelPrefs(account, { default: 'fable' });
+  const alias = await sessions.start({ cwd: '/tmp', profileId: 'claudea' });
+  assert.equal(alias.model, 'claude-fable-5-1');
+  assert.equal(loadSettings().models['claude|~/.claude-personal|'].default, 'fable');
+  await sessions.kill(alias.id);
   await sessions.kill(s.id);
   await sessions.kill(s2.id);
   saveModelPrefs(account, { default: null, approved: [] });

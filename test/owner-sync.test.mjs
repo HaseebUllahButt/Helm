@@ -2,6 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, readFileSync, existsSync } from 'node:fs';
 import { joinHub } from './helpers/join-hub.mjs';
+import WebSocket from 'ws';
+import { once } from 'node:events';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -39,7 +41,7 @@ const until = async (check, ms) => {
 test('an edit on one machine reaches the other, both ways', {
   timeout: 90_000,
 }, async (t) => {
-  await joinHub(t, A, PA, PB);
+  const token = await joinHub(t, A, PA, PB);
   const { startRelay } = await import('@helm/relay');
   const hubB = await startRelay({ port: PB, host: '127.0.0.1', dbFile: process.env.HELM_DB });
   t.after(() => hubB.stop());
@@ -54,6 +56,27 @@ test('an edit on one machine reaches the other, both ways', {
   });
   const linked = () => daemon.live.some((l) => l.url.includes(String(PA)));
   assert.ok(await until(linked, 10_000), 'the laptop dials the VM');
+
+  await t.test('a sidebar change reaches the other hub and an old offline save cannot undo it', async t => {
+    const { saveSidebar, readSidebar } = await import('../packages/protocol/sidebar.js');
+    const phone = new WebSocket(`ws://127.0.0.1:${PA}/ws?role=client`, { headers: { authorization: `Bearer ${token}` } });
+    t.after(() => phone.terminate());
+    const frames = [];
+    phone.on('message', data => frames.push(JSON.parse(data)));
+    await once(phone, 'open');
+    phone.send(JSON.stringify({ t: 'rpc', id: 'read', method: M.SIDEBAR_GET, params: {} }));
+    assert.ok(await until(() => frames.some(f => f.id === 'read' && f.ok), 5000));
+    const look = { scene: 'irises', light: 'auto', size: 'medium', position: 50, motion: false };
+    const imported = saveSidebar({ look: { ...look, scene: 'alpine' }, legacy: true, base: '' });
+    const first = saveSidebar({ look, base: '' });
+    assert.equal(first.look.scene, 'irises', 'a phone save before the first read beats an imported preference');
+    assert.equal(saveSidebar({ look: imported.look, legacy: true, base: '' }), first);
+    const event = await until(() => frames.find(f => f.kind === 'sidebar' && f.payload.version === first.version), 5000);
+    assert.deepEqual(event.payload, first);
+    phone.send(JSON.stringify({ t: 'rpc', id: 'save', method: M.SIDEBAR_SET, params: { look: { ...look, scene: 'plain' } } }));
+    assert.ok(await until(() => readSidebar()?.look.scene === 'plain', 5000));
+    assert.equal(saveSidebar({ base: first.version, look }).look.scene, 'plain');
+  });
 
   // Edited in the app on the laptop: the VM has it within seconds.
   const fileA = join(A, 'owner.json');

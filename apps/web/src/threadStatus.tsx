@@ -10,7 +10,7 @@ import { waitingSince } from './useNow';
  */
 
 type Thread = {
-  id: string; status?: string; compacting?: unknown; updatedAt?: number; turns?: number; alive?: boolean;
+  id: string; status?: string; compacting?: unknown; updatedAt?: number; turns?: number; hasInput?: boolean; alive?: boolean;
   /** When the owner last looked, on any device - the machine keeps it. */
   seenAt?: number;
   team?: { working?: number; blocked?: number; failed?: number };
@@ -92,9 +92,12 @@ export function useSeenVersion() {
   );
 }
 
+// A restart can leave the first message saved without a completed reply.
+export const hasMessages = (s: Thread) => !!s.hasInput || (s.turns ?? 0) > 0;
+
 /** Finished since the owner last looked: a settled thread whose finish time is newer than the last look. */
 export function isUnread(s: Thread): boolean {
-  if (!s.updatedAt || (s.turns ?? 0) < 1) return false;
+  if (!s.updatedAt || !hasMessages(s)) return false;
   if (s.status !== 'idle' && s.status !== 'done') return false;
   const state = readSeen();
   return s.updatedAt > Math.max(state.since, state.at[s.id] ?? 0, s.seenAt ?? 0);
@@ -102,7 +105,7 @@ export function isUnread(s: Thread): boolean {
 
 /** Finished since the machine last heard of a look, on any device. */
 export function unseenFinish(s: Thread): boolean {
-  if (!s.updatedAt || (s.turns ?? 0) < 1) return false;
+  if (!s.updatedAt || !hasMessages(s)) return false;
   if (s.status !== 'idle' && s.status !== 'done') return false;
   return s.updatedAt > (s.seenAt ?? 0);
 }

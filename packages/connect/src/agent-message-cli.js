@@ -8,6 +8,25 @@ import { newMessageDelivery } from './settings.js';
 export async function runMessageCommand(command, args, { rpc, self, findSession,
   senderId = process.env.HELM_SESSION_ID, callerThreadId = process.env.CODEX_THREAD_ID,
   localNumbered = newMessageDelivery, write = console.log } = {}) {
+  if (command === 'coworkers') {
+    const { options, words } = parseAgentArgs(args, { switches: ['edit', 'clear', 'json'] });
+    if (options.edit ? options.clear || !words.length : words.length) throw new Error('Use helm coworkers [--edit <files...> | --clear] [--json].');
+    const files = options.edit ? words : options.clear ? [] : undefined;
+    const id = senderId || process.env.HELM_NATIVE_SESSION;
+    if (files && !id) throw new Error('Share file names from a working Helm chat.');
+    const result = await rpc(self, 'session.coworkers', { id, callerThreadId, files, ...(!id && { cwd: process.cwd() }) });
+    if (options.json) return write(JSON.stringify(result));
+    write(result.folder);
+    if (result.files.length) write(`Your files: ${result.files.join(', ')}`);
+    for (const a of result.agents) {
+      write(`${a.id}  ${a.engine}  ${a.status}  ${JSON.stringify(a.title)}`);
+      if (a.files.length) write(`  Plans to edit: ${a.files.join(', ')}`);
+      if (a.overlap.length) write(`  Both of you plan to edit ${a.overlap.join(', ')}. Agree on the changes first.`);
+      write(a.contact ? `  helm say ${a.id} -- "text"` : '  This chat cannot receive agent messages.');
+    }
+    if (!result.agents.length) write('No other agents are working here.');
+    return;
+  }
   const { options, words } = parseAgentArgs(args, { values: ['message-id'], switches: ['json', 'full-history', 'send-new'] });
   if (command === 'messages') {
     if (words.length > 1 || (!words[0] && !senderId)) throw new Error('helm messages <chat-id> [--json]');

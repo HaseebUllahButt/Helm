@@ -2597,6 +2597,7 @@ try {
       break;
     }
 
+    case 'coworkers':
     case 'messages':
     case 'reply': {
       const { runMessageCommand } = await import('../src/agent-message-cli.js');
