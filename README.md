@@ -1,60 +1,46 @@
-# Helm
+# <img src="apps/web/public/icon-192.png" width="40" alt=""> Helm
 
-Use one app to talk to the coding agents on your computers. Your Helm home is
-an always-on Linux VM that you run. Use Helm on a phone, in a browser, or on a
-computer that runs agents.
+Start a coding task in your terminal and answer the agent from your phone.
+Helm brings Claude Code, Codex, OpenCode and other agents into one app across your computers.
 
-Agents often stop to ask something and then wait. With Helm, your phone is
-enough to see which chat waits, read the question and answer it.
+[Setup guide](SETUP.md) · [Supported agents](docs/engines.md) · [Features](docs/features/README.md) · [Architecture](ARCHITECTURE.md) · [Noncommercial license](LICENSE)
 
-What is inside (see [ARCHITECTURE.md](ARCHITECTURE.md)):
+## Try Helm on one computer
 
-- **One interface for many agent tools.** Claude Code (stream-json), Codex
-  (app-server) and ACP tools such as OpenCode and Devin all become one
-  event stream in one app.
-- **Terminal and app share one live chat.** Keep typing `claude` in a
-  terminal and answer its questions from your phone. Updates never stop a
-  running agent.
-- **Its own private network.** Machines and phones talk directly over
-  WebRTC, signed and encrypted, with no Tailscale or hosted service.
-- **Tasks move between machines.** A task and its code go to another
-  machine, end-to-end encrypted, and the changes come back with a
-  per-file conflict check.
-- **Agents start helpers.** Codex can ask Claude Opus to review its work
-  with one command, on any account or machine.
+Use Git, Node.js 22 or later and npm. On Windows, follow the [WSL 2 guide](SETUP.md#windows).
+On macOS, choose Node for your processor and run `xcode-select --install` if Git is missing.
 
-## Get started
+```bash
+curl -fsSL https://raw.githubusercontent.com/HaseebUllahButt/Helm/main/install.sh | bash
+export PATH="$HOME/.local/bin:$PATH"
+helm open
+```
+
+1. Open a project folder and start a chat with an agent you have signed in to.
+2. Ask “Which files changed in the last commit?” Follow the chat under **Running**.
+3. Open **Needs you** when an agent asks a question. Find finished chats under **Settled**.
+
+Run `helm app` to add the desktop app. If a new terminal cannot find Helm, add the export command to `~/.zshrc` or `~/.bashrc`.
+
+## Connect your phone and computers
+
+Use an always-on Linux VM as your Helm home. Keep its pairing links private.
+Use one home per trusted owner.
 
 | What you want to do | Where to start |
 | --- | --- |
-| Try Helm on one computer | Install Helm, then run `helm open`. |
 | Reach your agents from anywhere | [Set up your first Helm home](SETUP.md#create-your-first-helm-home). |
 | Add a computer to your Helm network | [Install Helm and join with a private link](SETUP.md#add-a-computer). |
 | Add a phone or browser | [Open a private pairing link](SETUP.md#add-a-phone-or-browser). |
 | Give a guest temporary access to selected tools | [Create or revoke a guest link](docs/features/settings.md#guest-access). |
 | Fix a setup problem | [Check a setup problem](SETUP.md#check-a-setup-problem), or run `helm doctor`. |
 
-### Install Helm on Linux or macOS
+## User guide
 
-Install Git and Node.js 22 or newer with npm.
-On a Mac, use Terminal while signed in. Choose the Node installer for
-your Mac: x64 for Intel or arm64 for Apple silicon. If Git is missing,
-run `xcode-select --install` first.
+Use `helm help` for terminal commands. Expand a topic for examples and limits.
 
-On Windows, [use Ubuntu in WSL 2](SETUP.md#windows) for this step.
-
-Run these commands in your terminal.
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/HaseebUllahButt/Helm/main/install.sh | bash
-export PATH="$HOME/.local/bin:$PATH"
-```
-
-Helm starts in the background. Run `helm open` to open the app signed in.
-Run `helm app` to add Helm to your desktop's applications.
-You can try it locally before you set up a home or join a network.
-If a new terminal cannot find Helm, add the export line to your shell
-profile. Use `~/.zshrc` for zsh or `~/.bashrc` for Bash.
+<details>
+<summary>Machines, pairing and the app</summary>
 
 ### How your machines connect
 
@@ -62,10 +48,6 @@ Your computers connect out to your Helm home over HTTPS. Keep the home online
 so your phone can reach those computers from outside your Wi-Fi. Machines on
 the same Wi-Fi also find each other and talk directly. You can add a
 [second home](SETUP.md#add-a-second-home) for when one is down.
-
-Helm does not use Tailscale or any other outside network service.
-
-Helm is available for noncommercial use. See the [license](#license).
 
 ## What you see in the app
 
@@ -80,6 +62,11 @@ Helm is available for noncommercial use. See the [license](#license).
 
 Run `helm help` for the full list of terminal commands. The feature notes in
 [docs/features](docs/features/README.md) say how each part works.
+
+</details>
+
+<details>
+<summary>Share a chat between your terminal, computer and phone</summary>
 
 ## How a chat runs
 
@@ -169,6 +156,11 @@ resets. Select **Continue when the limit resets** to let Helm continue once at
 that time, with no browser open. If the reset time is not known, Helm does not
 retry.
 
+</details>
+
+<details>
+<summary>Updates, schedules and GitHub checks</summary>
+
 ## Updates
 
 Helm is yours to change: tell your agent to change it. Each machine checks
@@ -235,6 +227,11 @@ finish, reviews change or conflicts appear, up to five times per UTC day by
 default. Wakes never skip an approval, a stop or a usage-limit card. GitHub
 text is untrusted context for the agent.
 
+</details>
+
+<details>
+<summary>Ask another agent for help</summary>
+
 ## Helpers
 
 A chat can give a task to another account, model or AI tool. That task runs
@@ -266,6 +263,11 @@ helper keeps working).
 
 Agents in the same folder can see each other. `helm coworkers` shows who
 works there, and `helm say` and `helm reply` send messages between chats.
+
+</details>
+
+<details>
+<summary>Run commands and move projects between computers</summary>
 
 ## Machines
 
@@ -339,6 +341,11 @@ yours). This copies hidden files and Git history too, and can replace
 matching files. It does not delete other files. Use `--exclude .env` to keep
 environment files here. Run it again after a stop to continue.
 
+</details>
+
+<details>
+<summary>Share links, use the browser and find past work</summary>
+
 ## Links, pages and the browser
 
 - `helm share <port>` makes a **Spin**: a public link to a port on this
@@ -380,6 +387,11 @@ helm pickup                       show where earlier project chats stopped
 
 `helm digest` lists a sleeping machine with the time it was last seen.
 
+</details>
+
+<details>
+<summary>Usage, accounts and credentials</summary>
+
 ## What it costs
 
 **Usage** adds up the token records each tool keeps on every machine,
@@ -397,6 +409,8 @@ Helm reads shell aliases and functions and turns them into profiles. You can
 then choose a different Codex, Claude, OpenCode or Devin account for each
 chat. Profiles point at secret locations. They do not upload credentials.
 Agents and credentials stay on the computer where the work runs.
+
+</details>
 
 ## Security model
 
@@ -423,6 +437,9 @@ in the same network.
 `helm backup` makes an offline encrypted backup and restores it to a new
 folder. Make a key with `helm backup key <file>` and keep a separate safe
 copy. See [docs/backups.md](docs/backups.md).
+
+<details>
+<summary>Development and local checks</summary>
 
 ## Development
 
@@ -457,6 +474,8 @@ It keeps the settings that exist and makes a backup first. It starts
 auto-compaction at 350k tokens for Opus 5.5, 250k for Sonnet 5.5 and 99k for
 Haiku 5.5 (checked with Claude Code 2.1.295). Accounts that share a config
 folder share the policy.
+
+</details>
 
 ## License
 
