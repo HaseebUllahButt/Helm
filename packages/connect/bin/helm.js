@@ -2601,6 +2601,11 @@ try {
       break;
     }
 
+    case 'map': {
+      const { codeMap } = await import('../src/code-map.js');
+      console.log(codeMap(rest));
+      break;
+    }
     case 'coworkers':
     case 'messages':
     case 'reply': {

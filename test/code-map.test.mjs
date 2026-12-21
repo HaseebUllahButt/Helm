@@ -1,0 +1,52 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { execFileSync } from 'node:child_process';
+import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { codeMap } from '../packages/connect/src/code-map.js';
+
+test('the map follows imports in each checkout, including new, changed and removed callers', t => {
+  const home = mkdtempSync(join(tmpdir(), 'helm-map-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const root = join(home, 'app'), other = join(home, 'other');
+  mkdirSync(root);
+  const git = (...args) => execFileSync('git', args, { cwd: root, stdio: 'pipe' });
+  git('init', '-q');
+  writeFileSync(join(root, 'tsconfig.json'), '{"compilerOptions":{"paths":{"@shared/*":["./lib/*"]}}}');
+  mkdirSync(join(root, 'lib'));
+  writeFileSync(join(root, 'lib/title.ts'), 'export function title() { return "original"; }');
+  writeFileSync(join(root, 'index.ts'), 'export { title as heading } from "@shared/title";');
+  writeFileSync(join(root, 'view.tsx'), 'import { heading as label } from "./index";\nconst view = () => <p>{label()}</p>;');
+  git('add', '.');
+  git('-c', 'user.name=test', '-c', 'user.email=test@example.org', 'commit', '-qm', 'Start');
+  git('worktree', 'add', '-q', '--detach', other);
+  const map = (cwd, ...args) => codeMap(args, { home, cwd });
+  assert.match(map(join(root, 'lib'), 'title'), /Calls\nview\.tsx:2/);
+  assert.match(map(other), /Parsed 0 files/);
+  const caller = join(other, 'new.test.mjs');
+  writeFileSync(caller, 'const { title } = await import("./lib/title.js");\ntitle();');
+  writeFileSync(join(other, 'lib/title.ts'), 'export function title() { return "changed"; }');
+  writeFileSync(join(other, 'view.tsx'), 'function local(title) { title(); }');
+  const changed = map(other, 'title', '--code');
+  assert.match(changed, /Tests\nnew\.test\.mjs:2/);
+  assert.match(changed, /"changed"/);
+  assert.doesNotMatch(changed, /view\.tsx|original/);
+  assert.doesNotMatch(map(root, 'title', '--code'), /new\.test|changed/);
+  rmSync(caller);
+  assert.doesNotMatch(map(other, 'title'), /new\.test/);
+});
+
+test('Java calls are possible matches and linked folders stay outside the map', t => {
+  const home = mkdtempSync(join(tmpdir(), 'helm-java-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const cwd = join(home, 'music');
+  mkdirSync(cwd);
+  writeFileSync(join(cwd, 'Clock.java'), 'class Clock { boolean ready() { return true; } }');
+  writeFileSync(join(cwd, 'ClockTest.java'), 'class ClockTest { void test() {\n clock.ready(); // ready()\n} }');
+  writeFileSync(join(home, 'Outside.java'), 'class Outside { void ready() {} }');
+  symlinkSync(home, join(cwd, 'linked'), 'junction');
+  const result = codeMap(['ready'], { home, cwd });
+  assert.match(result, /ready Clock.java:1-1\nPossible tests for ready\nClockTest.java:2$/);
+  assert.doesNotMatch(result, /Outside/);
+});
