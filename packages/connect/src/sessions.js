@@ -20,7 +20,7 @@ import { optionArgs, peekModels, listModels, followNewModels } from './models.js
 import { modelPrefs, startPrefs, saveModelPrefs, accountKey, pickerPrefs } from './settings.js';
 import { EventLog } from './events.js';
 import { nativeCodexSocket } from './drivers/codex.js';
-import { defaultMode, modeFromAuto } from './modes.js';
+import { defaultMode, modeFromAuto, modesFor, outsideMode, outsideModeError } from './modes.js';
 import { ModeFooter, MODE_FROM_LABEL } from './native-mode.js';
 import { TerminalHost, NativeHosts, PROC_SOCKET_PATH, NATIVE_SOCKET_PATH, watchTerminalMemory } from './terminals.js';
 import { inventory, scratchFolder } from './inventory.js';
@@ -980,7 +980,7 @@ export class Sessions extends EventEmitter {
     if (!saved.sessions?.some(s => s.id === id)) throw new Error('Cannot save this chat. Check free disk space.');
   }
 
-  async #start({ reservedSessionId, onStartSetup, cwd, quick = false, profileId, title, model, auto, effort, mode, speed, brain = false, parent = null, originHandoffId = null, delegation = null, originAutomationId = null, clone = null, size = null, helperWorktree = null, keyPermit, launchNotice }) {
+  async #start({ outsideInput = false, reservedSessionId, onStartSetup, cwd, quick = false, profileId, title, model, auto, effort, mode, speed, brain = false, parent = null, originHandoffId = null, delegation = null, originAutomationId = null, clone = null, size = null, helperWorktree = null, keyPermit, launchNotice }) {
     if (originAutomationId != null) {
       if (!/^[A-Za-z0-9._:-]{1,120}$/.test(originAutomationId)) throw new Error('invalid automation identity');
       const existing = this.findAutomationSession(originAutomationId);
@@ -1033,6 +1033,10 @@ export class Sessions extends EventEmitter {
     const defaults = startPrefs(profile) ?? {};
     if (!effort) effort = defaults.effort ?? null;
     if (mode === 'plan') throw new Error('plan mode is not supported; dispatch the task directly');
+    if (outsideInput) {
+      mode = outsideMode(profile.engine)?.id;
+      if (!mode) throw new Error(outsideModeError(profile));
+    }
     if (!mode) mode = defaults.mode === 'plan' ? defaultMode(profile.engine) : defaults.mode ?? null;
     if (!speed) speed = defaults.speed ?? null;
     const lineage = parentLink(parent);
@@ -2317,6 +2321,7 @@ export class Sessions extends EventEmitter {
       return this.#natives.nativeWrite(s, '/bash-guard', { confirmedMode: mode });
     }
     if (s.nativeChat && s.engine === 'claude') return this.#natives.nativeMode(s, mode);
+    if (!modesFor(s.engine).some(option => option.id === mode)) throw new Error('Choose a permission mode that this agent supports.');
     if (!s.driver) throw new Error('not a headless session');
     const d = this.#drivers.get(id);
     // A driver that says not applied (an ACP refusal, or no answer) keeps

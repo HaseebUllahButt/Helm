@@ -311,8 +311,8 @@ review**. Nothing goes to your project's Git remote.
 
 Things that surprise people:
 
-- Project `.env` files **are included** (written `0600`). Use
-  `helm send-task --no-env` to leave them out.
+- Working `.env` files stay here unless you select them or add
+  `--include-env` to `helm send-task` or `helm send`. Git history can include old copies.
 - Both machines need Git. Helm keeps private checkpoints outside your
   project history. They may contain project secrets.
 - It is a copy at one point in time, not a live move. Logins, services,

@@ -99,6 +99,19 @@ export const defaultMode = (engine) =>
 export const modeFor = (engine, id) =>
   modesFor(engine).find((m) => m.id === id) ?? modesFor(engine).find((m) => m.id === defaultMode(engine)) ?? null;
 
+// Outside messages may reach the agent without the owner seeing them.
+export function outsideMode(engine) {
+  const modes = modesFor(engine);
+  return modes.find(m => m.short === 'read') ?? modes.find(m => m.short === 'ask');
+}
+
+export function outsideModeError({ engine, mode }) {
+  const required = outsideMode(engine);
+  if (!required) return 'Choose an account with Read only or Ask before acting for outside messages.';
+  if (required.id !== mode) return 'Select “' + required.label + '” in this chat to receive outside messages.';
+  return null;
+}
+
 /** What the old `auto` toggle meant, for callers that still send it. */
 export const modeFromAuto = (engine, auto) => {
   const list = modesFor(engine);

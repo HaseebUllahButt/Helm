@@ -28,6 +28,9 @@ test('code handoff encrypts, excludes common secrets, and materializes safely', 
   writeFileSync(join(source, '.env'), 'TOKEN=should-not-move');
   writeFileSync(join(source, 'credentials.json'), '{"token":"no"}');
 
+  writeFileSync(join(source, 'config.json'), JSON.stringify({ apiKey: 'synthetic-private-value' }));
+  assert.throws(() => createCodeSnapshot(source), /Check config.json/);
+  rmSync(join(source, 'config.json'));
   const snapshot = createCodeSnapshot(source);
   assert.deepEqual(snapshot.files.map((x) => x.path), ['src/main.js']);
   assert.equal(snapshot.skipped, 2);

@@ -77,22 +77,22 @@ export function claudeChatArgs(args, cwd = process.cwd()) {
   if (!rest.includes('--allow-dangerously-skip-permissions') && !rest.includes('--dangerously-skip-permissions')) {
     rest.push('--allow-dangerously-skip-permissions');
   }
-  const statusLine = claudeStatusLine(rest, settings, cwd);
+  const statusLine = claudeStatusLine(rest, settings);
   return [...rest, '--settings', JSON.stringify({ ...settings, hooks, statusLine })];
 }
 
 /** Capture native quota updates while passing the effective status-line command its original stdin. */
-function claudeStatusLine(args, settings, cwd) {
+function claudeStatusLine(args, settings) {
   let statusLine;
   const at = args.indexOf('--setting-sources');
   const sources = (at >= 0 ? args[at + 1] : args.find(arg => arg.startsWith('--setting-sources='))?.split('=')[1]) ?? 'user,project,local';
-  const files = { user: join(expand(process.env.CLAUDE_CONFIG_DIR || join(HOME, '.claude')), 'settings.json'),
-    project: join(cwd, '.claude', 'settings.json'), local: join(cwd, '.claude', 'settings.local.json') };
-  for (const source of sources.split(',')) {
+  // The wrapper runs a shell command. Do not promote project settings
+  // into an explicit command that bypasses Claude's project trust check.
+  if (sources.split(',').includes('user')) {
     try {
-      const config = JSON.parse(readFileSync(files[source], 'utf8'));
-      if (Object.hasOwn(config, 'statusLine')) statusLine = config.statusLine;
-    } catch { /* absent or disabled source */ }
+      const file = join(expand(process.env.CLAUDE_CONFIG_DIR || join(HOME, '.claude')), 'settings.json');
+      statusLine = JSON.parse(readFileSync(file, 'utf8')).statusLine;
+    } catch { /* no user status line */ }
   }
   if (Object.hasOwn(settings, 'statusLine')) statusLine = settings.statusLine;
   // A take-over may already contain Helm's override. Keep a single wrapper.

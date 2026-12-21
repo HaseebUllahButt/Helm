@@ -70,7 +70,7 @@ process.stdin.on('data', (d) => {
     // response or resuming the hosted writer.
     // Like the CLI, claude answers `initialize` (hook registration) at once,
     // so it never stands in for a recorded interrupt receipt.
-    if (kind === 'claude' && msg.type === 'control_request' && msg.request?.subtype === 'initialize') {
+    if (kind === 'claude' && msg.type === 'control_request' && ['initialize', 'set_permission_mode'].includes(msg.request?.subtype)) {
       out({ type: 'control_response', response: { subtype: 'success', request_id: msg.request_id,
         response: { claude_code_version: process.env.FAKE_CLAUDE_VERSION ?? '2.1.302' } } });
       continue;

@@ -2,7 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from '@playwright/test';
 import { build } from 'esbuild';
-test('Send task includes env, keeps a retry identity, and opens the destination thread', async () => {
+test('Send task includes env only when selected, keeps a retry identity, and opens the destination thread', async () => {
   const bundle = await build({ stdin: { contents: `
     import React from 'react';
     import { createRoot } from 'react-dom/client';
@@ -43,6 +43,12 @@ test('Send task includes env, keeps a retry identity, and opens the destination 
     await page.route('http://helm-transfer.test/**', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
     await page.goto('http://helm-transfer.test/');
     await page.addScriptTag({content:bundle.outputFiles[0].text});
+    await page.getByText('Agent and machine options', { exact: true }).click();
+    const env = page.getByLabel('Include .env files');
+    await page.waitForFunction(() => window.previewEnv === false);
+    assert.equal(await env.isChecked(), false);
+    await env.check();
+    await page.waitForFunction(() => window.previewEnv === true);
     await page.getByRole('button',{name:'Send task to VM',exact:true}).click();
     await page.getByText('Reply lost; retry the task',{exact:true}).waitFor();
     assert.equal(await page.getByLabel('Include .env files').isChecked(),true);

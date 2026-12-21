@@ -1275,11 +1275,12 @@ async function sendTask() {
 
 async function send() {
   if (rest.includes('--grant')) return legacySend();
-  const positional = []; let destination, includeEnv = true, dryRun = false;
+  const positional = []; let destination, includeEnv = false, dryRun = false;
+  if (rest.includes('--include-env') && rest.includes('--no-env')) die('Choose either --include-env or --no-env.');
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i];
     if (arg === '--no-env') { includeEnv = false; continue; }
-    if (arg === '--include-env') continue;
+    if (arg === '--include-env') { includeEnv = true; continue; }
     if (arg === '--dry-run') { dryRun = true; continue; }
     if (arg === '--to' || arg === '--target-folder') {
       if (destination !== undefined || !rest[i+1] || rest[i+1].startsWith('--')) die(`${arg} needs a value`);
@@ -1289,13 +1290,13 @@ async function send() {
     positional.push(arg);
   }
   if (positional.length > 2) die(`helm send: unexpected argument ${JSON.stringify(positional[2])}`);
-  if (positional.length < 1) die('usage: helm send <machine> <path> [--to <folder>] [--no-env]');
+  if (positional.length < 1) die('usage: helm send <machine> <path> [--to <folder>] [--include-env]');
   const path = resolve(expand(positional[1] ?? process.cwd()));
   if (dryRun) {
     const { scanSend } = await import('../src/send-plan.js');
     const plan = await scanSend(path, { includeEnv });
     console.log(`${plan.files} file${plan.files === 1 ? '' : 's'} · ${plan.bytes} bytes to ${positional[0]}:${destination ?? '~/' + plan.name}`);
-    console.log(`${plan.envFiles.length} .env file${plan.envFiles.length === 1 ? '' : 's'} ${includeEnv ? 'included. Use --no-env to leave them here.' : 'excluded'}`);
+    console.log(`${plan.envFiles.length} .env file${plan.envFiles.length === 1 ? '' : 's'} ${includeEnv ? 'included' : 'excluded. Use --include-env to send them.'}`);
     for (const item of plan.left) console.log(`  ${item.path}: ${item.why}`);
     return;
   }

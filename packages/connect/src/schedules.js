@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { randomBytes, createHmac, createHash, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { HELM_DIR } from './paths.js';
+import { outsideModeError } from './modes.js';
 import { EventTriggers } from './event-triggers.js';
 
 const MAX_BODY = 16384, MAX_TASKS = 128, MAX_DELIVERIES = 32;
@@ -169,13 +170,17 @@ export class Schedules {
       if (record.freshThread) {
         session = this.sessions.findAutomationSession?.(turnId) || await this.sessions.start({
           cwd: source.quick ? undefined : source.cwd, quick: !!source.quick, profileId: source.profileId, model: source.model,
-          mode: source.mode, effort: source.effort, speed: source.speed, title: record.name, originAutomationId: turnId,
+          outsideInput: !!delivery, mode: source.mode, effort: source.effort, speed: source.speed, title: record.name, originAutomationId: turnId,
         });
       }
       if (generation !== this.generation || source.stoppedAt || source.archived || (source.stopGeneration ?? 0) !== stopGeneration) throw new Error('automation cancelled before dispatch');
       const accepted = this.sessions.events?.turnState(session.id, turnId);
       if (record.freshThread && (session.archived || session.stoppedAt || session.recovery || !accepted && !this.sessions.canReturnTask(session.id))) return { skipped: true, reason: 'The execution thread is waiting for startup or approval.' };
-      await this.sessions.input(session.id, delivery?.prompt || record.prompt, { turnId, delivery: 'queue', source: 'schedule' });
+      if (delivery && !accepted) {
+        const error = outsideModeError(session);
+        if (error) throw new Error(error);
+      }
+      await this.sessions.input(session.id, delivery?.prompt || record.prompt, { turnId, delivery: 'queue', source: delivery ? 'webhook' : 'schedule' });
       record.lastTurnId = turnId; record.lastSessionId = session.id; record.lastRunAt = this.now();
       record.nextRunAt = nextScheduledRun(record, this.now()); delete record.lastError; delete record.dispatching;
       if (delivery) { delivery.status = 'sent'; delivery.sessionId = session.id; delete delivery.prompt; }

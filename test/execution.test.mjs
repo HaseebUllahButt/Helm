@@ -221,6 +221,8 @@ test('a failed final record reports an unknown outcome without replay', async t 
     for (const chunk of read.chunks) seen += Buffer.from(chunk.data, 'base64').toString();
     cursor = read.last;
   }
+  // Production detaches this child. Keep the test alive for its exit event.
+  supervisor.ref();
   const exited = once(supervisor, 'exit');
   chmodSync(jobDir, 0o500);
   writeFileSync(gate, 'release');
@@ -365,12 +367,12 @@ test('remote CLI reconnects for output without starting the command twice', asyn
   const connect = async () => {
     const generation = ++connections;
     return { close() {}, rpc: async (method, p) => {
-      if (method === M.EXEC_START) { starts++; return {id:p.id}; }
+      if (method === M.EXEC_START) { starts++; assert.equal(p.id, id(55)); return {id:p.id}; }
       if (generation === 1) throw new Error('lost connection');
       return { status:'exited',exitCode:9,last:1,more:false,chunks:[{seq:1,stream:'stdout',data:Buffer.from('finished').toString('base64')}] };
     } };
   };
-  const code = await runRemoteWork(['Laptop','--','echo','test'],{net:{self:'self'},machineId:()=> 'laptop',connect,stdout,stderr,parentId:null});
+  const code = await runRemoteWork(['Laptop','--id',id(55),'--','echo','test'],{net:{self:'self'},machineId:()=> 'laptop',connect,stdout,stderr,parentId:null});
   assert.equal(code,9);assert.equal(output,'finished');assert.equal(starts,1);assert.equal(connections,2);
 });
 

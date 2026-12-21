@@ -86,7 +86,7 @@ export function TaskTransferView({ client, source, envs, folder, session, onBack
     () => envs.filter((e) => e.id !== source.id && (e.online || (locked && e.id === targetId))),
     [envs, source.id, locked, targetId],
   );
-  const [includeEnv, setIncludeEnv] = useState(saved?.request.includeEnv ?? initialIncludeEnv ?? !!session);
+  const [includeEnv, setIncludeEnv] = useState(saved?.request.includeEnv ?? initialIncludeEnv ?? false);
   const [task, setTask] = useState(!!session || !!initialTask);
   const [prompt, setPrompt] = useState(saved?.request.prompt ?? '');
   const [agents, setAgents] = useState<{ id: string; label: string; available: boolean; models?: string[]; defaultModel?: string | null }[]>([]);
@@ -197,7 +197,7 @@ export function TaskTransferView({ client, source, envs, folder, session, onBack
   const shownWarnings = warnings.slice(0, 8);
   const needsAck = !task && !!preflight?.requiresAcknowledgement;
   const envCanChoose = !!preflight && !previewing
-    && (preflight.skipped > 0 || preflight.envFiles.length > 0 || includeEnv);
+    && (!!preview?.bulk || preflight.skipped > 0 || preflight.envFiles.length > 0 || includeEnv);
   const bulk = preview?.bulk ?? null;
   const account = agents.find((agent) => agent.id === profileId);
   const canSend = !!preview && !!target && !busy && !previewing && (!needsAck || ack) && (task || !bulk)
@@ -476,7 +476,7 @@ export function TaskTransferView({ client, source, envs, folder, session, onBack
                 <small>
                   {envCount
                     ? `${envCount} found. Helm encrypts these files to protect them during sending. ${bulk ? 'File access rules stay the same' : 'Only the file owner can read them'} on ${target?.name ?? 'the other machine'}.`
-                    : preflight?.skipped
+                    : bulk || preflight?.skipped
                       ? 'Select this option to include .env files.'
                       : 'Helm found no .env files.'}
                 </small>
@@ -496,7 +496,8 @@ export function TaskTransferView({ client, source, envs, folder, session, onBack
             </div>
 
             </details>
-            {task && !bulk && <p className="note">Helm encrypts project files and .env files to protect them during sending. Finished changes return here. Helm keeps your edits here.</p>}
+            {task && !includeEnv && <p className="note">Git history can include old .env files.</p>}
+            {task && !bulk && <p className="note">Helm encrypts files during sending. Finished changes return here. Helm keeps your edits here.</p>}
             {task && bulk && <p className="note">Helm sends this large project with its Git history. Sending continues after connection loss. Git keeps the work on the other machine.</p>}
             {!task && bulk && <div className="banner">This project needs its history. Select “Send a task with this project” to send both.</div>}
 

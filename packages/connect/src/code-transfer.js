@@ -1,3 +1,4 @@
+import { checkContents, checkSettings, privateFiles, privateFolders } from './transfer-secrets.js';
 import { machineSigningInfo } from '@helm/protocol/network';
 /**
  * Code-only handoff.
@@ -6,12 +7,8 @@ import { machineSigningInfo } from '@helm/protocol/network';
  * is trust-on-first-use. Provider profiles, environment variables, and the
  * source machine's home directory never enter the snapshot.
  *
- * What gets left behind is decided by a conservative *filename* policy:
- * files whose names are conventionally secrets stay on the source. It is a
- * policy, not a guarantee - a token pasted into a source file is a line of
- * code to this module and travels like any other. The skipped list on the
- * receipt is so the caller can see what stayed behind, not a claim that the
- * rest is clean.
+ * Helm excludes common private file names and checks small settings
+ * files. Other files can still carry private data.
  */
 import {
   createCipheriv, createDecipheriv, createHash, createHmac, createPrivateKey,
@@ -445,7 +442,7 @@ const MAX_SKIPPED_ENTRIES = 200;
 
 function skipReason(name, isDir) {
   if (isDir && SKIP_DIRS.has(name)) return 'generated';
-  if (SECRET_NAME.test(name)) return 'secret-name';
+  if (privateFiles.includes(name) || SECRET_NAME.test(name)) return 'secret-name';
   if (isDir && SECRET_DIR.test(name)) return 'secret-dir';
   return null;
 }
@@ -585,7 +582,7 @@ export async function restoreGitMetadata(folder, git, { exec = promisify(execFil
 }
 
 /** Build a bounded file map. Symlinks are skipped to prevent outside-tree reads. */
-export function createCodeSnapshot(root, { includeEnv = false } = {}) {
+export function createCodeSnapshot(root, { includeEnv = false, sentFolder = false } = {}) {
   const source = resolve(expand(root || process.cwd()));
   const stat = lstatSync(source);
   if (!stat.isDirectory()) throw new Error(`code source is not a folder: ${source}`);
@@ -603,16 +600,22 @@ export function createCodeSnapshot(root, { includeEnv = false } = {}) {
     if (info.size > MAX_FILE_BYTES) throw new Error(`${safeRelative(source, full)} is too large for a code handoff`);
     bytes += info.size;
     if (bytes > MAX_SNAPSHOT_BYTES) throw new Error(`code handoff exceeds ${MAX_SNAPSHOT_BYTES / 1024 / 1024} MB`);
+    const path = safeRelative(source, full);
+    const data = readFileSync(full);
+    if (!secret && checkContents(path, data.length)) checkSettings(path, data);
     files.push({
-      path: safeRelative(source, full),
+      path,
       mode: info.mode & 0o111 ? 0o755 : 0o644,
-      data: b64(readFileSync(full)),
+      data: b64(data),
       ...(secret ? { secret: true } : {}),
     });
   };
   const visit = (dir, envOnly = false) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const full = join(dir, entry.name);
+      // The streamed folder copy leaves out all .env variants by default,
+      // even templates. Its return baseline must match what arrived.
+      if (sentFolder && (privateFolders.includes(entry.name) || !includeEnv && /^\.env/i.test(entry.name))) continue;
       if (envOnly) {
         if (entry.isDirectory()) {
           const reason = skipReason(entry.name, true);

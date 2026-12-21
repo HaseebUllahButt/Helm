@@ -105,6 +105,17 @@ export class Driver extends EventEmitter {
     this.emit('event', { type, ...payload });
   }
 
+  #reportedUnreadable = false;
+
+  unreadableMessage() {
+    // A malformed line can contain private tool input. Do not copy it to the log.
+    if (this.#reportedUnreadable) return;
+    this.#reportedUnreadable = true;
+    const message = 'Helm could not read a reply from the agent. Part of this chat may be missing.';
+    this.log(`${this.engine}: ${message}`);
+    this.push('error', { kind: 'protocol', message });
+  }
+
   /** Called only when the agent or its worker speaks. */
   heartbeat() { if (this.deliveryMode()) this.emit('activity'); }
 
