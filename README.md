@@ -3,6 +3,13 @@
 Start a coding task in your terminal and answer the agent from your phone.
 Helm brings Claude Code, Codex, OpenCode and other agents into one app across your computers.
 
+<p align="center">
+  <img src="docs/images/desktop.png" width="76%" alt="Helm on desktop with a gallery update open beside two running chats">
+  <img src="docs/images/mobile.png" width="21%" alt="Helm on a phone asking for approval to publish the gallery preview">
+</p>
+
+*Sample chats in Helm. Track work on your computer and approve a preview from your phone.*
+
 [Setup guide](SETUP.md) · [Supported agents](docs/engines.md) · [Features](docs/features/README.md) · [Architecture](ARCHITECTURE.md) · [Noncommercial license](LICENSE)
 
 ## Try Helm on one computer
