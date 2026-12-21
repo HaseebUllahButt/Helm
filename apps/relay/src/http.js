@@ -12,6 +12,7 @@ import { possibleWakers, wakeState } from '@helm/protocol/wake-state';
 import { ROLE } from '@helm/protocol/identity';
 import { fanOut } from './notify.js';
 import { desktop } from './desktop-notify.js';
+import { sameUserPeer } from './peer-user.js';
 
 /** Compare two secrets without leaking where they first differ. */
 const safeEqual = (a, b) => {
@@ -32,6 +33,7 @@ export const forwarded = (req) => Object.keys(req.headers).some(k => k === 'forw
 function localPage(req) {
   if (forwarded(req)) return false;
   if (!isLoopback(req) || !LOOPBACK_HOST.test(String(req.headers.host))) return false;
+  if (!sameUserPeer(req)) return false;
   const origin = req.headers.origin;
   if (!origin) return true;
   try { return LOOPBACK_HOST.test(new URL(origin).host); } catch { return false; }
@@ -39,6 +41,7 @@ function localPage(req) {
 
 function desktopOrigin(req, net) {
   if (forwarded(req) || !isLoopback(req) || !LOOPBACK_HOST.test(String(req.headers.host))) return null;
+  if (!sameUserPeer(req)) return null;
   const origin = req.headers.origin;
   if (!origin || !net) return null;
   return allEndpoints(net).some((endpoint) => {
@@ -480,7 +483,7 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
       if (req.headers.origin) {
         try { localOrigin = LOOPBACK.test(new URL(req.headers.origin).host); } catch { localOrigin = false; }
       }
-      if (!isLoopback(req) || forwarded(req) || !localHost || !sameSite || !localOrigin) {
+      if (!isLoopback(req) || forwarded(req) || !localHost || !sameSite || !localOrigin || !sameUserPeer(req)) {
         res.writeHead(403, { 'content-type': 'application/json', ...SECURITY_HEADERS });
         return res.end(JSON.stringify({ error: 'only a page served by this machine may do that' }));
       }

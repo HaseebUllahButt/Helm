@@ -178,3 +178,27 @@ test('the page this machine serves can fetch the local key; a proxied or foreign
   const anon = await fetch(`http://127.0.0.1:${PORT2}/api/auth/local`, { method: 'GET' });
   assert.equal(anon.status, 401);
 });
+
+// Loopback does not say which user is calling: another account on the same
+// computer can dial 127.0.0.1 too. Only the owner's own user may get the key.
+test('only the same user at the other end of a loopback socket counts as local', async () => {
+  const { procOwnersMatch, lsofOwnersMatch } = await import('../apps/relay/src/peer-user.js');
+  const head = '  sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode\n';
+  // Caller on port 0xD431 (54321) dials Helm on 0x2253 (8787); the server's own half is owned by Helm.
+  const row = (uid) => [
+    `   0: 0100007F:D431 0100007F:2253 01 00000000:00000000 00:00000000 00000000  ${uid}        0 111 1`,
+    '   1: 0100007F:2253 0100007F:D431 01 00000000:00000000 00:00000000 00000000  1000        0 222 1',
+  ].join('\n');
+  assert.equal(procOwnersMatch([head + row(1000)], 54321, 8787, 1000), true);
+  assert.equal(procOwnersMatch([head + row(1001)], 54321, 8787, 1000), false);
+  assert.equal(procOwnersMatch([head + row(0)], 54321, 8787, 1000), false);
+  // No caller socket found at all: refuse.
+  assert.equal(procOwnersMatch([head], 54321, 8787, 1000), false);
+  // A second socket on the same ports owned by someone else: refuse.
+  assert.equal(procOwnersMatch([head + row(1000), head + row(1001)], 54321, 8787, 1000), false);
+
+  const lsof = (uid) => `p42\nu${uid}\nf20\nn127.0.0.1:54321->127.0.0.1:8787\np7\nu501\nf9\nn127.0.0.1:8787->127.0.0.1:54321\n`;
+  assert.equal(lsofOwnersMatch(lsof(501), 54321, 8787, 501), true);
+  assert.equal(lsofOwnersMatch(lsof(502), 54321, 8787, 501), false);
+  assert.equal(lsofOwnersMatch('', 54321, 8787, 501), false);
+});
