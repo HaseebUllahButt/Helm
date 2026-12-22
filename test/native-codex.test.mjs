@@ -50,6 +50,7 @@ let activeTurn = null;
 let failResumes = 0;
 let extraTurns = [];
 let listFails = false;
+let listGate = null;
 let readFails = false;
 let dropAfterResume = false;
 let loseTurnReply = false;
@@ -69,7 +70,9 @@ wsServer.on('connection', (ws) => ws.on('message', (raw) => {
   switch (m.method) {
     case 'thread/loaded/list':
       if (listFails) { ws.send(JSON.stringify({ id: m.id, error: { message: 'daemon busy' } })); return; }
-      result = { data: loaded ? [nativeId] : [] }; break;
+      result = { data: loaded ? [nativeId] : [] };
+      if (listGate) { const late = result; void listGate.then(() => ws.send(JSON.stringify({ id: m.id, result: late }))); return; }
+      break;
     case 'thread/read':
       if (readFails && m.params.threadId === nativeId) { ws.send(JSON.stringify({ id: m.id, error: { message: 'read timed out' } })); return; }
       result = { thread: thread() }; break;
@@ -554,6 +557,31 @@ test('a native thread closed in its terminal drops questions nobody can answer, 
   sessions.on('session', (r) => { if (r.id === s.id) repeats.push(r); });
   await sessions.list(); await sessions.list();
   assert.equal(repeats.length, 0, 'an unchanged offline thread is not re-announced on every check');
+});
+
+test('a turn that starts while the open chats are checked is not called closed', async (t) => {
+  nativeId = '01a11111-0000-7000-8000-000000000019';
+  approved = true; activeTurn = null;
+  let open;
+  t.after(() => { loaded = true; listGate = null; open?.(); });
+  const sessions = createSessions();
+  t.after(() => sessions.stop());
+  const s = (await sessions.list()).find((row) => row.engineSessionId === nativeId);
+  // Codex answers from before the chat was loaded, and the answer is late.
+  loaded = false;
+  listGate = new Promise((resolve) => { open = resolve; });
+  const asked = once(requests, 'request');
+  const check = sessions.list();
+  await asked;
+  broadcast('turn/started', { threadId: nativeId, turn: { id: 'fresh-turn' } });
+  await until(() => sessions.get(s.id).status === 'working');
+  open(); listGate = null;
+  await check;
+  assert.equal(sessions.get(s.id).status, 'working');
+  // A list can join a check that still runs, so ask until a new one has answered.
+  const limit = Date.now() + 5000;
+  while (sessions.get(s.id).status !== 'idle' && Date.now() < limit) await sessions.list();
+  assert.equal(sessions.get(s.id).status, 'idle', 'a chat that really closed settles on the next check');
 });
 
 test('a live native thread that fails one reconnect after restart is not treated as stopped', async (t) => {
