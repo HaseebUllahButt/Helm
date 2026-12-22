@@ -128,10 +128,15 @@ test('a failed clone says why and tries again; deleting the chat stops a clone',
   cloner.job.finish('failed', 'GitHub says that repo is not there, or this account cannot see it.');
   await until(() => sessions.get(s.id).clone.state === 'failed' && sessions.get(s.id).status === 'idle');
   assert.equal(sessions.get(s.id).clone.state, 'failed');
-  assert.match(sessions.get(s.id).clone.error, /not there/);
-  assert.equal(sessions.get(s.id).status, 'idle');
+  const failed = sessions.get(s.id);
+  assert.match(failed.clone.error, /not there/);
+  assert.equal(failed.status, 'idle');
+  assert.ok((await sessions.recoveryAction(s.id, null, 'Dismiss', failed.clone, failed.updatedAt)).ok);
+  assert.equal(failed.clone.dismissed, true);
+  assert.equal(cloner.calls.length, 1);
 
   await sessions.retryClone(s.id);
+  assert.equal(failed.clone.dismissed, undefined);
   assert.equal(cloner.calls.at(-1).partialOk, true);
   assert.equal(sessions.get(s.id).clone.state, 'cloning');
   cloner.job.finish('done');

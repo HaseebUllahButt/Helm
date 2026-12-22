@@ -37,7 +37,8 @@ import { loadAuthSync, loadAuthDurable, saveAuth, clearAuth } from './store';
 import { loadBrains, saveBrain, forgetBrain, type RememberedBrain } from './brainStore';
 import { brainHost } from '@helm/protocol/brain-host';
 import { Client, LOOPBACK_HOST, chatFolder, type Environment, type Session, type Project, type NativeAgent } from './client';
-import { busyWord, needsAttention, runningThread, settledThread, unknownThread, listedThread } from './format';
+import { dismissError } from './session/problem';
+import { busyWord, needsAttention, needsRecovery, needsCloneRetry, runningThread, settledThread, unknownThread, listedThread } from './format';
 import { saveWorkspace, forgetWorkspace, workspaceScope } from './workspaceCache';
 import { sameSession, useWorkspaceData } from './useWorkspaceData';
 import { engineOf } from './engines';
@@ -1373,7 +1374,23 @@ function Shell({ client, conn, onSignOut }: {
   // The waiting box still sees them; the folded rail and Ctrl+Tab put them first.
   type Row = { env: Environment; s: Session };
   const unpinned = (x: Row) => !x.s.pinnedAt;
-  const waiting = ({ env: e, s }: Row) => ({
+  const dismissalFor = ({ env, s, lead }: AttentionRow) => {
+    if (s.status !== 'blocked' && !lead && (needsRecovery(s) || needsCloneRetry(s))) {
+      return { label: 'Dismiss error', run: () => dismissError(client, env.id, s) };
+    }
+    const helper = lead && s.status !== 'blocked';
+    if (!helper && !s.team?.failed) return;
+    const owner = lead ?? { env, s };
+    const label = helper ? 'Dismiss all helper failures in this chat'
+      : s.team?.failed === 1 ? 'Dismiss helper failure' : 'Dismiss helper failures';
+    return { label, run: async () => {
+      await client.rpc(owner.env.id, 'session.dismiss-child-failures', { id: owner.s.id });
+      await Promise.all((owner.s.remoteHelpers ?? []).filter(h => !h.archived && h.team?.failed)
+        .map(h => client.rpc(h.machine, 'session.dismiss-child-failures', { id: h.id })));
+    } };
+  };
+  const waiting = ({ env: e, s, lead }: AttentionRow) => ({
+    dismissal: dismissalFor({ env: e, s, lead }),
     envId: e.id, machine: e.name, s, current: isOpen({ env: e, s }),
     online: conn.online && e.online && !s.offline,
   });
@@ -1388,11 +1405,7 @@ function Shell({ client, conn, onSignOut }: {
       onReview={() => openSession(owner.env.id, owner.s, true)}
       helperFailure={!!lead && s.status !== 'blocked' && !!s.recovery}
       actions={rowCallsFor(e, s).actions}
-      onDismiss={async () => {
-        await client.rpc(owner.env.id, 'session.dismiss-child-failures', { id: owner.s.id });
-        await Promise.all((owner.s.remoteHelpers ?? []).filter(h => !h.archived && h.team?.failed)
-          .map(h => client.rpc(h.machine, 'session.dismiss-child-failures', { id: h.id })));
-      }} />;
+      dismissal={dismissalFor(row)} />;
   };
   const byId = new Map(blocked.map(row => [rowId(row), row]));
   const pinnedNow = everyone.filter(({ env: machine, s }) => !!s.pinnedAt && (machine.online || !liveEnvsSeen.current || needsAttention(s)))
@@ -1937,7 +1950,7 @@ function Shell({ client, conn, onSignOut }: {
       <WaitingIsland
         client={client} ping={islandPing} pick={islandPick}
         items={blocked.map(waiting)}
-        onOpen={(envId, s) => openSession(envId, s, s.status !== 'blocked' && !s.recovery && !!(s.team?.blocked || s.team?.failed))}
+        onOpen={(envId, s) => openSession(envId, s, s.status !== 'blocked' && !needsRecovery(s) && !needsCloneRetry(s) && !!(s.team?.blocked || s.team?.failed))}
       />
 
       {browserTabsOf && envs.some((e) => e.id === browserTabsOf.envId) && (

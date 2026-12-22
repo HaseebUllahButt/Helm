@@ -1,4 +1,12 @@
+import type { Client, Session } from '../client';
+import { needsCloneRetry } from '../format';
 import { errorMessage, isMissingSavedChat, missingFolderPath, SAFETY_BLOCK } from '../errors';
+
+export async function dismissError(client: Client, env: string, s: Session) {
+  const failure = needsCloneRetry(s) ? { clone: s.clone, updatedAt: s.updatedAt } : { recovery: s.recovery };
+  const result = await client.rpc(env, 'session.recovery-action', { id: s.id, action: 'Dismiss', ...failure });
+  if (!result.ok) throw new Error('Helm could not dismiss this error. Check the latest update.');
+}
 
 /** A task outcome, with a safe message and a way to continue. */
 export interface Problem { title: string; text: string; action?: string; changeModel?: boolean; newChat?: 'account' | 'folder' | 'chat'; raw?: string }

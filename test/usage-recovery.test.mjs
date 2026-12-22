@@ -274,6 +274,11 @@ test('continuing after an unconfirmed send does not send a new prompt', async t 
   assert.deepEqual(await f.sessions.recoveryAction(s.id, s.recovery, 'Retry'), { skipped: true });
   assert.equal(s.queuePaused, true);
   assert.equal(s.recovery.deliveryUncertain, true);
+  assert.deepEqual(await f.sessions.recoveryAction(s.id, { ...s.recovery, at: 1 }, 'Dismiss'), { skipped: true });
+  assert.equal(s.recovery.dismissed, undefined);
+  assert.ok((await f.sessions.recoveryAction(s.id, { ...s.recovery }, 'Dismiss')).ok);
+  assert.equal(s.recovery.dismissed, true);
+  assert.equal(s.queuePaused, true);
   await f.sessions.recover(s.id);
   assert.deepEqual(f.drivers[0].sent, []);
   assert.equal(s.queuePaused, false);

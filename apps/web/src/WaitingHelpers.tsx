@@ -37,7 +37,7 @@ export function attentionRows(roots: AttentionRow[], teams: Teams, machines: Env
       const parent = team.find(m => m.envId === host && m.session.id === child.delegation?.parentId);
       const lead = parent ? { env: machines.find(m => m.id === host) ?? root.env, s: parent.session } : root;
       if (blocked > 0 && helperState(child) === 'blocked' && child.status === 'blocked') blocked--;
-      else if (blocked > 0 && helperState(child) === 'error' && child.recovery && failureUnseen(child, lead.s.remoteHelpers)) failed--;
+      else if (blocked > 0 && helperState(child) === 'error' && child.recovery && !child.recovery.dismissed && failureUnseen(child, lead.s.remoteHelpers)) failed--;
       else continue;
       const row = { env, s: child, lead, root };
       rows.set(rowId(row), row);

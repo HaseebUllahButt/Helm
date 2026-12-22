@@ -461,14 +461,23 @@ export class Sessions extends EventEmitter {
     const s = this.get(id);
     if (s.archived || s.status === 'blocked' || s.status === 'working') return { skipped: true };
     if (clone) {
-      if (action !== 'Retry' || s.clone?.state !== 'failed' || s.updatedAt !== updatedAt
+      if (s.clone?.state !== 'failed' || s.updatedAt !== updatedAt
         || JSON.stringify(s.clone) !== JSON.stringify(clone)) return { skipped: true };
-      return this.retryClone(id);
+      if (action === 'Retry') return this.retryClone(id);
+      if (action !== 'Dismiss') return { skipped: true };
+      s.clone = { ...s.clone, dismissed: true };
+      return this.markSeen(id);
     }
     const r = s.recovery;
     if (!r || !expected || !Number.isFinite(r.at) || s.movedAway || s.moving
       || ['at', 'kind', 'message', 'turnId', 'retryTurnId', 'retryHelperTask', 'deliveryTurnId', 'deliveryUncertain', 'deliveryPending', 'errorCode']
         .some(key => expected[key] !== r[key])) return { skipped: true };
+    if (action === 'Dismiss') {
+      // Keep the same recovery object. A pending retry checks its identity.
+      if (r.autoResumeError !== expected.autoResumeError) return { skipped: true };
+      r.dismissed = true;
+      return this.markSeen(id);
+    }
     if (r.deliveryPending || r.deliveryUncertain || r.deliveryTurnId || /could not confirm delivery|the agent may have received this message/i.test(r.message)) {
       if (action !== 'Check') return { skipped: true };
       const ticket = r.deliveryTurnId ?? r.turnId;
@@ -1341,7 +1350,7 @@ export class Sessions extends EventEmitter {
   }
 
   async #startAfterClone(s) {
-    s.clone = { ...s.clone, state: 'done', percent: 100, error: undefined };
+    s.clone = { ...s.clone, state: 'done', percent: 100, error: undefined, dismissed: undefined };
     s.status = 'starting';
     this.emit('session', s);
     // The repo is in; only the agent has to be tried again.
@@ -1386,7 +1395,7 @@ export class Sessions extends EventEmitter {
     if (s.clone.cloned) { void this.#startAfterClone(s); return { ok: true }; }
     // A clone cut off half way can be cleared: this chat made that folder.
     const job = await this.cloner.begin({ repo: s.clone.repo, target: s.cwd, login: s.clone.login ?? undefined, partialOk: true });
-    s.clone = { ...s.clone, state: 'cloning', percent: 0, error: undefined };
+    s.clone = { ...s.clone, state: 'cloning', percent: 0, error: undefined, dismissed: undefined };
     s.status = 'starting';
     this.#save();
     this.emit('session', s);

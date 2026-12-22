@@ -102,7 +102,7 @@ export interface Session {
    * agent has not started and what is sent waits; `cloned` on a failure
    * means the repo is in and only the agent failed to start.
    */
-  clone?: { repo: string; login?: string | null; state: 'cloning' | 'done' | 'failed'; percent: number; error?: string; cloned?: boolean };
+  clone?: { repo: string; login?: string | null; state: 'cloning' | 'done' | 'failed'; percent: number; error?: string; cloned?: boolean; dismissed?: boolean };
   /** The chat's own git worktree, in a repo whose helm.json asks for one. */
   chatWorktree?: { repo: string; path: string; branch: string; base: string; setup?: 'running' | 'failed' };
   /** In a linked worktree: the same folder in the repo it came from. */
@@ -132,7 +132,7 @@ export interface Session {
   autoResumeLimited?: boolean;
   /** The chat's folder is missing. Candidates are repos that look like it. */
   folderLost?: { path: string; at: number; candidates?: string[] };
-  recovery?: { kind: 'limited' | 'error' | 'interrupted' | 'restart'; message: string; at: number; turnId?: string;
+  recovery?: { kind: 'limited' | 'error' | 'interrupted' | 'restart'; message: string; at: number; turnId?: string; dismissed?: boolean;
     deliveryTurnId?: string; deliveryPending?: boolean; deliveryUncertain?: boolean; retryHelperTask?: boolean;
     retryTurnId?: string; resetAt?: number | null; autoResumeError?: string; autoResumeCancelled?: boolean; errorCode?: string };
   /** How full the conversation's context is after its latest reply (Claude, Codex). */

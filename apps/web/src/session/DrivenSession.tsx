@@ -10,7 +10,7 @@ import { PermissionSheet, type QuestionHandle } from './PermissionSheet';
 import { TodoStrip, stripTodos } from './Todos';
 import { DeliveryStatus } from './DeliveryStatus';
 import { RecoveryCard } from './RecoveryCard';
-import { plainProblem } from './problem';
+import { dismissError, plainProblem } from './problem';
 import { useNumberedDelivery } from '../useNumberedDelivery';
 import { Controls, trayPrefs, type Kind } from './Controls';
 import { Transcript, splitNote, isCompaction } from './Transcript';
@@ -538,6 +538,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   // A failed turn is sent again as it was written; anything else (a pause,
   // a limit, a stop) carries on from the saved conversation.
   // The last message's turn, past a bare turn holding only the error line.
+  const dismissFailure = () => void call(() => dismissError(client, env.id, session));
   const recovery = session.recovery;
   const recoveryAction = recovery && plainProblem(recovery.kind, recovery.message, numberedDelivery, !!session.delegation).action;
   const reconnecting = recoveryAction === 'Check connection';
@@ -1025,7 +1026,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         {notice && !error && <div className="notice floating" role="status" onClick={() => setNotice('')}><Icon name="check" size={14} />{notice}</div>}
         {controls.sheet}
         {session.clone && session.clone.state !== 'done' && (
-          <CloneCard clone={session.clone} agent={engine} waiting={queuedTurns.length} busy={busy} offline={!env.online}
+          <CloneCard key={session.clone.state} clone={session.clone} onDismiss={dismissFailure} agent={engine} waiting={queuedTurns.length} busy={busy} offline={!env.online}
             onRetry={() => void call(() => client.rpc(env.id, 'session.cloneRetry', { id: session.id }, 60_000))} />
         )}
         {/* A reply you stopped already says so in the chat ("You stopped
@@ -1035,7 +1036,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
             onUse={(cwd) => void call(async () => onSession((await client.rpc<{ session: Session }>(env.id, 'session.folder', { id: session.id, cwd }, 30_000)).session))} />
         )}
         {session.recovery && session.recovery.kind !== 'interrupted' && (reconnecting || !working && !pending) && (
-          <RecoveryCard key={session.recovery.at} recovery={session.recovery} folder={session.cwd} numberedDelivery={numberedDelivery} helper={!!session.delegation} busy={busy} offline={!env.online} onRetry={retry} autoResume={session.autoResumeLimited}
+          <RecoveryCard key={session.recovery.at} onDismiss={dismissFailure} recovery={session.recovery} folder={session.cwd} numberedDelivery={numberedDelivery} helper={!!session.delegation} busy={busy} offline={!env.online} onRetry={retry} autoResume={session.autoResumeLimited}
             onChangeModel={controls.hasPicker('model') ? () => controls.show('model') : undefined}
             onNewChat={onNewChat}
             onFolder={onFolder}
