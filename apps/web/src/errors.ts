@@ -75,6 +75,8 @@ export function errorMessage(error: unknown, { machine, fallback = 'Helm cannot 
   if (/missing api key|no api key found/i.test(text)) return `Set the account key on ${machine || 'this machine'}. Try again.`;
   if (/\b(401|unauthorized|unauthorised)\b|not logged in|sign.?in|log.?in|authentication|credentials|token.*expired/i.test(text)) return `This account is signed out. Sign in again on ${machine || 'this machine'}. Try again.`;
   if (/\b(403|eacces|eperm)\b|permission denied|access denied|not allowed/i.test(text)) return 'Helm does not have access. Check the permissions and try again.';
+  // The browser's own storage, on the device in hand. The machine's disk is fine.
+  if (/quotaexceedederror/i.test(text)) return 'This browser has no storage left for Helm. Clear some browser data. Try again.';
   if (/\b(enospc|edquot)\b|no space left|disk.*full|quota.*exceeded|needs more free space/i.test(text)) return `Free some space on ${machine || 'this machine'}. Try again.`;
   if (/rate.?limit|\b429\b|usage limit/i.test(text)) return 'The service reached its usage limit. Try again later.';
   if (/context (window|length)|prompt is too long|too many tokens/i.test(text)) return 'This chat is too long. Summarize it or start a new chat.';

@@ -33,6 +33,11 @@
 - **Prove the drop (driven 2026-10-24):** `eval` a `dragover` with a
   `DataTransfer` file on `.main`, `shot`, then a `drop`. Proof: the card,
   then the file in the box and no card.
+- **Rule:** an unconfirmed send keeps its words in localStorage, which holds
+  about 5 MB for the whole app. Files over 64 KB go to IndexedDB
+  (`withoutFiles` in `client.ts`), so a PDF cannot block the send. Test:
+  `test/browser/delivery-recovery`, a file larger than browser storage.
+- **Rule:** show an error in a chat with `ErrorBar`, so it always has a ×.
 - **Tests:** `test/browser/image-paste`; `test/paste-store`,
   `retain-assets`.
 

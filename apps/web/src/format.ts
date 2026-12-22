@@ -51,9 +51,9 @@ export const bytes = (n?: number | null) =>
 export interface ThreadState {
   status?: string;
   team?: { background?: boolean; working?: number; blocked?: number; failed?: number };
-  recovery?: { kind?: string } | null;
+  recovery?: { kind?: string; dismissed?: boolean } | null;
   /** Started on a repo still coming down from GitHub; a failed one waits for "Try again". */
-  clone?: { state?: string } | null;
+  clone?: { state?: string; dismissed?: boolean } | null;
 }
 
 /** Pinned helpers also appear in the sidebar while keeping their parent link. */
@@ -66,11 +66,14 @@ export const busyStatus = (status?: string) => status === 'working' || status ==
 export const busyWord = (status?: string, compacting?: unknown) =>
   (status === 'starting' ? 'starting' : compacting ? 'compacting' : 'working');
 
+export const needsRecovery = (s: ThreadState) =>
+  !busyStatus(s.status) && !s.recovery?.dismissed && ['error', 'limited', 'restart'].includes(s.recovery?.kind ?? '');
+export const needsCloneRetry = (s: ThreadState) => s.clone?.state === 'failed' && !s.clone.dismissed;
+
 /** A question or approval is open, a child is stuck, or a turn failed and is waiting for a decision. */
 export const needsAttention = (s: ThreadState) =>
   s.status === 'blocked' || !!s.team?.blocked || !!s.team?.failed
-  || (!busyStatus(s.status) && ['error', 'limited', 'restart'].includes(s.recovery?.kind ?? ''))
-  || s.clone?.state === 'failed';
+  || needsRecovery(s) || needsCloneRetry(s);
 
 /** Running describes work in progress, not a process waiting for input. */
 export const runningThread = (s: ThreadState) => busyStatus(s.status) || !!s.team?.background || !!s.team?.working;

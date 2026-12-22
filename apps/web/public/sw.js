@@ -6,9 +6,8 @@
  * here would mean showing you a session state that is no longer true, which is
  * worse than showing you nothing.
  */
-// Bump this whenever the shell changes so an installed PWA cannot stay on a
-// previous bundle forever when its page has been left open for days.
-const CACHE = 'helm-shell-wordmark-v10';
+// The build updates this cache when the official icons change.
+const CACHE = 'helm-shell-__LOGO_VERSION__';
 const NAVIGATION_TIMEOUT_MS = 250;
 /**
  * Hashed bundles live apart from the shell: their names change every deploy,
@@ -19,7 +18,7 @@ const ASSETS = 'helm-assets';
 const MAX_ASSETS = 60;
 const SHELL = [
   '/', '/index.html', '/manifest.webmanifest',
-  '/icon.svg?v=10', '/favicon.svg?v=10', '/icon-180.png?v=10', '/icon-192.png?v=10', '/favicon-32.png?v=10',
+  '/icon.svg?v=logo', '/favicon.svg?v=logo', '/icon-180.png?v=logo', '/icon-192.png?v=logo', '/favicon-32.png?v=logo',
   '/fonts/archivo-semiexpanded-600.woff2', '/fonts/geist-latin-var.woff2',
 ];
 
@@ -199,8 +198,8 @@ self.addEventListener('push', (event) => {
       tag: data.tag || 'helm',
       renotify: true,
       requireInteraction: !data.tag?.startsWith('helm-done-'),
-      icon: '/icon-192.png?v=10',
-      badge: '/badge-96.png?v=10',
+      icon: '/icon-192.png?v=logo',
+      badge: '/badge-96.png?v=logo',
       data,
     });
   })());

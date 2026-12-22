@@ -782,6 +782,14 @@ button.linkish:hover { color: var(--text); }
   border: 1px solid color-mix(in srgb, var(--red) 32%, transparent);
 }
 .error.floating { margin: 0 14px 10px; }
+.error.closable { display: flex; align-items: flex-start; gap: 8px; padding-right: 6px; }
+.error.closable > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.error.closable > button {
+  flex: none; display: grid; place-items: center; width: 28px; height: 28px; min-height: 0; margin: -4px 0; padding: 0;
+  border: 0; border-radius: 8px; background: none; color: inherit; cursor: pointer; opacity: .8;
+}
+@media (pointer: coarse) { .error.closable > button { width: 36px; height: 36px; margin: -8px 0; } }
+.error.closable > button:hover { opacity: 1; background: color-mix(in srgb, var(--red) 14%, transparent); }
 .note { color: var(--mutedfg); font-size: var(--t-meta); line-height: 1.6; }
 .note.mono { font-family: var(--mono); font-size: var(--t-micro); }
 .own-browser .row { gap: 8px; }

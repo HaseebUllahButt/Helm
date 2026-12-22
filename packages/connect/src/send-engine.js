@@ -82,7 +82,7 @@ export class SendEngine {
     const destination = params.destination ?? old?.job.target.path ?? `~/${basename(path)}`;
     let kind = 'folder'; try { if (lstatSync(path).isFile()) kind = 'file'; } catch {}
     const id = randomBytes(12).toString('hex'), now = Date.now();
-    const r = { options: { ...params, includeEnv: params.includeEnv !== false }, job: {
+    const r = { options: { ...params, includeEnv: params.includeEnv === true }, job: {
       id, createdAt: now, updatedAt: now, finishedAt: null, source: { machineId: net.self, name: net.machines[net.self]?.name, path, kind },
       target: { machineId: peer.id, name: peer.name, path: destination }, again: !!old && old.job.target.path === destination, ...(params.internal ? { internal: true } : {}), phase: 'preparing', bytes: { total: null, sent: 0 }, files: { total: null, sent: 0 }, rate: null, eta: null, changed: null, route: null, error: null, left: [] } };
     this.jobs.set(id, r); this.update(r, true); this.launch(r);

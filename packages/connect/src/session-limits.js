@@ -76,6 +76,7 @@ export class LimitRecovery {
         catch (error) {
           if (s.recovery?.kind === 'limited') {
             s.recovery.autoResumeError = error.message;
+            delete s.recovery.dismissed;
             this.#core.save(); this.#sessions.emit('session', s);
           }
         }

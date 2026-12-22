@@ -20,7 +20,7 @@ import { optionArgs, peekModels, listModels, followNewModels } from './models.js
 import { modelPrefs, startPrefs, saveModelPrefs, accountKey, pickerPrefs } from './settings.js';
 import { EventLog } from './events.js';
 import { nativeCodexSocket } from './drivers/codex.js';
-import { defaultMode, modeFromAuto } from './modes.js';
+import { defaultMode, modeFromAuto, modesFor, outsideMode, outsideModeError } from './modes.js';
 import { ModeFooter, MODE_FROM_LABEL } from './native-mode.js';
 import { TerminalHost, NativeHosts, PROC_SOCKET_PATH, NATIVE_SOCKET_PATH, watchTerminalMemory } from './terminals.js';
 import { inventory, scratchFolder } from './inventory.js';
@@ -461,14 +461,23 @@ export class Sessions extends EventEmitter {
     const s = this.get(id);
     if (s.archived || s.status === 'blocked' || s.status === 'working') return { skipped: true };
     if (clone) {
-      if (action !== 'Retry' || s.clone?.state !== 'failed' || s.updatedAt !== updatedAt
+      if (s.clone?.state !== 'failed' || s.updatedAt !== updatedAt
         || JSON.stringify(s.clone) !== JSON.stringify(clone)) return { skipped: true };
-      return this.retryClone(id);
+      if (action === 'Retry') return this.retryClone(id);
+      if (action !== 'Dismiss') return { skipped: true };
+      s.clone = { ...s.clone, dismissed: true };
+      return this.markSeen(id);
     }
     const r = s.recovery;
     if (!r || !expected || !Number.isFinite(r.at) || s.movedAway || s.moving
       || ['at', 'kind', 'message', 'turnId', 'retryTurnId', 'retryHelperTask', 'deliveryTurnId', 'deliveryUncertain', 'deliveryPending', 'errorCode']
         .some(key => expected[key] !== r[key])) return { skipped: true };
+    if (action === 'Dismiss') {
+      // Keep the same recovery object. A pending retry checks its identity.
+      if (r.autoResumeError !== expected.autoResumeError) return { skipped: true };
+      r.dismissed = true;
+      return this.markSeen(id);
+    }
     if (r.deliveryPending || r.deliveryUncertain || r.deliveryTurnId || /could not confirm delivery|the agent may have received this message/i.test(r.message)) {
       if (action !== 'Check') return { skipped: true };
       const ticket = r.deliveryTurnId ?? r.turnId;
@@ -980,7 +989,7 @@ export class Sessions extends EventEmitter {
     if (!saved.sessions?.some(s => s.id === id)) throw new Error('Cannot save this chat. Check free disk space.');
   }
 
-  async #start({ reservedSessionId, onStartSetup, cwd, quick = false, profileId, title, model, auto, effort, mode, speed, brain = false, parent = null, originHandoffId = null, delegation = null, originAutomationId = null, clone = null, size = null, helperWorktree = null, keyPermit, launchNotice }) {
+  async #start({ outsideInput = false, reservedSessionId, onStartSetup, cwd, quick = false, profileId, title, model, auto, effort, mode, speed, brain = false, parent = null, originHandoffId = null, delegation = null, originAutomationId = null, clone = null, size = null, helperWorktree = null, keyPermit, launchNotice }) {
     if (originAutomationId != null) {
       if (!/^[A-Za-z0-9._:-]{1,120}$/.test(originAutomationId)) throw new Error('invalid automation identity');
       const existing = this.findAutomationSession(originAutomationId);
@@ -1033,6 +1042,10 @@ export class Sessions extends EventEmitter {
     const defaults = startPrefs(profile) ?? {};
     if (!effort) effort = defaults.effort ?? null;
     if (mode === 'plan') throw new Error('plan mode is not supported; dispatch the task directly');
+    if (outsideInput) {
+      mode = outsideMode(profile.engine)?.id;
+      if (!mode) throw new Error(outsideModeError(profile));
+    }
     if (!mode) mode = defaults.mode === 'plan' ? defaultMode(profile.engine) : defaults.mode ?? null;
     if (!speed) speed = defaults.speed ?? null;
     const lineage = parentLink(parent);
@@ -1337,7 +1350,7 @@ export class Sessions extends EventEmitter {
   }
 
   async #startAfterClone(s) {
-    s.clone = { ...s.clone, state: 'done', percent: 100, error: undefined };
+    s.clone = { ...s.clone, state: 'done', percent: 100, error: undefined, dismissed: undefined };
     s.status = 'starting';
     this.emit('session', s);
     // The repo is in; only the agent has to be tried again.
@@ -1382,7 +1395,7 @@ export class Sessions extends EventEmitter {
     if (s.clone.cloned) { void this.#startAfterClone(s); return { ok: true }; }
     // A clone cut off half way can be cleared: this chat made that folder.
     const job = await this.cloner.begin({ repo: s.clone.repo, target: s.cwd, login: s.clone.login ?? undefined, partialOk: true });
-    s.clone = { ...s.clone, state: 'cloning', percent: 0, error: undefined };
+    s.clone = { ...s.clone, state: 'cloning', percent: 0, error: undefined, dismissed: undefined };
     s.status = 'starting';
     this.#save();
     this.emit('session', s);
@@ -2317,6 +2330,7 @@ export class Sessions extends EventEmitter {
       return this.#natives.nativeWrite(s, '/bash-guard', { confirmedMode: mode });
     }
     if (s.nativeChat && s.engine === 'claude') return this.#natives.nativeMode(s, mode);
+    if (!modesFor(s.engine).some(option => option.id === mode)) throw new Error('Choose a permission mode that this agent supports.');
     if (!s.driver) throw new Error('not a headless session');
     const d = this.#drivers.get(id);
     // A driver that says not applied (an ACP refusal, or no answer) keeps

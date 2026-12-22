@@ -51,7 +51,7 @@ export class TaskTransfers {
       targetMachineId: params.targetMachineId, folder: params.folder,
       targetFolder: params.targetFolder || null, sessionId: params.sessionId || null,
       profileId: params.profileId, model: params.model || null, mode: params.mode || null,
-      prompt: params.prompt || '', includeEnv: params.includeEnv !== false,
+      prompt: params.prompt || '', includeEnv: params.includeEnv === true,
       returnToSource: params.returnToSource !== false,
       ...(params.keyPermit ? { keyPermit: params.keyPermit } : {}),
     };
@@ -367,7 +367,7 @@ export class TaskTransfers {
             // Return baselines are local state only; code always travels over SendEngine.
             if (intent.returnToSource) {
               try {
-                const baseline = createCodeSnapshot(intent.folder, { includeEnv: intent.includeEnv });
+                const baseline = createCodeSnapshot(intent.folder, { includeEnv: intent.includeEnv, sentFolder: true });
                 record.sourceFolder = resolve(expand(intent.folder)); record.baseline = snapshotBaseline(baseline);
                 record.checkpoint = taskCheckpoint(join(this.directory, `${params.handoffId}.git-checkpoints`), baseline);
                 record.baselineEnvelope = sealCodeSnapshot(baseline, codeKeyInfo().codePubkey, params.handoffId);

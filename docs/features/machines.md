@@ -31,7 +31,11 @@ owner's home or network to bypass this check.
   This keeps the public web address when the browser blocks local access.
   Older homes and offline computers use the local page. Test both paths
   with `test/onboarding` and `test/browser/onboarding`.
-  A browser stays signed in until it is removed.
+  A paired browser can save a passkey in Settings → Devices on its HTTPS home.
+  If site data is lost, **Sign in with a passkey** binds a fresh browser key
+  to the same device. Each home stores its own registrations. Removing the
+  device blocks recovery even if another home still has the registration.
+  Test with `test/browser/onboarding`.
   Its credential still carries a seven-day expiry, because older Helm refuses
   one without it; newer Helm ignores the expiry.
   Old credentials stop working after the security update. A browser pairs
@@ -193,7 +197,11 @@ owner's home or network to bypass this check.
   Interrupted-job and signed-receipt recovery are also covered by the tests.
 - **Traps:** current Send streams files without the old snapshot size or
   file-count caps. It keeps source files. Sending again keeps files created
-  on the target.
+  on the target. Send and Send task leave working .env files here unless
+  you select them or add --include-env. Git history may contain old copies.
+  Folder copies skip private paths such as .ssh, .helm and .npmrc.
+  Helm checks common settings files up to 1 MB for likely passwords and
+  keys. This check cannot find every secret.
   Older targets show a compatibility message: their copy has no atomic
   publication or signed completion receipt. A lost start reply needs **Check
   status**, not another send. A stopped send's **Retry** uses its original

@@ -43,6 +43,12 @@ limit, the same as Codex's own usable window (95% of 272K).
 Terminal Codex chats keep the account's own limit. The ACP tools, Pi and OMP
 report no cache time either. Native terminal Claude chats: not offered.
 
+Read limits (`read-limits.js`): Helm lowers how much one file read or one
+command may add to a chat. Claude: chats Helm runs and terminal chats.
+Codex: chats Helm runs; terminal chats keep the account's own limit. A
+number in the account's `settings.json` or `config.toml` wins. The other
+tools have no limit from Helm: they get only the rule in `usageNote`.
+
 Shared local model accounts use OpenCode 1, OpenCode 2 or Pi with an
 OpenAI-compatible provider. Helm gives each account its own CLI config.
 The other engines and CLI chats started outside Helm have no automatic

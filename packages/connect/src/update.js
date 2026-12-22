@@ -9,6 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { HOME, HELM_DIR } from './paths.js';
 import { systemdArg } from './service.js';
 import { prepareRelease, publishRelease } from './release.js';
+import { ownNode } from './own-node.js';
 import { webBuild } from './web-build.js';
 
 const exec = promisify(execFile);
@@ -798,7 +799,7 @@ async function finishUpdate(state, restart) {
   state.phase = 'starting';
   state.deadline = Date.now() + 90_000;
   writeUpdateState(state);
-  const worker = spawn(process.execPath, ['--input-type=module', '-e',
+  const worker = spawn(ownNode(), ['--input-type=module', '-e',
     `const m = await import(${JSON.stringify(import.meta.url)}); process.send('ready'); await m.watchRelease({id:${JSON.stringify(state.id)}});`],
     // Its own folder: the caller's may be a chat worktree that is gone by
     // now, and Node cannot start in a deleted folder.
@@ -869,6 +870,11 @@ export async function watchRelease({ id, sleep = (ms) => new Promise(r => setTim
       await restoreArtifacts(state);
       if (state.rollback === false) await git(['branch', `helm-recovery-${state.id || randomUUID()}`, state.targetHead]);
       await git(['reset', '--hard', '--quiet', state.previousHead]);
+      // A peer can still offer the failed build on its next update check.
+      // Use the same hold as an explicit rollback, scoped to this exact pair.
+      if (state.previousHead !== state.targetHead) writeAtomicState(ROLLBACK_HOLD_FILE, {
+        dir: state.dir, restoredHead: state.previousHead, rejectedHead: state.targetHead,
+      });
       await clearUpdateState(state);
       if (state.units?.length) await restartServices(state.units);
       else await requestRestart();

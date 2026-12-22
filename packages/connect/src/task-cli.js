@@ -7,8 +7,9 @@ export function parseTaskArgs(args, { env = process.env, cwd = process.cwd(), ma
   const { options, words } = parseAgentArgs(args, {
     values: ['account', 'source-folder', 'target-folder', 'session', 'model', 'mode', 'handoff-id'],
     repeat: ['key'],
-    switches: ['no-env', 'allow-skipped', 'json'],
+    switches: ['include-env', 'no-env', 'allow-skipped', 'json'],
   });
+  if (options['include-env'] && (options['no-env'] || options.key)) throw new Error('Use --include-env without --no-env or --key.');
   const who = words.shift();
   if (!who || !options.account) throw new Error('usage: helm send-task <machine> --account <target-profile> [task...]');
   const handoffId = options['handoff-id'] || randomBytes(12).toString('hex');
@@ -21,6 +22,6 @@ export function parseTaskArgs(args, { env = process.env, cwd = process.cwd(), ma
     // there requires --session so another project cannot pause this chat.
     sessionId: options.session || (!options['source-folder'] ? env.HELM_SESSION_ID : undefined),
     model: options.model, mode: options.mode, prompt: words.join(' '),
-    includeEnv: !options['no-env'] && !options.key, allowSkipped: !!options['allow-skipped'],
+    includeEnv: !!options['include-env'], allowSkipped: !!options['allow-skipped'],
   } };
 }

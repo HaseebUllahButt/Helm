@@ -15,6 +15,12 @@ export function parseWorkArgs(args, { remote = false } = {}) {
   }
   while (flags.length) {
     const flag = flags.shift();
+    if (flag === '--id' && remote) {
+      const id = flags.shift();
+      if (options.id || !COMMAND_ID.test(id)) throw new Error('Give one command ID with 32 lowercase hexadecimal digits.');
+      options.id = id;
+      continue;
+    }
     if (flag === '--heavy') { options.heavy = true; continue; }
     if (flag === '--wake' && remote) { options.wake = true; continue; }
     if (!['--cwd', '--timeout', '--env', '--key'].includes(flag) || !flags.length) throw new Error(`invalid command option: ${flag}`);
@@ -94,7 +100,7 @@ export async function runRemoteCommand(options, { net, machineId, connect = conn
     options.machine = net.machines[net.self]?.name ?? net.self;
     options.cwd = resolve(options.cwd ?? process.cwd());
   }
-  const id = randomBytes(16).toString('hex');
+  const id = options.id ?? randomBytes(16).toString('hex');
   let connection, cursor = 0, cancelRequested = false;
   const waking = options.wake ? new AbortController() : null;
   const cancel = () => {

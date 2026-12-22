@@ -5,9 +5,12 @@ import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { Driver, checkVersion, assertFolder, waitForExit, confirmInputWrite } from './index.js';
 import { MADE_WAY_NOTE } from '@helm/protocol/brief';
+import { LineBuffer } from '../line-buffer.js';
 import { modeFor } from '../modes.js';
 import { nonAgentClaudeTask, staleAgentCards, stoppedTask } from '../claude-tasks.js';
 import { bareModel, compactWindow, configDir } from '../context-limit.js';
+import { takeClaudeSettings, withReadLimits } from '../read-limits.js';
+import { expand } from '../paths.js';
 import { WORTH_SAYING } from '@helm/usage/recache';
 import { cacheTtlOf } from '@helm/usage/idle-history';
 
@@ -254,7 +257,15 @@ export class ClaudeDriver extends Driver {
 
   get args() {
     const mode = modeFor('claude', this.mode);
-    const args = [...this.profileArgs, ...BASE_ARGS, '--permission-mode', mode?.cli ?? 'manual'];
+    let own = this.profileArgs, settings = null;
+    // Settings Helm cannot read go to Claude as they are, so it reports the fault.
+    try {
+      const taken = takeClaudeSettings(own, expand(this.cwd));
+      settings = withReadLimits(taken.settings, { ...process.env, ...this.env });
+      own = taken.rest;
+    } catch { /* leave them */ }
+    const args = [...own, ...BASE_ARGS, '--permission-mode', mode?.cli ?? 'manual'];
+    if (settings) args.push('--settings', JSON.stringify(settings));
     if (this.model) args.push('--model', this.model);
     if (this.effort) args.push('--effort', this.effort);
     // The CLI's own subagents stay on: they show as cards like any other
@@ -450,16 +461,15 @@ export class ClaudeDriver extends Driver {
         resolve({ code, signal });
       });
     });
-    let buf = '';
-    pipe.onData((chunk) => {
+    const lines = new LineBuffer();
+    pipe.onData(chunk => {
       this.heartbeat();
-      buf += chunk;
-      let i;
-      while ((i = buf.indexOf('\n')) >= 0) {
-        const line = buf.slice(0, i); buf = buf.slice(i + 1);
+      lines.write(chunk);
+      let line;
+      while ((line = lines.read()) !== null) {
         if (!line.trim()) continue;
         try { this.#onMessage(JSON.parse(line)); }
-        catch { this.log(`claude: ${line.slice(0, 200)}`); }
+        catch { this.unreadableMessage(); }
       }
     });
   }
@@ -728,24 +738,28 @@ export class ClaudeDriver extends Driver {
   /** Whether a model switch now would be priced by Claude itself. */
   get modelSwitchSignal() { return this.#modelSwitchSignal && !!this.#pipe; }
 
+  #switchingMode = false;
+
   async setMode(id) {
-    this.mode = id;
     const mode = modeFor('claude', id);
-    // A mode change can happen while the owner is already looking at a
-    // permission card. Settle those requests under the new policy now; don't
-    // leave a stale card open after choosing Auto or Bypass.
+    if (mode?.id !== id) throw new Error('Choose a supported Claude permission mode.');
+    if (this.#switchingMode) throw new Error('Wait for Claude to confirm the previous permission change.');
+    if (this.#pipe) {
+      this.#switchingMode = true;
+      this.modeUnconfirmed = true;
+      try {
+        const response = await this.#control({ subtype: 'set_permission_mode', mode: mode.cli === 'manual' ? 'default' : mode.cli });
+        if (response?.subtype !== 'success') throw new Error('Claude did not confirm the permission change. Check the mode before you continue.');
+        this.modeUnconfirmed = false;
+      } finally { this.#switchingMode = false; }
+    }
+    // Only a confirmed change can answer an open permission card.
+    this.mode = id;
     const decision = automaticDecision(id, 'permission');
     if (decision) {
       for (const [requestId, pending] of [...this.pending]) {
         if (pending.kind !== 'question') await this.answer(requestId, decision);
       }
-    }
-    if (this.#pipe && mode) {
-      this.#control({ subtype: 'set_permission_mode', mode: mode.cli === 'manual' ? 'default' : mode.cli })
-        .then((response) => {
-          if (response?.subtype !== 'success') this.log(`claude: could not switch permission mode to ${mode.cli}`);
-        })
-        .catch((err) => this.log(`claude: could not switch permission mode to ${mode.cli}: ${err.message}`));
     }
   }
 

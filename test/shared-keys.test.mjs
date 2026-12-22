@@ -168,6 +168,10 @@ test('keys survive arbitrary pipe chunk boundaries and stay out of command recor
 test('repeatable key flags preserve words after -- and keyed tasks skip env files', () => {
   assert.deepEqual(parseWorkArgs(['--key', 'A', '--key', 'B', '--', 'echo', '--key']).keys, ['A', 'B']);
   assert.deepEqual(parseSpawnArgs(['work', '-', 'fake', '--key', 'A', '--key', 'B', '--', '--key']).options.key, ['A', 'B']);
+  const envChoice = (...flags) => parseTaskArgs(['work', '--account', 'fake', ...flags, '--', 'hi'], { machineId: name => name }).request.includeEnv;
+  assert.equal(envChoice(), false);
+  assert.equal(envChoice('--include-env'), true);
+  assert.throws(() => envChoice('--include-env', '--key', 'A'), /without/);
   const task = parseTaskArgs(['work', '--account', 'fake', '--key', 'A', '--key', 'B', '--', 'hi'], { machineId: name => name });
   assert.equal(task.request.includeEnv, false);
   assert.deepEqual(task.options.key, ['A', 'B']);

@@ -4,13 +4,26 @@ import { Icon } from '../Icon';
 import { errorMessage } from '../errors';
 import { plainProblem, type Problem } from './problem';
 
+// A dismissed alert still has a way back to its details and retry controls.
+export function useFailureCard(dismissed: boolean | undefined, offline: boolean, busy: boolean, onDismiss?: () => void) {
+  const [expanded, setExpanded] = useState<boolean>();
+  if (!onDismiss) return {};
+  if (expanded === false || (dismissed && !expanded)) {
+    return { show: <button className="linkish" onClick={() => setExpanded(true)}>Show error</button> };
+  }
+  const hide = dismissed || offline;
+  const label = hide ? 'Hide error' : 'Dismiss error';
+  return { close: <button className="recovery-x" aria-label={label} title={label} disabled={busy}
+    onClick={hide ? () => setExpanded(false) : onDismiss}><Icon name="close" size={14} /></button> };
+}
+
 /**
  * The task stopped and was not finished: what happened, in a sentence, and
  * the one thing to do about it. It sits above the message box, where the
  * eye already is when a turn ends, not at the top of a long thread. The
  * original failure stays behind Details.
  */
-export function RecoveryCard({ compactAction, recovery, folder, busy, offline, onRetry, onChangeModel, onNewChat, onFolder, autoResume, onAutoResume, numberedDelivery = false, helper = false }: {
+export function RecoveryCard({ compactAction, recovery, folder, busy, offline, onRetry, onDismiss, onChangeModel, onNewChat, onFolder, autoResume, onAutoResume, numberedDelivery = false, helper = false }: {
   compactAction?: string;
   recovery: NonNullable<Session['recovery']>;
   folder?: string;
@@ -19,15 +32,15 @@ export function RecoveryCard({ compactAction, recovery, folder, busy, offline, o
   busy: boolean; offline: boolean;
   /** Absent while there is nothing to retry from here. */
   onRetry?: () => void;
+  onDismiss?: () => void;
   onChangeModel?: () => void;
   onNewChat?: (pickFolder: boolean) => void;
   onFolder?: () => void;
   autoResume?: boolean; onAutoResume?: (on: boolean) => void;
 }) {
   const [details, setDetails] = useState(false);
-  // Hidden on this screen only; the next turn's outcome replaces it anyway.
-  const [hiddenAt, setHiddenAt] = useState(0);
-  if (hiddenAt === recovery.at) return null;
+  const card = useFailureCard(recovery.dismissed, offline, busy, onDismiss);
+  if (card.show) return card.show;
   const p: Problem = recovery.errorCode === 'account_auth_required'
     ? { title: 'Check this account', action: 'Resume', text: errorMessage(recovery.message), raw: recovery.message }
     : plainProblem(recovery.kind, recovery.message, numberedDelivery, helper);
@@ -48,7 +61,7 @@ export function RecoveryCard({ compactAction, recovery, folder, busy, offline, o
           {p.newChat === 'folder' && folder && !p.text.includes(folder) && <p className="recovery-folder">{folder}</p>}
           {recovery.autoResumeError && <p className="error">{errorMessage(recovery.autoResumeError)}</p>}
         </div>
-        {!compactAction && <button className="recovery-x" aria-label="Hide" onClick={() => setHiddenAt(recovery.at)}><Icon name="close" size={14} /></button>}
+        {card.close}
       </div>
       {recovery.kind === 'limited' && onAutoResume && <label className="automation-option"><input type="checkbox" checked={!!autoResume} disabled={busy || offline} onChange={event => onAutoResume(event.target.checked)} /> Continue when the limit resets</label>}
       {details && p.raw && <pre className="recovery-raw">{p.raw}</pre>}

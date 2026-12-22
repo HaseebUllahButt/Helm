@@ -87,8 +87,10 @@ test('claude -c or --resume in the old window joins the shared terminal instead 
 test('a result already in the transcript is not a new safe point', async () => {
   const path = join(root, 'old-result.jsonl');
   const result = JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', content: 'done' }] } });
-  writeFileSync(path, result + '\n');
+  writeFileSync(path, 'x'.repeat(100000) + '\n' + result + '\n' + result.slice(0, 15));
   const cancel = new AbortController();
+  // The watcher and poll timer do not keep Node running by themselves.
+  const deadline = setTimeout(() => cancel.abort(), 10000);
   let checked;
   const checkedAgain = new Promise(resolve => { checked = resolve; });
   let calls = 0, finished = false;
@@ -97,12 +99,13 @@ test('a result already in the transcript is not a new safe point', async () => {
     return 'working';
   } }).then(value => { finished = true; return value; });
   try {
-    appendFileSync(path, '\n');
+    appendFileSync(path, result.slice(15) + '\n');
     await checkedAgain;
     assert.equal(finished, false, 'the prior step must not stop the current step');
     appendFileSync(path, result + '\n');
     assert.deepEqual(await waiting, { wasWorking: true });
   } finally {
+    clearTimeout(deadline);
     cancel.abort();
     await waiting.catch(() => {});
   }
@@ -113,12 +116,15 @@ test('a Pi tool step landing is a safe point, even though Pi records it as a too
   writeFileSync(path, JSON.stringify({ type: 'session', version: 3, id: 'pi1', cwd: work }) + '\n'
     + JSON.stringify({ type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'go' }] } }) + '\n');
   const cancel = new AbortController();
+  // The watcher and poll timer do not keep Node running by themselves.
+  const deadline = setTimeout(() => cancel.abort(), 10000);
   const waiting = safePoint({ transcript: path, pid: process.pid, signal: cancel.signal, status: () => 'working' });
   try {
     appendFileSync(path, JSON.stringify({ type: 'message', message: { role: 'assistant', content: [{ type: 'toolCall', name: 'bash' }] } }) + '\n');
     appendFileSync(path, JSON.stringify({ type: 'message', message: { role: 'toolResult', content: [{ type: 'text', text: 'done' }] } }) + '\n');
     assert.deepEqual(await waiting, { wasWorking: true });
   } finally {
+    clearTimeout(deadline);
     cancel.abort();
     await waiting.catch(() => {});
   }

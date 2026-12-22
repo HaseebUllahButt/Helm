@@ -7,7 +7,7 @@ import { getProfiles, materialize } from './profiles.js';
 import { sessionSnapshot } from './transcript.js';
 import { canInspectExternalCodex } from './drivers/codex.js';
 import { devinUsageReport } from './devin-usage.js';
-import { defaultMode } from './modes.js';
+import { defaultMode, outsideModeError } from './modes.js';
 import { opencodeServiceSessions, opencodeServiceActive } from './opencode-service.js';
 import { hostedProcId } from './hosted-process.js';
 import { messageDelivery } from '@helm/protocol/message-delivery';
@@ -44,6 +44,11 @@ export class SessionDelivery {
   async input(id, text, { raw = false, attachments = [], turnId: requestedTurnId = null, messageId, delivery = 'auto', references = [], source = 'user', history, terminalDelivery } = {}) {
     this.#core.rewinder.assertRewindUnlocked(id);
     const s = this.#sessions.get(id);
+    if (source === 'webhook' || source === 'github-watch') {
+      const error = outsideModeError(s);
+      if (error) throw new Error(error);
+      if (text.trimStart().startsWith('/')) throw new Error('Start the task with your instructions. Outside messages cannot run chat commands.');
+    }
     const numbered = this.#sessions.machineInputDelivery?.enabled === true
       || !!this.#sessions.inputDelivery?.state(id, requestedTurnId);
     const driven = s.driver || numbered && s.external;
@@ -272,7 +277,7 @@ export class SessionDelivery {
         type: 'turn.start', turnId, text: commandText, queued: busy,
         ...(messageId ? { messageId } : {}),
         ...(this.#sessions.inputDelivery?.state(id, turnId) ? { numbered: true } : {}),
-        delivery, references, referenceContext, ...(source === 'agent' ? { source } : {}),
+        delivery, references, referenceContext, ...(['agent', 'webhook', 'github-watch'].includes(source) ? { source } : {}),
         ...(introduce ? { introduce: true } : {}),
         ...(sideband ? { local: true } : {}),
         ...(compact != null ? { compact } : {}),
@@ -434,6 +439,15 @@ export class SessionDelivery {
     // Main only logs the write to the queue for a queued prompt.
     const directClaude = !lease && !item.queued && s.engine === 'claude' && item.compact == null;
     let writeStarted = false;
+    // Recheck queued messages after a restart, a provider change or a mode change.
+    const outside = item.source === 'webhook' || item.source === 'github-watch' || /^local-(hook|gh)-/.test(item.turnId);
+    const checkOutside = () => {
+      if (!outside) return;
+      const error = outsideModeError(s) || outsideModeError({ engine: s.engine, mode: d.mode });
+      if (error || d.modeUnconfirmed || item.text.trimStart().startsWith('/')) {
+        throw Object.assign(new Error(error || 'Helm could not confirm safe settings for this outside message.'), { deliveryNotSent: true });
+      }
+    };
     const mark = (forced = false) => {
       this.#checkDelivery(s, item);
       const record = legacy ? item.queued && item.compact == null
@@ -446,6 +460,7 @@ export class SessionDelivery {
       writeStarted = true;
     };
     const beforeWrite = ({ local = false } = {}) => {
+      checkOutside();
       if (!lease || !d?.confirmsInputWrites) return mark();
       const written = this.#beginManagedWrite(s, item, ledger, lease, clientId, local);
       writeStarted = !!written;
@@ -464,6 +479,11 @@ export class SessionDelivery {
       }
       d ??= await this.#core.driver(s);
       if (lease && ledger.lease(s.id, item.turnId) !== lease) return;
+      if (outside) {
+        checkOutside();
+        await d.start();
+        checkOutside();
+      }
       if (this.#core.delegation.discardConsumedResult(s, item.turnId, item)) return;
       if (s.stoppedAt || (item.stopGeneration != null && item.stopGeneration !== (s.stopGeneration ?? 0))) {
         throw new Error('message cancelled because the thread was stopped');
@@ -516,6 +536,7 @@ export class SessionDelivery {
       const prompt = context.length ? `${context.join('\n\n')}\n\nCurrent user request:\n${request}` : request;
       // A crash after the CLI call starts cannot prove that it did not read
       // this ticket. Record that boundary before either send method runs.
+      checkOutside();
       if (!d.recordsInputAtWrite) mark();
       sending = item.queued;
       if (item.images.length && driverTakesImages(d)) {

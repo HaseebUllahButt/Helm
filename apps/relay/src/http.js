@@ -1,3 +1,4 @@
+import { passkeyRequest, forgetPasskey } from './passkeys.js';
 import { phoneRequest, dropPhone, phoneInfo } from './phone-control.js';
 import { timingSafeEqual } from 'node:crypto';
 import { gzip } from 'node:zlib';
@@ -371,11 +372,11 @@ export function listMachines(online) {
  * on the sign-in screen. The new device has no subscription yet, so it cannot
  * be woken by its own arrival.
  */
-function announceNewDevice(device) {
+function announceNewDevice(device, restored = false) {
   if (!device) return;
   fanOut(q.pushAll.all(), {
     tag: `device-paired-${device.id}`,
-    title: 'A new device paired',
+    title: restored ? 'Passkey used to sign in' : 'A new device paired',
     view: 'devices', // where tapping it should land
     body: `${device.label} can now control your machines. Not you? Open Devices and remove it.`,
   }, {
@@ -506,6 +507,28 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
         'content-type': 'application/json', 'cache-control': 'no-store', ...SECURITY_HEADERS,
       });
       return res.end(JSON.stringify({ local: localKey() }));
+    }
+
+    const passkey = /^\/api\/passkey\/(register|save|status|remove|login|verify)$/.exec(path);
+    if (passkey && req.method === 'POST') {
+      const action = passkey[1];
+      const signingIn = action === 'login' || action === 'verify';
+      const caller = signingIn ? null : identify(clientTokenFrom(req.headers.authorization), req);
+      if (!signingIn && caller?.claims.role !== ROLE.DEVICE) return json(res, 401, { error: 'Pair this device first.' });
+      const body = await readBody(req, 64 * 1024).catch(() => null);
+      const current = loadNetwork();
+      if (caller && (caller.net.id !== current?.id || !current.devices[caller.claims.sub])) {
+        return json(res, 403, { error: 'Pair this device again.' });
+      }
+      return passkeyRequest(current, origin, caller?.claims.sub, action, body, (code, result) => {
+        if (result.token) {
+          q.seenSet.run(result.deviceId, now());
+          announceNewDevice(current.devices[result.deviceId], true);
+          result.endpoints = allEndpoints(current);
+          result.trust = hubTrust(current);
+        }
+        return json(res, code, result);
+      });
     }
 
     // Exchange the short-lived password for a durable device token. The token
@@ -883,8 +906,11 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
         });
       }
       revoke(net, id);
-      if (kind === 'devices') dropPhone(net.id, id);
-      if (kind === 'devices') q.seenDelete.run(id);
+      if (kind === 'devices') {
+        dropPhone(net.id, id);
+        q.seenDelete.run(id);
+        forgetPasskey.run(net.id, id);
+      }
       // Close what they have open, not just what they open next: a machine's
       // daemon socket, and every client socket a removed device holds.
       if (kick) kick(id);

@@ -2,6 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { useNow } from '../useNow';
 import type { Client, Environment, Session } from '../client';
 import { errorMessage } from '../errors';
+import { ErrorBar } from '../ErrorBar';
 import { EngineMark } from '../EngineMark';
 import { BackIcon, Icon } from '../Icon';
 import { Route } from '../Route';
@@ -115,7 +116,7 @@ export function StartingChatView({ client, env, startId, onBack, onOpen, onChoos
       <Transcript turns={turns} status="idle" loaded empty="" onWithdraw={failed || !message || chat.session ? undefined : () => safely(() => unsendChat(startId))} />
       {message && !failed && <p className="starting-note" role="status"><Icon name="think" size={12} />{waited >= 3 && (client.latency?.(env.id) ?? 0) >= SLOW_LINK_MS
         ? `${env.name}'s link is slow. Your message waits to send.` : `Sends as soon as ${chat.agent} is ready.`}</p>}
-      {saveError && <p role="alert" className="error">{saveError}</p>}
+      <ErrorBar text={saveError} />
       <Composer
         draft={draft} setDraft={setDraft} engine={chat.engine} keys={false}
         canAttach={false} statusLine={<LimitsLine windows={limits} account={chat.profileId} />}

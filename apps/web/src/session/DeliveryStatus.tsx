@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import type { Client } from '../client';
 import { errorMessage } from '../errors';
+import { ErrorBar } from '../ErrorBar';
 
 /** A send is quiet this long before the chat says it is still on its way. */
 export const SEND_NOTE_AFTER_MS = 3000;
@@ -118,7 +119,7 @@ export function DeliveryStatus({ client, env, id, machine, numbered = false }: {
       <span>{others.some(action => action.method === 'session.answer-deliver') ? `Sending your answer to ${name}…` : 'Checking delivery…'}{checked && <small> · {checked}</small>}</span>
       <button disabled={retrying} onClick={() => retry.current(true)}>Check again</button>
     </div>}
-    {problem && <div className="thread-recovery" role="alert">{problem}</div>}
+    <ErrorBar className="floating" text={problem} />
     {failures.map(action => <div key={action.actionId} className="thread-recovery failed-delivery" role="alert">
       <div>
         <strong>{action.method === 'session.deliver' ? 'Send failed' : 'Answer failed'}</strong>

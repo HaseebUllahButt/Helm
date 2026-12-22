@@ -250,7 +250,7 @@ export function createStaticHandler({
     const canCompress = info.size >= BigInt(MIN_COMPRESS_BYTES) && compressible(contentType);
     const encoding = selectEncoding(req.headers['accept-encoding'], canCompress);
     const vary = canCompress ? { vary: 'Accept-Encoding' } : {};
-    const cacheControl = routePath === '/index.html' || routePath === '/sw.js'
+    const cacheControl = routePath === '/index.html' || routePath === '/sw.js' || routePath === '/manifest.webmanifest'
       ? 'no-cache'
       : routePath.startsWith('/assets/')
       ? 'public, max-age=31536000, immutable'

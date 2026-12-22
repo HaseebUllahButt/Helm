@@ -1,5 +1,6 @@
 import { errorMessage } from '../errors';
 import type { Session } from '../client';
+import { useFailureCard } from './RecoveryCard';
 import { Icon } from '../Icon';
 
 /**
@@ -9,16 +10,19 @@ import { Icon } from '../Icon';
  * the folder the moment the repo is in. A failed clone says why, with a way
  * to try again; nothing written is lost.
  */
-export function CloneCard({ clone, agent, waiting, busy, offline, onRetry }: {
+export function CloneCard({ clone, agent, waiting, busy, offline, onRetry, onDismiss }: {
   clone: NonNullable<Session['clone']>;
   agent: string;
   /** Messages written while it clones. */
   waiting: number;
   busy: boolean; offline: boolean;
   onRetry: () => void;
+  onDismiss?: () => void;
 }) {
   const [owner, name] = clone.repo.split('/');
   const failed = clone.state === 'failed';
+  const card = useFailureCard(clone.dismissed, offline, busy, failed ? onDismiss : undefined);
+  if (card.show) return card.show;
   return (
     <div className={`clone-card in-chat${failed ? ' failed' : ''}`} role="status">
       <span className="pglyph"><Icon name="github" size={18} /></span>
@@ -38,6 +42,7 @@ export function CloneCard({ clone, agent, waiting, busy, offline, onRetry }: {
       {failed
         ? <button className="primary clone-retry" disabled={busy || offline} title={offline ? 'The machine is offline.' : undefined} onClick={onRetry}><Icon name="refresh" size={14} />Try again</button>
         : <span className="clone-percent">{clone.percent}%</span>}
+      {card.close}
     </div>
   );
 }

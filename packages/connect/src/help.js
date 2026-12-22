@@ -123,7 +123,7 @@ export const USAGE = `helm - Control your coding agents from anywhere
   helm keys revoke <grant>         Remove a chat's access to a key
 
   helm run [--key <NAME>] -- <command> [args]   Run a command here through Helm
-  helm exec <machine> [--wake] [--cwd <path>] -- <command> [args]
+  helm exec <machine> [--id <id>] [--wake] [--cwd <path>] -- <command> [args]
                                     Run a command on another machine through Helm
     --env NAME=value               Set a command environment value (repeat this flag for more values)
     --key <NAME>                   Use a shared key for this command. Repeat for more keys.
@@ -142,6 +142,9 @@ export const USAGE = `helm - Control your coding agents from anywhere
                                     Show or change the folder a chat works in
   helm pickup [chat-id] [-n 3]      Show where earlier project chats stopped on every machine
                                     Show requests, unfinished work, commits and unsaved changes
+  helm map [name ...] [--code] [--cwd <folder>]
+                                  Find functions, callers and tests in local code
+  helm map --clear [--cwd <folder>]  Clear the saved map for this project
   helm coworkers [--edit <files...> | --clear] [--json]
                                     Show other agents at work in this folder and their planned edits
   helm say <id> <text...>           Send a message from this agent (a plain prompt outside a chat)
@@ -181,10 +184,14 @@ export const USAGE = `helm - Control your coding agents from anywhere
   helm dispatch <machine> [--wake] [text...]
                                     Send this folder and task when the other machine connects
   helm dispatch-status <id>         Show progress for a task sent to another machine
-  helm send-task <machine> --account <id> [text...]  Send files, .env and a task directly
-    --no-env --allow-skipped --handoff-id <id>       Control .env files, skipped files and retries
+  helm send-task <machine> --account <id> [text...]  Send files and a task
+    --include-env                   Include working .env files. Git history can include old copies.
+    --allow-skipped --handoff-id <id>   Allow skipped files or reuse a task ID
     --key <NAME>                   Give the chat access to a key. Repeat for more keys. Skip .env files.
   helm receive <source> [minutes]   Allow this machine to receive one folder from <source>
+  helm send <machine> [path] [--to <folder>] [--include-env] [--dry-run]
+                                    Leave working .env files here unless you use --include-env.
+                                    Git history can include old copies.
   helm send <machine> [folder] --grant <token>
                                   Send a folder with the receiving machine's permission
     --target-folder <folder>        Set the folder on the receiving machine
@@ -261,7 +268,7 @@ Machines and devices
   keys             Save, list and remove shared keys
   copy             Copy files to another machine; resume if stopped
   send, receive    Send a folder with the other machine's permission
-  send-task        Send files, .env and a task to another machine
+  send-task        Send files and a task to another machine
   handoff          Move code and this task to another machine
   dispatch         Send this folder and task when a machine connects
   dispatch-status  Show progress for a task sent to another machine
@@ -282,6 +289,7 @@ Chats and agents
   delegate-result  Read a helper's result
   webchat          Use a signed-in web chat (Gemini, ChatGPT, Claude.ai) as an account
   say, reply       Send a message to an agent, or answer one
+  map              Find functions, callers and tests
   coworkers        Check who else works in this folder
   messages         Read messages in this chat and its helpers
   delete           Delete a chat
@@ -357,6 +365,8 @@ const DETAILS = {
   without interactive input. Run helm keys --help for details.`,
 
   exec: `
+  Use --id with 32 lowercase hexadecimal digits to choose a command ID before you start.
+  Use a new ID for each command. The same machine checks for repeats by ID.
   Add --wake to wake an offline machine and wait up to 5 minutes for it.
   Run pipelines with: helm exec <machine> --cwd <path> -- sh -lc '<script>'.
   Do not rerun a command if Helm cannot confirm that it started.
@@ -420,6 +430,18 @@ const DETAILS = {
   Add --wake to wake an offline machine and wait up to 5 minutes for it.
   Run helm dispatch-status <id> to check a task after Helm accepts it.`,
 
+  map: `
+  Run helm map in a project to build or refresh its map.
+  Run helm map NAME to find a function and its direct calls, including tests.
+  Give several names to find them together. Names are case sensitive.
+  Add --code to read the function and nearby lines at each call.
+  Example: helm map eventSubagents --code
+  Helm reads JavaScript, TypeScript, JSX, TSX and Java files.
+  It checks local changes on each use. It does no work between calls.
+  Chats and worktrees on this machine share saved results for identical files.
+  Every lookup uses the files in your copy. --clear clears the shared results.
+  Check possible matches by hand. Java calls match by name only.
+  Use text search for other languages, missing calls and indirect uses.`,
   coworkers: `
   In a chat, use paths from the chat folder. Outside a chat, see the current folder.
   Use --edit to add files to your plan and see who else plans to edit them.
@@ -485,6 +507,8 @@ const DETAILS = {
     command-change --check "<cmd>" --every <minutes>
                                      Check for a change in output or exit code.
     webhook                          POST to its private address.
+  Webhook chats use Read only, or Ask before acting if the agent has no Read only mode.
+  Pick an account that offers one of these modes. This rule does not apply to --run.
     chat-finished [--chat <id>]        Watch chats and helpers on this machine.
     machine-online [--watch-machine <name>]
                                      Watch other machines come online.

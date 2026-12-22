@@ -13,6 +13,7 @@ for (const git of [false, true]) test(`bulk --no-env excludes root and nested en
   mkdirSync(join(folder, 'nested'), { recursive: true });
   mkdirSync(join(folder, 'node_modules'), { recursive: true });
   writeFileSync(join(folder, 'app.txt'), 'hello');
+  writeFileSync(join(folder, '.npmrc'), 'private');
   writeFileSync(join(folder, 'node_modules', 'junk'), 'ignored');
   writeFileSync(join(folder, '.gitignore'), 'node_modules/\n.env.ignored\n');
   for (const path of ['.env', '.env.ignored', 'nested/.env.local', 'nested/.ENV']) writeFileSync(join(folder, path), 'TEST=throwaway');
@@ -28,6 +29,7 @@ for (const git of [false, true]) test(`bulk --no-env excludes root and nested en
       execFileSync('rsync', ['-a', ...(plan.listFile ? [`--files-from=${plan.listFile}`, '--from0', '-r'] : []),
         ...plan.excludes.flatMap(e => ['--exclude', e]), `${folder}/`, `${target}/`]);
       for (const path of ['.env', '.env.ignored', 'nested/.env.local', 'nested/.ENV']) assert.equal(existsSync(join(target, path)), includeEnv, path);
+      assert.equal(existsSync(join(target, '.npmrc')), false);
       assert.equal(existsSync(join(target, 'node_modules')), false);
       assert.equal(readFileSync(join(target, 'app.txt'), 'utf8'), 'hello');
       assert.equal(plan.envFiles.length, includeEnv ? 4 : 0);

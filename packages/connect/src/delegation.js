@@ -15,6 +15,7 @@ import { resolve } from 'node:path';
 import { createReadStream } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { expand } from './paths.js';
+import { CLAUDE_OUTPUT_CHARS, CLAUDE_READ_TOKENS, CODEX_OUTPUT_TOKENS } from './read-limits.js';
 
 /** Same words as SAFETY_BLOCK in apps/web/src/errors.ts. */
 const SAFETY_BLOCK = /flagged for possible|content (?:was|has been) flagged|violates? (?:our|the) (?:usage|content) polic|appears to violate|cyber permissive/i;
@@ -175,7 +176,7 @@ const SAME_TOOL_HELPERS = {
 export function delegationNote(engine = null) {
   const route = SAME_TOOL_HELPERS[engine]
     ?? 'For a side task that would flood your context or truly runs in parallel, start a Helm helper with helm delegate, never your CLI\'s own subagent tool, so the owner can open, message and stop it. Keep it attached to this chat: never unset HELM_SESSION_ID or start one detached. Use helm delegate same and your model unless the owner names another account. Keep judgment calls yourself.';
-  return `[Helm helpers: Do the work yourself by default. Stay free to talk: run work that takes minutes (builds, tests, deploys, waits) in the background or a background helper, then end your turn. ${route} Give each helper the goal, the exact files, what other helpers own, the result you expect and the check to run. The owner: "orchestrator mode is when u give work to others and u are always there to talk to me". Only when the owner asks, give all work to background helpers. Keep your helpers: the owner reads them under this chat. When done, remove your scratch folders and worktrees; Helm removes helper copies. Delete (helm delete) only test chats that are not helpers.]`;
+  return `[Helm helpers: Do the work yourself by default, except wide reading (see Helm usage). Stay free to talk: run work that takes minutes (builds, tests, deploys, waits) in the background or a background helper, then end your turn. ${route} Give each helper the goal, the exact files, what other helpers own, the result you expect and the check to run. The owner: "orchestrator mode is when u give work to others and u are always there to talk to me". Only when the owner asks, give all work to background helpers. Keep your helpers: the owner reads them under this chat. When done, remove your scratch folders and worktrees; Helm removes helper copies. Delete (helm delete) only test chats that are not helpers.]`;
 }
 
 /**
@@ -202,6 +203,12 @@ const ENGINE_WAITS = {
   codex: ' To wait for a running command, call write_stdin with empty chars and one long yield_time_ms that the tool allows and this chat\'s rules permit: it returns as soon as the command ends. Do not check it again and again with short waits. Send real input to a command as usual.',
 };
 
+/** What the agent sees when it meets a limit from read-limits.js, so the limit is never a surprise. */
+const ENGINE_READS = {
+  claude: `Helm limits one file read to ${CLAUDE_READ_TOKENS} tokens and one command output to ${CLAUDE_OUTPUT_CHARS} characters. Longer command output goes to a file: search that file or read a part. Use allow_large only when you must have the whole file. `,
+  codex: `Helm limits one command output to ${CODEX_OUTPUT_TOKENS} tokens, and Codex cuts the middle. Send long output to a file, then search it or read a part. `,
+};
+
 /**
  * Cost habits that keep the work the same. Measured on 2026-11-10 (about
  * $507 in one day): two thirds of the spend was each step re-reading its
@@ -211,7 +218,7 @@ const ENGINE_WAITS = {
  * touched: the owner wants no loss of quality.
  */
 export function usageNote(engine = null) {
-  return '[Helm usage: Each step re-reads this whole chat, so a long chat makes every step cost more. Keep the same models and checks; cut only waste. Put independent reads and checks in one step: several tool calls at once, or one command. Give each new job a new helper; never give a finished helper an unrelated job. As a lead, keep your chat short: give long reading, builds and test runs to helpers. Never check a running helper or job again and again (sleep loops, watch, Monitor, ScheduleWakeup, repeated helm delegate-result or tail): each check re-reads this chat. Helm messages you when a helper ends; start your own long run once in the background, and you are told when it ends. To see what another chat did, read it with helm thread; helm say wakes it, and a chat idle for over an hour re-reads its whole history at full price. When the task changes and this chat is very long, tell the owner that a new chat with helm pickup costs less.' + (ENGINE_WAITS[engine] ?? '') + ']';
+  return '[Helm usage: Each step re-reads this whole chat, so a long chat makes every step cost more. Keep the same models and checks; cut only waste. Put independent reads and checks in one step: several tool calls at once, or one command. Give each new job a new helper; never give a finished helper an unrelated job. Keep what you read small in every chat. Search before you open a file, then open only the lines you need, at most 200 at a time. Read in full only instructions (AGENTS.md, SKILL.md) and files that you truly need whole. If a job needs more than 5 files, send a helper to read them and return a short summary with file and line numbers; if you are that helper, read them yourself. Finish one item before you read for the next. ' + (ENGINE_READS[engine] ?? '') + 'As a lead, give builds and test runs to helpers too. Never check a running helper or job again and again (sleep loops, watch, Monitor, ScheduleWakeup, repeated helm delegate-result or tail): each check re-reads this chat. Helm messages you when a helper ends; start your own long run once in the background, and you are told when it ends. To see what another chat did, read it with helm thread; helm say wakes it, and a chat idle for over an hour re-reads its whole history at full price. When the task changes and this chat is very long, tell the owner that a new chat with helm pickup costs less.' + (ENGINE_WAITS[engine] ?? '') + ']';
 }
 
 /**
@@ -262,7 +269,7 @@ export function sudoNote() {
  * what only the owner's phone has (helm phone, phone.js).
  */
 export function toolsNote() {
-  return '[Helm tools: Use helm tools find <words> for Helm commands and saved tools across all machines. Run helm tools run [--machine <name> --wake] <tool> [args]. Use helm when for events. Use helm phone ask|photo|location|code with a long time limit. Use helm devices and helm phone control <phone> for Android. Read helm phone --help first.]';
+  return '[Helm tools: Use helm map NAME for callers and tests. Add --code for source. Search text for gaps. Find tools across machines with helm tools find <words>. Run helm tools run [--machine <name> --wake] <tool> [args]. Use helm when for events. Read helm phone --help first. Use a long timeout for helm phone ask|photo|location|code. Use helm devices and helm phone control <phone> for Android.]';
 }
 
 /**

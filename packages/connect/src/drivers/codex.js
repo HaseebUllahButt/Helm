@@ -22,6 +22,7 @@ import { codexHelperHistory } from '../delegation.js';
 import { parse as parseToml } from 'smol-toml';
 import { tagHelperMessage } from '../cli-subagents.js';
 import { driverMessageId } from '../input-delivery.js';
+import { codexReadLimit } from '../read-limits.js';
 
 /**
  * Codex, headless.
@@ -535,7 +536,7 @@ export class CodexServer {
         let stderr = '';
         child.stderr.setEncoding('utf8');
         child.stderr.on('data', (d) => { stderr = (stderr + d).slice(-4000); });
-        readJsonLines(child.stdout, (m) => this.#onMessage(m), (line) => this.log(`codex: ${line.slice(0, 200)}`));
+        readJsonLines(child.stdout, (m) => this.#onMessage(m), () => this.unreadableMessage());
         const finish = (code, detail = stderr, message = 'codex exited') => {
           if (this.#child !== child) return;
           this.#child = null;
@@ -643,7 +644,7 @@ export class CodexServer {
       while ((line = lines.read()) !== null) {
         if (!line.trim()) continue;
         try { this.#onMessage(JSON.parse(line)); }
-        catch { this.log(`codex: ${line.slice(0, 200)}`); }
+        catch { this.unreadableMessage(); }
       }
     });
   }
@@ -1194,7 +1195,7 @@ export class CodexDriver extends Driver {
   /** What a thread is opened with, on start and on a later reload. */
   #threadParams() {
     const { approvalPolicy, approvalsReviewer, sandbox } = this.#policy();
-    const config = { ...codexOnlineOff(this.env), model_auto_compact_token_limit: CODEX_COMPACT_LIMIT, ...(!this.nativeSocket ? { thread_unload_delay_secs: 0 } : {}), ...Object.fromEntries(THREAD_VARS.filter((k) => this.env?.[k])
+    const config = { ...codexOnlineOff(this.env), model_auto_compact_token_limit: CODEX_COMPACT_LIMIT, ...codexReadLimit(this.env), ...(!this.nativeSocket ? { thread_unload_delay_secs: 0 } : {}), ...Object.fromEntries(THREAD_VARS.filter((k) => this.env?.[k])
       .map((k) => [`shell_environment_policy.set.${k}`, this.env[k]])) };
     return { cwd: this.cwd, approvalPolicy, approvalsReviewer, sandbox, ...(this.model ? { model: this.model } : {}),
       ...(this.instructions ? { developerInstructions: this.instructions } : {}),

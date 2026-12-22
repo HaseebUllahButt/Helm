@@ -1,3 +1,4 @@
+import { checkContents, checkSettings, privateFolders, privateFiles, privatePath } from './transfer-secrets.js';
 /**
  * Moving a project too big for one sealed handoff.
  *
@@ -22,7 +23,7 @@ import { basename, join, posix, resolve } from 'node:path';
 import { expand } from './paths.js';
 
 /** The same folders a sealed snapshot leaves out, for a project without git. */
-export const BULK_SKIP_DIRS = ['node_modules', '.cache', '__pycache__', '.venv', 'venv', '.tox',
+export const BULK_SKIP_DIRS = [...privateFolders, 'node_modules', '.cache', '__pycache__', '.venv', 'venv', '.tox',
   '.next', '.nuxt', 'dist-ssr', '.pytest_cache', '.mypy_cache', '.gradle', '.terraform', '.helm-transfer-partial'];
 const ENV_NAME = /^\.env(?:\..+)?$/i;
 const envExcludes = ['.env', '.env.*', '.[eE][nN][vV]', '.[eE][nN][vV].*'];
@@ -53,6 +54,11 @@ function treeBytes(path) {
 export function bulkPlan(folder, { includeEnv = true } = {}) {
   const root = resolve(expand(folder));
   if (!statSync(root).isDirectory()) throw new Error(`${folder} is not a folder`);
+  const checkFile = (path, name) => {
+    const info = lstatSync(path);
+    if (info.isFile() && checkContents(name, info.size)) checkSettings(name, readFileSync(path));
+    return info.size;
+  };
   let isGit = false;
   try { isGit = git(root, ['rev-parse', '--show-toplevel']).toString().trim() === root; } catch {}
   if (!isGit) {
@@ -64,16 +70,16 @@ export function bulkPlan(folder, { includeEnv = true } = {}) {
         if (entry.isDirectory()) {
           if (!BULK_SKIP_DIRS.includes(entry.name)) walk(path, `${relative}/`);
         } else if (entry.isFile() || entry.isSymbolicLink()) {
-          if (!includeEnv && ENV_NAME.test(entry.name)) continue;
+          if (privateFiles.includes(entry.name) || !includeEnv && ENV_NAME.test(entry.name)) continue;
           files++;
-          bytes += lstatSync(path).size;
+          bytes += checkFile(path, relative);
           if (entry.isFile() && ENV_NAME.test(entry.name)) envFiles.push(relative);
         }
       }
     };
     walk(root);
     return { root, rootName: basename(root), git: null, listFile: null, files, bytes,
-      excludes: [...BULK_SKIP_DIRS.map((d) => `${d}/`), ...(includeEnv ? [] : envExcludes)], envFiles };
+      excludes: [...privateFiles, ...BULK_SKIP_DIRS.map((d) => `${d}/`), ...(includeEnv ? [] : envExcludes)], envFiles };
   }
   const split = (buf) => buf.toString('utf8').split('\0').filter(Boolean);
   // A tracked file deleted but not yet committed is in the index, not on
@@ -87,9 +93,13 @@ export function bulkPlan(folder, { includeEnv = true } = {}) {
   // --no-env applies to tracked and untracked files as well as ignored
   // ones. Git history still travels; it can contain previously committed env.
   const paths = [...new Set([...kept, ...envFiles])]
-    .filter((p) => includeEnv || !ENV_NAME.test(posix.basename(p)));
+    .filter((p) => !privatePath(p) && (includeEnv || !ENV_NAME.test(posix.basename(p))));
   let bytes = treeBytes(join(root, '.git'));
-  for (const p of paths) { try { bytes += lstatSync(join(root, p)).size; } catch {} }
+  if (existsSync(join(root, '.git/config'))) checkFile(join(root, '.git/config'), '.git/config');
+  for (const p of paths) {
+    try { bytes += checkFile(join(root, p), p); }
+    catch (error) { if (error.code !== 'ENOENT') throw error; }
+  }
   const dir = mkdtempSync(join(tmpdir(), 'helm-bulk-'));
   const listFile = join(dir, 'files');
   writeFileSync(listFile, `${['.git', ...paths].join('\0')}\0`, { mode: 0o600 });

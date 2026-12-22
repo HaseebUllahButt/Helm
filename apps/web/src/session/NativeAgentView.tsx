@@ -1,4 +1,5 @@
 import { errorMessage } from '../errors';
+import { ErrorBar } from '../ErrorBar';
 import { useEffect, useRef, useState } from 'react';
 import type { Client, Environment, NativeAgent, NativeAgentDetail, Session } from '../client';
 import { EngineMark } from '../EngineMark';
@@ -188,11 +189,11 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
           <span className="sub">{[state, card.agentType || 'helper', card.model || 'Agent default'].join(' · ')}</span>
         </div>
       </div>
-      {error && <p className="error native-error" role="alert">{error}</p>}
-      {loadError && <p className="error native-error" role="alert">{loadError}</p>}
+      <ErrorBar className="native-error" text={error} onClose={() => setError('')} />
+      <ErrorBar className="native-error" text={loadError} />
       {uncertain && !sending && <button className="ghost native-error" onClick={() => void checkAgain()}>Check again</button>}
       {uncertain && !sending && <button className="ghost native-error" onClick={() => setConfirmClear(true)}>Check the previous message</button>}
-      {storage.error && <p className="error native-error" role="alert">{storage.error}</p>}
+      <ErrorBar className="native-error" text={storage.error} />
       {confirmClear && <Confirm title="Clear the delivery check?"
         body="The previous message may already have reached the helper. Check the helper first. If you send it again, it may arrive twice."
         confirmLabel="I checked the helper" onCancel={() => setConfirmClear(false)} onConfirm={() => {

@@ -3,7 +3,9 @@ import type { Client, Session } from './client';
 import { EngineMark } from './EngineMark';
 import { engineOf } from './engines';
 import { Icon } from './Icon';
-import { WaitingRecovery } from './WaitingRecovery';
+import { ErrorBar } from './ErrorBar';
+import { needsCloneRetry, needsRecovery } from './format';
+import { WaitingRecovery, useDismissFailure, type Dismissal } from './WaitingRecovery';
 import { WaitingHelpers } from './WaitingHelpers';
 import { errorMessage } from './errors';
 import { plainProblem } from './session/problem';
@@ -30,9 +32,9 @@ export function askAction(ask: Session['ask']): string {
 /** What a waiting chat wants, as a line of its own: "Wants to run a command". */
 export function waitingLine(s: Session): string {
   if (s.status === 'blocked' && s.ask) { const a = askAction(s.ask); return a[0].toUpperCase() + a.slice(1); }
-  if (s.clone?.state === 'failed') return s.clone.error || 'Could not copy the project.';
+  if (needsCloneRetry(s)) return s.clone?.error || 'Could not copy the project.';
   if (s.team?.blocked) return `${s.team.blocked} helper ${s.team.blocked === 1 ? 'task needs' : 'tasks need'} approval`;
-  if (s.status !== 'blocked' && s.recovery) {
+  if (s.status !== 'blocked' && needsRecovery(s) && s.recovery) {
     const p = plainProblem(s.recovery.kind, s.recovery.message, true, !!s.delegation);
     return p.title === 'Task failed' ? p.text : p.title;
   }
@@ -40,7 +42,7 @@ export function waitingLine(s: Session): string {
   return 'Needs you';
 }
 
-export interface Waiting { envId: string; machine: string; s: Session; online: boolean; current?: boolean }
+export interface Waiting { envId: string; machine: string; s: Session; online: boolean; current?: boolean; dismissal?: Dismissal }
 /** A chat to show: `at` makes the same chat asked for twice a new request. */
 export interface IslandCall { envId: string; id: string; at: number; requestKey?: string }
 
@@ -50,8 +52,8 @@ const FLASH_MS = 1100;
 
 export function waitingKey({ envId, s }: Waiting) {
   return JSON.stringify([envId, s.id, s.status === 'blocked' ? ['ask', s.ask?.requestId, s.ask?.kind, s.ask?.text]
-    : s.clone?.state === 'failed' ? ['clone', s.clone, s.updatedAt]
-    : s.recovery ? ['failure', s.recovery.at, s.recovery.kind, s.recovery.message] : ['helpers']]);
+    : needsCloneRetry(s) ? ['clone', s.clone, s.updatedAt]
+    : needsRecovery(s) && s.recovery ? ['failure', s.recovery.at, s.recovery.kind, s.recovery.message] : ['helpers']]);
 }
 
 /**
@@ -197,15 +199,24 @@ export function WaitingIsland({ client, items, ping, pick, onOpen }: {
           {w.online === false && <p role="alert">This machine is offline.</p>}
           {s.status === 'blocked'
             ? <Request client={client} item={w} onDone={moveOn} peek={mode === 'peek'} />
-            : s.recovery || s.clone?.state === 'failed' ? <WaitingRecovery client={client} item={w} onDone={moveOn} />
+            : needsRecovery(s) || needsCloneRetry(s) ? <WaitingRecovery client={client} item={w} onDone={moveOn} />
             : <WaitingHelpers client={client} item={w} onOpen={(env, chat) => { close(); onOpen(env, chat); }} />}
           <div className="island-acts">
+            {w.dismissal && s.status !== 'blocked' && <DismissFailure item={w} onDone={moveOn} />}
             <span className="grow" />
             <button onClick={goToChat}>Open chat<Icon name="forward" size={14} /></button>
           </div>
         </div>}
       </>}
     </div>
+  </>;
+}
+
+function DismissFailure({ item, onDone }: { item: Waiting; onDone: (said: string) => void }) {
+  const clear = useDismissFailure(item.dismissal, onDone);
+  return <>
+    <button disabled={!item.online || clear.busy} onClick={clear.dismiss}>{clear.label}</button>
+    <ErrorBar text={clear.error} />
   </>;
 }
 

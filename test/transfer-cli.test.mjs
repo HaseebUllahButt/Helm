@@ -43,8 +43,12 @@ test('a dry run reports what a send would carry without a network or a grant', (
 
   const run = helm(['send', 'target', src, '--dry-run']);
   assert.equal(run.status, 0, run.stderr);
-  assert.match(run.stdout, /2 files/);
-  assert.match(run.stdout, /--no-env/);
+  assert.match(run.stdout, /1 file /);
+  assert.match(run.stdout, /--include-env/);
+  const include = helm(['send', 'target', src, '--dry-run', '--include-env']);
+  assert.equal(include.status, 0, include.stderr);
+  assert.match(include.stdout, /2 files/);
+  assert.equal(include.stdout.includes('cli-value'), false);
   assert.equal(run.stdout.includes('cli-value'), false);
   assert.equal(run.stderr.includes('cli-value'), false);
   assert.equal(existsSync(join(HELM_DIR, 'network.json')), false);

@@ -10,8 +10,10 @@
   was dropped: a device that saved Navy opens in Tokyo Night. Also in
   search ("Theme:"). The owner tried and rejected a second "New" look
   (Omarchy tiles, then Apple polish); do not bring one back unasked.
-- **Traps:** appearance is kept per device. An installed app keeps the old
-  icon and style until closed and reopened.
+- **Traps:** keep the manifest address and app identity stable. The build
+  updates icon addresses from the official artwork. Android decides when
+  to apply the new icon. **Refresh Helm logo** loads the latest page so
+  the browser can check again. Keep the pairing and drafts.
   Optional screens load when opened. A failed app file leaves Back and
   Reload Helm in the current pane. Use Reload Helm, then reopen the screen;
   browsers can keep a failed import until the page reloads.

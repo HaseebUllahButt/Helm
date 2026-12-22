@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { Icon } from './Icon';
-import { busyWord, needsAttention, runningThread } from './format';
+import { busyWord, needsAttention, needsCloneRetry, needsRecovery, runningThread } from './format';
 import { waitingSince } from './useNow';
 
 /**
@@ -24,7 +24,7 @@ export type ThreadMood = 'needs' | 'failed' | 'working' | 'unread' | 'quiet';
 
 /** The turn failed (or hit a limit) and nothing is running on top of it. */
 export const failedThread = (s: Thread) =>
-  !runningThread(s) && (['error', 'limited'].includes(s.recovery?.kind ?? '') || !!s.team?.failed || s.clone?.state === 'failed');
+  !runningThread(s) && ((needsRecovery(s) && s.recovery?.kind !== 'restart') || !!s.team?.failed || needsCloneRetry(s));
 
 export function moodOf(s: Thread, unread: boolean): ThreadMood {
   if (s.status === 'blocked') return 'needs';

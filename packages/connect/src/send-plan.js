@@ -1,6 +1,7 @@
+import { checkContents, checkSettings, privateFiles, privatePath } from './transfer-secrets.js';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { lstat, readdir, writeFile, mkdir } from 'node:fs/promises';
+import { lstat, readdir, readFile, writeFile, mkdir } from 'node:fs/promises';
 import { join, resolve, basename, dirname } from 'node:path';
 import { BULK_SKIP_DIRS } from './bulk-transfer.js';
 import { expand } from './paths.js';
@@ -8,7 +9,7 @@ const exec = promisify(execFile);
 const ENV = /^\.env/i;
 const git = async (root, args) => (await exec('git', ['-C', root, ...args], { encoding: 'utf8', maxBuffer: Infinity })).stdout;
 
-/** Enumerate metadata once, never read or hash file bodies. No file/byte limit. */
+/** Read metadata and small settings files. Do not hash the project. */
 export async function scanSend(path, { includeEnv = true, filterFile } = {}) {
   const root = resolve(expand(path)); const stat = await lstat(root);
   if (!stat.isFile() && !stat.isDirectory()) throw new Error('send a regular file or folder');
@@ -51,6 +52,7 @@ export async function scanSend(path, { includeEnv = true, filterFile } = {}) {
     const { full, p, inGit = false } = node;
     // Directory entries can go stale while waiting for a worker. Never use
     // their type to descend into a directory that became a symbolic link.
+    if (kind === 'folder' && !inGit && privatePath(p)) { node.private = true; return; }
     const s = await lstat(full);
     if (full === root && (kind === 'folder' ? !s.isDirectory() : !s.isFile())) {
       throw new Error('The source changed. Choose the file or folder again.');
@@ -67,6 +69,7 @@ export async function scanSend(path, { includeEnv = true, filterFile } = {}) {
       return;
     }
     if (!s.isFile() && !s.isSymbolicLink()) throw new Error(`cannot send special file: ${p}`);
+    if (s.isFile() && (!inGit || p === '.git/config') && checkContents(p, s.size)) checkSettings(p, await readFile(full));
     node.size = s.size;
   };
   await new Promise(done => {
@@ -83,6 +86,7 @@ export async function scanSend(path, { includeEnv = true, filterFile } = {}) {
     const { p, inGit = false } = node;
     if (node.error) throw node.error;
     if (node.rootOnly) return;
+    if (node.private) { leave(p, 'private file or folder'); return; }
     if (node.skipped) { leave(p, 'dependency or cache folder'); return; }
     if (node.children) { for (const child of node.children) add(child); return; }
     if (allowed && !inGit && !allowed.has(p)) { leave(p, 'ignored by Git'); return; }
@@ -96,7 +100,7 @@ export async function scanSend(path, { includeEnv = true, filterFile } = {}) {
     try { add(node); } catch (e) { if (!allowed || node.inGit || node.rootOnly || e.code !== 'ENOENT') throw e; }
   }
   if (allowed) leave('(Git ignored files)', 'build output and caches ignored by Git');
-  const excludes = allowed ? [] : [...BULK_SKIP_DIRS.map(n => `${n}/`), ...(!includeEnv ? ['.[eE][nN][vV]*'] : [])];
+  const excludes = allowed || kind === 'file' ? [] : [...privateFiles, ...BULK_SKIP_DIRS.map(n => `${n}/`), ...(!includeEnv ? ['.[eE][nN][vV]*'] : [])];
   if (allowed && filterFile) {
     // Literal rsync filter paths (escape wildcard syntax), with parent traversal.
     const literal = p => p.replace(/[\\*?\[\]]/g, '\\$&');

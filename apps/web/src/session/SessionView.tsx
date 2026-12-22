@@ -1,4 +1,5 @@
 import { errorMessage } from '../errors';
+import { ErrorBar } from '../ErrorBar';
 import { WindowedRow, useEarlierOnScroll } from './WindowedRow';
 import { useCopySelection } from '../useCopySelection';
 import type { Transcribe } from './voice';
@@ -523,8 +524,8 @@ export function SessionView({ client, env, machines, session, terminals = [], on
           onConfirm={() => { const { value } = switchAsk; setSwitchAsk(null); void pickNative('model', value, true); }}
         />
       )}
-      {(error || (!messages && readError)) && <div className="error floating" role="alert" onClick={() => setError('')}>{error || readError}</div>}
-      {storage.error && <div className="error floating" role="alert">{storage.error}</div>}
+      <ErrorBar className="floating" text={error || (!messages && readError) || ''} onClose={error ? () => setError('') : undefined} />
+      <ErrorBar className="floating" text={storage.error} />
     </Composer>
   );
 
@@ -651,8 +652,8 @@ export function SessionView({ client, env, machines, session, terminals = [], on
       {(!raw || session.nativeCli) && (session.nativeChat
         ? <NativeClaudeApprovals client={client} env={env.id} sessionId={session.id} handle={questionHandle}>{composer}</NativeClaudeApprovals>
         : composer())}
-      {raw && !session.nativeCli && error && <div className="error floating" role="alert" onClick={() => setError('')}>{error}</div>}
-      {raw && !session.nativeCli && storage.error && <div className="error floating" role="alert">{storage.error}</div>}
+      {raw && !session.nativeCli && <ErrorBar className="floating" text={error} onClose={() => setError('')} />}
+      {raw && !session.nativeCli && <ErrorBar className="floating" text={storage.error} />}
     </>
   );
 }
@@ -681,7 +682,7 @@ function NativeClaudeApprovals({ client, env, sessionId, handle, children }: {
       banner: pending ? <div className="ask-box">
         <PermissionSheet key={pending.requestId} variant="banner" permission={pending} busy={busy} onAnswer={d => void answer(d)} onHandle={hold}
           savePassword={(password) => client.rpc(env, 'sudo.setup', { do: 'save', password }, 30_000)} />
-        {error && <div className="error" role="alert">{error}</div>}
+        <ErrorBar text={error} onClose={() => setError('')} />
       </div> : undefined,
     })}</>;
   }
@@ -689,7 +690,7 @@ function NativeClaudeApprovals({ client, env, sessionId, handle, children }: {
   return <div className="composer-wrap"><div className="composer-col">
     {pending && <PermissionSheet key={pending.requestId} permission={pending} busy={busy} onAnswer={d => void answer(d)}
       savePassword={(password) => client.rpc(env, 'sudo.setup', { do: 'save', password }, 30_000)} />}
-    {error && <div className="error" role="alert">{error}</div>}
+    <ErrorBar text={error} onClose={() => setError('')} />
   </div></div>;
 }
 

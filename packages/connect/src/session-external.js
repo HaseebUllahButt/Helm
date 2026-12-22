@@ -13,7 +13,7 @@ import { inventory } from './inventory.js';
 import { opencodeServiceActive, opencodeServiceStatus, opencodeServiceSessions } from './opencode-service.js';
 import { claudeLiveSessions, claudeLiveStatus } from './external-process.js';
 import { readProcess, resumeCommand, safePoint, stopProcess, tellTerminal } from './takeover.js';
-import { fileLocked, openFiles, processArgv, processCwd } from './procinfo.js';
+import { fileLocked, openFiles, processArgv, processCwd, processStart } from './procinfo.js';
 import { claudeChatArgs } from './claude-hooks.js';
 import { wire } from './session-wire.js';
 import { externalInput } from './session-transcript-events.js';
@@ -533,6 +533,8 @@ export class ExternalSessions {
     const owners = s.engine === 'claude' ? claudeLiveSessions(s.externalHome).get(s.engineSessionId) ?? [] : [];
     const pid = owners[0]?.pid ?? s.externalPid;
     if (!pid) throw new Error('could not find the terminal this conversation is open in');
+    const start = processStart(pid);
+    if (!start) throw new Error('Helm could not check when the program started.');
     readProcess(pid); // fails now, not after the wait, if it cannot be read
     const cancel = new AbortController();
     this.#takeovers.set(id, cancel);
@@ -554,7 +556,8 @@ export class ExternalSessions {
       // Prepare the host before closing the original provider.
       if (!await this.#sessions.nativeTerminals.ensure()) throw new Error('the shared terminal could not start');
       if (cancel.signal.aborted) throw new Error('cancelled');
-      await stopProcess(pid);
+      if (!wasWorking && status() === 'working') throw new Error('The agent started work. Try again after this step.');
+      await stopProcess(pid, { start });
       const moved = `native-${randomBytes(8).toString('hex')}`;
       const configHome = expand(proc.env[ENGINES[s.engine].homeEnv] || ENGINES[s.engine].defaultHome);
       const opened = await this.#sessions.nativeTerminals.open(moved, { cmd, args, cwd: proc.cwd || expand(s.cwd), cols: 120, rows: 36,

@@ -31,7 +31,7 @@ Edits made before publication remain untouched when the final source check refus
 Running agent and terminal hosts remain alive during daemon replacement.
 
 After rollback succeeds, peer sync keeps the restored release.
-It refuses the exact commit that the owner removed.
+It refuses the exact commit that failed startup or that the owner removed.
 A newer saved commit can install and clears this hold.
 An explicit normal self-update can also install the removed commit again.
 Rollback does not add a timer or wait for running chats.

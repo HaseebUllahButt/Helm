@@ -11,7 +11,7 @@ function setup(context) {
   context.after(() => rmSync(directory, { recursive: true, force: true }));
   let time = 1_000_000;
   let idle = true;
-  const session = { id: 'thread', driver: 'claude', engine: 'claude', profileId: 'account', model: 'model', lastUsage: { at: time, cacheRead: 4000 } };
+  const session = { id: 'thread', driver: 'claude', engine: 'claude', mode: 'default', profileId: 'account', model: 'model', lastUsage: { at: time, cacheRead: 4000 } };
   const sends = [];
   const seen = new Set();
   const sessions = {
@@ -120,6 +120,19 @@ test('fixed time uses an explicit zone and weekdays, skips stale slots and follo
   assert.ok(scheduler.list().schedules[0].nextRunAt > f.now());
   scheduler.remove(schedule.id);
   assert.throws(() => scheduler.save({ sessionId: 'thread', prompt: 'Daily', ...config, timeZone: 'Invalid/Zone' }), /zone/);
+});
+
+test('a webhook held while busy cannot enter a chat that switched to bypass', async t => {
+  const f = setup(t), scheduler = new Schedules(f);
+  f.setIdle(false);
+  const { schedule } = scheduler.save({ sessionId: 'thread', prompt: 'Read {{body}}', type: 'webhook' });
+  await scheduler.receive(schedule.id, schedule.webhook.path.split('/').at(-1), { body: 'update' });
+  f.session.mode = 'bypassPermissions';
+  f.setIdle(true);
+  await scheduler.tick();
+  assert.equal(f.sends.length, 0);
+  assert.match(scheduler.list().schedules[0].lastError, /Ask before acting/);
+  assert.equal(scheduler.list().schedules[0].deliveries[0].status, 'error');
 });
 
 test('webhook authenticates, bounds and deduplicates durable deliveries, and recovers after restart', async t => {
