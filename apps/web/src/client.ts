@@ -15,6 +15,7 @@ import { HubAuth, browserProofKey, type HubTrust } from './hubAuth';
  */
 
 import { isLegacyInputReceipt, newMessageId, retryableDelivery } from '@helm/protocol/reliable-input';
+import { txn } from './idb';
 
 export type Status = 'idle' | 'working' | 'blocked' | 'done' | 'shell' | 'exited' | 'unknown';
 
@@ -669,6 +670,10 @@ const PROBE_PATIENCE_MS = 30_000;
 
 /** How many addresses to keep for a network. Newest win. */
 const MAX_ENDPOINTS = 12;
+
+/** Files up to this many base64 characters stay inside a saved send. Bigger ones go to IndexedDB. */
+const INLINE_FILES = 64 * 1024;
+const FILES_KEY = 'send-files:';
 
 /**
  * Can this page even try that address? A page served over https is forbidden
@@ -1645,9 +1650,39 @@ export class Client {
             || typeof file?.mime !== 'string' || typeof file?.data !== 'string')))) {
         throw new Error('Cannot read saved deliveries. Check the chat before sending again.');
       }
-      saved.push(action);
+      saved.push(this.withFiles(action));
     }
     return saved;
+  }
+  /**
+   * Files of unconfirmed sends, by action number. localStorage holds about
+   * 5 MB for the whole app, so one PDF used to fill it and block the send.
+   * The record there keeps only each file's name and size; the bytes wait
+   * here, and in IndexedDB for a reload.
+   */
+  private sendFiles = new Map<string, any[]>();
+  private withoutFiles(action: any) {
+    const files: any[] = action.params.attachments ?? [];
+    if (files.some(file => file.stored) || files.reduce((sum, file) => sum + file.data.length, 0) <= INLINE_FILES) return action;
+    if (!this.sendFiles.has(action.actionId)) {
+      this.sendFiles.set(action.actionId, files);
+      // A failed write costs only the resend after a reload, which then says so.
+      txn('kv', 'readwrite', store => store.put(files, FILES_KEY + action.actionId)).catch(() => {});
+    }
+    return { ...action, params: { ...action.params, attachments: files.map(({ data, ...file }) => ({ ...file, data: '', stored: data.length })) } };
+  }
+  private withFiles(action: any) {
+    const files = action.params.attachments?.some((file: any) => file.stored) && this.sendFiles.get(action.actionId);
+    return files ? { ...action, params: { ...action.params, attachments: files } } : action;
+  }
+  /** The complete request, with its files read back after a reload. */
+  private async loadFiles(actionId: string, params: any) {
+    if (!params.attachments?.some((file: any) => file.stored)) return params;
+    const files = this.sendFiles.get(actionId)
+      ?? await txn<any[] | undefined>('kv', 'readonly', store => store.get(FILES_KEY + actionId)).catch(() => undefined);
+    if (!files) throw Object.assign(new Error('This device no longer has the attached file. Attach it again.'), { code: 'files_missing' });
+    this.sendFiles.set(actionId, files);
+    return { ...params, attachments: files };
   }
   private confirmedActions = new Set<string>();
   private confirmedNative = new Map<string, any>();
@@ -1709,8 +1744,13 @@ export class Client {
   private saveAction(action: any, remove = false) {
     // Separate records keep simultaneous tabs from replacing each other's work.
     const key = this.deliveryKey() + '.' + action.actionId;
-    if (remove) localStorage.removeItem(key);
-    else localStorage.setItem(key, JSON.stringify(action));
+    if (remove) {
+      localStorage.removeItem(key);
+      if (action.params.attachments?.length) {
+        this.sendFiles.delete(action.actionId);
+        txn('kv', 'readwrite', store => store.delete(FILES_KEY + action.actionId)).catch(() => {});
+      }
+    } else localStorage.setItem(key, JSON.stringify(this.withoutFiles(action)));
     this.emit(action.env, 'delivery', { id: action.params.id });
   }
   resumeActions(env: string, id: string, check = false) {
@@ -1739,7 +1779,7 @@ export class Client {
     if (!action || action.method !== 'session.deliver') throw new Error('Helm cannot find this message.');
     if (!action.numbered && !action.delivery && !action.failure.noWrite
       && !['delivery_not_found', 'delivery_failed'].includes(action.failure.code)) {
-      const { messageId: _old, ...params } = action.params;
+      const { messageId: _old, ...params } = await this.loadFiles(actionId, action.params);
       const next = newMessageId();
       const fresh = { env: action.env, method: 'session.deliver', actionId: next,
         params: { ...params, messageId: next }, savedAt: Date.now() };
@@ -1942,7 +1982,7 @@ export class Client {
   private async checkAction(action: any, timeout: number, signal: AbortSignal, manualCheck: boolean): Promise<any> {
     const { env, method, params, actionId } = action;
     const attemptId = action.legacyRetryId ?? actionId;
-    const request = action.legacyRetryId ? { ...params, messageId: attemptId } : params;
+    let request = action.legacyRetryId ? { ...params, messageId: attemptId } : params;
     if (action.failure) throw Object.assign(new Error(action.failure.message), { code: action.failure.code, deliveryRejected: true });
     if (action.legacy) throw Object.assign(new Error('Checking delivery. Check the terminal before sending again.'), { code: 'delivery_pending' });
     let firstAttempt = !manualCheck && !action.started;
@@ -2000,6 +2040,8 @@ export class Client {
           if (method === 'session.deliver' && ['sent', 'uncertain'].includes(action.delivery?.state)) {
             return { ok: true, queued: true, delivery: action.delivery };
           }
+          try { request = await this.loadFiles(actionId, request); }
+          catch (error) { finalFailure = true; throw Object.assign(error as Error, { safeToRetry: false, noWrite: true }); }
           // Both routes use the receiver's saved action ID. Give the web
           // backup a head start after 1.5 s without expiring the live call.
           // A backup failure must not discard a slower successful live reply.
@@ -2046,7 +2088,7 @@ export class Client {
         if (signal.aborted) return;
         if (native && !finalFailure && ['helper_delivery_uncertain', 'helper_delivery_unconfirmed'].includes(error?.code)) throw error;
         if (method === 'session.deliver' && error?.code === 'delivery_unsupported') {
-          const { messageId: _messageId, retry: _retry, retryFrom: _retryFrom, ...input } = params;
+          const { messageId: _messageId, retry: _retry, retryFrom: _retryFrom, ...input } = request;
           this.saveAction({ ...action, legacy: true });
           const result = await this.call(env, 'session.input', input, Math.max(1, deadline - Date.now()));
           this.finishAction(action, result);
@@ -2087,9 +2129,13 @@ export class Client {
     const actionId = messageId ?? newMessageId();
     const frozen = JSON.parse(JSON.stringify({ ...params, messageId: actionId }));
     const held = this.pendingActions().find(item => item.env === env && item.actionId === actionId);
-    if (held && JSON.stringify(held.params) !== JSON.stringify(frozen)) {
+    // After a reload the held record has only the names and sizes of its files.
+    const same = held?.params.attachments?.some((file: any) => file.stored)
+      ? { ...frozen, attachments: frozen.attachments?.map(({ data, ...file }: any) => ({ ...file, data: '', stored: data.length })) } : frozen;
+    if (held && JSON.stringify(held.params) !== JSON.stringify(same)) {
       return Promise.reject(new Error('This message number belongs to another message.'));
     }
+    if (held && same !== frozen) this.sendFiles.set(actionId, frozen.attachments);
     return this.deliverAction(held ?? { env, method: 'session.deliver', actionId, params: frozen, savedAt: Date.now(), numbered: this.numberedDelivery.has(env) }, timeout);
   }
 

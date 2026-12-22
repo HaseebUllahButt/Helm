@@ -1,4 +1,5 @@
 import { errorMessage, isMissingSavedChat } from '../errors';
+import { ErrorBar } from '../ErrorBar';
 import { useDismiss } from '../useDismiss';
 import { useCallback, useEffect, useMemo, useRef, useState, type SetStateAction } from 'react';
 import { Client, chatFolder, type Environment, type Session, type ModelList, type NativeAgent } from '../client';
@@ -974,7 +975,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       />}
 
       <DeliveryStatus client={client} env={env.id} id={session.id} machine={env.name} numbered={numberedDelivery} />
-      {storage.error && <div className="error floating" role="alert">{storage.error}</div>}
+      <ErrorBar className="floating" text={storage.error} />
       {failedSends.map((failed) => <div key={failed.id} className="thread-recovery failed-send" role="status"><div>
         <strong>Send not confirmed</strong>
         <p className="failed-send-text">{failed.body}</p>
@@ -1018,8 +1019,8 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         history={log.turns.map((turn) => splitNote(turn.text).text ?? '').filter(Boolean)}
       >
         {/* Above the input, not under it: below the composer it landed in
-            the home-bar zone and pushed the input up. A tap dismisses it. */}
-        {(error || (!log.loaded && logError)) && <div className="error floating" role="alert" onClick={() => setError('')}>{error || logError}</div>}
+            the home-bar zone and pushed the input up. */}
+        <ErrorBar className="floating" text={error || (!log.loaded && logError) || ''} onClose={error ? () => setError('') : undefined} />
         {numberedDelivery && session.launchNotice && !error && <div className="notice" role="status">{session.launchNotice}</div>}
         {notice && !error && <div className="notice floating" role="status" onClick={() => setNotice('')}><Icon name="check" size={14} />{notice}</div>}
         {controls.sheet}
