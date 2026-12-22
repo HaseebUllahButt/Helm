@@ -1,3 +1,4 @@
+import { AppIcon } from '../AppIcon';
 import { CodexLogin } from '../CodexLogin';
 import type { LoginChoice } from '../accountsCache';
 import { errorMessage } from '../errors';
@@ -49,6 +50,7 @@ export function SettingsView({ client, envs, onHeader, headerLabel, onBack, onVo
         <div className="rows">
           <Suspense fallback={<div className="row appearance"><span className="grow"><span className="rt">Appearance</span></span></div>}>
             <AppearanceSettings />
+            <AppIcon client={client} />
           </Suspense>
           <button className="row" onClick={onHeader}>
             <span className="grow"><span className="rt">Customize sidebar</span>

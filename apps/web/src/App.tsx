@@ -136,7 +136,7 @@ export function App() {
       if (kind === 'unauthorized') {
         forgetWorkspace(workspaceScope(auth.token));
         clearAuth();
-        setNotice('Sign in again with a new pairing code from `helm login`.');
+        setNotice('Sign in again. If you removed this device, use a new pairing link.');
         setAuth(null); setClient(null);
       }
     });
@@ -2029,9 +2029,9 @@ function Shell({ client, conn, onSignOut }: {
 
       {unpairing && (
         <Confirm
-          title="Unpair this device?"
-          body="Use a new link from `helm link` to sign in again."
-          confirmLabel="Unpair" danger
+          title="Sign out this device?"
+          body="Sign in again with a saved passkey or a new pairing link. To block access, remove this device in Devices."
+          confirmLabel="Sign out" danger
           onCancel={() => setUnpairing(false)}
           onConfirm={() => { setUnpairing(false); onSignOut(); }}
         />

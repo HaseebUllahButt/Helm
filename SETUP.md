@@ -82,6 +82,23 @@ On **iPhone or iPad**, follow these steps to use Helm from your Home Screen:
 5. Copy a fresh pairing link. Paste the full link into **Pairing link or code** in the app.
 6. Tap **Pair this device**. Close Helm and open it again to check that it stayed signed in.
 
+### Sign in again after you reinstall Helm
+
+1. Pair once at your Helm website. Open **Settings → Devices → Save a passkey** on the phone.
+2. Follow the prompt from your phone. Keep the passkey in your password manager.
+3. If Helm asks you to pair again, open the same website. Tap **Sign in with a passkey** and unlock your phone.
+
+A synced passkey can work on more than one phone. They share one entry in Devices.
+To stop future sign-ins, tap **Remove passkey**. To sign out all those browsers too, remove that device.
+If you lost the passkey, scan a new pairing code. Phone control needs its own setup only if you want agents to use your screen.
+
+### Change the home screen icon
+
+Open **Settings → App icon**. Choose a picture, check the square preview and tap **Save icon**.
+Anyone who visits this Helm home can see it. Use **Restore default icon** to undo the change.
+Close and reopen Helm. Android can take [a day or two to apply the icon](https://web.dev/articles/manifest-updates).
+Open **Still see the old icon?** for steps on your phone.
+
 ## Add a second home
 
 1. Prepare an always-on Linux VM with Caddy, open ports 80 and 443, and install Helm.

@@ -1,3 +1,4 @@
+import { canUsePasskeys, savePasskey } from '../passkeys';
 import { errorMessage } from '../errors';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Confirm } from '../Modal';
@@ -196,6 +197,7 @@ export function DevicesView({ client, onBack }: { client: Client; onBack: () => 
           </button>
         )}
 
+        {canUsePasskeys() && <DevicePasskey client={client} />}
         <div className="rows"><AddMachine client={client} /></div>
 
         {/Android/i.test(navigator.userAgent) && (control ? (<>
@@ -270,8 +272,8 @@ export function DevicesView({ client, onBack }: { client: Client; onBack: () => 
         <Confirm
           title={removing.self ? 'Remove this device?' : `Remove ${removing.label}?`}
           body={removing.self
-            ? 'This device will sign out. Run `helm link` to get a new link and sign in again.'
-            : 'This device loses access to every machine at once.'}
+            ? 'This signs you out and blocks this device’s passkey on all browsers. Pair again to reconnect.'
+            : 'This device and its passkey lose access to every machine.'}
           confirmLabel="Remove" danger busy={busy}
           onCancel={() => setRemoving(null)}
           onConfirm={remove}
@@ -287,5 +289,42 @@ export function DevicesView({ client, onBack }: { client: Client; onBack: () => 
         />
       )}
     </>
+  );
+}
+
+function DevicePasskey({ client }: { client: Client }) {
+  const [saved, setSaved] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [confirm, setConfirm] = useState(false);
+  useEffect(() => {
+    client.passkey('status').then(r => setSaved(r.saved)).catch(() => {});
+  }, [client]);
+
+  const change = async () => {
+    setBusy(true); setError('');
+    try {
+      if (saved) await client.passkey('remove');
+      else await savePasskey(client);
+      setSaved(!saved);
+    } catch (e) { setError(errorMessage(e)); }
+    finally { setBusy(false); setConfirm(false); }
+  };
+  if (saved === null) return null;
+  return (
+    <div className="rows">
+      <button className="row" disabled={busy} onClick={() => saved ? setConfirm(true) : change()}>
+        <span className="grow">
+          <span className="rt">{saved ? 'Remove passkey' : 'Save a passkey'}</span>
+          <span className="rm wrap">{saved
+            ? 'You can sign back in here with your screen lock. Synced copies use this same device entry.'
+            : 'Use your screen lock to sign back in after you reinstall Helm.'}</span>
+        </span>
+      </button>
+      {error && <div className="error">{error}</div>}
+      {confirm && <Confirm title="Remove passkey?" confirmLabel="Remove" danger busy={busy}
+        body="Helm will stop accepting this passkey. Browsers stay signed in until you remove the device."
+        onCancel={() => setConfirm(false)} onConfirm={change} />}
+    </div>
   );
 }
