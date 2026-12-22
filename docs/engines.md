@@ -31,6 +31,10 @@ through extension dialogs. Todo cards: Codex (`turn/plan`) and the ACP
 tools. Not checked: Claude and Pi todos, ACP questions beyond approvals,
 Grok effort in a live chat, Cursor effort, the Antigravity model list.
 
+Suggested prompts come from Claude in chats Helm runs. Claude can send one
+after a reply. Select it to fill an empty draft, then edit or send it.
+Other drivers and terminal histories supply no prompt suggestions.
+
 Compact and send (a big history whose cache ran out, `idle-history.js`):
 Claude only. Codex: not supported; OpenAI's cache has no write premium,
 so a cold re-read costs normal input price, Codex compacts by itself, and

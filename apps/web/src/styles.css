@@ -997,6 +997,15 @@ pre.snippet {
 .composer-wrap { flex: none; padding: 0 12px max(12px, env(safe-area-inset-bottom)); background: var(--bg); }
 .composer-col { max-width: var(--measure); margin: 0 auto; position: relative; }
 
+.prompt-suggestion {
+  display: flex; align-items: center; gap: 8px; max-width: 100%; margin-bottom: 6px;
+  padding: 8px 12px; border: 1px solid var(--line-2); border-radius: 14px;
+  color: var(--text); background: var(--card); font-size: var(--t-meta); text-align: left;
+}
+.prompt-suggestion:hover { background: var(--accent); }
+.prompt-suggestion span:first-child { color: var(--mutedfg); }
+.prompt-suggestion span:last-child { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
+
 /* A pending question docks into the top of the slab. */
 .docked {
   position: relative; z-index: 0; margin: 0 22px -17px; padding: 8px 12px 26px;

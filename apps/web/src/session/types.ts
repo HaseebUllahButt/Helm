@@ -156,6 +156,7 @@ export interface TurnEnd {
 }
 
 export interface Turn {
+  suggestion?: string;
   /** Stable identity of the owner's send, also kept when the CLI echoes it. */
   messageId?: string;
   numbered?: boolean;
@@ -357,6 +358,11 @@ export function apply(state: LogState, e: HelmEvent, numbered = false): void {
   switch (e.type) {
     case 'history.reset': {
       Object.assign(state, emptyLog(), { last: e.seq, loaded: true, status: 'idle' });
+      return;
+    }
+    case 'turn.suggestion': {
+      const turn = state.turns.at(-1);
+      if (turn && turn.id === e.turnId && turn.done?.status === 'ok') turn.suggestion = e.text;
       return;
     }
     case 'turn.checkpoint': {

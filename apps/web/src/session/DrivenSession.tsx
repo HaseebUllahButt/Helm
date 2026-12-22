@@ -987,6 +987,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         </span>
       </div>)}
       <LiveComposer
+        suggestion={env.online && !syncing && !queuedTurns.length ? log.turns.at(-1)?.suggestion : undefined}
         onTranscribe={onTranscribe}
         live={live} setDraft={setDraft} onSend={send} onStop={stop} stopping={stopping} working={working}
         engine={engine} keys={false} waiting={!!pending} ask={pending ? (pending.kind === 'question' ? 'question' : 'approval') : undefined}

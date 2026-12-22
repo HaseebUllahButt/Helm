@@ -63,7 +63,8 @@ function CompactingBar({ since }: { since?: number }) {
   );
 }
 
-function ComposerBody({ ask, compacting, draft, setDraft, onSend, onKey, onStop, stopping, waiting, working, engine, keys: withKeys = true, danger, onAttach, attachments, onRemoveAttachment, canAttach = true, preparing = false, shrinking = false, onAttachUnsupported, commands, history = [], queued = [], helpers = [], onWithdrawQueued, pendingLabel = 'After this response', queueBusy, onTranscribe, onEditQueued, onRemoveQueued, onMoveQueued, onSendQueued, referenceOptions = [], references = [], onReference, onRemoveReference, sendLabel = 'send' }: {
+function ComposerBody({ suggestion, ask, compacting, draft, setDraft, onSend, onKey, onStop, stopping, waiting, working, engine, keys: withKeys = true, danger, onAttach, attachments, onRemoveAttachment, canAttach = true, preparing = false, shrinking = false, onAttachUnsupported, commands, history = [], queued = [], helpers = [], onWithdrawQueued, pendingLabel = 'After this response', queueBusy, onTranscribe, onEditQueued, onRemoveQueued, onMoveQueued, onSendQueued, referenceOptions = [], references = [], onReference, onRemoveReference, sendLabel = 'send' }: {
+  suggestion?: string;
   draft: string; setDraft: (v: string) => void; onSend: () => void;
   /** What the send button does, when it does more than send ("Compact and send"). */
   sendLabel?: string;
@@ -513,6 +514,16 @@ function ComposerBody({ ask, compacting, draft, setDraft, onSend, onKey, onStop,
           </div>
         )}
         <ComposerSlot name="shoulder" />
+        {suggestion && !draft && !working && !waiting && !compacting && !preparing && !attachments?.length && !references.length && (
+          <button type="button" className="prompt-suggestion" title="Add to draft" onClick={() => {
+            if (draftNow.current || ref.current?.value) return;
+            setDraft(suggestion);
+            ref.current?.focus();
+          }}>
+            <span>Suggested</span>
+            <span>{suggestion}</span>
+          </button>
+        )}
         <div
           ref={slabRef}
           className={`slab${danger ? ' danger' : ''}${dragging ? ' dropping' : ''}`}
