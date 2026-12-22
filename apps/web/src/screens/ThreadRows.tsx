@@ -8,12 +8,13 @@ import { plainProblem } from '../session/problem';
 import { EngineMark } from '../EngineMark';
 import { Icon } from '../Icon';
 import { chatFolder, type Session } from '../client';
-import { shownTitle, unknownThread } from '../format';
+import { needsCloneRetry, needsRecovery, shownTitle, unknownThread } from '../format';
 import { engineOf } from '../engines';
 import { fadeWhenCut } from '../fadeWhenCut';
 import { warmChat } from '../session/useSessionLog';
 import { deleteKey } from '../session/chatKeys';
-import { recoveryLabel } from '../WaitingRecovery';
+import { ErrorBar } from '../ErrorBar';
+import { recoveryLabel, useDismissFailure, type Dismissal } from '../WaitingRecovery';
 import { waitingLine } from '../WaitingIsland';
 
 /**
@@ -229,26 +230,19 @@ const dirName = (p = '') => p.replace(/\/+$/, '').split('/').pop() || '~';
 export const whereOf = (s: Session) => (s.quick ? 'sketch' : dirName(chatFolder(s)));
 
 /** Keep the action and its context in one target. Opening the chat is optional. */
-export function NeedCard({ s, machine, helperFailure, selected = false, onOpen, onPick, onDismiss, onReview, actions }: {
+export function NeedCard({ s, machine, helperFailure, selected = false, onOpen, onPick, dismissal, onReview, actions }: {
   s: Session; machine: string; selected?: boolean; onOpen: () => void; onPick?: () => void;
   helperFailure?: boolean;
-  onDismiss: () => Promise<void>;
+  dismissal?: Dismissal;
   /** Open the chat at the helper that failed or waits. */
   onReview?: () => void;
   actions?: RowActions;
 }) {
-  const [dismissing, setDismissing] = useState(false);
-  const [dismissError, setDismissError] = useState('');
-  const dismiss = async () => {
-    setDismissing(true); setDismissError('');
-    try { await onDismiss(); }
-    catch (error: any) { setDismissError(errorMessage(error, { fallback: 'Helm cannot clear this failure alert. Try again.' })); }
-    finally { setDismissing(false); }
-  };
+  const clear = useDismissFailure(dismissal);
   const ask = s.status === 'blocked' ? s.ask : null;
-  const problem = s.status !== 'blocked' && s.recovery
+  const problem = s.status !== 'blocked' && needsRecovery(s) && s.recovery
     ? plainProblem(s.recovery.kind, s.recovery.message, true, !!s.delegation) : null;
-  const cloneError = s.status !== 'blocked' && s.clone?.state === 'failed'
+  const cloneError = s.status !== 'blocked' && needsCloneRetry(s) && s.clone
     ? errorMessage(s.clone.error, { fallback: 'Could not copy the project.' }) : '';
   const line = ask?.text || cloneError || (problem?.title === 'Task failed' ? problem.text : problem?.title)
     || (helperFailure && !ask ? s.delegation?.summary || 'Helper failed' : waitingLine(s));
@@ -263,7 +257,7 @@ export function NeedCard({ s, machine, helperFailure, selected = false, onOpen, 
     ...(onPick ? [{ label: 'Open chat', onClick: onOpen }] : []),
     ...(failed && onReview ? [{ label: failed === 1 ? 'See why the helper failed' : 'See why the helpers failed', onClick: onReview }] : []),
     ...(s.team?.blocked && onReview ? [{ label: 'Answer the helper', onClick: onReview }] : []),
-    ...(failed ? [{ label: dismissing ? 'Dismissing…' : helperFailure ? 'Dismiss all helper failures in this chat' : failed === 1 ? 'Dismiss failure' : 'Dismiss failures', onClick: () => void dismiss(), disabled: dismissing }] : []),
+    ...(clear.label ? [{ label: clear.label, onClick: clear.dismiss, disabled: clear.busy }] : []),
   ];
   return (
     <div className={`need${failure ? ' need-recovery' : ''}${selected ? ' active' : ''}`}>
@@ -283,7 +277,7 @@ export function NeedCard({ s, machine, helperFailure, selected = false, onOpen, 
         </button>
         {(actions || extra.length > 0) && <ThreadActions s={s} {...actions} extra={extra} buttonClass="need-more" />}
       </div>
-      {dismissError && <p className="error" role="alert">{dismissError}</p>}
+      <ErrorBar text={clear.error} />
     </div>
   );
 }

@@ -97,8 +97,11 @@ Pick **fake-ask** in New chat: every message asks to run `echo hi` first.
 - **Helper failures (owner, 2026-11-11):** a failed helper asks for the owner
   only while no agent has its result. Once Helm told the parent agent, or
   the agent read it, the agent handles it; the card in the chat still shows it.
-- **No snooze (owner, 2026-11-03):** a chat that needs you always shows as
-  needing you. On start the app deletes the old `helm.snoozed` browser value.
+- **Dismiss error:** Use the chat's ⋯ menu, the waiting box or the × on
+  the error in the chat. This clears that error on all devices. It leaves
+  waiting messages and automatic retries alone. Use **Show error** in the
+  chat to see the details or retry. New errors, questions and approvals
+  still appear.
 - **Prove (driven 2026-10-28):** start two fake-ask chats with
   `$V rpc session.start` and `session.input`, then
   `$V click "<title>"` in the sidebar: the box opens with "2 of 2".

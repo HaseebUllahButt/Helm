@@ -1,15 +1,32 @@
 import { useState } from 'react';
 import type { Client, Session } from './client';
 import type { Waiting } from './WaitingIsland';
+import { needsCloneRetry, needsRecovery } from './format';
 import { errorMessage } from './errors';
 import { CloneCard } from './session/CloneCard';
 import { RecoveryCard } from './session/RecoveryCard';
 import { isUnknownSend, plainProblem } from './session/problem';
 
+export type Dismissal = { label: string; run: () => Promise<void> };
+
+export function useDismissFailure(action?: Dismissal, onDone?: (said: string) => void) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const dismiss = async () => {
+    if (!action || busy) return;
+    setBusy(true);
+    setError('');
+    try { await action.run(); onDone?.('Dismissed'); }
+    catch (e) { setError(errorMessage(e, { fallback: 'Helm cannot dismiss this error. Try again.' })); }
+    finally { setBusy(false); }
+  };
+  return { busy, error, dismiss, label: busy ? 'Dismissing…' : action?.label };
+}
+
 export function recoveryLabel(s: Session): string {
-  if (s.clone?.state === 'failed') return 'Retry';
+  if (needsCloneRetry(s)) return 'Retry';
   const r = s.recovery;
-  if (!r) return 'Review';
+  if (!r || !needsRecovery(s)) return 'Review';
   if (r.deliveryPending || r.deliveryUncertain || r.deliveryTurnId || isUnknownSend(r.message)) return 'Check';
   const problem = plainProblem(r.kind, r.message, true, !!s.delegation);
   if (problem.action === 'Check connection') return 'Check';
@@ -24,7 +41,7 @@ export function WaitingRecovery({ client, item, onDone }: {
   const [notice, setNotice] = useState('');
   const { envId, online, s } = item;
   const recovery = s.recovery;
-  if (s.clone?.state === 'failed') return <>
+  if (s.clone && needsCloneRetry(s)) return <>
     <CloneCard clone={s.clone} agent={s.engine} waiting={0} busy={busy} offline={!online} onRetry={async () => {
       if (busy || !online) return;
       setBusy(true);
