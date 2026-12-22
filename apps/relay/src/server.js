@@ -49,11 +49,7 @@ export async function startRelay({
   // Public links on <name>.<this host> - see share.js.
   const shares = (await import('./share.js')).createShareRoute({ online, callEnv, openTcp });
 
-  const { appIconFile } = await import('./app-icon.js');
-  const serveStatic = createStaticHandler({
-    webRoot, securityHeaders: SECURITY_HEADERS,
-    appIcon: (path, original) => appIconFile(loadNetwork()?.id, path, original),
-  });
+  const serveStatic = createStaticHandler({ webRoot, securityHeaders: SECURITY_HEADERS });
 
   // What the app checks against its own bundle: the hashed asset this hub's
   // index.html points at. An installed PWA resumes the page it loaded rather

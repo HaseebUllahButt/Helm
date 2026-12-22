@@ -10,8 +10,8 @@
  * machine to come online.
  *
  * Almost everything here is disposable: the network survives in the roster,
- * not here. Deleting this file can drop queued handoffs, passkey
- * registrations and the custom app icon for this home.
+ * not here. Deleting this file can drop queued handoffs and passkey
+ * registrations for this home.
  */
 import { DatabaseSync } from 'node:sqlite';
 import { randomBytes } from 'node:crypto';

@@ -101,7 +101,6 @@ export function createStaticHandler({
   webRoot,
   securityHeaders = {},
   maxCacheBytes = DEFAULT_CACHE_BYTES,
-  appIcon,
 } = {}) {
   if (!webRoot) return async () => false;
 
@@ -251,8 +250,7 @@ export function createStaticHandler({
     const canCompress = info.size >= BigInt(MIN_COMPRESS_BYTES) && compressible(contentType);
     const encoding = selectEncoding(req.headers['accept-encoding'], canCompress);
     const vary = canCompress ? { vary: 'Accept-Encoding' } : {};
-    const iconFile = routePath === '/manifest.webmanifest' || /^\/icon-(?:maskable-)?\d+\.png$/.test(routePath);
-    const cacheControl = iconFile || routePath === '/index.html' || routePath === '/sw.js'
+    const cacheControl = routePath === '/index.html' || routePath === '/sw.js' || routePath === '/manifest.webmanifest'
       ? 'no-cache'
       : routePath.startsWith('/assets/')
       ? 'public, max-age=31536000, immutable'
@@ -274,15 +272,13 @@ export function createStaticHandler({
     } catch {
       return false;
     }
-    const custom = iconFile && appIcon?.(routePath, entry.source);
-    if (custom) entry = { source: custom, etag: etagFor(custom), variants: new Map(), variantFlights: new Map() };
     const current = await representation(file, entry, encoding);
     const headers = {
       'content-type': contentType,
       'content-length': current.body.length,
       'cache-control': cacheControl,
       etag: current.etag,
-      ...(custom ? {} : { 'last-modified': new Date(Number(info.mtimeMs)).toUTCString() }),
+      'last-modified': new Date(Number(info.mtimeMs)).toUTCString(),
       ...vary,
       ...(encoding === 'identity' ? {} : { 'content-encoding': encoding }),
       ...securityHeaders,

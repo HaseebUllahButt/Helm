@@ -92,12 +92,11 @@ A synced passkey can work on more than one phone. They share one entry in Device
 To stop future sign-ins, tap **Remove passkey**. To sign out all those browsers too, remove that device.
 If you lost the passkey, scan a new pairing code. Phone control needs its own setup only if you want agents to use your screen.
 
-### Change the home screen icon
+### Refresh the official Helm logo
 
-Open **Settings → App icon**. Choose a picture, check the square preview and tap **Save icon**.
-Anyone who visits this Helm home can see it. Use **Restore default icon** to undo the change.
-Close and reopen Helm. Android can take [a day or two to apply the icon](https://web.dev/articles/manifest-updates).
-Open **Still see the old icon?** for steps on your phone.
+Helm checks for the latest logo when you open it. To check again, tap **Settings → Refresh Helm logo**.
+Helm reloads and keeps you signed in. If Chrome asks you to approve the new icon, accept the update.
+Android can take time to change the home screen icon. You can keep Helm installed.
 
 ## Add a second home
 

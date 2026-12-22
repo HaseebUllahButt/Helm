@@ -1,4 +1,4 @@
-import { AppIcon } from '../AppIcon';
+import { reloadApp } from '../reload';
 import { CodexLogin } from '../CodexLogin';
 import type { LoginChoice } from '../accountsCache';
 import { errorMessage } from '../errors';
@@ -50,8 +50,15 @@ export function SettingsView({ client, envs, onHeader, headerLabel, onBack, onVo
         <div className="rows">
           <Suspense fallback={<div className="row appearance"><span className="grow"><span className="rt">Appearance</span></span></div>}>
             <AppearanceSettings />
-            <AppIcon client={client} />
           </Suspense>
+          <button className="row" onClick={reloadApp}>
+            <img width={34} height={34} style={{ borderRadius: 8 }} alt=""
+              src={document.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]')?.href || '/icon.svg'} />
+            <span className="grow">
+              <span className="rt">Refresh Helm logo</span>
+              <span className="rm wrap">Reload Helm to check for the latest home screen icon.</span>
+            </span>
+          </button>
           <button className="row" onClick={onHeader}>
             <span className="grow"><span className="rt">Customize sidebar</span>
               <span className="rm" role="status">{headerLabel}</span></span>
