@@ -1352,6 +1352,30 @@ test('native Codex setup survives the discovery timeout while reads still time o
   assert.match((await hung).error.message, /timed out/);
 });
 
+test('a message that a full Codex refuses goes out again, and only a refused one', async () => {
+  const sent = [];
+  let receive, answer;
+  const pipe = { onData(fn) { receive = fn; }, onExit() {}, end() {}, kill() {},
+    write(data) { const m = JSON.parse(data); sent.push(m); queueMicrotask(() => receive(`${JSON.stringify({ id: m.id, ...answer(sent.length) })}\n`)); } };
+  const server = new CodexServer('unused', {}, () => {}, { hasProc: () => true, procPipe: () => pipe }, '/unused', true);
+  await server.ensure();
+  sent.length = 0;
+  const full = { error: { code: -32001, message: 'Server overloaded; retry later.' } };
+  let confirmed = 0;
+  answer = (n) => n < 3 ? full : { result: { turn: { id: 'once' } } };
+  const res = await server.call('turn/start', { text: 'hello' }, undefined, () => { confirmed += 1; });
+  assert.equal(res.result.turn.id, 'once');
+  assert.deepEqual(sent.map((m) => m.params), Array(3).fill({ text: 'hello' }));
+  assert.equal(confirmed, 1);
+  sent.length = 0;
+  answer = () => full;
+  assert.equal((await server.call('turn/start', {}, 200)).error.code, -32001, 'a Codex that stays full says so');
+  sent.length = 0;
+  answer = () => ({ error: { message: 'thread not found' } });
+  await server.call('turn/start', {});
+  assert.equal(sent.length, 1);
+});
+
 test("Helm's own Codex gives up on opening a chat that never answers", async t => {
   const pipe = { onData() {}, onExit() {}, write() {}, end() {}, kill() {} };
   const server = new CodexServer('unused', {}, () => {}, { hasProc: () => true, procPipe: () => pipe });
