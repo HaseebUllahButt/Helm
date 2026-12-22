@@ -32,7 +32,8 @@ tools. Not checked: Claude and Pi todos, ACP questions beyond approvals,
 Grok effort in a live chat, Cursor effort, the Antigravity model list.
 
 Suggested prompts come from Claude in chats Helm runs. Claude can send one
-after a reply. Select it to fill an empty draft, then edit or send it.
+after a reply. Press Tab or tap the suggestion in the empty message box
+to fill the draft. Edit or send it when ready.
 Other drivers and terminal histories supply no prompt suggestions.
 
 Compact and send (a big history whose cache ran out, `idle-history.js`):

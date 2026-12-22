@@ -1005,15 +1005,6 @@ pre.snippet {
 .composer-wrap { flex: none; padding: 0 12px max(12px, env(safe-area-inset-bottom)); background: var(--bg); }
 .composer-col { max-width: var(--measure); margin: 0 auto; position: relative; }
 
-.prompt-suggestion {
-  display: flex; align-items: center; gap: 8px; max-width: 100%; margin-bottom: 6px;
-  padding: 8px 12px; border: 1px solid var(--line-2); border-radius: 14px;
-  color: var(--text); background: var(--card); font-size: var(--t-meta); text-align: left;
-}
-.prompt-suggestion:hover { background: var(--accent); }
-.prompt-suggestion span:first-child { color: var(--mutedfg); }
-.prompt-suggestion span:last-child { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; }
-
 /* A pending question docks into the top of the slab. */
 .docked {
   position: relative; z-index: 0; margin: 0 22px -17px; padding: 8px 12px 26px;
@@ -1063,6 +1054,17 @@ pre.snippet {
 .composer-field { position: relative; }
 /* Native caret blinking redraws an idle chat too. Keep the insertion point visible and still. */
 .composer-field textarea { position: relative; caret-animation: manual; }
+.prompt-suggestion {
+  position: absolute; top: 9px; left: 15px; max-width: calc(100% - 29px);
+  display: flex; align-items: center; gap: 8px; padding: 0;
+  font-size: 16px; line-height: 1.5; color: var(--mutedfg);
+}
+.prompt-suggestion span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.prompt-suggestion kbd {
+  padding: 1px 5px; border: 1px solid var(--line-2); border-radius: 5px;
+  font-family: inherit; font-size: 11px; font-weight: 500; line-height: 1.35;
+}
+.prompt-suggestion:hover kbd { color: var(--text); background: var(--accent); }
 .composer-marks {
   position: absolute; inset: 0; overflow: hidden; pointer-events: none;
   padding: 9px 14px 2px; line-height: 1.5; font-size: 16px;
