@@ -10,10 +10,8 @@
  * machine to come online.
  *
  * Almost everything here is disposable: the network survives in the roster,
- * not here. The exception is `handoff_queue` - a stored row is the task
- * itself, encrypted for the target but still real work in flight, so unlike
- * the cache rows it is intentionally durable. Deleting this file can drop a
- * queued handoff; everything else it holds is only history.
+ * not here. Deleting this file can drop queued handoffs, passkey
+ * registrations and the custom app icon for this home.
  */
 import { DatabaseSync } from 'node:sqlite';
 import { randomBytes } from 'node:crypto';

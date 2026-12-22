@@ -31,7 +31,11 @@ owner's home or network to bypass this check.
   This keeps the public web address when the browser blocks local access.
   Older homes and offline computers use the local page. Test both paths
   with `test/onboarding` and `test/browser/onboarding`.
-  A browser stays signed in until it is removed.
+  A paired browser can save a passkey in Settings → Devices on its HTTPS home.
+  If site data is lost, **Sign in with a passkey** binds a fresh browser key
+  to the same device. Each home stores its own registrations. Removing the
+  device blocks recovery even if another home still has the registration.
+  Test with `test/browser/onboarding`.
   Its credential still carries a seven-day expiry, because older Helm refuses
   one without it; newer Helm ignores the expiry.
   Old credentials stop working after the security update. A browser pairs
