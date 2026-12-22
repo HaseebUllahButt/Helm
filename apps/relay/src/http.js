@@ -1,4 +1,3 @@
-import { appIconRequest } from './app-icon.js';
 import { passkeyRequest, forgetPasskey } from './passkeys.js';
 import { phoneRequest, dropPhone, phoneInfo } from './phone-control.js';
 import { timingSafeEqual } from 'node:crypto';
@@ -674,11 +673,6 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
     const who = identify(clientTokenFrom(req.headers.authorization), req);
     if (!who) return json(res, 401, { error: 'unauthorized' });
     const { net, claims } = who;
-
-    if (path === '/api/app-icon' && ['GET', 'POST', 'DELETE'].includes(req.method)) {
-      const body = req.method === 'POST' ? await readBody(req, 4 * 1024 * 1024).catch(() => null) : null;
-      return appIconRequest(net.id, req.method, body, (code, result) => json(res, code, result));
-    }
 
     if (path === '/api/action' && req.method === 'POST') {
       let body;

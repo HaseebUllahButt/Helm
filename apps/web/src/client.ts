@@ -2826,13 +2826,6 @@ export class Client {
     return this.httpAt<T>(location.origin, '/api/passkey/' + action, { method: 'POST', body: JSON.stringify(body) });
   }
 
-  appIcon(base: string, images?: Record<string, string> | null) {
-    return this.httpAt<{ preview: string | null }>(base, '/api/app-icon', {
-      method: images === undefined ? 'GET' : images ? 'POST' : 'DELETE',
-      body: images ? JSON.stringify(images) : undefined,
-    });
-  }
-
   devices(base = this.relay) { return this.httpAt<{ devices: Device[] }>(base, '/api/devices'); }
 
   /** An invite for adding another machine. Carries the network key. */
