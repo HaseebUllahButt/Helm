@@ -254,6 +254,9 @@ export class NativeSessions {
         const home = expand(p.env?.CODEX_HOME || ENGINES.codex.defaultHome);
         if (!accounts.has(home)) accounts.set(home, p);
       }
+      // The answer is a picture of the moment Helm asked. A chat that starts or
+      // moves while the check runs is judged by the next check, not this one.
+      const asked = new Map([...this.#core.index.values()].map((s) => [s.id, s.lastSeq]));
       const results = await Promise.allSettled([...accounts.values()].map((p) => nativeCodexThreads(p, this.#sessions.log)));
       const accountProfiles = [...accounts.values()];
       for (const [accountIndex, result] of results.entries()) {
@@ -270,6 +273,7 @@ export class NativeSessions {
         for (const id of loaded) this.nativeLoaded.add(id);
         for (const session of this.#core.index.values()) {
           if (!session.nativeSocket || session.profileId !== account || loaded.has(session.engineSessionId)) continue;
+          if (!asked.has(session.id) || asked.get(session.id) !== session.lastSeq) { this.nativeLoaded.add(session.engineSessionId); continue; }
           const driver = this.#core.drivers.get(session.id);
           const pending = this.#sessions.events.pending(session.id);
           const open = this.#sessions.events.activeTurn(session.id);
