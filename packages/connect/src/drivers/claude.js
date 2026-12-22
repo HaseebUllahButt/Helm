@@ -491,7 +491,7 @@ export class ClaudeDriver extends Driver {
    * only replaces the list.
    */
   #initialize() {
-    const request = this.#control({ subtype: 'initialize',
+    const request = this.#control({ subtype: 'initialize', promptSuggestions: !this.delegated,
       hooks: { PreModelSwitch: [{ hookCallbackIds: [MODEL_SWITCH_HOOK] }] } });
     request.then((response) => {
       const commands = response?.subtype === 'success' ? response.response?.commands : null;
@@ -841,6 +841,15 @@ export class ClaudeDriver extends Driver {
       case 'rate_limit_event':
         this.push('limits', { claude: m.rate_limit_info });
         return;
+      // Claude sends this after the result, without a turn ID. Discard it
+      // if another message is already on its way or a new reply has begun.
+      case 'prompt_suggestion': {
+        const text = typeof m.suggestion === 'string' && m.suggestion.trim();
+        if (text && this.#turnId && !this.#inTurn && !this.#inputs.size) {
+          this.push('turn.suggestion', { turnId: this.#turnId, text });
+        }
+        return;
+      }
       case 'result': return this.#onResult(m);
       default: return;
     }

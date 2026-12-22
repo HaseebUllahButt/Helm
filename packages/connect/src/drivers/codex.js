@@ -317,6 +317,9 @@ export function codexOnlineOff(env = {}) {
 }
 
 /** One app-server process, shared by every thread on the same account. */
+/** Codex's queue was full, so it refused the request without reading it. */
+const codexFull = (error) => error?.code === -32001 || /^server overloaded/i.test(error?.message ?? '');
+
 /** What a send waits on when Stop ends the wait. */
 const STOPPED = Symbol('stopped');
 
@@ -587,8 +590,23 @@ export class CodexServer {
   // Every other call there gets a minute. A turn can run for hours, but
   // turn/start answers as soon as the turn begins: a frozen server once held
   // a message on "working" with no reply, and Stop could not end it.
-  call(method, params, timeout = /^thread\/(start|resume|fork)$/.test(method) ? 90_000
+  //
+  // A full Codex refuses a request before it reads it, so the request goes
+  // out again, a little later each time, until its time limit. Without this
+  // a message failed whenever something else filled the queue.
+  async call(method, params, timeout = /^thread\/(start|resume|fork)$/.test(method) ? 90_000
     : this.nativeSocket ? 5000 : 60_000, written) {
+    const end = Date.now() + (timeout ?? Infinity);
+    for (let wait = 50; ; wait = Math.min(wait * 2, 2000)) {
+      const res = await this.#request(method, params, timeout == null ? null : Math.max(1, end - Date.now()), written);
+      const pause = wait * (0.5 + Math.random());
+      if (!codexFull(res.error) || Date.now() + pause >= end) return res;
+      written = undefined;
+      await new Promise((resolve) => { setTimeout(resolve, pause); });
+    }
+  }
+
+  #request(method, params, timeout, written) {
     const id = ++this.#seq;
     return new Promise((resolve) => {
       let timer;
@@ -710,14 +728,18 @@ export async function nativeCodexThreads(profile, log = () => {}) {
     const ids = loaded.result.data || [];
     // Any thread at work, helpers and hidden ones too: a daemon restart would end it.
     let busy = false;
-    const threads = await Promise.all(ids.map(async (id) => {
+    // A few at a time: Codex queues about 128 requests for everyone, and 165
+    // reads at once made it refuse the owner's messages (2026-12-22).
+    const readThread = async (id) => {
       const read = await server.call('thread/read', { threadId: id, includeTurns: false });
       const thread = read.result?.thread;
       if (read.error || !thread) throw new Error(`thread ${id} could not be read: ${read.error?.message ?? 'no thread'}`);
       if (thread.status?.type === 'active') busy = true;
       return !thread.parentThreadId && !thread.ephemeral && thread.canAcceptDirectInput === true
         ? { ...thread, path: thread.path && existsSync(thread.path) ? thread.path : null, nativeSocket: socket, profileId: profile.id } : null;
-    }));
+    };
+    const threads = [];
+    for (let i = 0; i < ids.length; i += 16) threads.push(...await Promise.all(ids.slice(i, i + 16).map(readThread)));
     return { loaded: ids, threads: threads.filter(Boolean), busy, socket };
   } catch (err) { log(`codex native discovery: ${err.message}`); throw err; }
   finally { server.releaseNativeDiscovery(); }

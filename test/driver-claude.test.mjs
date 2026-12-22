@@ -555,6 +555,9 @@ test('reattaching Claude restores its active text block and completes the origin
   await driver.start();
   receive(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'continued' } } }) + '\n');
   receive(JSON.stringify({ type: 'result', is_error: false, total_cost_usd: 0 }) + '\n');
+  receive(JSON.stringify({ type: 'prompt_suggestion', suggestion: 'Run the tests' }) + '\n');
+  assert.equal(log.of('turn.suggestion')[0].turnId, 'original-turn');
+  assert.equal(log.of('turn.suggestion')[0].text, 'Run the tests');
   assert.equal(log.of('item.delta')[0].id, 'message-1#0');
   assert.equal(log.of('item.delta')[0].text, 'continued');
   assert.equal(log.of('turn.done')[0].turnId, 'original-turn');
