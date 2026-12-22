@@ -254,6 +254,23 @@ for (const code of ['invalid_argument', 'delivery_conflict']) test(`a final ${co
   assert.match(await page.locator('.failed-delivery').innerText(), /Refused words/);
 });
 
+test('a file larger than browser storage sends, and survives a reload while it waits', async t => {
+  const { page, state, load } = await fixture(t); state.writeError = 'ENOSPC';
+  await page.evaluate(() => {
+    const data = 'QUJD'.repeat(2_000_000);
+    window.sent = window.client.input('pc', { id:'chat', data:'Read this', attachments:[{ filename:'big.pdf', mime:'application/pdf', data }] }, 600)
+      .catch(error => error.code);
+  });
+  assert.equal(await page.evaluate(() => window.sent), 'delivery_pending');
+  await load(); state.writeError = null; state.calls.length = 0;
+  await page.evaluate(() => window.client.resumeActions('pc', 'chat'));
+  const sends = state.calls.filter(call => call.method === 'session.deliver');
+  assert.equal(sends[0].params.attachments[0].data, 'QUJD'.repeat(2_000_000));
+  assert.equal(sends[0].params.attachments[0].stored, undefined);
+  assert.equal(state.inputs, 1);
+  assert.equal(await page.evaluate(() => window.client.pendingActions().length), 0);
+});
+
 test('a receiver disk error stays uncertain until its saved receipt is known', async t => {
   const { page, state } = await fixture(t); state.writeError = 'ENOSPC';
   await page.evaluate(() => {

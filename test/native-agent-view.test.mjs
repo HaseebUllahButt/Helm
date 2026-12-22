@@ -4,7 +4,7 @@ import { webcrypto } from 'node:crypto';
 import vm from 'node:vm';
 import { build } from 'esbuild';
 
-const bundle = await build({ entryPoints: ['apps/web/src/session/NativeAgentView.tsx'], bundle: true, write: false, format: 'cjs', external: ['react', 'react/jsx-runtime', './Composer', './Transcript', '../EngineMark', '../Icon', '../Modal'] });
+const bundle = await build({ entryPoints: ['apps/web/src/session/NativeAgentView.tsx'], bundle: true, write: false, format: 'cjs', external: ['react', 'react/jsx-runtime', './Composer', './Transcript', '../EngineMark', '../Icon', '../Modal', '../ErrorBar'] });
 function fixture(saved = new Map(), agentId = 'helper', parentId = 'parent', envId = 'pc', actions = [], denyClear = false, controls = {}) {
   const hooks = [], effects = [], cleanups = [];
   let cursor = 0, first = true, resolveSend;
@@ -20,7 +20,7 @@ function fixture(saved = new Map(), agentId = 'helper', parentId = 'parent', env
   const jsx = { jsx: (type, props) => ({ type, props }), jsxs: (type, props) => ({ type, props }), Fragment: 'fragment' };
   const Composer = function Composer() {};
   const Confirm = function Confirm() {};
-  const modules = { react, 'react/jsx-runtime': jsx, './Composer': { Composer }, './Transcript': { Transcript() {} }, '../EngineMark': { EngineMark() {} }, '../Icon': { BackIcon() {} }, '../Modal': { Confirm } };
+  const modules = { react, 'react/jsx-runtime': jsx, './Composer': { Composer }, './Transcript': { Transcript() {} }, '../EngineMark': { EngineMark() {} }, '../Icon': { BackIcon() {} }, '../Modal': { Confirm }, '../ErrorBar': { ErrorBar() {} } };
   const storage = { getItem: key => saved.get(key) ?? null, setItem: (key, value) => { if (controls.denyWrite) throw Error('denied'); saved.set(key, value); },
     removeItem: key => { if (denyClear && key.startsWith('helm-draft:')) throw Error('denied'); return saved.delete(key); } };
   const module = { exports: {} };
