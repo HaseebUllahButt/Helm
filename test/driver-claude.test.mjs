@@ -1015,6 +1015,21 @@ test('deltas to one item are coalesced into fewer events', async () => {
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
 
+test('read limits join the alias settings, and a number the owner set wins', (t) => {
+  const home = mkdtempSync(join(tmpdir(), 'helm-read-limits-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const settings = (args = []) => {
+    const a = new ClaudeDriver({ cmd: 'claude', env: { CLAUDE_CONFIG_DIR: home }, args, cwd: home, mode: 'default' }).args;
+    assert.equal(a.filter((x) => x.startsWith('--settings')).length, 1, 'Claude reads one --settings');
+    return JSON.parse(a[a.indexOf('--settings') + 1]);
+  };
+  const read = 'CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS';
+  assert.deepEqual(settings(['--settings', '{"env":{"A":"1"},"theme":"dark"}']),
+    { theme: 'dark', env: { A: '1', [read]: '8000' }, bashOutputMaxChars: 16_000 });
+  writeFileSync(join(home, 'settings.json'), JSON.stringify({ bashOutputMaxChars: 50_000, env: { [read]: '20000' } }));
+  assert.deepEqual(settings(), {});
+});
+
 test('a branch starts as a fork of the parent, cut at a message, into its own id', () => {
   const d = new ClaudeDriver({ cmd: 'claude', env: {}, cwd: '/x', mode: 'default', forkFrom: { sessionId: A, at: B } });
   const a = d.args;

@@ -40,6 +40,7 @@ test('chat hooks retain explicit settings and existing hooks, including a relati
     assert.deepEqual(merged.permissions, settings.permissions);
     assert.deepEqual(merged.hooks.Stop[0], settings.hooks.Stop[0]);
     assert.equal(merged.hooks.Stop.length, 2);
+    assert.equal(merged.bashOutputMaxChars, 16_000);
     assert.ok(merged.hooks.PermissionRequest);
   }
 });

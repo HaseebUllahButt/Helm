@@ -9,6 +9,8 @@ import { LineBuffer } from '../line-buffer.js';
 import { modeFor } from '../modes.js';
 import { nonAgentClaudeTask, staleAgentCards, stoppedTask } from '../claude-tasks.js';
 import { bareModel, compactWindow, configDir } from '../context-limit.js';
+import { takeClaudeSettings, withReadLimits } from '../read-limits.js';
+import { expand } from '../paths.js';
 import { WORTH_SAYING } from '@helm/usage/recache';
 import { cacheTtlOf } from '@helm/usage/idle-history';
 
@@ -255,7 +257,15 @@ export class ClaudeDriver extends Driver {
 
   get args() {
     const mode = modeFor('claude', this.mode);
-    const args = [...this.profileArgs, ...BASE_ARGS, '--permission-mode', mode?.cli ?? 'manual'];
+    let own = this.profileArgs, settings = null;
+    // Settings Helm cannot read go to Claude as they are, so it reports the fault.
+    try {
+      const taken = takeClaudeSettings(own, expand(this.cwd));
+      settings = withReadLimits(taken.settings, { ...process.env, ...this.env });
+      own = taken.rest;
+    } catch { /* leave them */ }
+    const args = [...own, ...BASE_ARGS, '--permission-mode', mode?.cli ?? 'manual'];
+    if (settings) args.push('--settings', JSON.stringify(settings));
     if (this.model) args.push('--model', this.model);
     if (this.effort) args.push('--effort', this.effort);
     // The CLI's own subagents stay on: they show as cards like any other

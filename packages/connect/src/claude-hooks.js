@@ -1,11 +1,12 @@
 import { createConnection, createServer } from 'node:net';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, readFileSync, unlinkSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HELM_DIR, HOME, expand } from './paths.js';
 import { ownNode } from './own-node.js';
 import { NATIVE_SOCKET_PATH } from './terminals.js';
+import { takeClaudeSettings, withReadLimits } from './read-limits.js';
 
 /**
  * A Claude started in a terminal, followed and answered through Claude
@@ -59,16 +60,7 @@ const quote = (s) => `'${String(s).replaceAll("'", "'\\''")}'`;
 
 /** Claude accepts one settings override; retain its settings and append our hooks. */
 export function claudeChatArgs(args, cwd = process.cwd()) {
-  const rest = [];
-  let settings = {};
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg !== '--settings' && !arg.startsWith('--settings=')) { rest.push(arg); continue; }
-    const value = arg === '--settings' ? args[++i] : arg.slice('--settings='.length);
-    if (!value) throw new Error('--settings needs a JSON object or file');
-    settings = JSON.parse(value.trimStart().startsWith('{') ? value : readFileSync(resolve(cwd, value), 'utf8'));
-    if (!settings || Array.isArray(settings) || typeof settings !== 'object') throw new Error('--settings needs a JSON object');
-  }
+  const { rest, settings } = takeClaudeSettings(args, cwd);
   const hooks = { ...settings.hooks };
   for (const [name, entries] of Object.entries(JSON.parse(hookSettings()).hooks)) {
     hooks[name] = [...(hooks[name] ?? []), ...entries];
@@ -78,7 +70,7 @@ export function claudeChatArgs(args, cwd = process.cwd()) {
     rest.push('--allow-dangerously-skip-permissions');
   }
   const statusLine = claudeStatusLine(rest, settings);
-  return [...rest, '--settings', JSON.stringify({ ...settings, hooks, statusLine })];
+  return [...rest, '--settings', JSON.stringify({ ...withReadLimits(settings), hooks, statusLine })];
 }
 
 /** Capture native quota updates while passing the effective status-line command its original stdin. */
