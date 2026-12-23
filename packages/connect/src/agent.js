@@ -548,8 +548,7 @@ export class Daemon {
       } });
     this.cliUpdates = new CliUpdater({
       auto: () => cliAutoUpdate(),
-      // Only asked on Windows, where a running program can not be replaced.
-      busy: async (engine) => (await this.sessions.list())
+      busy: async (engine) => (await this.sessions.list({ includeDelegations: true }))
         .some((x) => x.engine === engine && ['working', 'blocked', 'starting'].includes(x.status)),
     });
   }
