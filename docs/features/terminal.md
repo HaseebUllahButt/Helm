@@ -3,10 +3,10 @@
 The terminal host keeps terminals running across Helm restarts. Whoever typed last sets the size.
 
 ## Open, type, close
-- **Prove (driven 2026-10-15):**
+- **Prove on a phone:** Tap Terminal next to +. Choose an online machine.
+  Helm opens the last terminal on that machine or starts one.
   ```sh
-  $V click "Search anything"; $V type verify-<you>; $V key Enter
-  $V click terminal; sleep 2
+  $V click Terminal; $V click verify-<you>
   $V eval "document.querySelector('.xterm textarea').focus()"
   $V type 'echo fmap-$((40+2))'; $V key Enter; sleep 1
   $V eval "document.querySelector('.xterm-rows').innerText"   # ends in fmap-42

@@ -1306,7 +1306,7 @@ function Shell({ client, conn, onSignOut }: {
   }, [screenSetup, client, openScreenOn]);
   // Ctrl/Cmd+Shift+T: pick a device, land in its terminal. Only the Helm app
   // window gets this key; an ordinary browser tab keeps it for "reopen tab".
-  const [terminalPicker, setTerminalPicker] = useState(false);
+  const [terminalPicker, setTerminalPicker] = useState<'input' | 'dialog' | null>(null);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.code !== 'KeyT' || !(event.ctrlKey || event.metaKey) || !event.shiftKey || event.altKey || event.isComposing
@@ -1314,7 +1314,7 @@ function Shell({ client, conn, onSignOut }: {
       event.preventDefault();
       event.stopPropagation();
       setPalette(false);
-      setTerminalPicker(true);
+      setTerminalPicker('input');
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
@@ -1529,6 +1529,7 @@ function Shell({ client, conn, onSignOut }: {
   const downFor = downSince ? Date.now() - downSince : 0;
   const status = conn.online ? 'live' : conn.reachable ? 'reconnecting' : downFor > 12_000 ? 'offline' : 'connecting';
 
+  const hasOnlineMachine = envs.some((e) => e.online);
   const homeMachines = envs.map((e) => ({ env: e, running: workingThreadsOn(e).length, waiting: e.online ? waitingCountOn(e) : 0 }));
 
   return (
@@ -1568,11 +1569,20 @@ function Shell({ client, conn, onSignOut }: {
               title="Search chats, machines, and folders"
             >
               <Icon name="search" size={17} />
-              <span className="grow">Search anything</span>
+              <span className="grow">Search<span className="search-detail"> anything</span></span>
             </button>
+            {!wide && (
+              <button
+                type="button" className="home-search terminal" onClick={() => setTerminalPicker('dialog')}
+                disabled={!hasOnlineMachine} aria-haspopup="dialog"
+              >
+                <Icon name="terminal" size={18} />
+                Terminal
+              </button>
+            )}
             <button
               type="button" className="home-search new" onClick={() => setNewChat({})}
-              disabled={!envs.some((e) => e.online)}
+              disabled={!hasOnlineMachine}
               aria-label="New chat" aria-keyshortcuts="Control+N Meta+N Control+Shift+N Meta+Shift+N Control+Shift+O Meta+Shift+O" title="New chat (Ctrl+N); in current folder (Ctrl+Shift+N)"
             >
               <Icon name="plus" size={20} />
@@ -1587,7 +1597,7 @@ function Shell({ client, conn, onSignOut }: {
           <nav className="side-rail" aria-label="Active chats">
             <button
               type="button" className="iconbtn rail-new" onClick={() => setNewChat({})}
-              disabled={!envs.some((e) => e.online)} aria-label="New chat" title="New chat (Ctrl+N)"
+              disabled={!hasOnlineMachine} aria-label="New chat" title="New chat (Ctrl+N)"
             ><Icon name="plus" size={17} /></button>
             {railRows.map((row) => {
               const { env: e, s, word, cls } = row;
@@ -2009,7 +2019,8 @@ function Shell({ client, conn, onSignOut }: {
         </div>
       )}
       {terminalPicker && <Palette heading="Open a terminal" placeholder="Pick a machine" engineOf={engineOf}
-        onClose={() => setTerminalPicker(false)}
+        initialFocus={terminalPicker} none="No machines are online."
+        onClose={() => setTerminalPicker(null)}
         items={envs.filter((e) => e.online).map((e) => {
           const open = (sessions[e.id] ?? []).filter(ownTerminal).length;
           return { id: `term:${e.id}`, group: 'machine' as const, title: e.name,
