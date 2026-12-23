@@ -17,6 +17,29 @@ export const taskReturnDigest = (request) => hash(JSON.stringify({
   baseCommit: request.baseCommit, commit: request.commit,
 }));
 
+/** Verify that omitted entries represent actual deletions before returning a task. */
+export function checkReturnDeletions(folder, paths) {
+  const root = resolve(folder);
+  if (!lstatSync(root).isDirectory()) throw new Error('Task return project is not a directory');
+  for (const path of paths) {
+    const names = path.split('/');
+    if (names.some(name => !name || name === '.' || name === '..')) throw new Error('Invalid task return path');
+    let current = root;
+    let absent = false;
+    for (const name of names) {
+      current = join(current, name);
+      try {
+        if (!lstatSync(current).isDirectory()) break;
+      } catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        absent = true;
+        break;
+      }
+    }
+    if (!absent) throw new Error('Task return contains a file type or file selection conflict. Resolve it on the destination and retry.');
+  }
+}
+
 export function applyReturnedSnapshot(folder, baseline, snapshot, returnId, keepLocal = []) {
   const root = resolve(folder);
   baseline = Object.assign(Object.create(null), baseline);
