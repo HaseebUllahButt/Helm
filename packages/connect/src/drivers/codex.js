@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import WebSocket from 'ws';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { pendingCodexInstall } from '../cli-updates.js';
 import { codexProcId } from '../hosted-process.js';
 import { stageCodexRewind } from './rewind.js';
 import { Driver, readJsonLines, checkVersion, confirmInputWrite } from './index.js';
@@ -498,6 +499,8 @@ export class CodexServer {
         this.notify('initialized');
         return false;
       }
+      const install = pendingCodexInstall();
+      if (install && !this.nativeProxy && !this.procHost?.hasProc(this.procId)) await install;
       // Diagnostic only: a slow wrapper's --version must not hold up a
       // usable app-server (or reconnection to one that is already running).
       void checkVersion('codex', this.cmd, this.env, CODEX_MIN_VERSION, this.log);
