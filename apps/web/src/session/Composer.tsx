@@ -208,6 +208,14 @@ function ComposerBody({ suggestion, ask, compacting, draft, setDraft, onSend, on
   }, [pick, open]);
   const ref = useRef<HTMLTextAreaElement>(null);
   const marksRef = useRef<HTMLDivElement>(null);
+  const completion = !draft && !working && !waiting && !compacting && !preparing && !attachments?.length && !references.length
+    ? suggestion : undefined;
+  function acceptSuggestion() {
+    if (!completion || ref.current?.value) return;
+    historyAt.current = null;
+    setDraft(completion);
+    ref.current?.focus();
+  }
   const draftNow = useRef(draft);
   draftNow.current = draft;
 
@@ -514,16 +522,6 @@ function ComposerBody({ suggestion, ask, compacting, draft, setDraft, onSend, on
           </div>
         )}
         <ComposerSlot name="shoulder" />
-        {suggestion && !draft && !working && !waiting && !compacting && !preparing && !attachments?.length && !references.length && (
-          <button type="button" className="prompt-suggestion" title="Add to draft" onClick={() => {
-            if (draftNow.current || ref.current?.value) return;
-            setDraft(suggestion);
-            ref.current?.focus();
-          }}>
-            <span>Suggested</span>
-            <span>{suggestion}</span>
-          </button>
-        )}
         <div
           ref={slabRef}
           className={`slab${danger ? ' danger' : ''}${dragging ? ' dropping' : ''}`}
@@ -631,7 +629,9 @@ function ComposerBody({ suggestion, ask, compacting, draft, setDraft, onSend, on
             ref={ref} rows={1} value={draft} autoFocus={!touch}
             onScroll={(e) => { if (marksRef.current) marksRef.current.scrollTop = e.currentTarget.scrollTop; }}
             enterKeyHint={touch ? 'enter' : 'send'}
-            placeholder={placeholder} aria-label={`Message ${engine}`} data-composer=""
+            placeholder={completion ? '' : placeholder}
+            aria-description={completion ? `Press Tab to insert “${completion}”` : undefined}
+            aria-label={`Message ${engine}`} data-composer=""
             onChange={(e) => {
               historyAt.current = null;
               if (!deleteTags(e.currentTarget, e.target.value)) setDraft(e.target.value);
@@ -646,6 +646,11 @@ function ComposerBody({ suggestion, ask, compacting, draft, setDraft, onSend, on
               // legacy 229 keyCode, so recognize both before palette/history
               // shortcuts can turn it into a send.
               if ((e as any).isComposing || e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (completion && e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                e.preventDefault();
+                acceptSuggestion();
+                return;
+              }
               if (referenceMatches.length) {
                 if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setReferencePick((current) => (current + (e.key === 'ArrowDown' ? 1 : referenceMatches.length - 1)) % referenceMatches.length); return; }
                 if (e.key === 'Escape') { e.preventDefault(); setDismissed(true); return; }
@@ -675,6 +680,13 @@ function ComposerBody({ suggestion, ask, compacting, draft, setDraft, onSend, on
               if (e.key === 'Enter' && !e.shiftKey && !touch) { e.preventDefault(); submit(); }
             }}
           />
+          {completion && (
+            <button type="button" className="prompt-suggestion" tabIndex={-1} onClick={acceptSuggestion}
+              title={completion} aria-label={`Add to draft: ${completion}`}>
+              <span>{completion}</span>
+              <kbd>{touch ? 'Tap' : 'Tab'}</kbd>
+            </button>
+          )}
           </div>
           <div className="slab-foot">
             {onAttach && (
