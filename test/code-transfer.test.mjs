@@ -693,3 +693,36 @@ test('retained preparation fails if its worker stops during sealing', async t =>
   await assert.rejects(CT.withCodeSnapshotAsync(retainedSource(), {},
     ({ seal }) => seal(CT.codeKeyInfo().codePubkey, 'stopped')), /worker stopped/);
 });
+
+test('streamed task baseline and Git send select the same ordinary project files', async () => {
+  const { createCodeSnapshot } = await import('../packages/connect/src/code-transfer.js');
+  const { scanSend } = await import('../packages/connect/src/send-plan.js');
+  const source = join(helmDir, 'selection-project');
+  mkdirSync(join(source, 'src'), { recursive: true });
+  mkdirSync(join(source, 'output'), { recursive: true });
+  execFileSync('git', ['init', '-q', source]);
+  writeFileSync(join(source, '.gitignore'), 'notes.txt\noutput/\n');
+  writeFileSync(join(source, 'notes.txt'), 'personal notes');
+  writeFileSync(join(source, 'src', 'tracked.txt'), 'existing file');
+  writeFileSync(join(source, 'src', 'new.txt'), 'new file');
+  writeFileSync(join(source, 'output', 'tracked.txt'), 'tracked output');
+  writeFileSync(join(source, 'output', 'temporary.txt'), 'untracked output');
+  execFileSync('git', ['-C', source, 'add', 'src/tracked.txt']);
+  execFileSync('git', ['-C', source, 'add', '-f', 'output/tracked.txt']);
+  const filterFile = join(helmDir, 'send-selection-filter');
+  await scanSend(source, { includeEnv: false, filterFile });
+  const entries = readFileSync(filterFile, 'utf8').split('\0');
+  const expected = ['.gitignore', 'output/tracked.txt', 'src/new.txt', 'src/tracked.txt'];
+  assert.deepEqual(createCodeSnapshot(source, { sentFolder: true }).files.map(f => f.path).sort(), expected);
+  const sent = entries.filter(line => line.startsWith('+ /') && !line.endsWith('/') && !line.startsWith('+ /.git/')).map(line => line.slice(3)).sort();
+  assert.deepEqual(sent, expected);
+});
+
+test('non-Git streamed task baseline leaves ordinary generated caches behind', async () => {
+  const { createCodeSnapshot } = await import('../packages/connect/src/code-transfer.js');
+  const source = join(helmDir, 'plain-selection');
+  mkdirSync(join(source, '.pytest_cache'), { recursive: true });
+  writeFileSync(join(source, '.pytest_cache', 'cache.txt'), 'generated cache');
+  writeFileSync(join(source, 'main.txt'), 'source');
+  assert.deepEqual(createCodeSnapshot(source, { sentFolder: true }).files.map(f => f.path), ['main.txt']);
+});

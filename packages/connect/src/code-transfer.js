@@ -29,6 +29,8 @@ import { brotliCompressSync, brotliDecompressSync, constants as zlib } from 'nod
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { HELM_DIR, expand, HOME } from './paths.js';
 import { Worker } from 'node:worker_threads';
+import { BULK_SKIP_DIRS } from './bulk-transfer.js';
+import { GIT_SEND_FILES, GIT_IGNORED_FILES, selectedGitPaths } from './send-selection.js';
 
 const KEY_FILE = join(HELM_DIR, 'code_x25519');
 const MAX_FILES = 20_000;
@@ -581,11 +583,34 @@ export async function restoreGitMetadata(folder, git, { exec = promisify(execFil
   }
 }
 
+function sentFolderSelection(source) {
+  const git = args => execFileSync('git', ['-C', source, ...args], {
+    encoding: 'utf8', maxBuffer: 256 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'ignore'], timeout: 120_000,
+  });
+  let top;
+  try { top = git(['rev-parse', '--show-toplevel']).trim(); }
+  catch (error) {
+    try { lstatSync(join(source, '.git')); }
+    catch (markerError) { if (markerError.code === 'ENOENT') return null; throw markerError; }
+    throw error;
+  }
+  if (top !== source) return null;
+  const files = selectedGitPaths(git(GIT_SEND_FILES), git(GIT_IGNORED_FILES));
+  const directories = new Set();
+  for (const path of files) {
+    let dir = dirname(path);
+    while (dir !== '.') { directories.add(dir); dir = dirname(dir); }
+  }
+  return { files, directories };
+}
+
 /** Build a bounded file map. Symlinks are skipped to prevent outside-tree reads. */
 export function createCodeSnapshot(root, { includeEnv = false, sentFolder = false } = {}) {
   const source = resolve(expand(root || process.cwd()));
   const stat = lstatSync(source);
   if (!stat.isDirectory()) throw new Error(`code source is not a folder: ${source}`);
+  const selection = sentFolder ? sentFolderSelection(source) : null;
   const files = [];
   const skippedEntries = [];
   let bytes = 0;
@@ -616,6 +641,8 @@ export function createCodeSnapshot(root, { includeEnv = false, sentFolder = fals
       // The streamed folder copy leaves out all .env variants by default,
       // even templates. Its return baseline must match what arrived.
       if (sentFolder && (privateFolders.includes(entry.name) || !includeEnv && /^\.env/i.test(entry.name))) continue;
+      if (sentFolder && !selection && entry.isDirectory() && BULK_SKIP_DIRS.includes(entry.name)) continue;
+      if (selection && !(entry.isDirectory() ? selection.directories : selection.files).has(safeRelative(source, full))) continue;
       if (envOnly) {
         if (entry.isDirectory()) {
           const reason = skipReason(entry.name, true);
