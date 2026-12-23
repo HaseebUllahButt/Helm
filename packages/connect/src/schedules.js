@@ -33,7 +33,7 @@ export function nextScheduledRun(record, from) {
   const dateKey = parts => `${parts.year}-${parts.month}-${parts.day}`;
   const passedToday = `${fromParts.hour}:${fromParts.minute}` >= record.timeOfDay;
   const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-  for (let at = Math.floor(from / 60000) * 60000 + 60000, end = at + 8 * 86400000; at <= end; at += 60000) {
+  for (let at = Math.floor(from / 60000) * 60000 + 60000, end = at + 15 * 86400000; at <= end; at += 60000) {
     const parts = Object.fromEntries(format.formatToParts(at).map(p => [p.type, p.value]));
     if (passedToday && dateKey(parts) === dateKey(fromParts)) continue;
     if (`${parts.hour}:${parts.minute}` === record.timeOfDay && (!record.weekdays?.length || record.weekdays.includes(days.indexOf(parts.weekday)))) return at;
@@ -164,8 +164,8 @@ export class Schedules {
     const generation = this.generation;
     const stopGeneration = source.stopGeneration ?? 0;
     const turnId = delivery?.turnId || record.dispatching || `local-schedule-${id}-${this.now()}-${randomBytes(3).toString('hex')}`;
-    record.dispatching = turnId; this.persist();
     try {
+      record.dispatching = turnId; this.persist();
       let session = source;
       if (record.freshThread) {
         session = this.sessions.findAutomationSession?.(turnId) || await this.sessions.start({
@@ -223,7 +223,14 @@ export class Schedules {
     const prompt = renderWebhookPrompt(record.prompt, { body, headers, query });
     if (!prompt.trim() || prompt.length > 32000) return { status: 413, error: 'Rendered task exceeds 32000 characters' };
     const delivery = { id: deliveryId, at: this.now(), status: 'pending', prompt, turnId: `local-hook-${record.id}-${randomBytes(12).toString('hex')}` };
-    record.deliveries = [...(record.deliveries || []).slice(-(MAX_DELIVERIES - 1)), delivery]; this.persist();
+    const oldDeliveries = record.deliveries;
+    record.deliveries = [...(oldDeliveries || []).slice(-(MAX_DELIVERIES - 1)), delivery];
+    try { this.persist(); }
+    catch (error) {
+      if (oldDeliveries === undefined) delete record.deliveries;
+      else record.deliveries = oldDeliveries;
+      throw error;
+    }
     this.backgroundTick(); return { status: 202, deliveryId, state: 'pending' };
   }
   async tick() {
@@ -236,10 +243,12 @@ export class Schedules {
         if (record.type === 'event' || !record.enabled || this.running.has(record.id)) continue;
         const delivery = record.type === 'webhook' ? record.deliveries?.find(d => d.status === 'pending' || d.status === 'error') : null;
         if (record.type === 'webhook' ? !delivery : record.nextRunAt > this.now()) continue;
-        if (record.type === 'fixed_time' && !record.dispatching && this.now() - record.nextRunAt > 600000) {
-          record.nextRunAt = nextScheduledRun(record, this.now()); this.persist(); continue;
+        try {
+          if (record.type === 'fixed_time' && !record.dispatching && this.now() - record.nextRunAt > 600000) {
+            record.nextRunAt = nextScheduledRun(record, this.now()); this.persist(); continue;
+          }
+          await this.run(record.id, false, delivery);
         }
-        try { await this.run(record.id, false, delivery); }
         catch (error) { if (!error.interrupted) { record.lastError = error.message; record.enabled = false; this.persist(); } }
       }
     } finally { this.ticking = false; }
