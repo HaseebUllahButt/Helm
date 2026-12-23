@@ -220,7 +220,7 @@ export class SendEngine {
           if (match) { r.job.bytes.sent = Number(match[1].replaceAll(',', '')); this.update(r); }
         } };
         await this.copy({ machine: r.job.target.machineId, source: plan.path, targetFolder: plan.kind === 'file' ? dirname(r.job.target.path) : r.job.target.path,
-          filterFile: plan.filterFile, excludes: plan.excludes, retries: 2 },
+          filterFile: plan.filterFile, excludes: plan.excludes, retries: 2, verifyContents: r.job.again },
           { network: this.net(), stdout: progress, stderr: { write() {} }, signal: run.abort.signal });
         if (r.options.marker) {
           const { writeMarkerDir } = await import('./bulk-transfer.js');
@@ -244,7 +244,7 @@ export class SendEngine {
           // Only a private stage may be pruned to match the source.
           const own = r.stage !== r.intent.destination;
           if (own) flags.push('--delete-delay');
-          if (r.intent.again) flags.push('--delay-updates');
+          if (r.intent.again) flags.push('--delay-updates', '--checksum');
           if (plan.filterFile) flags.push('--from0', '--filter', `merge ${plan.filterFile}`, ...(own ? ['--delete-excluded'] : []));
           for (const pattern of plan.excludes) flags.push('--exclude', pattern);
           let output = '', start = Date.now();

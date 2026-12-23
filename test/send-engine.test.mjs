@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, statSync, symlinkSync, chmodSync, readdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, statSync, symlinkSync, chmodSync, readdirSync, utimesSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -36,7 +36,7 @@ async function fixture({ delay = 0, old = false } = {}) {
   const proxyDeps = { credential:async()=> { credentials++; if(delay) await new Promise(r=>setTimeout(r,delay)); return 'test'; }, socket: async url=> { opens++; if(delay) await new Promise(r=>setTimeout(r,delay)); const ws = new WebSocket(url); await new Promise((r,j)=> { ws.once('open',r); ws.once('error',j); }); return ws; } };
   const options = { network:()=>net, directory:join(dir,'jobs'), emit:e=>events.push(e), proxyDeps,
     rpc:async(_id,method,p)=> { if(method===M.ENV_INFO) return {sendV2:!old,home,precopiedHandoff:true}; if(method===M.FS_LIST) throw new Error('ENOENT'); if(method===M.SEND_RECEIPT) return received.status(p.jobId,'aa11'); throw new Error(`unexpected ${method}`); },
-    copy:async(opts,deps)=> { if(deps.signal?.aborted) throw new Error('cancelled'); execFileSync('rsync',['-a','--mkpath',...(opts.filesFrom?[`--files-from=${opts.filesFrom}`,'--from0','-r']:[]),...opts.excludes.flatMap(x=>['--exclude',x]),...(opts.filterFile?['--from0','--filter',`merge ${opts.filterFile}`]:[]),opts.source+(statSync(opts.source).isDirectory()?'/':''),opts.targetFolder.replace(/^~\//,home+'/')+'/']); } };
+    copy:async(opts,deps)=> { if(deps.signal?.aborted) throw new Error('cancelled'); execFileSync('rsync',['-a','--mkpath',...(opts.verifyContents?['--checksum']:[]),...(opts.filesFrom?[`--files-from=${opts.filesFrom}`,'--from0','-r']:[]),...opts.excludes.flatMap(x=>['--exclude',x]),...(opts.filterFile?['--from0','--filter',`merge ${opts.filterFile}`]:[]),opts.source+(statSync(opts.source).isDirectory()?'/':''),opts.targetFolder.replace(/^~\//,home+'/')+'/']); } };
   const engine = new SendEngine(options);
   return { dir,home,net,engine,options,receiver,received,events, metrics:()=>({opens,credentials}), async close() { await engine.stop(); await receiver.stop(); for(const ws of wss.clients) ws.terminate(); await new Promise(r=>wss.close(r)); } };
 }
@@ -62,6 +62,26 @@ test('encrypted tunnel publishes atomically, preserves modes/symlinks/env, and u
     await until(()=>f.events.some(e=>e.job.phase==='done'),'done event');
     for (const id of new Set(f.events.map(e=>e.job.id))) { const times=f.events.filter(e=>e.job.id===id).map(e=>e.job.updatedAt); for(let i=1;i<times.length;i++) assert.ok(times[i]>=times[i-1]); } assert.equal(f.engine.list({},'phone').jobs.length,3);
   } finally { await f.close(); }
+});
+
+test('repeat sends verify ordinary file content on current and older receivers', async () => {
+  for (const old of [false, true]) {
+    const f = await fixture({ old });
+    try {
+      const source = join(f.dir, 'repeat-content'); mkdirSync(source);
+      const file = join(source, 'note.txt');
+      writeFileSync(file, 'first');
+      const timestamp = new Date(2025, 0, 1);
+      utimesSync(file, timestamp, timestamp);
+      const first = await finished(f, source);
+      writeFileSync(join(first.target.path, 'remote-note.txt'), 'remote work');
+      writeFileSync(file, 'later'); utimesSync(file, timestamp, timestamp);
+      const repeat = await finished(f, source);
+      assert.equal(repeat.again, true);
+      assert.equal(readFileSync(join(repeat.target.path, 'note.txt'), 'utf8'), 'later');
+      assert.equal(readFileSync(join(repeat.target.path, 'remote-note.txt'), 'utf8'), 'remote work');
+    } finally { await f.close(); }
+  }
 });
 
 test('a folder or file deleted over there since the last send is sent fresh, not refused', async () => {
