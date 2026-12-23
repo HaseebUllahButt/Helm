@@ -59,16 +59,18 @@ function score(item: PaletteItem, words: string[]): number {
   return total;
 }
 
-export function Palette({ items, onClose, engineOf, search, heading = 'Go anywhere', placeholder = 'Search chats, machines, and actions', none }: {
+export function Palette({ items, onClose, engineOf, search, heading, initialFocus, placeholder = 'Search chats, machines, and actions', none }: {
   items: PaletteItem[]; onClose: () => void; engineOf: (id?: string) => { cls: string };
   /** Asks the machines which chats said these words; the answers are listed under "Said in chats". */
   search?: (query: string, onResults?: (results: PaletteSearchResults) => void) => Promise<PaletteSearchResults>;
   /** The same box, narrowed to one job (Ctrl+Shift+T: pick a device for a terminal). */
   heading?: string; placeholder?: string;
+  /** Keep the phone keyboard out of the way when choosing from a list. */
+  initialFocus?: 'input' | 'dialog';
   /** What the box says when it has nothing to list at all. */
   none?: string;
 }) {
-  const dialog = useDialog(onClose);
+  const dialog = useDialog(onClose, true, initialFocus);
   const listId = useId();
   const [q, setQ] = useState('');
   const [selection, setSelection] = useState<{ id: string | null; at: number }>({ id: null, at: 0 });
@@ -132,8 +134,8 @@ export function Palette({ items, onClose, engineOf, search, heading = 'Go anywhe
 
   return (
     <div className="modal-back palette-back" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="palette-box" role="dialog" aria-modal="true" aria-label="Search and actions" ref={dialog} tabIndex={-1}>
-        <div className="palette-heading"><span>{heading}</span><button className="iconbtn" onClick={onClose} aria-label="Close search and actions" title="Close"><Icon name="close" size={16} /></button></div>
+      <div className="palette-box" role="dialog" aria-modal="true" aria-label={heading ?? 'Search and actions'} ref={dialog} tabIndex={-1}>
+        <div className="palette-heading"><span>{heading ?? 'Go anywhere'}</span><button className="iconbtn" onClick={onClose} aria-label="Close search and actions" title="Close"><Icon name="close" size={16} /></button></div>
         <input
           ref={input} className="palette-input" value={q} placeholder={placeholder}
           autoCapitalize="off" autoCorrect="off" autoComplete="off" spellCheck={false}

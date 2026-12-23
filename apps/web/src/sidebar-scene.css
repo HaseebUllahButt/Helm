@@ -39,6 +39,7 @@
   box-shadow: 0 3px 10px #080d2417; backdrop-filter: blur(14px);
 }
 .sidebar-scene .side-actions .home-search svg { color: inherit; }
+.sidebar-scene .side-actions .home-search.terminal { flex: none; width: auto; }
 .sidebar-scene .side-actions .home-search.new {
   flex: none; width: var(--scene-btn); justify-content: center; padding: 0;
   background: var(--scene-accent); color: #171526;
@@ -61,6 +62,9 @@
   .sidebar > .sidebar-scene { --scene-btn: 44px; }
   .sidebar-scene .side-tools .iconbtn { width: 44px; height: 44px; }
   .sidebar-scene .side-tools .iconbtn svg { width: 20px; height: 20px; }
+}
+@media (max-width: 369px) {
+  .side-actions .search-detail { display: none; }
 }
 @media (prefers-reduced-motion: no-preference) {
   [data-motion="true"] .scene-art::before {
