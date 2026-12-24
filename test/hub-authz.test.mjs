@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateKeyPairSync, sign } from 'node:crypto';
 import { connect } from 'node:net';
+import { request } from 'node:http';
 import { once } from 'node:events';
 import { proofBody } from '../packages/protocol/proof.js';
 
@@ -142,6 +143,56 @@ test('a caller who drops a refused socket upgrade does not stop the hub', async 
   caller.resetAndDestroy();
   await closed;
   assert.equal((await fetch(`${BASE}/api/health`)).status, 200);
+});
+
+/** A request the hub has accepted, whose body is sent only by `finish`. */
+async function held(path, body, token) {
+  const text = JSON.stringify(body);
+  const accepted = once(hub.server, 'request');
+  const req = request(`${BASE}${path}`, { method: 'POST', headers: {
+    'content-type': 'application/json', 'content-length': Buffer.byteLength(text),
+    ...(token ? { authorization: `Bearer ${token}` } : {}),
+  } });
+  const answered = once(req, 'response');
+  req.write(text.slice(0, 1));
+  await accepted;
+  return async () => {
+    req.end(text.slice(1));
+    const [res] = await answered;
+    res.resume();
+    return res.statusCode;
+  };
+}
+
+test('a removal made while a request body arrives stays made', async () => {
+  const pair = async () => (await post('/api/auth/login', { password: hub.password, label: 'lost phone' })).json();
+  const remove = (id) => fetch(`${BASE}/api/devices/${id}`, { method: 'DELETE', headers: { authorization: `Bearer ${MACHINE}` } });
+  const removed = (id) => {
+    const now = N.loadNetwork();
+    assert.equal(now.devices[id], undefined);
+    assert.ok(now.revoked[id]);
+  };
+
+  // Each of these saves the member list, or acts for its caller.
+  for (const [path, body, token] of [
+    ['/api/roster', asRoster({ deadbeefcafe: hostile }), MACHINE],
+    ['/api/auth/login', { password: hub.password, label: 'another phone' }, null],
+  ]) {
+    const { deviceId } = await pair();
+    // Something new in the list, so the merge has a reason to save it.
+    if (path === '/api/roster') body.devices = { aa11: { id: 'aa11', label: 'elsewhere', updatedAt: Date.now() } };
+    const finish = await held(path, body, token);
+    assert.equal((await remove(deviceId)).status, 200);
+    assert.equal(await finish(), 200);
+    removed(deviceId);
+  }
+
+  for (const path of ['/api/invite', '/api/auth/rotate', '/api/push/subscribe']) {
+    const phone = await pair();
+    const finish = await held(path, { endpoint: 'https://push.example/x', keys: { p256dh: 'a', auth: 'b' } }, phone.token);
+    assert.equal((await remove(phone.deviceId)).status, 200);
+    assert.equal(await finish(), 401, path);
+  }
 });
 
 test('a device paired at one hub can still probe the others', async () => {

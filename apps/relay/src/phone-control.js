@@ -3,7 +3,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
 import { db } from './db.js';
-import { loadNetwork } from '@helm/protocol/network';
+import { loadNetwork, stillMember } from '@helm/protocol/network';
 import { ROLE } from '@helm/protocol/identity';
 
 // Only an enrollment belongs on disk. Commands go straight to a waiting phone,
@@ -52,7 +52,7 @@ function hold(map, key, res, send, timeout, expired, wrap = fn => fn) {
 
 export async function phoneRequest(req, res, path, who, readBody, send) {
   if (req.method !== 'POST') return send(405, { error: 'Use POST.' });
-  const net = loadNetwork();
+  let net = loadNetwork();
   if (!net || net.revoked[net.self]) return send(403, { error: 'Disconnected.' });
   const receiver = path === 'receive' || path === 'answer';
   const auth = req.headers.authorization || '';
@@ -71,6 +71,9 @@ export async function phoneRequest(req, res, path, who, readBody, send) {
   let body;
   try { body = await readBody(req, path === 'answer' ? 8000000 : 16384); }
   catch { return send(400, { error: 'Could not read the phone request.' }); }
+  // The caller, or the phone, can be removed while the body arrives.
+  net = who ? stillMember(net, who.claims) : loadNetwork();
+  if (!net || net.revoked[net.self]) return send(403, { error: 'Disconnected.' });
   if (!body || typeof body !== 'object') return send(400, { error: 'Missing request.' });
   if (path === 'pair') {
     const invite = invitations.get(auth);
@@ -84,7 +87,7 @@ export async function phoneRequest(req, res, path, who, readBody, send) {
   }
   if (receiver) {
     const key = net.id + '/' + row.device;
-    if (!byKey.get(net.id, hash(auth))) return send(403, { error: 'Disconnected.' });
+    if (!byKey.get(net.id, hash(auth)) || !member(net, row.device)) return send(403, { error: 'Disconnected.' });
     if (path === 'receive') {
       waiting.get(key)?.(200, {});
       return hold(waiting, key, res, send, 24000, [200, {}]);

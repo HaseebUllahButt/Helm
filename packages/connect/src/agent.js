@@ -1078,8 +1078,7 @@ export class Daemon {
     this.routes();
     void this.#checkNetworkRecovery().catch(error => console.warn('[helm] packet-size recovery:', error.message));
     // `helm leave` removed the roster: this machine is in no network now.
-    // Checked first, because #publishSelf would write the kept copy back;
-    // every direct channel goes, so the other side's streams end too.
+    // Every direct channel goes, so the other side's streams end too.
     let left = false;
     try { left = loadNetwork() === null; } catch { /* unreadable is not gone */ }
     if (left) {
@@ -1138,9 +1137,12 @@ export class Daemon {
    * the steady state is a no-op.
    */
   async #publishSelf() {
-    const net = loadNetwork() ?? this.net;
     const endpoints = [...new Set(this.extra)].filter(secureHubAddress);
     const ssh = await sshInfo().catch(() => ({}));
+    // Read after the wait: this saves the whole member list, and an older
+    // copy would undo a removal, or a `helm leave`, made during it.
+    const net = loadNetwork();
+    if (!net) return;
     const code = codeKeyInfo();
     const signing = codeSigningInfo();
     this.net = describeSelf(net, {
