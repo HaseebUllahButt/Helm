@@ -458,7 +458,11 @@ ${why ? `<div class="e">${esc(why)}</div>` : ''}${hop ? `<a class="b" href="${es
       else { res.writeHead(401, { 'content-type': 'text/plain' }); res.end('password required'); }
       return true;
     }
-    const up = http.request({ method: req.method, path, headers: upstreamHeaders(req, share), agent: agentFor(share) });
+    const headers = upstreamHeaders(req, share);
+    // Node adds no framing of its own for GET, HEAD, DELETE and OPTIONS. A
+    // body sent without it reads as another request on a shared tunnel.
+    if (req.headers['transfer-encoding']) headers['Transfer-Encoding'] = 'chunked';
+    const up = http.request({ method: req.method, path, headers, agent: agentFor(share) });
     up.on('response', (ur) => {
       // Once headers arrived, a broken tunnel fails the response stream,
       // not the request. End the visitor too, so downloads do not hang.
