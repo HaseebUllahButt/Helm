@@ -112,6 +112,18 @@ test('Git history, staged/dirty/untracked files travel; ignored caches and exclu
   } finally { await f.close(); }
 });
 
+test('a project packed by git gc arrives as a working repository', async () => {
+  const f = await fixture(); try {
+    const source = join(f.dir, 'packed'); mkdirSync(source); execFileSync('git', ['init', '-q', source]);
+    writeFileSync(join(source, 'a'), 'a');
+    const git = (dir, ...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', ...args], { encoding: 'utf8' }).trim();
+    git(source, 'add', '.'); git(source, 'commit', '-qm', 'one'); git(source, 'gc', '-q');
+    const sent = await finished(f, source);
+    assert.equal(git(sent.target.path, 'rev-parse', 'HEAD'), git(source, 'rev-parse', 'HEAD'));
+    assert.equal(git(sent.target.path, 'status', '--porcelain'), '');
+  } finally { await f.close(); }
+});
+
 test('two simultaneous jobs progress; same destination is refused without mixing files',async()=> {
   const f=await fixture({delay:100}); try {
     const one=join(f.dir,'one'),two=join(f.dir,'two'); mkdirSync(one); mkdirSync(two); writeFileSync(join(one,'one'),'one'); writeFileSync(join(two,'two'),'two');
