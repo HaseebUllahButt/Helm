@@ -17,15 +17,15 @@
  * never collides with the copy it came from.
  */
 import { randomUUID } from 'node:crypto';
-import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync,
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync,
   statSync, writeFileSync, copyFileSync, createWriteStream, lstatSync } from 'node:fs';
-import { createInterface } from 'node:readline';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { M } from '@helm/protocol';
 import { beginTransferActivity } from '@helm/protocol/transfer-activity';
 import { HELM_DIR, HOME, expand } from './paths.js';
 import { getProfiles } from './profiles.js';
 import { ENGINES } from './engines.js';
+import { fileLines } from './file-lines.js';
 
 const ID = /^[a-f0-9]{24}$/;
 const MOVABLE = new Set(['claude', 'codex']);
@@ -89,8 +89,7 @@ export function moveRecord(text, { oldId, newId, from, to }) {
 async function rewriteFile(source, target, change) {
   mkdirSync(dirname(target), { recursive: true });
   const out = createWriteStream(target, { mode: 0o600 });
-  const lines = createInterface({ input: createReadStream(source), crlfDelay: Infinity });
-  for await (const text of lines) {
+  for await (const text of fileLines(source)) {
     if (!out.write(`${text.trim() ? moveRecord(text, change) : text}\n`)) await new Promise((r) => out.once('drain', r));
   }
   await new Promise((resolve, reject) => out.end((error) => error ? reject(error) : resolve()));

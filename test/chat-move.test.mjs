@@ -68,7 +68,7 @@ function fixture({ engine = 'claude', fail } = {}) {
   mkdirSync(project, { recursive: true });
   writeFileSync(join(project, 'main.js'), 'console.log(1)\n');
   const records = engine === 'claude'
-    ? [{ type: 'user', sessionId: OLD, cwd: project, message: { content: `look at ${project}/main.js` } },
+    ? [{ type: 'user', sessionId: OLD, cwd: project, message: { content: `look at ${project}/main.js \u2028\u2029` } },
       { type: 'assistant', sessionId: OLD, cwd: project, message: { content: [{ type: 'thinking', thinking: `${project} is the app`, signature: 'sig' }] } }]
     : [{ type: 'session_meta', payload: { id: OLD, session_id: OLD, cwd: project, runtime_workspace_roots: [project] } },
       { type: 'turn_context', payload: { cwd: project } }];
@@ -141,7 +141,7 @@ test('a Claude chat moves with its whole conversation and the old chat closes', 
   const [said, thought] = lines(join(folder, `${opened.id}.jsonl`));
   assert.equal(said.sessionId, opened.id);
   assert.equal(said.cwd, f.targetFolder);
-  assert.equal(said.message.content, `look at ${f.project}/main.js`);
+  assert.equal(said.message.content, `look at ${f.project}/main.js \u2028\u2029`);
   assert.equal(thought.message.content[0].thinking, `${f.project} is the app`);
   assert.equal(lines(join(folder, opened.id, 'subagents', 'agent-1.jsonl'))[0].sessionId, opened.id);
   assert.equal(f.target.get('moved1').movedFrom.machineName, 'Laptop');
