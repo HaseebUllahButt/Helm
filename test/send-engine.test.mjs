@@ -112,6 +112,16 @@ test('Git history, staged/dirty/untracked files travel; ignored caches and exclu
   } finally { await f.close(); }
 });
 
+test('Git file names with a backslash or a wildcard arrive', async () => {
+  const f = await fixture(); try {
+    const source = join(f.dir, 'names'), names = ['home-x\\x2dy.mount', 'a[1]*?\\.txt', 'plain'];
+    mkdirSync(source); execFileSync('git', ['init', '-q', source]);
+    for (const name of names) writeFileSync(join(source, name), name);
+    const sent = await finished(f, source);
+    for (const name of names) assert.equal(readFileSync(join(sent.target.path, name), 'utf8'), name);
+  } finally { await f.close(); }
+});
+
 test('a project packed by git gc arrives as a working repository', async () => {
   const f = await fixture(); try {
     const source = join(f.dir, 'packed'); mkdirSync(source); execFileSync('git', ['init', '-q', source]);

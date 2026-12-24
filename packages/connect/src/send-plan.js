@@ -105,8 +105,9 @@ export async function scanSend(path, { includeEnv = true, filterFile } = {}) {
   if (allowed) leave('(Git ignored files)', 'build output and caches ignored by Git');
   const excludes = allowed || kind === 'file' ? [] : [...privateFiles, ...BULK_SKIP_DIRS.map(n => `${n}/`), ...(!includeEnv ? ['.[eE][nN][vV]*'] : [])];
   if (allowed && filterFile) {
-    // Literal rsync filter paths (escape wildcard syntax), with parent traversal.
-    const literal = p => p.replace(/[\\*?\[\]]/g, '\\$&');
+    // Literal rsync filter paths, with parent traversal. rsync reads a
+    // backslash as an escape only in a pattern that also has a wildcard.
+    const literal = p => /[*?[]/.test(p) ? p.replace(/[\\*?\[\]]/g, '\\$&') : p;
     const dirs = new Set(gitFolders);
     for (const p of selected) { let d = dirname(p); while (d !== '.') { dirs.add(d); d = dirname(d); } }
     await mkdir(dirname(filterFile), { recursive: true, mode: 0o700 });
