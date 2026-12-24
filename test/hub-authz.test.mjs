@@ -4,6 +4,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateKeyPairSync, sign } from 'node:crypto';
+import { connect } from 'node:net';
+import { once } from 'node:events';
 import { proofBody } from '../packages/protocol/proof.js';
 
 /**
@@ -127,6 +129,19 @@ test('a page from anywhere else is not answered', async () => {
   const cli = await fetch(`${BASE}/api/health`);
   assert.equal(cli.status, 200);
   assert.equal((await cli.json()).network, net.id);
+});
+
+test('a caller who drops a refused socket upgrade does not stop the hub', async () => {
+  const accepted = once(hub.server, 'connection');
+  const caller = connect(PORT, '127.0.0.1');
+  const [socket] = await accepted;
+  const closed = new Promise(resolve => socket.once('close', resolve));
+  caller.write('GET /ws HTTP/1.1\r\nHost: x\r\nX-Forwarded-Proto: http\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+  const [answer] = await once(caller, 'data');
+  assert.match(String(answer), /^HTTP\/1\.1 426 /);
+  caller.resetAndDestroy();
+  await closed;
+  assert.equal((await fetch(`${BASE}/api/health`)).status, 200);
 });
 
 test('a device paired at one hub can still probe the others', async () => {
