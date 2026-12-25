@@ -546,6 +546,20 @@ test('a direct link stops the hub copy of events, and losing it takes the copy b
   h.client.close();
 });
 
+test('a direct link that cannot start waits between tries while a chat is open', async () => {
+  const h = harness(); h.start(); await h.advance(200);
+  h.client.auth.offer = async () => { throw new Error('Sign in again to protect this direct connection.'); };
+  const watch = () => { h.client.rpc('vm', 'session.watch', { id: 'chat' }, 1000).catch(() => {}); };
+  // An open chat renews its watch when it hears that the route changed.
+  h.client.on((_env, kind) => { if (kind === 'transport' && h.peers.length < 9) watch(); });
+  watch(); await h.advance(3000); watch(); await h.advance(500);
+  assert.equal(h.peers.length, 1);
+  assert.equal(h.sockets[0].frames.filter(f => f.method === 'session.watch').length, 2);
+  await h.advance(1000);
+  assert.equal(h.peers.length, 2, 'it still tries again after the wait');
+  h.client.close();
+});
+
 test('a hub reconnect leaves a machine on its direct link quiet', async () => {
   const h = harness(); h.start(); await h.advance(200);
   h.client.subscribe('vm'); h.client.subscribe('other');
