@@ -34,12 +34,6 @@ export function ContextLimit({ client, env, machines, session }: {
   useEffect(() => setChosen(undefined), [ctx.window, session.id]);
   const close = useCallback(() => setOpen(false), []);
   useDismiss(open, close);
-  useEffect(() => {
-    if (!open) return;
-    const esc = (e: KeyboardEvent) => { if (e.key === 'Escape') { e.preventDefault(); setOpen(false); } };
-    document.addEventListener('keydown', esc);
-    return () => document.removeEventListener('keydown', esc);
-  }, [open]);
   if (!editable) return <ContextMeter used={ctx.used} window={ctx.window} compacted={ctx.compacted} />;
 
   const full = ctx.full && ctx.full >= ctx.window ? ctx.full : undefined;

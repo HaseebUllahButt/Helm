@@ -8,6 +8,7 @@ import { needsCloneRetry, needsRecovery } from './format';
 import { WaitingRecovery, useDismissFailure, type Dismissal } from './WaitingRecovery';
 import { WaitingHelpers } from './WaitingHelpers';
 import { errorMessage } from './errors';
+import { useFreshTapGuard } from './useFreshTapGuard';
 import { plainProblem } from './session/problem';
 import { PermissionSheet } from './session/PermissionSheet';
 import type { Decision, Permission } from './session/types';
@@ -250,6 +251,7 @@ function Request({ client, item, onDone, peek }: {
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
   const live = useRef(false);
+  const guardTap = useFreshTapGuard(!!perm);
   const read = async () => {
     if (!requestId) throw new Error('Open the chat to check this request.');
     const r = await client.rpc<{ pending: Permission[] }>(envId, 'session.events', { id, tail: 1 });
@@ -293,7 +295,7 @@ function Request({ client, item, onDone, peek }: {
   return <>
     {!perm ? <p className="island-q">{s.ask?.text || waitingLine(s)}</p>
       : peek && perm.passwordNeeded ? <p className="island-q">{perm.title}</p>
-      : <fieldset disabled={online === false}>
+      : <fieldset disabled={online === false} onClickCapture={guardTap}>
         {perm.phone ? <PhoneSheet permission={perm} variant="island" envId={envId} onSent={onDone} check={check} />
           : <PermissionSheet permission={perm} variant="island" busy={busy || online === false} savePassword={savePassword} onAnswer={answer} />}
       </fieldset>}

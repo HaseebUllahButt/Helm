@@ -48,6 +48,13 @@ export const resultTold = (record) => record?.toldFor !== undefined ? record.tol
   // Saved before toldFor existed: any notice or read counts.
   : (record?.notifiedSeq ?? 0) > 0 || (record?.consumedSeq ?? 0) > 0 || (record?.toldSeq ?? 0) > 0;
 
+/**
+ * A settled helper's status is the saved one. Reading its log to learn the
+ * same word opened hundreds of finished chats after each restart, and the
+ * first full chat list stopped Helm for 18 s (2026-12-25).
+ */
+const settledHelper = (child) => !ACTIVE.includes(child.status) && ['done', 'error', 'interrupted'].includes(child.delegation.status);
+
 export class SessionDelegation {
   #sessions;
   #core;
@@ -68,7 +75,7 @@ export class SessionDelegation {
     const key = JSON.stringify([session.lastSeq, session.updatedAt, session.status, session.delegation, session.delegationReply]);
     const cached = this.#listStatuses.get(session);
     if (cached?.key === key) return cached.status;
-    const status = this.delegationResult(session.id).status;
+    const status = settledHelper(session) ? session.delegation.status : this.delegationResult(session.id).status;
     this.#listStatuses.set(session, { key, status });
     return status;
   }
@@ -651,10 +658,7 @@ export class SessionDelegation {
   }
 
   remoteState(child) {
-    // A settled helper's status is the saved one. Reading its log to learn
-    // the same word opened hundreds of finished chats at each restart.
-    const settled = !ACTIVE.includes(child.status) && ['done', 'error', 'interrupted'].includes(child.delegation.status);
-    return { id: child.id, title: child.title, status: settled ? child.delegation.status : this.delegationResult(child.id).status,
+    return { id: child.id, title: child.title, status: settledHelper(child) ? child.delegation.status : this.delegationResult(child.id).status,
       ...(child.team ? { team: child.team } : {}), ...(child.delegation.finishedAt ? { finishedAt: child.delegation.finishedAt } : {}),
       ...(resultTold(child.delegation) ? { told: true } : {}),
       ...(child.archived ? { archived: true } : {}) };
