@@ -757,7 +757,7 @@ function Shell({ client, conn, onSignOut }: {
   const threadActions = (e: Environment, s: Session) => {
     const act = async (method: string, params: object) => {
       try { await client.rpc(e.id, method, params, 20_000); return true; }
-      catch (err: any) { console.error(`${method} failed on ${e.name}: ${err.message}`); return false; }
+      catch (err) { setScreenNote({ text: `Helm could not change ${s.title} on ${e.name}. ${errorMessage(err)}` }); return false; }
       finally { loadSessions(e.id); }
     };
     // A finished chat carries on in a fresh one: no handoff file, the new
@@ -2025,7 +2025,7 @@ function Shell({ client, conn, onSignOut }: {
           <span className="undo-text">Archived <b>{archiveUndo.s.title}</b></span>
           <button onClick={() => {
             const { envId, s } = archiveUndo; setArchiveUndo(null);
-            client.rpc(envId, 'session.archive', { id: s.id, archived: false }, 20_000).catch((err: any) => console.error(`unarchive failed: ${err.message}`)).finally(() => loadSessions(envId));
+            client.rpc(envId, 'session.archive', { id: s.id, archived: false }, 20_000).catch((err) => setScreenNote({ text: `Helm could not bring back ${s.title}. ${errorMessage(err)}` })).finally(() => loadSessions(envId));
           }}>Undo</button>
         </div>
       )}
