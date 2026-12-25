@@ -37,8 +37,10 @@ the encryption key. Wrong secrets and changed encrypted data fail before the
 restore creates a folder. The tool writes a private temporary archive, then publishes the complete file
 without replacing an existing backup. Failed writes remove that temporary file.
 New backup files have owner-only read and write
-access. The library currently holds the snapshot and encrypted data in memory;
-large data folders need enough free memory. It does not copy project folders
+access. The library reads and writes in small pieces, so the size
+of the data folder is not limited. A restore reads the archive twice: first to
+prove it, then to write the files. An older Helm opens these archives too, up
+to about 400 MB. It does not copy project folders
 outside the selected data folder, or follow links to provider histories.
 
 ## Restore for review

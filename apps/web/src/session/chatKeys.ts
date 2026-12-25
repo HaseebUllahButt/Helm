@@ -15,6 +15,21 @@ export function chatKey(e: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | '
   return key === 'y' ? 'effort' : key === 'm' ? 'model' : key === 'a' ? 'agents' : null;
 }
 
+/**
+ * Shift+Tab steps the permission mode, bypass included, so it works only
+ * where the owner writes to the agent: in the message box, or with the
+ * keyboard nowhere. In the canvas, in another box or on a button it keeps
+ * the browser's own use, which is to move back.
+ */
+export function modeKey(e: KeyboardEvent): boolean {
+  if (e.key !== 'Tab' || !e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || e.defaultPrevented
+    || document.querySelector('[aria-modal="true"]')) return false;
+  const at = e.target as Element | null;
+  if (at && at !== document.body && at !== document.documentElement) return !!at.closest?.('[data-composer]');
+  // A click on text in the canvas leaves the keyboard nowhere, yet the owner works in the canvas.
+  return !document.querySelector('.canvas');
+}
+
 /** The choice after `current`, wrapping; the first when `current` is not on the ring. */
 export function nextInRing(ring: string[], current: string): string | undefined {
   if (!ring.length) return undefined;

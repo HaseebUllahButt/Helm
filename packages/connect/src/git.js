@@ -447,7 +447,8 @@ export async function commit(cwd, hash, path) {
  * branch starts from whatever this one has checked out, and its name is
  * derived, never taken as typed, so nothing a phone sends can become a ref.
  */
-export async function addWorktree(cwd, name) {
+export async function addWorktree(cwd, name, commit) {
+  if (commit !== undefined && (typeof commit !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit))) throw new Error('Use a full Git commit ID.');
   const dir = await folder(cwd);
   const root = await toplevel(dir);
   if (!root) throw new Error('not a git repository');
@@ -464,7 +465,7 @@ export async function addWorktree(cwd, name) {
   if (existsSync(path)) throw new Error('could not find a free folder name for the worktree');
 
   const base = (await git(root, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
-  await git(root, ['worktree', 'add', '-b', branch, path]);
+  await git(root, ['worktree', 'add', '-b', branch, path, ...(commit ? [commit] : [])]);
   return { path: collapse(path), branch, base, repo: collapse(root) };
 }
 

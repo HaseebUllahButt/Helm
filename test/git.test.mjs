@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync, existsSync, mkdirSync, renameSync, rmSync, 
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
+import { initTestRepo } from './helpers/git.mjs';
 
 /**
  * The git a phone asks about, against real repositories. What has to hold:
@@ -16,10 +17,7 @@ const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encodi
 const repo = () => {
   const root = mkdtempSync(join(tmpdir(), 'helm-git-'));
   const dir = join(root, 'proj');
-  mkdirSync(dir);
-  git(dir, 'init', '-q', '-b', 'main');
-  git(dir, 'config', 'user.email', 't@t');
-  git(dir, 'config', 'user.name', 't');
+  initTestRepo(dir);
   writeFileSync(join(dir, 'a.txt'), 'one\ntwo\nthree\n');
   writeFileSync(join(dir, 'b.txt'), 'keep\n');
   git(dir, 'add', '.');

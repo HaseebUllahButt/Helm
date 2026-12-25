@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import {
-  existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync,
-  rmSync, symlinkSync, writeFileSync,
+  chmodSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync,
+  rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -59,6 +59,30 @@ test('tampering with an encrypted handoff is rejected', async () => {
   );
   envelope.data = `${envelope.data.startsWith('A') ? 'B' : 'A'}${envelope.data.slice(1)}`;
   await assert.rejects(() => materializeCode(envelope, 'tamper-test', join(work, 'tampered')), /authenticate|handoff/i);
+});
+
+test('the published keys follow the key files, and an unchanged pair is not written to', async () => {
+  const { codeKeyInfo, publishedKeys } = await import('../packages/connect/src/code-transfer.js');
+  const file = join(helmDir, 'code_x25519');
+  const changed = () => statSync(file, { bigint: true }).ctimeNs;
+  const first = publishedKeys();
+  assert.equal(first.codePubkey, codeKeyInfo().codePubkey);
+  publishedKeys();
+  const before = changed();
+  assert.deepEqual(publishedKeys(), first);
+  assert.equal(changed(), before);
+  chmodSync(file, 0o644);
+  publishedKeys();
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  // A restored backup brings another pair.
+  const saved = [readFileSync(file), readFileSync(`${file}.pub`)];
+  const pair = generateKeyPairSync('x25519');
+  writeFileSync(file, pair.privateKey.export({ type: 'pkcs8', format: 'pem' }));
+  writeFileSync(`${file}.pub`, pair.publicKey.export({ type: 'spki', format: 'der' }));
+  assert.equal(publishedKeys().codePubkey, codeKeyInfo().codePubkey);
+  assert.notEqual(publishedKeys().codePubkey, first.codePubkey);
+  writeFileSync(file, saved[0]); writeFileSync(`${file}.pub`, saved[1]);
+  assert.deepEqual(publishedKeys(), first);
 });
 
 test('the target proves it holds the code key, and only that key passes', async () => {

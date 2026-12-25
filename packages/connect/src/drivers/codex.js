@@ -247,6 +247,14 @@ export function formatAccountUsage(result, view = '', rateLimits = null) {
 }
 
 const REVIEW_NOTIFICATIONS = new Set(['item/autoApprovalReview/started', 'item/autoApprovalReview/completed', 'guardianWarning']);
+/** What a chat used between two running totals, or null when the first is unknown or newer. */
+function usedSince(paid, total) {
+  if (!paid || !total || total.inputTokens == null || total.inputTokens < (paid.inputTokens ?? 0)) return null;
+  const used = (key) => (total[key] == null ? undefined : Math.max(0, total[key] - (paid[key] ?? 0)));
+  return { inputTokens: used('inputTokens'), outputTokens: used('outputTokens'),
+    cachedInputTokens: used('cachedInputTokens'), cacheWriteInputTokens: used('cacheWriteInputTokens') };
+}
+
 const isReviewRequest = (e) => e.codex?.method === 'thread/approveGuardianDeniedAction';
 
 /** The approval API takes protocol fields, not the camelCase notification. */
@@ -329,6 +337,8 @@ export class CodexServer {
   #pipe = null;
   #hosted = false;
   #adopted = false;
+  /** The handshake of an app-server that an earlier Helm started but never greeted. */
+  #greeting = null;
   #seq = 0;
   /** id -> resolve for requests we sent */
   #calls = new Map();
@@ -522,6 +532,7 @@ export class CodexServer {
         if (!pipe) throw new Error('codex: the process host lost the app-server before Helm could connect');
         this.#hosted = true;
         this.#adopted = adopted;
+        this.#greeting = null;
         // Older than anything the replay below brings.
         if (adopted) this.#loadHeld();
         this.#bindPipe(pipe);
@@ -556,15 +567,21 @@ export class CodexServer {
           finish(-1, err.message, err.message);
         });
       }
-      const init = await this.call('initialize', {
-        clientInfo: { name: 'helm', title: 'Helm', version: '0.1.0' },
-        capabilities: { experimentalApi: true },
-      });
+      const init = await this.#greet();
       if (init.error) throw new Error(`codex initialize failed: ${init.error.message}`);
-      this.notify('initialized');
       return false;
     })();
     try { return await this.#starting; } finally { this.#starting = null; }
+  }
+
+  /** The handshake. A server takes nothing else before it. */
+  async #greet() {
+    const init = await this.call('initialize', {
+      clientInfo: { name: 'helm', title: 'Helm', version: '0.1.0' },
+      capabilities: { experimentalApi: true },
+    });
+    if (!init.error) this.notify('initialized');
+    return init;
   }
 
   #stop() {
@@ -601,7 +618,13 @@ export class CodexServer {
     : this.nativeSocket ? 5000 : 60_000, written) {
     const end = Date.now() + (timeout ?? Infinity);
     for (let wait = 50; ; wait = Math.min(wait * 2, 2000)) {
-      const res = await this.#request(method, params, timeout == null ? null : Math.max(1, end - Date.now()), written);
+      let res = await this.#request(method, params, timeout == null ? null : Math.max(1, end - Date.now()), written);
+      // The last Helm stopped between the start of this app-server and its
+      // handshake. It refuses every request unread, so do that step now.
+      if (this.#adopted && method !== 'initialize' && /^not initialized$/i.test(res.error?.message ?? '')) {
+        await (this.#greeting ??= this.#greet());
+        res = await this.#request(method, params, timeout == null ? null : Math.max(1, end - Date.now()), written);
+      }
       const pause = wait * (0.5 + Math.random());
       if (!codexFull(res.error) || Date.now() + pause >= end) return res;
       written = undefined;
@@ -898,6 +921,8 @@ export class CodexDriver extends Driver {
   #turnId = null;
   #turnStateRevision = 0;
   #usage = null;
+  /** The chat's running total when its last reply ended; undefined while unknown. */
+  #paid;
   #rateLimits = null;
   #rolloutState = null;
   #interrupting = false;
@@ -1079,6 +1104,7 @@ export class CodexDriver extends Driver {
         const liveTurn = thread.turns?.findLast((turn) => turn.status === 'inProgress')?.id;
         const active = thread.status ? thread.status.type === 'active' : !!liveTurn;
         this.#turnId = active ? liveTurn ?? saved : null;
+        if (!active) this.#paid = this.#usage?.total;
         const blocked = thread.status?.activeFlags?.some((flag) => flag === 'waitingOnApproval' || flag === 'waitingOnUserInput');
         this.push('status', { status: this.pending.size || blocked ? 'blocked'
           : active ? 'working' : 'idle' });
@@ -1142,12 +1168,14 @@ export class CodexDriver extends Driver {
     }
     if (res.error && await this.#replaceMissingHistory(res.error)) return this.#start();
     if (res.error) throw new Error(`codex ${this.threadId ? 'resume' : 'start'} failed: ${res.error.message}`);
+    const fresh = !this.threadId && !forked;
     this.threadId = res.result.thread.id;
     this.engineSessionId = this.threadId;
     this.transcript = res.result.thread.path ?? this.transcript;
     server.attach(this);
     this.#rolloutState = await codexSessionState(this.transcript);
     this.#usage = this.#rolloutState.usage ?? this.#usage;
+    if (res.result.thread.status?.type !== 'active') this.#paid = fresh ? {} : this.#usage?.total;
     // A rateLimits/updated notification may already have arrived; the
     // rollout's tail-of-turn snapshot is the fallback, not the fresher read.
     if (!this.#rateLimits && this.#rolloutState.rateLimits) {
@@ -2393,6 +2421,8 @@ export class CodexDriver extends Driver {
         return;
       case 'thread/tokenUsage/updated': {
         this.#usage = p.tokenUsage;
+        // Between replies it only repeats what the chat used before.
+        if (!this.#turnId && !this.#opening) this.#paid = p.tokenUsage?.total;
         // The latest call is what the conversation weighs right now.
         const last = p.tokenUsage?.last, full = p.tokenUsage?.modelContextWindow;
         // A chat Helm started summarizes at CODEX_COMPACT_LIMIT, so the ring
@@ -2420,7 +2450,7 @@ export class CodexDriver extends Driver {
         const status = t.status === 'interrupted' ? 'interrupted' : t.status === 'failed' ? 'error' : 'ok';
         if (this.#interrupting && status === 'interrupted') this.#discardStoppedSteers(t.id ?? this.#turnId);
         this.#interrupting = false;
-        const last = this.#usage?.last;
+        const total = this.#usage?.total;
         const finished = t.id ?? this.#turnId;
         this.#wake(finished);
         // The to-do card has no item of its own to complete; the turn closes it.
@@ -2436,9 +2466,16 @@ export class CodexDriver extends Driver {
         // is being started). It closes its own turn; the newer one is still
         // running, so the session is not idle.
         const superseded = this.#opening > 0 || (!!t.id && !!this.#turnId && this.#turnId !== t.id);
+        // A reply with tools makes many model calls: count them all. After a
+        // Helm restart in the middle of a reply, its start comes from the log.
+        const ended = this.#paid ? null : (this.resumeEvents?.() ?? []).filter((e) => e.type === 'turn.done' && !e.local);
+        const paid = this.#paid ?? (ended.length || this.helperFork ? ended.at(-1)?.codexTotal : {});
+        const last = usedSince(paid, total) ?? this.#usage?.last;
+        if (total) this.#paid = total;
         this.push('turn.done', {
           turnId: shown,
           status,
+          codexTotal: total,
           usage: last && { input: last.inputTokens, output: last.outputTokens, cacheRead: last.cachedInputTokens, cacheWrite: last.cacheWriteInputTokens, inputIncludesCache: true },
           durationMs: t.durationMs ?? undefined,
           error: status === 'error' ? (t.error?.message ?? 'turn failed') : undefined,

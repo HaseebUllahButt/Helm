@@ -53,7 +53,7 @@ else if (args[0] === '--input-type=module') {
   // Exercise the feature probe on the test runner's real Node. No files or
   // network connections are needed for its in-memory database.
   await import('node:child_process').then(({ spawnSync }) => {
-    const result = spawnSync(process.execPath, args, { env: process.env, stdio: 'ignore' });
+    const result = spawnSync(process.execPath, args, { env: process.env, stdio: ['ignore', 'ignore', 'inherit'] });
     process.exit(result.status ?? 1);
   });
 } else if (args[0] === '-e') process.exit(process.env.FAKE_NO_PTY ? 1 : 0);
@@ -343,7 +343,7 @@ test('installs without a terminal add-on or an external installer', t => {
 for (const problem of ['FAKE_CI_FAIL', 'FAKE_READER_FAIL', 'FAKE_BUILD_FAIL', 'FAKE_START_FAIL']) {
   test(`reports an installation failure (${problem})`, (t) => {
     const m = machine(t);
-    const result = m.run({ [problem]: '1' });
+    const result = m.run({ [problem]: '1', HELM_PARALLEL_READER: '1' });
     assert.notEqual(result.status, 0);
     assert.doesNotMatch(result.stdout, /Helm is installed and active/);
     if (problem !== 'FAKE_START_FAIL') assert.equal(m.calls().some((c) => c.tool === 'node' && c.args[1] === 'start'), false);
@@ -584,7 +584,7 @@ test('interrupted installation never rewinds a branch the owner selected afterwa
 
 test('the standalone installer retains a previous release that the updater can restore', t => {
   const m = machine(t);
-  for (const name of ['update.js','release.js','service.js','network-recovery.js','own-node.js','paths.js','web-build.js']) {
+  for (const name of ['update.js','release.js','service.js','wsl-service.js','network-recovery.js','own-node.js','paths.js','web-build.js']) {
     m.put(m.source, 'packages/connect/src/' + name, readFileSync(new URL('../packages/connect/src/' + name, import.meta.url)));
   }
   m.put(m.source, 'package.json', '{"name":"private-installer-fixture","type":"module"}');

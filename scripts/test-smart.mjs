@@ -30,7 +30,10 @@
 // stays usable.
 import { execFileSync, spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, readdirSync, readlinkSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import {
+  closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readdirSync,
+  readlinkSync, readSync, renameSync, rmSync, statSync, writeFileSync,
+} from 'node:fs';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -273,10 +276,20 @@ export function passKeys({ root, tests, git, lines }, settings) {
     blobs.set(file, meta.split(' ')[1]);
   }
   const dirty = new Set([...lines(git('diff', '--name-only', '--no-renames', 'HEAD')), ...lines(git('ls-files', '--others', '--exclude-standard'))]);
+  // A preview recording can be larger than the test itself. Reuse one
+  // buffer for all files and keep the same Git blob ids across commits.
+  const buffer = Buffer.allocUnsafe(64 * 1024);
   const blobOf = (file) => {
-    let bytes;
-    try { bytes = readFileSync(path.join(root, file)) } catch { return 'missing' }
-    return createHash('sha1').update(`blob ${bytes.length}\0`).update(bytes).digest('hex');
+    let fd;
+    try {
+      fd = openSync(path.join(root, file), 'r');
+      const { size } = fstatSync(fd);
+      const blob = createHash('sha1').update(`blob ${size}\0`);
+      let length;
+      while ((length = readSync(fd, buffer)) > 0) blob.update(buffer.subarray(0, length));
+      return blob.digest('hex');
+    } catch { return 'missing' }
+    finally { if (fd !== undefined) closeSync(fd); }
   };
   for (const file of [...new Set([...blobs.keys(), ...dirty])].sort()) {
     hash.update(`${file}\0${dirty.has(file) || !blobs.has(file) ? blobOf(file) : blobs.get(file)}\0`);
@@ -332,9 +345,12 @@ async function takeSlot() {
 
 async function main() {
   const args = process.argv.slice(2);
+  const listOnly = args.includes('--list');
+  // Wait before loading the import graph and Playwright. A check ahead of
+  // this one may also save a pass while we wait.
+  const freeSlot = listOnly ? null : await takeSlot();
   const sel = selectTests({ args });
   const { root, changed, tests, explicit, picked, gaps, gapImporters, shared, network, testFiles, browser } = sel;
-  const listOnly = args.includes('--list');
   const fresh = args.includes('--fresh');
   const withTypes = args.includes('--types');
   const types = withTypes && sel.types;
@@ -399,7 +415,6 @@ async function main() {
   });
   const summary = ['check summary'];
   let failed = false;
-  const freeSlot = await takeSlot();
   env.HELM_TEST_SLOT_HELD = '1';
 
   if (withTypes && types) {

@@ -11,7 +11,7 @@ pub struct DiscoveredProcess {
 
 // Returning None asks JavaScript to handle unusual names itself. In particular,
 // it converts a directory name to Number before opening that process's cmdline.
-#[napi]
+#[napi(catch_unwind)]
 pub fn discovery_process_list(root: String) -> Option<Vec<DiscoveredProcess>> {
     let mut names = Vec::new();
     for entry in fs::read_dir(&root).ok()? {

@@ -1,6 +1,7 @@
 // One question to a web chat, through Helm's browser calls. `browser` is
 // the object a browser script gets (browser-script.js): tabs(), open(),
 // tab(id).evaluate() and tab(id).goto().
+import { randomUUID } from 'node:crypto';
 import * as page from './page.js';
 
 const pause = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -21,7 +22,7 @@ export function sameConversation(url, conversation) {
 }
 
 /**
- * The text sent when a temporary chat is gone (its tab was closed): the
+ * The text sent when a temporary chat is gone (its tab was closed or reloaded): the
  * earlier questions and answers go first, so the site still has them.
  */
 export function withHistory(question, history = []) {
@@ -81,24 +82,37 @@ export async function askSite(browser, { site, question, profile = null, model =
       } else { fresh = true; restarted = true; }
     }
   }
-  if (fresh) {
-    const start = temporary ? (site.temporaryUrl ?? site.home) : site.home;
-    if (tab) await browser.tab(tab.id).goto(start);
-    else tab = await open(start);
-  }
-  const id = tab.id;
-
   // 2. Wait for the page: the editor, or a sign-in screen.
-  let now = null;
-  for (let i = 0; i < 60; i++) {
-    now = await look(id);
-    if (now.ready || now.signedOut) break;
-    await sleep(500);
+  let now = null, id = null;
+  const load = async () => {
+    if (fresh) {
+      const start = temporary ? (site.temporaryUrl ?? site.home) : site.home;
+      if (tab) await browser.tab(tab.id).goto(start);
+      else tab = await open(start);
+    }
+    id = tab.id;
+    for (let i = 0; i < 60; i++) {
+      now = await look(id);
+      if (now.ready || now.signedOut || stopped()) break;
+      await sleep(500);
+    }
+  };
+  await load();
+  // The tab can show something else by now: a reload or "New chat" on the site
+  // ends a temporary chat, and the next question would go to a saved one. Go
+  // on only in the same page, with this chat's last question and its answer.
+  const last = history.at(-1)?.q;
+  if (temporary && !fresh && now.ready && !stopped()
+    && !(now.temporary && last && now.mark?.asked.includes(last) && now.replies > now.mark.replies)) {
+    fresh = true; restarted = true;
+    await load();
   }
+  if (stopped()) return { stopped: true, text: '', tab: id };
   if (now.signedOut) throw new Error(`${label} is signed out${profile ? ` in the browser profile "${profile}"` : ''}. Sign in there, then send the question again.`);
   if (!now.ready) throw new Error(`The ${label} page did not load its message box. Open ${now.url} in the browser and check it.`);
 
   // 3. A temporary chat must be on before anything is sent.
+  let buttonGone = false;
   if (temporary && fresh) {
     // The button can show a moment after the message box.
     for (let i = 0; i < 10 && !now.temporary && site.temporaryButton && !now.canTurnOnTemporary; i++) { await sleep(500); now = await look(id); }
@@ -106,7 +120,7 @@ export async function askSite(browser, { site, question, profile = null, model =
       await run(id, page.temporaryOn);
       for (let i = 0; i < 10 && !now.temporary; i++) { await sleep(300); now = await look(id); }
       // The "turn on" button went away when clicked: the chat is temporary.
-      if (!now.temporary && !now.canTurnOnTemporary) now.temporary = true;
+      if (!now.temporary && !now.canTurnOnTemporary) now.temporary = buttonGone = true;
     }
     if (!now.temporary) throw new Error(`Could not turn on a temporary chat in ${label}. Nothing was sent.`);
   }
@@ -132,8 +146,12 @@ export async function askSite(browser, { site, question, profile = null, model =
   const filled = await run(id, page.fillEditor);
   if (!filled?.ok) throw new Error(`Could not type the question into ${label}. Nothing was sent.`);
   const before = (await again(() => run(id, page.readReply))).n;
+  const key = temporary ? randomUUID() : null;
+  if (temporary) await run(id, page.markTemporary, { key, question, first: fresh });
+  if (stopped()) return { stopped: true, text: '', tab: id };
   onSubmit();
-  const pressed = await run(id, page.pressSend);
+  const pressed = await run(id, page.pressSend, temporary ? { key, buttonGone } : null);
+  if (pressed?.reason === 'not-temporary') throw Object.assign(new Error(`The temporary chat in ${label} closed. Nothing was sent. Send the question again.`), { deliveryNotSent: true });
   if (pressed?.ok === false) throw Object.assign(new Error(`The ${label} send button did not work. Nothing was sent.`), { deliveryNotSent: true });
   if (!pressed?.ok) throw new Error(`Helm could not check whether ${label} took the question. Check the tab.`);
   let seen = null;
@@ -147,24 +165,24 @@ export async function askSite(browser, { site, question, profile = null, model =
 
   // 6. Wait until the answer stops changing.
   const started = Date.now();
-  let last = '', same = 0, final = seen;
+  let answer = '', same = 0, final = seen;
   while (!stopped()) {
-    if (Date.now() - started > timeout) throw Object.assign(new Error(`${label} did not finish in ${Math.round(timeout / 60000)} minutes.`), { partial: last });
+    if (Date.now() - started > timeout) throw Object.assign(new Error(`${label} did not finish in ${Math.round(timeout / 60000)} minutes.`), { partial: answer });
     await sleep(pollMs);
     final = await again(() => run(id, page.readReply));
     if (final.n > before && final.text) {
-      same = !final.busy && final.text === last ? same + 1 : 0;
-      if (final.text !== last) onProgress({ text: final.text });
-      last = final.text;
+      same = !final.busy && final.text === answer ? same + 1 : 0;
+      if (final.text !== answer) onProgress({ text: final.text });
+      answer = final.text;
       if (same >= 2) break;
     }
   }
   if (stopped()) {
     await run(id, page.pressStop).catch(() => {});
-    return { stopped: true, text: last, tab: id };
+    return { stopped: true, text: answer, tab: id };
   }
   const after = await look(id);
-  return { text: last, url: after.url, model: after.model || null, tab: id, restarted,
+  return { text: answer, url: after.url, model: after.model || null, tab: id, restarted,
     conversation: temporary ? 'temporary' : (new RegExp(site.conversation).test(after.url) ? after.url : null) };
 }
 

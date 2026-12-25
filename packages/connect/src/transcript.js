@@ -265,6 +265,11 @@ function summarise(input) {
 
 /** Parse the lines Rust selected from `bytes`; skipped lines need no decoding. */
 function parseSelected(bytes, rows, onLine) {
+  // The native reader failed here: parse every line, as without it.
+  if (!rows) {
+    for (const line of bytes.toString('utf8').split(/[\r\n]+/)) if (line) try { onLine(JSON.parse(line)); } catch { /* torn or malformed line */ }
+    return;
+  }
   for (let i = 0; i < rows.length; i += 2) {
     try { onLine(JSON.parse(bytes.toString('utf8', rows[i], rows[i + 1]))); } catch { /* torn or malformed line */ }
   }
@@ -569,6 +574,14 @@ function combine(a, b) {
   return { ...b, text: clip(text), tools: snapshot ? b.tools : [...a.tools, ...b.tools], thinking: a.thinking || b.thinking, at: a.at };
 }
 
+/**
+ * A note that a CLI wrote as a user message, in its own markup. The owner's
+ * words can start with "<" too ("<Button> is cut off"), so only the known
+ * notes count, and text that a tag like <some-note> wraps from start to end.
+ */
+const NOTE = /^<(?:command-(?:name|message|args)|local-command-\w+|system-reminder|task-notification|subagent-message|user_info|bash-(?:input|stdout|stderr))[\s>]|^<[a-z]+[-_][\w-]*[\s>][\s\S]*<\/[a-z]+[-_][\w-]*>$/;
+export const cliNote = (text) => NOTE.test(String(text).trim());
+
 function claudeParser(sidechain = false) {
   const out = [], byId = new Map();
   let changedFrom = Infinity;
@@ -586,7 +599,7 @@ function claudeParser(sidechain = false) {
     if (!text && !tools.length) return;
     // Tool results arrive as user turns; they are not something you said.
     if (rec.type === 'user' && !text) return;
-    if (rec.type === 'user' && text.startsWith('<')) return;
+    if (rec.type === 'user' && cliNote(text)) return;
     // Claude's own notes, such as "a background job ended", start with a
     // marker. They wake the agent; nobody wrote them.
     if (rec.type === 'user' && (rec.isMeta || text.startsWith('[SYSTEM NOTIFICATION'))) return;
@@ -617,6 +630,17 @@ async function claudeMessages(path, { tailBytes = 4 << 20, all = false, sidechai
   await readLines(path, parser.accept, { tailBytes: all ? Infinity : tailBytes,
     rule: sidechain ? RULES.claudeSidechain : RULES.claudeMessages });
   return parser.out;
+}
+
+/** What the owner said in a Claude chat, whole, with commands as Claude records them. */
+export async function claudePrompts(path) {
+  const said = [];
+  if (path && existsSync(path)) await readLines(path, (rec) => {
+    if (rec.type !== 'user' || rec.isMeta || rec.isSidechain || !rec.message) return;
+    const text = stripTerminalPromptNumber(blocks(rec.message.content).text ?? '');
+    if (text) said.push(text);
+  }, { tailBytes: Infinity, rule: RULES.claudeMessages });
+  return said;
 }
 
 /**
@@ -959,7 +983,7 @@ async function grokMessages(path, { tailBytes = 4 << 20, all = false } = {}) {
     }));
     const allTools = [...tools, ...extra];
     if (!flat && !allTools.length) return;
-    if (role === 'user' && flat.startsWith('<')) return; // injected context
+    if (role === 'user' && cliNote(flat)) return; // injected context
     out.push({
       role, text: clip(flat), tools: allTools,
       thinking: thinking || !!rec.reasoning || !!rec.reasoning_content,

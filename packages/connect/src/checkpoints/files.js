@@ -42,6 +42,22 @@ function paths(root) {
   return [...new Set(git(root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard').split('\0').filter(Boolean))].sort();
 }
 
+/**
+ * Keep one copy of a file's bytes, named by their hash. A copy is complete
+ * before it takes that name. An older Helm could leave a short one there on a
+ * full disk, and every later snapshot of the file then linked to it.
+ */
+function saveBlob(blobDir, sha, bytes) {
+  const blob = join(blobDir, sha);
+  if (lstatSync(blob, { throwIfNoEntry: false })?.size === bytes.length) return;
+  mkdirSync(blobDir, { recursive: true, mode: 0o700 });
+  const temporary = `${blob}.${randomBytes(8).toString('hex')}.tmp`;
+  try {
+    writeFileSync(temporary, bytes, { mode: 0o600, flag: 'wx' });
+    renameSync(temporary, blob);
+  } finally { rmSync(temporary, { force: true }); }
+}
+
 export function captureFiles(cwd, destination, { blobDir = null } = {}) {
   const ws = workspace(cwd);
   mkdirSync(destination, { recursive: true, mode: 0o700 });
@@ -65,10 +81,12 @@ export function captureFiles(cwd, destination, { blobDir = null } = {}) {
       const bytes = readFileSync(file);
       entry.sha = createHash('sha256').update(bytes).digest('hex');
       if (blobDir) {
-        mkdirSync(blobDir, { recursive: true, mode: 0o700 });
-        const blob = join(blobDir, entry.sha);
-        if (!existsSync(blob)) writeFileSync(blob, bytes, { mode: 0o600, flag: 'wx' });
-        linkSync(blob, join(destination, entry.blob));
+        for (let left = 3; ; left--) {
+          saveBlob(blobDir, entry.sha, bytes);
+          try { linkSync(join(blobDir, entry.sha), join(destination, entry.blob)); break; }
+          // Deleting another chat can sweep this copy just before the link.
+          catch (error) { if (error.code !== 'ENOENT' || !left) throw error; }
+        }
       } else writeFileSync(join(destination, entry.blob), bytes, { mode: 0o600 });
     }
     files.push(entry);

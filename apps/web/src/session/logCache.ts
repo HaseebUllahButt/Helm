@@ -225,3 +225,10 @@ async function prune(keep: string): Promise<void> {
     return s.get(keep);
   });
 }
+
+/** Signing out: no chat stays readable on this device. Writes under way finish first. */
+export async function forgetCached(): Promise<void> {
+  await Promise.allSettled([...writes.values()]);
+  hot.clear(); hotBytes = 0; reading.clear();
+  await txn('session-logs', 'readwrite', (s) => s.clear()).catch(() => {});
+}

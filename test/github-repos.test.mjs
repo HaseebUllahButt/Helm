@@ -57,7 +57,7 @@ test('clone: the same repo already there opens; another folder there is refused'
   mkdirSync(join(parent, 'app'));
   const same = createGithubRepos({ cacheFile: cache(), command: gh({ origin: 'git@github.com:Me/App.git' }).command });
   assert.deepEqual(await same.clone({ repo: 'me/app', parent }), { state: 'done', percent: 100, path: join(parent, 'app'), existed: true });
-  const other = createGithubRepos({ cacheFile: cache(), command: gh({ origin: 'https://github.com/someone/app' }).command });
+  const other = createGithubRepos({ cacheFile: cache(), command: gh({ origin: 'https://github.com/acme/app' }).command });
   await assert.rejects(other.clone({ repo: 'me/app', parent }), /already there/);
 });
 
