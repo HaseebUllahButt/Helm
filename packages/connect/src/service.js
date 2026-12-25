@@ -56,6 +56,42 @@ export function renamedUnit(text) {
   return next === text ? null : next;
 }
 
+const QUOTED = '"(?:[^"\\\\]|\\\\.)*"';
+/** A start line as Helm writes it: Node, Helm's name, helm.js, then the owner's options. */
+const START_LINE = new RegExp(`^ExecStart=(?:@(${QUOTED}) "${OWN_NAME}"|(${QUOTED})) (${QUOTED}) (?="up"(?: |$))(.*)$`, 'm');
+const plainWord = (quoted) => quoted.slice(1, -1).replace(/\\(.)/g, '$1').replaceAll('%%', '%');
+
+/** The options after `up` in a unit, or null for a start line Helm did not write. */
+export function unitOptions(text) {
+  const line = START_LINE.exec(text);
+  return line ? line[4].match(new RegExp(QUOTED, 'g')).slice(1).map(plainWord) : null;
+}
+
+/**
+ * A unit names Node by its full path, and nvm, fnm and others move it. Only
+ * the program and Node's folder in PATH change: the options and the other
+ * lines are the owner's. A helm.js that is still there stays too, so a
+ * `helm start` from another checkout does not take over the service. Returns the new text, or null when nothing changes.
+ */
+export function refreshedUnit(text, { node = process.execPath, bin = binPath } = {}) {
+  const line = START_LINE.exec(text);
+  if (!line) return null;
+  const old = plainWord(line[1] ?? line[2]);
+  const program = existsSync(plainWord(line[3])) ? plainWord(line[3]) : bin;
+  if (old === node && program === plainWord(line[3])) return null;
+  let next = text.replace(START_LINE, () => `${execStart(node, [program])} ${line[4]}`);
+  if (dirname(old) !== dirname(node)) {
+    next = next.replace(new RegExp(`^Environment=(${QUOTED})$`, 'gm'), (whole, quoted) => {
+      const value = plainWord(quoted);
+      if (!value.startsWith('PATH=')) return whole;
+      const dirs = value.slice(5).split(delimiter).map((dir) => dir === dirname(old) ? dirname(node) : dir);
+      if (!dirs.includes(dirname(node))) dirs.push(dirname(node));
+      return `Environment=${systemdArg(`PATH=${[...new Set(dirs)].join(delimiter)}`)}`;
+    });
+  }
+  return next;
+}
+
 /**
  * Give an installed service the new start line, and start it again so it
  * takes effect now. Only the unit that runs this process, and only once:
@@ -298,7 +334,13 @@ export async function startService({ port = 8787 } = {}) {
   }
   if (platform() === 'linux' && process.env.HELM_NO_SERVICE !== '1') {
     for (const unit of [SERVE_UNIT, AGENT_UNIT]) {
-      if (existsSync(join(unitDir, unit))) {
+      const file = join(unitDir, unit);
+      if (existsSync(file)) {
+        const next = refreshedUnit(readFileSync(file, 'utf8'));
+        if (next) {
+          writeFileSync(`${file}.tmp`, next);
+          renameSync(`${file}.tmp`, file);
+        }
         await exec('systemctl', ['--user', 'daemon-reload']);
         await exec('systemctl', ['--user', 'enable', unit]);
         await exec('systemctl', ['--user', 'restart', unit]);
