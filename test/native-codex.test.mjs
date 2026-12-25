@@ -35,6 +35,14 @@ const until = async (fn, ms = 5000) => {
 };
 const createSessions = () => new Sessions({ terminals: new OfflineHost(), nativeHost: new OfflineHost(), procHost: new OfflineHost(),
   nativeDiscovery: true, launchAuth: async () => new Map(), launchModels: async () => null });
+/** The row of a chat that Codex closed. A list can join a check from before that, so ask until a new one has answered. */
+const listClosed = async (sessions, id) => {
+  const end = Date.now() + 5000;
+  for (;;) {
+    const row = (await sessions.list()).find((r) => r.id === id);
+    if (!row.alive || Date.now() > end) return row;
+  }
+};
 const http = createServer();
 const wsServer = new WebSocketServer({ server: http });
 const seen = [];
@@ -52,13 +60,14 @@ let extraTurns = [];
 let listFails = false;
 let listGate = null;
 let closeAfterRead = false;
+let resumeGate = null;
 let readFails = false;
 let dropAfterResume = false;
 let loseTurnReply = false;
 const status = () => approved ? { type: 'idle' } : { type: 'active', activeFlags: ['waitingOnApproval'] };
 const thread = () => ({ id: nativeId, path: emptyThread ? join(home, 'not-created-yet.jsonl') : path, cwd: root, name: 'Native terminal task', canAcceptDirectInput: true, createdAt: 1, updatedAt: 2, status: activeTurn ? {type:'active',activeFlags:[]} : status(), turns: [...extraTurns, ...(activeTurn ? [{id:activeTurn,status:'inProgress',items:[]}] : [])] });
 const broadcast = (method, params) => { for (const c of wsServer.clients) c.send(JSON.stringify({ method, params })); };
-wsServer.on('connection', (ws) => ws.on('message', (raw) => {
+wsServer.on('connection', (ws) => ws.on('message', async (raw) => {
   const m = JSON.parse(String(raw)); seen.push(m); requests.emit('request', m);
   if (!m.method) {
     answers.push(m); approved = true;
@@ -77,11 +86,13 @@ wsServer.on('connection', (ws) => ws.on('message', (raw) => {
     case 'thread/read':
       if (readFails && m.params.threadId === nativeId) { ws.send(JSON.stringify({ id: m.id, error: { message: 'read timed out' } })); return; }
       result = { thread: thread() };
-      if (closeAfterRead) loaded = false;
+      if (closeAfterRead) { closeAfterRead = false; loaded = false; }
       break;
     case 'thread/start': result = { thread: thread(), model: m.params.model, approvalPolicy: m.params.approvalPolicy, sandbox: m.params.sandbox }; break;
     case 'thread/resume':
       if (failResumes > 0 && m.params.threadId === nativeId) { failResumes -= 1; ws.send(JSON.stringify({ id: m.id, error: { message: 'thread busy, try again' } })); return; }
+      if (resumeGate) await resumeGate;
+      if (m.params.threadId === nativeId) loaded = true; // as Codex does
       result = { thread: thread(), model: 'native-model', approvalPolicy: 'on-request', approvalsReviewer, sandbox: { type: 'workspaceWrite' } }; break;
     case 'turn/start':
       emptyThread = false;
@@ -385,10 +396,7 @@ test('busy native input uses the active terminal turn and unloaded native thread
   const steer = seen.slice(before).find(m => m.method === 'turn/steer');
   assert.equal(steer.params.expectedTurnId, activeTurn);
   loaded = false;
-  // A list can join a check that still runs, so ask until a new one has answered.
-  const limit = Date.now() + 5000;
-  let missing;
-  do missing = (await sessions.list()).find(row => row.id === s.id); while (missing.alive && Date.now() < limit);
+  const missing = await listClosed(sessions, s.id);
   assert.equal(missing.alive, false);
   assert.equal(missing.status, 'idle');
   loaded = true; activeTurn = null;
@@ -590,6 +598,29 @@ test('a turn that starts while the open chats are checked is not called closed',
   assert.equal(sessions.get(s.id).status, 'idle', 'a chat that really closed settles on the next check');
 });
 
+test('a check that runs while a message opens a closed chat does not lose the reply', async (t) => {
+  nativeId = '01a11111-0000-7000-8000-000000000021';
+  approved = true; activeTurn = null;
+  let open;
+  t.after(() => { loaded = true; resumeGate = null; open?.(); });
+  const sessions = createSessions();
+  t.after(() => sessions.stop());
+  const s = (await sessions.list()).find((row) => row.engineSessionId === nativeId);
+  loaded = false;
+  await listClosed(sessions, s.id);
+  resumeGate = new Promise((resolve) => { open = resolve; });
+  const from = seen.length;
+  const sent = sessions.input(s.id, 'Open the chat again');
+  await until(() => seen.slice(from).some((m) => m.method === 'thread/resume'));
+  // Codex still loads the thread, so its list does not have it yet.
+  await sessions.list();
+  open(); resumeGate = null;
+  await sent;
+  broadcast('turn/completed', { threadId: nativeId, turn: { id: 'native-next-turn', status: 'completed' } });
+  await until(() => sessions.history(s.id).events.some((e) => e.type === 'turn.done' && e.turnId === 'native-next-turn'));
+  assert.equal(sessions.events.activeTurn(s.id), null);
+});
+
 test('a live native thread that fails one reconnect after restart is not treated as stopped', async (t) => {
   nativeId = '01a11111-0000-7000-8000-000000000010';
   approved = true; activeTurn = 'terminal-busy-turn';
@@ -708,7 +739,7 @@ test('a restart opens no idle chat that Codex closed and no finished helper, but
   broadcast('turn/completed', { threadId: nativeId, turn: { id: 'native-next-turn', status: 'completed' } });
   await until(() => second.get(s.id).status === 'idle');
   await second.stop();
-  closeAfterRead = false; loaded = true;
+  loaded = true;
 
   const file = join(process.env.HELM_DIR, 'sessions.json');
   const saved = JSON.parse(readFileSync(file, 'utf8'));
@@ -792,7 +823,7 @@ test('a Codex thread still open in its daemon keeps its worktree until the daemo
   assert.equal(await sessions.worktreeTidy(s.id, later), false, 'the thread is open: the folder stays');
   assert.ok(existsSync(path));
   loaded = false;
-  await sessions.list();
+  await listClosed(sessions, s.id);
   assert.equal(await sessions.worktreeTidy(s.id, later), true, 'the daemon closed it: an unused folder goes');
   assert.ok(!existsSync(path));
 });

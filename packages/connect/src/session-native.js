@@ -256,7 +256,11 @@ export class NativeSessions {
       }
       // The answer is a picture of the moment Helm asked. A chat that starts or
       // moves while the check runs is judged by the next check, not this one.
-      const asked = new Map([...this.#core.index.values()].map((s) => [s.id, s.lastSeq]));
+      // So is a chat with a message on its way: the message opens the thread,
+      // and the answer can be from just before that. Letting go of the agent
+      // then lost the reply, and the chat kept an open turn.
+      const sending = (s) => this.#core.deliveryState.isSending(s.id);
+      const asked = new Map([...this.#core.index.values()].filter((s) => !sending(s)).map((s) => [s.id, s.lastSeq]));
       const results = await Promise.allSettled([...accounts.values()].map((p) => nativeCodexThreads(p, this.#sessions.log)));
       const accountProfiles = [...accounts.values()];
       for (const [accountIndex, result] of results.entries()) {
@@ -273,7 +277,7 @@ export class NativeSessions {
         for (const id of loaded) this.nativeLoaded.add(id);
         for (const session of this.#core.index.values()) {
           if (!session.nativeSocket || session.profileId !== account || loaded.has(session.engineSessionId)) continue;
-          if (!asked.has(session.id) || asked.get(session.id) !== session.lastSeq) { this.nativeLoaded.add(session.engineSessionId); continue; }
+          if (!asked.has(session.id) || asked.get(session.id) !== session.lastSeq || sending(session)) { this.nativeLoaded.add(session.engineSessionId); continue; }
           const driver = this.#core.drivers.get(session.id);
           const pending = this.#sessions.events.pending(session.id);
           const open = this.#sessions.events.activeTurn(session.id);
