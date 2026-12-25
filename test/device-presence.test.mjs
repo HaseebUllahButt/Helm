@@ -68,7 +68,7 @@ test('only a paired device can close the window', async () => {
   assert.equal(res.status, 401);
 });
 
-test('a removed device leaves no presence behind, even though its socket closed after', async () => {
+test('a removed device leaves no presence or push subscription behind, even though its socket closed after', async () => {
   const w = await (await call('/api/auth/rotate', { token: owner.token, method: 'POST', body: {} })).json();
   const other = await pair(w.password, 'lost tablet');
 
@@ -76,15 +76,23 @@ test('a removed device leaves no presence behind, even though its socket closed 
   await new Promise((resolve, reject) => { ws.once('open', resolve); ws.once('error', reject); });
   await until(async () => (await listed(owner.token, other.deviceId))?.online, 'the tablet to show online');
 
+  const subscribed = await call('/api/push/subscribe', {
+    token: other.token, method: 'POST',
+    body: { endpoint: 'https://push.invalid/tablet', keys: { p256dh: 'key', auth: 'secret' } },
+  });
+  assert.equal(subscribed.status, 200);
+  const { q } = await import('../apps/relay/src/db.js');
+  assert.equal(q.pushForDevice.all(other.deviceId).length, 1);
+
   const closed = new Promise((resolve) => ws.once('close', resolve));
   const del = await call(`/api/devices/${other.deviceId}`, { token: owner.token, method: 'DELETE' });
   assert.equal(del.status, 200);
+  assert.deepEqual(q.pushForDevice.all(other.deviceId), []);
   await closed;
 
   assert.equal(await listed(owner.token, other.deviceId), undefined, 'it is gone from the list');
   // Ask the database, not the API: the list is built from the roster and would
   // hide an orphan row either way.
-  const { q } = await import('../apps/relay/src/db.js');
   assert.equal(q.seenAll.all().some((r) => r.device_id === other.deviceId), false);
 });
 
@@ -114,12 +122,16 @@ test('pairing a new device tells the devices already paired; the local sign-in d
     ecdh.getPublicKey().toString('base64url'), randomBytes(16).toString('base64url'),
     'owner phone', Date.now(),
   );
+  // A subscription left by a device that was removed before Helm deleted them.
+  q.pushSet.run(`http://127.0.0.1:${service.address().port}/push/removed`, 'removed',
+    ecdh.getPublicKey().toString('base64url'), randomBytes(16).toString('base64url'), 'old phone', Date.now());
 
   const w = await (await call('/api/auth/rotate', { token: owner.token, method: 'POST', body: {} })).json();
   const paired = await pair(w.password, 'someone else');
   assert.ok(paired.token);
   await until(() => hits.length >= 1, 'the alert to reach the push service');
   assert.deepEqual(hits, ['/push/owner']);
+  assert.deepEqual(q.pushForDevice.all('removed'), [], 'the old subscription is deleted, not used');
 
   // `helm open` on the machine itself is the owner arriving, not a new device.
   const { localKey } = await import('@helm/protocol/network');

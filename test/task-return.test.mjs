@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, symli
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { snapshotBaseline, applyReturnedSnapshot } from '../packages/connect/src/task-return.js';
+import { snapshotBaseline, applyReturnedSnapshot, checkReturnDeletions } from '../packages/connect/src/task-return.js';
 import { taskCheckpoint, checkpointChanges } from '../packages/connect/src/task-git.js';
 
 const snapshot = (files) => ({ files: Object.entries(files).map(([path, text]) => ({
@@ -113,4 +113,17 @@ test('a failed Git batch keeps its previous saved point and removes private inpu
   }
   assert.throws(() => taskCheckpoint(directory, snapshot({ app: 'new' }), `${base}\nreset refs/heads/task`));
   assert.equal(head(), base);
+});
+
+test('task return preserves project entries omitted by a file-only snapshot', () => {
+  const folder = join(root, 'ordinary-project');
+  mkdirSync(join(folder, 'notes'), { recursive: true });
+  writeFileSync(join(folder, 'draft.txt'), 'local draft');
+  writeFileSync(join(folder, 'notes', 'readme.txt'), 'project notes');
+  assert.doesNotThrow(() => checkReturnDeletions(folder, ['removed.txt', 'old-directory/file.txt']));
+  for (const path of ['notes', 'draft.txt', 'draft.txt/chapter.txt']) {
+    assert.throws(() => checkReturnDeletions(folder, [path]), /File conflict/);
+  }
+  assert.equal(readFileSync(join(folder, 'draft.txt'), 'utf8'), 'local draft');
+  assert.equal(readFileSync(join(folder, 'notes', 'readme.txt'), 'utf8'), 'project notes');
 });

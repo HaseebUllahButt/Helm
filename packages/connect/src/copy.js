@@ -123,6 +123,7 @@ export function copySpec(options, net = requireNetwork()) {
   const rsyncFlags = ['-a', '--no-owner', '--no-group', '--protect-args', '--mkpath',
     '--compress', '--compress-level=1', '--partial-dir=.helm-transfer-partial',
     '--info=progress2', '--stats', '--timeout=120'];
+  if (options.verifyContents) rsyncFlags.push('--checksum');
   const excludes = options.excludes.flatMap((pattern) => ['--exclude', pattern]);
   // A send-to-machine of a big project names its files (git's view of the
   // tree plus .git); -r makes the listed .git folder travel whole.

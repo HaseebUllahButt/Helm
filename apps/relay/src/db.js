@@ -168,6 +168,20 @@ for (const [table, column, spec] of [
   if (!has) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${spec}`);
 }
 
+/**
+ * The push subscriptions of devices that are in the network now. Every send
+ * starts here: a removal made on another machine can reach this hub's roster
+ * before its rows are deleted, and rows from before that cleanup can remain.
+ */
+export function pushRows(net) {
+  if (!net) return [];
+  return q.pushAll.all().filter((row) => {
+    if (Object.hasOwn(net.devices, row.device_id)) return true;
+    q.pushDeleteDevice.run(row.device_id);
+    return false;
+  });
+}
+
 export const now = () => Date.now();
 export const newId = (n = 8) => randomBytes(n).toString('hex');
 
@@ -249,6 +263,7 @@ export const q = {
   pushAll: db.prepare('SELECT * FROM push_subs'),
   pushForDevice: db.prepare('SELECT * FROM push_subs WHERE device_id = ?'),
   pushDelete: db.prepare('DELETE FROM push_subs WHERE endpoint = ?'),
+  pushDeleteDevice: db.prepare('DELETE FROM push_subs WHERE device_id = ?'),
   pushMarkLocal: db.prepare('UPDATE push_subs SET local = ? WHERE endpoint = ?'),
   pushMarkLocalDevice: db.prepare('UPDATE push_subs SET local = 1 WHERE device_id = ? AND local = 0'),
 

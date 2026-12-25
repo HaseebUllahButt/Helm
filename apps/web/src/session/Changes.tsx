@@ -54,7 +54,7 @@ export function ChangesPanel({ client, env, cwd, status, reload, onClose, onOpen
   const [viewed, setViewed] = useState<Record<string, string>>(() => readViewed(key));
   const [open, setOpen] = useState<string | null>(null);
   const [viewing, setViewing] = useState<string | null>(null);
-  const [diffs, setDiffs] = useState<Record<string, { text: string; truncated: boolean } | 'loading' | 'failed'>>({});
+  const [diffs, setDiffs] = useState<Record<string, { text: string; truncated: boolean } | 'loading' | 'failed' | 'hidden'>>({});
   const monitor = usePipeline(client, env, cwd, status.branch, status.head?.commit, sessionId);
   const pr = monitor.snapshot?.pr;
 
@@ -68,8 +68,8 @@ export function ChangesPanel({ client, env, cwd, status, reload, onClose, onOpen
 
   const fetchDiff = (path: string) => {
     setDiffs((current) => ({ ...current, [path]: 'loading' }));
-    client.rpc<{ diff: string; truncated: boolean }>(env.id, 'git.diff', { cwd, path }, 20_000)
-      .then((result) => setDiffs((current) => ({ ...current, [path]: { text: hunksOnly(result.diff), truncated: result.truncated } })))
+    client.rpc<{ hidden: true } | { hidden?: false; diff: string; truncated: boolean }>(env.id, 'git.diff', { cwd, path }, 20_000)
+      .then((result) => setDiffs((current) => ({ ...current, [path]: result.hidden ? 'hidden' : { text: hunksOnly(result.diff), truncated: result.truncated } })))
       .catch(() => setDiffs((current) => ({ ...current, [path]: 'failed' })));
   };
 
@@ -205,6 +205,7 @@ export function ChangesPanel({ client, env, cwd, status, reload, onClose, onOpen
                     {shown && (
                       <div className="filediff">
                         {d === 'loading' || !d ? <div className="git-state" role="status">Loading changes…</div>
+                          : d === 'hidden' ? <div className="git-state">Helm hides files that can contain passwords or keys.</div>
                           : d === 'failed' ? <div className="git-state bad" role="status">
                               Helm cannot read these changes.
                               <button className="linkish" onClick={() => fetchDiff(f.path)}>Try again</button>

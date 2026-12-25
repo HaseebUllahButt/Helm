@@ -5,6 +5,7 @@ import { lstat, readdir, readFile, writeFile, mkdir } from 'node:fs/promises';
 import { join, resolve, basename, dirname } from 'node:path';
 import { BULK_SKIP_DIRS } from './bulk-transfer.js';
 import { expand } from './paths.js';
+import { GIT_SEND_FILES, GIT_IGNORED_FILES, selectedGitPaths } from './send-selection.js';
 const exec = promisify(execFile);
 const ENV = /^\.env/i;
 const git = async (root, args) => (await exec('git', ['-C', root, ...args], { encoding: 'utf8', maxBuffer: Infinity })).stdout;
@@ -31,11 +32,7 @@ export async function scanSend(path, { includeEnv = true, filterFile } = {}) {
     if (top === root) {
       const gs = await lstat(join(root, '.git'));
       if (!gs.isDirectory()) throw new Error('linked Git worktrees need a standalone clone before sending');
-      allowed = new Set((await git(root, ['ls-files', '-z', '--cached', '--others', '--exclude-standard'])).split('\0').filter(Boolean));
-      // Ignored env files are intentionally included through the encrypted lane.
-      for (const p of (await git(root, ['ls-files', '-z', '--others', '--ignored', '--exclude-standard'])).split('\0')) {
-        if (ENV.test(basename(p)) && !p.split('/').some(n => BULK_SKIP_DIRS.includes(n))) allowed.add(p);
-      }
+      allowed = selectedGitPaths(await git(root, GIT_SEND_FILES), await git(root, GIT_IGNORED_FILES));
       const [branch, dirty] = await Promise.all([git(root, ['symbolic-ref', '--short', '-q', 'HEAD']).catch(() => 'HEAD'), git(root, ['status', '--porcelain'])]);
       repository = { branch: branch.trim(), dirty: !!dirty.trim() };
     }

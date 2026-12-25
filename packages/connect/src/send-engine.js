@@ -178,11 +178,16 @@ export class SendEngine {
     let changes;
     try { changes = await abortable(this.rpc(machineId, M.SEND_CHANGES, { destination: r.intent.destination, kind: plan.kind, git: !!plan.git }, { timeout: 300_000 }), signal); }
     catch (error) { if (!/unknown method/i.test(error.message)) throw error; }
-    r.compares = !!changes;
-    if (r.options.overwrite) return;
-    if (!changes?.known) {
+    // Receivers without send.changes also reject rsync's checksum flag.
+    // Even an explicit overwrite cannot safely use size and time alone.
+    if (!changes) {
       r.job.conflict = { files: [], count: 0, commits: 0 };
-      throw new Error(`Helm cannot check ${name} for newer work. ${changes ? '' : 'Update Helm there. '}Send to a new folder, or replace the work there.`);
+      throw new Error(`Update Helm there before replacing files on ${name}, or send to a new folder.`);
+    }
+    if (r.options.overwrite) return;
+    if (!changes.known) {
+      r.job.conflict = { files: [], count: 0, commits: 0 };
+      throw new Error(`Helm cannot check ${name} for newer work. Send to a new folder, or replace the work there.`);
     }
     const { files, commits, more } = await abortable(workAtRisk(plan, changes), signal);
     if (!files.length && !commits && !more) return;
@@ -242,7 +247,7 @@ export class SendEngine {
           if (match) { r.job.bytes.sent = Number(match[1].replaceAll(',', '')); this.update(r); }
         } };
         await this.copy({ machine: r.job.target.machineId, source: plan.path, targetFolder: plan.kind === 'file' ? dirname(r.job.target.path) : r.job.target.path,
-          filterFile: plan.filterFile, excludes: plan.excludes, retries: 2 },
+          filterFile: plan.filterFile, excludes: plan.excludes, retries: 2, verifyContents: r.job.again },
           { network: this.net(), stdout: progress, stderr: { write() {} }, signal: run.abort.signal });
         if (r.options.marker) {
           const { writeMarkerDir } = await import('./bulk-transfer.js');
@@ -266,13 +271,9 @@ export class SendEngine {
           // Only a private stage may be pruned to match the source.
           const own = r.stage !== r.intent.destination;
           if (own) flags.push('--delete-delay');
-          if (r.intent.again) flags.push('--delay-updates');
+          if (r.intent.again) flags.push('--delay-updates', '--checksum');
           if (plan.filterFile) flags.push('--from0', '--filter', `merge ${plan.filterFile}`, ...(own ? ['--delete-excluded'] : []));
           for (const pattern of plan.excludes) flags.push('--exclude', pattern);
-          // Size and time can match by chance, as two commits of one second do.
-          // A replaced folder must not keep part of the old work.
-          // A target too old to be asked also refuses this option.
-          if (r.options.overwrite && r.compares) flags.push('--checksum');
           let output = '', start = Date.now();
           const code = await new Promise((resolve, reject) => {
             const child = this.spawnProcess('rsync', [...flags, '-e', remote, '--', plan.path + (plan.kind === 'folder' ? '/' : ''), `${r.job.target.machineId}:${rsyncPath(r.stage)}/`], { stdio: ['ignore','pipe','pipe'], detached: process.platform !== 'win32' }); run.child = child;
