@@ -158,10 +158,12 @@ The owner uses the same browser window. Helm has no browser panel.
   either: Browser Use's free code only waits for their paid cloud. Each read
   names a visible CAPTCHA (`captcha` field and one line), found by frame
   address and by element in the frames it already reads. `helm browser
-  captcha <tab>` points at it, sends the same notice as a question, and
-  reads until an answer field has a value or the CAPTCHA is gone twice in a
-  row. It skips the tab's queue. A hub call ends after 130 s, so the CLI
-  waits in calls of 100 s. Without a screen it stops at once.
+  captcha <tab>` opens a card on the chat's machine. A linked owner
+  device can request the check from the browser machine, even without
+  a screen. Each view accepts one tap from that device. Only the site
+  address and request details go in the card. The image and tap stay
+  out of chat history. The browser waits for a filled answer or two
+  reads without the check. Older machines use the screen notice.
 
 ## Extended mode: the owner's own browser
 

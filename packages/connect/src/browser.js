@@ -1391,32 +1391,43 @@ export class BrowserManager {
    * reads, so it skips the tab's queue and works in read-only chats. `last`
    * ends the wait when the CAPTCHA is still there.
    */
-  async captcha(sessionId, tabId, { wait = CAPTCHA_SLICE_MS, last = false } = {}) {
+  async captcha(sessionId, tabId, { wait = CAPTCHA_SLICE_MS, last = false, phone = false, checkId, stop = false } = {}) {
     await this.recover(sessionId);
     const tab = this.get(sessionId, tabId); wait = integer(wait, 0, CAPTCHA_SLICE_MS); tab.lastUsed = this.now();
+    if (stop || checkId && tab.captchaWait?.checkId !== checkId) {
+      if (checkId && tab.captchaWait?.checkId === checkId) this.endCaptcha(tab);
+      return { solved: false, note: 'The site check stopped. Read the tab again before continuing.' };
+    }
     if (tab.dialog) throw new Error(`A dialog is open on this tab (${tab.dialog.type()}). Answer it first, then run helm browser captcha again.`);
     if (tab.ready) { await tab.ready; tab.ready = null; }
     let now = await this.captchaNow(tab), state = tab.captchaWait;
     // A wait nobody asked about for a while (the agent stopped) starts again.
     if (state && Date.now() - state.polled > 2 * CAPTCHA_SLICE_MS) { this.endCaptcha(tab); state = null; }
+    if (checkId && state?.checkId !== checkId) return { solved: false, note: 'The site check expired.' };
     if (!state) {
+      if (!now.captcha && now.unsure) throw new Error('Cannot read the site check. Read the tab again.');
       if (!now.captcha) return { captcha: null, note: 'No CAPTCHA shows on this tab. Continue your task.', tab: this.metadata(tab) };
       const { vendor } = now.captcha;
       if (now.captcha.solved) return { solved: true, vendor, seconds: 0, tab: this.metadata(tab), ...(await this.snapshot(tab)) };
-      if (!tab.window) return { solved: false, vendor, seconds: 0, note: NO_SCREEN, tab: this.metadata(tab) };
+      if (!tab.window && !phone) return { solved: false, vendor, seconds: 0, note: NO_SCREEN, tab: this.metadata(tab) };
       state = tab.captchaWait = { vendor, started: this.now(), polled: Date.now(), tag: `helm-captcha-${sessionId}-${tab.id}-${Date.now().toString(36)}` };
-      await this.pointCaptcha(tab, now.seen).catch(() => {});
-      try { this.alert({ sessionId, tabId: tab.id, vendor, tag: state.tag }); } catch { /* the pointer still shows the owner */ }
+      if (phone) {
+        state.checkId = randomBytes(16).toString('hex');
+        state.origin = new URL(tab.page.url()).origin;
+      }
+      if (tab.window) await this.pointCaptcha(tab, now.seen).catch(() => {});
+      if (!phone) try { this.alert({ sessionId, tabId: tab.id, vendor, tag: state.tag }); } catch { /* the pointer still shows the owner */ }
     }
     const end = Date.now() + wait, seconds = () => Math.round((this.now() - state.started) / 1000);
     const finish = async (solved, note) => {
-      this.endCaptcha(tab);
+      if (state === tab.captchaWait) this.endCaptcha(tab);
       if (this.tabs.get(tab.id) !== tab) return { solved, vendor: state.vendor, seconds: seconds(), note };
       if (solved) await this.settle(tab);
       return { solved, vendor: state.vendor, seconds: seconds(), ...(note ? { note } : {}), tab: this.metadata(tab), ...(await this.snapshot(tab)) };
     };
     // Gone counts after two reads in a row, so a page that loads again does not end the wait.
     for (let gone = 0; ;) {
+      if (state !== tab.captchaWait) return { solved: false, note: 'The site check stopped.' };
       tab.lastUsed = this.now(); state.polled = Date.now();
       if (this.tabs.get(tab.id) !== tab) return finish(false, 'The tab closed before the CAPTCHA was solved.');
       if (now.captcha?.solved) return finish(true);
@@ -1427,7 +1438,69 @@ export class BrowserManager {
       now = await this.captchaNow(tab);
     }
     if (last) return finish(false, `The owner did not solve the CAPTCHA in ${seconds()} s. Ask the owner what to do.`);
-    return { waiting: true, vendor: state.vendor, seconds: seconds() };
+    return { waiting: true, vendor: state.vendor, seconds: seconds(), ...(state.checkId ? { checkId: state.checkId, origin: state.origin } : {}) };
+  }
+  // Only the linked owner's app reaches this method. No image, tap or
+  // element handle goes through the agent, the chat history or a file.
+  async ownerCheck({ id, tabId, checkId, origin, tap }, device) {
+    const tab = this.get(id, tabId), state = tab.captchaWait;
+    const current = () => {
+      if (!device || !checkId || tab.captchaWait !== state || state?.checkId !== checkId ||
+          state.origin !== origin || new URL(tab.page.url()).origin !== origin || this.tabs.get(tabId) !== tab ||
+          Date.now() - state.polled > 30000) throw new Error('This check ended or the page changed. Open the current check.');
+    };
+    current();
+    if (state.busy) throw new Error('The check is updating. Refresh it.');
+    state.busy = true;
+    const view = state.view;
+    state.view = null;
+    try {
+      const { captcha, seen } = await this.captchaNow(tab);
+      current();
+      if (!captcha || captcha.solved) return { pending: true };
+      if (tap) {
+        if (!view || view.device !== device || tap.view !== view.key || view.url !== tab.page.url() ||
+            ![tap.x, tap.y].every(n => Number.isFinite(n) && n >= 0 && n < 1)) throw new Error('Refresh the check before you tap.');
+        const rect = await view.handle.boundingBox();
+        if (!rect || view.frame.url() !== view.frameUrl || ['x', 'y', 'width', 'height'].some(k => Math.abs(rect[k] - view.rect[k]) > 1) ||
+            !seen.some(row => row.row.frame === view.frame && row.vendor === view.vendor)) throw new Error('The check moved. Refresh it.');
+        current();
+        // Only the point the owner tapped, relative to the element they saw.
+        await view.handle.click({ position: { x: tap.x * rect.width, y: tap.y * rect.height }, timeout: STEP_MS, noWaitAfter: true });
+        return { tapped: true };
+      }
+      if (tab.pointer?.by === 'guide') { tab.pointer = null; await tab.page.evaluate(clearPointer).catch(() => {}); }
+      const handles = [];
+      try {
+        for (const { row, element, vendor } of seen) {
+          const handle = element
+            ? (await row.frame.evaluateHandle(() => window.__helmCaptcha?.isConnected && window.__helmCaptcha !== document.body ? window.__helmCaptcha : null)).asElement()
+            : await row.frame.frameElement();
+          if (!handle) continue;
+          const item = { handle, frame: row.frame, vendor };
+          handles.push(item);
+          item.rect = await handle.boundingBox();
+        }
+        // A picture challenge can open in a larger frame above its checkbox.
+        const area = item => item.rect ? item.rect.width * item.rect.height : 0;
+        const best = handles.sort((a, b) => area(b) - area(a))[0];
+        if (!best?.rect) throw new Error('This check needs the original browser. Complete it there or stop waiting.');
+        const { handle } = best;
+        const frameUrl = best.frame.url(), url = tab.page.url();
+        const image = await handle.screenshot({ type: 'jpeg', quality: 85, scale: 'css', timeout: 5000 });
+        const rect = await handle.boundingBox();
+        current();
+        if (!rect || tab.page.url() !== url || best.frame.url() !== frameUrl || image.length > 3 * 1024 * 1024) throw new Error('Cannot show this check. Refresh it or use the original browser.');
+        const key = randomBytes(16).toString('hex');
+        state.view = { ...best, rect, key, device, url, frameUrl };
+        return { image: 'data:image/jpeg;base64,' + image.toString('base64'), view: key, origin };
+      } finally {
+        for (const { handle } of handles) if (handle !== state.view?.handle) await handle.dispose().catch(() => {});
+      }
+    } finally {
+      state.busy = false;
+      await view?.handle.dispose().catch(() => {});
+    }
   }
   /** Point at the CAPTCHA for the owner: its element, or the frame it shows in. */
   async pointCaptcha(tab, seen) {
@@ -1441,7 +1514,8 @@ export class BrowserManager {
   /** The wait ended: the pointer and the owner's notice go. */
   endCaptcha(tab) {
     const state = tab.captchaWait; if (!state) return; tab.captchaWait = null;
-    try { this.alert({ sessionId: tab.sessionId, tabId: tab.id, vendor: state.vendor, tag: state.tag, resolve: true }); } catch { /* already gone */ }
+    state.view?.handle.dispose().catch(() => {});
+    if (!state.checkId) try { this.alert({ sessionId: tab.sessionId, tabId: tab.id, vendor: state.vendor, tag: state.tag, resolve: true }); } catch { /* already gone */ }
     if (tab.pointer?.by === 'guide') { tab.pointer = null; void tab.page.evaluate(clearPointer).catch(() => {}); }
   }
   /** A control named in plain words. One that is not there yet gets until `ms` to appear; a tie fails at once. */

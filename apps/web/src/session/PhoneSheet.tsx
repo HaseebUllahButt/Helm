@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNow, waitingSince } from '../useNow';
 import { errorMessage } from '../errors';
+import { BrowserCheck } from './BrowserCheck';
 import { ErrorBar } from '../ErrorBar';
 import type { Permission } from './types';
 import { IMAGE_ACCEPT, prepareImage } from './image';
@@ -12,7 +13,7 @@ const MAX_PHOTO = 20 * 1024 * 1024;
 
 export type PhoneVariant = 'sheet' | 'banner' | 'island';
 
-const KIND_LABEL: Record<string, string> = { approve: 'Approval', ask: 'Question', photo: 'Photo', location: 'Location', code: 'Sign-in code' };
+const KIND_LABEL: Record<string, string> = { browserCheck: 'Site check', approve: 'Approval', ask: 'Question', photo: 'Photo', location: 'Location', code: 'Sign-in code' };
 
 /**
  * A helm phone card (phone.js): an agent wants an answer, a photo, the
@@ -72,7 +73,7 @@ export function PhoneSheet({ permission: p, variant = 'sheet', envId, onSent, ch
   };
 
   const approval = phone.type === 'approve';
-  const refuse = () => run(() => call('phone.give', { refuse: true }, approval ? 'Declined' : 'Refused'));
+  const refuse = () => run(() => call('phone.give', { refuse: true }, phone.check ? 'Stopped waiting' : approval ? 'Declined' : 'Refused'));
   const sendText = (answer: string) => answer.trim() && run(() => call('phone.give', { text: answer.trim() }, `Answered: ${answer.trim()}`));
   const sendCode = () => {
     const c = findCode(code);
@@ -126,7 +127,10 @@ export function PhoneSheet({ permission: p, variant = 'sheet', envId, onSent, ch
 
   let body: JSX.Element | null = null;
   let actions: JSX.Element;
-  if (approval) {
+  if (phone.type === 'browserCheck') {
+    body = phone.check ? <BrowserCheck key={p.requestId} site={phone.check} check={check} button={btn(true)} /> : null;
+    actions = <button className={btn(false)} disabled={busy} onClick={() => void refuse()}>Stop waiting</button>;
+  } else if (approval) {
     const approve = () => run(() => call('phone.give', { approved: true, action: phone.question, target: phone.target }, 'Approved once'));
     body = <div className="phone-approval">
       <p>{phone.question}</p>
