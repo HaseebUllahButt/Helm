@@ -71,7 +71,9 @@ until `text` starts with "helm / Search anything".
   and Ctrl+Shift+Tab walk exactly those rows, top to bottom, pins included
   as ordinary rows. The shelf of the open chat decides which rows; a pinned
   chat keeps the last pick. In Finished each chat you leave goes to Settled,
-  so going back skips it. Alt with a digit has no Ctrl/Cmd: the owner asked
+  so going back skips it. These keys open the chat itself, also one that
+  needs you, and close the answer box if it is open (owner, 2026-12-25).
+  Alt with a digit has no Ctrl/Cmd: the owner asked
   for it by name. Test: `test/browser/chat-cycle`.
 - **Instant switch (owner, 2026-11-01):** a chat screen is new on every
   switch. The last 10 chats stay in memory as shown (`useSessionLog` kept
