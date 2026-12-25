@@ -2,14 +2,14 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 
 let browser, script;
 before(async () => {
   browser = await chromium.launch({ headless: true,
     ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}),
   });
-  const bundle = await build({ stdin: { contents: `
+  script = await appScript({ stdin: { contents: `
     import React, { lazy, Suspense, useState } from 'react';
     import { createRoot } from 'react-dom/client';
     import { AppErrorBoundary } from './apps/web/src/AppErrorBoundary';
@@ -102,9 +102,7 @@ before(async () => {
     };
     root.render(
       <AppErrorBoundary reload={() => window.reloads++}><App /></AppErrorBoundary>);
-  `, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false,
-    external: ['/assets/expired.js'], format: 'iife', jsx: 'automatic' });
-  script = bundle.outputFiles[0].text;
+  `, resolveDir: process.cwd(), loader: 'tsx' }, external: ['/assets/expired.js'] });
 });
 after(async () => { await browser?.close(); });
 
@@ -116,7 +114,7 @@ async function pageFor(t) {
     ? { status: 404, body: 'not found' }
     : { contentType: 'text/html', body: '<div id="root"></div>' }));
   await page.goto('http://helm-test/');
-  await page.addScriptTag({ content: script });
+  await script(page);
   return page;
 }
 

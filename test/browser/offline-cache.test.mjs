@@ -2,11 +2,11 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 
 let browser, script, css;
 before(async () => {
-  const bundle = await build({ stdin: { contents: `
+  script = await appScript({ stdin: { contents: `
     import React from 'react';
     import { createRoot } from 'react-dom/client';
     import { Shell } from './apps/web/src/App';
@@ -51,8 +51,7 @@ before(async () => {
     Object.assign(window,{clearSignedOut,cache,workspace,txn,idb,scope,events,session,apply,emptyLog});
   `, resolveDir: process.cwd(), loader: 'tsx' }, plugins: [{ name: 'test-shell-export', setup(b) {
     b.onLoad({ filter: /\/App\.tsx$/ }, async ({ path }) => ({ contents: await readFile(path, 'utf8') + '\nexport { Shell };', loader: 'tsx' }));
-  } }], bundle: true, write: false, format: 'iife', jsx: 'automatic' });
-  script = bundle.outputFiles[0].text;
+  } }] });
   css = (await readFile('apps/web/src/styles.css', 'utf8')).replace(/^@import[^;]+;/gm, '');
   browser = await chromium.launch({ headless: true, ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
 });
@@ -66,7 +65,7 @@ async function pageFor(t) {
   await page.goto('http://helm-test/');
   // Settled starts folded; these tests read its rows, so it starts open here.
   await page.evaluate(() => localStorage.setItem('helm-fold:sidebar:settled-folded', '1'));
-  const boot = async () => { await page.addStyleTag({ content: css }); await page.addScriptTag({ content: script }); };
+  const boot = async () => { await page.addStyleTag({ content: css }); await script(page); };
   await boot();
   t.after(() => assert.deepEqual(errors, []));
   return { page, boot };
@@ -263,7 +262,7 @@ test('a blocked cache transaction cannot hold up healthy network history or over
   const { page } = await pageFor(t);
   await page.evaluate(() => window.seed());
   // A reload clears the RAM mirror; keep the saved IndexedDB record.
-  await page.reload(); await page.addScriptTag({content:script});
+  await page.reload(); await script(page);
   await page.evaluate(async () => {
     const db = await window.idb();
     const tx = db.transaction('session-logs','readwrite'), store = tx.objectStore('session-logs');

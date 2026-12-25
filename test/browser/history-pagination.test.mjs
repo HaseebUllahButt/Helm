@@ -1,12 +1,12 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 import { chromium } from '@playwright/test';
 
 let browser, script, css;
 before(async () => {
-  const bundle = await build({ stdin: { contents: `
+  script = await appScript({ stdin: { contents: `
     import React from 'react';
     import { createRoot } from 'react-dom/client';
     import { useSessionLog } from './apps/web/src/session/useSessionLog';
@@ -19,8 +19,7 @@ before(async () => {
         earlier={state.earlier} loadingEarlier={state.loadingEarlier} onEarlier={state.loadEarlier} />;
     }
     createRoot(document.getElementById('root')).render(<App />);
-  `, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'iife', jsx: 'automatic' });
-  script = bundle.outputFiles[0].text;
+  `, resolveDir: process.cwd(), loader: 'tsx' } });
   css = (await readFile('apps/web/src/styles.css', 'utf8')).replace(/^@import[^;]+;/gm, '');
   browser = await chromium.launch({ headless: true, ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
 });
@@ -67,7 +66,7 @@ async function device(t, { width = 390, done = false, text = false, fail = false
     return { events, firstSeq: earlier ? 1 : (text ? 100 : 20) + shift, logFirst: 1, last, pending: [], session: { status: done ? 'idle' : 'working' } };
   });
   await page.addStyleTag({ content: css });
-  await page.addScriptTag({ content: script });
+  await script(page);
   await page.waitForFunction(() => window.state?.log.loaded && !window.state.syncing);
   return { page, calls };
 }

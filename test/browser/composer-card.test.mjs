@@ -2,13 +2,13 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 
 // A question or approval is the top of the composer card. Keys and typed
 // text answer it; a sudo password never reaches the agent.
 let browser, bundle, styles;
 before(async () => {
-  bundle = await build({ stdin: { contents: `
+  bundle = await appScript({ stdin: { contents: `
     import React from 'react';
     import {createRoot} from 'react-dom/client';
     import {DrivenSession} from './apps/web/src/session/DrivenSession';
@@ -61,7 +61,7 @@ before(async () => {
     }};
     window.mount=(name)=>{window.scene=name;window.answered=false;window.calls=[];
       createRoot(document.getElementById('root')).render(<DrivenSession client={client} env={env} session={{...session,...scenes[name].session,status:scenes[name].status??'idle'}} onBack={()=>{}} onClosed={()=>{}} onArchived={()=>{}} onSession={()=>{}} />);};
-  `, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'iife', jsx: 'automatic' });
+  `, resolveDir: process.cwd(), loader: 'tsx' } });
   styles = (await readFile('apps/web/src/styles.css', 'utf8')).replace(/^@import[^;]+;/gm, '');
   browser = await chromium.launch({ headless: true, ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
 });
@@ -75,7 +75,7 @@ async function open(t, scene, width = 1280, height = 844) {
   await page.route('http://helm-card-test/**', (route) => route.fulfill({ contentType: 'text/html', body: '<meta name="viewport" content="width=device-width,initial-scale=1"><div class="main showing" style="height:100vh;display:flex;flex-direction:column"><div class="session" id="root" style="flex:1;display:flex;flex-direction:column;min-height:0"></div></div>' }));
   await page.goto('http://helm-card-test/');
   await page.addStyleTag({ content: styles });
-  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  await bundle(page);
   await page.evaluate((name) => window.mount(name), scene);
   await page.locator('.slab textarea').waitFor();
   return page;

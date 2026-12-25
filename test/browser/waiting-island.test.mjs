@@ -2,11 +2,11 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 
 let browser, page;
 before(async () => {
-  const bundle = await build({ stdin: { contents: `
+  const bundle = await appScript({ stdin: { contents: `
     import React from 'react';
     import { createRoot } from 'react-dom/client';
     import { WaitingIsland } from './apps/web/src/WaitingIsland';
@@ -27,12 +27,12 @@ before(async () => {
     window.items = [chat('q', 'Pick a style', 'question', 'claude'), chat('c', 'Clean old rows', 'command', 'codex')];
     window.show = (extra) => root.render(<WaitingIsland client={client} items={window.items} ping={null} pick={null}
       onOpen={(envId, s) => { window.opened = s.id; }} {...extra} />);
-  `, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'iife', jsx: 'automatic' });
+  `, resolveDir: process.cwd(), loader: 'tsx' } });
   browser = await chromium.launch({ headless: true, ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
   page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   await page.setContent('<textarea id="box"></textarea><div id="island"></div>');
   await page.addStyleTag({ content: (await readFile('apps/web/src/styles.css', 'utf8')).replace(/^@import[^;]+;/gm, '') });
-  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  await bundle(page);
 });
 after(() => browser?.close());
 

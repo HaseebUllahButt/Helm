@@ -1,11 +1,11 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 
 let browser, script;
 before(async () => {
-  const bundle = await build({ stdin: { contents: `
+  script = await appScript({ stdin: { contents: `
     import React, { useRef } from 'react';
     import { createRoot } from 'react-dom/client';
     import { selectionClipboard } from './apps/web/src/copySelection';
@@ -16,8 +16,7 @@ before(async () => {
       return <div ref={ref}><p id="reply">Copy just this reply</p><textarea id="draft" defaultValue="Private draft" /></div>;
     }
     createRoot(document.getElementById('root')).render(<Chat />);
-  `, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'iife', jsx: 'automatic' });
-  script = bundle.outputFiles[0].text;
+  `, resolveDir: process.cwd(), loader: 'tsx' } });
   browser = await chromium.launch({ headless: true, ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
 });
 after(async () => browser?.close());
@@ -30,7 +29,7 @@ test('chat copies completed text selections, not hover or outside text', async (
     window.copies = [];
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.copies.push(text); } } });
   });
-  await page.addScriptTag({ content: script });
+  await script(page);
   await page.waitForSelector('#reply');
   await page.locator('#reply').hover();
   assert.deepEqual(await page.evaluate(() => window.copies), []);
@@ -73,7 +72,7 @@ test('chat keeps a copy made in another app and never copies empty text', async 
     window.copies = [];
     Object.defineProperty(navigator, 'clipboard', { value: { writeText: async text => { window.copies.push(text); } } });
   });
-  await page.addScriptTag({ content: script });
+  await script(page);
   await page.waitForSelector('#reply');
   const press = () => page.evaluate(() => {
     document.getElementById('reply').dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
@@ -111,7 +110,7 @@ async function fixture(t, html) {
   t.after(() => page.close());
   await page.route('https://helm.test/', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
   await page.goto('https://helm.test/');
-  await page.addScriptTag({ content: script });
+  await script(page);
   await page.waitForSelector('#reply');
   await page.evaluate(html => { document.getElementById('reply').innerHTML = html; }, html);
   return page;

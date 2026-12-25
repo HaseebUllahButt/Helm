@@ -57,14 +57,14 @@ const { connect } = await import('node:net');
 const { once } = await import('node:events');
 const { default: WebSocket, WebSocketServer } = await import('ws');
 
-async function liveShare(t, expiresAt, answer = shares => ({ shares })) {
+async function liveShare(t, { expiresAt, answer = shares => ({ shares }), checkMs } = {}) {
   const app = http.createServer();
   const appWs = new WebSocketServer({ server: app });
   appWs.on('connection', ws => ws.on('message', data => ws.send(data)));
   await new Promise(resolve => app.listen(0, '127.0.0.1', resolve));
   let shares = [{ name: 'test', port: app.address().port, createdAt: Date.now(), ...(expiresAt ? { expiresAt } : {}) }];
   const route = createShareRoute({ online: new Map([['machine', {}]]),
-    callEnv: async (_env, _method, _params, options) => answer(shares, options),
+    callEnv: async (_env, _method, _params, options) => answer(shares, options), checkMs,
     openTcp: () => new Promise((resolve, reject) => {
       const stream = connect(app.address().port, '127.0.0.1', () => resolve(stream));
       stream.once('error', reject);
@@ -88,7 +88,7 @@ async function liveShare(t, expiresAt, answer = shares => ({ shares })) {
 }
 
 test('an open Spin websocket closes after Stop', { timeout: 8000 }, async t => {
-  const { client, stop } = await liveShare(t);
+  const { client, stop } = await liveShare(t, { checkMs: 200 });
   const closed = once(client, 'close');
   stop();
   await closed;
@@ -97,11 +97,11 @@ test('an open Spin websocket closes after Stop', { timeout: 8000 }, async t => {
 test('a late answer keeps an open Spin; 30 seconds of silence closes it', { timeout: 8000 }, async t => {
   t.mock.timers.enable({ apis: ['setTimeout'] });
   let silent = false, reply;
-  const { client } = await liveShare(t, undefined, (shares, { timeout }) => !silent ? { shares }
+  const { client } = await liveShare(t, { answer: (shares, { timeout }) => !silent ? { shares }
     : new Promise((resolve, reject) => {
       reply = () => resolve({ shares });
       setTimeout(() => reject(new Error('daemon did not respond')), timeout);
-    }));
+    }) });
   const works = async () => { const echo = once(client, 'message'); client.send('still here'); await echo; };
   silent = true;
   t.mock.timers.tick(5000);
@@ -116,19 +116,19 @@ test('a late answer keeps an open Spin; 30 seconds of silence closes it', { time
 });
 
 test('an open Spin websocket closes at expiry', { timeout: 3000 }, async t => {
-  const { client } = await liveShare(t, Date.now() + 300);
+  const { client } = await liveShare(t, { expiresAt: Date.now() + 300 });
   await once(client, 'close');
 });
 
 test('a failed Spin access refresh closes the websocket', { timeout: 8000 }, async t => {
-  const { client, breakSource } = await liveShare(t);
+  const { client, breakSource } = await liveShare(t, { checkMs: 200 });
   const closed = once(client, 'close');
   breakSource();
   await closed;
 });
 
 test('an unexpected Spin refresh error closes the websocket', { timeout: 8000 }, async t => {
-  const { client, failRefresh } = await liveShare(t);
+  const { client, failRefresh } = await liveShare(t, { checkMs: 200 });
   const closed = once(client, 'close');
   failRefresh();
   await closed;
@@ -171,7 +171,7 @@ test('an open answer on a link ends with the access to it', { timeout: 15000 }, 
   let shares = ['kept', 'stopped', 'ending', 'members'].map(name => ({ name, port, createdAt: 1 }));
   shares[2].expiresAt = Date.now() + 1000;
   shares[3].private = true;
-  const route = createShareRoute({ online: new Map([['machine', {}]]), callEnv: async () => ({ shares }),
+  const route = createShareRoute({ online: new Map([['machine', {}]]), callEnv: async () => ({ shares }), checkMs: 200,
     openTcp: () => new Promise((resolve, reject) => {
       const stream = connect(port, '127.0.0.1', () => resolve(stream)); stream.once('error', reject);
     }) });
