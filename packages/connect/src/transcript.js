@@ -1,6 +1,5 @@
 import { readdir, stat, open } from 'node:fs/promises';
-import { createReadStream, existsSync, readFileSync } from 'node:fs';
-import { createInterface } from 'node:readline';
+import { existsSync, readFileSync } from 'node:fs';
 import { join, basename } from 'node:path';
 import { createHash } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
@@ -10,6 +9,7 @@ import { expand, HOME } from './paths.js';
 import { ENGINES } from './engines.js';
 import { readUsageMessages } from './usage-native.js';
 import { RULES, transcriptLines, transcriptReader } from './transcript-native.js';
+import { fileLines } from './file-lines.js';
 
 /**
  * Reading a session as a conversation rather than as a terminal.
@@ -323,10 +323,12 @@ async function readLines(path, onLine, { tailBytes = 4 << 20, rule } = {}) {
   if (tailBytes === Infinity) {
     // Full history without allocating the whole rollout. External Codex
     // transcripts can be hundreds of MB after a long-running task.
-    const lines = createInterface({ input: createReadStream(path), crlfDelay: Infinity });
-    for await (const line of lines) {
-      if (!line.trim()) continue;
-      try { onLine(JSON.parse(line)); } catch { /* torn final write */ }
+    for await (const text of fileLines(path)) {
+      // A lone return ends a line too, as in the Rust reader. JSON never holds one.
+      for (const line of text.split('\r')) {
+        if (!line.trim()) continue;
+        try { onLine(JSON.parse(line)); } catch { /* torn final write */ }
+      }
     }
     return;
   }
