@@ -301,9 +301,12 @@ export class ExternalSessions {
 
     // Already resumed once: hand back the thread rather than making a second
     // one that fights the first for the same conversation.
-    for (const s2 of this.#core.index.values()) {
-      if (s2.engineSessionId === id && (s2.driver || s2.external)) return this.#sessions.get(s2.id);
-    }
+    const opened = () => {
+      const s2 = [...this.#core.index.values()].find((s) => s.engineSessionId === id && (s.driver || s.external));
+      return s2 && this.#sessions.get(s2.id);
+    };
+    const open = opened();
+    if (open) return open;
 
     const profiles = await getProfiles();
     const forEngine = profiles.filter((x) => x.engine === engine);
@@ -341,6 +344,9 @@ export class ExternalSessions {
       ? this.#core.lastDetected.byId.get(`${engine}:${id}`) : null;
     const found = recent ?? (await inventory(profiles.filter((p) => p.engine === engine), { limit: Infinity })).find((x) => x.engine === engine && x.id === id);
     if (!found) throw new Error(`that ${engine} conversation is no longer available on this machine; refresh the list`);
+    // Another device can have opened it during the reads above.
+    const other = opened();
+    if (other) return other;
 
     // Opening history must not create a provider process. Besides being
     // wasteful, a cold Devin/OpenCode/Claude process can take long enough to

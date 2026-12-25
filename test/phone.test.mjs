@@ -110,6 +110,10 @@ test('findCode takes the code out of a text message', () => {
   assert.equal(findCode('Your verification code is 7731 09. It ends in 10 minutes.'), '773109');
   assert.equal(findCode('Use code AB12CD to sign in'), 'AB12CD');
   assert.equal(findCode('  '), '');
+  assert.equal(findCode('G-482913 is your Google verification code.'), 'G-482913');
+  assert.equal(findCode('On 12-24-2026 your code is 583920'), '583920');
+  assert.equal(findCode('Your OTP for PKR 15000 at Daraz is 482913. Do not share it.'), '482913');
+  assert.equal(findCode('<#> 482913 is your code\nH29Q+Fsn4Sr'), '482913');
 });
 
 test('a photo comes in pieces and is saved with the chat\'s uploads', async (t) => {

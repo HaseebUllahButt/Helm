@@ -189,9 +189,11 @@ export const USAGE = `helm - Control your coding agents from anywhere
     --allow-skipped --handoff-id <id>   Allow skipped files or reuse a task ID
     --key <NAME>                   Give the chat access to a key. Repeat for more keys. Skip .env files.
   helm receive <source> [minutes]   Allow this machine to receive one folder from <source>
-  helm send <machine> [path] [--to <folder>] [--include-env] [--dry-run]
+  helm send <machine> [path] [--to <folder>] [--include-env] [--dry-run] [--overwrite]
                                     Leave working .env files here unless you use --include-env.
                                     Git history can include old copies.
+                                    Stop when the other machine has newer work in the folder.
+                                    Use --overwrite to replace that work.
   helm send <machine> [folder] --grant <token>
                                   Send a folder with the receiving machine's permission
     --target-folder <folder>        Set the folder on the receiving machine
@@ -464,7 +466,9 @@ const DETAILS = {
   Spins are public links.
   Use --keep only when the owner asks for a link that stays open.
   To show the owner a dev server, use helm forward <port> instead.
-  It needs no public link, and the app sees a localhost visit.`,
+  It needs no public link, and the app sees a localhost visit.
+  When the owner uses a phone, use helm share: a phone cannot open a localhost link.
+  A new link needs a certificate first. Helm waits up to a minute, then prints "Live".`,
 
   forward: `
   Show the owner a dev server that runs on this machine:
@@ -472,6 +476,8 @@ const DETAILS = {
   Run it yourself. Do not ask the owner to run a command.
   Helm opens the port on the machine the owner used last and prints it.
   Add --to <machine> to pick the machine.
+  When the owner used a phone last, Helm opens nothing and names the helm share
+  command to run: a phone cannot open a localhost link.
   Give the owner only the http://localhost link that Helm prints.
   The Helm service keeps the forward open after your shell ends,
   after restarts and after the app restarts.

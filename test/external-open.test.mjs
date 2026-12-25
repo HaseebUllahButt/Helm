@@ -28,7 +28,9 @@ for (const row of rows) test(`${row.engine}: saved outside history opens with th
   let driver;
   const sessions = new Sessions({ makeDriver: (_engine, options) => (driver = new Driver(options)) });
   try {
-    const opened = await sessions.resumeExternal({ engine: row.engine, account: row.engine, id: row.id });
+    const open = () => sessions.resumeExternal({ engine: row.engine, account: row.engine, id: row.id });
+    const [opened, elsewhere] = await Promise.all([open(), open()]);
+    assert.equal(elsewhere.id, opened.id, 'two devices at once get one chat');
     assert.equal(opened.driver, row.engine, 'opening chooses the managed chat screen');
     assert.equal(driver, undefined, 'reading history never starts a provider');
     const events = sessions.history(opened.id).events;

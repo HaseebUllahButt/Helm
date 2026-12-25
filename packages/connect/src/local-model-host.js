@@ -3,7 +3,7 @@ import { randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 import { forwardId, modelDir, modelName, readModelState, writeModelState } from './local-model-state.js';
-import { ensureOllamaService, MODEL_WORK_MS, OLLAMA_CONTEXT, ollamaJson } from './ollama-service.js';
+import { ensureOllamaService, MODEL_WORK_MS, OLLAMA_CONTEXT, ollamaFetch, ollamaJson } from './ollama-service.js';
 
 function listen(server, port) {
   return new Promise((resolve, reject) => {
@@ -44,7 +44,7 @@ export class LocalModelHost {
   #closed = false;
   #loadError = null;
 
-  constructor({ dir = modelDir, network, forwards, service = ensureOllamaService, fetcher = fetch, log = () => {} }) {
+  constructor({ dir = modelDir, network, forwards, service = ensureOllamaService, fetcher = ollamaFetch, log = () => {} }) {
     Object.assign(this, { network, forwards, service, fetcher, log });
     this.#file = join(dir, 'host.json');
     try {

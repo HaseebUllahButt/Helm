@@ -23,7 +23,7 @@ const TARGET = 'bb22', OTHER = 'cc33';
 test.after(() => rmSync(root, { recursive: true, force: true }));
 
 /** A private hub answers real CLI requests as three controlled machines. */
-async function fixture(t, { modern = true, collision = false, listError = false, addError = false, hooks = false } = {}) {
+async function fixture(t, { modern = true, collision = false, listError = false, addError = false, hooks = false, seen = null } = {}) {
   const net = N.createNetwork({ name: 'Source' });
   net.machines[TARGET] = { id: TARGET, name: 'Target', endpoints: [], addedAt: 1, updatedAt: 1 };
   net.machines[OTHER] = { id: OTHER, name: 'Other', endpoints: [], addedAt: 1, updatedAt: 1 };
@@ -42,7 +42,8 @@ async function fixture(t, { modern = true, collision = false, listError = false,
     if (frame.t !== T.RPC) return;
     calls.push({ env: frame.env, method: frame.method });
     let result, error;
-    if (hooks && frame.env === N.loadNetwork().self) {
+    if (seen && frame.method === M.FORWARD_LIST) result = { forwards: [], ...seen[frame.env] };
+    else if (hooks && frame.env === N.loadNetwork().self) {
       // The running Helm's webhook Spin, which shares.json does not hold.
       if (frame.method === M.SHARE_LIST) result = { shares: [{ name: 'helm-hooks-test', port: 4000, automation: true, createdAt: 0, password: false }] };
       else if (frame.method === M.SHARE_REMOVE && frame.params.name === 'helm-hooks-test') result = { removed: true, paused: [{ id: '0123456789abcdef', name: 'PR hook' }] };
@@ -142,4 +143,13 @@ test('helm share list and stop reach the webhook Spin that only the running Helm
   assert.equal(stopped.code, 0, stopped.stderr);
   assert.match(stopped.stdout, /Stopped .*helm-hooks-test\)?\.\n {2}Helm paused this webhook task\. It keeps its link, but takes no posts:\n {4}01234567 {2}PR hook\n {2}Start one again with: helm schedule resume <id>/);
   assert.deepEqual(f.calls.filter(call => call.method === M.SHARE_REMOVE).map(call => call.env), [f.self]);
+});
+
+test('helm forward opens nothing when the owner used a phone last, and names the link that works', { timeout: 10000 }, async t => {
+  const now = Date.now();
+  const f = await fixture(t, { seen: { [TARGET]: { ownerSeenAt: now - 60_000 }, [OTHER]: { ownerDevice: { at: now - 1000, name: 'Android Chrome', phone: true } } } });
+  const result = await f.run(['forward', '3000']);
+  assert.equal(result.code, 1);
+  assert.match(result.stderr + result.stdout, /helm share 3000 /);
+  assert.deepEqual(f.calls.filter(call => call.method === M.FORWARD_ADD), []);
 });

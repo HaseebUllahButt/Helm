@@ -170,7 +170,7 @@ test('antigravity: the spawn env scrubs ambient Google vars and keeps the profil
       GEMINI_API_KEY: 'ambient-key', GOOGLE_APPLICATION_CREDENTIALS: '/x.json',
       AGY_ACP_ENABLE_OAUTH: '0', ELECTRON_RUN_AS_NODE: '1',
     },
-    { exe: '/opt/tools/agy_acp_server.par', geminiHome: '/profile/home', tmpDir: '/tmp/run-1' },
+    { own: { GEMINI_API_KEY: 'own-key' }, exe: '/opt/tools/agy_acp_server.par', geminiHome: '/profile/home', tmpDir: '/tmp/run-1' },
   );
   assert.equal(env.GEMINI_HOME, '/profile/home');
   assert.equal(env.ANTIGRAVITY_HARNESS_PATH, '/opt/tools/localharness_external');
@@ -179,12 +179,12 @@ test('antigravity: the spawn env scrubs ambient Google vars and keeps the profil
   assert.equal(env.PYTHONUNBUFFERED, '1');
   // The api-key method keeps its own credential; the rest of Google's
   // ambient configuration is gone.
-  assert.equal(env.GEMINI_API_KEY, 'ambient-key');
+  assert.equal(env.GEMINI_API_KEY, 'own-key');
   assert.equal(env.GOOGLE_APPLICATION_CREDENTIALS, undefined);
   assert.equal(env.AGY_ACP_ENABLE_OAUTH, undefined);
 
-  // Without a key the method is the browser flow, and no key leaks through.
-  const oauth = antigravityEnv({ PATH: '/usr/bin', GEMINI_API_KEY: '' }, { exe: '/x/y.par', geminiHome: '/h', tmpDir: '/t' });
+  // Without a key of its own the method is the browser flow, and the machine's key does not leak through.
+  const oauth = antigravityEnv({ PATH: '/usr/bin', GEMINI_API_KEY: 'ambient-key' }, { own: {}, exe: '/x/y.par', geminiHome: '/h', tmpDir: '/t' });
   assert.equal(antigravityAuthMethod({}), 'oauth-personal');
   assert.equal(antigravityAuthMethod({ GEMINI_API_KEY: 'k' }), 'gemini-api-key');
   assert.equal(oauth.GEMINI_API_KEY, undefined);

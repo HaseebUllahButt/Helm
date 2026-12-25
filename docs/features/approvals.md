@@ -56,7 +56,9 @@ Pick **fake-ask** in New chat: every message asks to run `echo hi` first.
   password out of sight, but they are not a wall against a hostile agent:
   it can read the key file, or call `helm sudo stop`. 15-minute allows live
   in memory, so a restart ends them. A command that ran when Helm restarted
-  is never run again: `helm sudo` says its output is lost. The fake sudo
+  is never run again: `helm sudo` says its output is lost. sudo passes a
+  signal only to the shell it started, and that shell then runs its next
+  step; so a stop goes to the whole process group, through sudo. The fake sudo
   runs the command as you, not as root.
 - **Tests:** `test/sudo`, `sudo-cli`.
 

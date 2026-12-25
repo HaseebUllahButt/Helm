@@ -131,6 +131,32 @@ test('a message the CLI wrote twice is counted once', async () => {
   rmSync(dir, { recursive: true, force: true });
 });
 
+test('messages copied into a branched chat are counted once, also after a restart and once the original is deleted', async () => {
+  const dir = tmp(), original = join(dir, 'z.jsonl'), branch = join(dir, 'a.jsonl');
+  const turn = (id, input = 100) => claudeTurn(id, '2026-09-10', 'claude-opus-5', usage(input, 0));
+  const total = (cache, files) => { const b = [...cache.fold(files, dir).values()][0]; return [b.input, b.turns]; };
+  const load = (from) => { const c = new FileRollupCache({ id: 'claude', parser: claudeParser }); if (from) c.loadJSON(JSON.parse(JSON.stringify(from))); return c; };
+  writeFileSync(original, turn('m1') + turn('m2'));
+  let cache = load();
+  await cache.scan([original], { root: dir });
+  writeFileSync(branch, turn('m1') + turn('m2') + turn('m3', 10));
+  cache = load(cache);
+  await cache.scan([branch, original], { root: dir });
+  assert.deepEqual(total(cache, [branch, original]), [210, 3]);
+  appendFileSync(original, turn('m4'));
+  await cache.scan([branch, original], { root: dir });
+  const cold = load();
+  await cold.scan([branch, original], { root: dir });
+  assert.deepEqual(total(cache, [branch, original]), [310, 4]);
+  assert.deepEqual(cold.fold(), cache.fold());
+  rmSync(original);
+  cache = load(cache);
+  appendFileSync(branch, turn('m5', 1));
+  await cache.scan([branch], { root: dir });
+  assert.deepEqual(total(cache, [branch]), [311, 5]);
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test('a synthetic turn carries no cost and is skipped', async () => {
   const dir = tmp();
   const f = join(dir, 's.jsonl');

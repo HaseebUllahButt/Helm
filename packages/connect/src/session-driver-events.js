@@ -1,3 +1,4 @@
+import { MEMORY_STOP } from './cgroup-scope.js';
 import { usageResetAt, isUsageLimit, isAccountAuthError } from './usage-recovery.js';
 import { nonAgentClaudeTask } from './claude-tasks.js';
 import { isWakeTurn, trackDelegationReply, unreadHelperTask } from './delegation.js';
@@ -158,6 +159,7 @@ export class DriverEvents {
       return;
     }
     if (e.type === 'status') {
+      if (e.status === 'exited' && current === d && !d.killed && !s.delegation && !s.external) this.#endLostTurn(s, d, e);
       if (e.status === 'exited' && current === d) this.#core.delegation.processGone(s, { code: e.code, signal: e.signal, memory: e.memory === true });
       // A closed process is not a closed conversation: the next message
       // resumes it. Only an explicit kill removes the session.
@@ -431,6 +433,22 @@ export class DriverEvents {
     return { forwarded: ticket || recovered ? { ...event, inputId: ticket ?? recovered,
       ...(entry?.source === 'agent' ? { source: 'agent' } : {}),
       ...(entry?.checkpoint ? { checkpoint: entry.checkpoint } : {}) } : event, recovered };
+  }
+
+  /**
+   * The agent died in the middle of a reply and its driver did not end that
+   * reply. End it here, so the chat says so and offers to resume. A helper's
+   * lost work is closed by processGone.
+   */
+  #endLostTurn(s, d, exit) {
+    const turn = this.#sessions.events.activeTurn(s.id);
+    // A message the agent never confirmed is settled by its delivery record.
+    if (!turn || String(turn.turnId).startsWith('local-')) return;
+    const { forkFrom } = s;
+    this.onDriverEvent(s, d, { type: 'turn.done', turnId: turn.turnId, status: s.stoppedAt ? 'interrupted' : 'error',
+      ...(s.stoppedAt ? {} : { error: exit.memory ? MEMORY_STOP : 'The agent stopped before the reply finished.' }) });
+    // The branch may not be saved yet: its next start checks (drivers/claude.js).
+    if (forkFrom) { s.forkFrom = forkFrom; this.#core.save(); }
   }
 
   /** Record a driver's turn.done; false when that turn was already closed. */

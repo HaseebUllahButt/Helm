@@ -10,6 +10,12 @@ hub queue a whole download (65.6 MiB queued for a 50 MiB file).
 credit only if TUNNEL_READY echoes it. A daemon or hub that omits the field
 gets the old unbounded stream. Keep both directions of this fallback.
 
+`http: 1` in TUNNEL_OPEN asks the daemon to answer HTTP itself
+(share-http.js). The hub sends it only to a machine whose `share.list` says
+`features: ['http']`, and then sends bytes right behind the open, before
+TUNNEL_READY. Any other machine gets a raw tunnel. WebSockets, `helm
+forward` and SSH always use raw tunnels.
+
 Each hop decides its own encoding: a socket that asked `binaryTunnel=1` and
 heard `binaryTunnel: 1` in the welcome gets tunnel bytes as binary frames
 (tunnel-frame.js); any other hop gets base64 JSON. `helm forward`'s bridge
