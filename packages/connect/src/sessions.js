@@ -745,6 +745,17 @@ export class Sessions extends EventEmitter {
 
   // ------------------------------------------------------------------- verbs
 
+  /**
+   * One chat by its whole id, as the list shows it. Empty when this machine
+   * does not have it. Null when only the full list can say: a chat from
+   * another program needs the process scan.
+   */
+  listOne(id) {
+    const s = this.#index.get(id);
+    if (!s) return [];
+    return s.driver && !s.external ? this.#shape([this.#drivenRow(s)], { includeDelegations: true }) : null;
+  }
+
   async list({ includeDelegations = false, parentId = null, includeDetected = false, nested = false } = {}) {
     // One chat's helpers are Helm-driven sessions in the index: answer them
     // straight from it, without the process and history scans a full list

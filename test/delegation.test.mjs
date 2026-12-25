@@ -298,7 +298,11 @@ test('Codex delegates to Claude with the selected model, folder, lineage and dur
   assert.equal(drivers.get(child.id).delegated, true);
   assert.equal((await sessions.list()).some((s) => s.id === child.id), false);
   assert.equal((await sessions.list({ parentId: parent.id })).some((s) => s.id === child.id), true);
-  assert.equal((await sessions.list({ includeDelegations: true })).some((s) => s.id === child.id), true);
+  const everyChat = await sessions.list({ includeDelegations: true });
+  assert.equal(everyChat.some((s) => s.id === child.id), true);
+  // A lookup by full id skips the list, and must give the same row.
+  for (const { id } of [parent, child]) assert.deepEqual(sessions.listOne(id), everyChat.filter((s) => s.id === id));
+  assert.deepEqual(sessions.listOne('000000000000'), []);
   sessions.pin(child.id);
   assert.equal((await sessions.list()).find((s) => s.id === child.id)?.delegation.parentId, parent.id,
     'pinning lists the helper without detaching it from its parent');
