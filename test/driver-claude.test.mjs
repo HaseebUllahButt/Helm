@@ -930,10 +930,13 @@ test('the owner\'s message mid-reply stops Claude\'s step and goes at once, or m
     const done = events.find((e) => e.type === 'turn.done');
     assert.equal(done.status, 'ok');
     assert.equal(done.error, undefined);
+    // The chat did not stop: it never reads as done between the two replies.
+    assert.ok(!events.some((e) => e.type === 'status' && e.status === 'idle'));
     // The message runs next under its own ticket.
     send({ type: 'user', isReplay: true, uuid: 'msg-1', message: message.message });
     const next = events.findLast((e) => e.type === 'turn.start');
     assert.equal(next.inputId, 'ticket-1');
+    assert.equal(events.findLast((e) => e.type === 'status').status, 'working');
   }
 });
 

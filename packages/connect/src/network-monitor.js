@@ -58,6 +58,10 @@ async function snapshot() {
 const watch = () => platform() === 'linux' && process.env.HELM_NO_SERVICE !== '1' && !process.env.NODE_TEST_CONTEXT
   ? spawn('ip', ['monitor', 'link', 'address', 'route', 'rule'], { stdio: ['ignore', 'pipe', 'ignore'] }) : null;
 
+// On Linux this clock stands still while the computer sleeps, and only then.
+// Elsewhere it can run on, so there the whole gap counts as sleep.
+const awakeClock = platform() === 'linux' && !process.env.WSL_DISTRO_NAME ? () => performance.now() : () => 0;
+
 /**
  * Kernel events give prompt recovery; polling also handles missed events and
  * wake. While the kernel feed runs, a full sample (two `ip` runs) is needed
@@ -67,6 +71,8 @@ export class NetworkMonitor {
   #stopped = false;
   #signature = null;
   #last = null;
+  #awakeAt = 0;
+  #woke = false;
   #pending = null;
   #again = false;
   #timer = null;
@@ -75,8 +81,8 @@ export class NetworkMonitor {
   #watching = false;
   #sampled = 0;
 
-  constructor(changed, { sample = snapshot, observe = watch, now = Date.now, every = 5000, watchedEvery = 60_000, wakeAfter = 15_000 } = {}) {
-    Object.assign(this, { changed, sample, observe, now, every, watchedEvery, wakeAfter });
+  constructor(changed, { sample = snapshot, observe = watch, now = Date.now, awake = awakeClock, every = 5000, watchedEvery = 60_000, wakeAfter = 15_000 } = {}) {
+    Object.assign(this, { changed, sample, observe, now, awake, every, watchedEvery, wakeAfter });
   }
 
   async start() {
@@ -97,10 +103,22 @@ export class NetworkMonitor {
     return this;
   }
 
+  /**
+   * Note a sleep since the last look. A busy computer also looks late, and a
+   * slow check held the next look back: both read as sleep once, and the
+   * recovery after it cut good links that were only slow to answer.
+   */
+  #look() {
+    const now = this.now(), awake = this.awake();
+    if (this.#last !== null && now - this.#last - (awake - this.#awakeAt) > this.wakeAfter) this.#woke = true;
+    this.#last = now;
+    this.#awakeAt = awake;
+    return now;
+  }
+
   #tick() {
-    const now = this.now();
-    const woke = this.#last !== null && now - this.#last > this.wakeAfter;
-    if (!woke && this.#watching && now - this.#sampled < this.watchedEvery) { this.#last = now; return; }
+    const now = this.#look();
+    if (!this.#woke && this.#watching && now - this.#sampled < this.watchedEvery) return;
     void this.check();
   }
 
@@ -110,9 +128,9 @@ export class NetworkMonitor {
     this.#pending = (async () => {
       do {
         this.#again = false;
-        const now = this.now();
-        const woke = this.#last !== null && now - this.#last > this.wakeAfter;
-        this.#last = this.#sampled = now;
+        this.#sampled = this.#look();
+        const woke = this.#woke;
+        this.#woke = false;
         let signature;
         try { signature = await this.sample(); } catch { continue; }
         if (this.#stopped) return;
