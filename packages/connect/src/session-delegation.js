@@ -44,7 +44,7 @@ export function remoteHelperFolder(remoteParent, home = homedir()) {
  * team counts on their parent, and carrying each result back to it.
  */
 /** The parent agent got this helper's latest result: told or read it. `toldFor` is the end it was told about. */
-const resultTold = (record) => record?.toldFor !== undefined ? record.toldFor === (record.finishedAt ?? 0)
+export const resultTold = (record) => record?.toldFor !== undefined ? record.toldFor === (record.finishedAt ?? 0)
   // Saved before toldFor existed: any notice or read counts.
   : (record?.notifiedSeq ?? 0) > 0 || (record?.consumedSeq ?? 0) > 0 || (record?.toldSeq ?? 0) > 0;
 

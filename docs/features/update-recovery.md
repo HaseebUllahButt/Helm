@@ -55,3 +55,7 @@ Private checks:
   agent until the new Helm reads it. A running host keeps its old limit until
   it ends. Finished Codex chats are not reattached: one server holds them all,
   and each attaches at its next message.
+- **Start time:** a start reads a chat's log only if the chat was busy or its
+  log changed (`finishedLog` in sessions.json, `events.stamp`). Long loops over
+  all chats pause with `breather.js`, so messages get an answer. Do not add a
+  loop that reads every log at start: 1,626 logs froze Helm for 20 s.
