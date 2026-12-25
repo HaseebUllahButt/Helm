@@ -144,6 +144,24 @@ test('a body of unknown length stays inside its own request', { timeout: 5000 },
   assert.equal(f.opened, 1, 'the tunnel is still reused');
 });
 
+test('a visitor who leaves during the access check opens no tunnel', { timeout: 5000 }, async t => {
+  let release, asked;
+  const checking = new Promise(resolve => { asked = resolve; });
+  const held = new Promise(resolve => { release = resolve; });
+  const f = await fixture(t, (_req, res) => res.end('shared'), {}, undefined, [], () => { asked(); return held; });
+  const arrived = once(f.hub, 'request');
+  const req = f.request(); req.on('error', () => {}); req.end();
+  const [, res] = await arrived;
+  await checking;
+  const left = once(res, 'close');
+  req.destroy(); await left; release();
+  const next = f.request(); next.end();
+  const [answer] = await once(next, 'response');
+  answer.resume(); await once(answer, 'end');
+  assert.equal(answer.statusCode, 200);
+  assert.equal(f.opened, 1, 'only the visitor who stayed uses a tunnel');
+});
+
 test('leaving during an upload closes the shared app connection', { timeout: 5000 }, async t => {
   let arrived;
   const started = new Promise(resolve => { arrived = resolve; });

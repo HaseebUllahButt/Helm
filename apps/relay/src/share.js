@@ -422,6 +422,9 @@ ${why ? `<div class="e">${esc(why)}</div>` : ''}${hop ? `<a class="b" href="${es
     const { name, base } = linkOf(req) ?? {};
     if (!name) return false;
     const share = await lookup(name);
+    // The visitor can leave during that check. Their 'close' event is over,
+    // so nothing would end a request made for them now.
+    if (res.destroyed) return true;
     if (!share) {
       page(res, 404, 'Link not found', `<h1>No link called “${esc(name)}”</h1><p>Check that the computer is online and still shares this link.</p>`);
       return true;
@@ -474,9 +477,12 @@ ${why ? `<div class="e">${esc(why)}</div>` : ''}${hop ? `<a class="b" href="${es
       res.writeHead(ur.statusCode, ur.statusMessage, out);
       ur.pipe(res);
     });
-    // A visitor who leaves mid-answer frees the tunnel; one who got the
-    // whole answer leaves it in the pool for the next request.
-    res.on('close', () => { if (!res.writableFinished) up.destroy(); });
+    // A visitor who leaves frees the tunnel; one who got the whole answer
+    // leaves it in the pool for the next request. Watch the connection, not
+    // the answer: an app can answer before it has the whole upload.
+    const left = () => up.destroy();
+    req.socket.on('close', left);
+    up.on('close', () => req.socket.off('close', left));
     up.on('error', (err) => {
       if (res.headersSent) res.destroy();
       else offline(res, share, err);
