@@ -403,6 +403,44 @@ test('OpenCode 2 counts without the tables of OpenCode 1, and a failed read keep
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('OpenCode use counts on the day of each reply, and a chat adds up to its own total', async () => {
+  const dir = join(process.env.XDG_DATA_HOME, 'opencode'), path = join(dir, 'opencode.db'), indexPath = join(dir, 'index.json');
+  mkdirSync(dir, { recursive: true });
+  const db = new DatabaseSync(path), at = (day) => Date.parse(`2026-09-${day}T10:00:00Z`);
+  db.exec(`CREATE TABLE session ${OPENCODE_CHATS}; CREATE TABLE session_v2 ${OPENCODE_CHATS};
+    CREATE TABLE message (session_id TEXT, time_created INTEGER, data TEXT); CREATE TABLE session_message (session_id TEXT, time_created INTEGER, data TEXT)`);
+  const chat = (table, id, input, day) => db.prepare(`INSERT INTO ${table} VALUES (?, '{"id":"last-model"}', ?, ?, 0, 0, 0, ?)`).run(id, input / 100, input, at(day));
+  const reply = (table, id, input, day, model) => db.prepare(`INSERT INTO ${table} VALUES (?, ?, ?)`).run(id, at(day), JSON.stringify({
+    ...(table === 'message' ? { role: 'assistant', modelID: model } : { model: { id: model } }), cost: input / 100, tokens: { input, output: 0, cache: { read: 0, write: 0 } } }));
+  const days = async (reader = new UsageReader({ indexPath }), options = {}) => {
+    const { buckets } = await reader.collect([], options);
+    await reader.persist();
+    return Object.fromEntries([...buckets].map(([key, b]) => [key.split('\x00')[1].replace(/T10|\|$/g, ''), [b.input, Math.round(b.billedUsd * 100), b.turns]]).sort());
+  };
+  try {
+    // 10 tokens that no reply explains, and one reply that is not JSON.
+    chat('session', 'a', 110, '01'); reply('message', 'a', 100, '01', 'one');
+    db.exec("INSERT INTO message VALUES ('a', 1, 'broken')");
+    chat('session', 'no-replies', 7, '02');
+    // OpenCode 2 took over chat b and went on with it.
+    chat('session', 'b', 40, '03'); reply('message', 'b', 40, '03', 'one');
+    chat('session_v2', 'b', 45, '03'); reply('session_message', 'b', 40, '03', 'one'); reply('session_message', 'b', 5, '08', 'two');
+    // A fork holds the older replies, but its total holds only its own.
+    chat('session_v2', 'fork', 3, '08'); reply('session_message', 'fork', 40, '03', 'one'); reply('session_message', 'fork', 3, '09', 'two');
+    const first = { '2026-09-01|last-model': [10, 10, 0], '2026-09-01|one': [100, 100, 1], '2026-09-02|last-model': [7, 7, 1],
+      '2026-09-03|one': [40, 40, 1], '2026-09-08|two': [5, 5, 1], '2026-09-09|two': [3, 3, 1] };
+    assert.deepEqual(await days(), first);
+    // Days later, after a restart: only the new use moves.
+    db.exec("UPDATE session SET tokens_input = 2110, cost = 21.1 WHERE id = 'a'"); reply('message', 'a', 2000, '11', 'two');
+    const reader = new UsageReader({ indexPath });
+    await reader.prime();
+    for (const entry of reader.scanners.dbs.entries.values()) entry.at = 0; // the last read is no longer fresh
+    const next = { ...first, '2026-09-11|two': [2000, 2000, 1] };
+    assert.deepEqual(await days(reader), next);
+    assert.deepEqual(await days(reader, { rebuild: true }), next);
+  } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('a remembered rollup folds exactly like the live report', async () => {
   // The hub answering for a sleeping machine must produce the same numbers
   // the daemon would have - that is the whole reason the rollup crosses the
