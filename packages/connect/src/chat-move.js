@@ -17,15 +17,15 @@
  * never collides with the copy it came from.
  */
 import { randomUUID } from 'node:crypto';
-import { createReadStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync,
+import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync,
   statSync, writeFileSync, copyFileSync, createWriteStream, lstatSync } from 'node:fs';
-import { createInterface } from 'node:readline';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { M } from '@helm/protocol';
 import { beginTransferActivity } from '@helm/protocol/transfer-activity';
 import { HELM_DIR, HOME, expand } from './paths.js';
 import { getProfiles } from './profiles.js';
 import { ENGINES } from './engines.js';
+import { fileLines } from './file-lines.js';
 
 const ID = /^[a-f0-9]{24}$/;
 const MOVABLE = new Set(['claude', 'codex']);
@@ -89,8 +89,7 @@ export function moveRecord(text, { oldId, newId, from, to }) {
 async function rewriteFile(source, target, change) {
   mkdirSync(dirname(target), { recursive: true });
   const out = createWriteStream(target, { mode: 0o600 });
-  const lines = createInterface({ input: createReadStream(source), crlfDelay: Infinity });
-  for await (const text of lines) {
+  for await (const text of fileLines(source)) {
     if (!out.write(`${text.trim() ? moveRecord(text, change) : text}\n`)) await new Promise((r) => out.once('drain', r));
   }
   await new Promise((resolve, reject) => out.end((error) => error ? reject(error) : resolve()));
@@ -130,6 +129,7 @@ export class ChatMoves {
   }
   #view(record) {
     return { moveId: record.moveId, phase: record.phase, error: record.error ?? null,
+      newerWork: record.phase === 'failed' && record.newerWork === true,
       progress: record.progress ?? null, targetMachineId: record.targetMachineId, targetName: record.targetName,
       folder: record.targetFolder ?? null, sessionId: record.result?.sessionId ?? null };
   }
@@ -143,7 +143,7 @@ export class ChatMoves {
       if (saved.sessionId !== params.sessionId || saved.targetMachineId !== params.targetMachineId) {
         throw new Error('This move does not match the one that started.');
       }
-      if (saved.phase === 'failed' && params.retry === true) this.#retry(saved);
+      if (saved.phase === 'failed' && params.retry === true) await this.#retry(saved, params, net);
       if (!['done', 'failed'].includes(saved.phase)) this.#run(saved);
       return this.#view(saved);
     }
@@ -173,10 +173,7 @@ export class ChatMoves {
     const prior = this.sendEngine.prior(cwd, target.id)?.job.target.path;
     const folder = params.targetFolder?.trim() || prior
       || (cwd.startsWith(`${HOME}/`) ? `~/${relative(HOME, cwd)}` : `~/${basename(cwd)}`);
-    if (!line(folder, 1024) || !(folder.startsWith('/') || folder.startsWith('~/'))) throw new Error('The folder must start with / or ~/');
-    if (folder !== prior && await this.#occupied(target, folder)) {
-      throw new Error(`${folder} already exists on ${target.name}. Choose another folder.`);
-    }
+    await this.#checkFolder(target, folder, prior);
     const record = {
       moveId: params.moveId, sessionId: session.id, targetMachineId: target.id, targetName: target.name,
       profileId: params.profileId, includeEnv: params.includeEnv !== false, folder,
@@ -199,6 +196,13 @@ export class ChatMoves {
     return this.#view(record);
   }
 
+  async #checkFolder(target, folder, prior) {
+    if (!line(folder, 1024) || !(folder.startsWith('/') || folder.startsWith('~/'))) throw new Error('The folder must start with / or ~/');
+    if (folder !== prior && await this.#occupied(target, folder)) {
+      throw new Error(`${folder} already exists on ${target.name}. Choose another folder.`);
+    }
+  }
+
   async #occupied(target, folder) {
     try {
       const listing = await this.rpc(target.id, M.FS_LIST, { path: folder }, { timeout: 20_000 });
@@ -212,9 +216,21 @@ export class ChatMoves {
   /**
    * Try a failed move again. The chat may have changed since, so copies
    * that finished go again (only the changes travel); a copy that stopped
-   * part way resumes. A failure while opening only opens again.
+   * part way resumes. A failure while opening only opens again. When the
+   * other machine has newer work in the folder, the owner can replace it or
+   * name another folder.
    */
-  #retry(record) {
+  async #retry(record, { overwrite, targetFolder }, net) {
+    if (record.newerWork) {
+      const folder = targetFolder?.trim();
+      if (overwrite === true) record.overwrite = true;
+      else if (folder && folder !== record.folder) {
+        const target = net.machines[record.targetMachineId];
+        await this.#checkFolder(target, folder);
+        record.folder = folder; record.projectJob = null;
+      }
+      record.newerWork = false;
+    }
     record.error = null;
     record.phase = record.resumeAt === 'opening' ? 'opening' : 'copying-project';
     if (record.phase === 'copying-project') {
@@ -259,7 +275,7 @@ export class ChatMoves {
 
   async #send(record, field, start) {
     let job = record[field] ? this.sendEngine.status({ jobId: record[field] }, this.network().self).job : null;
-    if (job && ['failed', 'interrupted', 'cancelled'].includes(job.phase)) job = this.sendEngine.retry({ jobId: job.id }, this.network().self).job;
+    if (job && ['failed', 'interrupted', 'cancelled'].includes(job.phase)) job = this.sendEngine.retry({ jobId: job.id, overwrite: start.overwrite }, this.network().self).job;
     if (!job) { job = this.sendEngine.start(start, this.network().self).job; record[field] = job.id; this.#save(record); }
     const timer = setInterval(() => {
       try {
@@ -269,6 +285,10 @@ export class ChatMoves {
     }, 500);
     timer.unref?.();
     try { job = await this.sendEngine.wait(job.id); } finally { clearInterval(timer); }
+    if (job.conflict) {
+      record.newerWork = true;
+      throw new Error(`Helm did not copy to ${record.folder}. ${job.conflict.count || job.conflict.commits ? `${record.targetName} has newer work there` : `Helm cannot check ${record.targetName} for newer work`}. Choose another folder, or replace the work there.`);
+    }
     if (job.phase !== 'done') throw new Error(job.error || `The copy stopped (${job.phase}).`);
     record.progress = null;
     return job;
@@ -279,7 +299,7 @@ export class ChatMoves {
     this.sessions.setMove(record.sessionId, { moving: { moveId: record.moveId, machineName: record.targetName } });
     if (record.phase === 'copying-project') {
       const job = await this.#send(record, 'projectJob', { path: record.sourceCwd, targetMachineId: record.targetMachineId,
-        destination: record.folder, includeEnv: record.includeEnv, internal: true });
+        destination: record.folder, includeEnv: record.includeEnv, overwrite: record.overwrite === true, internal: true });
       record.targetFolder = job.target.path;
       record.phase = 'copying-chat';
       this.#save(record);

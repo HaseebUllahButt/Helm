@@ -318,8 +318,9 @@ export const M = {
   SEND_STATUS: 'send.status',
   SEND_LIST: 'send.list',
   SEND_CANCEL: 'send.cancel',
-  SEND_RETRY: 'send.retry',
+  SEND_RETRY: 'send.retry', // { jobId, overwrite?, newFolder? } -> { job }; newFolder starts another job
   SEND_RECEIPT: 'send.receipt', // machine-only recovery of a lost commit receipt
+  SEND_CHANGES: 'send.changes', // machine-only: { destination, kind, git } -> what changed there since the last send
   TRANSFER_RECEIVE: 'transfer.receive',
   // The controller-driven path: preview on the source, invite on the target,
   // then one signed send from source to target. The device sees choices and

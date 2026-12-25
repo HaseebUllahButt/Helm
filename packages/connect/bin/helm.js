@@ -1276,13 +1276,14 @@ async function sendTask() {
 
 async function send() {
   if (rest.includes('--grant')) return legacySend();
-  const positional = []; let destination, includeEnv = false, dryRun = false;
+  const positional = []; let destination, includeEnv = false, dryRun = false, overwrite = false;
   if (rest.includes('--include-env') && rest.includes('--no-env')) die('Choose either --include-env or --no-env.');
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i];
     if (arg === '--no-env') { includeEnv = false; continue; }
     if (arg === '--include-env') { includeEnv = true; continue; }
     if (arg === '--dry-run') { dryRun = true; continue; }
+    if (arg === '--overwrite') { overwrite = true; continue; }
     if (arg === '--to' || arg === '--target-folder') {
       if (destination !== undefined || !rest[i+1] || rest[i+1].startsWith('--')) die(`${arg} needs a value`);
       destination = rest[++i]; continue;
@@ -1291,7 +1292,7 @@ async function send() {
     positional.push(arg);
   }
   if (positional.length > 2) die(`helm send: unexpected argument ${JSON.stringify(positional[2])}`);
-  if (positional.length < 1) die('usage: helm send <machine> <path> [--to <folder>] [--include-env]');
+  if (positional.length < 1) die('usage: helm send <machine> <path> [--to <folder>] [--include-env] [--overwrite]');
   const path = resolve(expand(positional[1] ?? process.cwd()));
   if (dryRun) {
     const { scanSend } = await import('../src/send-plan.js');
@@ -1302,7 +1303,7 @@ async function send() {
     return;
   }
   const net = requireNetwork(), targetMachineId = machineId(positional[0]);
-  let { job } = await brainRpc(net.self, M.SEND_START, { path, targetMachineId, destination, includeEnv });
+  let { job } = await brainRpc(net.self, M.SEND_START, { path, targetMachineId, destination, includeEnv, overwrite });
   console.log(`Sending ${job.id} to ${job.target.name}. Press Ctrl-C to cancel. Retry with send.retry {jobId}.`);
   let cancelling = false;
   const cancel = () => { cancelling = true; void brainRpc(net.self, M.SEND_CANCEL, { jobId: job.id }).catch(e => console.error(e.message)); };
@@ -1318,6 +1319,12 @@ async function send() {
     if (process.stdout.isTTY) console.log();
     console.log(`${job.phase}: ${job.target.name}:${job.target.path} (${job.id})`);
     if (job.error) console.error(job.error);
+    if (job.conflict) {
+      for (const file of job.conflict.files) console.error(`  ${file}`);
+      if (job.conflict.count > job.conflict.files.length) console.error(`  and ${job.conflict.count - job.conflict.files.length} more files`);
+      if (job.conflict.commits) console.error(`  ${job.conflict.commits} commit${job.conflict.commits === 1 ? '' : 's'} that ${job.conflict.commits === 1 ? 'is' : 'are'} not on this machine`);
+      console.error('Use --to <folder> to send to a new folder. Use --overwrite to replace the work there.');
+    }
     if (job.phase !== 'done') process.exitCode = cancelling ? 130 : 1;
   } finally { process.removeListener('SIGINT', cancel); }
 }

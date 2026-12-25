@@ -189,9 +189,11 @@ export const USAGE = `helm - Control your coding agents from anywhere
     --allow-skipped --handoff-id <id>   Allow skipped files or reuse a task ID
     --key <NAME>                   Give the chat access to a key. Repeat for more keys. Skip .env files.
   helm receive <source> [minutes]   Allow this machine to receive one folder from <source>
-  helm send <machine> [path] [--to <folder>] [--include-env] [--dry-run]
+  helm send <machine> [path] [--to <folder>] [--include-env] [--dry-run] [--overwrite]
                                     Leave working .env files here unless you use --include-env.
                                     Git history can include old copies.
+                                    Stop when the other machine has newer work in the folder.
+                                    Use --overwrite to replace that work.
   helm send <machine> [folder] --grant <token>
                                   Send a folder with the receiving machine's permission
     --target-folder <folder>        Set the folder on the receiving machine

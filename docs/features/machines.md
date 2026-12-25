@@ -198,7 +198,12 @@ owner's home or network to bypass this check.
   Interrupted-job and signed-receipt recovery are also covered by the tests.
 - **Traps:** current Send streams files without the old snapshot size or
   file-count caps. It keeps source files. Sending again keeps files created
-  on the target. Send and Send task leave working .env files here unless
+  on the target, and stops before it replaces work done there: files changed
+  since the last send (by their change time, `send-changes.js`) and commits
+  the source lacks. The owner then chooses a new folder or replaces the work.
+  A target with an older Helm cannot answer, so the owner chooses there too.
+  A source with an older Helm does not ask, and still replaces. Send task
+  uses a new folder unless one is named. Send and Send task leave working .env files here unless
   you select them or add --include-env. Git history may contain old copies.
   Folder copies skip private paths such as .ssh, .helm and .npmrc.
   Helm checks common settings files up to 1 MB for likely passwords and
@@ -206,7 +211,7 @@ owner's home or network to bypass this check.
   Older targets show a compatibility message: their copy has no atomic
   publication or signed completion receipt. A lost start reply needs **Check
   status**, not another send. A stopped send's **Retry** uses its original
-  destination. Git history travels with current Send; dependencies and caches
+  destination, or a new one if you choose it. Git history travels with current Send; dependencies and caches
   stay behind. It does not use GitHub; a new agent rebuilds dependencies.
   Task sends save their request number and content before sending. Reopening
   Send keeps that request until its confirmed result is dismissed. Source
@@ -230,7 +235,8 @@ owner's home or network to bypass this check.
   …"); the next message resumes it with full memory. The old copy is
   archived, shows "Moved to …" and refuses messages. Both copies are kept
   when left unused (`discardEmpty`). Each step is saved; a restart
-  continues it, and **Try again** resends what changed.
+  continues it, and **Try again** resends what changed. Newer work in the
+  folder there stops the move until the owner replaces it or names another folder.
 - **Prove (driven 2026-10-30):** pair two private copies (join code from
   `helm add pc` against the first copy's address), give both a `claude`
   account whose `auth status` says logged in, write a Claude transcript into

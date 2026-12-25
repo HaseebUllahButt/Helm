@@ -4,6 +4,7 @@ import { homedir } from 'node:os';
 import { HELM_DIR } from './paths.js';
 import { records, saveRecord, syncDirectory } from './send-journal.js';
 import { createHash } from 'node:crypto';
+import { changesSince } from './send-changes.js';
 
 const ID = /^[a-f0-9]{24}$/;
 const digest = data => createHash('sha256').update(JSON.stringify(data)).digest('hex');
@@ -50,12 +51,15 @@ export class SendReceiver {
         if (present(destination)) throw new Error('destination already exists; choose another path');
       }
       if (meta.again && (!present(destination) || lstatSync(destination).isSymbolicLink())) throw new Error('previous send destination is missing or is a symlink');
-      r = { id: meta.id, source: caller, fingerprint, destination, stage, meta, phase: 'receiving', receipt: null };
+      r = { id: meta.id, source: caller, fingerprint, destination, stage, meta, phase: 'receiving', receipt: null, from: Date.now() };
     }
     for (const [id, active] of this.active) if (id !== meta.id && active.destination === r.destination) throw new Error('another send is using this destination; retry when it finishes');
     // Interrupted jobs own their private stage, but not the destination lock.
     if (present(r.stage) && lstatSync(r.stage).isSymbolicLink()) throw new Error('send staging path is a symlink');
     if (r.phase === 'done') throw new Error('send already committed; request its receipt');
+    // Only this attempt's writes count as sent. The other machine can work in
+    // the folder between two attempts, but nobody works in a private stage.
+    if (r.stage === r.destination) r.from = Date.now();
     mkdirSync(r.stage, { recursive: true, mode: 0o700 });
     if (meta.kind === 'file' && meta.again && !present(join(r.stage, meta.name))) copyFileSync(r.destination, join(r.stage, meta.name), constants.COPYFILE_FICLONE);
     this.jobs.set(meta.id, r); this.active.set(meta.id, r); saveRecord(this.file(r.id), r);
@@ -81,10 +85,23 @@ export class SendReceiver {
       syncDirectory(dirname(r.destination));
       if (meta.kind === 'file') rmSync(r.stage, { recursive: true, force: true });
     }
-    r.phase = 'done'; saveRecord(this.file(id), r); this.active.delete(id);
+    r.phase = 'done'; r.until = Date.now(); saveRecord(this.file(id), r); this.active.delete(id);
     return r.receipt;
   }
   release(id) { this.active.delete(id); }
+  /** What changed at `destination` since this source last sent to it. */
+  async changes({ destination, kind, git }, caller) {
+    if (!['folder', 'file'].includes(kind)) throw new Error('invalid send intent');
+    const path = this.path(destination);
+    const sends = [...this.jobs.values()].filter(r => r.source === caller && r.destination === path && r.phase === 'done');
+    if (!sends.length) return { known: false };
+    if (!present(path) || lstatSync(path).isSymbolicLink()) return { known: true, files: [], commits: [], more: false };
+    // Older records hold only the receipt time; the final rename came just
+    // after it. File times can also run a few milliseconds behind the clock.
+    const times = sends.map(r => [(r.from ?? 0) - 20, r.until ?? r.receipt.at + 2000]);
+    return { known: true, ...await changesSince(path, { kind, repository: git === true,
+      sent: at => times.some(([from, until]) => at >= from && at <= until) }) };
+  }
   status(id, caller) {
     const r = this.jobs.get(id);
     if (!r || r.source !== caller) throw new Error('no send receipt for this source');

@@ -100,6 +100,8 @@ test('Git selection and literal filters match serial behavior, including vanishe
     const plan = await scanSend(root, { includeEnv, filterFile });
     compare(plan, expected); assert.equal(plan.git.dirty, true); assert.deepEqual(plan.excludes, []);
     const dirs = new Set();
+    // Git needs its empty folders too.
+    for (const p of ['.git/objects/info', '.git/objects/pack', '.git/refs/heads', '.git/refs/tags']) dirs.add(p).add(dirname(p));
     for (const p of expected.selected) for (let d = dirname(p); d !== '.'; d = dirname(d)) dirs.add(d);
     const literal = p => p.replace(/[\\*?\[\]]/g, '\\$&');
     const filter = [...[...dirs].sort().map(p => `+ /${literal(p)}/`), ...expected.selected.sort().map(p => `+ /${literal(p)}`), '- *', ''].join('\0');

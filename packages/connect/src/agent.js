@@ -2910,9 +2910,11 @@ export class Daemon {
       case M.SEND_LIST: return this.sendEngine.list(p, caller);
       case M.SEND_CANCEL: return this.sendEngine.cancel(p, caller);
       case M.SEND_RETRY: return this.sendEngine.retry(p, caller);
-      case M.SEND_RECEIPT: {
+      case M.SEND_RECEIPT:
+      case M.SEND_CHANGES: {
         const net = loadNetwork() ?? this.net;
         if (!net.machines?.[caller] || net.revoked?.[caller]) throw new Error('send receipts are for current source machines only');
+        if (method === M.SEND_CHANGES) return this.copyReceiver.sendReceiver.changes(p, caller);
         return this.copyReceiver.sendReceiver.status(p.jobId, caller);
       }
       case M.TASK_SEND:
