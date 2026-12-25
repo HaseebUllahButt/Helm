@@ -8,8 +8,9 @@ preserves the snapshot's removals without bringing back files absent from it.
 Stop all writers before making a backup. Use a stopped copy of the data folder.
 The library requires `offline: true` and checks the source twice for changes.
 That check cannot prove that a live database is consistent. Do not back up a
-running Helm folder. Links, sockets, and other special files cause a refusal;
-the library never silently omits them. It does not stop any services.
+running Helm folder. Links, sockets, and other special files cause a refusal
+that names the file; the library never silently omits them. The one exception
+is `helm-node`, a link that Helm makes again. It does not stop any services.
 
 Use a stopped data copy. These commands never stop the running installation:
 

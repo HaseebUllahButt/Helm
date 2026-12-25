@@ -9,6 +9,8 @@ const MAGIC = Buffer.from('HELMBK01');
 const fail = message => { throw new Error(message); };
 // The admin password and its key stay on their machine (sudo.js).
 const NEVER_BACKED_UP = new Set([KEY_NAME, SEALED_NAME]);
+// Helm makes this link again when it starts (own-node.js).
+const OWN_LINK = /^helm-node(\.\d+\.tmp)?$/;
 const inside = (parent, child) => child === parent || child.startsWith(parent + sep);
 const key = (password, salt) => {
   if (!Buffer.isBuffer(password) || password.length < 12) fail('Use a secret with at least 12 bytes. Pass it in memory, not in command arguments.');
@@ -40,7 +42,8 @@ function* entries(root, count, prefix = '') {
     if (NEVER_BACKED_UP.has(name)) continue;
     const path = prefix ? `${prefix}/${name}` : name;
     const full = join(root, path), stat = lstatSync(full);
-    if (stat.isSymbolicLink() || (!stat.isDirectory() && !stat.isFile())) fail('Use an offline folder with only regular files and folders.');
+    if (!prefix && stat.isSymbolicLink() && OWN_LINK.test(name)) continue;
+    if (!stat.isDirectory() && !stat.isFile()) fail(`Use an offline folder with only regular files and folders. Remove this ${stat.isSymbolicLink() ? 'link' : 'special file'} from the copy: ${path}`);
     if (name === REVIEW_FILE) fail('Do not back up restored data before review.');
     yield `${count.entries++ ? ',' : ''}{"path":${JSON.stringify(path)},"kind":`;
     if (stat.isDirectory()) { yield '"folder"}'; yield* entries(root, count, path); }

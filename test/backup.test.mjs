@@ -36,9 +36,12 @@ test('encrypted offline backup keeps removals and receipts; restore cannot start
   bytes[bytes.length - 1] ^= 1; writeFileSync(join(root, 'damaged'), bytes);
   assert.throws(() => restoreBackup({ archive: join(root, 'damaged'), destination: join(root, 'damage'), password }), /Cannot open/);
   assert.equal(existsSync(join(root, 'damage')), false);
-  symlinkSync(join(source, 'network.json'), join(source, 'link'));
-  assert.throws(() => createBackup({ source, destination: join(root, 'link-backup'), password, offline: true }), /regular files/);
-  rmSync(join(source, 'link'));
+  symlinkSync(join(source, 'network.json'), join(source, 'send-receipts', 'helm-node'));
+  assert.throws(() => createBackup({ source, destination: join(root, 'link-backup'), password, offline: true }), /regular files.*send-receipts\/helm-node/);
+  rmSync(join(source, 'send-receipts', 'helm-node'));
+  // Helm puts this link in every data folder on Linux, and makes it again.
+  symlinkSync(process.execPath, join(source, 'helm-node'));
+  assert.equal(createBackup({ source, destination: join(root, 'own-link'), password, offline: true }).files, 4);
   writeFileSync(join(source, REVIEW_FILE), 'invalid marker');
   assert.throws(() => assertRestoreReviewed(source), /blocked for review/);
 });
