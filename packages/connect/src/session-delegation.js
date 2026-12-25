@@ -645,7 +645,10 @@ export class SessionDelegation {
   }
 
   remoteState(child) {
-    return { id: child.id, title: child.title, status: this.delegationResult(child.id).status,
+    // A settled helper's status is the saved one. Reading its log to learn
+    // the same word opened hundreds of finished chats at each restart.
+    const settled = !ACTIVE.includes(child.status) && ['done', 'error', 'interrupted'].includes(child.delegation.status);
+    return { id: child.id, title: child.title, status: settled ? child.delegation.status : this.delegationResult(child.id).status,
       ...(child.team ? { team: child.team } : {}), ...(child.delegation.finishedAt ? { finishedAt: child.delegation.finishedAt } : {}),
       ...(resultTold(child.delegation) ? { told: true } : {}),
       ...(child.archived ? { archived: true } : {}) };

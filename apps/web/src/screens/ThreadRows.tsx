@@ -320,7 +320,15 @@ export const HomeRow = memo(function HomeRow({ envId, s, machine, onOpen, note, 
           if (!selected && e.pointerType === 'mouse') hover.current = setTimeout(() => warmChat(envId, s), 150);
         }}
         onPointerLeave={cancelHover}
-        onPointerDown={() => { cancelHover(); if (!selected) warmChat(envId, s); }}
+        onPointerDown={e => {
+          cancelHover();
+          if (selected) return;
+          // A finger that starts to scroll also presses a row first. The
+          // browser then cancels the press, before this short wait ends.
+          if (e.pointerType === 'mouse') warmChat(envId, s);
+          else hover.current = setTimeout(() => warmChat(envId, s), 60);
+        }}
+        onPointerCancel={cancelHover}
         onKeyDown={actions?.onDelete ? (e) => { if (deleteKey(e, e.currentTarget)) { e.preventDefault(); setEnding(true); } } : undefined}
         title={`${s.title}\n${where}`} data-where={where}
       >

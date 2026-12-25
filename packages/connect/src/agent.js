@@ -378,7 +378,7 @@ export class Link {
     this.binaryTunnel = false;
     // Pieces go out only after this hub's welcome says it joins them.
     this.lanes = false;
-    this.#out = new FrameLanes(ws, { text: () => this.lanes, binary: () => this.lanes && this.binaryTunnel });
+    this.#out = new FrameLanes(ws, { text: () => this.lanes, binary: () => this.lanes && this.binaryTunnel, local: isSelf });
     const parts = new TunnelFrames();
     const pieces = new FramePieces();
 

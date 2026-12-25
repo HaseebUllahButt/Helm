@@ -32,6 +32,11 @@ const lastTaskResult = (tail) => {
   return tail.findLast((event) => event.type === 'turn.done' && !String(event.turnId).startsWith('local-') && !cards.has(event.turnId)) ?? null;
 };
 
+/** How long a restart reads chat logs before it lets waiting requests in. */
+const SLICE_MS = 12;
+/** Logs the events store keeps open: reading more ahead would push out the first. */
+const OPEN_AHEAD = 20;
+
 /**
  * After a daemon restart: find which terminals and agent processes
  * survived, listen to them again, and settle the work that cannot finish.
@@ -709,6 +714,28 @@ export class SessionResume {
   }
 
   /**
+   * Read the logs a restart needs, and change nothing. The app gets its
+   * answers meanwhile; read inside the pass below, they held every request
+   * until the last of a thousand chats was done.
+   */
+  async #readAhead(profiles) {
+    let since = performance.now(), opened = 0;
+    for (const s of [...this.#core.index.values()]) {
+      if (s.pty || s.external || !s.driver) continue;
+      try {
+        const profile = s.driver === 'codex' ? profiles.find((p) => p.id === s.profileId) : null;
+        const procId = hostedProcId(s, profile ? materialize(profile) : null);
+        const alive = s.nativeSocket ? this.#core.natives.nativeLoaded.has(s.engineSessionId) : procId && this.#sessions.procs.hasProc(procId);
+        if (alive && opened < OPEN_AHEAD) { this.#sessions.events.tail(s.id, 0); opened++; }
+        else this.#sessions.events.glance(s.id);
+      } catch { /* The pass below meets the same fault, and handles it. */ }
+      if (performance.now() - since < SLICE_MS) continue;
+      await new Promise(resolve => setImmediate(resolve));
+      since = performance.now();
+    }
+  }
+
+  /**
    * Reconnect to running chats after a daemon restart. `onRestored` runs
    * once every saved chat is back in order, before the agents reconnect: a
    * slow reconnect must hold only its own chat, never new chats or sends.
@@ -727,6 +754,10 @@ export class SessionResume {
     // Native Codex belongs to its terminal daemon, not Helm's proc host.
     // Discover its real loaded threads before deciding which turns survived.
     if (this.#sessions.nativeDiscovery) await this.#core.natives.discoverNativeCodex(profiles);
+    await this.#readAhead(profiles);
+    // One unbroken pass from here: a message that went out, or a result that
+    // reached its lead, before every chat was back in order was lost or sent
+    // twice. Read what a chat needs in #readAhead, never with an await here.
     for (const s of this.#core.index.values()) {
       // A terminal lives in the host process, which outlives us - so its
       // record stays until `adoptTerminals()` has asked what really survived.
@@ -844,13 +875,21 @@ export class SessionResume {
     this.#core.save();
     onRestored?.();
     await Promise.allSettled(reattaching);
+    // One count per lead, not one per helper: each count reads every chat,
+    // and a lead with fifty helpers was counted fifty times.
+    // In one pass too: a lead gets all waiting results in one turn.
+    const counted = new Set();
     for (const child of this.#core.index.values()) {
       if (!child.delegation) continue;
-      this.#core.delegation.updateTeam(child);
+      const lead = child.delegation.parentMachine ? child.id : child.delegation.parentId;
+      if (!child.removed && !counted.has(lead)) { counted.add(lead); this.#core.delegation.updateTeam(child); }
+      // notifyParent would drop these too, but only after their log was read.
+      if (child.delegation.notifyParent !== true || child.archived || child.stoppedAt) continue;
       // Seqs are contiguous in a log's tail, so these are its last 500 events' turns.
       const { seq, turns } = this.#sessions.events.glance(child.id);
       const completed = lastTaskResult(turns.filter((event) => event.seq > seq - 500));
-      if (completed && !this.#sessions.hasActiveDelegations(child.id) && !['working', 'blocked', 'starting'].includes(child.status)) {
+      if (!completed || child.delegation.notifiedSeq >= completed.seq || child.delegation.consumedSeq >= completed.seq) continue;
+      if (!this.#sessions.hasActiveDelegations(child.id) && !['working', 'blocked', 'starting'].includes(child.status)) {
         void this.#core.delegation.notifyParent(child, completed);
       }
     }
