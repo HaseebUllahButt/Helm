@@ -1027,6 +1027,10 @@ const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
 
 test('read limits join the alias settings, and a number the owner set wins', (t) => {
+  // A Claude chat that runs this test already has the limit in its own environment.
+  const inherited = process.env.CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS;
+  delete process.env.CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS;
+  t.after(() => { if (inherited !== undefined) process.env.CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS = inherited; });
   const home = mkdtempSync(join(tmpdir(), 'helm-read-limits-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const settings = (args = []) => {
