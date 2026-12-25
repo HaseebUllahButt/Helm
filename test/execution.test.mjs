@@ -319,6 +319,38 @@ test('output retention is bounded and paged with an explicit truncation marker',
   assert.ok(r.output.length <= 256 * 1024);
 });
 
+test('one waiting read skips a change with no output, sends output with the exit, and keeps to its wait', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: Date.now() });
+  // The test reports each file change itself, with no file name, as some systems do.
+  let changed;
+  const jobs = makeJobs({ launch: () => new EventEmitter(), watchFiles: (_dir, listener) => { changed = listener; return { close() {} }; } });
+  t.after(() => jobs.stop());
+  const turn = () => new Promise(resolve => setImmediate(resolve));
+  const chunk = { seq: 1, stream: 'stdout', data: Buffer.from('hi').toString('base64'), bytes: 2 };
+  const output = { status: 'running', seq: 1, bytes: 2, chunks: [chunk] };
+  const begin = async (key, wait) => {
+    jobs.start({ ...spec('0'), id: key }, 'owner');
+    const dir = join(jobs.directory, key), state = readExecution(dir), read = { answer: null };
+    jobs.read({ id: key, wait }, 'owner').then(answer => { read.answer = answer; });
+    read.save = async value => { writeExecution(dir, { ...state, ...value }); changed('rename', null); await turn(); };
+    await read.save({ status: 'running' });
+    assert.equal(read.answer, null, 'a change with no output does not answer');
+    return read;
+  };
+
+  const ending = await begin(id(120), 10_000);
+  await ending.save(output);
+  assert.equal(ending.answer, null, 'output waits a moment for the exit');
+  await ending.save({ ...output, status: 'exited', exitCode: 3, finishedAt: Date.now() });
+  assert.deepEqual([ending.answer?.chunks.length, ending.answer?.status, ending.answer?.exitCode], [1, 'exited', 3]);
+
+  const late = await begin(id(121), 100);
+  t.mock.timers.tick(95);
+  await late.save(output);
+  t.mock.timers.tick(5); await turn();
+  assert.deepEqual([late.answer?.chunks.length, late.answer?.status], [1, 'running'], 'the pause for the exit stays inside the wait');
+});
+
 test('completed output expires and the exit details survive a restart', async t => {
   const jobs = makeJobs({ launch(_spec, { directory }) {
     const output = Buffer.from('saved briefly\n');
@@ -374,6 +406,22 @@ test('remote CLI reconnects for output without starting the command twice', asyn
   };
   const code = await runRemoteWork(['Laptop','--id',id(55),'--','echo','test'],{net:{self:'self'},machineId:()=> 'laptop',connect,stdout,stderr,parentId:null});
   assert.equal(code,9);assert.equal(output,'finished');assert.equal(starts,1);assert.equal(connections,2);
+});
+
+test('remote CLI asks for output before the start reply, and reads again if that read came too early', async () => {
+  for (const early of [true, false]) {
+    const stdout = new PassThrough(), stderr = new PassThrough(); let output = '', starts = 0, reads = 0, readSent;
+    stdout.on('data', chunk => output += chunk);
+    const sent = new Promise(resolve => { readSent = resolve; });
+    const connect = async () => ({ close() {}, rpc: async (method, p) => {
+      if (method === M.EXEC_START) { starts++; await sent; return { id: p.id }; }
+      reads++; readSent();
+      if (!early && reads === 1) throw new Error('command not found');
+      return { status: 'exited', exitCode: 0, last: 1, more: false, chunks: [{ seq: 1, stream: 'stdout', data: Buffer.from('once').toString('base64') }] };
+    } });
+    assert.equal(await runRemoteWork(['Laptop', '--', 'true'], { net: { self: 'self' }, machineId: () => 'laptop', connect, stdout, stderr, parentId: null }), 0);
+    assert.deepEqual([output, starts, reads], ['once', 1, early ? 1 : 2]);
+  }
 });
 
 test('an uncertain start is never replayed and read-only parents cannot bypass their mode remotely', async () => {
