@@ -20,7 +20,7 @@ import {
   readdirSync, statSync, writeFileSync,
 } from 'node:fs';
 import {
-  chmod as aChmod, lstat as aLstat, mkdir as aMkdir, readFile as aReadFile,
+  chmod as aChmod, lstat as aLstat, mkdir as aMkdir, mkdtemp as aMkdtemp, readFile as aReadFile,
   rename as aRename, rm as aRm, writeFile as aWriteFile,
 } from 'node:fs/promises';
 import { execFile, execFileSync } from 'node:child_process';
@@ -790,7 +790,7 @@ export async function materializeCode(envelope, handoffId, requestedFolder, { pr
     throw new Error('target folder must be inside the target home directory');
   }
   assertNoSymlinkParent(destination);
-  if (await aExists(destination)) {
+  async function claimPublished() {
     // A crash between the rename below and the caller recording the
     // receipt leaves a finished folder behind. Its marker says which
     // handoff made it and what was inside: the identical request may
@@ -808,10 +808,11 @@ export async function materializeCode(envelope, handoffId, requestedFolder, { pr
     throw new Error(`target folder already exists: ${destination}`);
   }
 
-  const stage = `${destination}.helm-stage-${handoffId}`;
-  if (await aExists(stage)) throw new Error('a code handoff with this id is already in progress');
+  if (await aExists(destination)) return claimPublished();
+  // Each attempt owns one sibling folder. A crash cannot block the next
+  // attempt, and cleanup cannot remove another writer's files.
   await aMkdir(dirname(destination), { recursive: true, mode: 0o700 });
-  await aMkdir(stage, { mode: 0o700 });
+  const stage = await aMkdtemp(join(dirname(destination), '.helm-stage-'));
   try {
     // Every directory the files need, plus .helm, made before any file
     // lands - shallowest first so a parent always precedes its children.
@@ -857,6 +858,8 @@ export async function materializeCode(envelope, handoffId, requestedFolder, { pr
     await aRename(stage, destination);
   } catch (err) {
     await aRm(stage, { recursive: true, force: true }).catch(() => {});
+    // A concurrent rename won. Its receipt must match this request.
+    if (await aExists(destination)) return claimPublished();
     throw err;
   }
   return {
