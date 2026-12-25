@@ -39,5 +39,35 @@ export function ownerSeenAt() {
   } catch { return null; }
 }
 
+/**
+ * The device the owner last drove a chat on this machine with, whatever way
+ * its request came (this hub, another one, a direct channel). A phone never
+ * shows up in `ownerSeenAt`, and a localhost link opens nothing there.
+ */
+const DEVICE_FILE = () => join(HELM_DIR, 'owner-device.json');
+let lastDeviceNote = { id: null, at: 0 };
+
+export function noteOwnerDevice(device, now = Date.now()) {
+  if (!device?.id || (lastDeviceNote.id === device.id && now - lastDeviceNote.at < EVERY_MS)) return;
+  lastDeviceNote = { id: device.id, at: now };
+  try {
+    const name = String(device.label || 'device').slice(0, 80);
+    const tmp = `${DEVICE_FILE()}.tmp`;
+    // The app names a device after its system when it pairs ("Android Chrome").
+    writeFileSync(tmp, JSON.stringify({ at: now, name, phone: /android|iphone|ipad|phone/i.test(name) }) + '\n', { mode: 0o600 });
+    renameSync(tmp, DEVICE_FILE());
+  } catch { /* a hint, never worth a failure */ }
+}
+
+export function ownerDevice() {
+  try {
+    const { at, name, phone } = JSON.parse(readFileSync(DEVICE_FILE(), 'utf8'));
+    return Number.isFinite(at) && at > 0 ? { at, name: String(name), phone: phone === true } : null;
+  } catch { return null; }
+}
+
+/** The newest of what each machine noted. */
+export const lastDevice = (notes) => notes.filter((d) => d?.at > 0).sort((a, b) => b.at - a.at)[0] ?? null;
+
 /** For tests: forget the last write, so the next note is written. */
-export const resetOwnerSeen = () => { last = 0; };
+export const resetOwnerSeen = () => { last = 0; lastDeviceNote = { id: null, at: 0 }; };

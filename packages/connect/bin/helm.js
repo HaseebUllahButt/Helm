@@ -13,6 +13,7 @@ import {
 import { HELM_DIR, SSH_DIR, expand } from '../src/paths.js';
 import { M, CONTROLLER_WORDS, CONTROLLER_REFUSAL } from '@helm/protocol';
 import { brainHost } from '@helm/protocol/brain-host';
+import { lastDevice } from '@helm/protocol/owner-seen';
 import { localOpenUrl } from '@helm/protocol/open-links';
 import { hubRpc, hubBroadcastRpc, mergeQueueReceipts } from '../src/hub-client.js';
 import { USAGE, OVERVIEW, commandHelp, wantsHelp, unknownCommand } from '../src/help.js';
@@ -1845,13 +1846,10 @@ async function shareCmd() {
   if (!host) { console.log('\n  Add a public HTTPS address to a machine in this network before opening this link.\n'); return; }
   // The first visit is when the certificate is made; do it now, so the
   // person you send it to does not wait - and so a problem shows up here.
-  try {
-    const r = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(30_000) });
-    console.log(r.status === 502 ? `\n  The link works. Nothing answered on port ${share.port} here.\n`
-      : `\n  Live. Stop it with: helm share stop ${share.name}${on ? ` --on ${on}` : ''}\n`);
-  } catch (err) {
-    console.log(`\n  Helm saved the link. It did not answer: ${err.cause?.code || err.message}.\n  Run \`helm share setup\` once on your VM for a new link.\n`);
-  }
+  const { linkReady, linkProblem } = await import('../src/share-ready.js');
+  const seen = await linkReady(url, { onWait: () => console.log('\n  Helm waits for the secure certificate of the new link. This can take a minute.') });
+  console.log(seen.state === 'live' ? `\n  Live. Stop it with: helm share stop ${share.name}${on ? ` --on ${on}` : ''}\n`
+    : `\n  ${linkProblem(seen, { name: share.name, port: share.port, where })}\n`);
 }
 
 /**
@@ -1881,7 +1879,7 @@ async function forwardCmd() {
   const port = Number(pushing ? args[0] : args[1]);
   if (!Number.isInteger(port) || port < 1 || port > 65535) die(usage);
   const source = pushing ? net.self : machineId(args[0]);
-  const target = pushing ? (strFlag('to') ? machineId(strFlag('to')) : await ownerMachine(net)) : net.self;
+  const target = pushing ? (strFlag('to') ? machineId(strFlag('to')) : await ownerMachine(net, port)) : net.self;
   await forwardOpen(net, { source, target, port });
 }
 
@@ -1891,7 +1889,7 @@ async function forwardTo() {
   const port = Number(rest.find((a, i) => /^\d+$/.test(a) && rest[i - 1] !== '--to' && rest[i - 1] !== '--for'));
   if (!Number.isInteger(port) || port < 1 || port > 65535) die('usage: helm share <port> --to <machine>');
   const to = flagOf('to');
-  const target = typeof to === 'string' ? machineId(to) : await ownerMachine(net);
+  const target = typeof to === 'string' ? machineId(to) : await ownerMachine(net, port);
   await forwardOpen(net, { source: net.self, target, port });
 }
 
@@ -1899,17 +1897,26 @@ const machineName = (net, id) => net.machines[id]?.name ?? id;
 
 /**
  * The machine where the owner used the Helm app last (each hub notes it,
- * see protocol/owner-seen.js). Says which one it picked.
+ * see protocol/owner-seen.js). Says which one it picked. On a phone, a
+ * localhost link opens nothing, so say what does.
  */
-async function ownerMachine(net) {
+async function ownerMachine(net, port) {
   const machines = Object.values(net.machines).filter((m) => !net.revoked?.[m.id]);
   const seen = await Promise.all(machines.map(async (m) => {
     try {
       const r = await hubRpc(net, m.id, M.FORWARD_LIST, {}, { timeout: 5000, budget: 6000 });
-      return { id: m.id, at: Number(r?.ownerSeenAt) || 0 };
+      return { id: m.id, at: Number(r?.ownerSeenAt) || 0, device: r?.ownerDevice };
     } catch { return { id: m.id, at: 0 }; }
   }));
   const best = seen.sort((a, b) => b.at - a.at)[0];
+  const device = lastDevice(seen.map((s) => s.device));
+  if (device?.phone && device.at > (best?.at ?? 0)) {
+    die(`The owner used Helm on a phone last (${device.name}, ${ago(device.at)}). A phone cannot open a localhost link.\n`
+      + `  Run this instead, then give the owner the https link it prints:\n`
+      + `    helm share ${port}              anyone with the link can open it, for 3 hours\n`
+      + `    helm share ${port} --private    only devices signed in to your Helm can open it\n`
+      + `  Add --to <machine> only when the owner wants the app on that computer.`);
+  }
   if (!best?.at) {
     die(`Helm does not know which machine the owner uses. Add --to <machine>: ${machines.map((m) => m.name).join(', ')}.`);
   }
@@ -1953,7 +1960,8 @@ async function forwardOpen(net, { source, target, port }) {
   const ends = expiresAt ? `It ends in ${left >= 120 ? `${Math.round(left / 60)} hours` : `${left} min`}, at ${new Date(expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} here (add --keep to keep it)` : 'It stays until you stop it';
   console.log(`\n  ${url}  on ${to}  ->  ${from}, port ${port}`);
   console.log(`  ${ends}. Stop it: helm forward stop ${id}`);
-  console.log(`  Give the owner only this link: ${url}\n`);
+  console.log(`  Give the owner only this link: ${url}`);
+  console.log(`  It opens on ${to} only. A phone cannot open it: use helm share ${port} for a phone.\n`);
 }
 
 /** Both halves of every forward in the network, one line per forward. */

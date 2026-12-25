@@ -21,7 +21,8 @@ import { StartingTerminalView } from './session/StartingTerminalView';
 import { beginTerminal, type StartingTerminal } from './startingTerminals';
 import { beginChat, startingChatsError, restoreStartingChats, forgetChat, onStartingChat, sendWhenReady, startAgain, type StartingChat } from './startingChats';
 import { beginChatRead } from './session/useSessionLog';
-import { loadDraft } from './draftStore';
+import { draftFailure, loadDraft } from './draftStore';
+import { holdsDraftImages } from './session/useDraftImages';
 import { EngineMark } from './EngineMark';
 import { clearSignedOut, unsentMessages, unsentWarning } from './signOut';
 import { ErrorBar } from './ErrorBar';
@@ -346,35 +347,41 @@ function Shell({ client, conn, onSignOut }: {
   const reopen = useRef<(key: string) => void>(() => {});
 
   /**
+   * Whether this device holds something the owner wrote in this chat: a
+   * message on its way or failed, or unsent words or pictures. The machine
+   * has not seen any of it, so it calls the chat empty. Leaving such a chat
+   * deleted it with the message still waiting (2026-11-18, four first
+   * messages to the laptop), and left unsent words with no chat to open them
+   * in. A read error keeps the chat too.
+   */
+  const writtenHere = useCallback((envId: string, id: string) => {
+    try { return !!(client.holdsDelivery?.(envId, id) || draftFailure(envId, id)?.text?.trim() || loadDraft(envId, id).trim()); }
+    catch { return true; }
+  }, [client]);
+  /**
    * Leaving an unused chat should not leave an empty row behind. The machine
    * re-checks that no input has reached the chat, so a send from another
    * device between our last refresh and this navigation can never be lost.
    */
-  /**
-   * A message this device sent may still be on its way, or have failed with
-   * its words kept. The machine has not seen it, so it calls the chat empty.
-   * Leaving such a chat deleted it with the message still waiting
-   * (2026-11-18, four first messages to the laptop). A read error keeps it too.
-   */
-  const holdsWords = useCallback((envId: string, id: string) => {
-    try { return client.holdsDelivery?.(envId, id) ?? false; } catch { return true; }
-  }, [client]);
+  const discardUnused = useCallback(async (envId: string, id: string, key = id) => {
+    if (writtenHere(envId, id) || await holdsDraftImages(envId, id)) return;
+    const top = nav.current.stack.at(-1);
+    if (nav.current.selected === envId && top?.kind === 'session' && top.session.id === id) return; // Opened again meanwhile.
+    try {
+      const r = await client.rpc<{ discarded: boolean }>(envId, 'session.discard-empty', { id }, 10_000);
+      if (!r.discarded) return;
+      removeSession(envId, id);
+      letGo.current.add(key);
+      reopen.current(key);
+    } catch { /* offline: the still-empty chat remains recoverable */ }
+  }, [client, removeSession, writtenHere]);
   const discardEmpty = useCallback((from: typeof nav.current, to?: MainView[]) => {
     const current = from.stack[from.stack.length - 1];
     const next = to?.[to.length - 1];
     if (current?.kind !== 'session' || current.session.brain || current.session.engine === 'shell') return;
     if (next?.kind === 'session' && next.session.id === current.session.id) return;
-    const envId = from.selected;
-    if (!envId || holdsWords(envId, current.session.id)) return;
-    client.rpc<{ discarded: boolean }>(envId, 'session.discard-empty', { id: current.session.id }, 10_000)
-      .then((r) => {
-        if (!r.discarded) return;
-        removeSession(envId, current.session.id);
-        letGo.current.add(current.session.id);
-        reopen.current(current.session.id);
-      })
-      .catch(() => { /* offline: the still-empty chat remains recoverable */ });
-  }, [client, removeSession, holdsWords]);
+    if (from.selected) void discardUnused(from.selected, current.session.id);
+  }, [discardUnused]);
 
   useEffect(() => {
     history.replaceState({ helm: 1, ...nav.current }, '');
@@ -930,16 +937,7 @@ function Shell({ client, conn, onSignOut }: {
     const top = nav.current.stack.at(-1);
     if (nav.current.selected === chat.envId && top?.kind === 'starting' && top.startId === chat.id) {
       restate([...nav.current.stack.slice(0, -1), { kind: 'session', session }]);
-    } else if (!chat.message && !chat.draft.trim() && !holdsWords(chat.envId, session.id)) {
-      client.rpc<{ discarded: boolean }>(chat.envId, 'session.discard-empty', { id: session.id }, 10_000)
-        .then((r) => {
-          if (!r.discarded) return;
-          removeSession(chat.envId, session.id);
-          letGo.current.add(chat.id);
-          reopen.current(chat.id);
-        })
-        .catch(() => { /* offline: the empty chat stays recoverable */ });
-    }
+    } else if (!chat.message && !chat.draft.trim()) void discardUnused(chat.envId, session.id, chat.id);
     forgetChat(chat.id);
   };
   useEffect(() => onStartingChat((chat) => chatStarted.current(chat)), []);
@@ -1391,8 +1389,9 @@ function Shell({ client, conn, onSignOut }: {
   // the live machine list arrives (or with no connection at all) the saved
   // lists are all there is, and they show, marked as saved.
   // A chat that cloned a repo stays listed before its first message: the
-  // owner leaves it while the repo comes down and comes back to it here.
-  const doneNow = everyone.filter(({ env: machine, s }) => ((s.driver || s.adopted) && (hasMessages(s) || !!s.clone) || s.nativeCli && s.alive && !s.blank)
+  // owner leaves it while the repo comes down and comes back to it here. So
+  // does a chat with unsent words: this row is the only way back to them.
+  const doneNow = everyone.filter(({ env: machine, s }) => ((s.driver || s.adopted) && (hasMessages(s) || !!s.clone || writtenHere(machine.id, s.id)) || s.nativeCli && s.alive && !s.blank)
     && (machine.online || !liveEnvsSeen.current)
     && settledThread(s)
     && tick - (s.updatedAt ?? 0) < DONE_FOR_MS).sort(byNewest);

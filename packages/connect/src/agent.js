@@ -51,7 +51,7 @@ import { LocalModelHost } from './local-model-host.js';
 import { LocalModelAccounts, localProfileCatalog } from './local-model-accounts.js';
 import { LocalModelJobs } from './local-model-jobs.js';
 import { Screens } from './screen.js';
-import { ownerSeenAt } from '@helm/protocol/owner-seen';
+import { ownerSeenAt, ownerDevice, noteOwnerDevice, OWNER_METHODS } from '@helm/protocol/owner-seen';
 import { publicHosts } from '@helm/protocol/share';
 import { brief, render, summaryLine, readThread, readSnapshot, sessionMatches, snapshotReply, writeSnapshot, mergeSnapshot, fold } from './brain.js';
 import { forWire } from './events.js';
@@ -62,6 +62,7 @@ import { codeKeyInfo, codeSigningInfo, answerCodeKeyProof } from './code-transfe
 import { Handoffs } from './handoffs.js';
 import { TaskTransfers } from './task-transfer.js';
 import { ChatMoves } from './chat-move.js';
+import { connectApp } from './share-http.js';
 import { TunnelSender, TunnelReceiver, TUNNEL_SOCKET_LIMIT, STREAM_WINDOW, tunnelWindow } from './tunnel-flow.js';
 import { Transfers } from './transfers.js';
 import { CliUpdater } from './cli-updates.js';
@@ -1975,13 +1976,15 @@ export class Daemon {
    * interface. This is how ssh reaches a box behind NAT: the daemon already
    * holds the outbound connection, so nothing has to accept an inbound one.
    */
-  #openTunnel(link, { sid, port, flow, window }, { direct = false } = {}) {
+  #openTunnel(link, { sid, port, flow, window, http }, { direct = false } = {}) {
     const wanted = Number(port) || 22;
     if (!this.#allowedTunnelPorts().includes(wanted)) {
       return link.send(T.TUNNEL_CLOSE, { sid, reason: 'port not allowed' });
     }
     const key = this.#key(link, sid);
-    const sock = connectLoopback(wanted);
+    // A link's page and files: HTTP that Helm answers for the app.
+    const web = http === 1 && flow === 1;
+    const sock = web ? connectApp(wanted) : connectLoopback(wanted);
     const tunnel = { sock, link, direct, release: beginTransferActivity() };
     this.#tunnels.set(key, tunnel);
     // The entry under this key, if it is still this stream's: a new stream
@@ -1996,7 +1999,7 @@ export class Daemon {
       link.send(T.TUNNEL_CLOSE, { sid, reason });
       sock.destroy();
     };
-    sock.on('connect', () => {
+    const ready = () => {
       const negotiated = flow === 1;
       // `window`: what this end takes. Offered only when the open carried an
       // offer, so an older hub that drops it keeps both directions at 512 KiB.
@@ -2014,7 +2017,9 @@ export class Daemon {
       } else {
         sock.on('data', chunk => link.send(T.TUNNEL_DATA, { sid, data: chunk.toString('base64') }));
       }
-    });
+    };
+    // The hub sends its request right behind the open, so take it now.
+    if (web) ready(); else sock.on('connect', ready);
     sock.on('error', err => end(err.message));
     sock.on('close', () => {
       if (tunnel.sender && mine()) tunnel.sender.finish(() => end('closed'));
@@ -2077,6 +2082,7 @@ export class Daemon {
   }
 
   async dispatch(method, p, caller) {
+    if (caller && OWNER_METHODS.has(method)) noteOwnerDevice((loadNetwork() ?? this.net)?.devices?.[caller]);
     if (method.startsWith('browser.')) return this.browsers.dispatch(method, p);
     // Admin commands: only this machine's own helm and the owner's devices.
     // A screen shows and drives the whole desktop: the owner only.
@@ -2289,7 +2295,8 @@ export class Daemon {
         // Only a hub's own call (no member behind it) gets the hashes. A
         // private link goes only to a hub that says it can keep one private:
         // an older hub would not know the flag and serve it to anyone.
-        if (p.forHub && !caller) return { shares: p.members ? shares : shares.filter((s) => !s.private) };
+        // `http`: this machine ends a link's tunnel in share-http.js.
+        if (p.forHub && !caller) return { shares: p.members ? shares : shares.filter((s) => !s.private), features: ['http'] };
         // `features` tells the app and CLI this machine can make private links.
         return { shares: shares.map(this.#shareView), features: ['private', 'name-check'] };
       }
@@ -2312,7 +2319,7 @@ export class Daemon {
         return { removed: removeShare(p.name) };
 
       case M.FORWARD_LIST:
-        return { forwards: this.forwards.list(), ownerSeenAt: ownerSeenAt(), features: ['forward'] };
+        return { forwards: this.forwards.list(), ownerSeenAt: ownerSeenAt(), ownerDevice: ownerDevice(), features: ['forward'] };
       case M.FORWARD_ADD:
         return { forward: await this.forwards.add(p) };
       case M.FORWARD_REMOVE:
