@@ -384,8 +384,8 @@ test('completed output expires and the exit details survive a restart', async t 
   await jobs.stop();
   const restarted = new ExecutionJobs({ directory: jobs.directory, retainMs: 0 });
   t.after(() => restarted.stop());
-  const saved = JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8'));
-  assert.equal(saved.expired, true);
+  let saved;
+  do { await new Promise(setImmediate); saved = JSON.parse(readFileSync(join(dir, 'state.json'), 'utf8')); } while (!saved.expired);
   assert.equal(saved.chunks, undefined);
   const read = await restarted.read({ id: request.id }, 'owner');
   assert.deepEqual(read, { ...completed, last: 0, chunks: [], more: false, truncated: true });

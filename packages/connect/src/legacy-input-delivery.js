@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
+import { readdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { HELM_DIR } from './paths.js';
 
@@ -49,9 +50,36 @@ export class LegacyInputDelivery {
   }
   #index(record, key) {
     const id = record?.id ?? record?.request?.id;
-    if (!this.#messages || !id || !record.messageId) return;
+    const messages = this.#messages ?? this.#preparing;
+    if (!messages || !id || !record.messageId) return;
     const message = JSON.stringify([id, record.messageId]);
-    if (!this.#messages.has(message)) this.#messages.set(message, key);
+    if (!messages.has(message)) messages.set(message, key);
+  }
+  #preparing = null;
+  /**
+   * Read the saved receipts in the background after a start. The first
+   * message used to read all of them (7,700 on a laptop) before it went on,
+   * and Helm answered nobody for 4 s. A message that comes earlier still
+   * reads them itself.
+   */
+  async #prepare() {
+    this.#preparing = new Map();
+    for (const folder of ['pending', 'receipts']) {
+      const dir = join(this.dir, folder);
+      let names = [];
+      try { names = await readdir(dir); } catch { /* none saved yet */ }
+      for (const file of names) {
+        if (this.#stopped || this.#messages) return;
+        if (!/^[a-f0-9]{64}\.json$/.test(file)) continue;
+        let record;
+        // A record that is gone or damaged is for the full read to judge.
+        try { record = JSON.parse(await readFile(join(dir, file), 'utf8')); }
+        catch (error) { if (error.code !== 'ENOENT') this.log(`message recovery: ${error.message}`); continue; }
+        this.#index(record, file.slice(0, -5));
+      }
+    }
+    this.#messages ??= this.#preparing;
+    this.#preparing = null;
   }
   #key(messageId, caller, id) {
     const own = hash([caller, messageId]);
@@ -265,6 +293,7 @@ export class LegacyInputDelivery {
     return running;
   }
   resume() {
+    void this.#prepare();
     const dir = join(this.dir, 'pending');
     if (!existsSync(dir)) return;
     for (const name of readdirSync(dir)) {
