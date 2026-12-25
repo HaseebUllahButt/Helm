@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { appendFileSync, cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 const root = mkdtempSync(join(process.cwd(), '.helm-chat-move-'));
@@ -59,7 +59,7 @@ function fakeSessions(list) {
   };
 }
 
-function fixture({ engine = 'claude', fail } = {}) {
+function fixture({ engine = 'claude', fail, openFails = () => null } = {}) {
   const dir = join(root, `case-${++sequence}`);
   const project = join(dir, 'laptop', 'work', 'app');
   const sourceHome = join(dir, 'laptop', engine);
@@ -97,7 +97,13 @@ function fixture({ engine = 'claude', fail } = {}) {
     assert.equal(env, targetId);
     if (method === M.AGENT_LIST) return { agents: [{ id: 'theirs', engine, available: true }] };
     if (method === M.FS_LIST) throw new Error('ENOENT: no such file or directory');
-    if (method === M.CHAT_ADOPT) return targetMoves.adopt(params, sourceId);
+    if (method === M.CHAT_ADOPT) {
+      const failure = params.step === 'open' ? openFails() : null;
+      if (failure === 'link down') throw new Error(failure);
+      const result = await targetMoves.adopt(params, sourceId);
+      if (failure) throw new Error(failure);
+      return result;
+    }
     throw new Error(`unexpected ${method}`);
   };
   const sendEngine = fakeSend({ fail });
@@ -107,7 +113,7 @@ function fixture({ engine = 'claude', fail } = {}) {
   const moves = new ChatMoves(options);
   const params = { moveId: (++sequence).toString(16).padStart(24, 'a'), sessionId: 'chat1', targetMachineId: targetId,
     profileId: 'theirs', targetFolder };
-  return { moves, options, params, source, target, project, targetFolder, targetHome, sendEngine, calls };
+  return { moves, options, params, source, target, project, conversation, targetFolder, targetHome, sendEngine, calls };
 }
 
 const lines = (file) => readFileSync(file, 'utf8').trim().split('\n').map((x) => JSON.parse(x));
@@ -218,6 +224,38 @@ test('a failed copy leaves the chat usable, and a retry finishes the move', asyn
   assert.equal(f.moves.status({ moveId: f.params.moveId }, 'phone').phase, 'done');
   assert.equal(f.source.get('chat1').movedAway.machineName, 'VM');
   assert.equal(f.target.resumed.length, 1);
+});
+
+test('a retry of the last step opens the same copy, or a new one with later messages and files', async () => {
+  for (const [failure, changed] of [['link down', true], ['reply lost', true], ['reply lost', false]]) {
+    const failures = [failure];
+    const f = fixture({ openFails: () => failures.shift() });
+    // Helm counts a file written just before the copy as changed.
+    while (Date.now() - statSync(join(f.project, 'main.js')).ctimeMs < 25) await new Promise(setImmediate);
+    await f.moves.move(f.params, 'phone');
+    await f.moves.running.get(f.params.moveId);
+    assert.equal(f.moves.status({ moveId: f.params.moveId }, 'phone').error, failure);
+    if (changed) {
+      appendFileSync(f.conversation, `${JSON.stringify({ type: 'user', sessionId: OLD, cwd: f.project, message: { content: 'later' } })}\n`);
+      writeFileSync(join(f.project, 'main.js'), 'console.log(2)\n');
+    }
+    const copies = f.sendEngine.started.length;
+    f.source.get('chat1').status = 'working';
+    await assert.rejects(f.moves.move({ ...f.params, retry: true }, 'phone'), /Wait for the reply to finish/);
+    f.source.get('chat1').status = 'idle';
+    await f.moves.move({ ...f.params, retry: true }, 'phone');
+    await f.moves.running.get(f.params.moveId);
+    const done = f.moves.status({ moveId: f.params.moveId }, 'phone');
+    assert.equal(done.phase, 'done', done.error);
+    const id = f.target.get(done.sessionId).engineSessionId;
+    const said = lines(join(f.targetHome, 'projects', claudeKey(f.targetFolder), `${id}.jsonl`));
+    assert.equal(said.at(-1).message.content === 'later', changed);
+    assert.equal(readFileSync(join(f.targetFolder, 'main.js'), 'utf8'), `console.log(${changed ? 2 : 1})\n`);
+    assert.equal(f.sendEngine.started.length > copies, changed);
+    // A copy that never opened leaves no second chat and no staging folder.
+    if (failure === 'link down') assert.equal(readdirSync(join(f.targetHome, 'projects', claudeKey(f.targetFolder))).filter((x) => x.endsWith('.jsonl')).length, 1);
+    assert.deepEqual(readdirSync(join(process.env.HELM_DIR, 'incoming-chats')), []);
+  }
 });
 
 test('a restart finishes a move that was opening', async () => {
