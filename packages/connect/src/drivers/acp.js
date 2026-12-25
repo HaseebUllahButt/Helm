@@ -110,8 +110,9 @@ export class AcpDriver extends Driver {
   #hosted = false;
   #exited = null;
   #seq = 0;
-  /** Per-instance request-id namespace, so a late answer meant for the
-   *  driver that died cannot resolve a call this one made. */
+  /** Per-instance namespace. A late answer meant for the driver that died
+   *  cannot resolve a call this one made, and an item here never gets the
+   *  id of one that the last Helm showed in the same reply. */
   #tag = randomUUID().slice(0, 4);
   /** request id -> resolve, for calls we sent */
   #calls = new Map();
@@ -779,6 +780,7 @@ export class AcpDriver extends Driver {
       this.push('turn.done', { turnId: open, status: 'interrupted', error: 'helm restarted before this message reached the agent' });
     }
     this.#turnId = open && isDriverTurn(open) ? open : null;
+    this.#restoreItems();
     this.#numberedTurn = !!this.#turnId && this.deliveryMode();
     this.#promptId = this.#turnId
       ? (this.resumeEvents?.() ?? []).findLast(e => e.turnId === this.#turnId && e.acpPromptId
@@ -823,6 +825,23 @@ export class AcpDriver extends Driver {
       };
     }
     this.emit('init', this.info ?? { model: this.model, effort: this.effort });
+  }
+
+  /** The open steps of the adopted reply, and the text that was being written. */
+  #restoreItems() {
+    const items = this.itemsOf(this.#turnId);
+    const last = items.at(-1);
+    if (last?.open && ['text', 'thinking'].includes(last.kind)) this.#stream = { id: last.id, kind: last.kind };
+    for (const e of items) {
+      if (e.kind === 'subagent') this.#lastSub = e.id;
+      if (!e.open || ['text', 'thinking'].includes(e.kind) || e.name === 'compact') continue;
+      // A later notice carries only what changed, so give back the rest.
+      const named = e.kind === 'subagent' || (e.kind !== 'tool' && !['Bash', 'Edit'].includes(e.name));
+      const acp = { kind: { command: 'execute', edit: 'edit' }[e.kind], title: e.agent?.description ?? e.command ?? e.name, rawInput: e.input,
+        _meta: { ...(named ? { 'cognition.ai/inferenceToolName': e.name } : {}), ...(e.cwd ? { 'cognition.ai/cwd': e.cwd } : {}),
+          ...(e.parentId ? { 'cognition.ai/subagent_context': true } : {}) } };
+      this.#items.set(e.id, { acp, kind: e.kind, command: e.command, changes: e.changes ?? [], name: named ? e.name : null, output: e.output ?? '' });
+    }
   }
 
   // ------------------------------------------------------------------ wire
@@ -1400,7 +1419,7 @@ export class AcpDriver extends Driver {
     if (!text) return;
     if (!this.#stream || this.#stream.kind !== kind) {
       this.#closeStream();
-      const id = `${this.#turnId ?? 's'}-${kind === 'text' ? 'm' : 'k'}${++this.#itemSeq}`;
+      const id = `${this.#turnId ?? 's'}-${kind === 'text' ? 'm' : 'k'}-${this.#tag}-${++this.#itemSeq}`;
       this.#stream = { id, kind };
       this.push('item.start', { id, kind, turnId: this.#turnId });
     }
@@ -1414,7 +1433,7 @@ export class AcpDriver extends Driver {
   }
 
   #toolCall(u) {
-    this.#toolUpdate({ ...u, toolCallId: u.toolCallId ?? `tool-${++this.#itemSeq}` });
+    this.#toolUpdate({ ...u, toolCallId: u.toolCallId ?? `tool-${this.#tag}-${++this.#itemSeq}` });
   }
 
   #toolUpdate(u) {

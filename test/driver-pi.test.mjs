@@ -573,6 +573,30 @@ test('pi adopt: a process still running keeps its turn working', async (t) => {
   assert.equal(driver.status, 'working');
 });
 
+test('pi adopt: the message that Pi was writing is not shown a second time', async () => {
+  let read;
+  const lines = (...frames) => read(frames.map((frame) => JSON.stringify(frame) + '\n').join(''));
+  const pipe = { onData: (cb) => { read = cb; }, onExit: () => {}, end: () => {}, kill: () => {}, detach: () => {},
+    write: (line) => { const { id, type } = JSON.parse(line); lines({ id, type: 'response', command: type, success: true, data: { isStreaming: true } }); } };
+  const events = [{ type: 'turn.start', turnId: 'turn-a' },
+    { type: 'item.start', id: 'k1:0', turnId: 'turn-a', kind: 'thinking' }, { type: 'item.done', id: 'k1:0' },
+    { type: 'item.start', id: 'm1:1', turnId: 'turn-a', kind: 'text' }];
+  const driver = new PiDriver({ cmd: '/bin/false', args: [], cwd: tmpdir(), env: {}, procHost: { hasProc: () => true, procPipe: () => pipe }, procId: 's',
+    openTurn: () => 'turn-a', resumeEvents: () => events });
+  const log = collect(driver);
+  await driver.start();
+  const content = [{ type: 'thinking', text: 'plan' }, { type: 'text', text: 'All done.' }];
+  lines({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 1, delta: ' done.' } },
+    { type: 'message_end', message: { role: 'assistant', content } });
+  assert.deepEqual(log.of('item.start'), []);
+  assert.deepEqual(log.of('item.delta').map((e) => [e.id, e.text]), [['m1:1', ' done.']]);
+  assert.deepEqual(log.of('item.done').map((e) => e.id), ['m1:1']);
+  lines({ type: 'message_start', message: { role: 'assistant', content: [] } },
+    { type: 'message_end', message: { role: 'assistant', content } });
+  assert.equal(log.of('item.start').length, 2);
+  assert.ok(log.of('item.start').every((e) => !events.some((old) => old.id === e.id)));
+});
+
 test('pi: a cycle the agent starts by itself is its own turn, open through a quiet gap until it settles', async (t) => {
   const { driver, log } = livePi(t, 'wake');
   await driver.send('go');

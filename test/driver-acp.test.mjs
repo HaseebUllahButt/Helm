@@ -549,6 +549,38 @@ test('acp adopt: a prompt that failed while helm restarted ends its turn as an e
   assert.equal(driver.status, 'idle');
 });
 
+test('acp adopt: the rest of a reply goes on after its open step, not into its first paragraph', async (t) => {
+  const { driver: first, log } = live(t, 'plain', { FAKE_TURN_MS: '600000' });
+  let read;
+  const pipe = { onData: (cb) => { read = cb; }, onExit: () => {}, write: () => {}, end: () => {}, kill: () => {}, detach: () => {} };
+  await first.send('go');
+  await log.until((e) => e.type === 'item.start');
+  const { turnId, acpPromptId } = log.of('turn.start')[0];
+  const events = [...log.events,
+    { type: 'item.done', id: log.of('item.start')[0].id, status: 'ok' },
+    { type: 'item.start', id: 'call', turnId, kind: 'command', name: 'Bash', input: { command: 'npm test' }, command: 'npm test' }];
+  const second = new DevinDriver({ cmd: 'devin', args: [], cwd: tmpdir(), env: {}, mode: 'edit', engineSessionId: 'live-1',
+    procHost: { hasProc: () => true, procPipe: () => pipe }, procId: 's', openTurn: () => turnId, resumeEvents: () => events });
+  const after = collect(second);
+  await second.start();
+  const update = (u) => read(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'live-1', update: u } }) + '\n');
+  update({ sessionUpdate: 'tool_call_update', toolCallId: 'call', status: 'completed' });
+  update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'next' } });
+  read(JSON.stringify({ jsonrpc: '2.0', id: acpPromptId, result: { stopReason: 'end_turn' } }) + '\n');
+  assert.deepEqual(after.of('item.update').map((e) => [e.kind, e.name, e.command]), [['command', 'Bash', 'npm test']]);
+  const [thought] = after.of('item.start');
+  assert.ok(!events.some((e) => e.id === thought.id), 'a new part gets a new id');
+
+  // The words that the last Helm was in the middle of go on in the same part.
+  const third = new DevinDriver({ cmd: 'devin', args: [], cwd: tmpdir(), env: {}, mode: 'edit', engineSessionId: 'live-1',
+    procHost: { hasProc: () => true, procPipe: () => pipe }, procId: 's', openTurn: () => turnId, resumeEvents: () => log.events });
+  const same = collect(third);
+  await third.start();
+  update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: ' more' } });
+  assert.equal(same.of('item.start').length, 0);
+  assert.equal(same.of('item.delta')[0].id, log.of('item.start')[0].id);
+});
+
 test('acp adopt: a saved busy status with nothing open is corrected to idle', async (t) => {
   const { adopt } = survivor(t, 'plain');
   const { driver } = adopt({ openTurn: () => null, pendingEvents: () => [] });

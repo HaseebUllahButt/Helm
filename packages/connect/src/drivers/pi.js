@@ -75,6 +75,8 @@ class PiRpcDriver extends Driver {
   /** contentIndex already emitted whole from a snapshot */
   #done = new Set();
   #msgSeq = 0;
+  /** Keeps an item id here apart from those that an earlier Helm or Pi process gave. */
+  #tag = randomUUID().slice(0, 4);
   #turnId = null;
   /** prompts sent but not yet settled, oldest first - followUps queue */
   #turnQueue = [];
@@ -381,6 +383,7 @@ class PiRpcDriver extends Driver {
       this.#recoveredPrompts.set(`helm-input-${e.clientId}`, { inputId, turnId: prompt?.turnId,
         queued: prompt?.followUp !== false, agentMessageId: prompt ? undefined : helpers.get(inputId) });
     }
+    this.#restoreItems();
     this.#bindPipe(pipe);
     for (const e of this.pendingEvents?.() ?? []) {
       this.#requests.set(e.requestId, { id: e.requestId, method: e.dialogMethod });
@@ -409,6 +412,20 @@ class PiRpcDriver extends Driver {
     for (const { inputId } of this.#recoveredPrompts.values()) this.push('input.unconfirmed', { inputId });
     if (this.#turnQueue.length) this.#settleTurns(this.#turnQueue.length, 'ok');
     else this.push('status', { status: 'idle' });
+  }
+
+  /** The message that Pi was writing, so that its end does not show it a second time. */
+  #restoreItems() {
+    const items = this.itemsOf(this.#turnId);
+    const part = (id) => /^[mk](.+):(\d+)$/.exec(id) ?? [];
+    const message = part(items.findLast((e) => ['text', 'thinking'].includes(e.kind))?.id)[1];
+    for (const e of items) {
+      if (e.name === 'compact') { if (e.open) this.#compacting = e.id; continue; }
+      const [, of, index] = part(e.id);
+      if (!of || of !== message) continue;
+      this.#seen.add(Number(index));
+      if (e.open) this.#blocks.set(Number(index), e.id);
+    }
   }
 
   #write(obj, receiptId, written) {
@@ -1126,14 +1143,14 @@ class PiRpcDriver extends Driver {
     const key = e.contentIndex ?? 0;
     switch (e.type) {
       case 'text_start': {
-        const id = `m${this.#msgSeq}:${key}`;
+        const id = `m${this.#tag}-${this.#msgSeq}:${key}`;
         this.#blocks.set(key, id);
         this.#seen.add(key);
         this.push('item.start', { id, kind: 'text', turnId: this.#turnId });
         return;
       }
       case 'thinking_start': {
-        const id = `k${this.#msgSeq}:${key}`;
+        const id = `k${this.#tag}-${this.#msgSeq}:${key}`;
         this.#blocks.set(key, id);
         this.#seen.add(key);
         this.push('item.start', { id, kind: 'thinking', turnId: this.#turnId });
@@ -1193,7 +1210,7 @@ class PiRpcDriver extends Driver {
       if ((block?.type !== 'text' && block?.type !== 'thinking') || !body) continue;
       if (this.#seen.has(i) || this.#done.has(i)) continue;
       this.#done.add(i);
-      const id = `${block.type === 'thinking' ? 'k' : 'm'}${this.#msgSeq}:${i}`;
+      const id = `${block.type === 'thinking' ? 'k' : 'm'}${this.#tag}-${this.#msgSeq}:${i}`;
       const kind = block.type === 'thinking' ? 'thinking' : 'text';
       this.push('item.start', { id, kind, turnId: this.#turnId });
       this.push('item.delta', { id, text: body });
