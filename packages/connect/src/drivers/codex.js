@@ -849,8 +849,63 @@ function wholeCommand(command) {
   return words?.length === 3 && words[2].trim() ? words[2] : command;
 }
 
+const ELICITATION = 'mcpServer/elicitation/request';
+const SKIP = 'Skip';
+
+/** The choices of one form field: { label, value }. Empty when the owner types the answer. */
+function fieldChoices(field) {
+  const list = field.type === 'array' ? field.items ?? {} : field;
+  const titled = list.oneOf ?? list.anyOf;
+  if (Array.isArray(titled)) return titled.map((o) => ({ label: String(o.title ?? o.const), value: o.const }));
+  if (Array.isArray(list.enum)) return list.enum.map((value, i) => ({ label: String(list.enumNames?.[i] ?? value), value }));
+  if (field.type === 'boolean') return [{ label: 'Yes', value: true }, { label: 'No', value: false }];
+  return field.default != null && field.type !== 'array' ? [{ label: String(field.default), value: field.default }] : [];
+}
+
+/** The fields of a form that a connected tool server sent, as questions. */
+function formFields({ message, requestedSchema }) {
+  const required = new Set(requestedSchema?.required ?? []);
+  const fields = Object.entries(requestedSchema?.properties ?? {}).filter(([, field]) => field && typeof field === 'object');
+  return fields.map(([id, field], i) => {
+    const name = [field.title || id, field.description].filter(Boolean).join(': ');
+    const twice = fields.some(([other, f]) => other !== id && [f.title || other, f.description].filter(Boolean).join(': ') === name);
+    const choices = fieldChoices(field);
+    return { id, field, name: field.title || id, choices, optional: !required.has(id),
+      question: [i === 0 && message, twice ? `${name} (${id})` : name].filter(Boolean).join('\n') };
+  });
+}
+
+/** The owner's answers in the form's own values. An answer that the form cannot take keeps the card open. */
+function formContent(params, decision) {
+  const content = {};
+  for (const { id, field, name, choices, optional, question } of formFields(params)) {
+    const typed = decision.answers?.[question] ?? decision.answers?.[id];
+    const list = decision.answerLists?.[question] ?? decision.answerLists?.[id]
+      ?? (typed == null ? [] : field.type === 'array' ? String(typed).split(',').map((s) => s.trim()).filter(Boolean) : [String(typed)]);
+    if (!list.length || optional && list.length === 1 && list[0] === SKIP) {
+      if (optional) continue;
+      throw new Error(`Answer “${name}” first.`);
+    }
+    const values = list.map((label) => {
+      const choice = choices.find((c) => c.label === label);
+      if (choice) return choice.value;
+      if (field.type === 'number' || field.type === 'integer') {
+        const number = Number(label);
+        if (!label.trim() || !Number.isFinite(number)) throw new Error(`Type a number for “${name}”.`);
+        return number;
+      }
+      if (field.type === 'boolean' || field.type === 'array' || field.enum || field.oneOf) throw new Error(`Choose one of the answers for “${name}”.`);
+      return label;
+    });
+    content[id] = field.type === 'array' ? values : values[0];
+  }
+  return content;
+}
+
 /** What answering a server request needs from it, kept on its card in the log. */
 const savedParams = (p) => ({
+  ...(p.serverName ? { turnId: p.turnId, serverName: p.serverName, message: p.message, requestedSchema: p.requestedSchema,
+    persist: [p._meta?.persist].flat().includes('session') } : {}),
   ...(p.availableDecisions ? { availableDecisions: p.availableDecisions } : {}),
   ...(p.permissions ? { permissions: p.permissions } : {}),
   ...(p.questions ? { questions: p.questions.map((q) => ({ id: q.id, question: q.question })) } : {}),
@@ -2198,6 +2253,10 @@ export class CodexDriver extends Driver {
         result = { answers };
         break;
       }
+      case ELICITATION:
+        result = decision.option === 'deny' ? { action: 'decline', content: null, _meta: null }
+          : { action: 'accept', content: formContent(raw.params, decision), _meta: decision.option === 'always' ? { persist: 'session' } : null };
+        break;
       default:
         result = { decision: decision.option === 'deny' ? 'decline' : 'accept' };
     }
@@ -2867,7 +2926,8 @@ export class CodexDriver extends Driver {
       this.#restored.delete(requestId);
       // The card the log already shows for this very request.
       // A card saved by an older Helm can hold only a part of the command.
-      const part = m.method === 'item/commandExecution/requestApproval' && p.command && saved.detail !== wholeCommand(p.command);
+      const part = m.method === 'item/commandExecution/requestApproval' && p.command && saved.detail !== wholeCommand(p.command)
+        || m.method === ELICITATION && JSON.stringify(saved.codex?.params) !== JSON.stringify(savedParams(p));
       if (savedRequest(saved).method === m.method && saved.itemId === p.itemId && !part) {
         if (p.isBlocking !== false) this.push('status', { status: 'blocked' });
         return;
@@ -2876,7 +2936,7 @@ export class CodexDriver extends Driver {
       this.push('permission.resolved', { requestId, decision: 'cancelled' });
     }
     const known = this.#items.get(p.itemId) ?? {};
-    let kind, title, detail, questions, reason = p.reason ?? undefined;
+    let kind, title, detail, questions, tool = m.method.split('/')[1], reason = p.reason ?? undefined;
     const options = [{ id: 'allow', role: 'allow', label: 'Allow' }];
     const available = p.availableDecisions ?? [];
     const amend = available.find((d) => typeof d === 'object' && d.acceptWithExecpolicyAmendment);
@@ -2912,6 +2972,35 @@ export class CodexDriver extends Driver {
           options: (q.options ?? []).map((o) => ({ label: o.label ?? String(o), description: o.description })),
         }));
         break;
+      case ELICITATION: {
+        // Codex asks before it uses a connected tool, or the tool's server
+        // asks the owner something itself: a form, or a page to open.
+        const server = tool = p.serverName;
+        const name = p._meta?.codex_approval_kind === 'mcp_tool_call' && p._meta.tool_name;
+        const fields = name ? [] : formFields(p);
+        if (fields.length) {
+          kind = 'question';
+          title = `${server} asks`;
+          options.length = 0;
+          options.push({ id: 'deny', role: 'deny', label: 'Decline' });
+          questions = fields.map((f) => ({ question: f.question, id: f.id, multiSelect: f.field.type === 'array',
+            options: [...f.choices.map((c) => ({ label: c.label })), ...(f.optional ? [{ label: SKIP }] : [])] }));
+          break;
+        }
+        kind = 'tool';
+        if (name) {
+          title = `Use ${name} from ${server}`;
+          reason = p._meta.tool_description || undefined;
+          const input = p._meta.tool_params;
+          detail = input && Object.keys(input).length ? clip(JSON.stringify(input, null, 2), 4000) : undefined;
+          if (savedParams(p).persist) options.push({ id: 'always', role: 'allow-always', label: 'Allow for this session' });
+        } else {
+          title = p.url ? `${server} asks you to open a page` : `${server} asks`;
+          detail = [p.message, p.url].filter(Boolean).join('\n');
+          if (p.url) options[0].label = 'I opened the page';
+        }
+        break;
+      }
       default:
         kind = 'tool';
         title = m.method;
@@ -2921,7 +3010,7 @@ export class CodexDriver extends Driver {
 
     if (p.isBlocking !== false) this.push('status', { status: 'blocked' });
     this.push('permission.request', {
-      requestId, itemId: p.itemId, kind, tool: m.method.split('/')[1], title, detail,
+      requestId, itemId: p.itemId, kind, tool, title, detail,
       parentId: p.threadId && p.threadId !== this.threadId ? this.#subagentThreads.get(p.threadId) : undefined,
       reason, questions, options, defaultTo: 'allow', allowEdit: false,
       codex: { id: m.id, method: m.method, params: savedParams(p) },

@@ -26,7 +26,8 @@ Protocol: JSON over stdin and stdout (`drivers/acp.js`).
 | gemini, kimi, muse | no driver | – | – | – | native chat only | no | no |
 | webchat | `helm webchat worker` types into a site in the owner's browser | none: answers only, no tools | no | the account's model, chosen in the site's picker | stop presses the site's Stop; the site address continues the chat | no | no |
 
-Questions to the owner: Claude and Codex (`requestUserInput`); Pi and OMP
+Questions to the owner: Claude; Codex (`requestUserInput`, and forms that a
+connected tool server sends, `mcpServer/elicitation/request`); Pi and OMP
 through extension dialogs. Todo cards: Codex (`turn/plan`) and the ACP
 tools. Not checked: Claude and Pi todos, ACP questions beyond approvals,
 Grok effort in a live chat, Cursor effort, the Antigravity model list.

@@ -476,6 +476,38 @@ test('answering one Codex approval keeps the next request blocked', async t => {
   assert.equal(driver.status, 'working');
 });
 
+test('a connected tool and its form get the answer in the form that Codex reads', async t => {
+  const { driver, emit, writes } = scriptedCodex(t, { reply(request) {
+    if (request.method === 'thread/read') return { result: { thread: { status: { type: 'idle' }, turns: [] } } };
+    if (!request.method) return false;
+  } });
+  await driver.start();
+  const asked = (id, params) => {
+    emit({ id, method: 'mcpServer/elicitation/request', params: { threadId: 'scripted-thread', turnId: 'turn', serverName: 'tickets', mode: 'form', ...params } });
+    return driver.pending.get(String(id));
+  };
+  const answered = async (id, decision) => { await driver.answer(String(id), decision); return writes.at(-1).result; };
+  const tool = { message: 'Allow the tool?', requestedSchema: { type: 'object', properties: {} },
+    _meta: { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'], tool_name: 'close_ticket', tool_params: { id: '42' } } };
+  assert.equal(asked(1, tool).title, 'Use close_ticket from tickets');
+  assert.deepEqual(await answered(1, { option: 'allow' }), { action: 'accept', content: {}, _meta: null });
+  asked(2, tool);
+  assert.deepEqual(await answered(2, { option: 'always' }), { action: 'accept', content: {}, _meta: { persist: 'session' } });
+  asked(3, tool);
+  assert.equal((await answered(3, { option: 'deny' })).action, 'decline');
+
+  const form = asked(4, { message: 'New ticket', requestedSchema: { type: 'object', required: ['count', 'urgent'], properties: {
+    count: { type: 'integer', title: 'Count' }, urgent: { type: 'boolean' },
+    team: { type: 'string', oneOf: [{ const: 'w', title: 'Web' }] }, tags: { type: 'array', items: { type: 'string', enum: ['a', 'b'] } }, note: { type: 'string' },
+  } } });
+  const [count, urgent, team, tags, note] = form.questions.map(q => q.question);
+  const answerLists = { [count]: ['two'], [urgent]: ['No'], [team]: ['Web'], [tags]: ['a', 'b'], [note]: ['Skip'] };
+  await assert.rejects(driver.answer('4', { option: 'allow', answerLists }), /Type a number/);
+  assert.ok(driver.pending.has('4'), 'the card stays open for a right answer');
+  assert.deepEqual((await answered(4, { option: 'allow', answerLists: { ...answerLists, [count]: ['2'] } })).content,
+    { count: 2, urgent: false, team: 'w', tags: ['a', 'b'] });
+});
+
 test('a Codex server that the last Helm never greeted is greeted by the next one', async t => {
   let ready = false;
   const { driver, log } = scriptedCodex(t, { reply(request, notify) {
