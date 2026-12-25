@@ -135,6 +135,9 @@ Helm keeps a small test suite. Most fixes need no new test.
 - Roster cleaning must leave a valid record exactly as it is, or machines
   re-send rosters forever. Validate and reject; normalise where it is used.
 - A latency number is only real after about 10 seconds of samples.
+- Never attach an inspector to the live Helm: it crashed once. To see what
+  blocks it after a start, `touch ~/.helm/profile-next-start`; the next start
+  writes `~/.helm/start.cpuprofile` two minutes later.
 - On a machine with ananicy (the owner's `why`), a program that starts as
   `node` gets idle CPU and disk priority, and so does all it starts. Start
   Helm's own Node programs with `ownNode()` (own-node.js), never with
