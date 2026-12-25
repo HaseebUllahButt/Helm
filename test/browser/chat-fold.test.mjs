@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { readFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 
 // The chat reads like a conversation: what the agent did folds into one
 // quiet row, the answer stands alone, and a pill takes you back to the latest.
@@ -11,7 +11,7 @@ let browser, bundle, styles;
 const shots = process.env.HELM_TEST_SCREENSHOT_DIR;
 before(async () => {
   if (shots) await mkdir(shots, { recursive: true });
-  bundle = await build({ stdin: { contents: `
+  bundle = await appScript({ stdin: { contents: `
     import React from 'react';
     import { createRoot } from 'react-dom/client';
     import { Transcript } from './apps/web/src/session/Transcript';
@@ -49,7 +49,7 @@ before(async () => {
       },
     };
     window.show = (name, status = 'idle') => root.render(<Transcript status={status} loaded turns={scenes[name]()} onBranch={() => {}} />);
-  `, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'iife', jsx: 'automatic' });
+  `, resolveDir: process.cwd(), loader: 'tsx' } });
   styles = (await readFile('apps/web/src/styles.css', 'utf8')).replace(/^@import[^;]+;/gm, '');
   browser = await chromium.launch({ headless: true, ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
 });
@@ -64,7 +64,7 @@ async function pageFor(t, { width = 390, height = 844 } = {}) {
   await page.goto('http://helm.test/');
   await page.setContent('<div class="main showing" style="height:100vh;width:100%;display:flex;flex-direction:column"><div id="root" style="flex:1;display:flex;flex-direction:column;min-height:0"></div></div>');
   await page.addStyleTag({ content: styles });
-  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  await bundle(page);
   return page;
 }
 

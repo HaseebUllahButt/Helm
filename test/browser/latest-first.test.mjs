@@ -1,11 +1,11 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 import { chromium } from '@playwright/test';
 
 let browser, script;
 before(async () => {
-  const bundle = await build({ stdin: { contents: `
+  script = await appScript({ stdin: { contents: `
     import React from 'react';
     import { createRoot } from 'react-dom/client';
     import { useSessionLog } from './apps/web/src/session/useSessionLog';
@@ -25,8 +25,7 @@ before(async () => {
     const root = createRoot(document.getElementById('root'));
     window.mount = () => root.render(<Probe />); window.unmount = () => root.render(null);
     window.cache = cache;
-  `, loader: 'tsx', resolveDir: process.cwd() }, bundle: true, write: false, format: 'iife', jsx: 'automatic' });
-  script = bundle.outputFiles[0].text;
+  `, loader: 'tsx', resolveDir: process.cwd() } });
   browser = await chromium.launch({ headless: true, ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
 });
 after(async () => browser?.close());
@@ -52,7 +51,7 @@ async function device(t) {
     window.latest = { events: window.events(1, 'Current reply'), firstSeq: 1, logFirst: 1, last: 3, pending: [], session: { status: 'working' } };
     window.reply = async method => method === 'session.events' ? window.latest : { last: window.latest.last, status: window.latest.session.status };
   });
-  await page.addScriptTag({ content: script });
+  await script(page);
   return page;
 }
 const ready = page => page.waitForFunction(() => window.state?.log.loaded && !window.state.syncing);

@@ -135,13 +135,11 @@ test('daemon retries rejected upgrades and transient describe failures', { timeo
 });
 
 test('a stalled daemon WebSocket handshake expires and reconnects', { timeout: 18000 }, async context => {
-  const setup = await fixture(context, () => {});
-  const started = Date.now();
+  const setup = await fixture(context, () => {}, { handshakeTimeout: 1000 });
   setup.link.start();
   await setup.ready;
   assert.equal(setup.upgrades(), 2);
   assert.equal(setup.link.connected, true);
-  assert.ok(Date.now() - started < 17000);
 });
 
 test('stopping during description cannot start a new connection', async context => {

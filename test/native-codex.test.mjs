@@ -33,6 +33,14 @@ const until = async (fn, ms = 5000) => {
   const end = Date.now() + ms;
   while (!fn()) { if (Date.now() > end) throw new Error('timed out waiting for the state'); await new Promise((r) => setTimeout(r, 5)); }
 };
+// An event that arrives during a check leaves the chat to the next check, so
+// one list is not always enough to see that the terminal closed it.
+const listedClosed = async (sessions, id) => {
+  for (const end = Date.now() + 5000; ;) {
+    const row = (await sessions.list()).find((r) => r.id === id);
+    if (!row.alive || Date.now() > end) return row;
+  }
+};
 const createSessions = () => new Sessions({ terminals: new OfflineHost(), nativeHost: new OfflineHost(), procHost: new OfflineHost(),
   nativeDiscovery: true, launchAuth: async () => new Map(), launchModels: async () => null });
 const http = createServer();
@@ -372,21 +380,21 @@ test('a link Codex drops while a chat starts is opened again before the first me
   await d.kill();
 });
 
-test('busy native input uses the active terminal turn and unloaded native threads become offline', async () => {
+test('busy native input uses the active terminal turn and unloaded native threads become offline', async t => {
   nativeId = '01a11111-0000-7000-8000-000000000004';
   activeTurn = 'terminal-active-turn';
   const sessions = createSessions();
+  // A failure here must not leave the fake daemon empty for the tests below.
+  t.after(async () => { loaded = true; activeTurn = null; await sessions.stop(); });
   const s = (await sessions.list()).find(s => s.engineSessionId === nativeId);
   const before = seen.length;
   await sessions.input(s.id, 'Follow the normal CLI behavior');
   const steer = seen.slice(before).find(m => m.method === 'turn/steer');
   assert.equal(steer.params.expectedTurnId, activeTurn);
   loaded = false;
-  const missing = (await sessions.list()).find(row => row.id === s.id);
+  const missing = await listedClosed(sessions, s.id);
   assert.equal(missing.alive, false);
   assert.equal(missing.status, 'idle');
-  loaded = true; activeTurn = null;
-  await sessions.stop();
 });
 
 test('Helm-created Codex sessions use the existing daemon while preserving the explicit model and permissions', async () => {
@@ -549,7 +557,7 @@ test('a native thread closed in its terminal drops questions nobody can answer, 
   const s = (await sessions.list()).find((row) => row.engineSessionId === nativeId);
   await until(() => sessions.history(s.id).pending.length === 1);
   loaded = false;
-  const row = (await sessions.list()).find((r) => r.id === s.id);
+  const row = await listedClosed(sessions, s.id);
   assert.equal(row.alive, false);
   assert.equal(row.status, 'idle');
   assert.deepEqual(sessions.history(s.id).pending, [], 'the closed terminal cannot answer its old question');
@@ -746,7 +754,7 @@ test('a Codex thread still open in its daemon keeps its worktree until the daemo
   assert.equal(await sessions.worktreeTidy(s.id, later), false, 'the thread is open: the folder stays');
   assert.ok(existsSync(path));
   loaded = false;
-  await sessions.list();
+  await listedClosed(sessions, s.id);
   assert.equal(await sessions.worktreeTidy(s.id, later), true, 'the daemon closed it: an unused folder goes');
   assert.ok(!existsSync(path));
 });

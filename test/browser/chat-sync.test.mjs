@@ -2,10 +2,11 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from '@playwright/test';
 import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 
 let browser, script;
 before(async () => {
-  const bundle = await build({stdin:{contents:`
+  script = await appScript({stdin:{contents:`
     import React from 'react';
     import { createRoot } from 'react-dom/client';
     import { useSessionLog } from './apps/web/src/session/useSessionLog';
@@ -19,8 +20,7 @@ before(async () => {
     window.unmount=()=>root.render(null);
     window.seed=events=>saveCached('machine','chat',events.at(-1)?.seq??0,events,events[0]?.seq??0);
     window.emit=(kind,payload,machine='machine')=>listeners.forEach(fn=>fn(machine,kind,payload));
-  `,resolveDir:process.cwd(),loader:'tsx'},bundle:true,write:false,format:'iife',jsx:'automatic'});
-  script=bundle.outputFiles[0].text;
+  `,resolveDir:process.cwd(),loader:'tsx'}});
   browser=await chromium.launch({headless:true,...(process.env.HELM_TEST_CHROMIUM?{executablePath:process.env.HELM_TEST_CHROMIUM}:{})});
 });
 after(async()=>browser?.close());
@@ -55,7 +55,7 @@ async function device(t,remote,{cache,clock=false}={}) {
   await page.goto('http://helm-test/');
   if(clock) await page.clock.install();
   await page.exposeFunction('rpc',(...args)=>remote.rpc(...args));
-  await page.addScriptTag({content:script});
+  await script(page);
   if(cache) await page.evaluate(events=>window.seed(events),cache);
   await page.evaluate(()=>window.mount());
   return page;
