@@ -135,3 +135,16 @@ test('one typed word in a Markdown note changes nothing else in the file', async
   await canvas(page).getByLabel('Header of plan.md').fill('---\nname: ship\n---');
   await page.waitForFunction(() => window.writes.at(-1).text.startsWith('---\nname: ship\n---\n\n# Deploy\n'));
 });
+
+test('words typed during a save are saved after the canvas closes', async t => {
+  const page = await open(t, 1280);
+  await openNote(page, 'Start\n', 'Start');
+  await page.evaluate(() => { window.holdWrites = new Promise(done => { window.letWrites = done; }); });
+  await page.keyboard.type(' FIRST');
+  await page.waitForFunction(() => window.writes.length === 1);
+  await page.keyboard.type(' LAST');
+  await canvas(page).getByRole('button', { name: 'Close canvas' }).click();
+  await page.evaluate(() => window.letWrites());
+  await page.waitForFunction(() => window.note.text === 'Start FIRST LAST\n');
+  assert.equal(await page.evaluate(() => window.writes.length), 2);
+});

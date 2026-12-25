@@ -49,6 +49,12 @@ const isMarkdown = (p: string) => /\.(md|mdx|markdown)$/i.test(p);
 /** Unsaved edits, by machine, folder and file, for as long as the app is open. */
 const drafts = new Map<string, { text: string; base: FileText }>();
 const draftKey = (env: string, cwd: string, path: string) => `${env}\0${cwd}\0${path}`;
+/** Saves on their way, by draft. A save goes on after its file closes, and the file can open again during it. */
+const saves = new Map<string, Promise<void>>();
+/** The open files, by draft. An open file saves its own newer text. */
+const openFiles = new Map<string, number>();
+// Closing the app while text is not saved asks first, also when its file is closed.
+globalThis.window?.addEventListener('beforeunload', (e) => { if (drafts.size) e.preventDefault(); });
 
 /** Ctrl/Cmd+Shift+D: D for document. */
 export function isCanvasKey(e: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'> & { isComposing?: boolean }) {
@@ -476,7 +482,8 @@ function CanvasFile({ client, env, cwd, path, hidden, onBack, onClose }: {
   const setDraft = (text: string | null) => {
     if (text != null && loaded?.text != null) text = keepLineEnds(loaded.text, text);
     setDraftRaw(text);
-    if (text == null || (loaded && text === loaded.text)) drafts.delete(dkey);
+    // Text put back as it was during a save is still a change from what that save writes.
+    if (text == null || (loaded && text === loaded.text && !saves.has(dkey))) drafts.delete(dkey);
     else if (loaded) drafts.set(dkey, { text, base: loaded });
   };
   const live = useRef({ file, dirty, theirs }); live.current = { file, dirty, theirs };
@@ -484,8 +491,11 @@ function CanvasFile({ client, env, cwd, path, hidden, onBack, onClose }: {
   useEffect(() => {
     let alive = true;
     if (hidden) { setFile({ path, hidden: true }); return; }
-    const at = revision.current;
-    client.rpc<FileText>(env.id, 'git.file', { cwd, path }, 30_000)
+    let at = revision.current;
+    openFiles.set(dkey, (openFiles.get(dkey) ?? 0) + 1);
+    // A save from before this file closed ends first, or its text looks like another person's edit.
+    (saves.get(dkey) ?? Promise.resolve())
+      .then(() => { at = revision.current; return client.rpc<FileText>(env.id, 'git.file', { cwd, path }, 30_000); })
       .then((f) => {
         if (!alive || at !== revision.current) return;
         revision.current++;
@@ -498,7 +508,11 @@ function CanvasFile({ client, env, cwd, path, hidden, onBack, onClose }: {
         if (drafts.has(dkey)) setProblem(errorMessage(e, { fallback: 'Helm cannot open this file.' }));
         else setFile({ error: errorMessage(e, { fallback: 'Helm cannot open this file.' }) });
       });
-    return () => { alive = false; };
+    return () => {
+      alive = false;
+      const left = openFiles.get(dkey)! - 1;
+      if (left) openFiles.set(dkey, left); else openFiles.delete(dkey);
+    };
   }, [client, env.id, cwd, path, hidden]);
 
   // Follow the agent's edits. With none of the owner's pending, the page just
@@ -530,27 +544,51 @@ function CanvasFile({ client, env, cwd, path, hidden, onBack, onClose }: {
   }, [client, env.id, cwd, path, hidden]);
 
   const save = async (over?: FileText) => {
-    if (!loaded || draft == null || savingNow.current) return;
-    savingNow.current = true; revision.current++;
+    if (!drafts.has(dkey) || savingNow.current) return;
+    savingNow.current = true;
     setSaving(true); setProblem('');
-    try {
-      const baseHash = over?.hash ?? loaded.hash ?? '';
-      const r = await client.rpc<Saved>(env.id, 'git.write', { cwd, path, text: draft, base: baseHash }, 30_000);
-      if (r.conflict) {
-        if (r.gone) { setProblem('This file was deleted or moved. Copy your text before you leave.'); return; }
-        const now = await client.rpc<FileText>(env.id, 'git.file', { cwd, path }, 30_000);
-        setTheirs(now);
-        return;
+    // The kept draft, not this render's text: a later word can be in it.
+    const run = async () => {
+      await saves.get(dkey);
+      revision.current++;
+      for (let tries = 1; ;) {
+        const draft = drafts.get(dkey);
+        if (!draft) return;
+        const { text, base } = draft;
+        let r: Saved;
+        try { r = await client.rpc<Saved>(env.id, 'git.write', { cwd, path, text, base: over?.hash ?? base.hash ?? '' }, 30_000); }
+        catch (e) {
+          // No one sees an error of a closed file, so Helm tries again for a while.
+          if (openFiles.has(dkey) || tries > 5) throw e;
+          await new Promise((again) => setTimeout(again, 2000 * tries++));
+          continue;
+        }
+        if (r.conflict) {
+          if (r.gone) { setProblem('This file was deleted or moved. Copy your text before you leave.'); return; }
+          const now = await client.rpc<FileText>(env.id, 'git.file', { cwd, path }, 30_000);
+          // The same text: an earlier try did save it, and only its answer was lost.
+          if (now.text !== text) { setTheirs(now); return; }
+          r = { path, hash: now.hash, size: now.size };
+        }
+        over = undefined;
+        const saved = { ...base, text, hash: r.hash, size: r.size };
+        setFile(saved);
+        setTheirs(null);
+        const kept = drafts.get(dkey);
+        if (kept && kept.text !== text) drafts.set(dkey, { text: kept.text, base: saved });
+        else drafts.delete(dkey);
+        // Words typed during the save: an open file waits for a pause in the typing, a closed one saves them now.
+        if (openFiles.has(dkey)) return;
       }
-      const saved = { ...loaded, text: draft, hash: r.hash, size: r.size };
-      setFile(saved);
-      const kept = drafts.get(dkey);
-      if (kept && kept.text !== draft) drafts.set(dkey, { text: kept.text, base: saved });
-      else drafts.delete(dkey);
-      setTheirs(null);
-    } catch (e: any) {
+    };
+    const going = run().catch((e: any) => {
       setProblem(/unknown|not supported/i.test(e?.message ?? '') ? 'Update Helm on this machine to save files here.' : errorMessage(e, { machine: env.name, fallback: 'Helm cannot save the file.' }));
-    } finally { savingNow.current = false; revision.current++; setSaving(false); }
+    }).finally(() => {
+      if (saves.get(dkey) === going) saves.delete(dkey);
+      savingNow.current = false; revision.current++; setSaving(false);
+    });
+    saves.set(dkey, going);
+    await going;
   };
   // Save once typing pauses. A clash or a failed save waits for the owner.
   useEffect(() => {
@@ -561,14 +599,6 @@ function CanvasFile({ client, env, cwd, path, hidden, onBack, onClose }: {
   // Leaving the file (Back, Close, another file) saves what is left.
   const leave = useRef({ dirty, theirs, save }); leave.current = { dirty, theirs, save };
   useEffect(() => () => { const l = leave.current; if (l.dirty && !l.theirs) void l.save(); }, []);
-
-  // A tab closed with unsaved edits asks first.
-  useEffect(() => {
-    if (!dirty) return;
-    const warn = (e: BeforeUnloadEvent) => { e.preventDefault(); };
-    window.addEventListener('beforeunload', warn);
-    return () => window.removeEventListener('beforeunload', warn);
-  }, [dirty]);
 
   const startEdit = () => {
     if (!loaded || loaded.truncated || !loaded.hash) return;

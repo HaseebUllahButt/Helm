@@ -77,7 +77,7 @@
   "Save mine over it". Secrets and `.git/` are never written; a new file
   under a link that leads out of the repo is refused before any folder is
   made. Edits save themselves 0.7 s after typing stops and when the file
-  closes; there is no save bar, only a
+  closes, also when words come during a save; there is no save bar, only a
   line when a save fails (with Try again) or the clash card. Ctrl/⌘ Z undoes. A Markdown
   file has one mode: its page, which the owner reads and types into
   (Milkdown, loaded on first use; Ctrl/⌘ click opens a link). Only
