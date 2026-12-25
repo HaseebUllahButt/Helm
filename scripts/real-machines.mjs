@@ -39,7 +39,10 @@ async function api(path, ...more) {
 const head = git('commit-tree', 'HEAD^{tree}', '-p', 'HEAD', '-m', 'Try this on a real machine', '-m', words.join('\n') || 'Every test');
 const branch = `real/${machine}/${randomBytes(4).toString('hex')}`;
 const clean = () => { try { git('push', '--quiet', 'origin', '--delete', branch); } catch { console.error(`Delete the branch ${branch} on GitHub.`); } };
-git('push', '--quiet', 'origin', `${head}:refs/heads/${branch}`);
+for (let left = 3; ; left--) {
+  try { git('push', '--quiet', 'origin', `${head}:refs/heads/${branch}`); break; }
+  catch (error) { if (!left) stop(`GitHub did not take the work: ${String(error.stderr || error.message).trim()}`); await sleep(5000); }
+}
 for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { clean(); process.exit(130); });
 let bad = 0;
 try {
