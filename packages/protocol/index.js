@@ -129,7 +129,7 @@ export const M = {
   CLI_UPDATE: 'cli.update',        // { engine? } -> { started, busy?, results[] }  now, one tool or all
   CLI_AUTO_UPDATE: 'cli.autoUpdate', // { on } -> { auto }  this machine's setting, on by default
   MESSAGE_DELIVERY_SETTING: 'session.delivery-setting', // { on? } -> { on } for new sends to this machine
-  ENV_BUNDLE: 'env.bundle',        // { have } -> { head, bundle }  this machine's saved version, for another to take
+  ENV_BUNDLE: 'env.bundle',        // { have, after? } -> { head, bundle, differs? }  this machine's saved version, for another to take
   // A machine runs a newer version: the one told checks at once, not on its
   // next two-minute round. Older machines refuse the method, which is fine.
   ENV_NEWER: 'env.newer',          // { full, time } -> { checking }

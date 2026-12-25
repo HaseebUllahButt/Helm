@@ -9,7 +9,7 @@ import { argv, exit } from 'node:process';
 import {
   loadNetwork, requireNetwork, forgetNetwork, revoke, allEndpoints, hubCredential, secureHubAddress,
   localKey, describeSelf, saveNetwork, machineKind, MACHINE_KINDS,
-  createNetwork,
+  createNetwork, findMachine,
 } from '@helm/protocol/network';
 import { HELM_DIR, SSH_DIR, expand } from '../src/paths.js';
 import { M, CONTROLLER_WORDS, CONTROLLER_REFUSAL } from '@helm/protocol';
@@ -354,6 +354,7 @@ async function joinCmd() {
     throw err;
   }
   console.log(`\n  This machine joined the network. The network has ${Object.keys(net.machines).length} machines.`);
+  tellSharedName(net);
 
   // An invite made with `helm add vm` says so, and a vm is a home: it needs an
   // address of its own and https in front of it, which is the rest of what
@@ -524,6 +525,7 @@ async function setup({ alreadyJoined = false } = {}) {
           code: joinCode, at: joinAt, name: strFlag('name', hostname()), port: localPort,
         });
         console.log(`joined (${Object.keys(net.machines).length} machines).`);
+        tellSharedName(net);
       } catch (err) {
         await resumeServices(paused);
         console.log('failed');
@@ -792,14 +794,18 @@ async function untilBack(env, call) {
 /** A machine by name, short id or full id. */
 function machineId(who) {
   const net = requireNetwork();
-  const all = Object.values(net.machines ?? {});
-  const want = String(who ?? '').toLowerCase();
-  const hit = all.find((m) => m.id === who)
-    || all.find((m) => m.name.toLowerCase() === want)
-    || all.find((m) => m.id.startsWith(want))
-    || all.find((m) => m.name.toLowerCase().startsWith(want));
-  if (!hit) die(`No machine called "${who}" - try: ${all.map((m) => m.name).join(', ')}.`);
-  return hit.id;
+  try { return findMachine(net, who).id; }
+  catch (error) { return die(error.message); }
+}
+
+/** A joined machine can have the name of another one. Say so while it is easy to fix. */
+function tellSharedName(net) {
+  const { name } = net.machines[net.self];
+  const same = Object.values(net.machines).filter((m) => m.id !== net.self && m.name.toLowerCase() === name.toLowerCase());
+  if (!same.length) return;
+  console.log(`  The network already has a machine called "${name}" (${same.map((m) => short(m.id)).join(', ')}).`);
+  console.log('  Give one of them another name in the Helm app.');
+  console.log(`  If the other one is gone, remove it with: helm remove ${short(same[0].id)}`);
 }
 
 /** The same home from every terminal, including on the VM itself. */
@@ -1588,7 +1594,7 @@ async function redesignate() {
     if (isDevice) die(CONTROLLER_REFUSAL);
   }
 
-  const target = who ? machineId(who) : net.self;
+  const target = who !== null ? machineId(who) : net.self;
   const remote = target !== net.self;
   const record = net.machines[target];
   const from = (remote ? record?.kind : record?.kind ?? net.role) ?? 'pc';
@@ -1734,6 +1740,7 @@ async function shareCmd() {
   const args = rest.filter((a, i) => !a.startsWith('--') && !['--name', '--password', '--on', '--for', '--to'].includes(rest[i - 1]));
   const verb = /^\d+$/.test(args[0] ?? '') ? 'add' : (args.shift() ?? 'list');
   const on = strFlag('on');
+  if (rest.includes('--on') && !on) die('Give a machine name after --on.');
   const target = on ? machineId(on) : net.self;
   const where = net.machines[target]?.name ?? 'this machine';
   const host = shareLib.publicHosts(net)[0];
@@ -2346,9 +2353,14 @@ try {
       // GitHub's version, only when asked. --replace overrides this machine's
       // own changes and keeps them on a backup branch.
       const r = await selfUpdate(undefined, { replace: rest.includes('--replace') });
-      if (!r.updated) { console.log(`  not updated - ${r.reason}`); break; }
+      if (r.backup) console.log(`  your changes are on branch ${r.backup}, with the unsaved ones`);
+      if (!r.updated) {
+        console.log(`  not updated - ${r.reason}`);
+        // `helm update && next` must stop here, except when there was nothing to do.
+        if (!r.reason.startsWith('already at ')) process.exitCode = 1;
+        break;
+      }
       if (r.failed?.length) die('The files updated, but Helm could not restart. Run helm doctor.');
-      if (r.backup) console.log(`  your changes are kept on branch ${r.backup}`);
       console.log(r.restarting?.length
         ? `  Helm updated. ${r.restarting.join(', ')} restart now and keep active chats.`
         : '  Helm updated. Restart Helm to use the update.');

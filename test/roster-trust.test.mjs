@@ -233,3 +233,18 @@ test('helm leave takes the other machines\' keys out and keeps the owner\'s own 
   assert.match(keys, /^ssh-ed25519 AAAAAFTER me@other$/m);
   assert.doesNotMatch(readFileSync(join(root, 'ssh', 'config'), 'utf8'), /^Host /m);
 });
+
+test('two machines that removed the same member agree after one exchange', () => {
+  const side = (at) => ({ id: 'n1', self: 'aa11bb22cc33', machines: {}, devices: {}, revoked: { dd44ee55ff66: at } });
+  const now = Date.now();
+  // The last one is the time of a clock that is two days fast.
+  for (const [a, b] of [[now - 5000, now], [now, now - 5000], [now, now + 2 * 86400_000]].map((pair) => pair.map(side))) {
+    const [sentA, sentB] = [structuredClone(N.roster(a)), structuredClone(N.roster(b))];
+    N.mergeRoster(a, sentB); N.mergeRoster(b, sentA);
+    assert.equal(N.rosterHash(a), N.rosterHash(b));
+    assert.equal(N.mergeRoster(a, structuredClone(N.roster(b))), false, 'nothing is left to send');
+  }
+  const kept = side(now);
+  N.mergeRoster(kept, side(0));
+  assert.equal(kept.revoked.dd44ee55ff66, now, 'a zero time cannot undo a removal');
+});
