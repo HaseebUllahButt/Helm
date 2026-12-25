@@ -61,6 +61,26 @@ export async function up({
     saveNetwork(saved);
   }
 
+  // systemd sends SIGTERM before replacing the daemon during an update. Do
+  // the same orderly detach as an explicit stop and wait for it to finish;
+  // otherwise systemd can end the main process before its session drivers
+  // have handed their surviving agents back to the proc host. Set before the
+  // tunnel opens: the tunnel listens for these signals too, and with nobody
+  // here to end Helm it would stay up without one.
+  let running = null;
+  let stopping = false;
+  const shutdown = async () => {
+    if (stopping) return;
+    stopping = true;
+    try {
+      await running?.stop();
+    } finally {
+      process.exit(0);
+    }
+  };
+  process.once('SIGTERM', shutdown);
+  process.once('SIGINT', shutdown);
+
   // A tunnel is a hub address like any other, so it has to exist before the
   // daemon advertises where it can be found.
   //
@@ -101,25 +121,9 @@ export async function up({
   });
   daemon.attachHub(hub);
   await daemon.start();
+  running = daemon;
   // A Codex daemon gets a memory group of its own, wherever Codex started it.
   watchCodexDaemons();
-
-  // systemd sends SIGTERM before replacing the daemon during an update. Do
-  // the same orderly detach as an explicit stop and wait for it to finish;
-  // otherwise systemd can end the main process before its session drivers
-  // have handed their surviving agents back to the proc host.
-  let stopping = false;
-  const shutdown = async () => {
-    if (stopping) return;
-    stopping = true;
-    try {
-      await daemon.stop();
-    } finally {
-      process.exit(0);
-    }
-  };
-  process.once('SIGTERM', shutdown);
-  process.once('SIGINT', shutdown);
 
   // If the tunnel goes away, stop telling the network it is there.
   tunnelHandle?.onDown?.(() => {

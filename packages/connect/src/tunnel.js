@@ -240,6 +240,7 @@ export async function openTunnel({ port, provider = 'auto', domain, temporary = 
     }
     const child = startNgrok(port, domain);
     child.on('error', () => {});
+    const w = watch(child);
     const { url, error } = await ngrokUrl(child);
     if (!url) {
       child.kill();
@@ -247,7 +248,6 @@ export async function openTunnel({ port, provider = 'auto', domain, temporary = 
     }
     const live = await waitReachable(url);
     const seen = rememberUrl(url, 'ngrok');
-    const w = watch(child);
     return {
       url, provider: 'ngrok', live, stop: w.stop, onDown: w.onDown,
       // A reserved domain we asked for is permanent by construction; anything
@@ -263,6 +263,7 @@ export async function openTunnel({ port, provider = 'auto', domain, temporary = 
     { stdio: ['ignore', 'pipe', 'pipe'] }
   );
   child.on('error', () => {});
+  const w = watch(child);
   const { url, error } = await cloudflaredUrl(child);
   if (!url) {
     child.kill();
@@ -275,7 +276,6 @@ export async function openTunnel({ port, provider = 'auto', domain, temporary = 
   }
   const live = await waitReachable(url);
   const seen = rememberUrl(url, 'cloudflared');
-  const w = watch(child);
   return {
     url, provider: 'cloudflared', permanent: false, live,
     stop: w.stop, onDown: w.onDown,
@@ -334,7 +334,8 @@ function rememberUrl(url, provider) {
 
 /**
  * Make sure the tunnel dies with us rather than outliving the process, and
- * that we hear about it if it dies first.
+ * that we hear about it if it dies first. Called as soon as it starts: getting
+ * an address takes up to two minutes, and a stop can come in that time.
  *
  * A tunnel that has gone away while we keep advertising its address is worse
  * than having no address at all: every peer and phone that knows the network
