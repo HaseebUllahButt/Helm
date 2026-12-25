@@ -178,7 +178,11 @@ export class WebchatDriver extends Driver {
     let written;
     try { written = q.beforeWrite?.(); }
     catch (error) {
-      if (error.code !== 'delivery_pending') throw error;
+      if (error.code !== 'delivery_pending') {
+        this.push('turn.done', { turnId: q.turnId, status: 'interrupted' });
+        if (!this.#queue.length) this.push('status', { status: 'idle' });
+        throw error;
+      }
       return this.#next();
     }
     this.#turn = { turnId: q.turnId, item: null, streamed: '', numbered: q.numbered };
