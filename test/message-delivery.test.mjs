@@ -449,6 +449,18 @@ test('a refused message keeps its place ahead of messages added while the CLI wa
   assert.equal(driver.sent.at(-1), 'Later follow-up');
 });
 
+test('a chat that says working while no turn runs sends the refused message as the next turn', async (t) => {
+  const { sessions, session, driver } = await setup(t, 'codex');
+  driver.finish(); await tick();
+  driver.steersNow = true;
+  driver.onSteer = () => { throw Object.assign(new Error('Codex has no active turn to receive this message.'), { deliveryNotSent: true }); };
+  sessions.get(session.id).status = 'working';
+  await sessions.input(session.id, 'Why is this stuck?').catch(() => {});
+  for (let i = 0; i < 20 && driver.sent.length < 2; i++) await tick();
+  assert.equal(driver.sent.at(-1), 'Why is this stuck?');
+  assert.equal(driver.sent.length, 2, 'sent once');
+});
+
 test('a consumed message stays consumed when its pending steering call later fails', async (t) => {
   const { sessions, session, driver, events } = await setup(t, 'codex');
   const held = deferred();

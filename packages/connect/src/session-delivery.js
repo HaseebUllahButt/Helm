@@ -1332,6 +1332,9 @@ export class SessionDelivery {
         currentTicket.item.nativeRejected = true;
         rest.splice(next >= 0 ? next : previous + 1, 0, currentTicket.item);
         this.#core.deliveryState.restoreQueue(s.id, rest);
+        // Refused because no turn runs: the chat only says "working". Say
+        // idle, or the message waits forever for that turn to end.
+        if (d.status === 'idle' && s.status === 'working') this.#core.helmStatus(s, 'idle');
       } else if (!notSent && current && this.#core.deliveryState.steeredTicket(s.id, item.turnId)) {
         this.#unknownDelivery(s, item.turnId, err);
       }
