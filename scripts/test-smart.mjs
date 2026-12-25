@@ -36,7 +36,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runFolder, sweep, sweepCrashed } from './test-cleanup.mjs';
 
-const isFile = (f) => { try { return statSync(f).isFile() } catch { return false } };
+const isFile = (f) => { try { return statSync(f, { throwIfNoEntry: false })?.isFile() ?? false } catch { return false } };
 const kebab = (s) => s.replace(/([a-z0-9])([A-Z])/g, '$1-$2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2').toLowerCase();
 const CODE = /\.(m?js|jsx|ts|tsx)$/;
 const TEST = /^test\/(browser\/)?[^/]+\.test\.mjs$/;
@@ -172,10 +172,16 @@ export function selectTests(options = {}) {
   for (const f of lines(git('ls-files', '--cached', '--others', '--exclude-standard', 'apps', 'packages', 'scripts'))) {
     if (CODE.test(f) && !f.includes('/node_modules/')) testNames(f).forEach((n) => sourceNames.add(n));
   }
-  const owners = (t) => {
-    const name = testName(t);
-    return [...sourceNames].filter((n) => name === n || name.startsWith(`${n}-`)).sort((a, b) => b.length - a.length);
-  };
+  // Find the longest matching prefix once per test, across all changed files.
+  const owners = new Map();
+  function ownerOf(name) {
+    if (!owners.has(name)) {
+      let prefix = name;
+      while (!sourceNames.has(prefix) && prefix.includes('-')) prefix = prefix.slice(0, prefix.lastIndexOf('-'));
+      owners.set(name, sourceNames.has(prefix) ? prefix : null);
+    }
+    return owners.get(name);
+  }
 
   const picked = new Map();
   const pick = (t, why) => { if (!picked.has(t)) picked.set(t, []); picked.get(t).push(why) };
@@ -203,7 +209,7 @@ export function selectTests(options = {}) {
         }
         // A longer test name belongs to the longest source name it starts with,
         // and only when the test imports the file itself.
-        const owner = owners(t)[0];
+        const owner = ownerOf(name);
         if (owner && names.includes(owner) && depsOf(path.join(root, t)).has(abs)) { pick(t, `${f} (name and import)`); found = true }
       }
     }
@@ -222,7 +228,7 @@ export function selectTests(options = {}) {
     }
     return out;
   };
-  const nearPicks = wider('near');
+  const nearPicks = gaps.length || (near && !wide) ? wider('near') : new Map();
   // A picked test that imports a file with no test of its own covers it too.
   for (const f of [...gaps]) {
     const by = [...picked.keys()].filter((t) => nearPicks.get(t)?.includes(f));
