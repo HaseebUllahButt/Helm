@@ -74,7 +74,9 @@ edited files in; with none, the Git sheet says so.
   and "worktree". Commit in the worktree, merge into main in `$W`, send one
   more message: the folder and branch are gone. Send again: it is back.
 - **Traps:** the agent's process runs in that folder, so Helm stops it
-  before removing a merged worktree; a rebuilt branch starts afresh. A
+  before removing a merged worktree; a rebuilt branch starts afresh. Files
+  Git ignores, commits on another branch or on none, and another chat in the
+  folder keep an unused worktree; a merged one still loses ignored files. A
   Codex thread still open in its daemon keeps its folder: the native check
   joins it again within 2.5 s and rebuilds it, which looped every 3 s.
   `helm ship` merges first and installs after, so the merged chat looked
@@ -99,6 +101,9 @@ edited files in; with none, the Git sheet says so.
   palette. The screen shows timed tasks and triggers from each machine.
   Use `helm when --help` to add a trigger. Use `helm when list` to find
   triggers and `helm schedule list` to find both kinds of task.
+- **Late runs.** A task at a set time waits for a busy chat, then runs once.
+  When the machine was off, or the chat was stopped, for more than 10 minutes
+  after the set time, Helm skips that run and shows the missed time.
 - **Events.** Watch a path or glob, a check command's output or exit code,
   a private webhook POST, a chat or helper completion, or a machine that
   comes online. With `--machine`, that machine keeps the trigger and runs

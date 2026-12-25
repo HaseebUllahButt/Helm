@@ -956,6 +956,12 @@ export class Sessions extends EventEmitter {
       && !this.events.activeTurn(id) && !this.events.pending(id).length && !this.hasActiveDelegations(id);
   }
 
+  /** Remove rewind points of deleted chats that a stop or an older Helm left. A chat with a log is not deleted. */
+  async cleanCheckpoints() {
+    if (!existsSync(this.events.dir)) return 0;
+    return this.checkpoints.clean((id) => !this.#index.has(id) && !existsSync(join(this.events.dir, `${id}.jsonl`)));
+  }
+
   // Rewind and fork (session-rewind.js)
   rewindCheck(id, turnId) { return this.#rewinder.rewindCheck(id, turnId); }
   rewind(id, turnId, options) { return this.#rewinder.rewind(id, turnId, options); }
@@ -2596,6 +2602,7 @@ export class Sessions extends EventEmitter {
       this.#save();
       this.flush();
       this.events.remove(id);
+      void this.checkpoints.clean((owner) => owner === id).catch((err) => this.log(`[${id}] could not remove its rewind points: ${err.message}`));
       rmSync(join(HELM_DIR, 'agent-messages', id), { recursive: true, force: true });
       rmSync(join(HELM_DIR, 'uploads', id), { recursive: true, force: true });
       this.#delegation.updateTeam(s);

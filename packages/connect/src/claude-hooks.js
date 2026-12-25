@@ -175,6 +175,7 @@ export function sendHook(native, event, { path = hookSocketPath(), timeoutMs = 3
       if (!question) socket.setTimeout(timeoutMs, () => finish(null));
       socket.on('error', lost);
       socket.on('connect', () => { socket.write(JSON.stringify({ native, event, ask }) + '\n'); });
+      socket.setEncoding('utf8');
       socket.on('data', (chunk) => {
         input += chunk;
         if (!input.includes('\n')) return;

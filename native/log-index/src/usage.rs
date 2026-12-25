@@ -46,7 +46,7 @@ fn project(records: &[String]) -> String {
 }
 
 /// Keep usage metadata while leaving large message bodies outside JavaScript's JSON reader.
-#[napi]
+#[napi(catch_unwind)]
 pub fn extract_usage_messages(records: Vec<String>) -> String {
     project(&records)
 }

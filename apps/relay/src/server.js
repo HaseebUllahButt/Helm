@@ -166,6 +166,9 @@ export async function startRelay({
   });
 
   server.on('upgrade', (req, socket, head) => {
+    // Node takes its own error listener off the socket before this event. A
+    // caller who drops the connection at any step below must not stop Helm.
+    socket.on('error', () => socket.destroy());
     if ((!loopback(req) && !req.socket.encrypted) || req.headers['x-forwarded-proto'] === 'http') {
       socket.end('HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\n\r\n');
       return;

@@ -21,8 +21,11 @@ import { StartingTerminalView } from './session/StartingTerminalView';
 import { beginTerminal, type StartingTerminal } from './startingTerminals';
 import { beginChat, startingChatsError, restoreStartingChats, forgetChat, onStartingChat, sendWhenReady, startAgain, type StartingChat } from './startingChats';
 import { beginChatRead } from './session/useSessionLog';
-import { loadDraft } from './draftStore';
+import { draftFailure, loadDraft } from './draftStore';
+import { holdsDraftImages } from './session/useDraftImages';
 import { EngineMark } from './EngineMark';
+import { clearSignedOut, unsentMessages, unsentWarning } from './signOut';
+import { ErrorBar } from './ErrorBar';
 import { SidebarScene } from './SidebarSunset';
 import { useSidebarHeader } from './useSidebarHeader';
 import { SidebarEditor } from './SidebarEditor';
@@ -125,6 +128,7 @@ export function App() {
     return () => { cancelled = true; };
   }, []);
 
+  const leaving = useRef<'signed out' | 'refused' | null>(null);
   useEffect(() => {
     if (!auth) return;
     const c = new Client(auth.endpoints, auth.token, auth.trust);
@@ -136,6 +140,7 @@ export function App() {
       if (kind === 'unauthorized') {
         forgetWorkspace(workspaceScope(auth.token));
         clearAuth();
+        leaving.current = 'refused';
         setNotice('Sign in again. If you removed this device, use a new pairing link.');
         setAuth(null); setClient(null);
       }
@@ -145,7 +150,14 @@ export function App() {
     return () => { off(); setPhoneRpc(null); c.close?.(); };
   }, [auth]);
 
-  const signOut = () => { forgetWorkspace(workspaceScope(auth?.token)); clearAuth(); setAuth(null); setClient(null); };
+  const signOut = () => { forgetWorkspace(workspaceScope(auth?.token)); clearAuth(); leaving.current = 'signed out'; setAuth(null); setClient(null); };
+  // After the chats have left the screen: a chat saves itself as it closes.
+  useEffect(() => {
+    if (auth || !leaving.current) return;
+    const unsent = leaving.current === 'signed out';
+    leaving.current = null;
+    void clearSignedOut(unsent);
+  }, [auth]);
   const [shareHop, setShareHop] = useState(shareHopTarget);
   const leaveShareHop = () => { clearShareHop(); history.replaceState(null, '', location.pathname + location.search); setShareHop(null); };
   useEffect(() => {
@@ -241,6 +253,8 @@ function Shell({ client, conn, onSignOut }: {
   } = useWorkspaceData(client, conn.online);
   const sessionsNow = useRef(sessions);
   sessionsNow.current = sessions;
+  const envsNow = useRef(envs);
+  envsNow.current = envs;
   const [savedSend] = useState(() => history.state?.helm && history.state.stack?.at(-1)?.kind === 'transfer'
     ? history.state : null);
   const [selected, setSelected] = useState<string | null>(savedSend?.selected ?? cached.view?.envId ?? null);
@@ -333,35 +347,41 @@ function Shell({ client, conn, onSignOut }: {
   const reopen = useRef<(key: string) => void>(() => {});
 
   /**
+   * Whether this device holds something the owner wrote in this chat: a
+   * message on its way or failed, or unsent words or pictures. The machine
+   * has not seen any of it, so it calls the chat empty. Leaving such a chat
+   * deleted it with the message still waiting (2026-11-18, four first
+   * messages to the laptop), and left unsent words with no chat to open them
+   * in. A read error keeps the chat too.
+   */
+  const writtenHere = useCallback((envId: string, id: string) => {
+    try { return !!(client.holdsDelivery?.(envId, id) || draftFailure(envId, id)?.text?.trim() || loadDraft(envId, id).trim()); }
+    catch { return true; }
+  }, [client]);
+  /**
    * Leaving an unused chat should not leave an empty row behind. The machine
    * re-checks that no input has reached the chat, so a send from another
    * device between our last refresh and this navigation can never be lost.
    */
-  /**
-   * A message this device sent may still be on its way, or have failed with
-   * its words kept. The machine has not seen it, so it calls the chat empty.
-   * Leaving such a chat deleted it with the message still waiting
-   * (2026-11-18, four first messages to the laptop). A read error keeps it too.
-   */
-  const holdsWords = useCallback((envId: string, id: string) => {
-    try { return client.holdsDelivery?.(envId, id) ?? false; } catch { return true; }
-  }, [client]);
+  const discardUnused = useCallback(async (envId: string, id: string, key = id) => {
+    if (writtenHere(envId, id) || await holdsDraftImages(envId, id)) return;
+    const top = nav.current.stack.at(-1);
+    if (nav.current.selected === envId && top?.kind === 'session' && top.session.id === id) return; // Opened again meanwhile.
+    try {
+      const r = await client.rpc<{ discarded: boolean }>(envId, 'session.discard-empty', { id }, 10_000);
+      if (!r.discarded) return;
+      removeSession(envId, id);
+      letGo.current.add(key);
+      reopen.current(key);
+    } catch { /* offline: the still-empty chat remains recoverable */ }
+  }, [client, removeSession, writtenHere]);
   const discardEmpty = useCallback((from: typeof nav.current, to?: MainView[]) => {
     const current = from.stack[from.stack.length - 1];
     const next = to?.[to.length - 1];
     if (current?.kind !== 'session' || current.session.brain || current.session.engine === 'shell') return;
     if (next?.kind === 'session' && next.session.id === current.session.id) return;
-    const envId = from.selected;
-    if (!envId || holdsWords(envId, current.session.id)) return;
-    client.rpc<{ discarded: boolean }>(envId, 'session.discard-empty', { id: current.session.id }, 10_000)
-      .then((r) => {
-        if (!r.discarded) return;
-        removeSession(envId, current.session.id);
-        letGo.current.add(current.session.id);
-        reopen.current(current.session.id);
-      })
-      .catch(() => { /* offline: the still-empty chat remains recoverable */ });
-  }, [client, removeSession, holdsWords]);
+    if (from.selected) void discardUnused(from.selected, current.session.id);
+  }, [discardUnused]);
 
   useEffect(() => {
     history.replaceState({ helm: 1, ...nav.current }, '');
@@ -447,24 +467,52 @@ function Shell({ client, conn, onSignOut }: {
    *
    * Two ways in, because a phone can be in either state: the app was closed
    * and the service worker opened it at `#open=<env>/<session>`, or the app
-   * was already open and the worker posted a message to it. Both land here,
-   * and both have to wait - the session list for that machine may not have
-   * arrived yet, so the target is parked and the effect below spends it once
-   * the record it names exists.
+   * was already open and the worker posted a message to it. Both land here.
+   * A chat the list has opens at once. On a fresh start the list may not have
+   * arrived yet, so the target is parked and the effect below spends it. A
+   * chat no list has is asked for by its id, and the owner hears it is gone.
+   * The machine changes only together with the chat: changed first, it put
+   * the open chat, and what is sent from it, under the other machine.
    */
-  const wanted = useRef<{ envId: string; sessionId: string } | null>(null);
+  const wanted = useRef<{ envId: string; sessionId: string; asked?: boolean } | null>(null);
+  const openWanted = useRef<(ask?: boolean) => void>(() => {});
+  openWanted.current = (ask = false) => {
+    const want = wanted.current;
+    if (!want) return;
+    const show = (found: Session) => {
+      wanted.current = null;
+      const orchestrator = !listedThread(found) && found.delegation?.parentId
+        ? (sessionsNow.current[want.envId] ?? []).find((s) => s.id === found.delegation?.parentId) : null;
+      if (!listedThread(found) && !orchestrator) return;
+      navigate([{ kind: 'env' }, { kind: 'session', session: orchestrator ?? found }], want.envId);
+    };
+    const found = (sessionsNow.current[want.envId] ?? []).find((x) => x.id === want.sessionId);
+    if (found) { show(found); return; }
+    if (want.asked || (!ask && !liveListsSeen.current.has(want.envId))) return;
+    want.asked = true;
+    client.rpc<{ session?: Session }>(want.envId, 'session.events', { id: want.sessionId, limit: 1 }, 15_000).then(
+      (r) => { if (wanted.current === want && r.session) show(r.session); },
+      (failure) => {
+        if (wanted.current !== want) return;
+        wanted.current = null;
+        const name = envsNow.current.find((e) => e.id === want.envId)?.name;
+        setScreenNote({ text: /unknown session/i.test(failure?.message ?? '')
+          ? `This chat is no longer on ${name ?? 'that machine'}.`
+          : `Helm cannot open the chat${name ? ` on ${name}` : ''}. ${errorMessage(failure)}` });
+      });
+  };
   useEffect(() => {
-    const take = (envId?: string, sessionId?: string) => {
+    const take = (envId?: string, sessionId?: string, first = false) => {
       if (!envId || !sessionId) return;
       wanted.current = { envId, sessionId };
-      setSelected(envId);
+      openWanted.current(!first);
     };
     // "A new device paired" is about the list of devices, not a session.
     const devicesScreen = () => navigate([{ kind: 'app-settings' }, { kind: 'devices' }]);
     const schedulesScreen = () => navigate([{ kind: 'app-settings' }, { kind: 'schedules' }]);
     const m = /^#open=([^/]+)\/(.+)$/.exec(location.hash);
     if (m) {
-      take(m[1], m[2]);
+      take(m[1], m[2], true);
       history.replaceState(history.state, '', location.pathname + location.search);
     } else if (location.hash === '#devices') {
       devicesScreen();
@@ -487,17 +535,7 @@ function Shell({ client, conn, onSignOut }: {
     };
   }, []);
 
-  useEffect(() => {
-    const want = wanted.current;
-    if (!want) return;
-    const found = (sessions[want.envId] ?? []).find((x) => x.id === want.sessionId);
-    if (!found) return;
-    wanted.current = null;
-    const orchestrator = !listedThread(found) && found.delegation?.parentId
-      ? (sessions[want.envId] ?? []).find((s) => s.id === found.delegation?.parentId) : null;
-    if (!listedThread(found) && !orchestrator) return;
-    navigate([{ kind: 'env' }, { kind: 'session', session: orchestrator ?? found }], want.envId);
-  }, [sessions]);
+  useEffect(() => { openWanted.current(); }, [sessions, envs, tick]);
 
   // Unconfirmed sends keep going while the app is open, in every chat, not
   // only the one on screen. Each keeps its number; the machine drops repeats.
@@ -559,7 +597,7 @@ function Shell({ client, conn, onSignOut }: {
   useEffect(() => {
     if (!wide || !envs.length || autoPickDone.current) return;
     autoPickDone.current = true;
-    if (!selected) { restate(nav.current.stack, envs[0].id); autoPicked.current = envs[0].id; }
+    if (!nav.current.selected) { restate(nav.current.stack, envs[0].id); autoPicked.current = envs[0].id; }
   }, [wide, selected, envs]);
 
   // Keys, on a keyboard. Every one needs Ctrl/Cmd - never a bare key, which
@@ -899,16 +937,7 @@ function Shell({ client, conn, onSignOut }: {
     const top = nav.current.stack.at(-1);
     if (nav.current.selected === chat.envId && top?.kind === 'starting' && top.startId === chat.id) {
       restate([...nav.current.stack.slice(0, -1), { kind: 'session', session }]);
-    } else if (!chat.message && !chat.draft.trim() && !holdsWords(chat.envId, session.id)) {
-      client.rpc<{ discarded: boolean }>(chat.envId, 'session.discard-empty', { id: session.id }, 10_000)
-        .then((r) => {
-          if (!r.discarded) return;
-          removeSession(chat.envId, session.id);
-          letGo.current.add(chat.id);
-          reopen.current(chat.id);
-        })
-        .catch(() => { /* offline: the empty chat stays recoverable */ });
-    }
+    } else if (!chat.message && !chat.draft.trim()) void discardUnused(chat.envId, session.id, chat.id);
     forgetChat(chat.id);
   };
   useEffect(() => onStartingChat((chat) => chatStarted.current(chat)), []);
@@ -928,6 +957,18 @@ function Shell({ client, conn, onSignOut }: {
     if (nav.current.depth > 0) history.back();
     else if (nav.current.stack.length > 1) restate([{ kind: 'env' }]);
     else if (!wide) restate([{ kind: 'env' }], null);
+  };
+
+  /** Whether this chat is still the one on screen. A slow machine answers after the owner moved on. */
+  const onTop = (envId: string, id: string) => {
+    const top = nav.current.stack.at(-1);
+    return nav.current.selected === envId && top?.kind === 'session' && top.session.id === id;
+  };
+  /** True while the owner has not gone anywhere since this was called. */
+  const stillHere = () => {
+    const { depth, selected: at, stack: views } = nav.current;
+    const kind = views.at(-1)?.kind;
+    return () => nav.current.depth === depth && nav.current.selected === at && nav.current.stack.at(-1)?.kind === kind;
   };
 
   const openRelatedSession = (envId: string, session: Session) => {
@@ -980,13 +1021,14 @@ function Shell({ client, conn, onSignOut }: {
     if (resuming) return;
     setResuming(s.id);
     setError('');
+    const waiting = stillHere();
     try {
       const r = await client.rpc<{ session: Session }>(envId, 'session.resume', {
         engine: s.engine, account: (s as any).account,
         id: s.engineSessionId, cwd: s.cwd,
       }, 60_000);
       loadSessions(envId);
-      navigate([...nav.current.stack, { kind: 'session', session: r.session }], envId);
+      if (waiting()) navigate([...nav.current.stack, { kind: 'session', session: r.session }], envId);
     } catch (e: any) {
       setError(errorMessage(e, { fallback: 'Helm cannot continue this chat. Try again.' }));
     } finally { setResuming(null); }
@@ -1085,11 +1127,13 @@ function Shell({ client, conn, onSignOut }: {
     if (!s) { navigate([{ kind: 'brain' }], brainEnv.id); return; }
     if (!brainEnv.online) { navigate([{ kind: 'session', session: s }], brainEnv.id); return; }
     setBrainOpening(true);
+    setError('');
+    const waiting = stillHere();
     try {
       const r = await client.rpc<{ session: Session }>(brainEnv.id, 'brain.open', {}, 60_000);
       rememberBrain(brainEnv.id, r.session);
       loadSessions(brainEnv.id);
-      navigate([{ kind: 'session', session: r.session }], brainEnv.id);
+      if (waiting()) navigate([{ kind: 'session', session: r.session }], brainEnv.id);
     } catch (e: any) { setError(errorMessage(e, { fallback: 'Helm cannot open its brain. Try again.' })); }
     finally { setBrainOpening(false); }
   };
@@ -1345,8 +1389,9 @@ function Shell({ client, conn, onSignOut }: {
   // the live machine list arrives (or with no connection at all) the saved
   // lists are all there is, and they show, marked as saved.
   // A chat that cloned a repo stays listed before its first message: the
-  // owner leaves it while the repo comes down and comes back to it here.
-  const doneNow = everyone.filter(({ env: machine, s }) => ((s.driver || s.adopted) && (hasMessages(s) || !!s.clone) || s.nativeCli && s.alive && !s.blank)
+  // owner leaves it while the repo comes down and comes back to it here. So
+  // does a chat with unsent words: this row is the only way back to them.
+  const doneNow = everyone.filter(({ env: machine, s }) => ((s.driver || s.adopted) && (hasMessages(s) || !!s.clone || writtenHere(machine.id, s.id)) || s.nativeCli && s.alive && !s.blank)
     && (machine.online || !liveEnvsSeen.current)
     && settledThread(s)
     && tick - (s.updatedAt ?? 0) < DONE_FOR_MS).sort(byNewest);
@@ -1691,7 +1736,7 @@ function Shell({ client, conn, onSignOut }: {
 
             {/* Setup, spend and pairing are a page of their own now - the
                 gear up top. */}
-            {error && <div className="error">{error}</div>}
+            <ErrorBar text={error} />
             {envError && <p className="note" role="status">{envs.length ? 'Helm shows saved chats and is reconnecting.' : 'Helm is connecting to your machines.'}</p>}
           </div>
           {/* Settled sits at the foot of the sidebar, folded at first: the
@@ -1921,8 +1966,8 @@ function Shell({ client, conn, onSignOut }: {
             onOpenSession={(s, envId) => openRelatedSession(envId ?? env.id, s)}
             onOpenNative={(agent) => push({ kind: 'native-agent', parent: view.session, agent })}
             onOpenMachineSession={openSession}
-            onClosed={() => { if (view.session.brain) dropBrain(env.id); loadSessions(env.id); back(); }}
-            onArchived={() => { loadSessions(env.id); back(); }}
+            onClosed={() => { if (view.session.brain) dropBrain(env.id); loadSessions(env.id); if (onTop(env.id, view.session.id)) back(); }}
+            onArchived={() => { loadSessions(env.id); if (onTop(env.id, view.session.id)) back(); }}
             onSession={onSessionChanged(env.id)}
           />
         ) : (
@@ -1942,6 +1987,7 @@ function Shell({ client, conn, onSignOut }: {
               // A closed terminal leaves the list now, before its machine answers.
               if (view.session.engine === 'shell') removeSession(env.id, view.session.id);
               loadSessions(env.id);
+              if (!onTop(env.id, view.session.id)) return;
               // Closing one terminal of several lands on a neighbour, not the machine.
               const next = view.session.engine === 'shell'
                 ? (sessions[env.id] ?? []).filter((s) => ownTerminal(s) && s.id !== view.session.id).sort(byRecent)[0]
@@ -1949,7 +1995,7 @@ function Shell({ client, conn, onSignOut }: {
               if (next) restate([...nav.current.stack.slice(0, -1), { kind: 'session', session: next }]);
               else back();
             }}
-            onArchived={() => { loadSessions(env.id); back(); }}
+            onArchived={() => { loadSessions(env.id); if (onTop(env.id, view.session.id)) back(); }}
             onSession={onSessionChanged(env.id)}
           />
         )}
@@ -2014,7 +2060,7 @@ function Shell({ client, conn, onSignOut }: {
       )}
       {screenNote && (
         <div className="undo" role="status">
-          <span className="undo-text">{screenNote.text}</span>
+          <span className="undo-text whole">{screenNote.text}</span>
           {!screenNote.busy && <button onClick={() => setScreenNote(null)}>Close</button>}
         </div>
       )}
@@ -2041,7 +2087,7 @@ function Shell({ client, conn, onSignOut }: {
       {unpairing && (
         <Confirm
           title="Sign out this device?"
-          body="Sign in again with a saved passkey or a new pairing link. To block access, remove this device in Devices."
+          body={`${unsentWarning(unsentMessages(client))}Helm deletes the saved chats from this browser. Your machines keep them. Sign in again with a saved passkey or a new pairing link. To block access, remove this device in Devices.`}
           confirmLabel="Sign out" danger
           onCancel={() => setUnpairing(false)}
           onConfirm={() => { setUnpairing(false); onSignOut(); }}

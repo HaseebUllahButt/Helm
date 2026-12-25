@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { newId, setFake, setup } from './sudo-fixture.mjs';
 
 // helm sudo: the card, Allow once, Allow for 15 min, Deny, the password,
@@ -210,6 +211,42 @@ test('cancel closes the card, and stops a running command', async (t) => {
   assert.equal(result.exitCode, 7);
 });
 
+test('stopping an admin command stops the steps after it too', async (t) => {
+  const { sessions, session, dir } = await setup(t);
+  const { AdminRuns, runAsAdmin } = await import('../packages/connect/src/sudo.js');
+  // As the real sudo: it stays, and passes a signal to the shell it started only.
+  const sudo = join(dir, 'sudo');
+  writeFileSync(sudo, `#!${process.execPath}
+const args = process.argv.slice(2), at = args.indexOf('--');
+const child = require('node:child_process').spawn(args[at < 0 ? args.length - 1 : at + 1], at < 0 ? [] : args.slice(at + 2), { stdio: 'inherit' });
+for (const name of ['SIGINT', 'SIGTERM']) process.on(name, () => child.kill(name));
+child.on('exit', (code, signal) => process.exit(code ?? 128 + require('node:os').constants.signals[signal]));
+`, { mode: 0o755 });
+  const runs = new AdminRuns({ sessions, dir, sudo, machineName: () => 'testbox' });
+  sessions.helmAsks = runs;
+  const go = async (command, stops) => {
+    const { requestId } = await runs.ask({ sessionId: session.id, requestId: newId(), command, cwd: dir });
+    await sessions.answer(session.id, requestId, { option: 'allow' });
+    let from = 0;
+    for (let said = ''; !said.includes('ready');) {
+      const w = await runs.wait({ requestId, from, wait: 5000 });
+      for (const c of w.output) said += Buffer.from(c.d, 'base64');
+      from = w.next;
+    }
+    for (let i = 0; i < stops; i++) assert.equal((await runs.cancel({ requestId })).stopFailed, undefined);
+    return finish(runs, requestId);
+  };
+  const plain = await go('(echo ready; exec sleep 5); echo next step', 1);
+  assert.equal(plain.exitCode, 130);
+  assert.equal(plain.out.includes('next step'), false);
+  // A step in the background ignores Ctrl+C; the second stop ends it.
+  const back = await go('(echo ready; sleep 5; echo next step) & wait; echo next step', 2);
+  assert.equal(back.out.includes('next step'), false);
+  // The time limit of an owner's own action.
+  const late = await runAsAdmin('sleep 5; echo next step', { sudo, timeoutMs: 300 });
+  assert.equal(late.output, '');
+});
+
 test('the owner saves the password only when sudo takes it; it is sealed at rest', async () => {
   setFake('right horse');
   const { saveAdminPassword, AdminPassword, KEY_NAME, SEALED_NAME } = await import('../packages/connect/src/sudo.js');
@@ -243,4 +280,31 @@ test('a backup leaves the admin password out', async () => {
   new AdminPassword(join(source, 'sudo')).save(Buffer.from('right horse'));
   const result = createBackup({ source, destination: join(process.env.HELM_DIR, `${newId()}.helmbk`), password: Buffer.alloc(16, 1), offline: true });
   assert.equal(result.files, 1);
+});
+
+test('another paired machine cannot answer the card; this machine and the owner\'s devices can', async (t) => {
+  const { sessions, session, runs, cards, ask } = await setup(t);
+  const { createNetwork, saveNetwork } = await import('@helm/protocol/network');
+  const { Daemon } = await import('../packages/connect/src/agent.js');
+  const net = createNetwork({ name: 'testbox', port: 8999 });
+  const other = 'bbbbbbbbbbbb', phone = 'cccccccccccc';
+  net.machines[other] = { id: other, name: 'other', kind: 'pc', endpoints: [], addedAt: 1, updatedAt: 1 };
+  net.devices[phone] = { id: phone, label: 'phone', addedAt: 1, updatedAt: 1 };
+  saveNetwork(net);
+  const daemon = new Daemon({ port: 8999, advertiseLan: false });
+  Object.assign(daemon, { sessions, sudo: runs });
+  const answers = {
+    'session.answer': (requestId, decision, caller) => daemon.dispatch('session.answer', { id: session.id, requestId, decision }, caller),
+    'session.answer-deliver': (requestId, decision, caller) => daemon.dispatch('session.answer-deliver', { id: session.id, requestId, decision, actionId: randomBytes(16).toString('hex') }, caller),
+  };
+  for (const [method, answer] of Object.entries(answers)) {
+    const { requestId } = await ask('echo hi');
+    for (const caller of [other, undefined, 'dddddddddddd']) {
+      await assert.rejects(answer(requestId, { option: 'always' }, caller), /Answer this admin command/, method);
+    }
+    assert.equal(cards().length, 1);
+    await answer(requestId, { option: 'allow' }, method === 'session.answer' ? net.self : phone);
+    assert.equal((await finish(runs, requestId)).out, 'hi\n', method);
+  }
+  assert.deepEqual(runs.allows(), []);
 });

@@ -112,6 +112,13 @@ export function outsideModeError({ engine, mode }) {
   return null;
 }
 
+/** Where a saved or waiting message came from, when that is outside Helm. Old saved messages have only their id. */
+export function outsideSource(message) {
+  if (['webhook', 'github-watch'].includes(message?.source)) return message.source;
+  const [, kind] = /^local-(hook|gh)-/.exec(message?.turnId ?? '') ?? [];
+  return kind ? kind === 'gh' ? 'github-watch' : 'webhook' : null;
+}
+
 /** What the old `auto` toggle meant, for callers that still send it. */
 export const modeFromAuto = (engine, auto) => {
   const list = modesFor(engine);

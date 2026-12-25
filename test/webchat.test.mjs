@@ -115,14 +115,44 @@ test('temporary chats: on before sending, kept in the same tab, and sent with hi
     assert.equal(first.conversation, 'temporary', id);
     if (id === 'gemini') assert.equal(await f.page(chat, first.tab, 'window.temporary'), true);
     else assert.match(await f.page(chat, first.tab, 'location.href'), new RegExp(site.temporaryParam));
-    const second = await askSite(b, { site, question: 'Secret two', temporary: true, conversation: 'temporary', tabId: first.tab, ...quick });
+    const next = { site, temporary: true, conversation: 'temporary', tabId: first.tab, history: [{ q: 'Secret one', a: first.text }], ...quick };
+    const second = await askSite(b, { ...next, question: 'Secret two' });
     assert.equal(second.restarted, false);
     assert.match(second.text, /^Turn 2\./, id);
+    // A question of another chat, or a reload, ends it: the next one goes to a new temporary chat.
+    for (const end of ['window.__helmTemporary.asked = ["Of another chat"]', 'location.reload()', `history.pushState({}, "", ${JSON.stringify(new URL(site.home).pathname)}); document.querySelector('[aria-label="Turn off temporary chat"]')?.setAttribute("aria-label", "Turn on temporary chat")`]) {
+      const reload = end === 'location.reload()';
+      await f.page(chat, first.tab, `void (${reload ? 'setTimeout(() => location.reload())' : `(() => { ${end}; })()`})`);
+      while (reload && !await f.page(chat, first.tab, 'document.readyState === "complete" && !window.__helmTemporary').catch(() => false)) await new Promise(setImmediate);
+      const moved = await askSite(b, { ...next, question: 'Secret after' });
+      assert.equal(moved.restarted, true, `${id} ${end}`);
+      assert.match(moved.text, /^Turn 1\. .*Earlier in this conversation: Question: Secret one/, id);
+      if (id === 'gemini') assert.equal(await f.page(chat, first.tab, 'window.temporary'), true);
+      else assert.match(await f.page(chat, first.tab, 'location.href'), new RegExp(site.temporaryParam));
+    }
     await f.manager.close(chat, first.tab);
     const third = await askSite(b, { site, question: 'Secret three', temporary: true, conversation: 'temporary', history: [{ q: 'Secret one', a: first.text }], ...quick });
     assert.equal(third.restarted, true, id);
     assert.match(third.text, /^Turn 1\. .*Earlier in this conversation: Question: Secret one/, id);
   }
+});
+
+test('a temporary chat that closes before Send, or Stop before Send, sends nothing', { timeout: 60_000 }, async (t) => {
+  const f = await fixtureBrowser(t);
+  const b = await f.browser('late');
+  const site = f.local('gemini');
+  let typed = null, stop = false;
+  const watched = { ...b, tab: (id) => ({ ...b.tab(id), evaluate: async (script) => {
+    if (script.startsWith('(async function pressSend') && typed) await typed(id);
+    if (script.startsWith('(function fillEditor') && !typed) stop = true;
+    return b.tab(id).evaluate(script);
+  } }) };
+  const stopped = await askSite(watched, { site, question: 'x', temporary: true, stopped: () => stop, ...quick });
+  assert.equal(stopped.stopped, true);
+  assert.deepEqual(await f.page('late', stopped.tab, 'window.asked'), []);
+  typed = (id) => f.page('late', id, `document.querySelector('[aria-label="Turn off temporary chat"]').setAttribute('aria-label', 'Turn on temporary chat')`);
+  await assert.rejects(askSite(watched, { site, question: 'x', temporary: true, ...quick }), { message: /closed\. Nothing was sent/, deliveryNotSent: true });
+  assert.deepEqual(await f.page('late', stopped.tab, 'window.asked'), []);
 });
 
 test('a temporary chat that does not turn on sends nothing', { timeout: 60_000 }, async (t) => {

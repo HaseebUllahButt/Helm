@@ -30,6 +30,17 @@ function LeftBehind({ left }: { left: SendJob['left'] }) {
     </div>)}</div>
   </details>;
 }
+function NewerWork({ job }: { job: SendJob }) {
+  const { files, count: total, commits } = job.conflict!;
+  if (!total && !commits) return null;
+  return <details className="send-details" open><summary>Newer work on {job.target.name}</summary>
+    <div className="rows plain">
+      {commits > 0 && <div className="row"><span className="grow"><span className="rt">{count(commits)} {commits === 1 ? 'commit' : 'commits'}</span></span></div>}
+      {files.map(path => <div className="row" key={path}><span className="grow"><span className="rt send-path">{path}</span></span></div>)}
+      {total > files.length && <div className="row"><span className="grow"><span className="rm">{count(total - files.length)} more files</span></span></div>}
+    </div>
+  </details>;
+}
 export function SendProgress({ job }: { job: SendJob }) {
   const percent = sendPercent(job);
   return <div className="send-progress">
@@ -110,11 +121,11 @@ export function SendView({ client, source, folder, jobId: initialJobId, onBack, 
       await store.refresh(source.id);
     } finally { mutating.current = false; setBusy(''); }
   };
-  const action = async (kind: 'cancel' | 'retry') => {
+  const action = async (kind: 'cancel' | 'retry', choice?: { overwrite?: boolean; newFolder?: boolean }) => {
     if (!job || mutating.current) return;
     mutating.current = true; setBusy(kind); setError('');
     try {
-      const { job: next } = await (kind === 'cancel' ? client.sendCancel(source.id, job.id) : client.sendRetry(source.id, job.id));
+      const { job: next } = await (kind === 'cancel' ? client.sendCancel(source.id, job.id) : client.sendRetry(source.id, job.id, choice));
       remember(next);
     } catch { setError(`Helm cannot ${kind === 'cancel' ? 'stop' : 'resume'} the send. Check the connection. Try again.`); }
     finally { mutating.current = false; setBusy(''); }
@@ -149,12 +160,17 @@ export function SendView({ client, source, folder, jobId: initialJobId, onBack, 
             <button className="linkish" onClick={sendAgain}>Send again</button>
           </div>
         </> : <>
-          <SendProgress job={job} />
+          {!job.conflict && <SendProgress job={job} />}
           {job.error && <p className="error" role="alert">{errorMessage(job.error, { machine: job.target.name })}</p>}
           {job.phase === 'cancelled' && <p className="note">The send stopped. Select Retry to continue to the same folder.</p>}
           {job.phase === 'interrupted' && <p className="note">The sending machine stopped before the send finished. Select Retry to continue.</p>}
           {sending(job) ? <button className="linkish send-stop" disabled={!!busy} onClick={() => void action('cancel')}>
             {busy === 'cancel' ? 'Stopping…' : 'Cancel send'}</button>
+            : job.conflict ? <>
+              <NewerWork job={job} />
+              <button className="primary big" disabled={!!busy || !source.online} onClick={() => void action('retry', { newFolder: true })}>Send to a new folder</button>
+              <button className="linkish send-stop" disabled={!!busy || !source.online} onClick={() => void action('retry', { overwrite: true })}>Replace the work on {job.target.name}</button>
+            </>
             : <button className="primary big" disabled={!!busy || !source.online} onClick={() => void action('retry')}>
               {busy === 'retry' ? 'Resuming…' : 'Retry'}</button>}
           <p className="note">You can leave this screen. Keep {job.source.name} on.</p>

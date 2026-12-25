@@ -137,7 +137,8 @@ function abandonedLock(file) {
       const start = processStart(owner.pid);
       // A restarted daemon must not wait 30 minutes on its dead predecessor,
       // and a recycled PID must not count as that predecessor still running.
-      return !!owner.start && !!start && owner.start !== start;
+      // A Mac has no start times to compare: there only the age can tell.
+      if (owner.start && start) return owner.start !== start;
     }
   } catch { /* older versions wrote an empty lock, so retain their timeout */ }
   return Date.now() - statSync(file).mtimeMs > LOCK_STALE_MS;

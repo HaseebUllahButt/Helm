@@ -130,18 +130,21 @@ export class SessionResume {
     this.#core.delivery.pump(s);
   }
 
-  /** Whether the record is holding work because its agent could not be checked. */
-
   #settleGone(s, exit) {
+    // A failed check left the chat idle with its queue held. A confirmed
+    // exit ends that wait, but any earlier owner decision still applies.
+    if (this.unreachable(s)) {
+      this.#cancelReattach(s);
+      this.#clearReconnect(s);
+      this.#core.save();
+      this.#sessions.emit('session', s);
+    }
     if (this.#legacyOnly(s, this.#sessions.events.tail(s.id, 0))) {
       this.#settleLegacyGone(s, exit);
       this.#core.delivery.processExited?.(s, 'The agent stopped before finishing.');
       return;
     }
     const legacyMode = this.#legacyMode();
-    if (!legacyMode && this.unreachable(s)) {
-      this.#clearReconnect(s);
-    }
     this.#core.delegation.processGone(s, exit);
     const id = s.id;
     const tail = this.#sessions.events.tail(id, 0);
@@ -605,6 +608,12 @@ export class SessionResume {
     this.#sessions.emit('session', s);
   }
 
+  #cancelReattach(s) {
+    const key = `reattach:${s.id}`;
+    clearTimeout(this.#core.reapers.get(key));
+    this.#core.reapers.delete(key);
+  }
+
   /**
    * Listen again to an agent process that outlived the daemon. A failed
    * check is not a failed task: an idle thread with nothing in flight stays
@@ -616,9 +625,7 @@ export class SessionResume {
   #reattach(s, attempt) {
     const pending = this.#reattaching.get(s.id);
     if (pending) return pending;
-    const retryKey = `reattach:${s.id}`;
-    clearTimeout(this.#core.reapers.get(retryKey));
-    this.#core.reapers.delete(retryKey);
+    this.#cancelReattach(s);
     const result = this.#tryReattach(s, attempt).finally(() => this.#reattaching.delete(s.id));
     this.#reattaching.set(s.id, result);
     return result;

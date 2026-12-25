@@ -1,4 +1,5 @@
 import test from 'node:test';
+import { execFileSync } from 'node:child_process';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -24,6 +25,7 @@ const { Sessions } = await import('../packages/connect/src/sessions.js');
 const { remoteHelperFolder } = await import('../packages/connect/src/session-delegation.js');
 const { runAgentCommand } = await import('../packages/connect/src/agent-cli.js');
 const { M } = await import('@helm/protocol');
+const { acceptsHelper, helperProject, helperRoom, matchingCheckout, placeHelper } = await import('../packages/connect/src/helper-placement.js');
 
 class FakeDriver extends EventEmitter {
   constructor(opts) { super(); Object.assign(this, opts); this.engineSessionId = randomUUID(); this.status = 'idle'; }
@@ -178,7 +180,10 @@ test('helm delegate --machine reads that machine\'s accounts and asks this chat\
   assert.equal(calls.at(-1).params.machine, 'laptop-id');
   assert.equal(calls.at(-1).params.id, 'parent');
   assert.match(lines.at(-1), /on Laptop/);
-  await run(['claude-opus', '--machine', 'vm']);
+  await run(['claude-opus', '--heavy', '--model', 'opus-v2']);
+  assert.equal(calls.at(-1).params.heavy, 'claude');
+  await run(['claude-opus', '--heavy', '--model', 'opus-v2', '--machine', 'vm']);
+  assert.equal(calls.at(-1).params.heavy, undefined);
   assert.equal(calls.at(-1).params.machine, undefined, 'this machine is a plain helper');
   await assert.rejects(() => run(['same', '--machine', 'Laptop']), /helm agents --machine Laptop/);
   calls.length = 0;
@@ -192,6 +197,48 @@ test('helm delegate --machine reads that machine\'s accounts and asks this chat\
   assert.deepEqual(JSON.parse(lines.at(-1)).agents.map(a => [a.id, a.models]), [['claude-opus', ['opus-v2']]]);
 });
 
+
+test('a heavy helper uses a trusted machine with room and keeps the original commit if the checkout advances', async (t) => {
+  const repo = join(process.env.HELM_DIR, 'demo');
+  mkdirSync(repo);
+  const git = (dir, ...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=Test', '-c', 'user.email=test@example.org', ...args], { encoding: 'utf8' }).trim();
+  git(repo, 'init', '-q', '-b', 'main');
+  git(repo, 'remote', 'add', 'origin', 'https://example.org/example/demo.git');
+  git(repo, 'commit', '--allow-empty', '-qm', 'first');
+  const project = await helperProject(repo);
+  const request = { project, profileId: 'claude-opus', engine: 'claude', model: 'opus-v2' };
+  const account = { id: 'claude-opus', engine: 'claude', available: true, auth: 'authenticated', models: ['opus-v2'] };
+  const stats = (cores, free) => ({ cpu: { cores, used: 25 }, memory: { total: 32 * 2 ** 30, used: (32 - free) * 2 ** 30 } });
+  const plan = {
+    request, net: { self: 'vm', machines: { vm: {}, laptop: {}, desktop: {}, old: {}, gone: {}, offline: {} }, revoked: { gone: true } },
+    presence: { laptop: { online: true }, desktop: { online: true }, old: { online: true }, gone: { online: true } },
+    local: () => stats(2, 8),
+    probe: async (machine, ask) => {
+      if (machine === 'old') throw new Error('Unknown method');
+      if (!acceptsHelper(account, ask)) return null;
+      const cwd = await matchingCheckout(ask.project, [repo]);
+      return { cwd, room: helperRoom(machine === 'desktop' ? stats(8, 18) : machine === 'laptop' ? stats(12, 1) : stats(16, 32)) };
+    },
+  };
+  const pick = await placeHelper(plan);
+  assert.deepEqual(pick, { machine: 'desktop', cwd: repo });
+  account.limits = [{ used: 100 }];
+  assert.equal(await placeHelper(plan), null);
+  delete account.limits;
+  assert.equal(await placeHelper({ ...plan, request: { ...request, model: 'other' } }), null);
+  writeFileSync(join(repo, 'scratch'), 'not committed');
+  assert.equal(await placeHelper(plan), null);
+  rmSync(join(repo, 'scratch'));
+  git(repo, 'commit', '--allow-empty', '-qm', 'second');
+  assert.equal(await placeHelper(plan), null);
+  const { sessions } = setup(t);
+  const { session } = await sessions.delegate({
+    profileId: request.profileId, model: request.model, task: 'Build', cwd: pick.cwd, worktree: true,
+    helperCommit: project.commit, remoteParent: { id: 'parent', machine: 'vm', engine: 'claude' },
+  });
+  assert.equal(git(session.cwd, 'rev-parse', 'HEAD'), project.commit);
+  assert.notEqual(session.cwd, repo);
+});
 
 test('the list and remote state use the same result as the CLI while a process stays alive', async (t) => {
   const { sessions, drivers } = setup(t);
@@ -226,6 +273,31 @@ test('repeated helper lists do not reread unchanged histories', async (t) => {
 });
 
 
+test('a result waits out a long offline time of its chat\'s machine and arrives once', async (t) => {
+  const { sessions, drivers } = setup(t);
+  const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'codex-main' });
+  const child = await delegateAway(sessions, parent);
+  const wait = globalThis.setTimeout, connected = sessions.remoteRpc;
+  let checks = 0, tries = 0, online = false;
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => wait(ms === 30_000 ? () => { checks++; fn(); } : fn, ms === 30_000 ? 0 : ms, ...args));
+  sessions.machineOnline = () => online;
+  sessions.remoteRpc = async (machine, method, params) => {
+    if (method === 'session.helper-result') tries++;
+    if (!online) throw new Error('machine is offline');
+    return connected(machine, method, params);
+  };
+  drivers.get(child.id).finish();
+  await until(() => checks > 200);
+  assert.ok(tries < 30, `asked ${tries} times in ${checks} checks`);
+  const seen = checks;
+  online = true;
+  await until(() => sessions.get(child.id).delegation.notifiedSeq);
+  assert.ok(checks - seen < 3, 'sent as soon as the machine is back');
+  assert.match(drivers.get(parent.id).sent, /Opus on the laptop reviewed it/);
+  assert.equal(sessions.get(parent.id).remoteHelpers[0].status, 'done');
+  assert.equal(sessions.history(parent.id).events.filter((e) => e.type === 'turn.start' && String(e.turnId).startsWith(`local-result-${child.id}-`)).length, 1);
+});
+
 test('a confirmed missing remote helper stops counting, but an unreachable helper keeps its state', async (t) => {
   const { sessions } = setup(t);
   const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'codex-main' });
@@ -233,6 +305,9 @@ test('a confirmed missing remote helper stops counting, but an unreachable helpe
   sessions.remoteRpc = async () => { throw new Error('offline'); };
   await sessions.reconcileRemoteHelpers(parent.id);
   assert.equal(sessions.get(parent.id).team.working, 4);
+  sessions.remoteRpc = async () => ({ sessions: [{ id: 'missing', title: 'Review', delegation: { status: 'blocked' } }] });
+  await sessions.reconcileRemoteHelpers(parent.id);
+  assert.deepEqual(sessions.get(parent.id).team, { working: 0, blocked: 1, failed: 0 }, 'a change the offline chat missed');
   sessions.remoteRpc = async () => ({ sessions: [] });
   await sessions.reconcileRemoteHelpers(parent.id);
   const helper = sessions.remoteHelper('missing').helper;

@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { syncBuiltinESMExports } from 'node:module';
+import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { captureFiles, restoreFiles } from '../packages/connect/src/checkpoints/files.js';
@@ -107,4 +108,19 @@ test('missing tracked parents remain valid when their files stay deleted', t => 
   assert.deepEqual(saved.files, []);
   restoreFiles(cwd, destination);
   assert.equal(fs.existsSync(parent), false);
+});
+
+test('a saved copy cut short by a full disk is written again before a snapshot uses it', t => {
+  const { cwd, parent, destination } = fixture(t);
+  const blobDir = `${destination}-blobs`, bytes = Buffer.from('whole contents');
+  fs.writeFileSync(join(parent, 'a'), bytes);
+  fs.mkdirSync(blobDir, { recursive: true });
+  t.after(() => fs.rmSync(blobDir, { recursive: true, force: true }));
+  const sha = createHash('sha256').update(bytes).digest('hex');
+  fs.writeFileSync(join(blobDir, sha), bytes.subarray(0, 5));
+  captureFiles(cwd, destination, { blobDir });
+  fs.writeFileSync(join(parent, 'a'), 'later');
+  restoreFiles(cwd, destination);
+  assert.equal(fs.readFileSync(join(parent, 'a'), 'utf8'), 'whole contents');
+  assert.ok(fs.readdirSync(blobDir).every(name => /^[a-f0-9]{64}$/.test(name)));
 });

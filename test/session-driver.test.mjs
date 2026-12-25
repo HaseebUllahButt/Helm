@@ -1029,6 +1029,41 @@ test('a failed hosted reattachment surfaces recovery and holds queued work inste
   assert.equal(FakeDriver.made.at(-1).sent, undefined, 'reconnecting cannot replay the original task');
 });
 
+for (const enabled of [false, true]) test(`a memory stop after a failed reconnect releases only unsent work with delivery ${enabled ? 'on' : 'off'}`, async t => {
+  const { Sessions } = await import('../packages/connect/src/sessions.js');
+  const { EventLog } = await import('../packages/connect/src/events.js');
+  const dir = join(process.env.HELM_DIR, `memory-stop-reconnect-${enabled}`);
+  let alive = true;
+  const host = Object.assign(new EventEmitter(), { hasProc: () => alive });
+  const original = new Sessions({ events: new EventLog(dir), makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
+  original.machineInputDelivery = { enabled };
+  const s = await original.start({ cwd: '/tmp', profileId: 'claudea' });
+  await original.input(s.id, 'Active work');
+  await original.input(s.id, 'Still waiting', { delivery: 'queue' });
+  await original.stop();
+
+  class ReconnectingDriver extends FakeDriver {
+    async start() {
+      if (alive) throw new Error('Agent did not answer');
+      await super.start();
+    }
+  }
+  const restarted = new Sessions({ events: new EventLog(dir), procHost: host,
+    makeDriver: (engine, opts) => new ReconnectingDriver({ engine, ...opts }) });
+  restarted.machineInputDelivery = { enabled };
+  t.after(() => restarted.stop());
+  await restarted.resume();
+  assert.equal(restarted.get(s.id).queuePaused, true);
+  alive = false;
+  host.emit('proc.exit', { id: s.id, signal: 'SIGKILL', memory: true });
+  assert.equal(restarted.get(s.id).queuePaused, false);
+  await until(() => FakeDriver.made.at(-1).sent?.length, 'send after the memory stop');
+  assert.deepEqual(FakeDriver.made.at(-1).sent, ['Still waiting']);
+  const done = restarted.history(s.id).events.filter(e => e.type === 'turn.done' && e.turnId === 't1');
+  assert.equal(done.length, 1);
+  assert.match(done[0].error, /memory guard/);
+});
+
 test('a failed reattach drops an old connection warning when there is no work waiting', async t => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');

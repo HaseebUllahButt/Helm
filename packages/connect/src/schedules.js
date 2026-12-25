@@ -41,11 +41,21 @@ export function nextScheduledRun(record, from) {
   throw new Error('could not find the next scheduled time');
 }
 
+/** Shown until the next run. The task stays on. */
+function missedRun(record) {
+  const at = new Date(record.nextRunAt), format = { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
+  let when;
+  try { when = at.toLocaleString('en-US', { ...format, timeZone: record.timeZone }); } catch { when = at.toLocaleString('en-US', format); }
+  return `Helm missed the run of ${when}. The machine was off or asleep, or the chat was stopped.`;
+}
+
 export class Schedules {
   constructor({ sessions, directory = HELM_DIR, now = Date.now, shareName, publicOrigin = () => null, triggers } = {}) {
     this.sessions = sessions; this.directory = directory; this.filename = join(directory, 'schedules.json');
     this.now = now; this.shareName = shareName; this.publicOrigin = publicOrigin;
     this.records = []; this.running = new Set(); this.generation = 0; this.rates = new Map();
+    /** When the moving due time of a waiting task was last saved: once a minute is enough. */
+    this.waitingSaved = new Map();
     if (existsSync(this.filename)) {
       const data = JSON.parse(readFileSync(this.filename, 'utf8'));
       if (!Array.isArray(data) || data.length > MAX_TASKS) throw new Error('saved schedules are invalid');
@@ -144,7 +154,7 @@ export class Schedules {
     const record = this.records.find(r => r.id === id);
     if (this.running.has(id) || this.triggers.checking.has(id) && record?.run) throw new Error('wait for the current dispatch to finish');
     if (record?.type === 'event') record.enabled = false;
-    this.records = this.records.filter(r => r.id !== id); this.rates.delete(id); this.persist(); return { ok: true };
+    this.records = this.records.filter(r => r.id !== id); this.rates.delete(id); this.waitingSaved.delete(id); this.persist(); return { ok: true };
   }
   async run(id, manual = true, delivery = null) {
     const record = this.records.find(r => r.id === id);
@@ -158,6 +168,14 @@ export class Schedules {
     const source = this.sessions.get(record.sessionId);
     let last; try { last = record.lastSessionId && this.sessions.get(record.lastSessionId); } catch { /* deleted result */ }
     if (source.archived || source.stoppedAt || source.recovery || (record.freshThread ? last && !last.archived && (last.stoppedAt || last.recovery || !this.sessions.canReturnTask(last.id)) : !this.sessions.canReturnTask(source.id))) {
+      // A busy chat runs a timed task as soon as it is free, however long that
+      // takes: the due time moves along with it. A stopped chat's does not.
+      const held = source.archived || source.stoppedAt || source.recovery || record.freshThread && (last?.stoppedAt || last?.recovery);
+      if (!manual && record.type === 'fixed_time' && !held) {
+        const saved = this.waitingSaved.get(id) ?? 0;
+        record.nextRunAt = this.now();
+        if (record.nextRunAt - saved >= 60000) { this.waitingSaved.set(id, record.nextRunAt); this.persist(); }
+      }
       return { skipped: true, reason: 'The thread is busy, stopped, or needs attention.' };
     }
     this.running.add(id);
@@ -241,6 +259,7 @@ export class Schedules {
       for (const record of [...this.records]) {
         if (generation !== this.generation) break;
         if (record.type === 'event' || !record.enabled || this.running.has(record.id)) continue;
+        if (record.type === 'fixed_time' && !record.dispatching && this.now() - record.nextRunAt > 600000) record.lastError = missedRun(record);
         const delivery = record.type === 'webhook' ? record.deliveries?.find(d => d.status === 'pending' || d.status === 'error') : null;
         if (record.type === 'webhook' ? !delivery : record.nextRunAt > this.now()) continue;
         try {

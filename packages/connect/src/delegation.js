@@ -12,8 +12,7 @@ import { browserNote, browserReady } from './browser.js';
 import { loadOwner } from '../../protocol/owner.js';
 import { balance, pickRoomiest } from '../../protocol/balance.js';
 import { resolve } from 'node:path';
-import { createReadStream } from 'node:fs';
-import { createInterface } from 'node:readline';
+import { fileLines } from './file-lines.js';
 import { expand } from './paths.js';
 import { CLAUDE_OUTPUT_CHARS, CLAUDE_READ_TOKENS, CODEX_OUTPUT_TOKENS } from './read-limits.js';
 
@@ -88,8 +87,7 @@ export function codexHelperHistory(events) {
 export async function readCodexHelperHistory(file) {
   const events = [];
   try {
-    const lines = createInterface({ input: createReadStream(file), crlfDelay: Infinity });
-    for await (const line of lines) {
+    for await (const line of fileLines(file)) {
       let event;
       try { event = JSON.parse(line); } catch { continue; }
       if (event.type === 'turn.start' || /^item\.(?:start|delta|update|done)$/.test(event.type)) events.push(event);
@@ -300,7 +298,7 @@ export function helmBrief(net, { parentId = null, engine = null } = {}) {
     .filter((m) => m.id !== net?.self && m.name && !seen.has(m.name) && seen.add(m.name))
     .map((m) => (m.kind ? `${m.name} (${m.kind})` : m.name));
   if (!self?.name || !others.length) return toolNotes(parentId, engine);
-  return `[Helm: you are running on ${self.name}, one of the owner's machines joined by Helm. The others: ${others.join(', ')}. Work on any joined machine. Use helm exec, helm copy or helm spawn, never SSH. Run helm <command> --help for options. Find accounts with helm agents --model <words>. Use helm delegate --machine <name> to start a helper there. Add --wake to start an offline machine. See shared models with helm models list; use one with helm delegate local-<model> -- "task". Never rerun a helm exec that may have started; read it with helm exec-status. Use helm guest --help for temporary access to selected tools. Links from helm share (spins) end after 3 hours; add --keep only when the owner asks. To show the owner a dev server, run helm forward <port> yourself; send only the localhost link it prints.]
+  return `[Helm: you are running on ${self.name}, one of the owner's machines joined by Helm. The others: ${others.join(', ')}. Work on any joined machine. Use helm exec, helm copy or helm spawn, never SSH. Run helm <command> --help for options. Find accounts with helm agents --model <words>. Use helm delegate --machine <name> to start a helper there. For heavy builds or tests on committed code, use helm delegate <account> --model <id> --heavy to pick a machine with room. Add --wake to start an offline machine. See shared models with helm models list; use one with helm delegate local-<model> -- "task". Never rerun a helm exec that may have started; read it with helm exec-status. Use helm guest --help for temporary access to selected tools. Links from helm share (spins) end after 3 hours; add --keep only when the owner asks. To show the owner a dev server, run helm forward <port> yourself; send only the localhost link it prints. A phone cannot open that link: for a phone, run helm share <port> and send the https link.]
 ${toolNotes(parentId, engine)}`;
 }
 

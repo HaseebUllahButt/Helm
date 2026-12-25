@@ -427,7 +427,9 @@ export class TerminalHost extends EventEmitter {
       if (!this.#sock || this.#sock.destroyed) return reject(new Error('no terminal host'));
       const rid = ++this.#rid;
       this.#waiting.set(rid, { resolve, reject });
-      this.#sock.write(JSON.stringify({ ...msg, rid }) + '\n');
+      // Plain ASCII: a process host from an older Helm lives on after an
+      // update, and it breaks a letter whose bytes arrive in two pieces.
+      this.#sock.write(JSON.stringify({ ...msg, rid }).replace(/[\u0080-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`) + '\n');
       setTimeout(() => {
         if (this.#waiting.delete(rid)) reject(new Error(`${msg.t} timed out`));
       }, 15_000).unref?.();

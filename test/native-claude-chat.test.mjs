@@ -142,6 +142,36 @@ test('native question answers round trip, block messages, and disappear when the
   } finally { await sessions.stop(); }
 });
 
+test('a helper result waits for the open question of its terminal chat, then arrives once', async () => {
+  writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({ version: 1, profiles: [
+    { id: 'helper', label: 'Helper', engine: 'claude', cmd: process.execPath, env: { CLAUDE_CONFIG_DIR: join(root, 'helper-home') }, source: 'custom' }] }));
+  class Helper extends EventEmitter {
+    engineSessionId = '11111111-1111-4111-8111-111111111111'; status = 'idle';
+    push(type, extra) { if (type === 'status') this.status = extra.status; this.emit('event', { type, ...extra }); }
+    async start() {}
+    async send(text) { this.push('status', { status: 'working' }); this.push('turn.start', { turnId: 'one', text }); }
+    async kill() {}
+  }
+  const host = new Host(), helper = new Helper();
+  const sessions = new Sessions({ nativeHost: host, nativeDiscovery: false, waiterGraceMs: 10, makeDriver: () => helper });
+  const results = () => host.writes.filter(text => text.includes('A delegated task finished')).length;
+  try {
+    await sessions.hooks;
+    const { session: child } = await sessions.delegate({ id: 'native-test', profileId: 'helper', task: 'Check the docs' });
+    const waiting = sendHook('native-test', { hook_event_name: 'PermissionRequest', tool_name: 'Write', tool_input: { file_path: '/tmp/x' } });
+    await until(() => sessions.events.pending('native-test').length === 1);
+    helper.push('turn.done', { turnId: 'one', status: 'ok' });
+    helper.push('status', { status: 'idle' });
+    await until(() => sessions.get(child.id).delegation.status === 'done');
+    assert.equal(results(), 0);
+    await sessions.answer('native-test', sessions.events.pending('native-test')[0].requestId, { option: 'allow' });
+    await waiting;
+    await until(() => sessions.get(child.id).delegation.notifiedSeq);
+    assert.equal(results(), 1);
+    await sessions.kill(child.id);
+  } finally { await sessions.stop(); rmSync(join(process.env.HELM_DIR, 'profiles.json')); }
+});
+
 test('a native approval keeps its one card through Helm restarts and is answered after them', async () => {
   let sessions = create();
   await sessions.hooks;
