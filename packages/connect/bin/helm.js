@@ -1673,18 +1673,16 @@ async function redesignateLocally(kind, { from, home }) {
   describeSelf(net, fields);
   saveNetwork(net);
 
-  const { installService } = await import('../src/service.js');
+  const { installForHome } = await import('../src/service.js');
   if (kind === 'vm') {
-    const r = await installService({
-      mode: 'serve', args: ['--advertise', home, '--host', '127.0.0.1'],
-    });
+    const r = await installForHome(home);
     console.log(`\n  This machine is now a VM at ${home}.`);
     if (!r.installed) {
       console.log('  Run `helm up --install` to start Helm after this machine restarts.');
     }
   } else {
     if (from === 'vm') {
-      await installService({ mode: 'serve', args: ['--host', '0.0.0.0'] });
+      await installForHome(null);
       console.log('\n  Helm no longer shares the old HTTPS address.');
       console.log('  Remove its Caddy site with:');
       console.log('    sudo rm /etc/caddy/helm.caddy && sudo systemctl reload caddy');

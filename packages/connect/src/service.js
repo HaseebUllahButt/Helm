@@ -310,6 +310,41 @@ async function loadMacService() {
   return { installed: true, unit: LAUNCH_LABEL };
 }
 
+/** The options the installed service starts `helm up` with; none when it has no service file Helm wrote. */
+async function savedOptions() {
+  if (platform() === 'darwin') {
+    if (!existsSync(launchFile)) return [];
+    const { stdout } = await exec('/usr/bin/plutil', ['-convert', 'json', '-o', '-', launchFile]);
+    const { ProgramArguments: saved } = JSON.parse(stdout);
+    return Array.isArray(saved) && saved[2] === 'up' ? saved.slice(3) : [];
+  }
+  const file = [SERVE_UNIT, AGENT_UNIT].map((unit) => join(unitDir, unit)).find((path) => existsSync(path));
+  return (file && unitOptions(readFileSync(file, 'utf8'))) || [];
+}
+
+/**
+ * Start options for a machine that becomes the home at `home`, or a pc again
+ * (`home` null). Only that address and the listen address change: the port,
+ * name, tunnel and other addresses are the owner's.
+ */
+export function homeOptions(options, home) {
+  const kept = [];
+  for (let i = 0; i < options.length; i++) {
+    const flag = options[i];
+    if (flag !== '--advertise' && flag !== '--host') { kept.push(flag); continue; }
+    const value = options[i + 1]?.startsWith('--') === false ? options[++i] : null;
+    if (flag === '--host' || !value || value.replace(/\/$/, '') === home) continue;
+    // An https address is what made this machine the home.
+    if (home || !value.startsWith('https://')) kept.push(flag, value);
+  }
+  return [...(home ? ['--advertise', home] : []), ...kept, '--host', home ? '127.0.0.1' : '0.0.0.0'];
+}
+
+/** Install the service again for a new home address, with its other options kept. */
+export async function installForHome(home) {
+  return installService({ mode: 'serve', args: homeOptions(await savedOptions(), home) });
+}
+
 /** Reinstalling preserves an existing home's listen/advertise arguments. */
 export async function startService({ port = 8787 } = {}) {
   if (platform() === 'darwin' && process.env.HELM_NO_SERVICE !== '1' && existsSync(launchFile)) {

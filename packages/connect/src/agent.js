@@ -1248,15 +1248,15 @@ export class Daemon {
     // wire. A daemon running in a terminal is not restarted: the flags it
     // was started with are the owner's to change, and the note says so.
     const underService = Boolean(process.env.INVOCATION_ID);
-    const reinstall = (args) => {
+    const reinstall = (address) => {
       if (!underService) {
         notes.push('Helm runs outside the installed service. ' +
           'Restart `helm up` with the new flags to keep this change.');
         return;
       }
       setTimeout(async () => {
-        const { installService } = await import('./service.js');
-        await installService({ mode: 'serve', args })
+        const { installForHome } = await import('./service.js');
+        await installForHome(address)
           .catch((err) => console.error(`[helm] service after redesignate: ${err?.message || err}`));
       }, 1500);
     };
@@ -1277,8 +1277,8 @@ export class Daemon {
         ?? await (await import('./caddy.js')).claimFreeHttps(this.port);
       if (!this.advertised.includes(home)) this.advertised.push(home);
       if (!this.extra.includes(home)) this.extra.push(home);
-      // --host 127.0.0.1: behind Caddy only this machine itself should answer.
-      reinstall(['--advertise', home, '--host', '127.0.0.1']);
+      // Behind Caddy only this machine itself should answer (homeOptions).
+      reinstall(home);
       notes.push(`This machine serves the network at ${home}.`);
     } else if (from === 'vm') {
       // The advertised https address is what made it the home. Tunnels and
@@ -1286,7 +1286,7 @@ export class Daemon {
       const drop = new Set(this.advertised.filter((e) => e.startsWith('https://')));
       this.advertised = this.advertised.filter((e) => !drop.has(e));
       this.extra = this.extra.filter((e) => !drop.has(e));
-      reinstall(['--host', '0.0.0.0']);
+      reinstall(null);
       notes.push('Remove its Caddy site with: ' +
         'sudo rm /etc/caddy/helm.caddy && sudo systemctl reload caddy');
     }
