@@ -126,6 +126,8 @@ test('requests reject unsupported destinations, read-only chats and untrusted ca
   await assert.rejects(nodes.bbb.dispatch('keys.request', p, 'owner'), /own machine/);
   await assert.rejects(nodes.bbb.dispatch('keys.request', p, 'aaa'), /own machine/);
   await assert.rejects(nodes.bbb.dispatch('keys.request', p, 'bbb'), /read-only/);
+  // A Codex chat that Helm could not find is not the owner's own terminal.
+  await assert.rejects(nodes.bbb.dispatch('keys.request', { ...p, chat: null, callerThreadId: 'thread' }, 'bbb'), /could not find the chat/);
   await assert.rejects(nodes.aaa.dispatch('keys.vault', { action: 'list' }, 'owner'), /paired machine/);
   await assert.rejects(nodes.bbb.dispatch('keys.set', { name: 'ONLY', value: secret }, 'aaa'), /Manage shared keys/);
   assert.equal(keyHome({ machines }).id, 'aaa');

@@ -424,6 +424,20 @@ test('a rewind point reads its history from the chat, one saved by an older Helm
   assert.equal(readFileSync(join(kept.s.cwd, 'file'), 'utf8'), 'after first');
 });
 
+test('a rewind of a long chat keeps the old messages that memory no longer holds', () => {
+  const log = new EventLog(join(home, `events-${++fixture}`)), turns = 600;
+  for (let n = 1; n <= turns; n++) {
+    log.append('long', { type: 'turn.start', turnId: `t${n}`, text: `question ${n}` });
+    log.append('long', { type: 'turn.checkpoint', turnId: `t${n}`, checkpoint: `c${n}` });
+    for (const id of [`t${n}-a`, `t${n}-b`]) { log.append('long', { type: 'item.start', id, turnId: `t${n}`, kind: 'text' }); log.append('long', { type: 'item.done', id, status: 'ok' }); }
+    log.append('long', { type: 'turn.done', turnId: `t${n}`, status: 'ok' });
+  }
+  const asked = () => log.all('long').filter(e => e.type === 'turn.start').map(e => e.text);
+  assert.ok(log.tail('long', 0).length < log.all('long').length);
+  log.rewind('long', log.before('long', `c${turns}`));
+  assert.deepEqual(asked(), Array.from({ length: turns - 1 }, (_, i) => `question ${i + 1}`));
+});
+
 test('session constructor recovers an interrupted rewind before binding a provider', async () => {
   const { cwd } = repo(), { sessions, s } = await conversation(cwd);
   const original = JSON.parse(JSON.stringify(s));

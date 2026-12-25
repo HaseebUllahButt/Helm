@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fakeCli, collect } from './helpers.mjs';
 import { OpencodeDriver, Opencode2Driver, forgetSpentFree } from '../packages/connect/src/drivers/opencode.js';
+import { GrokDriver } from '../packages/connect/src/drivers/grok.js';
 import { DevinDriver } from '../packages/connect/src/drivers/devin.js';
 
 // Both ACP engines run the same turn against the same vocabulary; the only
@@ -188,6 +189,70 @@ test('opencode: auto mode answers a permission request without asking the phone'
   assert.equal(done.status, 'ok');
   assert.equal(log.of('permission.request').length, 0);
   await driver.kill();
+});
+
+/** An agent on a proc host that answers every call; `ask` makes its prompts wait. */
+const hostedAgent = () => {
+  const starts = [], calls = [];
+  let live = null;
+  const host = {
+    hasProc: () => !!live,
+    openProc: async (_id, spec) => { starts.push(spec); live = {}; },
+    procPipe: () => {
+      const pipe = live;
+      const exit = () => { if (live === pipe) live = null; pipe.exited?.({ code: 0 }); };
+      return { onData(fn) { pipe.receive = fn; }, onExit(fn) { pipe.exited = fn; }, end: exit, kill: exit, detach() {},
+        write(line) {
+          const m = JSON.parse(line);
+          calls.push(m);
+          queueMicrotask(() => pipe.receive(JSON.stringify({ id: m.id, result: { sessionId: 'chat', stopReason: 'end_turn' } }) + '\n'));
+        } };
+    },
+  };
+  return { starts, calls, host };
+};
+const idle = (driver) => new Promise(resolve => driver.on('event', e => { if (e.type === 'turn.done') resolve(); }));
+
+test('opencode: "Ask before acting" makes the program ask, and a new mode gets a new start on the same chat', async () => {
+  const { starts, host } = hostedAgent();
+  const own = { permission: { bash: { 'rm *': 'deny' }, webfetch: 'deny' } };
+  const driver = new OpencodeDriver({ cmd: 'opencode', cwd: '/tmp', mode: 'auto', procId: 'p', procHost: host,
+    env: { OPENCODE_CONFIG_CONTENT: JSON.stringify(own) } });
+  const log = collect(driver);
+  const say = async () => { const done = idle(driver); await driver.send('go'); await done; };
+  const rules = () => JSON.parse(starts.at(-1).env.OPENCODE_CONFIG_CONTENT).permission;
+  await say();
+  assert.deepEqual(rules(), own.permission, 'a mode that answers for the owner keeps the owner\'s own rules');
+  await driver.setMode('ask');
+  await say(); await say();
+  assert.deepEqual(rules(), { webfetch: 'deny', edit: 'ask', bash: 'ask' });
+  await driver.setMode('auto');
+  await say();
+  assert.deepEqual(rules(), own.permission);
+  assert.equal(starts.length, 3, 'one start for each change, none for a second message');
+  assert.equal(log.of('status').filter(e => e.status === 'exited').length, 0, 'the chat keeps this driver');
+  await driver.kill();
+});
+
+test('grok: a mode change reaches the open session, and so does the saved mode after a restart', async () => {
+  const { calls, host } = hostedAgent();
+  const opts = { cmd: 'grok', cwd: '/tmp', env: {}, procId: 'p', procHost: host };
+  const driver = new GrokDriver({ ...opts, mode: 'bypassPermissions' });
+  const modes = () => calls.filter(c => c.method === 'session/resume').map(c => c.params._meta);
+  await driver.start();
+  assert.deepEqual(modes().splice(0), [{ yoloMode: true }]);
+  await driver.setMode('default');
+  assert.deepEqual(modes().at(-1), { yoloMode: false, autoMode: false });
+  await driver.setMode('auto');
+  await driver.setMode('default');
+  assert.deepEqual(modes().slice(-3), [{ yoloMode: false, autoMode: true }, { yoloMode: true }, { yoloMode: false, autoMode: false }],
+    'only always-approve ends auto mode');
+  await driver.suspend();
+  calls.length = 0;
+  const next = new GrokDriver({ ...opts, mode: 'default', engineSessionId: 'chat' });
+  await next.start();
+  assert.deepEqual(modes(), [{ yoloMode: false, autoMode: false }]);
+  await next.kill();
 });
 
 test('opencode2: the separate v2 driver starts an ACP session and exposes commands', async () => {
