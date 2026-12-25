@@ -23,6 +23,7 @@ import { beginChat, startingChatsError, restoreStartingChats, forgetChat, onStar
 import { beginChatRead } from './session/useSessionLog';
 import { loadDraft } from './draftStore';
 import { EngineMark } from './EngineMark';
+import { clearSignedOut, unsentMessages, unsentWarning } from './signOut';
 import { ErrorBar } from './ErrorBar';
 import { SidebarScene } from './SidebarSunset';
 import { useSidebarHeader } from './useSidebarHeader';
@@ -126,6 +127,7 @@ export function App() {
     return () => { cancelled = true; };
   }, []);
 
+  const leaving = useRef<'signed out' | 'refused' | null>(null);
   useEffect(() => {
     if (!auth) return;
     const c = new Client(auth.endpoints, auth.token, auth.trust);
@@ -137,6 +139,7 @@ export function App() {
       if (kind === 'unauthorized') {
         forgetWorkspace(workspaceScope(auth.token));
         clearAuth();
+        leaving.current = 'refused';
         setNotice('Sign in again. If you removed this device, use a new pairing link.');
         setAuth(null); setClient(null);
       }
@@ -146,7 +149,14 @@ export function App() {
     return () => { off(); setPhoneRpc(null); c.close?.(); };
   }, [auth]);
 
-  const signOut = () => { forgetWorkspace(workspaceScope(auth?.token)); clearAuth(); setAuth(null); setClient(null); };
+  const signOut = () => { forgetWorkspace(workspaceScope(auth?.token)); clearAuth(); leaving.current = 'signed out'; setAuth(null); setClient(null); };
+  // After the chats have left the screen: a chat saves itself as it closes.
+  useEffect(() => {
+    if (auth || !leaving.current) return;
+    const unsent = leaving.current === 'signed out';
+    leaving.current = null;
+    void clearSignedOut(unsent);
+  }, [auth]);
   const [shareHop, setShareHop] = useState(shareHopTarget);
   const leaveShareHop = () => { clearShareHop(); history.replaceState(null, '', location.pathname + location.search); setShareHop(null); };
   useEffect(() => {
@@ -2078,7 +2088,7 @@ function Shell({ client, conn, onSignOut }: {
       {unpairing && (
         <Confirm
           title="Sign out this device?"
-          body="Sign in again with a saved passkey or a new pairing link. To block access, remove this device in Devices."
+          body={`${unsentWarning(unsentMessages(client))}Helm deletes the saved chats from this browser. Your machines keep them. Sign in again with a saved passkey or a new pairing link. To block access, remove this device in Devices.`}
           confirmLabel="Sign out" danger
           onCancel={() => setUnpairing(false)}
           onConfirm={() => { setUnpairing(false); onSignOut(); }}

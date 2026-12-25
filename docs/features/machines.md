@@ -47,6 +47,11 @@ owner's home or network to bypass this check.
   receipt. Machines that have not seen it yet refuse it: make a new join
   command. The machine that removes an inviter signs new receipts for the
   machines it invited (`admissions` in the roster, outside the fingerprint).
+- **Signing out** deletes the saved chats, the speech key and the unsent
+  messages from this browser, after a warning that counts the messages. When
+  a machine refuses the device (removed, or its key is lost), the chats and
+  the speech key go too. Unsent messages stay: nobody was asked, and they
+  exist only there. Test: `test/browser/offline-cache`.
 - **Traps:** never press "Make join command" or remove devices on the real
   network to test. Removing a device signs it out everywhere. Join links
   expire in minutes. Public machines need inbound UDP 44301–44332 in both

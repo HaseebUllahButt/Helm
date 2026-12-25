@@ -64,3 +64,6 @@ export function useDraftImages<T extends Image>(env: string, session: string, on
     saving: state.scope === scope && state.saving,
   };
 }
+
+/** Wait for pictures still being saved, so a cleanup after them is complete. */
+export const settleDraftImages = () => Promise.allSettled([...writes.values()]);
