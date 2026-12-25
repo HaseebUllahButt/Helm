@@ -622,7 +622,14 @@ export class Sessions extends EventEmitter {
   #dropNonAgentTasks() {
     let changed = false;
     for (const s of this.#index.values()) {
-      if (s.engine !== 'claude' || !Object.keys(s.nativeAgents ?? {}).length) continue;
+      if (!Object.keys(s.nativeAgents ?? {}).length) continue;
+      if (s.engine === 'codex') {
+        try {
+          if (this.#subagents.logCards(s).repaired) { changed = true; this.#delegation.refreshTeam(s); }
+        } catch (error) { this.log(`Cannot read saved Codex helpers for ${s.id}: ${error.message}`); }
+        continue;
+      }
+      if (s.engine !== 'claude') continue;
       let events;
       try { events = this.events.since(s.id, 0); } catch { continue; }
       const services = new Set(events.filter((e) => (e.type === 'item.start' && nonAgentClaudeTask(e))
