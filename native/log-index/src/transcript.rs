@@ -339,7 +339,7 @@ fn wanted(line: &[u8], rule: Rule) -> Result<bool, ()> {
                     sidechain = Some(value);
                     end
                 }),
-                _ if line[i] == b'{' => {
+                _ if line.get(i) == Some(&b'{') => {
                     content = false;
                     object(line, i, &["content"], |_, j| {
                         let (wanted, end) = claude_content(line, j)?;
@@ -428,7 +428,7 @@ pub fn select(bytes: &[u8], rule: Option<Rule>, split_cr: bool) -> Vec<f64> {
 
 /// Scan transcript bytes already read by Helm. Rule codes follow
 /// transcript-native.js. An unknown rule keeps every line.
-#[napi]
+#[napi(catch_unwind)]
 #[cfg_attr(test, allow(dead_code))]
 pub fn transcript_lines(bytes: Buffer, rule: u32, split_cr: bool) -> Float64Array {
     Float64Array::new(select(bytes.as_ref(), Rule::from(rule), split_cr))
