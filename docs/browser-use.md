@@ -81,14 +81,17 @@ The owner uses the same browser window. Helm has no browser panel.
   (`helm browser close all`). Other machines' tabs a chat uses with
   `--machine` are not listed there.
 - **It cleans up after itself.** A chat's tabs that nobody used for 10
-  minutes close, unless the owner is looking at one; they sleep and come
-  back with the next step. The window closes when no chat has a tab there
+  minutes close, unless the owner holds one or looks at one in their own
+  browser; they sleep and come back with the next step. Never ask the page
+  if it is in front: Helm keeps background tabs drawing, so each says yes.
+  The add-on answers. In Helm's window only the owner's input counts as use. The window closes when no chat has a tab there
   and the owner has none of their own. Deleting a chat closes its tabs and
   removes its folder; tidying removes the per-chat windows of before. Windows start with `--disable-component-update`, so a chat's
   profile does not fetch ~150 MB of speech, DRM (Widevine) and model files;
   DRM video does not play there. Some time after Helm starts, closed
   windows lose component downloads and graphics files. Folders of chats gone
-  for a day are removed. Cached site files and compiled scripts stay ready
+  for a day are removed, but never a guest's (its chat lives on another
+  machine) or one without a chat's own files, such as the add-on's `main`. Cached site files and compiled scripts stay ready
   for repeat visits, including after a window sleeps or Helm restarts.
 - **A new tab opens at its address** (`Target.createTarget` with the URL).
   A native browser starts without an unused New Tab page. Helm copies logins
@@ -273,7 +276,9 @@ The idea comes from opencode's Browse (MIT).
   this turned the add-on off in the owner's Brave, so a popup fix never
   ran there. Without Developer mode the older add-on keeps running until
   the browser starts again; `helm browser mode` says so, and says where
-  the browser turned the add-on off. The add-on keeps its tabs when Helm restarts and reconnects
+  the browser turned the add-on off. A reload empties the add-on's memory,
+  so it saves its tab list first and takes the same tabs back after, each
+  known by the browser's random target id. The add-on keeps its tabs when Helm restarts and reconnects
   every second for a minute, then every 30 s. Helm takes the tabs back by
   address, as with its own window. When the add-on disconnects, the chats'
   tabs go to sleep.
@@ -320,8 +325,12 @@ The idea comes from opencode's Browse (MIT).
   A full-page screenshot still waits for fonts. An element screenshot
   (`screenshot <tab> <element>`) is cut to the visible part of that element,
   at full screen sharpness up to 1568 pixels, the most a model keeps.
-- Each chat's cookies and site storage are saved privately under
-  `~/.helm/browser` and come back after a restart. Actions, half-done
+- A hidden chat's cookies and site storage are saved privately under
+  `~/.helm/browser` and come back after a restart. The shared window keeps
+  its sign-ins in its own profile folder. Only cookies that Chromium drops
+  with the window are saved, in one file for all chats
+  (`window-storage.json`). Never save a copy for each chat: a chat that
+  slept for a week then signs every chat out. Actions, half-done
   navigation and form contents are not replayed.
 - Saved flows are kept only when every step succeeds, in 0600 files at
   `~/.helm/browser/flows/<name>.json`. Use names or selectors in flows, not

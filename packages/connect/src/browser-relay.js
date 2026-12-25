@@ -243,6 +243,11 @@ export class ExtensionRelay {
     const tab = [...this.tabs.values()].find(t => t.targetId === targetId);
     return tab ? this.call('tabs.show', { tabId: tab.tabId }) : Promise.resolve({ shown: false });
   }
+  /** Is this tab in front, in the window the owner uses now? An add-on from before 1.3 cannot say, so the tab counts as watched. */
+  async watchedTab(targetId) {
+    const tab = [...this.tabs.values()].find(t => t.targetId === targetId);
+    return !!tab && !!(await this.call('tabs.watched', { tabId: tab.tabId }, 5000)).watched;
+  }
   /** A chat was renamed: its tab group takes the new name. */
   regroupTab(targetId, group) {
     const tab = [...this.tabs.values()].find(t => t.targetId === targetId);
