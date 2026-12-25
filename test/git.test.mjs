@@ -79,6 +79,38 @@ test('a diff is the change against HEAD, for tracked and untracked files alike',
   assert.match(fresh.diff, /^\+fresh$/m);
 });
 
+test('changes and commit details hide private names, including both ends of renames', async (t) => {
+  const dir = repo();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'config'));
+  writeFileSync(join(dir, 'config', 'prod.pem'), 'private fixture\n');
+  writeFileSync(join(dir, '.gitignore'), '.env\n');
+  writeFileSync(join(dir, '.env'), 'ignored fixture\n');
+  writeFileSync(join(dir, '.env.example'), 'public template\n');
+  git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'settings');
+  const first = git(dir, 'rev-parse', 'HEAD');
+  const hidden = result => {
+    assert.equal(result.hidden, true);
+    assert.equal(result.diff, undefined);
+  };
+  writeFileSync(join(dir, 'config', 'prod.pem'), 'new private fixture\n');
+  hidden(await diff(dir, 'config/prod.pem'));
+  hidden(await diff(dir, '.env'));
+  hidden(await commit(dir, first, 'config/prod.pem'));
+  assert.match((await commit(dir, first, '.env.example')).diff, /public template/);
+  for (const path of ['config', 'config/*', ':(glob)**']) {
+    assert.doesNotMatch((await diff(dir, path)).diff ?? '', /private fixture/);
+    assert.doesNotMatch((await commit(dir, first, path)).diff ?? '', /private fixture/);
+  }
+  git(dir, 'restore', 'config/prod.pem');
+  git(dir, 'mv', 'config/prod.pem', 'renamed.txt');
+  git(dir, 'mv', 'b.txt', 'renamed.key');
+  for (const name of ['renamed.txt', 'b.txt']) hidden(await diff(dir, name));
+  git(dir, 'commit', '-qm', 'rename files');
+  const last = git(dir, 'rev-parse', 'HEAD');
+  for (const name of ['renamed.txt', 'b.txt']) hidden(await commit(dir, last, name));
+});
+
 test('a very large change to a tracked file shows as a change, cut short', async () => {
   const dir = repo();
   const rows = Array.from({ length: 200_000 }, (_, i) => `row ${i} aaaaaaaaaaaaaaaa`);

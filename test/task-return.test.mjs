@@ -122,7 +122,7 @@ test('task return preserves project entries omitted by a file-only snapshot', ()
   writeFileSync(join(folder, 'notes', 'readme.txt'), 'project notes');
   assert.doesNotThrow(() => checkReturnDeletions(folder, ['removed.txt', 'old-directory/file.txt']));
   for (const path of ['notes', 'draft.txt', 'draft.txt/chapter.txt']) {
-    assert.throws(() => checkReturnDeletions(folder, [path]), /file type or file selection conflict/);
+    assert.throws(() => checkReturnDeletions(folder, [path]), /File conflict/);
   }
   assert.equal(readFileSync(join(folder, 'draft.txt'), 'utf8'), 'local draft');
   assert.equal(readFileSync(join(folder, 'notes', 'readme.txt'), 'utf8'), 'project notes');

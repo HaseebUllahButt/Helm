@@ -2,7 +2,7 @@ import { passkeyRequest, forgetPasskey } from './passkeys.js';
 import { phoneRequest, dropPhone, phoneInfo } from './phone-control.js';
 import { timingSafeEqual } from 'node:crypto';
 import { gzip } from 'node:zlib';
-import { q, now, newId, newInviteCode } from './db.js';
+import { q, now, newId, newInviteCode, pushRows } from './db.js';
 import {
   loadNetwork, saveNetwork, roster, mergeRoster, issueDevice, revoke,
   authenticate, allEndpoints, localKey, deviceToken,
@@ -284,6 +284,7 @@ export const readBody = (req, maxBytes = 1_000_000) =>
       try {
         const raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
         const body = raw ? JSON.parse(raw) : {};
+        if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('expected an object');
         settled = true;
         cleanup();
         resolve(body);
@@ -374,7 +375,7 @@ export function listMachines(online) {
  */
 function announceNewDevice(device, restored = false) {
   if (!device) return;
-  fanOut(q.pushAll.all(), {
+  fanOut(pushRows(loadNetwork()), {
     tag: `device-paired-${device.id}`,
     title: restored ? 'Passkey used to sign in' : 'A new device paired',
     view: 'devices', // where tapping it should land
@@ -762,9 +763,12 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
       const host = String(body?.host ?? '').toLowerCase();
       const hosts = [...publicHosts(net), ...(process.env.HELM_SHARE_DOMAIN ? [process.env.HELM_SHARE_DOMAIN] : [])];
       if (!name || !hosts.includes(host)) return json(res, 400, { error: 'not a link of this network' });
+      // As in `authenticate`: a device stays a member until it is removed, and
+      // its expiry is only for older Helm. Every other credential's is a limit.
+      const credentialExpiresAt = claims.role === ROLE.DEVICE ? undefined : claims.exp;
       return json(res, 200, {
         action: `https://${name}.${host}/.helm-share/enter`,
-        grant: mintShareGrant(net, { name, host, sub: claims.sub, authority: claims.issuer, credentialExpiresAt: claims.exp }),
+        grant: mintShareGrant(net, { name, host, sub: claims.sub, authority: claims.issuer, credentialExpiresAt }),
         next: safeSharePath(body?.next),
       });
     }
@@ -929,6 +933,7 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
       if (kind === 'devices') {
         dropPhone(net.id, id);
         q.seenDelete.run(id);
+        q.pushDeleteDevice.run(id);
         forgetPasskey.run(net.id, id);
       }
       // Close what they have open, not just what they open next: a machine's
@@ -939,7 +944,8 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
     }
 
     if (path === '/api/digests' && req.method === 'GET') {
-      const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 500);
+      const requested = Number(url.searchParams.get('limit'));
+      const limit = Number.isInteger(requested) && requested > 0 ? Math.min(requested, 500) : 50;
       const env = url.searchParams.get('env');
       return json(res, 200, {
         digests: env ? q.digestByEnv.all(env, limit) : q.digestRecent.all(limit),

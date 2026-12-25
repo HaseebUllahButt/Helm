@@ -343,7 +343,7 @@ test('task.send uses the engine once, includes its marker in the atomic commit, 
     const remoteApp = join(result.receipt.folder, 'app');
     destination.status = 'done';
     rmSync(remoteApp); symlinkSync('other', remoteApp);
-    await assert.rejects(handoffs.collect(params.handoffId, 'aa11'), /file type or file selection conflict/);
+    await assert.rejects(sender.collect(params.handoffId), /File conflict for "app"/);
     assert.equal(readFileSync(join(source, 'app'), 'utf8'), 'code');
     unlinkSync(remoteApp); writeFileSync(remoteApp, 'remote edit');
     await sender.collect(params.handoffId);

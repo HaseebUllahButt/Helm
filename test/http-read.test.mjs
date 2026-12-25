@@ -37,6 +37,24 @@ const read = (method, params = {}, token = phone.token, extra = {}) => fetch(bas
   body: JSON.stringify({ env: net.self, method, params, ...extra }),
 });
 
+test('digest requests use a positive row limit for all machines and for one machine', async () => {
+  const { db } = await import('../apps/relay/src/db.js');
+  db.prepare(`WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n < 501)
+    INSERT INTO digests (id, env_id, session_id, created_at) SELECT n, ?, 'chat', n FROM rows`).run(net.self);
+  for (const [query, count] of [['limit=-1', 50], ['limit=2.5', 50], ['limit=999', 500], ['limit=3', 3]]) {
+    for (const filter of ['', '&env=' + net.self]) {
+      const res = await fetch(base + '/api/digests?' + query + filter, { headers: { authorization: 'Bearer ' + phone.token } });
+      assert.equal(res.status, 200);
+      assert.equal((await res.json()).digests.length, count);
+    }
+  }
+});
+
+test('a null request body gets a client error', async () => {
+  const res = await fetch(base + '/api/hub/identity', { method: 'POST', body: 'null' });
+  assert.equal(res.status, 400);
+});
+
 test('the visual host has its own restrictive policy without weakening app responses', async () => {
   for (const path of ['/visual-frame', '/helm/visual-frame']) {
     const response = await fetch(base + path);

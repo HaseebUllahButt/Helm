@@ -36,7 +36,7 @@ export function checkReturnDeletions(folder, paths) {
         break;
       }
     }
-    if (!absent) throw new Error('Task return contains a file type or file selection conflict. Resolve it on the destination and retry.');
+    if (!absent) throw new Error(`File conflict for ${JSON.stringify(path)}. Check its type and Git ignore rules on the other machine. Then try again.`);
   }
 }
 
