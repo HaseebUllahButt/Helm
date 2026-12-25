@@ -230,7 +230,9 @@ export function createShareRoute({ online, callEnv, openTcp }) {
     const key = `${share.env}:${share.port}`;
     let agent = agents.get(key);
     if (agent) return agent;
-    agent = new http.Agent({ keepAlive: true, maxSockets: 8, maxFreeSockets: 4, timeout: 30_000 });
+    // No maxSockets: live streams and downloads hold a tunnel for as long as
+    // they last, so any cap lets a few open pages block the next visitor.
+    agent = new http.Agent({ keepAlive: true, maxFreeSockets: 4, timeout: 30_000 });
     const retireEmpty = () => queueMicrotask(() => {
       // Let the HTTP agent finish its close/error bookkeeping first. Empty
       // pools must not retain every shared port ever opened by this hub.
