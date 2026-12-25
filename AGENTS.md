@@ -79,6 +79,9 @@ Helm keeps a small test suite. Most fixes need no new test.
   layer only, the lowest one that fails without the fix.
 - Write a browser test only when the check needs a real browser: layout,
   scroll, focus, or pointer and key input. Otherwise write a fast unit test.
+- In a browser test, build the app with `appScript`
+  (test/browser/app-script.mjs). One file with the whole app costs each page
+  5 to 12 seconds.
 - For a visual bug, show a before and after screenshot. Add no test.
 - A test that fails at random gets fixed or deleted. Never rerun it to see
   if it passes.

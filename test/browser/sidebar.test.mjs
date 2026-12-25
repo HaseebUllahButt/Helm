@@ -2,11 +2,11 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 
 let browser, script, css;
 before(async () => {
-  const bundle = await build({ stdin: { contents: `
+  script = await appScript({ stdin: { contents: `
     import React from 'react';
     import { createRoot } from 'react-dom/client';
     import { Shell, EnvView } from './apps/web/src/App';
@@ -29,8 +29,7 @@ before(async () => {
       sessions={[]} reload={()=>{}} onNewSession={()=>{}} onSendProject={()=>{}} />);
   `, resolveDir: process.cwd(), loader: 'tsx' }, plugins: [{ name: 'shell-test-export', setup(builder) {
     builder.onLoad({ filter: /\/App\.tsx$/ }, async ({ path }) => ({ contents: await readFile(path, 'utf8') + '\nexport { Shell, EnvView };', loader: 'tsx' }));
-  } }], bundle: true, write: false, format: 'iife', jsx: 'automatic' });
-  script = bundle.outputFiles[0].text;
+  } }] });
   css = (await readFile('apps/web/src/styles.css', 'utf8')).replace(/^@import[^;]+;/gm, '');
   css += await readFile('node_modules/@xterm/xterm/css/xterm.css', 'utf8');
   browser = await chromium.launch({ headless: true, ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
@@ -48,7 +47,7 @@ async function pageFor(testContext, viewport, options = {}) {
   await page.goto('http://helm-test/');
   // Settled starts folded; these tests read its rows, so it starts open here.
   await page.evaluate(() => localStorage.setItem('helm-fold:sidebar:settled-folded', '1'));
-  const boot = async () => { await page.addStyleTag({ content: css }); await page.addScriptTag({ content: script }); };
+  const boot = async () => { await page.addStyleTag({ content: css }); await script(page); };
   testContext.after(() => assert.deepEqual(errors, []));
   return { page, boot };
 }

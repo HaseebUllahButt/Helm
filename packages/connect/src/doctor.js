@@ -126,7 +126,7 @@ export async function diagnose({
   checks.push(stray.length
     ? check('agent-stops', 'warning',
       `${stray.length === 1 ? '1 agent process' : `${stray.length} agent processes`} stopped in the last 7 days without Helm asking. Newest: ${describeStop(stray.at(-1))}`,
-      `Read ${STOPS_FILE()}: each line lists the programs that started just before the stop.`)
+      `See ${STOPS_FILE()} for details.`)
     : check('agent-stops', 'ok', 'No agent process stopped without Helm asking in the last 7 days.'));
   if (!net) return finish(checks);
 

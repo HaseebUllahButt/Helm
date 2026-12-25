@@ -74,9 +74,10 @@ test('dismissing a saved native and delegated failure survives daemon restart', 
 
 test('a shell failure whose start was trimmed is repaired from the account transcript', async t => {
   const dir = process.env.HELM_DIR;
-  const home = join(dir, 'claude-home'), cwd = join(dir, 'project');
+  const home = join(dir, 'claude-home'), cwd = join(dir, '.helm', 'worktrees', 'my_app');
   const sessionId = '12345678-1234-1234-1234-123456789abc';
-  const folder = join(home, 'projects', cwd.replace(/\//g, '-'));
+  // Claude puts a dash for every character that is not a letter or a digit.
+  const folder = join(home, 'projects', cwd.replace(/[^a-zA-Z0-9]/g, '-'));
   mkdirSync(folder, { recursive: true });
   writeFileSync(join(folder, `${sessionId}.jsonl`), [
     { message: { content: [{ type: 'tool_use', id: 'trimmed-bash', name: 'Bash' }] } },

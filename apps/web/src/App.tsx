@@ -1489,8 +1489,11 @@ function Shell({ client, conn, onSignOut }: {
   const railRows = railRowsFor(pickedShelf);
   const openRailRow = ({ env: e, s, need }: RailRow) =>
     need ? pickNeed({ env: e, s }) : openSession(e.id, s);
-  const walk = useRef<{ rows: (group: Group) => RailRow[]; open: (row: RailRow) => void }>({ rows: railRowsFor, open: openRailRow });
-  walk.current = { rows: railRowsFor, open: openRailRow };
+  // The keys always open the chat itself, also one that needs you: the answer
+  // box would stop the next Ctrl+Tab (owner, 2026-12-25).
+  const openWalked = ({ env: e, s }: Row) => openSession(e.id, s);
+  const walk = useRef({ rows: railRowsFor, open: openWalked });
+  walk.current = { rows: railRowsFor, open: openWalked };
   const shelfOf = useRef<(x: Row) => Group | null>(() => null);
   shelfOf.current = (x) => {
     const has = (list: Row[]) => list.some((y) => y.s.id === x.s.id && y.env.id === x.env.id);
@@ -1502,7 +1505,7 @@ function Shell({ client, conn, onSignOut }: {
   picked.current = pickedShelf;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.isComposing || document.querySelector('[aria-modal="true"]')) return;
+      if (event.isComposing || document.querySelector('[aria-modal="true"]:not(.island)')) return;
       const jump = event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
         ? ({ Digit1: 'finished', Digit2: 'running', Digit3: 'settled' } as const)[event.code as 'Digit1'] : undefined;
       const step = event.key === 'Tab' && event.ctrlKey && !event.metaKey && !event.altKey;
@@ -1515,7 +1518,7 @@ function Shell({ client, conn, onSignOut }: {
         event.stopPropagation();
         setPickedShelf(jump);
         const top = tops.current[jump][0];
-        if (top && !isCurrent(top)) walk.current.open({ ...top, need: false, word: '', cls: '' });
+        if (top && !isCurrent(top)) walk.current.open(top);
         return;
       }
       // In a terminal, Ctrl+Tab walks that machine's terminals (SessionView).

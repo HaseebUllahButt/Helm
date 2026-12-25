@@ -5,7 +5,7 @@ import { HELM_DIR } from './paths.js';
 
 /**
  * `helm phone`: an agent asks the owner for something only the phone has:
- * an answer, a photo, the location, or a one-time sign-in code. The owner
+ * an approval, an answer, a photo, the location or a sign-in code. The owner
  * sees a card in the chat (and in the waiting box, and as a notification)
  * on every controller, and sends it or refuses.
  *
@@ -22,7 +22,7 @@ import { HELM_DIR } from './paths.js';
  */
 
 export const PHONE_DIR = join(HELM_DIR, 'phone');
-export const TYPES = ['ask', 'photo', 'location', 'code'];
+export const TYPES = ['ask', 'approve', 'photo', 'location', 'code'];
 const REQUEST_ID = /^phone-[A-Za-z0-9_-]{8,64}$/;
 /** One `phone.wait` call, short enough for any RPC on the way. */
 const WAIT_SLICE_MS = 20_000;
@@ -44,6 +44,7 @@ const noLongerOpen = () => Object.assign(new Error('This request is no longer op
 
 /** What the card says at the top, for each kind of request. */
 export function cardTitle(type, site = '') {
+  if (type === 'approve') return 'Approve this action?';
   if (type === 'photo') return 'Send a photo';
   if (type === 'location') return 'Share your location';
   if (type === 'code') return site ? `Send the sign-in code for ${site}` : 'Send a sign-in code';
@@ -145,16 +146,17 @@ export class PhoneRequests {
       const temp = `${this.#recordFile}.${randomBytes(6).toString('hex')}`;
       writeFileSync(temp, JSON.stringify(this.#records), { mode: 0o600 });
       renameSync(temp, this.#recordFile);
-    } catch (error) { this.log(`phone: could not save requests: ${error.message}`); }
+      return true;
+    } catch (error) { this.log(`phone: could not save requests: ${error.message}`); return false; }
   }
 
   /** What survives a restart. An answer stays only until the agent reads it. */
   #record(r) {
-    const keep = ['sessionId', 'type', 'question', 'choices', 'why', 'site', 'chat', 'at', 'until', 'state', 'endedAt', 'message', 'back'];
+    const keep = ['sessionId', 'type', 'question', 'target', 'choices', 'why', 'site', 'chat', 'at', 'until', 'state', 'endedAt', 'message', 'back'];
     const record = Object.fromEntries(keep.filter((k) => r[k] != null && r[k] !== '').map((k) => [k, r[k]]));
     if (r.answer && !r.readAt) record.answer = r.answer;
     this.#records[r.requestId] = record;
-    this.#writeRecords();
+    return this.#writeRecords();
   }
 
   // ------------------------------------------------------------ cards
@@ -164,12 +166,14 @@ export class PhoneRequests {
   }
 
   #card(r) {
+    const approval = r.type === 'approve';
     return {
       requestId: r.requestId, kind: 'tool', tool: 'phone',
       title: cardTitle(r.type, r.site),
       ...(r.why ? { reason: sentence(r.why) } : {}),
       phone: {
         type: r.type,
+        ...(approval ? { target: r.target } : {}),
         ...(r.question ? { question: r.question } : {}),
         ...(r.choices?.length ? { choices: r.choices } : {}),
         ...(r.site ? { site: r.site } : {}),
@@ -179,10 +183,10 @@ export class PhoneRequests {
         until: r.until,
       },
       options: [
-        { id: 'send', role: 'allow', label: 'Send' },
-        { id: 'refuse', role: 'deny', label: 'Refuse' },
+        { id: 'send', role: 'allow', label: approval ? 'Approve once' : 'Send' },
+        { id: 'refuse', role: 'deny', label: approval ? 'Decline' : 'Refuse' },
       ],
-      defaultTo: 'allow', allowEdit: false, ownLabels: true, at: r.at,
+      defaultTo: approval ? 'deny' : 'allow', allowEdit: false, ownLabels: true, at: r.at,
     };
   }
 
@@ -210,6 +214,15 @@ export class PhoneRequests {
   }
 
   #told(r) {
+    // Only one waiter may act on this decision, including across a restart.
+    if (r.type === 'approve' && r.state === 'answered') {
+      if (!r.answer) return { requestId: r.requestId, state: 'cancelled', message: 'The approval was read already.' };
+      const answer = r.answer;
+      delete r.answer;
+      if (!this.#record(r)) return { requestId: r.requestId, state: 'cancelled', message: 'Helm could not save this decision. Do not proceed.' };
+      if (this.now() >= r.until) return { requestId: r.requestId, state: 'timeout' };
+      return { requestId: r.requestId, state: 'answered', answer };
+    }
     return {
       requestId: r.requestId, state: r.state,
       ...(r.state === 'answered' && r.answer ? { answer: r.answer } : {}),
@@ -222,7 +235,8 @@ export class PhoneRequests {
   #fromRecord(requestId, sessionId) {
     const record = this.#records[requestId];
     if (!record || record.state === OPEN) return null;
-    if (sessionId && record.sessionId !== sessionId) throw new Error('This request belongs to another chat.');
+    if ((sessionId || record.type === 'approve') && record.sessionId !== sessionId) throw new Error('This request belongs to another chat.');
+    if (record.type === 'approve') return this.#told({ ...record, requestId });
     if (record.state === 'answered' && !record.answer) return { requestId, state: 'cancelled', message: 'The answer was read already.' };
     return { requestId, state: record.state, ...(record.answer ? { answer: record.answer } : {}), ...(record.message ? { message: record.message } : {}) };
   }
@@ -233,12 +247,25 @@ export class PhoneRequests {
     if (typeof sessionId !== 'string' || !sessionId) throw new Error('Run helm phone in a Helm chat.');
     const type = p.type;
     if (!TYPES.includes(type)) throw new Error(`Ask for one of: ${TYPES.join(', ')}.`);
-    const question = clean(p.question, 1000);
+    const approval = type === 'approve';
+    // Never shorten the scope or collapse spaces in the text the owner reviews.
+    const question = approval ? p.question : clean(p.question, 1000);
+    const target = approval ? p.target : undefined;
+    if (approval) {
+      if (typeof question !== 'string' || !question.trim() || question.length > 1000) throw new Error('Give one action in 1 to 1000 characters.');
+      if (typeof target !== 'string' || !target.trim() || target.length > 500) throw new Error('Give a target in 1 to 500 characters.');
+      if (p.why != null && (typeof p.why !== 'string' || p.why.length > 500)) throw new Error('Use up to 500 characters for the reason.');
+    }
     if (type === 'ask' && !question) throw new Error('Give the question: helm phone ask "<question>"');
     const choices = Array.isArray(p.choices) ? [...new Set(p.choices.map((c) => clean(c, 120)).filter(Boolean))].slice(0, 9) : [];
     const minutes = Number.isFinite(p.timeoutMinutes) && p.timeoutMinutes > 0 ? Math.min(p.timeoutMinutes, MAX_TIMEOUT_MIN) : DEFAULT_TIMEOUT_MIN;
 
     const held = this.#requests.get(requestId);
+    const prior = held || this.#records[requestId];
+    if (prior && (approval || prior.type === 'approve') &&
+        (prior.type !== type || prior.question !== question || prior.target !== target || (prior.why || '') !== (p.why || ''))) {
+      throw new Error('The action changed. Ask for a new approval.');
+    }
     if (held) {
       if (held.sessionId !== sessionId) throw new Error('This request belongs to another chat.');
       held.polledAt = this.now();
@@ -250,7 +277,7 @@ export class PhoneRequests {
     const session = this.#chat(sessionId);
     if (!session || session.adopted) throw new Error('Run helm phone in a Helm chat on this machine.');
     const r = {
-      requestId, sessionId, type, question, choices, why: clean(p.why, 500), site: clean(p.site, 120),
+      requestId, sessionId, type, question, target, choices, why: approval ? p.why : clean(p.why, 500), site: clean(p.site, 120),
       chat: clean(session.title || session.name, 120),
       at: this.now(), until: this.now() + minutes * 60_000,
       state: OPEN, waiters: new Set(), polledAt: this.now(),
@@ -267,7 +294,8 @@ export class PhoneRequests {
     if (!this.owns(requestId)) throw new Error('A phone request needs a request id.');
     const slice = Number.isInteger(p?.wait) ? Math.max(0, Math.min(p.wait, WAIT_SLICE_MS)) : WAIT_SLICE_MS;
     const r = this.#requests.get(requestId);
-    if (!r) return this.#fromRecord(requestId) ?? { requestId, state: 'unknown' };
+    if (!r) return this.#fromRecord(requestId, p.sessionId) ?? { requestId, state: 'unknown' };
+    if ((p.sessionId || r.type === 'approve') && r.sessionId !== p.sessionId) throw new Error('This request belongs to another chat.');
     r.polledAt = this.now();
     // A chat that lost the card (its agent restarted) gets it back.
     if (r.state === OPEN && !this.sessions.events.pending(r.sessionId).some((x) => x.requestId === requestId)) this.#show(r);
@@ -288,6 +316,9 @@ export class PhoneRequests {
   /** The agent stopped waiting (Ctrl+C), or the owner closed it with `helm phone cancel`. */
   cancel(p) {
     const r = this.#requests.get(p?.requestId);
+    // A late cancel must not collect a decision meant for the waiting chat.
+    const prior = r || this.#records[p?.requestId];
+    if (prior?.type === 'approve' && prior.state !== OPEN) throw noLongerOpen();
     if (!r) return this.#fromRecord(p?.requestId) ?? { requestId: p?.requestId, state: 'unknown' };
     if (r.state === OPEN) this.#finish(r, 'cancelled', { message: clean(p?.message, 200) || 'The agent stopped asking.' });
     return this.#told(r);
@@ -297,7 +328,7 @@ export class PhoneRequests {
   list() {
     return [...this.#requests.values()].filter((r) => r.state === OPEN)
       .map((r) => ({ requestId: r.requestId, sessionId: r.sessionId, chat: r.chat || null, type: r.type, title: cardTitle(r.type, r.site),
-        ...(r.question ? { question: r.question } : {}), ...(r.why ? { why: r.why } : {}), at: r.at, until: r.until }));
+        ...(r.question ? { question: r.question } : {}), ...(r.target ? { target: r.target } : {}), ...(r.why ? { why: r.why } : {}), at: r.at, until: r.until }));
   }
 
   #open(requestId, sessionId) {
@@ -325,11 +356,19 @@ export class PhoneRequests {
   }
 
   /** The owner's answer from the card: text, a code, a location, or a refusal. */
-  give(p = {}) {
+  give(p = {}, ownerDevice = false) {
     const r = this.#open(p.requestId, p.sessionId);
     if (p.refuse) { this.#finish(r, 'refused', note(p.note)); return { ok: true }; }
     let answer;
-    if (r.type === 'ask') {
+    if (r.type === 'approve') {
+      if (!ownerDevice || p.approved !== true) throw new Error('Approve once on the card in the Helm app.');
+      if (this.now() >= r.until) {
+        this.#finish(r, 'timeout', { message: 'The approval expired.' });
+        throw noLongerOpen();
+      }
+      if (p.action !== r.question || p.target !== r.target) throw new Error('The action changed. Open the current card.');
+      answer = { approved: true, action: r.question, target: r.target };
+    } else if (r.type === 'ask') {
       const text = typeof p.text === 'string' ? p.text.trim().slice(0, 4000) : '';
       if (!text) throw new Error('Type or choose an answer.');
       answer = { text, ...(r.choices?.includes(text) ? { choice: r.choices.indexOf(text) + 1 } : {}) };
@@ -409,13 +448,13 @@ export class PhoneRequests {
    * `phone.*` calls. `trusted` is true only for this machine's own `helm`
    * and the owner's devices (agent.js decides).
    */
-  async dispatch(method, p, { trusted } = {}) {
+  async dispatch(method, p, { trusted, ownerDevice = false } = {}) {
     if (!trusted) throw new Error('Only this machine and the owner\'s devices can use phone requests here.');
     if (method === 'phone.ask') return this.ask(p);
     if (method === 'phone.wait') return this.wait(p);
     if (method === 'phone.cancel') return this.cancel(p);
     if (method === 'phone.list') return { requests: this.list() };
-    if (method === 'phone.give') return this.give(p);
+    if (method === 'phone.give') return this.give(p, ownerDevice);
     if (method === 'phone.photo') return this.photo(p);
     throw new Error(`unknown phone method: ${method}`);
   }

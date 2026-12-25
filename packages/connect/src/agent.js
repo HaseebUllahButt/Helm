@@ -176,8 +176,9 @@ export class Link {
   #opening = null;
   #probeTimer = null;
 
-  constructor(daemon, url, { hintFor, recoveryTimeout = 5000 } = {}) {
+  constructor(daemon, url, { hintFor, recoveryTimeout = 5000, handshakeTimeout = 15_000 } = {}) {
     this.daemon = daemon;
+    this.handshakeTimeout = handshakeTimeout;
     this.url = url;
     this.id = url;
     this.connected = false;
@@ -375,7 +376,7 @@ export class Link {
       `&info=${encodeURIComponent(JSON.stringify(info))}` +
       '&binaryTunnel=1&watched=1&lanes=1' +
       (isSelf ? '&role=self' : ''),
-      { headers: { authorization: `Bearer ${credential}` }, handshakeTimeout: 15_000 }
+      { headers: { authorization: `Bearer ${credential}` }, handshakeTimeout: this.handshakeTimeout }
     );
     this.#ws = ws;
     this.binaryTunnel = false;
@@ -2148,7 +2149,8 @@ export class Daemon {
     }
     if (method.startsWith('phone.')) {
       if (!this.phone) throw new Error('Helm is starting. Try again.');
-      return this.phone.dispatch(method, p, { trusted: this.#selfOrOwner(caller) });
+      const trusted = this.#selfOrOwner(caller);
+      return this.phone.dispatch(method, p, { trusted, ownerDevice: trusted && caller !== this.net.self });
     }
     if (method.startsWith('keys.') && !['keys.exec', 'keys.start', 'keys.delegate'].includes(method)) {
       await this.sessionRecovery;

@@ -1,11 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 import { readFile } from 'node:fs/promises';
 
 // How accounts merge into rows is tested without a browser in test/usage.test.mjs.
-const bundle = await build({ stdin: { contents: `
+const bundle = await appScript({ stdin: { contents: `
   import React from 'react';
   import { createRoot } from 'react-dom/client';
   import { UsageView } from './apps/web/src/Usage';
@@ -27,7 +27,7 @@ const bundle = await build({ stdin: { contents: `
     rpc: async () => ({unsupported:0,accounts:[]}),
   };
   createRoot(document.getElementById('root')).render(<UsageView client={client} envs={envs} onBack={() => {}}/>);
-`, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'iife', jsx: 'automatic' });
+`, resolveDir: process.cwd(), loader: 'tsx' } });
 const style = (await readFile('apps/web/src/styles.css', 'utf8')).replace(/^@import[^;]+;/gm, '');
 
 async function setup(t, width=390, delay=false) {
@@ -37,7 +37,7 @@ async function setup(t, width=390, delay=false) {
   await page.setContent('<div class="app"><div id="root" style="display:flex;flex-direction:column;width:100%;height:100dvh"></div></div>');
   await page.addStyleTag({content:style});
   if(delay) await page.evaluate(() => window.delayOld=true);
-  await page.addScriptTag({content:bundle.outputFiles[0].text});
+  await bundle(page);
   return page;
 }
 

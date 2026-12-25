@@ -23,7 +23,8 @@ tracks permission changes made at the keyboard.
 Pi terminals, takeovers and managed RPC sessions load
 `packages/connect/extensions/helm-settings.ts` for that process only; the
 account's extensions are never changed. It polls the live runtime, because
-the account's saved settings are not the running session's. Pi processes
+the account's saved settings are not the running session's. In RPC sessions it
+also reports when an extension cancels its own question. Pi processes
 started before the adapter run without it until takeover or the next launch.
 
 Pi has no permission modes. If the `bash-guard` extension offers its

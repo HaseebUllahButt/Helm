@@ -133,6 +133,40 @@ test('a photo comes in pieces and is saved with the chat\'s uploads', async (t) 
   assert.deepEqual(done.answer, { path, bytes: statSync(path).size });
 });
 
+test('only the owner card approves one unchanged action, even across a restart', async (t) => {
+  let now = Date.now();
+  const { phone, session, cards, ask, make } = await setup(t, { now: () => now });
+  const scope = { question: 'Publish release 3', target: 'Team site', timeoutMinutes: 1 };
+  const { requestId } = await ask('approve', scope);
+  const reply = { requestId, approved: true, action: scope.question, target: scope.target };
+  const owner = { trusted: true, ownerDevice: true };
+  assert.equal(cards()[0].phone.target, scope.target);
+  await assert.rejects(ask('approve', { ...scope, requestId, target: 'Other site' }), /changed/);
+  await assert.rejects(phone.answer(session.id, requestId, { option: 'allow', message: 'yes' }), /card/);
+  await assert.rejects(phone.dispatch('phone.give', reply, { trusted: true }), /card/);
+  await assert.rejects(phone.dispatch('phone.give', { ...reply, approved: 'true' }, owner), /card/);
+  await assert.rejects(phone.dispatch('phone.give', { ...reply, action: 'Publish release 4' }, owner), /changed/);
+  await phone.dispatch('phone.give', reply, owner);
+  await assert.rejects(phone.dispatch('phone.give', reply, owner), /no longer open/);
+  phone.stop();
+  const again = make();
+  const wait = { requestId, sessionId: session.id, wait: 0 };
+  await assert.rejects(again.wait({ requestId, wait: 0 }), /another chat/);
+  assert.throws(() => again.cancel({ requestId }), /no longer open/);
+  await assert.rejects(again.wait({ ...wait, sessionId: 'another-chat' }), /another chat/);
+  const [first, second] = await Promise.all([again.wait(wait), again.wait(wait)]);
+  assert.deepEqual(first, { requestId, state: 'answered', answer: { approved: true, action: scope.question, target: scope.target } });
+  assert.equal(second.state, 'cancelled');
+  const next = await ask('approve', scope);
+  await again.dispatch('phone.give', { ...reply, requestId: next.requestId }, owner);
+  assert.equal((await again.wait({ ...wait, requestId: next.requestId })).state, 'answered');
+  assert.equal((await again.wait({ ...wait, requestId: next.requestId })).state, 'cancelled');
+  const late = await ask('approve', scope);
+  now += 60_000;
+  await assert.rejects(again.dispatch('phone.give', { ...reply, requestId: late.requestId }, owner), /no longer open/);
+  assert.equal((await again.wait({ ...wait, requestId: late.requestId })).state, 'timeout');
+});
+
 test('a restart shows the same card, and the waiting helm phone gets its answer', async (t) => {
   const { session, phone, make, cards, ask } = await setup(t);
   const asked = await ask('code', { site: 'the bank' });

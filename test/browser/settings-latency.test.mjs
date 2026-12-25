@@ -1,10 +1,10 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 
 test('model choice paints before a slow reply, retains its catalog, and rolls back on rejection', async t => {
-  const bundle = await build({ stdin: { contents: `
+  const bundle = await appScript({ stdin: { contents: `
     import React, { useState } from 'react';
     import { createRoot } from 'react-dom/client';
     import { DrivenSession } from './apps/web/src/session/DrivenSession';
@@ -25,13 +25,13 @@ test('model choice paints before a slow reply, retains its catalog, and rolls ba
         onSession={setSession} onBack={()=>{}} onClosed={()=>{}} onArchived={()=>{}}/>;
     }
     createRoot(document.getElementById('root')).render(<App/>);
-  `, resolveDir:process.cwd(), loader:'tsx' }, bundle:true, write:false, format:'iife', jsx:'automatic' });
+  `, resolveDir:process.cwd(), loader:'tsx' } });
   const browser = await chromium.launch({headless:true,...(process.env.HELM_TEST_CHROMIUM ? {executablePath:process.env.HELM_TEST_CHROMIUM} : {})});
   t.after(()=>browser.close());
   const page=await browser.newPage(); page.setDefaultTimeout(5000);
   const errors=[]; page.on('pageerror',e=>errors.push(e.message));
   await page.route('http://helm.test/**',r=>r.fulfill({contentType:'text/html',body:'<div id="root"></div>'}));
-  await page.goto('http://helm.test/'); await page.addScriptTag({content:bundle.outputFiles[0].text});
+  await page.goto('http://helm.test/'); await bundle(page);
   const chip=()=>page.locator('button[title^="model:"]');
   await chip().click(); await page.getByRole('option',{name:'Model B',exact:true}).click();
   await page.waitForFunction(()=>window.requests.length===1);

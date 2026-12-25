@@ -2,10 +2,10 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 let browser, script;
 before(async () => {
-  const result = await build({
+  script = await appScript({
     stdin: { contents: `
       import React from 'react'; import { createRoot } from 'react-dom/client'; import { flushSync } from 'react-dom';
       import { SessionView } from './apps/web/src/App';
@@ -39,17 +39,16 @@ before(async () => {
         session={{id,engine:'claude',nativeChat:true,nativeCli:true,pty:true,status:'idle',cwd:'/project',title:'Native Claude'}}
         onBack={()=>{}} onClosed={()=>{}} onArchived={()=>{}} onSession={()=>{}} />);
       window.showNative();
-    `, resolveDir: process.cwd(), loader:'tsx' }, bundle:true, write:false, format:'iife', jsx:'automatic',
+    `, resolveDir: process.cwd(), loader:'tsx' },
     plugins:[{name:'test-session-view',setup(b){ b.onLoad({filter:/\/App\.tsx$/}, async a=>({contents:await readFile(a.path,'utf8')+'\nexport { SessionView };',loader:'tsx'})); }}],
   });
-  script=result.outputFiles[0].text;
   browser=await chromium.launch({headless:true,...(process.env.HELM_TEST_CHROMIUM?{executablePath:process.env.HELM_TEST_CHROMIUM}:{})});
 });
 after(async()=>browser?.close());
 async function pageFor(t){
   const p=await browser.newPage();t.after(()=>p.close()); p.on("pageerror", e=>t.diagnostic(e.message));
   await p.route('http://helm.test/**',r=>r.fulfill({contentType:'text/html',body:'<div id="root"></div>'}));
-  await p.goto('http://helm.test/');await p.addScriptTag({content:script});await p.locator('textarea').waitFor();
+  await p.goto('http://helm.test/');await script(p);await p.locator('textarea').waitFor();
   await p.waitForFunction(()=>!document.querySelector('[data-preparing]'));return p;
 }
 async function paste(p, count=1){
@@ -65,7 +64,7 @@ async function paste(p, count=1){
   await p.locator('.attach-preview img').first().waitFor();
   await p.waitForFunction(()=>!document.querySelector('.attach-preview[aria-busy]')); }
 async function reload(p,mode){
-  await p.reload();await p.addScriptTag({content:script});
+  await p.reload();await script(p);
   if(mode==='Driven')await p.evaluate(()=>window.showDriven());
   await p.locator('textarea').waitFor();
   await p.waitForFunction(()=>!document.querySelector('[data-preparing]'));

@@ -43,6 +43,12 @@ Design: [`docs/browser-use.md`](../browser-use.md).
 - **Tests:** `test/agent-browser` (the page) and `test/browser-smarts`
   (frame addresses, the CLI wait loop).
 
+## Permission to act
+
+For an action the agent can take, ask for any missing permission with
+[`helm phone approve`](phone.md#approve-one-action). Name the exact draft
+and recipient. Check both again before sending.
+
 ## Hand-off and holding a tab
 
 - **Reach:** an agent runs `helm browser handoff <tab> --note "<step>"`

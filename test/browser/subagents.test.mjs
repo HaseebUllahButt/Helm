@@ -2,14 +2,14 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 import { join } from 'node:path';
 
 let browser, page;
 const isFocused = locator => locator.evaluate(element => element === document.activeElement);
 const capture = (target, name) => process.env.HELM_TEST_SCREENSHOT_DIR && target.screenshot({path:join(process.env.HELM_TEST_SCREENSHOT_DIR,name)});
 before(async () => {
-  const bundle = await build({ stdin: { contents: `
+  const bundle = await appScript({ stdin: { contents: `
     import React from 'react';
     import { createRoot } from 'react-dom/client';
     import { Subagents } from './apps/web/src/session/Subagents';
@@ -54,12 +54,12 @@ before(async () => {
     window.child = child;
     window.showSubagents = () => root.render(<Subagents client={client} env={{id:'local',name:'Laptop',online:true,info:{agentMessages:true}}} parent={parent}
       onClose={()=>root.render(null)} onOpen={(s)=>{window.opened=s.id}} />);
-  `, resolveDir: process.env.HELM_PARITY_REPO || process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'iife', jsx: 'automatic' });
+  `, resolveDir: process.env.HELM_PARITY_REPO || process.cwd(), loader: 'tsx' } });
   browser = await chromium.launch({ headless: true, ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
   page = await browser.newPage();
   await page.setContent('<button id="launcher">Subagents</button><div id="root"></div>');
   await page.addStyleTag({ content: (await readFile('apps/web/src/styles.css','utf8')).replace(/^@import[^;]+;/gm,'') });
-  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  await bundle(page);
 });
 after(async () => { await browser?.close(); });
 
@@ -168,7 +168,7 @@ test('OFF Ask lead sends directly when browser storage is full', async t => {
 });
 
 test('Shell back history leaves parent and child chats without cycling between them', async () => {
-  const bundle = await build({ stdin: { contents: `
+  const bundle = await appScript({ stdin: { contents: `
     import React from 'react';
     import { createRoot } from 'react-dom/client';
     import { Shell } from './apps/web/src/App';
@@ -190,7 +190,7 @@ test('Shell back history leaves parent and child chats without cycling between t
     createRoot(document.getElementById('root')).render(<Shell client={client} conn={{online:true,reachable:true}} onSignOut={()=>{}} />);
   `, resolveDir:process.cwd(),loader:'tsx' }, plugins:[{name:'export-shell',setup(b){
     b.onLoad({filter:/\/App\.tsx$/},async({path})=>({contents:await readFile(path,'utf8')+'\nexport { Shell };',loader:'tsx'}));
-  }}],bundle:true,write:false,format:'iife',jsx:'automatic'});
+  }}]});
   for (const width of [1280,390]) {
     const view = await browser.newPage({viewport:{width,height:844}});
     view.setDefaultTimeout(10_000);
@@ -198,7 +198,7 @@ test('Shell back history leaves parent and child chats without cycling between t
       await view.route('http://helm-history-test/**',r=>r.fulfill({contentType:'text/html',body:'<div id="root"></div>'}));
       await view.goto('http://helm-history-test/#open=history-test/parent');
       await view.addStyleTag({content:(await readFile('apps/web/src/styles.css','utf8')).replace(/^@import[^;]+;/gm,'')});
-      await view.addScriptTag({content:bundle.outputFiles[0].text});
+      await bundle(view);
       const heading = title=>view.locator('.session-bar h1').filter({hasText:new RegExp('^'+title+'$')});
       await heading('Parent history chat').waitFor();
       const openChild = async title=>{
@@ -232,7 +232,7 @@ test('Shell back history leaves parent and child chats without cycling between t
 });
 
 test('chat shows reconnect beside an approval and keeps Stop for offline helpers in the old mode', async t => {
-  const bundle = await build({ stdin: { contents: `
+  const bundle = await appScript({ stdin: { contents: `
     import React from 'react';
     import { createRoot } from 'react-dom/client';
     import { DrivenSession } from './apps/web/src/session/DrivenSession';
@@ -260,7 +260,7 @@ test('chat shows reconnect beside an approval and keeps Stop for offline helpers
       key={ask?'approval-chat':'parent'} session={ask?{...chat,id:'approval-chat',status:'blocked',recovery}:chat}
       onBack={()=>{}} onClosed={()=>{}} onArchived={()=>{}} onSession={()=>{}} />);
     window.draw(true, false);
-  `, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'iife', jsx: 'automatic' });
+  `, resolveDir: process.cwd(), loader: 'tsx' } });
   const browser = await chromium.launch({ headless: true, ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
   t.after(() => browser.close());
   const page = await browser.newPage();
@@ -270,7 +270,7 @@ test('chat shows reconnect beside an approval and keeps Stop for offline helpers
   t.after(() => assert.deepEqual(errors, []));
   await page.route('http://helm-helper-test/**', route => route.fulfill({ contentType: 'text/html', body: '<!doctype html><div class="session" id="root"></div>' }));
   await page.goto('http://helm-helper-test/');
-  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  await bundle(page);
   const working = page.locator('[aria-label="Helpers are still working"]');
   await working.waitFor({ state: 'attached' });
   await page.evaluate(() => window.draw(false, false));

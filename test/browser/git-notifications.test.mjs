@@ -2,13 +2,13 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 
 let browser, page;
 /** An added diff line. Its "+" sign is a piece of its own, so match the code after it. */
 const addedLine = (scope, text) => scope.locator('.cv-row.add .cv-c', {hasText:new RegExp(`^${text}$`)});
 before(async () => {
-  const bundle = await build({ stdin: { contents: `
+  const bundle = await appScript({ stdin: { contents: `
     import React from 'react';
     import { createRoot } from 'react-dom/client';
     import { ChangesPanel } from './apps/web/src/session/Changes';
@@ -55,12 +55,12 @@ before(async () => {
     window.graphRows = graphRows;
     window.showGit = () => root.render(<ChangesPanel key={Math.random()} client={client} env={{id:'local',name:'Laptop',online:true}} cwd='/project' sessionId='main'
       status={changed} reload={()=>{}} onClose={()=>root.render(null)} onOpen={()=>{}} />);
-  `, resolveDir: process.cwd(), loader:'tsx' }, bundle:true,write:false,format:'iife',jsx:'automatic' });
+  `, resolveDir: process.cwd(), loader:'tsx' } });
   browser = await chromium.launch({headless:true,...(process.env.HELM_TEST_CHROMIUM ? {executablePath:process.env.HELM_TEST_CHROMIUM} : {})});
   page = await browser.newPage({viewport:{width:1280,height:900}});
   await page.setContent('<div class="main showing" style="height:100vh;width:100%"><div id="root"></div></div>');
   await page.addStyleTag({content:(await readFile('apps/web/src/styles.css','utf8')).replace(/^@import[^;]+;/gm,'')});
-  await page.addScriptTag({content:bundle.outputFiles[0].text});
+  await bundle(page);
 });
 after(async () => {await browser?.close()});
 

@@ -45,6 +45,22 @@ test('a stop is saved privately and read back in plain words', () => {
   assert.equal(lastStop('missing', file), null);
 });
 
+test('the memory finding belongs to one exit, even when the process log arrives late', () => {
+  const file = join(dir, 'memory.jsonl');
+  const first = { at: 1000, id: 'abc', pid: 21, signal: 'SIGKILL', code: null, askedByHelm: false };
+  // Old hosts reported the finding later, without a process number.
+  recordStop({ ...first, pid: undefined, at: 1400, memory: true }, file);
+  recordStop(first, file);
+  const second = { ...first, at: 1900, pid: 22, code: 143, signal: null };
+  recordStop(second, file);
+  recordStop({ ...second, memory: true }, file);
+  recordStop({ ...second, pid: 23, at: 1901 }, file);
+  recordStop({ ...first, id: 'terminal', cmd: 'terminal', memory: true, at: 2000 }, file);
+  assert.deepEqual(strayStops(0, file).map(e => [e.pid, !!e.memory]), [[21, true], [22, true], [23, false], [21, true]]);
+  assert.equal(lastStop('abc', file).pid, 23);
+  assert.deepEqual(strayStops(1200, file).map(e => e.pid), [22, 23, 21]);
+});
+
 test('the process host records who stopped an agent', async (t) => {
   const host = new TerminalHost({ socketPath: PROC_SOCKET_PATH, unit: 'helm-procs' });
   t.after(async () => { await host.shutdown?.().catch(() => {}); host.detach(); });
@@ -52,7 +68,7 @@ test('the process host records who stopped an agent', async (t) => {
   await host.ensure();
 
   // Stopped from outside, as on 2026-11-10.
-  const outside = await host.openProc('stray', { cmd: '/bin/sh', args: ['-c', 'sleep 30'], cwd: dir, env: {} });
+  const outside = await host.openProc('stray', { cmd: 'sleep', args: ['30'], cwd: dir, env: {} });
   process.kill(outside.pid, 'SIGTERM');
   const stray = await until(() => lastStop('stray'));
   assert.equal(stray.askedByHelm, false);
@@ -61,7 +77,7 @@ test('the process host records who stopped an agent', async (t) => {
   assert.ok(Array.isArray(stray.programs));
 
   // Stopped by Helm itself.
-  await host.openProc('asked', { cmd: '/bin/sh', args: ['-c', 'sleep 30'], cwd: dir, env: {} });
+  await host.openProc('asked', { cmd: 'sleep', args: ['30'], cwd: dir, env: {} });
   host.procPipe('asked').kill('SIGTERM');
   const asked = await until(() => lastStop('asked'));
   assert.equal(asked.askedByHelm, true);

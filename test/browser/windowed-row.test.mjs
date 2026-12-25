@@ -1,12 +1,12 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 import { readFile } from 'node:fs/promises';
 import { chromium } from '@playwright/test';
 
 let browser, script, css;
 before(async () => {
-  const result = await build({ stdin: { contents: `
+  script = await appScript({ stdin: { contents: `
     import React, {useLayoutEffect} from 'react';
     import {WindowedRow} from './apps/web/src/session/WindowedRow';
     import { createRoot } from 'react-dom/client';
@@ -46,8 +46,7 @@ before(async () => {
       return <div className="chat"><div className="timeline">{Array.from({length:40},(_,i)=><WindowedRow key={i} enabled eager><p data-select={i} style={{height:100}}>Selected words {i}</p></WindowedRow>)}</div></div>;
     }
     root.render(<Transcript place="long" turns={log.turns} status="idle" loaded />);
-  `, loader: 'tsx', resolveDir: process.cwd() }, bundle: true, write: false, format: 'iife', jsx: 'automatic' });
-  script = result.outputFiles[0].text;
+  `, loader: 'tsx', resolveDir: process.cwd() } });
   css = (await readFile('apps/web/src/styles.css', 'utf8')).replace(/^@import[^;]+;/gm, '');
   browser = await chromium.launch({ headless: true, ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
 });
@@ -57,7 +56,7 @@ async function open(t, width = 390) {
   t.after(() => page.close());
   await page.setContent('<div id="root" style="height:100vh;display:flex;flex-direction:column;min-height:0"></div>');
   await page.addStyleTag({ content: css });
-  await page.addScriptTag({ content: script });
+  await script(page);
   await page.locator('[data-turn-id="t299"]').first().waitFor({ state: 'visible' });
   return page;
 }

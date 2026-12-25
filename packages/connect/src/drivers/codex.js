@@ -969,17 +969,18 @@ export class CodexDriver extends Driver {
   async prepareRewind({ turnId }) {
     if (this.nativeSocket || this.monitorOnly) throw new Error('Rewind is unavailable for a provider controlled outside Helm.');
     await this.start();
-    await this.#rewindIdle();
+    const historyMode = await this.#rewindIdle();
     return stageCodexRewind(async (method, params) => {
       const response = await this.#server.call(method, params);
       if (response.error) throw Object.assign(new Error(response.error.message), { code: response.error.code });
       return response.result;
-    }, this.threadId, turnId);
+    }, this.threadId, turnId, historyMode);
   }
 
   async #rewindIdle() {
     const response = await this.#server.call('thread/read', { threadId: this.threadId, includeTurns: false });
     if (response.error || response.result?.thread?.status?.type !== 'idle') throw new Error('Codex could not confirm an idle conversation for rewind.');
+    return response.result.thread.historyMode;
   }
 
   async validateRewind() { await this.start(); await this.#rewindIdle(); }
