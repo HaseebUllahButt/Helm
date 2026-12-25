@@ -13,7 +13,7 @@ import { execFileSync } from 'node:child_process';
  */
 // The update lock lives in HELM_DIR; never the real one from a test.
 process.env.HELM_DIR = mkdtempSync(join(tmpdir(), 'helm-update-dir-'));
-const { selfUpdate, restartServices, currentVersion, makeBundle, syncFromBundle, rebuildIfCommitted, rebuildStaleApp, watchCheckout } = await import('../packages/connect/src/update.js');
+const { selfUpdate, restartServices, currentVersion, makeBundle, syncFromBundle, recentCommits, rebuildIfCommitted, rebuildStaleApp, watchCheckout } = await import('../packages/connect/src/update.js');
 
 const git = (cwd, args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
 
@@ -439,7 +439,11 @@ test('a newer saved version on another machine is copied over, never past change
   // Both now save their own changes: neither is overwritten.
   own(a, 'x.txt', 'laptop only');
   const vmOwn = own(b, 'y.txt', 'vm only');
-  const r2 = await sync(b, (await makeBundle({ have: [saved] }, a)).bundle);
+  // The laptop does not know the VM's last commit. It knows an earlier one,
+  // so the answer holds only what came after that.
+  const newer = (await makeBundle({ have: await recentCommits(b) }, a)).bundle;
+  assert.ok(Buffer.from(newer, 'base64').toString('latin1').split('\n\n')[0].includes(`\n-${saved}`), 'only the new commits are sent');
+  const r2 = await sync(b, newer);
   assert.equal(r2.updated, false);
   assert.equal(r2.diverged, true);
   assert.equal(git(b, ['rev-parse', 'HEAD']), vmOwn);

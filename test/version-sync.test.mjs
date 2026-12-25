@@ -47,8 +47,11 @@ test('a commit saved locally is rebuilt before attempting network updates', asyn
 });
 test('diverged installs expose the peer name and preserve the local version', async () => {
   const { opts } = fixture({ selfUpdate: async () => ({ updated: false, reason: 'own commits' }),
-    syncFromBundle: async () => ({ updated: false, diverged: true }) });
+    differ: new Map(), syncFromBundle: async () => { asked++; return { updated: false, diverged: true }; } });
+  let asked = 0;
   assert.deepEqual((await synchronizeVersion(opts)).note, { diverged: true, with: 'Peer' });
+  assert.deepEqual((await synchronizeVersion(opts)).note, { diverged: true, with: 'Peer' });
+  assert.equal(asked, 1, 'the same two versions are compared once');
 });
 
 test('a newer divergent peer does not hide a compatible update', async () => {

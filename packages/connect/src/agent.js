@@ -448,6 +448,8 @@ export class Daemon {
   #syncAgain = false;
   /** Machines told about a version: "machine commit". */
   #toldNewer = new Set();
+  /** Versions already compared that both have their own changes: "mine theirs". */
+  #differ = new Map();
   /** Set when this machine and another both have their own changes. */
   syncNote = null;
 
@@ -463,7 +465,7 @@ export class Daemon {
       const running = (await this.#versionP)?.full;
       const net = loadNetwork() ?? this.net;
       const r = await synchronizeVersion({ running, currentVersion, rebuildIfCommitted,
-        rebuildStaleApp, syncFromBundle, net, id: this.id, rpc: hubRpc, told: this.#toldNewer });
+        rebuildStaleApp, syncFromBundle, net, id: this.id, rpc: hubRpc, told: this.#toldNewer, differ: this.#differ });
       this.syncNote = r.note ?? null;
       if (r.updated) { this.#syncAgain = false; console.log('[helm] updated Helm - restarting now'); }
     } catch (err) {

@@ -176,6 +176,18 @@ export async function makeBundle({ have = [] } = {}, dir = ROOT) {
 }
 
 /**
+ * Commits to name in `have`: ever larger steps back from HEAD. A machine
+ * with its own changes does not know the last commit here, but it knows one
+ * of the others, and then sends only what came after it.
+ */
+export async function recentCommits(dir) {
+  if (!dir) return [];
+  const log = await gitIn(dir)(['log', '--first-parent', '--format=%H', '-n', '1025']).catch(() => '');
+  const commits = log.split('\n').filter(Boolean);
+  return commits.filter((_, back) => back === 0 || Number.isInteger(Math.log2(back)));
+}
+
+/**
  * Take another machine's newer saved version. Only ever moves forward from
  * what is here: if both machines have their own changes, neither is
  * overwritten - the owner (or their agent) combines them.

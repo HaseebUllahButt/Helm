@@ -1,8 +1,9 @@
 import { M } from '@helm/protocol';
+import { recentCommits } from './update.js';
 
 /** Automatic updates come from the owner's machines; GitHub needs a request. */
 export async function synchronizeVersion({ running, currentVersion, rebuildIfCommitted,
-  rebuildStaleApp, syncFromBundle, net, id, rpc, told = new Set() }) {
+  rebuildStaleApp, syncFromBundle, net, id, rpc, told = new Set(), differ = new Map() }) {
   const mine = await currentVersion();
   if (!mine) return { note: { reason: 'Cannot determine the installed Helm version.' } };
   if (mine.dirty) return { note: { reason: 'Local changes are blocking automatic updates. Save and publish them to update every machine.' } };
@@ -27,15 +28,24 @@ export async function synchronizeVersion({ running, currentVersion, rebuildIfCom
       rpc(net, peer.id, M.ENV_NEWER, { full: mine.full, time: mine.time }, { timeout: 8000, budget: 8000 }).catch(() => {});
     }
   }
-  let divergence = null, fetchError = null;
+  let divergence = null, fetchError = null, have = null;
+  const diverged = (peer, result) => {
+    divergence ??= { ...result, note: { diverged: true, with: peer.name ?? peer.id } };
+  };
   for (const peer of newer) {
+    // Two saved versions that differ do so until one machine saves another.
+    // Asking again would send the same commits on every check.
+    const pair = `${mine.full} ${peer.v.full}`;
+    if (differ.has(pair)) { diverged(peer, differ.get(pair)); continue; }
     let bundle;
-    try { ({ bundle } = await rpc(net, peer.id, M.ENV_BUNDLE, { have: [mine.full] }, { timeout: 120_000, budget: 120_000 })); }
+    have ??= [...new Set([mine.full, ...await recentCommits(mine.dir)])];
+    try { ({ bundle } = await rpc(net, peer.id, M.ENV_BUNDLE, { have }, { timeout: 120_000, budget: 120_000 })); }
     catch (error) { fetchError = error; continue; }
     if (!bundle) continue;
     const result = await syncFromBundle(bundle);
     if (result.diverged) {
-      divergence ??= { ...result, note: { diverged: true, with: peer.name ?? peer.id } };
+      differ.set(pair, result);
+      diverged(peer, result);
       continue;
     }
     // An update may have started or changed the checkout. Never try another
