@@ -235,7 +235,7 @@ test('opencode: "Ask before acting" makes the program ask, and a new mode gets a
   await driver.kill();
 });
 
-test('grok: a mode change reaches the open session, and so does the saved mode after a restart', async () => {
+test('grok: a mode or thinking change reaches the open session, and so do the saved ones after a restart', async () => {
   const { calls, host } = hostedAgent();
   const opts = { cmd: 'grok', cwd: '/tmp', env: {}, procId: 'p', procHost: host };
   const driver = new GrokDriver({ ...opts, mode: 'bypassPermissions' });
@@ -248,11 +248,15 @@ test('grok: a mode change reaches the open session, and so does the saved mode a
   await driver.setMode('default');
   assert.deepEqual(modes().slice(-3), [{ yoloMode: false, autoMode: true }, { yoloMode: true }, { yoloMode: false, autoMode: false }],
     'only always-approve ends auto mode');
+  const efforts = () => calls.filter(c => c.method === 'session/set_config_option').map(c => [c.params.configId, c.params.value]);
+  assert.deepEqual(await driver.setEffort('low'), {});
+  assert.deepEqual(efforts(), [['reasoning_effort', 'low']]);
   await driver.suspend();
   calls.length = 0;
-  const next = new GrokDriver({ ...opts, mode: 'default', engineSessionId: 'chat' });
+  const next = new GrokDriver({ ...opts, mode: 'default', effort: 'high', engineSessionId: 'chat' });
   await next.start();
   assert.deepEqual(modes(), [{ yoloMode: false, autoMode: false }]);
+  assert.deepEqual(efforts(), [['reasoning_effort', 'high']]);
   await next.kill();
 });
 

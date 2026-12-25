@@ -24,6 +24,7 @@ import { HELM_DIR } from '../paths.js';
  *                     PyInstaller bundle unpacks ~1GB to answer it)
  *   acpMode(mode)     a helm mode's value for configId 'mode' (or null)
  *   effortId          configId that carries thinking level ('effort'), if any
+ *   effortAtStart     argv already gives the thinking level to a new agent
  *   fallbackCommands  static palette entries for an agent that advertises none
  *   extraCommands     entries appended to whichever list won, for aliases the
  *                     agent never advertises (devin's /usage)
@@ -377,7 +378,7 @@ export class AcpDriver extends Driver {
       if (r.error) this.#refused('mode', mode, r.error);
       else this.#takeOptions(r.result);
     }
-    if (startupEffort) await this.#applyEffort(startupEffort);
+    if (startupEffort && !this.spec.effortAtStart) await this.#applyEffort(startupEffort);
     // From here the agent's own switches - its /code, /fast, and the like -
     // are real changes, mirrored into settings by #modeChanged/#optionsChanged.
     this.#live = true;
@@ -662,6 +663,10 @@ export class AcpDriver extends Driver {
   }
 
   async #applyEffort(effort, forceSettings = false) {
+    if (effort && !this.spec.effortId) {
+      if (this.#live) this.push('error', { kind: 'settings', message: `${this.spec.label ?? this.engine} has no thinking level that Helm can change.` });
+      return false;
+    }
     const before = this.effort;
     this.effort = effort || null;
     const cached = this.#options.find((o) => o.id === this.spec.effortId);
