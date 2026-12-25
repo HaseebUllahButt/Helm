@@ -285,12 +285,35 @@ test('a chat quiet for an hour loses a worktree it never committed to', async ()
   writeFileSync(join(chat.cwd, 'draft.txt'), 'half done\n');
   assert.equal(await s.worktreeTidy(chat.id, later), false, 'uncommitted work keeps it');
   rmSync(join(chat.cwd, 'draft.txt'));
+  writeFileSync(join(chat.cwd, '.git-ignored'), '');
+  writeFileSync(join(dir, '.git', 'info', 'exclude'), '.git-ignored\n');
+  assert.equal(await s.worktreeTidy(chat.id, later), false, 'a file only this folder has keeps it');
+  rmSync(join(chat.cwd, '.git-ignored'));
   assert.equal(await s.worktreeTidy(chat.id, later), true);
   assert.ok(!existsSync(chat.cwd), 'the folder is gone');
 
   const busy = await s.start({ cwd: dir, profileId: 'claudea' });
   git(busy.cwd, 'commit', '-q', '--allow-empty', '-m', 'mine');
   assert.equal(await s.worktreeTidy(busy.id), false, 'unmerged commits keep it while the chat is in use');
+  await s.stop();
+});
+
+test('commits on another branch or on none, and another chat in the folder, keep a worktree', async () => {
+  const dir = repo();
+  const { sessions: s } = sessions();
+  const chat = await s.start({ cwd: dir, profileId: 'claudea' });
+  const w = s.get(chat.id).chatWorktree, later = s.get(chat.id).updatedAt + UNUSED_MS;
+  for (const checkout of [['-b', 'feature/login'], ['--detach']]) {
+    git(chat.cwd, 'checkout', '-q', ...checkout);
+    git(chat.cwd, 'commit', '-q', '--allow-empty', '-m', 'work');
+    assert.equal(await s.worktreeTidy(chat.id, later), false, checkout[0]);
+    git(chat.cwd, 'checkout', '-q', w.branch);
+  }
+  const guest = await s.start({ cwd: chat.cwd, profileId: 'claudea' });
+  assert.equal(s.get(guest.id).chatWorktree, undefined);
+  assert.equal(await s.worktreeTidy(chat.id, later), false, 'another chat works there');
+  await s.kill(guest.id);
+  assert.equal(await s.worktreeTidy(chat.id, later), true);
   await s.stop();
 });
 

@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EventLog, activeTurnFromEvents, compactEvents } from '../packages/connect/src/events.js';
@@ -64,6 +64,23 @@ test('events are numbered, persisted, and replayable from a sequence number', ()
   const again = new EventLog(dir);
   assert.deepEqual(again.since('s1', 0).map((e) => e.type), ['turn.start', 'item.delta']);
   assert.equal(again.append('s1', { type: 'turn.done' }).seq, 3);
+});
+
+test('a write that stopped part way loses neither the next event nor its number', t => {
+  const dir = mkdtempSync(join(tmpdir(), 'helm-events-torn-')), file = join(dir, 'c.jsonl');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let log = new EventLog(dir);
+  log.append('c', { type: 'turn.start', turnId: 'a', text: 'first' });
+  chmodSync(file, 0o400);
+  assert.throws(() => log.append('c', { type: 'turn.done', turnId: 'a', status: 'ok' }));
+  assert.equal(log.tail('c', 0).length, 1);
+  chmodSync(file, 0o600);
+  log.append('c', { type: 'turn.done', turnId: 'a', status: 'ok' });
+  appendFileSync(file, '{"seq":3,"type":"item.do');
+  log = new EventLog(dir);
+  log.append('c', { type: 'turn.start', turnId: 'b', text: 'second' });
+  assert.deepEqual(new EventLog(dir).tail('c', 0).map(e => [e.seq, e.type, e.turnId]),
+    [[1, 'turn.start', 'a'], [2, 'turn.done', 'a'], [3, 'turn.start', 'b']]);
 });
 
 test('a light chat page can recover folded tool output and keeps plans and failures visible', t => {
