@@ -7,7 +7,7 @@ import { getProfiles } from './profiles.js';
 import { ENGINES } from './engines.js';
 import { accountKey } from './settings.js';
 import { permissionCard } from './drivers/claude.js';
-import { codexTurnOutcome, nativeCodexThreads } from './drivers/codex.js';
+import { codexTurnOutcome, nativeCodexHolds, nativeCodexThreads } from './drivers/codex.js';
 import { CodexDaemonSync } from './codex-daemon.js';
 import { MODES } from './modes.js';
 import { ModeFooter, MODE_LABELS, MODE_FROM_LABEL, claudeBox } from './native-mode.js';
@@ -256,7 +256,11 @@ export class NativeSessions {
       }
       // The answer is a picture of the moment Helm asked. A chat that starts or
       // moves while the check runs is judged by the next check, not this one.
-      const asked = new Map([...this.#core.index.values()].map((s) => [s.id, s.lastSeq]));
+      // So is a chat with a message on its way: the message opens the thread,
+      // and the answer can be from just before that. Letting go of the agent
+      // then lost the reply, and the chat kept an open turn.
+      const sending = (s) => this.#core.deliveryState.isSending(s.id);
+      const asked = new Map([...this.#core.index.values()].filter((s) => !sending(s)).map((s) => [s.id, s.lastSeq]));
       const results = await Promise.allSettled([...accounts.values()].map((p) => nativeCodexThreads(p, this.#sessions.log)));
       const accountProfiles = [...accounts.values()];
       for (const [accountIndex, result] of results.entries()) {
@@ -273,7 +277,7 @@ export class NativeSessions {
         for (const id of loaded) this.nativeLoaded.add(id);
         for (const session of this.#core.index.values()) {
           if (!session.nativeSocket || session.profileId !== account || loaded.has(session.engineSessionId)) continue;
-          if (!asked.has(session.id) || asked.get(session.id) !== session.lastSeq) { this.nativeLoaded.add(session.engineSessionId); continue; }
+          if (!asked.has(session.id) || asked.get(session.id) !== session.lastSeq || sending(session)) { this.nativeLoaded.add(session.engineSessionId); continue; }
           const driver = this.#core.drivers.get(session.id);
           const pending = this.#sessions.events.pending(session.id);
           const open = this.#sessions.events.activeTurn(session.id);
@@ -372,6 +376,19 @@ export class NativeSessions {
             && this.#sessions.events.tail(s.id, 0).some((e) => e.type === 'turn.start' && !e.imported);
           if (live) await this.#core.external.skipExternalTranscript(s);
           else if (first || gainedTranscript) await this.#core.external.importExternalTranscript(s);
+          if (!first && reported === 'idle' && !this.#core.drivers.get(s.id)?.nativeConnected) {
+            // Joining a finished helper again on each check opened 47 old
+            // helpers every half minute, for as long as Codex held them.
+            if (this.#core.resumer.finishedHelper(s)) continue;
+            // Joining a chat that Codex closed since the answer above loads
+            // it again. After one slow restart, 109 such loads in a row kept
+            // both processors of the VM full for two minutes (2026-12-25).
+            // The chat opens at its next message instead.
+            if (this.#core.resumer.atRest(s) && !await nativeCodexHolds(accountProfiles[accountIndex], thread.id, this.#sessions.log)) {
+              this.nativeLoaded.delete(thread.id);
+              continue;
+            }
+          }
           {
             try {
               const d = await this.#core.driver(s);
