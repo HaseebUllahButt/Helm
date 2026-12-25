@@ -23,6 +23,11 @@ before(async () => {
     const root=createRoot(document.getElementById('root'));
     const read=async ref=>{if(window.failRead)throw Error('Machine offline');return {html:window.visualHtml||${JSON.stringify(source)}}};
     window.render=(ref='ref')=>root.render(<Transcript status="idle" loaded readVisual={read} turns={[{id:'local-visual-1',local:true,text:'',at:1,done:{status:'ok'},items:[{id:'visual-1',kind:'visual',text:'',status:'ok',startedAt:1,visual:{ref,title:'Desk clamp clearance',height:420,bytes:1000}}]}]}/>);
+    // A chat of plain turns with one page at \`at\`. The page waits for window.sendPage().
+    const slow=ref=>new Promise(done=>{document.body.dataset.asked='1';window.sendPage=()=>done({html:window.visualHtml})});
+    window.renderChat=(count,at,ref)=>root.render(<Transcript key={ref+Math.random()} status="idle" loaded readVisual={slow} turns={Array.from({length:count},(_,i)=>({id:'t'+i,text:'Question '+i,at:i,done:{status:'ok'},items:[i===at
+      ? {id:'v'+i,kind:'visual',text:'',status:'ok',startedAt:i,visual:{ref,title:'Sample',height:420,bytes:1000}}
+      : {id:'a'+i,kind:'text',status:'ok',startedAt:i,text:'Answer '+i+'. '+'Some readable words. '.repeat(30)}]}))}/>);
     window.render();
   `, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'iife', minify: true, jsx: 'automatic' });
   script = bundle.outputFiles[0].text;
@@ -92,4 +97,52 @@ test('snapshot policy blocks fetches and external scripts while allowing inline 
   await page.frameLocator('.visual-frame').getByText('Adjust').click();
   assert.equal(await page.frameLocator('.visual-frame').getByText('Works').count(), 1);
   assert.equal(requests, 0);
+});
+
+/** Where a turn sits on screen, before and after the page in the chat loads and settles. */
+async function loadPage(page, { count = 12, at, ref, watch, scroll, last }) {
+  await page.evaluate(([count, at, ref]) => { delete document.body.dataset.asked; window.renderChat(count, at, ref); }, [count, at, ref]);
+  await page.locator('.visual-placeholder').waitFor({ state: 'attached' });
+  const settle = () => page.evaluate(() => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r))));
+  await page.evaluate(scroll);
+  await page.locator('body[data-asked]').waitFor({ timeout: 5000 });
+  await settle();
+  const top = () => page.locator(`.turn.user[data-turn-id="${watch}"]`).evaluate(el => el.getBoundingClientRect().top);
+  const height = () => page.locator('.visual-reply').evaluate(el => el.offsetHeight);
+  const before = { top: await top(), height: await height() };
+  await page.evaluate(() => window.sendPage());
+  await page.frameLocator('.visual-frame').locator('html[data-done]').waitFor({ state: 'attached' });
+  await page.locator(`.visual-frame[style*="height: ${last}px"]`).waitFor({ state: 'attached' });
+  await settle();
+  return { moved: Math.round(await top() - before.top), grew: await height() - before.height };
+}
+
+// The page is taller or shorter than the space kept for it, and grows again
+// when its own picture arrives late.
+for (const [name, first, last] of [['taller', 600, 830], ['shorter', 300, 150]]) test(`the words a reader looks at stay in place when a ${name} page loads`, async t => {
+  const page = await open(t);
+  await page.evaluate(([first, last]) => {
+    window.visualHtml = `<!doctype html><html><head></head><body><div style="height:${first}px"></div><script>setTimeout(()=>{document.querySelector('div').style.height='${last}px';document.documentElement.dataset.done='1'},100)</script></body></html>`;
+  }, [first, last]);
+  const end = () => { const el = document.querySelector('.chat'); el.scrollTop = el.scrollHeight; };
+  // Only the last 40 px of the page show, above the words.
+  const past = () => { const el = document.querySelector('.chat'); el.scrollTop += document.querySelector('.visual-reply').getBoundingClientRect().bottom - el.getBoundingClientRect().top - 40; };
+  const results = {
+    'at the latest message': await loadPage(page, { at: 10, ref: `${name}-end`, watch: 't11', scroll: end, last }),
+    'scrolled up, page above': await loadPage(page, { at: 5, ref: `${name}-above`, watch: 't7', scroll: past, last }),
+    'scrolled up in a long chat': await loadPage(page, { count: 40, at: 37, ref: `${name}-long`, watch: 't39', scroll: past, last }),
+  };
+  t.diagnostic(JSON.stringify(results));
+  for (const [where, { moved }] of Object.entries(results)) assert.ok(Math.abs(moved) <= 1, `${where}: moved ${moved} px`);
+  // The second time, the device knows the height: the space is right at once.
+  const again = await loadPage(page, { at: 5, ref: `${name}-above`, watch: 't7', scroll: past, last });
+  assert.deepEqual(again, { moved: 0, grew: 0 });
+});
+
+test('a page loads before the reader reaches it', async t => {
+  const page = await open(t);
+  await page.evaluate(() => window.renderChat(12, 5, 'ahead'));
+  await page.locator('.visual-placeholder').waitFor({ state: 'attached' });
+  await page.evaluate(() => { const el = document.querySelector('.chat'); el.scrollTop += document.querySelector('.visual-reply').getBoundingClientRect().bottom - el.getBoundingClientRect().top + 500; });
+  await page.locator('body[data-asked]').waitFor({ timeout: 5000 });
 });

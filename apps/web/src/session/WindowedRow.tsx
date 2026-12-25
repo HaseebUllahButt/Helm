@@ -44,7 +44,9 @@ export function WindowedRow({ children, enabled, eager = false, force = false, t
           || selection && !selection.isCollapsed && selection.containsNode(node, true)
           || node.querySelector('[aria-expanded="true"], details[open], iframe, video')) return;
       }
-      above.current = node.getBoundingClientRect().bottom <= root.getBoundingClientRect().top;
+      // Only for the row's own first draw: a mark left on a row that is
+      // already drawn would move the chat at some later, unrelated change.
+      above.current = inside && !rendered.current && node.getBoundingClientRect().bottom <= root.getBoundingClientRect().top;
       setNear(inside);
     };
     changeVisibility.current = change;
