@@ -60,3 +60,6 @@ export function draftSend(env: string, session: string) {
 export function clearDraftSend(env: string, session: string) {
   localStorage.removeItem(OWNER(env, session));
 }
+
+/** Signing out: words that could not be saved leave memory too. */
+export function forgetDrafts() { failures.clear(); }
