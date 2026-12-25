@@ -1451,6 +1451,8 @@ pre.snippet {
   background: var(--edge-2); flex: none; cursor: pointer;
   transition: width 0.2s var(--ease), background 0.2s var(--ease);
 }
+/* A thumb gets a taller target than the dot it sees. */
+@media (pointer: coarse) { .q-dot { position: relative; } .q-dot::after { content: ''; position: absolute; inset: -14px -2.5px; } }
 .q-dot.done { background: var(--mutedfg); }
 .q-dot.on { background: var(--text); width: 18px; border-radius: 4px; }
 .q-count { font: 500 var(--t-micro) var(--mono); color: var(--mutedfg); margin-left: 3px; font-variant-numeric: tabular-nums; }
@@ -2092,6 +2094,7 @@ button.sheet-editlink:hover { color: var(--text); text-decoration-color: current
   .row.rowx .rowend { min-width: 44px; }
   .row { min-height: 44px; }
   .ctl { height: 36px; }
+  .chip-pick { min-height: 36px; padding: 4px 10px; }
   .ctl.icon { width: 36px; }
   .attach-preview button { width: 28px; height: 28px; top: -10px; right: -10px; }
   .modesheet-head .x { min-width: 36px; min-height: 36px; }
@@ -4471,7 +4474,7 @@ img.ProseMirror-separator { display: inline !important; border: none !important;
 .chip-pick:hover:not(:disabled) { background: var(--hover); color: var(--text); }
 .chip-pick.danger, .chip-pick.danger.on { background: transparent; border-color: transparent; color: var(--amber-text); }
 .chip-pick.danger:hover:not(:disabled) { background: color-mix(in srgb, var(--amber) 10%, transparent); }
-@media (min-width: 600px) {
+@media (min-width: 600px) and (pointer: fine) {
   .chip-pick { height: 26px; padding: 0 8px 0 6px; border-radius: 7px; }
   .ctl { height: 26px; border-radius: 7px; }
   .ctl.icon { width: 28px; }
