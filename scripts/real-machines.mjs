@@ -44,7 +44,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) process.on(signal, () => { clean(); 
 let bad = 0;
 try {
   let id;
-  for (let i = 0; i < 24 && !id; i++) { await sleep(5000); id = await api(`actions/runs?head_sha=${head}`, '--jq', '.workflow_runs[0].id // empty'); }
+  for (let i = 0; i < 24 && !id; i++) { await sleep(5000); id = await api(`actions/runs?branch=${encodeURIComponent(branch)}`, '--jq', '.workflow_runs[0].id // empty'); }
   if (!id) throw new Error('GitHub did not start the machine.');
   say(`Running: https://github.com/${repo}/actions/runs/${id}`);
   while (await api(`actions/runs/${id}`, '--jq', '.status') !== 'completed') await sleep(20_000);
