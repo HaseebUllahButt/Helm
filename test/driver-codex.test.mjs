@@ -491,6 +491,22 @@ test('a Codex server that the last Helm never greeted is greeted by the next one
   assert.equal((await log.until(e => e.type === 'turn.done')).status, 'ok');
 });
 
+test('a Codex reply counts all its model calls, also after a restart in the middle', async t => {
+  const { driver, log, notify } = scriptedCodex(t, { reply(request) {
+    if (request.method === 'thread/read') return { result: { thread: { status: { type: 'active', activeFlags: [] }, turns: [{ id: 'one', status: 'inProgress', items: [] }] } } };
+  } });
+  driver.resumeEvents = () => [{ type: 'turn.done', turnId: 'before', codexTotal: { inputTokens: 100, outputTokens: 10, cachedInputTokens: 50 } }];
+  await driver.start();
+  const use = (n) => notify('thread/tokenUsage/updated', { turnId: 'x', tokenUsage: { last: { inputTokens: 100 }, total: { inputTokens: n, outputTokens: n / 10, cachedInputTokens: n / 2 } } });
+  const end = (id) => { notify('turn/completed', { turn: { id, status: 'completed' } }); return log.of('turn.done').at(-1).usage; };
+  use(400);
+  assert.deepEqual(end('one'), { input: 300, output: 30, cacheRead: 150, cacheWrite: undefined, inputIncludesCache: true });
+  use(500); // Codex repeats its total between replies, for example after use elsewhere.
+  notify('turn/started', { turn: { id: 'two' } });
+  use(600); use(700);
+  assert.equal(end('two').input, 200);
+});
+
 test('Stop ends a send that a frozen Codex never answers', async t => {
   const { driver, log } = scriptedCodex(t, { reply(request) {
     if (request.method === 'thread/read') return { result: { thread: { status: { type: 'idle' }, turns: [] } } };
