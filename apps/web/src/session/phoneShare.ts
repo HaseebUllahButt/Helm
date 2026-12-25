@@ -94,5 +94,5 @@ export function findCode(text: string): string {
 
 /** What the waiting box says a chat wants. */
 export const PHONE_WANTS: Record<string, string> = {
-  ask: 'asks you a question', photo: 'wants a photo', location: 'wants your location', code: 'wants a sign-in code',
+  approve: 'needs your approval', ask: 'asks you a question', photo: 'wants a photo', location: 'wants your location', code: 'wants a sign-in code',
 };

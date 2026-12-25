@@ -1,7 +1,20 @@
 # Phone requests (`helm phone`)
 
-An agent asks the owner for what only the phone has: an answer, a photo,
-the location, or a one-time sign-in code from a text message.
+An agent can ask for an approval, an answer, a photo, a location or a sign-in code.
+
+## Approve one action
+
+Run `helm phone approve "Publish version 3" --target "Project website"`.
+Use `--why` for the effect. Keep secrets out. The owner chooses **Approve
+once** or **Decline** in the chat or waiting box. Only a linked owner
+device can approve. A generic answer, a typed reply or a local command
+cannot approve the card. An older app must update before it can approve.
+
+Only exit 0 lets the agent continue with the action shown. The command
+reports the decision. The agent checks the target and action again before
+it acts. A change needs a new card. This permission cannot replace a
+step the owner must perform. The agent must check the result before it
+tries again after a lost reply.
 
 ## Android phone control
 
@@ -43,7 +56,7 @@ Test the delivery and revocation rules with `test/http-read.test.mjs`.
   `helm sudo`. So the chat reads as waiting, "Needs you" says what it wants,
   the waiting box shows the full card (`PhoneSheet` variant `island`), and a
   notification goes to every controller. Each card names the chat that asks
-  ("Asked by <chat>") and the why. Every card has Refuse.
+  ("Asked by <chat>") and the why. Every card lets the owner decline.
 - **Answers do not go through `session.answer`:** that one is kept in
   browser storage until it arrives, and a photo or a code must not be. The
   card calls `phone.give` and `phone.photo` on the chat's machine
@@ -72,6 +85,10 @@ Test the delivery and revocation rules with `test/http-read.test.mjs`.
 $V rpc session.start '{"quick":true,"profileId":"fake-slow","title":"Fix the login"}'
 H="env -u HELM_NATIVE_SESSION HELM_SESSION_ID=<chat> HELM_DIR=/tmp/helm-verify-<you>/helm node packages/connect/bin/helm.js"
 $H phone ask "Which plan?" --choice Small --choice Big &   # click "Big": prints Big
+$H phone approve "Publish version 3" --target "Project website" &
+$V click "Approve once"                                    # exit 0 with the action and target
+$H phone approve "Send release notes" --target "Project team" &
+$V restart; $V wait "Decline"; $V click "Decline"          # exit 1
 $H phone photo "Show the error" &; $V restart                # the card comes back
 $V eval "<make a canvas File, set it on .sheet.phone input[type=file]:not([capture]), dispatch change>"
 $V click "Send photo"                                        # prints the .jpg path
@@ -86,7 +103,7 @@ $V click "Send my location"
 ## Traps
 - The hidden browser has no camera, no GPS and no share sheet: the steps
   above stand in for them. A real phone was not driven.
-- An agent runs as the owner's user and could call `phone.give` itself.
+- An agent can answer ordinary questions with `phone.give` on its own machine.
   The card is a way to ask, not a wall against a hostile agent.
 - Agent tools stop a command after a few minutes. Agents must give
   `helm phone` a long time limit or run it in the background.

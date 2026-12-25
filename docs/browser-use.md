@@ -67,8 +67,10 @@ The owner uses the same browser window. Helm has no browser panel.
   so it survives a restart. In the owner's browser the add-on keeps it too.
   A held tab shows a note at its top (`drawHeld`), because the add-on
   button sits in the browser's add-on menu until the owner pins it.
+- **Permission.** Use `helm phone approve` for a decision on one action
+  the agent may perform. Read the target and details again before acting.
 - **Hand-off (`helm browser handoff <tab> --note`).** For a login, a code,
-  a payment or a send, the agent gives the tab to the owner: it comes to
+  a payment or a required manual step, the agent gives the tab to the owner. It comes to
   the front and is held. The owner answers Done on a `helm phone ask` card
   in the chat, which brings the notice, the waiting box and restarts for
   free. The tab goes back to the agent however the wait ends, and the agent

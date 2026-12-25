@@ -267,7 +267,7 @@ export function sudoNote() {
  * what only the owner's phone has (helm phone, phone.js).
  */
 export function toolsNote() {
-  return '[Helm tools: Use helm map NAME for callers and tests. Add --code for source. Search text for gaps. Find tools across machines with helm tools find <words>. Run helm tools run [--machine <name> --wake] <tool> [args]. Use helm when for events. Read helm phone --help first. Use a long timeout for helm phone ask|photo|location|code. Use helm devices and helm phone control <phone> for Android.]';
+  return '[Helm tools: Use helm map NAME for callers and tests. Add --code for source. Search text for gaps. Find tools across machines with helm tools find <words>. Run helm tools run [--machine <name> --wake] <tool> [args]. Use helm when for events. Read helm phone --help first. Use a long timeout for helm phone approve|ask|photo|location|code. When an action needs owner approval, run helm phone approve "<exact action>" --target "<who or what>" [--why "<effect>"]. Include material details. Keep secrets out. Only exit 0 means the owner approved that exact action once. Recheck the target and details before acting. Stop on refusal, expiry or error. Ask again if the action changes. Keep required manual steps and tool restrictions. Use helm devices and helm phone control <phone> for Android.]';
 }
 
 /**

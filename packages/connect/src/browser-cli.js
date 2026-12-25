@@ -104,7 +104,7 @@ export function browserOutput(result) {
 
 /**
  * The agent gives a tab to the owner for a step only they may do: a login, a
- * two-step code, a payment or a send. The tab comes to the front and is held,
+ * two-step code or a payment. The tab comes to the front and is held,
  * so no agent step changes it. A card in the chat asks the owner to choose
  * Done. The tab goes back to the agent however the wait ends.
  */
