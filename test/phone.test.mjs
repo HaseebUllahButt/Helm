@@ -33,9 +33,10 @@ let n = 0;
 const newId = () => `phone-test${String(++n).padStart(8, '0')}`;
 
 async function setup(t, { now } = {}) {
+  let driver;
   const sessions = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, `events-${Math.random().toString(36).slice(2)}`)),
-    makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
+    makeDriver: (engine, opts) => (driver = new FakeDriver({ engine, ...opts })),
   });
   const session = await sessions.start({ cwd: '/tmp', profileId: 'devin', title: 'Fix the login' });
   await sessions.input(session.id, 'Work');
@@ -50,7 +51,7 @@ async function setup(t, { now } = {}) {
   t.after(() => { sessions.helmAsks?.stop(); return sessions.stop(); });
   const cards = () => sessions.events.pending(session.id).filter((p) => p.requestId.startsWith('phone-'));
   const ask = (type, extra = {}) => sessions.helmAsks.owners[0].ask({ sessionId: session.id, requestId: extra.requestId ?? newId(), type, ...extra });
-  return { sessions, session, phone, make, dir, uploads, cards, ask };
+  return { sessions, session, phone, make, dir, uploads, cards, ask, driver: () => driver };
 }
 
 test('a question shows a card for its chat, and the answer comes back', async (t) => {
@@ -144,6 +145,21 @@ test('a restart shows the same card, and the waiting helm phone gets its answer'
   again.stop();
   const third = make();
   assert.deepEqual((await third.wait({ requestId: asked.requestId, wait: 0 })).answer, { code: '555123' });
+});
+
+test('an answer after the turn ended leaves the chat idle, so the next message is sent', async (t) => {
+  const { sessions, session, phone, ask, driver } = await setup(t);
+  const { requestId } = await ask('ask', { question: 'Is it done?' });
+  // 2026-12-25: the turn ended while `helm phone` still waited, and its card came back.
+  driver().push('permission.resolved', { requestId, decision: 'cancelled' });
+  driver().push('turn.done', { turnId: 't1', status: 'ok' });
+  driver().push('status', { status: 'idle' });
+  await phone.wait({ requestId, wait: 0 });
+  assert.equal(sessions.get(session.id).status, 'blocked');
+  phone.give({ requestId, text: 'Yes' });
+  assert.equal(sessions.get(session.id).status, 'idle');
+  await sessions.input(session.id, 'Go on');
+  assert.match(driver().sent.at(-1), /Go on/);
 });
 
 test('deleting or stopping the chat closes its requests', async (t) => {
