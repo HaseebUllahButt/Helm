@@ -146,6 +146,26 @@ test('several questions go one by one; a multi-select needs its own Send', async
   assert.deepEqual((await decisionOf(multi)).answerLists, { 'Which checks should run?': ['Types', 'Lint'] });
 });
 
+test('the second tap of a double tap does not answer the next question', async (t) => {
+  const page = await open(t, 'two');
+  await page.locator('.slab .sheet.banner.question').waitFor();
+  await page.evaluate(() => {
+    window.tap = () => document.querySelector('.q-opt').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+    const seen = new MutationObserver(() => {
+      if (!document.querySelector('.q-text')?.textContent.includes('How loud?')) return;
+      seen.disconnect(); window.tap();
+      setTimeout(() => { window.early = document.querySelector('.q-opt')?.getAttribute('aria-checked') ?? 'sent'; window.settled = true; }, 0);
+    });
+    seen.observe(document.body, { subtree: true, childList: true, characterData: true });
+  });
+  await page.keyboard.press('Control+Alt+1');
+  await page.waitForFunction(() => window.settled);
+  assert.equal(await page.evaluate(() => window.early), 'false');
+  // A later tap is a real answer.
+  await page.waitForFunction(() => { if (window.calls.some((c) => c.method === 'session.answer')) return true; window.tap(); return false; }, null, { polling: 200 });
+  assert.deepEqual((await decisionOf(page)).answers, { 'Which cache?': 'Disk', 'How loud?': 'Quiet' });
+});
+
 test('Shift Tab walks every permission mode, bypass included, and comes back round', async (t) => {
   const modeAfterShiftTab = async (scene) => {
     const page = await open(t, scene);

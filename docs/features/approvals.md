@@ -78,6 +78,8 @@ Pick **fake-ask** in New chat: every message asks to run `echo hi` first.
 ## Questions
 - **Keys:** Ctrl/⌘+Alt+1 through 9 choose an answer. Ordinary digits remain
   text, including in an empty composer. AltGraph remains a typing key.
+- **Taps:** ignore a tap for 0.4 s after new answers appear, here and in
+  the waiting box. It was meant for what was there before. Keys pass.
 - **Answers:** keep the selected answers as a list for Codex. Keep the
   joined text for older agents. A comma inside one answer never creates
   another answer in updated Codex copies.

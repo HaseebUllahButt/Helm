@@ -6,6 +6,7 @@ import type { Decision, Permission, Question } from './types';
 import { Icon } from '../Icon';
 import { errorMessage } from '../errors';
 import { PhoneSheet } from './PhoneSheet';
+import { useFreshTapGuard } from '../useFreshTapGuard';
 
 /**
  * The agent stopped to ask. This is the whole reason helm exists, so the
@@ -296,6 +297,7 @@ function QuestionSheet({ permission: p, onAnswer, busy, variant, onHandle }: {
 }) {
   const questions = p.questions ?? [];
   const [step, setStep] = useState(0);
+  const guardTap = useFreshTapGuard(step);
   const [picked, setPicked] = useState<Record<string, string[]>>({});
   const [other, setOther] = useState<Record<string, string>>({});
   const now = useNow();
@@ -430,7 +432,7 @@ function QuestionSheet({ permission: p, onAnswer, busy, variant, onHandle }: {
       <div className="sheet-body">
         <div className="q-text">{q.question}</div>
         {q.multiSelect && <div className="q-hint">Select all that apply</div>}
-        <div className="q-options" role={q.multiSelect ? 'group' : 'radiogroup'} aria-label={q.question}>
+        <div className="q-options" role={q.multiSelect ? 'group' : 'radiogroup'} aria-label={q.question} onClickCapture={guardTap}>
           {q.options.map((o, i) => {
             const on = chosen.includes(o.label);
             return (
