@@ -139,6 +139,10 @@ A new tool, or a feature for "every tool", must look at each of these:
 - **Pi:** when the version sends `agent_settled`, `agent_end` is not the
   end: compaction runs after it. Use the final provider error when retries
   end. A retry that succeeds or an owner stop clears the earlier error.
+- **Pi, OMP cancelled questions:** OMP sends `cancel` with the question's
+  `targetId`. Pi sends nothing, so Helm's Pi extension reports the end of
+  each question that has an abort signal. Do not close cards when a reply
+  ends: a background extension can still have a real question open.
 - **Pi, OMP mid-reply messages:** a `prompt` with `streamingBehavior:
   'steer'`, read after every tool call of the current step; the user
   `message_start` echo is the read. Pi keeps an unread steer through an

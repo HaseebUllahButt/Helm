@@ -5,8 +5,10 @@ import { EventEmitter } from 'node:events';
 import { mkdtempSync, writeFileSync, chmodSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { buildSync } from 'esbuild';
 import { fakeCli, collect } from './helpers.mjs';
 import { PiDriver, OmpDriver } from '../packages/connect/src/drivers/pi.js';
+import { PI_SETTINGS_EXTENSION } from '../packages/connect/src/pi-settings.js';
 import { ManagedChat } from '../packages/connect/src/chat-cli.js';
 import { LegacyInputDelivery } from '../packages/connect/src/legacy-input-delivery.js';
 import { EventLog } from '../packages/connect/src/events.js';
@@ -161,6 +163,20 @@ const confirm = (id) => {
     ...(process.env.FAKE_ASK_MS ? { timeout: Number(process.env.FAKE_ASK_MS) } : {}) });
   return answered;
 };
+// The add-on side of a question, as each tool answers a cancel: omp sends a
+// frame, pi says nothing. Helm's own extension watches pi's.
+const ui = {
+  setStatus: (statusKey, statusText) => out({ type: 'extension_ui_request', id: 's', method: 'setStatus', statusKey, statusText }),
+  confirm: (id, message, { signal } = {}) => Promise.race([confirm(id), new Promise((r) => signal?.addEventListener('abort', () => {
+    if (scenario.startsWith('omp')) out({ type: 'extension_ui_request', id: 'c', method: 'cancel', targetId: id });
+    r(false);
+  }))]),
+};
+if (process.env.FAKE_EXTENSION) {
+  const handlers = new Map();
+  (await import(process.env.FAKE_EXTENSION)).default({ on: (name, fn) => handlers.set(name, fn), getCommands: () => [], getThinkingLevel: () => 'high' });
+  await handlers.get('session_start')({}, { ui, sessionManager: { getSessionId: () => 'live', getSessionFile: () => null } });
+}
 async function onMessage(m) {
   if (m.type === 'extension_ui_response') { answers.get(m.id)?.(m); return; }
   switch (m.type) {
@@ -168,6 +184,7 @@ async function onMessage(m) {
     case 'get_commands': return ok(m, { commands: [] });
     case 'get_available_thinking_levels': return ok(m, { levels: ['low', 'high'] });
     case 'set_thinking_level':
+      if (scenario.endsWith('cancelled-question')) stopped();
       if (scenario === 'failed-follow-up') {
         out({ type: 'agent_start' });
         text('follow-up answer');
@@ -278,6 +295,15 @@ async function onMessage(m) {
     out({ type: 'agent_end', messages: [], willRetry: false });
   } else if (scenario === 'dialogs') {
     await Promise.all([confirm('d1'), confirm('d2')]);
+    text('done');
+    out({ type: 'agent_end', messages: [], willRetry: false });
+  } else if (scenario.endsWith('cancelled-question') && m.message === 'ask') {
+    // The test cancels it, once the card is open: see set_thinking_level.
+    const stop = new AbortController();
+    stopped = () => stop.abort();
+    if (process.env.FAKE_BACKGROUND_ASK) void ui.confirm('background', '');
+    const asked = ui.confirm('q', '', { signal: stop.signal });
+    await asked;
     text('done');
     out({ type: 'agent_end', messages: [], willRetry: false });
   } else if (scenario === 'overflow') {
@@ -510,6 +536,57 @@ test('pi: a stop closes the open questions, and the reply ends', async (t) => {
   assert.deepEqual(log.of('permission.resolved').map((e) => e.decision), ['cancelled', 'cancelled']);
   assert.equal((await log.until((e) => e.type === 'turn.done')).status, 'interrupted');
   assert.equal(driver.status, 'idle');
+});
+
+/** Helm's own Pi extension, as a file that the fake agent can load. */
+const helmExtension = (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'helm-pi-extension-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const outfile = join(dir, 'helm-settings.mjs');
+  buildSync({ entryPoints: [PI_SETTINGS_EXTENSION], outfile, bundle: true, platform: 'node', format: 'esm', logLevel: 'error' });
+  return outfile;
+};
+
+for (const [name, scenario, cls] of [['pi', 'cancelled-question', PiDriver], ['omp', 'omp-cancelled-question', OmpDriver]]) {
+  test(`${name}: a question that its add-on cancels closes, and the next message arrives`, async (t) => {
+    const { driver, log } = livePi(t, scenario, { cls, env: name === 'pi' ? { FAKE_EXTENSION: helmExtension(t) } : {} });
+    await driver.send('ask');
+    await log.until((e) => e.type === 'permission.request' && e.requestId === 'q');
+    assert.equal(driver.status, 'blocked');
+    await driver.setEffort('high'); // the fake add-on cancels its question now
+    await log.until((e) => e.type === 'turn.done');
+    assert.deepEqual(log.of('permission.resolved').map((e) => [e.requestId, e.decision]), [['q', 'cancelled']]);
+    assert.equal(driver.pending.size, 0);
+    assert.equal(driver.status, 'idle');
+    await driver.send('next');
+    await log.until(() => log.of('turn.done').length === 2);
+    assert.ok(log.of('item.delta').some((e) => e.text === 'answer'));
+    assert.equal(driver.status, 'idle');
+  });
+}
+
+test('pi: a cancelled question leaves another open question alone, also after a restart', async (t) => {
+  const { driver, log } = livePi(t, 'cancelled-question', { env: { FAKE_EXTENSION: helmExtension(t), FAKE_BACKGROUND_ASK: '1' } });
+  await driver.send('ask');
+  await log.until((e) => e.type === 'permission.request' && e.requestId === 'q');
+  assert.deepEqual([...driver.pending.keys()], ['background', 'q']);
+  await driver.setEffort('high'); // the fake add-on cancels its question now
+  await log.until((e) => e.type === 'turn.done');
+  assert.deepEqual([...driver.pending.keys()], ['background']);
+  assert.equal(driver.status, 'blocked');
+
+  const asks = log.of('permission.request');
+  const closed = JSON.stringify({ closed: asks.find((e) => e.requestId === 'q').dialogKey });
+  const child = spawn(process.execPath, ['-e', `process.stdin.on("data", d => { for (const l of String(d).trim().split("\\n")) { const m = JSON.parse(l); console.log(JSON.stringify({ id: m.id, type: "response", command: m.type, success: true, data: {} })); } });
+    console.log(JSON.stringify({ type: "extension_ui_request", id: "s", method: "setStatus", statusKey: "helm-dialog", statusText: ${JSON.stringify(closed)} }))`],
+  { stdio: ['pipe', 'pipe', 'ignore'] });
+  const next = new PiDriver({ cmd: '/bin/false', args: [], cwd: tmpdir(), env: {}, procHost: heldBy(child), procId: 's',
+    openTurn: () => null, pendingEvents: () => asks, resumeEvents: () => [] });
+  t.after(() => next.kill());
+  const after = collect(next);
+  await next.start();
+  await after.until((e) => e.type === 'permission.resolved');
+  assert.deepEqual([...next.pending.keys()], ['background']);
 });
 
 test('pi: a question closes when its time is over, also after a restart', async (t) => {

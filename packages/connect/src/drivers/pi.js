@@ -66,6 +66,8 @@ class PiRpcDriver extends Driver {
   #calls = new Map();
   /** extension_ui_request id -> the request itself */
   #requests = new Map();
+  /** Helm's Pi extension named the dialog that comes next; see #dialogState */
+  #dialogKey;
   /** toolCallId -> buffered argument JSON so far */
   #toolArgs = new Map();
   /** contentIndex -> open text/thinking item id */
@@ -1104,9 +1106,27 @@ class PiRpcDriver extends Driver {
   #ask(m, card) {
     this.#requests.set(m.id, m);
     const expiresAt = m.timeout > 0 ? Date.now() + m.timeout : undefined;
-    this.push('permission.request', { requestId: m.id, dialogMethod: m.method, ...card, ...(expiresAt ? { expiresAt } : {}) });
+    const dialogKey = this.#dialogKey;
+    this.#dialogKey = undefined;
+    this.push('permission.request', { requestId: m.id, dialogMethod: m.method, ...card,
+      ...(expiresAt ? { expiresAt } : {}), ...(dialogKey ? { dialogKey } : {}) });
     this.push('status', { status: 'blocked' });
     this.#closeInTime({ requestId: m.id, expiresAt });
+  }
+
+  /**
+   * Pi drops a dialog that its extension cancels and sends nothing. Helm's
+   * own extension (helm-settings.ts) names each dialog that can be cancelled
+   * just before Pi sends it, and says when it is over. The key is in the
+   * event log, so it still finds the card after a restart.
+   */
+  #dialogState({ open, closed }) {
+    if (open) { this.#dialogKey = open; return; }
+    if (!closed) return;
+    if (this.#dialogKey === closed) this.#dialogKey = undefined;
+    for (const [requestId, card] of this.pending) {
+      if (card.dialogKey === closed) return this.#closeCard(requestId);
+    }
   }
 
   /**
@@ -1147,7 +1167,16 @@ class PiRpcDriver extends Driver {
         });
         return;
       }
+      // omp: the extension cancelled its dialog, or its time is over.
+      case 'cancel':
+        if (this.pending.has(m.targetId)) this.#closeCard(m.targetId);
+        return;
       case 'setStatus':
+        if (m.statusKey === 'helm-dialog') {
+          let state;
+          try { state = JSON.parse(m.statusText); } catch { return; /* not from Helm's extension */ }
+          return this.#dialogState(state ?? {});
+        }
         if (m.statusKey === 'helm-settings') {
           try {
             const state = JSON.parse(m.statusText);
