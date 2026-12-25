@@ -16,7 +16,7 @@ const { UsageReader, foldBuckets } = await import('../packages/usage/src/index.j
 const { FileRollupCache, foldLinesFrom, bucketKey } =
   await import('../packages/usage/src/scan-cache.js');
 const { claudeParser, codexParser } = await import('../packages/usage/src/scanners.js');
-const { claudeRatesFor, priceBucket } =
+const { OTHER_PRICING, claudeRatesFor, priceBucket } =
   await import('../packages/usage/src/pricing.js');
 
 // The usage screen is a bill. Every number on it is derived from files helm
@@ -382,14 +382,14 @@ test('a database ledger counts even with no profile naming it', async () => {
 });
 
 const OPENCODE_CHATS = `(id TEXT PRIMARY KEY, model TEXT, cost REAL DEFAULT 0, tokens_input INTEGER DEFAULT 0, tokens_output INTEGER DEFAULT 0,
-  tokens_cache_read INTEGER DEFAULT 0, tokens_cache_write INTEGER DEFAULT 0, time_created INTEGER)`;
+  tokens_reasoning INTEGER DEFAULT 0, tokens_cache_read INTEGER DEFAULT 0, tokens_cache_write INTEGER DEFAULT 0, time_created INTEGER)`;
 
 test('OpenCode 2 counts without the tables of OpenCode 1, and a failed read keeps the last numbers', async () => {
   const dir = join(process.env.XDG_DATA_HOME, 'opencode'), path = join(dir, 'opencode.db');
   mkdirSync(dir, { recursive: true });
   const db = new DatabaseSync(path);
   db.exec(`CREATE TABLE session_v2 ${OPENCODE_CHATS}`);
-  db.prepare('INSERT INTO session_v2 VALUES (?, ?, 12.5, 3000, 400, 0, 0, ?)').run('ses_1', '{"id":"glm-5.3"}', Date.parse('2026-09-10T10:00:00Z'));
+  db.prepare('INSERT INTO session_v2 VALUES (?, ?, 12.5, 3000, 400, 0, 0, 0, ?)').run('ses_1', '{"id":"glm-5.3"}', Date.parse('2026-09-10T10:00:00Z'));
   db.close();
   try {
     // The empty answer that an older Helm saved for this same file.
@@ -402,6 +402,31 @@ test('OpenCode 2 counts without the tables of OpenCode 1, and a failed read keep
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('OpenCode reasoning counts as output, in the tokens and in the cost', async () => {
+  const dir = join(process.env.XDG_DATA_HOME, 'opencode'), path = join(dir, 'opencode.db');
+  mkdirSync(dir, { recursive: true });
+  const db = new DatabaseSync(path), at = Date.parse('2026-09-10T10:00:00Z');
+  db.exec(`CREATE TABLE session ${OPENCODE_CHATS}; CREATE TABLE session_v2 ${OPENCODE_CHATS};
+    CREATE TABLE message (session_id TEXT, time_created INTEGER, data TEXT); CREATE TABLE session_message (session_id TEXT, time_created INTEGER, data TEXT)`);
+  const chat = (table, id, ...counts) => db.prepare(`INSERT INTO ${table} VALUES (?, '{"id":"deepseek-v4.1-flash"}', 0, ?, ?, ?, ?, 0, ?)`).run(id, ...counts, at);
+  const tokens = { input: 4041, output: 100, reasoning: 303, cache: { read: 17408, write: 0 } };
+  chat('session', 'a', 4041, 180, 403, 17408);
+  db.prepare('INSERT INTO message VALUES (?, ?, ?)').run('a', at, JSON.stringify({ modelID: 'deepseek-v4.1-flash', cost: 0, tokens }));
+  // OpenCode 2 went on with the chat: only the new reasoning is its own.
+  chat('session_v2', 'a', 4041, 180, 1403, 17408);
+  db.prepare('INSERT INTO session_message VALUES (?, ?, ?)').run('a', at, JSON.stringify({ model: { id: 'deepseek-v4.1-flash' }, cost: 0, tokens: { ...tokens, input: 0, output: 0, reasoning: 1000, cache: { read: 0, write: 0 } } }));
+  db.close();
+  try {
+    const { groups } = await new UsageReader().report([], {});
+    const rates = OTHER_PRICING['deepseek-v4.1-flash'];
+    const seen = Object.fromEntries(groups.map((g) => [g.engine, g]));
+    const { input, output, reasoning, cacheRead, total, turns, costUsd } = seen.opencode;
+    assert.deepEqual({ input, output, reasoning, cacheRead, total, turns }, { input: 4041, output: 583, reasoning: 403, cacheRead: 17408, total: 22032, turns: 1 });
+    assert.ok(Math.abs(costUsd - (4041 * rates.input + 583 * rates.output + 17408 * rates.cachedInput) / 1e6) < 1e-9);
+    assert.deepEqual([seen.opencode2.output, seen.opencode2.reasoning, seen.opencode2.total], [1000, 1000, 1000]);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('OpenCode use counts on the day of each reply, and a chat adds up to its own total', async () => {
   const dir = join(process.env.XDG_DATA_HOME, 'opencode'), path = join(dir, 'opencode.db');
   // Outside the folder that goes: a scan saves its index in the background.
@@ -410,7 +435,7 @@ test('OpenCode use counts on the day of each reply, and a chat adds up to its ow
   const db = new DatabaseSync(path), at = (day) => Date.parse(`2026-09-${day}T10:00:00Z`);
   db.exec(`CREATE TABLE session ${OPENCODE_CHATS}; CREATE TABLE session_v2 ${OPENCODE_CHATS};
     CREATE TABLE message (session_id TEXT, time_created INTEGER, data TEXT); CREATE TABLE session_message (session_id TEXT, time_created INTEGER, data TEXT)`);
-  const chat = (table, id, input, day) => db.prepare(`INSERT INTO ${table} VALUES (?, '{"id":"last-model"}', ?, ?, 0, 0, 0, ?)`).run(id, input / 100, input, at(day));
+  const chat = (table, id, input, day) => db.prepare(`INSERT INTO ${table} VALUES (?, '{"id":"last-model"}', ?, ?, 0, 0, 0, 0, ?)`).run(id, input / 100, input, at(day));
   const reply = (table, id, input, day, model) => db.prepare(`INSERT INTO ${table} VALUES (?, ?, ?)`).run(id, at(day), JSON.stringify({
     ...(table === 'message' ? { role: 'assistant', modelID: model } : { model: { id: model } }), cost: input / 100, tokens: { input, output: 0, cache: { read: 0, write: 0 } } }));
   const days = async (reader = new UsageReader({ indexPath }), options = {}) => {
