@@ -1294,7 +1294,10 @@ export class Daemon {
     // Publish the new endpoint set before the kind lands, so the record
     // never says "vm" while still advertising a dead address or vice versa.
     await this.#publishSelf();
-    const fresh = loadNetwork() ?? net;
+    // Not the list from before the waits above: that would undo a removal,
+    // or a `helm leave`, made meanwhile.
+    const fresh = loadNetwork();
+    if (!fresh) throw new Error('This machine left the network.');
     fresh.role = kind;
     this.net = describeSelf(fresh, { kind });
     saveNetwork(this.net);

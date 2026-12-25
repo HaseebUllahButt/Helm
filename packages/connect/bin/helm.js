@@ -1621,7 +1621,7 @@ async function redesignate() {
     throw err;
   });
   if (r) { reportKind(record?.name ?? net.self, r); return; }
-  await redesignateLocally(net, kind, { from, home });
+  await redesignateLocally(kind, { from, home });
 }
 
 /** Ask a machine's daemon to redesignate itself. */
@@ -1656,7 +1656,10 @@ async function claimFreeHome() {
  * daemon is up it does all of this itself - and republishes its live
  * endpoint set - so this only runs when nothing answered.
  */
-async function redesignateLocally(net, kind, { from, home }) {
+async function redesignateLocally(kind, { from, home }) {
+  // Getting an address and asking the daemon can take minutes. Saving the
+  // member list from before that would undo a removal made meanwhile.
+  const net = requireNetwork();
   const me = net.machines[net.self] ?? {};
   const fields = { kind };
   if (kind === 'vm') {
