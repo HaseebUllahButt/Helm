@@ -723,8 +723,12 @@ class PiRpcDriver extends Driver {
       response = { value };
     }
     this.#write({ type: 'extension_ui_response', id: raw.id, ...response });
+    this.#closeCard(requestId, decision.option);
+  }
+
+  #closeCard(requestId, decision = 'cancelled') {
     this.#requests.delete(requestId);
-    this.push('permission.resolved', { requestId, decision: decision.option });
+    this.push('permission.resolved', { requestId, decision });
     // Another dialog may still be open; and a dialog asked from outside any
     // run (an extension command between prompts) leaves nothing working.
     this.push('status', { status: this.pending.size ? 'blocked' : this.#busy() ? 'working' : 'idle' });
@@ -749,6 +753,12 @@ class PiRpcDriver extends Driver {
     if (!keptSteers && (this.#steers.length || this.#followUps.size) && this.#clearsQueue) await this.#dropSteers();
     if (!this.#pipe) return;
     this.#write({ type: 'abort' });
+    // Pi waits for the answer to an open question, also after an abort.
+    const open = [...this.pending.keys()].filter((requestId) => this.#requests.has(requestId));
+    for (const requestId of open) {
+      this.#write({ type: 'extension_ui_response', id: this.#requests.get(requestId).id, cancelled: true });
+      this.#closeCard(requestId);
+    }
     return { keptSteers };
   }
 

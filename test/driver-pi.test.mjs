@@ -501,6 +501,16 @@ test('pi: answering one of two dialogs keeps "needs you"', async (t) => {
   assert.equal(driver.status, 'idle');
 });
 
+test('pi: a stop closes the open questions, and the reply ends', async (t) => {
+  const { driver, log } = livePi(t, 'dialogs');
+  await driver.send('two asks');
+  await log.until(() => log.of('permission.request').length === 2);
+  await driver.interrupt();
+  assert.deepEqual(log.of('permission.resolved').map((e) => e.decision), ['cancelled', 'cancelled']);
+  assert.equal((await log.until((e) => e.type === 'turn.done')).status, 'interrupted');
+  assert.equal(driver.status, 'idle');
+});
+
 test('pi: a palette read and a send during a cold start share one finished start', async (t) => {
   // The palette starts the agent first; the send must wait for that whole
   // start - the version check included - not prompt a half-started one
