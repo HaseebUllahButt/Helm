@@ -81,7 +81,7 @@ wsServer.on('connection', (ws) => ws.on('message', async (raw) => {
     case 'thread/loaded/list':
       if (listFails) { ws.send(JSON.stringify({ id: m.id, error: { message: 'daemon busy' } })); return; }
       result = { data: loaded ? [nativeId] : [] };
-      if (listGate) { const late = result; void listGate.then(() => ws.send(JSON.stringify({ id: m.id, result: late }))); return; }
+      if (listGate) { requests.emit('held'); const late = result; void listGate.then(() => ws.send(JSON.stringify({ id: m.id, result: late }))); return; }
       break;
     case 'thread/read':
       if (readFails && m.params.threadId === nativeId) { ws.send(JSON.stringify({ id: m.id, error: { message: 'read timed out' } })); return; }
@@ -584,9 +584,14 @@ test('a turn that starts while the open chats are checked is not called closed',
   // Codex answers from before the chat was loaded, and the answer is late.
   loaded = false;
   listGate = new Promise((resolve) => { open = resolve; });
-  const asked = once(requests, 'request');
-  const check = sessions.list();
-  await asked;
+  // Other requests can still be on their way, and a list can join a check
+  // that already has its answer. Wait for the question that is held.
+  const asked = once(requests, 'held');
+  let check;
+  for (let held = false; !held;) {
+    check = sessions.list();
+    held = await Promise.race([asked.then(() => true), check.then(() => false)]);
+  }
   broadcast('turn/started', { threadId: nativeId, turn: { id: 'fresh-turn' } });
   await until(() => sessions.get(s.id).status === 'working');
   open(); listGate = null;
