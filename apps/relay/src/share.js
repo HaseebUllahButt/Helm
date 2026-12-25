@@ -36,6 +36,9 @@ const OURS = [COOKIE, MEMBER, SEEN];
 const COOKIE_DAYS = 30;
 const CACHE_MS = 5000;
 const MISS_MS = 2000;
+// An open connection waits this long for its machine to say the link is
+// still there. A busy or weak network delays that answer; it is not a "no".
+const SILENT_MS = 30_000;
 // How many idle tunnels one link keeps. A page asks for its files in bursts;
 // a raw tunnel also holds a connection of the app itself, so keep few of those.
 const FREE_WEB = 64;
@@ -137,6 +140,7 @@ export function createShareRoute({ online, callEnv, openTcp }) {
   let sequence = 0, nextDiscoveryAt = 0;
   let loading = null, asking = false;
   const checking = new Map();
+  const openChecks = new Map();
   const misses = new Map();
   const tries = new Map(); // ip|name -> { n, until }
   let sweepTriesAt = 0;
@@ -152,15 +156,16 @@ export function createShareRoute({ online, callEnv, openTcp }) {
     cache = { map };
   }
 
-  async function readSource(env, apply = true) {
+  async function readSource(env, apply = true, timeout = 4000) {
     const order = ++sequence, at = Date.now();
-    let shares = [], web = false;
+    let shares = [], web = false, answered = false;
     try {
-      const answer = await callEnv(env, 'share.list', { forHub: true, members: true }, { timeout: 4000 });
+      const answer = await callEnv(env, 'share.list', { forHub: true, members: true }, { timeout });
+      answered = true;
       if (Array.isArray(answer?.shares)) shares = answer.shares.filter(s => s && typeof s === 'object' && !Array.isArray(s));
       web = !!answer?.features?.includes?.('http');
     } catch { /* no current access decision: refuse until the source answers */ }
-    const source = { env, shares, at, order, web };
+    const source = { env, shares, at, order, web, answered };
     if (apply) { acceptSource(source); rebuild(); }
     return source;
   }
@@ -189,6 +194,19 @@ export function createShareRoute({ online, callEnv, openTcp }) {
     if (checking.has(env)) return checking.get(env);
     const work = readSource(env).finally(() => checking.delete(env));
     checking.set(env, work);
+    return work;
+  }
+
+  // The same question for connections that are already open. It has its own
+  // long wait, so one late answer does not cut a download, and new requests
+  // still get their quick decision from refreshSource.
+  function confirmOpen(env) {
+    if (openChecks.has(env)) return openChecks.get(env);
+    const work = readSource(env, false, SILENT_MS).then((source) => {
+      if (source.answered) { acceptSource(source); rebuild(); }
+      return source;
+    }).finally(() => openChecks.delete(env));
+    openChecks.set(env, work);
     return work;
   }
 
@@ -436,24 +454,30 @@ ${why ? `<div class="e">${esc(why)}</div>` : ''}${hop ? `<a class="b" href="${es
 
   /**
    * Call `end` when an open connection may no longer continue: its link
-   * stopped, changed or expired, or this visitor lost access. One source
-   * refresh is shared by simultaneous connections to the same machine.
-   * Returns what stops the watch.
+   * stopped, changed or expired, this visitor lost access, or its machine
+   * gave no answer for SILENT_MS. What this hub knows itself (the visitor's
+   * access, the machine's connection) is checked every few seconds, also
+   * while an answer is late. Returns what stops the watch.
    */
   function watchAccess(req, share, base, end) {
-    let checkTimer, expiryTimer, stopped = false;
+    let checkTimer, expiryTimer, asking = false, stopped = false;
     const stop = () => { stopped = true; clearTimeout(checkTimer); clearTimeout(expiryTimer); };
     const finish = () => { if (stopped) return; stop(); end(); };
     const later = () => { checkTimer = setTimeout(check, CACHE_MS); checkTimer.unref?.(); };
-    const check = async () => {
-      if (!online.has(share.env)) { finish(); return; }
-      try {
-        await refreshSource(share.env);
-        if (stopped) return;
-        const next = cache.map.get(share.name);
-        if (!sameShare(share, next) || !unlocked(req, next, base)) { finish(); return; }
-      } catch { finish(); return; }
+    const confirm = async () => {
+      const source = await confirmOpen(share.env);
+      // Read the answer itself: a new request that gave up waiting can have
+      // emptied the cache in the meantime.
+      const found = source.shares.find((s) => s.name === share.name);
+      const next = found && { ...found, env: share.env };
+      if (!sameShare(share, next) || cache.map.get(share.name)?.conflict || !unlocked(req, next, base)) finish();
+    };
+    const check = () => {
+      if (!online.has(share.env) || !unlocked(req, share, base)) { finish(); return; }
       later();
+      if (asking) return;
+      asking = true;
+      confirm().catch(finish).finally(() => { asking = false; });
     };
     later();
     if (share.expiresAt != null) {

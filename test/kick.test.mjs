@@ -11,10 +11,9 @@ process.env.HELM_DB = join(dir, 'hub.sqlite');
 process.env.HELM_NO_SERVICE = '1';
 
 const PORT = 18971;
+test.after(() => rmSync(dir, { recursive: true, force: true }));
 
 test('removing a device closes its live WebSocket, not just its next request', async (t) => {
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-
   const { createNetwork } = await import('@helm/protocol/network');
   const { startRelay } = await import('@helm/relay');
   const { default: WebSocket } = await import('ws');
@@ -47,4 +46,25 @@ test('removing a device closes its live WebSocket, not just its next request', a
   assert.equal(res.status, 200);
 
   assert.equal(await closed, 4004, 'the live socket should be closed by the removal');
+});
+
+test('a phone removed on another machine gives its phone control name back', async (t) => {
+  const N = await import('@helm/protocol/network');
+  const { startRelay } = await import('@helm/relay');
+  const hub = await startRelay({ port: PORT, host: '127.0.0.1', dbFile: process.env.HELM_DB });
+  t.after(() => hub.stop());
+  const post = (action, authorization, body = {}) => fetch(`http://127.0.0.1:${PORT}/api/phone-control/${action}`, {
+    method: 'POST', headers: { authorization, 'content-type': 'application/json' }, body: JSON.stringify(body),
+  }).then(async (r) => ({ status: r.status, ...await r.json() }));
+  const setUp = async ({ token }) => {
+    const { code } = await post('connect', `Bearer ${token}`, { name: 'Pixel' });
+    return (await post('pair', `Invite ${code}`)).status;
+  };
+  const old = N.issueDevice(N.loadNetwork(), 'old phone');
+  assert.equal(await setUp(old), 200);
+  const elsewhere = N.roster(N.loadNetwork());
+  delete elsewhere.devices[old.id];
+  elsewhere.revoked = { ...elsewhere.revoked, [old.id]: Date.now() };
+  N.mergeRoster(N.loadNetwork(), elsewhere);
+  assert.equal(await setUp(N.issueDevice(N.loadNetwork(), 'the same phone')), 200);
 });

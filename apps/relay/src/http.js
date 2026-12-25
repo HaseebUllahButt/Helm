@@ -1,8 +1,9 @@
-import { passkeyRequest, forgetPasskey } from './passkeys.js';
-import { phoneRequest, dropPhone, phoneInfo } from './phone-control.js';
+import { passkeyRequest } from './passkeys.js';
+import { phoneRequest, phoneInfo } from './phone-control.js';
+import { forgetDevice } from './forget-device.js';
 import { timingSafeEqual } from 'node:crypto';
 import { gzip } from 'node:zlib';
-import { q, now, newId, newInviteCode, pushRows, noteSeen, forgetSeen, seenTimes } from './db.js';
+import { q, now, newId, newInviteCode, pushRows, noteSeen, seenTimes } from './db.js';
 import {
   loadNetwork, saveNetwork, roster, mergeRoster, issueDevice, revoke,
   authenticate, allEndpoints, localKey, deviceToken,
@@ -930,12 +931,7 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
         });
       }
       revoke(net, id);
-      if (kind === 'devices') {
-        dropPhone(net.id, id);
-        forgetSeen(id);
-        q.pushDeleteDevice.run(id);
-        forgetPasskey.run(net.id, id);
-      }
+      if (kind === 'devices') forgetDevice(net.id, id);
       // Close what they have open, not just what they open next: a machine's
       // daemon socket, and every client socket a removed device holds.
       if (kick) kick(id);

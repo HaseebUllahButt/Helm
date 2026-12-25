@@ -70,8 +70,10 @@ for websites that cannot run inside a frame.
   The next request checks the source machine before it uses an old tunnel.
   A slow unrelated machine does not delay that check. Old discovery replies
   cannot replace newer source replies. Open WebSocket connections, live
-  streams and downloads close at expiry, or after the next source check finds
-  that the link stopped or changed or that the visitor lost access.
+  streams and downloads close at expiry, when the visitor loses access, or
+  after the next source check finds that the link stopped or changed. A late
+  answer is not a "no": an open connection waits up to 30 seconds for it, and
+  then closes. New requests wait 4 seconds.
   Unknown names share one discovery per
   second; a new name can wait up to one second on its first visit.
 - **Names:** app and CLI creation check other online machines. Offline

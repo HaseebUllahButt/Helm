@@ -107,6 +107,8 @@ export async function phoneRequest(req, res, path, who, readBody, send) {
   const name = body.name;
   if (typeof name !== 'string' || !/^[a-z][a-z0-9_-]{0,39}$/i.test(name))
     return send(400, { error: 'Use a short phone name.' });
+  // A phone removed while this hub was off must not keep its name.
+  if (path === 'connect') for (const r of all.all(net.id)) if (!member(net, r.device)) dropPhone(net.id, r.device);
   const phone = select.get(net.id, name);
   if (path === 'connect') {
     const device = selfSetup ? who.claims.sub : body.device;

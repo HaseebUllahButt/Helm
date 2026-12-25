@@ -112,7 +112,12 @@ export async function renameService({ dir = unitDir, run = exec, units = [SERVE_
     if (!next) continue;
     // A `helm up` run by hand must not restart the service under it.
     if (Number(await show(unit, 'MainPID').catch(() => '')) !== process.pid) continue;
-    const before = program(await show(unit, 'ExecStart'));
+    const loaded = await show(unit, 'ExecStart');
+    // An extra file (a drop-in) can hold the start line. Then this file does
+    // not count: a change here has no effect, and its undo costs seconds.
+    const own = START_LINE.exec(text);
+    if (own && !loaded.includes(plainWord(own[3]))) continue;
+    const before = program(loaded);
     const write = (body) => { writeFileSync(`${file}.tmp`, body); renameSync(`${file}.tmp`, file); };
     write(next);
     await run('systemctl', ['--user', 'daemon-reload']);
@@ -126,6 +131,25 @@ export async function renameService({ dir = unitDir, run = exec, units = [SERVE_
     return true;
   }
   return false;
+}
+
+/**
+ * Each agent runs in its own systemd group, and Linux divides a busy
+ * processor evenly between groups. With twenty agents that build and test,
+ * Helm waited longer for its turn than it ran, and every agent waits for
+ * Helm. A larger share lets Helm go first; it takes nothing from the agents
+ * while Helm is idle. A share that the owner set stays. It lasts until the
+ * computer restarts, and Helm asks again at each start.
+ */
+export async function raiseShare({ run = exec, units = [SERVE_UNIT, AGENT_UNIT] } = {}) {
+  if (platform() !== 'linux' || process.env.HELM_NO_SERVICE === '1' || !process.env.INVOCATION_ID) return;
+  for (const unit of units) {
+    const { stdout } = await run('systemctl', ['--user', 'show', unit, '-p', 'MainPID,CPUWeight']);
+    if (!stdout.split('\n').includes(`MainPID=${process.pid}`)) continue;
+    if (/^CPUWeight=\d+$/m.test(stdout)) return;
+    await run('systemctl', ['--user', 'set-property', '--runtime', unit, 'CPUWeight=1000']);
+    return;
+  }
 }
 
 /**
