@@ -546,6 +546,17 @@ test('Stop ends a send that a frozen Codex never answers', async t => {
   assert.equal(driver.status, 'idle');
 });
 
+test('a message that a stop refuses leaves the Codex chat idle', async t => {
+  const { fake, driver, log } = make('plain');
+  t.after(async () => { await driver.kill(); rmSync(fake.dir, { recursive: true, force: true }); });
+  const refused = { beforeWrite: () => { throw new Error('stopped'); } };
+  for (const text of ['hello', '/review']) {
+    await assert.rejects(driver.send(text, refused), /stopped/);
+    assert.equal(driver.status, 'idle');
+  }
+  assert.equal(log.of('turn.done').length, log.of('turn.start').length, 'the /review card closes');
+});
+
 test('Stop reports only the unread numbered Codex steer as dropped', async t => {
   const { driver, log, notify } = scriptedCodex(t, {
     openTurn: 'turn-a',

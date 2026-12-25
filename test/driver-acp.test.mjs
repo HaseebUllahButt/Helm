@@ -465,6 +465,25 @@ test('acp: a start that fails settles back to idle', async () => {
   assert.deepEqual(log.of('status').map((e) => e.status), ['working', 'idle']);
 });
 
+test('acp: a stop while the agent starts leaves a chat that takes the next message', async (t) => {
+  const refused = live(t, 'plain');
+  await assert.rejects(refused.driver.send('one', { beforeWrite: () => { throw new Error('stopped'); } }), /stopped/);
+  assert.equal(refused.driver.status, 'idle', 'the message was refused after the agent came up');
+  await refused.driver.interrupt();
+  await refused.driver.send('two');
+  assert.equal((await refused.log.until((e) => e.type === 'turn.done')).status, 'ok');
+
+  // An agent that never answers the handshake must not hold the chat.
+  const stuck = live(t, 'plain', { FAKE_INIT_MS: '600000' });
+  const sending = assert.rejects(stuck.driver.send('one'), { code: 'delivery_cancelled' });
+  await stuck.log.until((e) => e.type === 'status');
+  while (!stuck.sent().length) await new Promise((resolve) => setImmediate(resolve));
+  await stuck.driver.interrupt();
+  await sending;
+  assert.deepEqual(stuck.log.of('status').map((e) => e.status), ['working', 'exited']);
+  assert.equal(stuck.log.of('error').length, 0);
+});
+
 test('acp: a palette read during a cold start shares it instead of racing the prompt', async (t) => {
   const spawns = join(mkdtempSync(join(tmpdir(), 'helm-acp-spawns-')), 'n');
   const { driver, log } = live(t, 'plain', { FAKE_INIT_MS: '200', FAKE_SPAWNS: spawns });

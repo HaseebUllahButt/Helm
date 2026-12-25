@@ -97,6 +97,8 @@ export class AcpDriver extends Driver {
   #pipe = null;
   /** The start in flight, so concurrent callers share it. */
   #starting = null;
+  /** Gives up the start in flight, for Stop. */
+  #stopStart = null;
   /** The stop of an agent that did not have this chat; the next start waits for it. */
   #closing = null;
   #restarting = false;
@@ -214,13 +216,14 @@ export class AcpDriver extends Driver {
     if (this.#closing) await this.#closing;
     if (this.#starting) return this.#starting;
     if (this.#pipe) return;
-    this.#starting = this.#start().catch(async (error) => {
+    const stopped = new Promise((_, reject) => { this.#stopStart = reject; });
+    this.#starting = Promise.race([this.#start(), stopped]).catch(async (error) => {
       // A refused handshake leaves a live pipe without a usable session.
       // Close that process before another caller can retry from initialize.
       if (this.#pipe) await this.#stopPipe(this.#pipe, this.#exited);
       if (this.procId) rmSync(this.#startMark, { force: true });
       throw error;
-    }).finally(() => { this.#starting = null; });
+    }).finally(() => { this.#starting = null; this.#stopStart = null; });
     return this.#starting;
   }
 
@@ -703,6 +706,7 @@ export class AcpDriver extends Driver {
   /** Wire a pipe - fresh or adopted - into the driver's message loop. */
   #bindPipe(pipe) {
     this.#pipe = pipe;
+    this.#loading = false;
     this.#exited = new Promise((resolve) => {
       pipe.onExit(({ code, signal, stderr, memory }) => {
         this.#pipe = null;
@@ -918,8 +922,13 @@ export class AcpDriver extends Driver {
 
   /** Open a turn and send its prompt; the response is the turn's end. */
   #prompt(text, prompt, inputId, beforeWrite, numbered) {
-    if (numbered && inputId && this.#writtenInputs.has(inputId)) return;
-    const written = beforeWrite?.();
+    if (numbered && inputId && this.#writtenInputs.has(inputId)) return this.#settleIdle();
+    let written;
+    // Refused, for example by a Stop while the agent started: no prompt goes out.
+    try { written = beforeWrite?.(); }
+    catch (error) { this.#settleIdle(); throw error; }
+    // A Stop with no reply open must not mark this one as stopped.
+    if (!this.#turnId) this.#interrupting = false;
     if (numbered && inputId) this.#writtenInputs.add(inputId);
     const turnId = `turn-${randomUUID().slice(0, 8)}`;
     const promptId = this.#nextId();
@@ -1154,6 +1163,15 @@ export class AcpDriver extends Driver {
   }
 
   async interrupt() {
+    // A message waits for the agent to start. The agent can leave the start
+    // unanswered for good (a sign-in, for example), so Stop ends that agent.
+    if (this.#stopStart && this.#pipe && !this.#adopted && !this.#turnId && ['working', 'blocked'].includes(this.status)) {
+      this.#calls.clear();
+      this.authPending = false;
+      this.#stopStart(Object.assign(new Error('Helm stopped this chat before the agent read the message.'), { code: 'delivery_cancelled', deliveryNotSent: true }));
+      await this.#starting.catch(() => {});
+      return;
+    }
     if (!this.#pipe || !this.engineSessionId) return;
     this.#interrupting = true;
     this.#notify('session/cancel', { sessionId: this.engineSessionId });

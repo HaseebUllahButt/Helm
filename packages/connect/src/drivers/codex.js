@@ -1510,6 +1510,10 @@ export class CodexDriver extends Driver {
         if (turnId) void this.#server?.call('turn/interrupt', { threadId: this.threadId, turnId });
       }, () => {});
       return { error: { message: 'Stopped before Codex confirmed this message.', deliveryUncertain: true } };
+    } catch (error) {
+      // Refused before the write, for example by a Stop while Codex started.
+      if (this.#opening === 1 && !this.#turnId && !this.pending.size && this.status === 'working') this.push('status', { status: 'idle' });
+      throw error;
     } finally {
       this.#opening--;
       this.#openingStops.delete(stop);
@@ -1649,6 +1653,10 @@ export class CodexDriver extends Driver {
       if (this.nativeSocket) this.#nativeTurnStarts.add(commandTurn);
       let res;
       try { res = await this.#openTurn('review/start', { threadId: this.threadId, target }, beforeWrite); }
+      catch (error) {
+        this.push('turn.done', { turnId: commandTurn, status: 'error', error: error.message, receiptUnknown: true });
+        throw error;
+      }
       finally { this.#pendingReview = null; }
       if (res.error) {
         const deliveryUncertain = !!res.error.deliveryUncertain || [...this.#shownTurns.values()].includes(commandTurn);

@@ -515,6 +515,16 @@ test('pi: a palette read and a send during a cold start share one finished start
   assert.deepEqual(log.of('status').map((e) => e.status), ['working', 'idle']);
 });
 
+test('pi: a message that a stop refuses leaves the chat idle', async (t) => {
+  const { driver, log } = livePi(t, 'plain');
+  const refused = { beforeWrite: () => { throw new Error('stopped'); } };
+  await assert.rejects(driver.send('one', refused), /stopped/);
+  assert.equal(driver.status, 'idle');
+  await driver.interrupt();
+  await driver.send('two');
+  assert.equal((await log.until((e) => e.type === 'turn.done')).status, 'ok');
+});
+
 test('pi: a start that fails settles back to idle', async () => {
   const d = new PiDriver({ cmd: 'pi', env: {}, args: [], cwd: '/no/such/folder/for/helm' });
   const log = collect(d);

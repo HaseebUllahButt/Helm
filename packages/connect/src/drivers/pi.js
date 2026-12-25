@@ -464,8 +464,16 @@ class PiRpcDriver extends Driver {
     this.push('turn.start', { turnId, text: '', wake: true });
   }
 
+  /** Ask to write. A refusal, for example by a Stop while Pi started, leaves nothing to work on. */
+  #mayWrite(beforeWrite) {
+    try { return beforeWrite?.(); }
+    catch (error) { this.#maybeIdle(); throw error; }
+  }
+
   async #prompt(text, fields, { inputId, clientId, beforeWrite, numbered = this.deliveryMode() }) {
-    const written = beforeWrite?.();
+    const written = this.#mayWrite(beforeWrite);
+    // A Stop with no reply open must not mark this one as stopped.
+    if (!this.#busy()) this.#interrupting = false;
     const turnId = `turn-${randomUUID().slice(0, 8)}`;
     const receiptId = numbered && clientId ? `helm-input-${clientId}` : undefined;
     const id = receiptId || `helm-${++this.#seq}`;
@@ -796,7 +804,7 @@ class PiRpcDriver extends Driver {
    */
   async compact(hint, { beforeWrite } = {}) {
     await this.#bringUp();
-    const written = beforeWrite?.();
+    const written = this.#mayWrite(beforeWrite);
     this.#manualCompact = true;
     if (!this.pending.size) this.push('status', { status: 'working' });
     let r;

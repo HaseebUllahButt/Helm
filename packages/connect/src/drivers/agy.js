@@ -313,7 +313,10 @@ export class AgyDriver extends Driver {
     let written;
     try { written = beforeWrite?.(); }
     catch (error) {
-      if (error.code !== 'delivery_pending') throw error;
+      if (error.code !== 'delivery_pending') {
+        this.#settleTurn(turnId, 'interrupted');
+        throw error;
+      }
       return this.#pump();
     }
     this.#turnQueue.push(turnId);
