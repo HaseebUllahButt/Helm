@@ -50,19 +50,44 @@ export function cardTitle(type, site = '') {
   return 'Answer a question';
 }
 
+/** Money words that stand next to an amount, never next to a code. */
+const MONEY = '(?:[$€£₹¥]|\\b(?:pkr|rs|inr|usd|eur|gbp|aed|sar|cad|aud)\\b\\.?)';
+const CODE_WORD = '\\b(?:code|otp|pin|passcode|password)\\b';
+/** How much a group in a message looks like its code: `before` and `after` are the words around it. */
+function codeScore(found, before, after) {
+  const digits = found.replace(/\D/g, ''), parts = /^(\d{1,4})[ -](\d{1,2})[ -](\d{1,4})$/.exec(found)?.slice(1).map(Number);
+  // 12-24-2026, 24 12 26 or 2026-12-24.
+  const date = parts && Math.min(...parts) <= 12 && (parts[0] > 1900 ? parts[2] <= 31 : parts[0] <= 31 && parts[1] <= 31 && !(parts[2] > 99 && parts[2] < 1900));
+  const money = new RegExp(`${MONEY}\\s*$`, 'i').test(before) || new RegExp(`^\\s*${MONEY}`, 'i').test(after);
+  let score = date || money ? -6 : 0;
+  if (new RegExp(`${CODE_WORD}.{0,20}$`, 'is').test(before)) score += 3;
+  if (new RegExp(`(?:\\bis|${CODE_WORD})\\W{0,3}$`, 'i').test(before)) score += 2;
+  if (new RegExp(`^.{0,20}${CODE_WORD}`, 'is').test(after)) score += 2;
+  if (/^[A-Z]{1,3}-/i.test(found)) score += 2;
+  if (digits.length === 6) score += 1;
+  if (/^(?:19|20)\d\d$/.test(found) || /[A-Z]/i.test(found.replace(/^[A-Z]{1,3}-/i, ''))) score -= 1;
+  return score;
+}
+
 /**
- * The code in a pasted or shared text message: the first group of 4 to 10
- * digits (dashes and spaces inside are dropped), else a short word with a
- * digit in it. The whole text when nothing looks like a code.
+ * The code in a pasted or shared text message, without the dashes and spaces
+ * inside it. A message can also hold a date, an amount or an order number:
+ * the group that stands closest to a word like "code" wins. The whole text
+ * when nothing looks like a code. Keep it the same in apps/web/src/session/phoneShare.ts.
  */
 export function findCode(text) {
   const t = String(text ?? '').trim();
   if (!t) return '';
   if (/^[A-Za-z0-9-]{3,12}$/.test(t)) return t;
-  const digits = /(?<![\d-])(\d[\d -]{2,12}\d)(?![\d-])/.exec(t)?.[1]?.replace(/[ -]/g, '');
-  if (digits && digits.length >= 4 && digits.length <= 10) return digits;
-  const word = /\b(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{4,10}\b/.exec(t)?.[0];
-  return word ?? t.slice(0, 200);
+  // Up to three letters and a dash can come first (Google writes G-482913).
+  const groups = /(?<![\w-]|\d[.,:/])(?:[A-Z]{1,3}-\d{4,10}|\d{2,4}(?:[ -]\d{2,4}){1,3}|\d(?:[ -]\d){3,9}|\d{4,10})(?![\w-]|[.,:/]\d)/gi;
+  const words = /(?<![\w/.+-])(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{4,10}(?![\w/+-])/gi;
+  let best = null;
+  for (const m of [...t.matchAll(groups), ...t.matchAll(words)]) {
+    const score = codeScore(m[0], t.slice(0, m.index), t.slice(m.index + m[0].length));
+    if (score >= -1 && score > (best?.score ?? -Infinity)) best = { score, code: /^[A-Z]/i.test(m[0]) ? m[0] : m[0].replace(/[ -]/g, '') };
+  }
+  return best && best.code.length <= 14 ? best.code : t.slice(0, 200);
 }
 
 /** The requests on this machine. `sessions` is Sessions (sessions.js). */
