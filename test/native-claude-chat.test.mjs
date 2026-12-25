@@ -162,7 +162,7 @@ test('a helper result waits for the open question of its terminal chat, then arr
     await until(() => sessions.events.pending('native-test').length === 1);
     helper.push('turn.done', { turnId: 'one', status: 'ok' });
     helper.push('status', { status: 'idle' });
-    await new Promise((r) => setTimeout(r, 100));
+    await until(() => sessions.get(child.id).delegation.status === 'done');
     assert.equal(results(), 0);
     await sessions.answer('native-test', sessions.events.pending('native-test')[0].requestId, { option: 'allow' });
     await waiting;
