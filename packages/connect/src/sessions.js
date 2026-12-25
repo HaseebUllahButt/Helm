@@ -975,6 +975,7 @@ export class Sessions extends EventEmitter {
   dismissChildFailures(id) { return this.#delegation.dismissChildFailures(id); }
   isDelegatedConversation(engine, id) { return this.#delegation.isDelegatedConversation(engine, id); }
   hasActiveDelegations(id) { return this.#delegation.hasActiveDelegations(id); }
+  waitsForHelpers(id) { return this.#delegation.waitsForHelpers(id); }
   delegate(options) { return this.#delegation.delegate(options); }
   delegationResult(id, options) { return this.#delegation.delegationResult(id, options); }
   messageDelegation(parentId, id, data) { return this.#delegation.messageDelegation(parentId, id, data); }
@@ -2342,6 +2343,9 @@ export class Sessions extends EventEmitter {
     return { ok: true, session: s };
   }
 
+  /** Chats that came here from another machine. */
+  movedHere() { return [...this.#index.values()].filter((s) => s.movedFrom); }
+
   /** Mark a chat moving, moved away, or moved here (chat-move.js). A null field clears it. */
   setMove(id, fields) {
     const session = this.get(id);
@@ -2659,10 +2663,7 @@ export class Sessions extends EventEmitter {
       // On disk before its log goes, so a crash never lists a chat whose history is gone.
       this.#save();
       this.flush();
-      this.events.remove(id);
-      void this.checkpoints.clean((owner) => owner === id).catch((err) => this.log(`[${id}] could not remove its rewind points: ${err.message}`));
-      rmSync(join(HELM_DIR, 'agent-messages', id), { recursive: true, force: true });
-      rmSync(join(HELM_DIR, 'uploads', id), { recursive: true, force: true });
+      this.#dropFiles(id);
       this.#delegation.updateTeam(s);
       this.emit('session', { ...s, status: 'exited', alive: false, deleted: true });
       return { ok: true };
@@ -2670,8 +2671,17 @@ export class Sessions extends EventEmitter {
     if (s.pty) await this.#terminal(s).close(id);
     this.#forgetSession(id);
     this.#save();
+    this.flush();
+    this.#dropFiles(id);
     this.emit('session', { ...s, status: 'exited', alive: false, deleted: true });
     return { ok: true };
+  }
+
+  /** What Helm itself kept for a deleted chat: its log, pictures, files and rewind points. */
+  #dropFiles(id) {
+    this.events.remove(id);
+    void this.checkpoints.clean((owner) => owner === id).catch((err) => this.log(`[${id}] could not remove its rewind points: ${err.message}`));
+    for (const kind of ['agent-messages', 'uploads', 'native-images']) rmSync(join(HELM_DIR, kind, id), { recursive: true, force: true });
   }
 
   /**

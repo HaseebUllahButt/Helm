@@ -80,7 +80,7 @@ export class SessionDelivery {
         // Retain these files for queued prompts and transcript reads.
         let prompt = body;
         if (images.length) {
-          const dir = join(HELM_DIR, 'native-images', randomBytes(12).toString('hex'));
+          const dir = join(HELM_DIR, 'native-images', id, randomBytes(12).toString('hex'));
           mkdirSync(dir, { recursive: true, mode: 0o700 });
           const refs = images.map((image, index) => {
             const path = join(dir, `image-${index + 1}.${extensions[image.mime]}`);

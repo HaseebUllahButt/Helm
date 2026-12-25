@@ -1,9 +1,8 @@
 import { MEMORY_STOP, CODEX_SCOPE_PREFIX, stoppedForMemory } from '../cgroup-scope.js';
 import { execFile, spawn } from 'node:child_process';
 import { LineBuffer } from '../line-buffer.js';
+import { fileLines } from '../file-lines.js';
 import { mkdirSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { createReadStream } from 'node:fs';
-import { createInterface } from 'node:readline';
 import { join } from 'node:path';
 import WebSocket from 'ws';
 import { randomUUID } from 'node:crypto';
@@ -783,11 +782,9 @@ async function codexTurnRecord(path, turnId) {
   if (!path || !turnId) return null;
   // A rollout can be hundreds of megabytes. Streamed, the scan yields
   // between chunks instead of holding the file and stalling other chats.
-  const input = createReadStream(path, { encoding: 'utf8' });
-  const lines = createInterface({ input, crlfDelay: Infinity });
   let outcome = null, reply = '';
   try {
-    for await (const line of lines) {
+    for await (const line of fileLines(path)) {
       if (!line.includes(turnId)) continue;
       let p;
       try { p = JSON.parse(line)?.payload; } catch { continue; }
@@ -799,7 +796,7 @@ async function codexTurnRecord(path, turnId) {
       else if (p.type === 'turn_aborted') outcome = 'interrupted';
       else if (['task_started', 'turn_started'].includes(p.type)) outcome ??= 'running';
     }
-  } catch { return null; } finally { lines.close(); input.destroy(); }
+  } catch { return null; }
   return { outcome, reply };
 }
 

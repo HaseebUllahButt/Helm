@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { readdir, stat } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { FileRollupCache, ResultCache, blankStats, bucketKey } from './scan-cache.js';
+import { copiedBytes, movedChats } from './moved-chats.js';
 import { offThread } from './off-thread.js';
 import { ClaudeStatsMemory, estimateMissing } from './claude-stats.js';
 
@@ -201,48 +202,107 @@ async function jsonlUnder(root) {
  */
 const dbFiles = (dbPath) => [dbPath, `${dbPath}-wal`];
 
-function opencodeRows(dbPath, engine = 'opencode') {
-  const buckets = new Map();
-  let db;
-  try {
-    db = new DatabaseSync(dbPath, { readOnly: true });
-    const table = engine === 'opencode2' ? 'session_v2' : 'session';
-    const onlyV2 = engine === 'opencode2' ? ' WHERE id NOT IN (SELECT id FROM session)' : '';
-    const rows = db.prepare(
-      `SELECT model, time_created, tokens_input, tokens_output,
-              tokens_cache_read, tokens_cache_write, cost
-         FROM ${table}${onlyV2}`
-    ).all();
-    for (const r of rows) {
-      const ms = Number(r.time_created) || 0;
-      if (!ms) continue;
-      const date = new Date(ms > 1e12 ? ms : ms * 1000).toISOString().slice(0, 13);
-      let model = r.model || 'unknown';
-      if (typeof model === 'string' && model.startsWith('{')) {
-        try { model = JSON.parse(model).id ?? 'unknown'; } catch { model = 'unknown'; }
-      }
-      const key = bucketKey({ date, model });
-      const b = buckets.get(key) || { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, turns: 0, billedUsd: 0 };
-      b.input += Number(r.tokens_input) || 0;
-      b.output += Number(r.tokens_output) || 0;
-      b.cacheRead += Number(r.tokens_cache_read) || 0;
-      b.cacheWrite += Number(r.tokens_cache_write) || 0;
-      // OpenCode computes its own cost, so it is carried rather than derived.
-      b.billedUsd += Number(r.cost) || 0;
-      b.turns += 1;
-      b.total = b.input + b.output + b.cacheRead + b.cacheWrite;
-      buckets.set(key, b);
-    }
-    db.close();
-  } catch {
-    try { db?.close(); } catch { /* already gone */ }
-  }
-  return Object.fromEntries(buckets);
+// Raise it when a reader below changes: a result that an older one saved is
+// then read again, also from a database that did not change.
+const DB_VERSION = 3;
+
+/** Read a database, and let a failed read fail: an empty answer would be saved as "nothing used". */
+function withDatabase(dbPath, read) {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try { return read(db); } finally { db.close(); }
 }
 
-/** One agent database read into buckets; what the worker thread runs. */
-export function readDatabase(kind, dbPath) {
-  return kind === 'devin' ? devinRows(dbPath) : opencodeRows(dbPath, kind);
+const hasTable = (db, name) => !!db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(name);
+
+const COUNTS = ['input', 'output', 'cacheRead', 'cacheWrite', 'cost'];
+/** How OpenCode names each count in the row of a chat, and in the JSON of a reply. */
+const CHAT_COLUMNS = { input: 'tokens_input', output: 'tokens_output', cacheRead: 'tokens_cache_read', cacheWrite: 'tokens_cache_write', cost: 'cost' };
+const REPLY_FIELDS = { input: 'tokens.input', output: 'tokens.output', cacheRead: 'tokens.cache.read', cacheWrite: 'tokens.cache.write', cost: 'cost' };
+
+/**
+ * A chat's row holds its running total, with no word on when it was spent;
+ * each reply has its own time, model and counts. So the total is handed out to
+ * the replies, newest first: a fork holds copies of older replies that are not
+ * in its own total. What no reply explains (the title, a deleted reply) stays
+ * on the hour the chat was made, as does a chat with no replies.
+ *
+ * The replies fill gigabytes, so only a chat that changed since `previous` is
+ * read again. The answer is `{ chats: { id: { sig, parts } } }`, where each
+ * part is [bucket key, ...COUNTS, turns].
+ */
+const opencodeChats = (dbPath, engine, previous) => withDatabase(dbPath, (db) => {
+  const modern = engine === 'opencode2';
+  const table = modern ? 'session_v2' : 'session', replies = modern ? 'session_message' : 'message';
+  if (!hasTable(db, table)) return { chats: {} };
+  const columns = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
+  const column = (name) => columns.has(name) ? `s.${name}` : 'NULL';
+  // OpenCode 2 copies the chats of OpenCode 1 and continues them in its own
+  // table. A new install has no table from OpenCode 1.
+  const old = modern && hasTable(db, 'session');
+  const chats = db.prepare(`SELECT s.id, ${column('model')} AS model, s.time_created AS at, ${column('time_updated')} AS changed,
+      ${COUNTS.map((k) => `s.${CHAT_COLUMNS[k]}${old ? ` - COALESCE(o.${CHAT_COLUMNS[k]}, 0)` : ''} AS ${k}`).join(', ')}
+      ${old ? ', o.id AS shared' : ''}
+      FROM ${table} s ${old ? 'LEFT JOIN session o ON o.id = s.id' : ''}`).all();
+  const repliesOf = hasTable(db, replies) && db.prepare(`SELECT time_created AS at, json_extract(data, '${modern ? '$.model.id' : '$.modelID'}') AS model,
+      ${COUNTS.map((k) => `json_extract(data, '$.${REPLY_FIELDS[k]}') AS ${k}`).join(', ')}
+      FROM ${replies} WHERE session_id = ? AND json_valid(data) ORDER BY time_created DESC`);
+  const modelId = (raw) => {
+    if (typeof raw !== 'string' || !raw.startsWith('{')) return raw || 'unknown';
+    try { return JSON.parse(raw).id ?? 'unknown'; } catch { return 'unknown'; }
+  };
+
+  const out = {};
+  for (const chat of chats) {
+    const left = COUNTS.map((k) => Math.max(0, Number(chat[k]) || 0));
+    const used = left.some(Boolean);
+    if (chat.shared && !used) continue;
+    const sig = [chat.changed, ...left].join('|');
+    if (previous?.[chat.id]?.sig === sig) { out[chat.id] = previous[chat.id]; continue; }
+    const parts = new Map();
+    const count = (raw, model, spent, turns) => {
+      const ms = Number(raw) || 0;
+      if (!ms) return;
+      const key = bucketKey({ date: new Date(ms > 1e12 ? ms : ms * 1000).toISOString().slice(0, 13), model });
+      const part = parts.get(key) ?? [0, 0, 0, 0, 0, 0];
+      parts.set(key, part.map((n, i) => n + (i < spent.length ? spent[i] : turns)));
+    };
+    let turns = 0;
+    if (used && repliesOf) for (const reply of repliesOf.iterate(chat.id)) {
+      const spent = COUNTS.map((k, i) => Math.min(left[i], Math.max(0, Number(reply[k]) || 0)));
+      if (!spent.some(Boolean)) continue;
+      spent.forEach((n, i) => { left[i] -= n; });
+      turns += 1;
+      count(reply.at, reply.model || modelId(chat.model), spent, 1);
+    }
+    // Sums of prices end a hair off the total.
+    if (turns && left[4] < 1e-9) left[4] = 0;
+    if (!turns || left.some(Boolean)) count(chat.at, modelId(chat.model), left, turns ? 0 : 1);
+    out[chat.id] = { sig, parts: [...parts].map(([key, part]) => [key, ...part]) };
+  }
+  return { chats: out };
+});
+
+/** What a database read gives, as buckets. */
+function databaseBuckets(value) {
+  if (!value.chats) return new Map(Object.entries(value));
+  const buckets = new Map();
+  for (const { parts } of Object.values(value.chats)) {
+    for (const [key, input, output, cacheRead, cacheWrite, cost, turns] of parts) {
+      const b = buckets.get(key) ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, turns: 0, billedUsd: 0 };
+      b.input += input; b.output += output; b.cacheRead += cacheRead; b.cacheWrite += cacheWrite;
+      b.total += input + output + cacheRead + cacheWrite;
+      b.turns += turns;
+      // OpenCode computes its own cost, so it is carried rather than derived.
+      b.billedUsd += cost;
+      buckets.set(key, b);
+    }
+  }
+  return buckets;
+}
+
+/** One agent database, read whole; what the worker thread runs. */
+export function readDatabase(kind, dbPath, previous) {
+  return kind === 'devin' ? devinRows(dbPath) : opencodeChats(dbPath, kind, previous);
 }
 
 /**
@@ -253,12 +313,10 @@ export function readDatabase(kind, dbPath) {
  */
 const DB_FRESH_MS = 5 * 60_000;
 
-function devinRows(dbPath) {
+const devinRows = (dbPath) => withDatabase(dbPath, (db) => {
   const buckets = new Map();
   const seen = new Set();
-  let db;
-  try {
-    db = new DatabaseSync(dbPath, { readOnly: true });
+  if (hasTable(db, 'message_nodes')) {
     const stmt = db.prepare(`
       SELECT m.created_at AS ts,
         json_extract(m.chat_message, '$.metadata.request_id') AS requestId,
@@ -291,12 +349,9 @@ function devinRows(dbPath) {
       b.total = b.input + b.output + b.cacheRead + b.cacheWrite;
       buckets.set(key, b);
     }
-    db.close();
-  } catch {
-    try { db?.close(); } catch { /* already gone */ }
   }
   return Object.fromEntries(buckets);
-}
+});
 
 // ----------------------------------------------------------- public API
 
@@ -305,7 +360,7 @@ export class Scanners {
     this.claude = new FileRollupCache({ id: 'claude', parser: claudeParser });
     this.codex = new FileRollupCache({ id: 'codex', parser: codexParser });
     this.pi = new FileRollupCache({ id: 'pi', parser: piParser });
-    this.dbs = new ResultCache({ id: 'db' });
+    this.dbs = new ResultCache({ id: 'db', version: DB_VERSION });
     this.claudeStats = new ClaudeStatsMemory();
   }
 
@@ -315,16 +370,20 @@ export class Scanners {
   async scanClaude(home, opts) {
     const root = join(home, 'projects');
     const files = await jsonlUnder(root);
-    const stats = await this.claude.scan(files, { ...opts, root });
+    const moved = movedChats();
+    const stats = await this.claude.scan(files, { ...opts, root, copied: (path) => copiedBytes(moved, path) });
     const buckets = this.claude.fold(files, root);
-    for (const [key, b] of estimateMissing(buckets, await this.claudeStats.read(home))) buckets.set(key, b);
+    // Claude's daily totals hold what a moved chat brought along. It is not
+    // missing: the machine it came from counts it.
+    for (const [key, b] of estimateMissing(this.claude.fold(files, root, { elsewhere: true }), await this.claudeStats.read(home))) buckets.set(key, b);
     return { buckets, stats };
   }
 
   async scanCodex(home, opts) {
     const root = join(home, 'sessions');
     const files = await jsonlUnder(root);
-    const stats = await this.codex.scan(files, { ...opts, root });
+    const moved = movedChats();
+    const stats = await this.codex.scan(files, { ...opts, root, copied: (path) => copiedBytes(moved, path) });
     return { buckets: this.codex.fold(files, root), stats };
   }
 
@@ -345,13 +404,20 @@ export class Scanners {
     if (hit || (recent && Date.now() - (recent.at ?? 0) < DB_FRESH_MS)) {
       stats.dbHits++;
       try { stats.dbBytesSkipped += (await stat(dbPath)).size; } catch { /* gone */ }
-      return { buckets: new Map(Object.entries(hit ? value : recent.value)), stats };
+      return { buckets: databaseBuckets(hit ? value : recent.value), stats };
     }
-    const fresh = await offThread(import.meta.url, 'readDatabase', [kind, dbPath])
-      .catch(() => readDatabase(kind, dbPath));
+    let fresh;
+    try { fresh = await offThread(import.meta.url, 'readDatabase', [kind, dbPath, opts.rebuild ? undefined : this.dbs.entries.get(key)?.value.chats]); }
+    catch (error) {
+      // Keep the last good numbers, and read again once they are no longer fresh.
+      const last = this.dbs.entries.get(key);
+      if (!last) throw error;
+      this.dbs.store(key, 'failed', last.value);
+      return { buckets: databaseBuckets(last.value), stats };
+    }
     this.dbs.store(key, sig, fresh);
     stats.dbScans++;
-    return { buckets: new Map(Object.entries(fresh)), stats };
+    return { buckets: databaseBuckets(fresh), stats };
   }
 }
 

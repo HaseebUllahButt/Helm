@@ -197,6 +197,12 @@ export class SessionDelegation {
       && (['starting', 'working', 'blocked'].includes(s.delegation.status ?? s.status) || this.#sessions.hasActiveDelegations(s.id)));
   }
 
+  /** A helper of this chat still works, or its result is on the way to the chat. */
+  waitsForHelpers(id) {
+    return this.hasActiveDelegations(id) || [...this.#notifying]
+      .some((key) => this.#core.index.get(key.slice(0, key.indexOf(':')))?.delegation?.parentId === id);
+  }
+
   /** A task owned by its orchestrator, with durable output and configurable permissions. */
   async delegate({ id, cwd, profileId, model, mode, effort, task, attachments = [], callerThreadId, worktree = false, helperCommit, hidden = false, tour = false, remoteParent = null, keyPermit, keySource }) {
     if (typeof task !== 'string' || !task.trim() || (!tour && task.length > 32_000)) {

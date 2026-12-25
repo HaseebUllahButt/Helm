@@ -1,11 +1,10 @@
 import { MEMORY_STOP } from '../cgroup-scope.js';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { createInterface } from 'node:readline';
 import { Driver, checkVersion, assertFolder, waitForExit, confirmInputWrite } from './index.js';
 import { MADE_WAY_NOTE } from '@helm/protocol/brief';
 import { LineBuffer } from '../line-buffer.js';
+import { fileLines } from '../file-lines.js';
 import { modeFor } from '../modes.js';
 import { nonAgentClaudeTask, staleAgentCards, stoppedTask } from '../claude-tasks.js';
 import { bareModel, compactWindow, configDir } from '../context-limit.js';
@@ -345,15 +344,11 @@ export class ClaudeDriver extends Driver {
     if (!this.forkFrom) return;
     const { path } = await savedChatTranscript('claude', this.engineSessionId, { ...process.env, ...this.env });
     if (!path) return;
-    const file = createReadStream(expand(path), { encoding: 'utf8' });
-    const lines = createInterface({ input: file, crlfDelay: Infinity });
     let saved = false;
-    try {
-      for await (const line of lines) {
-        try { saved = ['user', 'assistant'].includes(JSON.parse(line).type); } catch { continue; }
-        if (saved) break;
-      }
-    } finally { lines.close(); file.destroy(); }
+    for await (const line of fileLines(expand(path))) {
+      try { saved = ['user', 'assistant'].includes(JSON.parse(line).type); } catch { continue; }
+      if (saved) break;
+    }
     if (saved) { this.forkFrom = null; this.resume = true; }
     else this.engineSessionId = randomUUID();
   }
@@ -561,19 +556,15 @@ export class ClaudeDriver extends Driver {
 
   async checkDelivery({ inputId, clientId }) {
     if (!this.transcript || !clientId) return;
-    const file = createReadStream(this.transcript, { encoding: 'utf8' });
-    const lines = createInterface({ input: file, crlfDelay: Infinity });
-    try {
-      for await (const line of lines) {
-        if (!line.includes(clientId)) continue;
-        let event;
-        try { event = JSON.parse(line); } catch { continue; }
-        if (event.type === 'user' && event.uuid === clientId) {
-          this.push('input.consumed', { inputId });
-          return;
-        }
+    for await (const line of fileLines(this.transcript)) {
+      if (!line.includes(clientId)) continue;
+      let event;
+      try { event = JSON.parse(line); } catch { continue; }
+      if (event.type === 'user' && event.uuid === clientId) {
+        this.push('input.consumed', { inputId });
+        return;
       }
-    } finally { lines.close(); file.destroy(); }
+    }
   }
 
   #checkStart() {

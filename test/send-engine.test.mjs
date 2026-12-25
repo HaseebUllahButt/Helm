@@ -106,6 +106,10 @@ test('occupied default destinations select and remember a stable suffix; explici
     const first=await finished(f,source,{includeEnv:false}); assert.match(first.target.path,/occupied-[a-f0-9]{8}$/); assert.equal(existsSync(join(first.target.path,'.ENVrc')),false);
     const second=await finished(f,source,{includeEnv:false}); assert.equal(second.target.path,first.target.path); assert.equal(second.changed.files,0);
     assert.equal(readFileSync(join(f.home,'occupied','keep'),'utf8'),'original');
+    // An agent works in the folder of its task: a normal send leaves it alone unless it is named.
+    const task=await finished(f,source,{includeEnv:false,fresh:true,marker:{handoffId:'e'.repeat(24),body:'{}',git:false}}); assert.notEqual(task.target.path,first.target.path);
+    assert.equal((await finished(f,source,{includeEnv:false})).target.path,first.target.path);
+    assert.equal((await finished(f,source,{includeEnv:false,destination:task.target.path})).again,true);
     const file=join(f.dir,'source.txt'); writeFileSync(file,'one'); const sent=await finished(f,file,{destination:'~/renamed.txt'});
     assert.equal(sent.target.path,join(f.home,'renamed.txt')); assert.equal(readFileSync(sent.target.path,'utf8'),'one');
     writeFileSync(file,'two changed'); const again=await finished(f,file); assert.equal(again.target.path,sent.target.path); assert.equal(readFileSync(again.target.path,'utf8'),'two changed');

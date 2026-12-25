@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, chmodSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EventLog, activeTurnFromEvents, compactEvents } from '../packages/connect/src/events.js';
@@ -228,6 +228,10 @@ test('a parked attachment can be read back for queued-message recovery', () => {
   const log = new EventLog(mkdtempSync(join(tmpdir(), 'helm-events-')));
   const data = 'iVBORw0KGgo=';
   const { ref } = log.putAttachment('s1', { filename: 'a.png', mime: 'image/png', data });
+  // A full disk left a part of the picture: the next send of it saves it whole.
+  writeFileSync(join(log.dir, 's1.att', `${ref}.bin`), 'cut');
+  assert.equal(log.putAttachment('s1', { filename: 'a.png', mime: 'image/png', data }).ref, ref);
+  assert.deepEqual(readdirSync(join(log.dir, 's1.att')), [`${ref}.bin`]);
   assert.equal(log.attachment('s1', ref), data);
   assert.equal(log.attachment('s1', 'missing'), null);
 });
