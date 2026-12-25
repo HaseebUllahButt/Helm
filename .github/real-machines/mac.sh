@@ -15,6 +15,8 @@ if [ "${#FILES[@]}" = 0 ]; then ALL=yes; FILES=(test/*.test.mjs); fi
 # What a Mac user is told to install, and what some tests need.
 brew install --quiet rsync > /dev/null 2>&1
 npx playwright install chromium > /dev/null 2>&1
+# The Chrome on this Mac refuses the add-on that a test loads.
+export HELM_TEST_CHROMIUM=$(node -p "require('@playwright/test').chromium.executablePath()")
 sudo ifconfig lo0 alias 127.0.0.2
 # This test runs every other test two more times.
 if [ "$ALL" = yes ]; then KEEP=(); for f in "${FILES[@]}"; do [ "$f" = test/main-suite-off.test.mjs ] || KEEP+=("$f"); done; FILES=("${KEEP[@]}"); fi

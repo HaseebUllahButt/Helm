@@ -40,7 +40,7 @@ const setup = async (t, extra = {}) => {
 
 test('a native browser starts at the requested page with copied logins already present', { timeout: 60000, skip: noChromium }, async t => {
   const wrapper = join(process.env.HELM_DIR, 'chromium-first-page');
-  writeFileSync(wrapper, `#!/bin/sh\nexec ${realChromium} --headless=new --no-sandbox "$@"\n`, { mode: 0o755 });
+  writeFileSync(wrapper, `#!/bin/sh\nexec '${realChromium}' --headless=new --no-sandbox "$@"\n`, { mode: 0o755 });
   const before = process.env.HELM_WINDOW_CHROMIUM;
   process.env.HELM_WINDOW_CHROMIUM = wrapper;
   t.after(() => { if (before === undefined) delete process.env.HELM_WINDOW_CHROMIUM; else process.env.HELM_WINDOW_CHROMIUM = before; });
@@ -63,19 +63,19 @@ test('a native browser starts at the requested page with copied logins already p
 test('a lock left by a crash never closes another program that now has its process number', { skip: process.platform === 'win32' }, async t => {
   const profile = mkdtempSync(join(process.env.HELM_DIR, 'lock-'));
   const run = (...args) => {
-    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', ...args], { stdio: 'ignore' });
+    const child = spawn(process.execPath, ['-e', 'console.log("up"); setInterval(() => {}, 1000)', ...args], { stdio: ['ignore', 'pipe', 'ignore'] });
     t.after(() => child.kill('SIGKILL'));
     return child;
   };
   const lock = (pid, host = hostname()) => { rmSync(join(profile, 'SingletonLock'), { force: true }); symlinkSync(`${host}-${pid}`, join(profile, 'SingletonLock')); };
   // Wait until each program really runs, so its command line is its own.
-  const other = run(); await once(other, 'spawn');
+  const other = run(); await once(other.stdout, 'data');
   lock(other.pid);
   assert.equal(profilePid(profile), null);
   assert.equal(await stopWindow(profile), false);
   assert.equal(other.exitCode, null); assert.equal(other.signalCode, null);
   // Another machine's lock in a synced folder is not this machine's process.
-  const owner = run(`--user-data-dir=${profile}`); await once(owner, 'spawn');
+  const owner = run(`--user-data-dir=${profile}`); await once(owner.stdout, 'data');
   lock(owner.pid, 'elsewhere');
   assert.equal(profilePid(profile), null);
   // The browser that really runs this profile is still closed.
@@ -292,7 +292,7 @@ test('a deleted chat takes its browser with it; tidying removes old folders and 
 test('a Helm restart leaves the window open; the next Helm takes its tabs back without reloading them', { timeout: 90000, skip: !realChromium && 'no Chromium installed' }, async t => {
   // The real way of starting a window, kept off the screen for the test.
   const wrapper = join(process.env.HELM_DIR, 'chromium-headless');
-  writeFileSync(wrapper, `#!/bin/sh\nexec ${realChromium} --headless=new --no-sandbox "$@"\n`, { mode: 0o755 });
+  writeFileSync(wrapper, `#!/bin/sh\nexec '${realChromium}' --headless=new --no-sandbox "$@"\n`, { mode: 0o755 });
   const before = process.env.HELM_WINDOW_CHROMIUM; process.env.HELM_WINDOW_CHROMIUM = wrapper;
   t.after(() => { if (before === undefined) delete process.env.HELM_WINDOW_CHROMIUM; else process.env.HELM_WINDOW_CHROMIUM = before; });
   const { manager, url } = await setup(t, { launchWindow });

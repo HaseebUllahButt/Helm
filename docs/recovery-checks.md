@@ -56,8 +56,8 @@ macOS has background startup and managed update code. That code does not prove
 logout, reboot, sleep, updates, terminals, or browser operation on a real Mac.
 Keep macOS support provisional until each behavior passes there.
 
-Native Windows and Linux through WSL are separate targets. Neither has runtime
-proof from these Linux checks. Do not infer native Windows support from WSL.
+Native Windows and Linux through WSL are separate targets. `scripts/real-machines.mjs`
+proves install, start and sign-in through WSL. Native Windows has no runtime proof. Do not infer native Windows support from WSL.
 The local assistant VM is a separate integration track, with its own acceptance
 checks; a passing Helm home check does not prove that integration.
 
