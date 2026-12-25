@@ -81,11 +81,13 @@ export async function status(cwd) {
     if (!entry) continue;
     const x = entry[0], y = entry[1];
     const path = entry.slice(3);
-    const originalPath = x === 'R' || x === 'C' ? parts.shift() : undefined;
+    // The second column has a rename too, after `git add -N` on the new name.
+    const renamed = x === 'R' || y === 'R';
+    const originalPath = renamed || x === 'C' || y === 'C' ? parts.shift() : undefined;
     files.push({
       path,
       ...(originalPath ? { originalPath } : {}),
-      status: x === '?' ? '?' : (x === 'R' ? 'R' : (x === 'D' || y === 'D') ? 'D' : (x === 'A' || y === 'A') ? 'A' : 'M'),
+      status: x === '?' ? '?' : (renamed ? 'R' : (x === 'D' || y === 'D') ? 'D' : (x === 'A' || y === 'A') ? 'A' : 'M'),
       staged: x !== ' ' && x !== '?',
       add: 0, del: 0,
     });

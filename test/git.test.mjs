@@ -49,6 +49,16 @@ test('a file with spaces in its name survives the null-separated parse', async (
   assert.ok(s.files.some((f) => f.path === 'my notes.txt'));
 });
 
+test('a renamed file that is only marked to be added does not list a file that is not there', async () => {
+  const dir = repo();
+  writeFileSync(join(dir, 'old-name.txt'), 'line\n'.repeat(50));
+  git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'named');
+  renameSync(join(dir, 'old-name.txt'), join(dir, 'new-name.txt'));
+  git(dir, 'add', '-N', 'new-name.txt');
+  assert.deepEqual((await status(dir)).files.map((f) => [f.path, f.originalPath, f.status, f.staged]),
+    [['new-name.txt', 'old-name.txt', 'R', false]]);
+});
+
 test('status can read a checkout whose path contains a line break', async t => {
   const dir = repo();
   t.after(() => rmSync(join(dir, '..'), { recursive: true, force: true }));
