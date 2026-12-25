@@ -2227,7 +2227,7 @@ export class Daemon {
         else if (p.relay) return { on: await this.agentMessages.deliveryEnabled(p.relay) };
         return { on: this.inputDelivery.enabled };
 
-      case M.ENV_BUNDLE: return makeBundle({ have: Array.isArray(p.have) ? p.have : [] });
+      case M.ENV_BUNDLE: return makeBundle({ have: Array.isArray(p.have) ? p.have : [], after: p.after });
       // Another machine runs a newer version: check now. The round itself
       // asks every machine, so a false notice costs one check.
       case M.ENV_NEWER: {

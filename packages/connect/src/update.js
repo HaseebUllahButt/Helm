@@ -157,10 +157,20 @@ const gitIn = (dir) => (args, opts) => exec('git', ['-C', dir, ...args], opts).t
 
 /**
  * This machine's saved version, packed for another machine to take: only
- * the commits it does not have yet when it says which it has.
+ * the commits it does not have yet when it says which it has. `after` is
+ * the version it runs. It can only take one that includes that, so when this
+ * one does not, `differs` says so and no commits are sent.
  */
-export async function makeBundle({ have = [] } = {}, dir = ROOT) {
+export async function makeBundle({ have = [], after } = {}, dir = ROOT) {
   const git = gitIn(dir);
+  if (typeof after === 'string' && /^[0-9a-f]{40,64}$/.test(after) && !await contains(dir, 'HEAD', after)) {
+    // A new installation holds only its last commits, so there a commit that
+    // it does not know proves nothing.
+    const full = await git(['rev-parse', '--is-shallow-repository']) === 'false';
+    if (full || await git(['cat-file', '-e', `${after}^{commit}`]).then(() => true, () => false)) {
+      return { head: await git(['rev-parse', 'HEAD']), bundle: null, differs: true };
+    }
+  }
   const known = [];
   for (const commit of have) {
     if (/^[0-9a-f]{7,40}$/.test(commit) && await git(['cat-file', '-e', `${commit}^{commit}`]).then(() => true, () => false)) known.push(`^${commit}`);
@@ -186,6 +196,10 @@ export async function recentCommits(dir) {
   const commits = log.split('\n').filter(Boolean);
   return commits.filter((_, back) => back === 0 || Number.isInteger(Math.log2(back)));
 }
+
+/** Whether the version `newer` includes the version `older`. No, if this checkout does not know one of them. */
+export const contains = (dir, newer, older) => !dir ? Promise.resolve(false)
+  : gitIn(dir)(['merge-base', '--is-ancestor', older, newer]).then(() => true, () => false);
 
 /**
  * Take another machine's newer saved version. Only ever moves forward from
@@ -215,7 +229,8 @@ export async function syncFromBundle(bundle, dir = ROOT, { rebuild = true, resta
       if (resumed?.phase === 'built') return finishUpdate(resumed, restart);
       return { updated: false, reason: `already at ${tip.slice(0, 7)}` };
     }
-    if (!(await git(['merge-base', '--is-ancestor', head, tip]).then(() => true, () => false))) {
+    if (await contains(dir, head, tip)) return { updated: false, older: true, reason: `already has ${tip.slice(0, 7)}` };
+    if (!await contains(dir, tip, head)) {
       return { updated: false, reason: 'both machines have their own changes', diverged: true };
     }
     return applyCommit(dir, git, { head, tip, rebuild, restart });

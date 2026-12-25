@@ -14,6 +14,7 @@ import { execFileSync } from 'node:child_process';
 // The update lock lives in HELM_DIR; never the real one from a test.
 process.env.HELM_DIR = mkdtempSync(join(tmpdir(), 'helm-update-dir-'));
 const { selfUpdate, restartServices, currentVersion, makeBundle, syncFromBundle, recentCommits, rebuildIfCommitted, rebuildStaleApp, watchCheckout } = await import('../packages/connect/src/update.js');
+const { synchronizeVersion } = await import('../packages/connect/src/version-sync.js');
 
 const git = (cwd, args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
 
@@ -470,6 +471,25 @@ test('a newer saved version on another machine is copied over, never past change
   assert.equal(r2.updated, false);
   assert.equal(r2.diverged, true);
   assert.equal(git(b, ['rev-parse', 'HEAD']), vmOwn);
+  const { bundle: none, differs } = await makeBundle({ have: await recentCommits(b), after: vmOwn }, a);
+  assert.deepEqual([none, differs], [null, true], 'a machine that says what it runs gets no commits it cannot take');
+});
+
+test('a version saved on top of one with a later time still spreads, and nobody reports different changes', async () => {
+  const { installed: laptop } = make();
+  const why = join(laptop, '..', 'why');
+  const when = new Date(Date.now() + 5 * 3600_000).toISOString();
+  const fast = { ...process.env, GIT_COMMITTER_DATE: when, GIT_AUTHOR_DATE: when };
+  for (const [k, v] of [['user.email', 't@t'], ['user.name', 't']]) git(laptop, ['config', k, v]);
+  execFileSync('git', ['-C', laptop, 'commit', '-q', '--allow-empty', '-m', 'one'], { env: fast });
+  execFileSync('git', ['clone', '-q', laptop, why]);
+  const fix = own(laptop, 'fix.txt', 'fix');
+  const check = async (me, other) => synchronizeVersion({ running: git(me, ['rev-parse', 'HEAD']), currentVersion: () => currentVersion(me),
+    syncFromBundle: (bundle) => sync(me, bundle), net: { machines: { me: {}, other: {} } }, id: 'me',
+    rpc: async (_net, _id, method, p) => method === 'env.bundle' ? makeBundle(p, other) : { name: 'other', version: await currentVersion(other) } });
+  assert.deepEqual(await check(laptop, why), { note: null });
+  assert.equal((await check(why, laptop)).updated, true);
+  assert.equal(git(why, ['rev-parse', 'HEAD']), fix);
 });
 
 test('unsaved edits never take a synced version, and a version saved here is built in place', async () => {
