@@ -14,6 +14,7 @@ import { readSidebar, saveSidebar, syncSidebar, watchSidebar } from '../../../pa
 import { wakeState, wakeHash } from '@helm/protocol/wake-state';
 import { fanOut, isNew } from './notify.js';
 import { desktop } from './desktop-notify.js';
+import { forgetDevice } from './forget-device.js';
 import { encodeTunnelFrame, decodeTunnelFrame, frameCompress, TunnelFrames } from '../../../packages/protocol/tunnel-frame.js';
 import { CHUNK_MAX } from '../../../packages/protocol/frame-chunks.js';
 import { FrameLanes, FramePieces, laneKey } from '../../../packages/protocol/frame-lanes.js';
@@ -1136,8 +1137,8 @@ export function createWsLayer() {
       kick(id);
       // Removed from the CLI or by gossip rather than through this hub's own
       // DELETE: without this its rows would outlive it for ever. A failed
-      // push cleanup is safe: pushRows checks the roster before each send.
-      try { q.seenDelete.run(id); q.pushDeleteDevice.run(id); } catch { /* cleanup only */ }
+      // cleanup is safe: pushRows, phone control and passkeys check the roster.
+      try { forgetDevice(net.id, id); } catch { /* cleanup only */ }
     }
     for (const sock of online.values()) send(sock, T.ROSTER, { hash });
     meshChanged();
