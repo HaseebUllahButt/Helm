@@ -435,8 +435,9 @@ export class FileRollupCache {
  * uncheckpointed - which for a busy database is a long time.
  */
 export class ResultCache {
-  constructor({ id }) {
+  constructor({ id, version = 1 }) {
     this.id = id;
+    this.version = version;
     /** key -> { sig, value } */
     this.entries = new Map();
   }
@@ -467,11 +468,11 @@ export class ResultCache {
   }
 
   toJSON() {
-    return { id: this.id, entries: Object.fromEntries(this.entries) };
+    return { id: this.id, version: this.version, entries: Object.fromEntries(this.entries) };
   }
 
   loadJSON(data) {
-    if (!data || data.id !== this.id || !data.entries) return false;
+    if (!data || data.id !== this.id || (data.version ?? 1) !== this.version || !data.entries) return false;
     this.entries.clear();
     for (const [k, v] of Object.entries(data.entries)) {
       if (v && typeof v.sig === 'string') this.entries.set(k, v);

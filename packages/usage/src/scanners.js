@@ -202,13 +202,24 @@ async function jsonlUnder(root) {
  */
 const dbFiles = (dbPath) => [dbPath, `${dbPath}-wal`];
 
-function opencodeRows(dbPath, engine = 'opencode') {
+// Raise it when a reader below changes: a result that an older one saved is
+// then read again, also from a database that did not change.
+const DB_VERSION = 2;
+
+/** Read a database, and let a failed read fail: an empty answer would be saved as "nothing used". */
+function withDatabase(dbPath, read) {
+  const db = new DatabaseSync(dbPath, { readOnly: true });
+  try { return read(db); } finally { db.close(); }
+}
+
+const hasTable = (db, name) => !!db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(name);
+
+const opencodeRows = (dbPath, engine = 'opencode') => withDatabase(dbPath, (db) => {
   const buckets = new Map();
-  let db;
-  try {
-    db = new DatabaseSync(dbPath, { readOnly: true });
-    const table = engine === 'opencode2' ? 'session_v2' : 'session';
-    const onlyV2 = engine === 'opencode2' ? ' WHERE id NOT IN (SELECT id FROM session)' : '';
+  const table = engine === 'opencode2' ? 'session_v2' : 'session';
+  if (hasTable(db, table)) {
+    // A new OpenCode 2 has no table from OpenCode 1.
+    const onlyV2 = engine === 'opencode2' && hasTable(db, 'session') ? ' WHERE id NOT IN (SELECT id FROM session)' : '';
     const rows = db.prepare(
       `SELECT model, time_created, tokens_input, tokens_output,
               tokens_cache_read, tokens_cache_write, cost
@@ -234,12 +245,9 @@ function opencodeRows(dbPath, engine = 'opencode') {
       b.total = b.input + b.output + b.cacheRead + b.cacheWrite;
       buckets.set(key, b);
     }
-    db.close();
-  } catch {
-    try { db?.close(); } catch { /* already gone */ }
   }
   return Object.fromEntries(buckets);
-}
+});
 
 /** One agent database read into buckets; what the worker thread runs. */
 export function readDatabase(kind, dbPath) {
@@ -254,12 +262,10 @@ export function readDatabase(kind, dbPath) {
  */
 const DB_FRESH_MS = 5 * 60_000;
 
-function devinRows(dbPath) {
+const devinRows = (dbPath) => withDatabase(dbPath, (db) => {
   const buckets = new Map();
   const seen = new Set();
-  let db;
-  try {
-    db = new DatabaseSync(dbPath, { readOnly: true });
+  if (hasTable(db, 'message_nodes')) {
     const stmt = db.prepare(`
       SELECT m.created_at AS ts,
         json_extract(m.chat_message, '$.metadata.request_id') AS requestId,
@@ -292,12 +298,9 @@ function devinRows(dbPath) {
       b.total = b.input + b.output + b.cacheRead + b.cacheWrite;
       buckets.set(key, b);
     }
-    db.close();
-  } catch {
-    try { db?.close(); } catch { /* already gone */ }
   }
   return Object.fromEntries(buckets);
-}
+});
 
 // ----------------------------------------------------------- public API
 
@@ -306,7 +309,7 @@ export class Scanners {
     this.claude = new FileRollupCache({ id: 'claude', parser: claudeParser });
     this.codex = new FileRollupCache({ id: 'codex', parser: codexParser });
     this.pi = new FileRollupCache({ id: 'pi', parser: piParser });
-    this.dbs = new ResultCache({ id: 'db' });
+    this.dbs = new ResultCache({ id: 'db', version: DB_VERSION });
     this.claudeStats = new ClaudeStatsMemory();
   }
 
@@ -352,8 +355,15 @@ export class Scanners {
       try { stats.dbBytesSkipped += (await stat(dbPath)).size; } catch { /* gone */ }
       return { buckets: new Map(Object.entries(hit ? value : recent.value)), stats };
     }
-    const fresh = await offThread(import.meta.url, 'readDatabase', [kind, dbPath])
-      .catch(() => readDatabase(kind, dbPath));
+    let fresh;
+    try { fresh = await offThread(import.meta.url, 'readDatabase', [kind, dbPath]); }
+    catch (error) {
+      // Keep the last good numbers, and read again once they are no longer fresh.
+      const last = this.dbs.entries.get(key);
+      if (!last) throw error;
+      this.dbs.store(key, 'failed', last.value);
+      return { buckets: new Map(Object.entries(last.value)), stats };
+    }
     this.dbs.store(key, sig, fresh);
     stats.dbScans++;
     return { buckets: new Map(Object.entries(fresh)), stats };

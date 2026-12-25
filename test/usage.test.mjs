@@ -381,6 +381,28 @@ test('a database ledger counts even with no profile naming it', async () => {
   }
 });
 
+const OPENCODE_CHATS = `(id TEXT PRIMARY KEY, model TEXT, cost REAL DEFAULT 0, tokens_input INTEGER DEFAULT 0, tokens_output INTEGER DEFAULT 0,
+  tokens_cache_read INTEGER DEFAULT 0, tokens_cache_write INTEGER DEFAULT 0, time_created INTEGER)`;
+
+test('OpenCode 2 counts without the tables of OpenCode 1, and a failed read keeps the last numbers', async () => {
+  const dir = join(process.env.XDG_DATA_HOME, 'opencode'), path = join(dir, 'opencode.db'), indexPath = join(dir, 'index.json');
+  mkdirSync(dir, { recursive: true });
+  const db = new DatabaseSync(path);
+  db.exec(`CREATE TABLE session_v2 ${OPENCODE_CHATS}`);
+  db.prepare('INSERT INTO session_v2 VALUES (?, ?, 12.5, 3000, 400, 0, 0, ?)').run('ses_1', '{"id":"glm-5.3"}', Date.parse('2026-09-10T10:00:00Z'));
+  db.close();
+  try {
+    // The empty answer that an older Helm saved for this same file.
+    const reader = new UsageReader({ indexPath });
+    await reader.prime();
+    const { dbs } = reader.scanners, { sig } = await dbs.lookup('x', [path, `${path}-wal`]);
+    assert.equal(dbs.loadJSON({ id: 'db', entries: { [`opencode2:${path}`]: { sig, value: {}, at: Date.now() } } }), false);
+    assert.equal((await reader.report([], {})).totals.costUsd, 12.5);
+    writeFileSync(path, 'not a database');
+    assert.equal((await reader.report([], { rebuild: true })).totals.costUsd, 12.5);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('a remembered rollup folds exactly like the live report', async () => {
   // The hub answering for a sleeping machine must produce the same numbers
   // the daemon would have - that is the whole reason the rollup crosses the
