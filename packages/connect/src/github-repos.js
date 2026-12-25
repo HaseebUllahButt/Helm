@@ -183,7 +183,9 @@ export function createGithubRepos({ command = exec, start = spawn, fetch: reques
   /** The repo is all there: its origin is that repo and it has a commit. */
   async function cloned(target, owner, name) {
     const origin = await command('git', ['-C', target, 'remote', 'get-url', 'origin'], { timeout: 8000 }).then((r) => r.stdout.trim(), () => '');
-    const same = origin.toLowerCase().replace(/\.git$/, '').endsWith(`${owner}/${name}`.toLowerCase());
+    // "acme/app" also ends with "me/app": the owner starts after "/" or ":".
+    const path = origin.toLowerCase().replace(/\/+$/, '').replace(/\.git$/, ''), want = `${owner}/${name}`.toLowerCase();
+    const same = path.endsWith(`/${want}`) || path.endsWith(`:${want}`);
     if (!same) return 'other';
     const head = await command('git', ['-C', target, 'rev-parse', '--verify', 'HEAD'], { timeout: 8000 }).then(() => true, () => false);
     return head && !existsSync(join(target, '.git', 'index.lock')) ? 'done' : 'partial';
