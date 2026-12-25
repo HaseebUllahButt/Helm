@@ -22,6 +22,8 @@ import { Canvas, chatPages, useCanvas } from './Canvas';
 import { isImageAttachment, numbered, prepareAttachment } from './image';
 import { useDraftImages } from './useDraftImages';
 import { useDraftStorage } from '../useDraftStorage';
+import { useSentDraft } from './useSentDraft';
+import { newMessageId } from '@helm/protocol/reliable-input';
 import { userMessage } from './userMessage';
 import { useGitStatus } from './gitStatus';
 import { ThreadDetails, type DetailsTab } from './ThreadDetails';
@@ -305,6 +307,16 @@ export function SessionView({ client, env, machines, session, terminals = [], on
 
   const [sending, setSending] = useState(false);
   const { images, setImages, loading: loadingImages, saving: savingImages } = useDraftImages<{ name: string; mime: string; data: string; url: string }>(env.id, session.id, setError);
+  const sent = useSentDraft(client, env.id, session.id, () => { setDraft(''); void setImages([]); });
+  useEffect(() => {
+    // Retry on the failure card sends the same words: they leave the box.
+    const retried = (event: Event) => {
+      const { env: machine, id, messageId } = (event as CustomEvent).detail;
+      if (machine === env.id && id === session.id && sent.owns(messageId)) { setDraft(''); void setImages([]); }
+    };
+    window.addEventListener('helm:retried-send', retried);
+    return () => window.removeEventListener('helm:retried-send', retried);
+  }, [env.id, session.id]);
   const [preparingImages, setPreparingImages] = useState(false);
   const imageBusy = useRef(0);
   const attachImages = async (files: FileList | File[]) => {
@@ -342,11 +354,18 @@ export function SessionView({ client, env, machines, session, terminals = [], on
       return;
     }
     setSending(true); setError('');
-    try {
-      const result = await client.input(env.id, { id: session.id, data: body + '\n',
-        ...(attachments.length ? { attachments: attachments.map(image => ({ filename: image.name, mime: image.mime, data: image.data })) } : {}) });
+    const messageId = newMessageId();
+    sent.begin(messageId);
+    const clearSent = async () => {
+      // After a chat switch the saved draft can hold the next message.
+      if (!sent.mounted.current && !sent.owns(messageId)) return;
       setDraft(current => current === body ? '' : current);
       await setImages(current => current.filter(image => !attachments.includes(image)));
+    };
+    try {
+      const result = await client.input(env.id, { id: session.id, data: body + '\n',
+        ...(attachments.length ? { attachments: attachments.map(image => ({ filename: image.name, mime: image.mime, data: image.data })) } : {}) }, 120_000, messageId);
+      await clearSent();
       if (session.nativeChat && (result?.terminal || body.trimStart().startsWith('/'))) setNativeNotice(body.trim());
       else {
         // The next read replaces this guess, as it always did.
@@ -355,8 +374,13 @@ export function SessionView({ client, env, machines, session, terminals = [], on
           attachments: attachments.map(image => ({ filename: image.name, mime: image.mime, data: image.data })) }] : m);
       }
       setTimeout(refresh, 600);
-    } catch (e: any) { setError(errorMessage(e)); }
-    finally { setSending(false); }
+    } catch (e: any) {
+      // Still on its way: the app keeps sending it and the chat shows it.
+      // Words left in the box would invite a second copy.
+      if (sent.onItsWay(messageId)) await clearSent();
+      else setError(errorMessage(e));
+    }
+    finally { sent.end(messageId); setSending(false); }
   };
 
   const key = async (k: string) => {

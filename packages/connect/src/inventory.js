@@ -156,7 +156,7 @@ async function newest(dir, filter, limit, required = () => false) {
     for (const e of entries) {
       const full = join(d, e.name);
       if (e.isDirectory()) await walk(full, depth + 1);
-      else if (filter(e.name)) {
+      else if (filter(e.name, full)) {
         try { out.push({ path: full, mtime: (await stat(full)).mtimeMs }); } catch { /* vanished */ }
       }
     }
@@ -167,6 +167,9 @@ async function newest(dir, filter, limit, required = () => false) {
 }
 
 // -------------------------------------------------------------------- codex
+
+/** Rollouts of subagents and one-shot workers. That never changes, so each is read once. */
+const codexHelpers = new Set();
 
 async function codex(home, account, limit) {
   const codexHome = expand(home);
@@ -196,10 +199,12 @@ async function codex(home, account, limit) {
   const lockOf = (id) => join(codexHome, 'thread-writer-locks', `${id}.lock`);
   let locked = [];
   try { locked = readdirSync(join(codexHome, 'thread-writer-locks')).filter(x => x.endsWith('.lock')).map(x => x.slice(0, -5)).filter(id => fileLocked(lockOf(id), held)); } catch {}
-  const files = await newest(root, (n) => n.endsWith('.jsonl'), limit,
-    path => procs().files.has(path) || locked.some(id => path.endsWith(`${id}.jsonl`)));
+  // Helpers must not use up the places of the owner's chats: count chats, not files.
+  const inUse = path => procs().files.has(path) || locked.some(id => path.endsWith(`${id}.jsonl`));
+  const files = await newest(root, (n, path) => n.endsWith('.jsonl') && !codexHelpers.has(path), Infinity);
   const out = [];
   for (const f of files) {
+    if (out.length >= limit && !inUse(f.path)) continue;
     try {
       const meta = (await headRecords(f.path, 1))[0];
       if (meta?.type !== 'session_meta') continue;
@@ -208,11 +213,11 @@ async function codex(home, account, limit) {
       // serializes SubAgent as {subagent: ...}; these belong to the parent's
       // task timeline, not another row in the owner's recent history.
       if ((p.source && typeof p.source === 'object' && Object.hasOwn(p.source, 'subagent'))
-        || p.thread_source === 'subagent' || p.threadSource === 'subagent') continue;
+        || p.thread_source === 'subagent' || p.threadSource === 'subagent') { codexHelpers.add(f.path); continue; }
       // `codex exec` is a one-shot worker with no window. Other agents start
       // it as a helper (a Pi chat runs several in parallel), so it is not a
       // chat the owner started and must not appear in Running or Recent.
-      if (p.source === 'exec' || p.originator === 'codex_exec') continue;
+      if (p.source === 'exec' || p.originator === 'codex_exec') { codexHelpers.add(f.path); continue; }
       const pid = writerPid(f.path);
       const active = !!pid || locked.includes(p.session_id ?? p.id);
       out.push({
@@ -241,11 +246,10 @@ async function claude(home, account, limit) {
   if (!existsSync(root)) return [];
 
   const live = claudeLiveSessions(home);
-  const files = await newest(root, (n) => n.endsWith('.jsonl'), limit * 2,
+  const files = await newest(root, (n, path) => n.endsWith('.jsonl') && !path.includes('/subagents/'), limit * 2,
     path => live.has(basename(path, '.jsonl')));
   const out = [];
   for (const f of files) {
-    if (f.path.includes('/subagents/')) continue;
     const id = basename(f.path, '.jsonl');
     if (out.length >= limit && !live.has(id)) continue;
     let cwd = null;

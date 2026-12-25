@@ -4,7 +4,7 @@ import { Sheet } from '../Modal';
 import { errorMessage } from '../errors';
 
 type Move = { moveId: string; phase: 'copying-project' | 'copying-chat' | 'opening' | 'done' | 'failed';
-  error: string | null; progress: { bytes: number; total: number | null } | null;
+  error: string | null; newerWork?: boolean; progress: { bytes: number; total: number | null } | null;
   targetName: string; folder: string | null; sessionId: string | null };
 type Account = { id: string; label?: string; engine: string; available: boolean };
 
@@ -77,11 +77,11 @@ export function MoveChat({ client, source, machines, session, onClose, onOpen }:
     return () => clearInterval(timer);
   }, [client, source.id, moveId, running]);
 
-  const start = async (retry = false) => {
+  const start = async (retry = false, overwrite = false) => {
     setBusy(true); setError('');
     try {
       setMove(await client.rpc<Move>(source.id, 'chat.move', { moveId, sessionId: session.id, targetMachineId: targetId,
-        profileId, targetFolder: folder.trim() || undefined, retry }, 120_000));
+        profileId, targetFolder: folder.trim() || undefined, retry, overwrite }, 120_000));
     } catch (e) { setError(errorMessage(e, { machine: source.name })); }
     finally { setBusy(false); }
   };
@@ -119,13 +119,14 @@ export function MoveChat({ client, source, machines, session, onClose, onOpen }:
           </select>
         </label></div>}
         {targetId && <div className="field"><label className="field-label">Folder there
-          <input className="modal-input" value={folder} disabled={locked} placeholder={`Same place as on ${source.name}`}
+          <input className="modal-input" value={folder} disabled={busy || !!move && !move.newerWork} placeholder={`Same place as on ${source.name}`}
             onChange={(e) => setFolder(e.target.value)} />
         </label></div>}
         {running && <div className="banner" role="status">{stepText(move!)}</div>}
         {(error || move?.error) && <div className="banner error" role="alert">{error || move?.error}</div>}
         <div className="modal-actions">
           <button className="ghost" onClick={onClose}>{running ? 'Hide' : 'Cancel'}</button>
+          {move?.newerWork && <button className="ghost" disabled={busy} onClick={() => void start(true, true)}>Replace the work there</button>}
           {move?.phase === 'failed'
             ? <button className="primary" disabled={busy} onClick={() => void start(true)}>Try again</button>
             : <button className="primary" disabled={locked || !targetId || !profileId || ['working', 'blocked', 'starting'].includes(session.status)}

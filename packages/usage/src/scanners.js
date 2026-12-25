@@ -28,8 +28,9 @@ import { ClaudeStatsMemory, estimateMissing } from './claude-stats.js';
  * `cache_creation`; both are cache writes and are counted together.
  */
 export const claudeParser = {
-  // Re-read existing files once. The older filter skipped spaced JSON.
-  version: 2,
+  // Re-read existing files once. 2: the older filter skipped spaced JSON.
+  // 3: messages copied into a branched chat counted again.
+  version: 3,
   initState: () => ({ seen: [] }),
   // A cheap reject before JSON.parse: most lines in a transcript are not
   // assistant turns, and parsing all of them is the bulk of a cold scan.
@@ -88,7 +89,7 @@ export const claudeParser = {
       input, output, cacheWrite, cacheWrite1h, cacheRead,
       total: input + output + cacheWrite + cacheRead,
       turns,
-    });
+    }, id);
   },
 };
 

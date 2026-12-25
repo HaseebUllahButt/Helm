@@ -41,7 +41,21 @@ export function clipboardFiles(clipboard: DataTransfer | null): File[] {
     .filter((file): file is File => !!file);
 }
 
-export const clipboardImages = (clipboard: DataTransfer | null) => clipboardFiles(clipboard).filter(looksLikeImage);
+/**
+ * The files a paste is about. Spreadsheets and documents put a picture of
+ * the copied text beside the text: then the text is what was copied. A file
+ * manager puts the name or path of each file there: then the files are.
+ */
+export function pastedFiles(clipboard: DataTransfer | null): File[] {
+  const files = clipboardFiles(clipboard);
+  const lines = (files.length ? clipboard?.getData?.('text/plain') ?? '' : '').split(/\r?\n/).map((line) => line.trim()).filter(Boolean);
+  const names = (line: string) => {
+    let path = line;
+    try { path = decodeURIComponent(line); } catch { /* not an address */ }
+    return files.some((file) => file.name && (path === file.name || /^(file:|\/|~|[a-z]:\\|\\\\)/i.test(path) && path.split(/[\\/]/).pop() === file.name));
+  };
+  return lines.every(names) ? files : [];
+}
 
 /** An attachment that goes to the model as a picture, not as a saved file. */
 export const isImageAttachment = (a: { mime: string }) => a.mime.startsWith('image/');

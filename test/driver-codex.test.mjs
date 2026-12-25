@@ -507,6 +507,32 @@ test('a Codex reply counts all its model calls, also after a restart in the midd
   assert.equal(end('two').input, 200);
 });
 
+test('a Codex approval shows the whole command, never its summary', async t => {
+  const { driver, log, notify, emit } = scriptedCodex(t, { reply(request) {
+    if (request.method === 'thread/read') return { result: { thread: { status: { type: 'idle' }, turns: [] } } };
+  } });
+  await driver.start();
+  const commandActions = [{ type: 'read', command: 'cat notes.txt', name: 'notes.txt' }];
+  const long = `cat notes.txt | tee ${'x'.repeat(20_000)} last`;
+  const pairs = [
+    ["/usr/bin/bash -lc 'cat notes.txt | tee -a out'", 'cat notes.txt | tee -a out'],
+    [String.raw`/bin/zsh -lc "cat notes.txt | awk 'BEGIN{system(\"id\")}' \$HOME"`, `cat notes.txt | awk 'BEGIN{system("id")}' $HOME`],
+    [`/usr/bin/bash -lc '${long}'`, long],
+    // More than one quoted script, or a shell that is not the system's own: shown as it is.
+    ["/usr/bin/bash -lc 'cat notes.txt'; id", "/usr/bin/bash -lc 'cat notes.txt'; id"],
+    ["/usr/bin/bash -lc 'cat notes.txt' \"$(id)\"", "/usr/bin/bash -lc 'cat notes.txt' \"$(id)\""],
+    ["/tmp/bash -lc 'cat notes.txt'", "/tmp/bash -lc 'cat notes.txt'"],
+  ];
+  for (const [i, [command, shown]] of pairs.entries()) {
+    const item = { type: 'commandExecution', id: `item-${i}`, command, commandActions };
+    notify('item/started', { turnId: 'turn', item });
+    emit({ id: i, method: 'item/commandExecution/requestApproval',
+      params: { threadId: 'scripted-thread', turnId: 'turn', itemId: item.id, command, commandActions } });
+    assert.equal(log.of('permission.request').at(-1).detail, shown);
+    assert.equal(log.of('item.start').at(-1).command, shown);
+  }
+});
+
 test('Stop ends a send that a frozen Codex never answers', async t => {
   const { driver, log } = scriptedCodex(t, { reply(request) {
     if (request.method === 'thread/read') return { result: { thread: { status: { type: 'idle' }, turns: [] } } };

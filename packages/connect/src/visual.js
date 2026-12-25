@@ -99,7 +99,8 @@ export function imageMime(bytes) {
   if (/^GIF8[79]a$/.test(bytes.subarray(0, 6).toString('ascii'))) return 'image/gif';
   if (bytes.subarray(0, 4).toString() === 'RIFF' && bytes.subarray(8, 12).toString() === 'WEBP') return 'image/webp';
   if (bytes.subarray(4, 8).toString() === 'ftyp' && /^(avif|avis)$/.test(bytes.subarray(8, 12).toString())) return 'image/avif';
-  const text = bytes.toString('utf8').replace(/^\s*<\?xml[^>]*>\s*/i, '');
+  // Drawing programs write an XML line, comments and a DOCTYPE before the picture.
+  const text = bytes.toString('utf8').replace(/^\uFEFF?(?:\s+|<\?xml[^>]*>|<!--[\s\S]*?-->|<!DOCTYPE[^>[]*(?:\[[^\]]*\]\s*)?>)*/i, '');
   if (/^\s*<svg\b/i.test(text) && /<\/svg>\s*$/i.test(text)) {
     const nodes = parseFragment(text).childNodes.filter(n => n.nodeName !== '#text' || n.value.trim());
     if (nodes.length === 1 && nodes[0].tagName === 'svg') return 'image/svg+xml';

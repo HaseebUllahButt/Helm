@@ -61,6 +61,8 @@ export function askPreview(event) {
     const t = String(v ?? '').split('\n').find((l) => l.trim())?.replace(/\s+/g, ' ').trim() ?? '';
     return t.length > 120 ? `${t.slice(0, 119)}…` : t;
   };
+  // A command of more lines says so: its first line alone can look harmless.
+  const commandLine = (v) => { const t = line(v); return /\n\s*\S/.test(v) && !t.endsWith('…') ? `${t} …` : t; };
   // helm phone: the card is answered on its own, so the notice says what it wants.
   if (event.phone) return { kind: 'tool', phone: event.phone.type, text: line(event.phone.question || event.title), more: 0 };
   const question = event.kind === 'question' || !!event.questions?.length;
@@ -68,8 +70,7 @@ export function askPreview(event) {
   // helm sudo (sudo.js): the notice says the command runs as admin.
   const admin = kind === 'command' && event.tool === 'sudo';
   const text = question ? line(event.questions?.[0]?.question)
-    : admin ? line(`As admin: ${event.detail ?? ''}`)
-    : kind === 'command' ? line(event.detail)
+    : kind === 'command' ? commandLine((admin ? 'As admin: ' : '') + String(event.detail ?? '').trim())
     : kind === 'edit' ? line(event.title)
     : kind === 'plan' ? ''
     : line(event.title || event.tool);

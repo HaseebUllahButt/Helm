@@ -601,7 +601,7 @@ function CanvasFile({ client, env, cwd, path, hidden, onBack, onClose }: {
     return () => window.removeEventListener('keydown', onSave);
   });
 
-  return <div className="canvas-file">
+  return <div className="canvas-file" data-saved={dirty ? undefined : ''}>
     <div className="canvas-pad canvas-top">
       <CanvasHead title={base(path)} sub={slash > 0 ? path.slice(0, slash) : './'} onBack={onBack} onClose={onClose}>
         {canEdit && !md && <div className="segmented canvas-mode" role="group" aria-label="Show">
