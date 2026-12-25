@@ -340,10 +340,15 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
   const start = async () => {
     if (!agent?.available || !task.trim() || busy || preparing) return;
     setBusy(true); setError(null);
+    // The permission chip can show an old default. Send what it shows, so the
+    // helper never gets more. The widest one is left to the machine, whose own
+    // default can only be the same or stricter.
+    const shownMode = modes.find((option) => option.id === options?.defaultMode);
+    const allowed = mode || (shownMode?.short === 'yolo' ? undefined : shownMode?.id);
     try {
       const { session } = await client.rpc<{ session: Session }>(env.id, 'session.delegate', {
         id: parent.id, profileId: account, model: model || undefined,
-        ...(effort ? { effort } : {}), mode: mode || undefined, task: task.trim(),
+        ...(effort ? { effort } : {}), mode: allowed, task: task.trim(),
         ...(files.length ? { attachments: files.map((file) => ({ filename: file.name, mime: file.mime, data: file.data })) } : {}),
         ...(away ? { machine: targetEnv.id } : {}),
       }, 120_000);

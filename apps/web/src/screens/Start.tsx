@@ -32,9 +32,6 @@ export function Start({ client, env, cwd, quick = false, onBack, onStarted }: {
   const [logins, setLogins] = useState<LoginChoice[]>([]);
   const [accounts, setAccounts] = useState<Account[] | null>(null);
   const [key, setKey] = useState<string>('');
-  const [effort, setEffort] = useState('');
-  const [mode, setMode] = useState('');
-  const [speed, setSpeed] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const prefs = useRef(loadPrefs());
@@ -116,24 +113,18 @@ export function Start({ client, env, cwd, quick = false, onBack, onStarted }: {
     }
   };
 
-  // The defaults belong to the machine/account, not this browser, so opening
-  // the same picker from a phone or laptop starts the same CLI configuration.
-  useEffect(() => {
-    if (!account) return;
-    setEffort(account.defaults?.effort ?? '');
-    setMode(account.defaults?.mode === 'plan' ? '' : account.defaults?.mode ?? '');
-    setSpeed(account.defaults?.speed ?? '');
-  }, [account?.key]);
-
   const start = async () => {
     if (!account) return;
     setBusy(true); setError('');
     savePicker({ last: account.key });
+    // Exactly what the row says now (startSummary): the machine's answer can
+    // replace the remembered defaults while this screen is open.
+    const { effort, mode, speed } = account.defaults ?? {};
     try {
       const r = await client.rpc<{ session: Session }>(env.id, 'session.start', {
         ...(quick ? { quick: true } : { cwd }), profileId: account.profile.id,
         effort: effort || undefined,
-        mode: mode || undefined, speed: speed || undefined,
+        mode: mode && mode !== 'plan' ? mode : undefined, speed: speed || undefined,
       }, 70_000);
       onStarted(r.session);
     } catch (e: any) { setError(errorMessage(e)); setBusy(false); }

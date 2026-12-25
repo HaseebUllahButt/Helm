@@ -452,10 +452,8 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
     // The chat opens now and says it is starting; the agent comes up behind it.
     const params = {
       ...(quick ? { quick: true } : { cwd: folder }), profileId: a.profile.id,
-      // The machine reads its current default. A cached account can be out of date.
-      effort: a.defaults?.effort || undefined,
-      mode: a.defaults?.mode && a.defaults.mode !== 'plan' ? a.defaults.mode : undefined,
-      speed: a.defaults?.speed || undefined,
+      // No model, thinking, permission or speed: this box does not show them,
+      // and its list can be old. The machine uses its own current defaults.
       // The repo comes down into the folder inside the chat, which opens now.
       ...(cloneFrom ? { clone: { repo: cloneFrom, login: gh?.login ?? undefined } } : {}),
     };
