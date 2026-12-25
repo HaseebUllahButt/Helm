@@ -6,6 +6,8 @@ import { existsSync } from 'node:fs';
 import { uptime } from 'node:os';
 import { hostedProcId } from './hosted-process.js';
 import { expand } from './paths.js';
+import { resultTold } from './session-delegation.js';
+import { breather } from './breather.js';
 
 /** How a recovery note says the agent's state could not be checked. */
 const RECONNECT_FAILED = 'Helm did not reconnect to the agent:';
@@ -31,6 +33,11 @@ const lastTaskResult = (tail) => {
   const cards = new Set(tail.filter((event) => event.type === 'turn.start' && event.local === true).map((event) => event.turnId));
   return tail.findLast((event) => event.type === 'turn.done' && !String(event.turnId).startsWith('local-') && !cards.has(event.turnId)) ?? null;
 };
+
+/** How long a restart reads chat logs before it lets waiting requests in. */
+const SLICE_MS = 12;
+/** Logs the events store keeps open: reading more ahead would push out the first. */
+const OPEN_AHEAD = 20;
 
 /**
  * After a daemon restart: find which terminals and agent processes
@@ -709,6 +716,50 @@ export class SessionResume {
   }
 
   /**
+   * Nothing runs, waits or is queued, and the log is the one an earlier
+   * start read. Reading all 1,626 logs at each start froze Helm for half a
+   * minute, twice, and no message got an answer (2026-12-25).
+   */
+  #finishedBefore(s) {
+    return this.#canRest(s) && s.finishedLog && s.finishedLog === this.#sessions.events.stamp(s.id);
+  }
+
+  #canRest(s) {
+    return s.status === 'idle' && !s.nativeSocket && !s.nativeAgents && !s.delegation?.codexFork && !s.queuePaused
+      && !['working', 'blocked', 'starting'].includes(s.delegation?.status)
+      && !['background', 'working', 'blocked'].some((key) => s.team?.[key]) && !this.unreachable(s);
+  }
+
+  #markFinished(s) {
+    delete s.finishedLog;
+    if (!this.#canRest(s) || this.#core.deliveryState.queue(s.id)?.length) return;
+    // Only its turns: a full read of each log is what this mark saves.
+    const { pending, turns } = this.#sessions.events.glance(s.id);
+    if (!pending.length && !activeTurnFromEvents(turns)) s.finishedLog = this.#sessions.events.stamp(s.id);
+  }
+
+  /**
+   * Read the logs a restart needs, and change nothing. The app gets its
+   * answers meanwhile; read inside the pass below, they held every request
+   * until the last of a thousand chats was done.
+   */
+  async #readAhead(profiles) {
+    const { due, breathe } = breather(SLICE_MS);
+    let opened = 0;
+    for (const s of [...this.#core.index.values()]) {
+      if (due()) await breathe();
+      if (s.pty || s.external || !s.driver || this.#finishedBefore(s)) continue;
+      try {
+        const profile = s.driver === 'codex' ? profiles.find((p) => p.id === s.profileId) : null;
+        const procId = hostedProcId(s, profile ? materialize(profile) : null);
+        const alive = s.nativeSocket ? this.#core.natives.nativeLoaded.has(s.engineSessionId) : procId && this.#sessions.procs.hasProc(procId);
+        if (alive && opened < OPEN_AHEAD) { this.#sessions.events.tail(s.id, 0); opened++; }
+        else this.#sessions.events.glance(s.id);
+      } catch { /* The pass below meets the same fault, and handles it. */ }
+    }
+  }
+
+  /**
    * Reconnect to running chats after a daemon restart. `onRestored` runs
    * once every saved chat is back in order, before the agents reconnect: a
    * slow reconnect must hold only its own chat, never new chats or sends.
@@ -727,6 +778,12 @@ export class SessionResume {
     // Native Codex belongs to its terminal daemon, not Helm's proc host.
     // Discover its real loaded threads before deciding which turns survived.
     if (this.#sessions.nativeDiscovery) await this.#core.natives.discoverNativeCodex(profiles);
+    await this.#readAhead(profiles);
+    // One unbroken pass from here: a message that went out, or a result that
+    // reached its lead, before every chat was back in order was lost or sent
+    // twice. Read what a chat needs in #readAhead, never with an await here.
+    /** Chats whose logs did not change since a start that found them finished. */
+    const unchanged = new Set();
     for (const s of this.#core.index.values()) {
       // A terminal lives in the host process, which outlives us - so its
       // record stays until `adoptTerminals()` has asked what really survived.
@@ -746,6 +803,12 @@ export class SessionResume {
       // unmatched queued tickets are rebuilt from the log for when it settles.
       const profile = profiles.find((p) => p.id === s.profileId);
       const procId = hostedProcId(s, s.driver === 'codex' && profile ? materialize(profile) : null);
+      if (this.#finishedBefore(s) && (s.driver === 'codex' || !(procId && this.#sessions.procs.hasProc(procId)))) {
+        this.#sessions.events.trustFinished(s.id);
+        delete s.claudeCommands;
+        unchanged.add(s.id);
+        continue;
+      }
       const activeHelper = ['working', 'blocked', 'starting'].includes(s.delegation?.status);
       const helperLog = activeHelper ? this.#sessions.events.glance(s.id) : null;
       const helperTask = helperLog && this.#savedHelperTask(helperLog);
@@ -795,7 +858,10 @@ export class SessionResume {
         // Asking for all 131 at each restart held the busy ones back for
         // minutes, and chats whose history is gone failed every time.
         if (s.driver === 'codex' && !s.nativeSocket && !this.#inFlight(s) && !this.unreachable(s)
-          && !['background', 'working', 'blocked'].some((key) => s.team?.[key])) continue;
+          && !['background', 'working', 'blocked'].some((key) => s.team?.[key])) {
+          this.#markFinished(s);
+          continue;
+        }
         // Listen immediately, including to unattended threads. Otherwise a
         // turn that finishes during the update stays busy until someone opens
         // the thread, and its queued messages never get delivered.
@@ -840,17 +906,34 @@ export class SessionResume {
         this.#core.delegation.refreshTeam(s, { background: false });
       }
       this.#core.delivery.pump(s);
+      this.#markFinished(s);
     }
     this.#core.save();
     onRestored?.();
     await Promise.allSettled(reattaching);
+    // One count per lead, not one per helper: each count reads every chat,
+    // and a lead with fifty helpers was counted fifty times.
+    const counted = new Set(), reports = [];
+    const { due, breathe } = breather();
     for (const child of this.#core.index.values()) {
       if (!child.delegation) continue;
-      this.#core.delegation.updateTeam(child);
+      // Its lead has this result, and nothing happened since.
+      if (unchanged.has(child.id) && resultTold(child.delegation)) continue;
+      if (due()) await breathe();
+      if (this.#core.index.get(child.id) !== child) continue;
+      const lead = child.delegation.parentMachine ? child.id : child.delegation.parentId;
+      if (!child.removed && !counted.has(lead)) { counted.add(lead); this.#core.delegation.updateTeam(child); }
+      // notifyParent would drop these too, but only after their log was read.
+      if (child.delegation.notifyParent !== true || child.archived || child.stoppedAt) continue;
       // Seqs are contiguous in a log's tail, so these are its last 500 events' turns.
       const { seq, turns } = this.#sessions.events.glance(child.id);
       const completed = lastTaskResult(turns.filter((event) => event.seq > seq - 500));
-      if (completed && !this.#sessions.hasActiveDelegations(child.id) && !['working', 'blocked', 'starting'].includes(child.status)) {
+      if (completed && !(child.delegation.notifiedSeq >= completed.seq || child.delegation.consumedSeq >= completed.seq)) reports.push([child, completed]);
+    }
+    // All in one go: results that arrive together share one turn of the lead.
+    for (const [child, completed] of reports) {
+      if (this.#core.index.get(child.id) === child && !this.#sessions.hasActiveDelegations(child.id)
+        && !['working', 'blocked', 'starting'].includes(child.status)) {
         void this.#core.delegation.notifyParent(child, completed);
       }
     }

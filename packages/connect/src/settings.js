@@ -113,16 +113,32 @@ export function saveSubagentPrefs(profile, values = {}) {
   return next;
 }
 
-/** Replace defaults, or change only the fields sent by a single-choice picker. */
+/**
+ * A list saved from a screen that showed `base`: what the owner added and
+ * removed there, applied to the list as it is now. Another device may have
+ * changed it since. No `base` (an older app): the sent list as it is.
+ */
+export function mergeChoices(current, sent, base) {
+  if (!Array.isArray(base)) return sent;
+  return [...new Set([...current.filter((x) => sent.includes(x) || !base.includes(x)), ...sent.filter((x) => !base.includes(x))])];
+}
+
+/**
+ * Replace defaults, or change only the fields sent by a single-choice picker.
+ * `base` holds the values the screen showed: one that the owner left as shown
+ * is not a change, and keeps what is saved now.
+ */
 export function saveStartPrefs(profile, values = {}) {
   const cfg = loadSettings();
   cfg.starts ??= {};
+  const saved = startPrefs(profile, cfg) ?? {};
   const patch = ['effort', 'mode', 'speed'].includes(values.patch) ? values.patch : null;
-  const clean = patch ? { ...startPrefs(profile, cfg) } : {};
+  const clean = patch ? { ...saved } : {};
   for (const key of ['effort', 'mode', 'speed']) {
     if (patch && key !== patch) continue;
-    const value = typeof values[key] === 'string' ? values[key].trim() : '';
+    let value = typeof values[key] === 'string' ? values[key].trim() : '';
     if (key === 'mode' && value === 'plan') throw new Error('plan mode is not supported; dispatch the task directly');
+    if (!patch && values.base && typeof values.base === 'object' && value === (values.base[key] || '')) value = saved[key] ?? '';
     if (value) clean[key] = value; else delete clean[key];
   }
   const key = accountKey(profile);
@@ -139,8 +155,10 @@ export function saveStartPrefs(profile, values = {}) {
  * left out, it is kept. `keepApproved` is for a screen holding an old copy of
  * the list (the in-chat picker): it sets the default and leaves the list alone,
  * so it can neither undo a model that joined meanwhile nor "remove" it.
+ * `base` ({ default, approved } as the settings screen showed them) saves only
+ * what the owner changed there, for the same reason.
  */
-export function saveModelPrefs(profile, { default: def = null, approved = [], auto, keepApproved = false } = {}) {
+export function saveModelPrefs(profile, { default: def = null, approved = [], auto, keepApproved = false, base } = {}) {
   const cfg = loadSettings();
   cfg.models ??= {};
   // This arrives over the network from a phone and is read back by the
@@ -148,8 +166,20 @@ export function saveModelPrefs(profile, { default: def = null, approved = [], au
   const name = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
   const key = accountKey(profile);
   const before = cfg.models[key]?.approved ?? [];
-  const list = keepApproved ? before : [...new Set((Array.isArray(approved) ? approved : []).map(name).filter(Boolean))];
-  const pick = name(def);
+  const names = (v) => [...new Set((Array.isArray(v) ? v : []).map(name).filter(Boolean))];
+  const sent = names(approved);
+  let list = keepApproved ? before : sent, pick = name(def);
+  if (base && typeof base === 'object') {
+    const shown = names(base.approved);
+    const untouched = sent.length === shown.length && sent.every((m) => shown.includes(m));
+    if (untouched) list = before;
+    // An empty list means "offer all", so it is never one half of a merge.
+    else if (sent.length && before.length) {
+      const both = mergeChoices(before, sent, shown);
+      if (both.length) list = both;
+    }
+    if (pick === name(base.default)) pick = cfg.models[key]?.default ?? null;
+  }
   if (!pick && !list.length) delete cfg.models[key];
   else cfg.models[key] = { default: pick, approved: list };
 
@@ -299,18 +329,22 @@ export function pickerPrefs(cfg = loadSettings()) {
   };
 }
 
-/** Merge a partial change into the picker prefs. Fields left out are kept. */
+/**
+ * Merge a partial change into the picker prefs. Fields left out are kept.
+ * `base` holds the lists the screen showed (mergeChoices).
+ */
 export function savePickerPrefs(change = {}) {
   const cfg = loadSettings();
   const next = pickerPrefs(cfg);
-  if ('hidden' in change) next.hidden = pickerPrefs({ picker: { hidden: change.hidden } }).hidden;
+  if ('hidden' in change) next.hidden = mergeChoices(next.hidden, pickerPrefs({ picker: { hidden: change.hidden } }).hidden, change.base?.hidden);
   if ('last' in change) next.last = typeof change.last === 'string' && change.last ? change.last : null;
   if ('agent' in change) next.agent = typeof change.agent === 'string' && change.agent ? change.agent : null;
   if (change.favs && typeof change.favs === 'object') {
     for (const [engine, list] of Object.entries(change.favs)) {
       if (!/^[\w.-]{1,40}$/.test(engine)) continue;
-      const clean = pickerPrefs({ picker: { favs: { [engine]: list } } }).favs[engine];
-      if (clean) next.favs[engine] = clean; else delete next.favs[engine];
+      const sent = pickerPrefs({ picker: { favs: { [engine]: list } } }).favs[engine] ?? [];
+      const clean = mergeChoices(next.favs[engine] ?? [], sent, change.base?.favs?.[engine]);
+      if (clean.length) next.favs[engine] = clean; else delete next.favs[engine];
     }
   }
   cfg.picker = next;

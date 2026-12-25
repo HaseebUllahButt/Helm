@@ -318,7 +318,7 @@ export class SessionSubagents {
       if (s.spawned) {
         const byId = new Map(agents.map((agent) => [agent.id, agent]));
         const byTool = new Map(agents.filter((agent) => agent.toolUseId).map((agent) => [agent.toolUseId, agent]));
-        for (const card of this.#sessions.events.derive(s.id, logSubagents(s.engine), 0)) {
+        for (const card of this.#sessions.events.derive(s.id, logSubagents(s.engine), 0, { name: `subagents:${s.engine}` })) {
           const stored = byTool.get(card.id) ?? (card.threadId && byId.get(card.threadId));
           if (stored) { stored.toolUseId ??= card.id; continue; }
           agents.push({ ...card });

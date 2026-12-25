@@ -129,7 +129,7 @@ export const M = {
   CLI_UPDATE: 'cli.update',        // { engine? } -> { started, busy?, results[] }  now, one tool or all
   CLI_AUTO_UPDATE: 'cli.autoUpdate', // { on } -> { auto }  this machine's setting, on by default
   MESSAGE_DELIVERY_SETTING: 'session.delivery-setting', // { on? } -> { on } for new sends to this machine
-  ENV_BUNDLE: 'env.bundle',        // { have } -> { head, bundle }  this machine's saved version, for another to take
+  ENV_BUNDLE: 'env.bundle',        // { have, after? } -> { head, bundle, differs? }  this machine's saved version, for another to take
   // A machine runs a newer version: the one told checks at once, not on its
   // next two-minute round. Older machines refuse the method, which is fine.
   ENV_NEWER: 'env.newer',          // { full, time } -> { checking }
@@ -182,12 +182,12 @@ export const M = {
   CODEX_LOGIN: 'codex.login',      // { profileId, action: start | status | cancel, id? }
   PROFILE_LIST: 'profile.list',    // {} -> { profiles[], codexSignIns[] }
   AGENT_LIST: 'agent.list',        // { refresh?, models? } -> { agents[] } credential-free CLI capabilities
-  PROFILE_DEFAULTS: 'profile.defaults', // { profileId, effort?, mode?, speed? } -> { defaults }
+  PROFILE_DEFAULTS: 'profile.defaults', // { profileId, effort?, mode?, speed?, base? } -> { defaults }  base: the values the screen showed; one left as shown is not saved
   MODEL_LIST: 'model.list',        // { profileId, id?, all? } -> { default, models[], more?[], prefs?, effort?, efforts? }
-  MODEL_PREFS: 'model.prefs',      // { profileId, default, approved[], auto?, keepApproved? } -> { prefs, auto, news }  per-account picker filter; keepApproved: leave the saved list as it is
+  MODEL_PREFS: 'model.prefs',      // { profileId, default, approved[], auto?, keepApproved?, base? } -> { prefs, auto, news }  per-account picker filter; keepApproved: leave the saved list as it is; base: { default, approved } as the screen showed them, so only the owner's own changes are saved
   MODEL_NEWS: 'model.news',        // { profileId } -> { ok }  the owner has seen the notes about auto-added models
   CONTEXT_LIMIT: 'account.contextLimit', // { profileId | account, model, window: number|null } -> { matched, window, limits }  Claude's "compact at" size; omit window to only read
-  PICKER_PREFS: 'picker.prefs',    // { hidden?, last?, favs? } -> { picker }  what the new-session picker shows, shared by every device
+  PICKER_PREFS: 'picker.prefs',    // { hidden?, last?, favs?, base? } -> { picker }  what the new-session picker shows, shared by every device; base: { hidden?, favs? } as the screen showed them, so another device's change stays
   SESSION_LIST: 'session.list',    // { projects?: true } -> { sessions[], projects?: { [folder]: keys[] } }  keys: project-key.js
   SESSION_START: 'session.start',  // { cwd | quick: true, profileId, model?, effort?, mode?, speed?, title?, parent?, clone?: { repo, login? }, attach?: { cols, rows, watcher } } -> { session, attach?: { text, pty } }  attach: a new terminal's first screen in the same reply, its watcher already viewing. quick: no folder; runs in an empty ~/.helm/quick/<id> removed on delete. clone: the repo is cloned into cwd first; the chat is there at once with session.clone { repo, state, percent, error? }
   SESSION_START_REPLACE: 'session.start-replace', // { startId, replacementId } -> { ok }  only a safely refused start can be claimed
@@ -266,10 +266,10 @@ export const M = {
   // The brain: one agent for the whole network rather than one per folder.
   // The owner's preferences, the same list on every machine (owner.js), and
   // the keeper that updates it from chats on one machine (owner-keeper.js).
-  OWNER_GET: 'owner.get',          // {} -> { record, keeper }
+  OWNER_GET: 'owner.get',          // {} -> { record, keeper, merges }
   SIDEBAR_GET: 'sidebar.get',      // device -> hub { version? } -> { record? }, subscribe to sidebar changes
   SIDEBAR_SET: 'sidebar.set',      // device -> hub { look, base?, seen?, legacy? } -> { version } or conflicting { record }
-  OWNER_SET: 'owner.set',          // { lines?, keeper? } -> { record, keeper }
+  OWNER_SET: 'owner.set',          // { lines?, base?, keeper? } -> { record, keeper, merges, merged? }  base: the lines the edit started from; a change saved since then stays, and merged says so
   OWNER_KEEP: 'owner.keep',        // {} -> { record, keeper }  run the keeper now, on its machine
   OWNER_WORDS: 'owner.words',      // { since, read } -> { chats[] }  what the owner wrote here since
   BRAIN_DIGEST: 'brain.digest',    // {} -> { name, sessions[] }  this machine's line in the digest

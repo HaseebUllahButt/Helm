@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useState, type SetStateAction } from 'react';
 import { idb, txn } from '../idb';
+import { loadDraft } from '../draftStore';
 
 type Image = { name: string; mime: string; data: string; url: string };
 type StoredImage = Omit<Image, 'url'>;
@@ -8,13 +9,35 @@ const writes = new Map<string, Promise<void>>();
 
 const imagesKey = (env: string, session: string) => `draft-images:${env}:${session}`;
 
+const readImages = (key: string) => txn<StoredImage[] | undefined>('kv', 'readonly', store => store.get(key));
+
+/** Each picture has its label in the unsent words, so without one there is nothing to restore. */
+function wordsNamePictures(env: string, session: string) {
+  try { return /\[Image #\d+\]/.test(loadDraft(env, session)); } catch { return true; }
+}
+
+/**
+ * The browser's storage misses its time limit on a busy computer, with the
+ * pictures still safe in it. Ask again before saying they cannot be restored.
+ */
+async function restoreImages(env: string, session: string) {
+  for (let tries = 0; ; tries++) {
+    try { return await readImages(imagesKey(env, session)); }
+    catch (error) {
+      if (!wordsNamePictures(env, session)) return undefined;
+      if (tries >= 3) throw error;
+      await new Promise(resolve => setTimeout(resolve, 300 * 2 ** tries));
+    }
+  }
+}
+
 /** Whether the chat still holds unsent images. A failed read says yes: a chat is deleted on this answer. */
 export async function holdsDraftImages(env: string, session: string): Promise<boolean> {
   const key = imagesKey(env, session);
   await writes.get(key);
   // Without a database nothing was saved. The image labels in the words still count.
   if (!(await idb())) return false;
-  try { return !!(await txn<StoredImage[] | undefined>('kv', 'readonly', store => store.get(key)))?.length; }
+  try { return !!(await readImages(key))?.length; }
   catch { return true; }
 }
 
@@ -33,7 +56,7 @@ export function useDraftImages<T extends Image>(env: string, session: string, on
     scope.ready = (async () => {
       try {
         await previous;
-        const saved = await txn<StoredImage[] | undefined>('kv', 'readonly', store => store.get(scope.key));
+        const saved = await restoreImages(env, session);
         if (cancelled) return;
         scope.images = (saved ?? []).map(image => ({ ...image, url: `data:${image.mime};base64,${image.data}` }) as T);
       } catch {
@@ -42,7 +65,7 @@ export function useDraftImages<T extends Image>(env: string, session: string, on
       if (!cancelled) setState({ scope, images: scope.images, loading: false, saving: scope.pending > 0 });
     })();
     return () => { cancelled = true; scope.active = false; };
-  }, [scope, onError]);
+  }, [scope, env, session, onError]);
 
   const setImages = useCallback((next: SetStateAction<T[]>): Promise<void> => {
     scope.pending++;

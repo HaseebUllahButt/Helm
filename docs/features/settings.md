@@ -31,6 +31,13 @@
   then `up --real`, `rpc profile.list '{"refresh":true}'` and Run now: the
   list gains a line and "What the keeper last changed" shows it. With only
   fake accounts Run now says no account has a small model.
+- **Two devices (driven 2026-12-25):** type a line and do not save. Save another
+  list with `$V rpc owner.set '{"lines":[…]}'`. Then press Save: both changes
+  stay, and a note says so. The same holds for hidden agents, starred models
+  and Agent defaults.
+- **Rule:** a screen that saves a whole list or form also sends `base`, the
+  values that it showed. The machine then saves only what the owner changed.
+  An older app sends no `base`; its whole list replaces the saved one.
 - **Traps:** the copy reads the web build only at `up`; rebuild, then
   `down`/`up`. The keeper runs on one machine (the vm, else the oldest).
 - **Tests:** `test/owner-preferences`, `owner-sync`.
@@ -97,7 +104,10 @@
 - **Prove (screen only):** `$V key Control+Shift+s; $V click Updates; $V
   text` shows "verify-<you>" and the repo's current commit.
 - **Traps:** never press either GitHub button in the private copy: it runs
-  from the real repo. Machines sync the newest committed version between
+  from the real repo. To prove a button, run `verify-helm` inside a private
+  clone whose `origin` is another private clone, with a `systemctl` that
+  always fails first in `PATH`. Without that, the update restarts the owner's
+  real Helm. Machines sync the newest committed version between
   themselves; GitHub pulls happen only from the explicit button. Linux
   background services and macOS login services can take these updates.
   Native Windows has no automatic service replacement. Open apps reload at a quiet moment.

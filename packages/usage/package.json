@@ -8,7 +8,9 @@
     "./pricing": "./src/pricing.js",
     "./scan-cache": "./src/scan-cache.js",
     "./recache": "./src/recache.js",
+    "./moved-chats": "./src/moved-chats.js",
     "./off-thread": "./src/off-thread.js",
-    "./idle-history": "./src/idle-history.js"
+    "./idle-history": "./src/idle-history.js",
+    "./codex-helpers": "./src/codex-helpers.js"
   }
 }

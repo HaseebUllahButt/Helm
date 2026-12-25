@@ -261,7 +261,7 @@ export function NeedCard({ s, machine, helperFailure, selected = false, onOpen, 
           <Icon name={icon} size={17} />
           <span className="need-info">
             <span className="need-context">
-              <span className="need-title">{s.title}</span>
+              <span dir="auto" className="need-title">{s.title}</span>
               {s.delegation && <span className="need-helper">· Helper</span>}
               <span className="need-machine">· {machine}</span>
               {(s.pending ?? 0) > 1 && <span className="need-count">{s.pending}</span>}
@@ -304,7 +304,7 @@ export const HomeRow = memo(function HomeRow({ envId, s, machine, onOpen, note, 
   const chip = mood === 'working' || mood === 'needs' || mood === 'failed' ? null
     : s.recovery?.kind === 'interrupted' ? <span className="chip exited">stopped</span>
     : unknownThread(s) ? <StatusChip status="unknown" /> : null;
-  const title = <span className={`tri-title${name.cut ? ' cut' : ''}`} ref={fadeWhenCut}>{name.text}</span>;
+  const title = <span dir="auto" className={`tri-title${name.cut ? ' cut' : ''}`} ref={fadeWhenCut}>{name.text}</span>;
   const status = note && slim ? <span className="tstat quiet" data-mood="quiet">{note}</span> : chip ?? <ThreadStatus s={s} mood={mood} now={now} />;
   const mark = <EngineMark engine={eng.cls} className="tri-mark" />;
   const hover = useRef<ReturnType<typeof setTimeout>>();
@@ -320,7 +320,15 @@ export const HomeRow = memo(function HomeRow({ envId, s, machine, onOpen, note, 
           if (!selected && e.pointerType === 'mouse') hover.current = setTimeout(() => warmChat(envId, s), 150);
         }}
         onPointerLeave={cancelHover}
-        onPointerDown={() => { cancelHover(); if (!selected) warmChat(envId, s); }}
+        onPointerDown={e => {
+          cancelHover();
+          if (selected) return;
+          // A finger that starts to scroll also presses a row first. The
+          // browser then cancels the press, before this short wait ends.
+          if (e.pointerType === 'mouse') warmChat(envId, s);
+          else hover.current = setTimeout(() => warmChat(envId, s), 60);
+        }}
+        onPointerCancel={cancelHover}
         onKeyDown={actions?.onDelete ? (e) => { if (deleteKey(e, e.currentTarget)) { e.preventDefault(); setEnding(true); } } : undefined}
         title={`${s.title}\n${where}`} data-where={where}
       >

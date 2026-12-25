@@ -203,3 +203,14 @@ test('a machine address is held to a bare https origin', async (t) => {
     /origin/
   );
 });
+
+test('a machine name picks one machine, or none', () => {
+  const net = { machines: Object.fromEntries([['aa11', 'home'], ['bb22', 'Laptop'], ['bb33', 'laptop'], ['cc44', 'Laptop-2']]
+    .map(([id, name]) => [id, { id, name }])) };
+  const pick = (who) => N.findMachine(net, who).id;
+  assert.equal(pick('HOME'), 'aa11');
+  assert.equal(pick('bb3'), 'bb33');
+  assert.equal(pick('laptop-'), 'cc44', 'a unique start of a name');
+  for (const who of ['Laptop', 'bb']) assert.throws(() => pick(who), /matches 2 machines: Laptop \(bb22\), laptop \(bb33\)/);
+  for (const who of ['', undefined]) assert.throws(() => pick(who), /Give a machine name/);
+});

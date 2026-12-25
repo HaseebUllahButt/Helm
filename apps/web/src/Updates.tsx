@@ -59,9 +59,10 @@ export function UpdatesView({ client, envs, onBack, onRefresh, onOpenSession }: 
       setOut((o) => ({ ...o, [env.id]: { state: 'working', text: 'Helm is getting the GitHub version.' } }));
       try {
         const r: any = await client.rpc(env.id, 'env.update', { replace: true }, 300_000);
+        const kept = r.backup ? ` Your changes, also the unsaved ones, are on branch ${r.backup}.` : '';
         setOut((o) => ({ ...o, [env.id]: r.updated
-          ? { state: 'done', text: `Helm updated.${r.backup ? ` Your changes remain on ${r.backup}.` : ''}` }
-          : { state: r.reason?.startsWith('already') ? 'same' : 'refused', text: r.reason?.startsWith('already') ? 'Helm already matches the GitHub version.' : errorMessage(r.reason, { machine: env.name, fallback: 'Helm did not update. Try again.' }) } }));
+          ? { state: 'done', text: `Helm updated.${kept}` }
+          : { state: r.reason?.startsWith('already') ? 'same' : 'refused', text: (r.reason?.startsWith('already') ? 'Helm already matches the GitHub version.' : errorMessage(r.reason, { machine: env.name, fallback: 'Helm did not update. Try again.' })) + kept } }));
       } catch (e: any) {
         setOut((o) => ({ ...o, [env.id]: { state: 'failed', text: errorMessage(e, { machine: env.name }) } }));
       }

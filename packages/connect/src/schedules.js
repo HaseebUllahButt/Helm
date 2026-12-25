@@ -41,12 +41,14 @@ export function nextScheduledRun(record, from) {
   throw new Error('could not find the next scheduled time');
 }
 
+const CHAT_ERROR = 'The chat stopped with an error. Continue it to run this task.';
+
 /** Shown until the next run. The task stays on. */
-function missedRun(record) {
+function missedRun(record, why) {
   const at = new Date(record.nextRunAt), format = { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
   let when;
   try { when = at.toLocaleString('en-US', { ...format, timeZone: record.timeZone }); } catch { when = at.toLocaleString('en-US', format); }
-  return `Helm missed the run of ${when}. The machine was off or asleep, or the chat was stopped.`;
+  return `Helm missed the run of ${when}. ${why || 'The machine was off or asleep, or the chat was stopped.'}`;
 }
 
 export class Schedules {
@@ -156,6 +158,14 @@ export class Schedules {
     if (record?.type === 'event') record.enabled = false;
     this.records = this.records.filter(r => r.id !== id); this.rates.delete(id); this.waitingSaved.delete(id); this.persist(); return { ok: true };
   }
+  /** An error that nobody handled yet blocks its own chat. An error that the owner dismissed does not. */
+  errorBlocks(chat) { return !!chat?.recovery && !chat.recovery.dismissed; }
+  /** A new chat does not need the last one to be well, but it would meet the same usage limit. */
+  limitBlocks(chat) { return this.errorBlocks(chat) && chat.recovery.kind === 'limited' && chat.recovery.resetAt > this.now(); }
+  chatError(record) {
+    if (record.freshThread) return null;
+    try { return this.errorBlocks(this.sessions.get(record.sessionId)) ? CHAT_ERROR : null; } catch { return null; }
+  }
   async run(id, manual = true, delivery = null) {
     const record = this.records.find(r => r.id === id);
     if (!record) throw new Error('schedule not found');
@@ -167,16 +177,19 @@ export class Schedules {
     }
     const source = this.sessions.get(record.sessionId);
     let last; try { last = record.lastSessionId && this.sessions.get(record.lastSessionId); } catch { /* deleted result */ }
-    if (source.archived || source.stoppedAt || source.recovery || (record.freshThread ? last && !last.archived && (last.stoppedAt || last.recovery || !this.sessions.canReturnTask(last.id)) : !this.sessions.canReturnTask(source.id))) {
+    const failed = record.freshThread ? this.limitBlocks(source) || this.limitBlocks(last) : this.errorBlocks(source);
+    if (source.archived || source.stoppedAt || failed || (record.freshThread ? last && !last.archived && (last.stoppedAt || !this.sessions.canReturnTask(last.id)) : !this.sessions.canReturnTask(source.id))) {
       // A busy chat runs a timed task as soon as it is free, however long that
       // takes: the due time moves along with it. A stopped chat's does not.
-      const held = source.archived || source.stoppedAt || source.recovery || record.freshThread && (last?.stoppedAt || last?.recovery);
+      const held = source.archived || source.stoppedAt || failed || record.freshThread && last?.stoppedAt;
+      const error = !source.archived && !source.stoppedAt && this.chatError(record);
+      if (!manual && error && !record.lastError?.endsWith(error)) { record.lastError = error; this.persist(); }
       if (!manual && record.type === 'fixed_time' && !held) {
         const saved = this.waitingSaved.get(id) ?? 0;
         record.nextRunAt = this.now();
         if (record.nextRunAt - saved >= 60000) { this.waitingSaved.set(id, record.nextRunAt); this.persist(); }
       }
-      return { skipped: true, reason: 'The thread is busy, stopped, or needs attention.' };
+      return { skipped: true, reason: error || 'The thread is busy, stopped, or needs attention.' };
     }
     const generation = this.generation;
     const stopGeneration = source.stopGeneration ?? 0;
@@ -203,7 +216,7 @@ export class Schedules {
       }
       if (generation !== this.generation || source.stoppedAt || source.archived || (source.stopGeneration ?? 0) !== stopGeneration) throw new Error('automation cancelled before dispatch');
       const accepted = this.sessions.events?.turnState(session.id, turnId);
-      if (record.freshThread && (session.archived || session.stoppedAt || session.recovery || !accepted && !this.sessions.canReturnTask(session.id))) return { skipped: true, reason: 'The execution thread is waiting for startup or approval.' };
+      if (record.freshThread && (session.archived || session.stoppedAt || this.errorBlocks(session) || !accepted && !this.sessions.canReturnTask(session.id))) return { skipped: true, reason: 'The execution thread is waiting for startup or approval.' };
       if (delivery && !accepted) {
         const error = outsideModeError(session);
         if (error) throw new Error(error);
@@ -269,7 +282,7 @@ export class Schedules {
       for (const record of [...this.records]) {
         if (generation !== this.generation) break;
         if (record.type === 'event' || !record.enabled || this.running.has(record.id)) continue;
-        if (record.type === 'fixed_time' && !record.dispatching && this.now() - record.nextRunAt > 600000) record.lastError = missedRun(record);
+        if (record.type === 'fixed_time' && !record.dispatching && this.now() - record.nextRunAt > 600000) record.lastError = missedRun(record, this.chatError(record));
         const delivery = record.type === 'webhook' ? record.deliveries?.find(d => d.status === 'pending' || d.status === 'error') : null;
         if (record.type === 'webhook' ? !delivery : record.nextRunAt > this.now()) continue;
         try {

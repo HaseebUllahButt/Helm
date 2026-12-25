@@ -890,7 +890,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
                 }}
               />
             ) : (
-              <h1 className={`crumb-title${shownTitle(session.title).cut ? ' cut' : ''}`} ref={fadeWhenCut} title={session.title}
+              <h1 dir="auto" className={`crumb-title${shownTitle(session.title).cut ? ' cut' : ''}`} ref={fadeWhenCut} title={session.title}
                 onDoubleClick={() => { setNameDraft(session.title); setRenaming(true); }}>{shownTitle(session.title).text}</h1>
             )}
           </div>

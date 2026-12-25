@@ -47,6 +47,11 @@ export class GrokDriver extends AcpDriver {
       args: () => [],
       acpMode: (m) => modeFor('grok', m)?.acp ?? null,
       applyMode: (d, m, call) => applyGrokMode(d, m, call),
+      // Grok names this option in its guide and does not list it on a new
+      // session. It takes effect at the next message (tried with 1.0.116).
+      effortId: 'reasoning_effort',
+      effortAtStart: true,
+      adoptOption: (d) => d.effort ? ['reasoning_effort', d.effort] : null,
     }, opts);
   }
 

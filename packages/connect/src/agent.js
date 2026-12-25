@@ -21,7 +21,7 @@ import { wakeState, wakeHash, WAKE_EXEC } from '@helm/protocol/wake-state';
 import { localWakeAdapters, sendWake, wakeExecArgs } from './wake-machine.js';
 import { logReader, nativeFeatures } from './log-index-native.js';
 import { BASH_GUARD_MODES } from './pi-settings.js';
-import { modesFor, defaultMode } from './modes.js';
+import { modesFor, defaultMode, isReadOnly } from './modes.js';
 import { Sessions, wire } from './sessions.js';
 import { getProfiles, refreshProfiles, currentProfiles, materialize } from './profiles.js';
 import { listModels, mergeLiveModelCatalog, followNewModels, setAsideSignedOut } from './models.js';
@@ -53,7 +53,7 @@ import { LocalModelJobs } from './local-model-jobs.js';
 import { Screens } from './screen.js';
 import { ownerSeenAt, ownerDevice, noteOwnerDevice, OWNER_METHODS } from '@helm/protocol/owner-seen';
 import { publicHosts } from '@helm/protocol/share';
-import { brief, render, summaryLine, readThread, readSnapshot, sessionMatches, snapshotReply, writeSnapshot, mergeSnapshot, fold } from './brain.js';
+import { brief, render, summaryLine, readThread, readSnapshot, FULL_ID, sessionMatches, snapshotReply, writeSnapshot, mergeSnapshot, fold } from './brain.js';
 import { forWire } from './events.js';
 import { hubRpc } from './hub-client.js';
 import { HubMesh } from './hub-mesh.js';
@@ -79,6 +79,7 @@ import { sidebarVersion, syncSidebar, watchSidebar } from '../../protocol/sideba
 import { OwnerKeeper, ownerWords, askHidden } from './owner-keeper.js';
 import { SearchIndex } from './search-index.js';
 import { EVENTS_DIR } from './events.js';
+import { saveCompileCache } from './compile-cache.js';
 import { SendEngine } from './send-engine.js';
 import { CopyReceiver } from './copy-transport.js';
 import { Schedules } from './schedules.js';
@@ -121,6 +122,8 @@ const COMPACT_EVERY_MS = 6 * 60 * 60_000;
 const HEARTBEAT_MS = 20_000;
 /** Cache warm-ups wait this long, so they never compete with coming online. */
 const WARM_DELAY_MS = 2_000;
+/** Everything a start loads is in by now. */
+const SAVE_CODE_MS = 5_000;
 /** The first quiet update check, once startup has settled. */
 const UPDATE_AFTER_START_MS = 20_000;
 /** How often machines compare saved versions. */
@@ -378,7 +381,7 @@ export class Link {
     this.binaryTunnel = false;
     // Pieces go out only after this hub's welcome says it joins them.
     this.lanes = false;
-    this.#out = new FrameLanes(ws, { text: () => this.lanes, binary: () => this.lanes && this.binaryTunnel });
+    this.#out = new FrameLanes(ws, { text: () => this.lanes, binary: () => this.lanes && this.binaryTunnel, local: isSelf });
     const parts = new TunnelFrames();
     const pieces = new FramePieces();
 
@@ -386,6 +389,7 @@ export class Link {
       if (!current()) { ws.terminate(); return; }
       this.#backoff = RECONNECT_MIN;
       this.connected = true;
+      this.refused = false;
       this.watched = true;
       this.#heartbeat();
       this.daemon.onLinkUp(this);
@@ -430,6 +434,9 @@ export class Link {
     ws.on('unexpected-response', (_request, response) => {
       response.resume();
       ws.terminate();
+      if (response.statusCode !== 401 || this.refused || !current()) return;
+      this.refused = true;
+      console.log(`[helm] ${this.url} refused the sign-in of this machine. Check that both clocks are correct and that "helm machines" there still lists this machine. Helm tries again.`);
     });
   }
 }
@@ -444,6 +451,8 @@ export class Daemon {
   #syncAgain = false;
   /** Machines told about a version: "machine commit". */
   #toldNewer = new Set();
+  /** Versions already compared that both have their own changes: "mine theirs". */
+  #differ = new Map();
   /** Set when this machine and another both have their own changes. */
   syncNote = null;
 
@@ -459,7 +468,7 @@ export class Daemon {
       const running = (await this.#versionP)?.full;
       const net = loadNetwork() ?? this.net;
       const r = await synchronizeVersion({ running, currentVersion, rebuildIfCommitted,
-        rebuildStaleApp, syncFromBundle, net, id: this.id, rpc: hubRpc, told: this.#toldNewer });
+        rebuildStaleApp, syncFromBundle, net, id: this.id, rpc: hubRpc, told: this.#toldNewer, differ: this.#differ });
       this.syncNote = r.note ?? null;
       if (r.updated) { this.#syncAgain = false; console.log('[helm] updated Helm - restarting now'); }
     } catch (err) {
@@ -868,6 +877,8 @@ export class Daemon {
     // every couple of minutes.
     const first = setTimeout(() => { if (!this.#stopped) void this.#syncVersions(); }, UPDATE_AFTER_START_MS);
     first.unref?.();
+    const saveCode = setTimeout(saveCompileCache, SAVE_CODE_MS);
+    saveCode.unref?.();
     // Browser folders of chats deleted while Helm was down, and the space
     // closed windows refill by themselves.
     const tidy = setTimeout(() => { if (!this.#stopped) void this.browsers.manager.tidy().catch(() => {}); }, 60_000);
@@ -2161,7 +2172,8 @@ export class Daemon {
       case M.GUEST_CANCEL: this.guestWork.cancel(p.id); return { ok: true };
       case 'keys.exec':
       case M.EXEC_START: {
-        if (p.sessionId && ['plan', 'readonly', 'read'].includes(this.sessions.get(p.sessionId).mode)) {
+        const chat = p.sessionId && this.sessions.get(p.sessionId);
+        if (chat && isReadOnly(chat.engine, chat.mode)) {
           throw new Error('a read-only session cannot start managed commands');
         }
         if (method === 'keys.exec') {
@@ -2221,7 +2233,7 @@ export class Daemon {
         else if (p.relay) return { on: await this.agentMessages.deliveryEnabled(p.relay) };
         return { on: this.inputDelivery.enabled };
 
-      case M.ENV_BUNDLE: return makeBundle({ have: Array.isArray(p.have) ? p.have : [] });
+      case M.ENV_BUNDLE: return makeBundle({ have: Array.isArray(p.have) ? p.have : [], after: p.after });
       // Another machine runs a newer version: check now. The round itself
       // asks every machine, so a false notice costs one check.
       case M.ENV_NEWER: {
@@ -2288,20 +2300,22 @@ export class Daemon {
       // The owner's preferences: the same list on every machine, so any one
       // answers; the keeper's run state lives on the keeper's machine.
       case M.OWNER_GET:
-        return { record: loadOwner(), keeper: this.keeper.status() };
+        // `merges`: owner.set takes `base` and keeps changes from other devices.
+        return { record: loadOwner(), keeper: this.keeper.status(), merges: true };
       case M.OWNER_SET: {
-        const { record, changed } = editOwner({
+        const { record, changed, merged } = editOwner({
           lines: p.lines === undefined ? undefined : Array.isArray(p.lines) ? p.lines.map(String) : String(p.lines),
+          base: Array.isArray(p.base) ? p.base.map(String) : undefined,
           keeper: typeof p.keeper === 'boolean' ? p.keeper : undefined,
         }, {
           by: 'owner', where: this.name,
           why: p.lines === undefined ? `Keeper turned ${p.keeper ? 'on' : 'off'}` : 'Edited in the app',
         });
         if (changed) this.broadcastFrame(T.OWNER, { record });
-        return { record, keeper: this.keeper.status() };
+        return { record, keeper: this.keeper.status(), merges: true, ...(merged ? { merged } : {}) };
       }
       case M.OWNER_KEEP:
-        return { record: loadOwner(), keeper: this.keeper.runNow() };
+        return { record: loadOwner(), keeper: this.keeper.runNow(), merges: true };
       case M.SESSION_SEARCH: {
         // The first search after install reads every chat log once (a second
         // or two); after that the index follows live events and only logs that grew.
@@ -2601,7 +2615,7 @@ export class Daemon {
       case M.MODEL_PREFS: {
         const profile = (await getProfiles()).find((x) => x.id === p.profileId);
         if (!profile) throw new Error(`unknown profile: ${p.profileId}`);
-        return { ok: true, prefs: saveModelPrefs(profile, { default: p.default, approved: p.approved, auto: p.auto, keepApproved: p.keepApproved === true }), ...modelWatch(profile) };
+        return { ok: true, prefs: saveModelPrefs(profile, { default: p.default, approved: p.approved, auto: p.auto, keepApproved: p.keepApproved === true, base: p.base }), ...modelWatch(profile) };
       }
 
       case M.MODEL_NEWS: {
@@ -2613,7 +2627,8 @@ export class Daemon {
 
       case M.SESSION_LIST: {
         if (p.parentId) await this.sessions.reconcileRemoteHelpers(p.parentId);
-        let sessions = await this.sessions.list({ parentId: p.parentId, includeDelegations: p.includeDelegations === true, includeDetected: p.includeDetected === true, nested: p.nested === true });
+        const one = p.includeDelegations === true && !p.parentId && !p.projects && FULL_ID.test(p.find) ? this.sessions.listOne(p.find) : null;
+        let sessions = one ?? await this.sessions.list({ parentId: p.parentId, includeDelegations: p.includeDelegations === true, includeDetected: p.includeDetected === true, nested: p.nested === true });
         // `helm thread <id>` and the like look for one chat on every machine.
         // The whole list with every helper was megabytes on a slow link.
         if (typeof p.find === 'string' && p.find) sessions = sessions.filter((s) => sessionMatches(s, p.find));

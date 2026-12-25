@@ -316,3 +316,39 @@ export const q = {
      WHERE (status = 'running' AND updated_at < ?) OR created_at < ?`
   ),
 };
+
+/**
+ * When each device was last here. A write waits for the disk, and one for
+ * every socket opened or closed held all requests on a busy machine, so the
+ * times are kept in memory and saved together.
+ */
+const SEEN_SAVE_MS = 5000;
+const unsavedSeen = new Map();
+let seenTimer = null;
+
+export function noteSeen(id, at) {
+  if (!id) return;
+  unsavedSeen.set(id, at);
+  seenTimer ??= setTimeout(saveSeen, SEEN_SAVE_MS);
+  seenTimer.unref?.();
+}
+
+export function forgetSeen(id) {
+  unsavedSeen.delete(id);
+  q.seenDelete.run(id);
+}
+
+export function saveSeen() {
+  clearTimeout(seenTimer); seenTimer = null;
+  const rows = [...unsavedSeen];
+  unsavedSeen.clear();
+  if (!rows.length) return;
+  try {
+    db.exec('BEGIN');
+    for (const [id, at] of rows) q.seenSet.run(id, at);
+    db.exec('COMMIT');
+  } catch { try { db.exec('ROLLBACK'); } catch { /* presence is a courtesy */ } }
+}
+
+/** Device id -> when it was last here, with what is not saved yet. */
+export const seenTimes = () => new Map([...q.seenAll.all().map((r) => [r.device_id, r.seen_at]), ...unsavedSeen]);

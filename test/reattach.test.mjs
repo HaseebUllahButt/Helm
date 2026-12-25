@@ -159,6 +159,32 @@ test('a finished Codex chat waits for its next message; a busy one is reattached
   await again.stop();
 });
 
+test('a start skips a finished chat until its log changes', async () => {
+  const { make, drivers } = setup('finished-log', { procHost: Object.assign(new EventEmitter(), { hasProc: () => false, procPipe: () => null }) });
+  let sessions = await make();
+  const { id } = await sessions.start({ cwd: '/tmp', profileId: 'claudea' });
+  await sessions.input(id, 'hi'); drivers.get(id).finish('t1');
+  const restart = async () => {
+    await sessions.stop();
+    sessions = await make();
+    const read = new Set();
+    for (const name of ['glance', 'tail']) {
+      const real = sessions.events[name].bind(sessions.events);
+      sessions.events[name] = (chat, ...rest) => { read.add(chat); return real(chat, ...rest); };
+    }
+    await sessions.resume();
+    return read.has(id);
+  };
+  assert.equal(await restart(), true, 'the first start reads it');
+  assert.equal(await restart(), false, 'nothing changed, so nothing is read');
+  assert.equal(sessions.events.pending(id).length, 0);
+  // The old Helm died in the middle of a reply it had just logged.
+  sessions.events.append(id, { type: 'turn.start', turnId: 't2', text: 'more' });
+  assert.equal(await restart(), true);
+  assert.equal(sessions.get(id).recovery?.kind, 'restart');
+  await sessions.stop();
+});
+
 test('reconnects run a few at a time, not all at once', async () => {
   const { make, drivers } = setup('concurrency', { reattachConcurrency: 2 });
   const first = await make();

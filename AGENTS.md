@@ -10,6 +10,10 @@ the code, `git log` or `helm help` shows is not repeated here.
   worktree: it merges, pushes, and waits until each online machine runs the
   new commit and serves an app built from it. Fix what it reports; never
   call the work shipped while it fails.
+- Ship through GitHub: open an issue that says what the owner sees go wrong,
+  open a pull request from your branch that names it ("Fixes #12"), and merge
+  it with a merge commit. Then update your branch to main and run `helm ship`.
+  Only `why` has the GitHub login that can do this: `helm exec why -- gh ...`.
 - Develop in the source checkout or a worktree. Temporary scripts go under
   ~/.helm, never inside an installed checkout.
 - Installed copies often hold other chats' unsaved edits. Never reset or stash

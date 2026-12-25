@@ -23,7 +23,7 @@ export function PriceEditor({ initial, models, prices, onSave, onClose }: {
   const [error, setError] = useState(false);
   const existing = Object.hasOwn(prices, model) ? prices[model] : undefined;
   function save(rate?: UsagePrices[string]) {
-    const next = { ...prices };
+    const next = readPrices();
     if (rate) next[model] = rate;
     else delete next[model];
     try { localStorage.setItem(KEY, JSON.stringify(next)); }

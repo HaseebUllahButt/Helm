@@ -8,8 +8,9 @@ preserves the snapshot's removals without bringing back files absent from it.
 Stop all writers before making a backup. Use a stopped copy of the data folder.
 The library requires `offline: true` and checks the source twice for changes.
 That check cannot prove that a live database is consistent. Do not back up a
-running Helm folder. Links, sockets, and other special files cause a refusal;
-the library never silently omits them. It does not stop any services.
+running Helm folder. Links, sockets, and other special files cause a refusal
+that names the file; the library never silently omits them. The one exception
+is `helm-node`, a link that Helm makes again. It does not stop any services.
 
 Use a stopped data copy. These commands never stop the running installation:
 
@@ -53,6 +54,7 @@ blocks normal Helm startup and standalone agent construction.
 The restore does not start Helm, connect to another machine, or submit any work.
 It preserves queued work as evidence for review. It does not execute it.
 Restored files have private permissions; executable modes are not restored.
+Windows cannot restore a file with a backslash in its name; Linux and Mac can.
 
 There is no activation command. Do not remove the review markers or move the
 saved files into a live Helm folder. An old backup cannot know about device

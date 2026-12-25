@@ -8,6 +8,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { Confirm, TextPrompt } from '../Modal';
 import { recacheWarning, type Recache } from '@helm/usage/recache';
 import { Markdown } from '../Markdown';
+import { MessageText } from '../leftToRight';
 import { DeliveryStatus } from './DeliveryStatus';
 import { Composer } from './Composer';
 import { Controls, trayPrefs, type Kind } from './Controls';
@@ -562,7 +563,7 @@ export function SessionView({ client, env, machines, session, terminals = [], on
         {/* As in a Helm chat: the title and what needs a look now. Where it
             runs and with what are a hover away and in the ⋯ menu. */}
         <div className="titles" title={where}>
-          <h1>{session.title}</h1>
+          <h1 dir="auto">{session.title}</h1>
           {!isShell && messages && (readError || !env.online) && <span className="sub"><span className="offline" role="status">Saved chat · reconnecting…</span></span>}
         </div>
         <StatusChip status={compacting && status === 'working' ? 'compacting' : status} at={statusAt} />
@@ -810,7 +811,7 @@ const Turn = memo(function Turn({ m }: { m: Message }) {
         <div className="bubble">{!!display.attachments?.length && <div className="turn-images">{display.attachments.map((a, i) => a.data
           ? <img key={i} className="turn-image" src={`data:${a.mime};base64,${a.data}`} alt={a.filename} title={`Image #${i + 1}${a.filename ? ` · ${a.filename}` : ''}`} loading="lazy" decoding="async" />
           : <GoneImage key={i} filename={a.filename} />
-        )}</div>}{display.text}</div>
+        )}</div>}<MessageText text={display.text ?? ''} /></div>
       </div>
     );
   }
