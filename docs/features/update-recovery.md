@@ -50,3 +50,8 @@ Private checks:
 - `test/update-recovery.test.mjs`: interrupted updates, compiled reader recovery, and kept packages and app.
 - `test/version-sync.test.mjs`: the `env.newer` notice.
 - `test/release.test.mjs`: prepared files and startup confirmation.
+- **Agent output during a restart:** the old Helm saves the half line it was
+  reading (`TerminalHost.handOff`), and the process host keeps up to 32 MB per
+  agent until the new Helm reads it. A running host keeps its old limit until
+  it ends. Finished Codex chats are not reattached: one server holds them all,
+  and each attaches at its next message.
