@@ -8,6 +8,7 @@ import { fakeCli, collect } from './helpers.mjs';
 import { OpencodeDriver, Opencode2Driver, forgetSpentFree } from '../packages/connect/src/drivers/opencode.js';
 import { GrokDriver } from '../packages/connect/src/drivers/grok.js';
 import { DevinDriver } from '../packages/connect/src/drivers/devin.js';
+import { tokensOf } from '../packages/connect/src/drivers/acp.js';
 
 // Both ACP engines run the same turn against the same vocabulary; the only
 // difference is argv and which session modes exist. The devin fixtures are
@@ -366,6 +367,10 @@ async function onMessage(m) {
         await sleep(50);
         return reply({ stopReason: 'end_turn' });
       }
+      if (scenario === 'cost') {
+        globalThis.cost = (globalThis.cost ?? 0) + 0.25;
+        out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'usage_update', used: 1, size: 2, cost: { amount: globalThis.cost, currency: 'USD' } } } });
+      }
       await sleep(Number(process.env.FAKE_TURN_MS ?? 0));
       return reply({ stopReason: 'end_turn' });
     }
@@ -482,6 +487,31 @@ test('acp: a stop while the agent starts leaves a chat that takes the next messa
   await sending;
   assert.deepEqual(stuck.log.of('status').map((e) => e.status), ['working', 'exited']);
   assert.equal(stuck.log.of('error').length, 0);
+});
+
+test('acp: the token counts of a reply hold each token once', async () => {
+  const opencode = { inputTokens: 2, outputTokens: 1, thoughtTokens: 9, cachedReadTokens: 50, cachedWriteTokens: 60, totalTokens: 122 };
+  assert.deepEqual(tokensOf(opencode), { input: 2, output: 10, cacheRead: 50, cacheWrite: 60 });
+  const inside = { inputTokens: 100, outputTokens: 10, thoughtTokens: 4, cachedReadTokens: 60, totalTokens: 110 };
+  assert.deepEqual(tokensOf(inside), { input: 40, output: 10, cacheRead: 60, cacheWrite: undefined });
+
+  // Devin's result has the last model call only; the record has two.
+  const { driver, log } = make('devin', 'command');
+  await driver.send('go');
+  const ask = await log.until((e) => e.type === 'permission.request');
+  await driver.answer(ask.requestId, { option: 'allow' });
+  const { usage } = await log.until((e) => e.type === 'turn.done');
+  assert.deepEqual([usage.input, usage.output, usage.cacheRead], [6807, 119, 21370]);
+  await driver.kill();
+});
+
+test('acp: a running total of the chat gives the price of each reply', async (t) => {
+  const { driver, log } = live(t, 'cost');
+  for (const n of [1, 2]) {
+    await driver.send('go');
+    await log.until(() => log.of('turn.done').length === n);
+  }
+  assert.deepEqual(log.of('turn.done').map((e) => e.costUsd), [0.25, 0.25]);
 });
 
 test('acp: a palette read during a cold start shares it instead of racing the prompt', async (t) => {
