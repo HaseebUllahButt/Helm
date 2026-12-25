@@ -103,7 +103,8 @@ until `text` starts with "helm / Search anything".
   check.
 - **Rules:** a machine sends a chat update only when it changes what the
   app holds. Status goes at once; counter-only changes share one update
-  per chat per 0.5 s (`session-updates.js`).
+  per chat per 0.5 s (`session-updates.js`). A field that the machine deletes
+  from a chat goes out as null (`CAN_END`), or devices keep its old value.
 - **Tests:** `test/browser/sidebar`, `sidebar-shelves`, `offline-cache`; `test/inventory`, `inventory-active`,
   `session-updates`.
 
