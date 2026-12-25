@@ -107,6 +107,15 @@ test('ids, and the number of them, are bounded', () => {
   assert.equal(kept['NOT-HEX'], undefined);
 });
 
+test('a removal arrives however many came before it', () => {
+  const revoked = {};
+  for (let i = 0; i < 400; i++) revoked[i.toString(16).padStart(12, 'a')] = i;
+  revoked['NOT-HEX'] = 1;
+  const kept = N.sanitizeRoster({ id: 'n1', revoked }).revoked;
+  delete revoked['NOT-HEX'];
+  assert.deepEqual(kept, revoked);
+});
+
 // ------------------------------------------------------------- convergence
 
 test('what a machine authors is what a peer stores, byte for byte', () => {

@@ -925,12 +925,10 @@ export function sanitizeRoster(incoming, { now = Date.now() } = {}) {
   take(incoming.machines, machineRecord, out.machines);
   take(incoming.devices, deviceRecord, out.devices);
 
-  let n = 0;
+  // Every removal counts, however many there are: they are kept for ever, and
+  // a dropped one leaves a removed device its access here.
   for (const [id, at] of Object.entries(incoming.revoked ?? {})) {
-    if (n >= MAX_RECORDS) break;
-    if (!ids.test(id)) continue;
-    out.revoked[id] = stampOf(at, ceiling) ?? now;
-    n += 1;
+    if (ids.test(id)) out.revoked[id] = stampOf(at, ceiling) ?? now;
   }
   return out;
 }
