@@ -11,8 +11,8 @@ before(async () => {
       import { SessionView } from './apps/web/src/App';
       import { DrivenSession } from './apps/web/src/session/DrivenSession';
       import { QueueEdit } from './apps/web/src/session/QueueEdit';
-      import { clipboardImages } from './apps/web/src/session/image';
-      window.clipboardImages = clipboardImages;
+      import { pastedFiles } from './apps/web/src/session/image';
+      window.pastedFiles = pastedFiles;
       window.calls=[]; window.messageNumbers=[]; window.fail=false;
       window.pending=[];
       const client={pendingActions:()=>window.pending,resumeActions:async()=>[],input:(env,params,_timeout,id)=>{window.messageNumbers.push(id);return client.rpc(env,'session.input',params);},on:()=>()=>{},subscribe:()=>()=>{},rpc:async(env,method,params)=>{
@@ -182,8 +182,14 @@ test('native Claude paste prepares a preview and sends image bytes to the thread
 test('clipboard file items work when the clipboard file list is empty, without duplicating normal files',async t=>{
   const p=await pageFor(t);const counts=await p.evaluate(()=>{
     const file=new File(['x'],'s.png',{type:'image/png'});const items=[{kind:'file',getAsFile:()=>file}];
-    return [window.clipboardImages({files:[],items}).length,window.clipboardImages({files:[file],items}).length];
+    return [window.pastedFiles({files:[],items}).length,window.pastedFiles({files:[file],items}).length];
   });assert.deepEqual(counts,[1,1]);
+  // Copied cells come with a picture of themselves; a copied file comes with its name or path.
+  const kept=await p.evaluate(()=>{
+    const cells=new File(['x'],'image.png',{type:'image/png'});const doc=new File(['x'],'my plan.pdf',{type:'application/pdf'});
+    const from=(file,text)=>window.pastedFiles({files:[file],items:[],getData:()=>text}).length;
+    return [from(cells,'Name\tTotal\nAlice\t42'),from(cells,''),from(doc,'my plan.pdf'),from(doc,'/home/me/my plan.pdf'),from(doc,'file:///home/me/my%20plan.pdf')];
+  });assert.deepEqual(kept,[0,1,1,1,1]);
 });
 for(const mode of ['Driven'])test(`${mode} documents dropped anywhere on the chat become file chips and send as they are`,async t=>{
   const p=await pageFor(t);if(mode==='Driven')await p.evaluate(()=>window.showDriven());

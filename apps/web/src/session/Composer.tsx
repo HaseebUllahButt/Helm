@@ -2,7 +2,7 @@ import { createPortal } from 'react-dom';
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { useNow } from '../useNow';
 import { fitTextarea } from '../fitTextarea';
-import { looksLikeImage, clipboardFiles, isImageAttachment } from './image';
+import { looksLikeImage, pastedFiles, isImageAttachment } from './image';
 import { useDictation, type Transcribe } from './voice';
 import type { Turn } from './types';
 import { caretPastTag, renumberImages, splitTags, wholeTagEdit } from './attachTags';
@@ -638,7 +638,7 @@ function ComposerBody({ suggestion, ask, compacting, draft, setDraft, onSend, on
             }}
             onPaste={(e) => {
               // Text, however long, goes in as it is: the owner reads and edits it there.
-              if (take(clipboardFiles(e.clipboardData))) e.preventDefault();
+              if (take(pastedFiles(e.clipboardData))) e.preventDefault();
             }}
             onKeyDown={(e) => {
               // Enter confirms an IME composition before it is a prompt.
