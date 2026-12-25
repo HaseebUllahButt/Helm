@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, rmSync, watch } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { once, EventEmitter } from 'node:events';
@@ -319,6 +319,22 @@ test('output retention is bounded and paged with an explicit truncation marker',
   assert.ok(r.output.length <= 256 * 1024);
 });
 
+test('one waiting read skips a change with no output and returns the output with the exit', async t => {
+  const jobs = makeJobs({ launch: () => new EventEmitter() }); t.after(() => jobs.stop());
+  jobs.start({ ...spec('0'), id: id(120) }, 'owner');
+  const dir = join(jobs.directory, id(120)), state = readExecution(dir);
+  const read = jobs.read({ id: id(120), wait: 10_000 }, 'owner');
+  const seen = watch(dir); t.after(() => seen.close());
+  const saved = new Promise(resolve => seen.on('change', (_event, file) => { if (String(file) === 'state.json') setImmediate(resolve); }));
+  writeExecution(dir, { ...state, status: 'running' });
+  await saved;
+  const chunk = { seq: 1, stream: 'stdout', data: Buffer.from('hi').toString('base64'), bytes: 2 };
+  writeExecution(dir, { ...state, status: 'running', seq: 1, bytes: 2, chunks: [chunk] });
+  writeExecution(dir, { ...state, status: 'exited', exitCode: 3, seq: 1, bytes: 2, chunks: [chunk], finishedAt: Date.now() });
+  const answer = await read;
+  assert.equal(answer.chunks.length, 1); assert.equal(answer.status, 'exited'); assert.equal(answer.exitCode, 3);
+});
+
 test('completed output expires and the exit details survive a restart', async t => {
   const jobs = makeJobs({ launch(_spec, { directory }) {
     const output = Buffer.from('saved briefly\n');
@@ -374,6 +390,22 @@ test('remote CLI reconnects for output without starting the command twice', asyn
   };
   const code = await runRemoteWork(['Laptop','--id',id(55),'--','echo','test'],{net:{self:'self'},machineId:()=> 'laptop',connect,stdout,stderr,parentId:null});
   assert.equal(code,9);assert.equal(output,'finished');assert.equal(starts,1);assert.equal(connections,2);
+});
+
+test('remote CLI asks for output before the start reply, and reads again if that read came too early', async () => {
+  for (const early of [true, false]) {
+    const stdout = new PassThrough(), stderr = new PassThrough(); let output = '', starts = 0, reads = 0, readSent;
+    stdout.on('data', chunk => output += chunk);
+    const sent = new Promise(resolve => { readSent = resolve; });
+    const connect = async () => ({ close() {}, rpc: async (method, p) => {
+      if (method === M.EXEC_START) { starts++; await sent; return { id: p.id }; }
+      reads++; readSent();
+      if (!early && reads === 1) throw new Error('command not found');
+      return { status: 'exited', exitCode: 0, last: 1, more: false, chunks: [{ seq: 1, stream: 'stdout', data: Buffer.from('once').toString('base64') }] };
+    } });
+    assert.equal(await runRemoteWork(['Laptop', '--', 'true'], { net: { self: 'self' }, machineId: () => 'laptop', connect, stdout, stderr, parentId: null }), 0);
+    assert.deepEqual([output, starts, reads], ['once', 1, early ? 1 : 2]);
+  }
 });
 
 test('an uncertain start is never replayed and read-only parents cannot bypass their mode remotely', async () => {

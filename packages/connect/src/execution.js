@@ -7,6 +7,9 @@ import { startDurableWork, WORK_TIMEOUT_MS } from './work-command.js';
 import { readExecution, writeExecution } from './execution-store.js';
 
 const PAGE_BYTES = 64 * 1024;
+// A command often ends just after its last output. A short pause sends both in
+// one answer, which saves the caller a full trip to read only the exit code.
+const SETTLE_MS = 20;
 const MAX_STDIN = 1024 * 1024;
 const RETAIN_MS = 60 * 60_000;
 const ID = /^[a-f0-9]{32}$/;
@@ -133,25 +136,31 @@ export class ExecutionJobs {
     return { id, status: 'starting', ...(input ? { stdin: true } : {}) };
   }
 
+  /** Resolve with the saved state once `ready` accepts it, or after `ms`. */
+  async #until(id, owner, ms, ready) {
+    const current = () => this.#status(id, this.#load(id, owner));
+    await new Promise(resolve => {
+      let watcher, timer;
+      const done = () => { clearTimeout(timer); watcher?.close(); this.#waiters.delete(done); resolve(); };
+      const check = () => { try { if (this.#closed || ready(current())) done(); } catch { done(); } };
+      this.#waiters.add(done);
+      try { watcher = watch(this.#dir(id), (_event, file) => { if (!file || String(file) === 'state.json') check(); }); }
+      catch { /* The timeout still returns the current state. */ }
+      timer = setTimeout(done, ms);
+      check();
+    });
+    return current();
+  }
+
   async read({ id, since = 0, wait = 0 }, owner, { resultOnly = false } = {}) {
     if (!Number.isInteger(since) || since < 0 || !Number.isInteger(wait) || wait < 0 || wait > 10_000) throw new Error('invalid command cursor or wait');
     let job = this.#status(id, this.#load(id, owner));
     if (resultOnly) return { status: job.status, exitCode: job.exitCode, error: job.error };
-    if (wait && job.seq <= since && job.status !== 'exited' && !this.#closed) {
-      await new Promise(resolve => {
-        let watcher, timer;
-        const done = () => { clearTimeout(timer); watcher?.close(); this.#waiters.delete(done); resolve(); };
-        this.#waiters.add(done);
-        try { watcher = watch(this.#dir(id), (_event, file) => { if (!file || String(file) === 'state.json') done(); }); }
-        catch { /* The timeout still returns the current state. */ }
-        timer = setTimeout(done, wait);
-        try {
-          const current = this.#status(id, this.#load(id, owner));
-          if (current.seq > since || current.status === 'exited' || this.#closed) done();
-        } catch { done(); }
-      });
-      job = this.#status(id, this.#load(id, owner));
-    }
+    const ended = state => state.status === 'exited';
+    const pageFull = state => (state.chunks ?? []).reduce((sum, chunk) => chunk.seq > since ? sum + chunk.bytes : sum, 0) >= PAGE_BYTES;
+    // A change with no output, such as "running", tells the caller nothing.
+    if (wait && !ended(job) && job.seq <= since) job = await this.#until(id, owner, wait, state => ended(state) || state.seq > since);
+    if (wait && !ended(job) && job.seq > since) job = await this.#until(id, owner, Math.min(wait, SETTLE_MS), state => ended(state) || pageFull(state));
     const chunks = []; let bytes = 0;
     for (const chunk of job.chunks ?? []) {
       if (chunk.seq <= since) continue;
