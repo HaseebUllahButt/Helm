@@ -105,3 +105,18 @@ test("a branch's first result does not bill it for everything its parent cost", 
   d.push('turn.done', { turnId: 'b-2', status: 'ok', resumeAt: ANSWER_2, costTotalUsd: 1.75 });
   assert.ok(Math.abs(sessions.get(child.id).costUsd - 0.15) < 1e-6, 'later turns are counted as usual');
 });
+
+test('a reply cut off by a dead agent ends with a reason, and a branch can still start from its parent', async () => {
+  const parent = await twoTurns();
+  const child = await sessions.fork(parent.id, 'turn-2');
+  const { forkFrom } = sessions.get(child.id);
+  const d = FakeDriver.made.at(-1);
+  d.push('status', { status: 'working' });
+  d.push('turn.start', { turnId: 'b-1', text: 'a different second question' });
+  d.push('status', { status: 'exited', signal: 'SIGKILL' });
+  const rec = sessions.get(child.id);
+  assert.equal(events.activeTurn(child.id), null);
+  assert.deepEqual([rec.status, rec.recovery?.kind, rec.recovery?.message], ['idle', 'error', 'The agent stopped before the reply finished.']);
+  assert.equal(events.tail(child.id, 0).filter((e) => e.type === 'turn.done').length, 1);
+  assert.deepEqual(rec.forkFrom, forkFrom);
+});
