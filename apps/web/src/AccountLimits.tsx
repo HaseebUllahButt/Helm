@@ -105,7 +105,9 @@ export function AccountLimits({ targets, limits, spend = [], win }: {
   const [plans, setPlans] = useState<Record<string, number>>(readPlans);
   const setPlan = (key: string, value: string) => {
     const n = Number(value);
-    const next = { ...plans };
+    // Another window may have saved a price since this one opened.
+    const kept = readPlans();
+    const next = { ...(Object.keys(kept).length ? kept : plans) };
     if (value.trim() && Number.isFinite(n) && n > 0) next[key] = n; else delete next[key];
     setPlans(next);
     try { localStorage.setItem(PLAN_KEY, JSON.stringify(next)); } catch { /* shown, not kept */ }

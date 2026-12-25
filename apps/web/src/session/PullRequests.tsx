@@ -10,13 +10,16 @@ export function PullRequests({ client, env, cwd, account, onChanged }: { client:
   const [list, setList] = useState<PR[]>([]), [state, setState] = useState('open'), [page, setPage] = useState(1), [more, setMore] = useState(false);
   const [number, setNumber] = useState<number | null>(null), [detail, setDetail] = useState<Detail | null>(null);
   const [error, setError] = useState(''), [notice, setNotice] = useState(''), [busy, setBusy] = useState(false), [revision, setRevision] = useState(0);
-  const [body, setBody] = useState(''), [verdict, setVerdict] = useState('COMMENT'), [mergeMethod, setMergeMethod] = useState('squash'), [confirmMerge, setConfirmMerge] = useState(false);
+  const [written, setWritten] = useState<Record<number, string>>({}), [verdict, setVerdict] = useState('COMMENT'), [mergeMethod, setMergeMethod] = useState('squash'), [confirmMerge, setConfirmMerge] = useState(false);
   const [inlinePath, setInlinePath] = useState(''), [line, setLine] = useState(1), [side, setSide] = useState('RIGHT');
   const [publishing, setPublishing] = useState(false), [publishAction, setPublishAction] = useState('publish');
   const [files, setFiles] = useState<{ path: string; originalPath?: string }[]>([]), [paths, setPaths] = useState<string[]>([]), [message, setMessage] = useState('');
   const [title, setTitle] = useState(''), [description, setDescription] = useState(''), [base, setBase] = useState(''), [draft, setDraft] = useState(false);
   const identity = useRef(0);
-  useEffect(() => { identity.current++; setDetail(null); setNumber(null); setPaths([]); setFiles([]); setPublishing(false); setError(''); setNotice(''); setPage(1); }, [client, env.id, cwd, account]);
+  // What the owner wrote stays, one text for each pull request, until GitHub has it.
+  const body = number ? written[number] ?? '' : '';
+  const setBody = (text: string) => { if (number) setWritten(all => ({ ...all, [number]: text })); };
+  useEffect(() => { identity.current++; setDetail(null); setNumber(null); setPaths([]); setFiles([]); setPublishing(false); setWritten({}); setError(''); setNotice(''); setPage(1); }, [client, env.id, cwd, account]);
   useEffect(() => {
     let stale = false;
     if (env.online) client.rpc<{ pullRequests: PR[]; more: boolean }>(env.id, 'git.prs', { cwd, state, page }, 60000)
@@ -24,9 +27,9 @@ export function PullRequests({ client, env, cwd, account, onChanged }: { client:
     return () => { stale = true; };
   }, [client, env.id, env.online, cwd, account, state, page, revision]);
   useEffect(() => {
-    let stale = false; setDetail(null); setConfirmMerge(false); setBody(''); setInlinePath('');
+    let stale = false; setDetail(null); setConfirmMerge(false);
     if (number && env.online) client.rpc<Detail>(env.id, 'git.pr-detail', { cwd, number }, 60000)
-      .then(value => { if (!stale) setDetail(value); }).catch(e => { if (!stale) setError(errorMessage(e)); });
+      .then(value => { if (!stale) { setDetail(value); setInlinePath(path => value.files.some(f => f.path === path) ? path : ''); } }).catch(e => { if (!stale) setError(errorMessage(e)); });
     return () => { stale = true; };
   }, [client, env.id, env.online, cwd, account, number, revision]);
   useEffect(() => {
@@ -35,12 +38,16 @@ export function PullRequests({ client, env, cwd, account, onChanged }: { client:
       .then(value => { if (!stale) { setFiles(value.files); setPaths([]); } }).catch(e => { if (!stale) setError(errorMessage(e)); });
     return () => { stale = true; };
   }, [client, env.id, env.online, cwd, publishing, revision]);
-  const act = async (method: string, params: object) => {
+  useEffect(() => { setInlinePath(''); }, [number]);
+  const act = async (method: string, params: { action?: string; number?: number; body?: string; [key: string]: unknown }) => {
     const epoch = identity.current; setBusy(true); setError(''); setNotice('');
     try {
       const result = await client.rpc<{ completed?: string[]; pr?: PR }>(env.id, method, { cwd, ...params }, 180000);
       if (epoch !== identity.current) return;
       setNotice(result.completed ? `Completed: ${result.completed.join(', ')}.` : 'GitHub action completed.');
+      if (params.action === 'comment' || params.action === 'review') {
+        setWritten(all => all[params.number!] === params.body ? { ...all, [params.number!]: '' } : all); setInlinePath('');
+      }
       if (result.pr) setNumber(result.pr.number);
       setRevision(r => r + 1); setConfirmMerge(false); onChanged();
     } catch (e: any) { if (epoch === identity.current) { setError(errorMessage(e)); setRevision(r => r + 1); onChanged(); } }

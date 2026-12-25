@@ -177,7 +177,7 @@ export function TeamSummary({ team, onManage, onOpen, onReview, onStop }: {
       const result = session.delegation?.summary || (session.recovery?.message ? errorMessage(session.recovery.message) : undefined);
       return <li key={session.id} style={{ marginLeft: Math.min(depth, 3) * 14 }}>
         <button className="team-task" onClick={() => onOpen ? onOpen(session) : onManage()}>
-          <EngineMark engine={session.engine} /><span className="team-task-copy"><b>{session.title}</b><small>{session.model || session.engineModel || session.engine} · {elapsed < 1 ? '<1m' : `${elapsed}m`}</small></span>
+          <EngineMark engine={session.engine} /><span className="team-task-copy"><b dir="auto">{session.title}</b><small>{session.model || session.engineModel || session.engine} · {elapsed < 1 ? '<1m' : `${elapsed}m`}</small></span>
           <span className={`team-state state-${session.offline ? 'idle' : state}`}>{session.offline ? 'Last seen: ' : ''}{names[state] || state}</span>
         </button>
         {result && <p className="team-result">{result}</p>}

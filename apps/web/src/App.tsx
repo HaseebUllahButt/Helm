@@ -874,7 +874,8 @@ function Shell({ client, conn, onSignOut }: {
     if (env) loadSessions(env.id);
   }, [loadSessions, env?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const openEnv = (id: string) => {
-    if (id === nav.current.selected && nav.current.stack.length === 1) return;
+    // The one screen can also be the Dashboard or another page of its own.
+    if (id === nav.current.selected && nav.current.stack.length === 1 && nav.current.stack[0].kind === 'env') return;
     navigate([{ kind: 'env' }], id);
   };
   const attentionVisit = useRef(0);

@@ -3,6 +3,7 @@ import { WindowedRow, useEarlierOnScroll } from './WindowedRow';
 import { useCopySelection } from '../useCopySelection';
 import { createContext, Fragment, useContext, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Markdown } from '../Markdown';
+import { MessageText } from '../leftToRight';
 import type { Change, Item, Turn, Permission } from './types';
 import { seconds } from '../format';
 import { Icon, toolKind, type IconName } from '../Icon';
@@ -871,7 +872,7 @@ const TurnView = memo(function TurnView({ turn, items, head = true, tail = true,
             ? <img key={i} className="turn-image" src={`data:${a.mime};base64,${a.data}`} alt={a.filename} title={`Image #${i + 1}${a.filename ? ` · ${a.filename}` : ''}`} loading="lazy" decoding="async" />
             : <GoneImage key={i} filename={a.filename} />
           ))}</div>}
-          {said.text}
+          <MessageText text={said.text ?? ''} />
           <span className="bubble-meta">
             {queued && <span className="tag">waiting</span>}
             {/* Still on helm's side of the wire: the agent has not seen it,

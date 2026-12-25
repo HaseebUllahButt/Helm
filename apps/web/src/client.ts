@@ -35,6 +35,8 @@ export interface Environment {
   endpoints?: string[];
   info: {
     host?: string;
+    /** This machine's home folder, as a full path. */
+    home?: string;
     sharedKeys?: boolean;
     platform?: string;
     arch?: string;
