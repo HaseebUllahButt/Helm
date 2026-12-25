@@ -1,5 +1,5 @@
 import { appendFileSync, closeSync, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, writeFileSync, rmSync, renameSync, statSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { HELM_DIR } from './paths.js';
 import { EventFile } from './event-file.js';
@@ -440,12 +440,14 @@ export class EventLog {
     else if (e.type === 'permission.resolved') open.delete(e.requestId);
   }
 
+  #sizeOf(file) { try { return statSync(file).size; } catch { return -1; } }
+
   #attDir(id) { return join(this.dir, `${id}.att`); }
 
   /**
    * Park one attachment's bytes on disk and hand back the reference that
    * goes in the event. Content-addressed, so the same image pasted twice
-   * costs one copy.
+   * costs one copy. A copy that a full disk cut short is written again.
    */
   putAttachment(id, { filename, mime, data }) {
     const bytes = Buffer.from(String(data ?? ''), 'base64');
@@ -453,7 +455,13 @@ export class EventLog {
     const dir = this.#attDir(id);
     mkdirSync(dir, { recursive: true });
     const file = join(dir, `${ref}.bin`);
-    if (!existsSync(file)) writeFileSync(file, bytes, { mode: 0o600 });
+    if (this.#sizeOf(file) !== bytes.length) {
+      const temporary = `${file}.${randomBytes(8).toString('hex')}.tmp`;
+      try {
+        writeFileSync(temporary, bytes, { mode: 0o600 });
+        renameSync(temporary, file);
+      } finally { rmSync(temporary, { force: true }); }
+    }
     return { filename, mime, bytes: bytes.length, ref };
   }
 
@@ -465,7 +473,7 @@ export class EventLog {
     const dir = this.#attDir(id);
     mkdirSync(dir, { recursive: true });
     const file = join(dir, `${key}.part`);
-    const size = offset === 0 ? 0 : (() => { try { return statSync(file).size; } catch { return -1; } })();
+    const size = offset === 0 ? 0 : this.#sizeOf(file);
     if (size !== offset) throw new Error('file pieces arrived out of order; send the file again');
     if (offset === 0) writeFileSync(file, bytes, { mode: 0o600 });
     else appendFileSync(file, bytes);
@@ -482,7 +490,7 @@ export class EventLog {
     try { for (let n; (n = readSync(fd, piece, 0, piece.length, null)) > 0; bytes += n) hash.update(piece.subarray(0, n)); }
     finally { closeSync(fd); }
     const ref = hash.digest('hex').slice(0, 32), file = join(dir, `${ref}.bin`);
-    if (existsSync(file)) rmSync(part, { force: true }); else renameSync(part, file);
+    if (this.#sizeOf(file) === bytes) rmSync(part, { force: true }); else renameSync(part, file);
     return { ref, bytes };
   }
 
