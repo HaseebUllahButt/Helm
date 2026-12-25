@@ -178,12 +178,22 @@ export class Schedules {
       }
       return { skipped: true, reason: 'The thread is busy, stopped, or needs attention.' };
     }
-    this.running.add(id);
     const generation = this.generation;
     const stopGeneration = source.stopGeneration ?? 0;
     const turnId = delivery?.turnId || record.dispatching || `local-schedule-${id}-${this.now()}-${randomBytes(3).toString('hex')}`;
+    // No work can start before this synchronous save. Keep the task due
+    // when storage fails so the next tick can retry without a restart.
+    const previous = record.dispatching;
+    record.dispatching = turnId;
+    try { this.persist(); }
+    catch (error) {
+      record.dispatching = previous;
+      record.lastError = error.message;
+      error.interrupted = true;
+      throw error;
+    }
+    this.running.add(id);
     try {
-      record.dispatching = turnId; this.persist();
       let session = source;
       if (record.freshThread) {
         session = this.sessions.findAutomationSession?.(turnId) || await this.sessions.start({

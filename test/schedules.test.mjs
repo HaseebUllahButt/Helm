@@ -325,8 +325,14 @@ test('a failed initial save releases schedule state and allows retry', async t =
   scheduler.persist = () => { if (failing) throw new Error('Storage temporarily unavailable'); persist(); };
   await assert.rejects(scheduler.run(schedule.id), /Storage temporarily unavailable/);
   assert.equal(f.sends.length, 0);
+  assert.equal(scheduler.list().schedules[0].dispatching, undefined);
+  assert.equal(scheduler.list().schedules[0].enabled, true);
+  f.advance(5 * 60000);
+  await scheduler.tick();
+  assert.equal(f.sends.length, 0);
   failing = false;
-  await scheduler.run(schedule.id);
+  await scheduler.tick();
+  await scheduler.tick();
   assert.equal(f.sends.length, 1);
 });
 
@@ -364,6 +370,7 @@ test('webhook ledger stays consistent when its storage is unavailable', async t 
   scheduler.persist = persist;
   await scheduler.receive(schedule.id, key, second);
   const recovered = new Schedules(f);
+  assert.equal((await recovered.receive(schedule.id, key, second)).duplicate, true);
   assert.deepEqual(recovered.list().schedules[0].deliveries.map(d => d.id), ['first', 'second']);
   f.setIdle(true);
   await recovered.tick(); await recovered.tick();
