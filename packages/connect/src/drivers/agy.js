@@ -228,7 +228,7 @@ export class AgyDriver extends Driver {
           this.#settleTurn(turnId, status, error, undefined, turnId === this.#numberedTurn);
         }
         this.#interrupting = false;
-        for (const id of this.#open.values()) this.push('item.done', { id, status: 'error' });
+        for (const { id } of this.#open.values()) this.push('item.done', { id, status: 'error' });
         this.#open.clear();
         if (!this.#restarting) this.push('status', { status: 'exited', code, signal, ...(memory ? { memory: true } : {}) });
         resolve({ code });
