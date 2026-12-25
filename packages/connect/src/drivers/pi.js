@@ -75,6 +75,8 @@ class PiRpcDriver extends Driver {
   /** contentIndex already emitted whole from a snapshot */
   #done = new Set();
   #msgSeq = 0;
+  /** Keeps an item id here apart from those that an earlier Helm or Pi process gave. */
+  #tag = randomUUID().slice(0, 4);
   #turnId = null;
   /** prompts sent but not yet settled, oldest first - followUps queue */
   #turnQueue = [];
@@ -108,8 +110,12 @@ class PiRpcDriver extends Driver {
   #replyFailures = new Map();
   #replyPrompts = new Map();
   #idleAfterRead = false;
-  /** usage reported by the latest message_update, for the turn summary */
+  /** what all model calls of the reply used so far, for the turn summary */
   #usage = null;
+  /** the usage of the message in flight; the next one of it replaces this */
+  #callUsage = null;
+  /** a message of this cycle was counted, so agent_end only repeats it */
+  #counted = false;
   #commands = [];
   /** resolves when the start-up command/level probes have answered */
   #ready = null;
@@ -292,6 +298,7 @@ class PiRpcDriver extends Driver {
         for (const resolve of this.#calls.values()) resolve(null);
         this.#calls.clear();
         for (const requestId of [...this.pending.keys()]) {
+          clearTimeout(this.#requests.get(requestId)?.timer);
           this.push('permission.resolved', { requestId, decision: 'cancelled' });
         }
         if (memory) this.push('error', { message: MEMORY_STOP, kind: 'exit' });
@@ -381,10 +388,12 @@ class PiRpcDriver extends Driver {
       this.#recoveredPrompts.set(`helm-input-${e.clientId}`, { inputId, turnId: prompt?.turnId,
         queued: prompt?.followUp !== false, agentMessageId: prompt ? undefined : helpers.get(inputId) });
     }
+    this.#restoreItems();
     this.#bindPipe(pipe);
     for (const e of this.pendingEvents?.() ?? []) {
       this.#requests.set(e.requestId, { id: e.requestId, method: e.dialogMethod });
       this.pending.set(e.requestId, e);
+      this.#closeInTime(e);
     }
     // Whatever the process said while nobody listened is replayed first;
     // the state read lands after it. Then the agent's own word decides -
@@ -409,6 +418,21 @@ class PiRpcDriver extends Driver {
     for (const { inputId } of this.#recoveredPrompts.values()) this.push('input.unconfirmed', { inputId });
     if (this.#turnQueue.length) this.#settleTurns(this.#turnQueue.length, 'ok');
     else this.push('status', { status: 'idle' });
+  }
+
+  /** The message that Pi was writing, so that its end does not show it a second time. */
+  #restoreItems() {
+    const items = this.itemsOf(this.#turnId);
+    this.#usage = (this.resumeEvents?.() ?? []).findLast((e) => e.type === 'reply.usage' && e.turnId === this.#turnId)?.usage ?? null;
+    const part = (id) => /^[mk](.+):(\d+)$/.exec(id) ?? [];
+    const message = part(items.findLast((e) => ['text', 'thinking'].includes(e.kind))?.id)[1];
+    for (const e of items) {
+      if (e.name === 'compact') { if (e.open) this.#compacting = e.id; continue; }
+      const [, of, index] = part(e.id);
+      if (!of || of !== message) continue;
+      this.#seen.add(Number(index));
+      if (e.open) this.#blocks.set(Number(index), e.id);
+    }
   }
 
   #write(obj, receiptId, written) {
@@ -464,8 +488,16 @@ class PiRpcDriver extends Driver {
     this.push('turn.start', { turnId, text: '', wake: true });
   }
 
+  /** Ask to write. A refusal, for example by a Stop while Pi started, leaves nothing to work on. */
+  #mayWrite(beforeWrite) {
+    try { return beforeWrite?.(); }
+    catch (error) { this.#maybeIdle(); throw error; }
+  }
+
   async #prompt(text, fields, { inputId, clientId, beforeWrite, numbered = this.deliveryMode() }) {
-    const written = beforeWrite?.();
+    const written = this.#mayWrite(beforeWrite);
+    // A Stop with no reply open must not mark this one as stopped.
+    if (!this.#busy()) this.#interrupting = false;
     const turnId = `turn-${randomUUID().slice(0, 8)}`;
     const receiptId = numbered && clientId ? `helm-input-${clientId}` : undefined;
     const id = receiptId || `helm-${++this.#seq}`;
@@ -698,8 +730,21 @@ class PiRpcDriver extends Driver {
       response = { value };
     }
     this.#write({ type: 'extension_ui_response', id: raw.id, ...response });
+    this.#closeCard(requestId, decision.option);
+  }
+
+  /** Pi goes on by itself when the time for an answer is over, and does not say so. */
+  #closeInTime({ requestId, expiresAt }) {
+    if (!expiresAt) return;
+    const timer = setTimeout(() => this.#closeCard(requestId), Math.max(0, Math.min(expiresAt - Date.now(), 2 ** 31 - 1)));
+    timer.unref?.();
+    this.#requests.get(requestId).timer = timer;
+  }
+
+  #closeCard(requestId, decision = 'cancelled') {
+    clearTimeout(this.#requests.get(requestId)?.timer);
     this.#requests.delete(requestId);
-    this.push('permission.resolved', { requestId, decision: decision.option });
+    this.push('permission.resolved', { requestId, decision });
     // Another dialog may still be open; and a dialog asked from outside any
     // run (an extension command between prompts) leaves nothing working.
     this.push('status', { status: this.pending.size ? 'blocked' : this.#busy() ? 'working' : 'idle' });
@@ -724,6 +769,12 @@ class PiRpcDriver extends Driver {
     if (!keptSteers && (this.#steers.length || this.#followUps.size) && this.#clearsQueue) await this.#dropSteers();
     if (!this.#pipe) return;
     this.#write({ type: 'abort' });
+    // Pi waits for the answer to an open question, also after an abort.
+    const open = [...this.pending.keys()].filter((requestId) => this.#requests.has(requestId));
+    for (const requestId of open) {
+      this.#write({ type: 'extension_ui_response', id: this.#requests.get(requestId).id, cancelled: true });
+      this.#closeCard(requestId);
+    }
     return { keptSteers };
   }
 
@@ -796,7 +847,7 @@ class PiRpcDriver extends Driver {
    */
   async compact(hint, { beforeWrite } = {}) {
     await this.#bringUp();
-    const written = beforeWrite?.();
+    const written = this.#mayWrite(beforeWrite);
     this.#manualCompact = true;
     if (!this.pending.size) this.push('status', { status: 'working' });
     let r;
@@ -828,6 +879,7 @@ class PiRpcDriver extends Driver {
 
   /** Keep a hosted process alive while this daemon is being replaced. */
   async suspend() {
+    for (const { timer } of this.#requests.values()) clearTimeout(timer);
     if (this.#hosted && this.#pipe) {
       this.#pipe.detach();
       this.#pipe = null;
@@ -906,6 +958,7 @@ class PiRpcDriver extends Driver {
           this.#confirmFollowUp(this.#replyTurnId);
         } else this.#replyFailures.delete(this.#replyTurnId);
         this.#replyEnded = false;
+        this.#counted = false;
         this.#working = true;
         if (!this.pending.size) this.push('status', { status: 'working' });
         return;
@@ -918,7 +971,7 @@ class PiRpcDriver extends Driver {
           this.#replyFailures.set(reply, last.errorMessage || 'The AI service did not finish this reply.');
         }
         this.#replyEnded = !m.willRetry && !m.willContinue;
-        if (last?.usage) this.#usage = last.usage;
+        if (!this.#counted) for (const x of m.messages ?? []) if (x?.role === 'assistant') this.#count(x.usage);
         if (last) this.#onAssistantSnapshot(last, true);
         // willRetry (pi) / willContinue (omp) mean the cycle is not over.
         if (m.willRetry || m.willContinue) return;
@@ -950,7 +1003,7 @@ class PiRpcDriver extends Driver {
         this.#onAssistantSnapshot(m.message, false);
         return;
       case 'message_update': {
-        if (m.usage) this.#usage = m.usage;
+        if (m.usage) this.#callUsage = m.usage;
         return this.#onDelta(m.assistantMessageEvent);
       }
       case 'message_end':
@@ -958,7 +1011,7 @@ class PiRpcDriver extends Driver {
         // (complete tool inputs, final text) as the authoritative snapshot.
         for (const id of this.#blocks.values()) this.push('item.done', { id, status: 'ok' });
         this.#blocks.clear();
-        if (m.message?.usage) this.#usage = m.message.usage;
+        if (!['user', 'toolResult'].includes(m.message?.role)) this.#count(m.message?.usage ?? this.#callUsage);
         this.#onAssistantSnapshot(m.message, true);
         return;
       case 'tool_execution_start': {
@@ -1048,6 +1101,14 @@ class PiRpcDriver extends Driver {
     }
   }
 
+  #ask(m, card) {
+    this.#requests.set(m.id, m);
+    const expiresAt = m.timeout > 0 ? Date.now() + m.timeout : undefined;
+    this.push('permission.request', { requestId: m.id, dialogMethod: m.method, ...card, ...(expiresAt ? { expiresAt } : {}) });
+    this.push('status', { status: 'blocked' });
+    this.#closeInTime({ requestId: m.id, expiresAt });
+  }
+
   /**
    * An extension is asking the owner something. Dialog methods block the
    * agent until `extension_ui_response` arrives; fire-and-forget ones are
@@ -1056,21 +1117,18 @@ class PiRpcDriver extends Driver {
   #onUiRequest(m) {
     switch (m.method) {
       case 'confirm': {
-        this.#requests.set(m.id, m);
-        this.push('permission.request', {
-          requestId: m.id, kind: 'tool', dialogMethod: 'confirm', title: m.title ?? 'Allow?',
+        this.#ask(m, {
+          kind: 'tool', title: m.title ?? 'Allow?',
           detail: m.message, options: [
             { id: 'allow', role: 'allow', label: 'Yes' },
             { id: 'deny', role: 'deny', label: 'No' },
           ], defaultTo: 'allow',
         });
-        this.push('status', { status: 'blocked' });
         return;
       }
       case 'select': {
-        this.#requests.set(m.id, m);
-        this.push('permission.request', {
-          requestId: m.id, kind: 'question', dialogMethod: 'select',
+        this.#ask(m, {
+          kind: 'question',
           title: m.title ?? 'Choose',
           questions: [{
             question: m.title ?? 'Choose',
@@ -1078,18 +1136,15 @@ class PiRpcDriver extends Driver {
           }],
           options: [], defaultTo: 'allow',
         });
-        this.push('status', { status: 'blocked' });
         return;
       }
       case 'input': case 'editor': {
-        this.#requests.set(m.id, m);
-        this.push('permission.request', {
-          requestId: m.id, kind: 'question', dialogMethod: m.method,
+        this.#ask(m, {
+          kind: 'question',
           title: m.title ?? (m.method === 'editor' ? 'Edit text' : 'Enter a value'),
           questions: [{ question: m.title ?? 'Input', options: [] }],
           options: [], defaultTo: 'allow',
         });
-        this.push('status', { status: 'blocked' });
         return;
       }
       case 'setStatus':
@@ -1118,14 +1173,14 @@ class PiRpcDriver extends Driver {
     const key = e.contentIndex ?? 0;
     switch (e.type) {
       case 'text_start': {
-        const id = `m${this.#msgSeq}:${key}`;
+        const id = `m${this.#tag}-${this.#msgSeq}:${key}`;
         this.#blocks.set(key, id);
         this.#seen.add(key);
         this.push('item.start', { id, kind: 'text', turnId: this.#turnId });
         return;
       }
       case 'thinking_start': {
-        const id = `k${this.#msgSeq}:${key}`;
+        const id = `k${this.#tag}-${this.#msgSeq}:${key}`;
         this.#blocks.set(key, id);
         this.#seen.add(key);
         this.push('item.start', { id, kind: 'thinking', turnId: this.#turnId });
@@ -1185,7 +1240,7 @@ class PiRpcDriver extends Driver {
       if ((block?.type !== 'text' && block?.type !== 'thinking') || !body) continue;
       if (this.#seen.has(i) || this.#done.has(i)) continue;
       this.#done.add(i);
-      const id = `${block.type === 'thinking' ? 'k' : 'm'}${this.#msgSeq}:${i}`;
+      const id = `${block.type === 'thinking' ? 'k' : 'm'}${this.#tag}-${this.#msgSeq}:${i}`;
       const kind = block.type === 'thinking' ? 'thinking' : 'text';
       this.push('item.start', { id, kind, turnId: this.#turnId });
       this.push('item.delta', { id, text: body });
@@ -1221,6 +1276,22 @@ class PiRpcDriver extends Driver {
     this.#settleTurns(n, interrupted ? 'interrupted' : 'ok', failures, all && (numbered || hadFailure));
   }
 
+  /** Add one model call to the reply. Logged, so that a restart of Helm in the middle keeps it. */
+  #count(usage) {
+    this.#callUsage = null;
+    if (!usage) return;
+    this.#counted = true;
+    const add = (key) => (this.#usage?.[key] || 0) + (usage[key] || 0);
+    const cost = usage.cost?.total == null ? this.#usage?.cost : { total: (this.#usage?.cost?.total ?? 0) + usage.cost.total };
+    this.#usage = { input: add('input'), output: add('output'), cacheRead: add('cacheRead'), cacheWrite: add('cacheWrite'), cost };
+    if (this.#turnId) this.push('reply.usage', { turnId: this.#turnId, usage: this.#usage });
+  }
+
+  #spent(u = this.#usage) {
+    return u ? { usage: { input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite },
+      costUsd: u.cost ? Math.round(u.cost.total * 1e6) / 1e6 : undefined } : {};
+  }
+
   #resetReplyFailures() {
     this.#replyFailures.clear();
     this.#replyTurnId = undefined;
@@ -1232,7 +1303,6 @@ class PiRpcDriver extends Driver {
     const done = this.#turnQueue.splice(0, n);
     if (!done.length && n && this.#turnId && !this.#turnQueue.includes(this.#turnId)) done.push(this.#turnId);
     if (done.length) this.flush();
-    const u = this.#usage;
     done.forEach((turnId, i) => {
       if (status === 'ok') this.#legacyPromptRead(turnId);
       else this.#legacyPromptTickets.delete(turnId);
@@ -1255,8 +1325,7 @@ class PiRpcDriver extends Driver {
         turnId, status: error ? 'error' : status,
         ...(unknown ? { receiptUnknown: true } : {}),
         ...(error ? { error, errorKind: 'provider-reply' } : {}),
-        usage: last && u ? { input: u.input, output: u.output, cacheRead: u.cacheRead } : undefined,
-        costUsd: last ? u?.cost?.total ?? undefined : undefined,
+        ...(last ? this.#spent() : {}),
       });
     });
     this.#turnId = this.#turnQueue[0] ?? null;
@@ -1279,12 +1348,7 @@ class PiRpcDriver extends Driver {
     if (this.#turnId === turnId) this.#turnId = this.#turnQueue[0] ?? null;
     this.#interrupting = false;
     this.flush();
-    const u = this.#usage;
-    this.push('turn.done', {
-      turnId, status, error,
-      usage: u && { input: u.input, output: u.output, cacheRead: u.cacheRead },
-      costUsd: u?.cost?.total ?? undefined,
-    });
+    this.push('turn.done', { turnId, status, error, ...this.#spent() });
     if (!this.pending.size && !this.#busy()) this.push('status', { status: 'idle' });
   }
 }

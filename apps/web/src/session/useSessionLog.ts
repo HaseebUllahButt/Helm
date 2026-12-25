@@ -341,9 +341,10 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
         else rebuild();
         log.loaded = true;
         if (liveAhead) {
-          const resolved = new Set(raw.filter(e => e.type === 'permission.resolved').map(e => e.requestId));
+          // An agent can use a request number again after its program starts again.
+          const resolved = new Map(raw.filter(e => e.type === 'permission.resolved').map(e => [e.requestId, e.seq]));
           log.pending = [...new Map([...(r.pending ?? []), ...livePending].map(p => [p.requestId, p])).values()]
-            .filter(p => !resolved.has(p.requestId));
+            .filter(p => !((resolved.get(p.requestId) ?? -1) > ((p as { seq?: number }).seq ?? 0)));
         } else log.pending = r.pending ?? [];
         if (r.session?.status && !(liveAhead && raw.some(e => e.seq > r.last && e.type === 'status'))) log.status = r.session.status;
         noteWindow(r.logFirst); publish();

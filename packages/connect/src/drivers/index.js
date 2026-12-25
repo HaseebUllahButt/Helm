@@ -159,6 +159,17 @@ export class Driver extends EventEmitter {
   // default speaks the /compact both CLIs understand as user text.
   async compact(hint, identity) { return this.send('/compact' + (hint ? ` ${hint}` : ''), identity); }
   async answer(_requestId, _decision) { throw new Error('not implemented'); }
+  /** The items that the log holds for one reply, oldest first, each with its newest fields. For a restart in the middle of it. */
+  itemsOf(turnId) {
+    const items = new Map();
+    for (const { type, id, at, seq, ...fields } of turnId ? this.resumeEvents?.() ?? [] : []) {
+      if (type === 'item.start' && fields.turnId === turnId) items.set(id, { id, ...fields, open: true });
+      else if (type === 'item.update' && items.has(id)) Object.assign(items.get(id), fields);
+      else if (type === 'item.done' && items.has(id)) items.get(id).open = false;
+    }
+    return [...items.values()];
+  }
+
   /**
    * Stop the reply in flight. `background`: the owner pressed Stop, so the
    * commands, watches and helpers the CLI left running stop too, where the

@@ -162,7 +162,7 @@ export function pickKeeperAgent(agents = [], refused = new Set()) {
   const modes = modesFor(row.engine);
   // Read only where the CLI has it; else asking first, so a tool it should
   // not want would wait (and the run would stop) rather than run.
-  const mode = modes.find((m) => ['readonly', 'read'].includes(m.id))?.id
+  const mode = modes.find((m) => m.short === 'read')?.id
     ?? modes.find((m) => m.short === 'ask')?.id ?? defaultMode(row.engine);
   return { profileId: row.id, model: row.model, mode, engine: row.engine };
 }

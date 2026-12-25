@@ -2,7 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { homedir } from 'node:os';
 import { checkCommand, digest, fileFingerprint, onMachine, shellArgs, triggerAccount } from './trigger-sources.js';
 import { describeEvent } from './trigger-label.js';
-import { outsideModeError } from './modes.js';
+import { isReadOnly, outsideModeError } from './modes.js';
 import { ownNode } from './own-node.js';
 
 const FAILURES_TO_PAUSE = 3;
@@ -62,7 +62,7 @@ export class EventTriggers {
     }
     let context;
     if (input.contextChatId) try { context = this.sessions.get(input.contextChatId); } catch { /* Chat is gone. */ }
-    if (['plan', 'readonly', 'read'].includes(context?.mode)) throw new Error('Leave read-only mode before adding a trigger.');
+    if (isReadOnly(context?.engine, context?.mode)) throw new Error('Leave read-only mode before adding a trigger.');
     let profileId;
     if (prompt) {
       profileId = await this.account(input.account == null ? null : word(input.account, 'an account', 256), context?.profileId);

@@ -403,6 +403,7 @@ function QuestionSheet({ permission: p, onAnswer, busy, variant, onHandle }: {
   // A button only when a tap cannot be the answer: several picked, or typed.
   const needsButton = q.multiSelect ? chosen.length > 0 || !!free.trim() : !!free.trim();
   const remaining = questions.filter((x) => x !== q && !answers[key(x)]).length;
+  const deny = p.options?.find((o) => o.role === 'deny');
   const banner = variant === 'banner';
   // The composer takes a typed answer, except a secret one: a password
   // should be typed into a password box.
@@ -458,11 +459,12 @@ function QuestionSheet({ permission: p, onAnswer, busy, variant, onHandle }: {
         </div>}
         {preview && <pre className="q-preview">{preview}</pre>}
       </div>
-      {(needsButton || busy) && (
+      {(needsButton || busy || deny) && (
         <div className="q-actions">
-          <button className="primary" disabled={busy || !answers[key(q)]} onClick={confirm}>
+          {(needsButton || busy) && <button className="primary" disabled={busy || !answers[key(q)]} onClick={confirm}>
             {busy ? 'Sending…' : remaining ? 'Next' : 'Send'}
-          </button>
+          </button>}
+          {deny && <button className="ghost deny" disabled={busy} onClick={() => { cancelAdvance(); onAnswer({ option: 'deny' }); }}>{deny.label}</button>}
         </div>
       )}
     </div>
