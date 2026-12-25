@@ -25,11 +25,12 @@ function mocks(t) {
 }
 // Serial metadata traversal matches the original ordering and selection rules.
 function reference(root, { allowed = null, includeEnv = true } = {}) {
-  const selected = [], envFiles = [], left = []; let bytes = 0;
+  const selected = [], envFiles = [], left = [], gitFolders = []; let bytes = 0;
   const leave = (path, why) => { if (left.length < 40) left.push({ path, why }); };
   function walk(p, inGit = false) {
     const s = lstatSync(join(root, p));
     if (s.isDirectory()) {
+      if (inGit) gitFolders.push(p);
       if (!inGit && !allowed && BULK_SKIP_DIRS.includes(basename(p))) return leave(p, 'dependency or cache folder');
       for (const name of readdirSync(join(root, p))) walk(p ? `${p}/${name}` : name, inGit || p === '.git');
     } else {
@@ -46,7 +47,7 @@ function reference(root, { allowed = null, includeEnv = true } = {}) {
     for (const p of allowed) { try { walk(p); } catch (e) { if (e.code !== 'ENOENT') throw e; } }
     leave('(Git ignored files)', 'build output and caches ignored by Git');
   } else walk('');
-  return { files: selected.length, bytes, envFiles, left, selected };
+  return { files: selected.length, bytes, envFiles, left, selected, gitFolders };
 }
 function compare(plan, expected) {
   for (const key of ['files', 'bytes', 'envFiles', 'left']) assert.deepEqual(plan[key], expected[key], key);
@@ -91,6 +92,7 @@ test('Git selection and literal filters match serial behavior, including vanishe
   symlinkSync('missing', join(root, 'broken'));
   // .git contents bypass both env and dependency exclusions.
   put(root, '.git/node_modules/.env.internal');
+  mkdirSync(join(root, '.git', 'empty-folder'));
   const allowed = new Set(git(root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard').split('\0').filter(Boolean));
   for (const p of git(root, 'ls-files', '-z', '--others', '--ignored', '--exclude-standard').split('\0')) {
     if (/^\.env/i.test(basename(p)) && !p.split('/').some(n => BULK_SKIP_DIRS.includes(n))) allowed.add(p);
@@ -99,9 +101,8 @@ test('Git selection and literal filters match serial behavior, including vanishe
     const expected = reference(root, { allowed, includeEnv });
     const plan = await scanSend(root, { includeEnv, filterFile });
     compare(plan, expected); assert.equal(plan.git.dirty, true); assert.deepEqual(plan.excludes, []);
-    const dirs = new Set();
-    // Git needs its empty folders too.
-    for (const p of ['.git/objects/info', '.git/objects/pack', '.git/refs/heads', '.git/refs/tags']) dirs.add(p).add(dirname(p));
+    // Git templates vary. Include every empty Git directory in the filter.
+    const dirs = new Set(expected.gitFolders);
     for (const p of expected.selected) for (let d = dirname(p); d !== '.'; d = dirname(d)) dirs.add(d);
     const literal = p => p.replace(/[\\*?\[\]]/g, '\\$&');
     const filter = [...[...dirs].sort().map(p => `+ /${literal(p)}/`), ...expected.selected.sort().map(p => `+ /${literal(p)}`), '- *', ''].join('\0');
