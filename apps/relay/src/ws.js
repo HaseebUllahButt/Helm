@@ -1289,6 +1289,9 @@ export function createWsLayer() {
       stream.setTimeout = () => stream;
       stream.ref = () => stream;
       stream.unref = () => stream;
+      // A caller can still be busy when the app resets the connection. With no
+      // listener that error would end the whole hub.
+      stream.on('error', () => {});
 
       const fail = (err) => {
         if (!opened) { reject(err); stream.destroy(); }

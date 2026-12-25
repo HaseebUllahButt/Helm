@@ -45,6 +45,11 @@ import { HELM_DIR } from '../paths.js';
  *   explainError(message)  null, or the words to show instead of a refused
  *                     session/new (vibe's missing sign-in becomes the step
  *                     the owner takes)
+ *   applyMode(driver, id, call)  change the mode of the open session, for an
+ *                     agent that offers no mode picker over ACP
+ *   startKey(driver)  names the start settings the current mode needs. When
+ *                     it changes, the agent starts again before the next
+ *                     message. '' is a start with nothing added
  *   resumeVerb        the session-resume method to try before 'session/load'
  *   promptWhileBusy   the agent folds a second session/prompt into the run
  *                     already going instead of refusing it (opencode 1's
@@ -94,6 +99,9 @@ export class AcpDriver extends Driver {
   #starting = null;
   /** The stop of an agent that did not have this chat; the next start waits for it. */
   #closing = null;
+  #restarting = false;
+  /** spec.startKey when this agent started; null when an older Helm can have started it without. */
+  #startedWith = null;
   /** This agent was started by an earlier Helm. */
   #adopted = false;
   /** True when the process lives on the host rather than under this daemon. */
@@ -240,6 +248,7 @@ export class AcpDriver extends Driver {
     }
 
     if (numbered) assertFolder(this);
+    this.#startedWith = this.spec.startKey?.(this) ?? null;
     let pipe = null;
     if (this.procId && this.procHost) {
       mkdirSync(join(HELM_DIR, 'agent-starts'), { recursive: true });
@@ -334,7 +343,7 @@ export class AcpDriver extends Driver {
     if (this.model) await this.#applyModel(this.model);
     const mode = this.spec.acpMode(this.mode);
     if (mode) {
-      const r = await this.#setOption('mode', mode);
+      const r = await this.#applyMode(this.mode);
       this.modeUnconfirmed = !!r.error;
       if (r.error) this.#refused('mode', mode, r.error);
       else this.#takeOptions(r.result);
@@ -554,6 +563,17 @@ export class AcpDriver extends Driver {
       : option?._legacy === 'session/set_model'
         ? ['session/set_model', { sessionId: this.engineSessionId, modelId: value }]
         : ['session/set_config_option', { sessionId: this.engineSessionId, configId: option?._configId ?? configId, value }];
+    return this.#timedCall(method, params);
+  }
+
+  /** Put one of Helm's modes on the open session. */
+  async #applyMode(id) {
+    return this.spec.applyMode ? this.spec.applyMode(this, id, (method, params) => this.#timedCall(method, params))
+      : this.#setOption('mode', this.spec.acpMode(id));
+  }
+
+  /** A settings call that gives up waiting, and still takes a late answer. */
+  async #timedCall(method, params) {
     const id = this.#nextId();
     const timer = setTimeout(() => {
       const waiting = this.#calls.get(id);
@@ -711,7 +731,9 @@ export class AcpDriver extends Driver {
         else if (code && code !== 0 && !this.killed) {
           this.push('error', { message: `${this.engine} exited with code ${code}${stderr ? `: ${stderr}` : ''}`, kind: 'exit' });
         }
-        this.push('status', { status: 'exited', code, signal, ...(memory ? { memory: true } : {}) });
+        // Sessions drops a driver that says it exited, and then an answer on
+        // a card finds nobody. This one starts again at once.
+        if (!this.#restarting) this.push('status', { status: 'exited', code, signal, ...(memory ? { memory: true } : {}) });
         try { this.spec.onExit?.(this); } catch { /* cleanup is best effort */ }
         resolve({ code });
       });
@@ -739,6 +761,7 @@ export class AcpDriver extends Driver {
    * log was still holding open and carry on listening.
    */
   async #adoptPipe(pipe) {
+    this.#startedWith = this.spec.startKey?.(this) === '' ? '' : null;
     this.#hosted = true;
     this.#adopted = true;
     this.#live = true;
@@ -766,6 +789,16 @@ export class AcpDriver extends Driver {
     // agent is between prompts - ACP agents only work inside one. The
     // record's remembered status may be stale either way.
     this.push('status', { status: this.pending.size ? 'blocked' : this.#turnId ? 'working' : 'idle' });
+
+    // Say the mode again: an older Helm could show one that the agent did not
+    // have. The line goes out before any later message, so nothing waits.
+    if (this.spec.applyMode && this.engineSessionId && this.spec.acpMode(this.mode)) {
+      this.modeUnconfirmed = true;
+      void this.#applyMode(this.mode).then((r) => {
+        this.modeUnconfirmed = !!r.error;
+        if (r.error) this.log(`${this.engine}: could not confirm the mode after a restart (${r.error.message})`);
+      });
+    }
 
     const choice = this.spec.adoptOption?.(this) ?? null;
     if (choice && this.engineSessionId) {
@@ -842,12 +875,15 @@ export class AcpDriver extends Driver {
    * False (and settled back to idle) when there is no session to prompt.
    */
   async #ready() {
+    if (this.#pipe && !this.#starting && !this.#turnId && !this.pending.size && this.#needsNewStart()) {
+      await this.#stopForRestart();
+    }
     if ((!this.#pipe || this.#starting) && !this.pending.size) this.push('status', { status: 'working' });
     try {
       await this.start();
       // An older Helm left no mark of an unfinished start: no chat id, no chat.
       if (this.#adopted && !this.engineSessionId && this.#pipe && !this.#turnId) {
-        await this.#stopPipe(this.#pipe, this.#exited);
+        await this.#stopForRestart();
         await this.start();
       }
     } catch (err) {
@@ -860,6 +896,18 @@ export class AcpDriver extends Driver {
       return false;
     }
     return true;
+  }
+
+  /** End the agent so that the next start() makes a new one for this chat. */
+  async #stopForRestart() {
+    this.#restarting = true;
+    try { await this.#stopPipe(this.#pipe, this.#exited); }
+    finally { this.#restarting = false; }
+  }
+
+  /** The running agent has other start settings than the current mode needs. */
+  #needsNewStart() {
+    return !!this.spec.startKey && this.spec.startKey(this) !== this.#startedWith;
   }
 
   /** Idle, unless something is still open - a question or a live turn. */
@@ -1132,7 +1180,7 @@ export class AcpDriver extends Driver {
     const mode = this.spec.acpMode(id);
     if (this.#pipe && this.engineSessionId && mode) {
       this.modeUnconfirmed = true;
-      const r = await this.#setOption('mode', mode);
+      const r = await this.#applyMode(id);
       if (r.error) {
         this.#refused('mode', mode, r.error);
         return { applied: false };
@@ -1141,6 +1189,10 @@ export class AcpDriver extends Driver {
       this.mode = id;
       this.#takeOptions(r.result);
     } else this.mode = id;
+    if (this.#turnId && this.#needsNewStart()) {
+      this.push('error', { kind: 'settings',
+        message: `${this.spec.label ?? this.engine} uses this permission mode after the current reply ends.` });
+    }
     return {};
   }
 

@@ -49,6 +49,41 @@ export async function nextFreeModel(d, error, now = Date.now()) {
 /** For tests: forget which free models ran out. */
 export function forgetSpentFree() { spentFree.clear(); }
 
+/**
+ * OpenCode allows every tool unless its settings say "ask", so Helm's modes
+ * showed no card at all. These are the tools it must ask about. The rules
+ * also turn an owner's own "deny" into a question, so a mode in which Helm
+ * would answer that question itself does not get them.
+ */
+const asksAbout = (engine, mode) => {
+  const auto = modeFor(engine, mode)?.autoAllow;
+  return auto === 'all' ? [] : auto?.includes('edit') ? ['bash'] : ['edit', 'bash'];
+};
+
+export function opencodeAskEnv(engine, mode, env) {
+  const tools = asksAbout(engine, mode);
+  if (!tools.length) return env;
+  let config = {};
+  if (env.OPENCODE_CONFIG_CONTENT) {
+    try { config = JSON.parse(env.OPENCODE_CONFIG_CONTENT); }
+    catch { throw new Error('Helm cannot add the approval settings to OPENCODE_CONFIG_CONTENT, because it is not valid JSON. Correct it in this account.'); }
+  }
+  // The last rule that matches wins, so these go after any other.
+  if (Array.isArray(config.permissions)) {
+    config.permissions = [...config.permissions, ...tools.map(tool => ({ action: tool === 'bash' ? 'shell' : tool, resource: '*', effect: 'ask' }))];
+  } else {
+    const rules = typeof config.permission === 'string' ? { '*': config.permission } : { ...config.permission };
+    for (const tool of tools) { delete rules[tool]; rules[tool] = 'ask'; }
+    config.permission = rules;
+  }
+  return { ...env, OPENCODE_CONFIG_CONTENT: JSON.stringify(config) };
+}
+
+const askSpec = (engine) => ({
+  spawnEnv: (d, env) => opencodeAskEnv(engine, d.mode, env),
+  startKey: (d) => asksAbout(engine, d.mode).join(),
+});
+
 export class OpencodeDriver extends AcpDriver {
   constructor(opts) {
     super({
@@ -60,6 +95,7 @@ export class OpencodeDriver extends AcpDriver {
       // and every OpenCode helper died at start on 2026-11-11.
       args: () => ['acp'],
       acpMode: (m) => modeFor('opencode', m)?.acp ?? null,
+      ...askSpec('opencode'),
       effortId: 'effort',
       // A prompt sent while a run is going is added to that session and
       // read by the running loop at its next step, the way the TUI queues
@@ -108,6 +144,7 @@ export class Opencode2Driver extends AcpDriver {
       min: '0.0.0',
       args: () => ['acp'],
       acpMode: (m) => modeFor('opencode2', m)?.acp ?? null,
+      ...askSpec('opencode2'),
       effortId: 'effort',
       // session/load replays every past message only for Helm to drop them;
       // resume picks the conversation up without the replay. Builds without

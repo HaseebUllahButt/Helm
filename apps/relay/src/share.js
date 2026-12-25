@@ -556,12 +556,15 @@ ${why ? `<div class="e">${esc(why)}</div>` : ''}${hop ? `<a class="b" href="${es
     let stream;
     try { stream = await openTcp(share.env, share.port); }
     catch { refuse(502, 'Bad Gateway'); return true; }
+    // The app can reset the connection during the check below.
+    stream.on('error', () => {});
     // The visitor can leave while the machine is still opening its port.
     if (socket.destroyed) { stream.destroy(); return true; }
     // The port open can itself take longer than the access cache.
     const current = await lookup(name);
     if (socket.destroyed) { stream.destroy(); return true; }
     if (!sameShare(share, current) || !unlocked(req, current, base)) { stream.destroy(); refuse(404, 'Not Found'); return true; }
+    if (stream.destroyed) { refuse(502, 'Bad Gateway'); return true; }
     const headers = upstreamHeaders(req, share);
     headers.Connection = 'Upgrade';
     headers.Upgrade = req.headers.upgrade || 'websocket';

@@ -113,6 +113,29 @@ test('an unexpected Spin refresh error closes the websocket', { timeout: 8000 },
   await closed;
 });
 
+test('an app that resets a websocket during the second access check does not stop the hub', { timeout: 8000 }, async t => {
+  let stream;
+  const route = createShareRoute({ online: new Map([['machine', {}]]),
+    callEnv: async () => {
+      if (stream) { stream.destroy(new Error('tunnel closed: read ECONNRESET')); await new Promise(setImmediate); }
+      return { shares: [{ name: 'test', port: 1, createdAt: 1 }] };
+    },
+    openTcp: async () => {
+      // Past the access cache, so the link is read again.
+      const later = Date.now() + 6000;
+      t.mock.method(Date, 'now', () => later);
+      return (stream = new PassThrough());
+    } });
+  const hub = http.createServer();
+  hub.on('upgrade', (req, socket, head) => route.upgrade(req, socket, head));
+  await new Promise(resolve => hub.listen(0, '127.0.0.1', resolve));
+  t.after(() => hub.close());
+  const client = new WebSocket(`ws://127.0.0.1:${hub.address().port}/live`, { headers: { host: 'test.links.test' } });
+  const [error] = await once(client, 'error');
+  assert.match(error.message, /502/);
+  assert.ok(stream.destroyed);
+});
+
 test('an open answer on a link ends with the access to it', { timeout: 15000 }, async t => {
   const N = await import('@helm/protocol/network');
   const S = await import('@helm/protocol/share');

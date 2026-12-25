@@ -96,7 +96,7 @@ export class Checkpoints {
   async archive(session, events, restore) {
     const id = token(), dir = this.path(id);
     mkdirSync(dir, { recursive: true, mode: 0o700 });
-    this.write(id, 'recovery.json', { session: structuredClone(session), events: events.tail(session.id, 0), phase: 'preparing', restore });
+    this.write(id, 'recovery.json', { session: structuredClone(session), events: events.all(session.id), phase: 'preparing', restore });
     const attachments = join(events.dir, `${session.id}.att`);
     if (existsSync(attachments)) await cp(attachments, join(dir, 'attachments'), { recursive: true });
     if (restore) await this.captureRecoveryFiles(id, session.cwd);

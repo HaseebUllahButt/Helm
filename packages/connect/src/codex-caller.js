@@ -1,7 +1,8 @@
 import { M } from '@helm/protocol';
 
-// Commands that act for the chat that runs them.
-export const CHAT_COMMANDS = new Set(['delegate', 'delegate-result', 'say', 'reply', 'messages', 'coworkers', 'handoff', 'transfer', 'dispatch', 'delete', 'share', 'pickup', 'chat-folder']);
+// Commands that act for the chat that runs them. One that is missing here
+// works as if the owner typed it, without the chat's approvals.
+export const CHAT_COMMANDS = new Set(['run', 'exec', 'spawn', 'send-task', 'keys', 'sudo', 'phone', 'browser', 'canvas', 'render', 'preview', 'delegate', 'delegate-result', 'say', 'reply', 'messages', 'coworkers', 'handoff', 'transfer', 'dispatch', 'delete', 'share', 'pickup', 'chat-folder']);
 
 /**
  * A Codex chat that Helm rejoined on the account's own Codex server runs its

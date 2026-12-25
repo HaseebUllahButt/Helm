@@ -152,7 +152,9 @@ export class SessionRewind {
       this.#core.deliveryState.clearAwaitingEcho(id); this.#core.deliveryState.clearClosedTurns(id);
       this.#sessions.emit('session', s);
       // The reset event also invalidates every connected device's old history.
-      for (const event of next) this.#sessions.emit('event', { id, event });
+      // A long one is not sent event by event: its last event leaves a gap in
+      // the numbers, and each device then reads the newest page again.
+      for (const event of next.length > 2500 ? [next[0], next.at(-1)] : next) this.#sessions.emit('event', { id, event });
       return { session: { ...wire(s) }, draft: { text: checkpoint.text, attachments, references: checkpoint.references }, recoveryId };
     } catch (error) {
       if (recovery && applying && !committed) {
