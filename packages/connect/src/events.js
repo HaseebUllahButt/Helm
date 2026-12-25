@@ -1,4 +1,4 @@
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, writeFileSync, rmSync, renameSync, statSync } from 'node:fs';
+import { appendFileSync, closeSync, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, writeFileSync, rmSync, renameSync, statSync } from 'node:fs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { HELM_DIR } from './paths.js';
@@ -518,12 +518,39 @@ export class EventLog {
   /** Save every chat's waiting streamed text: the daemon is stopping. */
   flushDeltas() { for (const id of [...this.#deltas.keys()]) this.flushDelta(id); }
 
+  /**
+   * Add one line. A write that a full disk or a power cut stopped part way
+   * leaves half a line; the next one must not join it, or both are lost.
+   */
+  #write(id, log, line) {
+    const fd = openSync(this.#file(id), 'a+', 0o600);
+    try {
+      const { size } = fstatSync(fd);
+      if (!log.whole && size) {
+        const last = Buffer.alloc(1);
+        readSync(fd, last, 0, 1, size - 1);
+        if (last[0] !== 10) line = '\n' + line;
+      }
+      log.whole = false;
+      try { appendFileSync(fd, line); }
+      catch (error) { try { ftruncateSync(fd, size); } catch { /* the next write ends the half line */ } throw error; }
+      log.whole = true;
+    } finally { closeSync(fd); }
+  }
+
   /** Append one event; returns it with `seq` and `at` filled in. */
   append(id, event) {
     if (this.#deltas.has(id)) this.flushDelta(id);
     const log = this.#open(id);
     const indexed = this.#files.get(id)?.refresh();
-    const full = { seq: ++log.seq, at: Date.now(), ...event };
+    const seq = log.seq + 1;
+    const full = { seq, at: Date.now(), ...event };
+    const line = JSON.stringify(full) + '\n';
+    // The disk comes first: when it is full, memory must not hold an event,
+    // or use up a number, that the file does not have.
+    mkdirSync(this.dir, { recursive: true });
+    this.#write(id, log, line);
+    log.seq = seq;
     log.events.push(full);
     this.#track(this.#pending.get(id), full);
     // `context` counts the older events kept ahead of the tail for it.
@@ -535,9 +562,6 @@ export class EventLog {
       log.context = log.events.length - KEEP;
     } else if (!log.context) log.first = log.events[0]?.seq ?? 0;
     log.diskFirst ||= full.seq;
-    mkdirSync(this.dir, { recursive: true });
-    const line = JSON.stringify(full) + '\n';
-    appendFileSync(this.#file(id), line, { mode: 0o600 });
     indexed?.append(full, line);
     return full;
   }
