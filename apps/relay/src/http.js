@@ -284,6 +284,7 @@ export const readBody = (req, maxBytes = 1_000_000) =>
       try {
         const raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
         const body = raw ? JSON.parse(raw) : {};
+        if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('expected an object');
         settled = true;
         cleanup();
         resolve(body);
@@ -939,7 +940,8 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
     }
 
     if (path === '/api/digests' && req.method === 'GET') {
-      const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 500);
+      const requested = Number(url.searchParams.get('limit'));
+      const limit = Number.isInteger(requested) && requested > 0 ? Math.min(requested, 500) : 50;
       const env = url.searchParams.get('env');
       return json(res, 200, {
         digests: env ? q.digestByEnv.all(env, limit) : q.digestRecent.all(limit),
