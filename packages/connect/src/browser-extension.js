@@ -198,7 +198,7 @@ export function ownBrowserPids(program, { platform = process.platform, run = exe
   const want = real(program), found = [];
   for (const name of readdirSync('/proc')) {
     if (!/^\d+$/.test(name)) continue;
-    let exe; try { exe = readlinkSync(`/proc/${name}/exe`); } catch { continue; }
+    let exe; try { exe = readlinkSync(`/proc/${name}/exe`).replace(/ \(deleted\)$/, ''); } catch { continue; } // An update replaced the file while it runs.
     if (exe !== want) continue;
     let text; try { text = readFileSync(`/proc/${name}/cmdline`, 'utf8'); } catch { continue; }
     if (ownBrowserCommand(text)) found.push(Number(name));
