@@ -184,6 +184,7 @@ async function onMessage(m) {
     case 'get_commands': return ok(m, { commands: [] });
     case 'get_available_thinking_levels': return ok(m, { levels: ['low', 'high'] });
     case 'set_thinking_level':
+      if (scenario.endsWith('cancelled-question')) stopped();
       if (scenario === 'failed-follow-up') {
         out({ type: 'agent_start' });
         text('follow-up answer');
@@ -297,10 +298,11 @@ async function onMessage(m) {
     text('done');
     out({ type: 'agent_end', messages: [], willRetry: false });
   } else if (scenario.endsWith('cancelled-question') && m.message === 'ask') {
+    // The test cancels it, once the card is open: see set_thinking_level.
     const stop = new AbortController();
+    stopped = () => stop.abort();
     if (process.env.FAKE_BACKGROUND_ASK) void ui.confirm('background', '');
     const asked = ui.confirm('q', '', { signal: stop.signal });
-    setTimeout(() => stop.abort(), 30);
     await asked;
     text('done');
     out({ type: 'agent_end', messages: [], willRetry: false });
@@ -549,6 +551,9 @@ for (const [name, scenario, cls] of [['pi', 'cancelled-question', PiDriver], ['o
   test(`${name}: a question that its add-on cancels closes, and the next message arrives`, async (t) => {
     const { driver, log } = livePi(t, scenario, { cls, env: name === 'pi' ? { FAKE_EXTENSION: helmExtension(t) } : {} });
     await driver.send('ask');
+    await log.until((e) => e.type === 'permission.request' && e.requestId === 'q');
+    assert.equal(driver.status, 'blocked');
+    await driver.setEffort('high'); // the fake add-on cancels its question now
     await log.until((e) => e.type === 'turn.done');
     assert.deepEqual(log.of('permission.resolved').map((e) => [e.requestId, e.decision]), [['q', 'cancelled']]);
     assert.equal(driver.pending.size, 0);
@@ -563,6 +568,9 @@ for (const [name, scenario, cls] of [['pi', 'cancelled-question', PiDriver], ['o
 test('pi: a cancelled question leaves another open question alone, also after a restart', async (t) => {
   const { driver, log } = livePi(t, 'cancelled-question', { env: { FAKE_EXTENSION: helmExtension(t), FAKE_BACKGROUND_ASK: '1' } });
   await driver.send('ask');
+  await log.until((e) => e.type === 'permission.request' && e.requestId === 'q');
+  assert.deepEqual([...driver.pending.keys()], ['background', 'q']);
+  await driver.setEffort('high'); // the fake add-on cancels its question now
   await log.until((e) => e.type === 'turn.done');
   assert.deepEqual([...driver.pending.keys()], ['background']);
   assert.equal(driver.status, 'blocked');
