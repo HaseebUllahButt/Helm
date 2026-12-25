@@ -7,12 +7,25 @@ export const UPDATE_WINDOW_MS = 500;
  */
 const QUIET = new Set(['lastSeq', 'seenAt', 'updatedAt', 'context', 'lastUsage', 'costUsd', 'costTotalUsd', 'turns', 'prompts', 'hasInput']);
 
+/**
+ * Fields that the machine can take away from a chat. Devices lay an update
+ * over the chat they hold, so a field that is only missing keeps its old
+ * value there ("Summarizing chat" long after the summary). These go out as
+ * null, which each app version reads as "not there". Add a field here when
+ * new code deletes it from a chat record and a device can show it.
+ */
+const CAN_END = ['compacting', 'chatWorktree', 'folderLost', 'nativeCards', 'delegation', 'mode', 'team',
+  'context', 'lastUsage', 'costTotalUsd', 'brain'];
+/** The whole chat with its ended fields named. A part of a chat (no status) says nothing about the rest. */
+const withEnds = (s) => (s.status === undefined ? s
+  : { ...s, ...Object.fromEntries(CAN_END.filter((key) => s[key] === undefined).map((key) => [key, null])) });
+
 const same = (a, b) => a === b || (!!a && !!b && typeof a === 'object' && JSON.stringify(a) === JSON.stringify(b));
 
 /**
  * The chat updates sent to devices, without the ones that change nothing.
  *
- * Devices merge each update into the chat they hold (useWorkspaceData.js).
+ * Devices merge each update into the chat they hold (useWorkspaceData.ts).
  * Most updates the service made changed nothing there: one change was
  * announced by two or three code paths, a restart announced every chat
  * several times, and a busy chat moved its event counter on each event.
@@ -44,9 +57,9 @@ export class SessionUpdates {
   }
 
   push(payload) {
-    const s = payload?.session;
-    if (!s?.id) { this.#send(payload); return; }
-    const id = s.id;
+    if (!payload?.session?.id) { this.#send(payload); return; }
+    const s = withEnds(payload.session), id = s.id;
+    payload = { ...payload, session: s };
     const waiting = this.#soon.get(id) ?? this.#held.get(id);
     const next = waiting ? { ...waiting, ...payload, session: { ...waiting.session, ...s, recovery: s.recovery } } : payload;
     const special = !!(next.transition || next.asked || next.session.deleted || next.session.movedTo);
