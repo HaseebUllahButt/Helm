@@ -1086,6 +1086,15 @@ export class EventLog {
     return [...this.#pending.get(id).values()];
   }
 
+  /** What the file looks like now, to know later if it changed. Null without one. */
+  stamp(id) {
+    this.flushDelta(id);
+    try { const st = statSync(this.#file(id)); return `${st.size}:${st.mtimeMs}`; } catch { return null; }
+  }
+
+  /** The caller knows that nothing is open in this log, so nobody has to read it to ask. */
+  trustFinished(id) { if (!this.#pending.has(id)) this.#pending.set(id, new Map()); }
+
   /** The turn still running, if the log ends without its turn.done. */
   openTurn(id) {
     const events = this.#open(id).events;

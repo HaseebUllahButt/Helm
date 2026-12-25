@@ -913,6 +913,11 @@ test('the owner\'s message mid-reply stops Claude\'s step and goes at once, or m
       // An older Claude reads it when the step ends.
       assert.equal(sendNow, undefined);
       assert.equal(message.message.content[0].text, 'Stop and look at this');
+      // It can also cut the step short, and says so in a debug note.
+      send({ type: 'result', subtype: 'error_during_execution', is_error: true, session_id: 'existing-conversation',
+        errors: ['[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null'] });
+      const cut = events.find((e) => e.type === 'turn.done');
+      assert.deepEqual([cut.status, cut.error], ['ok', undefined]);
       continue;
     }
     // Only a stopped step needs the note to go back to the work.

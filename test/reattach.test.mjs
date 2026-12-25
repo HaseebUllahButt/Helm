@@ -141,6 +141,50 @@ test('a stale mark also clears when the process it was about is gone', async () 
   await again.stop();
 });
 
+test('a finished Codex chat waits for its next message; a busy one is reattached', async () => {
+  const { make, drivers } = setup('idle-codex');
+  const first = await make();
+  const [idle, busy] = [await first.start({ cwd: '/tmp', profileId: 'codex' }), await first.start({ cwd: '/tmp', profileId: 'codex' })];
+  for (const s of [idle, busy]) await first.input(s.id, 'hi');
+  drivers.get(idle.id).finish('t1');
+  await first.stop();
+  drivers.clear();
+  const again = await make();
+  await again.resume();
+  assert.deepEqual([idle, busy].map((s) => drivers.has(s.id)), [false, true]);
+  drivers.get(busy.id).finish('t1');
+  await again.input(idle.id, 'more');
+  assert.match(drivers.get(idle.id).sent.at(-1), /more/);
+  drivers.get(idle.id).finish('t1');
+  await again.stop();
+});
+
+test('a start skips a finished chat until its log changes', async () => {
+  const { make, drivers } = setup('finished-log', { procHost: Object.assign(new EventEmitter(), { hasProc: () => false, procPipe: () => null }) });
+  let sessions = await make();
+  const { id } = await sessions.start({ cwd: '/tmp', profileId: 'claudea' });
+  await sessions.input(id, 'hi'); drivers.get(id).finish('t1');
+  const restart = async () => {
+    await sessions.stop();
+    sessions = await make();
+    const read = new Set();
+    for (const name of ['glance', 'tail']) {
+      const real = sessions.events[name].bind(sessions.events);
+      sessions.events[name] = (chat, ...rest) => { read.add(chat); return real(chat, ...rest); };
+    }
+    await sessions.resume();
+    return read.has(id);
+  };
+  assert.equal(await restart(), true, 'the first start reads it');
+  assert.equal(await restart(), false, 'nothing changed, so nothing is read');
+  assert.equal(sessions.events.pending(id).length, 0);
+  // The old Helm died in the middle of a reply it had just logged.
+  sessions.events.append(id, { type: 'turn.start', turnId: 't2', text: 'more' });
+  assert.equal(await restart(), true);
+  assert.equal(sessions.get(id).recovery?.kind, 'restart');
+  await sessions.stop();
+});
+
 test('reconnects run a few at a time, not all at once', async () => {
   const { make, drivers } = setup('concurrency', { reattachConcurrency: 2 });
   const first = await make();
@@ -173,7 +217,9 @@ test('one account reconnecting slowly does not hold back another account', async
   const first = await make();
   for (const profileId of ['claudea', 'claudea', 'codex', 'codex']) {
     const s = await first.start({ cwd: '/tmp', profileId });
-    await first.input(s.id, 'hi'); drivers.get(s.id).finish('t1');
+    await first.input(s.id, 'hi');
+    // A finished Codex chat is not reattached at all.
+    if (profileId !== 'codex') drivers.get(s.id).finish('t1');
   }
   await first.stop();
   let running = 0, peak = 0;

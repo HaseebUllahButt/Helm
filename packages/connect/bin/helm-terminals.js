@@ -37,8 +37,12 @@ const IDLE_EXIT_MS = 60_000;
  * conversation stays in the CLI's history to resume.
  */
 const NATIVE_ABANDONED_MS = Number(process.env.HELM_NATIVE_ABANDONED_MS) || 30 * 60_000;
-/** Per-proc output kept while nobody is attached - a restart's worth, not a history. */
-const PROC_BACKLOG_MAX = 256 * 1024;
+/**
+ * Per-proc output kept while nobody is attached - a restart's worth, not a
+ * history. One picture an agent reads is over 1 MB on its own line; at 256 KB
+ * a restart lost it and every reply before it (2026-12-25).
+ */
+const PROC_BACKLOG_MAX = 32 * 1024 * 1024;
 
 const terminals = new Terminals();
 const clients = new Set();
@@ -340,6 +344,8 @@ const server = createServer((sock) => {
   });
 
   const gone = () => { clients.delete(sock); for (const id of terminals.list()) terminals.unview(id, sock); armIdleExit(); };
+  // A daemon that says goodbye reads up to here: later output waits for the next one.
+  sock.on('end', gone);
   sock.on('close', gone);
   sock.on('error', gone);
 });

@@ -117,6 +117,12 @@ export function localCommandRecord(text) {
   return null;
 }
 
+/**
+ * Claude's own debug note for a turn that ended in the middle of a step,
+ * often because a new message came in. It names no fault and helps nobody.
+ */
+const cutShort = (m) => !!m.errors?.length && m.errors.every((e) => String(e).startsWith('[ede_diagnostic]'));
+
 export class ClaudeDriver extends Driver {
   get confirmsInputWrites() { return true; }
   static canRewind = true;
@@ -1277,7 +1283,8 @@ export class ClaudeDriver extends Driver {
     const interrupted = this.#interrupting && m.is_error;
     this.#interrupting = false;
     // Claude ended the turn to read the owner's message next: it made way, it did not fail.
-    const madeWay = !interrupted && this.#sendingNow && m.is_error && m.subtype === 'error_during_execution';
+    const madeWay = !interrupted && m.is_error && m.subtype === 'error_during_execution'
+      && (this.#sendingNow || cutShort(m) && this.#inputs.size > 0);
     this.#sendingNow = false;
     // From here the thread stands on its own; a restart resumes it as usual.
     this.forkFrom = null;
@@ -1293,7 +1300,8 @@ export class ClaudeDriver extends Driver {
       costTotalUsd: m.total_cost_usd,
       usage: m.usage && { input: m.usage.input_tokens, output: m.usage.output_tokens, cacheRead: m.usage.cache_read_input_tokens, cacheWrite: m.usage.cache_creation_input_tokens, inputIncludesCache: false },
       durationMs: m.duration_ms,
-      error: m.is_error && !interrupted && !madeWay ? (m.errors?.join('; ') || m.result || m.subtype) : undefined,
+      error: !m.is_error || interrupted || madeWay ? undefined
+        : cutShort(m) ? 'Claude stopped this reply before it finished.' : m.errors?.join('; ') || m.result || m.subtype,
     });
     this.push('status', { status: 'idle' });
   }
