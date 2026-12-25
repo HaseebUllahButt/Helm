@@ -385,7 +385,10 @@ test('busy native input uses the active terminal turn and unloaded native thread
   const steer = seen.slice(before).find(m => m.method === 'turn/steer');
   assert.equal(steer.params.expectedTurnId, activeTurn);
   loaded = false;
-  const missing = (await sessions.list()).find(row => row.id === s.id);
+  // A list can join a check that still runs, so ask until a new one has answered.
+  const limit = Date.now() + 5000;
+  let missing;
+  do missing = (await sessions.list()).find(row => row.id === s.id); while (missing.alive && Date.now() < limit);
   assert.equal(missing.alive, false);
   assert.equal(missing.status, 'idle');
   loaded = true; activeTurn = null;
