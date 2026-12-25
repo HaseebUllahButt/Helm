@@ -582,6 +582,16 @@ export class SessionResume {
       || !!activeTurnFromEvents(this.#sessions.events.tail(s.id, 0));
   }
 
+  /** Nothing runs, waits, asks or needs a new connection. Only a new message needs its agent. */
+  atRest(s) {
+    return !['background', 'working', 'blocked'].some((key) => s.team?.[key]) && !this.unreachable(s) && !this.#inFlight(s);
+  }
+
+  /** Its lead has what it needs from this helper, so Helm let go of the agent (`#reap` in sessions.js). */
+  finishedHelper(s) {
+    return !!s.delegation && !['working', 'blocked', 'starting'].includes(s.delegation.status) && this.atRest(s);
+  }
+
   #savedHelperTask(seen) {
     return seen.turns.findLast(e => e.type === 'turn.start' && !e.local && !e.wake
       && e.queued !== true && !String(e.turnId).startsWith('local-'));
@@ -857,8 +867,9 @@ export class SessionResume {
         // look alive. A chat with nothing to do attaches at its next message.
         // Asking for all 131 at each restart held the busy ones back for
         // minutes, and chats whose history is gone failed every time.
-        if (s.driver === 'codex' && !s.nativeSocket && !this.#inFlight(s) && !this.unreachable(s)
-          && !['background', 'working', 'blocked'].some((key) => s.team?.[key])) {
+        // A terminal can write in its own chat, so Helm listens to an idle
+        // one there, but not to a finished helper.
+        if (s.driver === 'codex' && (s.nativeSocket ? this.finishedHelper(s) : this.atRest(s))) {
           this.#markFinished(s);
           continue;
         }
