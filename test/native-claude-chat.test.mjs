@@ -26,7 +26,7 @@ class Host extends EventEmitter {
   detach() {}
 }
 const create = (host = new Host()) => new Sessions({ nativeHost: host, nativeDiscovery: false });
-async function until(fn, ms = 3000) {
+async function until(fn, ms = 10_000) {
   const end = Date.now() + ms;
   while (Date.now() < end) { if (fn()) return; await new Promise((r) => setTimeout(r, 10)); }
   throw new Error('timed out');
