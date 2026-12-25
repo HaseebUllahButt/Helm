@@ -17,7 +17,12 @@ if (process.env.HELM_LOG_READER !== 'javascript') {
 export function nativeFunction(name) {
   return typeof binding?.[name] === 'function' ? binding[name] : null;
 }
+/** The same function, but null instead of an error: the caller then reads in JavaScript. */
+export function nativeReader(name) {
+  const read = nativeFunction(name);
+  return read && ((...args) => { try { return read(...args); } catch { return null; } });
+}
 export const nativeFeatures = Object.freeze(Object.keys(binding ?? {}).filter(name => nativeFunction(name)).sort());
-const scan = nativeFunction('scanEventPositions');
+const scan = nativeReader('scanEventPositions');
 export const logReader = scan ? 'rust' : 'javascript';
 export function scanEventPositions(bytes) { return scan?.(bytes) ?? null; }

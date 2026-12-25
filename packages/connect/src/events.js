@@ -4,9 +4,9 @@ import { join } from 'node:path';
 import { HELM_DIR } from './paths.js';
 import { EventFile } from './event-file.js';
 import { latestToolEvent } from './event-stream.js';
-import { nativeFunction } from './log-index-native.js';
+import { nativeReader } from './log-index-native.js';
 
-const scanGlancePositions = nativeFunction('scanGlancePositions');
+const scanGlancePositions = nativeReader('scanGlancePositions');
 
 /**
  * What happened in a session, in order.

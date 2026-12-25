@@ -14,6 +14,10 @@ function fixture(t) {
   return dir;
 }
 
+const cuts = record => { const line = JSON.stringify(record); return Array.from(line, (_, n) => line.slice(0, n + 1)); };
+const CODEX_CUT = cuts({ type: 'response_item', payload: { type: 'message', role: 'user', content: [{ type: 'input_text', text: 'hi' }] } });
+const CLAUDE_CUT = cuts({ isSidechain: false, type: 'user', message: { role: 'user', content: [{ type: 'text', text: 'hi' }] } });
+
 /** Generated records with damaged and unusual lines spread between them. */
 function mixed(engine, seed, count, big) {
   const rand = random(seed);
@@ -44,6 +48,8 @@ test('Rust and JavaScript give the same chats, settings, usage and activity for 
       torn: Buffer.concat([body(lines), Buffer.from(torn)]),
       crlf: body(lines, '\r\n'),
       large: body(mixed(engine, 7, 700, 30_000)),
+      // A half-written record can stop at any byte. One such place once ended Helm.
+      cut: body([...lines, ...(engine === 'codex' ? CODEX_CUT : CLAUDE_CUT)]),
     };
     for (const [name, bytes] of Object.entries(variants)) {
       const path = join(dir, `${engine}-${name}.jsonl`);
@@ -55,12 +61,12 @@ test('Rust and JavaScript give the same chats, settings, usage and activity for 
   const results = await compare(files);
   for (const result of results) assert.ok(result.all.length > 20);
   // The odd lines that JSON.parse accepts still reach the chat.
-  const plain = JSON.stringify(results[4].all);
+  const plain = JSON.stringify(results[5].all);
   for (const text of ['after crlf', 'second after a lone return', 'Unicode اردو 😀 中文 naïve', 'duplicate last wins', 'escaped keys', 'deep'])
     assert.ok(plain.includes(text), text);
   assert.ok(results[0].all.some(message => message.text === 'lone \ud800 surrogate'));
   assert.ok(results[0].state.usage && results[0].state.settings.model);
-  assert.match(results[4].snapshot, /Input:\*\* [\d,]+/);
+  assert.match(results[5].snapshot, /Input:\*\* [\d,]+/);
 });
 
 test('full reads follow readline line ends across 4 MiB blocks, including lone "\\r"', async t => {
