@@ -313,6 +313,38 @@ test('gossip admits a new machine only with a receipt from a known member', () =
   assert.ok(after.machines.aaaa00000001 && after.machines.bbbb00000001);
 });
 
+test('a machine stays known after its inviter is removed', () => {
+  const net = N.createNetwork();
+  const server = generateKeyPairSync('ed25519'), mini = generateKeyPairSync('ed25519');
+  // Two members that sleep from here on: they know only this machine.
+  const member = (self) => {
+    const copy = N.loadNetwork();
+    copy.machines[self] = { id: self, name: self, endpoints: [], updatedAt: 1 };
+    copy.self = self;
+    return copy;
+  };
+  const laptop = member('dddd00000001'), tablet = member('dddd00000002');
+
+  const invited = signedRecord(net, { id: 'aaaa00000002', name: 'server', endpoints: [], admission: N.admitMachine(net, 'aaaa00000002', spki(server)), updatedAt: Date.now() }, server);
+  const receipt = proofFrom(net, 'machine-admission', { machine: 'bbbb00000002', key: spki(mini), at: Date.now() }, server, invited.id);
+  const orphan = signedRecord(net, { id: 'bbbb00000002', name: 'mini', endpoints: [], admission: receipt, updatedAt: Date.now() }, mini);
+  assert.equal(N.mergeRoster(net, { id: net.id, machines: { [invited.id]: invited, [orphan.id]: orphan } }), true);
+  N.revoke(net, invited.id);
+
+  const now = structuredClone(N.roster(net));
+  // What older Helm sends, and what the removed machine could write itself.
+  N.mergeRoster(laptop, { ...now, admissions: undefined });
+  N.mergeRoster(laptop, { ...now, admissions: { [orphan.id]: receipt } });
+  assert.equal(laptop.machines[orphan.id], undefined);
+
+  N.mergeRoster(laptop, now);
+  assert.equal(laptop.machines[orphan.id].name, 'mini');
+  assert.equal(N.mergeRoster(laptop, now), false, 'a second exchange teaches nothing');
+  // The laptop can pass it on while the machine that removed is away.
+  N.mergeRoster(tablet, structuredClone(N.roster(laptop)));
+  assert.equal(tablet.machines[orphan.id].name, 'mini');
+});
+
 test('a machine that joins carries the inviter receipt in its own record', async t => {
   const { net, base } = await hubFor(t);
   const credential = await N.hubCredential(net, base);
