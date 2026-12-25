@@ -116,7 +116,7 @@ test('the real CLI preserves a damaged registration and returns a safe JSON repo
   let result;
   try {
     await exec(process.execPath, ['packages/connect/bin/helm.js', 'doctor', '--json'], {
-      env: { ...process.env, HELM_DIR: dir, HELM_NO_SERVICE: '1', HELM_NO_UPDATE: '1' },
+      env: { ...process.env, HELM_DIR: dir, HELM_NO_SERVICE: '1', HELM_NO_UPDATE: '1', NODE_DISABLE_COMPILE_CACHE: '1' },
     });
     assert.fail('doctor must report failure');
   } catch (error) { result = error; }

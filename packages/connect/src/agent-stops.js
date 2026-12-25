@@ -53,19 +53,41 @@ export function recordStop(entry, file = STOPS_FILE()) {
   }
 }
 
-/** The newest recorded stop of one agent, or null. */
-export function lastStop(id, file = STOPS_FILE()) {
-  let text = '';
-  try { text = readFileSync(file, 'utf8'); } catch { return null; }
-  const lines = text.trimEnd().split('\n');
-  for (let i = lines.length - 1; i >= 0; i--) {
-    if (!lines[i].includes(`"${id}"`)) continue;
+// The host records the exit. The daemon can learn its cause later from the
+// journal. Either line can reach disk first, and the same chat can restart.
+function readStops(file, id) {
+  let text;
+  try { text = readFileSync(file, 'utf8'); } catch { return []; }
+  const records = [], needle = id && JSON.stringify(id);
+  for (const line of text.split('\n')) {
+    if (!line || (needle && !line.includes(needle))) continue;
     try {
-      const e = JSON.parse(lines[i]);
-      if (e.id === id) return e;
+      const e = JSON.parse(line);
+      if (e?.id && Number.isFinite(e.at) && (!id || e.id === id)) records.push(e);
     } catch { /* a torn line */ }
   }
-  return null;
+  records.sort((a, b) => a.at - b.at || Number(!!a.memory) - Number(!!b.memory));
+  const exits = [], latest = new Map();
+  for (const e of records) {
+    const prev = latest.get(e.id);
+    // Older daemons wrote only the time of the journal check. Match the
+    // most recent compatible exit within the journal retry window.
+    if (e.memory && e.cmd !== 'terminal' && prev && !prev.memory && !prev.askedByHelm &&
+        e.code === prev.code && (e.pid != null
+          ? e.pid === prev.pid && e.at === prev.at
+          : e.signal === prev.signal && e.at - prev.at <= 10_000)) {
+      prev.memory = true;
+      continue;
+    }
+    exits.push(e);
+    latest.set(e.id, e);
+  }
+  return exits;
+}
+
+/** The newest recorded stop of one agent, or null. */
+export function lastStop(id, file = STOPS_FILE()) {
+  return readStops(file, id).at(-1) ?? null;
 }
 
 /** Plain words for a stop: when, how, and what Helm was doing. */
@@ -83,15 +105,5 @@ export function describeStop(e) {
 
 /** Stops since a time, oldest first, that Helm did not ask for. */
 export function strayStops(since, file = STOPS_FILE()) {
-  let text = '';
-  try { text = readFileSync(file, 'utf8'); } catch { return []; }
-  const out = [];
-  for (const line of text.split('\n')) {
-    if (!line) continue;
-    try {
-      const e = JSON.parse(line);
-      if (e.at >= since && !e.askedByHelm) out.push(e);
-    } catch { /* a torn line */ }
-  }
-  return out;
+  return readStops(file).filter(e => e.at >= since && !e.askedByHelm);
 }
