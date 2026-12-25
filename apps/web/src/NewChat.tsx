@@ -424,9 +424,13 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
     const before = new Set(picker.hidden);
     if (before.has(key)) before.delete(key); else before.add(key);
     const hidden = [...before];
+    const show = (list: string[]) => setPicker((now) => now?.hidden === hidden ? { ...now, hidden: list } : now);
     setPicker({ ...picker, hidden });
     if (viewHidden && !accounts?.some((a) => before.has(a.key))) setViewHidden(false);
-    if (picker.onMachine) client.rpc(machine.id, 'picker.prefs', { hidden }, 15_000).catch((e) => setError(errorMessage(e)));
+    // Another device may hide an agent too: `base` lets the machine keep both.
+    if (picker.onMachine) client.rpc<{ picker: PickerPrefs }>(machine.id, 'picker.prefs', { hidden, base: { hidden: picker.hidden } }, 15_000)
+      .then((r) => show(r.picker.hidden))
+      .catch((e) => { show(picker.hidden); setError(errorMessage(e)); });
     else {
       const prefs = loadPrefs();
       savePrefs({ ...prefs, [machine.id]: { ...prefs[machine.id], hidden } });

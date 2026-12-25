@@ -1,5 +1,5 @@
 import { errorMessage } from '../errors';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Account } from '../accounts';
 import { newsLines } from '../session/Controls';
 import { BackIcon, Icon } from '../Icon';
@@ -30,6 +30,10 @@ export function ModelPrefsView({ client, env, account, onBack }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const eng = engineOf(account.engine);
+  // What this screen showed before the owner changed it. The machine then
+  // saves only the owner's changes, and keeps those from another device.
+  const shown = useRef({ default: '', approved: [] as string[], auto: true, effort, mode, speed });
+  const touched = useRef(false);
 
   useEffect(() => {
     let stale = false;
@@ -38,10 +42,15 @@ export function ModelPrefsView({ client, env, account, onBack }: {
       if (stale) return;
       setList(r);
       if (!initialized) {
-        setApproved(new Set(r.prefs?.approved ?? []));
-        setDef(r.prefs?.default ?? '');
-        setAuto(r.auto !== false);
         setNews(r.news ?? []);
+        // A change made on the remembered list stays when the real one lands.
+        if (!touched.current) {
+          const approved = r.prefs?.approved ?? [], def = r.prefs?.default ?? '';
+          setApproved(new Set(approved));
+          setDef(def);
+          setAuto(r.auto !== false);
+          Object.assign(shown.current, { default: def, approved, auto: r.auto !== false });
+        }
       }
       if (!remembered) initialized = true;
       if (!remembered) saveModels(env.id, account.profile.id, r, true);
@@ -58,6 +67,7 @@ export function ModelPrefsView({ client, env, account, onBack }: {
   }, [client, env.id, account.profile.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const toggle = (m: string) => {
+    touched.current = true;
     const next = new Set(approved);
     if (next.has(m)) next.delete(m); else next.add(m);
     // A default has to be something the picker offers - unless the picker
@@ -68,19 +78,22 @@ export function ModelPrefsView({ client, env, account, onBack }: {
 
   const save = async () => {
     setBusy(true); setError('');
+    const base = shown.current;
     try {
       await Promise.all([
         client.rpc(env.id, 'model.prefs', {
           profileId: account.profile.id,
           default: def || null,
           approved: [...approved],
-          auto,
+          auto: auto === base.auto ? undefined : auto,
+          base: { default: base.default, approved: base.approved },
         }, 20_000),
         client.rpc(env.id, 'profile.defaults', {
           profileId: account.profile.id,
           effort: efforts.includes(effort) ? effort : null,
           mode: mode || null,
           speed: speed || null,
+          base: { effort: base.effort, mode: base.mode, speed: base.speed },
         }, 20_000),
       ]);
       onBack();
@@ -147,7 +160,7 @@ export function ModelPrefsView({ client, env, account, onBack }: {
               </div>
             )}
             <div className="section">Start new chats with</div>
-            <select value={def} onChange={(e) => setDef(e.target.value)} disabled={!defaults.length}>
+            <select value={def} onChange={(e) => { touched.current = true; setDef(e.target.value); }} disabled={!defaults.length}>
               <option value="">Agent default</option>
               {defaults.map((m) => <option key={m} value={m}>{list.labels?.[m] ?? m}</option>)}
             </select>
@@ -188,7 +201,7 @@ export function ModelPrefsView({ client, env, account, onBack }: {
 
             <div className="section">new models</div>
             <div className="rows">
-              <button className="row tall toggle" role="switch" aria-checked={auto} onClick={() => setAuto(!auto)}>
+              <button className="row tall toggle" role="switch" aria-checked={auto} onClick={() => { touched.current = true; setAuto(!auto); }}>
                 <span className="grow">
                   <span className="rt">Add new models automatically</span>
                   <span className="rm wrap">Helm selects new models. It also updates defaults that follow the newest model.</span>
