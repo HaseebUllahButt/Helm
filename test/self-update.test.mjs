@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
@@ -420,8 +420,31 @@ test('GitHub only replaces my changes when asked, and keeps them on a backup bra
   const r = await selfUpdate(installed, { rebuild: false, restart: false, replace: true });
   assert.equal(r.updated, true);
   assert.equal(git(installed, ['rev-parse', 'HEAD']), git(remote, ['rev-parse', 'HEAD']));
-  assert.equal(git(installed, ['rev-parse', r.backup]), mine, 'the saved change is on the backup branch');
-  assert.match(git(installed, ['stash', 'list']), /helm backup/, 'the unsaved one is stashed');
+  assert.equal(git(installed, ['rev-parse', `${r.backup}^`]), mine, 'the saved change is on the backup branch');
+  assert.equal(git(installed, ['show', `${r.backup}:draft.txt`]), 'not saved yet', 'and the unsaved one too');
+  assert.equal(git(installed, ['status', '--porcelain']), '');
+});
+
+test('a replace that fails leaves the unsaved edits in the folder', async t => {
+  const { remote, installed } = make();
+  own(installed, 'gone.txt', 'deleted below');
+  const edits = () => [git(installed, ['status', '--porcelain']), readFileSync(join(installed, 'v'), 'utf8')];
+  writeFileSync(join(installed, 'v'), 'half done\n'); writeFileSync(join(installed, 'draft.txt'), 'new\n');
+  rmSync(join(installed, 'gone.txt'));
+  const before = edits();
+  // GitHub does not answer.
+  git(installed, ['remote', 'set-url', 'origin', join(remote, 'missing')]);
+  await assert.rejects(selfUpdate(installed, { restart: false, replace: true }));
+  assert.deepEqual(edits(), before);
+  // The new version does not build.
+  git(installed, ['remote', 'set-url', 'origin', remote]);
+  commit(remote, 'two');
+  const bin = mkdtempSync(join(tmpdir(), 'helm-update-bin-')), path = process.env.PATH;
+  writeFileSync(join(bin, 'npm'), '#!/bin/sh\nexit 1\n'); chmodSync(join(bin, 'npm'), 0o755);
+  process.env.PATH = `${bin}:${path}`; t.after(() => { process.env.PATH = path; });
+  await assert.rejects(selfUpdate(installed, { restart: false, replace: true }), /npm/);
+  assert.deepEqual(edits(), before);
+  assert.equal(git(installed, ['branch', '--list', 'helm-backup-*']), '');
 });
 
 test('a newer saved version on another machine is copied over, never past changes made here', async () => {

@@ -2345,9 +2345,9 @@ try {
       // GitHub's version, only when asked. --replace overrides this machine's
       // own changes and keeps them on a backup branch.
       const r = await selfUpdate(undefined, { replace: rest.includes('--replace') });
+      if (r.backup) console.log(`  your changes are on branch ${r.backup}, with the unsaved ones`);
       if (!r.updated) { console.log(`  not updated - ${r.reason}`); break; }
       if (r.failed?.length) die('The files updated, but Helm could not restart. Run helm doctor.');
-      if (r.backup) console.log(`  your changes are kept on branch ${r.backup}`);
       console.log(r.restarting?.length
         ? `  Helm updated. ${r.restarting.join(', ')} restart now and keep active chats.`
         : '  Helm updated. Restart Helm to use the update.');

@@ -660,32 +660,25 @@ async function recoverUpdate(dir, git) {
 }
 
 async function updateLocked(dir, { rebuild = true, restart = true, replace = false } = {}) {
-  const git = (args) => exec('git', ['-C', dir, ...args]).then((r) => r.stdout.trim());
+  const git = gitIn(dir);
   if (!existsSync(join(dir, '.git'))) return { updated: false, reason: `${dir} is not a git checkout` };
   if (!(await git(['remote', 'get-url', 'origin']).catch(() => ''))) {
     return { updated: false, reason: 'no origin remote' };
   }
   const resumed = await recoverUpdate(dir, git);
-  // Replacing local changes with GitHub's version is only ever asked for in
-  // so many words, and even then nothing is thrown away: the changes are
-  // kept on a backup branch (and in a stash, if any were unsaved).
-  let backup = null;
-  if (replace) {
-    const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15);
-    if (await git(['status', '--porcelain'])) await git(['stash', 'push', '--include-untracked', '-m', `helm backup ${stamp}`]);
-    backup = `helm-backup-${stamp}`;
-    await git(['branch', backup, 'HEAD']);
-  } else {
+  if (!replace) {
     const on = await git(['rev-parse', '--abbrev-ref', 'HEAD']);
     if (on !== BRANCH && on !== 'HEAD') return { updated: false, reason: `checkout is on ${on}, not ${BRANCH}` };
+    // Recovery can have restored a previous commit, so re-check the clean
+    // branch before fetching and deciding what remains to do.
+    if (await git(['status', '--porcelain'])) return { updated: false, reason: 'uncommitted changes' };
   }
-  // Recovery can have restored a previous commit, so re-check the clean
-  // branch before fetching and deciding what remains to do.
-  if (await git(['status', '--porcelain'])) return { updated: false, reason: 'uncommitted changes' };
 
   await exec('git', ['-C', dir, 'fetch', '--quiet', 'origin', BRANCH], { timeout: 30_000 });
   const [head, tip] = await Promise.all([git(['rev-parse', 'HEAD']), git(['rev-parse', `origin/${BRANCH}`])]);
-  if (head === tip) {
+  // Nothing here changes until GitHub has answered.
+  const edited = replace && Boolean(await git(['status', '--porcelain']));
+  if (head === tip && !edited) {
     if (!resumed || resumed.targetHead !== head) {
       return { updated: false, reason: `already at ${tip.slice(0, 7)}` };
     }
@@ -697,8 +690,54 @@ async function updateLocked(dir, { rebuild = true, restart = true, replace = fal
   // phone must never be the thing that eats them.
   const ahead = Number(await git(['rev-list', '--count', `origin/${BRANCH}..HEAD`]).catch(() => '0'));
   if (ahead > 0 && !replace) return { updated: false, reason: `${ahead} commit${ahead === 1 ? '' : 's'} of your own changes here - choose replace to use GitHub's version` };
-  const result = await applyCommit(dir, git, { head, tip, rebuild, restart });
-  return backup ? { ...result, backup } : result;
+  if (!ahead && !edited) return applyCommit(dir, git, { head, tip, rebuild, restart });
+  const backup = await saveOwnChanges(git, head);
+  try { return { ...await applyCommit(dir, git, { head, tip, rebuild, restart }), backup }; }
+  catch (error) {
+    if (await putBackOwnChanges(git, head, backup).then(() => true, () => false)) throw error;
+    return { updated: false, reason: error.message, backup };
+  }
+}
+
+/**
+ * Before GitHub's version replaces what is here: one new branch that holds
+ * the commits made here and the unsaved edits, and then a clean folder.
+ * Nothing is thrown away, and one name is enough to find all of it.
+ */
+async function saveOwnChanges(git, head) {
+  if (await git(['ls-files', '--unmerged'])) throw new Error('A merge is not finished here. Finish it, then update Helm again.');
+  const stamp = new Date().toISOString().replace(/[-:]/g, '').slice(0, 15);
+  const backup = `helm-backup-${stamp}`;
+  // A second index: if a step fails, what a chat staged here stays staged.
+  const index = join(HELM_DIR, `backup-index-${process.pid}-${randomUUID()}`);
+  const own = (args) => git(args, { env: { ...process.env, GIT_INDEX_FILE: index } });
+  try {
+    await own(['read-tree', 'HEAD']);
+    await own(['add', '--all']);
+    // Git keeps only the number of a Git folder inside this one, not its files.
+    const inner = (await own(['ls-files', '--stage'])).split('\n').find((line) => line.startsWith('160000 '));
+    if (inner) throw new Error(`Helm cannot save the Git folder ${inner.split('\t')[1]}. Move it out of the Helm folder, then update Helm again.`);
+    const tree = await own(['write-tree']);
+    // A machine that only receives Helm can have no Git name set.
+    const saved = tree === await git(['rev-parse', `${head}^{tree}`]) ? head
+      : await git(['-c', 'user.name=Helm', '-c', 'user.email=helm@localhost', 'commit-tree', tree,
+        '-p', head, '-m', `Unsaved Helm edits from ${stamp}`]);
+    await git(['branch', backup, saved]);
+    say(`your changes are saved on branch ${backup}`);
+    // Unlike a hard reset, this stops at a file that changed since `add`.
+    try { await own(['read-tree', '-m', '-u', saved, head]); }
+    catch (error) { await git(['branch', '-D', backup]); throw error; }
+    await git(['reset', '--quiet']);
+  } finally { rmSync(index, { force: true }); }
+  return backup;
+}
+
+/** The update failed and the old version is back: put the edits back too. */
+async function putBackOwnChanges(git, head, backup) {
+  if (await git(['rev-parse', 'HEAD']) !== head || await git(['status', '--porcelain'])) throw new Error('The files changed.');
+  await git(['read-tree', '-m', '-u', head, backup]);
+  await git(['reset', '--quiet']);
+  await git(['branch', '-D', backup]);
 }
 
 /**
