@@ -202,6 +202,29 @@ export const machineName = (value) => {
 };
 
 /**
+ * The one machine a person means by a name, an id, or the start of either.
+ * Names are not unique: a laptop that was wiped and joined again keeps its
+ * name. Work must never go to a guess, so throw the ids to choose from.
+ */
+export function findMachine(net, who) {
+  const all = Object.values(net.machines ?? {});
+  const want = String(who ?? '').trim().toLowerCase();
+  const names = all.map((m) => m.name).join(', ');
+  if (!want) throw new Error(`Give a machine name. Your machines: ${names}.`);
+  const name = (m) => String(m.name).toLowerCase();
+  for (const match of [(m) => m.id.toLowerCase() === want, (m) => name(m) === want,
+    (m) => m.id.toLowerCase().startsWith(want), (m) => name(m).startsWith(want)]) {
+    const hits = all.filter(match);
+    if (hits.length === 1) return hits[0];
+    if (hits.length) {
+      throw new Error(`"${who}" matches ${hits.length} machines: ${hits.map((m) => `${m.name} (${m.id.slice(0, 8)})`).join(', ')}. `
+        + 'Use an ID instead of the name. Run helm machines to see which one is online.');
+    }
+  }
+  throw new Error(`No machine called "${who}" - try: ${names}.`);
+}
+
+/**
  * What a machine is for. The set is closed because the word travels in the
  * roster: every machine has to mean the same thing by it, and there is no
  * version negotiation on a gossiped record.
