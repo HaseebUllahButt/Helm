@@ -163,9 +163,12 @@ recover_release() {
   remove_release_record || return 1
 }
 
+READER_PID=
 cleanup_release() {
   local RESULT=$?
   trap - EXIT
+  # A failed npm command must not remove the folder while Cargo still writes.
+  if [ -n "$READER_PID" ]; then wait "$READER_PID" || true; fi
   if [ "$OWN_TRANSACTION" = yes ] && [ -d "$JOURNAL" ]; then
     if [ "$RESULT" = 0 ]; then
       printf 'complete\n' > "$JOURNAL/phase.new"
@@ -269,18 +272,34 @@ git -C "$STAGE" fetch --quiet -- "$LIVE_DIR" "$TARGET"
 git -C "$STAGE" checkout --quiet --detach "$TARGET"
 DIR="$STAGE"
 
+# The Rust reader uses only Node built-ins. The Mac check can build it
+# alongside npm. Keep the smaller memory footprint on ordinary installs.
+build_reader() {
+  step "building the chat reader"
+  (cd "$DIR" && node scripts/build-log-reader.mjs)
+}
+if [ "${HELM_PARALLEL_READER:-}" = 1 ]; then
+  build_reader &
+  READER_PID=$!
+fi
+
 step "installing dependencies"
 # Dev dependencies included on purpose: the web app is built from source here,
 # and vite lives in devDependencies. Skipping them gets you a working daemon
 # and no app to point a phone at.
 (cd "$DIR" && npm ci --include=dev --include=optional --loglevel=error --no-fund --no-audit) || die "Cannot install the saved dependencies with npm ci."
 
-step "building the chat reader"
-(cd "$DIR" && node scripts/build-log-reader.mjs) || die "could not build the chat reader"
+if [ -z "$READER_PID" ]; then
+  build_reader || die "Cannot build the chat reader."
+fi
 
 step "building the app"
 (cd "$DIR" && npm --workspace @helm/web run build --silent) >/dev/null \
   || die "Cannot build the web app. Check the build error above."
+if [ -n "$READER_PID" ]; then
+  wait "$READER_PID" || die "Cannot build the chat reader."
+  READER_PID=
+fi
 say "built apps/web/dist"
 
 # ---------------------------------------------------------------- terminals

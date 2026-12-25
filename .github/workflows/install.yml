@@ -31,7 +31,7 @@ jobs:
       - name: Install Helm with the system Bash
         run: |
           git branch install-check HEAD
-          HELM_REPO="file://$PWD" HELM_BRANCH=install-check /bin/bash install.sh
+          HELM_PARALLEL_READER=1 HELM_REPO="file://$PWD" HELM_BRANCH=install-check /bin/bash install.sh
           cd "$HOME/.helm-src"
           node -e 'require("@homebridge/node-pty-prebuilt-multiarch")'
           node --test test/pty.test.mjs
