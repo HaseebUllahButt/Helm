@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { resolve } from 'node:path';
 import { M } from '@helm/protocol';
 import { connectHub } from './hub-client.js';
+import { isReadOnly } from './modes.js';
 import { startWork, WORK_TIMEOUT_MS } from './work-command.js';
 
 export function parseWorkArgs(args, { remote = false } = {}) {
@@ -121,7 +122,7 @@ export async function runRemoteCommand(options, { net, machineId, connect = conn
       const local = await connect(net, net.self);
       try {
         const state = await local.rpc(M.SESSION_EVENTS, { id: parentId, tail: 1, limit: 1 });
-        if (['plan', 'readonly', 'read'].includes(state.session?.mode)) throw new Error('a read-only session cannot start managed commands');
+        if (isReadOnly(state.session?.engine, state.session?.mode)) throw new Error('a read-only session cannot start managed commands');
       } finally { local.close(); }
     }
     const keyPermit = options.keys && await authorize(options.keys, { target, id, kind: 'command' });

@@ -21,7 +21,7 @@ import { wakeState, wakeHash, WAKE_EXEC } from '@helm/protocol/wake-state';
 import { localWakeAdapters, sendWake, wakeExecArgs } from './wake-machine.js';
 import { logReader, nativeFeatures } from './log-index-native.js';
 import { BASH_GUARD_MODES } from './pi-settings.js';
-import { modesFor, defaultMode } from './modes.js';
+import { modesFor, defaultMode, isReadOnly } from './modes.js';
 import { Sessions, wire } from './sessions.js';
 import { getProfiles, refreshProfiles, currentProfiles, materialize } from './profiles.js';
 import { listModels, mergeLiveModelCatalog, followNewModels, setAsideSignedOut } from './models.js';
@@ -2161,7 +2161,8 @@ export class Daemon {
       case M.GUEST_CANCEL: this.guestWork.cancel(p.id); return { ok: true };
       case 'keys.exec':
       case M.EXEC_START: {
-        if (p.sessionId && ['plan', 'readonly', 'read'].includes(this.sessions.get(p.sessionId).mode)) {
+        const chat = p.sessionId && this.sessions.get(p.sessionId);
+        if (chat && isReadOnly(chat.engine, chat.mode)) {
           throw new Error('a read-only session cannot start managed commands');
         }
         if (method === 'keys.exec') {

@@ -12,6 +12,7 @@ import { canOpenWindow, systemChromium, launchTarget, launchWindow as openWindow
 import { ExtensionRelay } from './browser-relay.js';
 import { EXTENSION_ID, EXTENSION_VERSION, browserRunning, openProfile, profileOfMark, copyText, extensionFolder, linkFile, manualSteps, openExtensionsPage, ownBrowserPids, pasteSteps, readMode, restartOwnBrowser, startOwnBrowser, syncExtension, developerMode, addonOff, writeMode, flagsFile, readChoice, writeMain, manualBrowser, setBrowserExtension } from './browser-extension.js';
 import { discoverBrowsers } from './chromium-find.js';
+import { isReadOnly } from './modes.js';
 
 /**
  * patchright sends some commands to every frame of a page without waiting on
@@ -1150,7 +1151,7 @@ export class BrowserManager {
     // A modal dialog blocks the browser action that created it, so answering
     // it, or checking it, skips that queue.
     if (action?.kind === 'dialog' || action?.kind === 'check' && tab.dialog) {
-      if (action.kind === 'dialog' && ['read', 'readonly', 'plan'].includes(this.owner(sessionId).mode)) throw new Error('this thread is read-only; browser actions that change the page are disabled');
+      if (action.kind === 'dialog' && isReadOnly(this.owner(sessionId).engine, this.owner(sessionId).mode)) throw new Error('this thread is read-only; browser actions that change the page are disabled');
       tab.lastUsed = this.now();
       try { return await this.perform(tab, action); } catch (error) { if (!error.check) throw error; return { error: error.message, check: error.check, tab: this.metadata(tab), ...(action.look === false ? {} : await this.snapshot(tab)) }; }
     }
@@ -1165,7 +1166,7 @@ export class BrowserManager {
     const operation = previous.catch(() => {}).then(async () => {
       if (op.expired || Date.now() >= op.deadline) throw expired();
       const owner = this.owner(sessionId);
-      if (['read', 'readonly', 'plan'].includes(owner.mode)) {
+      if (isReadOnly(owner.engine, owner.mode)) {
         if (!readOnlyAction(action)) throw new Error('this thread is read-only; browser actions that change the page are disabled');
       }
       // A step from a call that timed out can still land. Until it ends,

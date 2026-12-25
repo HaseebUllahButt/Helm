@@ -127,7 +127,7 @@ export class GitTours {
       const start = async () => {
         const agent = (await this.agents(parent.profileId)).find(a => a.id === parent.profileId && a.available);
         if (!agent) throw new Error('This chat’s agent account is not available.');
-        const mode = modesFor(agent.engine).find(m => ['readonly', 'read'].includes(m.id))?.id
+        const mode = modesFor(agent.engine).find(m => m.short === 'read')?.id
           ?? modesFor(agent.engine).find(m => m.short === 'ask')?.id;
         record = { state: 'writing', change, createdAt: Date.now() };
         // A separate tour helper has no parent context and cannot wake its parent with JSON.
