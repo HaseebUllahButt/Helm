@@ -31,7 +31,7 @@ export async function loadScript(source, file) {
  * browser call for this chat. The answer always has ok, log, steps and ms;
  * a failure adds the step that failed, its error and a page read.
  */
-export async function runBrowserScript({ source, file, tabId, args = {}, timeout = null, call, handoff = null, now = Date.now }) {
+export async function runBrowserScript({ source, file, tabId, args = {}, timeout = null, call, handoff = null, captcha = null, now = Date.now }) {
   const started = now(), lines = [], state = { steps: 0, stopped: null, current: null, last: null };
   const log = (...items) => { lines.push(items.map(show).join(' ')); };
   const stepError = (message, step, result) => Object.assign(new Error(message), { helmStep: step, helmResult: result });
@@ -42,6 +42,11 @@ export async function runBrowserScript({ source, file, tabId, args = {}, timeout
     try { return await call(method, { ...(tab ? { tabId: tab } : {}), ...params }, ms); }
     catch (error) { throw stepError(error.message, step); }
     finally { if (state.current === step) state.current = null; }
+  }
+  async function ownerStep(id, name, run) {
+    if (state.stopped) throw new Error(`the script ${state.stopped}, so this step was not sent`);
+    const step = { number: ++state.steps, call: name, tab: id }; state.current = state.last = step;
+    try { return await run(); } catch (error) { throw stepError(error.message, step); } finally { if (state.current === step) state.current = null; }
   }
   // One browser step. By default it does not read the page after it: add look: true for that.
   async function act(tab, action, name, { checks = false } = {}) {
@@ -67,6 +72,7 @@ export async function runBrowserScript({ source, file, tabId, args = {}, timeout
     act: action => act(id, { look: false, ...action }, 'act'),
     // The owner solves a CAPTCHA; this waits for them, in calls short enough for the hub (helm browser captcha).
     captcha: async ({ timeout = 600000 } = {}) => {
+      if (captcha) return ownerStep(id, 'captcha', () => captcha(id, timeout));
       const end = Date.now() + timeout;
       for (;;) {
         const left = Math.max(0, end - Date.now()), wait = Math.min(CAPTCHA_SLICE_MS, left);
@@ -77,10 +83,8 @@ export async function runBrowserScript({ source, file, tabId, args = {}, timeout
     close: () => send('browser.close', id, {}, 'close', 60000),
     // The owner does a step only they may do (helm browser handoff); this waits until they choose Done.
     handoff: async (note, { timeout: minutes } = {}) => {
-      if (state.stopped) throw new Error(`the script ${state.stopped}, so this step was not sent`);
       if (!handoff) throw new Error('handoff works only from helm browser script');
-      const step = { number: ++state.steps, call: 'handoff', tab: id }; state.current = state.last = step;
-      try { return await handoff(id, note, minutes); } catch (error) { throw stepError(error.message, step); } finally { if (state.current === step) state.current = null; }
+      return ownerStep(id, 'handoff', () => handoff(id, note, minutes));
     },
   });
   const browser = {

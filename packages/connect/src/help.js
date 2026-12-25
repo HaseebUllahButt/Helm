@@ -672,10 +672,10 @@ const DETAILS = {
                       --timeout <ms> stops the whole script. Example:
                       while (!(await browser.check('Under $50'))) await browser.click('Next')
     point <tab> <el>  show the owner where to click, without clicking
-    captcha <tab>     when a page shows a CAPTCHA, never solve it. This points
-                      at it, tells the owner, and waits until they solve it
-                      (10 minutes; --timeout <ms> changes it). It works in
-                      read-only chats. With no screen it stops at once.
+    captcha <tab>     never solve a CAPTCHA. Ask the owner to complete it.
+                      The owner can tap the check in Helm or use the original
+                      browser. Wait up to 10 minutes by default. Use --timeout
+                      <ms> to change this. Also works in read-only chats.
     handoff <tab> --note <what the owner does>
                       give the tab to the owner for a step only they may
                       do: a login, a two-step code or a payment.

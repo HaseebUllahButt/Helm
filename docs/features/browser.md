@@ -34,14 +34,17 @@ Design: [`docs/browser-use.md`](../browser-use.md).
 
 - **Reach:** a read names a visible CAPTCHA and tells the agent to run
   `helm browser captcha <tab> [--timeout <ms>]`. The owner gets a notice
-  and a pointer on the CAPTCHA. The agent continues when it is solved or
-  gone (10 minutes at most by default).
+  in the chat. Choose **Open check** on a linked device. Tap the check
+  or use the original browser. Use **Refresh** for a new view or **Stop
+  waiting** to end the wait. The page must show an answer or clear the
+  check twice. The wait lasts 10 minutes by default.
 - **Prove:** a local page with a fake `.g-recaptcha` and a hidden
   `g-recaptcha-response`: the read reports it, the wait points and alerts,
   other reads still run, and a filled answer ends the wait.
-- **Not driven:** a real CAPTCHA, the phone notice, and a window on screen.
-- **Tests:** `test/agent-browser` (the page) and `test/browser-smarts`
-  (frame addresses, the CLI wait loop).
+- **Tests:** `test/browser-script.test.mjs` checks a local demo button,
+  an old view, a different device and a request from another machine.
+  `test/phone.test.mjs` checks that approval cannot complete a site check.
+  Use a local demo for these tests. Never automate a real CAPTCHA.
 
 ## Permission to act
 

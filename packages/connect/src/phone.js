@@ -44,6 +44,7 @@ const noLongerOpen = () => Object.assign(new Error('This request is no longer op
 
 /** What the card says at the top, for each kind of request. */
 export function cardTitle(type, site = '') {
+  if (type === 'browserCheck') return 'Complete the site check';
   if (type === 'approve') return 'Approve this action?';
   if (type === 'photo') return 'Send a photo';
   if (type === 'location') return 'Share your location';
@@ -152,7 +153,7 @@ export class PhoneRequests {
 
   /** What survives a restart. An answer stays only until the agent reads it. */
   #record(r) {
-    const keep = ['sessionId', 'type', 'question', 'target', 'choices', 'why', 'site', 'chat', 'at', 'until', 'state', 'endedAt', 'message', 'back'];
+    const keep = ['sessionId', 'type', 'question', 'target', 'check', 'choices', 'why', 'site', 'chat', 'at', 'until', 'state', 'endedAt', 'message', 'back'];
     const record = Object.fromEntries(keep.filter((k) => r[k] != null && r[k] !== '').map((k) => [k, r[k]]));
     if (r.answer && !r.readAt) record.answer = r.answer;
     this.#records[r.requestId] = record;
@@ -173,6 +174,7 @@ export class PhoneRequests {
       ...(r.why ? { reason: sentence(r.why) } : {}),
       phone: {
         type: r.type,
+        ...(r.check ? { check: r.check } : {}),
         ...(approval ? { target: r.target } : {}),
         ...(r.question ? { question: r.question } : {}),
         ...(r.choices?.length ? { choices: r.choices } : {}),
@@ -182,11 +184,11 @@ export class PhoneRequests {
         ...(this.envId() ? { envId: this.envId() } : {}),
         until: r.until,
       },
-      options: [
+      options: r.check ? [{ id: 'refuse', role: 'deny', label: 'Stop waiting' }] : [
         { id: 'send', role: 'allow', label: approval ? 'Approve once' : 'Send' },
         { id: 'refuse', role: 'deny', label: approval ? 'Decline' : 'Refuse' },
       ],
-      defaultTo: approval ? 'deny' : 'allow', allowEdit: false, ownLabels: true, at: r.at,
+      defaultTo: approval || r.check ? 'deny' : 'allow', allowEdit: false, ownLabels: true, at: r.at,
     };
   }
 
@@ -246,7 +248,15 @@ export class PhoneRequests {
     if (!this.owns(requestId)) throw new Error('A phone request needs a request id.');
     if (typeof sessionId !== 'string' || !sessionId) throw new Error('Run helm phone in a Helm chat.');
     const type = p.type;
-    if (!TYPES.includes(type)) throw new Error(`Ask for one of: ${TYPES.join(', ')}.`);
+    let check;
+    if (type === 'browserCheck') {
+      const { env, id, tabId, checkId, origin } = p.check ?? {};
+      if (![env, id, tabId, checkId, origin].every(s => typeof s === 'string' && s.length && s.length <= 500) ||
+          !/^[a-f0-9]{32}$/.test(checkId) || !/^https?:\/\//.test(origin) || new URL(origin).origin !== origin) {
+        throw new Error('Open the site in the original browser.');
+      }
+      check = { env, id, tabId, checkId, origin };
+    } else if (!TYPES.includes(type)) throw new Error(`Ask for one of: ${TYPES.join(', ')}.`);
     const approval = type === 'approve';
     // Never shorten the scope or collapse spaces in the text the owner reviews.
     const question = approval ? p.question : clean(p.question, 1000);
@@ -277,7 +287,7 @@ export class PhoneRequests {
     const session = this.#chat(sessionId);
     if (!session || session.adopted) throw new Error('Run helm phone in a Helm chat on this machine.');
     const r = {
-      requestId, sessionId, type, question, target, choices, why: approval ? p.why : clean(p.why, 500), site: clean(p.site, 120),
+      requestId, sessionId, type, question, target, check, choices, why: approval ? p.why : clean(p.why, 500), site: clean(p.site, 120),
       chat: clean(session.title || session.name, 120),
       at: this.now(), until: this.now() + minutes * 60_000,
       state: OPEN, waiters: new Set(), polledAt: this.now(),
@@ -359,6 +369,7 @@ export class PhoneRequests {
   give(p = {}, ownerDevice = false) {
     const r = this.#open(p.requestId, p.sessionId);
     if (p.refuse) { this.#finish(r, 'refused', note(p.note)); return { ok: true }; }
+    if (r.check) throw new Error('Complete the check on the site.');
     let answer;
     if (r.type === 'approve') {
       if (!ownerDevice || p.approved !== true) throw new Error('Approve once on the card in the Helm app.');

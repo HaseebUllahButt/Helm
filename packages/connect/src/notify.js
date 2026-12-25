@@ -21,7 +21,7 @@ const whoWhere = (session, action) => [`${agentLabel(session?.engine)} ${action}
  * agent's own words and goes under it; a command or a file stays in the chat.
  */
 /** helm phone (phone.js): what the owner's phone is asked for. */
-export const PHONE_ACTIONS = { approve: 'needs your approval', ask: 'asks you a question', photo: 'wants a photo', location: 'wants your location', code: 'wants a sign-in code' };
+export const PHONE_ACTIONS = { browserCheck: 'needs a site check', approve: 'needs your approval', ask: 'asks you a question', photo: 'wants a photo', location: 'wants your location', code: 'wants a sign-in code' };
 
 export function describe(session, event) {
   if (event.phone) {

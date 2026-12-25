@@ -2125,6 +2125,10 @@ export class Daemon {
 
   async dispatch(method, p, caller) {
     if (caller && OWNER_METHODS.has(method)) noteOwnerDevice((loadNetwork() ?? this.net)?.devices?.[caller]);
+    if (method === 'browser.ownerCheck') {
+      if (!this.#selfOrOwner(caller) || caller === this.net.self) throw new Error('Open this check on a linked owner device.');
+      return this.browsers.manager.ownerCheck(p, caller);
+    }
     if (method.startsWith('browser.')) return this.browsers.dispatch(method, p);
     // Admin commands: only this machine's own helm and the owner's devices.
     // A screen shows and drives the whole desktop: the owner only.
