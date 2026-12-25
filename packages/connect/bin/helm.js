@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import '../src/compile-cache.js';
 import { hostname, platform } from 'node:os';
 import { rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';

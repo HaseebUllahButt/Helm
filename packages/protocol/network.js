@@ -20,11 +20,17 @@ import { chmodSync, existsSync, readFileSync, writeFileSync, mkdirSync, rmSync, 
 import { join, resolve, dirname, basename } from 'node:path';
 import { hostname, homedir } from 'node:os';
 import { createHash, randomBytes, createPrivateKey, createPublicKey, generateKeyPairSync, sign, verify } from 'node:crypto';
-import { request as httpRequest } from 'node:http';
-import { request as httpsRequest } from 'node:https';
+import { createRequire } from 'node:module';
 import {
   newNetworkKey, newNetworkId, newDeviceId, mintToken, verifyToken, ROLE, proofOf, checkProof,
 } from './identity.js';
+
+// Required, not imported: an `import` reads every name the module exports, and
+// two of node:http's load Node's whole fetch client. That was a fifth of the
+// time each `helm` command took to start, and agents run thousands of them.
+const load = createRequire(import.meta.url);
+const { request: httpRequest } = load('node:http');
+const { request: httpsRequest } = load('node:https');
 
 // Duplicated from @helm/connect's paths rather than imported: the relay reads
 // this file too, and it must not have to depend on the package that depends

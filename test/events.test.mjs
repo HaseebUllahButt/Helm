@@ -647,6 +647,41 @@ test('opening a long log never rewrites it', () => {
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('a restart reuses a saved scan only for the same file, and reads the log when the scans are damaged', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'helm-scan-')), scans = join(dir, 'scan-index.sqlite');
+  try {
+    const look = () => {
+      const log = new EventLog(dir), { seq, turns, pending } = log.glance('s');
+      const value = log.derive('s', events => events.filter(e => e.type === 'item.start').map(e => e.id), 0, { name: 'items' });
+      log.close();
+      return JSON.parse(JSON.stringify({ seq, turns: turns.map(e => e.text ?? e.type), pending: pending.map(e => e.requestId), value }));
+    };
+    const log = new EventLog(dir);
+    log.append('s', { type: 'turn.start', turnId: 't1', text: 'first words' });
+    log.append('s', { type: 'item.start', id: 'a', turnId: 't1', kind: 'text' });
+    log.append('s', { type: 'item.delta', id: 'a', text: 'x'.repeat(40_000) });
+    log.append('s', { type: 'permission.request', requestId: 'open', title: 'waiting' });
+    const first = look();
+    assert.deepEqual(first, { seq: 4, turns: ['first words'], pending: ['open'], value: ['a'] });
+    assert.ok(readFileSync(scans).includes('first words'), 'the scan was saved');
+    assert.deepEqual(look(), first, 'the saved scan says the same');
+
+    log.append('s', { type: 'permission.resolved', requestId: 'open', decision: 'allow' });
+    log.append('s', { type: 'turn.start', turnId: 't2', text: 'second words' });
+    const second = { seq: 6, turns: ['first words', 'second words'], pending: [], value: ['a'] };
+    assert.deepEqual(look(), second, 'a longer log is read again');
+
+    for (const end of ['-wal', '-shm']) rmSync(scans + end, { force: true });
+    writeFileSync(scans, 'not a database '.repeat(500));
+    assert.deepEqual(look(), second, 'damaged scans are thrown away');
+
+    const last = new EventLog(dir);
+    last.remove('s');
+    assert.equal(last.glance('s').seq, 0, 'a deleted chat does not come back from its scan');
+    last.close();
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
 test('a glance at a cold log gives a restart what opening it would', () => {
   const dir = mkdtempSync(join(tmpdir(), 'helm-glance-'));
   try {
