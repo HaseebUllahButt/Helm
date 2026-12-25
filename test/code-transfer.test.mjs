@@ -265,7 +265,19 @@ test('a materialized folder answers the same handoff again - and only that one',
   const destination = join(work, 'marker-dest');
   const envelope = sealCodeSnapshot(snapshot, key.codePubkey, 'repeat-id');
 
-  const first = await materializeCode(envelope, 'repeat-id', destination);
+  // The first daemon died before publishing. An old stage might also
+  // belong to another live writer, so a retry must leave it alone.
+  const oldStage = `${destination}.helm-stage-repeat-id`;
+  mkdirSync(oldStage, { recursive: true });
+  writeFileSync(join(oldStage, 'main.js'), 'partial');
+  const [first, concurrent] = await Promise.all([
+    materializeCode(envelope, 'repeat-id', destination),
+    materializeCode(envelope, 'repeat-id', destination),
+  ]);
+  assert.deepEqual(concurrent, first);
+  assert.equal(readFileSync(join(oldStage, 'main.js'), 'utf8'), 'partial');
+  assert.equal(readFileSync(join(destination, 'main.js'), 'utf8'), 'x = 1');
+
   // The crash window: the folder landed but the caller never recorded the
   // receipt. The same request claims it by the marker it parked inside.
   const second = await materializeCode(envelope, 'repeat-id', destination);
@@ -283,6 +295,14 @@ test('a materialized folder answers the same handoff again - and only that one',
   const changed = sealCodeSnapshot(
     createCodeSnapshot(join(helmDir, 'source')), key.codePubkey, 'repeat-id');
   await assert.rejects(() => materializeCode(changed, 'repeat-id', destination), /already exists/);
+
+  const race = join(work, 'race-dest');
+  const results = await Promise.allSettled([envelope, changed].map(
+    request => materializeCode(request, 'repeat-id', race)));
+  const winners = results.filter(result => result.status === 'fulfilled');
+  assert.equal(winners.length, 1);
+  assert.match(results.find(result => result.status === 'rejected').reason.message, /already exists/);
+  assert.equal(JSON.parse(readFileSync(join(race, '.helm', 'handoff.json'))).digest, winners[0].value.digest);
 });
 
 test('the skipped manifest is bounded while the count stays complete', async () => {
