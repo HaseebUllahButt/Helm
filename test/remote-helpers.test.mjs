@@ -226,6 +226,31 @@ test('repeated helper lists do not reread unchanged histories', async (t) => {
 });
 
 
+test('a result waits out a long offline time of its chat\'s machine and arrives once', async (t) => {
+  const { sessions, drivers } = setup(t);
+  const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'codex-main' });
+  const child = await delegateAway(sessions, parent);
+  const wait = globalThis.setTimeout, connected = sessions.remoteRpc;
+  let checks = 0, tries = 0, online = false;
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => wait(ms === 30_000 ? () => { checks++; fn(); } : fn, ms === 30_000 ? 0 : ms, ...args));
+  sessions.machineOnline = () => online;
+  sessions.remoteRpc = async (machine, method, params) => {
+    if (method === 'session.helper-result') tries++;
+    if (!online) throw new Error('machine is offline');
+    return connected(machine, method, params);
+  };
+  drivers.get(child.id).finish();
+  await until(() => checks > 200);
+  assert.ok(tries < 30, `asked ${tries} times in ${checks} checks`);
+  const seen = checks;
+  online = true;
+  await until(() => sessions.get(child.id).delegation.notifiedSeq);
+  assert.ok(checks - seen < 3, 'sent as soon as the machine is back');
+  assert.match(drivers.get(parent.id).sent, /Opus on the laptop reviewed it/);
+  assert.equal(sessions.get(parent.id).remoteHelpers[0].status, 'done');
+  assert.equal(sessions.history(parent.id).events.filter((e) => e.type === 'turn.start' && String(e.turnId).startsWith(`local-result-${child.id}-`)).length, 1);
+});
+
 test('a confirmed missing remote helper stops counting, but an unreachable helper keeps its state', async (t) => {
   const { sessions } = setup(t);
   const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'codex-main' });
@@ -233,6 +258,9 @@ test('a confirmed missing remote helper stops counting, but an unreachable helpe
   sessions.remoteRpc = async () => { throw new Error('offline'); };
   await sessions.reconcileRemoteHelpers(parent.id);
   assert.equal(sessions.get(parent.id).team.working, 4);
+  sessions.remoteRpc = async () => ({ sessions: [{ id: 'missing', title: 'Review', delegation: { status: 'blocked' } }] });
+  await sessions.reconcileRemoteHelpers(parent.id);
+  assert.deepEqual(sessions.get(parent.id).team, { working: 0, blocked: 1, failed: 0 }, 'a change the offline chat missed');
   sessions.remoteRpc = async () => ({ sessions: [] });
   await sessions.reconcileRemoteHelpers(parent.id);
   const helper = sessions.remoteHelper('missing').helper;

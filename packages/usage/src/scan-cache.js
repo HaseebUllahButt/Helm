@@ -37,6 +37,18 @@ const CHUNK = 1 << 20;
 export const DEDUPE_RING = 32;
 
 /**
+ * A branched or rewound chat starts as a copy of the first one's messages, in
+ * a file of its own. Each file keeps a short key for every message it counted,
+ * so the copies are not counted again. The key holds the hour too: a copy
+ * keeps it, and a service that reuses one id must not hide real use.
+ */
+const MESSAGE_KEY = 10;
+const messageKey = (id, date) => createHash('sha256').update(`${id}|${date}`).digest('base64').slice(0, MESSAGE_KEY);
+function* messageKeys(ids = '') {
+  for (let i = 0; i < ids.length; i += MESSAGE_KEY) yield ids.slice(i, i + MESSAGE_KEY);
+}
+
+/**
  * The counters every provider is folded into. All summable: a bucket is a
  * running total, so anything that is not a number belongs in the key.
  */
@@ -143,7 +155,8 @@ export function addStats(a, b) {
  * One provider's file index.
  *
  * `parser` is `{ id, initState(), wants(line), line(parsed, state, add) }`,
- * where `add(date, model, tokens)` accumulates into the file's buckets and
+ * where `add(dims, tokens, id)` accumulates into the file's buckets (a message
+ * with an `id` counts once in one account's files) and
  * `state` survives across incremental reads - which it has to, because a
  * Codex rollout names its model once in a `turn_context` near the top and
  * every `token_count` after it is that model. Parsing only the tail without
@@ -154,7 +167,7 @@ export class FileRollupCache {
     this.id = id;
     this.parser = parser;
     this.sealAfterMs = sealAfterMs;
-    /** path -> { mtimeMs, size, ino, bytes, buckets, state } */
+    /** path -> { mtimeMs, size, ino, bytes, buckets, state, ids } */
     this.entries = new Map();
   }
 
@@ -166,6 +179,35 @@ export class FileRollupCache {
       && (entry.ino == null || st.ino == null || entry.ino === st.ino);
   }
 
+  #count(entry, dims, tokens) {
+    const key = bucketKey(dims);
+    const b = entry.buckets[key] ??= blankTokens();
+    for (const f of FIELDS) if (tokens[f]) b[f] = (b[f] || 0) + tokens[f];
+  }
+
+  /**
+   * Count the messages just read, each in one file of this tree only. The
+   * oldest file goes first: it is the original, the others hold copies.
+   */
+  #countOnce(read, root) {
+    if (!read.some((item) => item.identified.length)) return;
+    const owners = new Map();
+    for (const [path, entry] of this.entries) {
+      if (root && !path.startsWith(root)) continue;
+      for (const key of messageKeys(entry.ids)) owners.set(key, entry);
+    }
+    for (const { entry, identified } of read.sort((a, b) => a.st.birthtimeMs - b.st.birthtimeMs)) {
+      const mine = [];
+      for (const [key, dims, tokens] of identified) {
+        const owner = owners.get(key);
+        if (owner && owner !== entry) continue;
+        if (!owner) { owners.set(key, entry); mine.push(key); }
+        this.#count(entry, dims, tokens);
+      }
+      if (mine.length) entry.ids = (entry.ids ?? '') + mine.join('');
+    }
+  }
+
   /**
    * Parse `filePath` from `startByte` into `entry`, in place.
    *
@@ -173,14 +215,12 @@ export class FileRollupCache {
    * already there. Both go through the same code, so an incremental result
    * cannot drift from a cold one.
    */
-  async #read(filePath, entry, startByte) {
+  async #read(filePath, entry, startByte, identified) {
     const { parser } = this;
-    const add = (dims, tokens) => {
+    const add = (dims, tokens, id) => {
       if (!dims?.date || !dims?.model) return;
-      const key = bucketKey(dims);
-      let b = entry.buckets[key];
-      if (!b) b = entry.buckets[key] = blankTokens();
-      for (const f of FIELDS) if (tokens[f]) b[f] = (b[f] || 0) + tokens[f];
+      if (id) { identified.push([messageKey(id, dims.date), dims, tokens]); return; }
+      this.#count(entry, dims, tokens);
     };
     const result = await foldLinesFrom(filePath, startByte, (line) => {
       if (!parser.wants(line)) return;
@@ -271,6 +311,7 @@ export class FileRollupCache {
       work.push({ filePath, st, appended: !!appended });
     }
 
+    const read = [];
     let i = 0;
     const worker = async () => {
       while (i < work.length && !this.stopped) {
@@ -279,10 +320,12 @@ export class FileRollupCache {
         const { filePath, st, appended } = item;
         let entry = this.entries.get(filePath);
         const start = appended ? entry.bytes : 0;
-        let result = appended && await this.#read(filePath, entry, start);
+        let identified = [];
+        let result = appended && await this.#read(filePath, entry, start, identified);
         if (!result || result.rewritten) {
           entry = { buckets: {}, bytes: 0, state: this.parser.initState(), version: this.parser.version };
-          result = await this.#read(filePath, entry, 0);
+          identified = [];
+          result = await this.#read(filePath, entry, 0, identified);
           stats.parsed++;
         } else {
           stats.appended++;
@@ -294,9 +337,11 @@ export class FileRollupCache {
         entry.sealed = now - st.mtimeMs > this.sealAfterMs;
         stats.bytesRead += result.read;
         this.entries.set(filePath, entry);
+        read.push({ st, entry, identified });
       }
     };
     await Promise.all(Array.from({ length: Math.min(concurrency, work.length) || 1 }, worker));
+    this.#countOnce(read, root);
 
     stats.scanMs = Date.now() - started;
     return stats;
@@ -336,7 +381,7 @@ export class FileRollupCache {
     for (const [p, e] of this.entries) {
       files[p] = {
         m: e.mtimeMs, s: e.size, i: e.ino, b: e.bytes, k: e.sealed ? 1 : 0,
-        h: e.boundary, v: e.version, u: e.buckets, t: e.state, ...(e.gone ? { g: 1 } : {}),
+        h: e.boundary, v: e.version, u: e.buckets, t: e.state, ...(e.ids ? { q: e.ids } : {}), ...(e.gone ? { g: 1 } : {}),
       };
     }
     return { id: this.id, files };
@@ -348,7 +393,7 @@ export class FileRollupCache {
     for (const [p, e] of Object.entries(data.files)) {
       this.entries.set(p, {
         mtimeMs: e.m, size: e.s, ino: e.i, bytes: e.b, sealed: !!e.k,
-        boundary: e.h, version: e.v, buckets: e.u || {}, state: e.t || this.parser.initState(), gone: !!e.g,
+        boundary: e.h, version: e.v, buckets: e.u || {}, state: e.t || this.parser.initState(), ids: e.q, gone: !!e.g,
       });
     }
     return true;

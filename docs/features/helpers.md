@@ -128,8 +128,8 @@ and a project copy nobody kept. A helper can run on another machine
   (id, machine, last state) for team counts, "Needs you", Stop and offline
   cards. The helper sends `session.helper-state` on each change and
   `session.helper-result` once per turn; the chat's machine checks the
-  sender against `remoteHelpers`. A result is retried for about ten
-  minutes, so a restart there does not lose it. `delegate-result` on the
+  sender against `remoteHelpers`. The helper's machine keeps a result until
+  the chat's machine takes it, however long that is offline. `delegate-result` on the
   chat's machine reads the helper there. Folder: `--cwd`, else the chat's
   folder at the same place under that home, else that home. A machine
   without `remoteHelpers` in its info gets "runs an older Helm".
