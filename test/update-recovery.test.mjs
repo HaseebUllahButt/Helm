@@ -270,7 +270,7 @@ fs.writeFileSync('native/log-index/log-index.new.node', 'new reader');`);
   assert.equal((await selfUpdate(f.installed, {restart:false})).updated, true);
   assert.equal(readFileSync(join(f.installed, 'native/log-index/log-index.new.node'), 'utf8'), 'new reader');
 });
-test('startup recovery restores the previous chat reader and removes the failed reader', async t => {
+test('startup recovery restores the previous chat reader and removes the failed reader', { skip: process.platform === 'darwin' && 'a fake systemd refuses the restart' }, async t => {
   const f = fixture(t);
   put(f.installed, 'native/log-index/log-index.old.node', 'old reader');
   f.npm(`${damage}

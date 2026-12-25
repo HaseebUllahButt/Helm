@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from 'node:child_process';
+import { spawn } from 'node:child_process';
 import { statSync } from 'node:fs';
 import { resolve, join, relative, dirname, isAbsolute } from 'node:path';
 import { platform, userInfo, homedir } from 'node:os';
@@ -6,6 +6,7 @@ import { fileURLToPath } from 'node:url';
 import { requireNetwork } from '@helm/protocol/network';
 import { beginTransferActivity } from '@helm/protocol/transfer-activity';
 import { expand, KEY_FILE, HELM_DIR } from './paths.js';
+import { rsyncCommand } from './rsync.js';
 
 const USAGE = 'usage: helm copy <machine> <file-or-folder> [--target-folder <path>] [--exclude <pattern>] [--dry-run] [--direct|--relay|--ssh] [--retries 0-5]';
 const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
@@ -15,18 +16,6 @@ const RETRYABLE = new Set([10, 12, 30, 35, 255]);
 const STDERR_TAIL = 8 * 1024;
 const PERMANENT_MARK = 'helm copy-proxy: permanent:';
 const LEGACY_PERMANENT = /permission denied|host key verification failed|no matching host key type|command not found|rsync:\s*not found|unsupported option|unknown option|operation not permitted|authentication failed/i;
-
-function checkRsyncVersion() {
-  const found = spawnSync('rsync', ['--version'], { encoding: 'utf8' });
-  const ver = /version (\d+)\.(\d+)\.(\d+)/.exec(found.stdout ?? '');
-  if (found.error || found.status !== 0 || !ver) {
-    throw new Error('helm copy: rsync 3.2.3 or newer is required on this machine - install rsync and retry');
-  }
-  const [maj, min, patch] = ver.slice(1).map(Number);
-  if (maj < 3 || (maj === 3 && min < 2) || (maj === 3 && min === 2 && patch < 3)) {
-    throw new Error(`helm copy: rsync 3.2.3 or newer is required on this machine (found ${maj}.${min}.${patch})`);
-  }
-}
 
 export function parseCopyArgs(args) {
   const positional = [];
@@ -194,13 +183,13 @@ export async function runCopy(options, deps = {}) {
   const stdout = deps.stdout ?? process.stdout;
   const stderr = deps.stderr ?? process.stderr;
   const sleep = deps.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
-  const checkRsync = deps.checkRsync ?? checkRsyncVersion;
+  const checkRsync = deps.checkRsync ?? rsyncCommand;
   const spawnProcess = deps.spawnProcess ?? ((command, argv) => (platform() === 'win32'
     ? spawn(command, argv, { stdio: ['ignore', 'pipe', 'pipe'] })
     : spawn('nice', ['-n', '10', command, ...argv], { stdio: ['ignore', 'pipe', 'pipe'], detached: true })));
   const release = beginTransferActivity();
   try {
-    checkRsync();
+    spec.command = checkRsync() ?? spec.command;
     const who = options.mode === 'ssh' ? `${spec.peer.name} over SSH` : `${spec.peer.name} over Helm`;
     stdout.write(`Copying ${options.source ?? options.folder} to ${who}:${spec.targetFolder}...\n`);
     stdout.write('This includes hidden files. Matching files at the destination can change. Helm deletes no destination files.\n');

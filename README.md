@@ -360,7 +360,8 @@ helm copy why ./my-project
 helm copy why ./my-project --target-folder ~/dev/my-project --exclude node_modules --exclude .cache
 ```
 
-Both computers need `rsync` 3.2.3 or newer. Without `--target-folder`, files
+Both computers need `rsync` 3.2.3 or newer. The one that Apple ships is too old:
+run `brew install rsync` on a Mac. Without `--target-folder`, files
 go to the same place on the other machine (under its home if they were under
 yours). This copies hidden files and Git history too, and can replace
 matching files. It does not delete other files. Use `--exclude .env` to keep

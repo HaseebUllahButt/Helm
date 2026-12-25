@@ -3,6 +3,7 @@ import { mkdirSync, readFileSync, readdirSync, rmSync, watch, writeFileSync } fr
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { HELM_DIR } from './paths.js';
+import { processArgv } from './procinfo.js';
 import { startDurableWork, WORK_TIMEOUT_MS } from './work-command.js';
 import { readExecution, writeExecution } from './execution-store.js';
 
@@ -15,16 +16,19 @@ const RETAIN_MS = 60 * 60_000;
 const ID = /^[a-f0-9]{32}$/;
 const MISSING = 'command not found; it may have expired. Do not automatically rerun it.';
 
+const supervisors = new Set();
 function alive(pid, directory) {
   if (!Number.isSafeInteger(pid) || pid < 1) return false;
   try {
     process.kill(pid, 0);
-    // On Linux, a reused process id or a zombie is not our supervisor.
-    if (process.platform === 'linux') {
-      const cmd = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
-      return cmd.includes(directory) && cmd.some(part => part.endsWith('/helm-work.js'));
-    }
-    return true;
+    // A reused process id or a zombie is not our supervisor. A Mac must start
+    // a program to read this, so an id that was right once stays right there.
+    const known = `${pid} ${directory}`;
+    if (supervisors.has(known)) return true;
+    const cmd = processArgv(pid)?.join(' ') ?? '';
+    const ours = cmd.includes(directory) && /\/helm-work\.js( |$)/.test(cmd);
+    if (ours && process.platform === 'darwin') supervisors.add(known);
+    return ours;
   } catch (error) { return error.code === 'EPERM'; }
 }
 

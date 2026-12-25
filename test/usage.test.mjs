@@ -308,7 +308,7 @@ test('a transcript the CLI deleted keeps its counts, and a restored one counts o
   writeFileSync(file, kept);
   const back = await reader.report(m.profiles, {});
   assert.equal(back.totals.turns, before.totals.turns, 'a restored transcript must not count twice');
-  rmSync(m.dir, { recursive: true, force: true });
+  rmSync(m.dir, { recursive: true, force: true, maxRetries: 5 });
 });
 
 test('an unreadable account does not lose the others', async () => {

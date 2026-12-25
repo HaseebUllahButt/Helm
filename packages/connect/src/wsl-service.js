@@ -13,10 +13,11 @@ const powershell = '/mnt/c/Windows/System32/WindowsPowerShell/v1.0/powershell.ex
 // open per installed unit, including after the last Ubuntu terminal closes.
 // flock makes repeated starts harmless. Removing the unit ends the session.
 export function wslStartup({ distro, user, unit, remove = false }) {
-  if (!distro || !user || !/^[\w. -]+$/.test(distro) || !/^[\w.-]+$/.test(user) || !/^helm-(serve|agent)\.service$/.test(unit))
+  if (!distro || !user || !/^[\w.-]+$/.test(distro) || !/^[\w.-]+$/.test(user) || !/^helm-(serve|agent)\.service$/.test(unit))
     throw new Error('Check the Ubuntu name, user name and Helm service name.');
   const file = `.config/systemd/user/${unit}`;
-  const args = `--distribution "${distro}" --user "${user}" --cd ~ --exec /usr/bin/flock -n ${file}.lock /bin/sh ${file}.wsl`;
+  // No quotes: wsl.exe takes them as part of the name and finds no such Ubuntu.
+  const args = `--distribution ${distro} --user ${user} --cd ~ --exec /usr/bin/flock -n ${file}.lock /bin/sh ${file}.wsl`;
   const launch = `Start-Process -FilePath "$env:WINDIR\\System32\\wsl.exe" -WindowStyle Hidden -WorkingDirectory $env:WINDIR -ArgumentList '${args}'`;
   const setup = `$ErrorActionPreference = 'Stop'
 $path = Join-Path ([Environment]::GetFolderPath('Startup')) 'Helm ${distro} ${user} ${unit}.lnk'

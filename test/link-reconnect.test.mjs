@@ -65,7 +65,7 @@ test('a timed-out hub proof does not prevent the CLI from trying another known h
     return post(url, ...rest);
   });
   const network = { ...net, port: 1, machines: {
-    ...net.machines, [net.self]: { ...net.machines[net.self], endpoints: [setup.url] },
+    ...net.machines, hub: { id: 'hub', name: 'hub', endpoints: [setup.url] },
   } };
   assert.equal(await hubRpc(network, 'vm', 'env.info'), 'recovered');
 });

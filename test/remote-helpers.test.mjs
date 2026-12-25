@@ -174,7 +174,7 @@ test('helm delegate --machine reads that machine\'s accounts and asks this chat\
   const lines = [];
   const machine = (name) => ({ laptop: 'laptop-id', vm: 'self' })[name.toLowerCase()];
   const run = (args) => runAgentCommand('delegate', [...args, '--', 'Look'],
-    { rpc, self: 'self', machine, parentId: 'parent', write: (line) => lines.push(line), sleep: async () => {} });
+    { rpc, self: 'self', machine, parentId: 'parent', ownAccount: 'claude-opus', write: (line) => lines.push(line), sleep: async () => {} });
   await run(['claude-opus', '--machine', 'Laptop']);
   assert.deepEqual(calls.map((call) => [call.env, call.method]), [['laptop-id', M.AGENT_LIST], ['self', M.SESSION_DELEGATE]]);
   assert.equal(calls.at(-1).params.machine, 'laptop-id');

@@ -87,7 +87,12 @@ Helm keeps a small test suite. Most fixes need no new test.
 - `check` lists changed files with no test of their own. Pick their tests by
   name (docs/features lists tests per feature). Add `--near` only when needed.
 - Never run `npm test`, `test:browser`, `test:network`, `check:full` or
-  `--wide` unless the owner asks. No hosted server runs them for Helm.
+  `--wide` unless the owner asks. No hosted server runs them on a push.
+- For work that touches programs, files, sound, windows, install or start-up on
+  a Mac or on Windows, commit it and run `node scripts/real-machines.mjs`. It
+  tries the commit on a real Mac and a real Windows machine from GitHub, for
+  free. Name tests to finish sooner. Its log is public. Do not run it for
+  other work.
 - New tests wait for an event or a state, never for a fixed time.
 - `test:smart` gives each run its own temporary folder, then stops what the
   tests left running and deletes the folder. When it says it stopped

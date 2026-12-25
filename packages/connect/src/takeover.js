@@ -1,5 +1,5 @@
 import { openSync, writeSync, closeSync, readFileSync, readSync, fstatSync, watch } from 'node:fs';
-import { processArgv, processCwd, processTty, processStart } from './procinfo.js';
+import { macProcess, processArgv, processCwd, processTty, processStart } from './procinfo.js';
 import { execFileSync } from 'node:child_process';
 import { ENGINES } from './engines.js';
 
@@ -16,9 +16,10 @@ import { ENGINES } from './engines.js';
 
 /** Exactly how a running CLI was started: what it ran, with which settings, where, on which terminal. */
 export function readProcess(pid) {
-  const argv = processArgv(pid);
+  const exact = macProcess(pid);
+  const argv = exact?.argv ?? processArgv(pid);
   if (!argv) throw new Error('that CLI is no longer running');
-  return { argv, env: processEnv(pid), cwd: processCwd(pid), tty: processTty(pid) };
+  return { argv, env: exact ? { ...process.env, ...exact.env } : processEnv(pid), cwd: processCwd(pid), tty: processTty(pid) };
 }
 
 function processEnv(pid) {

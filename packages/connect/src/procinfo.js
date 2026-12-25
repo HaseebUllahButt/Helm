@@ -51,6 +51,41 @@ export function processArgv(pid) {
   return line ? line.split(/\s+/) : null;
 }
 
+// KERN_PROCARGS2: the number of arguments, the program, then each argument and
+// each environment value, all ending in a zero byte.
+const MAC_ARGS = `ObjC.bindFunction('sysctl', ['int', ['void *', 'unsigned int', 'void *', 'void *', 'void *', 'unsigned long']]);
+function run(argv) {
+  const data = (text) => $.NSMutableData.alloc.initWithBase64EncodedStringOptions(text, 0);
+  const out = $.NSMutableData.dataWithLength(1048576);
+  if ($.sysctl(data(argv[0]).mutableBytes, 3, out.mutableBytes, data(argv[1]).mutableBytes, null, 0)) throw new Error('hidden');
+  return out.base64EncodedStringWithOptions(0).js;
+}`;
+
+/**
+ * The exact arguments and environment of a program on a Mac, or null. ps joins
+ * them with spaces, so a message or a folder with a space falls apart there.
+ * This takes a moment: use it to start the same command again, not to look around.
+ */
+export function macProcess(pid) {
+  if (process.platform !== 'darwin') return null;
+  const mib = Buffer.alloc(12), size = Buffer.alloc(8);
+  [1, 49, Number(pid)].forEach((value, at) => mib.writeInt32LE(value, at * 4));
+  size.writeBigUInt64LE(1048576n);
+  let raw;
+  try {
+    raw = Buffer.from(execFileSync('/usr/bin/osascript', ['-l', 'JavaScript', '-e', MAC_ARGS, mib.toString('base64'), size.toString('base64')],
+      { encoding: 'utf8', timeout: 10_000, maxBuffer: 4 * 1024 * 1024, stdio: ['ignore', 'pipe', 'ignore'] }), 'base64');
+  } catch { return null; }
+  const count = raw.readInt32LE(0);
+  let at = raw.indexOf(0, 4);
+  while (raw[at] === 0) at++;
+  const next = () => { const end = raw.indexOf(0, at), text = raw.toString('utf8', at, end); at = end + 1; return text; };
+  const argv = Array.from({ length: count }, next);
+  const env = {};
+  for (let text; (text = next());) if (text.indexOf('=') > 0) env[text.slice(0, text.indexOf('='))] = text.slice(text.indexOf('=') + 1);
+  return argv.length ? { argv, env } : null;
+}
+
 export function processCwd(pid) {
   if (LINUX) { try { return readlinkSync(`/proc/${pid}/cwd`); } catch { return null; } }
   return run('lsof', ['-a', '-n', '-P', '-w', '-p', String(pid), '-d', 'cwd', '-Fn'])
