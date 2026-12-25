@@ -1546,7 +1546,8 @@ const KIND_LIST = MACHINE_KINDS.join(', ');
  * touches. Writing the record here is the fallback for when it is down.
  */
 async function redesignate() {
-  const args = rest.filter((a) => !a.startsWith('--'));
+  // The word after a flag is its value, not a machine or a kind.
+  const args = rest.filter((a, i) => !a.startsWith('--') && !['--advertise', '--port'].includes(rest[i - 1]));
   const net = requireNetwork();
   if (args.length < 1 || args.length > 2) {
     die(`usage: helm redesignate [machine] <${KIND_LIST}>`);
