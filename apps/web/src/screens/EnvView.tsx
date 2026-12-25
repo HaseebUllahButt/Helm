@@ -455,7 +455,7 @@ export function EnvView({ needs, client, env, wide, sessions, remembered, rememb
         )}
         {!env.online && (
           <div className="banner warn">
-            Offline{env.lastSeen ? ` · last seen ${ago(env.lastSeen)}` : ''}. Chats open when the machine connects again.
+            {env.lastSeen ? `Last seen ${ago(env.lastSeen)}. ` : ''}Chats open when the machine connects again.
           </div>
         )}
 
@@ -466,12 +466,12 @@ export function EnvView({ needs, client, env, wide, sessions, remembered, rememb
           <h2 className="home-title">
             {env.online ? <>What should we build on <span className="home-machine">{env.name}</span>?</> : <><span className="home-machine">{env.name}</span> is offline</>}
           </h2>
-          <p className={`home-state${env.online ? '' : ' down'}`}>
-            <i className={`mdot ${env.online ? 'on' : 'off'}`} />
-            {env.online ? 'online' : 'offline'}
-            {env.online && (blocked.length + working.length > 0) && ` · ${blocked.length + working.length} running`}
-            {env.online && (blocked.length > 0) && ` · ${blocked.length} need${blocked.length === 1 ? 's' : ''} you`}
-          </p>
+          {env.online && <p className="home-state">
+            <i className="mdot on" />
+            online
+            {(blocked.length + working.length > 0) && ` · ${blocked.length + working.length} running`}
+            {(blocked.length > 0) && ` · ${blocked.length} need${blocked.length === 1 ? 's' : ''} you`}
+          </p>}
         </div>
         <button className="home-compose" disabled={!env.online} onClick={onNewSession} aria-label="New chat" title={`New chat on ${env.name}`}>
           <span className="plus"><Icon name="plus" size={16} /></span>
