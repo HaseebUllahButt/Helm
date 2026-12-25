@@ -103,6 +103,11 @@ export async function runRemoteCommand(options, { net, machineId, connect = conn
   const id = options.id ?? randomBytes(16).toString('hex');
   let connection, cursor = 0, cancelRequested = false;
   const waking = options.wake ? new AbortController() : null;
+  // Connect while the chat's own mode is checked. Nothing is sent to start the
+  // command until that check passes. A wake or a key grant can take long, so
+  // those connect afterwards.
+  const connecting = parentId && !waking && !options.keys ? connect(net, target) : null;
+  connecting?.catch(() => {});
   const cancel = () => {
     cancelRequested = true;
     waking?.abort();
@@ -125,13 +130,24 @@ export async function runRemoteCommand(options, { net, machineId, connect = conn
       catch (error) { if (!waking.signal.aborted) throw error; }
     }
     if (cancelRequested) return 130;
-    connection = await connect(net, target);
+    connection = await (connecting ?? connect(net, target));
     if (cancelRequested) return 130;
+    let firstRead;
     try {
-      const started = await connection.rpc(keyPermit ? 'keys.exec' : M.EXEC_START, { id, ...(keyPermit ? { keyPermit } : {}), argv: options.argv, ...(options.cwd ? { cwd: options.cwd } : {}),
+      const starting = connection.rpc(keyPermit ? 'keys.exec' : M.EXEC_START, { id, ...(keyPermit ? { keyPermit } : {}), argv: options.argv, ...(options.cwd ? { cwd: options.cwd } : {}),
         heavy: options.heavy, timeout: options.timeout, env: options.env,
         ...(options.stdin?.length ? { stdin: options.stdin.toString('base64') } : {}),
         ...(target === net.self && parentId ? { sessionId: parentId } : {}) });
+      // Ask for output right behind the start, so a short command answers in
+      // one trip. A read never starts work: one that came too early is sent
+      // again, and a lost link takes the usual reconnect below. A key grant is
+      // claimed first, so there the read would always come too early.
+      if (!keyPermit) {
+        firstRead = connection.rpc(M.EXEC_READ, { id, since: 0, wait: 10_000 })
+          .catch(error => { if (/not found/i.test(error.message)) return null; throw error; });
+        firstRead.catch(() => {});
+      }
+      const started = await starting;
       // An older Helm drops the input without a word. Say so here.
       if (options.stdin?.length && !started?.stdin) stderr.write(`helm: ${options.machine} runs an older Helm. The command did not get your input. Update Helm there.\n`);
     } catch (error) {
@@ -140,12 +156,14 @@ export async function runRemoteCommand(options, { net, machineId, connect = conn
     if (cancelRequested) await connection.rpc(M.EXEC_CANCEL, { id });
     while (true) {
       let result;
-      try { result = await connection.rpc(M.EXEC_READ, { id, since: cursor, wait: 10_000 }); }
-      catch (error) {
+      try {
+        result = await firstRead ?? await connection.rpc(M.EXEC_READ, { id, since: cursor, wait: 10_000 });
+      } catch (error) {
         connection.close(); connection = await connect(net, target);
         if (cancelRequested) await connection.rpc(M.EXEC_CANCEL, { id });
         result = await connection.rpc(M.EXEC_READ, { id, since: cursor });
       }
+      firstRead = null;
       if (result.truncated) stderr.write('helm: earlier command output expired while disconnected.\n');
       for (const chunk of result.chunks) (chunk.stream === 'stderr' ? stderr : stdout).write(Buffer.from(chunk.data, 'base64'));
       cursor = result.last;
@@ -157,6 +175,7 @@ export async function runRemoteCommand(options, { net, machineId, connect = conn
   } finally {
     process.off('SIGINT', cancel); process.off('SIGTERM', cancel);
     connection?.close();
+    connecting?.then(unused => { if (unused !== connection) unused.close(); }, () => {});
   }
 }
 
