@@ -106,6 +106,9 @@ export class SessionRewind {
         if (!data) throw new Error('An attachment is no longer stored; rewind cannot restore this draft safely.');
         return { filename: a.filename, mime: a.mime, data };
       });
+      // Older checkpoints hold their own copy of the history.
+      const history = checkpoint.history ?? this.#sessions.events.before(id, checkpoint.id);
+      if (!history) throw new Error('This message has no saved rewind checkpoint.');
       original = await this.#core.driver(s);
       if (typeof original.prepareRewind !== 'function') throw new Error('This provider cannot prepare a safe rewind.');
       recoveryId = await this.#sessions.checkpoints.archive(s, this.#sessions.events, false);
@@ -140,7 +143,7 @@ export class SessionRewind {
       if (restore) this.#sessions.checkpoints.restore(s.cwd, join(this.#sessions.checkpoints.path(checkpoint.id), 'files'), { lockToken: recoveryId });
       Object.assign(s, options, { engineSessionId: candidate.engineSessionId, rewindProcId: procId, status: 'idle', updatedAt: Date.now(), queuePaused: false });
       for (const key of ['context', 'lastUsage', 'recovery', 'nativeAgents', 'nativeCards', 'team', 'stoppedAt', 'externalSource', 'costTotalUsd']) delete s[key];
-      const next = this.#sessions.events.rewind(id, checkpoint.history);
+      const next = this.#sessions.events.rewind(id, history);
       s.lastSeq = next.at(-1).seq;
       this.#core.save(); this.#core.flush();
       this.#sessions.checkpoints.write(recoveryId, 'recovery.json', { ...recovery, phase: 'committed', newEngineSessionId: s.engineSessionId });

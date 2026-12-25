@@ -76,7 +76,7 @@ fn header(bytes: &[u8]) -> Result<Option<(f64, f64)>, ()> {
 }
 
 /// Scan bytes already read by Helm. Do not open files or retain chat payloads.
-#[napi]
+#[napi(catch_unwind)]
 pub fn scan_event_positions(bytes: Buffer) -> Float64Array {
     Float64Array::new(scan(bytes.as_ref()))
 }

@@ -8,7 +8,7 @@ pub struct GlancePositions {
 }
 
 // Match the existing byte search exactly. JSON validation stays with its caller.
-#[napi]
+#[napi(catch_unwind)]
 pub fn scan_glance_positions(bytes: Buffer) -> GlancePositions {
     let (starts, hits) = positions(bytes.as_ref());
     GlancePositions {

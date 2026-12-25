@@ -242,6 +242,15 @@ test('omp locate reads past a leading title record to the session header', async
 });
 
 
+test('a Claude message that starts with "<" stays, and Claude\'s own notes do not', async () => {
+  const path = join(root, 'claude-tags.jsonl');
+  const words = ['<Button> is cut off on phones, fix it', '<my-card> overflows, see <b>this</b>', '<div>why</div>'];
+  const notes = ['<command-name>/model</command-name>\n<command-args></command-args>', '<local-command-stdout>Set model</local-command-stdout>',
+    '<system-reminder>x</system-reminder>\nmore', '<task-notification><status>completed</status></task-notification>', '<some-new-note a="1">x</some-new-note>'];
+  writeFileSync(path, [...words, ...notes].map((content, uuid) => `${JSON.stringify({ type: 'user', uuid, message: { role: 'user', content } })}\n`).join(''));
+  assert.deepEqual((await messages({ engine: 'claude', path, all: true })).map(m => m.text), words);
+});
+
 test('external activity reads native completion fields while writers remain open', async () => {
   const path = join(root, 'activity-claude.jsonl');
   const write = (content, stop_reason = null) => writeFileSync(path, [

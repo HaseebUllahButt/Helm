@@ -159,6 +159,57 @@ test('agy: model/effort/mode/session land on argv; a settings change respawns on
   await driver.kill();
 });
 
+/** A hosted agy: says hello, and answers each prompt with a running usage total. */
+function hostedAgy(total = 0) {
+  const starts = []; let live = null;
+  return { starts, hasProc: () => !!live,
+    async openProc(_id, spec) { starts.push(spec.args); live = {}; },
+    procPipe() {
+      const own = live; let data = () => {}, exit = () => {};
+      const say = (event) => queueMicrotask(() => { if (live === own) data(JSON.stringify(event) + '\n'); });
+      const stop = () => queueMicrotask(() => { if (live === own) { live = null; exit({ code: 0 }); } });
+      say({ event: 'init', init: { conversation_id: 'conv' } });
+      return { onData: (cb) => { data = cb; }, onExit: (cb) => { exit = cb; }, detach() {}, end: stop, kill: stop,
+        write: () => say({ event: 'result', result: { status: 'SUCCESS', conversation_id: 'conv', response: 'ok', usage: { input_tokens: total += 1000, output_tokens: total / 100 } } }) };
+    } };
+}
+
+test('agy: "Ask before acting" chosen while the program restarts still applies', async t => {
+  const host = hostedAgy();
+  const driver = new AgyDriver({ cmd: '/bin/true', cwd: '/tmp', env: {}, mode: 'yolo', procHost: host, procId: 'a' });
+  t.after(() => driver.kill());
+  const log = collect(driver);
+  await driver.send('one');
+  await log.until(e => e.type === 'turn.done');
+  await driver.setModel('gemini-x');
+  while (host.starts.length < 2) await new Promise(setImmediate);
+  await driver.setMode('ask');
+  await driver.send('two');
+  await log.until(() => log.of('turn.done').length === 2);
+  assert.ok(!host.starts.at(-1).includes('--dangerously-skip-permissions'));
+  assert.ok(host.starts.at(-1).includes('gemini-x'));
+});
+
+test('agy: a Helm restart does not count the whole chat again', async t => {
+  const make = (host, opts) => {
+    const driver = new AgyDriver({ cmd: '/bin/true', cwd: '/tmp', env: {}, procHost: host, procId: 'a', ...opts });
+    t.after(() => driver.kill());
+    return { driver, log: collect(driver) };
+  };
+  const first = make(hostedAgy(), {});
+  await first.driver.send('one');
+  assert.equal((await first.log.until(e => e.type === 'turn.done')).usage.input, 1000);
+  const next = make(hostedAgy(1000), { engineSessionId: 'conv', resumeEvents: () => first.log.events });
+  await next.driver.send('two');
+  assert.deepEqual((await next.log.until(e => e.type === 'turn.done')).usage, { input: 1000, output: 10, cacheRead: 0 });
+  // A chat from an older Helm has no saved total: no number is better than a wrong one.
+  const old = make(hostedAgy(5000), { engineSessionId: 'conv', resumeEvents: () => [] });
+  await old.driver.send('three');
+  assert.equal((await old.log.until(e => e.type === 'turn.done')).usage, undefined);
+  await old.driver.send('four');
+  assert.equal((await old.log.until(e => e.type === 'turn.done' && e.usage)).usage.input, 1000);
+});
+
 // ------------------------------------------------- lifecycle status (live)
 //
 // A small live agy: says hello after FAKE_INIT_MS, answers each user line

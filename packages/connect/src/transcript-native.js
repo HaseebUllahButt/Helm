@@ -1,9 +1,9 @@
-import { nativeFunction } from './log-index-native.js';
+import { nativeReader } from './log-index-native.js';
 
 // Rust finds saved Codex and Claude records that a reader would ignore, so
 // JavaScript decodes and parses only the rest. Without the native reader,
 // every line goes to JavaScript as before.
-const select = nativeFunction('transcriptLines');
+const select = nativeReader('transcriptLines');
 
 // The codes match Rule in native/log-index/src/transcript.rs.
 export const RULES = Object.freeze({

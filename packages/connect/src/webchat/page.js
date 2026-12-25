@@ -32,6 +32,8 @@ export function state(site) {
     model: label,
     temporary,
     canTurnOnTemporary: visible(one(site.temporaryButton)),
+    // Written by markTemporary. A reload or another page loses it.
+    mark: window.__helmTemporary ?? null,
   };
 }
 
@@ -40,6 +42,13 @@ export function temporaryOn(site) {
   const b = site.temporaryButton ? document.querySelector(site.temporaryButton) : null;
   if (b) b.click();
   return !!b;
+}
+
+/** Remember in this page that Helm uses its temporary chat, and what it asks there. */
+export function markTemporary(site, { key, question, first }) {
+  const asked = first ? [] : window.__helmTemporary?.asked ?? [];
+  window.__helmTemporary = { key, asked: [...asked, question], replies: document.querySelectorAll(site.reply).length };
+  return true;
 }
 
 /**
@@ -109,11 +118,21 @@ export function fillEditor(site) {
   return { ok: now.includes(start), length: now.length };
 }
 
-/** Press send once the site lets it. */
-export async function pressSend(site) {
+/**
+ * Press send once the site lets it. `temporary` is the key of this page's
+ * mark: the question goes out only while the page has it and the temporary
+ * chat is on. The check and the click are one step, with no reload between.
+ */
+export async function pressSend(site, temporary) {
   const wait = (ms) => new Promise((r) => setTimeout(r, ms));
   for (let i = 0; i < 30; i++) {
     const b = document.querySelector(site.send);
+    if (temporary) {
+      const button = site.temporaryButton && document.querySelector(site.temporaryButton);
+      const on = (site.temporaryOn && document.querySelector(site.temporaryOn)) || (site.temporaryParam && location.href.includes(site.temporaryParam))
+        || temporary.buttonGone && !button?.getClientRects().length;
+      if (!on || window.__helmTemporary?.key !== temporary.key) return { ok: false, reason: 'not-temporary' };
+    }
     if (b && !b.disabled && b.getAttribute('aria-disabled') !== 'true') { b.click(); return { ok: true }; }
     await wait(100);
   }

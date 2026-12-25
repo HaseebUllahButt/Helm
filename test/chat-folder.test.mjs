@@ -7,6 +7,7 @@ import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { inputDeliveryNote } from '../packages/protocol/reliable-input.js';
+import { initTestRepo } from './helpers/git.mjs';
 
 // A chat lives in its folder and must not die of it: a symlink removed, a
 // folder renamed, a folder deleted, or a folder changed on purpose.
@@ -271,10 +272,7 @@ test('folder deleted, repo cloned again elsewhere: found by its git identity', a
   const h = helm();
   const first = h.make();
   const repo = join(work(), 'app');
-  mkdirSync(repo);
-  git(repo, 'init', '-q', '-b', 'main');
-  git(repo, 'config', 'user.email', 't@t');
-  git(repo, 'config', 'user.name', 't');
+  initTestRepo(repo);
   writeFileSync(join(repo, 'a.txt'), 'a\n');
   git(repo, 'add', '.');
   git(repo, 'commit', '-qm', 'first');

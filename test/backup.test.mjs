@@ -61,6 +61,29 @@ test('an encrypted backup cannot write outside its restore folder', async t => {
 });
 
 
+test('a file larger than one piece, odd names and empty files come back byte for byte, and older archives still open', async t => {
+  const { createCipheriv, randomBytes, scryptSync } = await import('node:crypto');
+  const root = mkdtempSync(join(tmpdir(), 'helm-backup-pieces-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = join(root, 'source'), archive = join(root, 'saved.helm'), password = Buffer.from('private pieces test secret');
+  const files = { 'a"},"kind":"folder"}': randomBytes(10), 'big file': randomBytes(7 * 1024 * 1024 + 1), empty: Buffer.alloc(0), 'exact': randomBytes(3 * 1024 * 1024), 'نام': Buffer.from('x') };
+  mkdirSync(join(source, 'empty folder'), { recursive: true });
+  for (const [name, bytes] of Object.entries(files)) writeFileSync(join(source, name), bytes);
+  assert.equal(createBackup({ source, destination: archive, password, offline: true }).files, 5);
+  // The text an older Helm writes, and reads: one JSON.stringify of all entries.
+  const entries = readdirSync(source).sort().map(path => path === 'empty folder' ? { path, kind: 'folder' } : { path, kind: 'file', data: files[path].toString('base64') });
+  const salt = randomBytes(16), iv = randomBytes(12), cipher = createCipheriv('aes-256-gcm', scryptSync(password, salt, 32), iv);
+  cipher.setAAD(Buffer.from('HELMBK01'));
+  const encrypted = Buffer.concat([cipher.update(JSON.stringify({ format: 1, entries })), cipher.final()]);
+  writeFileSync(join(root, 'older.helm'), Buffer.concat([Buffer.from('HELMBK01'), salt, iv, cipher.getAuthTag(), encrypted]));
+  assert.equal(readFileSync(archive).length, 52 + encrypted.length);
+  for (const from of [archive, join(root, 'older.helm')]) {
+    const { data } = restoreBackup({ archive: from, destination: `${from}-restored`, password });
+    for (const [name, bytes] of Object.entries(files)) assert.ok(readFileSync(join(data, name)).equals(bytes), name);
+    assert.ok(existsSync(join(data, 'empty folder')));
+  }
+});
+
 test('a failed archive write leaves no published or temporary backup', t => {
   const root = mkdtempSync(join(tmpdir(), 'helm-backup-full-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -68,8 +91,8 @@ test('a failed archive write leaves no published or temporary backup', t => {
   mkdirSync(source); writeFileSync(join(source, 'record'), 'Keep this record');
   const password = Buffer.from('private failure test secret');
   assert.throws(() => createBackup({ source, destination, password, offline: true,
-    write(file, bytes, options) {
-      writeFileSync(file, bytes.subarray(0, 10), options);
+    write(file, bytes) {
+      writeFileSync(file, bytes.subarray(0, 10));
       throw Object.assign(new Error('Disk is full'), { code: 'ENOSPC' });
     },
   }), /Disk is full/);

@@ -150,7 +150,9 @@ Start with a sketch on the Fake agent (see [README](README.md)).
   `restart-delivery`.
 
 ## Permission mode, model and thinking
-- **Reach:** the chips under the box; Shift+Tab next mode (bypass included),
+- **Reach:** the chips under the box; Shift+Tab next mode (bypass included)
+  in the message box, or with no box or button selected. Elsewhere it moves
+  back one place, so it cannot turn on bypass from the canvas or a button.
   Ctrl/⌘+Shift+M next model, Ctrl/⌘+Shift+Y next thinking level, Ctrl/⌘+/
   lists every key.
 - **Rules:** a chip shows the new value at once with "saving…"; a failed

@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { HOME, HELM_DIR, expand, collapse } from './paths.js';
 import { ENGINES, isInteractiveProc } from './engines.js';
-import { sessionActivity } from './transcript.js';
+import { cliNote, sessionActivity } from './transcript.js';
 import { claudeLiveSessions, claudeLiveStatus } from './external-process.js';
 import { processList, processCwd, openFiles, fileLocked, lockedInodes } from './procinfo.js';
 import { bareTitle } from './titles.js';
@@ -273,7 +273,7 @@ async function claude(home, account, limit) {
       // A chat helm started opens with helm's own notes to the agent; the
       // name belongs to what the owner typed after them.
       const said = text.replace(/^(?:\[helm [^\]\n]*\]\n\n)+/, '').trim();
-      if (said && !said.startsWith('<')) { title ||= said; break; }
+      if (said && !cliNote(said)) { title ||= said; break; }
     }
     // A sidechain file is a subagent's transcript, not a session you resume.
     if (sidechain || !cwd) continue;
@@ -808,7 +808,7 @@ async function muse(home, account, limit) {
         cwd ??= rec.cwd ?? rec.workdir ?? rec.working_directory ?? rec.root;
         if (!title) {
           const text = rec.text ?? rec.prompt ?? rec.message;
-          if (typeof text === 'string' && text.trim() && !text.startsWith('<')) title = text.trim();
+          if (typeof text === 'string' && text.trim() && !cliNote(text)) title = text.trim();
         }
         if (cwd && title) break;
       }

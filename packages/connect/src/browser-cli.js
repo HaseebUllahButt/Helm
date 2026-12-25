@@ -138,7 +138,7 @@ const ownerAsk = ({ rpc, home, env }) => async (question, minutes) => {
 export const guestId = (machine, chat) => `guest-${String(machine).replace(/[^\w-]/g, '').slice(0, 40)}-${String(chat).replace(/[^\w-]/g, '').slice(0, 100)}`;
 
 const keyValues = words => Object.fromEntries(words.map(value => { const at = value.indexOf('='); if (at < 1) throw new Error('parameters use key=value'); return [value.slice(0, at), value.slice(at + 1)]; }));
-async function readStdin() { let text = ''; for await (const chunk of process.stdin) text += chunk; return text; }
+async function readStdin() { let text = ''; process.stdin.setEncoding('utf8'); for await (const chunk of process.stdin) text += chunk; return text; }
 // A script that timed out can still hold steps in flight: end the process once the answer is out.
 function setExit(code, now) { process.exitCode = code; if (now) process.stdout.write('', () => process.exit(code)); }
 

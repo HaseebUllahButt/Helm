@@ -30,6 +30,13 @@ test('queued lines keep provider order across async handlers and failures', asyn
   assert.equal(new LineBuffer().tail, '', 'another pipe starts empty');
 });
 
+test('letters of several bytes survive every cut', () => {
+  const bytes = Buffer.from('سلام ✓ — 😀\nend\n');
+  for (let at = 1; at < bytes.length; at++) {
+    assert.deepEqual(collect([bytes.subarray(0, at), bytes.subarray(at)]).lines, ['سلام ✓ — 😀', 'end']);
+  }
+});
+
 test('malformed JSON recovery keeps blank lines, junk and later messages unchanged', () => {
   const chunks = ['\n \r\n{"n":1}\n{b', 'ad}\n{"n":2}\n{"n":', '3}\nunfinished'];
   const { lines, tail } = collect(chunks);
