@@ -52,8 +52,9 @@ for websites that cannot run inside a frame.
 - **Access checks:** a known link keeps its decision for at most five seconds.
   The next request checks the source machine before it uses an old tunnel.
   A slow unrelated machine does not delay that check. Old discovery replies
-  cannot replace newer source replies. Open WebSocket connections close at
-  expiry or after the next source check finds the link stopped or changed.
+  cannot replace newer source replies. Open WebSocket connections, live
+  streams and downloads close at expiry, or after the next source check finds
+  that the link stopped or changed or that the visitor lost access.
   Unknown names share one discovery per
   second; a new name can wait up to one second on its first visit.
 - **Names:** app and CLI creation check other online machines. Offline
