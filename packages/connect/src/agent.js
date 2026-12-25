@@ -597,6 +597,7 @@ export class Daemon {
     this.sessions.sentAgentMessage = (from, to, since) => this.agentMessages.sentSince(from, to, since);
     // Helpers on other machines report to their chat's machine through these.
     this.sessions.remoteRpc = (env, method, params) => hubRpc(loadNetwork() ?? this.net, env, method, params, { timeout: 30_000 });
+    this.sessions.machineOnline = (id) => this.sendPresence()[id]?.online;
     this.sessions.selfId = this.id;
     this.sessions.machineName = (id) => (loadNetwork() ?? this.net).machines?.[id]?.name ?? null;
     if (brainHost((loadNetwork() ?? this.net).machines)?.id !== this.id) this.sessions.retireBrains();

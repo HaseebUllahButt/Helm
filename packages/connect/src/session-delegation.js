@@ -18,10 +18,12 @@ import { expand } from './paths.js';
 
 const UNHOMED_DELEGATION_MS = 24 * 60 * 60_000;
 const ACTIVE = ['starting', 'working', 'blocked'];
-// A parent machine that restarts (every update does) misses a result sent
-// meanwhile. Ask again for about ten minutes before the log says so.
-const REMOTE_RESULT_TRIES = 20;
-const REMOTE_RESULT_RETRY_MS = 30_000;
+// A parent machine that is off or restarts misses a result sent meanwhile.
+// Helm keeps the result and looks for the machine at this interval. It sends
+// again when the machine comes back, and otherwise ever less often, up to
+// every REMOTE_RESULT_CHECKS intervals.
+const REMOTE_RESULT_CHECK_MS = 30_000;
+const REMOTE_RESULT_CHECKS = 10;
 /** The queue ticket a helper's result goes to its parent under: helper id and the seq of its turn end. */
 const RESULT_TICKET = /^local-result-([a-f0-9]{12})-(\d+)$/;
 
@@ -641,25 +643,37 @@ export class SessionDelegation {
       ...(child.archived ? { archived: true } : {}) };
   }
 
-  /** Give the result to the parent's machine. False when it never answered. */
+  /** Give the result to the parent's machine, however long that is off. False when it is no longer needed. */
   async #sendRemoteResult(child, { seq, status, text }) {
     const machine = child.delegation.parentMachine;
-    for (let tries = 1; ; tries++) {
+    for (let checks = 1; ;) {
       // Read by the parent first: it has the result, so nothing is sent.
-      if ((child.delegation.consumedSeq ?? 0) >= seq || child.archived) return false;
+      if ((child.delegation.consumedSeq ?? 0) >= seq || child.archived || this.#core.index.get(child.id) !== child) return false;
       try {
         await this.#sessions.remoteRpc(machine, 'session.helper-result', {
           parentId: child.delegation.parentId, generation: child.delegation.parentGeneration ?? 0,
           helper: this.remoteState(child), seq, status, text });
         return true;
       } catch (error) {
-        if (tries >= REMOTE_RESULT_TRIES || /not a helper of that chat|Unknown method/i.test(error.message)) {
-          this.#sessions.log(`[${child.id}] could not give the result to its chat on ${machine}: ${error.message}`);
-          return false;
-        }
-        await new Promise((resolve) => setTimeout(resolve, REMOTE_RESULT_RETRY_MS).unref?.());
+        const refused = /not a helper of that chat|Unknown method/i.test(error.message);
+        if (refused || checks === 1) this.#sessions.log(`[${child.id}] could not give the result to its chat on ${machine}${refused ? '' : ', will try again'}: ${error.message}`);
+        if (refused) return false;
+        checks = await this.#machineBack(machine, checks) ? 1 : Math.min(checks * 2, REMOTE_RESULT_CHECKS);
       }
     }
+  }
+
+  /** Wait this many checks, or until the machine comes back: then true. */
+  async #machineBack(machine, checks) {
+    const online = () => this.#sessions.machineOnline?.(machine);
+    let away = online() === false;
+    for (let n = 0; n < checks; n++) {
+      await new Promise((resolve) => setTimeout(resolve, REMOTE_RESULT_CHECK_MS).unref?.());
+      const now = online();
+      if (away && now) return true;
+      away = now === false;
+    }
+    return false;
   }
 
   /** The parent's side: a helper started on another machine. */
@@ -676,13 +690,24 @@ export class SessionDelegation {
     const parent = this.#core.index.get(parentId);
     if (!parent || !this.#sessions.remoteRpc) return;
     const links = (parent.remoteHelpers ?? []).filter((h) => !h.removed && !h.archived);
+    const state = (h) => JSON.stringify([h.status, h.finishedAt ?? null, h.team ?? null]);
+    const asked = new Map(links.map((h) => [h, state(h)]));
     await Promise.all([...new Set(links.map((h) => h.machine))].map(async (machine) => {
       let reply;
       try { reply = await this.#sessions.remoteRpc(machine, 'session.list', { parentId, nested: true }); }
       catch { return; }
       if (!Array.isArray(reply?.sessions)) return;
       for (const helper of links.filter((h) => h.machine === machine)) {
-        if (reply.sessions.some((s) => s.id === helper.id)) continue;
+        const row = reply.sessions.find((s) => s.id === helper.id);
+        if (row) {
+          // Its machine could not reach this one when the helper changed.
+          // A state it sent during this read is newer than the read.
+          const now = { status: row.delegation?.status, finishedAt: row.delegation?.finishedAt, team: row.team };
+          if (now.status && state(helper) === asked.get(helper) && state(now) !== state(helper)) {
+            this.remoteHelperState(machine, { parentId, helper: { id: helper.id, title: row.title, ...now, told: resultTold(row.delegation) } });
+          }
+          continue;
+        }
         this.remoteHelperState(machine, { parentId, helper: { id: helper.id, status: 'interrupted', removed: true } });
       }
     }));
