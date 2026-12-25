@@ -117,6 +117,24 @@ test('a Codex rollout keeps its model across an incremental boundary', async () 
   rmSync(dir, { recursive: true, force: true });
 });
 
+test('a Codex fork rewrites the dates of copied calls but leaves them on the original bill', async (t) => {
+  const dir = tmp(), original = join(dir, 'z.jsonl'), fork = join(dir, 'a.jsonl');
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const turn = (day, id, ...totals) => {
+    const timestamp = day + 'T12:00:00Z';
+    return [{ type: 'task_started', turn_id: id }, ...totals.map(n => ({
+      type: 'token_count', info: { total_token_usage: { total_tokens: n }, last_token_usage: { input_tokens: 10 } },
+    }))].map(payload => JSON.stringify({ type: 'event_msg', timestamp, payload }) + '\n').join('');
+  };
+  // A restore can put the copy on disk first. One turn can have several calls.
+  writeFileSync(fork, turn('2026-09-11', 'one', 10, 20) + turn('2026-09-11', 'two', 30));
+  writeFileSync(original, turn('2026-09-10', 'one', 10, 20, 20) + turn('2026-09-10', 'three', 30));
+  const cache = new FileRollupCache({ id: 'codex', parser: codexParser });
+  await cache.scan([fork, original], { root: dir });
+  const rows = [...cache.fold().entries()].map(([key, b]) => [key.slice(0, 10), b.turns, b.input]).sort();
+  assert.deepEqual(rows, [['2026-09-10', 3, 30], ['2026-09-11', 1, 10]]);
+});
+
 test('a message the CLI wrote twice is counted once', async () => {
   const dir = tmp();
   const f = join(dir, 'dup.jsonl');
@@ -505,7 +523,7 @@ function piMachine() {
   const sess = join(home, 'sessions', '--work-game--');
   mkdirSync(sess, { recursive: true });
   const msg = (ts, model, u, cost) => JSON.stringify({
-    type: 'message', timestamp: ts,
+    id: ts.slice(14, 16), type: 'message', timestamp: ts,
     message: { role: 'assistant', model, usage: { ...u, totalTokens: u.input + u.output + u.cacheRead, cost: { total: cost } } },
   }) + '\n';
   writeFileSync(join(sess, 'a.jsonl'),
@@ -526,6 +544,20 @@ test('Pi chats are counted, priced from what Pi wrote', async () => {
   assert.deepEqual(r.groups.map((g) => g.project), ['/work/game', '/work/game']);
   assert.ok(r.groups.every((g) => g.engine === 'pi'));
   rmSync(m.dir, { recursive: true, force: true });
+});
+
+test('Pi and OMP count only new replies on a branch and keep the original cost', async (t) => {
+  const m = piMachine();
+  t.after(() => rmSync(m.dir, { recursive: true, force: true }));
+  const reader = new UsageReader();
+  await reader.report(m.profiles, {});
+  const folder = join(m.home, 'sessions', '--work-game--');
+  const [header, ...messages] = readFileSync(join(folder, 'a.jsonl'), 'utf8').trim().split('\n').map(s => JSON.parse(s));
+  const branch = [{ ...header, id: 's2', parentSession: 'a.jsonl' }, ...messages, { ...messages.at(-1), id: 'new' }];
+  writeFileSync(join(folder, 'b.jsonl'), branch.map(m => JSON.stringify(m) + '\n').join(''));
+  const r = await reader.report(m.profiles, {});
+  assert.equal(r.totals.turns, 3);
+  assert.equal(r.totals.costUsd, 0.50);
 });
 
 test('Pi usage survives a restart without reading the files again', async () => {
