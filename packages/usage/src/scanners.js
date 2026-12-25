@@ -219,7 +219,7 @@ const dbFiles = (dbPath) => [dbPath, `${dbPath}-wal`];
 
 // Raise it when a reader below changes: a result that an older one saved is
 // then read again, also from a database that did not change.
-const DB_VERSION = 3;
+const DB_VERSION = 4;
 
 /** Read a database, and let a failed read fail: an empty answer would be saved as "nothing used". */
 function withDatabase(dbPath, read) {
@@ -229,10 +229,11 @@ function withDatabase(dbPath, read) {
 
 const hasTable = (db, name) => !!db.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(name);
 
-const COUNTS = ['input', 'output', 'cacheRead', 'cacheWrite', 'cost'];
+const COUNTS = ['input', 'output', 'reasoning', 'cacheRead', 'cacheWrite', 'cost'];
+const COST = COUNTS.indexOf('cost');
 /** How OpenCode names each count in the row of a chat, and in the JSON of a reply. */
-const CHAT_COLUMNS = { input: 'tokens_input', output: 'tokens_output', cacheRead: 'tokens_cache_read', cacheWrite: 'tokens_cache_write', cost: 'cost' };
-const REPLY_FIELDS = { input: 'tokens.input', output: 'tokens.output', cacheRead: 'tokens.cache.read', cacheWrite: 'tokens.cache.write', cost: 'cost' };
+const CHAT_COLUMNS = { input: 'tokens_input', output: 'tokens_output', reasoning: 'tokens_reasoning', cacheRead: 'tokens_cache_read', cacheWrite: 'tokens_cache_write', cost: 'cost' };
+const REPLY_FIELDS = { input: 'tokens.input', output: 'tokens.output', reasoning: 'tokens.reasoning', cacheRead: 'tokens.cache.read', cacheWrite: 'tokens.cache.write', cost: 'cost' };
 
 /**
  * A chat's row holds its running total, with no word on when it was spent;
@@ -249,13 +250,16 @@ const opencodeChats = (dbPath, engine, previous) => withDatabase(dbPath, (db) =>
   const modern = engine === 'opencode2';
   const table = modern ? 'session_v2' : 'session', replies = modern ? 'session_message' : 'message';
   if (!hasTable(db, table)) return { chats: {} };
-  const columns = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
+  const columnsOf = (name) => new Set(db.prepare(`PRAGMA table_info(${name})`).all().map((c) => c.name));
+  const columns = columnsOf(table);
   const column = (name) => columns.has(name) ? `s.${name}` : 'NULL';
   // OpenCode 2 copies the chats of OpenCode 1 and continues them in its own
   // table. A new install has no table from OpenCode 1.
-  const old = modern && hasTable(db, 'session');
+  const old = modern && hasTable(db, 'session') && columnsOf('session');
+  // Reasoning may have no column. Any other missing count fails the read.
+  const total = (alias, has, k) => k === 'reasoning' && !has.has(CHAT_COLUMNS[k]) ? '0' : `${alias}.${CHAT_COLUMNS[k]}`;
   const chats = db.prepare(`SELECT s.id, ${column('model')} AS model, s.time_created AS at, ${column('time_updated')} AS changed,
-      ${COUNTS.map((k) => `s.${CHAT_COLUMNS[k]}${old ? ` - COALESCE(o.${CHAT_COLUMNS[k]}, 0)` : ''} AS ${k}`).join(', ')}
+      ${COUNTS.map((k) => `${total('s', columns, k)}${old ? ` - COALESCE(${total('o', old, k)}, 0)` : ''} AS ${k}`).join(', ')}
       ${old ? ', o.id AS shared' : ''}
       FROM ${table} s ${old ? 'LEFT JOIN session o ON o.id = s.id' : ''}`).all();
   const repliesOf = hasTable(db, replies) && db.prepare(`SELECT time_created AS at, json_extract(data, '${modern ? '$.model.id' : '$.modelID'}') AS model,
@@ -278,7 +282,7 @@ const opencodeChats = (dbPath, engine, previous) => withDatabase(dbPath, (db) =>
       const ms = Number(raw) || 0;
       if (!ms) return;
       const key = bucketKey({ date: new Date(ms > 1e12 ? ms : ms * 1000).toISOString().slice(0, 13), model });
-      const part = parts.get(key) ?? [0, 0, 0, 0, 0, 0];
+      const part = parts.get(key) ?? [...COUNTS, 'turns'].map(() => 0);
       parts.set(key, part.map((n, i) => n + (i < spent.length ? spent[i] : turns)));
     };
     let turns = 0;
@@ -290,7 +294,7 @@ const opencodeChats = (dbPath, engine, previous) => withDatabase(dbPath, (db) =>
       count(reply.at, reply.model || modelId(chat.model), spent, 1);
     }
     // Sums of prices end a hair off the total.
-    if (turns && left[4] < 1e-9) left[4] = 0;
+    if (turns && left[COST] < 1e-9) left[COST] = 0;
     if (!turns || left.some(Boolean)) count(chat.at, modelId(chat.model), left, turns ? 0 : 1);
     out[chat.id] = { sig, parts: [...parts].map(([key, part]) => [key, ...part]) };
   }
@@ -302,9 +306,11 @@ function databaseBuckets(value) {
   if (!value.chats) return new Map(Object.entries(value));
   const buckets = new Map();
   for (const { parts } of Object.values(value.chats)) {
-    for (const [key, input, output, cacheRead, cacheWrite, cost, turns] of parts) {
-      const b = buckets.get(key) ?? { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0, turns: 0, billedUsd: 0 };
-      b.input += input; b.output += output; b.cacheRead += cacheRead; b.cacheWrite += cacheWrite;
+    for (const [key, input, text, reasoning, cacheRead, cacheWrite, cost, turns] of parts) {
+      // OpenCode counts reasoning beside output; Helm, like Codex, counts it inside.
+      const output = text + reasoning;
+      const b = buckets.get(key) ?? { input: 0, output: 0, reasoning: 0, cacheRead: 0, cacheWrite: 0, total: 0, turns: 0, billedUsd: 0 };
+      b.input += input; b.output += output; b.reasoning += reasoning; b.cacheRead += cacheRead; b.cacheWrite += cacheWrite;
       b.total += input + output + cacheRead + cacheWrite;
       b.turns += turns;
       // OpenCode computes its own cost, so it is carried rather than derived.
