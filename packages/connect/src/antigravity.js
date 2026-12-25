@@ -310,11 +310,12 @@ const KEEP_BY_METHOD = {
 
 /**
  * The complete environment for the agent process. `merged` is the env the
- * generic driver already computed (process.env + profile env); this scrubs
- * ambient Google variables, keeps the profile's own credential if it chose
- * the api-key method, and adds the managed-runtime variables.
+ * generic driver already computed (process.env + profile env) and `own` is
+ * the profile's part of it; this scrubs ambient Google variables, keeps the
+ * profile's own credential if it chose the api-key method, and adds the
+ * managed-runtime variables.
  */
-export function antigravityEnv(merged, { exe, geminiHome, tmpDir }) {
+export function antigravityEnv(merged, { own, exe, geminiHome, tmpDir }) {
   const env = {};
   for (const [k, v] of Object.entries(merged)) {
     if (!SCRUB_ENV.has(k.toUpperCase())) env[k] = v;
@@ -322,8 +323,8 @@ export function antigravityEnv(merged, { exe, geminiHome, tmpDir }) {
   // The configured method's own credential survives the scrub: an api-key
   // profile's key, an agent-platform profile's project, re-added from the
   // profile env - never whatever happened to be ambient.
-  for (const name of KEEP_BY_METHOD[antigravityAuthMethod(merged)] ?? []) {
-    if (merged[name]) env[name] = merged[name];
+  for (const name of KEEP_BY_METHOD[antigravityAuthMethod(own)] ?? []) {
+    if (own[name]) env[name] = own[name];
   }
   env.GEMINI_HOME = geminiHome;
   env.AGY_ACP_FORCE_FILE_STORAGE = '1';
@@ -426,7 +427,7 @@ export async function antigravityLogin({ env = {}, onUrl = () => {}, onLine = ()
   const install = antigravityInstall();
   if (!install) throw new Error('the Antigravity runtime is not installed - run `helm antigravity install`');
   const { geminiHome, tmpDir } = await prepareAntigravityProfile(env);
-  const spawnEnv = antigravityEnv({ ...process.env, ...env }, { exe: install.exe, geminiHome, tmpDir });
+  const spawnEnv = antigravityEnv({ ...process.env, ...env }, { own: env, exe: install.exe, geminiHome, tmpDir });
   const child = spawn(install.exe, process.platform === 'linux' ? ['--uid='] : [], {
     env: spawnEnv, cwd: HOME, stdio: ['pipe', 'pipe', 'pipe'],
   });

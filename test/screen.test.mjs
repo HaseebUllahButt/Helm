@@ -120,3 +120,24 @@ esac
     ['msg', 'action', 'close-window', '--id', '305']);
   assert.equal(readFileSync(sent, 'utf8').trim().split('\n').length, 2);
 });
+
+test('after a reboot the saved engine number can be another program, which Helm never stops', { skip: process.platform !== 'linux' }, async (t) => {
+  const file = join(process.env.HELM_DIR, 'screen', 'engine.json'), port = 45999;
+  mkdirSync(join(file, '..'), { recursive: true });
+  const start = async (argv0) => {
+    const child = spawn('sh', ['-c', 'echo up; read _', 'sh', '--port', String(port)], { argv0, detached: true, stdio: ['pipe', 'pipe', 'ignore'] });
+    t.after(() => child.kill('SIGKILL'));
+    await once(child.stdout, 'data');
+    writeFileSync(file, JSON.stringify({ pid: child.pid, port, token: 'a'.repeat(64) }));
+    return child;
+  };
+  const screens = new Screens({ network: () => ({ self: 'me' }), forwards: { list: () => [] } });
+  const other = await start('/usr/bin/editor');
+  assert.deepEqual(await screens.stop(), { stopped: false });
+  assert.equal(other.kill(0), true, 'the other program still runs');
+  assert.equal(existsSync(file), false);
+  const engine = await start('/x/relay-engine'), exited = once(engine, 'exit');
+  assert.deepEqual(await screens.stop(), { stopped: true });
+  assert.equal((await exited)[1], 'SIGTERM');
+  assert.equal(other.exitCode ?? other.signalCode, null);
+});

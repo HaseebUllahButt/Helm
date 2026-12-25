@@ -61,6 +61,7 @@ export class AntigravityDriver extends AcpDriver {
       },
 
       spawnEnv: (d, merged) => antigravityEnv(merged, {
+        own: d.env ?? {},
         exe: d.cmd,
         geminiHome: d._agy?.geminiHome ?? expand(d.env?.GEMINI_HOME || '~/.helm/antigravity'),
         tmpDir: d._agy?.tmpDir ?? expand('~/.helm/tools/antigravity-acp/tmp'),

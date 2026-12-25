@@ -1,16 +1,15 @@
-import { readFileSync, writeFileSync, existsSync, mkdirSync, statSync, chmodSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, statSync, chmodSync, renameSync } from 'node:fs';
 import { discoverProfiles } from './discover.js';
 import { ENGINES } from './engines.js';
 import { HELM_DIR, PROFILES_FILE, SECRETS_FILE, expand } from './paths.js';
-import { migrateProfileSettings } from './settings.js';
+import { migrateProfileSettings, replaceFile } from './settings.js';
 import { opencodeServiceSessions, opencodeServiceProfile } from './opencode-service.js';
 import { cachedModelProfiles } from './local-model-accounts.js';
 
 const write = (file, body, mode = 0o600) => {
   mkdirSync(HELM_DIR, { recursive: true, mode: 0o700 });
   chmodSync(HELM_DIR, 0o700);
-  writeFileSync(file, body, { mode });
-  chmodSync(file, mode);
+  replaceFile(file, body, mode);
 };
 
 export function loadProfiles() {
@@ -23,6 +22,12 @@ export function loadProfiles() {
 }
 
 export function saveProfiles(profiles) {
+  // Discovery finds most accounts again, but not the owner's own ones. Keep
+  // the file they are in; refusing to save would leave no account to use.
+  if (existsSync(PROFILES_FILE) && !loadProfiles()) {
+    renameSync(PROFILES_FILE, `${PROFILES_FILE}.damaged`);
+    console.error(`helm: could not read the saved accounts. The old file is ${PROFILES_FILE}.damaged`);
+  }
   write(PROFILES_FILE, JSON.stringify({ version: 1, profiles }, null, 2), 0o600);
 }
 
