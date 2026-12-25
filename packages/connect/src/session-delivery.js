@@ -7,7 +7,7 @@ import { getProfiles, materialize } from './profiles.js';
 import { sessionSnapshot } from './transcript.js';
 import { canInspectExternalCodex } from './drivers/codex.js';
 import { devinUsageReport } from './devin-usage.js';
-import { defaultMode, outsideModeError } from './modes.js';
+import { defaultMode, outsideModeError, outsideSource } from './modes.js';
 import { opencodeServiceSessions, opencodeServiceActive } from './opencode-service.js';
 import { hostedProcId } from './hosted-process.js';
 import { messageDelivery } from '@helm/protocol/message-delivery';
@@ -443,7 +443,7 @@ export class SessionDelivery {
     const directClaude = !lease && !item.queued && s.engine === 'claude' && item.compact == null;
     let writeStarted = false;
     // Recheck queued messages after a restart, a provider change or a mode change.
-    const outside = item.source === 'webhook' || item.source === 'github-watch' || /^local-(hook|gh)-/.test(item.turnId);
+    const outside = outsideSource(item);
     const checkOutside = () => {
       if (!outside) return;
       const error = outsideModeError(s) || outsideModeError({ engine: s.engine, mode: d.mode });

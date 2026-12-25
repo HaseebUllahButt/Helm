@@ -2,6 +2,7 @@ import { usageResetAt, recoveryDue } from './usage-recovery.js';
 import { createHash } from 'node:crypto';
 import { wire } from './session-wire.js';
 import { unreadHelperTask } from './delegation.js';
+import { outsideSource } from './modes.js';
 
 const CONTINUE = 'Continue the previous task from the saved conversation. Check what already finished before taking further action.';
 
@@ -113,8 +114,12 @@ export class LimitRecovery {
       const turnId = `local-limit-${createHash('sha256').update(identity).digest('hex').slice(0, 32)}`;
       let prompt = helper?.task ?? CONTINUE;
       let attachments = [];
+      const history = this.#sessions.events.tail(id, 0);
+      // The retry, and work continued without the owner, keep the safety check of an outside message.
+      const stopped = history.findLast(e => e.type === 'turn.start' && e.turnId === (retryTurnId ?? recovery.turnId));
+      const source = outsideSource(stopped)
+        ?? outsideSource(stopped?.inputId && history.findLast(e => e.type === 'turn.start' && e.turnId === stopped.inputId)) ?? 'usage-reset';
       if (retryTurnId) {
-        const history = this.#sessions.events.tail(id, 0);
         const failed = history.findLast(e => e.type === 'turn.start' && e.turnId === retryTurnId);
         if (!failed) throw new Error('The refused message is no longer available. Resume manually.');
         const edit = history.findLast(e => e.type === 'turn.edit' && e.turnId === retryTurnId);
@@ -124,7 +129,7 @@ export class LimitRecovery {
         if (attachments.some(a => !a.data)) throw new Error('A refused attachment is no longer available. Resume manually.');
       }
       if (helper) session.queuePaused = true;
-      await this.#sessions.input(id, prompt, { turnId, attachments, delivery: 'queue', source: 'usage-reset' });
+      await this.#sessions.input(id, prompt, { turnId, attachments, delivery: 'queue', source });
       if ((retryTurnId || helper) && this.#core.deliveryState.queue(id)?.some(item => item.turnId === turnId)) {
         this.#sessions.reorderQueue(id, [turnId, ...this.#core.deliveryState.queue(id).filter(item => item.turnId !== turnId).map(item => item.turnId)]);
       }
