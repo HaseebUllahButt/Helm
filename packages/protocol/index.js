@@ -140,12 +140,12 @@ export const M = {
   GIT_TOUR: 'git.tour',            // { sessionId, cwd, scope: edits|branch|commit, hash?, action: get|start|stop }
   GIT_STATUS: 'git.status',        // { cwd } -> { repo, branch?, ahead?, behind?, files[], worktree?, head? }
   GIT_GRAPH: 'git.graph',          // { cwd } -> bounded commit ancestry and live agents by checkout
-  GIT_DIFF: 'git.diff',            // { cwd, path } -> { path, diff, truncated }
+  GIT_DIFF: 'git.diff',            // { cwd, path } -> { path, diff, truncated } | { path, hidden: true }
   GIT_FILES: 'git.files',          // { cwd } -> { root, start, files[], secret[], truncated }  for the read-only file viewer
   GIT_FILE: 'git.file',            // { cwd, path, since? } -> { path, size, text?, hash?, truncated?, binary?, hidden? } | { same }
   GIT_DOWNLOAD: 'git.download',    // { cwd, path, offset } -> { data, offset, size, name }  one piece of a project file, for Download
   GIT_WRITE: 'git.write',          // { cwd, path, text, base: hash | null } -> { path, hash, size } | { conflict, gone? } | { exists }  the canvas saving a file
-  GIT_COMMIT: 'git.commit',        // { cwd, hash } -> { hash, subject, body, author, date, parents[], files[] }
+  GIT_COMMIT: 'git.commit',        // { cwd, hash, path? } -> { hash, subject, body, author, date, parents[], files[], diff?, truncated?, hidden? }
   GIT_WORKTREE: 'git.worktree',    // { cwd, name? } -> { path, branch, base }  a sibling checkout on a new branch
   GIT_PRS: 'git.prs',              // { cwd, state?, page? } -> bounded PR list
   GIT_PR_DETAIL: 'git.pr-detail',  // { cwd, number } -> PR, activity, files, head checks
