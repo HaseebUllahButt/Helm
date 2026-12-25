@@ -69,6 +69,30 @@ function sudoCheck(sudo, args, input = null) {
   });
 }
 
+/**
+ * Send a signal to an admin command and all it started, as Ctrl+C in a
+ * terminal does. sudo passes a signal only to the shell it started; that
+ * shell sees its program end and goes on to the next step. Only admin may
+ * signal the others, so sudo sends it to the group (`spawn` with `detached`
+ * makes one). False when the group did not get it.
+ */
+async function signalGroup(child, name, { sudo, needs, password }) {
+  if (isRoot()) {
+    try { process.kill(-child.pid, name); return true; }
+    catch (error) { return error.code === 'ESRCH'; }
+  }
+  const secret = needs ? password.read() : null;
+  try {
+    if (needs && !secret) return false;
+    // A group with nobody left in it is a stopped one.
+    const group = `-- -${child.pid}`;
+    const { code } = await sudoCheck(sudo, ['-k', ...(needs ? ['-S', '-p', ''] : ['-n']), '--',
+      '/bin/sh', '-c', `kill -s ${name.slice(3)} ${group} 2>/dev/null || ! kill -s 0 ${group} 2>/dev/null`], secret);
+    return code === 0;
+  } catch { return false; }
+  finally { secret?.fill(0); }
+}
+
 /** The admin password of this machine, sealed at rest. */
 export class AdminPassword {
   constructor(dir = SUDO_DIR) {
@@ -155,8 +179,9 @@ export async function checkAdminPassword(password, sudo = 'sudo') {
  */
 export async function runAsAdmin(command, { password = new AdminPassword(), sudo = 'sudo', machine = hostname(), timeoutMs = 15 * 60_000 } = {}) {
   let argv, secret = null;
+  const needs = await sudoNeedsPassword(sudo);
   if (isRoot()) argv = ['/bin/sh', '-c', command];
-  else if (!(await sudoNeedsPassword(sudo))) argv = [sudo, '-k', '-n', '--', '/bin/sh', '-c', command];
+  else if (!needs) argv = [sudo, '-k', '-n', '--', '/bin/sh', '-c', command];
   else {
     secret = password.read();
     if (!secret) return { code: null, output: '', message: password.saved() ? WRONG_PASSWORD : noPasswordMessage(machine) };
@@ -166,9 +191,11 @@ export async function runAsAdmin(command, { password = new AdminPassword(), sudo
     let output = '';
     const keep = (data) => { output = (output + data).slice(-64 * 1024); };
     let child;
-    try { child = spawn(argv[0], argv.slice(1), { env: plainEnv(), stdio: ['pipe', 'pipe', 'pipe'] }); }
+    try { child = spawn(argv[0], argv.slice(1), { env: plainEnv(), stdio: ['pipe', 'pipe', 'pipe'], detached: true }); }
     catch (error) { secret?.fill(0); resolve({ code: null, output: '', message: `Helm could not start the command: ${error.message}` }); return; }
-    const timer = setTimeout(() => child.kill('SIGTERM'), timeoutMs);
+    const timer = setTimeout(async () => {
+      if (!await signalGroup(child, 'SIGTERM', { sudo, needs, password })) child.kill('SIGTERM');
+    }, timeoutMs);
     child.stdout.on('data', keep);
     child.stderr.on('data', keep);
     child.stdin.on('error', () => {});
@@ -438,7 +465,7 @@ export class AdminRuns {
     return view;
   }
 
-  cancel(p) {
+  async cancel(p) {
     const r = this.#requests.get(p?.requestId);
     if (!r) return this.#fromRecord(p?.requestId) ?? { requestId: p?.requestId, state: 'unknown', output: [], next: 0 };
     if (r.state === 'asking') {
@@ -448,8 +475,12 @@ export class AdminRuns {
       // Ctrl+C asks the command to stop; asked again, it is ended harder.
       const name = ['SIGINT', 'SIGTERM', 'SIGKILL'][Math.min(r.signals ?? 0, 2)];
       r.signals = (r.signals ?? 0) + 1;
-      try { process.kill(r.child.pid, name); } catch { /* it ended already */ }
-      if (isRoot()) try { process.kill(-r.child.pid, name); } catch { /* no group left */ }
+      const child = r.child;
+      if (!await signalGroup(child, name, { sudo: this.sudo, needs: r.needs, password: this.password })) {
+        this.log(`sudo: could not stop all of ${r.requestId}`);
+        child.kill(name);
+        return { ...this.#told(r), stopFailed: true };
+      }
     }
     return this.#told(r);
   }
