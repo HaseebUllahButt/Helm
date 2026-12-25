@@ -80,6 +80,8 @@ export function WaitingIsland({ client, items, ping, pick, onOpen }: {
   const selected = target ? waitingKey(target) : '';
   const [held, setHeld] = useState(false);
   const [flash, setFlash] = useState('');
+  /** What the last answer did, beside the next request. */
+  const [said, setSaid] = useState('');
   const [answered, setAnswered] = useState<Set<string>>(() => new Set());
   const box = useRef<HTMLDivElement>(null);
   const awaySince = useRef(new Map<string, number>());
@@ -128,6 +130,11 @@ export function WaitingIsland({ client, items, ping, pick, onOpen }: {
     return () => clearTimeout(timer);
   }, [flash]);
   useEffect(() => {
+    if (!said) return;
+    const timer = setTimeout(() => setSaid(''), FLASH_MS);
+    return () => clearTimeout(timer);
+  }, [said, selected]);
+  useEffect(() => {
     if (mode === 'open' && !flash && !box.current?.contains(document.activeElement)) box.current?.focus({ preventScroll: true });
   }, [mode, selected, flash]);
 
@@ -140,13 +147,13 @@ export function WaitingIsland({ client, items, ping, pick, onOpen }: {
   const goToChat = () => { if (w) { close(); onOpen(w.envId, w.s); } };
   const active = useRef('');
   active.current = shown ? selected : '';
-  const moveOn = (said: string) => {
+  const moveOn = (words: string) => {
     if (!w || active.current !== selected) return;
     const next = list[index + 1] ?? list[index - 1];
-    setFlash(said);
     setAnswered(a => new Set(a).add(selected));
-    if (next) setTarget(next);
-    else close();
+    // The next request comes at once. The note shares a line that is always there, so no button moves.
+    if (next) { setTarget(next); setSaid(words); }
+    else { setFlash(words); close(); }
   };
 
   useEffect(() => {
@@ -203,10 +210,10 @@ export function WaitingIsland({ client, items, ping, pick, onOpen }: {
           {shown && <button className="island-x" aria-label="Close" onClick={(e) => { e.stopPropagation(); close(); }}><Icon name="close" size={14} /></button>}
         </div>
         {shown && <div className="island-body" key={selected}>
-          <p className="island-where">{[eng.label, s.delegation && 'Helper', whereOf(s), w.machine].filter(Boolean).join(' · ')}</p>
+          <p className="island-where" role="status">{said ? <><Icon name="check" size={12} /> {said}</> : [eng.label, s.delegation && 'Helper', whereOf(s), w.machine].filter(Boolean).join(' · ')}</p>
           {w.online === false && <Away key={w.envId} machine={w.machine} since={awaySince.current.get(w.envId) ?? 0} />}
           {s.status === 'blocked'
-            ? <Request client={client} item={w} onDone={moveOn} peek={mode === 'peek'} />
+            ? <Request client={client} item={w} onDone={moveOn} peek={mode === 'peek'} justAnswered={!!said} />
             : needsRecovery(s) || needsCloneRetry(s) ? <WaitingRecovery client={client} item={w} onDone={moveOn} />
             : <WaitingHelpers client={client} item={w} onOpen={(env, chat) => { close(); onOpen(env, chat); }} />}
           <div className="island-acts">
@@ -240,8 +247,10 @@ function DismissFailure({ item, onDone }: { item: Waiting; onDone: (said: string
 }
 
 /** Keep the card mounted across unrelated list updates and reconnects. */
-function Request({ client, item, onDone, peek }: {
+function Request({ client, item, onDone, peek, justAnswered }: {
   client: Client; item: Waiting; onDone: (said: string) => void; peek: boolean;
+  /** It took the place of a request the owner answered just now. */
+  justAnswered: boolean;
 }) {
   const { envId, s, online } = item;
   const id = s.id;
@@ -251,7 +260,7 @@ function Request({ client, item, onDone, peek }: {
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
   const live = useRef(false);
-  const guardTap = useFreshTapGuard(!!perm);
+  const guardTap = useFreshTapGuard(!!perm, justAnswered);
   const read = async () => {
     if (!requestId) throw new Error('Open the chat to check this request.');
     const r = await client.rpc<{ pending: Permission[] }>(envId, 'session.events', { id, tail: 1 });

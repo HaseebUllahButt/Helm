@@ -146,7 +146,7 @@ function ToolItem({ item }: { item: Item }) {
   return (
     <details className="actgroup" onToggle={e => setOpen(e.currentTarget.open)}>
       <summary>{head}<span className="achev"><Icon name="forward" size={13} /></span></summary>
-      <pre className="aout">{body.length > 4000 ? body.slice(0, 4000) + '\n…' : body}</pre>
+      <StepOutput text={body} className="aout" first="start" />
     </details>
   );
 }
@@ -209,15 +209,38 @@ function commandExitText(code?: number): string | undefined {
   if (code != null && code !== 0) return `Command failed (exit code ${code})`;
 }
 
+const OUTPUT_PART = 4000;
+
+/** What a step printed. A long one shows one part first: its end, where a command says how it went, or its start. */
+function StepOutput({ text, className, first = 'end' }: { text: string; className: string; first?: 'end' | 'start' | 'all' }) {
+  const [all, setAll] = useState(false);
+  const [copied, setCopied] = useState('');
+  if (!text) return null;
+  const long = first !== 'all' && text.length > OUTPUT_PART;
+  const copy = () => {
+    const say = (words: string) => { setCopied(words); setTimeout(() => setCopied(''), 1500); };
+    if (!navigator.clipboard) return say('Cannot copy');
+    navigator.clipboard.writeText(text).then(() => say('Copied'), () => say('Cannot copy'));
+  };
+  const part = first === 'start' ? text.slice(0, OUTPUT_PART) + '\n…' : '…\n' + text.slice(-OUTPUT_PART);
+  return <>
+    <div className="step-tools">
+      {long && <span>{all ? 'All output' : first === 'start' ? 'Start of the output' : 'End of the output'}</span>}
+      {long && <button type="button" onClick={() => setAll(!all)}>{all ? 'Show less' : 'Show all'}</button>}
+      <button type="button" onClick={copy}>{copied || 'Copy'}</button>
+    </div>
+    <pre className={className}>{long && !all ? part : text}</pre>
+  </>;
+}
+
 function StepDetail({ item, byParent }: { item: Item; byParent: Map<string, Item[]> }) {
   const command = rawCommand(item);
   const out = useOutput(item, true) || (item.output ?? item.text ?? '').replace(/\s+$/, '');
   const body = out || (item.error ? plainError(item.error) : '');
-  const raw = body.length > 4000 ? '…\n' + body.slice(-4000) : body;
   if (item.name === 'codexReview') return (
     <div className="step-raw">
       <code className="step-cmd">{item.input?.action}</code>
-      {raw && <pre className="aout">{raw}</pre>}
+      <StepOutput text={body} className="aout" />
     </div>
   );
   if (command !== undefined) {
@@ -225,7 +248,7 @@ function StepDetail({ item, byParent }: { item: Item; byParent: Map<string, Item
     return (
       <div className="step-raw">
         <code className="step-cmd">{command}</code>
-        {raw && <pre className="cmd-out">{raw}</pre>}
+        <StepOutput text={body} className="cmd-out" />
         {exit && <div className="step-exit">{exit}</div>}
       </div>
     );
@@ -237,7 +260,7 @@ function StepDetail({ item, byParent }: { item: Item; byParent: Map<string, Item
   return (
     <div className="step-raw">
       <code className="step-cmd"><b>{item.name}</b>{summary && <> {summary}</>}</code>
-      {raw && <pre className="aout">{raw}</pre>}
+      <StepOutput text={body} className="aout" />
     </div>
   );
 }
@@ -347,7 +370,7 @@ function CommandItem({ item }: { item: Item }) {
   // Output is folded until asked for: the command says what happened, and
   // a wall of its output is what made a conversation unreadable. While it
   // runs, its last few lines show it is alive.
-  const shown = open ? lines : live ? lines.slice(-3) : [];
+  const shown = live ? lines.slice(-3) : [];
   return (
     <div className={`cmd${item.status === 'error' ? ' bad' : ''}`}>
       <button type="button" className="cmd-head" disabled={!lineCount} aria-expanded={lineCount ? open : undefined}
@@ -363,7 +386,8 @@ function CommandItem({ item }: { item: Item }) {
         {!live && item.exitCode === 0 && <span className="ameta ok" aria-label="succeeded"><Icon name="check" size={12} /></span>}
         {lineCount > 0 && !live && <span className={`achev${open ? ' open' : ''}`}><Icon name="forward" size={13} /></span>}
       </button>
-      {shown.length > 0 && <pre className="cmd-out">{shown.join('\n')}</pre>}
+      {open ? <StepOutput text={lines.join('\n')} className="cmd-out" first="all" />
+        : shown.length > 0 && <pre className="cmd-out">{shown.join('\n')}</pre>}
     </div>
   );
 }
@@ -547,7 +571,7 @@ function SubagentItem({ item, byParent }: { item: Item; byParent: Map<string, It
       <summary>{head}<span className="achev"><Icon name="forward" size={13} /></span></summary>
       <div className="sub-body">
         {kids.map((k) => <ItemView key={k.id} item={k} byParent={byParent} />)}
-        {out && <pre className="aout">{out.length > 4000 ? out.slice(0, 4000) + '\n…' : out}</pre>}
+        <StepOutput text={out} className="aout" first="start" />
       </div>
     </details>
   );

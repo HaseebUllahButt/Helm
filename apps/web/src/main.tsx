@@ -11,6 +11,13 @@ import { addWindowClose } from './windowClose';
 import { warmModels } from './modelCache';
 import { takeSharedText } from './session/phoneShare';
 
+// An iPhone zooms in by itself on a small text box unless a page sets this,
+// and still lets the owner pinch. Android would stop the pinch, so it goes without.
+if (/iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAgent) && navigator.maxTouchPoints > 1)) {
+  const viewport = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
+  if (viewport) viewport.content += ', maximum-scale=1';
+}
+
 if (location.hash.startsWith('#guest=')) {
   applyAppearance();
   void import('./GuestWorkspace').then(({ default: GuestWorkspace }) => {
