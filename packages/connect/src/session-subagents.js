@@ -167,7 +167,7 @@ const hookState = (s, card) => s.nativeAgents?.[card.toolUseId] ?? s.nativeAgent
 // the child ID. An open view can still send the original spawn ID.
 function nativeCard(s, id) {
   return s.nativeCards?.find(card => card.id === id)
-    ?? (s.engine === 'codex' && id && s.nativeCards?.find(card => card.toolUseId === id || card.threadId === id));
+    ?? (s.engine === 'codex' && id && s.nativeCards?.find(card => card.toolUseId === id || card.threadId === id || card.previousCalls?.includes(id)));
 }
 
 const messageTarget = (card) => card.engine === 'codex' && card.fromLog ? card.threadId : card.id;
@@ -307,6 +307,23 @@ export class SessionSubagents {
     return [];
   }
 
+  // Use the same saved calls at startup and while the chat is open. Only
+  // retire duplicate work. Keep failures and unanswered requests visible.
+  logCards(s) {
+    const name = s.engine === 'codex' ? 'subagents:codex:v2' : `subagents:${s.engine}`;
+    const cards = this.#sessions.events.derive(s.id, logSubagents(s.engine), 0, { name });
+    let repaired = false;
+    if (s.engine === 'codex' && s.nativeAgents) {
+      for (const card of cards) for (const id of card.previousCalls ?? []) {
+        if (s.nativeAgents[id] !== 'working') continue;
+        delete s.nativeAgents[id];
+        repaired = true;
+      }
+    }
+    if (repaired && !Object.keys(s.nativeAgents).length) delete s.nativeAgents;
+    return { cards, repaired };
+  }
+
   async #readNative(s, n) {
     try {
       const agents = await this.#storedAgents(s, n);
@@ -315,24 +332,31 @@ export class SessionSubagents {
       // no record Helm can read, and any not written down yet. One the
       // records already hold is the same helper - it only lends its tool
       // call, so the card and the step in the chat open the same thing.
+      let repaired = false;
       if (s.spawned) {
         const byId = new Map(agents.map((agent) => [agent.id, agent]));
         const byTool = new Map(agents.filter((agent) => agent.toolUseId).map((agent) => [agent.toolUseId, agent]));
-        for (const card of this.#sessions.events.derive(s.id, logSubagents(s.engine), 0, { name: `subagents:${s.engine}` })) {
+        const log = this.logCards(s);
+        repaired = log.repaired;
+        for (const card of log.cards) {
           const stored = byTool.get(card.id) ?? (card.threadId && byId.get(card.threadId));
-          if (stored) { stored.toolUseId ??= card.id; continue; }
+          if (stored) {
+            stored.toolUseId ??= card.id;
+            if (card.previousCalls) stored.previousCalls = card.previousCalls;
+            continue;
+          }
           agents.push({ ...card });
         }
       }
       agents.sort((a, b) => a.startedAt - b.startedAt || a.id.localeCompare(b.id));
       if (s.engine === 'claude') this.#dropEnded(s, agents);
-      const sig = JSON.stringify(agents.map((a) => [a.id, a.status, a.title, a.model, a.last, a.branch, a.toolUseId, a.threadId]));
-      if (sig === n.sig) return;
+      const sig = JSON.stringify(agents.map((a) => [a.id, a.status, a.title, a.model, a.last, a.branch, a.toolUseId, a.threadId, a.previousCalls]));
+      if (!repaired && sig === n.sig) return;
       n.sig = sig;
       n.cards = agents;
       const previous = s.team?.working;
       this.#core.delegation.refreshTeam(s);
-      if (previous !== s.team?.working) this.#core.save();
+      if (repaired || previous !== s.team?.working) this.#core.save();
     } catch (err) { this.#sessions.log(`native subagents: ${err.message}`); }
   }
 
