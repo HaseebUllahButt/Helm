@@ -41,25 +41,78 @@ function keep(key: string, view: Kept) {
   while (kept.size > KEEP_CHATS) kept.delete(kept.keys().next().value!);
 }
 
-// Start the local read on intent. Only an actual navigation may request
-// history from the machine. A read there can import an external chat.
+// The last page of a chat the reader points at or presses, asked for before
+// the click. The view that opens takes it, and its watch then asks for
+// anything newer, so a page some seconds old is never the last word.
+const AHEAD_MS = 15_000;
+const AHEAD_CHATS = 6;
+type Ahead = { page: Promise<History>; value?: History; at: number };
+const ahead = new WeakMap<Client, Map<string, Ahead>>();
+// The app's one connection. A chat row knows its machine, not the connection.
+let reader: Client | undefined;
+export function readAheadWith(client: Client) { reader = client; }
+function readAhead(client: Client, env: string, session: Session) {
+  const key = `${env}:${session.id}`;
+  let pages = ahead.get(client);
+  if (!pages) ahead.set(client, pages = new Map());
+  const held = pages.get(key);
+  if (held && Date.now() - held.at < AHEAD_MS) return;
+  const entry: Ahead = { at: Date.now(),
+    page: client.rpc<History>(env, 'session.events', { id: session.id, tail: TAIL, deferOutput: true }, 20_000) };
+  pages.delete(key);
+  pages.set(key, entry);
+  while (pages.size > AHEAD_CHATS) pages.delete(pages.keys().next().value!);
+  entry.page.then(value => { entry.value = value; }, () => { if (pages!.get(key) === entry) pages!.delete(key); });
+}
+function takeAhead(client: Client, key: string) {
+  const pages = ahead.get(client), entry = pages?.get(key);
+  pages?.delete(key);
+  return entry && Date.now() - entry.at < AHEAD_MS ? entry : undefined;
+}
+
+// Start reading on intent. A read on the machine can import an external
+// chat, so only a chat Helm runs itself is asked for there before a click.
 export function warmChat(env: string, session: Session) {
   if (session.engine === 'shell' || session.id.startsWith('found:')) return;
-  if (!session.driver) void loadMessages(env, session.id);
-  else if (!kept.has(`${env}:${session.id}`)) void loadCached(env, session.id);
+  if (!session.driver) { void loadMessages(env, session.id); return; }
+  if (kept.has(`${env}:${session.id}`)) return;
+  void loadCached(env, session.id);
+  if (!session.external && session.engine !== 'opencode2' && reader?.connected) readAhead(reader, env, session);
+}
+
+/** The first screen from a page that arrived before the click, over the saved copy when they join. */
+function aheadView(page: History, cached: { events: HelmEvent[]; last: number; first: number } | null | undefined, numbered: boolean): Kept | undefined {
+  if (!page.events.length || page.events.some(event => event.type === 'history.reset')) return undefined;
+  const front = page.firstSeq ?? page.events[0].seq;
+  const joins = !!cached?.events.length && cached.last <= page.last && cached.last >= front - 1;
+  const bySeq = new Map((joins ? cached!.events : []).map(event => [event.seq, event]));
+  for (const event of page.events) {
+    const old = bySeq.get(event.seq);
+    bySeq.set(event.seq, old ? mergeEvent(old, event) : event);
+  }
+  const raw = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+  const log = emptyLog();
+  for (const event of raw) apply(log, event, numbered);
+  if (!log.turns.length) return undefined;
+  log.loaded = true;
+  log.pending = page.pending ?? [];
+  if (page.session?.status) log.status = page.session.status;
+  return { log, raw, first: joins ? Math.min(cached!.first || front, front) : front, logFirst: page.logFirst ?? 0, numbered };
 }
 
 // Overlap the first page with mounting the editor and the chat list.
 // Hand the result to one view only. The watch checks for changes since
 // this request, including live events that arrived before mount.
-const opening = new WeakMap<Client, { key: string; page: Promise<History> }>();
+const opening = new WeakMap<Client, { key: string; page: Promise<History>; value?: History }>();
 export function beginChatRead(client: Client, env: string, session: Session) {
   opening.delete(client);
-  warmChat(env, session);
   const key = `${env}:${session.id}`;
+  const early = takeAhead(client, key);
+  if (session.driver) { if (!kept.has(key)) void loadCached(env, session.id); }
+  else warmChat(env, session);
   if (!session.driver || session.external || session.id.startsWith('found:') || kept.has(key) || !client.connected) return;
-  const page = client.rpc<History>(env, 'session.events', { id: session.id, tail: TAIL, deferOutput: true }, 20_000);
-  const entry = { key, page };
+  const page = early?.page ?? client.rpc<History>(env, 'session.events', { id: session.id, tail: TAIL, deferOutput: true }, 20_000);
+  const entry = { key, page, value: early?.value };
   opening.set(client, entry);
   const drop = () => { if (opening.get(client) === entry) opening.delete(client); };
   void page.catch(drop);
@@ -79,7 +132,11 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
     let view = kept.get(`${env}:${sessionId}`);
     if (!view) {
       const cached = peekCached(env, sessionId);
-      if (cached?.events.length) {
+      const early = opening.get(client);
+      if (early?.value && early.key === `${env}:${sessionId}`) {
+        try { view = warmed.current = aheadView(early.value, cached, numbered); } catch { /* The effect reads the same page. */ }
+      }
+      if (!view && cached?.events.length) {
         try {
           const log = emptyLog();
           const raw = [...cached.events].sort((a, b) => a.seq - b.seq);

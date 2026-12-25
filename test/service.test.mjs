@@ -74,6 +74,14 @@ test('an installed service file is renamed once, and comes back if systemd refus
     assert.equal(await renameService({ dir, run: again.run }), false);
     assert.deepEqual(again.calls, []);
 
+    // An extra file holds the start line, so a change here cannot work.
+    const elsewhere = old.replace('/x/helm.js', '/not-loaded/helm.js');
+    writeFileSync(file, elsewhere);
+    const extra = systemd();
+    assert.equal(await renameService({ dir, run: extra.run }), false);
+    assert.equal(readFileSync(file, 'utf8'), elsewhere);
+    assert.ok(!extra.calls.includes('daemon-reload'));
+
     // A `helm up` run by hand is not the service's process.
     writeFileSync(file, old);
     const other = systemd({ pid: 1 });

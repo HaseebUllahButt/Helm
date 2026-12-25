@@ -44,7 +44,7 @@ export function remoteHelperFolder(remoteParent, home = homedir()) {
  * team counts on their parent, and carrying each result back to it.
  */
 /** The parent agent got this helper's latest result: told or read it. `toldFor` is the end it was told about. */
-const resultTold = (record) => record?.toldFor !== undefined ? record.toldFor === (record.finishedAt ?? 0)
+export const resultTold = (record) => record?.toldFor !== undefined ? record.toldFor === (record.finishedAt ?? 0)
   // Saved before toldFor existed: any notice or read counts.
   : (record?.notifiedSeq ?? 0) > 0 || (record?.consumedSeq ?? 0) > 0 || (record?.toldSeq ?? 0) > 0;
 
@@ -195,6 +195,12 @@ export class SessionDelegation {
     if ((this.#core.index.get(id)?.remoteHelpers ?? []).some((helper) => !helper.archived && ACTIVE.includes(helper.status))) return true;
     return [...this.#core.index.values()].some((s) => s.delegation?.parentId === id && !s.delegation.parentMachine
       && (['starting', 'working', 'blocked'].includes(s.delegation.status ?? s.status) || this.#sessions.hasActiveDelegations(s.id)));
+  }
+
+  /** A helper of this chat still works, or its result is on the way to the chat. */
+  waitsForHelpers(id) {
+    return this.hasActiveDelegations(id) || [...this.#notifying]
+      .some((key) => this.#core.index.get(key.slice(0, key.indexOf(':')))?.delegation?.parentId === id);
   }
 
   /** A task owned by its orchestrator, with durable output and configurable permissions. */
@@ -616,7 +622,12 @@ export class SessionDelegation {
         this.#dropConsumed(parent);
       }
       sent();
-    } catch (error) { this.#sessions.log(`[${child.id}] could not return task result: ${error.message}`); }
+    } catch (error) {
+      this.#sessions.log(`[${child.id}] could not return task result: ${error.message}`);
+      // Its message failed or was removed, and shows so in the parent. The
+      // same number can never go again, so stop trying at every restart.
+      if (error.code === 'turn_failed') { child.delegation.notifiedSeq = event.seq; this.#core.save(); }
+    }
     finally {
       this.#notifying.delete(key);
       if (this.#returning.get(child.id) === returned) this.#returning.delete(child.id);
@@ -640,7 +651,10 @@ export class SessionDelegation {
   }
 
   remoteState(child) {
-    return { id: child.id, title: child.title, status: this.delegationResult(child.id).status,
+    // A settled helper's status is the saved one. Reading its log to learn
+    // the same word opened hundreds of finished chats at each restart.
+    const settled = !ACTIVE.includes(child.status) && ['done', 'error', 'interrupted'].includes(child.delegation.status);
+    return { id: child.id, title: child.title, status: settled ? child.delegation.status : this.delegationResult(child.id).status,
       ...(child.team ? { team: child.team } : {}), ...(child.delegation.finishedAt ? { finishedAt: child.delegation.finishedAt } : {}),
       ...(resultTold(child.delegation) ? { told: true } : {}),
       ...(child.archived ? { archived: true } : {}) };

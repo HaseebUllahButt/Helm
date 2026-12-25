@@ -1,8 +1,9 @@
-import { passkeyRequest, forgetPasskey } from './passkeys.js';
-import { phoneRequest, dropPhone, phoneInfo } from './phone-control.js';
+import { passkeyRequest } from './passkeys.js';
+import { phoneRequest, phoneInfo } from './phone-control.js';
+import { forgetDevice } from './forget-device.js';
 import { timingSafeEqual } from 'node:crypto';
 import { gzip } from 'node:zlib';
-import { q, now, newId, newInviteCode, pushRows } from './db.js';
+import { q, now, newId, newInviteCode, pushRows, noteSeen, seenTimes } from './db.js';
 import {
   loadNetwork, saveNetwork, roster, mergeRoster, issueDevice, revoke,
   authenticate, allEndpoints, localKey, deviceToken,
@@ -524,7 +525,7 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
       }
       return passkeyRequest(current, origin, caller?.claims.sub, action, body, (code, result) => {
         if (result.token) {
-          q.seenSet.run(result.deviceId, now());
+          noteSeen(result.deviceId, now());
           announceNewDevice(current.devices[result.deviceId], true);
           result.endpoints = allEndpoints(current);
           result.trust = hubTrust(current);
@@ -577,7 +578,7 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
           return json(res, 403, { error: 'Open Helm again on the joined computer.' });
         }
         const { id, token } = issueDevice(current, body.label || 'this computer', body.proofKey);
-        q.seenSet.run(id, now());
+        noteSeen(id, now());
         announceNewDevice(current.devices[id]);
         return json(res, 200, { token, deviceId: id, network: current.id, endpoints: allEndpoints(current), trust: hubTrust(current) });
       }
@@ -613,7 +614,7 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
       // Pairing is the first time this device was here, and the moment the
       // owner most wants to hear about it: a link that leaked would look
       // exactly like this, and the only witness is a device already paired.
-      q.seenSet.run(id, now());
+      noteSeen(id, now());
       announceNewDevice(net.devices[id]);
       return json(res, 200, {
         token, deviceId: id, network: net.id, endpoints: allEndpoints(net), trust: hubTrust(net),
@@ -906,7 +907,7 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
       // hub shows as not online here. It is answered as "seen by this hub",
       // not "seen", and kept out of the roster (see `device_seen`).
       const live = connectedDevices();
-      const seen = new Map(q.seenAll.all().map((r) => [r.device_id, r.seen_at]));
+      const seen = seenTimes();
       return json(res, 200, {
         devices: Object.values(net.devices).map((d) => ({
           ...d,
@@ -930,12 +931,7 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
         });
       }
       revoke(net, id);
-      if (kind === 'devices') {
-        dropPhone(net.id, id);
-        q.seenDelete.run(id);
-        q.pushDeleteDevice.run(id);
-        forgetPasskey.run(net.id, id);
-      }
+      if (kind === 'devices') forgetDevice(net.id, id);
       // Close what they have open, not just what they open next: a machine's
       // daemon socket, and every client socket a removed device holds.
       if (kick) kick(id);

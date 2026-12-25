@@ -347,7 +347,8 @@ export class AgyDriver extends Driver {
     const images = (attachments ?? []).filter((a) => a?.data && String(a.mime ?? '').toLowerCase().startsWith('image/'));
     if (!images.length) return this.send(text, identity);
     if (images.some((a) => !IMAGE_EXTENSIONS[String(a.mime).toLowerCase()])) throw new Error('Antigravity needs JPEG, PNG, WebP or GIF images.');
-    const dir = join(this.imageDir ?? join(HELM_DIR, 'native-images'), randomBytes(12).toString('hex'));
+    // A folder of the chat's own, so deleting the chat takes them along.
+    const dir = join(this.imageDir ?? join(HELM_DIR, 'native-images'), this.env?.HELM_SESSION_ID ?? '', randomBytes(12).toString('hex'));
     mkdirSync(dir, { recursive: true, mode: 0o700 });
     const refs = images.map((image, index) => {
       const path = join(dir, `image-${index + 1}.${IMAGE_EXTENSIONS[String(image.mime).toLowerCase()]}`);

@@ -41,7 +41,8 @@ async function fixture(context, firstUpgrade, linkOptions = {}) {
   saveNetwork(stored);
   let connected;
   const ready = new Promise(resolve => { connected = resolve; });
-  const daemon = { net, port: server.address().port, name: 'test', describe: async () => ({}), onLinkUp: connected, onFrame: async () => {} };
+  // Another port than the hub's: this hub stands for one on another machine.
+  const daemon = { net, port: 0, name: 'test', describe: async () => ({}), onLinkUp: connected, onFrame: async () => {} };
   const link = new Link(daemon, url, linkOptions);
   context.after(() => {
     link.stop();

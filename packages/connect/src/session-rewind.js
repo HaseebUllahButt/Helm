@@ -148,6 +148,12 @@ export class SessionRewind {
       this.#core.save(); this.#core.flush();
       this.#sessions.checkpoints.write(recoveryId, 'recovery.json', { ...recovery, phase: 'committed', newEngineSessionId: s.engineSessionId });
       committed = true;
+      // The CLI keeps the old conversation, with the messages the owner took
+      // out. It is not a chat of its own, now or after this chat is deleted.
+      const old = `found:${s.engine}:${recovery.session.engineSessionId}`;
+      this.#core.marks.set(old, 'removed');
+      this.#core.removedAt.set(old, Date.now());
+      this.#core.save();
       this.#core.bindDriver(s, candidate, profile);
       this.#core.deliveryState.clearAwaitingEcho(id); this.#core.deliveryState.clearClosedTurns(id);
       this.#sessions.emit('session', s);

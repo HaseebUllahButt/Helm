@@ -117,10 +117,27 @@ test('stopped, archived and attention-needed threads never receive scheduled mes
     await scheduler.tick();
     assert.equal((await scheduler.run(schedule.id)).skipped, true);
     assert.equal(fixture.sends.length, 0);
+    if (field === 'recovery') assert.match(scheduler.list().schedules[0].lastError, /stopped with an error/);
     delete fixture.session[field];
   }
+  // The owner dismissed the error: the task runs again.
+  fixture.session.recovery = { kind: 'error', dismissed: true };
   await scheduler.run(schedule.id);
   assert.equal(fixture.sends.length, 1);
+});
+
+test('a task that starts new chats runs after its last chat failed, but waits for a usage limit', async (context) => {
+  const f = setup(context), chats = new Map([['thread', f.session]]);
+  f.sessions.get = id => chats.get(id);
+  f.sessions.start = async options => { const chat = { id: `run${chats.size}`, status: 'idle', ...options }; chats.set(chat.id, chat); return chat; };
+  const scheduler = new Schedules(f), { schedule } = scheduler.save({ sessionId: 'thread', prompt: 'Fresh', intervalMinutes: 5, freshThread: true });
+  await scheduler.run(schedule.id);
+  chats.get('run1').recovery = { kind: 'error', message: 'server error' };
+  assert.equal((await scheduler.run(schedule.id)).sessionId, 'run2');
+  chats.get('run2').recovery = { kind: 'limited', resetAt: f.now() + 1000 };
+  assert.equal((await scheduler.run(schedule.id)).skipped, true);
+  f.advance(1000);
+  assert.equal((await scheduler.run(schedule.id)).sessionId, 'run3');
 });
 
 test('stopping the scheduler during a dispatch does not launch later due tasks', async (context) => {

@@ -4,6 +4,7 @@ import { BASH_GUARD_MODES } from './pi-settings.js';
 import { nativeAccount } from './native-account.js';
 import { nativeCommands, nativeSettingCommand } from './native-controls.js';
 import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync, rmdirSync, rmSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -652,11 +653,14 @@ export class Sessions extends EventEmitter {
 
   #saveTimer = null;
   #flushSave = () => this.flush();
+  /** The timer's write in progress, and the number of the newest write. */
+  #saving = null;
+  #saveNumber = 0;
 
   /** Mark the index changed; it is written within SAVE_DELAY_MS. */
   #save() {
     if (this.#saveTimer) return;
-    this.#saveTimer = setTimeout(this.#flushSave, SAVE_DELAY_MS);
+    this.#saveTimer = setTimeout(() => this.#saveInBackground(), SAVE_DELAY_MS);
     this.#saveTimer.unref?.();
     pendingSaves.add(this.#flushSave);
   }
@@ -694,11 +698,37 @@ export class Sessions extends EventEmitter {
     return Buffer.concat(parts);
   }
 
+  /**
+   * The timer's write leaves the daemon free: the list is megabytes on a busy
+   * machine, and writing it in place held every request several times a
+   * second. Until its rename the change still counts as waiting, so a flush
+   * meanwhile writes at once and this older copy is thrown away.
+   */
+  async #saveInBackground() {
+    this.#saveTimer = null;
+    if (this.#saving) { this.#save(); return; }
+    const number = ++this.#saveNumber, next = `${INDEX_FILE}.${process.pid}-${number}.tmp`;
+    try {
+      mkdirSync(HELM_DIR, { recursive: true });
+      this.#saving = writeFile(next, this.#indexBytes(), { mode: 0o600 });
+      await this.#saving;
+      if (number === this.#saveNumber) renameSync(next, INDEX_FILE);
+    } catch (error) {
+      // A full disk must not end the daemon. The next change tries again.
+      this.log(`could not save the session list: ${error.message}`);
+    } finally {
+      rmSync(next, { force: true });
+      this.#saving = null;
+      if (!this.#saveTimer) pendingSaves.delete(this.#flushSave);
+    }
+  }
+
   /** Write a waiting index change now. Nothing waiting, nothing written. */
   flush() {
-    if (!this.#saveTimer) return true;
+    if (!this.#saveTimer && !this.#saving) return true;
     clearTimeout(this.#saveTimer);
     this.#saveTimer = null;
+    this.#saveNumber++;
     pendingSaves.delete(this.#flushSave);
     try {
       mkdirSync(HELM_DIR, { recursive: true });
@@ -714,6 +744,17 @@ export class Sessions extends EventEmitter {
   }
 
   // ------------------------------------------------------------------- verbs
+
+  /**
+   * One chat by its whole id, as the list shows it. Empty when this machine
+   * does not have it. Null when only the full list can say: a chat from
+   * another program needs the process scan.
+   */
+  listOne(id) {
+    const s = this.#index.get(id);
+    if (!s) return [];
+    return s.driver && !s.external ? this.#shape([this.#drivenRow(s)], { includeDelegations: true }) : null;
+  }
 
   async list({ includeDelegations = false, parentId = null, includeDetected = false, nested = false } = {}) {
     // One chat's helpers are Helm-driven sessions in the index: answer them
@@ -934,6 +975,7 @@ export class Sessions extends EventEmitter {
   dismissChildFailures(id) { return this.#delegation.dismissChildFailures(id); }
   isDelegatedConversation(engine, id) { return this.#delegation.isDelegatedConversation(engine, id); }
   hasActiveDelegations(id) { return this.#delegation.hasActiveDelegations(id); }
+  waitsForHelpers(id) { return this.#delegation.waitsForHelpers(id); }
   delegate(options) { return this.#delegation.delegate(options); }
   delegationResult(id, options) { return this.#delegation.delegationResult(id, options); }
   messageDelegation(parentId, id, data) { return this.#delegation.messageDelegation(parentId, id, data); }
@@ -2303,6 +2345,9 @@ export class Sessions extends EventEmitter {
     return { ok: true, session: s };
   }
 
+  /** Chats that came here from another machine. */
+  movedHere() { return [...this.#index.values()].filter((s) => s.movedFrom); }
+
   /** Mark a chat moving, moved away, or moved here (chat-move.js). A null field clears it. */
   setMove(id, fields) {
     const session = this.get(id);
@@ -2621,10 +2666,7 @@ export class Sessions extends EventEmitter {
       // On disk before its log goes, so a crash never lists a chat whose history is gone.
       this.#save();
       this.flush();
-      this.events.remove(id);
-      void this.checkpoints.clean((owner) => owner === id).catch((err) => this.log(`[${id}] could not remove its rewind points: ${err.message}`));
-      rmSync(join(HELM_DIR, 'agent-messages', id), { recursive: true, force: true });
-      rmSync(join(HELM_DIR, 'uploads', id), { recursive: true, force: true });
+      this.#dropFiles(id);
       this.#delegation.updateTeam(s);
       this.emit('session', { ...s, status: 'exited', alive: false, deleted: true });
       return { ok: true };
@@ -2632,8 +2674,17 @@ export class Sessions extends EventEmitter {
     if (s.pty) await this.#terminal(s).close(id);
     this.#forgetSession(id);
     this.#save();
+    this.flush();
+    this.#dropFiles(id);
     this.emit('session', { ...s, status: 'exited', alive: false, deleted: true });
     return { ok: true };
+  }
+
+  /** What Helm itself kept for a deleted chat: its log, pictures, files and rewind points. */
+  #dropFiles(id) {
+    this.events.remove(id);
+    void this.checkpoints.clean((owner) => owner === id).catch((err) => this.log(`[${id}] could not remove its rewind points: ${err.message}`));
+    for (const kind of ['agent-messages', 'uploads', 'native-images']) rmSync(join(HELM_DIR, kind, id), { recursive: true, force: true });
   }
 
   /**
@@ -2844,11 +2895,13 @@ export class Sessions extends EventEmitter {
     // Let go of the hosts, without closing what they hold: their shells and
     // agents outlive this daemon by design. A socket left open here kept a
     // stopped daemon's process alive indefinitely.
+    await this.procs.handOff?.().catch((err) => this.log(`could not keep unread agent output: ${err.message}`));
     this.terminals.detach?.();
     this.nativeTerminals.detach?.();
     this.procs.detach?.();
     this.events.flushDeltas?.();
     // Stopping settles turns and drivers, which change the index again.
     this.flush();
+    this.events.close?.();
   }
 }

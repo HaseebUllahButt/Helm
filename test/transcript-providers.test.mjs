@@ -185,7 +185,7 @@ test('Pi history reads message records: text, tool calls, thinking and usage', a
   const path = join(root, 'pi-session.jsonl');
   const lines = [
     { type: 'session', id: 'pi-1', cwd: '/work', timestamp: 1 },
-    { type: 'message', message: { role: 'user', id: 'u1', content: [{ type: 'text', text: 'ship it' }] }, timestamp: 2 },
+    { type: 'message', message: { role: 'user', id: 'u1', content: [{ type: 'text', text: 'ship\u2028it' }] }, timestamp: 2 },
     { type: 'message', message: { role: 'assistant', id: 'a1', content: [
       { type: 'thinking', thinking: 'hmm' },
       { type: 'toolCall', name: 'bash', arguments: { command: 'npm test' } },
@@ -196,7 +196,8 @@ test('Pi history reads message records: text, tool calls, thinking and usage', a
   writeFileSync(path, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
 
   const history = await messages({ engine: 'pi', path, all: true });
-  assert.deepEqual(history.map((m) => [m.role, m.text]), [['user', 'ship it'], ['assistant', 'shipped']]);
+  // U+2028 is a soft line break inside the text, not the end of the saved line.
+  assert.deepEqual(history.map((m) => [m.role, m.text]), [['user', 'ship\u2028it'], ['assistant', 'shipped']]);
   assert.deepEqual(history[1].tools, [{ name: 'bash', input: 'npm test' }]);
   assert.equal(history[1].thinking, true);
   const status = await sessionSnapshot({ engine: 'pi', path, cwd: '/work', monitored: false });

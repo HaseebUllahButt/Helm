@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { LineBuffer } from './line-buffer.js';
 import { connect } from 'node:net';
 import { spawn } from 'node:child_process';
-import { existsSync, unlinkSync, mkdirSync, openSync, lstatSync, chmodSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, unlinkSync, mkdirSync, openSync, lstatSync, chmodSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
@@ -134,6 +134,9 @@ function hostLog() {
 /** How long to wait for a freshly spawned host to start listening. */
 const START_TIMEOUT_MS = 8000;
 
+/** Output of one agent kept until its driver binds. Matches the host's own limit. */
+const PROC_BACKLOG_MAX = 32 * 1024 * 1024;
+
 /**
  * The daemon's handle on the terminal host.
  *
@@ -161,6 +164,9 @@ export class TerminalHost extends EventEmitter {
   #procListeners = new Map();
   /** proc id -> output nobody is holding yet, kept for whichever driver asks */
   #procBacklog = new Map();
+  /** proc id -> the start of a line whose end has not come yet */
+  #procPartial = new Map();
+  #leaving = false;
   #connecting = null;
   #pty = null;
   #inputWrites = false;
@@ -287,6 +293,7 @@ export class TerminalHost extends EventEmitter {
       this.#ids = new Set(msg.ids ?? []);
       this.#procs = new Set(msg.procs ?? []);
       this.#nativeSessions = new Map((msg.nativeSessions ?? []).map((s) => [s.id, s]));
+      this.#takeCarried();
       this.emit('hello', msg);
       return;
     }
@@ -302,15 +309,20 @@ export class TerminalHost extends EventEmitter {
     // just because the daemon has not reopened the session.
     if (msg.t === 'proc.data') {
       const l = this.#procListeners.get(msg.id);
-      if (l?.onData) l.onData(msg.data);
-      else {
+      if (l?.onData) {
+        const end = msg.data.lastIndexOf('\n');
+        this.#procPartial.set(msg.id, end < 0 ? (this.#procPartial.get(msg.id) ?? '') + msg.data : msg.data.slice(end + 1));
+        l.onData(msg.data);
+      } else {
         let backlog = this.#procBacklog.get(msg.id);
-        if (!backlog) this.#procBacklog.set(msg.id, backlog = createReplayBuffer(262144, { trimLine: false }));
+        if (!backlog) this.#procBacklog.set(msg.id, backlog = createReplayBuffer(PROC_BACKLOG_MAX, { trimLine: false }));
         backlog.append(msg.data);
       }
       return;
     }
     if (msg.t === 'proc.exit') {
+      this.#procPartial.delete(msg.id);
+      if (this.#leaving) return; // the next daemon finds it gone
       this.#procs.delete(msg.id);
       const l = this.#procListeners.get(msg.id);
       this.#procListeners.delete(msg.id);
@@ -533,6 +545,41 @@ export class TerminalHost extends EventEmitter {
   async shutdown() {
     await this.#call({ t: 'shutdown' }).catch(() => {});
     this.detach();
+  }
+
+  /**
+   * The daemon is going away: leave its agents' unread output for the next
+   * one. Reads what the host already sent, then saves it with the half line
+   * each driver was still waiting on. Without this, a restart in the middle
+   * of a line lost that reply.
+   */
+  async handOff() {
+    const sock = this.#sock;
+    if (!sock || sock.destroyed) return;
+    this.#leaving = true;
+    this.#sock = null;
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, 1000);
+      sock.once('close', () => { clearTimeout(timer); resolve(); });
+      sock.end();
+    });
+    sock.destroy();
+    const carried = {};
+    for (const id of this.#procs) {
+      const text = (this.#procPartial.get(id) ?? '') + (this.#procBacklog.get(id)?.text() ?? '');
+      if (text) carried[id] = text;
+    }
+    if (Object.keys(carried).length) writeFileSync(this.#carriedPath, JSON.stringify(carried), { mode: 0o600 });
+  }
+
+  get #carriedPath() { return `${this.#socketPath}.carried`; }
+
+  /** What the last daemon had not read goes in front of what the host kept. */
+  #takeCarried() {
+    let carried;
+    try { carried = JSON.parse(readFileSync(this.#carriedPath, 'utf8')); } catch { carried = {}; }
+    rmSync(this.#carriedPath, { force: true });
+    for (const [id, text] of Object.entries(carried)) if (this.#procs.has(id)) this.#dispatch({ t: 'proc.data', id, data: text });
   }
 
   /** Drop the connection without touching the terminals it holds. */
