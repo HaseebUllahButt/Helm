@@ -51,6 +51,7 @@ let failResumes = 0;
 let extraTurns = [];
 let listFails = false;
 let listGate = null;
+let closeAfterRead = false;
 let readFails = false;
 let dropAfterResume = false;
 let loseTurnReply = false;
@@ -75,7 +76,9 @@ wsServer.on('connection', (ws) => ws.on('message', (raw) => {
       break;
     case 'thread/read':
       if (readFails && m.params.threadId === nativeId) { ws.send(JSON.stringify({ id: m.id, error: { message: 'read timed out' } })); return; }
-      result = { thread: thread() }; break;
+      result = { thread: thread() };
+      if (closeAfterRead) loaded = false;
+      break;
     case 'thread/start': result = { thread: thread(), model: m.params.model, approvalPolicy: m.params.approvalPolicy, sandbox: m.params.sandbox }; break;
     case 'thread/resume':
       if (failResumes > 0 && m.params.threadId === nativeId) { failResumes -= 1; ws.send(JSON.stringify({ id: m.id, error: { message: 'thread busy, try again' } })); return; }
@@ -679,6 +682,46 @@ test('a native thread closed in its terminal while Helm was down settles from it
   const done = second.history(s.id).events.filter((e) => e.type === 'turn.done' && e.turnId === 'closed-while-away');
   assert.deepEqual(done.map((e) => [e.status, e.error]), [['interrupted', undefined]], 'closed as Codex recorded it');
   assert.equal(second.get(s.id).recovery, undefined, 'no "Helm restarted" warning for a terminal-owned turn');
+});
+
+test('a restart opens no idle chat that Codex closed and no finished helper, but follows a helper at work', { timeout: 10_000 }, async (t) => {
+  nativeId = '01a11111-0000-7000-8000-000000000020';
+  approved = true; activeTurn = null;
+  t.after(() => { activeTurn = null; loaded = true; closeAfterRead = false; });
+  const first = createSessions();
+  const s = (await first.list()).find((row) => row.engineSessionId === nativeId);
+  await first.stop();
+  const resumes = (from) => seen.slice(from).filter((m) => m.method === 'thread/resume').length;
+
+  // Codex closes the idle chat after Helm read it and before Helm joins it.
+  closeAfterRead = true;
+  let from = seen.length;
+  const second = createSessions();
+  t.after(() => second.stop());
+  await second.resume();
+  assert.equal(resumes(from), 0, 'the closed chat is not loaded again');
+  await second.input(s.id, 'Continue after the restart');
+  assert.equal(seen.findLast((m) => m.method === 'turn/start').params.input[0].text, 'Continue after the restart');
+  broadcast('turn/completed', { threadId: nativeId, turn: { id: 'native-next-turn', status: 'completed' } });
+  await until(() => second.get(s.id).status === 'idle');
+  await second.stop();
+  closeAfterRead = false; loaded = true;
+
+  const file = join(process.env.HELM_DIR, 'sessions.json');
+  const saved = JSON.parse(readFileSync(file, 'utf8'));
+  saved.sessions.find((row) => row.id === s.id).delegation = { parentId: 'lead', status: 'done' };
+  writeFileSync(file, JSON.stringify(saved));
+  from = seen.length;
+  const third = createSessions();
+  t.after(() => third.stop());
+  await third.resume();
+  assert.equal(resumes(from), 0, 'the finished helper stays closed');
+  activeTurn = 'typed-in-the-terminal';
+  // A list on a busy machine can answer before the check behind it ends.
+  const limit = Date.now() + 5000;
+  while (third.get(s.id).status !== 'working' && Date.now() < limit) await third.list();
+  assert.equal(third.get(s.id).status, 'working', 'Helm follows the helper when it works again');
+  assert.equal(resumes(from), 1);
 });
 
 test('a native daemon that does not answer leaves its threads unknown and holds their queue', async (t) => {
