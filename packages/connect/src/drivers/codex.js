@@ -771,6 +771,23 @@ export async function nativeCodexThreads(profile, log = () => {}) {
   finally { server.releaseNativeDiscovery(); }
 }
 
+/**
+ * Whether Codex still has this thread open, from its list alone. Codex
+ * closes an idle thread a minute after its last listener left, so the
+ * answer of `nativeCodexThreads` ages. No answer counts as open.
+ */
+export async function nativeCodexHolds(profile, threadId, log = () => {}) {
+  const socket = nativeCodexSocket(profile);
+  if (!socket) return false;
+  const server = CodexServer.for(profile.cmd || 'codex', profile.env || {}, log, null, socket);
+  try {
+    await server.ensure();
+    const loaded = await server.call('thread/loaded/list', {});
+    return !Array.isArray(loaded.result?.data) || loaded.result.data.includes(threadId);
+  } catch { return true; }
+  finally { server.releaseNativeDiscovery(); }
+}
+
 const TURN_OUTCOME = { completed: 'ok', interrupted: 'interrupted', failed: 'error', inProgress: 'running' };
 
 /**
