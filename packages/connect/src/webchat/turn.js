@@ -93,7 +93,7 @@ export async function askSite(browser, { site, question, profile = null, model =
     id = tab.id;
     for (let i = 0; i < 60; i++) {
       now = await look(id);
-      if (now.ready || now.signedOut) break;
+      if (now.ready || now.signedOut || stopped()) break;
       await sleep(500);
     }
   };
@@ -102,11 +102,12 @@ export async function askSite(browser, { site, question, profile = null, model =
   // ends a temporary chat, and the next question would go to a saved one. Go
   // on only in the same page, with this chat's last question and its answer.
   const last = history.at(-1)?.q;
-  if (temporary && !fresh && now.ready
+  if (temporary && !fresh && now.ready && !stopped()
     && !(now.temporary && last && now.mark?.asked.includes(last) && now.replies > now.mark.replies)) {
     fresh = true; restarted = true;
     await load();
   }
+  if (stopped()) return { stopped: true, text: '', tab: id };
   if (now.signedOut) throw new Error(`${label} is signed out${profile ? ` in the browser profile "${profile}"` : ''}. Sign in there, then send the question again.`);
   if (!now.ready) throw new Error(`The ${label} page did not load its message box. Open ${now.url} in the browser and check it.`);
 
@@ -147,6 +148,7 @@ export async function askSite(browser, { site, question, profile = null, model =
   const before = (await again(() => run(id, page.readReply))).n;
   const key = temporary ? randomUUID() : null;
   if (temporary) await run(id, page.markTemporary, { key, question, first: fresh });
+  if (stopped()) return { stopped: true, text: '', tab: id };
   onSubmit();
   const pressed = await run(id, page.pressSend, temporary ? { key, buttonGone } : null);
   if (pressed?.reason === 'not-temporary') throw Object.assign(new Error(`The temporary chat in ${label} closed. Nothing was sent. Send the question again.`), { deliveryNotSent: true });
