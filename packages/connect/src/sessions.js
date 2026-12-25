@@ -2302,6 +2302,9 @@ export class Sessions extends EventEmitter {
     return { ok: true, session: s };
   }
 
+  /** Chats that came here from another machine. */
+  movedHere() { return [...this.#index.values()].filter((s) => s.movedFrom); }
+
   /** Mark a chat moving, moved away, or moved here (chat-move.js). A null field clears it. */
   setMove(id, fields) {
     const session = this.get(id);

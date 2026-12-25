@@ -8,6 +8,7 @@ process.env.HELM_DIR = join(root, 'helm');
 test.after(() => rmSync(root, { recursive: true, force: true }));
 
 const { ChatMoves, claudeKey, moveRecord } = await import('../packages/connect/src/chat-move.js');
+const { copiedBytes, movedChats } = await import('../packages/usage/src/moved-chats.js');
 const { M } = await import('@helm/protocol');
 
 const sourceId = 'aa11';
@@ -151,6 +152,10 @@ test('a Claude chat moves with its whole conversation and the old chat closes', 
   assert.equal(thought.message.content[0].thinking, `${f.project} is the app`);
   assert.equal(lines(join(folder, opened.id, 'subagents', 'agent-1.jsonl'))[0].sessionId, opened.id);
   assert.equal(f.target.get('moved1').movedFrom.machineName, 'Laptop');
+  // Usage there starts after the copied replies.
+  for (const path of [join(folder, `${opened.id}.jsonl`), join(folder, opened.id, 'subagents', 'agent-1.jsonl')]) {
+    assert.equal(copiedBytes(movedChats(), path), statSync(path).size);
+  }
 
   const old = f.source.get('chat1');
   assert.equal(old.moving, undefined);
@@ -256,6 +261,16 @@ test('a retry of the last step opens the same copy, or a new one with later mess
     if (failure === 'link down') assert.equal(readdirSync(join(f.targetHome, 'projects', claudeKey(f.targetFolder))).filter((x) => x.endsWith('.jsonl')).length, 1);
     assert.deepEqual(readdirSync(join(process.env.HELM_DIR, 'incoming-chats')), []);
   }
+});
+
+test('a chat that an older Helm moved here gets the size of its copied part from the time of each line', async () => {
+  const f = fixture(), createdAt = Date.parse('2026-12-01T10:00:00Z');
+  const say = (time) => `${JSON.stringify({ type: 'assistant', timestamp: time, sessionId: OLD })}\n`;
+  const old = `{"type":"summary"}\n${say('2026-12-01T09:59:00Z')}`;
+  writeFileSync(f.conversation, `${old}${say('2026-12-01T10:01:00Z')}`);
+  f.source.movedHere = () => [{ ...f.source.get('chat1'), movedFrom: { machineName: 'VM' }, createdAt }];
+  await f.moves.noteEarlierMoves();
+  assert.equal(copiedBytes(movedChats(), f.conversation), Buffer.byteLength(old));
 });
 
 test('a restart finishes a move that was opening', async () => {

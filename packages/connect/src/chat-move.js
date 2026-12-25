@@ -27,6 +27,8 @@ import { getProfiles } from './profiles.js';
 import { ENGINES } from './engines.js';
 import { fileLines } from './file-lines.js';
 import { scanSend } from './send-plan.js';
+import { copiedBytes, movedChats, movedName, saveMovedChats } from '@helm/usage/moved-chats';
+import { foldLinesFrom } from '@helm/usage/scan-cache';
 
 const ID = /^[a-f0-9]{24}$/;
 const MOVABLE = new Set(['claude', 'codex']);
@@ -281,6 +283,7 @@ export class ChatMoves {
 
   /** Continue moves a restart interrupted, and finish one that opened but did not mark its old chat. */
   start() {
+    void this.noteEarlierMoves().catch(() => {});
     let files = [];
     try { files = readdirSync(this.directory); } catch { return; }
     for (const file of files) {
@@ -290,6 +293,37 @@ export class ChatMoves {
       let marked = false;
       try { marked = !!this.sessions.get(record.sessionId).movedAway; } catch { continue; }
       if (record.phase !== 'done' || !marked) this.#run(record);
+    }
+  }
+
+  /**
+   * Chats that an older Helm moved here have no saved size of the copied part.
+   * Every line has its time, so it is what was written before the chat opened.
+   */
+  async noteEarlierMoves() {
+    const moved = movedChats();
+    const profiles = await this.profiles();
+    for (const session of this.sessions.movedHere?.() ?? []) {
+      const id = session.engineSessionId;
+      if (!MOVABLE.has(session.engine) || !id || !session.createdAt) continue;
+      const file = conversationFile(session, homeOf(profiles.find((p) => p.id === session.profileId) ?? { engine: session.engine }));
+      if (!file?.includes(id) || copiedBytes(moved, file)) continue;
+      const files = [file], extra = join(dirname(file), id);
+      const find = (dir) => { for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isDirectory()) find(join(dir, entry.name));
+        else if (entry.isFile() && entry.name.endsWith('.jsonl')) files.push(join(dir, entry.name));
+      } };
+      if (session.engine === 'claude' && existsSync(extra)) find(extra);
+      const sizes = [];
+      for (const path of files) {
+        let end = null;
+        const { consumed } = await foldLinesFrom(path, 0, (text, at) => {
+          if (end !== null) return;
+          try { if (Date.parse(JSON.parse(text).timestamp) >= session.createdAt) end = at; } catch { /* no time on this line */ }
+        });
+        sizes.push([movedName(path, id), end ?? consumed]);
+      }
+      saveMovedChats(sizes);
     }
   }
 
@@ -441,23 +475,30 @@ export class ChatMoves {
     const top = TOP[params.engine];
     if (existsSync(stage)) {
       const root = join(stage, top);
-      const place = (dir) => {
+      const files = [];
+      const find = (dir) => {
         for (const entry of readdirSync(dir, { withFileTypes: true })) {
           const from = join(dir, entry.name);
           const rel = relative(stage, from);
           const to = join(home, rel);
           if (rel.startsWith('..') || !to.startsWith(join(home, top) + sep) || entry.isSymbolicLink()) throw new Error('The moved chat holds a file outside its place.');
-          if (entry.isDirectory()) { place(from); continue; }
+          if (entry.isDirectory()) { find(from); continue; }
           if (!entry.isFile()) continue;
           // A retry after a lost reply finds its own files already placed.
           if (existsSync(to) && lstatSync(to).size === statSync(from).size) continue;
           if (existsSync(to)) throw new Error('A conversation with this id already exists here.');
-          mkdirSync(dirname(to), { recursive: true });
-          renameSync(from, to);
+          files.push([from, to]);
         }
       };
       if (!existsSync(root)) throw new Error('The moved chat arrived empty.');
-      place(root);
+      find(root);
+      // Usage here starts after these replies: the other machine counts them.
+      // Saved first, or a stop between the two steps counts them twice.
+      saveMovedChats(files.filter(([from]) => from.endsWith('.jsonl')).map(([from, to]) => [movedName(to, params.id), statSync(from).size]));
+      for (const [from, to] of files) {
+        mkdirSync(dirname(to), { recursive: true });
+        renameSync(from, to);
+      }
       rmSync(stage, { recursive: true, force: true });
     }
     const session = await this.sessions.resumeExternal({ engine: params.engine, account: profile.id,

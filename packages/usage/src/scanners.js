@@ -2,6 +2,7 @@ import { join } from 'node:path';
 import { readdir, stat } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { FileRollupCache, ResultCache, blankStats, bucketKey } from './scan-cache.js';
+import { copiedBytes, movedChats } from './moved-chats.js';
 import { offThread } from './off-thread.js';
 import { ClaudeStatsMemory, estimateMissing } from './claude-stats.js';
 
@@ -315,16 +316,20 @@ export class Scanners {
   async scanClaude(home, opts) {
     const root = join(home, 'projects');
     const files = await jsonlUnder(root);
-    const stats = await this.claude.scan(files, { ...opts, root });
+    const moved = movedChats();
+    const stats = await this.claude.scan(files, { ...opts, root, copied: (path) => copiedBytes(moved, path) });
     const buckets = this.claude.fold(files, root);
-    for (const [key, b] of estimateMissing(buckets, await this.claudeStats.read(home))) buckets.set(key, b);
+    // Claude's daily totals hold what a moved chat brought along. It is not
+    // missing: the machine it came from counts it.
+    for (const [key, b] of estimateMissing(this.claude.fold(files, root, { elsewhere: true }), await this.claudeStats.read(home))) buckets.set(key, b);
     return { buckets, stats };
   }
 
   async scanCodex(home, opts) {
     const root = join(home, 'sessions');
     const files = await jsonlUnder(root);
-    const stats = await this.codex.scan(files, { ...opts, root });
+    const moved = movedChats();
+    const stats = await this.codex.scan(files, { ...opts, root, copied: (path) => copiedBytes(moved, path) });
     return { buckets: this.codex.fold(files, root), stats };
   }
 

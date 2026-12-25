@@ -250,6 +250,9 @@ owner's home or network to bypass this check.
   the row ⋯; "Open chat on …" shows its messages and "Moved from". A real
   Claude resumed a moved conversation in a new folder and still knew a word
   from before the move.
+- **Usage:** both machines hold the old replies, and the first one counts
+  them. The target saves the size of the copied part in `moved-chats.json`
+  and counts only what follows it.
 - **Traps:** both copies are hidden Send jobs (`internal`), so no "View …
   on …" notice appears. The receiver checks rsync's options per job
   (`copy-arguments.js`); a new Send flag needs a line there.

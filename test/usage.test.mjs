@@ -157,6 +157,33 @@ test('messages copied into a branched chat are counted once, also after a restar
   rmSync(dir, { recursive: true, force: true });
 });
 
+test('a chat moved here counts only what follows the copied part, also when the index already counted all of it', async () => {
+  const dir = tmp(), moved = join(dir, 'z.jsonl'), branch = join(dir, 'a.jsonl');
+  const turn = (id, input = 100) => claudeTurn(id, '2026-09-10', 'claude-opus-5', usage(input, 0));
+  const total = (cache, options) => [...cache.fold([branch, moved], dir, options).values()].map((b) => [b.input, b.turns]);
+  const load = (from) => { const c = new FileRollupCache({ id: 'claude', parser: claudeParser }); if (from) c.loadJSON(JSON.parse(JSON.stringify(from))); return c; };
+  writeFileSync(moved, turn('m1') + turn('m2'));
+  const size = statSync(moved).size, options = { root: dir, copied: (path) => path === moved ? size : 0 };
+  let cache = load();
+  await cache.scan([moved], { root: dir });
+  assert.deepEqual(total(cache), [[200, 2]]);
+  await cache.scan([moved], options);
+  assert.deepEqual(total(cache), []);
+  // A branch made here holds the copied messages too.
+  writeFileSync(branch, turn('m1') + turn('m2') + turn('b1', 5));
+  appendFileSync(moved, turn('m3', 10));
+  cache = load(cache);
+  await cache.scan([branch, moved], options);
+  assert.deepEqual(total(cache), [[15, 2]]);
+  assert.deepEqual(total(cache, { elsewhere: true }), [[215, 4]]);
+  const cold = load();
+  await cold.scan([branch, moved], options);
+  assert.deepEqual(total(cold), total(cache));
+  cache = load(cache);
+  assert.equal((await cache.scan([branch, moved], options)).bytesRead, 0);
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test('a synthetic turn carries no cost and is skipped', async () => {
   const dir = tmp();
   const f = join(dir, 's.jsonl');
