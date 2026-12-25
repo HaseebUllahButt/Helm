@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { execFileSync } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, existsSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -59,6 +59,9 @@ function manager() {
   if (managers.length) return managers[0];
   const sessions = new Sessions({ events: new EventLog(join(home, `events-${++fixture}`)), procHost: new Host(), terminals: new Host(), nativeHost: new Host(), nativeDiscovery: false,
     makeDriver: (_engine, opts) => new FakeDriver(opts) });
+  // A busy build machine can delay the worker past the app's deadline.
+  // Only the timeout case below needs to exercise that limit.
+  sessions.checkpoints.captureTimeoutMs = 60_000;
   managers.push(sessions); return sessions;
 }
 async function conversation(cwd, engine = 'claude') {
@@ -147,7 +150,8 @@ test('publication failure rolls files and history back, retaining the original p
   const { cwd } = repo(), { sessions, s, d, second } = await conversation(cwd);
   const state = JSON.stringify(s), history = JSON.stringify(sessions.events.tail(s.id, 0));
   const rewind = sessions.events.rewind; sessions.events.rewind = () => { throw new Error('disk failed'); };
-  await assert.rejects(sessions.rewind(s.id, second, { restoreFiles: true }), /disk failed/); sessions.events.rewind = rewind;
+  try { await assert.rejects(sessions.rewind(s.id, second, { restoreFiles: true }), /disk failed/); }
+  finally { sessions.events.rewind = rewind; }
   assert.equal(readFileSync(join(cwd, 'file'), 'utf8'), 'after second'); assert.equal(readFileSync(join(cwd, 'new'), 'utf8'), 'new');
   assert.equal(JSON.stringify(s), state); assert.equal(JSON.stringify(sessions.events.tail(s.id, 0)), history); assert.equal(d.killed, undefined);
 });
@@ -242,19 +246,29 @@ test('real Codex driver RPC rewinds only a forked provider conversation and pres
 const fs = require('node:fs');
 if (process.argv.includes('--version')) { console.log('codex-cli 0.156.0'); process.exit(0); }
 const threads = { source: { id: 'source', turns: [{ id: 'one', status: 'completed', items: [{ type: 'userMessage', text: 'keep' }] }, { id: 'two', status: 'completed', items: [{ type: 'userMessage', text: 'discard' }] }], status: { type: 'idle' } } };
+threads.legacy = { ...structuredClone(threads.source), id: 'legacy', historyMode: 'legacy' };
 let copies = 0;
 require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
   const request = JSON.parse(line), p = request.params || {}; if (!request.id) return;
   let result = {}, error;
-  if (request.method === 'thread/fork') { const thread = structuredClone(threads[p.threadId]); thread.id = 'copy-' + (++copies); threads[thread.id] = thread; result = { thread }; }
+  if (request.method === 'thread/fork') {
+    const thread = structuredClone(threads[p.threadId]);
+    const end = p.beforeTurnId == null ? thread.turns.length : thread.turns.findIndex(t => t.id === p.beforeTurnId);
+    if (end < 0) error = { message: 'Missing turn' };
+    else {
+      thread.turns = thread.turns.slice(0, end);
+      thread.id = 'copy-' + (++copies); threads[thread.id] = thread; result = { thread };
+    }
+  }
   else if (request.method === 'thread/resume' || request.method === 'thread/read') result = { thread: threads[p.threadId], model: 'test' };
+  else if (request.method === 'thread/revert' && threads[p.threadId].historyMode === 'legacy') error = { code: -32600, message: 'thread/revert only supports paginated threads' };
   else if (request.method === 'thread/revert') { const thread = threads[p.threadId]; thread.turns = thread.turns.slice(0, thread.turns.findIndex(t => t.id === p.beforeTurnId)); if (p.beforeTurnId === 'fail') error = { message: 'provider failed after mutation' }; else result = { thread }; }
   fs.writeFileSync(process.env.TEST_REWIND_STATE, JSON.stringify(threads));
   console.log(JSON.stringify({ id: request.id, ...(error ? { error } : { result }) }));
 });
 `); chmodSync(command, 0o755);
   const opts = { cmd: command, env: { CODEX_HOME: directory, TEST_REWIND_STATE: state }, args: [], cwd: directory, mode: 'ask', engineSessionId: 'source' };
-  const source = new CodexDriver(opts); let candidate;
+  const source = new CodexDriver(opts), legacy = new CodexDriver({ ...opts, engineSessionId: 'legacy' }); let candidate;
   try {
     await source.start();
     const options = await source.prepareRewind({ turnId: 'two' }); candidate = new CodexDriver({ ...opts, ...options }); await candidate.validateRewind();
@@ -264,7 +278,14 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
     await assert.rejects(source.prepareRewind({ turnId: 'fail' }), /failed after mutation/);
     assert.deepEqual(JSON.parse(readFileSync(state)).source.turns.map(t => t.id), ['one', 'two']);
     assert.equal(source.engineSessionId, 'source');
-  } finally { await candidate?.kill(); await source.kill(); }
+
+    const cut = await legacy.prepareRewind({ turnId: 'two' });
+    const after = JSON.parse(readFileSync(state));
+    assert.deepEqual(after.legacy.turns.map(t => t.id), ['one', 'two']);
+    assert.deepEqual(after[cut.engineSessionId].turns.map(t => t.id), ['one']);
+    await assert.rejects(legacy.prepareRewind({ turnId: 'missing' }), /Missing turn/);
+    assert.deepEqual(JSON.parse(readFileSync(state)), after, 'a missing turn must leave no spare copy');
+  } finally { await legacy.kill(); await candidate?.kill(); await source.kill(); }
 });
 
 test('real Claude driver validates a forked conversation boundary before selecting it', async () => {
@@ -277,6 +298,7 @@ const fs = require('node:fs');
 if (process.argv.includes('--version')) { console.log('2.1.260 (Claude Code)'); process.exit(0); }
 const arg = key => process.argv.find(x => x.startsWith(key + '='))?.slice(key.length + 1);
 const id = arg('--session-id'), source = arg('--resume'), boundary = arg('--resume-session-at');
+console.log(JSON.stringify({ type: 'system', subtype: 'init', session_id: id }));
 require('node:readline').createInterface({ input: process.stdin }).on('line', line => {
   const message = JSON.parse(line);
   if (message.type !== 'control_request') return;
@@ -289,15 +311,20 @@ require('node:readline').createInterface({ input: process.stdin }).on('line', li
 process.stdin.on('end', () => process.exit(0));
 `); chmodSync(command, 0o755);
   const opts = { cmd: command, env: { CLAUDE_CONFIG_DIR: directory, TEST_REWIND_STATE: state }, args: [], cwd: directory, mode: 'ask', engineSessionId: sourceId };
+  // Wait for the fake CLI to load before timing its boundary check.
+  async function validate(driver) {
+    await Promise.all([once(driver, 'init', { signal: AbortSignal.timeout(60_000) }), driver.start()]);
+    await driver.validateRewind();
+  }
   const source = new ClaudeDriver(opts);
   const options = await source.prepareRewind({ first: false, resumeAt: answer });
   const candidate = new ClaudeDriver({ ...opts, ...options });
   try {
-    await candidate.validateRewind(); const threads = JSON.parse(readFileSync(state));
+    await validate(candidate); const threads = JSON.parse(readFileSync(state));
     assert.deepEqual(threads[sourceId].map(t => t.text), ['keep', 'discard']); assert.deepEqual(threads[candidate.engineSessionId].map(t => t.text), ['keep']);
   } finally { await candidate.kill(); }
   const bad = new ClaudeDriver({ ...opts, ...(await source.prepareRewind({ first: false, resumeAt: 'dddddddd-dddd-4ddd-8ddd-dddddddddddd' })) });
-  try { await assert.rejects(bad.validateRewind(), /boundary missing/); }
+  try { await assert.rejects(validate(bad), /boundary missing/); }
   finally { await bad.kill(); }
   assert.deepEqual(JSON.parse(readFileSync(state))[sourceId].map(t => t.text), ['keep', 'discard']);
 });
