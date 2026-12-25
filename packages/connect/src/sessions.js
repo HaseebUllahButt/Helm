@@ -422,6 +422,7 @@ export class Sessions extends EventEmitter {
       settled: this.#settled.bind(this),
       reap: this.#reap.bind(this),
       release: this.#release.bind(this),
+      helmStatus: this.#helmStatus.bind(this),
     };
     core.titles = this.#titles = new SessionTitles(this, core);
     core.rewinder = this.#rewinder = new SessionRewind(this, core);
@@ -2148,7 +2149,12 @@ export class Sessions extends EventEmitter {
       s.lastSeq = event.seq;
       this.emit('event', { id, event });
     }
-    if (s.status === 'blocked' && !this.events.pending(id).length) this.#helmStatus(s, back);
+    if (s.status !== 'blocked' || this.events.pending(id).length) return;
+    // The turn can end while the card is open (`helm phone` can outlive it).
+    // The agent knows; "working" with no turn held every later message.
+    const now = this.#drivers.get(id)?.status;
+    this.#helmStatus(s, ['working', 'idle'].includes(now) ? now : back);
+    if (s.status === 'idle') this.#delivery.pump(s);
   }
 
   #helmStatus(s, status) {
