@@ -58,7 +58,7 @@ import { forWire } from './events.js';
 import { hubRpc } from './hub-client.js';
 import { HubMesh } from './hub-mesh.js';
 import { transcribe, canTranscribe, setGroqKey, directVoice } from './voice.js';
-import { codeKeyInfo, codeSigningInfo, answerCodeKeyProof } from './code-transfer.js';
+import { publishedKeys, answerCodeKeyProof } from './code-transfer.js';
 import { Handoffs } from './handoffs.js';
 import { TaskTransfers } from './task-transfer.js';
 import { ChatMoves } from './chat-move.js';
@@ -1170,15 +1170,14 @@ export class Daemon {
     // copy would undo a removal, or a `helm leave`, made during it.
     const net = loadNetwork();
     if (!net) return;
-    const code = codeKeyInfo();
-    const signing = codeSigningInfo();
+    const keys = publishedKeys();
     this.net = describeSelf(net, {
       endpoints,
       pubkey: ssh.pubkey,
       sshUser: ssh.sshUser,
       sshPort: ssh.sshPort,
-      codePubkey: code.codePubkey,
-      codeSignPubkey: signing.codeSignPubkey,
+      codePubkey: keys.codePubkey,
+      codeSignPubkey: keys.codeSignPubkey,
       sendV2: true,
       signedHub: true,
     });

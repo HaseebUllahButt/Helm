@@ -2,11 +2,13 @@ import { readdirSync, statSync, watch } from 'node:fs';
 import { basename, dirname, join } from 'node:path';
 
 const FALLBACK_MS = 30_000;
+/** A folder changed this recently can change again without a new time. */
+const SETTLED_MS = 3000;
 
 function directoryStamp(path) {
   try {
     const info = statSync(path);
-    if (info.isDirectory()) return `${info.dev}:${info.ino}`;
+    if (info.isDirectory()) return { id: `${info.dev}:${info.ino}`, mtimeMs: info.mtimeMs };
   } catch { /* The CLI may not have created it yet. */ }
   return null;
 }
@@ -18,6 +20,8 @@ function directoryStamp(path) {
  */
 export function watchSessionChanges(run, { roots, onError = () => {}, fallbackMs = FALLBACK_MS, watchDir = watch } = {}) {
   const watched = new Map();
+  /** Folder -> the folders inside it, as last read. */
+  let listed = new Map();
   let pending = new Set();
   let refresh = false;
   let timer, running, stopped = false;
@@ -53,10 +57,27 @@ export function watchSessionChanges(run, { roots, onError = () => {}, fallbackMs
   function update() {
     if (stopped) return;
     const wanted = new Set();
+    const read = new Map();
+
+    // A folder's time moves when a name in it is added, removed or renamed.
+    // While it stands still, the folders inside are the ones listed before.
+    function childFolders(dir, { id, mtimeMs }) {
+      let known = read.get(dir) ?? listed.get(dir);
+      if (known?.id !== id || known.mtimeMs !== mtimeMs) {
+        const at = Date.now();
+        let entries;
+        try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return []; }
+        known = { id, mtimeMs, names: entries.filter(entry => entry.isDirectory()).map(entry => entry.name) };
+        if (Math.abs(at - mtimeMs) < SETTLED_MS) return known.names;
+      }
+      read.set(dir, known);
+      return known.names;
+    }
     for (const rule of roots()) {
       const { path, group, recursive, match } = rule;
 
-      function visit(dir, stamp, waitingFor) {
+      function visit(dir, info, waitingFor) {
+        const stamp = info.id;
         const key = `${group}\0${path}\0${dir}`;
         wanted.add(key);
         if (watched.get(key)?.stamp !== stamp) {
@@ -81,11 +102,8 @@ export function watchSessionChanges(run, { roots, onError = () => {}, fallbackMs
           } catch { /* Retry at the next safety sweep. */ }
         }
         if (!recursive || waitingFor) return;
-        let entries;
-        try { entries = readdirSync(dir, { withFileTypes: true }); } catch { return; }
-        for (const entry of entries) {
-          if (!entry.isDirectory()) continue;
-          const child = join(dir, entry.name);
+        for (const name of childFolders(dir, info)) {
+          const child = join(dir, name);
           const stamp = directoryStamp(child);
           if (stamp) visit(child, stamp);
         }
@@ -103,6 +121,7 @@ export function watchSessionChanges(run, { roots, onError = () => {}, fallbackMs
       }
     }
     for (const key of watched.keys()) if (!wanted.has(key)) close(key);
+    listed = read;
   }
 
   function sweep() {

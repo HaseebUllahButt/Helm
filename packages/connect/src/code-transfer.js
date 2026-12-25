@@ -17,7 +17,7 @@ import {
 } from 'node:crypto';
 import {
   chmodSync, existsSync, lstatSync, mkdirSync, readFileSync,
-  readdirSync, writeFileSync,
+  readdirSync, statSync, writeFileSync,
 } from 'node:fs';
 import {
   chmod as aChmod, lstat as aLstat, mkdir as aMkdir, readFile as aReadFile,
@@ -31,6 +31,7 @@ import { HELM_DIR, expand, HOME } from './paths.js';
 import { Worker } from 'node:worker_threads';
 
 const KEY_FILE = join(HELM_DIR, 'code_x25519');
+const SIGN_KEY_FILE = join(HELM_DIR, 'code_ed25519');
 const MAX_FILES = 20_000;
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024;
@@ -129,6 +130,33 @@ const SIGN_PREFIX = 'helm-handoff-v1:';
 /** The machine's signing identity; the private key never leaves it. */
 export function codeSigningInfo() {
   return machineSigningInfo();
+}
+
+const PUBLISHED_FILES = [HELM_DIR, KEY_FILE, `${KEY_FILE}.pub`, SIGN_KEY_FILE, `${SIGN_KEY_FILE}.pub`];
+const publishedStamp = () => {
+  try {
+    return PUBLISHED_FILES.map((path, index) => {
+      const info = statSync(path, { bigint: true });
+      // The folder's own time moves with every file Helm saves in it.
+      return `${info.dev}:${info.ino}:${info.mode}${index ? `:${info.size}:${info.mtimeNs}` : ''}`;
+    }).join('|');
+  } catch { return null; }
+};
+let published = null;
+
+/**
+ * The two public keys this machine puts in the roster. They are asked for
+ * every few seconds, and reading a pair also sets its file modes, a disk
+ * write each time. Read again only when a file or its mode is different.
+ */
+export function publishedKeys() {
+  const stamp = publishedStamp();
+  if (!stamp || published?.stamp !== stamp) {
+    const { codePubkey } = codeKeyInfo();
+    const { codeSignPubkey } = codeSigningInfo();
+    published = { stamp, keys: { codePubkey, codeSignPubkey } };
+  }
+  return published.keys;
 }
 
 /**
