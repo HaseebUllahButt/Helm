@@ -291,6 +291,16 @@ export function readThread(events = [], { limit = 40 } = {}) {
   return out.slice(-Math.max(1, limit));
 }
 
+/** A helper that ended more than a day ago has no line in the digest. */
+const oldHelper = (s, now) => !!s.delegation?.parentId && !s.unhomed
+  && ['done', 'error', 'interrupted'].includes(s.delegation.status ?? s.status)
+  && now - (s.delegation.finishedAt ?? s.updatedAt ?? 0) > DIGEST_HELPER_MS;
+/** Whether the digest shows a line of this chat, and so reads its log. */
+export const hasDigestLine = (s, now = Date.now()) => !s.archived && !oldHelper(s, now);
+
+/** The derived line of one chat; the log keeps it until the chat changes. */
+export const digestLine = (events, id) => events.derive(id, lastLine, 400, { name: 'last-line' });
+
 /**
  * This machine's own contribution to the digest: its session list, plus the
  * derived line for each driven session. Archived threads are left out - the
@@ -305,7 +315,7 @@ export function localDigest(sessions, events, now = Date.now()) {
   // digest, for every session, bought nothing.
   const lineOf = (s) => {
     if (String(s.id).startsWith('pane:') || String(s.id).startsWith('found:')) return null;
-    try { return events.derive ? events.derive(s.id, lastLine, 400, { name: 'last-line' }) : lastLine(events.tail?.(s.id, 400) ?? events.since(s.id, 0) ?? []); } catch { return null; }
+    try { return events.derive ? digestLine(events, s.id) : lastLine(events.tail?.(s.id, 400) ?? events.since(s.id, 0) ?? []); } catch { return null; }
   };
   // A thread's helpers ride along under it, nested, so a team started on a
   // machine nobody is watching still shows who is working on what. Finished
@@ -314,9 +324,7 @@ export function localDigest(sessions, events, now = Date.now()) {
   for (const s of sessions) {
     const parentId = s.delegation?.parentId;
     if (!parentId || s.unhomed || s.archived) continue;
-    const state = s.delegation.status ?? s.status;
-    if (['done', 'error', 'interrupted'].includes(state)
-      && now - (s.delegation.finishedAt ?? s.updatedAt ?? 0) > DIGEST_HELPER_MS) continue;
+    if (oldHelper(s, now)) continue;
     if (!kids.has(parentId)) kids.set(parentId, []);
     kids.get(parentId).push(s);
   }

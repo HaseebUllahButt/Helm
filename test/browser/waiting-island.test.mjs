@@ -51,7 +51,7 @@ test('opened by the owner, a question is answered with Ctrl+number and the next 
   await page.locator('.island-opt').filter({ hasText: 'Spaces' }).waitFor();
   assert.equal(await page.locator('.island-nav').innerText(), '1 of 2');
   await page.keyboard.press('Control+2');
-  await page.locator('.island-flash').getByText('Answered: Spaces').waitFor();
+  await page.locator('.island-where').getByText('Answered: Spaces').waitFor();
   const sent = await page.evaluate(() => window.calls.find((c) => c.method === 'session.answer').params);
   assert.deepEqual(sent, { id: 'q', requestId: 'r-q', decision: { option: 'allow', answers: { 'Tabs or spaces?': 'Spaces' }, answerLists: { 'Tabs or spaces?': ['Spaces'] } } });
   await page.locator('.island.open .island-title').getByText('Clean old rows').waitFor();
@@ -59,6 +59,8 @@ test('opened by the owner, a question is answered with Ctrl+number and the next 
 
 test('Ctrl+Enter allows a command once, then the box closes when nothing waits', async () => {
   await page.locator('.island-cmd').waitFor();
+  // The keys of the last answer must not allow the command that took its place.
+  await page.locator('.island-where').getByText('Answered').waitFor({ state: 'detached' });
   await page.keyboard.press('Control+Enter');
   await page.locator('.island-flash').getByText('Allowed').waitFor();
   const sent = await page.evaluate(() => window.calls.filter((c) => c.method === 'session.answer').at(-1).params);

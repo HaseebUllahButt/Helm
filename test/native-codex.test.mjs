@@ -33,16 +33,16 @@ const until = async (fn, ms = 5000) => {
   const end = Date.now() + ms;
   while (!fn()) { if (Date.now() > end) throw new Error('timed out waiting for the state'); await new Promise((r) => setTimeout(r, 5)); }
 };
-// An event that arrives during a check leaves the chat to the next check, so
-// one list is not always enough to see that the terminal closed it.
-const listedClosed = async (sessions, id) => {
-  for (const end = Date.now() + 5000; ;) {
+const createSessions = () => new Sessions({ terminals: new OfflineHost(), nativeHost: new OfflineHost(), procHost: new OfflineHost(),
+  nativeDiscovery: true, launchAuth: async () => new Map(), launchModels: async () => null });
+/** The row of a chat that Codex closed. A list can join a check from before that, so ask until a new one has answered. */
+const listClosed = async (sessions, id) => {
+  const end = Date.now() + 5000;
+  for (;;) {
     const row = (await sessions.list()).find((r) => r.id === id);
     if (!row.alive || Date.now() > end) return row;
   }
 };
-const createSessions = () => new Sessions({ terminals: new OfflineHost(), nativeHost: new OfflineHost(), procHost: new OfflineHost(),
-  nativeDiscovery: true, launchAuth: async () => new Map(), launchModels: async () => null });
 const http = createServer();
 const wsServer = new WebSocketServer({ server: http });
 const seen = [];
@@ -59,13 +59,15 @@ let failResumes = 0;
 let extraTurns = [];
 let listFails = false;
 let listGate = null;
+let closeAfterRead = false;
+let resumeGate = null;
 let readFails = false;
 let dropAfterResume = false;
 let loseTurnReply = false;
 const status = () => approved ? { type: 'idle' } : { type: 'active', activeFlags: ['waitingOnApproval'] };
 const thread = () => ({ id: nativeId, path: emptyThread ? join(home, 'not-created-yet.jsonl') : path, cwd: root, name: 'Native terminal task', canAcceptDirectInput: true, createdAt: 1, updatedAt: 2, status: activeTurn ? {type:'active',activeFlags:[]} : status(), turns: [...extraTurns, ...(activeTurn ? [{id:activeTurn,status:'inProgress',items:[]}] : [])] });
 const broadcast = (method, params) => { for (const c of wsServer.clients) c.send(JSON.stringify({ method, params })); };
-wsServer.on('connection', (ws) => ws.on('message', (raw) => {
+wsServer.on('connection', (ws) => ws.on('message', async (raw) => {
   const m = JSON.parse(String(raw)); seen.push(m); requests.emit('request', m);
   if (!m.method) {
     answers.push(m); approved = true;
@@ -79,14 +81,18 @@ wsServer.on('connection', (ws) => ws.on('message', (raw) => {
     case 'thread/loaded/list':
       if (listFails) { ws.send(JSON.stringify({ id: m.id, error: { message: 'daemon busy' } })); return; }
       result = { data: loaded ? [nativeId] : [] };
-      if (listGate) { const late = result; void listGate.then(() => ws.send(JSON.stringify({ id: m.id, result: late }))); return; }
+      if (listGate) { requests.emit('held'); const late = result; void listGate.then(() => ws.send(JSON.stringify({ id: m.id, result: late }))); return; }
       break;
     case 'thread/read':
       if (readFails && m.params.threadId === nativeId) { ws.send(JSON.stringify({ id: m.id, error: { message: 'read timed out' } })); return; }
-      result = { thread: thread() }; break;
+      result = { thread: thread() };
+      if (closeAfterRead) { closeAfterRead = false; loaded = false; }
+      break;
     case 'thread/start': result = { thread: thread(), model: m.params.model, approvalPolicy: m.params.approvalPolicy, sandbox: m.params.sandbox }; break;
     case 'thread/resume':
       if (failResumes > 0 && m.params.threadId === nativeId) { failResumes -= 1; ws.send(JSON.stringify({ id: m.id, error: { message: 'thread busy, try again' } })); return; }
+      if (resumeGate) await resumeGate;
+      if (m.params.threadId === nativeId) loaded = true; // as Codex does
       result = { thread: thread(), model: 'native-model', approvalPolicy: 'on-request', approvalsReviewer, sandbox: { type: 'workspaceWrite' } }; break;
     case 'turn/start':
       emptyThread = false;
@@ -392,7 +398,7 @@ test('busy native input uses the active terminal turn and unloaded native thread
   const steer = seen.slice(before).find(m => m.method === 'turn/steer');
   assert.equal(steer.params.expectedTurnId, activeTurn);
   loaded = false;
-  const missing = await listedClosed(sessions, s.id);
+  const missing = await listClosed(sessions, s.id);
   assert.equal(missing.alive, false);
   assert.equal(missing.status, 'idle');
 });
@@ -557,7 +563,7 @@ test('a native thread closed in its terminal drops questions nobody can answer, 
   const s = (await sessions.list()).find((row) => row.engineSessionId === nativeId);
   await until(() => sessions.history(s.id).pending.length === 1);
   loaded = false;
-  const row = await listedClosed(sessions, s.id);
+  const row = await listClosed(sessions, s.id);
   assert.equal(row.alive, false);
   assert.equal(row.status, 'idle');
   assert.deepEqual(sessions.history(s.id).pending, [], 'the closed terminal cannot answer its old question');
@@ -578,9 +584,14 @@ test('a turn that starts while the open chats are checked is not called closed',
   // Codex answers from before the chat was loaded, and the answer is late.
   loaded = false;
   listGate = new Promise((resolve) => { open = resolve; });
-  const asked = once(requests, 'request');
-  const check = sessions.list();
-  await asked;
+  // Other requests can still be on their way, and a list can join a check
+  // that already has its answer. Wait for the question that is held.
+  const asked = once(requests, 'held');
+  let check;
+  for (let held = false; !held;) {
+    check = sessions.list();
+    held = await Promise.race([asked.then(() => true), check.then(() => false)]);
+  }
   broadcast('turn/started', { threadId: nativeId, turn: { id: 'fresh-turn' } });
   await until(() => sessions.get(s.id).status === 'working');
   open(); listGate = null;
@@ -590,6 +601,29 @@ test('a turn that starts while the open chats are checked is not called closed',
   const limit = Date.now() + 5000;
   while (sessions.get(s.id).status !== 'idle' && Date.now() < limit) await sessions.list();
   assert.equal(sessions.get(s.id).status, 'idle', 'a chat that really closed settles on the next check');
+});
+
+test('a check that runs while a message opens a closed chat does not lose the reply', async (t) => {
+  nativeId = '01a11111-0000-7000-8000-000000000021';
+  approved = true; activeTurn = null;
+  let open;
+  t.after(() => { loaded = true; resumeGate = null; open?.(); });
+  const sessions = createSessions();
+  t.after(() => sessions.stop());
+  const s = (await sessions.list()).find((row) => row.engineSessionId === nativeId);
+  loaded = false;
+  await listClosed(sessions, s.id);
+  resumeGate = new Promise((resolve) => { open = resolve; });
+  const from = seen.length;
+  const sent = sessions.input(s.id, 'Open the chat again');
+  await until(() => seen.slice(from).some((m) => m.method === 'thread/resume'));
+  // Codex still loads the thread, so its list does not have it yet.
+  await sessions.list();
+  open(); resumeGate = null;
+  await sent;
+  broadcast('turn/completed', { threadId: nativeId, turn: { id: 'native-next-turn', status: 'completed' } });
+  await until(() => sessions.history(s.id).events.some((e) => e.type === 'turn.done' && e.turnId === 'native-next-turn'));
+  assert.equal(sessions.events.activeTurn(s.id), null);
 });
 
 test('a live native thread that fails one reconnect after restart is not treated as stopped', async (t) => {
@@ -689,6 +723,46 @@ test('a native thread closed in its terminal while Helm was down settles from it
   assert.equal(second.get(s.id).recovery, undefined, 'no "Helm restarted" warning for a terminal-owned turn');
 });
 
+test('a restart opens no idle chat that Codex closed and no finished helper, but follows a helper at work', { timeout: 10_000 }, async (t) => {
+  nativeId = '01a11111-0000-7000-8000-000000000020';
+  approved = true; activeTurn = null;
+  t.after(() => { activeTurn = null; loaded = true; closeAfterRead = false; });
+  const first = createSessions();
+  const s = (await first.list()).find((row) => row.engineSessionId === nativeId);
+  await first.stop();
+  const resumes = (from) => seen.slice(from).filter((m) => m.method === 'thread/resume').length;
+
+  // Codex closes the idle chat after Helm read it and before Helm joins it.
+  closeAfterRead = true;
+  let from = seen.length;
+  const second = createSessions();
+  t.after(() => second.stop());
+  await second.resume();
+  assert.equal(resumes(from), 0, 'the closed chat is not loaded again');
+  await second.input(s.id, 'Continue after the restart');
+  assert.equal(seen.findLast((m) => m.method === 'turn/start').params.input[0].text, 'Continue after the restart');
+  broadcast('turn/completed', { threadId: nativeId, turn: { id: 'native-next-turn', status: 'completed' } });
+  await until(() => second.get(s.id).status === 'idle');
+  await second.stop();
+  loaded = true;
+
+  const file = join(process.env.HELM_DIR, 'sessions.json');
+  const saved = JSON.parse(readFileSync(file, 'utf8'));
+  saved.sessions.find((row) => row.id === s.id).delegation = { parentId: 'lead', status: 'done' };
+  writeFileSync(file, JSON.stringify(saved));
+  from = seen.length;
+  const third = createSessions();
+  t.after(() => third.stop());
+  await third.resume();
+  assert.equal(resumes(from), 0, 'the finished helper stays closed');
+  activeTurn = 'typed-in-the-terminal';
+  // A list on a busy machine can answer before the check behind it ends.
+  const limit = Date.now() + 5000;
+  while (third.get(s.id).status !== 'working' && Date.now() < limit) await third.list();
+  assert.equal(third.get(s.id).status, 'working', 'Helm follows the helper when it works again');
+  assert.equal(resumes(from), 1);
+});
+
 test('a native daemon that does not answer leaves its threads unknown and holds their queue', async (t) => {
   nativeId = '01a11111-0000-7000-8000-000000000014';
   approved = true; activeTurn = 'maybe-still-running';
@@ -754,7 +828,7 @@ test('a Codex thread still open in its daemon keeps its worktree until the daemo
   assert.equal(await sessions.worktreeTidy(s.id, later), false, 'the thread is open: the folder stays');
   assert.ok(existsSync(path));
   loaded = false;
-  await listedClosed(sessions, s.id);
+  await listClosed(sessions, s.id);
   assert.equal(await sessions.worktreeTidy(s.id, later), true, 'the daemon closed it: an unused folder goes');
   assert.ok(!existsSync(path));
 });

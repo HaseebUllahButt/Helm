@@ -134,13 +134,13 @@ export function UsageView({ client, envs, initialEnvId, onBack }: {
           <p>{targets.length ? 'No machine has sent a usage report.' : 'No machines can report usage.'}</p>
           {!!targets.length && <button className="linkish" onClick={() => refresh(false)}>Retry usage</button>}
         </div> : <>
-        {(busy || !!saved.length || !!missing.length || editable.length > 0) && <div className="usage-status" role="status">
+        {(busy || !!saved.length || !!missing.length || unpriced.length > 0) && <div className="usage-status" role="status">
           {busy && <div>Reading usage from {targets.filter(e => pending.has(e.id)).map(e => e.name).join(', ')}…</div>}
           {!!missing.length && <div>Missing reports from {missing.map(e => e.name).join(', ')}.</div>}
           {!!saved.length && <div>Using saved reports for {saved.map(e => `${e.name} (${new Date(reports[e.id].at).toLocaleString()})`).join(', ')}.</div>}
-          {editable.length > 0 && <div className="usage-price-note">
-            {unpriced.length ? <span>Cost excludes {unpriced.length} {unpriced.length === 1 ? 'model' : 'models'}.</span> : <span>Custom prices</span>}
-            <button className="linkish" onClick={() => setEditing(editable[0])}>{unpriced.length ? 'Add prices' : 'Edit prices'}</button>
+          {unpriced.length > 0 && <div className="usage-price-note">
+            <span>Cost excludes {unpriced.length} {unpriced.length === 1 ? 'model' : 'models'}.</span>
+            <button className="linkish" onClick={() => setEditing(editable[0])}>Add prices</button>
           </div>}
         </div>}
         <div className="usage-overview">
@@ -157,6 +157,9 @@ export function UsageView({ client, envs, initialEnvId, onBack }: {
               </select>
             </div>
             <Breakdown key={facet} groups={groups} metric={metric} facet={facet} onModel={setModel} />
+            {facet === 'model' && !unpriced.length && editable.length > 0 && <div className="usage-price-note">
+              <button className="linkish" onClick={() => setEditing(editable[0])}>Edit prices</button>
+            </div>}
           </section>
         </div>
         {!!merged.estimates?.length && <p className="usage-note">
@@ -456,7 +459,8 @@ function Breakdown({ groups, metric, facet, onModel }: {
           {marked && <EngineMark engine={g.engine ?? makerOf(g.model)} className="usage-share-mark" />}
           <span className="usage-share-main">
             <span className="usage-share-name" title={facet === 'project' ? g.project : name(g)}>{name(g)}</span>
-            <small>{details}</small>
+            {/* A model opens its own page with these numbers. */}
+            {facet !== 'model' && <small>{details}</small>}
           </span>
           <span className="usage-share-value">{amount(g, metric)}<small>{share}</small></span>
           {facet === 'model' && <Icon name="forward" size={14} className="usage-share-go" />}
