@@ -74,7 +74,9 @@ edited files in; with none, the Git sheet says so.
   and "worktree". Commit in the worktree, merge into main in `$W`, send one
   more message: the folder and branch are gone. Send again: it is back.
 - **Traps:** the agent's process runs in that folder, so Helm stops it
-  before removing a merged worktree; a rebuilt branch starts afresh. A
+  before removing a merged worktree; a rebuilt branch starts afresh. Files
+  Git ignores, commits on another branch or on none, and another chat in the
+  folder keep an unused worktree; a merged one still loses ignored files. A
   Codex thread still open in its daemon keeps its folder: the native check
   joins it again within 2.5 s and rebuilds it, which looped every 3 s.
   `helm ship` merges first and installs after, so the merged chat looked
