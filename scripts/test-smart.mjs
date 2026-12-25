@@ -36,7 +36,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runFolder, sweep, sweepCrashed } from './test-cleanup.mjs';
 
-const isFile = (f) => { try { return statSync(f).isFile() } catch { return false } };
+const isFile = (f) => { try { return statSync(f, { throwIfNoEntry: false })?.isFile() ?? false } catch { return false } };
 const kebab = (s) => s.replace(/([a-z0-9])([A-Z])/g, '$1-$2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2').toLowerCase();
 const CODE = /\.(m?js|jsx|ts|tsx)$/;
 const TEST = /^test\/(browser\/)?[^/]+\.test\.mjs$/;
