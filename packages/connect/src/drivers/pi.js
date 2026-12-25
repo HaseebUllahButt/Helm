@@ -110,8 +110,12 @@ class PiRpcDriver extends Driver {
   #replyFailures = new Map();
   #replyPrompts = new Map();
   #idleAfterRead = false;
-  /** usage reported by the latest message_update, for the turn summary */
+  /** what all model calls of the reply used so far, for the turn summary */
   #usage = null;
+  /** the usage of the message in flight; the next one of it replaces this */
+  #callUsage = null;
+  /** a message of this cycle was counted, so agent_end only repeats it */
+  #counted = false;
   #commands = [];
   /** resolves when the start-up command/level probes have answered */
   #ready = null;
@@ -419,6 +423,7 @@ class PiRpcDriver extends Driver {
   /** The message that Pi was writing, so that its end does not show it a second time. */
   #restoreItems() {
     const items = this.itemsOf(this.#turnId);
+    this.#usage = (this.resumeEvents?.() ?? []).findLast((e) => e.type === 'reply.usage' && e.turnId === this.#turnId)?.usage ?? null;
     const part = (id) => /^[mk](.+):(\d+)$/.exec(id) ?? [];
     const message = part(items.findLast((e) => ['text', 'thinking'].includes(e.kind))?.id)[1];
     for (const e of items) {
@@ -953,6 +958,7 @@ class PiRpcDriver extends Driver {
           this.#confirmFollowUp(this.#replyTurnId);
         } else this.#replyFailures.delete(this.#replyTurnId);
         this.#replyEnded = false;
+        this.#counted = false;
         this.#working = true;
         if (!this.pending.size) this.push('status', { status: 'working' });
         return;
@@ -965,7 +971,7 @@ class PiRpcDriver extends Driver {
           this.#replyFailures.set(reply, last.errorMessage || 'The AI service did not finish this reply.');
         }
         this.#replyEnded = !m.willRetry && !m.willContinue;
-        if (last?.usage) this.#usage = last.usage;
+        if (!this.#counted) for (const x of m.messages ?? []) if (x?.role === 'assistant') this.#count(x.usage);
         if (last) this.#onAssistantSnapshot(last, true);
         // willRetry (pi) / willContinue (omp) mean the cycle is not over.
         if (m.willRetry || m.willContinue) return;
@@ -997,7 +1003,7 @@ class PiRpcDriver extends Driver {
         this.#onAssistantSnapshot(m.message, false);
         return;
       case 'message_update': {
-        if (m.usage) this.#usage = m.usage;
+        if (m.usage) this.#callUsage = m.usage;
         return this.#onDelta(m.assistantMessageEvent);
       }
       case 'message_end':
@@ -1005,7 +1011,7 @@ class PiRpcDriver extends Driver {
         // (complete tool inputs, final text) as the authoritative snapshot.
         for (const id of this.#blocks.values()) this.push('item.done', { id, status: 'ok' });
         this.#blocks.clear();
-        if (m.message?.usage) this.#usage = m.message.usage;
+        if (!['user', 'toolResult'].includes(m.message?.role)) this.#count(m.message?.usage ?? this.#callUsage);
         this.#onAssistantSnapshot(m.message, true);
         return;
       case 'tool_execution_start': {
@@ -1270,6 +1276,22 @@ class PiRpcDriver extends Driver {
     this.#settleTurns(n, interrupted ? 'interrupted' : 'ok', failures, all && (numbered || hadFailure));
   }
 
+  /** Add one model call to the reply. Logged, so that a restart of Helm in the middle keeps it. */
+  #count(usage) {
+    this.#callUsage = null;
+    if (!usage) return;
+    this.#counted = true;
+    const add = (key) => (this.#usage?.[key] || 0) + (usage[key] || 0);
+    const cost = usage.cost?.total == null ? this.#usage?.cost : { total: (this.#usage?.cost?.total ?? 0) + usage.cost.total };
+    this.#usage = { input: add('input'), output: add('output'), cacheRead: add('cacheRead'), cacheWrite: add('cacheWrite'), cost };
+    if (this.#turnId) this.push('reply.usage', { turnId: this.#turnId, usage: this.#usage });
+  }
+
+  #spent(u = this.#usage) {
+    return u ? { usage: { input: u.input, output: u.output, cacheRead: u.cacheRead, cacheWrite: u.cacheWrite },
+      costUsd: u.cost ? Math.round(u.cost.total * 1e6) / 1e6 : undefined } : {};
+  }
+
   #resetReplyFailures() {
     this.#replyFailures.clear();
     this.#replyTurnId = undefined;
@@ -1281,7 +1303,6 @@ class PiRpcDriver extends Driver {
     const done = this.#turnQueue.splice(0, n);
     if (!done.length && n && this.#turnId && !this.#turnQueue.includes(this.#turnId)) done.push(this.#turnId);
     if (done.length) this.flush();
-    const u = this.#usage;
     done.forEach((turnId, i) => {
       if (status === 'ok') this.#legacyPromptRead(turnId);
       else this.#legacyPromptTickets.delete(turnId);
@@ -1304,8 +1325,7 @@ class PiRpcDriver extends Driver {
         turnId, status: error ? 'error' : status,
         ...(unknown ? { receiptUnknown: true } : {}),
         ...(error ? { error, errorKind: 'provider-reply' } : {}),
-        usage: last && u ? { input: u.input, output: u.output, cacheRead: u.cacheRead } : undefined,
-        costUsd: last ? u?.cost?.total ?? undefined : undefined,
+        ...(last ? this.#spent() : {}),
       });
     });
     this.#turnId = this.#turnQueue[0] ?? null;
@@ -1328,12 +1348,7 @@ class PiRpcDriver extends Driver {
     if (this.#turnId === turnId) this.#turnId = this.#turnQueue[0] ?? null;
     this.#interrupting = false;
     this.flush();
-    const u = this.#usage;
-    this.push('turn.done', {
-      turnId, status, error,
-      usage: u && { input: u.input, output: u.output, cacheRead: u.cacheRead },
-      costUsd: u?.cost?.total ?? undefined,
-    });
+    this.push('turn.done', { turnId, status, error, ...this.#spent() });
     if (!this.pending.size && !this.#busy()) this.push('status', { status: 'idle' });
   }
 }
