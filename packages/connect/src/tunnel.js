@@ -1,7 +1,8 @@
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import {
-  existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync, createWriteStream,
+  accessSync, constants, existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync,
+  createWriteStream, renameSync, rmSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { arch, platform, homedir } from 'node:os';
@@ -101,7 +102,8 @@ async function ensureCloudflared() {
   if (await has('cloudflared')) return 'cloudflared';
 
   const local = join(BIN_DIR, 'cloudflared');
-  if (existsSync(local)) return local;
+  // A download that was cut off never became runnable: get it again.
+  try { accessSync(local, constants.X_OK); return local; } catch { /* not here yet */ }
 
   const key = `${platform()}-${arch()}`;
   const asset = CF_ASSET[key];
@@ -120,8 +122,12 @@ async function ensureCloudflared() {
     `https://github.com/cloudflare/cloudflared/releases/latest/download/${asset}`;
   const res = await fetch(url, { redirect: 'follow' });
   if (!res.ok) throw new Error(`could not download cloudflared: HTTP ${res.status}`);
-  await pipeline(Readable.fromWeb(res.body), createWriteStream(local));
-  chmodSync(local, 0o755);
+  const partial = `${local}.${process.pid}.tmp`;
+  try {
+    await pipeline(Readable.fromWeb(res.body), createWriteStream(partial));
+    chmodSync(partial, 0o755);
+    renameSync(partial, local);
+  } finally { rmSync(partial, { force: true }); }
   return local;
 }
 
