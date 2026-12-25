@@ -40,6 +40,8 @@ export const LANE_LOW = 4 * 1024;
 const PIECE = CHUNK_AT;
 /** Binary copy frames above this size go as HLMP parts (tunnel-frame.js). */
 const BINARY_PIECE = 16_000;
+/** The largest frame that goes whole and at once to a program on this computer. */
+const LOCAL_WHOLE = 8 * 1024 * 1024;
 /** The same bound `ws` puts on one whole message (its default maxPayload). */
 export const JOIN_LIMIT = 100 * 1024 * 1024;
 
@@ -97,6 +99,7 @@ export class FrameLanes {
   #binary;
   #maxPieces;
   #low;
+  #local;
   /** Large frames that are not tunnel bytes, first in, first out. */
   #other = [];
   /** Tunnel frames: stream key -> its frames. The first key goes next. */
@@ -121,13 +124,18 @@ export class FrameLanes {
    * @param {() => boolean} [opts.text]    whether the peer joins text pieces now
    * @param {() => boolean} [opts.binary]  whether the peer joins binary copy parts now
    * @param {number|(() => number)} [opts.maxPieces]  the most text pieces the peer joins for one frame
+   * @param {boolean} [opts.local]  the peer runs on this computer. There is no
+   *   slow link to share, and each piece waited for a compression and two turns
+   *   of a busy event loop: a 630 KB chat list took 6 s to cross one process
+   *   just after a start. Tunnel streams keep their lanes for back-pressure.
    */
-  constructor(sock, { text = () => false, binary = () => false, maxPieces = Infinity, low = LANE_LOW } = {}) {
+  constructor(sock, { text = () => false, binary = () => false, maxPieces = Infinity, low = LANE_LOW, local = false } = {}) {
     this.#sock = sock;
     this.#text = text;
     this.#binary = binary;
     this.#maxPieces = maxPieces;
     this.#low = low;
+    this.#local = local;
     sock.on?.('close', () => this.#drop(new Error('socket closed')));
   }
 
@@ -153,6 +161,10 @@ export class FrameLanes {
     if (this.#sock.readyState !== 1) { done?.(new Error('socket closed')); return; }
     const bytes = size(data);
     const stream = !!key?.startsWith('sid:');
+    if (this.#local && !stream && bytes <= LOCAL_WHOLE && !(key && this.#keys.has(key))) {
+      this.#write(data, done, false);
+      return;
+    }
     // A short stream frame still takes its turn while other frames wait.
     if (bytes <= PIECE && !(key && this.#keys.has(key)) && !(stream && this.#waiting)) {
       this.#write(data, done, compress);

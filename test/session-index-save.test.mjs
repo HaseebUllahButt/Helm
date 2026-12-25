@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, statSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 const root = mkdtempSync(join(tmpdir(), 'helm-index-save-'));
@@ -65,4 +65,22 @@ test('later changes inside a saved helper reply and its delivery notes survive r
   assert.deepEqual(fresh.delegationReply, row.delegationReply);
   assert.equal(fresh.nativeCards, undefined);
   await restarted.stop();
+});
+
+test('a flush during a background write is the last word, and no part file stays', async () => {
+  // Large enough that the background write is still under way when it is seen.
+  const big = Array.from({ length: 300 }, (_, i) => ({ id: `s${i}`, engine: 'claude', cwd: root, status: 'idle', note: 'x'.repeat(60_000) }));
+  writeFileSync(file, JSON.stringify({ version: 1, sessions: big }));
+  const parts = () => readdirSync(process.env.HELM_DIR).filter((name) => name.startsWith('sessions.json.'));
+  const sessions = open();
+  sessions.setNotifyDone('s0', true);
+  const end = Date.now() + 5000;
+  while (!parts().length && saved()[0].notifyDone !== true && Date.now() < end) await new Promise((resolve) => setImmediate(resolve));
+  sessions.setNotifyDone('s0', false);
+  assert.ok(sessions.flush());
+  assert.equal(saved()[0].notifyDone, false);
+  while (parts().length && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.deepEqual(parts(), []);
+  assert.equal(saved()[0].notifyDone, false, 'the older copy did not come after it');
+  await sessions.stop();
 });

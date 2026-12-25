@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { chmodSync, mkdtempSync, readdirSync, readFileSync, writeFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { spawn } from 'node:child_process';
 import { once, EventEmitter } from 'node:events';
 import { PassThrough } from 'node:stream';
 import { startWork, startDurableWork } from '../packages/connect/src/work-command.js';
@@ -127,6 +128,19 @@ test('an unknown supervisor never causes the same command to start again', async
   assert.match(unknown.error, /unknown.*Do not rerun/);
   assert.equal(after.start(request, 'owner').status, 'exited');
   assert.equal(launches, 1);
+});
+
+test('a supervisor that shows no command line yet is still starting, not unknown', { skip: process.platform !== 'linux' }, async t => {
+  // A program that just ended shows the same empty line until Node collects it.
+  const fake = () => {
+    const child = spawn('true');
+    while (readFileSync(`/proc/${child.pid}/cmdline`, 'utf8')) { /* it runs for a moment */ }
+    return child;
+  };
+  const jobs = new ExecutionJobs({ launch: fake, directory: join(root, 'starting-job') });
+  t.after(() => jobs.stop());
+  jobs.start({ id: id(35), ...spec('') }, 'owner');
+  assert.equal((await jobs.read({ id: id(35) }, 'owner')).status, 'starting');
 });
 
 test('a failed initial record leaves no temporary file and never starts work', async t => {

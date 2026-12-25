@@ -4,6 +4,7 @@ import { BASH_GUARD_MODES } from './pi-settings.js';
 import { nativeAccount } from './native-account.js';
 import { nativeCommands, nativeSettingCommand } from './native-controls.js';
 import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync, rmdirSync, rmSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -652,11 +653,14 @@ export class Sessions extends EventEmitter {
 
   #saveTimer = null;
   #flushSave = () => this.flush();
+  /** The timer's write in progress, and the number of the newest write. */
+  #saving = null;
+  #saveNumber = 0;
 
   /** Mark the index changed; it is written within SAVE_DELAY_MS. */
   #save() {
     if (this.#saveTimer) return;
-    this.#saveTimer = setTimeout(this.#flushSave, SAVE_DELAY_MS);
+    this.#saveTimer = setTimeout(() => this.#saveInBackground(), SAVE_DELAY_MS);
     this.#saveTimer.unref?.();
     pendingSaves.add(this.#flushSave);
   }
@@ -694,11 +698,37 @@ export class Sessions extends EventEmitter {
     return Buffer.concat(parts);
   }
 
+  /**
+   * The timer's write leaves the daemon free: the list is megabytes on a busy
+   * machine, and writing it in place held every request several times a
+   * second. Until its rename the change still counts as waiting, so a flush
+   * meanwhile writes at once and this older copy is thrown away.
+   */
+  async #saveInBackground() {
+    this.#saveTimer = null;
+    if (this.#saving) { this.#save(); return; }
+    const number = ++this.#saveNumber, next = `${INDEX_FILE}.${process.pid}-${number}.tmp`;
+    try {
+      mkdirSync(HELM_DIR, { recursive: true });
+      this.#saving = writeFile(next, this.#indexBytes(), { mode: 0o600 });
+      await this.#saving;
+      if (number === this.#saveNumber) renameSync(next, INDEX_FILE);
+    } catch (error) {
+      // A full disk must not end the daemon. The next change tries again.
+      this.log(`could not save the session list: ${error.message}`);
+    } finally {
+      rmSync(next, { force: true });
+      this.#saving = null;
+      if (!this.#saveTimer) pendingSaves.delete(this.#flushSave);
+    }
+  }
+
   /** Write a waiting index change now. Nothing waiting, nothing written. */
   flush() {
-    if (!this.#saveTimer) return true;
+    if (!this.#saveTimer && !this.#saving) return true;
     clearTimeout(this.#saveTimer);
     this.#saveTimer = null;
+    this.#saveNumber++;
     pendingSaves.delete(this.#flushSave);
     try {
       mkdirSync(HELM_DIR, { recursive: true });
@@ -2848,5 +2878,6 @@ export class Sessions extends EventEmitter {
     this.events.flushDeltas?.();
     // Stopping settles turns and drivers, which change the index again.
     this.flush();
+    this.events.close?.();
   }
 }

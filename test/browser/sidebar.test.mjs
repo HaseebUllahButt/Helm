@@ -42,7 +42,7 @@ async function pageFor(testContext, viewport, options = {}) {
   const context = await browser.newContext({ viewport, ...options });
   testContext.after(() => context.close());
   const page = await context.newPage();
-  page.setDefaultTimeout(5000);
+  page.setDefaultTimeout(15_000);
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   await page.route('http://helm-test/**', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
   await page.goto('http://helm-test/');

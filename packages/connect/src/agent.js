@@ -79,6 +79,7 @@ import { sidebarVersion, syncSidebar, watchSidebar } from '../../protocol/sideba
 import { OwnerKeeper, ownerWords, askHidden } from './owner-keeper.js';
 import { SearchIndex } from './search-index.js';
 import { EVENTS_DIR } from './events.js';
+import { saveCompileCache } from './compile-cache.js';
 import { SendEngine } from './send-engine.js';
 import { CopyReceiver } from './copy-transport.js';
 import { Schedules } from './schedules.js';
@@ -121,6 +122,8 @@ const COMPACT_EVERY_MS = 6 * 60 * 60_000;
 const HEARTBEAT_MS = 20_000;
 /** Cache warm-ups wait this long, so they never compete with coming online. */
 const WARM_DELAY_MS = 2_000;
+/** Everything a start loads is in by now. */
+const SAVE_CODE_MS = 5_000;
 /** The first quiet update check, once startup has settled. */
 const UPDATE_AFTER_START_MS = 20_000;
 /** How often machines compare saved versions. */
@@ -378,7 +381,7 @@ export class Link {
     this.binaryTunnel = false;
     // Pieces go out only after this hub's welcome says it joins them.
     this.lanes = false;
-    this.#out = new FrameLanes(ws, { text: () => this.lanes, binary: () => this.lanes && this.binaryTunnel });
+    this.#out = new FrameLanes(ws, { text: () => this.lanes, binary: () => this.lanes && this.binaryTunnel, local: isSelf });
     const parts = new TunnelFrames();
     const pieces = new FramePieces();
 
@@ -868,6 +871,8 @@ export class Daemon {
     // every couple of minutes.
     const first = setTimeout(() => { if (!this.#stopped) void this.#syncVersions(); }, UPDATE_AFTER_START_MS);
     first.unref?.();
+    const saveCode = setTimeout(saveCompileCache, SAVE_CODE_MS);
+    saveCode.unref?.();
     // Browser folders of chats deleted while Helm was down, and the space
     // closed windows refill by themselves.
     const tidy = setTimeout(() => { if (!this.#stopped) void this.browsers.manager.tidy().catch(() => {}); }, 60_000);

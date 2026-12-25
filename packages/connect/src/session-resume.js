@@ -34,6 +34,11 @@ const lastTaskResult = (tail) => {
   return tail.findLast((event) => event.type === 'turn.done' && !String(event.turnId).startsWith('local-') && !cards.has(event.turnId)) ?? null;
 };
 
+/** How long a restart reads chat logs before it lets waiting requests in. */
+const SLICE_MS = 12;
+/** Logs the events store keeps open: reading more ahead would push out the first. */
+const OPEN_AHEAD = 20;
+
 /**
  * After a daemon restart: find which terminals and agent processes
  * survived, listen to them again, and settle the work that cannot finish.
@@ -734,6 +739,27 @@ export class SessionResume {
   }
 
   /**
+   * Read the logs a restart needs, and change nothing. The app gets its
+   * answers meanwhile; read inside the pass below, they held every request
+   * until the last of a thousand chats was done.
+   */
+  async #readAhead(profiles) {
+    const { due, breathe } = breather(SLICE_MS);
+    let opened = 0;
+    for (const s of [...this.#core.index.values()]) {
+      if (due()) await breathe();
+      if (s.pty || s.external || !s.driver || this.#finishedBefore(s)) continue;
+      try {
+        const profile = s.driver === 'codex' ? profiles.find((p) => p.id === s.profileId) : null;
+        const procId = hostedProcId(s, profile ? materialize(profile) : null);
+        const alive = s.nativeSocket ? this.#core.natives.nativeLoaded.has(s.engineSessionId) : procId && this.#sessions.procs.hasProc(procId);
+        if (alive && opened < OPEN_AHEAD) { this.#sessions.events.tail(s.id, 0); opened++; }
+        else this.#sessions.events.glance(s.id);
+      } catch { /* The pass below meets the same fault, and handles it. */ }
+    }
+  }
+
+  /**
    * Reconnect to running chats after a daemon restart. `onRestored` runs
    * once every saved chat is back in order, before the agents reconnect: a
    * slow reconnect must hold only its own chat, never new chats or sends.
@@ -752,14 +778,13 @@ export class SessionResume {
     // Native Codex belongs to its terminal daemon, not Helm's proc host.
     // Discover its real loaded threads before deciding which turns survived.
     if (this.#sessions.nativeDiscovery) await this.#core.natives.discoverNativeCodex(profiles);
-    const { due, breathe } = breather();
+    await this.#readAhead(profiles);
+    // One unbroken pass from here: a message that went out, or a result that
+    // reached its lead, before every chat was back in order was lost or sent
+    // twice. Read what a chat needs in #readAhead, never with an await here.
     /** Chats whose logs did not change since a start that found them finished. */
     const unchanged = new Set();
-    let saved = Date.now();
     for (const s of this.#core.index.values()) {
-      if (due()) await breathe();
-      // A start that is cut off keeps the marks it made.
-      if (Date.now() - saved > 5000) { this.#core.save(); saved = Date.now(); }
       // A terminal lives in the host process, which outlives us - so its
       // record stays until `adoptTerminals()` has asked what really survived.
       if (s.pty) continue;
@@ -886,18 +911,24 @@ export class SessionResume {
     this.#core.save();
     onRestored?.();
     await Promise.allSettled(reattaching);
-    const reports = [];
+    // One count per lead, not one per helper: each count reads every chat,
+    // and a lead with fifty helpers was counted fifty times.
+    const counted = new Set(), reports = [];
+    const { due, breathe } = breather();
     for (const child of this.#core.index.values()) {
       if (!child.delegation) continue;
       // Its lead has this result, and nothing happened since.
       if (unchanged.has(child.id) && resultTold(child.delegation)) continue;
       if (due()) await breathe();
       if (this.#core.index.get(child.id) !== child) continue;
-      this.#core.delegation.updateTeam(child);
+      const lead = child.delegation.parentMachine ? child.id : child.delegation.parentId;
+      if (!child.removed && !counted.has(lead)) { counted.add(lead); this.#core.delegation.updateTeam(child); }
+      // notifyParent would drop these too, but only after their log was read.
+      if (child.delegation.notifyParent !== true || child.archived || child.stoppedAt) continue;
       // Seqs are contiguous in a log's tail, so these are its last 500 events' turns.
       const { seq, turns } = this.#sessions.events.glance(child.id);
       const completed = lastTaskResult(turns.filter((event) => event.seq > seq - 500));
-      if (completed) reports.push([child, completed]);
+      if (completed && !(child.delegation.notifiedSeq >= completed.seq || child.delegation.consumedSeq >= completed.seq)) reports.push([child, completed]);
     }
     // All in one go: results that arrive together share one turn of the lead.
     for (const [child, completed] of reports) {

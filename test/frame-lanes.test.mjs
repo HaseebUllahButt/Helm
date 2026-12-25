@@ -268,3 +268,13 @@ test('a stream of short frames does not hold back another stream', () => {
   for (const raw of sock.written) { const f = frames.decode(raw); if (f) order.push(f.sid); }
   assert.ok(order.indexOf('b') < order.length - 1, 'stream b is not last behind every short frame of a');
 });
+
+test('a program on this computer gets a large frame whole, at once and not compressed', () => {
+  const sent = [];
+  const sock = { readyState: 1, bufferedAmount: 1_000_000, on() {}, send: (data, options) => sent.push([data.length, options?.compress]) };
+  const lanes = new FrameLanes(sock, { text: () => true, local: true });
+  lanes.send('x'.repeat(600_000), { rid: 'list' });
+  lanes.send('small', { key: 'event' });
+  assert.deepEqual(sent, [[600_000, false], [5, false]]);
+  assert.equal(lanes.queued, 0);
+});
