@@ -93,6 +93,9 @@ A new tool, or a feature for "every tool", must look at each of these:
   background task ended) can arrive with no stream events. Each step then
   opens from its full message; without that start, waiting messages sat
   until the whole wake-up ended.
+- **Codex helpers:** a helper that shares its lead's context is a temporary
+  copy, and Codex saves no file for it. Helm saves its token counts in
+  `codex-helper-usage/` for the Usage screen.
 - **Codex:** one app-server serves every chat on an account. Never put a
   chat's variables (`HELM_SESSION_ID` and others) in its environment; each
   thread sets them through Codex's shell policy. A thread rejoined on the

@@ -14,6 +14,7 @@ import { stageCodexRewind } from './rewind.js';
 import { Driver, readJsonLines, checkVersion, confirmInputWrite } from './index.js';
 import { reportedMode } from '../native-settings.js';
 import { modeFor } from '../modes.js';
+import { HelperUsage } from '@helm/usage/codex-helpers';
 import { HELM_DIR, expand } from '../paths.js';
 import { codexSessionState, savedChatTranscript } from '../transcript.js';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -1021,6 +1022,8 @@ export class CodexDriver extends Driver {
   #helperSeed = '';
   #helperFirst = false;
   #helperForkUnavailable = false;
+  /** Where the counts of a temporary helper thread go, which Codex does not save. */
+  #helperUsage = null;
   #helperSending = 0;
   #continuingTurn = null;
 
@@ -1228,6 +1231,12 @@ export class CodexDriver extends Driver {
     this.threadId = res.result.thread.id;
     this.engineSessionId = this.threadId;
     this.transcript = res.result.thread.path ?? this.transcript;
+    this.#helperUsage = null;
+    if (forked && res.result.thread.ephemeral !== false) {
+      this.#helperUsage = new HelperUsage(expand(this.env?.CODEX_HOME ?? '~/.codex'), this.threadId);
+      try { this.#helperUsage.open(this.model ?? res.result.model, this.cwd); }
+      catch (error) { this.log(`Helm cannot save the usage of this helper: ${error.message}`); }
+    }
     server.attach(this);
     this.#rolloutState = await codexSessionState(this.transcript);
     this.#usage = this.#rolloutState.usage ?? this.#usage;
@@ -1281,6 +1290,17 @@ export class CodexDriver extends Driver {
         await this.#sendText('Continue the task from the saved history.');
       }
     }
+  }
+
+  /** Save one model call of a temporary helper. Counts of a turn that is not its own are its lead's. */
+  #countHelper({ turnId, tokenUsage }) {
+    if (!this.helperFork || !this.threadId || !tokenUsage) return;
+    this.#helperUsage ??= new HelperUsage(expand(this.env?.CODEX_HOME ?? '~/.codex'), this.threadId);
+    if (!this.#helperUsage.exists) return;
+    // The counts can come in the same read as the answer that names the turn.
+    const own = this.#opening || (turnId ? turnId === this.#turnId || this.#knownTurns.has(turnId) || this.#shownTurns.has(turnId)
+      || this.resumeEvents?.().some((e) => e.type === 'turn.start' && e.turnId === turnId) : this.#turnId);
+    if (own) this.#helperUsage.add(tokenUsage, this.model ?? this.info?.model, this.cwd);
   }
 
   #helperMissing(error) { return /(?:no rollout found|thread not found|thread not loaded|unknown thread)/i.test(error?.message ?? ''); }
@@ -2493,6 +2513,8 @@ export class CodexDriver extends Driver {
         return;
       case 'thread/tokenUsage/updated': {
         this.#usage = p.tokenUsage;
+        try { this.#countHelper(p); }
+        catch (error) { this.log(`Helm cannot save the usage of this helper: ${error.message}`); }
         // Between replies it only repeats what the chat used before.
         if (!this.#turnId && !this.#opening) this.#paid = p.tokenUsage?.total;
         // The latest call is what the conversation weighs right now.

@@ -1,7 +1,8 @@
 import { join } from 'node:path';
 import { readdir, stat } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
-import { FileRollupCache, ResultCache, blankStats, bucketKey } from './scan-cache.js';
+import { helperUsageDir } from './codex-helpers.js';
+import { FileRollupCache, ResultCache, addStats, blankStats, bucketKey } from './scan-cache.js';
 import { offThread } from './off-thread.js';
 import { ClaudeStatsMemory, estimateMissing } from './claude-stats.js';
 
@@ -322,10 +323,18 @@ export class Scanners {
   }
 
   async scanCodex(home, opts) {
-    const root = join(home, 'sessions');
-    const files = await jsonlUnder(root);
-    const stats = await this.codex.scan(files, { ...opts, root });
-    return { buckets: this.codex.fold(files, root), stats };
+    const buckets = new Map();
+    let stats = blankStats();
+    for (const root of [join(home, 'sessions'), helperUsageDir(home)]) {
+      const files = await jsonlUnder(root);
+      stats = addStats(stats, await this.codex.scan(files, { ...opts, root }));
+      for (const [key, b] of this.codex.fold(files, root)) {
+        const sum = buckets.get(key);
+        if (!sum) buckets.set(key, { ...b });
+        else for (const k of Object.keys(b)) if (typeof b[k] === 'number') sum[k] = (sum[k] ?? 0) + b[k];
+      }
+    }
+    return { buckets, stats };
   }
 
   /** Pi and OMP: same layout and records, one cache keyed by file path. */
