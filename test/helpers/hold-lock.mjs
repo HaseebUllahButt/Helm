@@ -8,7 +8,11 @@ import { once } from 'node:events';
  */
 export async function holdLock(path) {
   // -o: only flock itself holds the lock, so killing it releases the lock.
-  const child = spawn('flock', ['-o', path, 'sh', '-c', 'echo held; exec sleep 100000'],
+  // A Mac has no flock program, and its perl takes the same lock.
+  const [command, args] = process.platform === 'darwin'
+    ? ['perl', ['-e', 'open F, ">>", $ARGV[0]; flock F, 2; $| = 1; print "held\n"; sleep 100000', path]]
+    : ['flock', ['-o', path, 'sh', '-c', 'echo held; exec sleep 100000']];
+  const child = spawn(command, args,
     { detached: true, stdio: ['ignore', 'pipe', 'inherit'] });
   await once(child.stdout, 'data');
   const exited = once(child, 'exit');

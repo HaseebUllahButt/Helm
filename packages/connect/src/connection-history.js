@@ -10,11 +10,13 @@ export class ConnectionHistory {
     this.events = [];
     this.states = Object.create(null);
     try {
-      const saved = JSON.parse(readFileSync(file, 'utf8'));
+      const text = readFileSync(file, 'utf8');
+      const saved = JSON.parse(text);
       if (Array.isArray(saved.events) && saved.states && typeof saved.states === 'object') {
         this.events = saved.events.filter(e => typeof e.env === 'string' && Number.isFinite(e.at) && e.at >= 0 && e.at <= now()
           && ['connected', 'disconnected', 'path-changed'].includes(e.state)).slice(-100);
         this.states = Object.assign(Object.create(null), saved.states);
+        this.saved = text;
       }
     } catch { /* A missing history never prevents a connection. */ }
   }
@@ -39,11 +41,15 @@ export class ConnectionHistory {
     this.events = this.events.slice(-100);
     // Save last-answer times too. A later restart must not invent fresh answers.
     if (changed || at - (this.savedAt ?? 0) >= 60_000) {
-      try {
+      const text = JSON.stringify({ events: this.events, states: this.states });
+      // With no machine connected, nothing moves: leave the disk alone.
+      if (text === this.saved) this.savedAt = at;
+      else try {
         mkdirSync(dirname(this.file), { recursive: true, mode: 0o700 });
         const temp = `${this.file}.${process.pid}.tmp`;
-        writeFileSync(temp, JSON.stringify({ events: this.events, states: this.states }), { mode: 0o600 });
+        writeFileSync(temp, text, { mode: 0o600 });
         renameSync(temp, this.file);
+        this.saved = text;
         this.savedAt = at;
       } catch { /* Full disks must not stop network recovery. */ }
     }

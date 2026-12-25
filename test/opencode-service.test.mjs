@@ -185,9 +185,9 @@ test('an idle O2 terminal exposes its exact tabs without reviving closed folders
   writeFileSync(bin, 'process.stdin.once("data", () => process.exit()); console.log("READY");');
   // Use a real terminal even when this Node version has no compiled terminal add-on.
   const args = process.platform === 'darwin'
-    ? ['-q', '/dev/null', process.execPath, bin]
+    ? ['-c', 'cat | script -q /dev/null "$HELM_O2_TEST_NODE" "$HELM_O2_TEST_SCRIPT"']
     : ['-qec', 'exec "$HELM_O2_TEST_NODE" "$HELM_O2_TEST_SCRIPT"', '/dev/null'];
-  const client = spawn('script', args, {
+  const client = spawn(process.platform === 'darwin' ? 'sh' : 'script', args, {
     cwd: root, env: { ...process.env, HELM_O2_TEST_NODE: process.execPath, HELM_O2_TEST_SCRIPT: bin },
     stdio: ['pipe', 'pipe', 'inherit'],
   });

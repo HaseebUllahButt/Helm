@@ -316,3 +316,63 @@ test('Stop on the webhook Spin pauses only webhook tasks, and resume opens it ag
   await dispatch('schedule.save', { id: hook.id, enabled: true });
   assert.equal(scheduler.share().name, 'helm-hooks-stop');
 });
+
+test('a failed initial save releases schedule state and allows retry', async t => {
+  const f = setup(t), scheduler = new Schedules(f);
+  const { schedule } = scheduler.save({ sessionId: 'thread', prompt: 'Review', intervalMinutes: 5 });
+  const persist = scheduler.persist.bind(scheduler);
+  let failing = true;
+  scheduler.persist = () => { if (failing) throw new Error('Storage temporarily unavailable'); persist(); };
+  await assert.rejects(scheduler.run(schedule.id), /Storage temporarily unavailable/);
+  assert.equal(f.sends.length, 0);
+  assert.equal(scheduler.list().schedules[0].dispatching, undefined);
+  assert.equal(scheduler.list().schedules[0].enabled, true);
+  f.advance(5 * 60000);
+  await scheduler.tick();
+  assert.equal(f.sends.length, 0);
+  failing = false;
+  await scheduler.tick();
+  await scheduler.tick();
+  assert.equal(f.sends.length, 1);
+});
+
+test('the next weekly local occurrence survives a daylight-saving gap', async () => {
+  const { nextScheduledRun } = await import('../packages/connect/src/schedules.js');
+  const record = { type: 'fixed_time', timeOfDay: '02:30', timeZone: 'America/New_York', weekdays: [0] };
+  assert.equal(new Date(nextScheduledRun(record, Date.parse('2026-03-01T08:00:00Z'))).toISOString(), '2026-03-15T06:30:00.000Z');
+});
+
+test('a calendar calculation error does not prevent other due schedules', async t => {
+  const f = setup(t), scheduler = new Schedules(f);
+  const { schedule } = scheduler.save({ sessionId: 'thread', prompt: 'First', type: 'fixed_time', timeOfDay: '09:00', timeZone: 'UTC', nextRunAt: f.now() });
+  scheduler.save({ sessionId: 'thread', prompt: 'Second', intervalMinutes: 5 });
+  const record = scheduler.records.find(r => r.id === schedule.id);
+  record.timeZone = 'Unavailable/Zone';
+  f.advance(20 * 60000);
+  await scheduler.tick();
+  assert.equal(f.sends.length, 1);
+  assert.equal(f.sends[0].text, 'Second');
+  assert.equal(scheduler.list().schedules.find(r => r.id === schedule.id).enabled, false);
+});
+
+test('webhook ledger stays consistent when its storage is unavailable', async t => {
+  const f = setup(t), scheduler = new Schedules(f);
+  f.setIdle(false);
+  const { schedule } = scheduler.save({ sessionId: 'thread', prompt: 'Review {{body}}', type: 'webhook' });
+  const key = schedule.webhook.path.split('/').at(-1);
+  const first = { body: 'First', headers: { 'idempotency-key': 'first' } };
+  const second = { body: 'Second', headers: { 'idempotency-key': 'second' } };
+  await scheduler.receive(schedule.id, key, first);
+  const persist = scheduler.persist.bind(scheduler);
+  scheduler.persist = () => { throw new Error('Storage temporarily unavailable'); };
+  await assert.rejects(scheduler.receive(schedule.id, key, second), /Storage temporarily unavailable/);
+  assert.deepEqual(scheduler.list().schedules[0].deliveries.map(d => d.id), ['first']);
+  scheduler.persist = persist;
+  await scheduler.receive(schedule.id, key, second);
+  const recovered = new Schedules(f);
+  assert.equal((await recovered.receive(schedule.id, key, second)).duplicate, true);
+  assert.deepEqual(recovered.list().schedules[0].deliveries.map(d => d.id), ['first', 'second']);
+  f.setIdle(true);
+  await recovered.tick(); await recovered.tick();
+  assert.equal(f.sends.length, 2);
+});

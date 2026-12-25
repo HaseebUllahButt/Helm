@@ -54,6 +54,25 @@ function branchLine(line) {
   };
 }
 
+function* statusFiles(parts) {
+  for (let i = 0; i < parts.length; i++) {
+    const entry = parts[i];
+    if (!entry) continue;
+    const x = entry[0], y = entry[1];
+    const path = entry.slice(3);
+    // The second column has a rename too, after `git add -N` on the new name.
+    const renamed = x === 'R' || y === 'R';
+    const originalPath = renamed || x === 'C' || y === 'C' ? parts[++i] : undefined;
+    yield {
+      path,
+      ...(originalPath ? { originalPath } : {}),
+      status: x === '?' ? '?' : (renamed ? 'R' : (x === 'D' || y === 'D') ? 'D' : (x === 'A' || y === 'A') ? 'A' : 'M'),
+      staged: x !== ' ' && x !== '?',
+      add: 0, del: 0,
+    };
+  }
+}
+
 export async function status(cwd) {
   const dir = await folder(cwd);
   const location = await git(dir, ['rev-parse', '--path-format=absolute', '--show-toplevel', '--absolute-git-dir', '--git-common-dir'])
@@ -78,23 +97,7 @@ export async function status(cwd) {
 
   const parts = raw.split('\0');
   const info = branchLine(parts.shift() ?? '');
-  const files = [];
-  while (parts.length) {
-    const entry = parts.shift();
-    if (!entry) continue;
-    const x = entry[0], y = entry[1];
-    const path = entry.slice(3);
-    // The second column has a rename too, after `git add -N` on the new name.
-    const renamed = x === 'R' || y === 'R';
-    const originalPath = renamed || x === 'C' || y === 'C' ? parts.shift() : undefined;
-    files.push({
-      path,
-      ...(originalPath ? { originalPath } : {}),
-      status: x === '?' ? '?' : (renamed ? 'R' : (x === 'D' || y === 'D') ? 'D' : (x === 'A' || y === 'A') ? 'A' : 'M'),
-      staged: x !== ' ' && x !== '?',
-      add: 0, del: 0,
-    });
-  }
+  const files = [...statusFiles(parts)];
 
   // `--numstat -z` is "add\tdel\tpath\0", and "add\tdel\t\0old\0new\0" for a rename.
   const stats = new Map();
@@ -187,20 +190,46 @@ export async function graph(cwd, sessions = []) {
       agents: w.agents.sort((a, b) => a.id.localeCompare(b.id)) })) };
 }
 
+// A file request must never select a folder, a pattern or one side of a
+// rename that hides the other name. Check both names before filtering Git.
+function diffPath(path) {
+  const rel = inside(path);
+  if (rel.split('/').some(part => !part || part === '.' || part === '.git')) {
+    throw new Error('that is not a path inside the folder');
+  }
+  return rel;
+}
+
+function hiddenChange(rel, path, old) {
+  return path.startsWith(rel + '/') || old?.startsWith(rel + '/')
+    || (old && (rel === path || rel === old) && (isSecretPath(path) || isSecretPath(old)));
+}
+
+const diffOptions = ['--no-color', '--no-ext-diff', '--no-textconv'];
+
 /** One file's change against HEAD, as unified diff text. */
 export async function diff(cwd, path) {
   const dir = await folder(cwd);
-  const rel = String(path ?? '');
-  if (!rel || rel.includes('\0') || rel.startsWith('/') || rel.split('/').includes('..')) {
-    throw new Error('that is not a path inside the folder');
-  }
+  const rel = diffPath(path);
   const root = await toplevel(dir);
   if (!root) throw new Error('not a git repository');
-  let out = await diffText(root, ['diff', '--no-color', 'HEAD', '--', rel]);
-  if (!out) out = await diffText(root, ['diff', '--no-color', '--', rel]);
-  if (!out && existsSync(join(root, rel)) && !await git(root, ['cat-file', '-e', `HEAD:${rel}`]).then(() => true, () => false)) {
+  const hidden = { path: rel, hidden: true };
+  if (isSecretPath(rel)) return hidden;
+  const full = await realpath(join(root, rel)).catch(() => null);
+  if (full) {
+    const realRoot = await realpath(root);
+    if (!full.startsWith(realRoot + '/') || isSecretPath(relative(realRoot, full)) || (await stat(full)).isDirectory()) return hidden;
+  }
+  const raw = await git(root, ['--no-optional-locks', 'status', '--porcelain=v1', '--find-renames', '-z', '-uno']);
+  for (const change of statusFiles(raw.split('\0'))) {
+    if (hiddenChange(rel, change.path, change.originalPath)) return hidden;
+  }
+  const args = ['--literal-pathspecs', 'diff', ...diffOptions];
+  let out = await diffText(root, [...args, 'HEAD', '--', rel]);
+  if (!out) out = await diffText(root, [...args, '--', rel]);
+  if (!out && full && !await git(root, ['cat-file', '-e', `HEAD:${rel}`]).then(() => true, () => false)) {
     // Not in the last commit: diff it against nothing. Exit status 1 just means "they differ".
-    out = await exec('git', ['-C', root, 'diff', '--no-color', '--no-index', '--', '/dev/null', rel], OPTS)
+    out = await exec('git', ['-C', root, ...args, '--no-index', '--', '/dev/null', rel], OPTS)
       .then((r) => r.stdout, (e) => e.stdout ?? '');
   }
   const truncated = out.length > DIFF_LIMIT;
@@ -407,33 +436,34 @@ export async function commit(cwd, hash, path) {
   const dir = await folder(cwd);
   const root = await toplevel(dir);
   if (!root) throw new Error('not a git repository');
+  const rel = path == null ? null : diffPath(path);
   const id = String(hash ?? '');
   if (!/^[0-9a-f]{4,64}$/i.test(id)) throw new Error('that is not a commit');
   const [meta, numstat] = await Promise.all([
     git(root, ['show', '-s', '--format=%H%x00%P%x00%an%x00%aI%x00%s%x00%b', id]),
     // The first parent is what a merge is read against; a root commit has none.
-    git(root, ['show', '--format=', '--numstat', '-z', '--first-parent', '-m', id]).catch(() => ''),
+    git(root, ['show', '--format=', '--numstat', '--find-renames', '-z', '--first-parent', '-m', id]),
   ]);
   const [full, parents, author, date, subject, body] = meta.split('\0');
   const files = [];
+  let hidden = rel && isSecretPath(rel);
   const nums = numstat.split('\0');
-  for (let i = 0; i < nums.length && files.length < FILE_LIMIT; i++) {
-    const m = /^\n?(\d+|-)\t(\d+|-)\t(.*)$/.exec(nums[i] ?? '');
+  for (let i = 0; i < nums.length; i++) {
+    const m = /^\n?(\d+|-)\t(\d+|-)\t(.*)$/s.exec(nums[i] ?? '');
     if (!m) continue;
     let p = m[3];
-    if (!p) { p = nums[i + 2] ?? ''; i += 2; }
-    files.push({ path: p, add: m[1] === '-' ? 0 : Number(m[1]), del: m[2] === '-' ? 0 : Number(m[2]) });
+    const old = p ? undefined : nums[++i];
+    if (!p) p = nums[++i] ?? '';
+    if (rel && hiddenChange(rel, p, old)) hidden = true;
+    if (files.length < FILE_LIMIT) files.push({ path: p, add: m[1] === '-' ? 0 : Number(m[1]), del: m[2] === '-' ? 0 : Number(m[2]) });
   }
   const out = {
     hash: full, parents: parents ? parents.split(' ') : [], author, date, subject,
     body: (body ?? '').trim(), files,
   };
-  if (path != null) {
-    const rel = String(path);
-    if (!rel || rel.includes('\0') || rel.startsWith('/') || rel.split('/').includes('..')) {
-      throw new Error('that is not a path inside the folder');
-    }
-    const text = await diffText(root, ['show', '--no-color', '--format=', '--first-parent', '-m', id, '--', rel]);
+  if (rel) {
+    if (hidden) return { ...out, hidden: true };
+    const text = await diffText(root, ['--literal-pathspecs', 'show', ...diffOptions, '--format=', '--first-parent', '-m', full, '--', rel]);
     out.diff = text.length > DIFF_LIMIT ? text.slice(0, DIFF_LIMIT) : text;
     out.truncated = text.length > DIFF_LIMIT;
   }
@@ -447,7 +477,8 @@ export async function commit(cwd, hash, path) {
  * branch starts from whatever this one has checked out, and its name is
  * derived, never taken as typed, so nothing a phone sends can become a ref.
  */
-export async function addWorktree(cwd, name) {
+export async function addWorktree(cwd, name, commit) {
+  if (commit !== undefined && (typeof commit !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit))) throw new Error('Use a full Git commit ID.');
   const dir = await folder(cwd);
   const root = await toplevel(dir);
   if (!root) throw new Error('not a git repository');
@@ -464,7 +495,7 @@ export async function addWorktree(cwd, name) {
   if (existsSync(path)) throw new Error('could not find a free folder name for the worktree');
 
   const base = (await git(root, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
-  await git(root, ['worktree', 'add', '-b', branch, path]);
+  await git(root, ['worktree', 'add', '-b', branch, path, ...(commit ? [commit] : [])]);
   return { path: collapse(path), branch, base, repo: collapse(root) };
 }
 

@@ -23,7 +23,7 @@ export interface GitGraphData {
 interface CommitDetail {
   hash: string; parents: string[]; author: string; date: string; subject: string; body: string;
   files: { path: string; add: number; del: number }[];
-  diff?: string; truncated?: boolean;
+  diff?: string; truncated?: boolean; hidden?: boolean;
 }
 
 /** How many colours the lanes cycle through; each has a `.lc-N` class. */
@@ -181,7 +181,7 @@ export function GitGraph({ client, env, cwd, refreshKey, onOpen, wrap = false, o
   const [error, setError] = useState('');
   const [openHash, setOpenHash] = useState<string | null>(null);
   const [details, setDetails] = useState<Record<string, CommitDetail | 'loading' | { error: string }>>({});
-  const [fileDiff, setFileDiff] = useState<{ hash: string; path: string; diff: string | null; truncated?: boolean; error?: string } | null>(null);
+  const [fileDiff, setFileDiff] = useState<{ hash: string; path: string; diff: string | null; truncated?: boolean; hidden?: boolean; error?: string } | null>(null);
   const [copied, setCopied] = useState('');
   const [attempt, setAttempt] = useState(0);
   const list = useRef<HTMLDivElement>(null);
@@ -257,7 +257,7 @@ export function GitGraph({ client, env, cwd, refreshKey, onOpen, wrap = false, o
     setFileDiff({ hash, path, diff: null });
     client.rpc<CommitDetail>(env.id, 'git.commit', { cwd, hash, path }, 20_000)
       .then((r) => setFileDiff((f) => f && f.hash === hash && f.path === path
-        ? { hash, path, diff: (r.diff ?? '').replace(/^[\s\S]*?(?=^@@)/m, ''), truncated: r.truncated } : f))
+        ? { hash, path, diff: (r.diff ?? '').replace(/^[\s\S]*?(?=^@@)/m, ''), truncated: r.truncated, hidden: r.hidden } : f))
       .catch((e: any) => setFileDiff((f) => f && f.hash === hash && f.path === path ? { hash, path, diff: '', error: errorMessage(e) } : f));
   };
 
@@ -406,6 +406,7 @@ export function GitGraph({ client, env, cwd, refreshKey, onOpen, wrap = false, o
                               </button>
                               {shown && <div className="filediff">
                                 {fileDiff!.error ? <div className="git-state bad" role="status">{fileDiff!.error}</div>
+                                  : fileDiff!.hidden ? <div className="git-state">Helm hides files that can contain passwords or keys.</div>
                                   : fileDiff!.diff === null ? <div className="git-state" role="status">Loading changes…</div>
                                   : <><DiffView text={fileDiff!.diff ?? ''} path={fileDiff!.path} wrap={wrap} />{fileDiff!.truncated && <div className="git-state">The rest is too long to show here.</div>}</>}
                               </div>}

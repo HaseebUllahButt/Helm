@@ -58,7 +58,7 @@ import { forWire } from './events.js';
 import { hubRpc } from './hub-client.js';
 import { HubMesh } from './hub-mesh.js';
 import { transcribe, canTranscribe, setGroqKey, directVoice } from './voice.js';
-import { codeKeyInfo, codeSigningInfo, answerCodeKeyProof } from './code-transfer.js';
+import { publishedKeys, answerCodeKeyProof } from './code-transfer.js';
 import { Handoffs } from './handoffs.js';
 import { TaskTransfers } from './task-transfer.js';
 import { ChatMoves } from './chat-move.js';
@@ -1174,15 +1174,14 @@ export class Daemon {
     // copy would undo a removal, or a `helm leave`, made during it.
     const net = loadNetwork();
     if (!net) return;
-    const code = codeKeyInfo();
-    const signing = codeSigningInfo();
+    const keys = publishedKeys();
     this.net = describeSelf(net, {
       endpoints,
       pubkey: ssh.pubkey,
       sshUser: ssh.sshUser,
       sshPort: ssh.sshPort,
-      codePubkey: code.codePubkey,
-      codeSignPubkey: signing.codeSignPubkey,
+      codePubkey: keys.codePubkey,
+      codeSignPubkey: keys.codeSignPubkey,
       sendV2: true,
       signedHub: true,
     });
@@ -1490,6 +1489,33 @@ export class Daemon {
       cwd: text(about.cwd), home: text(about.home), generation: Number.isInteger(about.generation) ? about.generation : 0 };
   }
 
+  async #heavyHelper(p) {
+    const parent = this.sessions.get(p.id);
+    const generation = parent.stopGeneration;
+    const cwd = parent.cwd;
+    const model = p.model;
+    if (!model || !cwd || parent.quick || parent.folderLost || (!parent.driver && !parent.nativeChat)) return null;
+    const { helperProject, placeHelper } = await import('./helper-placement.js');
+    const { machineStats } = await import('./machine-stats.js');
+    const net = loadNetwork() ?? this.net;
+    const project = await helperProject(cwd);
+    const pick = project && await placeHelper({
+      net, presence: this.sendPresence(), local: machineStats,
+      request: { project, profileId: p.profileId, engine: p.heavy, model },
+      probe: (machine, params) => hubRpc(net, machine, 'session.helper-offer', params, { timeout: 3500, budget: 3500 }),
+    });
+    // Recheck edits made while a slow peer answered.
+    const current = pick && await helperProject(cwd);
+    if (generation !== parent.stopGeneration || cwd !== parent.cwd || this.sessions.get(p.id) !== parent) {
+      throw new Error('The parent stopped or moved before the helper started.');
+    }
+    if (!pick || current?.commit !== project.commit || current.origin !== project.origin || !this.sendPresence()[pick.machine]?.online) return null;
+    // Never retry locally once a launch might have reached the other machine.
+    const reply = await this.#delegateAway({ ...p, ...pick, model, worktree: true, helperCommit: project.commit });
+    reply.session.machineName = net.machines[pick.machine].name;
+    return reply;
+  }
+
   /** `helm delegate --machine`: start the helper there and keep it under its chat here. */
   async #delegateAway(p) {
     const parent = this.sessions.get(p.id);
@@ -1499,7 +1525,7 @@ export class Daemon {
     }
     const net = loadNetwork() ?? this.net;
     const target = net.machines?.[p.machine];
-    if (!target) throw new Error('Helm does not know that machine.');
+    if (!target || net.revoked?.[p.machine]) throw new Error('Helm does not know that machine.');
     const { id: _id, machine, callerThreadId: _thread, ...ask } = p;
     let reply;
     try {
@@ -2429,6 +2455,20 @@ export class Daemon {
         };
       }
 
+      case 'session.helper-offer': {
+        this.#pairedCaller(caller);
+        const { matchingCheckout, acceptsHelper, helperRoom } = await import('./helper-placement.js');
+        const { machineStats } = await import('./machine-stats.js');
+        const profile = (await currentProfiles()).find(a => a.id === p.profileId && a.engine === p.engine && !a.disabled);
+        if (!profile || pickerPrefs().hidden.includes(accountKey(profile))) return null;
+        const recent = readSnapshot().machines?.[this.id]?.sessions ?? [];
+        const cwd = await matchingCheckout(p.project, [...listProjects().map(x => x.path), ...recent.map(x => x.cwd)]);
+        if (!cwd) return null;
+        const [agent] = await agentCatalog([profile], await authStatuses([profile]));
+        if (!agent || !acceptsHelper({ ...agent, limits: this.sessions.limits.windows(profile) }, p)) return null;
+        return { cwd, room: helperRoom(await machineStats()) };
+      }
+
       case M.AGENT_LIST: {
         const found = p.refresh ? (await refreshProfiles()).profiles : await currentProfiles();
         const local = p.localModels === false ? [] : await this.localModelAccounts.sync(found, { fresh: !!p.refresh || p.localModels === true });
@@ -2623,6 +2663,10 @@ export class Daemon {
         }
         if (!p?.id) throw new Error('A helper needs the chat that starts it. To start work on another machine, use helm spawn.');
         if (p.machine && p.machine !== this.id) return this.#delegateAway(p);
+        if (p.heavy && !p.machine && !p.keyPermit && !p.cwd && caller === this.id) {
+          const reply = await this.#heavyHelper(p);
+          if (reply) return reply;
+        }
         const { machine: _machine, ...ask } = p;
         return this.sessions.delegate({ ...ask, keySource: caller, hidden: false, tour: false });
       }

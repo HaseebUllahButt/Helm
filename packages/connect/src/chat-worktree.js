@@ -81,8 +81,8 @@ export async function makeChatWorktree(plan, id) {
  * removed these by hand, and a helper whose folder was gone failed on every
  * message.
  */
-export async function makeHelperWorktree(cwd, name) {
-  const made = await addWorktree(cwd, name);
+export async function makeHelperWorktree(cwd, name, commit) {
+  const made = await addWorktree(cwd, name, commit);
   const path = expand(made.path);
   linkCheckout(expand(made.repo), path);
   return { ...made, start: await git(path, ['rev-parse', 'HEAD']) };

@@ -263,7 +263,8 @@ owner's home or network to bypass this check.
   read it with `exec-status`. A detached supervisor saves its output and
   result across daemon restarts. Output keeps only the last 256 KB for an
   hour. The exit details and reserved ID remain after the output expires.
-  `helm copy` needs rsync 3.2.3+ on both ends; a break resumes on rerun.
+  `helm copy` needs rsync 3.2.3+ on both ends (`rsync.js` finds the Homebrew one
+  on a Mac); a break resumes on rerun.
   With protected arguments, rsync receives its folder and options inside
   the byte stream. Check those before passing them to rsync, and bind the
   folder to the signed request. A Send must also match its approved stage.

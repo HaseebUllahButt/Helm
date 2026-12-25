@@ -235,13 +235,13 @@ test('Claude registry identifies append-per-write terminals and rejects stale or
     { type: 'user', uuid: 'reg-user', cwd: root, message: { content: 'registry test' } },
     { type: 'assistant', uuid: 'reg-answer', message: { content: [{ type: 'text', text: 'finished' }], stop_reason: 'end_turn' } },
   ].map(x => JSON.stringify(x)).join('\n') + '\n');
+  const { processStart } = await import('../packages/connect/src/procinfo.js');
   const launch = async (sessionId = id) => {
     const child = spawn(process.execPath, ['-e', 'console.log("ready"); setInterval(() => {}, 1000)'],
       { argv0: 'claude', cwd: root, stdio: ['ignore', 'pipe', 'inherit'] });
     t.after(() => { try { child.kill('SIGKILL'); } catch {} });
     await once(child.stdout, 'data');
-    const stat = readFileSync(`/proc/${child.pid}/stat`, 'utf8');
-    const procStart = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19];
+    const procStart = processStart(child.pid);
     const record = { pid: child.pid, sessionId, cwd: root, kind: 'interactive', procStart, status: 'busy' };
     const file = join(registry, `${child.pid}.json`);
     const save = () => writeFileSync(file, JSON.stringify(record));
@@ -269,8 +269,7 @@ test('Claude registry identifies append-per-write terminals and rejects stale or
 
   owner.record.procStart = '0'; owner.save();
   assert.equal((await find()).active, false, 'reused PID cannot claim a thread');
-  const stat = readFileSync(`/proc/${owner.child.pid}/stat`, 'utf8');
-  owner.record.procStart = stat.slice(stat.lastIndexOf(')') + 2).split(' ')[19]; owner.save();
+  owner.record.procStart = processStart(owner.child.pid); owner.save();
   const duplicate = await launch();
   duplicate.record.status = 'idle'; duplicate.save();
   await assert.rejects(sessions.input(opened.id, 'ambiguous owner'), /still owns|started outside Helm/);

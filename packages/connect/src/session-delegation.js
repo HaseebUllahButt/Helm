@@ -198,7 +198,7 @@ export class SessionDelegation {
   }
 
   /** A task owned by its orchestrator, with durable output and configurable permissions. */
-  async delegate({ id, cwd, profileId, model, mode, effort, task, attachments = [], callerThreadId, worktree = false, hidden = false, tour = false, remoteParent = null, keyPermit, keySource }) {
+  async delegate({ id, cwd, profileId, model, mode, effort, task, attachments = [], callerThreadId, worktree = false, helperCommit, hidden = false, tour = false, remoteParent = null, keyPermit, keySource }) {
     if (typeof task !== 'string' || !task.trim() || (!tour && task.length > 32_000)) {
       throw new Error('a subagent task must contain 1–32000 characters');
     }
@@ -238,9 +238,12 @@ export class SessionDelegation {
     }
     const profiles = await getProfiles();
     const prepared = legacy ? { profile: profiles.find(p => p.id === profileId && !p.disabled), model }
-      : await this.#sessions.prepareLaunch(profileId, model, { pinned: !!keyPermit });
+      : await this.#sessions.prepareLaunch(profileId, model, { pinned: !!keyPermit || !!helperCommit });
     const { profile } = prepared;
     if (!profile || !ENGINES[profile.engine]?.driver) throw new Error('choose a CLI account with a headless driver');
+    if (helperCommit && (profile.id !== profileId || prepared.model !== model)) {
+      throw new Error('The selected account or model changed. Try again.');
+    }
     profileId = profile.id;
     if (['plan', 'readonly', 'read'].includes(parentMode) && (profile.args ?? []).some((arg) => /^--(?:dangerously-skip-permissions|dangerously-bypass-approvals-and-sandbox|yolo)(?:=|$)/.test(arg))) {
       throw new Error('that CLI profile bypasses permissions; choose a profile without bypass flags');
@@ -265,7 +268,7 @@ export class SessionDelegation {
     // Made after every check above, so a refused request leaves no checkout.
     let checkout = null;
     if (worktree) {
-      checkout = await makeHelperWorktree(folder, clip(String(task).trim().split('\n')[0], 40));
+      checkout = await makeHelperWorktree(folder, clip(String(task).trim().split('\n')[0], 40), helperCommit);
       folder = checkout.path;
     }
     // The model the helper will start on (sessions.start): its own, else the account's.
@@ -283,7 +286,7 @@ export class SessionDelegation {
       await this.#sessions.kill(child.id);
       throw new Error('the parent stopped before this task could start');
     }
-    if ((model && child.model !== model) || (selectedMode && child.mode !== selectedMode)) {
+    if ((helperCommit && child.profileId !== profileId) || (model && child.model !== model) || (selectedMode && child.mode !== selectedMode)) {
       await this.#sessions.kill(child.id);
       throw new Error('the CLI refused the selected subagent model or permissions; no task was sent');
     }

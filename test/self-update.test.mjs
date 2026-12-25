@@ -73,7 +73,7 @@ test('restart is immediate with busy chats and an active transfer', async (t) =>
   assert.equal(calls().length, 1);
 });
 
-test('an update retires old waiters and immediately queues daemon replacement', async (t) => {
+test('an update retires old waiters and immediately queues daemon replacement', { skip: process.platform === 'darwin' && 'a fake systemd records the restart' }, async (t) => {
   const calls = fakeServices(t);
   const { remote, installed } = make();
   commit(remote, 'two');
@@ -87,7 +87,7 @@ test('an update retires old waiters and immediately queues daemon replacement', 
   ]);
 });
 
-test('a refused restart is reported and remains retryable', async (t) => {
+test('a refused restart is reported and remains retryable', { skip: process.platform === 'darwin' && 'a fake systemd refuses the restart' }, async (t) => {
   fakeServices(t, true);
   const { remote, installed } = make();
   commit(remote, 'two');

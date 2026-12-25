@@ -13,6 +13,7 @@ import { copyProxy, CopyConnections } from './copy-proxy.js';
 import { sendReceiptDigest } from './send-receiver.js';
 import { verifyHandoffSignature } from './code-transfer.js';
 import { runCopy, rsyncPath } from './copy.js';
+import { rsyncCommand } from './rsync.js';
 import { beginTransferActivity } from '@helm/protocol/transfer-activity';
 const ACTIVE = new Set(['preparing', 'sending', 'finishing']);
 const ID = /^[a-f0-9]{24}$/;
@@ -178,11 +179,16 @@ export class SendEngine {
     let changes;
     try { changes = await abortable(this.rpc(machineId, M.SEND_CHANGES, { destination: r.intent.destination, kind: plan.kind, git: !!plan.git }, { timeout: 300_000 }), signal); }
     catch (error) { if (!/unknown method/i.test(error.message)) throw error; }
-    r.compares = !!changes;
-    if (r.options.overwrite) return;
-    if (!changes?.known) {
+    // Receivers without send.changes also reject rsync's checksum flag.
+    // Even an explicit overwrite cannot safely use size and time alone.
+    if (!changes) {
       r.job.conflict = { files: [], count: 0, commits: 0 };
-      throw new Error(`Helm cannot check ${name} for newer work. ${changes ? '' : 'Update Helm there. '}Send to a new folder, or replace the work there.`);
+      throw new Error(`Update Helm there before replacing files on ${name}, or send to a new folder.`);
+    }
+    if (r.options.overwrite) return;
+    if (!changes.known) {
+      r.job.conflict = { files: [], count: 0, commits: 0 };
+      throw new Error(`Helm cannot check ${name} for newer work. Send to a new folder, or replace the work there.`);
     }
     const { files, commits, more } = await abortable(workAtRisk(plan, changes), signal);
     if (!files.length && !commits && !more) return;
@@ -242,7 +248,7 @@ export class SendEngine {
           if (match) { r.job.bytes.sent = Number(match[1].replaceAll(',', '')); this.update(r); }
         } };
         await this.copy({ machine: r.job.target.machineId, source: plan.path, targetFolder: plan.kind === 'file' ? dirname(r.job.target.path) : r.job.target.path,
-          filterFile: plan.filterFile, excludes: plan.excludes, retries: 2 },
+          filterFile: plan.filterFile, excludes: plan.excludes, retries: 2, verifyContents: r.job.again },
           { network: this.net(), stdout: progress, stderr: { write() {} }, signal: run.abort.signal });
         if (r.options.marker) {
           const { writeMarkerDir } = await import('./bulk-transfer.js');
@@ -266,23 +272,21 @@ export class SendEngine {
           // Only a private stage may be pruned to match the source.
           const own = r.stage !== r.intent.destination;
           if (own) flags.push('--delete-delay');
-          if (r.intent.again) flags.push('--delay-updates');
+          if (r.intent.again) flags.push('--delay-updates', '--checksum');
           if (plan.filterFile) flags.push('--from0', '--filter', `merge ${plan.filterFile}`, ...(own ? ['--delete-excluded'] : []));
           for (const pattern of plan.excludes) flags.push('--exclude', pattern);
-          // Size and time can match by chance, as two commits of one second do.
-          // A replaced folder must not keep part of the old work.
-          // A target too old to be asked also refuses this option.
-          if (r.options.overwrite && r.compares) flags.push('--checksum');
+          const rsync = rsyncCommand();
           let output = '', start = Date.now();
           const code = await new Promise((resolve, reject) => {
-            const child = this.spawnProcess('rsync', [...flags, '-e', remote, '--', plan.path + (plan.kind === 'folder' ? '/' : ''), `${r.job.target.machineId}:${rsyncPath(r.stage)}/`], { stdio: ['ignore','pipe','pipe'], detached: process.platform !== 'win32' }); run.child = child;
+            const child = this.spawnProcess(rsync, [...flags, '-e', remote, '--', plan.path + (plan.kind === 'folder' ? '/' : ''), `${r.job.target.machineId}:${rsyncPath(r.stage)}/`], { stdio: ['ignore','pipe','pipe'], detached: process.platform !== 'win32' }); run.child = child;
             const abort = () => { try { if (process.platform !== 'win32') process.kill(-child.pid, 'SIGTERM'); else child.kill(); } catch {} };
             run.abort.signal.addEventListener('abort', abort, { once: true });
             child.stdout.on('data', chunk => {
               output = (output + chunk).slice(-16384);
               // rsync 3.5 writes "1,212,416B  38% 1,051,379B/s"; older ones leave out the B and the commas in the rate.
-              const lines = [...output.matchAll(/([\d,]+)B?\s+\d+%\s+([\d.,]+)([kMGT]?)B\/s\s+(\d+):(\d+):(\d+).*?(?:xfr#(\d+))?/g)];
-              const p = lines.at(-1); if (p) { r.job.bytes.sent = Number(p[1].replaceAll(',','')); r.job.rate = Number(p[2].replaceAll(',','')) * ({ '': 1, k: 1024, M: 1048576, G: 1073741824, T: 1099511627776 }[p[3]]); r.job.eta = Number(p[4])*3600+Number(p[5])*60+Number(p[6]); const x = output.match(/xfr#(\d+)/g)?.at(-1); if (x) r.job.files.sent = Number(x.slice(4)); this.update(r); }
+              // The one from Homebrew on a Mac writes 807KB/s.
+              const lines = [...output.matchAll(/([\d,]+)B?\s+\d+%\s+([\d.,]+)([kKMGT]?)B\/s\s+(\d+):(\d+):(\d+).*?(?:xfr#(\d+))?/g)];
+              const p = lines.at(-1); if (p) { r.job.bytes.sent = Number(p[1].replaceAll(',','')); r.job.rate = Number(p[2].replaceAll(',','')) * ({ '': 1, k: 1024, K: 1024, M: 1048576, G: 1073741824, T: 1099511627776 }[p[3]]); r.job.eta = Number(p[4])*3600+Number(p[5])*60+Number(p[6]); const x = output.match(/xfr#(\d+)/g)?.at(-1); if (x) r.job.files.sent = Number(x.slice(4)); this.update(r); }
             });
             child.stderr.on('data', c => { r.tail = ((r.tail ?? '') + c).slice(-8192); });
             child.once('error', reject); child.once('close', code => { run.abort.signal.removeEventListener('abort', abort); resolve(code); });

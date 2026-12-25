@@ -9,6 +9,7 @@ import { T } from '@helm/protocol';
 import { beginTransferActivity } from '@helm/protocol/transfer-activity';
 import { codeKeyInfo, signHandoffDigest, verifyHandoffSignature } from './code-transfer.js';
 import { CopyArguments } from './copy-arguments.js';
+import { rsyncCommand } from './rsync.js';
 import { SendReceiver } from './send-receiver.js';
 import { TunnelSender, TunnelReceiver, TUNNEL_WINDOW, COPY_WINDOW } from './tunnel-flow.js';
 
@@ -284,7 +285,7 @@ export class CopyReceiver {
     try {
       if (request.sendJob) sendProof = this.sendReceiver.begin(request.sendJob, caller, request.targetFolder);
       // Home-relative targets arrive as relative paths, so rsync starts at home.
-      child = this.spawnProcess('rsync', request.serverArgs, { shell: false, cwd: homedir(), stdio: ['pipe', 'pipe', 'pipe'] });
+      child = this.spawnProcess(rsyncCommand(), request.serverArgs, { shell: false, cwd: homedir(), stdio: ['pipe', 'pipe', 'pipe'] });
     } catch (err) {
       if (request.sendJob) this.sendReceiver.release(request.sendJob.id);
       return fail(`could not start rsync on this machine: ${err.message}`);
