@@ -225,7 +225,8 @@ async function up() {
   // A service file from before Helm started Node under its own name: fix
   // it, and let systemd start Helm again under that name (own-node.js).
   if (process.env.INVOCATION_ID) {
-    const { renameService } = await import('../src/service.js');
+    const { renameService, raiseShare } = await import('../src/service.js');
+    raiseShare().catch(() => { /* an old systemd: Helm keeps the normal share */ });
     if (await renameService().catch((err) => { console.error(`helm: service file: ${err.message}`); return false; })) {
       console.log('helm: starting again so Helm keeps normal CPU priority');
       // systemd stops this process; go on as before if it does not.
