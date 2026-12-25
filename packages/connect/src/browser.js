@@ -272,7 +272,7 @@ export class BrowserManager {
     // `mode` sets the browser mode for this run only (tests); else the saved choice counts.
     this.extensionWaitMs = extensionWaitMs; this.browsers = browsers; this.modeChoice = mode;
     this.launchWindow = launchWindow; this.windowCheck = canWindow; this.ownerQuietMs = ownerQuietMs; this.windowContexts = new Map(); this.windowIdleMs = windowIdleMs;
-    this.logins = logins; this.loginImports = new Map(); this.directory = directory; this.session = session; this.launch = launch; this.now = now; this.idleMs = idleMs; this.actionTimeoutMs = actionTimeoutMs; this.tabs = new Map(); this.contexts = new Map(); this.serial = new Map(); this.groupTitles = new Map(); this.recovered = new Map(); this.unread = new Set(); this.restores = new Map(); this.tabWrites = new Map(); this.suspending = new Set(); this.browser = null;
+    this.logins = logins; this.loginImports = new Map(); this.directory = directory; this.session = session; this.launch = launch; this.now = now; this.idleMs = idleMs; this.actionTimeoutMs = actionTimeoutMs; this.tabs = new Map(); this.contexts = new Map(); this.serial = new Map(); this.groupTitles = new Map(); this.recovered = new Map(); this.unread = new Set(); this.restores = new Map(); this.tabWrites = new Map(); this.emptySince = new Map(); this.suspending = new Set(); this.browser = null;
     this.flows = new BrowserFlows(directory);
   }
   /** A screen can appear after Helm starts, when its service starts before the desktop. Once seen, windows stay on. */
@@ -552,7 +552,7 @@ export class BrowserManager {
     return session;
   }
   async context(sessionId, loginSeed) {
-    this.owner(sessionId);
+    this.owner(sessionId); this.emptySince.delete(sessionId);
     if (this.contexts.has(sessionId)) return this.contexts.get(sessionId);
     if (!this.recovered.has(sessionId)) this.unread.add(sessionId);
     if (this.canWindow) {
@@ -1826,21 +1826,26 @@ export class BrowserManager {
     }
     for (const sid of [...this.contexts.keys()]) {
       const tabs = [...this.tabs.values()].filter(t => t.sessionId === sid && t.engine === 'chromium');
+      // A chat with no tab (its first page did not open) lets go of the browser after the same idle time.
+      if (tabs.length || this.restores.has(sid)) this.emptySince.delete(sid);
+      else if (!this.emptySince.has(sid)) this.emptySince.set(sid, this.now());
+      const empty = limit => this.now() - (this.emptySince.get(sid) ?? Infinity) > limit;
       // Sign-ins made since the last save survive Chromium dying with Helm.
       const savedAt = this.savedAt?.get(sid) || 0;
       if (tabs.some(t => t.actedAt > savedAt) && this.now() - savedAt > 15000) await this.save(sid).catch(() => {});
       // A window nobody has used for a while is put away: its tabs sleep and
       // come back with the next step. One the owner is looking at or holds stays.
       if (this.windowContexts.has(sid)) {
-        if (tabs.length && tabs.every(t => !this.serial.has(t.id) && !t.dialog && this.now() - t.lastUsed > this.windowIdleMs) && !(await this.anyHeld(tabs))) {
+        if (empty(this.windowIdleMs)) { this.emptySince.delete(sid); await this.putAway(sid); }
+        else if (tabs.length && tabs.every(t => !this.serial.has(t.id) && !t.dialog && this.now() - t.lastUsed > this.windowIdleMs) && !(await this.anyHeld(tabs))) {
           // A look counts as use: the tabs do not close the moment the owner looks away.
           if (await this.watched(tabs)) for (const tab of tabs) tab.lastUsed = this.now();
           else await this.putAway(sid);
         }
         continue;
       }
-      if (!tabs.length || !tabs.every(t => !this.serial.has(t.id) && this.now() - t.lastUsed > this.idleMs)) continue;
-      await this.save(sid); await this.persistTabs(sid); const context = await this.contexts.get(sid); this.suspending.add(sid); try { await context?.close(); } finally { this.suspending.delete(sid); } this.contexts.delete(sid); this.recovered.delete(sid);
+      if (tabs.length ? !tabs.every(t => !this.serial.has(t.id) && this.now() - t.lastUsed > this.idleMs) : !empty(this.idleMs)) continue;
+      this.emptySince.delete(sid); await this.save(sid); await this.persistTabs(sid); const context = await this.contexts.get(sid); this.suspending.add(sid); try { await context?.close(); } finally { this.suspending.delete(sid); } this.contexts.delete(sid); this.recovered.delete(sid);
     }
     if (this.browser && !this.headlessInUse()) await this.shutdownBrowser();
     if (!this.browser && !this.shared && !this.contexts.size) {
