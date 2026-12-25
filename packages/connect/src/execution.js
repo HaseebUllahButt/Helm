@@ -17,7 +17,9 @@ const ID = /^[a-f0-9]{32}$/;
 const MISSING = 'command not found; it may have expired. Do not automatically rerun it.';
 
 const supervisors = new Set();
-function alive(pid, directory) {
+/** How long a new supervisor may take to show its own command line. */
+const STARTING_MS = 10_000;
+function alive(pid, directory, createdAt) {
   if (!Number.isSafeInteger(pid) || pid < 1) return false;
   try {
     process.kill(pid, 0);
@@ -25,7 +27,12 @@ function alive(pid, directory) {
     // a program to read this, so an id that was right once stays right there.
     const known = `${pid} ${directory}`;
     if (supervisors.has(known)) return true;
-    const cmd = processArgv(pid)?.join(' ') ?? '';
+    const argv = processArgv(pid);
+    // Linux shows no arguments for a moment while a program starts. A read
+    // sent right behind the start met that, and called 3 of 40 commands
+    // "unknown" on a busy laptop while they ran as they should.
+    if (argv && !argv.length && Date.now() - createdAt < STARTING_MS) return true;
+    const cmd = argv?.join(' ') ?? '';
     const ours = cmd.includes(directory) && /\/helm-work\.js( |$)/.test(cmd);
     if (ours && process.platform === 'darwin') supervisors.add(known);
     return ours;
@@ -80,12 +87,12 @@ export class ExecutionJobs {
     const dir = this.#dir(id);
     let pid;
     try { pid = Number(readFileSync(join(dir, 'supervisor.pid'), 'utf8')); } catch { /* Worker may still be starting. */ }
-    if (pid && !alive(pid, dir)) {
+    if (pid && !alive(pid, dir, job.createdAt)) {
       // Re-read after the process exits, in case it saved its result meanwhile.
       try { const latest = readExecution(dir); if (latest.status === 'exited') return latest; } catch {}
       return { ...job, status: 'exited', exitCode: 1, error: 'Command status is unknown. Do not rerun it.' };
     }
-    if (!pid && Date.now() - job.createdAt > 10_000) {
+    if (!pid && Date.now() - job.createdAt > STARTING_MS) {
       return { ...job, status: 'exited', exitCode: 1, error: 'Command status is unknown. Do not rerun it.' };
     }
     return job;

@@ -1,11 +1,10 @@
 import { MEMORY_STOP } from '../cgroup-scope.js';
 import { spawn } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
-import { createReadStream } from 'node:fs';
-import { createInterface } from 'node:readline';
 import { Driver, checkVersion, assertFolder, waitForExit, confirmInputWrite } from './index.js';
 import { MADE_WAY_NOTE } from '@helm/protocol/brief';
 import { LineBuffer } from '../line-buffer.js';
+import { fileLines } from '../file-lines.js';
 import { modeFor } from '../modes.js';
 import { nonAgentClaudeTask, staleAgentCards, stoppedTask } from '../claude-tasks.js';
 import { bareModel, compactWindow, configDir } from '../context-limit.js';
@@ -116,6 +115,12 @@ export function localCommandRecord(text) {
   }
   return null;
 }
+
+/**
+ * Claude's own debug note for a turn that ended in the middle of a step,
+ * often because a new message came in. It names no fault and helps nobody.
+ */
+const cutShort = (m) => !!m.errors?.length && m.errors.every((e) => String(e).startsWith('[ede_diagnostic]'));
 
 export class ClaudeDriver extends Driver {
   get confirmsInputWrites() { return true; }
@@ -339,15 +344,11 @@ export class ClaudeDriver extends Driver {
     if (!this.forkFrom) return;
     const { path } = await savedChatTranscript('claude', this.engineSessionId, { ...process.env, ...this.env });
     if (!path) return;
-    const file = createReadStream(expand(path), { encoding: 'utf8' });
-    const lines = createInterface({ input: file, crlfDelay: Infinity });
     let saved = false;
-    try {
-      for await (const line of lines) {
-        try { saved = ['user', 'assistant'].includes(JSON.parse(line).type); } catch { continue; }
-        if (saved) break;
-      }
-    } finally { lines.close(); file.destroy(); }
+    for await (const line of fileLines(expand(path))) {
+      try { saved = ['user', 'assistant'].includes(JSON.parse(line).type); } catch { continue; }
+      if (saved) break;
+    }
     if (saved) { this.forkFrom = null; this.resume = true; }
     else this.engineSessionId = randomUUID();
   }
@@ -555,19 +556,15 @@ export class ClaudeDriver extends Driver {
 
   async checkDelivery({ inputId, clientId }) {
     if (!this.transcript || !clientId) return;
-    const file = createReadStream(this.transcript, { encoding: 'utf8' });
-    const lines = createInterface({ input: file, crlfDelay: Infinity });
-    try {
-      for await (const line of lines) {
-        if (!line.includes(clientId)) continue;
-        let event;
-        try { event = JSON.parse(line); } catch { continue; }
-        if (event.type === 'user' && event.uuid === clientId) {
-          this.push('input.consumed', { inputId });
-          return;
-        }
+    for await (const line of fileLines(this.transcript)) {
+      if (!line.includes(clientId)) continue;
+      let event;
+      try { event = JSON.parse(line); } catch { continue; }
+      if (event.type === 'user' && event.uuid === clientId) {
+        this.push('input.consumed', { inputId });
+        return;
       }
-    } finally { lines.close(); file.destroy(); }
+    }
   }
 
   #checkStart() {
@@ -1277,7 +1274,8 @@ export class ClaudeDriver extends Driver {
     const interrupted = this.#interrupting && m.is_error;
     this.#interrupting = false;
     // Claude ended the turn to read the owner's message next: it made way, it did not fail.
-    const madeWay = !interrupted && this.#sendingNow && m.is_error && m.subtype === 'error_during_execution';
+    const madeWay = !interrupted && m.is_error && m.subtype === 'error_during_execution'
+      && (this.#sendingNow || cutShort(m) && this.#inputs.size > 0);
     this.#sendingNow = false;
     // From here the thread stands on its own; a restart resumes it as usual.
     this.forkFrom = null;
@@ -1293,7 +1291,8 @@ export class ClaudeDriver extends Driver {
       costTotalUsd: m.total_cost_usd,
       usage: m.usage && { input: m.usage.input_tokens, output: m.usage.output_tokens, cacheRead: m.usage.cache_read_input_tokens, cacheWrite: m.usage.cache_creation_input_tokens, inputIncludesCache: false },
       durationMs: m.duration_ms,
-      error: m.is_error && !interrupted && !madeWay ? (m.errors?.join('; ') || m.result || m.subtype) : undefined,
+      error: !m.is_error || interrupted || madeWay ? undefined
+        : cutShort(m) ? 'Claude stopped this reply before it finished.' : m.errors?.join('; ') || m.result || m.subtype,
     });
     this.push('status', { status: 'idle' });
   }

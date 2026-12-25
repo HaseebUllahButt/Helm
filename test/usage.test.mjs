@@ -157,6 +157,33 @@ test('messages copied into a branched chat are counted once, also after a restar
   rmSync(dir, { recursive: true, force: true });
 });
 
+test('a chat moved here counts only what follows the copied part, also when the index already counted all of it', async () => {
+  const dir = tmp(), moved = join(dir, 'z.jsonl'), branch = join(dir, 'a.jsonl');
+  const turn = (id, input = 100) => claudeTurn(id, '2026-09-10', 'claude-opus-5', usage(input, 0));
+  const total = (cache, options) => [...cache.fold([branch, moved], dir, options).values()].map((b) => [b.input, b.turns]);
+  const load = (from) => { const c = new FileRollupCache({ id: 'claude', parser: claudeParser }); if (from) c.loadJSON(JSON.parse(JSON.stringify(from))); return c; };
+  writeFileSync(moved, turn('m1') + turn('m2'));
+  const size = statSync(moved).size, options = { root: dir, copied: (path) => path === moved ? size : 0 };
+  let cache = load();
+  await cache.scan([moved], { root: dir });
+  assert.deepEqual(total(cache), [[200, 2]]);
+  await cache.scan([moved], options);
+  assert.deepEqual(total(cache), []);
+  // A branch made here holds the copied messages too.
+  writeFileSync(branch, turn('m1') + turn('m2') + turn('b1', 5));
+  appendFileSync(moved, turn('m3', 10));
+  cache = load(cache);
+  await cache.scan([branch, moved], options);
+  assert.deepEqual(total(cache), [[15, 2]]);
+  assert.deepEqual(total(cache, { elsewhere: true }), [[215, 4]]);
+  const cold = load();
+  await cold.scan([branch, moved], options);
+  assert.deepEqual(total(cold), total(cache));
+  cache = load(cache);
+  assert.equal((await cache.scan([branch, moved], options)).bytesRead, 0);
+  rmSync(dir, { recursive: true, force: true });
+});
+
 test('a synthetic turn carries no cost and is skipped', async () => {
   const dir = tmp();
   const f = join(dir, 's.jsonl');
@@ -352,6 +379,67 @@ test('a database ledger counts even with no profile naming it', async () => {
   } finally {
     rmSync(join(process.env.XDG_DATA_HOME, 'devin-test'), { recursive: true, force: true });
   }
+});
+
+const OPENCODE_CHATS = `(id TEXT PRIMARY KEY, model TEXT, cost REAL DEFAULT 0, tokens_input INTEGER DEFAULT 0, tokens_output INTEGER DEFAULT 0,
+  tokens_cache_read INTEGER DEFAULT 0, tokens_cache_write INTEGER DEFAULT 0, time_created INTEGER)`;
+
+test('OpenCode 2 counts without the tables of OpenCode 1, and a failed read keeps the last numbers', async () => {
+  const dir = join(process.env.XDG_DATA_HOME, 'opencode'), path = join(dir, 'opencode.db');
+  mkdirSync(dir, { recursive: true });
+  const db = new DatabaseSync(path);
+  db.exec(`CREATE TABLE session_v2 ${OPENCODE_CHATS}`);
+  db.prepare('INSERT INTO session_v2 VALUES (?, ?, 12.5, 3000, 400, 0, 0, ?)').run('ses_1', '{"id":"glm-5.3"}', Date.parse('2026-09-10T10:00:00Z'));
+  db.close();
+  try {
+    // The empty answer that an older Helm saved for this same file.
+    const reader = new UsageReader();
+    const { dbs } = reader.scanners, { sig } = await dbs.lookup('x', [path, `${path}-wal`]);
+    assert.equal(dbs.loadJSON({ id: 'db', entries: { [`opencode2:${path}`]: { sig, value: {}, at: Date.now() } } }), false);
+    assert.equal((await reader.report([], {})).totals.costUsd, 12.5);
+    writeFileSync(path, 'not a database');
+    assert.equal((await reader.report([], { rebuild: true })).totals.costUsd, 12.5);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('OpenCode use counts on the day of each reply, and a chat adds up to its own total', async () => {
+  const dir = join(process.env.XDG_DATA_HOME, 'opencode'), path = join(dir, 'opencode.db');
+  // Outside the folder that goes: a scan saves its index in the background.
+  const indexPath = join(process.env.XDG_DATA_HOME, 'opencode-days-index.json');
+  mkdirSync(dir, { recursive: true });
+  const db = new DatabaseSync(path), at = (day) => Date.parse(`2026-09-${day}T10:00:00Z`);
+  db.exec(`CREATE TABLE session ${OPENCODE_CHATS}; CREATE TABLE session_v2 ${OPENCODE_CHATS};
+    CREATE TABLE message (session_id TEXT, time_created INTEGER, data TEXT); CREATE TABLE session_message (session_id TEXT, time_created INTEGER, data TEXT)`);
+  const chat = (table, id, input, day) => db.prepare(`INSERT INTO ${table} VALUES (?, '{"id":"last-model"}', ?, ?, 0, 0, 0, ?)`).run(id, input / 100, input, at(day));
+  const reply = (table, id, input, day, model) => db.prepare(`INSERT INTO ${table} VALUES (?, ?, ?)`).run(id, at(day), JSON.stringify({
+    ...(table === 'message' ? { role: 'assistant', modelID: model } : { model: { id: model } }), cost: input / 100, tokens: { input, output: 0, cache: { read: 0, write: 0 } } }));
+  const days = async (reader = new UsageReader({ indexPath }), options = {}) => {
+    const { buckets } = await reader.collect([], options);
+    await reader.persist();
+    return Object.fromEntries([...buckets].map(([key, b]) => [key.split('\x00')[1].replace(/T10|\|$/g, ''), [b.input, Math.round(b.billedUsd * 100), b.turns]]).sort());
+  };
+  try {
+    // 10 tokens that no reply explains, and one reply that is not JSON.
+    chat('session', 'a', 110, '01'); reply('message', 'a', 100, '01', 'one');
+    db.exec("INSERT INTO message VALUES ('a', 1, 'broken')");
+    chat('session', 'no-replies', 7, '02');
+    // OpenCode 2 took over chat b and went on with it.
+    chat('session', 'b', 40, '03'); reply('message', 'b', 40, '03', 'one');
+    chat('session_v2', 'b', 45, '03'); reply('session_message', 'b', 40, '03', 'one'); reply('session_message', 'b', 5, '08', 'two');
+    // A fork holds the older replies, but its total holds only its own.
+    chat('session_v2', 'fork', 3, '08'); reply('session_message', 'fork', 40, '03', 'one'); reply('session_message', 'fork', 3, '09', 'two');
+    const first = { '2026-09-01|last-model': [10, 10, 0], '2026-09-01|one': [100, 100, 1], '2026-09-02|last-model': [7, 7, 1],
+      '2026-09-03|one': [40, 40, 1], '2026-09-08|two': [5, 5, 1], '2026-09-09|two': [3, 3, 1] };
+    assert.deepEqual(await days(), first);
+    // Days later, after a restart: only the new use moves.
+    db.exec("UPDATE session SET tokens_input = 2110, cost = 21.1 WHERE id = 'a'"); reply('message', 'a', 2000, '11', 'two');
+    const reader = new UsageReader({ indexPath });
+    await reader.prime();
+    for (const entry of reader.scanners.dbs.entries.values()) entry.at = 0; // the last read is no longer fresh
+    const next = { ...first, '2026-09-11|two': [2000, 2000, 1] };
+    assert.deepEqual(await days(reader), next);
+    assert.deepEqual(await days(reader, { rebuild: true }), next);
+  } finally { db.close(); rmSync(dir, { recursive: true, force: true }); }
 });
 
 test('a remembered rollup folds exactly like the live report', async () => {

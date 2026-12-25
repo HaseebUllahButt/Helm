@@ -43,7 +43,7 @@ export async function startRelay({
     : { password: null, expiresAt: 0 };
 
   const { wss, online, reachable, attachMesh, meshChanged, meshEvent, meshSignal, connectedDevices, kick, callEnv, openTcp, stop: stopWs } = createWsLayer();
-  const { db } = await import('./db.js');
+  const { db, saveSeen } = await import('./db.js');
   const guests = guestAccess({ db, network: loadNetwork, online: reachable, callEnv, port });
   const api = makeHttpHandler({ online: reachable, kick, connectedDevices, callEnv, guests });
   // Public links on <name>.<this host> - see share.js.
@@ -229,6 +229,9 @@ export async function startRelay({
       return socket.destroy();
     }
 
+    // A program or browser on this machine, talking to it directly. Caddy
+    // also comes over loopback, but with the public host and X-Forwarded-For.
+    const local = loopback(req) && LOCAL_HOST.test(String(req.headers.host || '')) && !forwarded(req);
     const asClient = () =>
       wss.handleUpgrade(req, socket, head, (ws) =>
         // `sub` is who this socket authenticated as, kept so a revocation can
@@ -238,10 +241,7 @@ export async function startRelay({
         // queue, which a device token never may.
         wss.emit('connection', ws, req, {
           role: 'client', sub: claims.sub, machine: claims.role === ROLE.MACHINE,
-          // The app served by this machine to a browser on this machine.
-          // Caddy also comes over loopback, but with the public host and
-          // X-Forwarded-For.
-          local: loopback(req) && LOCAL_HOST.test(String(req.headers.host || '')) && !forwarded(req),
+          local,
         })
       );
 
@@ -255,7 +255,7 @@ export async function startRelay({
       try { info = JSON.parse(url.searchParams.get('info') || '{}'); } catch {}
       return wss.handleUpgrade(req, socket, head, (ws) =>
         wss.emit('connection', ws, req, {
-          role: 'env', env: { id: machine.id, name: machine.name }, info,
+          role: 'env', env: { id: machine.id, name: machine.name }, info, local,
         })
       );
     }
@@ -275,6 +275,6 @@ export async function startRelay({
     server, port, guests, online, attachMesh, meshChanged, meshEvent, meshSignal,
     password: auth.password,
     expiresAt: auth.expiresAt,
-    stop: () => { guests.stop(); stopWs(); server.close(); },
+    stop: () => { guests.stop(); stopWs(); server.close(); saveSeen(); },
   };
 }

@@ -147,6 +147,8 @@ export class DriverEvents {
       for (const key of ['model', 'effort', 'mode', 'speed', 'permissionControl']) {
         if (Object.hasOwn(e, key)) s[key] = e[key] || null;
       }
+      // Remembered, so it holds after the agent starts again (codex.js `setSpeed`).
+      if (Object.hasOwn(e, 'speed')) s.normalSpeed = !s.speed || undefined;
       if (this.#core.index.has(s.id)) this.#core.save();
       this.#sessions.emit('session', s);
       return;

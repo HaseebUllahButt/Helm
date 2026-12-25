@@ -160,6 +160,7 @@ export class ManagedChat {
           for (const [choice, option] of (question.options ?? []).entries()) this.write(`   ${choice + 1}) ${safe(option.label)}${option.description ? ` — ${safe(option.description)}` : ''}\n`);
         }
         this.write(`/answer ${safe(request.requestId)} <question number> <choice number or text>\n`);
+        if (request.options?.some((option) => option.id === 'deny')) this.write(`/deny ${safe(request.requestId)}\n`);
       } else {
         this.write(`${(request.options ?? []).map((option) => `/${safe(option.id)} ${safe(request.requestId)}`).join(' · ')}\n`);
       }

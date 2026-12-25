@@ -3,7 +3,7 @@ import { materialize, loadProfiles } from './profiles.js';
 import { localProfileCatalog } from './local-model-accounts.js';
 import { listModels } from './models.js';
 import { modelPrefs, startPrefs, subagentPrefs, accountKey } from './settings.js';
-import { modesFor, defaultMode } from './modes.js';
+import { modesFor, defaultMode, isReadOnly } from './modes.js';
 import { credentialScan } from './credentials.js';
 import { fold } from './brain.js';
 import { activeTurnFromEvents } from './events.js';
@@ -321,13 +321,13 @@ export function visualNote() {
 export function delegationMode(engine, parentMode, requested, configured = null, parentEngine = engine) {
   const modes = modesFor(engine);
   if (requested === 'plan') throw new Error('plan mode is not supported for subagents; dispatch a task instead');
-  const readOnly = ['plan', 'readonly', 'read'].includes(parentMode);
-  const safe = readOnly ? modes.find((m) => ['readonly', 'read'].includes(m.id)) : null;
+  const readOnly = isReadOnly(parentEngine, parentMode);
+  const safe = readOnly ? modes.find((m) => m.short === 'read') : null;
   if (readOnly && !safe) throw new Error(`${engine} has no verified read-only delegation mode`);
   if (requested && !modes.some((m) => m.id === requested)) {
     throw new Error(`invalid subagent mode: ${requested}`);
   }
-  if (readOnly && requested && !['readonly', 'read'].includes(requested)) {
+  if (readOnly && requested && !isReadOnly(engine, requested)) {
     throw new Error('a read-only parent requires a read-only subagent');
   }
   const parent = modesFor(parentEngine).find((m) => m.id === parentMode);

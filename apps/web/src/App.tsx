@@ -20,7 +20,7 @@ import { FirstCodexLogin } from './CodexLogin';
 import { StartingTerminalView } from './session/StartingTerminalView';
 import { beginTerminal, type StartingTerminal } from './startingTerminals';
 import { beginChat, startingChatsError, restoreStartingChats, forgetChat, onStartingChat, sendWhenReady, startAgain, type StartingChat } from './startingChats';
-import { beginChatRead } from './session/useSessionLog';
+import { beginChatRead, readAheadWith } from './session/useSessionLog';
 import { draftFailure, loadDraft } from './draftStore';
 import { holdsDraftImages } from './session/useDraftImages';
 import { EngineMark } from './EngineMark';
@@ -132,6 +132,7 @@ export function App() {
   useEffect(() => {
     if (!auth) return;
     const c = new Client(auth.endpoints, auth.token, auth.trust);
+    readAheadWith(c);
     setPhoneRpc((env, method, params, timeout) => c.rpc(env, method, params, timeout));
     const off = c.on((_e, kind, payload) => {
       if (kind === 'connection') setConn({ online: !!payload.online, reachable: payload.reachable ?? !!payload.online, error: payload.error });

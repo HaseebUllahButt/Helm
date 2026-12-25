@@ -89,7 +89,8 @@ const fingerprint = bytes => createHash('sha256').update(bytes).digest('base64')
  * Returns the offset *after the last complete newline*, never the file size:
  * a log being appended to right now can be stat'ed mid-line, and recording
  * the size would skip past the torn remainder and lose that record forever.
- * The partial tail is simply left for the next pass.
+ * The partial tail is simply left for the next pass. `onLine` gets each line
+ * and the byte where it starts.
  */
 export async function foldLinesFrom(filePath, startByte, onLine, previous) {
   let fh;
@@ -117,7 +118,7 @@ export async function foldLinesFrom(filePath, startByte, onLine, previous) {
       let from = 0;
       let nl;
       while ((nl = data.indexOf(0x0a, from)) !== -1) {
-        if (nl > from) onLine(data.subarray(from, nl).toString('utf8'));
+        if (nl > from) onLine(data.subarray(from, nl).toString('utf8'), pos - data.length + from);
         from = nl + 1;
       }
       // Keep only the end of the complete records, even if the last
@@ -167,7 +168,11 @@ export class FileRollupCache {
     this.id = id;
     this.parser = parser;
     this.sealAfterMs = sealAfterMs;
-    /** path -> { mtimeMs, size, ino, bytes, buckets, state, ids } */
+    /**
+     * path -> { mtimeMs, size, ino, bytes, buckets, state, ids }, and for a
+     * chat moved here: `copied`, the bytes that another machine counts, and
+     * `elsewhere`, their buckets.
+     */
     this.entries = new Map();
   }
 
@@ -179,9 +184,9 @@ export class FileRollupCache {
       && (entry.ino == null || st.ino == null || entry.ino === st.ino);
   }
 
-  #count(entry, dims, tokens) {
+  #count(entry, dims, tokens, copied) {
     const key = bucketKey(dims);
-    const b = entry.buckets[key] ??= blankTokens();
+    const b = (copied ? entry.elsewhere ??= {} : entry.buckets)[key] ??= blankTokens();
     for (const f of FIELDS) if (tokens[f]) b[f] = (b[f] || 0) + tokens[f];
   }
 
@@ -198,11 +203,11 @@ export class FileRollupCache {
     }
     for (const { entry, identified } of read.sort((a, b) => a.st.birthtimeMs - b.st.birthtimeMs)) {
       const mine = [];
-      for (const [key, dims, tokens] of identified) {
+      for (const [key, dims, tokens, copied] of identified) {
         const owner = owners.get(key);
         if (owner && owner !== entry) continue;
         if (!owner) { owners.set(key, entry); mine.push(key); }
-        this.#count(entry, dims, tokens);
+        this.#count(entry, dims, tokens, copied);
       }
       if (mine.length) entry.ids = (entry.ids ?? '') + mine.join('');
     }
@@ -217,13 +222,15 @@ export class FileRollupCache {
    */
   async #read(filePath, entry, startByte, identified) {
     const { parser } = this;
+    let copied = false;
     const add = (dims, tokens, id) => {
       if (!dims?.date || !dims?.model) return;
-      if (id) { identified.push([messageKey(id, dims.date), dims, tokens]); return; }
-      this.#count(entry, dims, tokens);
+      if (id) { identified.push([messageKey(id, dims.date), dims, tokens, copied]); return; }
+      this.#count(entry, dims, tokens, copied);
     };
-    const result = await foldLinesFrom(filePath, startByte, (line) => {
+    const result = await foldLinesFrom(filePath, startByte, (line, at) => {
       if (!parser.wants(line)) return;
+      copied = at < (entry.copied ?? 0);
       let d;
       try { d = JSON.parse(line); } catch { return; }
       try { parser.line(d, entry.state, add); } catch { /* one bad record is not a bad file */ }
@@ -253,8 +260,11 @@ export class FileRollupCache {
    * a Rescan button wants. `rebuild` distrusts the cache key itself and
    * re-reads every byte; it is the only thing that can fix an entry whose
    * (mtime, size, ino) lied, and it costs a cold scan.
+   *
+   * `copied(path)` gives the bytes at the start of a moved chat that another
+   * machine counts (moved-chats.js).
    */
-  async scan(files, { force = false, rebuild = false, concurrency = 16, root = null } = {}) {
+  async scan(files, { force = false, rebuild = false, concurrency = 16, root = null, copied = () => 0 } = {}) {
     if (rebuild) force = true;
     const started = Date.now();
     const stats = blankStats();
@@ -290,7 +300,8 @@ export class FileRollupCache {
     for (const filePath of files) {
       stats.files++;
       const entry = this.entries.get(filePath);
-      const current = entry && entry.version === this.parser.version && !entry.gone;
+      const from = copied(filePath);
+      const current = entry && entry.version === this.parser.version && !entry.gone && (entry.copied ?? 0) === from;
       // Sealed files are still stat'ed. Skipping that was the point of the
       // seal, but a thread resumed after a week appends to the file it was
       // sealed in, and the cached mtime it was judged by never moves - so
@@ -308,7 +319,7 @@ export class FileRollupCache {
       // Grown in place with everything we already read still intact: read the
       // tail only. Anything else (shrunk, replaced, first sight) starts over.
       const appended = !rebuild && current && entry.boundary && st.size > entry.size && entry.ino === st.ino && entry.bytes <= st.size;
-      work.push({ filePath, st, appended: !!appended });
+      work.push({ filePath, st, appended: !!appended, from });
     }
 
     const read = [];
@@ -317,13 +328,13 @@ export class FileRollupCache {
       while (i < work.length && !this.stopped) {
         const item = work[i++];
         if (!item) break;
-        const { filePath, st, appended } = item;
+        const { filePath, st, appended, from } = item;
         let entry = this.entries.get(filePath);
         const start = appended ? entry.bytes : 0;
         let identified = [];
         let result = appended && await this.#read(filePath, entry, start, identified);
         if (!result || result.rewritten) {
-          entry = { buckets: {}, bytes: 0, state: this.parser.initState(), version: this.parser.version };
+          entry = { buckets: {}, bytes: 0, state: this.parser.initState(), version: this.parser.version, ...(from ? { copied: from } : {}) };
           identified = [];
           result = await this.#read(filePath, entry, 0, identified);
           stats.parsed++;
@@ -352,16 +363,17 @@ export class FileRollupCache {
    *
    * `files` scopes the fold to one account's tree; without it the answer would
    * carry every account sharing this index. `root` adds that tree's deleted
-   * files, which are no longer in any listing.
+   * files, which are no longer in any listing. `elsewhere` adds what a moved
+   * chat brought along and another machine counts.
    */
-  fold(files = null, root = null) {
+  fold(files = null, root = null, { elsewhere = false } = {}) {
     const out = new Map();
     const pick = files ? files.map((f) => this.entries.get(f)).filter(Boolean) : [...this.entries.values()];
     if (files && root) {
       for (const [p, e] of this.entries) if (e.gone && p.startsWith(root)) pick.push(e);
     }
     for (const entry of pick) {
-      for (const [key, b] of Object.entries(entry.buckets)) {
+      for (const [key, b] of [...Object.entries(entry.buckets), ...(elsewhere ? Object.entries(entry.elsewhere ?? {}) : [])]) {
         let cur = out.get(key);
         if (!cur) out.set(key, (cur = blankTokens()));
         for (const f of FIELDS) cur[f] += b[f] || 0;
@@ -382,6 +394,7 @@ export class FileRollupCache {
       files[p] = {
         m: e.mtimeMs, s: e.size, i: e.ino, b: e.bytes, k: e.sealed ? 1 : 0,
         h: e.boundary, v: e.version, u: e.buckets, t: e.state, ...(e.ids ? { q: e.ids } : {}), ...(e.gone ? { g: 1 } : {}),
+        ...(e.copied ? { c: e.copied, o: e.elsewhere } : {}),
       };
     }
     return { id: this.id, files };
@@ -394,6 +407,7 @@ export class FileRollupCache {
       this.entries.set(p, {
         mtimeMs: e.m, size: e.s, ino: e.i, bytes: e.b, sealed: !!e.k,
         boundary: e.h, version: e.v, buckets: e.u || {}, state: e.t || this.parser.initState(), ids: e.q, gone: !!e.g,
+        ...(e.c ? { copied: e.c, elsewhere: e.o } : {}),
       });
     }
     return true;
@@ -421,8 +435,9 @@ export class FileRollupCache {
  * uncheckpointed - which for a busy database is a long time.
  */
 export class ResultCache {
-  constructor({ id }) {
+  constructor({ id, version = 1 }) {
     this.id = id;
+    this.version = version;
     /** key -> { sig, value } */
     this.entries = new Map();
   }
@@ -453,11 +468,11 @@ export class ResultCache {
   }
 
   toJSON() {
-    return { id: this.id, entries: Object.fromEntries(this.entries) };
+    return { id: this.id, version: this.version, entries: Object.fromEntries(this.entries) };
   }
 
   loadJSON(data) {
-    if (!data || data.id !== this.id || !data.entries) return false;
+    if (!data || data.id !== this.id || (data.version ?? 1) !== this.version || !data.entries) return false;
     this.entries.clear();
     for (const [k, v] of Object.entries(data.entries)) {
       if (v && typeof v.sig === 'string') this.entries.set(k, v);

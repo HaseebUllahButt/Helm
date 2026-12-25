@@ -1,7 +1,6 @@
-import { createReadStream } from 'node:fs';
-import { createInterface } from 'node:readline';
 import { join } from 'node:path';
 import { expand } from './paths.js';
+import { fileLines } from './file-lines.js';
 
 // Claude uses task frames for helpers, commands and passive watches.
 // Commands count as work, but neither commands nor watches are helpers.
@@ -18,10 +17,8 @@ export async function claudeServiceTasks({ home, cwd, sessionId, ids }) {
   if (!cwd || !/^[a-f0-9-]{36}$/i.test(sessionId ?? '') || !ids.length) return [];
   const wanted = new Set(ids), services = [];
   const path = join(expand(home), 'projects', expand(cwd).replace(/\//g, '-'), `${sessionId}.jsonl`);
-  const input = createReadStream(path, { encoding: 'utf8' });
-  const lines = createInterface({ input, crlfDelay: Infinity });
   try {
-    for await (const line of lines) {
+    for await (const line of fileLines(path)) {
       if (![...wanted].some(id => line.includes(id))) continue;
       let record;
       try { record = JSON.parse(line); } catch { continue; }
@@ -34,7 +31,6 @@ export async function claudeServiceTasks({ home, cwd, sessionId, ids }) {
       if (!wanted.size) break;
     }
   } catch { /* unavailable transcript: preserve the alert until it is reviewed */ }
-  finally { lines.close(); input.destroy(); }
   return services;
 }
 

@@ -1457,7 +1457,7 @@ pre.snippet {
 .q-wait { margin-left: auto; font: 500 var(--t-micro) var(--mono); color: var(--mutedfg); white-space: nowrap; }
 .q-text {
   font-size: 16px; color: var(--text); font-weight: 600; line-height: 1.4; letter-spacing: -0.01em;
-  margin: 2px 0 14px; text-wrap: pretty;
+  margin: 2px 0 14px; text-wrap: pretty; white-space: pre-line;
 }
 .q-hint { font-size: var(--t-micro); color: var(--mutedfg); margin: -10px 0 10px; }
 .q-options { display: flex; flex-direction: column; width: 100%; border-top: 1px solid var(--edge); border-bottom: 1px solid var(--edge); }
@@ -1507,7 +1507,7 @@ pre.snippet {
   margin: 10px 0 0; padding: 10px 12px; font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere;
   background: var(--code-bg); border-radius: var(--radius); color: var(--text-dim); max-height: 30dvh; overflow: auto;
 }
-.q-actions { display: flex; justify-content: flex-end; }
+.q-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .q-actions button { width: auto; margin: 0; min-height: 40px; padding: 8px 20px; border-radius: 10px; font-size: var(--t-body); }
 .q-actions button.primary { background: var(--text); color: var(--bg); font-weight: 600; }
 .q-actions button.primary:disabled { background: var(--accent); color: var(--mutedfg); }

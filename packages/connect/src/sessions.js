@@ -4,6 +4,7 @@ import { BASH_GUARD_MODES } from './pi-settings.js';
 import { nativeAccount } from './native-account.js';
 import { nativeCommands, nativeSettingCommand } from './native-controls.js';
 import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync, rmdirSync, rmSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -652,11 +653,14 @@ export class Sessions extends EventEmitter {
 
   #saveTimer = null;
   #flushSave = () => this.flush();
+  /** The timer's write in progress, and the number of the newest write. */
+  #saving = null;
+  #saveNumber = 0;
 
   /** Mark the index changed; it is written within SAVE_DELAY_MS. */
   #save() {
     if (this.#saveTimer) return;
-    this.#saveTimer = setTimeout(this.#flushSave, SAVE_DELAY_MS);
+    this.#saveTimer = setTimeout(() => this.#saveInBackground(), SAVE_DELAY_MS);
     this.#saveTimer.unref?.();
     pendingSaves.add(this.#flushSave);
   }
@@ -694,11 +698,37 @@ export class Sessions extends EventEmitter {
     return Buffer.concat(parts);
   }
 
+  /**
+   * The timer's write leaves the daemon free: the list is megabytes on a busy
+   * machine, and writing it in place held every request several times a
+   * second. Until its rename the change still counts as waiting, so a flush
+   * meanwhile writes at once and this older copy is thrown away.
+   */
+  async #saveInBackground() {
+    this.#saveTimer = null;
+    if (this.#saving) { this.#save(); return; }
+    const number = ++this.#saveNumber, next = `${INDEX_FILE}.${process.pid}-${number}.tmp`;
+    try {
+      mkdirSync(HELM_DIR, { recursive: true });
+      this.#saving = writeFile(next, this.#indexBytes(), { mode: 0o600 });
+      await this.#saving;
+      if (number === this.#saveNumber) renameSync(next, INDEX_FILE);
+    } catch (error) {
+      // A full disk must not end the daemon. The next change tries again.
+      this.log(`could not save the session list: ${error.message}`);
+    } finally {
+      rmSync(next, { force: true });
+      this.#saving = null;
+      if (!this.#saveTimer) pendingSaves.delete(this.#flushSave);
+    }
+  }
+
   /** Write a waiting index change now. Nothing waiting, nothing written. */
   flush() {
-    if (!this.#saveTimer) return true;
+    if (!this.#saveTimer && !this.#saving) return true;
     clearTimeout(this.#saveTimer);
     this.#saveTimer = null;
+    this.#saveNumber++;
     pendingSaves.delete(this.#flushSave);
     try {
       mkdirSync(HELM_DIR, { recursive: true });
@@ -714,6 +744,17 @@ export class Sessions extends EventEmitter {
   }
 
   // ------------------------------------------------------------------- verbs
+
+  /**
+   * One chat by its whole id, as the list shows it. Empty when this machine
+   * does not have it. Null when only the full list can say: a chat from
+   * another program needs the process scan.
+   */
+  listOne(id) {
+    const s = this.#index.get(id);
+    if (!s) return [];
+    return s.driver && !s.external ? this.#shape([this.#drivenRow(s)], { includeDelegations: true }) : null;
+  }
 
   async list({ includeDelegations = false, parentId = null, includeDetected = false, nested = false } = {}) {
     // One chat's helpers are Helm-driven sessions in the index: answer them
@@ -934,6 +975,7 @@ export class Sessions extends EventEmitter {
   dismissChildFailures(id) { return this.#delegation.dismissChildFailures(id); }
   isDelegatedConversation(engine, id) { return this.#delegation.isDelegatedConversation(engine, id); }
   hasActiveDelegations(id) { return this.#delegation.hasActiveDelegations(id); }
+  waitsForHelpers(id) { return this.#delegation.waitsForHelpers(id); }
   delegate(options) { return this.#delegation.delegate(options); }
   delegationResult(id, options) { return this.#delegation.delegationResult(id, options); }
   messageDelegation(parentId, id, data) { return this.#delegation.messageDelegation(parentId, id, data); }
@@ -1606,7 +1648,7 @@ export class Sessions extends EventEmitter {
       model: s.nativeSocket && !s.nativeManaged ? null : s.model, effort: s.nativeSocket && !s.nativeManaged ? null : s.effort,
       // A reported native policy is for display. Rejoining must not turn it
       // into a policy override; the provider terminal owns that configuration.
-      mode: s.nativeSocket && !s.nativeManaged ? null : s.mode, speed: s.nativeSocket && !s.nativeManaged ? null : s.speed,
+      mode: s.nativeSocket && !s.nativeManaged ? null : s.mode, speed: s.nativeSocket && !s.nativeManaged ? null : s.speed ?? (s.normalSpeed ? 'default' : null),
       engineSessionId: s.engineSessionId,
       nativeSocket: s.nativeSocket,
       nativeManaged: s.nativeManaged,
@@ -2100,7 +2142,8 @@ export class Sessions extends EventEmitter {
     // A card Helm asked itself (helm sudo, helm phone, shared keys): Helm answers it, not the agent.
     if (this.helmAsks?.owns(requestId)) return this.helmAsks.answer(id, requestId, decision ?? {});
     const ask = this.#natives.hookAsks.get(requestId);
-    const asked = this.events.pending(id).find((request) => request.requestId === requestId);
+    const asked = this.events.pending(id).find((request) => request.requestId === requestId)
+      ?? this.events.tail(id, 0).findLast((e) => e.type === 'permission.request' && e.requestId === requestId);
     if (s.nativeCli) {
       if (!ask || ask.id !== id) throw Object.assign(new Error('This question was already answered in the terminal.'), { deliveryNotSent: true });
       // The same answer `claude -p` takes, printed by the waiting hook.
@@ -2114,14 +2157,14 @@ export class Sessions extends EventEmitter {
       }
       ask.reply({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: response } });
       this.#natives.closeHookAsk(requestId, decision?.option);
-      return { ok: true, ...await this.#approvalNote(s, requestId, decision, asked?.title, decision?.option === 'deny') };
+      return { ok: true, ...await this.#approvalNote(s, requestId, decision, asked, decision?.option === 'deny') };
     }
     const d = this.#drivers.get(id);
     if (!d) throw Object.assign(new Error('The agent stopped. This request is no longer open.'), { deliveryNotSent: true });
     await d.answer(requestId, decision);
     // Only Claude's decline takes the owner's words with the answer.
     const carried = decision?.option === 'deny' && DRIVERS[s.driver] === DRIVERS.claude;
-    return { ok: true, ...await this.#approvalNote(s, requestId, decision, asked?.title, carried) };
+    return { ok: true, ...await this.#approvalNote(s, requestId, decision, asked, carried) };
   }
 
   /**
@@ -2175,16 +2218,17 @@ export class Sessions extends EventEmitter {
   /**
    * The note the owner added to an approval. Most answers have no place for
    * words, so it goes to the agent as the owner's next message, after the
-   * answer was taken. The turn id comes from the request, so it is sent once.
+   * answer was taken. The turn id comes from the card's place in the log: an
+   * agent counts its requests from 0 again each time its program starts.
    * A note that fails is said in the chat: the answer itself already counted.
    */
-  async #approvalNote(s, requestId, decision, title, carried) {
+  async #approvalNote(s, requestId, decision, asked, carried) {
     const note = typeof decision?.message === 'string' ? decision.message.trim() : '';
     if (!note || carried || decision?.answers) return {};
-    const what = String(title || 'the request').replace(/[\[\]\n\r]+/g, ' ').trim().slice(0, 80);
+    const what = String(asked?.title || 'the request').replace(/[\[\]\n\r]+/g, ' ').trim().slice(0, 80);
     const verb = decision.option === 'deny' ? 'declined' : 'approved';
     const text = `[helm The owner ${verb} "${what}" and added this note.]\n\n${note}`;
-    const turnId = `approval-note-${String(requestId).replace(/[^A-Za-z0-9._:-]/g, '-')}`.slice(0, 120);
+    const turnId = `approval-note-${asked?.seq ?? 0}-${String(requestId).replace(/[^A-Za-z0-9._:-]/g, '-')}`.slice(0, 120);
     try {
       await this.input(s.id, text, { turnId });
       return { note: 'sent' };
@@ -2301,6 +2345,9 @@ export class Sessions extends EventEmitter {
     return { ok: true, session: s };
   }
 
+  /** Chats that came here from another machine. */
+  movedHere() { return [...this.#index.values()].filter((s) => s.movedFrom); }
+
   /** Mark a chat moving, moved away, or moved here (chat-move.js). A null field clears it. */
   setMove(id, fields) {
     const session = this.get(id);
@@ -2390,6 +2437,7 @@ export class Sessions extends EventEmitter {
     const s = this.get(id);
     if (!s.driver) throw new Error('not a headless session');
     s.speed = speed || null;
+    s.normalSpeed = !s.speed || undefined;
     this.#save();
     const d = this.#drivers.get(id);
     if (d?.setSpeed) await d.setSpeed(s.speed);
@@ -2618,10 +2666,7 @@ export class Sessions extends EventEmitter {
       // On disk before its log goes, so a crash never lists a chat whose history is gone.
       this.#save();
       this.flush();
-      this.events.remove(id);
-      void this.checkpoints.clean((owner) => owner === id).catch((err) => this.log(`[${id}] could not remove its rewind points: ${err.message}`));
-      rmSync(join(HELM_DIR, 'agent-messages', id), { recursive: true, force: true });
-      rmSync(join(HELM_DIR, 'uploads', id), { recursive: true, force: true });
+      this.#dropFiles(id);
       this.#delegation.updateTeam(s);
       this.emit('session', { ...s, status: 'exited', alive: false, deleted: true });
       return { ok: true };
@@ -2629,8 +2674,17 @@ export class Sessions extends EventEmitter {
     if (s.pty) await this.#terminal(s).close(id);
     this.#forgetSession(id);
     this.#save();
+    this.flush();
+    this.#dropFiles(id);
     this.emit('session', { ...s, status: 'exited', alive: false, deleted: true });
     return { ok: true };
+  }
+
+  /** What Helm itself kept for a deleted chat: its log, pictures, files and rewind points. */
+  #dropFiles(id) {
+    this.events.remove(id);
+    void this.checkpoints.clean((owner) => owner === id).catch((err) => this.log(`[${id}] could not remove its rewind points: ${err.message}`));
+    for (const kind of ['agent-messages', 'uploads', 'native-images']) rmSync(join(HELM_DIR, kind, id), { recursive: true, force: true });
   }
 
   /**
@@ -2841,11 +2895,13 @@ export class Sessions extends EventEmitter {
     // Let go of the hosts, without closing what they hold: their shells and
     // agents outlive this daemon by design. A socket left open here kept a
     // stopped daemon's process alive indefinitely.
+    await this.procs.handOff?.().catch((err) => this.log(`could not keep unread agent output: ${err.message}`));
     this.terminals.detach?.();
     this.nativeTerminals.detach?.();
     this.procs.detach?.();
     this.events.flushDeltas?.();
     // Stopping settles turns and drivers, which change the index again.
     this.flush();
+    this.events.close?.();
   }
 }

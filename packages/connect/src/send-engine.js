@@ -65,7 +65,15 @@ export class SendEngine {
     }
   }
 
-  prior(path, target) { return [...this.jobs.values()].filter(r => r.job.source.path === path && r.job.target.machineId === target && r.job.phase === 'done').sort((a,b) => b.job.updatedAt - a.job.updatedAt)[0]; }
+  /**
+   * The last finished send of this path to a machine. A folder made for a task
+   * belongs to the agent that works there, so it counts only when named.
+   */
+  prior(path, target, destination) {
+    return [...this.jobs.values()].filter(r => r.job.source.path === path && r.job.target.machineId === target && r.job.phase === 'done'
+      && (destination ? r.job.target.path === destination : !r.options?.fresh && !r.options?.marker))
+      .sort((a,b) => b.job.updatedAt - a.job.updatedAt)[0];
+  }
   async plan(params, caller) {
     this.authorize(caller); const p = await scanSend(params.path); const net = this.net();
     const state = this.presence();
@@ -80,7 +88,7 @@ export class SendEngine {
     this.authorize(caller); const net = this.net(), peer = net.machines?.[params.targetMachineId];
     if (!peer || peer.id === net.self || net.revoked?.[peer.id]) throw new Error('choose another current machine');
     if (typeof params.path !== 'string' || !params.path) throw new Error('send needs a source path');
-    const path = resolve(expand(params.path)), old = params.fresh ? null : this.prior(path, peer.id);
+    const path = resolve(expand(params.path)), old = params.fresh ? null : this.prior(path, peer.id, params.destination);
     const destination = params.destination ?? old?.job.target.path ?? `~/${basename(path)}`;
     let kind = 'folder'; try { if (lstatSync(path).isFile()) kind = 'file'; } catch {}
     const id = randomBytes(12).toString('hex'), now = Date.now();
@@ -218,7 +226,7 @@ export class SendEngine {
       const [plan, info] = await abortable(Promise.all([scanSend(r.options.path, { includeEnv: r.options.includeEnv, filterFile: join(this.directory, `${r.job.id}.filter`) }), this.capability(r.job.target.machineId)]), run.abort.signal);
       this.timing('scan-and-capability', { jobId: r.job.id });
       if (run.abort.signal.aborted) throw new Error('send cancelled');
-      const old = r.options.fresh ? null : this.prior(plan.path, r.job.target.machineId);
+      const old = r.options.fresh ? null : this.prior(plan.path, r.job.target.machineId, r.options.destination);
       Object.assign(r.job.source, { path: plan.path, kind: plan.kind }); r.job.bytes.total = plan.bytes; r.job.files.total = plan.files; r.job.left = plan.left;
       if (plan.kind === 'file' && plan.files === 0) throw new Error('the source environment file was excluded; include it or choose another file');
       if (!r.intent) {

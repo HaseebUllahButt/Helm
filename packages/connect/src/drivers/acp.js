@@ -24,6 +24,7 @@ import { HELM_DIR } from '../paths.js';
  *                     PyInstaller bundle unpacks ~1GB to answer it)
  *   acpMode(mode)     a helm mode's value for configId 'mode' (or null)
  *   effortId          configId that carries thinking level ('effort'), if any
+ *   effortAtStart     argv already gives the thinking level to a new agent
  *   fallbackCommands  static palette entries for an agent that advertises none
  *   extraCommands     entries appended to whichever list won, for aliases the
  *                     agent never advertises (devin's /usage)
@@ -79,6 +80,24 @@ const KIND = { execute: 'command', edit: 'edit', delete: 'edit', move: 'edit' };
 // under the spawn card, they are not cards themselves.
 const SUBAGENT_TOOL = /subagent|spawn.?agent|^task$/i;
 
+/**
+ * The token counts of a reply, with no token in two of them. The tools count
+ * in two ways: OpenCode gives cached and thinking tokens apart, Devin gives
+ * them again inside the input and the output. The total says which one it is.
+ */
+export function tokensOf(u) {
+  const { inputTokens: input = 0, outputTokens: output = 0, totalTokens: total = Infinity } = u;
+  const cacheRead = u.cachedReadTokens ?? 0, cacheWrite = u.cachedWriteTokens ?? 0, thought = u.thoughtTokens ?? 0;
+  const cache = cacheRead + cacheWrite;
+  const cacheInside = cache > 0 && total < input + output + cache;
+  const thoughtInside = thought > 0 && total < input + output + thought + (cacheInside ? 0 : cache);
+  return {
+    input: cacheInside ? Math.max(0, input - cache) : input,
+    output: output + (thoughtInside ? 0 : thought),
+    cacheRead: u.cachedReadTokens, cacheWrite: u.cachedWriteTokens,
+  };
+}
+
 /** A turn this driver opened, as opposed to one of helm's own queue tickets. */
 const isDriverTurn = (turnId) => String(turnId).startsWith('turn-');
 
@@ -97,6 +116,8 @@ export class AcpDriver extends Driver {
   #pipe = null;
   /** The start in flight, so concurrent callers share it. */
   #starting = null;
+  /** Gives up the start in flight, for Stop. */
+  #stopStart = null;
   /** The stop of an agent that did not have this chat; the next start waits for it. */
   #closing = null;
   #restarting = false;
@@ -108,8 +129,9 @@ export class AcpDriver extends Driver {
   #hosted = false;
   #exited = null;
   #seq = 0;
-  /** Per-instance request-id namespace, so a late answer meant for the
-   *  driver that died cannot resolve a call this one made. */
+  /** Per-instance namespace. A late answer meant for the driver that died
+   *  cannot resolve a call this one made, and an item here never gets the
+   *  id of one that the last Helm showed in the same reply. */
   #tag = randomUUID().slice(0, 4);
   /** request id -> resolve, for calls we sent */
   #calls = new Map();
@@ -139,6 +161,12 @@ export class AcpDriver extends Driver {
   /** The run's own answer, held while an injected prompt is still out. */
   #turnResult = null;
   #interrupting = false;
+  /** The chat's total cost as the agent last gave it, and as it was when the last reply ended. */
+  #cost = null;
+  #paid = null;
+  /** Token counts of the open reply, for an agent that gives them for each model call (Devin). */
+  #used = null;
+  #lastCall = '';
   /** session/load replays the transcript as updates; the log already has it. */
   #loading = false;
   /** latest configOptions the agent advertised (model/mode/effort pickers) */
@@ -214,13 +242,14 @@ export class AcpDriver extends Driver {
     if (this.#closing) await this.#closing;
     if (this.#starting) return this.#starting;
     if (this.#pipe) return;
-    this.#starting = this.#start().catch(async (error) => {
+    const stopped = new Promise((_, reject) => { this.#stopStart = reject; });
+    this.#starting = Promise.race([this.#start(), stopped]).catch(async (error) => {
       // A refused handshake leaves a live pipe without a usable session.
       // Close that process before another caller can retry from initialize.
       if (this.#pipe) await this.#stopPipe(this.#pipe, this.#exited);
       if (this.procId) rmSync(this.#startMark, { force: true });
       throw error;
-    }).finally(() => { this.#starting = null; });
+    }).finally(() => { this.#starting = null; this.#stopStart = null; });
     return this.#starting;
   }
 
@@ -332,6 +361,7 @@ export class AcpDriver extends Driver {
         throw new Error(message);
       }
       this.engineSessionId = created.result.sessionId;
+      this.#paid = 0;
       this.#takeOptions(created.result);
       this.#takeCommands(created.result);
     }
@@ -348,7 +378,7 @@ export class AcpDriver extends Driver {
       if (r.error) this.#refused('mode', mode, r.error);
       else this.#takeOptions(r.result);
     }
-    if (startupEffort) await this.#applyEffort(startupEffort);
+    if (startupEffort && !this.spec.effortAtStart) await this.#applyEffort(startupEffort);
     // From here the agent's own switches - its /code, /fast, and the like -
     // are real changes, mirrored into settings by #modeChanged/#optionsChanged.
     this.#live = true;
@@ -633,6 +663,10 @@ export class AcpDriver extends Driver {
   }
 
   async #applyEffort(effort, forceSettings = false) {
+    if (effort && !this.spec.effortId) {
+      if (this.#live) this.push('error', { kind: 'settings', message: `${this.spec.label ?? this.engine} has no thinking level that Helm can change.` });
+      return false;
+    }
     const before = this.effort;
     this.effort = effort || null;
     const cached = this.#options.find((o) => o.id === this.spec.effortId);
@@ -703,6 +737,7 @@ export class AcpDriver extends Driver {
   /** Wire a pipe - fresh or adopted - into the driver's message loop. */
   #bindPipe(pipe) {
     this.#pipe = pipe;
+    this.#loading = false;
     this.#exited = new Promise((resolve) => {
       pipe.onExit(({ code, signal, stderr, memory }) => {
         this.#pipe = null;
@@ -775,6 +810,7 @@ export class AcpDriver extends Driver {
       this.push('turn.done', { turnId: open, status: 'interrupted', error: 'helm restarted before this message reached the agent' });
     }
     this.#turnId = open && isDriverTurn(open) ? open : null;
+    this.#restoreItems();
     this.#numberedTurn = !!this.#turnId && this.deliveryMode();
     this.#promptId = this.#turnId
       ? (this.resumeEvents?.() ?? []).findLast(e => e.turnId === this.#turnId && e.acpPromptId
@@ -819,6 +855,26 @@ export class AcpDriver extends Driver {
       };
     }
     this.emit('init', this.info ?? { model: this.model, effort: this.effort });
+  }
+
+  /** The open steps of the adopted reply, and the text that was being written. */
+  #restoreItems() {
+    const items = this.itemsOf(this.#turnId);
+    const events = this.#turnId ? this.resumeEvents?.() ?? [] : [];
+    this.#used = events.slice(events.findLastIndex((e) => e.type === 'turn.start' && e.turnId === this.#turnId))
+      .findLast((e) => e.type === 'limits' && e[this.engine]?.reply)?.[this.engine].reply ?? null;
+    const last = items.at(-1);
+    if (last?.open && ['text', 'thinking'].includes(last.kind)) this.#stream = { id: last.id, kind: last.kind };
+    for (const e of items) {
+      if (e.kind === 'subagent') this.#lastSub = e.id;
+      if (!e.open || ['text', 'thinking'].includes(e.kind) || e.name === 'compact') continue;
+      // A later notice carries only what changed, so give back the rest.
+      const named = e.kind === 'subagent' || (e.kind !== 'tool' && !['Bash', 'Edit'].includes(e.name));
+      const acp = { kind: { command: 'execute', edit: 'edit' }[e.kind], title: e.agent?.description ?? e.command ?? e.name, rawInput: e.input,
+        _meta: { ...(named ? { 'cognition.ai/inferenceToolName': e.name } : {}), ...(e.cwd ? { 'cognition.ai/cwd': e.cwd } : {}),
+          ...(e.parentId ? { 'cognition.ai/subagent_context': true } : {}) } };
+      this.#items.set(e.id, { acp, kind: e.kind, command: e.command, changes: e.changes ?? [], name: named ? e.name : null, output: e.output ?? '' });
+    }
   }
 
   // ------------------------------------------------------------------ wire
@@ -918,8 +974,13 @@ export class AcpDriver extends Driver {
 
   /** Open a turn and send its prompt; the response is the turn's end. */
   #prompt(text, prompt, inputId, beforeWrite, numbered) {
-    if (numbered && inputId && this.#writtenInputs.has(inputId)) return;
-    const written = beforeWrite?.();
+    if (numbered && inputId && this.#writtenInputs.has(inputId)) return this.#settleIdle();
+    let written;
+    // Refused, for example by a Stop while the agent started: no prompt goes out.
+    try { written = beforeWrite?.(); }
+    catch (error) { this.#settleIdle(); throw error; }
+    // A Stop with no reply open must not mark this one as stopped.
+    if (!this.#turnId) this.#interrupting = false;
     if (numbered && inputId) this.#writtenInputs.add(inputId);
     const turnId = `turn-${randomUUID().slice(0, 8)}`;
     const promptId = this.#nextId();
@@ -927,6 +988,7 @@ export class AcpDriver extends Driver {
     this.#promptId = promptId;
     this.#numberedTurn = numbered;
     this.#promptMadeProgress = false;
+    this.#used = null;
     this.push('turn.start', { turnId, text, inputId, acpPromptId: promptId, tentative: true });
     if (!this.pending.size) this.push('status', { status: 'working' });
     // The response only arrives when the turn ends - which may be a
@@ -1099,6 +1161,10 @@ export class AcpDriver extends Driver {
     this.#turnId = null;
     this.#promptId = null;
     this.#interrupting = false;
+    // Unknown until one total was seen: a loaded chat can have cost something before.
+    const cost = this.#cost != null && this.#paid != null ? Math.round((this.#cost - this.#paid) * 1e6) / 1e6 : 0;
+    this.#paid = this.#cost ?? this.#paid;
+    const costUsd = cost > 0 ? cost : undefined;
     // A permission request lives inside its prompt. Once the prompt has
     // answered, nothing on the agent side is waiting on a card still shown -
     // close it rather than leave an idle session saying "needs you".
@@ -1114,20 +1180,21 @@ export class AcpDriver extends Driver {
         ...(typeof data?.['cognition.ai/retryable'] === 'boolean' ? { retryable: data['cognition.ai/retryable'] } : {}),
       };
       this.push('error', { message: res.error.message, kind: 'turn', ...details });
-      this.push('turn.done', { turnId, status: 'error', error: res.error.message, ...details,
+      this.push('turn.done', { turnId, status: 'error', error: res.error.message, costUsd, ...details,
         ...(this.#numberedTurn && (res.error.deliveryUncertain || this.#promptMadeProgress) ? { deliveryUncertain: true } : {}) });
       this.push('status', { status: 'idle' });
       return;
     }
     const r = res.result ?? {};
-    const u = r.usage;
+    // Devin's result has only the last model call of the reply.
+    const u = this.#used && this.#used.totalTokens >= (r.usage?.totalTokens ?? 0) ? this.#used : r.usage;
     const interrupted = r.stopReason === 'cancelled';
     this.push('turn.done', {
       turnId,
       status: interrupted ? 'interrupted' : r.stopReason && r.stopReason !== 'end_turn' ? 'error' : 'ok',
       error: r.stopReason && !['end_turn', 'cancelled'].includes(r.stopReason) ? `stopped: ${r.stopReason}` : undefined,
-      usage: u && { input: u.inputTokens, output: u.outputTokens, cacheRead: u.cachedReadTokens },
-      costUsd: u?.cost?.amount ?? u?._meta?.['cognition.ai/totalCreditCost'] ?? undefined,
+      usage: u && tokensOf(u),
+      costUsd: r.usage?.cost?.amount ?? r.usage?._meta?.['cognition.ai/totalCreditCost'] ?? costUsd,
     });
     this.push('status', { status: 'idle' });
   }
@@ -1154,6 +1221,15 @@ export class AcpDriver extends Driver {
   }
 
   async interrupt() {
+    // A message waits for the agent to start. The agent can leave the start
+    // unanswered for good (a sign-in, for example), so Stop ends that agent.
+    if (this.#stopStart && this.#pipe && !this.#adopted && !this.#turnId && ['working', 'blocked'].includes(this.status)) {
+      this.#calls.clear();
+      this.authPending = false;
+      this.#stopStart(Object.assign(new Error('Helm stopped this chat before the agent read the message.'), { code: 'delivery_cancelled', deliveryNotSent: true }));
+      await this.#starting.catch(() => {});
+      return;
+    }
     if (!this.#pipe || !this.engineSessionId) return;
     this.#interrupting = true;
     this.#notify('session/cancel', { sessionId: this.engineSessionId });
@@ -1286,6 +1362,7 @@ export class AcpDriver extends Driver {
       // A replayed transcript is history the event log already holds; the
       // pickers are still worth taking.
       if (u.sessionUpdate === 'config_option_update') this.#takeOptions(u);
+      if (u.sessionUpdate === 'usage_update') this.#paid = u.cost?.amount ?? this.#paid;
       return;
     }
     if ((!p.sessionId || p.sessionId === this.engineSessionId)
@@ -1301,7 +1378,9 @@ export class AcpDriver extends Driver {
       case 'config_option_update': return this.#optionsChanged(u);
       case 'current_mode_update': return this.#modeChanged(u.currentModeId);
       case 'usage_update':
-        this.push('limits', { [this.engine]: { used: u.used, size: u.size, cost: u.cost } });
+        this.#cost = u.cost?.amount ?? this.#cost;
+        this.#modelCall(u);
+        this.push('limits', { [this.engine]: { used: u.used, size: u.size, cost: u.cost, ...(this.#used ? { reply: this.#used } : {}) } });
         return;
       case 'session_info_update': {
         // The name the agent gave its session. It arrives more than once -
@@ -1315,6 +1394,21 @@ export class AcpDriver extends Driver {
       }
       default: return; // user_message_chunk and friends
     }
+  }
+
+  /** Add one model call to the counts of the open reply. */
+  #modelCall({ _meta: meta }) {
+    const count = (name) => meta?.[`cognition.ai/${name}`];
+    if (!this.#turnId || count('inputTokens') == null) return;
+    const call = { inputTokens: count('inputTokens'), outputTokens: count('outputTokens') ?? 0,
+      cachedReadTokens: count('cachedReadTokens') ?? 0, cachedWriteTokens: count('cachedWriteTokens') ?? 0 };
+    // Devin says each call of its main agent a second time, as its subagent view.
+    const said = JSON.stringify(call), again = said === this.#lastCall && meta['cognition.ai/subagent_context'];
+    this.#lastCall = again ? '' : said;
+    if (again) return;
+    const sum = this.#used ?? { totalTokens: 0 };
+    this.#used = Object.fromEntries(Object.entries({ ...call, totalTokens: call.inputTokens + call.outputTokens })
+      .map(([name, n]) => [name, (sum[name] ?? 0) + n]));
   }
 
   #promptProgress() {
@@ -1382,7 +1476,7 @@ export class AcpDriver extends Driver {
     if (!text) return;
     if (!this.#stream || this.#stream.kind !== kind) {
       this.#closeStream();
-      const id = `${this.#turnId ?? 's'}-${kind === 'text' ? 'm' : 'k'}${++this.#itemSeq}`;
+      const id = `${this.#turnId ?? 's'}-${kind === 'text' ? 'm' : 'k'}-${this.#tag}-${++this.#itemSeq}`;
       this.#stream = { id, kind };
       this.push('item.start', { id, kind, turnId: this.#turnId });
     }
@@ -1396,7 +1490,7 @@ export class AcpDriver extends Driver {
   }
 
   #toolCall(u) {
-    this.#toolUpdate({ ...u, toolCallId: u.toolCallId ?? `tool-${++this.#itemSeq}` });
+    this.#toolUpdate({ ...u, toolCallId: u.toolCallId ?? `tool-${this.#tag}-${++this.#itemSeq}` });
   }
 
   #toolUpdate(u) {

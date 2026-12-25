@@ -41,7 +41,7 @@ export const pendingSummary = (pending) => ({ pending: pending.length,
  * The transcript digests are most of a machine's chat list by size; on a
  * slow link a list that carried them took longer than a device waited.
  */
-export const wire = ({ promptSample, unsent, transcript, externalHome, externalLock, externalPid, nativeHome, nativePid, nativeSocket, claudeCommands, nativeAgents, dismissedNativeFailures, nativeSent, externalImported, externalSource, externalTail, externalAfter, externalImagesVersion, externalTranscriptDigests, externalTranscriptDigestBase, externalTranscriptPrefixDigest, externalTranscriptRevision, originHandoffId, delegationReply, taskReturnContext, lastLimits, rewindProcId, rewindFailure, folderStamp, folderKeys, ...s }) => ({
+export const wire = ({ promptSample, unsent, transcript, externalHome, externalLock, externalPid, nativeHome, nativePid, nativeSocket, claudeCommands, nativeAgents, dismissedNativeFailures, nativeSent, externalImported, externalSource, externalTail, externalAfter, externalImagesVersion, externalTranscriptDigests, externalTranscriptDigestBase, externalTranscriptPrefixDigest, externalTranscriptRevision, originHandoffId, delegationReply, taskReturnContext, lastLimits, rewindProcId, rewindFailure, folderStamp, folderKeys, finishedLog, ...s }) => ({
   ...s, rewindSupported: !!DRIVERS[s.driver]?.canRewind && !s.external && !nativeSocket && !s.nativeCli && !s.shared && !rewindFailure,
   // SessionUpdates needs a snapshot when the owner dismisses a failure in place.
   ...(s.recovery && { recovery: { ...s.recovery } }),

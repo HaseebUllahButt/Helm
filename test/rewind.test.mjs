@@ -102,6 +102,7 @@ test('conversation-only rewind leaves files intact, restores exact draft attachm
   assert.equal(readFileSync(join(cwd, 'file'), 'utf8'), 'after second'); assert.equal(result.draft.text, 'first');
   assert.equal(result.draft.attachments[0].data, 'iVBORw0KGgo='); assert.equal(d.boundary.first, true);
   assert.notEqual(result.session.engineSessionId, d.engineSessionId); assert.equal(d.killed, true);
+  assert.deepEqual(sessions.marks(), { [`found:${s.engine}:${d.engineSessionId}`]: 'removed' }, 'the old conversation is not listed as another chat');
   const current = sessions.events.since(s.id); current.forEach(e => apply(cached, e)); assert.equal(cached.turns.length, 0);
   assert.ok(current[0].seq > old.at(-1).seq); assert.equal(current[0].type, 'history.reset');
   assert.ok(sessions.events.window(s.id, { since: old.at(-1).seq }).logFirst > old.at(-1).seq + 1, 'older cached clients must reload a fresh history window');

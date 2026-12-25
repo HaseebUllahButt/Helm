@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { appendFileSync, chmodSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
+import { appendFileSync, chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { EventLog, activeTurnFromEvents, compactEvents } from '../packages/connect/src/events.js';
@@ -228,6 +228,10 @@ test('a parked attachment can be read back for queued-message recovery', () => {
   const log = new EventLog(mkdtempSync(join(tmpdir(), 'helm-events-')));
   const data = 'iVBORw0KGgo=';
   const { ref } = log.putAttachment('s1', { filename: 'a.png', mime: 'image/png', data });
+  // A full disk left a part of the picture: the next send of it saves it whole.
+  writeFileSync(join(log.dir, 's1.att', `${ref}.bin`), 'cut');
+  assert.equal(log.putAttachment('s1', { filename: 'a.png', mime: 'image/png', data }).ref, ref);
+  assert.deepEqual(readdirSync(join(log.dir, 's1.att')), [`${ref}.bin`]);
   assert.equal(log.attachment('s1', ref), data);
   assert.equal(log.attachment('s1', 'missing'), null);
 });
@@ -644,6 +648,41 @@ test('opening a long log never rewrites it', () => {
     utimesSync(file, old, old);
     assert.equal(new EventLog(dir).since('s').length, 2002, 'memory keeps the tail and the turn and item it belongs to');
     assert.equal(statSync(file).mtimeMs, old.getTime(), 'nothing was dropped, so nothing was written');
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});
+
+test('a restart reuses a saved scan only for the same file, and reads the log when the scans are damaged', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'helm-scan-')), scans = join(dir, 'scan-index.sqlite');
+  try {
+    const look = () => {
+      const log = new EventLog(dir), { seq, turns, pending } = log.glance('s');
+      const value = log.derive('s', events => events.filter(e => e.type === 'item.start').map(e => e.id), 0, { name: 'items' });
+      log.close();
+      return JSON.parse(JSON.stringify({ seq, turns: turns.map(e => e.text ?? e.type), pending: pending.map(e => e.requestId), value }));
+    };
+    const log = new EventLog(dir);
+    log.append('s', { type: 'turn.start', turnId: 't1', text: 'first words' });
+    log.append('s', { type: 'item.start', id: 'a', turnId: 't1', kind: 'text' });
+    log.append('s', { type: 'item.delta', id: 'a', text: 'x'.repeat(40_000) });
+    log.append('s', { type: 'permission.request', requestId: 'open', title: 'waiting' });
+    const first = look();
+    assert.deepEqual(first, { seq: 4, turns: ['first words'], pending: ['open'], value: ['a'] });
+    assert.ok(readFileSync(scans).includes('first words'), 'the scan was saved');
+    assert.deepEqual(look(), first, 'the saved scan says the same');
+
+    log.append('s', { type: 'permission.resolved', requestId: 'open', decision: 'allow' });
+    log.append('s', { type: 'turn.start', turnId: 't2', text: 'second words' });
+    const second = { seq: 6, turns: ['first words', 'second words'], pending: [], value: ['a'] };
+    assert.deepEqual(look(), second, 'a longer log is read again');
+
+    for (const end of ['-wal', '-shm']) rmSync(scans + end, { force: true });
+    writeFileSync(scans, 'not a database '.repeat(500));
+    assert.deepEqual(look(), second, 'damaged scans are thrown away');
+
+    const last = new EventLog(dir);
+    last.remove('s');
+    assert.equal(last.glance('s').seq, 0, 'a deleted chat does not come back from its scan');
+    last.close();
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 

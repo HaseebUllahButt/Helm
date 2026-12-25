@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HELM_DIR } from './paths.js';
@@ -18,7 +18,7 @@ import { stripBrief } from '@helm/protocol/brief';
  * off, before an id is called unknown - so a helper is never reported
  * missing just because its machine was slow to say so.
  */
-export async function findNetworkSession(id, { machines, snapshot, rpc, waitMs = 0, waitFor = () => true, onWait, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+export async function findNetworkSession(id, { machines, snapshot, self, rpc, waitMs = 0, waitFor = () => true, onWait, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   if (!id) throw new Error('which session? `helm digest` lists them');
   const ask = async (env, machine) => {
     try {
@@ -34,7 +34,22 @@ export async function findNetworkSession(id, { machines, snapshot, rpc, waitMs =
     }
   };
   const entries = Object.entries(machines ?? {});
-  let inventories = await Promise.all(entries.map(([env, machine]) => ask(env, machine)));
+  // A full id names one chat on one machine. Ask the likely machines first,
+  // one at a time: this one, then the one that had it last. Every agent
+  // command starts here, and all machines together answer as slowly as the
+  // slowest one.
+  const early = new Map();
+  if (FULL_ID.test(id)) {
+    const last = Object.keys(snapshot?.machines ?? {}).find((env) => savedSessions(snapshot.machines[env]).some((s) => s.id === id));
+    for (const env of new Set([self, last])) {
+      if (!machines?.[env]) continue;
+      const found = await ask(env, machines[env]);
+      const session = found.answered && found.sessions.find((s) => s.id === id);
+      if (session) return { env, machine: found.machine, session, ...(found.numberedDelivery ? { numberedDelivery: true } : {}) };
+      early.set(env, found);
+    }
+  }
+  let inventories = await Promise.all(entries.map(([env, machine]) => early.get(env) ?? ask(env, machine)));
   const deadline = Date.now() + waitMs;
   for (let delay = 1000; ; delay = Math.min(delay * 2, 10_000)) {
     const hits = [];
@@ -126,6 +141,9 @@ export const shortId = (id) => {
   if (s.startsWith('pane:')) return s.slice(5);
   return s.slice(0, 6);
 };
+
+/** A whole chat id. A shorter one can match more than one chat. */
+export const FULL_ID = /^[0-9a-f]{12}$/;
 
 /** Whether a chat is the one a person named by its id, short id or start. */
 export const sessionMatches = (session, id) => session.id === id || shortId(session.id) === id || session.id.startsWith(id);
@@ -361,7 +379,13 @@ export function snapshotReply(snap, { machines, have } = {}) {
 
 export function writeSnapshot(snap, file = SNAPSHOT) {
   mkdirSync(HELM_DIR, { recursive: true, mode: 0o700 });
-  writeFileSync(file, JSON.stringify(snap, null, 2), { mode: 0o600 });
+  // In one step: a file cut short by a full disk reads as empty, and the
+  // machines that are off cannot say again what they have.
+  const temporary = `${file}.${process.pid}.tmp`;
+  try {
+    writeFileSync(temporary, JSON.stringify(snap, null, 2), { mode: 0o600 });
+    renameSync(temporary, file);
+  } finally { rmSync(temporary, { force: true }); }
   return snap;
 }
 

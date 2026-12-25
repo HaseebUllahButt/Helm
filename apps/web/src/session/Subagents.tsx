@@ -152,8 +152,9 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
     native: nativeIn(g.id === 'finished' ? [...g.states, ...natives.map((a) => a.status).filter((state) => !known.includes(state))] : g.states) }));
   groups.push({ id: 'offline', title: 'Offline', states: [], items: shown.filter(offline), native: [] });
   const openNative = natives.find((agent) => agent.id === nativeOpen);
-  const readOnly = ['plan', 'readonly', 'read'].includes(parent.mode ?? '');
-  const modes = agent?.modes.filter((option) => option.id !== 'plan' && (!readOnly || ['readonly', 'read'].includes(option.id))) ?? [];
+  const readOnly = ['plan', 'readonly', 'read'].includes(parent.mode ?? '')
+    || agents.find((a) => a.id === parent.profileId)?.modes.find((m) => m.id === parent.mode)?.short === 'read';
+  const modes = agent?.modes.filter((option) => option.id !== 'plan' && (!readOnly || option.short === 'read')) ?? [];
   // The same chips and sheets as the message box, fed the machine's own
   // list for the chosen account: its models, favorites and defaults. What
   // the account list carried paints first, the machine's answer replaces it.

@@ -36,9 +36,12 @@ test('encrypted offline backup keeps removals and receipts; restore cannot start
   bytes[bytes.length - 1] ^= 1; writeFileSync(join(root, 'damaged'), bytes);
   assert.throws(() => restoreBackup({ archive: join(root, 'damaged'), destination: join(root, 'damage'), password }), /Cannot open/);
   assert.equal(existsSync(join(root, 'damage')), false);
-  symlinkSync(join(source, 'network.json'), join(source, 'link'));
-  assert.throws(() => createBackup({ source, destination: join(root, 'link-backup'), password, offline: true }), /regular files/);
-  rmSync(join(source, 'link'));
+  symlinkSync(join(source, 'network.json'), join(source, 'send-receipts', 'helm-node'));
+  assert.throws(() => createBackup({ source, destination: join(root, 'link-backup'), password, offline: true }), /regular files.*send-receipts\/helm-node/);
+  rmSync(join(source, 'send-receipts', 'helm-node'));
+  // Helm puts this link in every data folder on Linux, and makes it again.
+  symlinkSync(process.execPath, join(source, 'helm-node'));
+  assert.equal(createBackup({ source, destination: join(root, 'own-link'), password, offline: true }).files, 4);
   writeFileSync(join(source, REVIEW_FILE), 'invalid marker');
   assert.throws(() => assertRestoreReviewed(source), /blocked for review/);
 });
@@ -66,10 +69,11 @@ test('a file larger than one piece, odd names and empty files come back byte for
   const root = mkdtempSync(join(tmpdir(), 'helm-backup-pieces-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const source = join(root, 'source'), archive = join(root, 'saved.helm'), password = Buffer.from('private pieces test secret');
-  const files = { 'a"},"kind":"folder"}': randomBytes(10), 'big file': randomBytes(7 * 1024 * 1024 + 1), empty: Buffer.alloc(0), 'exact': randomBytes(3 * 1024 * 1024), 'نام': Buffer.from('x') };
+  // Windows reads a backslash as a folder mark; elsewhere it is part of a name.
+  const files = { [process.platform === 'win32' ? 'swap' : 'dev-disk-by\\x2duuid.swap']: randomBytes(5), 'a"},"kind":"folder"}': randomBytes(10), 'big file': randomBytes(7 * 1024 * 1024 + 1), empty: Buffer.alloc(0), 'exact': randomBytes(3 * 1024 * 1024), 'نام': Buffer.from('x') };
   mkdirSync(join(source, 'empty folder'), { recursive: true });
   for (const [name, bytes] of Object.entries(files)) writeFileSync(join(source, name), bytes);
-  assert.equal(createBackup({ source, destination: archive, password, offline: true }).files, 5);
+  assert.equal(createBackup({ source, destination: archive, password, offline: true }).files, 6);
   // The text an older Helm writes, and reads: one JSON.stringify of all entries.
   const entries = readdirSync(source).sort().map(path => path === 'empty folder' ? { path, kind: 'folder' } : { path, kind: 'file', data: files[path].toString('base64') });
   const salt = randomBytes(16), iv = randomBytes(12), cipher = createCipheriv('aes-256-gcm', scryptSync(password, salt, 32), iv);

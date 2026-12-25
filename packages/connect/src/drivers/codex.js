@@ -1,9 +1,8 @@
 import { MEMORY_STOP, CODEX_SCOPE_PREFIX, stoppedForMemory } from '../cgroup-scope.js';
 import { execFile, spawn } from 'node:child_process';
 import { LineBuffer } from '../line-buffer.js';
+import { fileLines } from '../file-lines.js';
 import { mkdirSync, existsSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
-import { createReadStream } from 'node:fs';
-import { createInterface } from 'node:readline';
 import { join } from 'node:path';
 import WebSocket from 'ws';
 import { randomUUID } from 'node:crypto';
@@ -14,6 +13,7 @@ import { stageCodexRewind } from './rewind.js';
 import { Driver, readJsonLines, checkVersion, confirmInputWrite } from './index.js';
 import { reportedMode } from '../native-settings.js';
 import { modeFor } from '../modes.js';
+import { HelperUsage } from '@helm/usage/codex-helpers';
 import { HELM_DIR, expand } from '../paths.js';
 import { codexSessionState, savedChatTranscript } from '../transcript.js';
 import { setTimeout as delay } from 'node:timers/promises';
@@ -783,11 +783,9 @@ async function codexTurnRecord(path, turnId) {
   if (!path || !turnId) return null;
   // A rollout can be hundreds of megabytes. Streamed, the scan yields
   // between chunks instead of holding the file and stalling other chats.
-  const input = createReadStream(path, { encoding: 'utf8' });
-  const lines = createInterface({ input, crlfDelay: Infinity });
   let outcome = null, reply = '';
   try {
-    for await (const line of lines) {
+    for await (const line of fileLines(path)) {
       if (!line.includes(turnId)) continue;
       let p;
       try { p = JSON.parse(line)?.payload; } catch { continue; }
@@ -799,7 +797,7 @@ async function codexTurnRecord(path, turnId) {
       else if (p.type === 'turn_aborted') outcome = 'interrupted';
       else if (['task_started', 'turn_started'].includes(p.type)) outcome ??= 'running';
     }
-  } catch { return null; } finally { lines.close(); input.destroy(); }
+  } catch { return null; }
   return { outcome, reply };
 }
 
@@ -849,8 +847,63 @@ function wholeCommand(command) {
   return words?.length === 3 && words[2].trim() ? words[2] : command;
 }
 
+const ELICITATION = 'mcpServer/elicitation/request';
+const SKIP = 'Skip';
+
+/** The choices of one form field: { label, value }. Empty when the owner types the answer. */
+function fieldChoices(field) {
+  const list = field.type === 'array' ? field.items ?? {} : field;
+  const titled = list.oneOf ?? list.anyOf;
+  if (Array.isArray(titled)) return titled.map((o) => ({ label: String(o.title ?? o.const), value: o.const }));
+  if (Array.isArray(list.enum)) return list.enum.map((value, i) => ({ label: String(list.enumNames?.[i] ?? value), value }));
+  if (field.type === 'boolean') return [{ label: 'Yes', value: true }, { label: 'No', value: false }];
+  return field.default != null && field.type !== 'array' ? [{ label: String(field.default), value: field.default }] : [];
+}
+
+/** The fields of a form that a connected tool server sent, as questions. */
+function formFields({ message, requestedSchema }) {
+  const required = new Set(requestedSchema?.required ?? []);
+  const fields = Object.entries(requestedSchema?.properties ?? {}).filter(([, field]) => field && typeof field === 'object');
+  return fields.map(([id, field], i) => {
+    const name = [field.title || id, field.description].filter(Boolean).join(': ');
+    const twice = fields.some(([other, f]) => other !== id && [f.title || other, f.description].filter(Boolean).join(': ') === name);
+    const choices = fieldChoices(field);
+    return { id, field, name: field.title || id, choices, optional: !required.has(id),
+      question: [i === 0 && message, twice ? `${name} (${id})` : name].filter(Boolean).join('\n') };
+  });
+}
+
+/** The owner's answers in the form's own values. An answer that the form cannot take keeps the card open. */
+function formContent(params, decision) {
+  const content = {};
+  for (const { id, field, name, choices, optional, question } of formFields(params)) {
+    const typed = decision.answers?.[question] ?? decision.answers?.[id];
+    const list = decision.answerLists?.[question] ?? decision.answerLists?.[id]
+      ?? (typed == null ? [] : field.type === 'array' ? String(typed).split(',').map((s) => s.trim()).filter(Boolean) : [String(typed)]);
+    if (!list.length || optional && list.length === 1 && list[0] === SKIP) {
+      if (optional) continue;
+      throw new Error(`Answer “${name}” first.`);
+    }
+    const values = list.map((label) => {
+      const choice = choices.find((c) => c.label === label);
+      if (choice) return choice.value;
+      if (field.type === 'number' || field.type === 'integer') {
+        const number = Number(label);
+        if (!label.trim() || !Number.isFinite(number)) throw new Error(`Type a number for “${name}”.`);
+        return number;
+      }
+      if (field.type === 'boolean' || field.type === 'array' || field.enum || field.oneOf) throw new Error(`Choose one of the answers for “${name}”.`);
+      return label;
+    });
+    content[id] = field.type === 'array' ? values : values[0];
+  }
+  return content;
+}
+
 /** What answering a server request needs from it, kept on its card in the log. */
 const savedParams = (p) => ({
+  ...(p.serverName ? { turnId: p.turnId, serverName: p.serverName, message: p.message, requestedSchema: p.requestedSchema,
+    persist: [p._meta?.persist].flat().includes('session') } : {}),
   ...(p.availableDecisions ? { availableDecisions: p.availableDecisions } : {}),
   ...(p.permissions ? { permissions: p.permissions } : {}),
   ...(p.questions ? { questions: p.questions.map((q) => ({ id: q.id, question: q.question })) } : {}),
@@ -966,6 +1019,8 @@ export class CodexDriver extends Driver {
   #helperSeed = '';
   #helperFirst = false;
   #helperForkUnavailable = false;
+  /** Where the counts of a temporary helper thread go, which Codex does not save. */
+  #helperUsage = null;
   #helperSending = 0;
   #continuingTurn = null;
 
@@ -973,6 +1028,7 @@ export class CodexDriver extends Driver {
     super({ engine: 'codex', ...opts });
     this.threadId = this.engineSessionId ?? null;
     this.monitorOnly = !!opts.monitorOnly;
+    this.speed = opts.speed || null;
     this.nativeManaged = !!opts.nativeManaged;
     this.projectSelected = !!opts.projectSelected;
     this.helperFork = opts.helperFork || null;
@@ -1172,6 +1228,12 @@ export class CodexDriver extends Driver {
     this.threadId = res.result.thread.id;
     this.engineSessionId = this.threadId;
     this.transcript = res.result.thread.path ?? this.transcript;
+    this.#helperUsage = null;
+    if (forked && res.result.thread.ephemeral !== false) {
+      this.#helperUsage = new HelperUsage(expand(this.env?.CODEX_HOME ?? '~/.codex'), this.threadId);
+      try { this.#helperUsage.open(this.model ?? res.result.model, this.cwd); }
+      catch (error) { this.log(`Helm cannot save the usage of this helper: ${error.message}`); }
+    }
     server.attach(this);
     this.#rolloutState = await codexSessionState(this.transcript);
     this.#usage = this.#rolloutState.usage ?? this.#usage;
@@ -1225,6 +1287,17 @@ export class CodexDriver extends Driver {
         await this.#sendText('Continue the task from the saved history.');
       }
     }
+  }
+
+  /** Save one model call of a temporary helper. Counts of a turn that is not its own are its lead's. */
+  #countHelper({ turnId, tokenUsage }) {
+    if (!this.helperFork || !this.threadId || !tokenUsage) return;
+    this.#helperUsage ??= new HelperUsage(expand(this.env?.CODEX_HOME ?? '~/.codex'), this.threadId);
+    if (!this.#helperUsage.exists) return;
+    // The counts can come in the same read as the answer that names the turn.
+    const own = this.#opening || (turnId ? turnId === this.#turnId || this.#knownTurns.has(turnId) || this.#shownTurns.has(turnId)
+      || this.resumeEvents?.().some((e) => e.type === 'turn.start' && e.turnId === turnId) : this.#turnId);
+    if (own) this.#helperUsage.add(tokenUsage, this.model ?? this.info?.model, this.cwd);
   }
 
   #helperMissing(error) { return /(?:no rollout found|thread not found|thread not loaded|unknown thread)/i.test(error?.message ?? ''); }
@@ -1456,7 +1529,7 @@ export class CodexDriver extends Driver {
       sandboxPolicy: policy.sandboxPolicy,
       ...(this.model ? { model: this.model } : {}),
       ...(this.effort ? { effort: this.effort } : {}),
-      ...(this.speed ? { serviceTier: this.speed } : {}),
+      ...(this.speed ? { serviceTier: this.#tier } : {}),
       summary: THINKING_NOTES,
     };
     const wasWorking = this.status === 'working';
@@ -1510,6 +1583,10 @@ export class CodexDriver extends Driver {
         if (turnId) void this.#server?.call('turn/interrupt', { threadId: this.threadId, turnId });
       }, () => {});
       return { error: { message: 'Stopped before Codex confirmed this message.', deliveryUncertain: true } };
+    } catch (error) {
+      // Refused before the write, for example by a Stop while Codex started.
+      if (this.#opening === 1 && !this.#turnId && !this.pending.size && this.status === 'working') this.push('status', { status: 'idle' });
+      throw error;
     } finally {
       this.#opening--;
       this.#openingStops.delete(stop);
@@ -1649,6 +1726,10 @@ export class CodexDriver extends Driver {
       if (this.nativeSocket) this.#nativeTurnStarts.add(commandTurn);
       let res;
       try { res = await this.#openTurn('review/start', { threadId: this.threadId, target }, beforeWrite); }
+      catch (error) {
+        this.push('turn.done', { turnId: commandTurn, status: 'error', error: error.message, receiptUnknown: true });
+        throw error;
+      }
       finally { this.#pendingReview = null; }
       if (res.error) {
         const deliveryUncertain = !!res.error.deliveryUncertain || [...this.#shownTurns.values()].includes(commandTurn);
@@ -1740,7 +1821,7 @@ export class CodexDriver extends Driver {
             `**Thinking:** ${mdEscape(this.effort || this.info?.effort || settings.effort || 'default')}`,
             `**Permissions:** ${mdEscape(this.mode || settings.permissionProfile?.name || settings.approvalPolicy || 'ask')}`,
             `**File access limits:** ${mdEscape(sandboxName(this.info?.sandbox ?? settings.sandboxPolicy))}`,
-            `**Speed:** ${mdEscape(this.speed || settings.serviceTier || 'normal')}`,
+            `**Speed:** ${mdEscape(this.speed ? this.#tier ?? 'normal' : settings.serviceTier || 'normal')}`,
             `**Folder:** ${mdCode(this.cwd || settings.cwd)}`,
             `**Chat:** ${mdCode(this.threadId)}`,
             ...(accountLine ? [`**Account:** ${accountLine}`] : []),
@@ -1776,7 +1857,7 @@ export class CodexDriver extends Driver {
         if (value && !['on', 'off', 'fast', 'normal'].includes(value)) throw new Error('Use /fast, /fast on, or /fast off.');
         const speed = value === 'off' || value === 'normal' ? null : value === 'on' || value === 'fast' ? 'fast' : (this.speed === 'fast' ? null : 'fast');
         await this.setSpeed(speed);
-        this.push('settings', { speed: this.speed });
+        this.push('settings', { speed });
         return `**Fast mode:** ${this.speed === 'fast' ? 'on' : 'off'}.`;
       }
       case 'rename': {
@@ -1868,7 +1949,7 @@ export class CodexDriver extends Driver {
       sandboxPolicy: policy.sandboxPolicy,
       ...(this.model ? { model: this.model } : {}),
       ...(this.effort ? { effort: this.effort } : {}),
-      ...(this.speed ? { serviceTier: this.speed } : {}),
+      ...(this.speed ? { serviceTier: this.#tier } : {}),
       summary: THINKING_NOTES,
     };
     const wasWorking = this.status === 'working';
@@ -2086,7 +2167,7 @@ export class CodexDriver extends Driver {
         sandboxPolicy: policy.sandboxPolicy,
         ...(this.model ? { model: this.model } : {}),
         ...(this.effort ? { effort: this.effort } : {}),
-        ...(this.speed ? { serviceTier: this.speed } : {}),
+        ...(this.speed ? { serviceTier: this.#tier } : {}),
         summary: THINKING_NOTES,
       };
       let res = await this.#callThread('turn/start', params, () => {
@@ -2190,6 +2271,10 @@ export class CodexDriver extends Driver {
         result = { answers };
         break;
       }
+      case ELICITATION:
+        result = decision.option === 'deny' ? { action: 'decline', content: null, _meta: null }
+          : { action: 'accept', content: formContent(raw.params, decision), _meta: decision.option === 'always' ? { persist: 'session' } : null };
+        break;
       default:
         result = { decision: decision.option === 'deny' ? 'decline' : 'accept' };
     }
@@ -2221,8 +2306,12 @@ export class CodexDriver extends Driver {
   /** Rides `turn/start`, so the next message uses it; nothing to restart. */
   async setEffort(effort) { this.effort = effort || null; }
 
-  /** codex's service tier - what the TUI calls /fast. Also per-turn. */
-  async setSpeed(speed) { this.speed = speed || null; }
+  /**
+   * codex's service tier - what the TUI calls /fast. Also per-turn, and Codex
+   * keeps the last one in the saved chat: only a null takes it back to normal.
+   */
+  async setSpeed(speed) { this.speed = speed || 'default'; }
+  get #tier() { return ['normal', 'default'].includes(this.speed) ? null : this.speed; }
 
   async #hasCommands(server, threadId, { allowMissing = false } = {}) {
     const work = await server.call('thread/backgroundTerminals/list', { threadId }, 10_000);
@@ -2421,6 +2510,8 @@ export class CodexDriver extends Driver {
         return;
       case 'thread/tokenUsage/updated': {
         this.#usage = p.tokenUsage;
+        try { this.#countHelper(p); }
+        catch (error) { this.log(`Helm cannot save the usage of this helper: ${error.message}`); }
         // Between replies it only repeats what the chat used before.
         if (!this.#turnId && !this.#opening) this.#paid = p.tokenUsage?.total;
         // The latest call is what the conversation weighs right now.
@@ -2859,7 +2950,8 @@ export class CodexDriver extends Driver {
       this.#restored.delete(requestId);
       // The card the log already shows for this very request.
       // A card saved by an older Helm can hold only a part of the command.
-      const part = m.method === 'item/commandExecution/requestApproval' && p.command && saved.detail !== wholeCommand(p.command);
+      const part = m.method === 'item/commandExecution/requestApproval' && p.command && saved.detail !== wholeCommand(p.command)
+        || m.method === ELICITATION && JSON.stringify(saved.codex?.params) !== JSON.stringify(savedParams(p));
       if (savedRequest(saved).method === m.method && saved.itemId === p.itemId && !part) {
         if (p.isBlocking !== false) this.push('status', { status: 'blocked' });
         return;
@@ -2868,7 +2960,7 @@ export class CodexDriver extends Driver {
       this.push('permission.resolved', { requestId, decision: 'cancelled' });
     }
     const known = this.#items.get(p.itemId) ?? {};
-    let kind, title, detail, questions, reason = p.reason ?? undefined;
+    let kind, title, detail, questions, tool = m.method.split('/')[1], reason = p.reason ?? undefined;
     const options = [{ id: 'allow', role: 'allow', label: 'Allow' }];
     const available = p.availableDecisions ?? [];
     const amend = available.find((d) => typeof d === 'object' && d.acceptWithExecpolicyAmendment);
@@ -2904,6 +2996,35 @@ export class CodexDriver extends Driver {
           options: (q.options ?? []).map((o) => ({ label: o.label ?? String(o), description: o.description })),
         }));
         break;
+      case ELICITATION: {
+        // Codex asks before it uses a connected tool, or the tool's server
+        // asks the owner something itself: a form, or a page to open.
+        const server = tool = p.serverName;
+        const name = p._meta?.codex_approval_kind === 'mcp_tool_call' && p._meta.tool_name;
+        const fields = name ? [] : formFields(p);
+        if (fields.length) {
+          kind = 'question';
+          title = `${server} asks`;
+          options.length = 0;
+          options.push({ id: 'deny', role: 'deny', label: 'Decline' });
+          questions = fields.map((f) => ({ question: f.question, id: f.id, multiSelect: f.field.type === 'array',
+            options: [...f.choices.map((c) => ({ label: c.label })), ...(f.optional ? [{ label: SKIP }] : [])] }));
+          break;
+        }
+        kind = 'tool';
+        if (name) {
+          title = `Use ${name} from ${server}`;
+          reason = p._meta.tool_description || undefined;
+          const input = p._meta.tool_params;
+          detail = input && Object.keys(input).length ? clip(JSON.stringify(input, null, 2), 4000) : undefined;
+          if (savedParams(p).persist) options.push({ id: 'always', role: 'allow-always', label: 'Allow for this session' });
+        } else {
+          title = p.url ? `${server} asks you to open a page` : `${server} asks`;
+          detail = [p.message, p.url].filter(Boolean).join('\n');
+          if (p.url) options[0].label = 'I opened the page';
+        }
+        break;
+      }
       default:
         kind = 'tool';
         title = m.method;
@@ -2913,7 +3034,7 @@ export class CodexDriver extends Driver {
 
     if (p.isBlocking !== false) this.push('status', { status: 'blocked' });
     this.push('permission.request', {
-      requestId, itemId: p.itemId, kind, tool: m.method.split('/')[1], title, detail,
+      requestId, itemId: p.itemId, kind, tool, title, detail,
       parentId: p.threadId && p.threadId !== this.threadId ? this.#subagentThreads.get(p.threadId) : undefined,
       reason, questions, options, defaultTo: 'allow', allowEdit: false,
       codex: { id: m.id, method: m.method, params: savedParams(p) },

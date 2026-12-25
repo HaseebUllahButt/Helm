@@ -197,8 +197,8 @@ changes, neither is overwritten. An update notice links to
 - **Ask your agent to update Helm.** An agent merges GitHub's version into
   yours, keeps your changes, runs the tests and saves the result.
 - **Replace with GitHub's version.** This replaces your changes on every
-  machine. Helm keeps them on a `helm-backup-…` branch (and a stash, if
-  unsaved).
+  machine. Helm keeps them, also the unsaved ones, on a `helm-backup-…`
+  branch.
 
 `helm self-update` gets the newest Helm on this machine.
 `helm self-update --rollback` goes back to the release before it.

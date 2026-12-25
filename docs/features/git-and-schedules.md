@@ -104,6 +104,9 @@ edited files in; with none, the Git sheet says so.
 - **Late runs.** A task at a set time waits for a busy chat, then runs once.
   When the machine was off, or the chat was stopped, for more than 10 minutes
   after the set time, Helm skips that run and shows the missed time.
+  An open error blocks a task in that chat, and Schedules says so. A
+  dismissed error does not. A task that starts new chats also runs after its
+  last chat failed; it waits only for a usage limit.
 - **Events.** Watch a path or glob, a check command's output or exit code,
   a private webhook POST, a chat or helper completion, or a machine that
   comes online. With `--machine`, that machine keeps the trigger and runs

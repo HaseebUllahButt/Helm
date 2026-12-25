@@ -16,7 +16,7 @@
  * The conversation gets a new id so a chat moved back, or moved twice,
  * never collides with the copy it came from.
  */
-import { randomUUID } from 'node:crypto';
+import { randomBytes, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync,
   statSync, writeFileSync, copyFileSync, createWriteStream, lstatSync } from 'node:fs';
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
@@ -26,6 +26,9 @@ import { HELM_DIR, HOME, expand } from './paths.js';
 import { getProfiles } from './profiles.js';
 import { ENGINES } from './engines.js';
 import { fileLines } from './file-lines.js';
+import { scanSend } from './send-plan.js';
+import { copiedBytes, movedChats, movedName, saveMovedChats } from '@helm/usage/moved-chats';
+import { foldLinesFrom } from '@helm/usage/scan-cache';
 
 const ID = /^[a-f0-9]{24}$/;
 const MOVABLE = new Set(['claude', 'codex']);
@@ -106,6 +109,21 @@ async function rewriteTree(source, target, change) {
   }
 }
 
+/** The size and time of a conversation file: they change with every message. */
+const stampOf = (file) => { const { size, mtimeMs } = statSync(file); return { size, mtimeMs }; };
+
+/** Did a file that a move carries change since the last copy started? */
+async function folderChanged(root, since, includeEnv) {
+  const { paths } = await scanSend(root, { includeEnv });
+  for (const path of paths) {
+    // Git writes its index again when somebody only looks at the project.
+    if (path === '.git/index') continue;
+    try { if (lstatSync(join(root, path)).ctimeMs >= since - 20) return true; }
+    catch { return true; }
+  }
+  return false;
+}
+
 export class ChatMoves {
   constructor({ network, sessions, rpc, sendEngine, directory = join(HELM_DIR, 'chat-moves'), profiles = getProfiles }) {
     Object.assign(this, { network, sessions, rpc, sendEngine, directory, profiles });
@@ -155,37 +173,49 @@ export class ChatMoves {
     if (session.movedAway) throw new Error(`This chat already moved to ${session.movedAway.machineName}.`);
     if (session.moving) throw new Error('Helm is already moving this chat.');
     if (session.externalActive || session.nativeCli || session.nativeChat) throw new Error('This chat runs in a terminal. Close it there first.');
-    if (BUSY.has(session.status)) throw new Error('Wait for the reply to finish, then move the chat.');
+    this.#checkQuiet(session);
     const target = net.machines?.[params.targetMachineId];
     if (!target || target.id === net.self || net.revoked?.[target.id]) throw new Error('Choose another machine in this network.');
     if (!line(params.profileId, 256)) throw new Error('Choose an agent account on the other machine.');
-    const cwd = resolve(expand(session.cwd || '~'));
-    if (cwd === HOME || cwd === '/') throw new Error('This chat works in your home folder. Helm cannot copy a whole home folder.');
-    const profiles = await this.profiles();
-    const home = homeOf(profiles.find((p) => p.id === session.profileId) ?? { engine: session.engine });
-    const conversation = conversationFile(session, home);
-    if (!conversation) throw new Error('Helm cannot find this chat\'s conversation file.');
+    const source = await this.#locate(session);
+    const cwd = source.sourceCwd;
     let agents;
     try { ({ agents } = await this.rpc(target.id, M.AGENT_LIST, { models: false }, { timeout: 60_000 })); }
     catch (error) { throw new Error(`Cannot check agent accounts on ${target.name}: ${error.message}`); }
     const account = agents.find((agent) => agent.id === params.profileId && agent.available);
     if (account?.engine !== session.engine) throw new Error(`Choose a signed-in ${ENGINES[session.engine]?.label ?? session.engine} account on ${target.name}.`);
-    const prior = this.sendEngine.prior(cwd, target.id)?.job.target.path;
+    const prior = this.sendEngine.prior(cwd, target.id, params.targetFolder?.trim())?.job.target.path;
     const folder = params.targetFolder?.trim() || prior
       || (cwd.startsWith(`${HOME}/`) ? `~/${relative(HOME, cwd)}` : `~/${basename(cwd)}`);
     await this.#checkFolder(target, folder, prior);
     const record = {
       moveId: params.moveId, sessionId: session.id, targetMachineId: target.id, targetName: target.name,
       profileId: params.profileId, includeEnv: params.includeEnv !== false, folder,
-      engine: session.engine, engineSessionId: session.engineSessionId,
-      newId: randomUUID(),
-      sourceCwd: cwd, home, conversation, title: session.title || basename(cwd),
+      engine: session.engine, ...source,
+      newId: randomUUID(), title: session.title || basename(cwd),
       phase: 'copying-project', createdAt: Date.now(),
     };
     this.#save(record);
     this.sessions.setMove(session.id, { moving: { moveId: record.moveId, machineName: target.name } });
     this.#run(record);
     return this.#view(record);
+  }
+
+  /** The folder and the conversation file that a move of this chat copies. */
+  async #locate(session) {
+    const sourceCwd = resolve(expand(session.cwd || '~'));
+    if (sourceCwd === HOME || sourceCwd === '/') throw new Error('This chat works in your home folder. Helm cannot copy a whole home folder.');
+    const profiles = await this.profiles();
+    const home = homeOf(profiles.find((p) => p.id === session.profileId) ?? { engine: session.engine });
+    const conversation = conversationFile(session, home);
+    if (!conversation) throw new Error('Helm cannot find this chat\'s conversation file.');
+    return { engineSessionId: session.engineSessionId, sourceCwd, home, conversation };
+  }
+
+  /** A reply or a helper still at work would write into a chat that is closed here. */
+  #checkQuiet(session) {
+    if (BUSY.has(session.status)) throw new Error('Wait for the reply to finish, then move the chat.');
+    if (this.sessions.waitsForHelpers?.(session.id)) throw new Error('Wait for the helpers to finish, then move the chat.');
   }
 
   status(params, caller) {
@@ -216,18 +246,27 @@ export class ChatMoves {
   /**
    * Try a failed move again. The chat may have changed since, so copies
    * that finished go again (only the changes travel); a copy that stopped
-   * part way resumes. A failure while opening only opens again. When the
+   * part way resumes. A failure while opening opens the same copy again, or
+   * makes a new one if the chat or its folder changed. When the
    * other machine has newer work in the folder, the owner can replace it or
    * name another folder.
    */
   async #retry(record, { overwrite, targetFolder }, net) {
+    const session = this.sessions.get(record.sessionId);
+    this.#checkQuiet(session);
+    if (session.engine !== record.engine) throw new Error('This chat uses another agent now. Close this window and start a new move.');
+    // The chat was free after the failure: it can have a new conversation or folder.
+    const source = await this.#locate(session);
+    if (source.sourceCwd !== record.sourceCwd) record.projectJob = record.copiedAt = null;
+    if (source.conversation !== record.conversation || source.engineSessionId !== record.engineSessionId) record.copiedChat = null;
+    Object.assign(record, source, { retried: true });
     if (record.newerWork) {
       const folder = targetFolder?.trim();
       if (overwrite === true) record.overwrite = true;
       else if (folder && folder !== record.folder) {
         const target = net.machines[record.targetMachineId];
         await this.#checkFolder(target, folder);
-        record.folder = folder; record.projectJob = null;
+        record.folder = folder; record.targetFolder = null; record.projectJob = null;
       }
       record.newerWork = false;
     }
@@ -244,6 +283,7 @@ export class ChatMoves {
 
   /** Continue moves a restart interrupted, and finish one that opened but did not mark its old chat. */
   start() {
+    void this.noteEarlierMoves().catch(() => {});
     let files = [];
     try { files = readdirSync(this.directory); } catch { return; }
     for (const file of files) {
@@ -253,6 +293,37 @@ export class ChatMoves {
       let marked = false;
       try { marked = !!this.sessions.get(record.sessionId).movedAway; } catch { continue; }
       if (record.phase !== 'done' || !marked) this.#run(record);
+    }
+  }
+
+  /**
+   * Chats that an older Helm moved here have no saved size of the copied part.
+   * Every line has its time, so it is what was written before the chat opened.
+   */
+  async noteEarlierMoves() {
+    const moved = movedChats();
+    const profiles = await this.profiles();
+    for (const session of this.sessions.movedHere?.() ?? []) {
+      const id = session.engineSessionId;
+      if (!MOVABLE.has(session.engine) || !id || !session.createdAt) continue;
+      const file = conversationFile(session, homeOf(profiles.find((p) => p.id === session.profileId) ?? { engine: session.engine }));
+      if (!file?.includes(id) || copiedBytes(moved, file)) continue;
+      const files = [file], extra = join(dirname(file), id);
+      const find = (dir) => { for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        if (entry.isDirectory()) find(join(dir, entry.name));
+        else if (entry.isFile() && entry.name.endsWith('.jsonl')) files.push(join(dir, entry.name));
+      } };
+      if (session.engine === 'claude' && existsSync(extra)) find(extra);
+      const sizes = [];
+      for (const path of files) {
+        let end = null;
+        const { consumed } = await foldLinesFrom(path, 0, (text, at) => {
+          if (end !== null) return;
+          try { if (Date.parse(JSON.parse(text).timestamp) >= session.createdAt) end = at; } catch { /* no time on this line */ }
+        });
+        sizes.push([movedName(path, id), end ?? consumed]);
+      }
+      saveMovedChats(sizes);
     }
   }
 
@@ -297,10 +368,29 @@ export class ChatMoves {
   async #steps(record) {
     const self = this.network().self;
     this.sessions.setMove(record.sessionId, { moving: { moveId: record.moveId, machineName: record.targetName } });
+    if (record.phase === 'opening' && record.retried && await this.#changedSinceCopy(record)) {
+      // The other machine can hold the earlier copy already, or have it open,
+      // so this one gets an id and a staging place of its own.
+      Object.assign(record, { phase: 'copying-project', projectJob: null, chatJob: null,
+        newId: randomUUID(), dropStage: record.stageId ?? record.moveId, stageId: randomBytes(12).toString('hex') });
+      this.#save(record);
+    }
     if (record.phase === 'copying-project') {
-      const job = await this.#send(record, 'projectJob', { path: record.sourceCwd, targetMachineId: record.targetMachineId,
-        destination: record.folder, includeEnv: record.includeEnv, overwrite: record.overwrite === true, internal: true });
-      record.targetFolder = job.target.path;
+      const copy = async () => {
+        if (!record.projectJob) record.copiedAt = Date.now();
+        // Once a copy arrived, its full path names the folder to send to again.
+        const job = await this.#send(record, 'projectJob', { path: record.sourceCwd, targetMachineId: record.targetMachineId,
+          destination: record.targetFolder ?? record.folder, includeEnv: record.includeEnv, overwrite: record.overwrite === true, internal: true });
+        record.targetFolder = job.target.path;
+        // The owner agreed to replace the work that was there, not later work.
+        record.overwrite = false;
+      };
+      await copy();
+      // A copy that arrived before its failure was reported holds the older files.
+      if (record.retried && await folderChanged(record.sourceCwd, record.copiedAt ?? 0, record.includeEnv)) {
+        record.projectJob = null;
+        await copy();
+      }
       record.phase = 'copying-chat';
       this.#save(record);
     }
@@ -310,6 +400,7 @@ export class ChatMoves {
       rmSync(pack, { recursive: true, force: true });
       const change = { oldId: record.engineSessionId, newId: record.newId, from: record.sourceCwd, to: expand(record.targetFolder) };
       const top = TOP[record.engine];
+      record.copiedChat = stampOf(record.conversation);
       if (record.engine === 'claude') {
         const dir = join(pack, top, claudeKey(change.to));
         await rewriteFile(record.conversation, join(dir, `${record.newId}.jsonl`), change);
@@ -321,8 +412,10 @@ export class ChatMoves {
         const place = rel.startsWith('..') ? basename(record.conversation) : rel;
         await rewriteFile(record.conversation, join(pack, top, place.replaceAll(record.engineSessionId, record.newId)), change);
       }
-      const { stage } = await this.rpc(record.targetMachineId, M.CHAT_ADOPT, { moveId: record.moveId, step: 'prepare' }, { timeout: 30_000 });
+      const { stage } = await this.rpc(record.targetMachineId, M.CHAT_ADOPT, { moveId: record.stageId ?? record.moveId, step: 'prepare',
+        ...(record.dropStage ? { drop: record.dropStage } : {}) }, { timeout: 30_000 });
       record.stage = stage;
+      record.dropStage = null;
       await this.#send(record, 'chatJob', { path: pack, targetMachineId: record.targetMachineId, destination: stage, includeEnv: true, internal: true });
       rmSync(pack, { recursive: true, force: true });
       record.phase = 'opening';
@@ -330,8 +423,10 @@ export class ChatMoves {
     }
     if (record.phase === 'opening') {
       const source = this.sessions.get(record.sessionId);
+      // A helper can wake up while the copy travels.
+      this.#checkQuiet(source);
       const opened = await this.rpc(record.targetMachineId, M.CHAT_ADOPT, {
-        moveId: record.moveId, step: 'open', engine: record.engine, id: record.newId,
+        moveId: record.stageId ?? record.moveId, step: 'open', engine: record.engine, id: record.newId,
         cwd: record.targetFolder, profileId: record.profileId, title: source.title || record.title,
         from: { sessionId: record.sessionId, machineName: this.network().machines?.[self]?.name ?? self },
       }, { timeout: 120_000 });
@@ -347,6 +442,15 @@ export class ChatMoves {
     }
   }
 
+  /** Did the chat or its folder change after they were copied? */
+  async #changedSinceCopy(record) {
+    // A move that an older Helm started has no times to compare.
+    if (!record.copiedChat || !record.copiedAt) return true;
+    const now = stampOf(record.conversation);
+    return now.size !== record.copiedChat.size || now.mtimeMs !== record.copiedChat.mtimeMs
+      || folderChanged(record.sourceCwd, record.copiedAt, record.includeEnv);
+  }
+
   /** Target side: give the source a staging place, then open what arrived there. */
   async adopt(params, caller) {
     const net = this.network();
@@ -357,6 +461,8 @@ export class ChatMoves {
     const stage = join(HELM_DIR, 'incoming-chats', params.moveId);
     if (params.step === 'prepare') {
       mkdirSync(dirname(stage), { recursive: true, mode: 0o700 });
+      // A newer copy replaces one that arrived but never opened.
+      if (ID.test(params.drop ?? '') && params.drop !== params.moveId) rmSync(join(dirname(stage), params.drop), { recursive: true, force: true });
       return { stage };
     }
     if (params.step !== 'open') throw new Error('unknown move step');
@@ -369,23 +475,30 @@ export class ChatMoves {
     const top = TOP[params.engine];
     if (existsSync(stage)) {
       const root = join(stage, top);
-      const place = (dir) => {
+      const files = [];
+      const find = (dir) => {
         for (const entry of readdirSync(dir, { withFileTypes: true })) {
           const from = join(dir, entry.name);
           const rel = relative(stage, from);
           const to = join(home, rel);
           if (rel.startsWith('..') || !to.startsWith(join(home, top) + sep) || entry.isSymbolicLink()) throw new Error('The moved chat holds a file outside its place.');
-          if (entry.isDirectory()) { place(from); continue; }
+          if (entry.isDirectory()) { find(from); continue; }
           if (!entry.isFile()) continue;
           // A retry after a lost reply finds its own files already placed.
           if (existsSync(to) && lstatSync(to).size === statSync(from).size) continue;
           if (existsSync(to)) throw new Error('A conversation with this id already exists here.');
-          mkdirSync(dirname(to), { recursive: true });
-          renameSync(from, to);
+          files.push([from, to]);
         }
       };
       if (!existsSync(root)) throw new Error('The moved chat arrived empty.');
-      place(root);
+      find(root);
+      // Usage here starts after these replies: the other machine counts them.
+      // Saved first, or a stop between the two steps counts them twice.
+      saveMovedChats(files.filter(([from]) => from.endsWith('.jsonl')).map(([from, to]) => [movedName(to, params.id), statSync(from).size]));
+      for (const [from, to] of files) {
+        mkdirSync(dirname(to), { recursive: true });
+        renameSync(from, to);
+      }
       rmSync(stage, { recursive: true, force: true });
     }
     const session = await this.sessions.resumeExternal({ engine: params.engine, account: profile.id,
