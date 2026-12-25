@@ -45,6 +45,10 @@ export function useSentDraft(client: Client, env: string, id: string, clear: () 
       try { markDraftSend(env, id, messageId); } catch { /* this screen still clears its own box */ }
     },
     end(messageId: string) { if (sending.current === messageId) sending.current = ''; },
+    /** Whether this device still holds the message and keeps sending it. */
+    onItsWay(messageId: string) {
+      try { return client.pendingActions().some(action => action.actionId === messageId); } catch { return false; }
+    },
     /** Whether the saved draft is still that message, with no edit since. */
     owns: (messageId: string) => draftSend(env, id) === messageId,
   };

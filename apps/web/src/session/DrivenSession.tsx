@@ -412,9 +412,6 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       if (turn.messageId && !turn.numbered) client.confirmDelivered?.(env.id, session.id, turn.messageId);
     }
   }, [client, env.id, session.id, log.last, numberedDelivery]);
-  const stillSending = (messageId: string) => {
-    try { return client.pendingActions().some(action => action.actionId === messageId); } catch { return false; }
-  };
   const sendText = async (body: string, atts: Attachment[], sentReferences = references) => {
     // A big, cold history: compact it first, or keep it as the owner chose.
     const history = staleHistoryNow && !body.startsWith('/') ? (keepFullHistory ? 'full' as const : 'compact' as const) : undefined;
@@ -448,7 +445,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       // Still saved as on its way: the app keeps sending it and the chat
       // shows it with a note. Putting the words back too would invite a
       // second copy.
-      if (!rejectedDelivery(e) && stillSending(messageId)) { await clearSent(); return; }
+      if (!rejectedDelivery(e) && sent.onItsWay(messageId)) { await clearSent(); return; }
       const rejected = rejectedDelivery(e);
       const checkReceipt = numberedDelivery || e.noWrite === true || e.deliveryRetained === true;
       const retryId = rejected && !checkReceipt ? newMessageId() : messageId;

@@ -23,7 +23,7 @@ before(async () => {
         if(method==='session.input'){
           window.calls.push({env,method,params});
           if(window.fail)throw Error('upload failed');
-          if(window.hold)return new Promise(resolve=>window.resolveSend=resolve);
+          if(window.hold)return new Promise((resolve,reject)=>{window.resolveSend=resolve;window.rejectSend=reject;});
         }
         return {ok:true,pending:[]};
       }};
@@ -150,6 +150,20 @@ test('Driven chat opened again during a picture send has an empty box, and keeps
   await p.evaluate(async()=>{window.pending=[];window.resolveSend({ok:true});await new Promise(resolve=>setTimeout(resolve));});
   await visit();
   assert.equal(await p.locator('textarea').inputValue(),'the next message');
+});
+test('Native message that is still on its way leaves the box, so Send cannot repeat it',async t=>{
+  const p=await pageFor(t);
+  await p.locator('textarea').fill('restart the server');
+  await p.evaluate(()=>window.hold=true);
+  await p.getByRole('button',{name:'send',exact:true}).click();
+  await p.waitForFunction(()=>window.calls.length===1);
+  // Two minutes without an answer: the app keeps the message and keeps trying.
+  await p.evaluate(()=>{
+    window.pending=[{env:'laptop',method:'session.deliver',actionId:window.messageNumbers[0],params:window.calls[0].params}];
+    window.rejectSend(Object.assign(new Error('Checking delivery.'),{code:'delivery_pending'}));
+  });
+  await p.waitForFunction(()=>!document.querySelector('[data-preparing]'));
+  assert.equal(await p.locator('textarea').inputValue(),'');
 });
 test('Driven reload during an unconfirmed send keeps the image draft',async t=>{
   const p=await pageFor(t);await p.evaluate(()=>window.showDriven());
