@@ -92,18 +92,26 @@ export async function selfUpdate(dir = ROOT, opts = {}) {
  */
 export async function locked(work) {
   const lock = join(HELM_DIR, 'update.lock');
-  try {
-    mkdirSync(HELM_DIR, { recursive: true });
-    if (existsSync(lock) && abandonedLock(lock)) rmSync(lock, { force: true });
-    const fd = openSync(lock, 'wx');
-    try { writeFileSync(fd, JSON.stringify({ pid: process.pid, start: processStart(process.pid) })); }
-    finally { closeSync(fd); }
-  } catch {
-    return { updated: false, reason: 'an update is already running' };
+  mkdirSync(HELM_DIR, { recursive: true });
+  if (existsSync(lock) && abandonedLock(lock)) rmSync(lock, { force: true });
+  let fd;
+  try { fd = openSync(lock, 'wx'); }
+  catch (error) {
+    if (error.code === 'EEXIST') return { updated: false, reason: 'an update is already running' };
+    throw lockError(error);
   }
+  try { writeFileSync(fd, JSON.stringify({ pid: process.pid, start: processStart(process.pid) })); }
+  catch (error) {
+    // A lock without an owner would block every update for 30 minutes.
+    rmSync(lock, { force: true });
+    throw lockError(error);
+  } finally { closeSync(fd); }
   await removeOrphanBackups().catch(() => {});
   try { return await work(); } finally { rmSync(lock, { force: true }); }
 }
+
+const lockError = (error) => ['ENOSPC', 'EDQUOT'].includes(error.code)
+  ? new Error('The disk is full. Free some space, then update Helm again.', { cause: error }) : error;
 
 // A restart that cuts off an update before it writes its journal (another
 // chat's ship, say) leaves a copy that no record names, and nothing else
@@ -141,7 +149,8 @@ function abandonedLock(file) {
       if (owner.start && start) return owner.start !== start;
     }
   } catch { /* older versions wrote an empty lock, so retain their timeout */ }
-  return Date.now() - statSync(file).mtimeMs > LOCK_STALE_MS;
+  // The other update can end, and remove its lock, during this check.
+  return Date.now() - statSync(file, { throwIfNoEntry: false })?.mtimeMs > LOCK_STALE_MS;
 }
 
 const gitIn = (dir) => (args, opts) => exec('git', ['-C', dir, ...args], opts).then((r) => r.stdout.trim());

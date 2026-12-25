@@ -135,6 +135,17 @@ test('a living updater owns its lock until it finishes', async () => {
   rmSync(lock);
 });
 
+test('a full disk is named, and leaves no lock behind', async t => {
+  const { installed } = make();
+  const { default: fs } = await import('node:fs');
+  const { syncBuiltinESMExports } = await import('node:module');
+  const full = t.mock.method(fs, 'writeFileSync', () => { throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); });
+  syncBuiltinESMExports();
+  try { await assert.rejects(update(installed), /disk is full/); }
+  finally { full.mock.restore(); syncBuiltinESMExports(); }
+  assert.match((await update(installed)).reason, /already at/);
+});
+
 test('a new commit lands as a hard reset to it', async () => {
   const { remote, installed } = make();
   commit(remote, 'two');
