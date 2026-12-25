@@ -1,6 +1,7 @@
 import { errorMessage } from '../errors';
-import { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { createContext, useContext, useEffect, useMemo, useRef, useState, type RefObject } from 'react';
 import { visualDocument } from '@helm/protocol/visual';
+import { flushSync } from 'react-dom';
 import { useDialog } from '../useDialog';
 import { Icon } from '../Icon';
 import type { Visual } from './types';
@@ -41,17 +42,63 @@ export function currentTheme() {
   return theme;
 }
 
-export function VisualFrame({ html, title, height = 420, expanded = false, onEscape }: { html: string; title: string; height?: number; expanded?: boolean; onEscape?: () => void }) {
+/**
+ * Changes the height of a page in the chat without moving the words the
+ * reader looks at. At the latest message the chat stays there; a page that
+ * starts above the view grows upwards. The chat turns the browser's own
+ * scroll anchoring off, so nothing else does this.
+ */
+function keepPlace(node: Element | null | undefined, change: () => void) {
+  const chat = node?.closest('.chat');
+  if (!node || !chat) { change(); return; }
+  const atEnd = chat.scrollHeight - chat.scrollTop - chat.clientHeight < 80;
+  const top = chat.getBoundingClientRect().top;
+  const before = node.getBoundingClientRect();
+  flushSync(change);
+  const after = node.getBoundingClientRect();
+  if (Math.abs(after.height - before.height) < 1) return;
+  if (atEnd) chat.scrollTop = chat.scrollHeight;
+  else if (before.top < top) chat.scrollTop += after.bottom - before.bottom;
+}
+
+/** The real height of each page on this device, so its space is right before it loads. */
+const HEIGHTS = 'helm.visual.heights';
+let heights: Map<string, { width: number; height: number }> | undefined;
+function keptHeights() {
+  if (!heights) {
+    try { heights = new Map(JSON.parse(localStorage.getItem(HEIGHTS) || '[]')); } catch { heights = new Map(); }
+  }
+  return heights;
+}
+function keepHeight(ref: string, width: number, height: number) {
+  const kept = keptHeights(), was = kept.get(ref);
+  if (was?.width === width && was.height === height) return;
+  kept.delete(ref); kept.set(ref, { width, height });
+  if (kept.size > 300) kept.delete(kept.keys().next().value!);
+  try { localStorage.setItem(HEIGHTS, JSON.stringify([...kept])); } catch { /* private mode */ }
+}
+
+export function VisualFrame({ html, title, height = 420, expanded = false, onEscape, onHeight }: { html: string; title: string; height?: number; expanded?: boolean; onEscape?: () => void; onHeight?: (width: number, height: number) => void }) {
   const ref = useRef<HTMLIFrameElement>(null);
   const token = useMemo(() => globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`, []);
   const [measured, setMeasured] = useState(height);
   const escape = useRef(onEscape);
   escape.current = onEscape;
+  const heard = useRef(onHeight);
+  heard.current = onHeight;
   const doc = useMemo(() => visualDocument(html, { token, theme: currentTheme(), expanded }), [html, token, expanded]);
   useEffect(() => {
+    const width = ref.current?.offsetWidth;
     const receive = (event: MessageEvent) => {
       if (event.source !== ref.current?.contentWindow || event.data?.type !== 'helm.visual' || event.data.token !== token) return;
-      if (typeof event.data.height === 'number' && Number.isFinite(event.data.height)) setMeasured(Math.max(120, Math.min(1200, Math.ceil(event.data.height))));
+      // A hidden chat has no layout: its page would report no height at all.
+      if (!expanded && ref.current?.offsetWidth && typeof event.data.height === 'number' && Number.isFinite(event.data.height)) {
+        const next = Math.max(120, Math.min(1200, Math.ceil(event.data.height)));
+        keepPlace(ref.current, () => setMeasured(next));
+        // A page without a doctype never reports less than its frame, so a
+        // height from before the frame changed width is not the real one.
+        if (ref.current.offsetWidth === width) heard.current?.(width, next);
+      }
       if (event.data.escape) escape.current?.();
       // A Ctrl/Cmd key pressed in the page: Helm's own shortcuts still work.
       const key = event.data.key;
@@ -65,7 +112,7 @@ export function VisualFrame({ html, title, height = 420, expanded = false, onEsc
     observer.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'style', 'class'] });
     window.addEventListener('message', receive);
     return () => { observer.disconnect(); window.removeEventListener('message', receive); };
-  }, [token]);
+  }, [token, expanded]);
   return <iframe key={html} ref={ref} className="visual-frame" title={title} src="/helm/visual-frame" onLoad={() => ref.current?.contentWindow?.postMessage({ type: 'helm.visual.load', html: doc }, '*')} sandbox="allow-scripts" referrerPolicy="no-referrer" style={expanded ? undefined : { height: measured }} />;
 }
 
@@ -80,8 +127,8 @@ function VisualDialog({ html, visual, onClose, onSave }: { html: string; visual:
   </div>;
 }
 
-/** Reads a saved page once `active`; Retry asks again. */
-export function useVisualHtml(read: VisualReader | undefined, ref: string, active: boolean) {
+/** Reads a saved page once `active`; Retry asks again. `box` is its place in the chat. */
+export function useVisualHtml(read: VisualReader | undefined, ref: string, active: boolean, box?: RefObject<HTMLElement>) {
   const [html, setHtml] = useState<string>();
   const [error, setError] = useState('');
   const [retry, setRetry] = useState(0);
@@ -90,9 +137,9 @@ export function useVisualHtml(read: VisualReader | undefined, ref: string, activ
     let stale = false;
     setHtml(undefined); setError('');
     if (!read) { setError('Connect to this chat’s machine to load the image or page.'); return; }
-    read(ref).then(result => { if (!stale) setHtml(result.html ?? ''); }).catch(err => { if (!stale) setError(errorMessage(err, { fallback: 'Helm cannot load this visual.' })); });
+    read(ref).then(result => { if (!stale) keepPlace(box?.current, () => setHtml(result.html ?? '')); }).catch(err => { if (!stale) setError(errorMessage(err, { fallback: 'Helm cannot load this visual.' })); });
     return () => { stale = true; };
-  }, [active, read, ref, retry]);
+  }, [active, read, ref, retry, box]);
   return { html, error, retry: () => setRetry(value => value + 1) };
 }
 
@@ -196,11 +243,15 @@ export function VisualReply({ visual, read: supplied }: { visual: Visual; read?:
   const live = visual.url !== undefined, url = liveUrl(visual);
   const ref = useRef<HTMLDivElement>(null);
   const [visible, setVisible] = useState(false);
-  const { html, error, retry } = useVisualHtml(read, visual.ref, visible && !live && visual.kind !== 'pdf');
+  const { html, error, retry } = useVisualHtml(read, visual.ref, visible && !live && visual.kind !== 'pdf', ref);
   const [open, setOpen] = useState(false);
   const [folded, fold] = useFolded(visual.ref);
   useEffect(() => {
-    const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) { setVisible(true); observer.disconnect(); } }, { rootMargin: '300px' });
+    const observer = new IntersectionObserver(entries => { if (entries.some(entry => entry.isIntersecting)) { setVisible(true); observer.disconnect(); } }, {
+      // A margin counts only from the box that scrolls; from the window, the
+      // page began to load after the reader already saw its place.
+      root: ref.current?.closest('.chat'), rootMargin: '1000px 0px',
+    });
     if (ref.current) observer.observe(ref.current);
     return () => observer.disconnect();
   }, []);
@@ -230,6 +281,8 @@ export function VisualReply({ visual, read: supplied }: { visual: Visual; read?:
       <button aria-expanded={false} onClick={() => fold(false)}>Show</button>
     </span>}
   </div>;
+  const kept = keptHeights().get(visual.ref);
+  const height = kept && (!html || kept.width === ref.current?.offsetWidth) ? kept.height : visual.height;
   return <div ref={ref} className="visual-reply">
     {/* No title bar: the picture is the reply. Small corner buttons put it
         in the canvas or open it full size, where its source and Save live. */}
@@ -238,7 +291,7 @@ export function VisualReply({ visual, read: supplied }: { visual: Visual; read?:
       {toCanvas}
       <button className="visual-open" aria-label={`Expand ${visual.title}`} title="Expand" onClick={() => setOpen(true)}><Icon name="popout" size={14} /></button>
     </span>}
-    {html ? <VisualFrame html={html} title={visual.title} height={visual.height} /> : <div className="visual-placeholder" style={{ minHeight: Math.min(visual.height, 420) }} role={error ? 'alert' : 'status'}>
+    {html ? <VisualFrame html={html} title={visual.title} height={height} onHeight={(width, height) => keepHeight(visual.ref, width, height)} /> : <div className="visual-placeholder" style={{ minHeight: height }} role={error ? 'alert' : 'status'}>
       {error ? <><span>{error}</span><button onClick={retry}>Retry</button></> : 'Loading visual…'}
     </div>}
     {open && html && <VisualDialog html={html} visual={visual} onClose={() => setOpen(false)} onSave={() => saveVisual(html, visual.title)} />}

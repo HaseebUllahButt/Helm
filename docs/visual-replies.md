@@ -30,6 +30,11 @@ chromium` or `HELM_CHROMIUM_PATH`); render does not.
 - If delivery is uncertain, the error prints a `--render-id`; retry with it
   to avoid a duplicate. Different pages need different ids.
 - The frame grows to 1200 px, then the page scrolls inside it.
+- The chat turns browser scroll anchoring off, so a page that changes
+  height must keep the reader's place itself (`keepPlace` in
+  VisualReply.tsx). Each device remembers a page's height with its width,
+  so its space is right the next time. The browser pauses a page that is
+  out of view: a late height can arrive only when the reader gets there.
 - Limits: HTML 512 KiB, whole snapshot 4 MiB. Local images (`img`,
   `srcset`, SVG images, posters, CSS `url()`) are copied in; each must
   really be a PNG, JPEG, GIF, WebP, AVIF or SVG up to 2 MiB (the extension
