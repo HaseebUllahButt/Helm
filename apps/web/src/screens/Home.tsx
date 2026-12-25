@@ -219,7 +219,7 @@ export function Home({ client, machines, needs, brain, near, onOpenMachine, onDa
         ) : controls.sheet}
         <form className="home-ask" onSubmit={(e) => { e.preventDefault(); start(); }}>
           <textarea
-            ref={box} rows={2} value={text} autoFocus
+            data-saved="" ref={box} rows={2} value={text} autoFocus
             placeholder={machine ? 'Name a project or describe the work…' : 'No machine is online.'} aria-label="Ask anything"
             disabled={!machine} onChange={(e) => setText(e.target.value)} onKeyDown={onKey}
           />

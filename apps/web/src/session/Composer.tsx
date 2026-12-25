@@ -631,7 +631,7 @@ function ComposerBody({ suggestion, ask, compacting, draft, setDraft, onSend, on
             enterKeyHint={touch ? 'enter' : 'send'}
             placeholder={completion ? '' : placeholder}
             aria-description={completion ? `Press Tab to insert “${completion}”` : undefined}
-            aria-label={`Message ${engine}`} data-composer=""
+            aria-label={`Message ${engine}`} data-composer="" data-saved=""
             onChange={(e) => {
               historyAt.current = null;
               if (!deleteTags(e.currentTarget, e.target.value)) setDraft(e.target.value);
@@ -716,6 +716,7 @@ function ComposerBody({ suggestion, ask, compacting, draft, setDraft, onSend, on
                 aria-label={dictation.state === 'recording' ? `Stop recording, ${fmtSeconds(dictation.seconds)}`
                   : dictation.state === 'working' ? 'transcribing' : 'Speak a message'}
                 aria-pressed={dictation.state === 'recording'}
+                data-unsaved={dictation.state === 'idle' ? undefined : ''}
               >
                 {dictation.state === 'recording' && <span className="mic-wave" aria-hidden="true" />}
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"

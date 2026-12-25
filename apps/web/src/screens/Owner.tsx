@@ -120,7 +120,7 @@ export function OwnerView({ client, envs, onBack }: { client: Client; envs: Envi
         {online.length > 0 && !record && !error && <div className="empty quiet">Reading the list…</div>}
         {record && (
           <div className="owner-list">
-            <textarea ref={box} className="owner-lines" aria-label="Your preferences, one on each line" rows={4}
+            <textarea ref={box} data-saved={dirty ? undefined : ''} className="owner-lines" aria-label="Your preferences, one on each line" rows={4}
               value={text} onChange={(e) => setText(e.target.value)} placeholder="Plain English, short replies" spellCheck />
             <div className="owner-foot">
               <span className="note">{changed(record)}</span>
