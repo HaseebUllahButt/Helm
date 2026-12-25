@@ -28,10 +28,24 @@ jobs:
         with:
           node-version: 24
           package-manager-cache: false
+      # Intel runners slow down when Cargo and npm compete for CPU.
+      # Keep their locked dependencies between runs. The installer still
+      # builds the checked-out reader and loads it with the selected Node.
+      - name: Identify the Intel Rust compiler
+        if: runner.arch == 'X64'
+        run: echo "RUST_ID=$(rustc -vV | shasum -a 256 | cut -d' ' -f1)" >> "$GITHUB_ENV"
+      - uses: actions/cache@v6
+        if: runner.arch == 'X64'
+        with:
+          path: ${{ runner.temp }}/helm-cargo
+          key: mac-intel-${{ env.RUST_ID }}-${{ hashFiles('native/log-index/Cargo.lock', 'native/log-index/Cargo.toml') }}
       - name: Install Helm with the system Bash
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/helm-cargo
+          HELM_PARALLEL_READER: ${{ runner.arch == 'ARM64' && '1' || '0' }}
         run: |
           git branch install-check HEAD
-          HELM_PARALLEL_READER=1 HELM_REPO="file://$PWD" HELM_BRANCH=install-check /bin/bash install.sh
+          HELM_REPO="file://$PWD" HELM_BRANCH=install-check /bin/bash install.sh
           cd "$HOME/.helm-src"
           node -e 'require("@homebridge/node-pty-prebuilt-multiarch")'
           node --test test/pty.test.mjs
