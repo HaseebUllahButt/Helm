@@ -226,7 +226,7 @@ test('an element screenshot shows only that element, and a window resize comes b
   await manager.run('part', tab.id, { resize: { width: 390, height: 844 } });
   assert.equal(await width(), 390); assert.deepEqual((await manager.run('part', tab.id, { kind: 'look' })).tab.viewport, { width: 390, height: 844 });
   await manager.run('part', tab.id, { resize: 'window' });
-  assert.equal(await width(), 1280, 'resize "window" fills the window again');
+  await tab.page.waitForFunction(() => innerWidth === 1280);
   await manager.run('part', tab.id, { resize: { width: 390, height: 844 } });
   tab.agentDoneAt = 0; manager.ownerInput(tab.page);
   await tab.page.waitForFunction(() => innerWidth === 1280);
