@@ -8,6 +8,7 @@ import { join } from 'node:path';
 import WebSocket from 'ws';
 import { randomUUID } from 'node:crypto';
 import { fileURLToPath } from 'node:url';
+import { pendingCodexInstall } from '../cli-updates.js';
 import { codexProcId } from '../hosted-process.js';
 import { stageCodexRewind } from './rewind.js';
 import { Driver, readJsonLines, checkVersion, confirmInputWrite } from './index.js';
@@ -274,8 +275,8 @@ function guardianEvent(p) {
 function reviewAction(action = {}) {
   switch (action.type) {
     case 'command': return action.command;
-    case 'execve': return action.argv?.length ? action.argv.join(' ') : action.program;
-    case 'writeStdin': return 'Send input to a running command';
+    case 'execve': return [action.program, ...(action.argv ?? []).slice(1)].join(' ');
+    case 'writeStdin': return `Send input to a running command: ${action.stdin ?? ''}`;
     case 'applyPatch': return `Change ${(action.files ?? []).join(', ') || 'files'}`;
     case 'networkAccess': return `Connect to ${action.target || action.host}`;
     case 'mcpToolCall': return action.toolTitle || `${action.server}: ${action.toolName}`;
@@ -498,6 +499,8 @@ export class CodexServer {
         this.notify('initialized');
         return false;
       }
+      const install = pendingCodexInstall();
+      if (install && !this.nativeProxy && !this.procHost?.hasProc(this.procId)) await install;
       // Diagnostic only: a slow wrapper's --version must not hold up a
       // usable app-server (or reconnection to one that is already running).
       void checkVersion('codex', this.cmd, this.env, CODEX_MIN_VERSION, this.log);
@@ -782,6 +785,46 @@ export async function codexTurnOutcome(path, turnId) {
 }
 
 // -------------------------------------------------------------- the driver
+
+/**
+ * The words of a shell line, or null when it holds more than plain quoted
+ * words (`;`, `|`, `$x`, ...).
+ */
+function plainWords(line) {
+  const words = [];
+  let word = null;
+  for (let i = 0; i < line.length; i += 1) {
+    const c = line[i];
+    if (c === ' ') { if (word !== null) words.push(word); word = null; continue; }
+    word ??= '';
+    if (c === "'") {
+      const end = line.indexOf("'", i + 1);
+      if (end < 0) return null;
+      word += line.slice(i + 1, end); i = end;
+    } else if (c === '"') {
+      for (i += 1; line[i] !== '"'; i += 1) {
+        if (i >= line.length || line[i] === '$' || line[i] === '`') return null;
+        if (line[i] === '\\' && '$`"\\'.includes(line[i + 1] ?? ' ')) i += 1;
+        word += line[i];
+      }
+    } else if (/[\w@%+=:,./-]/.test(c)) word += c;
+    else return null;
+  }
+  if (word !== null) words.push(word);
+  return words;
+}
+
+/**
+ * The whole command Codex will run. Its `commandActions` are a summary that
+ * leaves out parts (`| tee file`, `| awk ...`), so nothing the owner approves
+ * may come from them. Only the system shell that Codex puts around a command
+ * is taken off, and only when what is left is exactly what that shell gets.
+ */
+function wholeCommand(command) {
+  if (typeof command !== 'string' || !/^\/(?:usr\/(?:local\/)?|opt\/homebrew\/)?bin\/(?:ba|z|da)?sh -l?c /.test(command)) return command;
+  const words = plainWords(command);
+  return words?.length === 3 && words[2].trim() ? words[2] : command;
+}
 
 /** What answering a server request needs from it, kept on its card in the log. */
 const savedParams = (p) => ({
@@ -2601,7 +2644,7 @@ export class CodexDriver extends Driver {
         this.push('item.start', { ...base, kind: 'thinking' });
         return;
       case 'commandExecution': {
-        const command = item.commandActions?.map((a) => a.command).filter(Boolean).join(' && ') || item.command;
+        const command = wholeCommand(item.command);
         this.#items.set(item.id, { kind: 'command', command });
         // What Codex itself says the command does (read / search / listFiles),
         // so the chat can say "Read app.ts" instead of a raw shell line.
@@ -2778,7 +2821,9 @@ export class CodexDriver extends Driver {
     if (saved) {
       this.#restored.delete(requestId);
       // The card the log already shows for this very request.
-      if (savedRequest(saved).method === m.method && saved.itemId === p.itemId) {
+      // A card saved by an older Helm can hold only a part of the command.
+      const part = m.method === 'item/commandExecution/requestApproval' && p.command && saved.detail !== wholeCommand(p.command);
+      if (savedRequest(saved).method === m.method && saved.itemId === p.itemId && !part) {
         if (p.isBlocking !== false) this.push('status', { status: 'blocked' });
         return;
       }
@@ -2786,7 +2831,7 @@ export class CodexDriver extends Driver {
       this.push('permission.resolved', { requestId, decision: 'cancelled' });
     }
     const known = this.#items.get(p.itemId) ?? {};
-    let kind, title, detail, questions;
+    let kind, title, detail, questions, reason = p.reason ?? undefined;
     const options = [{ id: 'allow', role: 'allow', label: 'Allow' }];
     const available = p.availableDecisions ?? [];
     const amend = available.find((d) => typeof d === 'object' && d.acceptWithExecpolicyAmendment);
@@ -2794,8 +2839,10 @@ export class CodexDriver extends Driver {
     switch (m.method) {
       case 'item/commandExecution/requestApproval':
         kind = 'command';
-        title = p.kind === 'writeStdin' ? 'Send input to a running command' : 'Run a command';
-        detail = p.commandActions?.map((a) => a.command).filter(Boolean).join(' && ') || p.command || known.command;
+        title = p.kind === 'writeStdin' ? 'Send input to a running command'
+          : p.networkApprovalContext?.host ? `Connect to ${p.networkApprovalContext.host}` : 'Run a command';
+        if (p.additionalPermissions) reason = [reason, `Extra access: ${JSON.stringify(p.additionalPermissions)}`].filter(Boolean).join(' · ');
+        detail = wholeCommand(p.command) || known.command || 'Codex did not say which command.';
         if (amend) options.push({ id: 'always', role: 'allow-always', label: `Always allow ${amend.acceptWithExecpolicyAmendment.execpolicy_amendment?.[0] ?? 'this'}` });
         else if (available.includes('acceptForSession')) options.push({ id: 'always', role: 'allow-always', label: 'Allow for this session' });
         break;
@@ -2831,7 +2878,7 @@ export class CodexDriver extends Driver {
     this.push('permission.request', {
       requestId, itemId: p.itemId, kind, tool: m.method.split('/')[1], title, detail,
       parentId: p.threadId && p.threadId !== this.threadId ? this.#subagentThreads.get(p.threadId) : undefined,
-      reason: p.reason ?? undefined, questions, options, defaultTo: 'allow', allowEdit: false,
+      reason, questions, options, defaultTo: 'allow', allowEdit: false,
       codex: { id: m.id, method: m.method, params: savedParams(p) },
     });
   }

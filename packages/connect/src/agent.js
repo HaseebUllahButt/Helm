@@ -478,6 +478,9 @@ export class Daemon {
   #stopped = false;
   #reconcile = null;
   #stopWatch = null;
+  /** The member list our SSH files were last written from, and the last write error. */
+  #sshHash = null;
+  #sshError = null;
   #stopSidebar = null;
   /** This process's half of an event id; a restart must not reuse ids. */
   #boot = Math.random().toString(36).slice(2, 8);
@@ -548,8 +551,7 @@ export class Daemon {
       } });
     this.cliUpdates = new CliUpdater({
       auto: () => cliAutoUpdate(),
-      // Only asked on Windows, where a running program can not be replaced.
-      busy: async (engine) => (await this.sessions.list())
+      busy: async (engine) => (await this.sessions.list({ includeDelegations: true }))
         .some((x) => x.engine === engine && ['working', 'blocked', 'starting'].includes(x.status)),
     });
   }
@@ -845,6 +847,7 @@ export class Daemon {
       else this.peers?.dropRevoked(net.revoked);
       this.copyReceiver?.dropRevoked(net.revoked);
       this.mesh?.dropRevoked(net.revoked);
+      this.#syncSsh(net);
     });
     this.#reconcile = setInterval(
       () => this.#tick().catch((err) =>
@@ -1079,8 +1082,7 @@ export class Daemon {
     this.routes();
     void this.#checkNetworkRecovery().catch(error => console.warn('[helm] packet-size recovery:', error.message));
     // `helm leave` removed the roster: this machine is in no network now.
-    // Checked first, because #publishSelf would write the kept copy back;
-    // every direct channel goes, so the other side's streams end too.
+    // Every direct channel goes, so the other side's streams end too.
     let left = false;
     try { left = loadNetwork() === null; } catch { /* unreadable is not gone */ }
     if (left) {
@@ -1108,9 +1110,30 @@ export class Daemon {
       else this.peers?.dropRevoked(net.revoked);
       this.copyReceiver?.dropRevoked(net.revoked);
       this.mesh?.dropRevoked(net.revoked);
+      if (this.#sshHash !== rosterHash(net)) this.#syncSsh(net);
     }
 
     this.#reconcileLinks();
+  }
+
+  /**
+   * Write our SSH files from the member list. Done on every change of that
+   * list, not only when a hub sends PEERS: no hub sends it when the removed
+   * machine was offline, and its key would keep working. A write that failed
+   * is tried again on the next tick.
+   */
+  #syncSsh(net) {
+    try {
+      applyPeers(Object.values(net.machines ?? {})
+        .filter((m) => m.pubkey && m.id !== net.self)
+        .map((m) => ({ name: m.name, pubkey: m.pubkey, sshUser: m.sshUser, sshPort: m.sshPort ?? 22 })));
+      this.#sshHash = rosterHash(net);
+      this.#sshError = null;
+    } catch (error) {
+      this.#sshHash = null;
+      if (this.#sshError !== error.message) console.error('[helm] Could not update the SSH files:', error.message);
+      this.#sshError = error.message;
+    }
   }
 
   #reconcileLinks() {
@@ -1139,9 +1162,12 @@ export class Daemon {
    * the steady state is a no-op.
    */
   async #publishSelf() {
-    const net = loadNetwork() ?? this.net;
     const endpoints = [...new Set(this.extra)].filter(secureHubAddress);
     const ssh = await sshInfo().catch(() => ({}));
+    // Read after the wait: this saves the whole member list, and an older
+    // copy would undo a removal, or a `helm leave`, made during it.
+    const net = loadNetwork();
+    if (!net) return;
     const code = codeKeyInfo();
     const signing = codeSigningInfo();
     this.net = describeSelf(net, {
@@ -1795,10 +1821,8 @@ export class Daemon {
           this.#reconcileLinks();
         }
         const known = loadNetwork() ?? net;
-        if (!known) return;
-        return applyPeers(Object.values(known.machines ?? {})
-          .filter((m) => m.pubkey && m.id !== known.self)
-          .map((m) => ({ name: m.name, pubkey: m.pubkey, sshUser: m.sshUser, sshPort: m.sshPort ?? 22 })));
+        if (known) this.#syncSsh(known);
+        return;
       }
 
       case T.TUNNEL_OPEN:
@@ -2083,6 +2107,10 @@ export class Daemon {
     if ([M.SESSION_ANSWER, 'session.answer-deliver'].includes(method) && this.sharedKeys?.owns(p.requestId)) {
       const net = loadNetwork() ?? this.net;
       if (!caller || !net.devices?.[caller] || net.revoked?.[caller]) throw new Error('Approve shared keys in the Helm app.');
+    }
+    // The answer to an admin card follows the same rule as `sudo.*` above.
+    if ([M.SESSION_ANSWER, 'session.answer-deliver'].includes(method) && this.sudo?.owns(p.requestId) && !this.#selfOrOwner(caller)) {
+      throw new Error('Answer this admin command in the Helm app, or on the machine that asks.');
     }
     switch (method) {
       case M.GUEST_MANAGE:

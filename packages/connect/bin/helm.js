@@ -10,7 +10,7 @@ import {
   localKey, describeSelf, saveNetwork, machineKind, MACHINE_KINDS,
   createNetwork,
 } from '@helm/protocol/network';
-import { HELM_DIR, expand } from '../src/paths.js';
+import { HELM_DIR, SSH_DIR, expand } from '../src/paths.js';
 import { M, CONTROLLER_WORDS, CONTROLLER_REFUSAL } from '@helm/protocol';
 import { brainHost } from '@helm/protocol/brain-host';
 import { localOpenUrl } from '@helm/protocol/open-links';
@@ -2038,6 +2038,15 @@ async function leave() {
   await uninstallService({ mode: 'serve' }).catch(() => {});
   await uninstallService({ mode: 'agent' }).catch(() => {});
   forgetNetwork();
+  // After the member list is gone, so a Helm that still runs cannot write the
+  // old members back.
+  const { applyPeers } = await import('../src/ssh.js');
+  try { applyPeers([]); }
+  catch (error) {
+    console.error(`Helm could not remove the SSH keys of the other machines: ${error.message}`);
+    console.error(`Remove the lines between the "helm managed" marks in ${join(SSH_DIR, 'authorized_keys')}.`);
+    process.exitCode = 1;
+  }
   rmSync(join(HELM_DIR, 'hub.sqlite'), { force: true });
   rmSync(join(HELM_DIR, 'hub.sqlite-wal'), { force: true });
   rmSync(join(HELM_DIR, 'hub.sqlite-shm'), { force: true });

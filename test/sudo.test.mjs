@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { randomBytes } from 'node:crypto';
 import { newId, setFake, setup } from './sudo-fixture.mjs';
 
 // helm sudo: the card, Allow once, Allow for 15 min, Deny, the password,
@@ -243,4 +244,31 @@ test('a backup leaves the admin password out', async () => {
   new AdminPassword(join(source, 'sudo')).save(Buffer.from('right horse'));
   const result = createBackup({ source, destination: join(process.env.HELM_DIR, `${newId()}.helmbk`), password: Buffer.alloc(16, 1), offline: true });
   assert.equal(result.files, 1);
+});
+
+test('another paired machine cannot answer the card; this machine and the owner\'s devices can', async (t) => {
+  const { sessions, session, runs, cards, ask } = await setup(t);
+  const { createNetwork, saveNetwork } = await import('@helm/protocol/network');
+  const { Daemon } = await import('../packages/connect/src/agent.js');
+  const net = createNetwork({ name: 'testbox', port: 8999 });
+  const other = 'bbbbbbbbbbbb', phone = 'cccccccccccc';
+  net.machines[other] = { id: other, name: 'other', kind: 'pc', endpoints: [], addedAt: 1, updatedAt: 1 };
+  net.devices[phone] = { id: phone, label: 'phone', addedAt: 1, updatedAt: 1 };
+  saveNetwork(net);
+  const daemon = new Daemon({ port: 8999, advertiseLan: false });
+  Object.assign(daemon, { sessions, sudo: runs });
+  const answers = {
+    'session.answer': (requestId, decision, caller) => daemon.dispatch('session.answer', { id: session.id, requestId, decision }, caller),
+    'session.answer-deliver': (requestId, decision, caller) => daemon.dispatch('session.answer-deliver', { id: session.id, requestId, decision, actionId: randomBytes(16).toString('hex') }, caller),
+  };
+  for (const [method, answer] of Object.entries(answers)) {
+    const { requestId } = await ask('echo hi');
+    for (const caller of [other, undefined, 'dddddddddddd']) {
+      await assert.rejects(answer(requestId, { option: 'always' }, caller), /Answer this admin command/, method);
+    }
+    assert.equal(cards().length, 1);
+    await answer(requestId, { option: 'allow' }, method === 'session.answer' ? net.self : phone);
+    assert.equal((await finish(runs, requestId)).out, 'hi\n', method);
+  }
+  assert.deepEqual(runs.allows(), []);
 });

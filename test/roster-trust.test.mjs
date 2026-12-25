@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -189,4 +190,16 @@ test('a real peer list is written exactly as before', () => {
   assert.match(config, /^Host vm-c$/m);
   assert.match(config, /^ {2}User haseeb$/m);
   assert.match(config, /^ {2}Port 2222$/m);
+});
+
+test('helm leave takes the other machines\' keys out and keeps the owner\'s own lines', () => {
+  const file = join(root, 'ssh', 'authorized_keys');
+  applyPeers([{ id: 'aa11bb22cc33', name: 'vm-c', pubkey: 'ssh-ed25519 AAAAREAL', sshUser: 'haseeb', sshPort: 22 }]);
+  writeFileSync(file, `ssh-ed25519 AAAAOWNERSOWN me@desk\n${readFileSync(file, 'utf8')}ssh-ed25519 AAAAAFTER me@other\n`);
+  execFileSync(process.execPath, ['packages/connect/bin/helm.js', 'leave', '--yes'], { env: { ...process.env, HOME: root, HELM_NO_SERVICE: '1' } });
+  const keys = readFileSync(file, 'utf8');
+  assert.doesNotMatch(keys, /AAAAREAL/);
+  assert.match(keys, /^ssh-ed25519 AAAAOWNERSOWN me@desk$/m);
+  assert.match(keys, /^ssh-ed25519 AAAAAFTER me@other$/m);
+  assert.doesNotMatch(readFileSync(join(root, 'ssh', 'config'), 'utf8'), /^Host /m);
 });

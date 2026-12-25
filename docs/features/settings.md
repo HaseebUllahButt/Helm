@@ -105,9 +105,11 @@
   chats and open transfers never postpone replacement.
 - **Coding tools:** Helm runs each tool's own updater every six hours. An
   npm tool in a folder in the home (`npm i -g --prefix ~/.local`, used where
-  npm's own folder needs sudo) updates into that same folder. Before this,
-  Codex and Pi on `why` stayed old with "another Node version?". On a
-  model launch, the Claude Code build that knows the model is often only on
+  npm's own folder needs sudo) updates into that same folder. Helm postpones
+  npm updates while a chat uses the tool. During a Codex update, npm can
+  remove the command while it downloads the package. A new Codex server
+  waits for npm to finish. Running servers can still take messages.
+  On a model launch, the Claude Code build that knows the model is often only on
   the early channel. A build that does not know a model treats it as 200k
   and compacts early. So when the program does not name a model on
   Anthropic's page, Helm installs the newer early build.
