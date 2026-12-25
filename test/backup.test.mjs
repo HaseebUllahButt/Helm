@@ -69,10 +69,11 @@ test('a file larger than one piece, odd names and empty files come back byte for
   const root = mkdtempSync(join(tmpdir(), 'helm-backup-pieces-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const source = join(root, 'source'), archive = join(root, 'saved.helm'), password = Buffer.from('private pieces test secret');
-  const files = { 'a"},"kind":"folder"}': randomBytes(10), 'big file': randomBytes(7 * 1024 * 1024 + 1), empty: Buffer.alloc(0), 'exact': randomBytes(3 * 1024 * 1024), 'نام': Buffer.from('x') };
+  // Windows reads a backslash as a folder mark; elsewhere it is part of a name.
+  const files = { [process.platform === 'win32' ? 'swap' : 'dev-disk-by\\x2duuid.swap']: randomBytes(5), 'a"},"kind":"folder"}': randomBytes(10), 'big file': randomBytes(7 * 1024 * 1024 + 1), empty: Buffer.alloc(0), 'exact': randomBytes(3 * 1024 * 1024), 'نام': Buffer.from('x') };
   mkdirSync(join(source, 'empty folder'), { recursive: true });
   for (const [name, bytes] of Object.entries(files)) writeFileSync(join(source, name), bytes);
-  assert.equal(createBackup({ source, destination: archive, password, offline: true }).files, 5);
+  assert.equal(createBackup({ source, destination: archive, password, offline: true }).files, 6);
   // The text an older Helm writes, and reads: one JSON.stringify of all entries.
   const entries = readdirSync(source).sort().map(path => path === 'empty folder' ? { path, kind: 'folder' } : { path, kind: 'file', data: files[path].toString('base64') });
   const salt = randomBytes(16), iv = randomBytes(12), cipher = createCipheriv('aes-256-gcm', scryptSync(password, salt, 32), iv);

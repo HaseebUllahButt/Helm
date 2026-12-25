@@ -11,6 +11,9 @@ const fail = message => { throw new Error(message); };
 const NEVER_BACKED_UP = new Set([KEY_NAME, SEALED_NAME]);
 // Helm makes this link again when it starts (own-node.js).
 const OWN_LINK = /^helm-node(\.\d+\.tmp)?$/;
+/** Whether a saved path stays below the restore folder. Only Windows reads a backslash as a folder mark. */
+const safePath = path => typeof path === 'string' && !!path && !path.includes('\0') && !(process.platform === 'win32' && path.includes('\\'))
+  && !path.split('/').some(p => !p || p === '.' || p === '..' || p === REVIEW_FILE);
 const inside = (parent, child) => child === parent || child.startsWith(parent + sep);
 const key = (password, salt) => {
   if (!Buffer.isBuffer(password) || password.length < 12) fail('Use a secret with at least 12 bytes. Pass it in memory, not in command arguments.');
@@ -45,6 +48,7 @@ function* entries(root, count, prefix = '') {
     if (!prefix && stat.isSymbolicLink() && OWN_LINK.test(name)) continue;
     if (!stat.isDirectory() && !stat.isFile()) fail(`Use an offline folder with only regular files and folders. Remove this ${stat.isSymbolicLink() ? 'link' : 'special file'} from the copy: ${path}`);
     if (name === REVIEW_FILE) fail('Do not back up restored data before review.');
+    if (!safePath(path)) fail(`Helm cannot restore a file with this name. Rename it in the copy: ${path}`);
     yield `${count.entries++ ? ',' : ''}{"path":${JSON.stringify(path)},"kind":`;
     if (stat.isDirectory()) { yield '"folder"}'; yield* entries(root, count, path); }
     else { count.files++; yield '"file","data":"'; yield* filePieces(full); yield '"}'; }
@@ -129,8 +133,7 @@ function unpack(text, root) {
     const kind = '","kind":"', quoted = text.until(kind);
     let path;
     try { path = JSON.parse(`${quoted}"`); } catch { unsafe(); }
-    if (typeof path !== 'string' || !path || path.includes('\\') || path.includes('\0')
-      || path.split('/').some(p => !p || p === '.' || p === '..' || p === REVIEW_FILE) || seen.has(path)) unsafe();
+    if (!safePath(path) || seen.has(path)) unsafe();
     seen.add(path);
     const file = join(root, path);
     if (text.skip('folder"}')) { mkdirSync(file, { recursive: true, mode: 0o700 }); continue; }

@@ -54,6 +54,7 @@ blocks normal Helm startup and standalone agent construction.
 The restore does not start Helm, connect to another machine, or submit any work.
 It preserves queued work as evidence for review. It does not execute it.
 Restored files have private permissions; executable modes are not restored.
+Windows cannot restore a file with a backslash in its name; Linux and Mac can.
 
 There is no activation command. Do not remove the review markers or move the
 saved files into a live Helm folder. An old backup cannot know about device
