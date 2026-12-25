@@ -52,11 +52,21 @@ export const assertWritableDirectory = () => {
   }
 };
 
+/**
+ * The stamp of a new version of this machine's own record. The newest stamp
+ * wins everywhere, so it must not go back when the clock is corrected. A
+ * stamp too far ahead for a peer to believe was never taken, so that one does.
+ */
+const nextStamp = (last = 0) => {
+  const now = Date.now();
+  return last > now + MAX_CLOCK_SKEW_MS ? now : Math.max(now, last + 1);
+};
+
 const write = (net, { joining = false } = {}) => {
   assertWritableDirectory();
   if (net.machines?.[net.self]) {
     const me = net.machines[net.self];
-    if (!checkMachineRecord(net, me)) me.updatedAt = Math.max(Date.now(), (me.updatedAt ?? 0) + 1);
+    if (!checkMachineRecord(net, me)) me.updatedAt = nextStamp(me.updatedAt);
     signMachineRecord(net, me);
   }
   if (isProductionDirectory()) {
@@ -1035,7 +1045,7 @@ export function describeSelf(net, fields) {
   }
   if (!changed && checkMachineRecord(net, me)) return net;
 
-  me.updatedAt = Date.now();
+  me.updatedAt = nextStamp(me.updatedAt);
   return write(net);
 }
 
