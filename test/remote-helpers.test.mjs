@@ -255,10 +255,12 @@ test('the list and remote state use the same result as the CLI while a process s
 });
 
 test('the list shows a finished helper from its saved status, without reading its history', async (t) => {
-  const { sessions, drivers } = setup(t);
+  const { sessions, drivers, calls } = setup(t);
   const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'codex-main' });
   const child = await delegateAway(sessions, parent);
   drivers.get(child.id).finish();
+  // Sending the result to the chat reads the log once; that is not the list.
+  await until(() => calls.some((call) => call.method === 'session.helper-result'));
   let reads = 0;
   const tail = sessions.events.tail.bind(sessions.events);
   t.mock.method(sessions.events, 'tail', (...args) => { reads++; return tail(...args); });
