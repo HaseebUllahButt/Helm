@@ -100,6 +100,8 @@ Pick **fake-ask** in New chat: every message asks to run `echo hi` first.
 - **Helper failures (owner, 2026-11-11):** a failed helper asks for the owner
   only while no agent has its result. Once Helm told the parent agent, or
   the agent read it, the agent handles it; the card in the chat still shows it.
+- **Machine away:** the open box says "Connecting to <machine>…" for 15 s, then
+  "<machine> is offline." Its content stays, but cannot be used until then.
 - **Dismiss error:** Use the chat's ⋯ menu, the waiting box or the × on
   the error in the chat. This clears that error on all devices. It leaves
   waiting messages and automatic retries alone. Use **Show error** in the

@@ -9,10 +9,13 @@ export type TeamMember = { session: Session; depth: number; envId?: string };
 
 type TeamRead = { sessions: Session[]; offline: boolean };
 
+/** What `useThreadTeam` gives before its first answer: not "no helpers". */
+export const TEAM_UNREAD: TeamMember[] = [];
+
 /** Read the tree by chat ID and machine. Account names and titles are not keys. */
 export function useThreadTeam(client: Client, envId: string, parentId: string, remote: NonNullable<Session['remoteHelpers']> = []) {
   const remoteKey = JSON.stringify(remote);
-  const [team, setTeam] = useState<TeamMember[]>([]);
+  const [team, setTeam] = useState<TeamMember[]>(TEAM_UNREAD);
   const remembered = useRef<TeamMember[]>([]);
   const offlineMachines = useRef(new Set<string>()).current;
   useEffect(() => {

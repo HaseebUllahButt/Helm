@@ -33,12 +33,12 @@ export function askAction(ask: Session['ask']): string {
 export function waitingLine(s: Session): string {
   if (s.status === 'blocked' && s.ask) { const a = askAction(s.ask); return a[0].toUpperCase() + a.slice(1); }
   if (needsCloneRetry(s)) return s.clone?.error || 'Could not copy the project.';
-  if (s.team?.blocked) return `${s.team.blocked} helper ${s.team.blocked === 1 ? 'task needs' : 'tasks need'} approval`;
+  if (s.team?.blocked) return `${s.team.blocked} ${s.team.blocked === 1 ? 'helper needs' : 'helpers need'} approval`;
   if (s.status !== 'blocked' && needsRecovery(s) && s.recovery) {
     const p = plainProblem(s.recovery.kind, s.recovery.message, true, !!s.delegation);
     return p.title === 'Task failed' ? p.text : p.title;
   }
-  if (s.team?.failed) return `${s.team.failed} helper ${s.team.failed === 1 ? 'task' : 'tasks'} failed`;
+  if (s.team?.failed) return `${s.team.failed} ${s.team.failed === 1 ? 'helper' : 'helpers'} failed`;
   return 'Needs you';
 }
 
@@ -48,6 +48,8 @@ export interface IslandCall { envId: string; id: string; at: number; requestKey?
 
 /** How long the box stays open by itself when a chat starts waiting. */
 const PEEK_MS = 12000;
+/** A machine that restarts is back within this time. Only then is it "offline". */
+const RECONNECT_MS = 15000;
 const FLASH_MS = 1100;
 
 export function waitingKey({ envId, s }: Waiting) {
@@ -79,6 +81,11 @@ export function WaitingIsland({ client, items, ping, pick, onOpen }: {
   const [flash, setFlash] = useState('');
   const [answered, setAnswered] = useState<Set<string>>(() => new Set());
   const box = useRef<HTMLDivElement>(null);
+  const awaySince = useRef(new Map<string, number>());
+  for (const { envId, online } of items) {
+    if (online) awaySince.current.delete(envId);
+    else if (!awaySince.current.has(envId)) awaySince.current.set(envId, Date.now());
+  }
   const list = items.filter(w => (!w.current || (mode === 'open' && waitingKey(w) === selected)) && !answered.has(waitingKey(w)));
   // The list previews only the newest question in each chat. Keep the
   // previous form while both wait. Request checks its ID again before send.
@@ -196,7 +203,7 @@ export function WaitingIsland({ client, items, ping, pick, onOpen }: {
         </div>
         {shown && <div className="island-body" key={selected}>
           <p className="island-where">{[eng.label, s.delegation && 'Helper', whereOf(s), w.machine].filter(Boolean).join(' · ')}</p>
-          {w.online === false && <p role="alert">This machine is offline.</p>}
+          {w.online === false && <Away key={w.envId} machine={w.machine} since={awaySince.current.get(w.envId) ?? 0} />}
           {s.status === 'blocked'
             ? <Request client={client} item={w} onDone={moveOn} peek={mode === 'peek'} />
             : needsRecovery(s) || needsCloneRetry(s) ? <WaitingRecovery client={client} item={w} onDone={moveOn} />
@@ -210,6 +217,17 @@ export function WaitingIsland({ client, items, ping, pick, onOpen }: {
       </>}
     </div>
   </>;
+}
+
+/** Every update restarts Helm, so a short gap is a reconnect, not a fault. */
+function Away({ machine, since }: { machine: string; since: number }) {
+  const [gone, setGone] = useState(() => Date.now() - since >= RECONNECT_MS);
+  useEffect(() => {
+    if (gone) return;
+    const timer = setTimeout(() => setGone(true), Math.max(0, since + RECONNECT_MS - Date.now()));
+    return () => clearTimeout(timer);
+  }, [gone, since]);
+  return gone ? <p role="alert">{machine} is offline.</p> : <p className="island-away" role="status">Connecting to {machine}…</p>;
 }
 
 function DismissFailure({ item, onDone }: { item: Waiting; onDone: (said: string) => void }) {

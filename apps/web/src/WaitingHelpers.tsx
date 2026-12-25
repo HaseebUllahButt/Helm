@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import type { Client, Environment, Session } from './client';
 import type { Waiting } from './WaitingIsland';
 import { Subagents } from './session/Subagents';
@@ -54,8 +54,13 @@ export function attentionRows(roots: AttentionRow[], teams: Teams, machines: Env
 export function WaitingHelpers({ item, client, onOpen }: {
   item: Waiting; client: Client; onOpen: (envId: string, s: Session) => void;
 }) {
-  if (!item.online) return null;
+  // Once read, the list stays through a reconnect. It cannot be used until then.
+  const [read, setRead] = useState(item.online);
+  if (item.online && !read) setRead(true);
+  if (!read) return null;
   const env: Environment = { id: item.envId, name: item.machine, online: item.online, lastSeen: null, info: {} };
-  return <Subagents client={client} env={env} parent={item.s} embedded reviewAttention
-    onClose={() => {}} onOpen={(s, machine) => onOpen(machine ?? item.envId, s)} />;
+  return <div {...(item.online ? {} : { inert: '' })} className={item.online ? undefined : 'island-paused'}>
+    <Subagents client={client} env={env} parent={item.s} embedded reviewAttention
+      onClose={() => {}} onOpen={(s, machine) => onOpen(machine ?? item.envId, s)} />
+  </div>;
 }

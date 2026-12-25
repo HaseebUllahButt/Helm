@@ -1,5 +1,5 @@
 import { errorMessage } from '../errors';
-import { useDismiss } from '../useDismiss';
+import { useRowMenu } from '../useRowMenu';
 import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Confirm, TextPrompt } from '../Modal';
 import { useNow, waitingSince } from '../useNow';
@@ -120,11 +120,6 @@ export function PagedRows<T extends { s: { id: string } }>({ items, isSelected, 
   );
 }
 
-/** A row menu near the bottom of the screen opens upward, so all of it shows. */
-const flipUp = (menu: HTMLDivElement | null) => {
-  if (menu && menu.getBoundingClientRect().bottom > window.innerHeight - 8) menu.classList.add('up');
-};
-
 /** What the ⋯ on a chat row can do. */
 export type RowActions = {
   onContinue?: () => void; onRename?: (title: string) => void; onPin?: () => void; onArchive?: () => void; onDelete?: () => void; onMove?: () => void;
@@ -150,7 +145,7 @@ export function ThreadActions({ s, onContinue, onRename, onPin, onArchive, onDel
   const adopted = s.adopted;
   const found = s.id.startsWith('found:');
   const [menu, setMenu] = useState(false);
-  useDismiss(menu, useCallback(() => setMenu(false), []));
+  const place = useRowMenu(menu, useCallback(() => setMenu(false), []));
   const [naming, setNaming] = useState(false);
   const [endingHere, setEndingHere] = useState(false);
   const ending = askedToEnd ?? endingHere;
@@ -162,7 +157,7 @@ export function ThreadActions({ s, onContinue, onRename, onPin, onArchive, onDel
         onClick={(e) => { e.stopPropagation(); setMenu((open) => !open); }}
       ><Icon name="more" size={16} /></button>
       {menu && (
-        <div className="menu row-menu" ref={flipUp} onClick={(e) => e.stopPropagation()}>
+        <div className="menu row-menu" ref={place} onClick={(e) => e.stopPropagation()}>
           {extra.map((item) => (
             <button key={item.label} disabled={item.disabled} onClick={() => { setMenu(false); item.onClick(); }}>{item.label}</button>
           ))}
