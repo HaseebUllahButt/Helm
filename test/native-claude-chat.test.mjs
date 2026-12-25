@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, mkdirSync, rmSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, rmSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -235,7 +235,12 @@ test('native images are stored on the thread host and referenced in the same ser
     const history = await sessions.messages('native-test');
     assert.equal(history.messages[0].text, 'look at [Image #1]');
     assert.equal(history.messages[0].attachments[0].data, data);
-
+    // Deleting the chat takes its pictures along, and no other chat's.
+    const pictures = join(process.env.HELM_DIR, 'native-images'), other = join(pictures, 'other-chat');
+    mkdirSync(other);
+    host.close = async () => {};
+    await sessions.kill('native-test');
+    assert.deepEqual(readdirSync(pictures), ['other-chat']);
   } finally { await sessions.stop(); }
 });
 
