@@ -89,6 +89,7 @@ const enter = (pass, host = `secret.${HOST}`) => request(host, '/.helm-share/ent
 });
 
 const cookieOf = (r, name) => r.headers['set-cookie']?.find((c) => c.startsWith(`${name}=`))?.split(';')[0];
+const maxAge = (r) => Number(/Max-Age=(\d+)/.exec(r.headers['set-cookie'].find((c) => c.startsWith('__Host-helm-member=')))[1]);
 
 test('a visitor goes straight to Helm with the exact destination, and scripts get a refusal', async () => {
   const r = await request(`secret.${HOST}`, '/inside?a=1', { headers: { accept: 'text/html' } });
@@ -167,6 +168,55 @@ test('a removed device loses the link at once', async () => {
   N.revoke(N.loadNetwork(), laptop.id);
   assert.equal((await request(`secret.${HOST}`, '/', { headers: { cookie: member } })).status, 401);
   assert.equal((await grant(laptop.token, { name: 'secret', host: HOST })).status, 401);
+});
+
+test('a device paired long ago opens private links until it is removed', async (t) => {
+  const DAY = 24 * 60 * 60_000;
+  const pairedAt = (label, at) => {
+    const clock = t.mock.method(Date, 'now', () => at);
+    try { return N.issueDevice(N.loadNetwork(), label); } finally { clock.mock.restore(); }
+  };
+  const now = Date.now();
+  // One is past its 7-day stamp, the other an hour before it.
+  const old = pairedAt('old phone', now - 8 * DAY);
+  const nearly = pairedAt('week-old phone', now - 7 * DAY + 60 * 60_000);
+  const cookies = [];
+  for (const device of [old, nearly]) {
+    const { status, body: pass } = await grant(device.token, { name: 'secret', host: HOST });
+    assert.equal(status, 200);
+    const entered = await enter(pass);
+    assert.equal(entered.status, 303);
+    assert.ok(maxAge(entered) > S.MEMBER_TTL_MS / 1000 - 60, 'the cookie lasts its full time');
+    assert.equal((await enter(pass)).status, 401, 'the pass is still good once');
+    cookies.push(cookieOf(entered, '__Host-helm-member'));
+  }
+  const open = () => request(`secret.${HOST}`, '/', { headers: { cookie: cookies[0] } });
+  assert.equal((await open()).status, 200);
+
+  const { body: unspent } = await grant(old.token, { name: 'secret', host: HOST });
+  N.revoke(N.loadNetwork(), old.id);
+  assert.equal((await open()).status, 401, 'removal ends the cookie');
+  assert.equal((await enter(unspent)).status, 401, 'and a pass not used yet');
+  assert.equal((await grant(old.token, { name: 'secret', host: HOST })).status, 401);
+});
+
+test('a credential that does expire still limits its pass and its cookie', async () => {
+  // A machine's one-use credential lasts a minute.
+  const fresh = N.loadNetwork();
+  const before = Date.now();
+  const { status, body: pass } = await grant(N.oneTimeToken(fresh, N.issueChallenge(), fresh.self), { name: 'secret', host: HOST });
+  assert.equal(status, 200);
+  const entered = await enter(pass);
+  assert.equal(entered.status, 303);
+  assert.ok(maxAge(entered) <= 60);
+  const value = cookieOf(entered, '__Host-helm-member').split('=')[1];
+  const link = { name: 'secret', host: HOST };
+  assert.equal(S.checkMemberCookie(fresh, value, { ...link, now: before }), fresh.self);
+  assert.equal(S.checkMemberCookie(fresh, value, { ...link, now: Date.now() + 60_000 }), null, 'the cookie ends with the credential');
+
+  // A pass is refused as soon as the credential behind it has expired.
+  const late = S.mintShareGrant(fresh, { ...link, sub: fresh.self, credentialExpiresAt: Date.now() - 1 });
+  assert.equal((await enter({ grant: late, next: '/' })).status, 401);
 });
 
 test('websockets on a private link need the member cookie', async () => {

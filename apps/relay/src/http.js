@@ -763,9 +763,12 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
       const host = String(body?.host ?? '').toLowerCase();
       const hosts = [...publicHosts(net), ...(process.env.HELM_SHARE_DOMAIN ? [process.env.HELM_SHARE_DOMAIN] : [])];
       if (!name || !hosts.includes(host)) return json(res, 400, { error: 'not a link of this network' });
+      // As in `authenticate`: a device stays a member until it is removed, and
+      // its expiry is only for older Helm. Every other credential's is a limit.
+      const credentialExpiresAt = claims.role === ROLE.DEVICE ? undefined : claims.exp;
       return json(res, 200, {
         action: `https://${name}.${host}/.helm-share/enter`,
-        grant: mintShareGrant(net, { name, host, sub: claims.sub, authority: claims.issuer, credentialExpiresAt: claims.exp }),
+        grant: mintShareGrant(net, { name, host, sub: claims.sub, authority: claims.issuer, credentialExpiresAt }),
         next: safeSharePath(body?.next),
       });
     }
