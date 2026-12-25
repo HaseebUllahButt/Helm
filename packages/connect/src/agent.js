@@ -2106,6 +2106,10 @@ export class Daemon {
       const net = loadNetwork() ?? this.net;
       if (!caller || !net.devices?.[caller] || net.revoked?.[caller]) throw new Error('Approve shared keys in the Helm app.');
     }
+    // The answer to an admin card follows the same rule as `sudo.*` above.
+    if ([M.SESSION_ANSWER, 'session.answer-deliver'].includes(method) && this.sudo?.owns(p.requestId) && !this.#selfOrOwner(caller)) {
+      throw new Error('Answer this admin command in the Helm app, or on the machine that asks.');
+    }
     switch (method) {
       case M.GUEST_MANAGE:
         if (!this.#selfOrOwner(caller)) this.#pairedCaller(caller);
