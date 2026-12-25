@@ -393,6 +393,12 @@ const DETAILS = {
                      tool with the most limit left.
                      A full account name always wins.
                      Run helm agents to list accounts and limit left.
+    --heavy          For builds and tests, compare free CPU and memory.
+                     Use a named account and --model. An online machine
+                     with more room can run a new project copy if it has
+                     the same account name, model, Git origin and commit.
+                     Uncommitted edits keep work here. So do same, --cwd
+                     and --key. An explicit --machine always wins.
     --machine <name> Run the helper on another machine, with its accounts.
                      Use it when an account is only there.
                      Run helm agents --machine <name> to list them.
