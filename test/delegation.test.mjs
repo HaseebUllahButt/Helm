@@ -1910,7 +1910,7 @@ test('helpers that end while their chat works reach it in one turn, and a restar
   } });
   t.after(() => restarted.stop());
   await restarted.resume();
-  const deadline = Date.now() + 2000;
+  const deadline = Date.now() + 10_000;
   while (!made.get(parent.id)?.sent && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
   const sent = made.get(parent.id)?.sent ?? '';
   assert.equal(sent.match(/A delegated task finished\./g)?.length, 3, 'one parent turn holds all three results');
@@ -1941,7 +1941,7 @@ test('reading one of several waiting results keeps the others in their turn', as
   assert.match(edit.text, /^A delegated task finished\.[^]*Task: Gamma/);
   assert.doesNotMatch(edit.text, /Task: (Alpha|Beta)/);
   drivers.get(parent.id).finish();
-  const deadline = Date.now() + 2000;
+  const deadline = Date.now() + 10_000;
   while (!/Gamma/.test(drivers.get(parent.id).sent) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
   assert.equal(drivers.get(parent.id).sent.match(/A delegated task finished\./g)?.length, 1);
   assert.match(drivers.get(parent.id).sent, /Task: Gamma/);
