@@ -60,7 +60,8 @@ and a project copy nobody kept. A helper can run on another machine
   lists such a helper as `opencode2`, so matching uses `conversationKey`
   (engines.js), never the tool name. Helpers sharing a folder can clash; use `--worktree` (its copy ends as
   in git-and-schedules.md, "A worktree per chat").
-  A finished helper releases its process after 30 s idle and resumes on a
+  A finished helper releases its process after 30 s idle (the wait starts again
+  when a background job ends, because the agent then wakes) and resumes on a
   follow-up. A Codex helper that shares its parent's context keeps the
   native connection open instead. The "no nested CLI" rule is a request,
   not a lock.

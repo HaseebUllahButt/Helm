@@ -1,5 +1,5 @@
 import { errorMessage } from '../errors';
-import { useDismiss } from '../useDismiss';
+import { useRowMenu } from '../useRowMenu';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Confirm, TextPrompt } from '../Modal';
 import { useNow, waitingSince } from '../useNow';
@@ -691,7 +691,7 @@ function ProjectActions({ title, online, sendLabel = 'Send', onStart, onSend, on
   onRename: () => void; onRemove: () => void;
 }) {
   const [menu, setMenu] = useState(false);
-  useDismiss(menu, useCallback(() => setMenu(false), []));
+  const place = useRowMenu(menu, useCallback(() => setMenu(false), []));
   return (
     <>
       <button
@@ -705,7 +705,7 @@ function ProjectActions({ title, online, sendLabel = 'Send', onStart, onSend, on
         onClick={() => setMenu((v) => !v)}
       ><Icon name="more" size={16} /></button>
       {menu && (
-        <div className="menu">
+        <div className="menu row-menu" ref={place}>
           <button disabled={!online} onClick={() => { setMenu(false); onSend(); }}>{sendLabel}</button>
           <button disabled={!online} onClick={() => { setMenu(false); onCheck(); }}>Check setup</button>
           <button onClick={() => { setMenu(false); onRename(); }}>Rename project</button>

@@ -1647,6 +1647,7 @@ export class Sessions extends EventEmitter {
     // command separate from both the input state and the number of helpers.
     d.on('background', (background, commands) => {
       if (this.#drivers.get(s.id) !== d || this.#index.get(s.id) !== s) return;
+      this.#stillBusy(s, d);
       if (commands) s.claudeCommands = commands;
       if (!!s.team?.background !== background) this.#delegation.refreshTeam(s, { background });
       else if (!commands) return;
@@ -1659,6 +1660,7 @@ export class Sessions extends EventEmitter {
       if (this.#drivers.get(s.id) === d) this.restartSavedChat(s);
     });
     d.on('event', (e) => {
+      if ((e.type === 'item.update' || e.type === 'item.done') && this.#drivers.get(s.id) === d) this.#stillBusy(s, d);
       if (e.type === 'limits' && this.#drivers.get(s.id) === d) {
         s.lastLimits = mergeUsageLimits(s.lastLimits, e);
         try { this.limits.record(accountKey(profile), e); }
@@ -1746,6 +1748,15 @@ export class Sessions extends EventEmitter {
       }
     }
     return { ...result, session: wire(result.session) };
+  }
+
+  /**
+   * A background job reported while its agent is idle. The agent wakes a
+   * moment later to read the result, so its idle wait starts again. Without
+   * this, a check in that gap closed a working helper (2026-12-25).
+   */
+  #stillBusy(s, d) {
+    if (d.status === 'idle' && !this.#retiring.has(s.id)) this.#reap(s, 'idle');
   }
 
   /** Finished children release their runtime quickly; their conversation stays resumable. */

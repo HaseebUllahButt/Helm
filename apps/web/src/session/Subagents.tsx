@@ -14,7 +14,7 @@ import { pastedFiles, isImageAttachment, prepareAttachment } from './image';
 import { AgentMessages } from './AgentMessages';
 import { PermissionSheet } from './PermissionSheet';
 import type { Permission, Decision } from './types';
-import { useThreadTeam, helperState, type TeamMember } from './TeamSummary';
+import { TEAM_UNREAD, useThreadTeam, helperState, type TeamMember } from './TeamSummary';
 
 const STATUS: Record<string, string> = {
   blocked: 'Needs approval', working: 'Working', starting: 'Starting', waiting: 'Waiting for its helpers', done: 'Done',
@@ -62,7 +62,7 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
   const seed = (team ?? []).filter((member) => member.depth === 0).map((member) => member.session);
   const [sessions, setSessions] = useState<Session[]>(seed);
   const liveTeam = useThreadTeam(client, env.id, parent.id, parent.remoteHelpers);
-  useEffect(() => { setSessions(liveTeam.map((member) => member.session)); setListed(true); setRevision((n) => n + 1); }, [liveTeam]);
+  useEffect(() => { if (liveTeam === TEAM_UNREAD) return; setSessions(liveTeam.map((member) => member.session)); setListed(true); setRevision((n) => n + 1); }, [liveTeam]);
   const [listed, setListed] = useState(seed.length > 0);
   const [account, setAccount] = useState(parent.profileId ?? '');
   const [model, setModel] = useState<string | null>(null);

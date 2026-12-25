@@ -391,6 +391,28 @@ test('an idle child waiting on its own background command is not released until 
   await until(() => original.status === 'exited', 'release');
 });
 
+test('a helper that wakes to read its ended background command is not closed in that gap', async t => {
+  // 2026-12-25: the idle check ran 0.2 s after a job ended and 0.6 s before
+  // Claude woke for it. Helm ended a working helper and called it failed.
+  const set = globalThis.setTimeout;
+  const checks = [];
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => ms === 30_000
+    ? (checks.push(fn), { unref() {}, stale: checks.length - 1 }) : set(fn, ms, ...args));
+  const clear = globalThis.clearTimeout;
+  t.mock.method(globalThis, 'clearTimeout', timer => timer?.stale === undefined ? clear(timer) : (checks[timer.stale] = null));
+  const { sessions, drivers } = setup(t);
+  const { session: child } = await sessions.delegate({ cwd: process.env.HELM_DIR, profileId: 'claude-main', task: 'Take the pictures' });
+  const driver = drivers.get(child.id);
+  driver.backgroundTasks = 1;
+  driver.finish();
+  const due = checks.length - 1;
+  assert.ok(checks[due]);
+  driver.backgroundTasks = 0;
+  driver.push('item.done', { id: 'reply', status: 'ok' });
+  assert.equal(checks[due], null, 'the check that was due is off');
+  assert.ok(checks.at(-1), 'a full idle wait starts again');
+});
+
 test('an untouched Codex chat starts fresh after its empty runtime is released', async t => {
   const set = globalThis.setTimeout;
   let reap;
