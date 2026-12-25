@@ -84,6 +84,8 @@ export class AgyDriver extends Driver {
   #wantRespawn = false;
   /** a deliberate settings restart is in flight - not a session exit */
   #restarting = false;
+  /** the settings the running program was started with */
+  #startedWith = null;
   /** the in-flight restart, so a send can wait for the fresh process */
   #restartJob = null;
   /** resolves start() once the CLI has said hello (or refused to) */
@@ -137,6 +139,7 @@ export class AgyDriver extends Driver {
     }
 
     if (numbered) this.#checkStart();
+    this.#startedWith = this.#settings;
     let pipe = null;
     if (this.procId && this.procHost) {
       await this.procHost.openProc(this.procId, {
@@ -259,6 +262,7 @@ export class AgyDriver extends Driver {
   #adoptPipe(pipe) {
     this.#hosted = true;
     this.#dead = false;
+    this.#startedWith = this.#settings;
     this.#bindPipe(pipe);
     const open = this.openTurn?.() ?? null;
     if (open && !isDriverTurn(open)) {
@@ -409,24 +413,34 @@ export class AgyDriver extends Driver {
     this.#restartForArgs();
   }
 
+  get #settings() { return JSON.stringify([this.model, this.effort, this.mode]); }
+
   #restartForArgs() {
-    if (this.#dead) return; // next spawn already builds fresh args
+    if (this.#dead && !this.#spawning && !this.#restartJob) return; // next spawn already builds fresh args
     if (this.#turnQueue.length) { this.#wantRespawn = true; return; }
     this.#restartJob ??= this.#restart().finally(() => { this.#restartJob = null; });
     this.#restartJob.catch((e) => this.push('error', { message: e.message, kind: 'spawn' }));
   }
 
   async #restart() {
-    const pipe = this.#pipe;
-    this.#wantRespawn = false;
     this.#restarting = true;
     try {
-      if (pipe) {
-        try { pipe.end(); } catch { /* closed */ }
-        pipe.kill?.('SIGTERM');
-        await waitForExit(this.#exited, 2000);
-      }
-      await this.start();
+      // A change during the restart needs one more: that program already
+      // has the older settings, "Act without asking" included.
+      do {
+        if (this.#turnQueue.length) { this.#wantRespawn = true; return; }
+        this.#wantRespawn = false;
+        const pipe = this.#pipe;
+        if (pipe) {
+          try { pipe.end(); } catch { /* closed */ }
+          pipe.kill?.('SIGTERM');
+          if (!await waitForExit(this.#exited, 2000)) {
+            pipe.kill?.('SIGKILL');
+            if (!await waitForExit(this.#exited, 2000)) throw new Error('Antigravity did not stop. The new setting does not apply yet.');
+          }
+        }
+        await this.start();
+      } while (!this.#dead && !this.killed && this.#startedWith !== this.#settings);
     } finally {
       this.#restarting = false;
     }
