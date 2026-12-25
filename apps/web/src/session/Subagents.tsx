@@ -494,7 +494,7 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
           onClick={() => nested.length ? setExpanded((now) => { const next = new Set(now); if (next.has(child.id)) next.delete(child.id); else next.add(child.id); return next; }) : child.removed ? toggle() : onOpen && !child.removed && !offline(child) ? onOpen(child, envOf(child.id)) : toggle()}
           aria-expanded={nested.length ? unfolded : undefined}>
           <EngineMark engine={child.engine} />
-          <span className="grow"><b>{child.title}</b>{nested.length > 0 && <small>{nested.length} {nested.length === 1 ? 'helper' : 'helpers'} <Icon name={unfolded ? 'up' : 'down'} size={12} /></small>}<small>{offline(child) ? `${nameOf(where ?? '')} is offline`
+          <span className="grow"><b dir="auto">{child.title}</b>{nested.length > 0 && <small>{nested.length} {nested.length === 1 ? 'helper' : 'helpers'} <Icon name={unfolded ? 'up' : 'down'} size={12} /></small>}<small>{offline(child) ? `${nameOf(where ?? '')} is offline`
             : [child.profileId, child.model || child.engineModel || 'Agent default', where && `on ${nameOf(where)}`].filter(Boolean).join(' · ')}</small></span>
         </button>
         <button type="button" className={`delegation-status state-${offline(child) ? 'idle' : state}`} data-task={child.id} aria-label={`${label}, details`}
@@ -519,7 +519,7 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
           aria-expanded={onOpenNative ? undefined : open} aria-controls={onOpenNative ? undefined : `task-detail-${key}`}
           onClick={() => onOpenNative ? onOpenNative(agent) : toggle()}>
           <EngineMark engine={agent.engine ?? parent.engine} />
-          <span className="grow"><b>{agent.title}</b>
+          <span className="grow"><b dir="auto">{agent.title}</b>
             <small>{[agent.agentType || 'subagent', agent.model || 'Agent default', agent.branch].filter(Boolean).join(' · ')}</small></span>
         </button>
         <button type="button" className={`delegation-status state-${agent.status}`} data-task={key} aria-label={`${label}, details`}

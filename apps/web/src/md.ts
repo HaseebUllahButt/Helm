@@ -1,5 +1,6 @@
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
+import { readsFromRight, splitPaths } from './leftToRight';
 
 let highlighting: typeof import('./highlight') | null = null;
 let pending: Promise<void> | null = null;
@@ -71,8 +72,15 @@ marked.use({ extensions: [{
 // Only our renderer may create controls or style classes. Raw HTML from a
 // tool result is displayed literally; otherwise it can forge the copy button
 // (and its clipboard action) or put a password field into a trusted thread.
+let fromRight = false;
 marked.use({ gfm: true, breaks: true, renderer: {
   code: codeBlock,
+  // A path in Arabic text; false: marked draws the words as usual.
+  text: (token) => {
+    if (!fromRight || ('tokens' in token && token.tokens)) return false;
+    const html = 'escaped' in token && token.escaped ? token.text : escapeHtml(token.text);
+    return splitPaths(html).map((part, i) => i % 2 ? `<bdi dir="ltr">${part}</bdi>` : part).join('');
+  },
   html: ({ text }) => escapeHtml(text),
 } });
 
@@ -86,11 +94,17 @@ const keepCodeClasses = (_node: Element, data: { attrName: string; attrValue: st
     ).join(' ');
   }
 };
+// Arabic, Hebrew and Urdu read from the right: a list, a table and a quote
+// put their numbers, columns and edge on the side where their text starts.
+// Each line of text finds its own side in styles.css.
+const readingSide = (node: Element) => {
+  if (/^(?:UL|OL|TABLE|BLOCKQUOTE)$/.test(node.tagName)) node.setAttribute('dir', 'auto');
+};
 const CONFIG = {
   ALLOWED_TAGS: ['p', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
     'ul', 'ol', 'li', 'blockquote', 'pre', 'code', 'em', 'strong', 'del',
-    'a', 'img', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'div', 'span', 'button', 'input'],
-  ALLOWED_ATTR: ['href', 'src', 'alt', 'title', 'class', 'type', 'disabled', 'checked', 'start', 'data-copy'],
+    'a', 'bdi', 'img', 'table', 'thead', 'tbody', 'tr', 'th', 'td', 'div', 'span', 'button', 'input'],
+  ALLOWED_ATTR: ['href', 'src', 'alt', 'title', 'class', 'type', 'disabled', 'checked', 'start', 'dir', 'data-copy'],
   ALLOW_DATA_ATTR: false, ALLOW_ARIA_ATTR: false,
   FORBID_ATTR: ['style', 'id', 'name', 'autofocus', 'tabindex', 'role', 'popover'],
   FORBID_TAGS: ['form', 'textarea', 'select', 'style', 'dialog'],
@@ -101,15 +115,22 @@ const CONFIG = {
 const toHtml = DOMPurify(window);
 toHtml.setConfig(CONFIG);
 toHtml.addHook('uponSanitizeAttribute', keepCodeClasses);
+toHtml.addHook('afterSanitizeAttributes', readingSide);
 const toNodes = DOMPurify(window);
 toNodes.setConfig({ ...CONFIG, RETURN_DOM_FRAGMENT: true });
 toNodes.addHook('uponSanitizeAttribute', keepCodeClasses);
+toNodes.addHook('afterSanitizeAttributes', readingSide);
+
+const parse = (text: string) => {
+  fromRight = readsFromRight(text);
+  return marked.parse(text, { async: false }) as string;
+};
 
 export function render(text: string): string {
-  return toHtml.sanitize(marked.parse(text, { async: false }) as string) as string;
+  return toHtml.sanitize(parse(text)) as string;
 }
 
 /** The same as render, as nodes ready to add to the page. */
 export function renderNodes(text: string): DocumentFragment {
-  return toNodes.sanitize(marked.parse(text, { async: false }) as string) as unknown as DocumentFragment;
+  return toNodes.sanitize(parse(text)) as unknown as DocumentFragment;
 }

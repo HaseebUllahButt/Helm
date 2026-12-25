@@ -617,7 +617,7 @@ export function EnvView({ needs, client, env, wide, sessions, remembered, rememb
                   <div className="rowmain">
                     <EngineMark engine={engineOf(s.engine).cls} />
                     <span className="grow">
-                      <span className="rt"><span className="rt-text">{s.title}</span></span>
+                      <span className="rt"><span dir="auto" className="rt-text">{s.title}</span></span>
                       <span className="rm">
                         {[engineOf(s.engine).label, s.model, pathOf(s)].filter(Boolean).join(' · ')}
                         {s.updatedAt ? ` · ${waitingSince(s.updatedAt, now)}` : ''}
@@ -757,7 +757,7 @@ function SessionRow({ s, onOpen, onRename, onPin, onArchive, onDelete, onBrowser
           <EngineMark engine={eng.cls} />
           <span className="grow">
             <span className="rt">
-              <span className="rt-text">{s.title}</span>
+              <span dir="auto" className="rt-text">{s.title}</span>
               {adopted && !found && <span className="tag">external</span>}
               {s.archived && <span className="tag">Archived</span>}
             </span>
