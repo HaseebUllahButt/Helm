@@ -584,6 +584,23 @@ export function authenticate(net, token) {
   return claims;
 }
 
+/**
+ * The registration now, or null if the member `claims` names has left it.
+ *
+ * For a caller that waits (for a request body, say) after `authenticate`.
+ * Saving the copy from before the wait would undo every removal made during
+ * it, the caller's own included. A credential cannot be authenticated twice:
+ * its challenge is spent.
+ */
+export function stillMember(net, claims) {
+  const current = loadNetwork();
+  if (!current || current.id !== net.id || current.self !== net.self) return null;
+  if ([current.self, claims.sub, claims.issuer].some((id) => current.revoked?.[id])) return null;
+  if (!Object.hasOwn(current.machines, claims.issuer)) return null;
+  const members = claims.role === ROLE.DEVICE ? current.devices : current.machines;
+  return Object.hasOwn(members, claims.sub) ? current : null;
+}
+
 /** A browser signs each remote request for one hub and one challenge. */
 export const deviceProofBody = (network, p) => Buffer.from(JSON.stringify([
   'helm-device-request-v1', network, p.aud, p.sub, p.ch, p.method, p.path, p.exp,
