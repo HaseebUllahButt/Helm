@@ -24,6 +24,8 @@ const git = (cwd, args) => exec('git', ['-C', cwd, ...args], OPTS).then((r) => r
 /** Enough of a diff to read on a phone; past this it says so rather than freezing. */
 const DIFF_LIMIT = 200_000;
 const FILE_LIMIT = 300;
+/** Lines of a new file are counted up to this size; a bigger one is mostly data. */
+const COUNT_LIMIT = 1024 * 1024;
 
 async function folder(cwd) {
   const dir = resolve(expand(String(cwd ?? '')));
@@ -104,7 +106,8 @@ export async function status(cwd) {
     if (s) Object.assign(f, s);
     else if (f.status === '?') {
       // Untracked: git has no numstat for it, so count what would be added.
-      const text = await readFile(join(root, f.path), 'utf8').catch(() => '');
+      const file = join(root, f.path), info = await stat(file).catch(() => null);
+      const text = info?.isFile() && info.size <= COUNT_LIMIT ? await readFile(file, 'utf8').catch(() => '') : '';
       f.add = text ? text.split('\n').length - (text.endsWith('\n') ? 1 : 0) : 0;
     }
   }
