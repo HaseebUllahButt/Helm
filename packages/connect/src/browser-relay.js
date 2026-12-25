@@ -295,14 +295,21 @@ export class ExtensionRelay {
       // The driver has set the new page up: now it may go to its address.
       if (method === 'Runtime.runIfWaitingForDebugger' && sessionId === tab.sessionId) {
         const url = tab.goTo; tab.goTo = null;
-        if (url) { tab.forgetBlank = true; void this.call('cdp', { tabId: tab.tabId, method: 'Page.navigate', params: { url } }).catch(() => {}); }
+        // The driver hears page events only once its set-up has its answers. A
+        // fast page that loads before that is never seen as loaded.
+        if (url) {
+          const setup = tab.setup; tab.setup = null; tab.forgetBlank = true;
+          void Promise.allSettled(setup).then(() => this.call('cdp', { tabId: tab.tabId, method: 'Page.navigate', params: { url } })).catch(() => {});
+        }
         return {};
       }
       if (method === 'Page.captureScreenshot') return this.screenshot(tab, params);
       if (method === 'Page.startScreencast') tab.driverCast = true;
       if (method === 'Page.stopScreencast') tab.driverCast = false;
       this.keepDrawing(tab);
-      return this.call('cdp', { tabId: tab.tabId, method, params });
+      const answer = this.call('cdp', { tabId: tab.tabId, method, params });
+      tab.setup?.push(answer);
+      return answer;
     }
     const owner = this.children.get(sessionId);
     if (owner != null) { const parent = this.tabs.get(owner); if (parent) this.keepDrawing(parent); return this.call('cdp', { tabId: owner, sessionId, method, params }); }
@@ -379,7 +386,7 @@ export class ExtensionRelay {
         // The tab waits on a blank page until the driver has set it up.
         const tab = this.addTab(info, true, link);
         if (!tab) throw new Error('Your browser did not open a tab.');
-        if (url !== 'about:blank') tab.goTo = url;
+        if (url !== 'about:blank') { tab.goTo = url; tab.setup = []; }
         return { targetId: tab.targetId };
       }
       case 'Target.closeTarget': {
