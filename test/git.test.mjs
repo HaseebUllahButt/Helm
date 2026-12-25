@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, existsSync, mkdirSync, renameSync, rmSync, symlinkSync, readFileSync } from 'node:fs';
+import { mkdtempSync, utimesSync, writeFileSync, existsSync, mkdirSync, renameSync, rmSync, symlinkSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
@@ -38,6 +38,18 @@ test('edits, additions, deletions and untracked files are told apart, with count
   assert.equal(by['b.txt'].staged, true);
   assert.equal(by['new.txt'].status, '?');
   assert.equal(by['new.txt'].add, 2);
+});
+
+test('a second edit with the same line counts gets a new mark, and an untouched file keeps its mark', async () => {
+  const dir = repo();
+  const file = join(dir, 'a.txt');
+  const mark = async () => (await status(dir)).files.find((f) => f.path === 'a.txt').mark;
+  writeFileSync(file, 'one\nFIRST\nthree\n');
+  utimesSync(file, 1000, 1000);
+  const first = await mark();
+  assert.equal(await mark(), first);
+  writeFileSync(file, 'one\nOTHER\nthree\n');
+  assert.notEqual(await mark(), first);
 });
 
 test('a file with spaces in its name survives the null-separated parse', async () => {

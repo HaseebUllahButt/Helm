@@ -1,6 +1,6 @@
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
-import { stat, readFile, readdir, realpath, open, writeFile, mkdir } from 'node:fs/promises';
+import { stat, lstat, readFile, readdir, realpath, open, writeFile, mkdir } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
 import { isUtf8 } from 'node:buffer';
 import { existsSync, statSync, readFileSync } from 'node:fs';
@@ -119,6 +119,12 @@ export async function status(cwd) {
       f.add = text ? text.split('\n').length - (text.endsWith('\n') ? 1 : 0) : 0;
     }
   }
+  // Two edits can have the same line counts. The mark tells devices that a
+  // diff they keep, or a file they ticked as read, is from an older edit.
+  await Promise.all(files.slice(0, FILE_LIMIT).map(async (f) => {
+    const now = await lstat(join(root, f.path)).catch(() => null);
+    if (now) f.mark = `${Math.round(now.mtimeMs * 1000).toString(36)}.${now.size.toString(36)}`;
+  }));
 
   const [commit, subject] = head.trim().split('\0');
   return {

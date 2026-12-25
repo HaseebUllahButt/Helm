@@ -73,7 +73,7 @@ export function FilesPanel({ client, env, cwd, refreshKey, changed, wrap, open, 
     return [...byName, ...byPath].slice(0, 100);
   }, [tree, query]);
 
-  if (open) return <FileScreen client={client} env={env} cwd={cwd} path={open} wrap={wrap} changed={changed.has(open)}
+  if (open) return <FileScreen key={open} client={client} env={env} cwd={cwd} path={open} refreshKey={refreshKey} wrap={wrap} changed={changed.has(open)}
     onBack={() => onOpen(null)} onChanges={() => onChanges(open)} />;
 
   if (error) return <div className="git-state bad" role="status">{error}</div>;
@@ -131,20 +131,19 @@ export function FilesPanel({ client, env, cwd, refreshKey, changed, wrap, open, 
   );
 }
 
-function FileScreen({ client, env, cwd, path, wrap, changed, onBack, onChanges }: {
-  client: Client; env: Environment; cwd: string; path: string; wrap: boolean; changed: boolean;
+function FileScreen({ client, env, cwd, path, refreshKey, wrap, changed, onBack, onChanges }: {
+  client: Client; env: Environment; cwd: string; path: string; refreshKey: string; wrap: boolean; changed: boolean;
   onBack: () => void; onChanges: () => void;
 }) {
   const [file, setFile] = useState<FileText | 'loading' | { error: string }>('loading');
   const [copied, setCopied] = useState(false);
   useEffect(() => {
     let live = true;
-    setFile('loading');
     client.rpc<FileText>(env.id, 'git.file', { cwd, path }, 30_000)
       .then((f) => { if (live) setFile(f); })
       .catch((e: any) => { if (live) setFile({ error: errorMessage(e, { fallback: 'Helm cannot open this file.' }) }); });
     return () => { live = false; };
-  }, [client, env.id, cwd, path]);
+  }, [client, env.id, cwd, path, refreshKey]);
   const copy = () => {
     void navigator.clipboard?.writeText(path).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1200); }, () => {});
   };

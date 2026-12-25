@@ -7,7 +7,11 @@ import type { Client, Environment } from '../client';
  * panel so a chat can show its branch and change count without loading the
  * panel's graph, diff and pipeline code until the Git button is tapped.
  */
-export interface GitFile { path: string; status: 'M' | 'A' | 'D' | 'R' | '?'; staged: boolean; add: number; del: number }
+export interface GitFile {
+  path: string; status: 'M' | 'A' | 'D' | 'R' | '?'; staged: boolean; add: number; del: number;
+  /** Changes with each edit of the file. A deleted file and an older Helm have none. */
+  mark?: string;
+}
 export interface GitStatus {
   repo: boolean; root?: string; branch?: string | null; upstream?: string | null;
   ahead?: number; behind?: number; worktree?: boolean;
