@@ -17,6 +17,26 @@ import { modeFor } from '../modes.js';
  */
 export const GROK_MIN_VERSION = '1.0.0';
 
+/**
+ * Grok offers no mode picker over ACP. A resume of the open session with these
+ * fields changes its approvals at once, also during a reply, and overrides
+ * `--always-approve` from the start (tried with 1.0.116). `autoMode: false`
+ * does not end auto mode; only always-approve does, so that goes first.
+ */
+async function applyGrokMode(d, id, call) {
+  const mode = modeFor('grok', id);
+  const set = (_meta) => call('session/resume', { sessionId: d.engineSessionId, cwd: d.cwd, mcpServers: [], _meta });
+  if (mode?.approveAll) return set({ yoloMode: true });
+  if (mode?.id === 'auto') { d.grokAuto = true; return set({ yoloMode: false, autoMode: true }); }
+  // One after the other: Grok handles two at once in any order.
+  if (d.grokAuto) {
+    const left = await set({ yoloMode: true });
+    if (left.error) return left;
+    d.grokAuto = false;
+  }
+  return set({ yoloMode: false, autoMode: false });
+}
+
 export class GrokDriver extends AcpDriver {
   constructor(opts) {
     super({
@@ -26,6 +46,7 @@ export class GrokDriver extends AcpDriver {
       // Unused - args is built below so profile args land before `stdio`.
       args: () => [],
       acpMode: (m) => modeFor('grok', m)?.acp ?? null,
+      applyMode: (d, m, call) => applyGrokMode(d, m, call),
     }, opts);
   }
 

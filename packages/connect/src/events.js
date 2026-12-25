@@ -421,7 +421,10 @@ export class EventLog {
       }
       if (at < 0) return;
       own.delete(undefined);
-      const { events } = this.#retained(id, indexed, view, at);
+      // Every saved event, not the newest ones that memory holds: the caller
+      // writes this over the file, so what is missing here is lost for good.
+      const events = [];
+      for (let i = 0; i < at; i++) { const event = view.at(i); if (event) events.push(event); }
       const settled = new Set();
       for (const e of events) {
         if (e.inputId) settled.add(e.inputId);
@@ -824,6 +827,14 @@ export class EventLog {
     return n > 0 && events.length > n ? events.slice(-n) : events;
   }
 
+  /** Every event in the chat's file. tail() has only what memory holds of a long chat. */
+  all(id) {
+    this.flushDelta(id);
+    let events = [];
+    if (existsSync(this.#file(id))) this.#indexed(id, indexed => { events = [...indexed.view()]; });
+    return events;
+  }
+
   /** id -> fn -> { stamp, value } for derive(): kept until the thread changes. */
   #derived = new Map();
 
@@ -994,7 +1005,7 @@ export class EventLog {
     // reload a fresh window rather than retain discarded cached messages.
     let seq = this.last(id) + 1;
     const kept = history.filter(e => e.type !== 'history.reset');
-    const events = [{ type: 'history.reset', seq: ++seq, at: Date.now() }, ...kept.map(e => ({ ...e, seq: ++seq }))];
+    const events = [{ type: 'history.reset', seq: ++seq, at: Date.now() }, ...kept.map(({ from: _joined, ...e }) => ({ ...e, seq: ++seq }))];
     this.replace(id, events);
     return events;
   }

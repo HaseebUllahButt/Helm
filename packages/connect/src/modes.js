@@ -52,7 +52,7 @@ export const MODES = {
   // configOptions, whichever the running build advertises.
   grok: [
     { id: 'default', label: 'Ask before acting', short: 'ask', hint: 'The agent asks before each edit and command.', acp: 'default' },
-    { id: 'acceptEdits', label: 'Edit freely', short: 'edit', hint: 'The agent edits files without asking. Commands need approval.', acp: 'acceptEdits' },
+    { id: 'acceptEdits', label: 'Edit freely', short: 'edit', hint: 'The agent edits files without asking. Commands need approval.', acp: 'acceptEdits', autoAllow: ['edit'] },
     { id: 'auto', label: 'Act without asking', short: 'auto', hint: 'Grok blocks risky actions without sending phone notifications.', acp: 'auto' },
     { id: 'bypassPermissions', label: 'Bypass all checks', short: 'yolo', hint: 'The agent skips permission checks.', acp: 'bypassPermissions', approveAll: true, danger: true },
   ],

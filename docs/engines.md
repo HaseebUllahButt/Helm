@@ -14,10 +14,10 @@ Protocol: JSON over stdin and stdout (`drivers/acp.js`).
 |---|---|---|---|---|---|---|---|
 | claude | `claude -p` stream-json | 4 modes; Helm answers `can_use_tool` | yes | changed while live | interrupt; `--resume` | yes | rate-limit events, limits page |
 | codex | `app-server`, one per account | 5 modes; command, file and permission requests | yes | applies next turn | `turn/interrupt`; `thread/resume` | yes | rate limits, limits page |
-| opencode | ACP `acp`; the folder comes from the process (2.x refuses `--cwd`) | build/plan; Helm allows the rest itself | if the agent says so | changed while live | `session/cancel`; `session/load` | no | context only |
+| opencode | ACP `acp`; the folder comes from the process (2.x refuses `--cwd`) | build/plan; Helm starts it with rules that ask, and answers the rest itself | if the agent says so | changed while live | `session/cancel`; `session/load` | no | context only |
 | opencode2 | ACP `acp`, no `--cwd` | as opencode | if the agent says so | as opencode | `session/resume` | no | context only |
 | devin | ACP | its own edit/read/bypass | if the agent says so | effort is `thought_level` | `session/load` replays | no | Helm answers `/usage` |
-| grok | ACP `agent --no-leader … stdio` | Claude's mode words | if the agent says so | effort is a start flag | `session/load` | no | context only |
+| grok | ACP `agent --no-leader … stdio` | `yoloMode` and `autoMode` on `session/resume` | if the agent says so | effort is a start flag | `session/load` | no | context only |
 | cursor | ACP `acp` | ask/agent; Helm answers auto | yes | `cursor-agent models` | load; no history reader | no | context only |
 | vibe | ACP `vibe-acp`, next to `vibe` | ask/accept-edits/smart-approve/auto-approve | yes | `model` and `thinking` options | `session/load`; no native chat | no | context only |
 | antigravity | ACP, a binary Helm installs | default/auto_edit/yolo | if the agent says so | no effort | `session/resume`; no native chat | no | context only |
@@ -119,9 +119,17 @@ A new tool, or a feature for "every tool", must look at each of these:
   (2026-11-11). The opencode driver asks `--version` and then uses the 2.x
   rules. Past messages of an opencode chat come from the 2.x tables when the
   1.x tables have none; both versions share one `opencode.db`.
+- **opencode, opencode2 approvals:** OpenCode allows every tool by default,
+  so "Ask before acting" adds `ask` rules through `OPENCODE_CONFIG_CONTENT`.
+  The last rule wins: they also replace the owner's own `deny`. Never add
+  them in a mode where Helm answers the question itself. A new mode needs a
+  new start, which comes before the next message.
 - **opencode, opencode2 free models:** each free model has its own limit.
   A chat on a free model that hits it moves to the next free model with
   limit left and goes on in the same turn. A paid model never moves.
+- **Grok approvals:** Grok refuses the ACP mode picker. Helm resumes the open
+  session with new mode fields, also after a restart. Send them one at a
+  time: Grok handles two at once in any order.
 - **Grok:** flags go between `agent` and `stdio`, and `--no-leader` must
   stay. Without it Helm steers a shared Grok backend.
 - **Pi:** when the version sends `agent_settled`, `agent_end` is not the
