@@ -15,7 +15,8 @@ import { getProfiles, loadProfiles, materialize } from './profiles.js';
 import { nativeActive } from './native-subagents.js';
 import { nonAgentClaudeTask, claudeServiceTasks, staleAgentCards } from './claude-tasks.js';
 import { ENGINES, conversationKey } from './engines.js';
-import { localDigest, pathWithShim } from './brain.js';
+import { digestLine, hasDigestLine, localDigest, pathWithShim } from './brain.js';
+import { breather } from './breather.js';
 import { forWire } from './events.js';
 import { optionArgs, peekModels, listModels, followNewModels } from './models.js';
 import { modelPrefs, startPrefs, saveModelPrefs, accountKey, pickerPrefs } from './settings.js';
@@ -1869,7 +1870,15 @@ export class Sessions extends EventEmitter {
    * schedule for people who are not asking for it.
    */
   async digest() {
-    const sessions = localDigest(await this.list({ includeDelegations: true }), this.events);
+    const rows = await this.list({ includeDelegations: true });
+    // Read each chat's line with pauses first: 530 at once, after a restart,
+    // stopped Helm for 6 s. `localDigest` then finds them all read.
+    const { due, breathe } = breather();
+    for (const s of rows) {
+      if (due()) await breathe();
+      if (hasDigestLine(s)) try { digestLine(this.events, s.id); } catch { /* no line for this chat */ }
+    }
+    const sessions = localDigest(rows, this.events);
     // Saved in every machine's snapshot, so `helm pickup` can still match an
     // offline machine's chats to a project.
     const keys = await projectKeysFor(sessions.map((s) => s.cwd));

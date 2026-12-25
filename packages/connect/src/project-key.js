@@ -52,13 +52,17 @@ export async function projectKeys(dir, run = git) {
 
 /** Keys for many folders at once, from the cache where it is fresh. */
 export async function projectKeysFor(dirs, { now = Date.now(), run = git } = {}) {
-  const out = {};
-  await Promise.all([...new Set(dirs.filter(Boolean))].map(async (dir) => {
-    const hit = cache.get(dir);
-    if (hit && now - hit.at < KEEP_MS) { out[dir] = hit.keys; return; }
-    const keys = await projectKeys(dir, run);
-    cache.set(dir, { keys, at: now });
-    out[dir] = keys;
+  const out = {}, waiting = [...new Set(dirs.filter(Boolean))];
+  // A few at a time. To start a program holds Helm for 20 to 40 ms on a busy
+  // computer, and two for each of 60 folders at once stopped it for 4 s.
+  await Promise.all(Array.from({ length: 4 }, async () => {
+    for (let dir; (dir = waiting.shift());) {
+      const hit = cache.get(dir);
+      if (hit && now - hit.at < KEEP_MS) { out[dir] = hit.keys; continue; }
+      const keys = await projectKeys(dir, run);
+      cache.set(dir, { keys, at: now });
+      out[dir] = keys;
+    }
   }));
   return out;
 }
