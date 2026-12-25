@@ -157,7 +157,8 @@ const compaction = async (prefix, reason, willRetry, before) => {
 };
 const confirm = (id) => {
   const answered = new Promise((r) => answers.set(id, r));
-  out({ type: 'extension_ui_request', id, method: 'confirm', title: 'Allow ' + id + '?', message: id });
+  out({ type: 'extension_ui_request', id, method: 'confirm', title: 'Allow ' + id + '?', message: id,
+    ...(process.env.FAKE_ASK_MS ? { timeout: Number(process.env.FAKE_ASK_MS) } : {}) });
   return answered;
 };
 async function onMessage(m) {
@@ -509,6 +510,25 @@ test('pi: a stop closes the open questions, and the reply ends', async (t) => {
   assert.deepEqual(log.of('permission.resolved').map((e) => e.decision), ['cancelled', 'cancelled']);
   assert.equal((await log.until((e) => e.type === 'turn.done')).status, 'interrupted');
   assert.equal(driver.status, 'idle');
+});
+
+test('pi: a question closes when its time is over, also after a restart', async (t) => {
+  const { driver, log } = livePi(t, 'dialogs', { env: { FAKE_ASK_MS: '30' } });
+  await driver.send('two asks');
+  await log.until(() => log.of('permission.resolved').length === 2);
+  assert.equal(driver.pending.size, 0);
+  assert.equal(driver.status, 'working');
+
+  const ask = log.of('permission.request')[0];
+  const child = spawn(process.execPath, ['-e', 'process.stdin.on("data", d => { for (const l of String(d).trim().split("\\n")) { const m = JSON.parse(l); console.log(JSON.stringify({ id: m.id, type: "response", command: m.type, success: true, data: {} })); } })'],
+    { stdio: ['pipe', 'pipe', 'ignore'] });
+  const next = new PiDriver({ cmd: '/bin/false', args: [], cwd: tmpdir(), env: {}, procHost: heldBy(child), procId: 's',
+    openTurn: () => null, pendingEvents: () => [ask], resumeEvents: () => [] });
+  t.after(() => next.kill());
+  const after = collect(next);
+  await next.start();
+  await after.until((e) => e.type === 'permission.resolved' && e.requestId === ask.requestId);
+  assert.equal(next.pending.size, 0);
 });
 
 test('pi: a palette read and a send during a cold start share one finished start', async (t) => {

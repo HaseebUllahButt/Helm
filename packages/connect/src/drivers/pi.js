@@ -294,6 +294,7 @@ class PiRpcDriver extends Driver {
         for (const resolve of this.#calls.values()) resolve(null);
         this.#calls.clear();
         for (const requestId of [...this.pending.keys()]) {
+          clearTimeout(this.#requests.get(requestId)?.timer);
           this.push('permission.resolved', { requestId, decision: 'cancelled' });
         }
         if (memory) this.push('error', { message: MEMORY_STOP, kind: 'exit' });
@@ -388,6 +389,7 @@ class PiRpcDriver extends Driver {
     for (const e of this.pendingEvents?.() ?? []) {
       this.#requests.set(e.requestId, { id: e.requestId, method: e.dialogMethod });
       this.pending.set(e.requestId, e);
+      this.#closeInTime(e);
     }
     // Whatever the process said while nobody listened is replayed first;
     // the state read lands after it. Then the agent's own word decides -
@@ -726,7 +728,16 @@ class PiRpcDriver extends Driver {
     this.#closeCard(requestId, decision.option);
   }
 
+  /** Pi goes on by itself when the time for an answer is over, and does not say so. */
+  #closeInTime({ requestId, expiresAt }) {
+    if (!expiresAt) return;
+    const timer = setTimeout(() => this.#closeCard(requestId), Math.max(0, Math.min(expiresAt - Date.now(), 2 ** 31 - 1)));
+    timer.unref?.();
+    this.#requests.get(requestId).timer = timer;
+  }
+
   #closeCard(requestId, decision = 'cancelled') {
+    clearTimeout(this.#requests.get(requestId)?.timer);
     this.#requests.delete(requestId);
     this.push('permission.resolved', { requestId, decision });
     // Another dialog may still be open; and a dialog asked from outside any
@@ -863,6 +874,7 @@ class PiRpcDriver extends Driver {
 
   /** Keep a hosted process alive while this daemon is being replaced. */
   async suspend() {
+    for (const { timer } of this.#requests.values()) clearTimeout(timer);
     if (this.#hosted && this.#pipe) {
       this.#pipe.detach();
       this.#pipe = null;
@@ -1083,6 +1095,14 @@ class PiRpcDriver extends Driver {
     }
   }
 
+  #ask(m, card) {
+    this.#requests.set(m.id, m);
+    const expiresAt = m.timeout > 0 ? Date.now() + m.timeout : undefined;
+    this.push('permission.request', { requestId: m.id, dialogMethod: m.method, ...card, ...(expiresAt ? { expiresAt } : {}) });
+    this.push('status', { status: 'blocked' });
+    this.#closeInTime({ requestId: m.id, expiresAt });
+  }
+
   /**
    * An extension is asking the owner something. Dialog methods block the
    * agent until `extension_ui_response` arrives; fire-and-forget ones are
@@ -1091,21 +1111,18 @@ class PiRpcDriver extends Driver {
   #onUiRequest(m) {
     switch (m.method) {
       case 'confirm': {
-        this.#requests.set(m.id, m);
-        this.push('permission.request', {
-          requestId: m.id, kind: 'tool', dialogMethod: 'confirm', title: m.title ?? 'Allow?',
+        this.#ask(m, {
+          kind: 'tool', title: m.title ?? 'Allow?',
           detail: m.message, options: [
             { id: 'allow', role: 'allow', label: 'Yes' },
             { id: 'deny', role: 'deny', label: 'No' },
           ], defaultTo: 'allow',
         });
-        this.push('status', { status: 'blocked' });
         return;
       }
       case 'select': {
-        this.#requests.set(m.id, m);
-        this.push('permission.request', {
-          requestId: m.id, kind: 'question', dialogMethod: 'select',
+        this.#ask(m, {
+          kind: 'question',
           title: m.title ?? 'Choose',
           questions: [{
             question: m.title ?? 'Choose',
@@ -1113,18 +1130,15 @@ class PiRpcDriver extends Driver {
           }],
           options: [], defaultTo: 'allow',
         });
-        this.push('status', { status: 'blocked' });
         return;
       }
       case 'input': case 'editor': {
-        this.#requests.set(m.id, m);
-        this.push('permission.request', {
-          requestId: m.id, kind: 'question', dialogMethod: m.method,
+        this.#ask(m, {
+          kind: 'question',
           title: m.title ?? (m.method === 'editor' ? 'Edit text' : 'Enter a value'),
           questions: [{ question: m.title ?? 'Input', options: [] }],
           options: [], defaultTo: 'allow',
         });
-        this.push('status', { status: 'blocked' });
         return;
       }
       case 'setStatus':
