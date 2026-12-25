@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Client, Environment, Session } from '../client';
 import type { GitFile, GitStatus } from './gitStatus';
 import { DiffView } from './CodeView';
@@ -19,7 +19,7 @@ import { Pipeline, usePipeline } from './Pipeline';
  */
 
 const viewedKey = (envId: string, root: string) => `helm.viewed:${envId}:${root}`;
-const signature = (f: GitFile) => `${f.status}:${f.add}:${f.del}`;
+const signature = (f: GitFile) => `${f.status}:${f.add}:${f.del}${f.mark ? `:${f.mark}` : ''}`;
 const readViewed = (k: string): Record<string, string> => { try { return JSON.parse(localStorage.getItem(k) || '{}'); } catch { return {}; } };
 
 /** A diff without its file headers - the path is already on the row above it. */
@@ -54,7 +54,7 @@ export function ChangesPanel({ client, env, cwd, status, reload, onClose, onOpen
   const [viewed, setViewed] = useState<Record<string, string>>(() => readViewed(key));
   const [open, setOpen] = useState<string | null>(null);
   const [viewing, setViewing] = useState<string | null>(null);
-  const [diffs, setDiffs] = useState<Record<string, { text: string; truncated: boolean } | 'loading' | 'failed' | 'hidden'>>({});
+  const [diffs, setDiffs] = useState<Record<string, { version: string; diff: { text: string; truncated: boolean } | 'loading' | 'failed' | 'hidden' }>>({});
   const monitor = usePipeline(client, env, cwd, status.branch, status.head?.commit, sessionId);
   const pr = monitor.snapshot?.pr;
 
@@ -66,20 +66,30 @@ export function ChangesPanel({ client, env, cwd, status, reload, onClose, onOpen
     try { localStorage.setItem(key, JSON.stringify(next)); } catch { /* full */ }
   };
 
-  const fetchDiff = (path: string) => {
-    setDiffs((current) => ({ ...current, [path]: 'loading' }));
+  // A kept diff is good for one edit of the file on one commit. A machine that
+  // sends no mark cannot tell its edits apart, so each new status counts.
+  const run = useRef({ status, n: 0 });
+  if (run.current.status !== status) run.current = { status, n: run.current.n + 1 };
+  const version = (f: GitFile) => `${signature(f)}|${f.mark ? status.head?.commit ?? '' : run.current.n}`;
+  const diffOf = (f: GitFile) => (diffs[f.path]?.version === version(f) ? diffs[f.path].diff : undefined);
+  const fetchDiff = (f: GitFile) => {
+    const { path } = f, at = version(f);
+    const keep = (diff: typeof diffs[string]['diff']) => setDiffs((current) => (diff !== 'loading' && current[path]?.version !== at
+      ? current : { ...current, [path]: { version: at, diff } }));
+    keep('loading');
     client.rpc<{ hidden: true } | { hidden?: false; diff: string; truncated: boolean }>(env.id, 'git.diff', { cwd, path }, 20_000)
-      .then((result) => setDiffs((current) => ({ ...current, [path]: result.hidden ? 'hidden' : { text: hunksOnly(result.diff), truncated: result.truncated } })))
-      .catch(() => setDiffs((current) => ({ ...current, [path]: 'failed' })));
+      .then((result) => keep(result.hidden ? 'hidden' : { text: hunksOnly(result.diff), truncated: result.truncated }))
+      .catch(() => keep('failed'));
   };
+  // The open file follows the status, so its text is never from an older edit.
+  useEffect(() => {
+    const f = files.find((x) => x.path === open);
+    if (!f) return;
+    const kept = diffOf(f);
+    if (!kept || kept === 'failed') fetchDiff(f);
+  }, [open, status]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const expand = (f: GitFile, show?: boolean) => {
-    const path = f.path;
-    setOpen((o) => (show || o !== path ? path : null));
-    const cached = diffs[path];
-    if (cached && cached !== 'failed') return;
-    fetchDiff(path);
-  };
+  const expand = (f: GitFile, show?: boolean) => setOpen((o) => (show || o !== f.path ? f.path : null));
   const changedPaths = new Set(files.map((f) => f.path));
   const openFile = (path: string) => { setViewing(path); setTab('files'); };
   const showChanges = (path: string) => {
@@ -184,7 +194,7 @@ export function ChangesPanel({ client, env, cwd, status, reload, onClose, onOpen
             <div className="rows plain changes-files">
               {files.map((f) => {
                 const { dir, name } = splitPath(f.path);
-                const d = diffs[f.path];
+                const d = diffOf(f);
                 const shown = open === f.path;
                 return (
                   <div key={f.path} id={`change-${f.path}`} className={`fileRow${isViewed(f) ? ' viewed' : ''}${shown ? ' open' : ''}`}>
@@ -208,7 +218,7 @@ export function ChangesPanel({ client, env, cwd, status, reload, onClose, onOpen
                           : d === 'hidden' ? <div className="git-state">Helm hides files that can contain passwords or keys.</div>
                           : d === 'failed' ? <div className="git-state bad" role="status">
                               Helm cannot read these changes.
-                              <button className="linkish" onClick={() => fetchDiff(f.path)}>Try again</button>
+                              <button className="linkish" onClick={() => fetchDiff(f)}>Try again</button>
                             </div>
                           : <>
                               <DiffView text={d.text} path={f.path} wrap={wrap} />

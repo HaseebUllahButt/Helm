@@ -4221,6 +4221,13 @@ img.ProseMirror-separator { display: inline !important; border: none !important;
 .ProseMirror .tableWrapper { overflow-x: auto; }
 .ProseMirror :is(td, th) { vertical-align: top; position: relative; }
 .ProseMirror .selectedCell { background: var(--select); }
+/* The header of a Markdown file (name, description): plain text above the page. */
+.canvas-header {
+  display: block; width: 100%; max-width: 48rem; margin: 10px auto 4px; padding: 10px 12px; resize: none; overflow: hidden;
+  border: 1px solid var(--line); border-radius: var(--radius); background: var(--code-bg); color: var(--text-80);
+  font: 13px/1.5 var(--mono); outline: none; box-shadow: none;
+}
+.canvas-header:focus, .canvas-header:focus-visible { outline: none; box-shadow: none; border-color: var(--line); }
 .canvas-page-edit .ProseMirror { min-height: 100%; outline: none; padding-bottom: 40px; cursor: text; }
 .canvas-page-edit .ProseMirror:has(> p:only-child > br:only-child)::before { content: 'Start writing…'; position: absolute; color: var(--mutedfg); pointer-events: none; }
 .canvas-page-edit .ProseMirror table { border-collapse: collapse; }
