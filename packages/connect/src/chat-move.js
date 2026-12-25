@@ -182,7 +182,7 @@ export class ChatMoves {
     catch (error) { throw new Error(`Cannot check agent accounts on ${target.name}: ${error.message}`); }
     const account = agents.find((agent) => agent.id === params.profileId && agent.available);
     if (account?.engine !== session.engine) throw new Error(`Choose a signed-in ${ENGINES[session.engine]?.label ?? session.engine} account on ${target.name}.`);
-    const prior = this.sendEngine.prior(cwd, target.id)?.job.target.path;
+    const prior = this.sendEngine.prior(cwd, target.id, params.targetFolder?.trim())?.job.target.path;
     const folder = params.targetFolder?.trim() || prior
       || (cwd.startsWith(`${HOME}/`) ? `~/${relative(HOME, cwd)}` : `~/${basename(cwd)}`);
     await this.#checkFolder(target, folder, prior);
