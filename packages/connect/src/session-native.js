@@ -7,7 +7,7 @@ import { getProfiles } from './profiles.js';
 import { ENGINES } from './engines.js';
 import { accountKey } from './settings.js';
 import { permissionCard } from './drivers/claude.js';
-import { codexTurnOutcome, nativeCodexThreads } from './drivers/codex.js';
+import { codexTurnOutcome, nativeCodexHolds, nativeCodexThreads } from './drivers/codex.js';
 import { CodexDaemonSync } from './codex-daemon.js';
 import { MODES } from './modes.js';
 import { ModeFooter, MODE_LABELS, MODE_FROM_LABEL, claudeBox } from './native-mode.js';
@@ -372,6 +372,19 @@ export class NativeSessions {
             && this.#sessions.events.tail(s.id, 0).some((e) => e.type === 'turn.start' && !e.imported);
           if (live) await this.#core.external.skipExternalTranscript(s);
           else if (first || gainedTranscript) await this.#core.external.importExternalTranscript(s);
+          if (!first && reported === 'idle' && !this.#core.drivers.get(s.id)?.nativeConnected) {
+            // Joining a finished helper again on each check opened 47 old
+            // helpers every half minute, for as long as Codex held them.
+            if (this.#core.resumer.finishedHelper(s)) continue;
+            // Joining a chat that Codex closed since the answer above loads
+            // it again. After one slow restart, 109 such loads in a row kept
+            // both processors of the VM full for two minutes (2026-12-25).
+            // The chat opens at its next message instead.
+            if (this.#core.resumer.atRest(s) && !await nativeCodexHolds(accountProfiles[accountIndex], thread.id, this.#sessions.log)) {
+              this.nativeLoaded.delete(thread.id);
+              continue;
+            }
+          }
           {
             try {
               const d = await this.#core.driver(s);
