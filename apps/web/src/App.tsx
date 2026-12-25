@@ -23,6 +23,7 @@ import { beginChat, startingChatsError, restoreStartingChats, forgetChat, onStar
 import { beginChatRead } from './session/useSessionLog';
 import { loadDraft } from './draftStore';
 import { EngineMark } from './EngineMark';
+import { ErrorBar } from './ErrorBar';
 import { SidebarScene } from './SidebarSunset';
 import { useSidebarHeader } from './useSidebarHeader';
 import { SidebarEditor } from './SidebarEditor';
@@ -1118,6 +1119,7 @@ function Shell({ client, conn, onSignOut }: {
     if (!s) { navigate([{ kind: 'brain' }], brainEnv.id); return; }
     if (!brainEnv.online) { navigate([{ kind: 'session', session: s }], brainEnv.id); return; }
     setBrainOpening(true);
+    setError('');
     const waiting = stillHere();
     try {
       const r = await client.rpc<{ session: Session }>(brainEnv.id, 'brain.open', {}, 60_000);
@@ -1725,7 +1727,7 @@ function Shell({ client, conn, onSignOut }: {
 
             {/* Setup, spend and pairing are a page of their own now - the
                 gear up top. */}
-            {error && <div className="error">{error}</div>}
+            <ErrorBar text={error} />
             {envError && <p className="note" role="status">{envs.length ? 'Helm shows saved chats and is reconnecting.' : 'Helm is connecting to your machines.'}</p>}
           </div>
           {/* Settled sits at the foot of the sidebar, folded at first: the
