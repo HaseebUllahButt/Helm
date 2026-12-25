@@ -45,7 +45,7 @@ import { TaskReturn } from './TaskReturn';
 import { LimitsLine } from './LimitsLine';
 import { ContextLimit } from './ContextLimit';
 import { useAccountLimits } from './useAccountLimits';
-import { useChatKeys, useDeleteKey } from './chatKeys';
+import { modeKey, useChatKeys, useDeleteKey } from './chatKeys';
 import { Canvas, chatPages, useCanvas } from './Canvas';
 import { CanvasContext, type VisualReader, visualPart } from './VisualReply';
 import { addSample, streamedChars, tokensPerSecond, type Sample } from './tokenRate';
@@ -743,7 +743,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== 'Tab' || !e.shiftKey || e.ctrlKey || e.metaKey || e.altKey || document.querySelector('[aria-modal="true"]')) return;
+      if (!modeKey(e)) return;
       e.preventDefault();
       cycle();
     };

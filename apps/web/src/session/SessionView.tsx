@@ -17,7 +17,7 @@ import { useAccountLimits } from './useAccountLimits';
 import { nativeConversation } from './nativeView';
 import { CompactionLine, GoneImage } from './Transcript';
 import { CanvasContext, VisualReply, Visuals, type CanvasVisuals, type VisualReader, visualPart } from './VisualReply';
-import { useChatKeys, useDeleteKey } from './chatKeys';
+import { modeKey, useChatKeys, useDeleteKey } from './chatKeys';
 import { Canvas, chatPages, useCanvas } from './Canvas';
 import { isImageAttachment, numbered, prepareAttachment } from './image';
 import { useDraftImages } from './useDraftImages';
@@ -479,9 +479,7 @@ export function SessionView({ client, env, machines, session, terminals = [], on
   useEffect(() => {
     if (!session.nativeChat || raw) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Tab' || !event.shiftKey || event.ctrlKey || event.metaKey || event.altKey
-        || settingBusy || sending || status === 'blocked' || !env.online
-        || document.querySelector('[aria-modal="true"]')) return;
+      if (!modeKey(event) || settingBusy || sending || status === 'blocked' || !env.online) return;
       const ring = (nativeOptions?.modes ?? []).filter(mode => mode.id !== 'plan');
       if (ring.length < 2) return;
       event.preventDefault();

@@ -155,6 +155,17 @@ test('Shift Tab walks every permission mode, bypass included, and comes back rou
     return page.evaluate(() => window.calls.find((c) => c.method === 'session.mode').params.mode);
   };
   assert.equal(await modeAfterShiftTab('edits'), 'bypassPermissions');
+  // On a button, in another box or in the canvas it is not a mode key.
+  const page = await open(t, 'edits');
+  await page.waitForFunction(() => document.querySelector('.slab textarea').placeholder.includes('/ for commands'));
+  await page.evaluate(() => { const box = document.createElement('textarea'); box.id = 'other'; document.body.append(box); });
+  for (const place of ['#other', '.session-bar button']) {
+    await page.locator(place).last().focus();
+    await page.keyboard.press('Shift+Tab');
+  }
+  await page.evaluate(() => { document.getElementById('other').remove(); document.activeElement.blur(); document.body.append(Object.assign(document.createElement('div'), { className: 'canvas' })); });
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await page.evaluate(() => window.calls.some((c) => c.method === 'session.mode')), false);
   assert.equal(await modeAfterShiftTab('yolo'), 'default');
 });
 
