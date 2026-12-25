@@ -109,7 +109,7 @@ export class WebchatDriver extends Driver {
       write: (d) => child.stdin.write(d),
       end: () => child.stdin.end(),
       kill: (s) => child.kill(s),
-      onData: (cb) => child.stdout.on('data', (c) => cb(String(c))),
+      onData: (cb) => child.stdout.setEncoding('utf8').on('data', cb),
       onExit: (cb) => { onExit = cb; if (result) queueMicrotask(() => cb(result)); },
       detach: () => {},
     };

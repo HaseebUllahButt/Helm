@@ -360,7 +360,7 @@ export class ClaudeDriver extends Driver {
       write: (d) => child.stdin.write(d),
       end: () => child.stdin.end(),
       kill: (s) => child.kill(s),
-      onData: (cb) => child.stdout.on('data', (c) => cb(typeof c === 'string' ? c : c.toString('utf8'))),
+      onData: (cb) => child.stdout.setEncoding('utf8').on('data', cb),
       onExit: cb => {
         exitHandler = cb;
         if (exitResult) queueMicrotask(() => cb(exitResult));
