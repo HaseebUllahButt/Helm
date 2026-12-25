@@ -1022,8 +1022,11 @@ export function mergeRoster(net, unchecked) {
   }
   // Revocation is one-way and always wins: a machine that has been offline
   // must not be able to reinstate a device you removed while it was away.
+  // Two machines can remove the same member before they talk. Both keep the
+  // earlier time, or their fingerprints would differ for ever. A time of 0
+  // would read as "not removed" in every check, so it never replaces one.
   for (const [id, at] of Object.entries(incoming.revoked ?? {})) {
-    if (net.revoked[id]) continue;
+    if (net.revoked[id] && !(at > 0 && at < net.revoked[id])) continue;
     net.revoked[id] = at;
     delete net.devices[id];
     delete net.machines[id];
