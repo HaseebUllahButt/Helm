@@ -950,6 +950,18 @@ function Shell({ client, conn, onSignOut }: {
     else if (!wide) restate([{ kind: 'env' }], null);
   };
 
+  /** Whether this chat is still the one on screen. A slow machine answers after the owner moved on. */
+  const onTop = (envId: string, id: string) => {
+    const top = nav.current.stack.at(-1);
+    return nav.current.selected === envId && top?.kind === 'session' && top.session.id === id;
+  };
+  /** True while the owner has not gone anywhere since this was called. */
+  const stillHere = () => {
+    const { depth, selected: at, stack: views } = nav.current;
+    const kind = views.at(-1)?.kind;
+    return () => nav.current.depth === depth && nav.current.selected === at && nav.current.stack.at(-1)?.kind === kind;
+  };
+
   const openRelatedSession = (envId: string, session: Session) => {
     loadSessions(envId);
     const current = nav.current.stack.at(-1);
@@ -1000,13 +1012,14 @@ function Shell({ client, conn, onSignOut }: {
     if (resuming) return;
     setResuming(s.id);
     setError('');
+    const waiting = stillHere();
     try {
       const r = await client.rpc<{ session: Session }>(envId, 'session.resume', {
         engine: s.engine, account: (s as any).account,
         id: s.engineSessionId, cwd: s.cwd,
       }, 60_000);
       loadSessions(envId);
-      navigate([...nav.current.stack, { kind: 'session', session: r.session }], envId);
+      if (waiting()) navigate([...nav.current.stack, { kind: 'session', session: r.session }], envId);
     } catch (e: any) {
       setError(errorMessage(e, { fallback: 'Helm cannot continue this chat. Try again.' }));
     } finally { setResuming(null); }
@@ -1105,11 +1118,12 @@ function Shell({ client, conn, onSignOut }: {
     if (!s) { navigate([{ kind: 'brain' }], brainEnv.id); return; }
     if (!brainEnv.online) { navigate([{ kind: 'session', session: s }], brainEnv.id); return; }
     setBrainOpening(true);
+    const waiting = stillHere();
     try {
       const r = await client.rpc<{ session: Session }>(brainEnv.id, 'brain.open', {}, 60_000);
       rememberBrain(brainEnv.id, r.session);
       loadSessions(brainEnv.id);
-      navigate([{ kind: 'session', session: r.session }], brainEnv.id);
+      if (waiting()) navigate([{ kind: 'session', session: r.session }], brainEnv.id);
     } catch (e: any) { setError(errorMessage(e, { fallback: 'Helm cannot open its brain. Try again.' })); }
     finally { setBrainOpening(false); }
   };
@@ -1941,8 +1955,8 @@ function Shell({ client, conn, onSignOut }: {
             onOpenSession={(s, envId) => openRelatedSession(envId ?? env.id, s)}
             onOpenNative={(agent) => push({ kind: 'native-agent', parent: view.session, agent })}
             onOpenMachineSession={openSession}
-            onClosed={() => { if (view.session.brain) dropBrain(env.id); loadSessions(env.id); back(); }}
-            onArchived={() => { loadSessions(env.id); back(); }}
+            onClosed={() => { if (view.session.brain) dropBrain(env.id); loadSessions(env.id); if (onTop(env.id, view.session.id)) back(); }}
+            onArchived={() => { loadSessions(env.id); if (onTop(env.id, view.session.id)) back(); }}
             onSession={onSessionChanged(env.id)}
           />
         ) : (
@@ -1962,6 +1976,7 @@ function Shell({ client, conn, onSignOut }: {
               // A closed terminal leaves the list now, before its machine answers.
               if (view.session.engine === 'shell') removeSession(env.id, view.session.id);
               loadSessions(env.id);
+              if (!onTop(env.id, view.session.id)) return;
               // Closing one terminal of several lands on a neighbour, not the machine.
               const next = view.session.engine === 'shell'
                 ? (sessions[env.id] ?? []).filter((s) => ownTerminal(s) && s.id !== view.session.id).sort(byRecent)[0]
@@ -1969,7 +1984,7 @@ function Shell({ client, conn, onSignOut }: {
               if (next) restate([...nav.current.stack.slice(0, -1), { kind: 'session', session: next }]);
               else back();
             }}
-            onArchived={() => { loadSessions(env.id); back(); }}
+            onArchived={() => { loadSessions(env.id); if (onTop(env.id, view.session.id)) back(); }}
             onSession={onSessionChanged(env.id)}
           />
         )}
