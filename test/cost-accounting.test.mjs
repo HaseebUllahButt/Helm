@@ -7,7 +7,7 @@ import { join } from 'node:path';
 // Scratch data dir, so database ledgers on the machine running this stay out.
 process.env.XDG_DATA_HOME = mkdtempSync(join(tmpdir(), 'helm-cost-xdg-'));
 
-const { UsageReader } = await import('../packages/usage/src/index.js');
+const { UsageReader, foldBuckets } = await import('../packages/usage/src/index.js');
 const { FileRollupCache } = await import('../packages/usage/src/scan-cache.js');
 const { claudeParser, codexParser } = await import('../packages/usage/src/scanners.js');
 const { priceBucket } = await import('../packages/usage/src/pricing.js');
@@ -67,7 +67,23 @@ test('model names from other CLIs price as the model they are', () => {
     assert.deepEqual(priceBucket(engine, model, t, '2026-10-27'), want, `${engine}: ${model}`);
   }
   assert.ok(priceBucket('devin', 'claude-opus-5', t, '2026-10-27'), 'Claude through another CLI is still Claude');
-  assert.equal(priceBucket('devin', 'swe-2-medium', t, '2026-10-27'), null, 'unknown models stay unpriced');
+  assert.equal(priceBucket('devin', 'swe-2-medium', t, '2026-10-27').total, 3.05);
+  assert.equal(priceBucket('devin', 'swe-2-max', t, '2027-01-01T08').total, 18.3);
+  assert.equal(priceBucket('opencode2', 'space-bunny-free', t).total, 0);
+  assert.equal(priceBucket('devin', 'claude-opus-5-5-high', t).total, 24.2);
+  assert.equal(priceBucket('codex', 'gpt-6.3-astra', t).total, 48.4);
+});
+
+test('custom rates fill only missing costs and keep each breakdown in sync', () => {
+  const rows = Object.fromEntries(['private', 'space-bunny-free'].map(model =>
+    ['home\x002026-12-12T13|' + model + '|/repo', { engine: 'opencode', input: 1e6, output: 2e6, cacheRead: 1e6, cacheWrite: 1e6, total: 5e6 }]));
+  const rate = { input: 3, output: 4, cacheRead: 1, cacheWrite: 5 };
+  assert.equal(foldBuckets(rows).totals.unpriced, true);
+  const report = foldBuckets(rows, { prices: { private: rate, 'space-bunny-free': rate } });
+  assert.equal(report.totals.costUsd, 17);
+  assert.equal(report.totals.unpriced, false);
+  assert.equal(report.groups[0].costUsd, report.daily[0].costUsd);
+  assert.equal(foldBuckets(rows, { prices: { private: { ...rate, input: -1 } } }).totals.unpriced, true);
 });
 
 test('an old transcript that is resumed is counted again', async () => {

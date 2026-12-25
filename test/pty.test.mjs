@@ -121,7 +121,7 @@ test.after(() => rmSync(process.env.HELM_DIR, { recursive: true, force: true }))
 // Drive the real host logic even when this Node has no native PTY addon.
 function fakeTerminal(t) {
   let output;
-  const child = { pid: 1, onData(fn) { output = fn; }, onExit() {}, resize() {}, kill() {} };
+  const child = { paused: false, pause() { this.paused = true; }, resume() { this.paused = false; }, pid: 1, onData(fn) { output = fn; }, onExit() {}, resize() {}, kill() {} };
   const source = readFileSync(new URL('../packages/connect/src/pty.js', import.meta.url), 'utf8')
     .replace(/^import .*;$/gm, '').replace(/export /g, '').replace('let ptyModule;', 'let ptyModule = suppliedPty;');
   // No memory group here: cgroup-scope has its own test.
@@ -129,8 +129,22 @@ function fakeTerminal(t) {
     { spawn: () => child }, EventEmitter, createReplayBuffer, () => '/unused', async () => null, (env) => env);
   const terms = new Host();
   t.after(() => terms.closeAll());
-  return { terms, output: text => output(text) };
+  return { terms, child, output: text => output(text) };
 }
+
+test('a slow terminal reader can disconnect while another still needs to drain', async t => {
+  const { terms, child } = fakeTerminal(t);
+  await terms.open('stream');
+  const old = new EventEmitter(), current = new EventEmitter();
+  terms.waitForDrain('stream', old);
+  terms.waitForDrain('stream', current);
+  old.emit('close');
+  assert.equal(child.paused, true);
+  current.emit('drain');
+  assert.equal(child.paused, false);
+  assert.equal(old.listenerCount('drain'), 0);
+  assert.equal(current.listenerCount('close'), 0);
+});
 
 test('terminal snapshots and streamed multibyte text share UTF-16 positions', async t => {
   const { terms, output } = fakeTerminal(t);

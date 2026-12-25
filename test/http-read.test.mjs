@@ -37,6 +37,24 @@ const read = (method, params = {}, token = phone.token, extra = {}) => fetch(bas
   body: JSON.stringify({ env: net.self, method, params, ...extra }),
 });
 
+test('digest requests use a positive row limit for all machines and for one machine', async () => {
+  const { db } = await import('../apps/relay/src/db.js');
+  db.prepare(`WITH RECURSIVE rows(n) AS (VALUES(1) UNION ALL SELECT n+1 FROM rows WHERE n < 501)
+    INSERT INTO digests (id, env_id, session_id, created_at) SELECT n, ?, 'chat', n FROM rows`).run(net.self);
+  for (const [query, count] of [['limit=-1', 50], ['limit=2.5', 50], ['limit=999', 500], ['limit=3', 3]]) {
+    for (const filter of ['', '&env=' + net.self]) {
+      const res = await fetch(base + '/api/digests?' + query + filter, { headers: { authorization: 'Bearer ' + phone.token } });
+      assert.equal(res.status, 200);
+      assert.equal((await res.json()).digests.length, count);
+    }
+  }
+});
+
+test('a null request body gets a client error', async () => {
+  const res = await fetch(base + '/api/hub/identity', { method: 'POST', body: 'null' });
+  assert.equal(res.status, 400);
+});
+
 test('the visual host has its own restrictive policy without weakening app responses', async () => {
   for (const path of ['/visual-frame', '/helm/visual-frame']) {
     const response = await fetch(base + path);
@@ -155,4 +173,38 @@ test('web reads use the remaining browser deadline with a bounded server wait', 
     assert.match((await r.json()).error, /did not respond/);
     mock.mock.restore(); heldRead = undefined;
   }
+});
+
+test('phone access stays with its device, delivers once and ends on disconnect', async () => {
+  const machine = 'Bearer ' + N.machineToken(N.loadNetwork());
+  const post = (action, authorization, body = {}) => fetch(base + '/api/phone-control/' + action, {
+    method: 'POST', headers: { authorization, 'content-type': 'application/json' }, body: JSON.stringify(body),
+  });
+  const name = 'Infinix';
+  const device = N.issueDevice(N.loadNetwork(), 'test phone');
+  const args = ['tap', '112', '90'];
+  assert.equal((await post('receive', 'Phone wrong')).status, 403);
+  assert.equal((await post('control', 'Bearer ' + phone.token, { name, args })).status, 403);
+  const link = await post('connect', machine, { name, device: device.id });
+  assert.equal(link.status, 200);
+  const invite = 'Invite ' + (await link.json()).code;
+  const receiver = 'Phone ' + (await (await post('pair', invite)).json()).secret;
+  assert.equal((await post('pair', invite)).status, 403);
+  assert.equal((await post('control', machine, { name, args })).status, 409);
+  assert.equal((await post('disconnect', 'Bearer ' + phone.token, { name })).status, 403);
+  const read = post('receive', receiver);
+  // Wait for the private test hub to accept the phone's connection.
+  const online = async () => (await (await post('list', machine)).json()).phones.some(p => p.name === name && p.online);
+  const deadline = Date.now() + 2000;
+  while (!await online()) assert.ok(Date.now() < deadline, 'phone did not connect');
+  const result = post('control', machine, { name, args });
+  const job = await (await read).json();
+  assert.deepEqual(job.args, args);
+  assert.equal((await post('answer', receiver, { id: 'different' })).status, 409);
+  const answer = { id: job.id, result: { text: 'done' } };
+  assert.equal((await post('answer', receiver, answer)).status, 200);
+  assert.deepEqual((await (await result).json()).result, answer.result);
+  assert.equal((await post('answer', receiver, answer)).status, 409);
+  assert.equal((await post('disconnect', machine, { name })).status, 200);
+  assert.equal((await post('receive', receiver)).status, 403);
 });

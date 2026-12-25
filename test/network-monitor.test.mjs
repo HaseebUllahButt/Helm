@@ -8,7 +8,7 @@ import { EventEmitter } from 'node:events';
 const dir = mkdtempSync(join(tmpdir(), 'helm-net-monitor-'));
 Object.assign(process.env, { HELM_DIR: dir, HELM_DB: join(dir, 'hub.sqlite'), HELM_SSH_DIR: join(dir, 'ssh'),
   HELM_PROCS_SOCKET: join(dir, 'procs.sock'), HELM_TERMINALS_SOCKET: join(dir, 'terminals.sock'),
-  HELM_NATIVE_SOCKET: join(dir, 'native.sock'), HERDR_SOCKET_PATH: join(dir, 'herdr.sock'), HELM_NO_SERVICE: '1' });
+  HELM_NATIVE_SOCKET: join(dir, 'native.sock'), HELM_NO_SERVICE: '1' });
 const { NetworkMonitor, networkSignature } = await import('../packages/connect/src/network-monitor.js');
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -39,6 +39,24 @@ test('VPN on/off and waking with unchanged addresses trigger recovery once each'
   await monitor.check();
   await monitor.check();
   assert.deepEqual(changes, ['network changed', 'network changed', 'woke from sleep']);
+});
+
+test('a busy computer or a slow check is not a wake from sleep', async context => {
+  let now = 0, awake = 0, release;
+  const changes = [];
+  const monitor = new NetworkMonitor(reason => changes.push(reason), { sample: () => new Promise(done => { release = () => done('wifi'); }),
+    now: () => now, awake: () => awake, observe: () => null });
+  context.after(() => monitor.stop());
+  const check = async () => { const done = monitor.check(); release(); await done; };
+  await check();
+  // 40 s late, but the computer ran all that time.
+  now = awake = 40_000;
+  await check();
+  assert.deepEqual(changes, []);
+  // The computer slept 40 s of these 45.
+  now = 85_000; awake = 45_000;
+  await check();
+  assert.deepEqual(changes, ['woke from sleep']);
 });
 
 test('kernel event bursts are coalesced and polling still works without an event watcher', async context => {

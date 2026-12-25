@@ -6,11 +6,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { StartReceipts } from '../../packages/connect/src/start-receipts.js';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 
 let browser, script;
 before(async () => {
-  const bundle = await build({ stdin: { contents: `
+  script = await appScript({ stdin: { contents: `
     import React from 'react';
     import { createRoot } from 'react-dom/client';
     import { Shell } from './apps/web/src/App';
@@ -60,8 +60,7 @@ before(async () => {
     };
   `, resolveDir: process.cwd(), loader: 'tsx' }, plugins: [{name:'shell-export',setup(builder) {
     builder.onLoad({filter:/\/App\.tsx$/},async({path})=>({contents:await readFile(path,'utf8')+'\nexport { Shell };',loader:'tsx'}));
-  }}], bundle:true,write:false,format:'iife',jsx:'automatic' });
-  script = bundle.outputFiles[0].text;
+  }}] });
   browser = await chromium.launch({headless:true,...(process.env.HELM_TEST_CHROMIUM?{executablePath:process.env.HELM_TEST_CHROMIUM}:{})});
 });
 after(async()=>browser?.close());
@@ -74,7 +73,7 @@ async function pageFor(t, machines, context) {
   t.after(()=>assert.deepEqual(errors,[]));
   await page.route('http://helm-test/**',route=>route.fulfill({contentType:'text/html',body:'<meta name="viewport" content="width=device-width, initial-scale=1"><div id="root"></div>'}));
   await page.goto('http://helm-test/');
-  await page.addScriptTag({content:script});
+  await script(page);
   await page.evaluate((machines)=>window.mount(machines),machines);
   await page.locator('.sidebar').waitFor();
   return page;
@@ -90,6 +89,26 @@ async function folderStep(page) {
   return box;
 }
 const startCall = (page) => page.evaluate(()=>window.calls.find(c=>c.method==='session.start'));
+
+test('leaving an unused chat deletes it only when its box holds no unsent words',async t=>{
+  const page=await pageFor(t);
+  const leave=async words=>{
+    await folderStep(page);
+    await page.getByRole('option').filter({hasText:'project'}).click();
+    await page.getByRole('combobox',{name:'Search agents'}).waitFor();
+    await page.keyboard.press('Enter');
+    await page.locator('.main h1').filter({hasText:'Current chat'}).waitFor();
+    await page.getByRole('textbox',{name:/^Message /}).fill(words);
+    await page.evaluate(()=>{window.calls=[];window.visit('laptop',{kind:'env'});});
+  };
+  const deleted=()=>window.calls.some(c=>c.method==='session.discard-empty');
+  await leave('ten minutes of words');
+  await page.locator('.main').getByRole('textbox',{name:/^Message /}).waitFor({state:'detached'});
+  // The same chat, now with an empty box: its delete is the first one asked for.
+  assert.equal(await page.evaluate(deleted),false);
+  await leave('');
+  await page.waitForFunction(deleted);
+});
 
 test('a new chat opens at once while its agent starts, and what you send then goes in when it is up',async t=>{
   const page=await pageFor(t);
@@ -188,7 +207,7 @@ test('choosing a new folder moves the first message and prevents replay in the o
   assert.equal(await page.evaluate(() => window.calls.filter(call => call.method === 'session.start').at(-1).params.cwd), '/work/replacement');
   assert.equal(await page.evaluate(key => localStorage.getItem(key), old), null);
   await page.reload();
-  await page.addScriptTag({ content: script });
+  await script(page);
   await page.evaluate(() => window.mount());
   await page.locator('.sidebar').waitFor();
   assert.equal(await page.evaluate(() => window.calls.some(call => call.method === 'session.input')), false);
@@ -229,7 +248,7 @@ test('retry in one tab prevents the other tab from moving the queued words', asy
   await other.route('http://helm-test/**', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
   await other.goto('http://helm-test/');
   await other.exposeFunction('startServer', rpc);
-  await other.addScriptTag({ content: script });
+  await script(other);
   await other.evaluate(() => { window.mount(); window.replacementFolder = true; });
   await other.locator('.sidebar').waitFor();
   await other.evaluate(startId => window.visit('vm', { kind: 'starting', startId }), startId);
@@ -253,7 +272,7 @@ test('reload restores a queued first message with the same start and delivery nu
   const page = await pageFor(t, ['laptop']);
   await page.evaluate(() => { window.startGate = () => new Promise(() => {}); });
   await page.keyboard.press('Control+Shift+o');
-  await page.getByRole('option', { name: /No folder/ }).click();
+  await page.getByRole('option', { name: 'Chat now', exact: true }).click();
   await page.getByRole('option', { name: /Claude/ }).first().click();
   const box = page.getByRole('textbox', { name: /Message/ });
   await box.fill('keep queued words');
@@ -261,7 +280,7 @@ test('reload restores a queued first message with the same start and delivery nu
   const held = await page.evaluate(() => JSON.parse(localStorage.getItem(Object.keys(localStorage).find(k => k.startsWith('helm.startingChat.v1:')))));
   assert.equal(held.message, 'keep queued words');
   await page.reload();
-  await page.addScriptTag({ content: script });
+  await script(page);
   await page.evaluate(() => window.mount(['laptop']));
   await page.waitForFunction(() => window.calls.some(c => c.method === 'session.input'));
   const start = await startCall(page);

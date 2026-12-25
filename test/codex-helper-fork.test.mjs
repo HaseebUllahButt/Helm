@@ -135,6 +135,10 @@ test('a helper forks on the shared daemon and reconnects to the same live chat a
   const done = await first.log.until(e => e.type === 'turn.done');
   const id = first.driver.engineSessionId;
   assert.equal(done.usage.cacheRead, 10000);
+  // Codex saves no file for this copy, so Helm's record is what Usage reads.
+  const { Scanners } = await import('../packages/usage/src/scanners.js');
+  const [used] = (await new Scanners().scanCodex(root)).buckets.values();
+  assert.deepEqual([used.turns, used.input, used.cacheRead, used.output], [1, 1000, 10000, 5]);
   const fork = requests.find(r => r.method === 'thread/fork').params;
   assert.equal(fork.threadId, 'parent');
   assert.equal(fork.ephemeral, true);

@@ -14,11 +14,11 @@ Protocol: JSON over stdin and stdout (`drivers/acp.js`).
 |---|---|---|---|---|---|---|---|
 | claude | `claude -p` stream-json | 4 modes; Helm answers `can_use_tool` | yes | changed while live | interrupt; `--resume` | yes | rate-limit events, limits page |
 | codex | `app-server`, one per account | 5 modes; command, file and permission requests | yes | applies next turn | `turn/interrupt`; `thread/resume` | yes | rate limits, limits page |
-| opencode | ACP `acp`; the folder comes from the process (2.x refuses `--cwd`) | build/plan; Helm allows the rest itself | if the agent says so | changed while live | `session/cancel`; `session/load` | no | context only |
+| opencode | ACP `acp`; the folder comes from the process (2.x refuses `--cwd`) | build/plan; Helm starts it with rules that ask, and answers the rest itself | if the agent says so | changed while live | `session/cancel`; `session/load` | no | context only |
 | opencode2 | ACP `acp`, no `--cwd` | as opencode | if the agent says so | as opencode | `session/resume` | no | context only |
 | devin | ACP | its own edit/read/bypass | if the agent says so | effort is `thought_level` | `session/load` replays | no | Helm answers `/usage` |
-| grok | ACP `agent --no-leader … stdio` | Claude's mode words | if the agent says so | effort is a start flag | `session/load` | no | context only |
-| cursor | ACP `acp` | ask/agent; Helm answers auto | yes | `cursor-agent models` | load; no history reader | no | context only |
+| grok | ACP `agent --no-leader … stdio` | `yoloMode` and `autoMode` on `session/resume` | if the agent says so | effort is a start flag, then the `reasoning_effort` option | `session/load` | no | context only |
+| cursor | ACP `acp` | ask (read only)/agent; Helm answers auto | yes | `cursor-agent models` | load; no history reader | no | context only |
 | vibe | ACP `vibe-acp`, next to `vibe` | ask/accept-edits/smart-approve/auto-approve | yes | `model` and `thinking` options | `session/load`; no native chat | no | context only |
 | antigravity | ACP, a binary Helm installs | default/auto_edit/yolo | if the agent says so | no effort | `session/resume`; no native chat | no | context only |
 | agy | stream-json NDJSON | none: Helm cannot answer requests | saved as files | each change restarts it | no cancel, stop kills it | no | per-turn difference |
@@ -26,18 +26,30 @@ Protocol: JSON over stdin and stdout (`drivers/acp.js`).
 | gemini, kimi, muse | no driver | – | – | – | native chat only | no | no |
 | webchat | `helm webchat worker` types into a site in the owner's browser | none: answers only, no tools | no | the account's model, chosen in the site's picker | stop presses the site's Stop; the site address continues the chat | no | no |
 
-Questions to the owner: Claude and Codex (`requestUserInput`); Pi and OMP
+Questions to the owner: Claude; Codex (`requestUserInput`, and forms that a
+connected tool server sends, `mcpServer/elicitation/request`); Pi and OMP
 through extension dialogs. Todo cards: Codex (`turn/plan`) and the ACP
 tools. Not checked: Claude and Pi todos, ACP questions beyond approvals,
-Grok effort in a live chat, Cursor effort, the Antigravity model list.
+Cursor effort, the Antigravity model list.
+
+Suggested prompts come from Claude in chats Helm runs. Claude can send one
+after a reply. Press Tab or tap the suggestion in the empty message box
+to fill the draft. Edit or send it when ready.
+Other drivers and terminal histories supply no prompt suggestions.
 
 Compact and send (a big history whose cache ran out, `idle-history.js`):
 Claude only. Codex: not supported; OpenAI's cache has no write premium,
 so a cold re-read costs normal input price, Codex compacts by itself, and
-its cache time is not reported. Helm starts Codex chats with a 240K compact
-limit: OpenAI bills a whole call at a higher rate past 272K prompt tokens.
+its cache time is not reported. Helm starts Codex chats with a 258K compact
+limit, the same as Codex's own usable window (95% of 272K).
 Terminal Codex chats keep the account's own limit. The ACP tools, Pi and OMP
 report no cache time either. Native terminal Claude chats: not offered.
+
+Read limits (`read-limits.js`): Helm lowers how much one file read or one
+command may add to a chat. Claude: chats Helm runs and terminal chats.
+Codex: chats Helm runs; terminal chats keep the account's own limit. A
+number in the account's `settings.json` or `config.toml` wins. The other
+tools have no limit from Helm: they get only the rule in `usageNote`.
 
 Shared local model accounts use OpenCode 1, OpenCode 2 or Pi with an
 OpenAI-compatible provider. Helm gives each account its own CLI config.
@@ -81,6 +93,9 @@ A new tool, or a feature for "every tool", must look at each of these:
   background task ended) can arrive with no stream events. Each step then
   opens from its full message; without that start, waiting messages sat
   until the whole wake-up ended.
+- **Codex helpers:** a helper that shares its lead's context is a temporary
+  copy, and Codex saves no file for it. Helm saves its token counts in
+  `codex-helper-usage/` for the Usage screen.
 - **Codex:** one app-server serves every chat on an account. Never put a
   chat's variables (`HELM_SESSION_ID` and others) in its environment; each
   thread sets them through Codex's shell policy. A thread rejoined on the
@@ -108,14 +123,26 @@ A new tool, or a feature for "every tool", must look at each of these:
   (2026-11-11). The opencode driver asks `--version` and then uses the 2.x
   rules. Past messages of an opencode chat come from the 2.x tables when the
   1.x tables have none; both versions share one `opencode.db`.
+- **opencode, opencode2 approvals:** OpenCode allows every tool by default,
+  so "Ask before acting" adds `ask` rules through `OPENCODE_CONFIG_CONTENT`.
+  The last rule wins: they also replace the owner's own `deny`. Never add
+  them in a mode where Helm answers the question itself. A new mode needs a
+  new start, which comes before the next message.
 - **opencode, opencode2 free models:** each free model has its own limit.
   A chat on a free model that hits it moves to the next free model with
   limit left and goes on in the same turn. A paid model never moves.
+- **Grok approvals:** Grok refuses the ACP mode picker. Helm resumes the open
+  session with new mode fields, also after a restart. Send them one at a
+  time: Grok handles two at once in any order.
 - **Grok:** flags go between `agent` and `stdio`, and `--no-leader` must
   stay. Without it Helm steers a shared Grok backend.
 - **Pi:** when the version sends `agent_settled`, `agent_end` is not the
   end: compaction runs after it. Use the final provider error when retries
   end. A retry that succeeds or an owner stop clears the earlier error.
+- **Pi, OMP cancelled questions:** OMP sends `cancel` with the question's
+  `targetId`. Pi sends nothing, so Helm's Pi extension reports the end of
+  each question that has an abort signal. Do not close cards when a reply
+  ends: a background extension can still have a real question open.
 - **Pi, OMP mid-reply messages:** a `prompt` with `streamingBehavior:
   'steer'`, read after every tool call of the current step; the user
   `message_start` echo is the read. Pi keeps an unread steer through an
@@ -138,8 +165,9 @@ A new tool, or a feature for "every tool", must look at each of these:
   runs on the process host, so an answer on its way survives a restart.
   The next question uses a worker that runs the current code.
   The engine session id is the conversation address, or `temporary`: a
-  temporary chat has no address, so a lost tab starts a new one with the
-  earlier answers in front. Helm's agent brief is never sent to the site
+  temporary chat has no address, so Helm marks the page. When the tab is
+  lost or reloaded, or the page no longer shows that the chat is temporary,
+  the next question starts a new one with the earlier answers in front. Helm's agent brief is never sent to the site
   (`takesInstructions`), and an agent message reaches it without Helm's
   header. A temporary chat that does not turn on sends nothing. Only
   Gemini was driven live (2026-11-19); ChatGPT and Claude.ai are tested

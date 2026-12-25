@@ -2,7 +2,7 @@ import { createPortal } from 'react-dom';
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { useNow } from '../useNow';
 import { fitTextarea } from '../fitTextarea';
-import { looksLikeImage, clipboardFiles, isImageAttachment } from './image';
+import { looksLikeImage, pastedFiles, isImageAttachment } from './image';
 import { useDictation, type Transcribe } from './voice';
 import type { Turn } from './types';
 import { caretPastTag, renumberImages, splitTags, wholeTagEdit } from './attachTags';
@@ -63,7 +63,8 @@ function CompactingBar({ since }: { since?: number }) {
   );
 }
 
-function ComposerBody({ ask, compacting, draft, setDraft, onSend, onKey, onStop, stopping, waiting, working, engine, keys: withKeys = true, danger, onAttach, attachments, onRemoveAttachment, canAttach = true, preparing = false, shrinking = false, onAttachUnsupported, commands, history = [], queued = [], helpers = [], onWithdrawQueued, pendingLabel = 'After this response', queueBusy, onTranscribe, onEditQueued, onRemoveQueued, onMoveQueued, onSendQueued, referenceOptions = [], references = [], onReference, onRemoveReference, sendLabel = 'send' }: {
+function ComposerBody({ suggestion, ask, compacting, draft, setDraft, onSend, onKey, onStop, stopping, waiting, working, engine, keys: withKeys = true, danger, onAttach, attachments, onRemoveAttachment, canAttach = true, preparing = false, shrinking = false, onAttachUnsupported, commands, history = [], queued = [], helpers = [], onWithdrawQueued, pendingLabel = 'After this response', queueBusy, onTranscribe, onEditQueued, onRemoveQueued, onMoveQueued, onSendQueued, referenceOptions = [], references = [], onReference, onRemoveReference, sendLabel = 'send' }: {
+  suggestion?: string;
   draft: string; setDraft: (v: string) => void; onSend: () => void;
   /** What the send button does, when it does more than send ("Compact and send"). */
   sendLabel?: string;
@@ -207,6 +208,14 @@ function ComposerBody({ ask, compacting, draft, setDraft, onSend, onKey, onStop,
   }, [pick, open]);
   const ref = useRef<HTMLTextAreaElement>(null);
   const marksRef = useRef<HTMLDivElement>(null);
+  const completion = !draft && !working && !waiting && !compacting && !preparing && !attachments?.length && !references.length
+    ? suggestion : undefined;
+  function acceptSuggestion() {
+    if (!completion || ref.current?.value) return;
+    historyAt.current = null;
+    setDraft(completion);
+    ref.current?.focus();
+  }
   const draftNow = useRef(draft);
   draftNow.current = draft;
 
@@ -566,7 +575,7 @@ function ComposerBody({ ask, compacting, draft, setDraft, onSend, onKey, onStop,
                 const busy = queueBusy === item.turn.id;
                 return (
                   <div className="queued-row" key={item.turn.id}>
-                    <span className="queued-text">
+                    <span dir="auto" className="queued-text">
                       {label}
                       {!!item.text && item.attachments > 0 && (
                         <span className="queued-attachments">{item.attachments === 1 ? ' + image' : ` + ${item.attachments} images`}</span>
@@ -620,14 +629,16 @@ function ComposerBody({ ask, compacting, draft, setDraft, onSend, onKey, onStop,
             ref={ref} rows={1} value={draft} autoFocus={!touch}
             onScroll={(e) => { if (marksRef.current) marksRef.current.scrollTop = e.currentTarget.scrollTop; }}
             enterKeyHint={touch ? 'enter' : 'send'}
-            placeholder={placeholder} aria-label={`Message ${engine}`} data-composer=""
+            placeholder={completion ? '' : placeholder}
+            aria-description={completion ? `Press Tab to insert “${completion}”` : undefined}
+            aria-label={`Message ${engine}`} data-composer="" data-saved=""
             onChange={(e) => {
               historyAt.current = null;
               if (!deleteTags(e.currentTarget, e.target.value)) setDraft(e.target.value);
             }}
             onPaste={(e) => {
               // Text, however long, goes in as it is: the owner reads and edits it there.
-              if (take(clipboardFiles(e.clipboardData))) e.preventDefault();
+              if (take(pastedFiles(e.clipboardData))) e.preventDefault();
             }}
             onKeyDown={(e) => {
               // Enter confirms an IME composition before it is a prompt.
@@ -635,6 +646,11 @@ function ComposerBody({ ask, compacting, draft, setDraft, onSend, onKey, onStop,
               // legacy 229 keyCode, so recognize both before palette/history
               // shortcuts can turn it into a send.
               if ((e as any).isComposing || e.nativeEvent.isComposing || e.keyCode === 229) return;
+              if (completion && e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.metaKey && !e.altKey) {
+                e.preventDefault();
+                acceptSuggestion();
+                return;
+              }
               if (referenceMatches.length) {
                 if (e.key === 'ArrowDown' || e.key === 'ArrowUp') { e.preventDefault(); setReferencePick((current) => (current + (e.key === 'ArrowDown' ? 1 : referenceMatches.length - 1)) % referenceMatches.length); return; }
                 if (e.key === 'Escape') { e.preventDefault(); setDismissed(true); return; }
@@ -664,6 +680,13 @@ function ComposerBody({ ask, compacting, draft, setDraft, onSend, onKey, onStop,
               if (e.key === 'Enter' && !e.shiftKey && !touch) { e.preventDefault(); submit(); }
             }}
           />
+          {completion && (
+            <button type="button" className="prompt-suggestion" tabIndex={-1} onClick={acceptSuggestion}
+              title={completion} aria-label={`Add to draft: ${completion}`}>
+              <span>{completion}</span>
+              <kbd>{touch ? 'Tap' : 'Tab'}</kbd>
+            </button>
+          )}
           </div>
           <div className="slab-foot">
             {onAttach && (
@@ -693,6 +716,7 @@ function ComposerBody({ ask, compacting, draft, setDraft, onSend, onKey, onStop,
                 aria-label={dictation.state === 'recording' ? `Stop recording, ${fmtSeconds(dictation.seconds)}`
                   : dictation.state === 'working' ? 'transcribing' : 'Speak a message'}
                 aria-pressed={dictation.state === 'recording'}
+                data-unsaved={dictation.state === 'idle' ? undefined : ''}
               >
                 {dictation.state === 'recording' && <span className="mic-wave" aria-hidden="true" />}
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"

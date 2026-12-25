@@ -1,7 +1,7 @@
 import { useEffect, useRef } from 'react';
 
 /** Keep keyboard interaction in the open sheet and return to its launcher. */
-export function useDialog(onClose: () => void, enabled = true) {
+export function useDialog(onClose: () => void, enabled = true, initialFocus: 'input' | 'dialog' = 'input') {
   const ref = useRef<HTMLDivElement>(null);
   const opener = useRef(document.activeElement as HTMLElement | null);
   const close = useRef(onClose);
@@ -14,7 +14,8 @@ export function useDialog(onClose: () => void, enabled = true) {
     )].filter((el) => el.tabIndex >= 0 && el.getClientRects().length > 0);
     const first = () => (focusable()[0] ?? dialog).focus();
     const isTop = () => [...document.querySelectorAll('[aria-modal="true"]')].at(-1) === dialog;
-    (dialog.querySelector<HTMLElement>('input:not(:disabled), textarea:not(:disabled)') ?? focusable()[0] ?? dialog).focus();
+    if (initialFocus === 'dialog') dialog.focus();
+    else (dialog.querySelector<HTMLElement>('input:not(:disabled), textarea:not(:disabled)') ?? focusable()[0] ?? dialog).focus();
     const onKey = (event: KeyboardEvent) => {
       if (!isTop() || event.isComposing) return;
       if (event.key === 'Escape') {
@@ -41,6 +42,6 @@ export function useDialog(onClose: () => void, enabled = true) {
         opener.current.focus();
       }
     };
-  }, [enabled]);
+  }, [enabled, initialFocus]);
   return ref;
 }

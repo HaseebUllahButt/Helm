@@ -8,8 +8,9 @@ preserves the snapshot's removals without bringing back files absent from it.
 Stop all writers before making a backup. Use a stopped copy of the data folder.
 The library requires `offline: true` and checks the source twice for changes.
 That check cannot prove that a live database is consistent. Do not back up a
-running Helm folder. Links, sockets, and other special files cause a refusal;
-the library never silently omits them. It does not stop any services.
+running Helm folder. Links, sockets, and other special files cause a refusal
+that names the file; the library never silently omits them. The one exception
+is `helm-node`, a link that Helm makes again. It does not stop any services.
 
 Use a stopped data copy. These commands never stop the running installation:
 
@@ -37,8 +38,10 @@ the encryption key. Wrong secrets and changed encrypted data fail before the
 restore creates a folder. The tool writes a private temporary archive, then publishes the complete file
 without replacing an existing backup. Failed writes remove that temporary file.
 New backup files have owner-only read and write
-access. The library currently holds the snapshot and encrypted data in memory;
-large data folders need enough free memory. It does not copy project folders
+access. The library reads and writes in small pieces, so the size
+of the data folder is not limited. A restore reads the archive twice: first to
+prove it, then to write the files. An older Helm opens these archives too, up
+to about 400 MB. It does not copy project folders
 outside the selected data folder, or follow links to provider histories.
 
 ## Restore for review
@@ -51,6 +54,7 @@ blocks normal Helm startup and standalone agent construction.
 The restore does not start Helm, connect to another machine, or submit any work.
 It preserves queued work as evidence for review. It does not execute it.
 Restored files have private permissions; executable modes are not restored.
+Windows cannot restore a file with a backslash in its name; Linux and Mac can.
 
 There is no activation command. Do not remove the review markers or move the
 saved files into a live Helm folder. An old backup cannot know about device

@@ -100,7 +100,7 @@ function harness({ endpoints = ['https://good'], delays = {}, statuses = {}, rea
   const client = new context.module.exports.Client(endpoints, 'test-token', undefined, auth);
   client.on((env, kind, payload) => events.push({ env, kind, payload }));
   const start = () => client.connect().catch(error => error.message);
-  return { client, sockets, peers, events, requests, document, advance, start,
+  return { client, sockets, peers, events, requests, document, advance, start, sleep: ms => { now += ms; },
     window: kind => windows.get(kind)?.(), visible: () => documents.get('visibilitychange')?.() };
 }
 
@@ -305,6 +305,16 @@ test('an open but silent relay is replaced, while slow responding relays stay co
   const alive = harness({ pong: 12000 }); alive.start(); await alive.advance(61000);
   assert.equal(alive.sockets.length, 1); assert.equal(alive.client.connected, true);
   alive.client.close();
+});
+
+test('a visible tab checks a silent connection promptly after the computer sleeps', async () => {
+  const h = harness({ pong: false });
+  h.start(); await h.advance(10);
+  h.sleep(60_000);
+  await h.advance(1500);
+  assert.equal(h.sockets.length, 2);
+  assert.equal(h.client.connected, true);
+  h.client.close();
 });
 
 test('foreground checks a sleeping socket with fresh patience and offline/online recovers promptly', async () => {
@@ -533,6 +543,20 @@ test('a direct link stops the hub copy of events, and losing it takes the copy b
   assert.deepEqual(hub.frames.filter(f => f.env === 'vm' && /subscribe/.test(f.t)).map(f => f.t), ['subscribe', 'unsubscribe', 'subscribe']);
   assert.equal(h.events.filter(e => e.kind === 'connection' && e.payload.online).length, before, 'other machines do not resync');
   assert.ok(h.events.some(e => e.env === 'vm' && e.kind === 'transport' && !e.payload.direct));
+  h.client.close();
+});
+
+test('a direct link that cannot start waits between tries while a chat is open', async () => {
+  const h = harness(); h.start(); await h.advance(200);
+  h.client.auth.offer = async () => { throw new Error('Sign in again to protect this direct connection.'); };
+  const watch = () => { h.client.rpc('vm', 'session.watch', { id: 'chat' }, 1000).catch(() => {}); };
+  // An open chat renews its watch when it hears that the route changed.
+  h.client.on((_env, kind) => { if (kind === 'transport' && h.peers.length < 9) watch(); });
+  watch(); await h.advance(3000); watch(); await h.advance(500);
+  assert.equal(h.peers.length, 1);
+  assert.equal(h.sockets[0].frames.filter(f => f.method === 'session.watch').length, 2);
+  await h.advance(1000);
+  assert.equal(h.peers.length, 2, 'it still tries again after the wait');
   h.client.close();
 });
 

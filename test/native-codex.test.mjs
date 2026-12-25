@@ -1,9 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createServer } from 'node:http';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { WebSocketServer } from 'ws';
-import { appendFileSync, existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, renameSync, rmSync } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -24,17 +24,25 @@ writeFileSync(path, [
 writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({ version: 1, profiles: [
   { id: 'native-codex', engine: 'codex', label: 'Codex', cmd: 'codex', args: [], env: { CODEX_HOME: home }, source: 'custom' },
 ] }));
+const { watchSessionChanges } = await import('../packages/connect/src/session-changes.js');
 const { Sessions } = await import('../packages/connect/src/sessions.js');
 const { CodexDriver } = await import('../packages/connect/src/drivers/codex.js');
 const { UNUSED_MS } = await import('../packages/connect/src/session-worktrees.js');
-class Runtime extends EventEmitter { async listLive() { return new Map(); } }
 class OfflineHost extends EventEmitter { async ensure() { return false; } has() { return false; } hasProc() { return false; } nativeSessions() { return []; } detach() {} }
 const until = async (fn, ms = 5000) => {
   const end = Date.now() + ms;
   while (!fn()) { if (Date.now() > end) throw new Error('timed out waiting for the state'); await new Promise((r) => setTimeout(r, 5)); }
 };
-const createSessions = () => new Sessions(new Runtime(), { terminals: new OfflineHost(), nativeHost: new OfflineHost(), procHost: new OfflineHost(),
+const createSessions = () => new Sessions({ terminals: new OfflineHost(), nativeHost: new OfflineHost(), procHost: new OfflineHost(),
   nativeDiscovery: true, launchAuth: async () => new Map(), launchModels: async () => null });
+/** The row of a chat that Codex closed. A list can join a check from before that, so ask until a new one has answered. */
+const listClosed = async (sessions, id) => {
+  const end = Date.now() + 5000;
+  for (;;) {
+    const row = (await sessions.list()).find((r) => r.id === id);
+    if (!row.alive || Date.now() > end) return row;
+  }
+};
 const http = createServer();
 const wsServer = new WebSocketServer({ server: http });
 const seen = [];
@@ -50,13 +58,16 @@ let activeTurn = null;
 let failResumes = 0;
 let extraTurns = [];
 let listFails = false;
+let listGate = null;
+let closeAfterRead = false;
+let resumeGate = null;
 let readFails = false;
 let dropAfterResume = false;
 let loseTurnReply = false;
 const status = () => approved ? { type: 'idle' } : { type: 'active', activeFlags: ['waitingOnApproval'] };
 const thread = () => ({ id: nativeId, path: emptyThread ? join(home, 'not-created-yet.jsonl') : path, cwd: root, name: 'Native terminal task', canAcceptDirectInput: true, createdAt: 1, updatedAt: 2, status: activeTurn ? {type:'active',activeFlags:[]} : status(), turns: [...extraTurns, ...(activeTurn ? [{id:activeTurn,status:'inProgress',items:[]}] : [])] });
 const broadcast = (method, params) => { for (const c of wsServer.clients) c.send(JSON.stringify({ method, params })); };
-wsServer.on('connection', (ws) => ws.on('message', (raw) => {
+wsServer.on('connection', (ws) => ws.on('message', async (raw) => {
   const m = JSON.parse(String(raw)); seen.push(m); requests.emit('request', m);
   if (!m.method) {
     answers.push(m); approved = true;
@@ -69,13 +80,19 @@ wsServer.on('connection', (ws) => ws.on('message', (raw) => {
   switch (m.method) {
     case 'thread/loaded/list':
       if (listFails) { ws.send(JSON.stringify({ id: m.id, error: { message: 'daemon busy' } })); return; }
-      result = { data: loaded ? [nativeId] : [] }; break;
+      result = { data: loaded ? [nativeId] : [] };
+      if (listGate) { requests.emit('held'); const late = result; void listGate.then(() => ws.send(JSON.stringify({ id: m.id, result: late }))); return; }
+      break;
     case 'thread/read':
       if (readFails && m.params.threadId === nativeId) { ws.send(JSON.stringify({ id: m.id, error: { message: 'read timed out' } })); return; }
-      result = { thread: thread() }; break;
+      result = { thread: thread() };
+      if (closeAfterRead) { closeAfterRead = false; loaded = false; }
+      break;
     case 'thread/start': result = { thread: thread(), model: m.params.model, approvalPolicy: m.params.approvalPolicy, sandbox: m.params.sandbox }; break;
     case 'thread/resume':
       if (failResumes > 0 && m.params.threadId === nativeId) { failResumes -= 1; ws.send(JSON.stringify({ id: m.id, error: { message: 'thread busy, try again' } })); return; }
+      if (resumeGate) await resumeGate;
+      if (m.params.threadId === nativeId) loaded = true; // as Codex does
       result = { thread: thread(), model: 'native-model', approvalPolicy: 'on-request', approvalsReviewer, sandbox: { type: 'workspaceWrite' } }; break;
     case 'turn/start':
       emptyThread = false;
@@ -97,6 +114,99 @@ wsServer.on('connection', (ws) => ws.on('message', (raw) => {
   } }));
 }));
 await new Promise((resolve) => http.listen(socket, resolve));
+
+test('the watcher finds a new session tree and follows a replaced directory', async t => {
+  const dir = join(root, 'watch-tree');
+  const transcript = join(dir, 'day', 'session.jsonl');
+  const events = new EventEmitter();
+  const stop = watchSessionChanges(changes => events.emit('sweep', changes), {
+    roots: () => [{ path: dir, group: 'codex', recursive: true, match: name => name.endsWith('.jsonl') }],
+    fallbackMs: 30_000,
+  });
+  t.after(stop);
+  const next = () => once(events, 'sweep', { signal: AbortSignal.timeout(2000) });
+  await next();
+  for (const text of ['first', 'replacement']) {
+    const appeared = next();
+    mkdirSync(join(dir, 'day'), { recursive: true });
+    writeFileSync(transcript, text);
+    assert.deepEqual((await appeared)[0], new Set(['codex']));
+    const updated = next();
+    appendFileSync(transcript, ' next message');
+    assert.deepEqual((await updated)[0], new Set(['codex']));
+    if (text === 'first') renameSync(dir, join(root, 'watch-tree-old'));
+  }
+});
+
+test('the safety sweep sees a new transcript when the watcher misses its event', async t => {
+  const dir = join(root, 'missed-event');
+  const transcript = join(dir, 'session.jsonl');
+  mkdirSync(dir);
+  const events = new EventEmitter();
+  const stop = watchSessionChanges(changes => events.emit('sweep', changes, existsSync(transcript)), {
+    roots: () => [{ path: dir, group: 'codex' }],
+    watchDir: () => Object.assign(new EventEmitter(), { close() {} }),
+    fallbackMs: 250,
+  });
+  t.after(stop);
+  const next = () => once(events, 'sweep', { signal: AbortSignal.timeout(2000) });
+  assert.deepEqual(await next(), [new Set(['all']), false]);
+  const found = next();
+  writeFileSync(transcript, 'new session');
+  assert.deepEqual(await found, [new Set(['all']), true]);
+});
+
+test('a burst of new session folders is scanned once and watched for later writes', async t => {
+  const dir = join(root, 'watch-burst');
+  mkdirSync(dir);
+  const events = new EventEmitter();
+  const watched = new Map();
+  let scans = 0;
+  const stop = watchSessionChanges(changes => events.emit('sweep', changes), {
+    roots: () => {
+      scans++;
+      return [{ path: dir, group: 'codex', recursive: true, match: name => name.endsWith('.jsonl') }];
+    },
+    watchDir: (path, options, changed) => {
+      watched.set(path, changed);
+      return Object.assign(new EventEmitter(), { close() { watched.delete(path); } });
+    },
+  });
+  t.after(stop);
+  const next = () => once(events, 'sweep', { signal: AbortSignal.timeout(2000) });
+  await next();
+  const batch = next();
+  for (const name of ['first', 'second', 'third']) {
+    mkdirSync(join(dir, name));
+    watched.get(dir)('rename', name);
+    writeFileSync(join(dir, name, 'session.jsonl'), '{}\n');
+  }
+  assert.deepEqual((await batch)[0], new Set(['codex']));
+  assert.equal(scans, 2);
+  const changed = next();
+  watched.get(join(dir, 'second'))('change', 'session.jsonl');
+  assert.deepEqual((await changed)[0], new Set(['codex']));
+  assert.equal(scans, 2);
+});
+
+test('a new native Codex transcript publishes the chat without a list request', async t => {
+  const dir = join(home, 'sessions', 'new-day');
+  const sessions = createSessions();
+  loaded = false;
+  t.after(async () => {
+    await sessions.stop();
+    loaded = true;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  assert.equal((await sessions.list()).some(row => row.engineSessionId === threadId), false);
+  const announced = once(sessions, 'session', { signal: AbortSignal.timeout(2000) });
+  loaded = true;
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'rollout.jsonl'), '');
+  const [chat] = await announced;
+  assert.equal(chat.engineSessionId, threadId);
+  assert.equal(chat.alive, true);
+});
 
 for (const loss of ['timeout', 'disconnect']) test(`a lost turn reply after ${loss} reads the original number without another send`, async t => {
   approved = true;
@@ -276,21 +386,21 @@ test('a link Codex drops while a chat starts is opened again before the first me
   await d.kill();
 });
 
-test('busy native input uses the active terminal turn and unloaded native threads become offline', async () => {
+test('busy native input uses the active terminal turn and unloaded native threads become offline', async t => {
   nativeId = '01a11111-0000-7000-8000-000000000004';
   activeTurn = 'terminal-active-turn';
   const sessions = createSessions();
+  // A failure here must not leave the fake daemon empty for the tests below.
+  t.after(async () => { loaded = true; activeTurn = null; await sessions.stop(); });
   const s = (await sessions.list()).find(s => s.engineSessionId === nativeId);
   const before = seen.length;
   await sessions.input(s.id, 'Follow the normal CLI behavior');
   const steer = seen.slice(before).find(m => m.method === 'turn/steer');
   assert.equal(steer.params.expectedTurnId, activeTurn);
   loaded = false;
-  const missing = (await sessions.list()).find(row => row.id === s.id);
+  const missing = await listClosed(sessions, s.id);
   assert.equal(missing.alive, false);
   assert.equal(missing.status, 'idle');
-  loaded = true; activeTurn = null;
-  await sessions.stop();
 });
 
 test('Helm-created Codex sessions use the existing daemon while preserving the explicit model and permissions', async () => {
@@ -304,6 +414,63 @@ test('Helm-created Codex sessions use the existing daemon while preserving the e
   assert.equal(s.engineSessionId, nativeId);
   assert.equal(s.nativeManaged, true);
   await sessions.stop();
+});
+
+test('a quick Codex chat opens before its transcript exists', async t => {
+  nativeId = '01a11111-0000-7000-8000-000000000022';
+  emptyThread = true;
+  approved = true;
+  const sessions = createSessions();
+  const transcript = thread().path;
+  t.after(async () => {
+    await sessions.stop();
+    rmSync(transcript, { force: true });
+    emptyThread = false;
+  });
+
+  const { saveModelPrefs } = await import('../packages/connect/src/settings.js');
+  const profile = { engine: 'codex', env: { CODEX_HOME: home } };
+  saveModelPrefs(profile, { default: 'saved-model' });
+  t.after(() => saveModelPrefs(profile, {}));
+  sessions.machineInputDelivery = { enabled: true };
+  sessions.launchModels = async () => ({ selectableModels: ['older-model'] });
+  const before = seen.length;
+  const chat = await sessions.start({ quick: true, profileId: 'native-codex' });
+  assert.equal(seen.slice(before).find(m => m.method === 'thread/start').params.model, 'saved-model');
+  await sessions.list({ includeDetected: true });
+  assert.equal(chat.model, 'saved-model');
+  await sessions.prepareHistory(chat.id);
+  assert.equal(sessions.history(chat.id).events.some(event => event.type === 'turn.start'), false);
+
+  writeFileSync(transcript, JSON.stringify({ type: 'response_item', payload: {
+    type: 'message', role: 'user', content: [{ type: 'input_text', text: 'First saved message' }],
+  } }) + '\n');
+  await sessions.prepareHistory(chat.id);
+  assert.equal(sessions.history(chat.id).events.find(event => event.type === 'turn.start')?.text, 'First saved message');
+});
+
+test('opening a live chat after Codex writes its first file keeps one copy of the reply', async t => {
+  nativeId = '01a11111-0000-7000-8000-000000000023';
+  emptyThread = true;
+  approved = true;
+  const sessions = createSessions();
+  const transcript = thread().path;
+  t.after(async () => {
+    await sessions.stop();
+    rmSync(transcript, { force: true });
+    emptyThread = false;
+  });
+  const chat = await sessions.start({ quick: true, profileId: 'native-codex' });
+  await sessions.list({ includeDetected: true });
+  await sessions.prepareHistory(chat.id);
+  await sessions.input(chat.id, 'Continue this native thread');
+  writeFileSync(transcript, [
+    ['user', 'Continue this native thread'], ['assistant', 'Working on it'],
+  ].map(([role, text]) => JSON.stringify({ type: 'response_item', payload: {
+    type: 'message', role, content: [{ type: role === 'user' ? 'input_text' : 'output_text', text }],
+  } })).join('\n') + '\n');
+  await sessions.prepareHistory(chat.id);
+  assert.equal(sessions.history(chat.id).events.some(event => event.imported), false);
 });
 
 test('a Helm-started chat is not copied in a second time when its rollout appears', async () => {
@@ -396,7 +563,7 @@ test('a native thread closed in its terminal drops questions nobody can answer, 
   const s = (await sessions.list()).find((row) => row.engineSessionId === nativeId);
   await until(() => sessions.history(s.id).pending.length === 1);
   loaded = false;
-  const row = (await sessions.list()).find((r) => r.id === s.id);
+  const row = await listClosed(sessions, s.id);
   assert.equal(row.alive, false);
   assert.equal(row.status, 'idle');
   assert.deepEqual(sessions.history(s.id).pending, [], 'the closed terminal cannot answer its old question');
@@ -404,6 +571,59 @@ test('a native thread closed in its terminal drops questions nobody can answer, 
   sessions.on('session', (r) => { if (r.id === s.id) repeats.push(r); });
   await sessions.list(); await sessions.list();
   assert.equal(repeats.length, 0, 'an unchanged offline thread is not re-announced on every check');
+});
+
+test('a turn that starts while the open chats are checked is not called closed', async (t) => {
+  nativeId = '01a11111-0000-7000-8000-000000000019';
+  approved = true; activeTurn = null;
+  let open;
+  t.after(() => { loaded = true; listGate = null; open?.(); });
+  const sessions = createSessions();
+  t.after(() => sessions.stop());
+  const s = (await sessions.list()).find((row) => row.engineSessionId === nativeId);
+  // Codex answers from before the chat was loaded, and the answer is late.
+  loaded = false;
+  listGate = new Promise((resolve) => { open = resolve; });
+  // Other requests can still be on their way, and a list can join a check
+  // that already has its answer. Wait for the question that is held.
+  const asked = once(requests, 'held');
+  let check;
+  for (let held = false; !held;) {
+    check = sessions.list();
+    held = await Promise.race([asked.then(() => true), check.then(() => false)]);
+  }
+  broadcast('turn/started', { threadId: nativeId, turn: { id: 'fresh-turn' } });
+  await until(() => sessions.get(s.id).status === 'working');
+  open(); listGate = null;
+  await check;
+  assert.equal(sessions.get(s.id).status, 'working');
+  // A list can join a check that still runs, so ask until a new one has answered.
+  const limit = Date.now() + 5000;
+  while (sessions.get(s.id).status !== 'idle' && Date.now() < limit) await sessions.list();
+  assert.equal(sessions.get(s.id).status, 'idle', 'a chat that really closed settles on the next check');
+});
+
+test('a check that runs while a message opens a closed chat does not lose the reply', async (t) => {
+  nativeId = '01a11111-0000-7000-8000-000000000021';
+  approved = true; activeTurn = null;
+  let open;
+  t.after(() => { loaded = true; resumeGate = null; open?.(); });
+  const sessions = createSessions();
+  t.after(() => sessions.stop());
+  const s = (await sessions.list()).find((row) => row.engineSessionId === nativeId);
+  loaded = false;
+  await listClosed(sessions, s.id);
+  resumeGate = new Promise((resolve) => { open = resolve; });
+  const from = seen.length;
+  const sent = sessions.input(s.id, 'Open the chat again');
+  await until(() => seen.slice(from).some((m) => m.method === 'thread/resume'));
+  // Codex still loads the thread, so its list does not have it yet.
+  await sessions.list();
+  open(); resumeGate = null;
+  await sent;
+  broadcast('turn/completed', { threadId: nativeId, turn: { id: 'native-next-turn', status: 'completed' } });
+  await until(() => sessions.history(s.id).events.some((e) => e.type === 'turn.done' && e.turnId === 'native-next-turn'));
+  assert.equal(sessions.events.activeTurn(s.id), null);
 });
 
 test('a live native thread that fails one reconnect after restart is not treated as stopped', async (t) => {
@@ -503,6 +723,46 @@ test('a native thread closed in its terminal while Helm was down settles from it
   assert.equal(second.get(s.id).recovery, undefined, 'no "Helm restarted" warning for a terminal-owned turn');
 });
 
+test('a restart opens no idle chat that Codex closed and no finished helper, but follows a helper at work', { timeout: 10_000 }, async (t) => {
+  nativeId = '01a11111-0000-7000-8000-000000000020';
+  approved = true; activeTurn = null;
+  t.after(() => { activeTurn = null; loaded = true; closeAfterRead = false; });
+  const first = createSessions();
+  const s = (await first.list()).find((row) => row.engineSessionId === nativeId);
+  await first.stop();
+  const resumes = (from) => seen.slice(from).filter((m) => m.method === 'thread/resume').length;
+
+  // Codex closes the idle chat after Helm read it and before Helm joins it.
+  closeAfterRead = true;
+  let from = seen.length;
+  const second = createSessions();
+  t.after(() => second.stop());
+  await second.resume();
+  assert.equal(resumes(from), 0, 'the closed chat is not loaded again');
+  await second.input(s.id, 'Continue after the restart');
+  assert.equal(seen.findLast((m) => m.method === 'turn/start').params.input[0].text, 'Continue after the restart');
+  broadcast('turn/completed', { threadId: nativeId, turn: { id: 'native-next-turn', status: 'completed' } });
+  await until(() => second.get(s.id).status === 'idle');
+  await second.stop();
+  loaded = true;
+
+  const file = join(process.env.HELM_DIR, 'sessions.json');
+  const saved = JSON.parse(readFileSync(file, 'utf8'));
+  saved.sessions.find((row) => row.id === s.id).delegation = { parentId: 'lead', status: 'done' };
+  writeFileSync(file, JSON.stringify(saved));
+  from = seen.length;
+  const third = createSessions();
+  t.after(() => third.stop());
+  await third.resume();
+  assert.equal(resumes(from), 0, 'the finished helper stays closed');
+  activeTurn = 'typed-in-the-terminal';
+  // A list on a busy machine can answer before the check behind it ends.
+  const limit = Date.now() + 5000;
+  while (third.get(s.id).status !== 'working' && Date.now() < limit) await third.list();
+  assert.equal(third.get(s.id).status, 'working', 'Helm follows the helper when it works again');
+  assert.equal(resumes(from), 1);
+});
+
 test('a native daemon that does not answer leaves its threads unknown and holds their queue', async (t) => {
   nativeId = '01a11111-0000-7000-8000-000000000014';
   approved = true; activeTurn = 'maybe-still-running';
@@ -568,7 +828,7 @@ test('a Codex thread still open in its daemon keeps its worktree until the daemo
   assert.equal(await sessions.worktreeTidy(s.id, later), false, 'the thread is open: the folder stays');
   assert.ok(existsSync(path));
   loaded = false;
-  await sessions.list();
+  await listClosed(sessions, s.id);
   assert.equal(await sessions.worktreeTidy(s.id, later), true, 'the daemon closed it: an unused folder goes');
   assert.ok(!existsSync(path));
 });

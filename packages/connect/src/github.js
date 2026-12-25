@@ -3,6 +3,7 @@ import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
 import { readFileSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
+import { outsideModeError } from './modes.js';
 import { expand } from './paths.js';
 import { notificationContext } from '@helm/protocol/notifications';
 
@@ -469,6 +470,11 @@ export function createGithubMonitor({ context, credential = getCredential, fetch
     const latest = session(id);
     if (!pending || !latest || latest.archived || latest.stoppedAt || latest.recovery) {
       if (!latest || latest.archived || latest.stoppedAt) { watch.pending = null; save(); }
+      return;
+    }
+    const modeError = outsideModeError(latest);
+    if (modeError) {
+      if (watch.lastError !== modeError) { watch.lastError = modeError; save(); }
       return;
     }
     try {

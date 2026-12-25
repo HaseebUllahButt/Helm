@@ -45,7 +45,8 @@ keeps the JavaScript reader; a failed Rust build stops the update and restores
 the previous release.
 
 The binary name includes the platform, machine type, and a source checksum.
-Changed source cannot load an old binary. Missing or incompatible binaries use
+Changed source cannot load an old binary. A native error also falls back to
+JavaScript for that read. Missing or incompatible binaries use
 JavaScript. All native features share one loaded library. `env.info.logReader`
 identifies the chat reader; `env.info.rustFeatures` lists its loaded functions.
 Set `HELM_LOG_READER=javascript` before startup to select the JavaScript reader.

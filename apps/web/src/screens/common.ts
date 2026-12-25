@@ -15,7 +15,8 @@ export const startSummary = (a: Account) => {
   const values = [
     a.prefs?.default?.replace(/^[^/]+\//, ''),
     a.defaults?.effort,
-    a.defaults?.mode,
+    // An old saved value that no chat starts with.
+    a.defaults?.mode === 'plan' ? null : a.defaults?.mode,
     a.defaults?.speed,
   ].filter(Boolean);
   return values.length ? `Starts with ${values.join(' · ')}` : "Uses agent defaults";

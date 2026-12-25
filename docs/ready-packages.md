@@ -55,9 +55,9 @@ copy of this tool. Never run tools from an unknown package.
 | --- | --- | --- |
 | Linux x86_64, Node.js 26 | Named package tests, web build, private first-chat check | Checked on this machine |
 | Other Linux systems and processor types | No runtime check in this change | Use source install; check locally |
-| macOS | No runtime check in this change | Not tested here |
+| macOS | Source install, start and the named tests on a real Mac (`scripts/real-machines.mjs`) | Use source install |
 | Native Windows | No runtime check in this change | Not tested here |
-| Windows through WSL | No runtime check in this change | Not tested here |
+| Windows through WSL | Source install, start, and start again at sign-in on a real Windows machine | Use source install |
 
 Node.js 22 or newer is required by the source project. This change checks with
 Node.js 26; it does not establish a Node.js 22 runtime result. Native dependencies
@@ -84,4 +84,4 @@ those exact files. Copying the current dependency folder would not meet that
 requirement. The checked web package remains useful with a working source
 install. It is not a complete ready-built installer. A separate
 [current Linux package](linux-package.md) pins Node.js 22.23.3 and carries
-matching dependencies and the terminal runtime.
+matching dependencies and the terminal add-on.

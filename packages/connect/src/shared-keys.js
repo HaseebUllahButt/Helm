@@ -197,6 +197,9 @@ export class SharedKeys {
     const request = { kind: p.kind, target: p.target, names: keyNames(p.names), chat: p.chat ?? null,
       callerThreadId: p.callerThreadId ?? null };
     if (request.chat !== null && !validChat(request.chat)) throw new Error('Choose a chat.');
+    // No chat means the owner's own terminal, which needs no approval. A Codex
+    // chat that Helm could not find must never pass as that.
+    if (request.chat === null && request.callerThreadId) throw new Error('Helm could not find the chat that runs this command. Try again, or use the key from your own terminal.');
     if (this.#running.has(p.id)) {
       const held = this.#running.get(p.id);
       if (!sameRequest(held.request, request)) throw new Error('This key request number belongs to another job.');

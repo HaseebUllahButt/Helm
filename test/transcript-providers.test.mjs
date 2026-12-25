@@ -185,7 +185,7 @@ test('Pi history reads message records: text, tool calls, thinking and usage', a
   const path = join(root, 'pi-session.jsonl');
   const lines = [
     { type: 'session', id: 'pi-1', cwd: '/work', timestamp: 1 },
-    { type: 'message', message: { role: 'user', id: 'u1', content: [{ type: 'text', text: 'ship it' }] }, timestamp: 2 },
+    { type: 'message', message: { role: 'user', id: 'u1', content: [{ type: 'text', text: 'ship\u2028it' }] }, timestamp: 2 },
     { type: 'message', message: { role: 'assistant', id: 'a1', content: [
       { type: 'thinking', thinking: 'hmm' },
       { type: 'toolCall', name: 'bash', arguments: { command: 'npm test' } },
@@ -196,7 +196,8 @@ test('Pi history reads message records: text, tool calls, thinking and usage', a
   writeFileSync(path, lines.map((l) => JSON.stringify(l)).join('\n') + '\n');
 
   const history = await messages({ engine: 'pi', path, all: true });
-  assert.deepEqual(history.map((m) => [m.role, m.text]), [['user', 'ship it'], ['assistant', 'shipped']]);
+  // U+2028 is a soft line break inside the text, not the end of the saved line.
+  assert.deepEqual(history.map((m) => [m.role, m.text]), [['user', 'ship\u2028it'], ['assistant', 'shipped']]);
   assert.deepEqual(history[1].tools, [{ name: 'bash', input: 'npm test' }]);
   assert.equal(history[1].thinking, true);
   const status = await sessionSnapshot({ engine: 'pi', path, cwd: '/work', monitored: false });
@@ -241,6 +242,15 @@ test('omp locate reads past a leading title record to the session header', async
   assert.equal(await locate({ engine: 'omp', home, cwd: '/work/other' }), null);
 });
 
+
+test('a Claude message that starts with "<" stays, and Claude\'s own notes do not', async () => {
+  const path = join(root, 'claude-tags.jsonl');
+  const words = ['<Button> is cut off on phones, fix it', '<my-card> overflows, see <b>this</b>', '<div>why</div>'];
+  const notes = ['<command-name>/model</command-name>\n<command-args></command-args>', '<local-command-stdout>Set model</local-command-stdout>',
+    '<system-reminder>x</system-reminder>\nmore', '<task-notification><status>completed</status></task-notification>', '<some-new-note a="1">x</some-new-note>'];
+  writeFileSync(path, [...words, ...notes].map((content, uuid) => `${JSON.stringify({ type: 'user', uuid, message: { role: 'user', content } })}\n`).join(''));
+  assert.deepEqual((await messages({ engine: 'claude', path, all: true })).map(m => m.text), words);
+});
 
 test('external activity reads native completion fields while writers remain open', async () => {
   const path = join(root, 'activity-claude.jsonl');
@@ -326,6 +336,8 @@ test('every block of one Claude reply is kept: what it said and each call it mad
     // Older versions: growing snapshots of the same reply.
     line('assistant', 'msg_2', [{ type: 'text', text: 'Part 4' }]),
     line('assistant', 'msg_2', [{ type: 'text', text: 'Part 4 works.' }, { type: 'tool_use', name: 'Bash', input: { command: 'ls' } }]),
+    // Claude's own note that a background job ended: nobody wrote it.
+    line('user', undefined, '[SYSTEM NOTIFICATION - NOT USER INPUT]\nThis is an automated background-task event.\n\n<task-notification>\n<task-id>b1</task-id>\n</task-notification>'),
   ].join('\n') + '\n');
   const m = await messages({ engine: 'claude', path, sessionId: 'x', all: true });
   assert.deepEqual(m.map((x) => [x.role, x.text, x.tools.map((t) => t.name)]), [

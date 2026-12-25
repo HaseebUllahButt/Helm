@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, on } from 'node:events';
 import { mkdtempSync, mkdirSync, rmSync, writeFileSync, utimesSync, statSync, readFileSync, openSync, writeSync, closeSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -82,6 +82,20 @@ test('end_turn settles as done once the file is quiet, with the whole final repl
   // Just written: a queued follow-up may still arrive, so not yet "Finished".
   writeAgent(dir, 'd2', records);
   assert.equal((await nativeSubagents(dir)).find((a) => a.id === 'd2').status, 'working');
+});
+
+test('a subagent that ended its turn to wait for its own background job stays working until told', async () => {
+  const dir = agentDir();
+  const t = Date.now() - 60_000;
+  const started = { type: 'user', isSidechain: true, timestamp: at(t + 2), message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 'toolu_bg',
+    content: 'Command running in background with ID: btluh6wo9. Output is being written to: /tmp/x.output' }] } };
+  const waiting = [user('Run the slow check', t), reply('m1', [tool('Bash', { command: 'sleep 40', run_in_background: true })], 'tool_use', t + 1), started,
+    reply('m2', [text('Started it in the background. Waiting.')], 'end_turn', t + 3)];
+  writeAgent(dir, 'b1', waiting, { ageMs: 30_000 });
+  assert.equal((await nativeSubagents(dir))[0].status, 'working');
+  const told = user('<task-notification>\n<task-id>btluh6wo9</task-id>\n<status>completed</status>\n</task-notification>', t + 40);
+  writeAgent(dir, 'b1', [...waiting, told, reply('m3', [text('ok')], 'end_turn', t + 41)], { ageMs: 10_000 });
+  assert.equal((await nativeSubagents(dir))[0].status, 'done');
 });
 
 test('an unfinished subagent that went quiet reads as stopped, never working forever', async () => {
@@ -181,12 +195,13 @@ class FakeDriver extends EventEmitter {
 
 test('the team counts native subagents beside delegated children, once each', async (context) => {
   const drivers = new Map();
-  const runtime = new EventEmitter();
-  runtime.listLive = async () => new Map();
-  const sessions = new Sessions(runtime, { makeDriver: (_engine, opts) => {
+  const sessions = new Sessions({ makeDriver: (_engine, opts) => {
     const d = new FakeDriver(opts); drivers.set(opts.env.HELM_SESSION_ID, d); return d;
   } });
-  context.after(async () => { for (const id of drivers.keys()) await sessions.kill(id).catch(() => {}); });
+  context.after(async () => {
+    for (const id of drivers.keys()) await sessions.kill(id).catch(() => {});
+    await sessions.stop();
+  });
   const parent = await sessions.start({ cwd: workdir, profileId: 'claude-main' });
   const sid = sessions.get(parent.id).engineSessionId;
   const dir = join(claudeHome, 'projects', workdir.replace(/[^a-zA-Z0-9]/g, '-'), sid, 'subagents');
@@ -198,7 +213,14 @@ test('the team counts native subagents beside delegated children, once each', as
   assert.equal(parent.team.working, 1);
 
   const updates = [];
-  sessions.on('session', (s) => { if (s.id === parent.id) updates.push(s); });
+  let lastCards = JSON.stringify(parent.nativeCards);
+  sessions.on('session', (s) => {
+    if (s.id !== parent.id) return;
+    const cards = JSON.stringify(s.nativeCards);
+    if (cards === lastCards) return;
+    lastCards = cards;
+    updates.push(s);
+  });
   const { agent } = await sessions.nativeAgent(parent.id, 'over');
   assert.equal(agent.result, 'Done.');
   assert.deepEqual(parent.nativeCards.map((a) => [a.id, a.status]), [['live', 'working'], ['over', 'done']]);
@@ -225,9 +247,15 @@ test('the team counts native subagents beside delegated children, once each', as
   assert.deepEqual(listed.map((s) => s.id), [child.id]);
   assert.equal(listed[0].nativeCards, undefined);
 
-  // The live one finishes: one event, and the working count drops.
+  // A changed file publishes the final card without reading it from a view.
+  const controller = new AbortController();
+  const deadline = setTimeout(() => controller.abort(), 2000);
+  context.after(() => clearTimeout(deadline));
+  const changes = on(sessions, 'session', { signal: controller.signal });
   writeAgent(dir, 'live', [user('Dig', t), reply('m1', [text('Found it.')], 'end_turn', t + 1)], { ageMs: 20_000 });
-  await sessions.nativeAgent(parent.id, 'live');
+  for await (const [chat] of changes) {
+    if (chat.id === parent.id && chat.nativeCards?.some(a => a.id === 'live' && a.status === 'done')) break;
+  }
   assert.equal(parent.nativeCards.find((a) => a.id === 'live').status, 'done');
   assert.equal(parent.team.working, 1);
   assert.equal(updates.length, 2);
@@ -240,9 +268,7 @@ test('the team counts native subagents beside delegated children, once each', as
 
 test('what the driver reported and what the files say about one subagent make one card', async (context) => {
   const drivers = new Map();
-  const runtime = new EventEmitter();
-  runtime.listLive = async () => new Map();
-  const sessions = new Sessions(runtime, { makeDriver: (_engine, opts) => {
+  const sessions = new Sessions({ makeDriver: (_engine, opts) => {
     const d = new FakeDriver(opts); drivers.set(opts.env.HELM_SESSION_ID, d); return d;
   } });
   context.after(async () => { for (const id of drivers.keys()) await sessions.kill(id).catch(() => {}); });

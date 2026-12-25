@@ -4,6 +4,7 @@ import { execFileSync } from 'node:child_process';
 import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { initTestRepo } from './helpers/git.mjs';
 
 const scratch = realpathSync(mkdtempSync(join(tmpdir(), 'helm-pickup-')));
 process.env.HELM_DIR = join(scratch, 'helm');
@@ -48,8 +49,7 @@ test('pickup reads the chats and git: commits since, unmerged worktree work, unc
   const repo = join(scratch, 'repo');
   const wt = join(scratch, 'repo-wt');
   const git = (cwd, ...a) => execFileSync('git', ['-C', cwd, ...a], { encoding: 'utf8', stdio: 'pipe' });
-  execFileSync('git', ['init', '-q', '-b', 'main', repo]);
-  git(repo, 'config', 'user.email', 't@t'); git(repo, 'config', 'user.name', 't');
+  initTestRepo(repo);
   const commit = (cwd, file, msg, when) => {
     writeFileSync(join(cwd, file), msg);
     git(cwd, 'add', file);
@@ -96,8 +96,7 @@ test('a remote names one place however it is written; a local path is no place',
 test('two copies of one repo at different paths are one project; another repo is not', async () => {
   const git = (cwd, ...a) => execFileSync('git', ['-C', cwd, ...a], { encoding: 'utf8', stdio: 'pipe' });
   const a = join(scratch, 'keys-a');
-  execFileSync('git', ['init', '-q', '-b', 'main', a]);
-  git(a, 'config', 'user.email', 't@t'); git(a, 'config', 'user.name', 't');
+  initTestRepo(a);
   git(a, 'commit', '-q', '--allow-empty', '-m', 'first');
   const b = join(scratch, 'elsewhere', 'keys-b');
   execFileSync('git', ['clone', '-q', a, b]);

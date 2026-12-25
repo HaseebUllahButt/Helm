@@ -1,7 +1,8 @@
 import { spawn, execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import {
-  existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync, createWriteStream,
+  accessSync, constants, existsSync, readFileSync, writeFileSync, mkdirSync, chmodSync,
+  createWriteStream, renameSync, rmSync,
 } from 'node:fs';
 import { join } from 'node:path';
 import { arch, platform, homedir } from 'node:os';
@@ -101,7 +102,8 @@ async function ensureCloudflared() {
   if (await has('cloudflared')) return 'cloudflared';
 
   const local = join(BIN_DIR, 'cloudflared');
-  if (existsSync(local)) return local;
+  // A download that was cut off never became runnable: get it again.
+  try { accessSync(local, constants.X_OK); return local; } catch { /* not here yet */ }
 
   const key = `${platform()}-${arch()}`;
   const asset = CF_ASSET[key];
@@ -120,8 +122,12 @@ async function ensureCloudflared() {
     `https://github.com/cloudflare/cloudflared/releases/latest/download/${asset}`;
   const res = await fetch(url, { redirect: 'follow' });
   if (!res.ok) throw new Error(`could not download cloudflared: HTTP ${res.status}`);
-  await pipeline(Readable.fromWeb(res.body), createWriteStream(local));
-  chmodSync(local, 0o755);
+  const partial = `${local}.${process.pid}.tmp`;
+  try {
+    await pipeline(Readable.fromWeb(res.body), createWriteStream(partial));
+    chmodSync(partial, 0o755);
+    renameSync(partial, local);
+  } finally { rmSync(partial, { force: true }); }
   return local;
 }
 
@@ -234,6 +240,7 @@ export async function openTunnel({ port, provider = 'auto', domain, temporary = 
     }
     const child = startNgrok(port, domain);
     child.on('error', () => {});
+    const w = watch(child);
     const { url, error } = await ngrokUrl(child);
     if (!url) {
       child.kill();
@@ -241,7 +248,6 @@ export async function openTunnel({ port, provider = 'auto', domain, temporary = 
     }
     const live = await waitReachable(url);
     const seen = rememberUrl(url, 'ngrok');
-    const w = watch(child);
     return {
       url, provider: 'ngrok', live, stop: w.stop, onDown: w.onDown,
       // A reserved domain we asked for is permanent by construction; anything
@@ -257,6 +263,7 @@ export async function openTunnel({ port, provider = 'auto', domain, temporary = 
     { stdio: ['ignore', 'pipe', 'pipe'] }
   );
   child.on('error', () => {});
+  const w = watch(child);
   const { url, error } = await cloudflaredUrl(child);
   if (!url) {
     child.kill();
@@ -269,7 +276,6 @@ export async function openTunnel({ port, provider = 'auto', domain, temporary = 
   }
   const live = await waitReachable(url);
   const seen = rememberUrl(url, 'cloudflared');
-  const w = watch(child);
   return {
     url, provider: 'cloudflared', permanent: false, live,
     stop: w.stop, onDown: w.onDown,
@@ -328,7 +334,8 @@ function rememberUrl(url, provider) {
 
 /**
  * Make sure the tunnel dies with us rather than outliving the process, and
- * that we hear about it if it dies first.
+ * that we hear about it if it dies first. Called as soon as it starts: getting
+ * an address takes up to two minutes, and a stop can come in that time.
  *
  * A tunnel that has gone away while we keep advertising its address is worse
  * than having no address at all: every peer and phone that knows the network

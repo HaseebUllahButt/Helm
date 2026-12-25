@@ -23,7 +23,7 @@ const RUNNING = new Set(['working', 'blocked']);
 const flat = (s) => String(s ?? '').replace(/\s+/g, ' ').trim();
 const cap = (s, n) => (s.length > n ? `${s.slice(0, n - 1)}…` : s);
 
-export const isRunning = (s) => RUNNING.has(s.status) || !!s.team?.working || !!s.team?.blocked;
+export const isRunning = (s) => RUNNING.has(s.status) || !!s.team?.background || !!s.team?.working || !!s.team?.blocked;
 
 /** A folder belongs to the work when it is one of the repo's checkouts, or inside one. */
 export function within(cwd, roots) {

@@ -1,13 +1,13 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 
 // A send can take over a minute to fail. If the owner has typed since, the
 // failed words cannot go back into the composer, so they wait on a card.
 let browser, script;
 before(async () => {
-  const result = await build({
+  script = await appScript({
     stdin: { contents: `
       import React from 'react'; import { createRoot } from 'react-dom/client';
       import { DrivenSession } from './apps/web/src/session/DrivenSession';
@@ -37,9 +37,8 @@ before(async () => {
       createRoot(document.getElementById('root')).render(<DrivenSession client={client} env={{id:'laptop',name:'Laptop',online:true}}
         session={{id:'failed-send-test',engine:'codex',driver:'codex',status:'idle',cwd:'/project',title:'Codex',launchNotice:'Using the backup account.'}}
         onBack={()=>{}} onClosed={()=>{}} onArchived={()=>{}} onSession={()=>{}} />);
-    `, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'iife', jsx: 'automatic',
+    `, resolveDir: process.cwd(), loader: 'tsx' },
   });
-  script = result.outputFiles[0].text;
   browser = await chromium.launch({ headless: true, ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
 });
 after(async () => browser?.close());
@@ -47,7 +46,7 @@ after(async () => browser?.close());
 test('an open chat follows delivery setting changes without a reload', async t => {
   const page = await browser.newPage(); t.after(() => page.close());
   await page.route('http://helm.test/**', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
-  await page.goto('http://helm.test/'); await page.addScriptTag({ content: script });
+  await page.goto('http://helm.test/'); await script(page);
   await page.locator('textarea').waitFor();
   const notice = page.getByText('Using the backup account.');
   await page.evaluate(() => window.changeDelivery(true));
@@ -60,7 +59,7 @@ for (const identified of [false, true]) test(`Send again keeps references with d
   const p = await browser.newPage(); t.after(() => p.close());
   p.setDefaultTimeout(5000);
   await p.route('http://helm.test/**', r => r.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
-  await p.goto('http://helm.test/'); await p.addScriptTag({ content: script });
+  await p.goto('http://helm.test/'); await script(p);
   await p.locator('textarea').waitFor();
   await p.evaluate(identified => window.emitTurn({ text: 'Use the other chat', references: ['other'], failed: true, queued: false,
     ...(identified ? { messageId: 'a'.repeat(32) } : {}) }), identified);
@@ -73,7 +72,7 @@ for (const identified of [false, true]) test(`Send again keeps references with d
 test('Send again still checks a numbered receipt after the setting is OFF', async t => {
   const page = await browser.newPage(); t.after(() => page.close());
   await page.route('http://helm.test/**', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
-  await page.goto('http://helm.test/'); await page.addScriptTag({ content: script });
+  await page.goto('http://helm.test/'); await script(page);
   await page.locator('textarea').waitFor();
   await page.evaluate(() => window.emitTurn({ text: 'This message already ran', messageId: 'a'.repeat(32), failed: true, queued: false }, true));
   await page.getByRole('button', { name: 'Send again' }).click();
@@ -88,7 +87,7 @@ test('a failed send after the owner typed on is kept on a card, retried as sent,
   p.on('pageerror', e => errors.push(e.message));
   t.after(() => assert.deepEqual(errors, []));
   await p.route('http://helm.test/**', r => r.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
-  await p.goto('http://helm.test/'); await p.addScriptTag({ content: script });
+  await p.goto('http://helm.test/'); await script(p);
   const box = p.locator('textarea');
   await box.fill('first message');
   await p.getByRole('button', { name: 'send', exact: true }).click();
@@ -134,7 +133,7 @@ test('an unconfirmed timeout keeps the draft and offers a safe retry with the sa
   const p = await browser.newPage(); t.after(() => p.close());
   p.setDefaultTimeout(5000);
   await p.route('http://helm.test/**', r => r.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
-  await p.goto('http://helm.test/'); await p.addScriptTag({ content: script });
+  await p.goto('http://helm.test/'); await script(p);
   const box = p.locator('textarea');
   await box.fill('only message');
   await p.getByRole('button', { name: 'send', exact: true }).click();
@@ -156,7 +155,7 @@ test('draft retry keeps the message number even after a refusal before any write
   const p = await browser.newPage(); t.after(() => p.close());
   p.setDefaultTimeout(5000);
   await p.route('http://helm.test/**', r => r.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
-  await p.goto('http://helm.test/'); await p.addScriptTag({ content: script });
+  await p.goto('http://helm.test/'); await script(p);
   const box = p.locator('textarea');
   const send = () => p.getByRole('button', { name: 'send', exact: true }).click();
   await box.fill('repeat these words'); await send();
@@ -164,7 +163,7 @@ test('draft retry keeps the message number even after a refusal before any write
   const firstNumber = await p.evaluate(() => window.deliveryIds[0]);
   await p.evaluate(() => window.answers[0].reject(Object.assign(new Error('provider rejected it before launch'), { code: 'provider_busy', safeToRetry: true, noWrite: true })));
   await p.waitForFunction(() => document.querySelector('textarea').value === 'repeat these words');
-  await p.reload(); await p.addScriptTag({ content: script });
+  await p.reload(); await script(p);
   assert.equal(await box.inputValue(), 'repeat these words');
   await send(); await p.waitForFunction(() => window.sends.length === 1);
   assert.equal(await p.evaluate(() => window.deliveryIds[0]), firstNumber, 'the restored draft has the same message number');
@@ -186,7 +185,7 @@ test('retry keeps original attachments and leaves a newer draft in place', async
   const p = await browser.newPage(); t.after(() => p.close());
   p.setDefaultTimeout(5000);
   await p.route('http://helm.test/**', r => r.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
-  await p.goto('http://helm.test/'); await p.addScriptTag({ content: script });
+  await p.goto('http://helm.test/'); await script(p);
   const box = p.locator('textarea');
   await box.waitFor();
   await p.waitForFunction(() => !document.querySelector('[data-preparing]'));
@@ -218,7 +217,7 @@ test('retry keeps a replacement file and its caption in the draft', async t => {
   const p = await browser.newPage(); t.after(() => p.close());
   p.setDefaultTimeout(5000);
   await p.route('http://helm.test/**', r => r.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
-  await p.goto('http://helm.test/'); await p.addScriptTag({ content: script });
+  await p.goto('http://helm.test/'); await script(p);
   const box = p.locator('textarea');
   await box.waitFor();
   await p.waitForFunction(() => !document.querySelector('[data-preparing]'));
@@ -257,7 +256,7 @@ test('retry keeps a replacement file and its caption in the draft', async t => {
 test('even a matching history receipt cannot clear a failed send', async t => {
   const p = await browser.newPage(); t.after(() => p.close());
   await p.route('http://helm.test/**', r => r.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
-  await p.goto('http://helm.test/'); await p.addScriptTag({ content: script });
+  await p.goto('http://helm.test/'); await script(p);
   await p.locator('textarea').fill('continue');
   await p.getByRole('button', { name: 'send', exact: true }).click();
   await p.waitForFunction(() => window.sends.length === 1);
@@ -277,7 +276,7 @@ test('even a matching history receipt cannot clear a failed send', async t => {
 for (const identified of [true, false]) test(`another device's matching words cannot confirm a failed send (identified: ${identified})`, async t => {
   const p = await browser.newPage(); t.after(() => p.close());
   await p.route('http://helm.test/**', r => r.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
-  await p.goto('http://helm.test/'); await p.addScriptTag({ content: script });
+  await p.goto('http://helm.test/'); await script(p);
   const box = p.locator('textarea');
   await box.fill('continue'); await p.getByRole('button', { name: 'send', exact: true }).click();
   await p.waitForFunction(() => window.sends.length === 1);
@@ -297,7 +296,7 @@ for (const identified of [true, false]) test(`another device's matching words ca
 test('a matching history entry leaves the failed message and its image draft available', async t => {
   const p = await browser.newPage(); t.after(() => p.close());
   await p.route('http://helm.test/**', r => r.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
-  await p.goto('http://helm.test/'); await p.addScriptTag({ content: script });
+  await p.goto('http://helm.test/'); await script(p);
   const box = p.locator('textarea'); await box.waitFor();
   await p.waitForFunction(() => !document.querySelector('[data-preparing]'));
   await p.evaluate(async () => {
@@ -321,7 +320,7 @@ test('a matching history entry leaves the failed message and its image draft ava
 test('the chat shows Checking delivery until the saved result is confirmed', async t => {
   const p = await browser.newPage(); t.after(() => p.close());
   await p.route('http://helm.test/**', r => r.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
-  await p.goto('http://helm.test/'); await p.addScriptTag({ content: script });
+  await p.goto('http://helm.test/'); await script(p);
   await p.locator('textarea').waitFor();
   await p.evaluate(() => window.checkDelivery(true));
   await p.getByRole('status').filter({ hasText: 'Checking delivery' }).waitFor();

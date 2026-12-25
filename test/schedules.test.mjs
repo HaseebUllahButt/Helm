@@ -11,7 +11,7 @@ function setup(context) {
   context.after(() => rmSync(directory, { recursive: true, force: true }));
   let time = 1_000_000;
   let idle = true;
-  const session = { id: 'thread', driver: 'claude', engine: 'claude', profileId: 'account', model: 'model', lastUsage: { at: time, cacheRead: 4000 } };
+  const session = { id: 'thread', driver: 'claude', engine: 'claude', mode: 'default', profileId: 'account', model: 'model', lastUsage: { at: time, cacheRead: 4000 } };
   const sends = [];
   const seen = new Set();
   const sessions = {
@@ -46,6 +46,32 @@ test('schedules persist, skip busy work, and dispatch only one missed interval',
   assert.equal(fixture.sends.length, 1);
   scheduler.remove(schedule.id);
   assert.equal(new Schedules(fixture).list().schedules.length, 0);
+});
+
+test('a task at a set time runs once after a long busy chat, and a time missed asleep is shown', async (context) => {
+  const f = setup(context);
+  let scheduler = new Schedules(f);
+  const { schedule } = scheduler.save({ sessionId: 'thread', prompt: 'Report', type: 'fixed_time', timeOfDay: '09:00', timeZone: 'UTC' });
+  const task = () => scheduler.list().schedules[0];
+  f.advance(schedule.nextRunAt - f.now());
+  f.setIdle(false);
+  for (let minutes = 0; minutes < 45; minutes += 5) { await scheduler.tick(); f.advance(5 * 60000); }
+  scheduler = new Schedules(f); // Helm restarts while the chat is still busy.
+  f.setIdle(true);
+  await scheduler.tick(); await scheduler.tick();
+  assert.equal(f.sends.length, 1);
+  assert.equal(task().lastError, undefined);
+  assert.equal(new Date(task().nextRunAt).toISOString().slice(11, 16), '09:00');
+
+  f.advance(task().nextRunAt - f.now() + 3 * 3600_000);
+  await scheduler.tick();
+  assert.equal(f.sends.length, 1);
+  assert.match(new Schedules(f).list().schedules[0].lastError, /missed the run of .*09:00/);
+  assert.equal(task().enabled, true);
+  f.advance(task().nextRunAt - f.now());
+  await scheduler.tick();
+  assert.equal(f.sends.length, 2);
+  assert.equal(task().lastError, undefined);
 });
 
 test('a schedule cannot dispatch twice concurrently and retains a durable retry identity', async (context) => {
@@ -91,10 +117,27 @@ test('stopped, archived and attention-needed threads never receive scheduled mes
     await scheduler.tick();
     assert.equal((await scheduler.run(schedule.id)).skipped, true);
     assert.equal(fixture.sends.length, 0);
+    if (field === 'recovery') assert.match(scheduler.list().schedules[0].lastError, /stopped with an error/);
     delete fixture.session[field];
   }
+  // The owner dismissed the error: the task runs again.
+  fixture.session.recovery = { kind: 'error', dismissed: true };
   await scheduler.run(schedule.id);
   assert.equal(fixture.sends.length, 1);
+});
+
+test('a task that starts new chats runs after its last chat failed, but waits for a usage limit', async (context) => {
+  const f = setup(context), chats = new Map([['thread', f.session]]);
+  f.sessions.get = id => chats.get(id);
+  f.sessions.start = async options => { const chat = { id: `run${chats.size}`, status: 'idle', ...options }; chats.set(chat.id, chat); return chat; };
+  const scheduler = new Schedules(f), { schedule } = scheduler.save({ sessionId: 'thread', prompt: 'Fresh', intervalMinutes: 5, freshThread: true });
+  await scheduler.run(schedule.id);
+  chats.get('run1').recovery = { kind: 'error', message: 'server error' };
+  assert.equal((await scheduler.run(schedule.id)).sessionId, 'run2');
+  chats.get('run2').recovery = { kind: 'limited', resetAt: f.now() + 1000 };
+  assert.equal((await scheduler.run(schedule.id)).skipped, true);
+  f.advance(1000);
+  assert.equal((await scheduler.run(schedule.id)).sessionId, 'run3');
 });
 
 test('stopping the scheduler during a dispatch does not launch later due tasks', async (context) => {
@@ -120,6 +163,19 @@ test('fixed time uses an explicit zone and weekdays, skips stale slots and follo
   assert.ok(scheduler.list().schedules[0].nextRunAt > f.now());
   scheduler.remove(schedule.id);
   assert.throws(() => scheduler.save({ sessionId: 'thread', prompt: 'Daily', ...config, timeZone: 'Invalid/Zone' }), /zone/);
+});
+
+test('a webhook held while busy cannot enter a chat that switched to bypass', async t => {
+  const f = setup(t), scheduler = new Schedules(f);
+  f.setIdle(false);
+  const { schedule } = scheduler.save({ sessionId: 'thread', prompt: 'Read {{body}}', type: 'webhook' });
+  await scheduler.receive(schedule.id, schedule.webhook.path.split('/').at(-1), { body: 'update' });
+  f.session.mode = 'bypassPermissions';
+  f.setIdle(true);
+  await scheduler.tick();
+  assert.equal(f.sends.length, 0);
+  assert.match(scheduler.list().schedules[0].lastError, /Ask before acting/);
+  assert.equal(scheduler.list().schedules[0].deliveries[0].status, 'error');
 });
 
 test('webhook authenticates, bounds and deduplicates durable deliveries, and recovers after restart', async t => {
@@ -276,4 +332,64 @@ test('Stop on the webhook Spin pauses only webhook tasks, and resume opens it ag
   assert.deepEqual(await dispatch('share.remove', { name: 'some-other-link' }), { removed: false });
   await dispatch('schedule.save', { id: hook.id, enabled: true });
   assert.equal(scheduler.share().name, 'helm-hooks-stop');
+});
+
+test('a failed initial save releases schedule state and allows retry', async t => {
+  const f = setup(t), scheduler = new Schedules(f);
+  const { schedule } = scheduler.save({ sessionId: 'thread', prompt: 'Review', intervalMinutes: 5 });
+  const persist = scheduler.persist.bind(scheduler);
+  let failing = true;
+  scheduler.persist = () => { if (failing) throw new Error('Storage temporarily unavailable'); persist(); };
+  await assert.rejects(scheduler.run(schedule.id), /Storage temporarily unavailable/);
+  assert.equal(f.sends.length, 0);
+  assert.equal(scheduler.list().schedules[0].dispatching, undefined);
+  assert.equal(scheduler.list().schedules[0].enabled, true);
+  f.advance(5 * 60000);
+  await scheduler.tick();
+  assert.equal(f.sends.length, 0);
+  failing = false;
+  await scheduler.tick();
+  await scheduler.tick();
+  assert.equal(f.sends.length, 1);
+});
+
+test('the next weekly local occurrence survives a daylight-saving gap', async () => {
+  const { nextScheduledRun } = await import('../packages/connect/src/schedules.js');
+  const record = { type: 'fixed_time', timeOfDay: '02:30', timeZone: 'America/New_York', weekdays: [0] };
+  assert.equal(new Date(nextScheduledRun(record, Date.parse('2026-03-01T08:00:00Z'))).toISOString(), '2026-03-15T06:30:00.000Z');
+});
+
+test('a calendar calculation error does not prevent other due schedules', async t => {
+  const f = setup(t), scheduler = new Schedules(f);
+  const { schedule } = scheduler.save({ sessionId: 'thread', prompt: 'First', type: 'fixed_time', timeOfDay: '09:00', timeZone: 'UTC', nextRunAt: f.now() });
+  scheduler.save({ sessionId: 'thread', prompt: 'Second', intervalMinutes: 5 });
+  const record = scheduler.records.find(r => r.id === schedule.id);
+  record.timeZone = 'Unavailable/Zone';
+  f.advance(20 * 60000);
+  await scheduler.tick();
+  assert.equal(f.sends.length, 1);
+  assert.equal(f.sends[0].text, 'Second');
+  assert.equal(scheduler.list().schedules.find(r => r.id === schedule.id).enabled, false);
+});
+
+test('webhook ledger stays consistent when its storage is unavailable', async t => {
+  const f = setup(t), scheduler = new Schedules(f);
+  f.setIdle(false);
+  const { schedule } = scheduler.save({ sessionId: 'thread', prompt: 'Review {{body}}', type: 'webhook' });
+  const key = schedule.webhook.path.split('/').at(-1);
+  const first = { body: 'First', headers: { 'idempotency-key': 'first' } };
+  const second = { body: 'Second', headers: { 'idempotency-key': 'second' } };
+  await scheduler.receive(schedule.id, key, first);
+  const persist = scheduler.persist.bind(scheduler);
+  scheduler.persist = () => { throw new Error('Storage temporarily unavailable'); };
+  await assert.rejects(scheduler.receive(schedule.id, key, second), /Storage temporarily unavailable/);
+  assert.deepEqual(scheduler.list().schedules[0].deliveries.map(d => d.id), ['first']);
+  scheduler.persist = persist;
+  await scheduler.receive(schedule.id, key, second);
+  const recovered = new Schedules(f);
+  assert.equal((await recovered.receive(schedule.id, key, second)).duplicate, true);
+  assert.deepEqual(recovered.list().schedules[0].deliveries.map(d => d.id), ['first', 'second']);
+  f.setIdle(true);
+  await recovered.tick(); await recovered.tick();
+  assert.equal(f.sends.length, 2);
 });

@@ -1,27 +1,42 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, rmSync, watch, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs';
+import { readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { HELM_DIR } from './paths.js';
+import { processArgv } from './procinfo.js';
 import { startDurableWork, WORK_TIMEOUT_MS } from './work-command.js';
 import { readExecution, writeExecution } from './execution-store.js';
 
 const PAGE_BYTES = 64 * 1024;
+// A command often ends just after its last output. A short pause sends both in
+// one answer, which saves the caller a full trip to read only the exit code.
+const SETTLE_MS = 20;
 const MAX_STDIN = 1024 * 1024;
 const RETAIN_MS = 60 * 60_000;
 const ID = /^[a-f0-9]{32}$/;
 const MISSING = 'command not found; it may have expired. Do not automatically rerun it.';
 
-function alive(pid, directory) {
+const supervisors = new Set();
+/** How long a new supervisor may take to show its own command line. */
+const STARTING_MS = 10_000;
+function alive(pid, directory, createdAt) {
   if (!Number.isSafeInteger(pid) || pid < 1) return false;
   try {
     process.kill(pid, 0);
-    // On Linux, a reused process id or a zombie is not our supervisor.
-    if (process.platform === 'linux') {
-      const cmd = readFileSync(`/proc/${pid}/cmdline`, 'utf8').split('\0');
-      return cmd.includes(directory) && cmd.some(part => part.endsWith('/helm-work.js'));
-    }
-    return true;
+    // A reused process id or a zombie is not our supervisor. A Mac must start
+    // a program to read this, so an id that was right once stays right there.
+    const known = `${pid} ${directory}`;
+    if (supervisors.has(known)) return true;
+    const argv = processArgv(pid);
+    // Linux shows no arguments for a moment while a program starts. A read
+    // sent right behind the start met that, and called 3 of 40 commands
+    // "unknown" on a busy laptop while they ran as they should.
+    if (argv && !argv.length && Date.now() - createdAt < STARTING_MS) return true;
+    const cmd = argv?.join(' ') ?? '';
+    const ours = cmd.includes(directory) && /\/helm-work\.js( |$)/.test(cmd);
+    if (ours && process.platform === 'darwin') supervisors.add(known);
+    return ours;
   } catch (error) { return error.code === 'EPERM'; }
 }
 
@@ -29,12 +44,12 @@ function alive(pid, directory) {
 export class ExecutionJobs {
   #closed = false;
   #waiters = new Set();
-  constructor({ launch = startDurableWork, directory = join(HELM_DIR, 'execution-jobs'), retainMs = RETAIN_MS } = {}) {
-    Object.assign(this, { launch, directory, retainMs });
+  constructor({ launch = startDurableWork, directory = join(HELM_DIR, 'execution-jobs'), retainMs = RETAIN_MS, watchFiles = watch } = {}) {
+    Object.assign(this, { launch, directory, retainMs, watchFiles });
     mkdirSync(directory, { recursive: true, mode: 0o700 });
-    this.sweep = setInterval(() => this.#sweep(), Math.max(1, Math.min(retainMs, 60_000)));
+    this.sweep = setInterval(() => void this.#sweep(), Math.max(1, Math.min(retainMs, 60_000)));
     this.sweep.unref?.();
-    this.#sweep();
+    void this.#sweep();
   }
 
   #dir(id) { if (!ID.test(id ?? '')) throw new Error('invalid command id'); return join(this.directory, id); }
@@ -49,14 +64,28 @@ export class ExecutionJobs {
     }
     return job;
   }
-  #sweep() {
+  /** command id -> when a sweep must look at it again; never for one that has expired. */
+  #due = new Map();
+  #sweeping = false;
+  /**
+   * One file at a time, and each finished record once. A laptop kept 12,000
+   * of them, and reading all at once every minute stopped Helm for 3 to 6 s.
+   */
+  async #sweep() {
+    if (this.#sweeping) return;
+    this.#sweeping = true;
     try {
-      for (const id of readdirSync(this.directory)) {
-        if (!ID.test(id)) continue;
+      for (const id of await readdir(this.directory)) {
+        if (this.#closed) return;
+        if (!ID.test(id) || Date.now() < (this.#due.get(id) ?? 0)) continue;
         const dir = this.#dir(id);
-        try { this.#expire(dir, readExecution(dir)); } catch { /* Leave an incomplete record in place. */ }
+        try {
+          const job = this.#expire(dir, JSON.parse(await readFile(join(dir, 'state.json'), 'utf8')));
+          if (job.finishedAt) this.#due.set(id, job.expired ? Infinity : job.finishedAt + this.retainMs);
+        } catch { /* Leave an incomplete record in place. */ }
       }
     } catch { /* The next read or sweep can try again. */ }
+    finally { this.#sweeping = false; }
   }
   #load(id, owner) {
     const dir = this.#dir(id);
@@ -73,12 +102,12 @@ export class ExecutionJobs {
     const dir = this.#dir(id);
     let pid;
     try { pid = Number(readFileSync(join(dir, 'supervisor.pid'), 'utf8')); } catch { /* Worker may still be starting. */ }
-    if (pid && !alive(pid, dir)) {
+    if (pid && !alive(pid, dir, job.createdAt)) {
       // Re-read after the process exits, in case it saved its result meanwhile.
       try { const latest = readExecution(dir); if (latest.status === 'exited') return latest; } catch {}
       return { ...job, status: 'exited', exitCode: 1, error: 'Command status is unknown. Do not rerun it.' };
     }
-    if (!pid && Date.now() - job.createdAt > 10_000) {
+    if (!pid && Date.now() - job.createdAt > STARTING_MS) {
       return { ...job, status: 'exited', exitCode: 1, error: 'Command status is unknown. Do not rerun it.' };
     }
     return job;
@@ -133,25 +162,34 @@ export class ExecutionJobs {
     return { id, status: 'starting', ...(input ? { stdin: true } : {}) };
   }
 
+  /** Resolve with the saved state once `ready` accepts it, or after `ms`. */
+  async #until(id, owner, ms, ready) {
+    const current = () => this.#status(id, this.#load(id, owner));
+    await new Promise(resolve => {
+      let watcher, timer;
+      const done = () => { clearTimeout(timer); watcher?.close(); this.#waiters.delete(done); resolve(); };
+      const check = () => { try { if (this.#closed || ready(current())) done(); } catch { done(); } };
+      this.#waiters.add(done);
+      try { watcher = this.watchFiles(this.#dir(id), (_event, file) => { if (!file || String(file) === 'state.json') check(); }); }
+      catch { /* The timeout still returns the current state. */ }
+      timer = setTimeout(done, ms);
+      check();
+    });
+    return current();
+  }
+
   async read({ id, since = 0, wait = 0 }, owner, { resultOnly = false } = {}) {
     if (!Number.isInteger(since) || since < 0 || !Number.isInteger(wait) || wait < 0 || wait > 10_000) throw new Error('invalid command cursor or wait');
+    const deadline = Date.now() + wait;
     let job = this.#status(id, this.#load(id, owner));
     if (resultOnly) return { status: job.status, exitCode: job.exitCode, error: job.error };
-    if (wait && job.seq <= since && job.status !== 'exited' && !this.#closed) {
-      await new Promise(resolve => {
-        let watcher, timer;
-        const done = () => { clearTimeout(timer); watcher?.close(); this.#waiters.delete(done); resolve(); };
-        this.#waiters.add(done);
-        try { watcher = watch(this.#dir(id), (_event, file) => { if (!file || String(file) === 'state.json') done(); }); }
-        catch { /* The timeout still returns the current state. */ }
-        timer = setTimeout(done, wait);
-        try {
-          const current = this.#status(id, this.#load(id, owner));
-          if (current.seq > since || current.status === 'exited' || this.#closed) done();
-        } catch { done(); }
-      });
-      job = this.#status(id, this.#load(id, owner));
-    }
+    const ended = state => state.status === 'exited';
+    const pageFull = state => (state.chunks ?? []).reduce((sum, chunk) => chunk.seq > since ? sum + chunk.bytes : sum, 0) >= PAGE_BYTES;
+    // A change with no output, such as "running", tells the caller nothing.
+    if (wait && !ended(job) && job.seq <= since) job = await this.#until(id, owner, wait, state => ended(state) || state.seq > since);
+    // The pause is part of the caller's wait, never added to it.
+    const settle = Math.min(SETTLE_MS, deadline - Date.now());
+    if (settle > 0 && !ended(job) && job.seq > since) job = await this.#until(id, owner, settle, state => ended(state) || pageFull(state));
     const chunks = []; let bytes = 0;
     for (const chunk of job.chunks ?? []) {
       if (chunk.seq <= since) continue;

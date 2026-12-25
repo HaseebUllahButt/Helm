@@ -8,7 +8,8 @@
 /** Every command and option, for helm help --all and the per-command lookup below. */
 export const USAGE = `helm - Control your coding agents from anywhere
 
-  helm setup [https-url]             Set up this VM as your Helm home
+  helm setup [https-url] [--port N]   Set up an always-on Linux VM as your Helm home
+  helm setup [https-url] --join <CODE> --at <url>   Add this VM to a network
   helm open                          Open the app here, signed in
   helm app [--remove]                Add Helm to this desktop's applications
 
@@ -16,7 +17,7 @@ export const USAGE = `helm - Control your coding agents from anywhere
   helm add pc                        Add a computer to run agents and control machines
   helm add vm                        Add a VM that other machines connect to
   helm join                          Paste a private link to join a network
-  helm join <private-link>           Join a network with the copied link
+  helm join <private-link>           Join and open Helm signed in. Use --no-open to skip the browser.
   helm start                         Start Helm in the background
 
   helm join <CODE> <home-url> --foreground   Run Helm in this terminal
@@ -34,7 +35,9 @@ export const USAGE = `helm - Control your coding agents from anywhere
 
   helm devices                      controllers that can drive this network
   helm browser open <url>            browse with your agent in a Chromium-based browser
-  helm browser tabs | look <id>      list tabs or read text and numbered controls
+  helm browser tabs | look <id>      List tabs or read a website
+  helm browser screenshot <tab> [<element>] --output <path>
+                                    Take a screenshot of a web page or one element
   helm machines [--load]            machines in this network; --load adds CPU, memory and GPU use
   helm wake <machine> [--wait <minutes>]
                                     Send a wake signal from an online machine on the same local network
@@ -42,6 +45,13 @@ export const USAGE = `helm - Control your coding agents from anywhere
   helm models list                  Show shared models, their addresses and memory use
   helm models stop <model> [--machine <name>]        Stop a shared model
   helm redesignate [machine] <kind> what a machine is for: pc or vm
+  helm guest tools <machine>       List tools a guest can use
+  helm guest create --machine <name> --tool <tool> --minutes <n> [--name <guest>]
+    Repeat --machine for more machines. The first tab to open the workspace keeps access.
+    OpenAI tools use your paid API account. Local models and Python run on the chosen machine.
+  helm guest list                  Show active guest links and their IDs
+  helm guest extend <id> --minutes <n>   Add time to a guest link
+  helm guest revoke <id>           End guest access now
   helm spin <port> [options]         same as helm share; make a public link
   helm share <port> [--name <n>] [--password [pw]] [--private] [--for <hours>] [--keep]
     Make a Spin, a public link that ends after 3 hours unless you use --keep.
@@ -64,6 +74,8 @@ export const USAGE = `helm - Control your coding agents from anywhere
                                   Run a command as admin after the owner allows it in the app
   helm sudo password | forget     Save or delete this machine's admin password (owner only)
   helm sudo status | stop [chat]  Show saved password and 15-minute allows, or end them
+  helm phone approve "<action>" --target "<who or what>" [--why "<effect>"]
+                                  Ask the owner to approve this action once
   helm phone ask "<question>" [--choice <a>]... [--why <text>] [--timeout <min>]
                                   Ask the owner on the phone and print the answer
   helm phone photo | location ["<why>"]
@@ -71,6 +83,9 @@ export const USAGE = `helm - Control your coding agents from anywhere
   helm phone code ["<site>"]      Get a one-time sign-in code the owner pastes
   helm phone list | cancel <id|all>
                                   Show or close open phone requests
+  helm phone control <phone> [status | open <app> | look | shot | tap <x> <y>]
+                                  Use a linked Android phone over Wi-Fi or mobile data
+  helm phone disconnect <phone>   Stop agent access to a phone
   helm schedule list | show <id>  List scheduled tasks on every machine, or show one
   helm schedule pause | resume | remove <id>
                                   Stop a task for a while, start it again, or delete it
@@ -78,12 +93,17 @@ export const USAGE = `helm - Control your coding agents from anywhere
                                   Start a task when an event occurs
   helm when list | show <id> | pause <id> | resume <id> | remove <id>
                                   Find and control triggers
-  helm tools list [--json]         List the named commands on every machine
-  helm tools run <name> [args]     Run a tool on its machine; input, output and exit code pass through
+  helm tools find <words...> [--machine <name>] [--wake] [--json]
+                                  Find Helm commands and saved tools by task
+  helm tools list [words...] [--machine <name>] [--wake] [--json]
+                                  List saved tools on one or all machines
+  helm tools run [--machine <name>] [--wake] [--timeout <ms>] <name> [args]
+                                  Run a tool with its input, output and exit code
   helm tools add <name> [--description <text>] [--machine <name>] [--cwd <path>] -- <command>
                                   Save a command as a tool (default machine: this one)
-  helm tools show | remove <name> [--machine <name>]
-                                  Show a tool's command, or delete it
+  helm tools show <name> [--machine <name>] [--wake] [--json]
+                                  Show a tool without running it
+  helm tools remove <name> [--machine <name>]   Delete a saved tool
   helm remove <id>                  Remove a device or machine permanently
   helm leave                        Remove this machine from its network
 
@@ -96,15 +116,16 @@ export const USAGE = `helm - Control your coding agents from anywhere
   helm backup restore <file> <folder> --key-file <file>
                                     Restore to a new offline folder. Keep saved work blocked for review.
   helm profiles [--refresh]         List agent accounts on this machine
-  helm agents [--machine <name>] [--json] [--refresh]
-                                    List command line accounts, sign-in status and model IDs
+  helm agents [--machine <name>] [--wake] [--model <words>] [--json] [--refresh]
+                                    List accounts, sign-in status and model IDs
+    --model <words>                 Find available accounts and matching model IDs. Try helm agents --model opus.
   helm keys set <NAME>              Save a shared key from input or a hidden prompt
   helm keys list [--json]           List key names, use and chat access
   helm keys remove <NAME>           Remove a shared key
   helm keys revoke <grant>         Remove a chat's access to a key
 
   helm run [--key <NAME>] -- <command> [args]   Run a command here through Helm
-  helm exec <machine> [--wake] [--cwd <path>] -- <command> [args]
+  helm exec <machine> [--id <id>] [--wake] [--cwd <path>] -- <command> [args]
                                     Run a command on another machine through Helm
     --env NAME=value               Set a command environment value (repeat this flag for more values)
     --key <NAME>                   Use a shared key for this command. Repeat for more keys.
@@ -123,6 +144,11 @@ export const USAGE = `helm - Control your coding agents from anywhere
                                     Show or change the folder a chat works in
   helm pickup [chat-id] [-n 3]      Show where earlier project chats stopped on every machine
                                     Show requests, unfinished work, commits and unsaved changes
+  helm map [name ...] [--code] [--cwd <folder>]
+                                  Find functions, callers and tests in local code
+  helm map --clear [--cwd <folder>]  Clear the saved map for this project
+  helm coworkers [--edit <files...> | --clear] [--json]
+                                    Show other agents at work in this folder and their planned edits
   helm say <id> <text...>           Send a message from this agent (a plain prompt outside a chat)
   helm reply <message-id> <text...> Reply to an agent message
   helm say <chat> --check <message-id> Check delivery of a saved message
@@ -160,10 +186,16 @@ export const USAGE = `helm - Control your coding agents from anywhere
   helm dispatch <machine> [--wake] [text...]
                                     Send this folder and task when the other machine connects
   helm dispatch-status <id>         Show progress for a task sent to another machine
-  helm send-task <machine> --account <id> [text...]  Send files, .env and a task directly
-    --no-env --allow-skipped --handoff-id <id>       Control .env files, skipped files and retries
+  helm send-task <machine> --account <id> [text...]  Send files and a task
+    --include-env                   Include working .env files. Git history can include old copies.
+    --allow-skipped --handoff-id <id>   Allow skipped files or reuse a task ID
     --key <NAME>                   Give the chat access to a key. Repeat for more keys. Skip .env files.
   helm receive <source> [minutes]   Allow this machine to receive one folder from <source>
+  helm send <machine> [path] [--to <folder>] [--include-env] [--dry-run] [--overwrite]
+                                    Leave working .env files here unless you use --include-env.
+                                    Git history can include old copies.
+                                    Stop when the other machine has newer work in the folder.
+                                    Use --overwrite to replace that work.
   helm send <machine> [folder] --grant <token>
                                   Send a folder with the receiving machine's permission
     --target-folder <folder>        Set the folder on the receiving machine
@@ -224,7 +256,7 @@ Set up this machine
 
 Machines and devices
   machines         List the machines in this network
-  wake             Wake an offline machine
+  wake             Wake a sleeping computer or offline machine
   models           Serve, list or stop shared local models
   devices          List the devices that control this network
   redesignate      Set what a machine is for: pc or vm
@@ -235,17 +267,17 @@ Machines and devices
   run              Run a command here through Helm
   sudo             Run a command as admin after the owner allows it
   schedule, when   List scheduled tasks and set tasks to start on an event
-  tools            Find and run the owner's saved commands
-  phone            Ask the owner's phone: an answer, photo, place or code
+  tools            Find and run tools by task
+  phone            Ask the owner or use a linked Android phone
   keys             Save, list and remove shared keys
   copy             Copy files to another machine; resume if stopped
   send, receive    Send a folder with the other machine's permission
-  send-task        Send files, .env and a task to another machine
+  send-task        Send files and a task to another machine
   handoff          Move code and this task to another machine
   dispatch         Send this folder and task when a machine connects
   dispatch-status  Show progress for a task sent to another machine
   verify           Check what a received folder still needs
-  forward          Open a port on the owner's machine as a localhost link
+  forward          Open a local server on another machine via localhost
   proxy            Connect through SSH ProxyCommand
 
 Chats and agents
@@ -261,6 +293,8 @@ Chats and agents
   delegate-result  Read a helper's result
   webchat          Use a signed-in web chat (Gemini, ChatGPT, Claude.ai) as an account
   say, reply       Send a message to an agent, or answer one
+  map              Find functions, callers and tests
+  coworkers        Check who else works in this folder
   messages         Read messages in this chat and its helpers
   delete           Delete a chat
   chat-folder      Show or change a chat's folder
@@ -270,6 +304,7 @@ Chats and agents
 
 Pages and links
   browser          Use browser tabs that the owner also sees
+  guest            Give temporary access to selected tools on your machines
   share, spin      Make a public link (a Spin) to a port here
   preview          Take a screenshot of an HTML file; report script errors
   render           Save a picture or HTML page in this chat
@@ -279,6 +314,14 @@ Run helm help <command> for its options, or helm help --all for all of them.
 `;
 
 const DETAILS = {
+  setup: `
+  Install Caddy and open TCP ports 80 and 443 on the VM.
+  Run helm setup to get a free HTTPS address and a private link.
+  Scan the code or open the link on your phone.
+  Run helm add controller if the link expires.
+  Pass your own HTTPS address if it already forwards to Helm.
+  Run helm join on a computer if you already have a private join link.
+`,
   models: `
   Helm checks free GPU memory on each answering machine by default.
   Run the model on a Linux machine with Ollama and a systemd user service.
@@ -326,6 +369,8 @@ const DETAILS = {
   without interactive input. Run helm keys --help for details.`,
 
   exec: `
+  Use --id with 32 lowercase hexadecimal digits to choose a command ID before you start.
+  Use a new ID for each command. The same machine checks for repeats by ID.
   Add --wake to wake an offline machine and wait up to 5 minutes for it.
   Run pipelines with: helm exec <machine> --cwd <path> -- sh -lc '<script>'.
   Do not rerun a command if Helm cannot confirm that it started.
@@ -340,7 +385,9 @@ const DETAILS = {
   delegate: `
   Start a helper for this chat.
   The owner sees a card to open, message or stop the helper.
-  Claude chats use their Agent tool for work on the same account.
+  For work in this folder on the same account, Claude uses Agent.
+  Codex uses spawn_agent when available. Use helm delegate for work
+  that must continue after the Codex turn ends.
     <account>        Use same for this chat's account. If that account
                      is out of limit, same uses another account of the
                      same tool that has limit left.
@@ -348,6 +395,12 @@ const DETAILS = {
                      tool with the most limit left.
                      A full account name always wins.
                      Run helm agents to list accounts and limit left.
+    --heavy          For builds and tests, compare free CPU and memory.
+                     Use a named account and --model. An online machine
+                     with more room can run a new project copy if it has
+                     the same account name, model, Git origin and commit.
+                     Uncommitted edits keep work here. So do same, --cwd
+                     and --key. An explicit --machine always wins.
     --machine <name> Run the helper on another machine, with its accounts.
                      Use it when an account is only there.
                      Run helm agents --machine <name> to list them.
@@ -387,6 +440,24 @@ const DETAILS = {
   Add --wake to wake an offline machine and wait up to 5 minutes for it.
   Run helm dispatch-status <id> to check a task after Helm accepts it.`,
 
+  map: `
+  Run helm map in a project to build or refresh its map.
+  Run helm map NAME to find a function and its direct calls, including tests.
+  Give several names to find them together. Names are case sensitive.
+  Add --code to read the function and nearby lines at each call.
+  Example: helm map eventSubagents --code
+  Helm reads JavaScript, TypeScript, JSX, TSX and Java files.
+  It checks local changes on each use. It does no work between calls.
+  Chats and worktrees on this machine share saved results for identical files.
+  Every lookup uses the files in your copy. --clear clears the shared results.
+  Check possible matches by hand. Java calls match by name only.
+  Use text search for other languages, missing calls and indirect uses.`,
+  coworkers: `
+  In a chat, use paths from the chat folder. Outside a chat, see the current folder.
+  Use --edit to add files to your plan and see who else plans to edit them.
+  Helm does not lock files. Use helm say <id> -- "text" to agree on changes.
+  Use --clear to clear your plan. Helm also clears it when your agent goes idle.`,
+
   say: `
   Messages wait for the receiver's next turn.
   Messages do not interrupt work.
@@ -403,7 +474,9 @@ const DETAILS = {
   Spins are public links.
   Use --keep only when the owner asks for a link that stays open.
   To show the owner a dev server, use helm forward <port> instead.
-  It needs no public link, and the app sees a localhost visit.`,
+  It needs no public link, and the app sees a localhost visit.
+  When the owner uses a phone, use helm share: a phone cannot open a localhost link.
+  A new link needs a certificate first. Helm waits up to a minute, then prints "Live".`,
 
   forward: `
   Show the owner a dev server that runs on this machine:
@@ -411,6 +484,8 @@ const DETAILS = {
   Run it yourself. Do not ask the owner to run a command.
   Helm opens the port on the machine the owner used last and prints it.
   Add --to <machine> to pick the machine.
+  When the owner used a phone last, Helm opens nothing and names the helm share
+  command to run: a phone cannot open a localhost link.
   Give the owner only the http://localhost link that Helm prints.
   The Helm service keeps the forward open after your shell ends,
   after restarts and after the app restarts.
@@ -446,6 +521,8 @@ const DETAILS = {
     command-change --check "<cmd>" --every <minutes>
                                      Check for a change in output or exit code.
     webhook                          POST to its private address.
+  Webhook chats use Read only, or Ask before acting if the agent has no Read only mode.
+  Pick an account that offers one of these modes. This rule does not apply to --run.
     chat-finished [--chat <id>]        Watch chats and helpers on this machine.
     machine-online [--watch-machine <name>]
                                      Watch other machines come online.
@@ -466,18 +543,25 @@ const DETAILS = {
   tools: `
   Tools are commands the owner saved by name on a machine.
   Any agent on any machine can find and run them.
-  Run helm tools list when you need a capability you do not have.
+  Run helm tools find <words> to search Helm commands and saved tools.
+  Try helm tools find screenshot or helm tools find read web pages.
+  Use --machine to limit the search for saved tools to one machine.
+  Add --wake to find, list, show or run to wake that machine first.
+  Run helm tools list to see only saved tools. Add words to filter them.
     helm tools run <name> [args]   Every word after the name goes to the tool.
                                    Put helm options before the name:
                                    --machine <name>  when two machines have it
+                                   --wake            wake the selected machine first
                                    --timeout <ms>    default 15 minutes
+  Use helm tools run --machine VM firecrawl --help for the tool's own help.
+  Use helm tools show firecrawl --machine VM to inspect it without running it.
   A tool on this machine runs in your folder, with your input as it comes.
   A tool on another machine runs in its home folder (or its --cwd).
   There it gets all piped input at once, up to 1 MB.
   The exit code is the tool's own (124 when it timed out).
   A tool on an offline machine shows in the list, but cannot run.
   remove deletes the tool. Its output shows the add command to undo it.
-  Add --json to list or show for JSON.`,
+  Add --json to find, list or show for JSON.`,
 
   spin: `
   This command runs helm share.
@@ -570,7 +654,8 @@ const DETAILS = {
                       a call 30 s. Add "timeout" (ms) to a step or a batch for more.
                       Kinds: click, type, goto, check, key, scroll, hover, select,
                       upload (with files), evaluate (page script), wait (CSS
-                      selector), resize, dialog, console, network, back,
+                      selector), resize ({"resize":{"width":390,"height":844}};
+                      {"resize":"window"} fills the owner's window again), dialog, console, network, back,
                       forward, reload; or
                       kind/ref, selector, role/name and coordinates.
                       A failed batch stops and lists candidate elements.
@@ -587,18 +672,24 @@ const DETAILS = {
                       --timeout <ms> stops the whole script. Example:
                       while (!(await browser.check('Under $50'))) await browser.click('Next')
     point <tab> <el>  show the owner where to click, without clicking
-    captcha <tab>     when a page shows a CAPTCHA, never solve it. This points
-                      at it, tells the owner, and waits until they solve it
-                      (10 minutes; --timeout <ms> changes it). It works in
-                      read-only chats. With no screen it stops at once.
+    captcha <tab>     never solve a CAPTCHA. Ask the owner to complete it.
+                      The owner can tap the check in Helm or use the original
+                      browser. Wait up to 10 minutes by default. Use --timeout
+                      <ms> to change this. Also works in read-only chats.
     handoff <tab> --note <what the owner does>
                       give the tab to the owner for a step only they may
-                      do: a login, a two-step code, a payment or a send.
+                      do: a login, a two-step code or a payment.
                       The tab comes to the front and agent steps wait. A
                       card in the chat asks the owner to choose Done. It
                       waits 30 minutes (--timeout <min> changes it), then
                       gives the tab back and reads the page.
-    screenshot        only when visuals matter; close <tab> releases it
+    screenshot <tab> [<el>] --output <path>
+                      only when looks matter. Give an element number or CSS
+                      selector for a small, sharp picture of that part.
+                      --full-page takes the whole page.
+    --json            print the full answer. Without it, look and act print
+                      the page as text, with no element list.
+    close <tab>       release the tab
     close all         close every tab of this chat
     open <url> --profile <name>
                       open the tab in this profile of the owner's browser,
@@ -647,6 +738,12 @@ const DETAILS = {
   The app lists these accounts with the other accounts.`,
 
   phone: `
+  Use approve when you need permission for one action. For example,
+  helm phone approve "Publish version 3" --target "Project website"
+  Give the exact details. Keep secrets out. The command waits for the
+  owner and prints the approved action and target. It runs no action.
+  Continue once only on exit 0. Ask again if the action or target changes.
+  Use --timeout <min> and --json as for ask.
   The owner sees a card in this chat, in the waiting box and as a
   notification on the phone and every other controller. Each card says which
   chat asks and why. The owner can send or refuse.
@@ -657,10 +754,26 @@ const DETAILS = {
   the answer as JSON.
   Exit codes: 0 answered, 1 refused, 2 wrong use, 3 no answer in time,
   130 closed (Ctrl+C, helm phone cancel, or the chat ended).
-  Use it only for what the owner must give: never ask for passwords.`,
+  Use it only for what the owner must give: never ask for passwords.
+
+  Android control uses the visible screen. On Android, open Devices and
+  select Set up phone control. Run helm devices to find a phone by name.
+  Run helm phone control <phone> followed by one action:
+    open <package|whatsapp|business|calculator>   Open an app
+    look | shot                   Read words and tap points, or save a picture
+    tap <x> <y> | swipe <x1> <y1> <x2> <y2> | back
+    text "<words>"               Replace text in the selected field
+    draft <number> "<words>"     Open a WhatsApp draft with the country code
+  Check the result after each action. Do not send without the owner's request.
+  Tap Stop in the notification to turn off control.`,
 
   'chat-folder': `
-  Use it when a project folder moved, was renamed or was deleted.
+  Run helm chat-folder --find "project words" to list matches and Git account folders.
+  In a sketch, run helm chat-folder --use "path" to use an existing project.
+  Run helm chat-folder --new "account folder" "name" to make a local project there.
+  Only this chat moves. Files stay in place. Use the path Helm prints for this step.
+
+  Use the chat ID to change a folder after the agent stops.
   The chat keeps its messages, and the agent keeps its history (Claude,
   Codex). The change starts with the next message. A chat that is working
   keeps its folder until the step stops.
@@ -699,7 +812,49 @@ export function commandHelp(command, usage) {
 }
 
 /** `helm <command> --help` asks for help only before `--`; after it, words are a task. */
-export function wantsHelp(args) {
+export function wantsHelp(args, command) {
+  // After the tool name even --help and -h belong to the saved program.
+  if (['tools', 'tool'].includes(command) && args[0] === 'run') {
+    for (let i = 1; i < args.length; i++) {
+      if (args[i] === '--help' || args[i] === '-h') return true;
+      if (args[i] === '--machine' || args[i] === '--timeout') i++;
+      else if (args[i] !== '--wake') break;
+    }
+    return false;
+  }
   const end = args.indexOf('--');
   return (end < 0 ? args : args.slice(0, end)).some((a) => a === '--help' || a === '-h');
+}
+
+/** Index the same names and descriptions as helm help. Each verb gets
+ * its own search text, so "exec" does not also match all of exec-status. */
+export function commandIndex() {
+  const usage = blocks(USAGE);
+  const entries = new Map();
+  for (const line of OVERVIEW.split('\n')) {
+    const row = line.match(/^  ([a-z-]+(?:, [a-z-]+)*) {2,}(.+)$/);
+    if (row) for (const word of row[1].split(', ')) entries.set(word, row[2]);
+  }
+  for (const { word, lines } of usage) {
+    if (!entries.has(word)) entries.set(word, lines[0].trim().split(/ {2,}/).at(-1));
+  }
+  return [...entries].map(([name, description]) => ({
+    name, description, help: `helm help ${name}`,
+    forms: usage.filter(b => b.word === name).map(b => ({
+      syntax: b.lines[0].trim().split(/ {2,}/)[0], text: b.lines.join(' '),
+    })),
+  }));
+}
+
+/** A one-letter slip in a verb should not cost an agent the entire manual. */
+export function unknownCommand(word, names = commandIndex().map(c => c.name), prefix = 'helm') {
+  const input = word.toLowerCase();
+  const likely = names.find(name => {
+    if (Math.abs(name.length - input.length) > 1) return false;
+    let i = 0;
+    while (i < name.length && name[i] === input[i]) i++;
+    return name.slice(i + 1) === input.slice(i + 1) || name.slice(i) === input.slice(i + 1)
+      || name.slice(i + 1) === input.slice(i) || (name[i] === input[i + 1] && name[i + 1] === input[i] && name.slice(i + 2) === input.slice(i + 2));
+  });
+  return `Unknown command "${word}". ${likely ? `Did you mean ${prefix} ${likely}?` : `Run ${prefix} --help.`}`;
 }

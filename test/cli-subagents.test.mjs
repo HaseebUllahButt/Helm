@@ -37,9 +37,7 @@ class FakeDriver extends EventEmitter {
 }
 function setup(t, engineSessionId) {
   const drivers = new Map();
-  const runtime = new EventEmitter();
-  runtime.listLive = async () => new Map();
-  const sessions = new Sessions(runtime, { makeDriver: (_engine, opts) => {
+  const sessions = new Sessions({ makeDriver: (_engine, opts) => {
     const d = new FakeDriver({ ...opts, engineSessionId: opts.engineSessionId ?? engineSessionId }); drivers.set(opts.env.HELM_SESSION_ID, d); return d;
   } });
   t.after(async () => { for (const id of drivers.keys()) await sessions.kill(id).catch(() => {}); });
@@ -102,6 +100,18 @@ test('a Codex chat lists the children its spawn edges name, with their own part 
   ]);
 });
 
+test('a cached Codex helper changes status when its rollout records the end', async () => {
+  const parent = randomUUID(), child = randomUUID();
+  const { rollout } = codexFixture({ parent, child, finished: false });
+  const read = (now) => codexSubagents({ home: codexHome, threadId: parent, now });
+  assert.equal((await read())[0].status, 'working');
+  assert.equal((await read())[0].status, 'working');
+  appendFileSync(rollout, line('event_msg', { type: 'task_complete', last_agent_message: 'Finished.' }, Date.now()) + '\n');
+  const [card] = await read(Date.now() + 6000);
+  assert.equal(card.status, 'done');
+  assert.equal(card.last, 'Finished.');
+});
+
 test('an OpenCode chat lists child sessions by parent id, finished once the last reply completes', () => {
   const dir = join(dataHome, 'opencode');
   mkdirSync(dir, { recursive: true });
@@ -152,6 +162,15 @@ test('the log finds every spawn, never a wait or a message, and keeps what the d
     { type: 'item.start', id: 'inner', kind: 'subagent', parentId: 'spawn1', name: 'spawnAgent', at: 6 },
   ], { engine: 'codex' });
   assert.deepEqual(cards.map((c) => [c.id, c.title, c.status, c.threadId, c.fromLog]), [['spawn1', 'Audit the flow', 'working', 'thread-1', true]]);
+  const started = id => ({ type: 'item.start', id, kind: 'subagent', name: 'Agent', turnId: 'wake-1' });
+  const replay = [started('lost'), started('live'), { type: 'subagent.status', id: 'live', status: 'working' },
+    { type: 'turn.done', turnId: 'other', status: 'ok' }];
+  const states = () => eventSubagents(replay, { engine: 'claude' }).map(c => c.status);
+  assert.deepEqual(states(), ['working', 'working']);
+  replay.push({ type: 'turn.done', turnId: 'wake-1', status: 'ok' });
+  assert.deepEqual(states(), ['interrupted', 'working']);
+  replay.push({ type: 'subagent.status', id: 'live', status: 'idle' });
+  assert.deepEqual(states(), ['interrupted', 'done']);
   // OpenCode's task answers with the child session it ran in.
   const [task] = eventSubagents([
     { type: 'item.start', id: 'call_1', kind: 'subagent', name: 'task', input: { description: 'Reply apple' } },
@@ -249,6 +268,9 @@ test('Codex v2 children show their own reply and status through the Helm subagen
   const working = await sessions.nativeAgent(parent.id, 'v2-start');
   assert.equal(working.agent.status, 'working');
   assert.equal(working.agent.threadId, 'v2-child');
+  assert.equal(working.agent.canMessage, true);
+  await sessions.messageNative(parent.id, 'v2-start', 'Check again');
+  assert.deepEqual(drivers.get(parent.id).toChild, [['v2-child', 'Check again']]);
   source.onNotification('item/started', { threadId: 'v2-child', turnId: 'child-turn', item: { type: 'agentMessage', id: 'v2-reply' } });
   source.onNotification('item/agentMessage/delta', { threadId: 'v2-child', itemId: 'v2-reply', delta: 'The child reply.' });
   source.onNotification('item/completed', { threadId: 'v2-child', item: { type: 'agentMessage', id: 'v2-reply', text: 'The child reply.' } });
@@ -256,7 +278,12 @@ test('Codex v2 children show their own reply and status through the Helm subagen
   const done = await sessions.nativeAgent(parent.id, 'v2-start', { full: true });
   assert.equal(done.agent.status, 'done');
   assert.equal(parent.team.working, 0);
-  assert.ok(done.events.some(e => e.type === 'item.delta' && e.text === 'The child reply.'));
+  assert.deepEqual(done.events.filter(e => e.text).map(e => e.text), ['root/check', 'Check again', 'The child reply.']);
+  // The owner can still use the open card after Codex saves the child.
+  codexFixture({ parent: parent.engineSessionId, child: 'v2-child' });
+  assert.equal((await sessions.nativeAgent(parent.id, 'v2-start')).agent.id, 'v2-child');
+  await sessions.messageNative(parent.id, 'v2-start', 'One more check');
+  assert.deepEqual(parent.nativeSent['v2-child'].map(m => m.text), ['Check again', 'One more check']);
   assert.equal(parent.nativeCards.length, 1);
 });
 

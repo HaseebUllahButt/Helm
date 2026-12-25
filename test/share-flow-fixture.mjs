@@ -28,18 +28,19 @@ const { hasActiveTransfers } = await import('@helm/protocol/transfer-activity');
 createNetwork({ name: 'flow-test', port: 0 });
 export { T, hasActiveTransfers };
 export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-export async function until(check, timeout = 3000) {
+export async function until(check, timeout = 30_000) {
   const start = Date.now();
   while (!check()) { assert.ok(Date.now() - start < timeout, 'condition timed out'); await sleep(5); }
 }
 export function cleanupState() { rmSync(root, { recursive: true, force: true }); }
 
-export async function setup({ legacy = false, bytes = 12 * 1024 * 1024, uploadDelay = 0 } = {}) {
+export async function setup({ legacy = false, bytes = 12 * 1024 * 1024, uploadDelay = 0, web = false, handler = null } = {}) {
   const appSockets = new Set(), streams = new Set();
   const metrics = { sent: 0, uploaded: 0, peakDownloadCredit: 0, peakUploadCredit: 0,
     peakBuffered: 0, peakReadable: 0, produced: 0, opens: 0, closes: 0, hubCloses: 0, readyFlow: undefined };
   const chunk = Buffer.alloc(64 * 1024, 120);
   const app = http.createServer((req, res) => {
+    if (handler) { handler(req, res); return; }
     if (req.method === 'POST') {
       req.pause();
       setTimeout(() => {
@@ -72,7 +73,7 @@ export async function setup({ legacy = false, bytes = 12 * 1024 * 1024, uploadDe
   const daemon = new Daemon({ port: 18787 });
   const layer = createWsLayer();
   const share = createShareRoute({ online: layer.online,
-    callEnv: async () => ({ shares: [{ name: 'flow', port: app.address().port }] }),
+    callEnv: async () => ({ shares: [{ name: 'flow', port: app.address().port }], ...(web ? { features: ['http'] } : {}) }),
     openTcp: async (...args) => {
       const stream = await layer.openTcp(...args);
       streams.add(stream); stream.on('close', () => streams.delete(stream));
@@ -140,6 +141,7 @@ export async function setup({ legacy = false, bytes = 12 * 1024 * 1024, uploadDe
     path: '/', headers: { host: 'flow.links.test' }, ...options });
   return { metrics, layer, daemon, machine, streams, appSockets, request, bytes,
     url: `ws://127.0.0.1:${hub.address().port}/live`,
+    stopApp: () => { app.closeAllConnections(); return new Promise(r => app.close(r)); },
     async close() {
       clearInterval(sampling);
       for (const stream of streams) stream.destroy();

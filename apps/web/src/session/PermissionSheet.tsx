@@ -6,6 +6,7 @@ import type { Decision, Permission, Question } from './types';
 import { Icon } from '../Icon';
 import { errorMessage } from '../errors';
 import { PhoneSheet } from './PhoneSheet';
+import { useFreshTapGuard } from '../useFreshTapGuard';
 
 /**
  * The agent stopped to ask. This is the whole reason helm exists, so the
@@ -18,7 +19,7 @@ import { PhoneSheet } from './PhoneSheet';
  * composer (still used by the subagent panel); `banner` is the same content
  * as the top of the composer card, with the answer typed in the composer.
  */
-export type AskVariant = 'sheet' | 'banner';
+export type AskVariant = 'sheet' | 'banner' | 'island';
 
 /** What the composer needs from a question banner, to send a typed answer. */
 export interface QuestionHandle { submit: (text: string) => 'sent' | 'wait' }
@@ -86,6 +87,19 @@ export function PermissionSheet({ permission: p, onAnswer, busy: answering, vari
   };
   const noPassword = wantsPassword && !password;
 
+  // A phone hides scroll bars, so a cut command must say that there is more.
+  const body = useRef<HTMLDivElement>(null);
+  const [cut, setCut] = useState(false);
+  useEffect(() => {
+    const el = body.current, cmd = el?.querySelector('.sheet-cmd');
+    if (!el || !cmd) { setCut(false); return; }
+    const check = () => setCut([el, cmd].some((box) => box.scrollHeight > box.clientHeight + 1));
+    check();
+    const watch = new ResizeObserver(check);
+    watch.observe(el); watch.observe(cmd);
+    return () => watch.disconnect();
+  }, [p.requestId, p.detail, editing]);
+
   const banner = variant === 'banner';
   // helm phone: an answer, photo, location or code, sent from its own card.
   if (p.phone) return <PhoneSheet permission={p} variant={variant} />;
@@ -146,8 +160,8 @@ export function PermissionSheet({ permission: p, onAnswer, busy: answering, vari
           {p.reason && <div className="sheet-reason">{p.reason}</div>}
         </>
       )}
-      <div className="sheet-body">
-        {p.kind === 'command' && !editing && <pre className="sheet-cmd">{banner ? '' : '❯ '}{original}</pre>}
+      <div className="sheet-body" ref={body}>
+        {p.kind === 'command' && !editing && <pre className={variant === 'island' ? 'sheet-cmd island-cmd' : 'sheet-cmd'}>{banner ? '' : '❯ '}{original}</pre>}
         {p.kind === 'plan' && !editing && <Markdown text={original} className="prose plan" />}
         {editing && (
           <textarea
@@ -159,6 +173,7 @@ export function PermissionSheet({ permission: p, onAnswer, busy: answering, vari
         {p.kind === 'edit' && <EditDetail detail={p.detail} />}
         {p.kind === 'tool' && p.detail && <pre className="sheet-json">{plainDetail(p.detail)}</pre>}
       </div>
+      {cut && <p className="note">Scroll to read the full command.</p>}
       {wantsPassword && (
         <form className="sheet-password" onSubmit={(e) => { e.preventDefault(); void answer('allow'); }}>
           <label htmlFor={`pw-${p.requestId}`}>Admin password of {p.machine ?? 'this machine'}</label>
@@ -282,6 +297,7 @@ function QuestionSheet({ permission: p, onAnswer, busy, variant, onHandle }: {
 }) {
   const questions = p.questions ?? [];
   const [step, setStep] = useState(0);
+  const guardTap = useFreshTapGuard(step);
   const [picked, setPicked] = useState<Record<string, string[]>>({});
   const [other, setOther] = useState<Record<string, string>>({});
   const now = useNow();
@@ -364,8 +380,11 @@ function QuestionSheet({ permission: p, onAnswer, busy, variant, onHandle }: {
     return () => onHandle(null);
   }, [onHandle]);
   useEffect(() => {
+    if (variant === 'island') return;
     const onKey = (e: KeyboardEvent) => {
       const el = e.target as HTMLElement | null;
+      // A key sent on from a page in the chat (VisualReply) never answers.
+      if (el?.tagName === 'IFRAME') return;
       const emptyComposer = el?.tagName === 'TEXTAREA' && el.hasAttribute('data-composer') && !(el as HTMLTextAreaElement).value;
       if (!emptyComposer && (/^(INPUT|TEXTAREA|SELECT)$/.test(el?.tagName ?? '') || el?.isContentEditable)) return;
       if (e.defaultPrevented || e.getModifierState('AltGraph') || !(e.ctrlKey || e.metaKey) || !e.altKey || e.shiftKey || e.repeat || e.isComposing || document.querySelector('[aria-modal="true"]')) return;
@@ -377,7 +396,7 @@ function QuestionSheet({ permission: p, onAnswer, busy, variant, onHandle }: {
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, []);
+  }, [variant]);
 
   if (!q) return null;
   const chosen = picked[key(q)] ?? [];
@@ -386,6 +405,7 @@ function QuestionSheet({ permission: p, onAnswer, busy, variant, onHandle }: {
   // A button only when a tap cannot be the answer: several picked, or typed.
   const needsButton = q.multiSelect ? chosen.length > 0 || !!free.trim() : !!free.trim();
   const remaining = questions.filter((x) => x !== q && !answers[key(x)]).length;
+  const deny = p.options?.find((o) => o.role === 'deny');
   const banner = variant === 'banner';
   // The composer takes a typed answer, except a secret one: a password
   // should be typed into a password box.
@@ -412,12 +432,12 @@ function QuestionSheet({ permission: p, onAnswer, busy, variant, onHandle }: {
       <div className="sheet-body">
         <div className="q-text">{q.question}</div>
         {q.multiSelect && <div className="q-hint">Select all that apply</div>}
-        <div className="q-options" role={q.multiSelect ? 'group' : 'radiogroup'} aria-label={q.question}>
+        <div className="q-options" role={q.multiSelect ? 'group' : 'radiogroup'} aria-label={q.question} onClickCapture={guardTap}>
           {q.options.map((o, i) => {
             const on = chosen.includes(o.label);
             return (
               <button key={o.label} role={q.multiSelect ? 'checkbox' : 'radio'} aria-checked={on} disabled={busy}
-                className={`q-opt${on ? ' on' : ''}${q.multiSelect ? ' multi' : ''}`} onClick={() => choose(q, o.label)}>
+                className={`q-opt${variant === 'island' ? ' island-opt' : ''}${on ? ' on' : ''}${q.multiSelect ? ' multi' : ''}`} onClick={() => choose(q, o.label)}>
                 <kbd className="q-num" title={`Choose answer ${i + 1} (Ctrl/⌘ Alt ${i + 1})`}>{i + 1}</kbd>
                 <span className="grow">
                   <span className="q-label">{o.label}</span>
@@ -436,16 +456,17 @@ function QuestionSheet({ permission: p, onAnswer, busy, variant, onHandle }: {
             placeholder={q.options.length ? 'Type another answer' : 'Type your answer'}
             aria-label="Your own answer"
             onChange={(e) => type(q, e.target.value)}
-            onKeyDown={(e) => { if (e.key === 'Enter') { e.preventDefault(); confirm(); } }}
+            onKeyDown={(e) => { if (!e.nativeEvent.isComposing && e.key === 'Enter') { e.preventDefault(); confirm(); } }}
           />
         </div>}
         {preview && <pre className="q-preview">{preview}</pre>}
       </div>
-      {(needsButton || busy) && (
+      {(needsButton || busy || deny) && (
         <div className="q-actions">
-          <button className="primary" disabled={busy || !answers[key(q)]} onClick={confirm}>
+          {(needsButton || busy) && <button className="primary" disabled={busy || !answers[key(q)]} onClick={confirm}>
             {busy ? 'Sending…' : remaining ? 'Next' : 'Send'}
-          </button>
+          </button>}
+          {deny && <button className="ghost deny" disabled={busy} onClick={() => { cancelAdvance(); onAnswer({ option: 'deny' }); }}>{deny.label}</button>}
         </div>
       )}
     </div>

@@ -1,7 +1,9 @@
+import type { NativeAgent } from '../client';
 import { WindowedRow, useEarlierOnScroll } from './WindowedRow';
 import { useCopySelection } from '../useCopySelection';
 import { createContext, Fragment, useContext, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { Markdown } from '../Markdown';
+import { MessageText } from '../leftToRight';
 import type { Change, Item, Turn, Permission } from './types';
 import { seconds } from '../format';
 import { Icon, toolKind, type IconName } from '../Icon';
@@ -56,8 +58,9 @@ function CompactItem({ item }: { item: Item }) {
 
 type ItemFocus = { id: string; visit: number; start?: boolean };
 /** Opens the chat of the helper a spawn step started, when Helm knows that helper. */
-const OpenAgent = createContext<((item: Item) => (() => void) | null) | undefined>(undefined);
-const Requests = createContext<{ pending: Permission[]; review?: (id: string) => void; focusItem?: ItemFocus }>({ pending: [] });
+type AgentLink = (item: Item) => { card: NativeAgent; open: () => void } | null;
+const OpenAgent = createContext<AgentLink | undefined>(undefined);
+const Requests = createContext<{ readOutput?: (item: Item) => Promise<void>; pending: Permission[]; review?: (id: string) => void; focusItem?: ItemFocus }>({ pending: [] });
 
 /**
  * The conversation, live.
@@ -104,10 +107,29 @@ function ThinkingItem({ item }: { item: Item }) {
   );
 }
 
+// A finished result stays on the machine until its detail is open.
+function useOutput(item: Item, open: boolean) {
+  const { readOutput } = useContext(Requests);
+  const ref = item.deferredOutput;
+  const [failed, setFailed] = useState(false);
+  const [, redraw] = useState(0);
+  useEffect(() => {
+    if (!open || !ref || !readOutput) return;
+    let active = true;
+    setFailed(false);
+    void readOutput(item).then(() => { if (active) redraw(n => n + 1); },
+      () => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [open, item, ref, readOutput]);
+  return ref && open ? failed ? 'Could not load the output. Close and reopen this step to try again.' : 'Loading output…' : '';
+}
+
 function ToolItem({ item }: { item: Item }) {
   const live = item.status === 'streaming';
   const summary = toolSummary(item);
-  const out = item.output ?? '';
+  const [open, setOpen] = useState(false);
+  const loading = useOutput(item, open);
+  const out = loading || item.output || '';
   const body = out || (item.error ? plainError(item.error) : '');
   const head = (
     <>
@@ -120,11 +142,11 @@ function ToolItem({ item }: { item: Item }) {
       {item.status === 'declined' && <span className="ameta">declined</span>}
     </>
   );
-  if (!body) return <div className="act">{head}</div>;
+  if (!body && !item.deferredOutput) return <div className="act">{head}</div>;
   return (
-    <details className="actgroup">
+    <details className="actgroup" onToggle={e => setOpen(e.currentTarget.open)}>
       <summary>{head}<span className="achev"><Icon name="forward" size={13} /></span></summary>
-      <pre className="aout">{body.length > 4000 ? body.slice(0, 4000) + '\n…' : body}</pre>
+      <StepOutput text={body} className="aout" first="start" />
     </details>
   );
 }
@@ -180,22 +202,45 @@ function hasDetail(it: Item): boolean {
   if (it.kind === 'edit') return (it.changes ?? []).length > 0;
   if (isTodoItem(it)) return !!parseTodos(it);
   if (it.kind === 'thinking') return !!it.text;
-  return changesOf(it).length > 0 || !!(it.output || it.error);
+  return changesOf(it).length > 0 || !!(it.deferredOutput || it.output || it.error);
 }
 
 function commandExitText(code?: number): string | undefined {
   if (code != null && code !== 0) return `Command failed (exit code ${code})`;
 }
 
+const OUTPUT_PART = 4000;
+
+/** What a step printed. A long one shows one part first: its end, where a command says how it went, or its start. */
+function StepOutput({ text, className, first = 'end' }: { text: string; className: string; first?: 'end' | 'start' | 'all' }) {
+  const [all, setAll] = useState(false);
+  const [copied, setCopied] = useState('');
+  if (!text) return null;
+  const long = first !== 'all' && text.length > OUTPUT_PART;
+  const copy = () => {
+    const say = (words: string) => { setCopied(words); setTimeout(() => setCopied(''), 1500); };
+    if (!navigator.clipboard) return say('Cannot copy');
+    navigator.clipboard.writeText(text).then(() => say('Copied'), () => say('Cannot copy'));
+  };
+  const part = first === 'start' ? text.slice(0, OUTPUT_PART) + '\n…' : '…\n' + text.slice(-OUTPUT_PART);
+  return <>
+    <div className="step-tools">
+      {long && <span>{all ? 'All output' : first === 'start' ? 'Start of the output' : 'End of the output'}</span>}
+      {long && <button type="button" onClick={() => setAll(!all)}>{all ? 'Show less' : 'Show all'}</button>}
+      <button type="button" onClick={copy}>{copied || 'Copy'}</button>
+    </div>
+    <pre className={className}>{long && !all ? part : text}</pre>
+  </>;
+}
+
 function StepDetail({ item, byParent }: { item: Item; byParent: Map<string, Item[]> }) {
   const command = rawCommand(item);
-  const out = (item.output ?? item.text ?? '').replace(/\s+$/, '');
+  const out = useOutput(item, true) || (item.output ?? item.text ?? '').replace(/\s+$/, '');
   const body = out || (item.error ? plainError(item.error) : '');
-  const raw = body.length > 4000 ? '…\n' + body.slice(-4000) : body;
   if (item.name === 'codexReview') return (
     <div className="step-raw">
       <code className="step-cmd">{item.input?.action}</code>
-      {raw && <pre className="aout">{raw}</pre>}
+      <StepOutput text={body} className="aout" />
     </div>
   );
   if (command !== undefined) {
@@ -203,7 +248,7 @@ function StepDetail({ item, byParent }: { item: Item; byParent: Map<string, Item
     return (
       <div className="step-raw">
         <code className="step-cmd">{command}</code>
-        {raw && <pre className="cmd-out">{raw}</pre>}
+        <StepOutput text={body} className="cmd-out" />
         {exit && <div className="step-exit">{exit}</div>}
       </div>
     );
@@ -215,7 +260,7 @@ function StepDetail({ item, byParent }: { item: Item; byParent: Map<string, Item
   return (
     <div className="step-raw">
       <code className="step-cmd"><b>{item.name}</b>{summary && <> {summary}</>}</code>
-      {raw && <pre className="aout">{raw}</pre>}
+      <StepOutput text={body} className="aout" />
     </div>
   );
 }
@@ -318,16 +363,17 @@ function Work({ turn, items, byParent, live, label, blocked }: {
 function CommandItem({ item }: { item: Item }) {
   const live = item.status === 'streaming';
   const exit = commandExitText(item.exitCode);
-  const out = (item.output ?? item.text ?? '').replace(/\s+$/, '');
+  const [open, setOpen] = useState(false);
+  const out = useOutput(item, open) || (item.output ?? item.text ?? '').replace(/\s+$/, '');
   const lines = out ? out.split('\n') : [];
+  const lineCount = item.deferredOutput?.lines ?? lines.length;
   // Output is folded until asked for: the command says what happened, and
   // a wall of its output is what made a conversation unreadable. While it
   // runs, its last few lines show it is alive.
-  const [open, setOpen] = useState(false);
-  const shown = open ? lines : live ? lines.slice(-3) : [];
+  const shown = live ? lines.slice(-3) : [];
   return (
     <div className={`cmd${item.status === 'error' ? ' bad' : ''}`}>
-      <button type="button" className="cmd-head" disabled={!lines.length} aria-expanded={lines.length ? open : undefined}
+      <button type="button" className="cmd-head" disabled={!lineCount} aria-expanded={lineCount ? open : undefined}
         onClick={() => setOpen((v) => !v)}>
         <span className={`aicon${item.status === 'error' ? ' bad' : !live && item.exitCode === 0 ? ' done' : ''}`}><Icon name="run" size={15} /></span>
         <code className={`cmd-line${live ? ' shine' : ''}`}>{item.command}</code>
@@ -336,11 +382,12 @@ function CommandItem({ item }: { item: Item }) {
         {item.status === 'declined' && <span className="ameta">declined</span>}
         {exit && <span className="ameta bad">{exit}</span>}
         {live && item.elapsed != null && item.elapsed > 2 && <span className="ameta">{Math.round(item.elapsed)}s</span>}
-        {!live && lines.length > 0 && <span className="ameta">{lines.length} {lines.length === 1 ? 'line' : 'lines'}</span>}
+        {!live && lineCount > 0 && <span className="ameta">{lineCount} {lineCount === 1 ? 'line' : 'lines'}</span>}
         {!live && item.exitCode === 0 && <span className="ameta ok" aria-label="succeeded"><Icon name="check" size={12} /></span>}
-        {lines.length > 0 && !live && <span className={`achev${open ? ' open' : ''}`}><Icon name="forward" size={13} /></span>}
+        {lineCount > 0 && !live && <span className={`achev${open ? ' open' : ''}`}><Icon name="forward" size={13} /></span>}
       </button>
-      {shown.length > 0 && <pre className="cmd-out">{shown.join('\n')}</pre>}
+      {open ? <StepOutput text={lines.join('\n')} className="cmd-out" first="all" />
+        : shown.length > 0 && <pre className="cmd-out">{shown.join('\n')}</pre>}
     </div>
   );
 }
@@ -484,7 +531,7 @@ function SubagentItem({ item, byParent }: { item: Item; byParent: Map<string, It
   // While it runs, what it is doing now beats what it was asked: the engine
   // rewrites `description` as the child works, and nothing showed it.
   const doing = live && item.agent?.description ? item.agent.description : task;
-  const head = (
+  const label = (
     <>
       <span className={`aicon${item.status === 'error' ? ' bad' : ''}`}><Icon name="subagents" size={15} /></span>
       <span className={`alabel${live ? ' shine' : ''}`}>
@@ -497,12 +544,25 @@ function SubagentItem({ item, byParent }: { item: Item; byParent: Map<string, It
       {live && item.elapsed != null && item.elapsed > 2 && <span className="ameta">{Math.round(item.elapsed)}s</span>}
       {item.status === 'error' && <span className="ameta bad">failed</span>}
       {item.status === 'declined' && <span className="ameta">stopped</span>}
+    </>
+  );
+  const head = (
+    <>
+      {open ? (
+        <button type="button" className="helper-link" title="Open helper chat" onClick={event => { event.preventDefault(); open.open(); }}>
+          <span className="aicon"><Icon name="subagents" size={16} /></span>
+          <span className="alabel"><b>{open.card.title || task || 'Helper'}</b></span>
+          {live && item.agent?.lastTool && <span className="ameta helper-meta">{item.agent.lastTool}</span>}
+          {model && <span className="ameta helper-meta">{String(model)}</span>}
+          {used && <span className="ameta helper-meta">{used}</span>}
+          <span className="ameta">{open.card.status === 'working' ? 'Working' : open.card.status === 'blocked' ? 'Needs you'
+            : open.card.status === 'error' ? 'Failed' : open.card.status === 'interrupted' ? 'Stopped' : 'Finished'}</span>
+          <Icon name="forward" size={14} />
+        </button>
+      ) : label}
       {request && requests.review && <button className="subagent-request" onClick={event => {
         event.preventDefault(); event.stopPropagation(); requests.review?.(request.requestId);
       }}>{request.kind === 'question' ? 'Answer question' : 'Review request'}<Icon name="forward" size={13} /></button>}
-      {open && !request && <button className="subagent-request subagent-open" onClick={event => {
-        event.preventDefault(); event.stopPropagation(); open();
-      }}>Open<Icon name="forward" size={13} /></button>}
     </>
   );
   if (!kids.length && !out) return <div className="act">{head}</div>;
@@ -511,7 +571,7 @@ function SubagentItem({ item, byParent }: { item: Item; byParent: Map<string, It
       <summary>{head}<span className="achev"><Icon name="forward" size={13} /></span></summary>
       <div className="sub-body">
         {kids.map((k) => <ItemView key={k.id} item={k} byParent={byParent} />)}
-        {out && <pre className="aout">{out.length > 4000 ? out.slice(0, 4000) + '\n…' : out}</pre>}
+        <StepOutput text={out} className="aout" first="start" />
       </div>
     </details>
   );
@@ -836,7 +896,7 @@ const TurnView = memo(function TurnView({ turn, items, head = true, tail = true,
             ? <img key={i} className="turn-image" src={`data:${a.mime};base64,${a.data}`} alt={a.filename} title={`Image #${i + 1}${a.filename ? ` · ${a.filename}` : ''}`} loading="lazy" decoding="async" />
             : <GoneImage key={i} filename={a.filename} />
           ))}</div>}
-          {said.text}
+          <MessageText text={said.text ?? ''} />
           <span className="bubble-meta">
             {queued && <span className="tag">waiting</span>}
             {/* Still on helm's side of the wire: the agent has not seen it,
@@ -927,7 +987,29 @@ function placeOf(el: HTMLElement) {
   return { anchors, offset };
 }
 
-export function Transcript({ place, turns, status, loaded, empty, earlier, loadingEarlier, onEarlier, onResend, onWithdraw, onBranch, onRewind, pending = [], onReviewRequest, focusItem, readVisual, openAgent, numberedDelivery = false }: {
+/** Characters of prose in a turn: what makes it slow to format and tall. */
+const proseSize = (turn: Turn) => turn.items.reduce((size, item) => size + (item.kind === 'text' ? item.text.length : 0), turn.text.length);
+
+/**
+ * Whether far turns stay undrawn, and which turns at the end draw at once.
+ * The first page of a chat is counted in events, so an agent that works long
+ * on each message fills it with a dozen turns, each several screens tall.
+ * Size decides as well as count, or opening formats every one of them.
+ */
+function drawPlan(turns: Turn[]) {
+  const eagerTurns = new Set<Turn>();
+  let size = 0;
+  for (const turn of turns.slice(-4).reverse()) {
+    if (size >= 8000) break;
+    eagerTurns.add(turn);
+    size += proseSize(turn);
+  }
+  const windowed = turns.length > 24
+    || turns.length > eagerTurns.size && turns.reduce((sum, turn) => sum + proseSize(turn), 0) > 16_000;
+  return { windowed, eagerTurns };
+}
+
+export function Transcript({ place, turns, status, loaded, empty, earlier, loadingEarlier, onEarlier, onResend, onWithdraw, onBranch, onRewind, pending = [], onReviewRequest, focusItem, readVisual, readOutput, openAgent, numberedDelivery = false }: {
   /** Names this chat: leaving and coming back keeps the reader where they were. */
   place?: string;
   turns: Turn[]; status: string; loaded: boolean; empty?: string;
@@ -944,8 +1026,9 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
   onRewind?: (turn: Turn) => void;
   focusItem?: { id: string; visit: number };
   readVisual?: VisualReader;
+  readOutput?: (item: Item) => Promise<void>;
   /** The chat of the helper a spawn step started, if Helm knows it. */
-  openAgent?: (item: Item) => (() => void) | null;
+  openAgent?: AgentLink;
 }) {
   const requestKey = pending.map(request => request.requestId).join('\0');
   // Text deltas clone the pending array too. Only changed requests should
@@ -956,10 +1039,20 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
   const reveal = useCallback((id: string) => setRevealed((r) => ({ id, visit: (r?.visit ?? 0) + 1 })), []);
   useEffect(() => setRevealed(undefined), [focusItem]);
   const shownItem = revealed ?? focusItem;
-  const requests = useMemo(() => ({ pending, review: onReviewRequest, focusItem: shownItem }), [requestKey, onReviewRequest, shownItem]);
+  const requests = useMemo(() => ({ pending, review: onReviewRequest, focusItem: shownItem, readOutput }), [requestKey, onReviewRequest, shownItem, readOutput]);
   const box = useRef<HTMLDivElement>(null);
   useCopySelection(box);
   const stuck = useRef(true);
+  useLayoutEffect(() => {
+    const el = box.current;
+    if (!el) return;
+    // Keep the latest line above the keyboard as the composer grows.
+    const resize = new ResizeObserver(() => {
+      if (stuck.current && el.clientHeight) el.scrollTop = el.scrollHeight;
+    });
+    resize.observe(el);
+    return () => resize.disconnect();
+  }, []);
   const cameBack = useRef(place ? places.get(place) : undefined);
   useLayoutEffect(() => {
     const el = box.current;
@@ -1032,7 +1125,7 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
   const onScroll = () => {
     const el = box.current;
     if (!el) return;
-    stuck.current = el.scrollHeight - el.scrollTop - el.clientHeight < 80;
+    stuck.current = el.scrollHeight - el.scrollTop - el.clientHeight < 2;
     setAway(!stuck.current);
     if (stuck.current) setUnread(false);
     cancelAnimationFrame(holdFrame.current);
@@ -1105,16 +1198,32 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
   useEffect(() => () => cancelAnimationFrame(holdFrame.current), []);
 
   /** Jump to the previous or next thing you asked - the landmarks of a long thread. */
+  const endJump = useRef<() => void>();
+  useEffect(() => () => endJump.current?.(), []);
   const step = (dir: -1 | 1) => {
     const el = box.current;
     if (!el) return;
-    const base = el.getBoundingClientRect().top - el.scrollTop;
-    const ys = [...el.querySelectorAll<HTMLElement>('[data-row-prompt]')].map((n) => n.getBoundingClientRect().top - base);
+    endJump.current?.();
+    const at = (node: HTMLElement) => node.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+    const rows = [...el.querySelectorAll<HTMLElement>('[data-row-prompt]')];
     const here = el.scrollTop;
-    const target = dir < 0 ? [...ys].reverse().find((y) => y < here - 12) : ys.find((y) => y > here + 12);
-    if (target == null) { el.scrollTo({ top: dir < 0 ? 0 : el.scrollHeight, behavior: 'smooth' }); return; }
-    stuck.current = false;
-    el.scrollTo({ top: Math.max(0, target - 10), behavior: 'smooth' });
+    const target = dir < 0 ? rows.reverse().find((node) => at(node) < here - 12) : rows.find((node) => at(node) > here + 12);
+    const go = () => el.scrollTo({ top: target ? Math.max(0, at(target) - 10) : dir < 0 ? 0 : el.scrollHeight, behavior: 'smooth' });
+    if (target) stuck.current = false;
+    // Turns drawn on the way change height, which stops the scroll or moves
+    // the target. Aim again until the jump is over or the reader takes over.
+    const taken = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
+    const end = () => {
+      clearTimeout(timer);
+      el.removeEventListener('rowresize', go);
+      for (const kind of taken) el.removeEventListener(kind, end);
+      endJump.current = undefined;
+    };
+    const timer = setTimeout(end, 1500);
+    el.addEventListener('rowresize', go);
+    for (const kind of taken) el.addEventListener(kind, end, { passive: true });
+    endJump.current = end;
+    go();
   };
   const prompts = turns.filter((t) => t.text).length;
   const [zoom, setZoom] = useState<{ src: string; alt: string } | null>(null);
@@ -1148,18 +1257,35 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
     const next = turns[i + 1];
     if (next && !next.text && next.items.some((it) => it.kind === 'error' && it.tone !== 'note')) saidBelow.add(t.id);
   });
-  const eagerTurns = new Set(turns.slice(-4));
-  const view = (t: Turn, items?: Item[], head = true, tail = true, key: string = t.id) => (
-    <WindowedRow key={key} enabled={turns.length > 24} eager={eagerTurns.has(t)}
-      turn={t.id} prompt={head && !!t.text}
-      force={t === openTurn || !!shownItem && t.items.some(item => item.id === shownItem.id)
-        || !!cameBack.current?.anchors.some(anchor => anchor.includes(CSS.escape(t.id)))}>
-      <TurnView turn={t} revision={t.revision} items={items} head={head} tail={tail} saidBelow={saidBelow.has(t.id)} numberedDelivery={numberedDelivery}
-        working={working && t === openTurn} blocked={status === 'blocked'}
-        onResend={onResend ? resend : undefined} onWithdraw={onWithdraw ? withdraw : undefined}
-        onBranch={onBranch && t !== turns[0] ? branch : undefined} onRewind={onRewind ? rewind : undefined} />
-    </WindowedRow>
-  );
+  const { windowed, eagerTurns } = drawPlan(turns);
+  // Reuse the element as well as the answer. A live word should not
+  // run the row hooks or compare every prop on thousands of old turns.
+  // A hosted answer can split a turn into several slices. Keep those
+  // on the normal render path since their boundaries can move.
+  const rows = useMemo(() => new WeakMap<Turn, {
+    revision?: number; below: boolean; prompt: boolean; node: ReactNode;
+  }>(), [numberedDelivery, status === 'blocked', !!onResend, !!onWithdraw, !!onBranch, !!onRewind]);
+  const view = (t: Turn, items?: Item[], head = true, tail = true, key: string = t.id) => {
+    const eager = eagerTurns.has(t), enabled = windowed;
+    const active = t === openTurn;
+    const force = active || !!shownItem && t.items.some(item => item.id === shownItem.id)
+      || !!cameBack.current?.anchors.some(anchor => anchor.includes(CSS.escape(t.id)));
+    const branchable = !!onBranch && t !== turns[0];
+    const below = saidBelow.has(t.id);
+    const stable = enabled && !items && !force && !eager && t !== turns[0];
+    const saved = stable && rows.get(t);
+    if (saved && saved.revision === t.revision && saved.below === below && saved.prompt === !!t.text) return saved.node;
+    const node = (
+      <WindowedRow key={key} enabled={enabled} eager={eager} turn={t.id} prompt={head && !!t.text} force={force}>
+        <TurnView turn={t} revision={t.revision} items={items} head={head} tail={tail} saidBelow={below} numberedDelivery={numberedDelivery}
+          working={working && active} blocked={status === 'blocked'}
+          onResend={onResend ? resend : undefined} onWithdraw={onWithdraw ? withdraw : undefined}
+          onBranch={branchable ? branch : undefined} onRewind={onRewind ? rewind : undefined} />
+      </WindowedRow>
+    );
+    if (stable) rows.set(t, { revision: t.revision, below, prompt: !!t.text, node });
+    return node;
+  };
   // A turn split around a hosted answer draws as slices. The same slice of
   // an unchanged turn must be the same list, or every slice draws again on
   // each streamed word anywhere in the chat.

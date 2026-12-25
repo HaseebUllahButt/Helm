@@ -3,6 +3,7 @@ import { join } from 'node:path';
 import { randomBytes, createHmac, createHash, timingSafeEqual } from 'node:crypto';
 import { createServer } from 'node:http';
 import { HELM_DIR } from './paths.js';
+import { outsideModeError } from './modes.js';
 import { EventTriggers } from './event-triggers.js';
 
 const MAX_BODY = 16384, MAX_TASKS = 128, MAX_DELIVERIES = 32;
@@ -32,7 +33,7 @@ export function nextScheduledRun(record, from) {
   const dateKey = parts => `${parts.year}-${parts.month}-${parts.day}`;
   const passedToday = `${fromParts.hour}:${fromParts.minute}` >= record.timeOfDay;
   const days = ['Sun', 'Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat'];
-  for (let at = Math.floor(from / 60000) * 60000 + 60000, end = at + 8 * 86400000; at <= end; at += 60000) {
+  for (let at = Math.floor(from / 60000) * 60000 + 60000, end = at + 15 * 86400000; at <= end; at += 60000) {
     const parts = Object.fromEntries(format.formatToParts(at).map(p => [p.type, p.value]));
     if (passedToday && dateKey(parts) === dateKey(fromParts)) continue;
     if (`${parts.hour}:${parts.minute}` === record.timeOfDay && (!record.weekdays?.length || record.weekdays.includes(days.indexOf(parts.weekday)))) return at;
@@ -40,11 +41,23 @@ export function nextScheduledRun(record, from) {
   throw new Error('could not find the next scheduled time');
 }
 
+const CHAT_ERROR = 'The chat stopped with an error. Continue it to run this task.';
+
+/** Shown until the next run. The task stays on. */
+function missedRun(record, why) {
+  const at = new Date(record.nextRunAt), format = { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' };
+  let when;
+  try { when = at.toLocaleString('en-US', { ...format, timeZone: record.timeZone }); } catch { when = at.toLocaleString('en-US', format); }
+  return `Helm missed the run of ${when}. ${why || 'The machine was off or asleep, or the chat was stopped.'}`;
+}
+
 export class Schedules {
   constructor({ sessions, directory = HELM_DIR, now = Date.now, shareName, publicOrigin = () => null, triggers } = {}) {
     this.sessions = sessions; this.directory = directory; this.filename = join(directory, 'schedules.json');
     this.now = now; this.shareName = shareName; this.publicOrigin = publicOrigin;
     this.records = []; this.running = new Set(); this.generation = 0; this.rates = new Map();
+    /** When the moving due time of a waiting task was last saved: once a minute is enough. */
+    this.waitingSaved = new Map();
     if (existsSync(this.filename)) {
       const data = JSON.parse(readFileSync(this.filename, 'utf8'));
       if (!Array.isArray(data) || data.length > MAX_TASKS) throw new Error('saved schedules are invalid');
@@ -143,7 +156,15 @@ export class Schedules {
     const record = this.records.find(r => r.id === id);
     if (this.running.has(id) || this.triggers.checking.has(id) && record?.run) throw new Error('wait for the current dispatch to finish');
     if (record?.type === 'event') record.enabled = false;
-    this.records = this.records.filter(r => r.id !== id); this.rates.delete(id); this.persist(); return { ok: true };
+    this.records = this.records.filter(r => r.id !== id); this.rates.delete(id); this.waitingSaved.delete(id); this.persist(); return { ok: true };
+  }
+  /** An error that nobody handled yet blocks its own chat. An error that the owner dismissed does not. */
+  errorBlocks(chat) { return !!chat?.recovery && !chat.recovery.dismissed; }
+  /** A new chat does not need the last one to be well, but it would meet the same usage limit. */
+  limitBlocks(chat) { return this.errorBlocks(chat) && chat.recovery.kind === 'limited' && chat.recovery.resetAt > this.now(); }
+  chatError(record) {
+    if (record.freshThread) return null;
+    try { return this.errorBlocks(this.sessions.get(record.sessionId)) ? CHAT_ERROR : null; } catch { return null; }
   }
   async run(id, manual = true, delivery = null) {
     const record = this.records.find(r => r.id === id);
@@ -156,26 +177,51 @@ export class Schedules {
     }
     const source = this.sessions.get(record.sessionId);
     let last; try { last = record.lastSessionId && this.sessions.get(record.lastSessionId); } catch { /* deleted result */ }
-    if (source.archived || source.stoppedAt || source.recovery || (record.freshThread ? last && !last.archived && (last.stoppedAt || last.recovery || !this.sessions.canReturnTask(last.id)) : !this.sessions.canReturnTask(source.id))) {
-      return { skipped: true, reason: 'The thread is busy, stopped, or needs attention.' };
+    const failed = record.freshThread ? this.limitBlocks(source) || this.limitBlocks(last) : this.errorBlocks(source);
+    if (source.archived || source.stoppedAt || failed || (record.freshThread ? last && !last.archived && (last.stoppedAt || !this.sessions.canReturnTask(last.id)) : !this.sessions.canReturnTask(source.id))) {
+      // A busy chat runs a timed task as soon as it is free, however long that
+      // takes: the due time moves along with it. A stopped chat's does not.
+      const held = source.archived || source.stoppedAt || failed || record.freshThread && last?.stoppedAt;
+      const error = !source.archived && !source.stoppedAt && this.chatError(record);
+      if (!manual && error && !record.lastError?.endsWith(error)) { record.lastError = error; this.persist(); }
+      if (!manual && record.type === 'fixed_time' && !held) {
+        const saved = this.waitingSaved.get(id) ?? 0;
+        record.nextRunAt = this.now();
+        if (record.nextRunAt - saved >= 60000) { this.waitingSaved.set(id, record.nextRunAt); this.persist(); }
+      }
+      return { skipped: true, reason: error || 'The thread is busy, stopped, or needs attention.' };
     }
-    this.running.add(id);
     const generation = this.generation;
     const stopGeneration = source.stopGeneration ?? 0;
     const turnId = delivery?.turnId || record.dispatching || `local-schedule-${id}-${this.now()}-${randomBytes(3).toString('hex')}`;
-    record.dispatching = turnId; this.persist();
+    // No work can start before this synchronous save. Keep the task due
+    // when storage fails so the next tick can retry without a restart.
+    const previous = record.dispatching;
+    record.dispatching = turnId;
+    try { this.persist(); }
+    catch (error) {
+      record.dispatching = previous;
+      record.lastError = error.message;
+      error.interrupted = true;
+      throw error;
+    }
+    this.running.add(id);
     try {
       let session = source;
       if (record.freshThread) {
         session = this.sessions.findAutomationSession?.(turnId) || await this.sessions.start({
           cwd: source.quick ? undefined : source.cwd, quick: !!source.quick, profileId: source.profileId, model: source.model,
-          mode: source.mode, effort: source.effort, speed: source.speed, title: record.name, originAutomationId: turnId,
+          outsideInput: !!delivery, mode: source.mode, effort: source.effort, speed: source.speed, title: record.name, originAutomationId: turnId,
         });
       }
       if (generation !== this.generation || source.stoppedAt || source.archived || (source.stopGeneration ?? 0) !== stopGeneration) throw new Error('automation cancelled before dispatch');
       const accepted = this.sessions.events?.turnState(session.id, turnId);
-      if (record.freshThread && (session.archived || session.stoppedAt || session.recovery || !accepted && !this.sessions.canReturnTask(session.id))) return { skipped: true, reason: 'The execution thread is waiting for startup or approval.' };
-      await this.sessions.input(session.id, delivery?.prompt || record.prompt, { turnId, delivery: 'queue', source: 'schedule' });
+      if (record.freshThread && (session.archived || session.stoppedAt || this.errorBlocks(session) || !accepted && !this.sessions.canReturnTask(session.id))) return { skipped: true, reason: 'The execution thread is waiting for startup or approval.' };
+      if (delivery && !accepted) {
+        const error = outsideModeError(session);
+        if (error) throw new Error(error);
+      }
+      await this.sessions.input(session.id, delivery?.prompt || record.prompt, { turnId, delivery: 'queue', source: delivery ? 'webhook' : 'schedule' });
       record.lastTurnId = turnId; record.lastSessionId = session.id; record.lastRunAt = this.now();
       record.nextRunAt = nextScheduledRun(record, this.now()); delete record.lastError; delete record.dispatching;
       if (delivery) { delivery.status = 'sent'; delivery.sessionId = session.id; delete delivery.prompt; }
@@ -218,7 +264,14 @@ export class Schedules {
     const prompt = renderWebhookPrompt(record.prompt, { body, headers, query });
     if (!prompt.trim() || prompt.length > 32000) return { status: 413, error: 'Rendered task exceeds 32000 characters' };
     const delivery = { id: deliveryId, at: this.now(), status: 'pending', prompt, turnId: `local-hook-${record.id}-${randomBytes(12).toString('hex')}` };
-    record.deliveries = [...(record.deliveries || []).slice(-(MAX_DELIVERIES - 1)), delivery]; this.persist();
+    const oldDeliveries = record.deliveries;
+    record.deliveries = [...(oldDeliveries || []).slice(-(MAX_DELIVERIES - 1)), delivery];
+    try { this.persist(); }
+    catch (error) {
+      if (oldDeliveries === undefined) delete record.deliveries;
+      else record.deliveries = oldDeliveries;
+      throw error;
+    }
     this.backgroundTick(); return { status: 202, deliveryId, state: 'pending' };
   }
   async tick() {
@@ -229,12 +282,15 @@ export class Schedules {
       for (const record of [...this.records]) {
         if (generation !== this.generation) break;
         if (record.type === 'event' || !record.enabled || this.running.has(record.id)) continue;
+        if (record.type === 'fixed_time' && !record.dispatching && this.now() - record.nextRunAt > 600000) record.lastError = missedRun(record, this.chatError(record));
         const delivery = record.type === 'webhook' ? record.deliveries?.find(d => d.status === 'pending' || d.status === 'error') : null;
         if (record.type === 'webhook' ? !delivery : record.nextRunAt > this.now()) continue;
-        if (record.type === 'fixed_time' && !record.dispatching && this.now() - record.nextRunAt > 600000) {
-          record.nextRunAt = nextScheduledRun(record, this.now()); this.persist(); continue;
+        try {
+          if (record.type === 'fixed_time' && !record.dispatching && this.now() - record.nextRunAt > 600000) {
+            record.nextRunAt = nextScheduledRun(record, this.now()); this.persist(); continue;
+          }
+          await this.run(record.id, false, delivery);
         }
-        try { await this.run(record.id, false, delivery); }
         catch (error) { if (!error.interrupted) { record.lastError = error.message; record.enabled = false; this.persist(); } }
       }
     } finally { this.ticking = false; }

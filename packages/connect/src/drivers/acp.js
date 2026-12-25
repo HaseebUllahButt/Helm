@@ -1,9 +1,12 @@
 import { MEMORY_STOP } from '../cgroup-scope.js';
 import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { LineBuffer } from '../line-buffer.js';
 import { randomUUID } from 'node:crypto';
 import { Driver, checkVersion, assertFolder, waitForExit, confirmInputWrite } from './index.js';
 import { modeFor, modesFor } from '../modes.js';
+import { HELM_DIR } from '../paths.js';
 
 /**
  * Agent Client Protocol, headless.
@@ -21,6 +24,7 @@ import { modeFor, modesFor } from '../modes.js';
  *                     PyInstaller bundle unpacks ~1GB to answer it)
  *   acpMode(mode)     a helm mode's value for configId 'mode' (or null)
  *   effortId          configId that carries thinking level ('effort'), if any
+ *   effortAtStart     argv already gives the thinking level to a new agent
  *   fallbackCommands  static palette entries for an agent that advertises none
  *   extraCommands     entries appended to whichever list won, for aliases the
  *                     agent never advertises (devin's /usage)
@@ -42,6 +46,11 @@ import { modeFor, modesFor } from '../modes.js';
  *   explainError(message)  null, or the words to show instead of a refused
  *                     session/new (vibe's missing sign-in becomes the step
  *                     the owner takes)
+ *   applyMode(driver, id, call)  change the mode of the open session, for an
+ *                     agent that offers no mode picker over ACP
+ *   startKey(driver)  names the start settings the current mode needs. When
+ *                     it changes, the agent starts again before the next
+ *                     message. '' is a start with nothing added
  *   resumeVerb        the session-resume method to try before 'session/load'
  *   promptWhileBusy   the agent folds a second session/prompt into the run
  *                     already going instead of refusing it (opencode 1's
@@ -71,6 +80,24 @@ const KIND = { execute: 'command', edit: 'edit', delete: 'edit', move: 'edit' };
 // under the spawn card, they are not cards themselves.
 const SUBAGENT_TOOL = /subagent|spawn.?agent|^task$/i;
 
+/**
+ * The token counts of a reply, with no token in two of them. The tools count
+ * in two ways: OpenCode gives cached and thinking tokens apart, Devin gives
+ * them again inside the input and the output. The total says which one it is.
+ */
+export function tokensOf(u) {
+  const { inputTokens: input = 0, outputTokens: output = 0, totalTokens: total = Infinity } = u;
+  const cacheRead = u.cachedReadTokens ?? 0, cacheWrite = u.cachedWriteTokens ?? 0, thought = u.thoughtTokens ?? 0;
+  const cache = cacheRead + cacheWrite;
+  const cacheInside = cache > 0 && total < input + output + cache;
+  const thoughtInside = thought > 0 && total < input + output + thought + (cacheInside ? 0 : cache);
+  return {
+    input: cacheInside ? Math.max(0, input - cache) : input,
+    output: output + (thoughtInside ? 0 : thought),
+    cacheRead: u.cachedReadTokens, cacheWrite: u.cachedWriteTokens,
+  };
+}
+
 /** A turn this driver opened, as opposed to one of helm's own queue tickets. */
 const isDriverTurn = (turnId) => String(turnId).startsWith('turn-');
 
@@ -89,12 +116,22 @@ export class AcpDriver extends Driver {
   #pipe = null;
   /** The start in flight, so concurrent callers share it. */
   #starting = null;
+  /** Gives up the start in flight, for Stop. */
+  #stopStart = null;
+  /** The stop of an agent that did not have this chat; the next start waits for it. */
+  #closing = null;
+  #restarting = false;
+  /** spec.startKey when this agent started; null when an older Helm can have started it without. */
+  #startedWith = null;
+  /** This agent was started by an earlier Helm. */
+  #adopted = false;
   /** True when the process lives on the host rather than under this daemon. */
   #hosted = false;
   #exited = null;
   #seq = 0;
-  /** Per-instance request-id namespace, so a late answer meant for the
-   *  driver that died cannot resolve a call this one made. */
+  /** Per-instance namespace. A late answer meant for the driver that died
+   *  cannot resolve a call this one made, and an item here never gets the
+   *  id of one that the last Helm showed in the same reply. */
   #tag = randomUUID().slice(0, 4);
   /** request id -> resolve, for calls we sent */
   #calls = new Map();
@@ -124,6 +161,12 @@ export class AcpDriver extends Driver {
   /** The run's own answer, held while an injected prompt is still out. */
   #turnResult = null;
   #interrupting = false;
+  /** The chat's total cost as the agent last gave it, and as it was when the last reply ended. */
+  #cost = null;
+  #paid = null;
+  /** Token counts of the open reply, for an agent that gives them for each model call (Devin). */
+  #used = null;
+  #lastCall = '';
   /** session/load replays the transcript as updates; the log already has it. */
   #loading = false;
   /** latest configOptions the agent advertised (model/mode/effort pickers) */
@@ -196,14 +239,17 @@ export class AcpDriver extends Driver {
    * than see a pipe and prompt a session that does not exist yet.
    */
   async start() {
+    if (this.#closing) await this.#closing;
     if (this.#starting) return this.#starting;
     if (this.#pipe) return;
-    this.#starting = this.#start().catch(async (error) => {
+    const stopped = new Promise((_, reject) => { this.#stopStart = reject; });
+    this.#starting = Promise.race([this.#start(), stopped]).catch(async (error) => {
       // A refused handshake leaves a live pipe without a usable session.
       // Close that process before another caller can retry from initialize.
       if (this.#pipe) await this.#stopPipe(this.#pipe, this.#exited);
+      if (this.procId) rmSync(this.#startMark, { force: true });
       throw error;
-    }).finally(() => { this.#starting = null; });
+    }).finally(() => { this.#starting = null; this.#stopStart = null; });
     return this.#starting;
   }
 
@@ -218,12 +264,24 @@ export class AcpDriver extends Driver {
     // conversation standing. Rebind its stream rather than starting over.
     if (this.procId && this.procHost?.hasProc(this.procId)) {
       const pipe = this.procHost.procPipe(this.procId);
-      if (pipe) return this.#adoptPipe(pipe);
+      // Unless Helm restarted before that agent had opened this chat: it
+      // would refuse every message. Nothing was sent to it, so start again.
+      const open = this.openTurn?.() ?? null;
+      if (pipe && (open && isDriverTurn(open) || !existsSync(this.#startMark))) return this.#adoptPipe(pipe);
+      if (pipe) {
+        this.log(`${this.engine}: the agent had not opened this chat before Helm restarted; starting it again`);
+        const exited = new Promise((resolve) => pipe.onExit(resolve));
+        pipe.onData(() => {});
+        await this.#stopPipe(pipe, exited);
+      }
     }
 
     if (numbered) assertFolder(this);
+    this.#startedWith = this.spec.startKey?.(this) ?? null;
     let pipe = null;
     if (this.procId && this.procHost) {
+      mkdirSync(join(HELM_DIR, 'agent-starts'), { recursive: true });
+      writeFileSync(this.#startMark, '');
       await this.procHost.openProc(this.procId, {
         cmd: this.cmd, args: this.args, cwd: this.cwd, env: this.#spawnEnv(),
       });
@@ -242,6 +300,7 @@ export class AcpDriver extends Driver {
     // A fresh agent reports the state it loaded before helm's choices are
     // applied below; that reporting must not pass for a change it made.
     this.#live = false;
+    this.#adopted = false;
     this.#options = [];
     this.#commands = [];
     this.#imagePrompts = null;
@@ -302,6 +361,7 @@ export class AcpDriver extends Driver {
         throw new Error(message);
       }
       this.engineSessionId = created.result.sessionId;
+      this.#paid = 0;
       this.#takeOptions(created.result);
       this.#takeCommands(created.result);
     }
@@ -313,11 +373,12 @@ export class AcpDriver extends Driver {
     if (this.model) await this.#applyModel(this.model);
     const mode = this.spec.acpMode(this.mode);
     if (mode) {
-      const r = await this.#setOption('mode', mode);
+      const r = await this.#applyMode(this.mode);
+      this.modeUnconfirmed = !!r.error;
       if (r.error) this.#refused('mode', mode, r.error);
       else this.#takeOptions(r.result);
     }
-    if (startupEffort) await this.#applyEffort(startupEffort);
+    if (startupEffort && !this.spec.effortAtStart) await this.#applyEffort(startupEffort);
     // From here the agent's own switches - its /code, /fast, and the like -
     // are real changes, mirrored into settings by #modeChanged/#optionsChanged.
     this.#live = true;
@@ -325,7 +386,11 @@ export class AcpDriver extends Driver {
     const opt = (id) => this.#options.find((o) => o.id === id)?.currentValue;
     this.info = { model: opt('model'), effort: this.spec.effortId ? opt(this.spec.effortId) : null };
     this.emit('init', { ...this.info, mode: this.mode });
+    if (this.#hosted) rmSync(this.#startMark, { force: true });
   }
+
+  /** On disk from the start of a hosted agent until this chat is open in it. */
+  get #startMark() { return join(HELM_DIR, 'agent-starts', this.procId); }
 
   async #load(sessionId) {
     this.#loading = true;
@@ -528,6 +593,17 @@ export class AcpDriver extends Driver {
       : option?._legacy === 'session/set_model'
         ? ['session/set_model', { sessionId: this.engineSessionId, modelId: value }]
         : ['session/set_config_option', { sessionId: this.engineSessionId, configId: option?._configId ?? configId, value }];
+    return this.#timedCall(method, params);
+  }
+
+  /** Put one of Helm's modes on the open session. */
+  async #applyMode(id) {
+    return this.spec.applyMode ? this.spec.applyMode(this, id, (method, params) => this.#timedCall(method, params))
+      : this.#setOption('mode', this.spec.acpMode(id));
+  }
+
+  /** A settings call that gives up waiting, and still takes a late answer. */
+  async #timedCall(method, params) {
     const id = this.#nextId();
     const timer = setTimeout(() => {
       const waiting = this.#calls.get(id);
@@ -558,6 +634,7 @@ export class AcpDriver extends Driver {
     if (!this.#pipe || !this.engineSessionId || !requested) return;
     const r = await this.#setOption('model', model);
     if (r.error) {
+      if (!r.error.timeout) this.refusedModel = requested;
       this.#refused('model', requested, r.error);
       if (this.model === (requested || null)) this.model = before;
       return false;
@@ -586,6 +663,10 @@ export class AcpDriver extends Driver {
   }
 
   async #applyEffort(effort, forceSettings = false) {
+    if (effort && !this.spec.effortId) {
+      if (this.#live) this.push('error', { kind: 'settings', message: `${this.spec.label ?? this.engine} has no thinking level that Helm can change.` });
+      return false;
+    }
     const before = this.effort;
     this.effort = effort || null;
     const cached = this.#options.find((o) => o.id === this.spec.effortId);
@@ -644,7 +725,7 @@ export class AcpDriver extends Driver {
       write: (d) => child.stdin.write(d),
       end: () => child.stdin.end(),
       kill: (s) => child.kill(s),
-      onData: (cb) => child.stdout.on('data', (c) => cb(typeof c === 'string' ? c : c.toString('utf8'))),
+      onData: (cb) => child.stdout.setEncoding('utf8').on('data', cb),
       onExit: (cb) => {
         exitHandler = cb;
         if (exitResult) queueMicrotask(() => cb(exitResult));
@@ -656,6 +737,7 @@ export class AcpDriver extends Driver {
   /** Wire a pipe - fresh or adopted - into the driver's message loop. */
   #bindPipe(pipe) {
     this.#pipe = pipe;
+    this.#loading = false;
     this.#exited = new Promise((resolve) => {
       pipe.onExit(({ code, signal, stderr, memory }) => {
         this.#pipe = null;
@@ -684,7 +766,9 @@ export class AcpDriver extends Driver {
         else if (code && code !== 0 && !this.killed) {
           this.push('error', { message: `${this.engine} exited with code ${code}${stderr ? `: ${stderr}` : ''}`, kind: 'exit' });
         }
-        this.push('status', { status: 'exited', code, signal, ...(memory ? { memory: true } : {}) });
+        // Sessions drops a driver that says it exited, and then an answer on
+        // a card finds nobody. This one starts again at once.
+        if (!this.#restarting) this.push('status', { status: 'exited', code, signal, ...(memory ? { memory: true } : {}) });
         try { this.spec.onExit?.(this); } catch { /* cleanup is best effort */ }
         resolve({ code });
       });
@@ -700,7 +784,7 @@ export class AcpDriver extends Driver {
         // is a plain stdout line, not JSON-RPC. The spec claims those.
         if (this.spec.onStdoutLine?.(this, line)) continue;
         try { this.#onMessage(JSON.parse(line)); }
-        catch { this.log(`${this.engine}: ${line.slice(0, 200)}`); }
+        catch { this.unreadableMessage(); }
       }
     });
   }
@@ -712,7 +796,9 @@ export class AcpDriver extends Driver {
    * log was still holding open and carry on listening.
    */
   async #adoptPipe(pipe) {
+    this.#startedWith = this.spec.startKey?.(this) === '' ? '' : null;
     this.#hosted = true;
+    this.#adopted = true;
     this.#live = true;
     this.#bindPipe(pipe);
     const open = this.openTurn?.() ?? null;
@@ -724,6 +810,7 @@ export class AcpDriver extends Driver {
       this.push('turn.done', { turnId: open, status: 'interrupted', error: 'helm restarted before this message reached the agent' });
     }
     this.#turnId = open && isDriverTurn(open) ? open : null;
+    this.#restoreItems();
     this.#numberedTurn = !!this.#turnId && this.deliveryMode();
     this.#promptId = this.#turnId
       ? (this.resumeEvents?.() ?? []).findLast(e => e.turnId === this.#turnId && e.acpPromptId
@@ -738,6 +825,16 @@ export class AcpDriver extends Driver {
     // agent is between prompts - ACP agents only work inside one. The
     // record's remembered status may be stale either way.
     this.push('status', { status: this.pending.size ? 'blocked' : this.#turnId ? 'working' : 'idle' });
+
+    // Say the mode again: an older Helm could show one that the agent did not
+    // have. The line goes out before any later message, so nothing waits.
+    if (this.spec.applyMode && this.engineSessionId && this.spec.acpMode(this.mode)) {
+      this.modeUnconfirmed = true;
+      void this.#applyMode(this.mode).then((r) => {
+        this.modeUnconfirmed = !!r.error;
+        if (r.error) this.log(`${this.engine}: could not confirm the mode after a restart (${r.error.message})`);
+      });
+    }
 
     const choice = this.spec.adoptOption?.(this) ?? null;
     if (choice && this.engineSessionId) {
@@ -758,6 +855,26 @@ export class AcpDriver extends Driver {
       };
     }
     this.emit('init', this.info ?? { model: this.model, effort: this.effort });
+  }
+
+  /** The open steps of the adopted reply, and the text that was being written. */
+  #restoreItems() {
+    const items = this.itemsOf(this.#turnId);
+    const events = this.#turnId ? this.resumeEvents?.() ?? [] : [];
+    this.#used = events.slice(events.findLastIndex((e) => e.type === 'turn.start' && e.turnId === this.#turnId))
+      .findLast((e) => e.type === 'limits' && e[this.engine]?.reply)?.[this.engine].reply ?? null;
+    const last = items.at(-1);
+    if (last?.open && ['text', 'thinking'].includes(last.kind)) this.#stream = { id: last.id, kind: last.kind };
+    for (const e of items) {
+      if (e.kind === 'subagent') this.#lastSub = e.id;
+      if (!e.open || ['text', 'thinking'].includes(e.kind) || e.name === 'compact') continue;
+      // A later notice carries only what changed, so give back the rest.
+      const named = e.kind === 'subagent' || (e.kind !== 'tool' && !['Bash', 'Edit'].includes(e.name));
+      const acp = { kind: { command: 'execute', edit: 'edit' }[e.kind], title: e.agent?.description ?? e.command ?? e.name, rawInput: e.input,
+        _meta: { ...(named ? { 'cognition.ai/inferenceToolName': e.name } : {}), ...(e.cwd ? { 'cognition.ai/cwd': e.cwd } : {}),
+          ...(e.parentId ? { 'cognition.ai/subagent_context': true } : {}) } };
+      this.#items.set(e.id, { acp, kind: e.kind, command: e.command, changes: e.changes ?? [], name: named ? e.name : null, output: e.output ?? '' });
+    }
   }
 
   // ------------------------------------------------------------------ wire
@@ -814,9 +931,17 @@ export class AcpDriver extends Driver {
    * False (and settled back to idle) when there is no session to prompt.
    */
   async #ready() {
+    if (this.#pipe && !this.#starting && !this.#turnId && !this.pending.size && this.#needsNewStart()) {
+      await this.#stopForRestart();
+    }
     if ((!this.#pipe || this.#starting) && !this.pending.size) this.push('status', { status: 'working' });
     try {
       await this.start();
+      // An older Helm left no mark of an unfinished start: no chat id, no chat.
+      if (this.#adopted && !this.engineSessionId && this.#pipe && !this.#turnId) {
+        await this.#stopForRestart();
+        await this.start();
+      }
     } catch (err) {
       this.#settleIdle();
       throw err;
@@ -829,6 +954,18 @@ export class AcpDriver extends Driver {
     return true;
   }
 
+  /** End the agent so that the next start() makes a new one for this chat. */
+  async #stopForRestart() {
+    this.#restarting = true;
+    try { await this.#stopPipe(this.#pipe, this.#exited); }
+    finally { this.#restarting = false; }
+  }
+
+  /** The running agent has other start settings than the current mode needs. */
+  #needsNewStart() {
+    return !!this.spec.startKey && this.spec.startKey(this) !== this.#startedWith;
+  }
+
   /** Idle, unless something is still open - a question or a live turn. */
   #settleIdle() {
     if (this.status === 'exited' || this.pending.size || this.#turnId) return;
@@ -837,8 +974,13 @@ export class AcpDriver extends Driver {
 
   /** Open a turn and send its prompt; the response is the turn's end. */
   #prompt(text, prompt, inputId, beforeWrite, numbered) {
-    if (numbered && inputId && this.#writtenInputs.has(inputId)) return;
-    const written = beforeWrite?.();
+    if (numbered && inputId && this.#writtenInputs.has(inputId)) return this.#settleIdle();
+    let written;
+    // Refused, for example by a Stop while the agent started: no prompt goes out.
+    try { written = beforeWrite?.(); }
+    catch (error) { this.#settleIdle(); throw error; }
+    // A Stop with no reply open must not mark this one as stopped.
+    if (!this.#turnId) this.#interrupting = false;
     if (numbered && inputId) this.#writtenInputs.add(inputId);
     const turnId = `turn-${randomUUID().slice(0, 8)}`;
     const promptId = this.#nextId();
@@ -846,6 +988,7 @@ export class AcpDriver extends Driver {
     this.#promptId = promptId;
     this.#numberedTurn = numbered;
     this.#promptMadeProgress = false;
+    this.#used = null;
     this.push('turn.start', { turnId, text, inputId, acpPromptId: promptId, tentative: true });
     if (!this.pending.size) this.push('status', { status: 'working' });
     // The response only arrives when the turn ends - which may be a
@@ -877,6 +1020,12 @@ export class AcpDriver extends Driver {
         }
       }
       this.#turnDone(turnId, res);
+      // An older Helm left no mark of an unfinished start. This agent does
+      // not have the chat, so the next message starts one that opens it.
+      const pipe = this.#pipe;
+      if (this.#adopted && pipe && !res.error?.deliveryUncertain && sessionGone(res.error)) {
+        this.#closing = this.#stopPipe(pipe, this.#exited).finally(() => { this.#closing = null; });
+      }
     });
   }
 
@@ -1012,6 +1161,10 @@ export class AcpDriver extends Driver {
     this.#turnId = null;
     this.#promptId = null;
     this.#interrupting = false;
+    // Unknown until one total was seen: a loaded chat can have cost something before.
+    const cost = this.#cost != null && this.#paid != null ? Math.round((this.#cost - this.#paid) * 1e6) / 1e6 : 0;
+    this.#paid = this.#cost ?? this.#paid;
+    const costUsd = cost > 0 ? cost : undefined;
     // A permission request lives inside its prompt. Once the prompt has
     // answered, nothing on the agent side is waiting on a card still shown -
     // close it rather than leave an idle session saying "needs you".
@@ -1027,20 +1180,21 @@ export class AcpDriver extends Driver {
         ...(typeof data?.['cognition.ai/retryable'] === 'boolean' ? { retryable: data['cognition.ai/retryable'] } : {}),
       };
       this.push('error', { message: res.error.message, kind: 'turn', ...details });
-      this.push('turn.done', { turnId, status: 'error', error: res.error.message, ...details,
+      this.push('turn.done', { turnId, status: 'error', error: res.error.message, costUsd, ...details,
         ...(this.#numberedTurn && (res.error.deliveryUncertain || this.#promptMadeProgress) ? { deliveryUncertain: true } : {}) });
       this.push('status', { status: 'idle' });
       return;
     }
     const r = res.result ?? {};
-    const u = r.usage;
+    // Devin's result has only the last model call of the reply.
+    const u = this.#used && this.#used.totalTokens >= (r.usage?.totalTokens ?? 0) ? this.#used : r.usage;
     const interrupted = r.stopReason === 'cancelled';
     this.push('turn.done', {
       turnId,
       status: interrupted ? 'interrupted' : r.stopReason && r.stopReason !== 'end_turn' ? 'error' : 'ok',
       error: r.stopReason && !['end_turn', 'cancelled'].includes(r.stopReason) ? `stopped: ${r.stopReason}` : undefined,
-      usage: u && { input: u.inputTokens, output: u.outputTokens, cacheRead: u.cachedReadTokens },
-      costUsd: u?.cost?.amount ?? u?._meta?.['cognition.ai/totalCreditCost'] ?? undefined,
+      usage: u && tokensOf(u),
+      costUsd: r.usage?.cost?.amount ?? r.usage?._meta?.['cognition.ai/totalCreditCost'] ?? costUsd,
     });
     this.push('status', { status: 'idle' });
   }
@@ -1067,6 +1221,15 @@ export class AcpDriver extends Driver {
   }
 
   async interrupt() {
+    // A message waits for the agent to start. The agent can leave the start
+    // unanswered for good (a sign-in, for example), so Stop ends that agent.
+    if (this.#stopStart && this.#pipe && !this.#adopted && !this.#turnId && ['working', 'blocked'].includes(this.status)) {
+      this.#calls.clear();
+      this.authPending = false;
+      this.#stopStart(Object.assign(new Error('Helm stopped this chat before the agent read the message.'), { code: 'delivery_cancelled', deliveryNotSent: true }));
+      await this.#starting.catch(() => {});
+      return;
+    }
     if (!this.#pipe || !this.engineSessionId) return;
     this.#interrupting = true;
     this.#notify('session/cancel', { sessionId: this.engineSessionId });
@@ -1090,17 +1253,21 @@ export class AcpDriver extends Driver {
   }
 
   async setMode(id) {
-    const before = this.mode;
-    this.mode = id;
     const mode = this.spec.acpMode(id);
     if (this.#pipe && this.engineSessionId && mode) {
-      const r = await this.#setOption('mode', mode);
+      this.modeUnconfirmed = true;
+      const r = await this.#applyMode(id);
       if (r.error) {
         this.#refused('mode', mode, r.error);
-        if (this.mode === id) this.mode = before;
         return { applied: false };
       }
+      this.modeUnconfirmed = false;
+      this.mode = id;
       this.#takeOptions(r.result);
+    } else this.mode = id;
+    if (this.#turnId && this.#needsNewStart()) {
+      this.push('error', { kind: 'settings',
+        message: `${this.spec.label ?? this.engine} uses this permission mode after the current reply ends.` });
     }
     return {};
   }
@@ -1195,6 +1362,7 @@ export class AcpDriver extends Driver {
       // A replayed transcript is history the event log already holds; the
       // pickers are still worth taking.
       if (u.sessionUpdate === 'config_option_update') this.#takeOptions(u);
+      if (u.sessionUpdate === 'usage_update') this.#paid = u.cost?.amount ?? this.#paid;
       return;
     }
     if ((!p.sessionId || p.sessionId === this.engineSessionId)
@@ -1210,7 +1378,9 @@ export class AcpDriver extends Driver {
       case 'config_option_update': return this.#optionsChanged(u);
       case 'current_mode_update': return this.#modeChanged(u.currentModeId);
       case 'usage_update':
-        this.push('limits', { [this.engine]: { used: u.used, size: u.size, cost: u.cost } });
+        this.#cost = u.cost?.amount ?? this.#cost;
+        this.#modelCall(u);
+        this.push('limits', { [this.engine]: { used: u.used, size: u.size, cost: u.cost, ...(this.#used ? { reply: this.#used } : {}) } });
         return;
       case 'session_info_update': {
         // The name the agent gave its session. It arrives more than once -
@@ -1224,6 +1394,21 @@ export class AcpDriver extends Driver {
       }
       default: return; // user_message_chunk and friends
     }
+  }
+
+  /** Add one model call to the counts of the open reply. */
+  #modelCall({ _meta: meta }) {
+    const count = (name) => meta?.[`cognition.ai/${name}`];
+    if (!this.#turnId || count('inputTokens') == null) return;
+    const call = { inputTokens: count('inputTokens'), outputTokens: count('outputTokens') ?? 0,
+      cachedReadTokens: count('cachedReadTokens') ?? 0, cachedWriteTokens: count('cachedWriteTokens') ?? 0 };
+    // Devin says each call of its main agent a second time, as its subagent view.
+    const said = JSON.stringify(call), again = said === this.#lastCall && meta['cognition.ai/subagent_context'];
+    this.#lastCall = again ? '' : said;
+    if (again) return;
+    const sum = this.#used ?? { totalTokens: 0 };
+    this.#used = Object.fromEntries(Object.entries({ ...call, totalTokens: call.inputTokens + call.outputTokens })
+      .map(([name, n]) => [name, (sum[name] ?? 0) + n]));
   }
 
   #promptProgress() {
@@ -1291,7 +1476,7 @@ export class AcpDriver extends Driver {
     if (!text) return;
     if (!this.#stream || this.#stream.kind !== kind) {
       this.#closeStream();
-      const id = `${this.#turnId ?? 's'}-${kind === 'text' ? 'm' : 'k'}${++this.#itemSeq}`;
+      const id = `${this.#turnId ?? 's'}-${kind === 'text' ? 'm' : 'k'}-${this.#tag}-${++this.#itemSeq}`;
       this.#stream = { id, kind };
       this.push('item.start', { id, kind, turnId: this.#turnId });
     }
@@ -1305,7 +1490,7 @@ export class AcpDriver extends Driver {
   }
 
   #toolCall(u) {
-    this.#toolUpdate({ ...u, toolCallId: u.toolCallId ?? `tool-${++this.#itemSeq}` });
+    this.#toolUpdate({ ...u, toolCallId: u.toolCallId ?? `tool-${this.#tag}-${++this.#itemSeq}` });
   }
 
   #toolUpdate(u) {

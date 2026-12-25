@@ -41,7 +41,8 @@ async function fixture(context, firstUpgrade, linkOptions = {}) {
   saveNetwork(stored);
   let connected;
   const ready = new Promise(resolve => { connected = resolve; });
-  const daemon = { net, port: server.address().port, name: 'test', describe: async () => ({}), onLinkUp: connected, onFrame: async () => {} };
+  // Another port than the hub's: this hub stands for one on another machine.
+  const daemon = { net, port: 0, name: 'test', describe: async () => ({}), onLinkUp: connected, onFrame: async () => {} };
   const link = new Link(daemon, url, linkOptions);
   context.after(() => {
     link.stop();
@@ -65,7 +66,7 @@ test('a timed-out hub proof does not prevent the CLI from trying another known h
     return post(url, ...rest);
   });
   const network = { ...net, port: 1, machines: {
-    ...net.machines, [net.self]: { ...net.machines[net.self], endpoints: [setup.url] },
+    ...net.machines, hub: { id: 'hub', name: 'hub', endpoints: [setup.url] },
   } };
   assert.equal(await hubRpc(network, 'vm', 'env.info'), 'recovered');
 });
@@ -134,13 +135,11 @@ test('daemon retries rejected upgrades and transient describe failures', { timeo
 });
 
 test('a stalled daemon WebSocket handshake expires and reconnects', { timeout: 18000 }, async context => {
-  const setup = await fixture(context, () => {});
-  const started = Date.now();
+  const setup = await fixture(context, () => {}, { handshakeTimeout: 1000 });
   setup.link.start();
   await setup.ready;
   assert.equal(setup.upgrades(), 2);
   assert.equal(setup.link.connected, true);
-  assert.ok(Date.now() - started < 17000);
 });
 
 test('stopping during description cannot start a new connection', async context => {

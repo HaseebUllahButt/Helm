@@ -2,11 +2,11 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 
 let browser, page;
 before(async () => {
-  const bundle = await build({ stdin: { contents: `
+  const bundle = await appScript({ stdin: { contents: `
     import React, { useState } from 'react';
     import { createRoot } from 'react-dom/client';
     import { flushSync } from 'react-dom';
@@ -33,12 +33,12 @@ before(async () => {
     const root = createRoot(document.getElementById('root'));
     flushSync(() => root.render(<App />));
     window.stream = (delta) => { emit({ type: 'item.delta', id: 'answer', text: delta }); flushSync(update); };
-  `, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'iife', jsx: 'automatic' });
+  `, resolveDir: process.cwd(), loader: 'tsx' } });
   browser = await chromium.launch({ headless: true, ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
   page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   await page.setContent('<div class="main showing" style="height:100vh;display:flex;flex-direction:column"><div id="root" style="flex:1;display:flex;flex-direction:column;min-height:0"></div></div>');
   await page.addStyleTag({ content: (await readFile('apps/web/src/styles.css', 'utf8')).replace(/^@import[^;]+;/gm, '') });
-  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  await bundle(page);
 });
 after(async () => { await browser?.close(); });
 

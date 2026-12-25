@@ -106,6 +106,9 @@ export class SessionRewind {
         if (!data) throw new Error('An attachment is no longer stored; rewind cannot restore this draft safely.');
         return { filename: a.filename, mime: a.mime, data };
       });
+      // Older checkpoints hold their own copy of the history.
+      const history = checkpoint.history ?? this.#sessions.events.before(id, checkpoint.id);
+      if (!history) throw new Error('This message has no saved rewind checkpoint.');
       original = await this.#core.driver(s);
       if (typeof original.prepareRewind !== 'function') throw new Error('This provider cannot prepare a safe rewind.');
       recoveryId = await this.#sessions.checkpoints.archive(s, this.#sessions.events, false);
@@ -119,7 +122,7 @@ export class SessionRewind {
       const procId = `${id}-rewind-${recoveryId}`;
       candidate = this.#sessions.makeDriver(s.driver, { cmd: spec.cmd, env: { ...spec.env, PATH: pathWithShim(spec.env?.PATH), HELM_SESSION_ID: id,
         HELM_PROFILE_ID: s.profileId, HELM_ENGINE: s.engine, HELM_CWD: s.cwd }, args: spec.args,
-        cwd: s.cwd, model: s.model, effort: s.effort, mode: s.mode, speed: s.speed,
+        cwd: s.cwd, model: s.model, effort: s.effort, mode: s.mode, speed: s.speed ?? (s.normalSpeed ? 'default' : null),
         instructions: original.instructions, delegated: !!s.delegation, procHost: this.#sessions.procs, procId, ...options });
       await candidate.validateRewind();
       if (['working', 'blocked', 'exited'].includes(candidate.status)) throw new Error('The provider did not prepare an idle rewind.');
@@ -140,16 +143,24 @@ export class SessionRewind {
       if (restore) this.#sessions.checkpoints.restore(s.cwd, join(this.#sessions.checkpoints.path(checkpoint.id), 'files'), { lockToken: recoveryId });
       Object.assign(s, options, { engineSessionId: candidate.engineSessionId, rewindProcId: procId, status: 'idle', updatedAt: Date.now(), queuePaused: false });
       for (const key of ['context', 'lastUsage', 'recovery', 'nativeAgents', 'nativeCards', 'team', 'stoppedAt', 'externalSource', 'costTotalUsd']) delete s[key];
-      const next = this.#sessions.events.rewind(id, checkpoint.history);
+      const next = this.#sessions.events.rewind(id, history);
       s.lastSeq = next.at(-1).seq;
       this.#core.save(); this.#core.flush();
       this.#sessions.checkpoints.write(recoveryId, 'recovery.json', { ...recovery, phase: 'committed', newEngineSessionId: s.engineSessionId });
       committed = true;
+      // The CLI keeps the old conversation, with the messages the owner took
+      // out. It is not a chat of its own, now or after this chat is deleted.
+      const old = `found:${s.engine}:${recovery.session.engineSessionId}`;
+      this.#core.marks.set(old, 'removed');
+      this.#core.removedAt.set(old, Date.now());
+      this.#core.save();
       this.#core.bindDriver(s, candidate, profile);
       this.#core.deliveryState.clearAwaitingEcho(id); this.#core.deliveryState.clearClosedTurns(id);
       this.#sessions.emit('session', s);
       // The reset event also invalidates every connected device's old history.
-      for (const event of next) this.#sessions.emit('event', { id, event });
+      // A long one is not sent event by event: its last event leaves a gap in
+      // the numbers, and each device then reads the newest page again.
+      for (const event of next.length > 2500 ? [next[0], next.at(-1)] : next) this.#sessions.emit('event', { id, event });
       return { session: { ...wire(s) }, draft: { text: checkpoint.text, attachments, references: checkpoint.references }, recoveryId };
     } catch (error) {
       if (recovery && applying && !committed) {

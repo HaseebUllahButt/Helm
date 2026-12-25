@@ -14,7 +14,10 @@ import { hubCredential, hubAddresses, secureHubAddress } from '@helm/protocol/ne
  */
 export function hubUrls(net, env) {
   const own = env && env !== net.self ? net.machines?.[env]?.endpoints ?? [] : [];
-  return hubAddresses(net, own);
+  // Loopback already reaches our hub. Calling its public address again
+  // stalls every offline lookup on networks that block traffic back in.
+  const local = new Set((net.machines?.[net.self]?.endpoints ?? []).map(url => url.trim().replace(/\/+$/, '')));
+  return hubAddresses(net, own).filter((url, index) => index === 0 || !local.has(url));
 }
 
 /** A controller connection, sharing the daemon's provider rather than spawning one. */
@@ -116,7 +119,7 @@ export const REPEATABLE = new Set([
   M.EXEC_READ, M.BRAIN_DIGEST, M.BRAIN_SNAPSHOT,
   M.SCHEDULE_LIST, M.USAGE_LIMITS, M.USAGE_REPORT, M.USAGE_BUCKETS,
   M.CODE_KEY, M.HANDOFF_STATUS, M.TASK_STATUS,
-  M.SEND_PLAN, M.SEND_STATUS, M.SEND_LIST, M.SEND_RECEIPT,
+  M.SEND_PLAN, M.SEND_STATUS, M.SEND_LIST, M.SEND_RECEIPT, M.SEND_CHANGES,
   M.TRANSFER_PREVIEW, M.TRANSFER_VERIFY, M.DISPATCH_STATUS,
   M.SHARE_LIST, M.FORWARD_LIST, M.MEDIA_INFO, M.MEDIA_ROOTS, M.MEDIA_LIST, M.MEDIA_TICKET,
   M.LOCAL_MODELS_CATALOG, M.LOCAL_MODELS_LIST, M.LOCAL_MODELS_JOB,

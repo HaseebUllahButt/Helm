@@ -7,11 +7,13 @@ import { fileURLToPath } from 'node:url';
 import { M } from '@helm/protocol';
 import { HELM_DIR, expand } from './paths.js';
 import { scanSend } from './send-plan.js';
+import { workAtRisk } from './send-changes.js';
 import { records, saveRecord } from './send-journal.js';
 import { copyProxy, CopyConnections } from './copy-proxy.js';
 import { sendReceiptDigest } from './send-receiver.js';
 import { verifyHandoffSignature } from './code-transfer.js';
 import { runCopy, rsyncPath } from './copy.js';
+import { rsyncCommand } from './rsync.js';
 import { beginTransferActivity } from '@helm/protocol/transfer-activity';
 const ACTIVE = new Set(['preparing', 'sending', 'finishing']);
 const ID = /^[a-f0-9]{24}$/;
@@ -63,7 +65,15 @@ export class SendEngine {
     }
   }
 
-  prior(path, target) { return [...this.jobs.values()].filter(r => r.job.source.path === path && r.job.target.machineId === target && r.job.phase === 'done').sort((a,b) => b.job.updatedAt - a.job.updatedAt)[0]; }
+  /**
+   * The last finished send of this path to a machine. A folder made for a task
+   * belongs to the agent that works there, so it counts only when named.
+   */
+  prior(path, target, destination) {
+    return [...this.jobs.values()].filter(r => r.job.source.path === path && r.job.target.machineId === target && r.job.phase === 'done'
+      && (destination ? r.job.target.path === destination : !r.options?.fresh && !r.options?.marker))
+      .sort((a,b) => b.job.updatedAt - a.job.updatedAt)[0];
+  }
   async plan(params, caller) {
     this.authorize(caller); const p = await scanSend(params.path); const net = this.net();
     const state = this.presence();
@@ -78,11 +88,11 @@ export class SendEngine {
     this.authorize(caller); const net = this.net(), peer = net.machines?.[params.targetMachineId];
     if (!peer || peer.id === net.self || net.revoked?.[peer.id]) throw new Error('choose another current machine');
     if (typeof params.path !== 'string' || !params.path) throw new Error('send needs a source path');
-    const path = resolve(expand(params.path)), old = this.prior(path, peer.id);
+    const path = resolve(expand(params.path)), old = params.fresh ? null : this.prior(path, peer.id, params.destination);
     const destination = params.destination ?? old?.job.target.path ?? `~/${basename(path)}`;
     let kind = 'folder'; try { if (lstatSync(path).isFile()) kind = 'file'; } catch {}
     const id = randomBytes(12).toString('hex'), now = Date.now();
-    const r = { options: { ...params, includeEnv: params.includeEnv !== false }, job: {
+    const r = { options: { ...params, includeEnv: params.includeEnv === true }, job: {
       id, createdAt: now, updatedAt: now, finishedAt: null, source: { machineId: net.self, name: net.machines[net.self]?.name, path, kind },
       target: { machineId: peer.id, name: peer.name, path: destination }, again: !!old && old.job.target.path === destination, ...(params.internal ? { internal: true } : {}), phase: 'preparing', bytes: { total: null, sent: 0 }, files: { total: null, sent: 0 }, rate: null, eta: null, changed: null, route: null, error: null, left: [] } };
     this.jobs.set(id, r); this.update(r, true); this.launch(r);
@@ -111,10 +121,13 @@ export class SendEngine {
     })().finally(() => { r.cancelPromise = null; });
     return r.cancelPromise;
   }
-  retry({ jobId }, caller) {
+  /** Continue a stopped send. After it found newer work over there, replace that work or use a new folder. */
+  retry({ jobId, overwrite, newFolder }, caller) {
     this.authorize(caller); const r = this.get(jobId);
     if (r.cancelPromise || !['failed','cancelled','interrupted'].includes(r.job.phase)) throw new Error('only a stopped send can be retried');
-    r.job.phase = 'preparing'; r.job.error = null; r.job.finishedAt = null;
+    if (newFolder === true) return this.start({ ...r.options, overwrite: undefined, destination: `${r.job.target.path}-${randomBytes(4).toString('hex')}` }, caller);
+    if (overwrite === true) r.options.overwrite = true;
+    r.job.phase = 'preparing'; r.job.error = null; r.job.finishedAt = null; delete r.job.conflict;
     r.job.rate = null; r.job.eta = null; r.job.route = null; r.job.changed = null; r.tail = '';
     this.update(r, true); this.launch(r); return { job: structuredClone(r.job) };
   }
@@ -168,6 +181,28 @@ export class SendEngine {
     if (!this.capabilities.has(id)) this.capabilities.set(id, this.rpc(id, M.ENV_INFO, {}, { direct: true }).catch(e => { this.capabilities.delete(id); throw e; }));
     return this.capabilities.get(id);
   }
+  /** Stop before a repeat send replaces work that was done on the other machine. */
+  async keepWork(r, plan, signal) {
+    const { machineId, name } = r.job.target;
+    let changes;
+    try { changes = await abortable(this.rpc(machineId, M.SEND_CHANGES, { destination: r.intent.destination, kind: plan.kind, git: !!plan.git }, { timeout: 300_000 }), signal); }
+    catch (error) { if (!/unknown method/i.test(error.message)) throw error; }
+    // Receivers without send.changes also reject rsync's checksum flag.
+    // Even an explicit overwrite cannot safely use size and time alone.
+    if (!changes) {
+      r.job.conflict = { files: [], count: 0, commits: 0 };
+      throw new Error(`Update Helm there before replacing files on ${name}, or send to a new folder.`);
+    }
+    if (r.options.overwrite) return;
+    if (!changes.known) {
+      r.job.conflict = { files: [], count: 0, commits: 0 };
+      throw new Error(`Helm cannot check ${name} for newer work. Send to a new folder, or replace the work there.`);
+    }
+    const { files, commits, more } = await abortable(workAtRisk(plan, changes), signal);
+    if (!files.length && !commits && !more) return;
+    r.job.conflict = { files: files.slice(0, 20), count: files.length, commits };
+    throw new Error(`${name} has newer work in this folder. Helm changed nothing. Send to a new folder, or replace the work there.`);
+  }
   async perform(r, run) {
     const endActivity = beginTransferActivity(); this.timing('job-start', { jobId: r.job.id });
     try {
@@ -191,7 +226,7 @@ export class SendEngine {
       const [plan, info] = await abortable(Promise.all([scanSend(r.options.path, { includeEnv: r.options.includeEnv, filterFile: join(this.directory, `${r.job.id}.filter`) }), this.capability(r.job.target.machineId)]), run.abort.signal);
       this.timing('scan-and-capability', { jobId: r.job.id });
       if (run.abort.signal.aborted) throw new Error('send cancelled');
-      const old = this.prior(plan.path, r.job.target.machineId);
+      const old = r.options.fresh ? null : this.prior(plan.path, r.job.target.machineId, r.options.destination);
       Object.assign(r.job.source, { path: plan.path, kind: plan.kind }); r.job.bytes.total = plan.bytes; r.job.files.total = plan.files; r.job.left = plan.left;
       if (plan.kind === 'file' && plan.files === 0) throw new Error('the source environment file was excluded; include it or choose another file');
       if (!r.intent) {
@@ -202,6 +237,7 @@ export class SendEngine {
       r.stage = r.intent.kind === 'folder' && r.intent.again ? r.intent.destination : `${r.intent.destination}.helm-partial-${r.job.id}`;
       run.destinationKey = `${r.job.target.machineId}:${r.intent.destination}`;
       for (const [id, other] of this.running) if (id !== r.job.id && other.destinationKey === run.destinationKey) throw new Error('another send is using this destination; retry when it finishes');
+      if (r.intent.again) await this.keepWork(r, plan, run.abort.signal);
       if (info.sendV2 !== true) {
         if (r.options.marker && info.precopiedHandoff !== true) throw new Error('target cannot receive copied task code; update Helm there');
         r.job.error = 'Older target: using helm copy; atomic publication and durable receiver receipts are unavailable.';
@@ -220,7 +256,7 @@ export class SendEngine {
           if (match) { r.job.bytes.sent = Number(match[1].replaceAll(',', '')); this.update(r); }
         } };
         await this.copy({ machine: r.job.target.machineId, source: plan.path, targetFolder: plan.kind === 'file' ? dirname(r.job.target.path) : r.job.target.path,
-          filterFile: plan.filterFile, excludes: plan.excludes, retries: 2 },
+          filterFile: plan.filterFile, excludes: plan.excludes, retries: 2, verifyContents: r.job.again },
           { network: this.net(), stdout: progress, stderr: { write() {} }, signal: run.abort.signal });
         if (r.options.marker) {
           const { writeMarkerDir } = await import('./bulk-transfer.js');
@@ -244,19 +280,21 @@ export class SendEngine {
           // Only a private stage may be pruned to match the source.
           const own = r.stage !== r.intent.destination;
           if (own) flags.push('--delete-delay');
-          if (r.intent.again) flags.push('--delay-updates');
+          if (r.intent.again) flags.push('--delay-updates', '--checksum');
           if (plan.filterFile) flags.push('--from0', '--filter', `merge ${plan.filterFile}`, ...(own ? ['--delete-excluded'] : []));
           for (const pattern of plan.excludes) flags.push('--exclude', pattern);
+          const rsync = rsyncCommand();
           let output = '', start = Date.now();
           const code = await new Promise((resolve, reject) => {
-            const child = this.spawnProcess('rsync', [...flags, '-e', remote, '--', plan.path + (plan.kind === 'folder' ? '/' : ''), `${r.job.target.machineId}:${rsyncPath(r.stage)}/`], { stdio: ['ignore','pipe','pipe'], detached: process.platform !== 'win32' }); run.child = child;
+            const child = this.spawnProcess(rsync, [...flags, '-e', remote, '--', plan.path + (plan.kind === 'folder' ? '/' : ''), `${r.job.target.machineId}:${rsyncPath(r.stage)}/`], { stdio: ['ignore','pipe','pipe'], detached: process.platform !== 'win32' }); run.child = child;
             const abort = () => { try { if (process.platform !== 'win32') process.kill(-child.pid, 'SIGTERM'); else child.kill(); } catch {} };
             run.abort.signal.addEventListener('abort', abort, { once: true });
             child.stdout.on('data', chunk => {
               output = (output + chunk).slice(-16384);
               // rsync 3.5 writes "1,212,416B  38% 1,051,379B/s"; older ones leave out the B and the commas in the rate.
-              const lines = [...output.matchAll(/([\d,]+)B?\s+\d+%\s+([\d.,]+)([kMGT]?)B\/s\s+(\d+):(\d+):(\d+).*?(?:xfr#(\d+))?/g)];
-              const p = lines.at(-1); if (p) { r.job.bytes.sent = Number(p[1].replaceAll(',','')); r.job.rate = Number(p[2].replaceAll(',','')) * ({ '': 1, k: 1024, M: 1048576, G: 1073741824, T: 1099511627776 }[p[3]]); r.job.eta = Number(p[4])*3600+Number(p[5])*60+Number(p[6]); const x = output.match(/xfr#(\d+)/g)?.at(-1); if (x) r.job.files.sent = Number(x.slice(4)); this.update(r); }
+              // The one from Homebrew on a Mac writes 807KB/s.
+              const lines = [...output.matchAll(/([\d,]+)B?\s+\d+%\s+([\d.,]+)([kKMGT]?)B\/s\s+(\d+):(\d+):(\d+).*?(?:xfr#(\d+))?/g)];
+              const p = lines.at(-1); if (p) { r.job.bytes.sent = Number(p[1].replaceAll(',','')); r.job.rate = Number(p[2].replaceAll(',','')) * ({ '': 1, k: 1024, K: 1024, M: 1048576, G: 1073741824, T: 1099511627776 }[p[3]]); r.job.eta = Number(p[4])*3600+Number(p[5])*60+Number(p[6]); const x = output.match(/xfr#(\d+)/g)?.at(-1); if (x) r.job.files.sent = Number(x.slice(4)); this.update(r); }
             });
             child.stderr.on('data', c => { r.tail = ((r.tail ?? '') + c).slice(-8192); });
             child.once('error', reject); child.once('close', code => { run.abort.signal.removeEventListener('abort', abort); resolve(code); });

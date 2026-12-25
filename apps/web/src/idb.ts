@@ -27,8 +27,8 @@ export type Store = typeof STORES[number];
 
 let conn: Promise<IDBDatabase | null> | null = null;
 
-/** The shared connection, or null if this browser will not give us one. */
-export function idb(): Promise<IDBDatabase | null> {
+/** Keep a slow open alive for draft files even after cache reads give up. */
+function openDatabase(): Promise<IDBDatabase | null> {
   if (conn) return conn;
   const attempt = new Promise<IDBDatabase | null>((resolve) => {
     let settled = false;
@@ -57,21 +57,28 @@ export function idb(): Promise<IDBDatabase | null> {
       // An older tab holding version 1 open blocks the upgrade. Do not hang
       // the caller on it; storage is best-effort everywhere it is used.
       req.onblocked = () => done(null);
-      timer = setTimeout(() => done(null), 1000);
+      timer = setTimeout(() => done(null), 10_000);
     } catch { done(null); }
   });
   conn = attempt.then((db) => { if (!db) conn = null; return db; });
   return conn;
 }
 
-/**
- * One request against one store. Rejects if the database is unusable, which
- * every caller treats as "no cache" rather than as an error worth showing.
- */
+/** Ordinary cache reads still give up after one second. */
+export function idb(): Promise<IDBDatabase | null> {
+  const opening = openDatabase();
+  return new Promise(resolve => {
+    const timer = setTimeout(() => resolve(null), 1000);
+    opening.then(db => { clearTimeout(timer); resolve(db); });
+  });
+}
+
+/** One request against one store. Rejects if the database is unusable. */
 export async function txn<T>(
   store: Store, mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>,
+  options: { waitForOpen?: boolean } = {},
 ): Promise<T> {
-  const db = await idb();
+  const db = await (options.waitForOpen ? openDatabase() : idb());
   if (!db) throw new Error('no indexedDB');
   return new Promise<T>((resolve, reject) => {
     const tx = db.transaction(store, mode);

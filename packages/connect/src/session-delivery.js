@@ -7,7 +7,7 @@ import { getProfiles, materialize } from './profiles.js';
 import { sessionSnapshot } from './transcript.js';
 import { canInspectExternalCodex } from './drivers/codex.js';
 import { devinUsageReport } from './devin-usage.js';
-import { defaultMode } from './modes.js';
+import { defaultMode, outsideModeError, outsideSource } from './modes.js';
 import { opencodeServiceSessions, opencodeServiceActive } from './opencode-service.js';
 import { hostedProcId } from './hosted-process.js';
 import { messageDelivery } from '@helm/protocol/message-delivery';
@@ -38,12 +38,17 @@ export class SessionDelivery {
    * Send a prompt to the agent, or raw text to the terminal.
    *
    * `raw` matters: from the terminal view every keystroke - arrows, ctrl-c,
-   * a bare newline - has to reach the pane untouched, whereas the chat view
+   * a bare newline - has to reach the terminal untouched, whereas the chat view
    * wants a whole message handed to the agent as a prompt.
    */
   async input(id, text, { raw = false, attachments = [], turnId: requestedTurnId = null, messageId, delivery = 'auto', references = [], source = 'user', history, terminalDelivery } = {}) {
     this.#core.rewinder.assertRewindUnlocked(id);
     const s = this.#sessions.get(id);
+    if (source === 'webhook' || source === 'github-watch') {
+      const error = outsideModeError(s);
+      if (error) throw new Error(error);
+      if (text.trimStart().startsWith('/')) throw new Error('Start the task with your instructions. Outside messages cannot run chat commands.');
+    }
     const numbered = this.#sessions.machineInputDelivery?.enabled === true
       || !!this.#sessions.inputDelivery?.state(id, requestedTurnId);
     const driven = s.driver || numbered && s.external;
@@ -75,7 +80,7 @@ export class SessionDelivery {
         // Retain these files for queued prompts and transcript reads.
         let prompt = body;
         if (images.length) {
-          const dir = join(HELM_DIR, 'native-images', randomBytes(12).toString('hex'));
+          const dir = join(HELM_DIR, 'native-images', id, randomBytes(12).toString('hex'));
           mkdirSync(dir, { recursive: true, mode: 0o700 });
           const refs = images.map((image, index) => {
             const path = join(dir, `image-${index + 1}.${extensions[image.mime]}`);
@@ -260,7 +265,9 @@ export class SessionDelivery {
       // cannot, since the first send into an idle session is briefly local
       // too without ever having waited.
       let sideband = !this.#sendHold(s) && delivery !== 'queue' && !raw && compact == null && !images.length && d?.canRunWhileBusy?.(clean);
-      let busy = !sideband && (s.queuePaused || this.#core.deliveryState.isSending(s.id) || this.#core.deliveryState.hasSettling(s.id) || s.status === 'working' || s.status === 'blocked' || this.#core.preparing(s));
+      // Messages kept waiting by a usage limit or a stop go first: this one joins them.
+      const waiting = !sideband && this.#core.deliveryState.queue(s.id)?.length > 0;
+      let busy = !sideband && (waiting || s.queuePaused || this.#core.deliveryState.isSending(s.id) || this.#core.deliveryState.hasSettling(s.id) || s.status === 'working' || s.status === 'blocked' || this.#core.preparing(s));
       const commandText = compact != null ? `/compact${compact ? ` ${compact}` : ''}` : clean;
       if (s.stoppedAt || stopGeneration !== (s.stopGeneration ?? 0) || !this.#core.index.has(id)) throw new Error('message cancelled because the thread was stopped');
       const item = { turnId, messageId, text: commandText, images, compact, delivery, references, referenceContext, stopGeneration, introduce, source, queued: busy };
@@ -272,7 +279,7 @@ export class SessionDelivery {
         type: 'turn.start', turnId, text: commandText, queued: busy,
         ...(messageId ? { messageId } : {}),
         ...(this.#sessions.inputDelivery?.state(id, turnId) ? { numbered: true } : {}),
-        delivery, references, referenceContext, ...(source === 'agent' ? { source } : {}),
+        delivery, references, referenceContext, ...(['agent', 'webhook', 'github-watch'].includes(source) ? { source } : {}),
         ...(introduce ? { introduce: true } : {}),
         ...(sideband ? { local: true } : {}),
         ...(compact != null ? { compact } : {}),
@@ -326,6 +333,7 @@ export class SessionDelivery {
           try { await this.#sessions.sendNow(s.id, turnId); }
           catch (err) { this.#sessions.log(`[${s.id}] could not send a message now: ${err.message}`); }
         } else if (delivery === 'auto') void this.handOver(s);
+        if (waiting) this.pump(s);
         return { ok: true, ...(shorten ? { compacted: shorten.tokens } : {}) };
       }
       this.#core.deliveryState.setSending(s.id);
@@ -342,17 +350,7 @@ export class SessionDelivery {
       await writeTerminalInput(this.#core.terminal(s), id, text, { delivery: terminalDelivery });
       return { ok: true };
     }
-    const handle = this.#core.handle(s);
-    const written = terminalDelivery?.beforeWrite();
-    if (s.agentName && !raw) {
-      this.#core.titles.prompted(s, text);
-      const result = await this.#sessions.runtime.sendPrompt(handle, text);
-      written?.();
-      return result;
-    }
-    const result = await this.#sessions.runtime.sendText(handle, text);
-    written?.();
-    return result;
+    throw new Error('This chat has no connected terminal.');
   }
 
   /**
@@ -405,6 +403,14 @@ export class SessionDelivery {
    */
   async #deliver(s, item, d = null) {
     if (this.#core.delegation.discardConsumedResult(s, item.turnId, item)) return;
+    // Close the old process before claiming the next message. Its exit
+    // must not count as a failure of the new delivery.
+    const previous = this.#core.drivers.get(s.id);
+    if (!s.quick && previous?.inSketch && previous.status === 'idle' && !previous.pending?.size
+      && !previous.backgroundTasks && !previous.pendingSteerInputs?.length) {
+      await this.#sessions.release(s.id);
+      d = null;
+    }
     const ledger = this.#sessions.inputDelivery;
     if (ledger?.claim(s.id, item.turnId) === false) return;
     const lease = ledger?.lease(s.id, item.turnId);
@@ -436,6 +442,15 @@ export class SessionDelivery {
     // Main only logs the write to the queue for a queued prompt.
     const directClaude = !lease && !item.queued && s.engine === 'claude' && item.compact == null;
     let writeStarted = false;
+    // Recheck queued messages after a restart, a provider change or a mode change.
+    const outside = outsideSource(item);
+    const checkOutside = () => {
+      if (!outside) return;
+      const error = outsideModeError(s) || outsideModeError({ engine: s.engine, mode: d.mode });
+      if (error || d.modeUnconfirmed || item.text.trimStart().startsWith('/')) {
+        throw Object.assign(new Error(error || 'Helm could not confirm safe settings for this outside message.'), { deliveryNotSent: true });
+      }
+    };
     const mark = (forced = false) => {
       this.#checkDelivery(s, item);
       const record = legacy ? item.queued && item.compact == null
@@ -448,6 +463,7 @@ export class SessionDelivery {
       writeStarted = true;
     };
     const beforeWrite = ({ local = false } = {}) => {
+      checkOutside();
       if (!lease || !d?.confirmsInputWrites) return mark();
       const written = this.#beginManagedWrite(s, item, ledger, lease, clientId, local);
       writeStarted = !!written;
@@ -466,13 +482,19 @@ export class SessionDelivery {
       }
       d ??= await this.#core.driver(s);
       if (lease && ledger.lease(s.id, item.turnId) !== lease) return;
+      if (outside) {
+        checkOutside();
+        await d.start();
+        checkOutside();
+      }
       if (this.#core.delegation.discardConsumedResult(s, item.turnId, item)) return;
       if (s.stoppedAt || (item.stopGeneration != null && item.stopGeneration !== (s.stopGeneration ?? 0))) {
         throw new Error('message cancelled because the thread was stopped');
       }
       if (item.compact != null) {
         if (!d.recordsInputAtWrite) mark(true);
-        echo = this.#expectEcho(s, d, item, item.text, lease);
+        // Helm closes the command once it is sent, so its late echo must not reopen it.
+        echo = this.#expectEcho(s, d, item, item.text, lease, true);
         const result = await d.compact(item.compact, identity);
         if (result?.accepted) {
           this.#core.deliveryState.removeAwaitingEcho(s.id, echo.turnId, d);
@@ -517,6 +539,7 @@ export class SessionDelivery {
       const prompt = context.length ? `${context.join('\n\n')}\n\nCurrent user request:\n${request}` : request;
       // A crash after the CLI call starts cannot prove that it did not read
       // this ticket. Record that boundary before either send method runs.
+      checkOutside();
       if (!d.recordsInputAtWrite) mark();
       sending = item.queued;
       if (item.images.length && driverTakesImages(d)) {
@@ -659,7 +682,18 @@ export class SessionDelivery {
     const said = item.madeWay ? `${words}\n\n${MADE_WAY_NOTE}` : words;
     if (item.text.trimStart().startsWith('/')) return words;
     // Hidden chats are Helm's own workers (titles, the keeper); their replies are data.
-    const remind = (text) => (this.#sessions.delegationBrief && !s.delegation?.hidden ? withReminder(text) : text);
+    const remind = (text) => {
+      if (!this.#sessions.delegationBrief || s.delegation?.hidden) return text;
+      if (s.engine !== 'webchat' && s.cwd) {
+        const { agents } = this.#sessions.coworkers(s.id);
+        if (agents.length) {
+          // Include only IDs. File names and titles are untrusted and stay out of instructions.
+          const ids = agents.map(a => a.contact ? a.id : `${a.id} (read only)`).join(', ');
+          text += `\n\n<helm_note>Other agents in this folder: ${ids}. Run helm coworkers --edit <files> before editing. Agree on shared files with helm say.</helm_note>`;
+        }
+      }
+      return withReminder(text);
+    };
     if (!item.introduce) return remind(said);
     const conversation = d?.engineSessionId ?? s.engineSessionId ?? null;
     // Chats told before this was tracked per conversation.
@@ -674,9 +708,9 @@ export class SessionDelivery {
   }
 
   /** Remember a message sent as a new turn until its echo names it. */
-  #expectEcho(s, driver, item, text, lease) {
+  #expectEcho(s, driver, item, text, lease, closed = false) {
     const entry = { turnId: item.turnId, driver, ownerText: item.text, checkpoint: item.checkpoint, source: item.source,
-      ...(!lease ? { text: text.trim() } : {}),
+      ...(!lease ? { text: text.trim() } : {}), ...(closed ? { closed: true } : {}),
       accept: () => { entry.accepted = true; } };
     // A CLI that never echoes must not grow this without end.
     this.#core.deliveryState.addAwaitingEcho(s.id, entry);
@@ -1298,6 +1332,9 @@ export class SessionDelivery {
         currentTicket.item.nativeRejected = true;
         rest.splice(next >= 0 ? next : previous + 1, 0, currentTicket.item);
         this.#core.deliveryState.restoreQueue(s.id, rest);
+        // Refused because no turn runs: the chat only says "working". Say
+        // idle, or the message waits forever for that turn to end.
+        if (d.status === 'idle' && s.status === 'working') this.#core.helmStatus(s, 'idle');
       } else if (!notSent && current && this.#core.deliveryState.steeredTicket(s.id, item.turnId)) {
         this.#unknownDelivery(s, item.turnId, err);
       }
@@ -1322,6 +1359,13 @@ export class SessionDelivery {
     const steered = this.#core.deliveryState.steered(s.id);
     const held = steered.find(x => x.turnId === inputId);
     const awaiting = this.#core.deliveryState.awaitingEcho(s.id).find(x => x.turnId === inputId);
+    // A /compact is closed when it is sent. Its echo comes after the
+    // compaction; turning that into an accept moved the finished bubble
+    // under the next reply, where it stayed while the reply ran.
+    if (awaiting?.closed && !held && !error) {
+      this.#core.deliveryState.removeAwaitingEcho(s.id, inputId, awaiting.driver);
+      return;
+    }
     if (!held && !awaiting) {
       const recovered = this.matchUnconfirmed(s, inputId);
       if (recovered) return this.confirmUnconfirmed(s, recovered, false, error);

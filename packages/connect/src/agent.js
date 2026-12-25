@@ -1,3 +1,4 @@
+import { GuestWork } from './guest-work.js';
 import { StartReceipts } from './start-receipts.js';
 import { assertRestoreReviewed } from './restore-guard.js';
 import { listIntegrations, addMcp, removeMcp, connectMcp, addSkills, removeSkill, changePlugin } from './integrations.js';
@@ -18,16 +19,16 @@ import {
 } from '@helm/protocol/network';
 import { wakeState, wakeHash, WAKE_EXEC } from '@helm/protocol/wake-state';
 import { localWakeAdapters, sendWake, wakeExecArgs } from './wake-machine.js';
-import { createRuntime } from './runtime/index.js';
 import { logReader, nativeFeatures } from './log-index-native.js';
 import { BASH_GUARD_MODES } from './pi-settings.js';
-import { modesFor, defaultMode } from './modes.js';
+import { modesFor, defaultMode, isReadOnly } from './modes.js';
 import { Sessions, wire } from './sessions.js';
 import { getProfiles, refreshProfiles, currentProfiles, materialize } from './profiles.js';
 import { listModels, mergeLiveModelCatalog, followNewModels, setAsideSignedOut } from './models.js';
 import { nativeControls, nativeModelChoices, nativeEffortChoices } from './native-controls.js';
 import { nativeClaudeAccount, nativeAccount } from './native-account.js';
 import { readProcess } from './takeover.js';
+import { codexLogin, codexSignIns } from './codex-login.js';
 import { usableProfiles, authStatuses } from './auth.js';
 import { listCommands } from './commands.js';
 import { contextLimit } from './context-limit.js';
@@ -50,17 +51,18 @@ import { LocalModelHost } from './local-model-host.js';
 import { LocalModelAccounts, localProfileCatalog } from './local-model-accounts.js';
 import { LocalModelJobs } from './local-model-jobs.js';
 import { Screens } from './screen.js';
-import { ownerSeenAt } from '@helm/protocol/owner-seen';
+import { ownerSeenAt, ownerDevice, noteOwnerDevice, OWNER_METHODS } from '@helm/protocol/owner-seen';
 import { publicHosts } from '@helm/protocol/share';
-import { brief, render, summaryLine, readThread, readSnapshot, sessionMatches, snapshotReply, writeSnapshot, mergeSnapshot, fold } from './brain.js';
+import { brief, render, summaryLine, readThread, readSnapshot, FULL_ID, sessionMatches, snapshotReply, writeSnapshot, mergeSnapshot, fold } from './brain.js';
 import { forWire } from './events.js';
 import { hubRpc } from './hub-client.js';
 import { HubMesh } from './hub-mesh.js';
 import { transcribe, canTranscribe, setGroqKey, directVoice } from './voice.js';
-import { codeKeyInfo, codeSigningInfo, answerCodeKeyProof } from './code-transfer.js';
+import { publishedKeys, answerCodeKeyProof } from './code-transfer.js';
 import { Handoffs } from './handoffs.js';
 import { TaskTransfers } from './task-transfer.js';
 import { ChatMoves } from './chat-move.js';
+import { connectApp } from './share-http.js';
 import { TunnelSender, TunnelReceiver, TUNNEL_SOCKET_LIMIT, STREAM_WINDOW, tunnelWindow } from './tunnel-flow.js';
 import { Transfers } from './transfers.js';
 import { CliUpdater } from './cli-updates.js';
@@ -71,11 +73,13 @@ import { GitTours } from './git-tour.js';
 import { worktreeNote } from './chat-worktree.js';
 import { createGithubMonitor } from './github.js';
 import { createGithubRepos } from './github-repos.js';
-import { agentCatalog, markShown, helmBrief } from './delegation.js';
+import { agentCatalog, markShown, helmBrief, quickChatNote } from './delegation.js';
 import { loadOwner, mergeOwner, ownerHash, editOwner } from '../../protocol/owner.js';
+import { sidebarVersion, syncSidebar, watchSidebar } from '../../protocol/sidebar.js';
 import { OwnerKeeper, ownerWords, askHidden } from './owner-keeper.js';
 import { SearchIndex } from './search-index.js';
 import { EVENTS_DIR } from './events.js';
+import { saveCompileCache } from './compile-cache.js';
 import { SendEngine } from './send-engine.js';
 import { CopyReceiver } from './copy-transport.js';
 import { Schedules } from './schedules.js';
@@ -118,6 +122,8 @@ const COMPACT_EVERY_MS = 6 * 60 * 60_000;
 const HEARTBEAT_MS = 20_000;
 /** Cache warm-ups wait this long, so they never compete with coming online. */
 const WARM_DELAY_MS = 2_000;
+/** Everything a start loads is in by now. */
+const SAVE_CODE_MS = 5_000;
 /** The first quiet update check, once startup has settled. */
 const UPDATE_AFTER_START_MS = 20_000;
 /** How often machines compare saved versions. */
@@ -170,8 +176,9 @@ export class Link {
   #opening = null;
   #probeTimer = null;
 
-  constructor(daemon, url, { hintFor, recoveryTimeout = 5000 } = {}) {
+  constructor(daemon, url, { hintFor, recoveryTimeout = 5000, handshakeTimeout = 15_000 } = {}) {
     this.daemon = daemon;
+    this.handshakeTimeout = handshakeTimeout;
     this.url = url;
     this.id = url;
     this.connected = false;
@@ -369,13 +376,13 @@ export class Link {
       `&info=${encodeURIComponent(JSON.stringify(info))}` +
       '&binaryTunnel=1&watched=1&lanes=1' +
       (isSelf ? '&role=self' : ''),
-      { headers: { authorization: `Bearer ${credential}` }, handshakeTimeout: 15_000 }
+      { headers: { authorization: `Bearer ${credential}` }, handshakeTimeout: this.handshakeTimeout }
     );
     this.#ws = ws;
     this.binaryTunnel = false;
     // Pieces go out only after this hub's welcome says it joins them.
     this.lanes = false;
-    this.#out = new FrameLanes(ws, { text: () => this.lanes, binary: () => this.lanes && this.binaryTunnel });
+    this.#out = new FrameLanes(ws, { text: () => this.lanes, binary: () => this.lanes && this.binaryTunnel, local: isSelf });
     const parts = new TunnelFrames();
     const pieces = new FramePieces();
 
@@ -383,6 +390,7 @@ export class Link {
       if (!current()) { ws.terminate(); return; }
       this.#backoff = RECONNECT_MIN;
       this.connected = true;
+      this.refused = false;
       this.watched = true;
       this.#heartbeat();
       this.daemon.onLinkUp(this);
@@ -427,6 +435,9 @@ export class Link {
     ws.on('unexpected-response', (_request, response) => {
       response.resume();
       ws.terminate();
+      if (response.statusCode !== 401 || this.refused || !current()) return;
+      this.refused = true;
+      console.log(`[helm] ${this.url} refused the sign-in of this machine. Check that both clocks are correct and that "helm machines" there still lists this machine. Helm tries again.`);
     });
   }
 }
@@ -441,6 +452,8 @@ export class Daemon {
   #syncAgain = false;
   /** Machines told about a version: "machine commit". */
   #toldNewer = new Set();
+  /** Versions already compared that both have their own changes: "mine theirs". */
+  #differ = new Map();
   /** Set when this machine and another both have their own changes. */
   syncNote = null;
 
@@ -456,7 +469,7 @@ export class Daemon {
       const running = (await this.#versionP)?.full;
       const net = loadNetwork() ?? this.net;
       const r = await synchronizeVersion({ running, currentVersion, rebuildIfCommitted,
-        rebuildStaleApp, syncFromBundle, net, id: this.id, rpc: hubRpc, told: this.#toldNewer });
+        rebuildStaleApp, syncFromBundle, net, id: this.id, rpc: hubRpc, told: this.#toldNewer, differ: this.#differ });
       this.syncNote = r.note ?? null;
       if (r.updated) { this.#syncAgain = false; console.log('[helm] updated Helm - restarting now'); }
     } catch (err) {
@@ -476,6 +489,10 @@ export class Daemon {
   #stopped = false;
   #reconcile = null;
   #stopWatch = null;
+  /** The member list our SSH files were last written from, and the last write error. */
+  #sshHash = null;
+  #sshError = null;
+  #stopSidebar = null;
   /** This process's half of an event id; a restart must not reuse ids. */
   #boot = Math.random().toString(36).slice(2, 8);
   #emitted = 0;
@@ -496,6 +513,7 @@ export class Daemon {
     if (!net) throw new Error('this machine is not in a network - run `helm up`');
     this.net = net;
     this.port = port;
+    this.guestWork = new GuestWork();
     this.extra = extra;
     // What was supplied by hand, as opposed to by a tunnel that may go away.
     this.advertised = advertised ?? [];
@@ -544,20 +562,15 @@ export class Daemon {
       } });
     this.cliUpdates = new CliUpdater({
       auto: () => cliAutoUpdate(),
-      // Only asked on Windows, where a running program can not be replaced.
-      busy: async (engine) => (await this.sessions.list())
+      busy: async (engine) => (await this.sessions.list({ includeDelegations: true }))
         .some((x) => x.engine === engine && ['working', 'blocked', 'starting'].includes(x.status)),
     });
   }
 
   async start() {
     await this.#checkNetworkRecovery();
-    // What every link reports about this machine starts being worked out now,
-    // beside the wait for herdr, instead of after it - see describe().
     this.#versionP = currentVersion().catch(() => null);
     import('./pty.js').then((m) => m.loadPty()).catch(() => {});
-    this.runtime = await createRuntime();
-    this.runtimeInfo = await this.runtime.ensureReady();
 
     this.peers = new PeerHub(
       (peer, payload, link) =>
@@ -577,7 +590,8 @@ export class Daemon {
       }
     );
 
-    this.sessions = new Sessions(this.runtime, { log: (m) => console.error(`[helm] ${m}`) });
+    this.sessions = new Sessions({ log: (m) => console.error(`[helm] ${m}`) });
+    this.sessions.setNativeViewers(() => this.live.some(link => link.watched));
     this.sessions.localModelAccounts = this.localModelAccounts;
     // helm sudo: cards Helm asks itself, answered through Sessions.answer.
     this.sudo = new AdminRuns({ sessions: this.sessions, machineName: () => this.name, log: (m) => console.error(`[helm] ${m}`) });
@@ -597,6 +611,7 @@ export class Daemon {
     this.sessions.sentAgentMessage = (from, to, since) => this.agentMessages.sentSince(from, to, since);
     // Helpers on other machines report to their chat's machine through these.
     this.sessions.remoteRpc = (env, method, params) => hubRpc(loadNetwork() ?? this.net, env, method, params, { timeout: 30_000 });
+    this.sessions.machineOnline = (id) => this.sendPresence()[id]?.online;
     this.sessions.selfId = this.id;
     this.sessions.machineName = (id) => (loadNetwork() ?? this.net).machines?.[id]?.name ?? null;
     if (brainHost((loadNetwork() ?? this.net).machines)?.id !== this.id) this.sessions.retireBrains();
@@ -627,7 +642,7 @@ export class Daemon {
       publicOrigin: () => { const host = publicHosts(loadNetwork() ?? this.net)[0]; return host ? `https://${this.schedules.shareName}.${host}` : null; } }); }
     catch (error) { console.error(`[helm] schedules unavailable: ${error.message}`); }
     // A chat in its own worktree is also told where its work goes back to.
-    this.sessions.delegationBrief = (s) => [helmBrief(loadNetwork() ?? this.net, { parentId: s?.delegation?.parentId ?? null, engine: s?.engine ?? null }), worktreeNote(s)].filter(Boolean).join('\n');
+    this.sessions.delegationBrief = (s) => [helmBrief(loadNetwork() ?? this.net, { parentId: s?.delegation?.parentId ?? null, engine: s?.engine ?? null }), quickChatNote(s), worktreeNote(s)].filter(Boolean).join('\n');
     // What was said in every chat here, for the search box (search-index.js).
     this.search = new SearchIndex({ log: (line) => console.log(`[helm] ${line}`) });
     this.keeper = new OwnerKeeper({
@@ -736,7 +751,6 @@ export class Daemon {
       }
     });
     this.sessions.on('discovery', () => this.#updates.push({}));
-    this.sessions.on('digest', (digest) => this.#emit(E.DIGEST, { digest }));
     this.sessions.on('data', (delta) => this.#emit(E.SESSION_DATA, delta));
     this.sessions.on('exit', (e) => this.#emit(E.SESSION_EXIT, e));
     this.sessions.on('transcript', (ref) => this.#emit(E.SESSION_TRANSCRIPT, ref));
@@ -795,6 +809,10 @@ export class Daemon {
           const done = await this.sessions.events.compactAll({ stopped: () => this.#stopped });
           if (done.removed) console.log(`[helm] chat history: joined ${done.removed} rows in ${done.chats} chats`);
         } catch (err) { console.error('[helm] chat history:', err?.message || err); }
+        try {
+          const removed = await this.sessions.cleanCheckpoints();
+          if (removed) console.log(`[helm] removed ${removed} rewind points of deleted chats`);
+        } catch (err) { console.error('[helm] rewind points:', err?.message || err); }
         if (!this.#stopped) compact(COMPACT_EVERY_MS);
       }, next);
       this.#compactTimer.unref?.();
@@ -830,6 +848,7 @@ export class Daemon {
     this.lan.start().catch((err) => console.error('[helm] local network discovery:', err?.message || err));
     this.networkMonitor = new NetworkMonitor(reason => this.#networkChanged(reason));
     void this.networkMonitor.start().catch(error => console.warn('[helm] network monitor:', error.message));
+    this.#stopSidebar = watchSidebar(({ version }) => this.broadcastFrame(T.SIDEBAR, { version }));
     // Start the fingerprint exchange the moment our roster changes instead of
     // at the next tick: a removal typed on this machine reaches the hubs in a
     // second, not up to fifteen. The tick below remains the net under it.
@@ -844,6 +863,7 @@ export class Daemon {
       else this.peers?.dropRevoked(net.revoked);
       this.copyReceiver?.dropRevoked(net.revoked);
       this.mesh?.dropRevoked(net.revoked);
+      this.#syncSsh(net);
     });
     this.#reconcile = setInterval(
       () => this.#tick().catch((err) =>
@@ -858,6 +878,8 @@ export class Daemon {
     // every couple of minutes.
     const first = setTimeout(() => { if (!this.#stopped) void this.#syncVersions(); }, UPDATE_AFTER_START_MS);
     first.unref?.();
+    const saveCode = setTimeout(saveCompileCache, SAVE_CODE_MS);
+    saveCode.unref?.();
     // Browser folders of chats deleted while Helm was down, and the space
     // closed windows refill by themselves.
     const tidy = setTimeout(() => { if (!this.#stopped) void this.browsers.manager.tidy().catch(() => {}); }, 60_000);
@@ -947,6 +969,7 @@ export class Daemon {
     this.sudo?.stop();
     this.phone?.stop();
     this.sharedKeys?.stop();
+    this.guestWork.stop();
     clearInterval(this.#brainTimer);
     clearTimeout(this.#compactTimer);
     clearTimeout(this.#keeperFirst);
@@ -964,6 +987,7 @@ export class Daemon {
     this.search?.close();
     this.github?.stop();
     this.#stopWatch?.();
+    this.#stopSidebar?.();
     this.lan?.stop();
     this.networkMonitor?.stop();
     for (const link of this.#links.values()) link.stop();
@@ -980,7 +1004,6 @@ export class Daemon {
     this.#tunnels.clear();
     await this.copyReceiver?.stop();
     this.peers?.stop();
-    this.runtime?.stop();
     this.usage?.stop();
     // Hosted agents are detached by Sessions.stop() and rebound at boot;
     // local ones are stopped as before. Awaiting this is important during a
@@ -1077,8 +1100,7 @@ export class Daemon {
     this.routes();
     void this.#checkNetworkRecovery().catch(error => console.warn('[helm] packet-size recovery:', error.message));
     // `helm leave` removed the roster: this machine is in no network now.
-    // Checked first, because #publishSelf would write the kept copy back;
-    // every direct channel goes, so the other side's streams end too.
+    // Every direct channel goes, so the other side's streams end too.
     let left = false;
     try { left = loadNetwork() === null; } catch { /* unreadable is not gone */ }
     if (left) {
@@ -1097,6 +1119,7 @@ export class Daemon {
       this.broadcastFrame(T.ROSTER, { hash: rosterHash(net) });
       for (const link of this.#links.values()) link.ownerOffered = false;
       this.broadcastFrame(T.OWNER, { hash: ownerHash(loadOwner()) });
+      this.broadcastFrame(T.SIDEBAR, sidebarVersion());
       this.broadcastFrame(T.WAKE_STATE, { hash: wakeHash(wakeState.records(net)) });
       // A direct WebRTC channel is authenticated once, when the hub makes the
       // introduction. Revocation has to reach it too, or a removed phone
@@ -1105,9 +1128,30 @@ export class Daemon {
       else this.peers?.dropRevoked(net.revoked);
       this.copyReceiver?.dropRevoked(net.revoked);
       this.mesh?.dropRevoked(net.revoked);
+      if (this.#sshHash !== rosterHash(net)) this.#syncSsh(net);
     }
 
     this.#reconcileLinks();
+  }
+
+  /**
+   * Write our SSH files from the member list. Done on every change of that
+   * list, not only when a hub sends PEERS: no hub sends it when the removed
+   * machine was offline, and its key would keep working. A write that failed
+   * is tried again on the next tick.
+   */
+  #syncSsh(net) {
+    try {
+      applyPeers(Object.values(net.machines ?? {})
+        .filter((m) => m.pubkey && m.id !== net.self)
+        .map((m) => ({ name: m.name, pubkey: m.pubkey, sshUser: m.sshUser, sshPort: m.sshPort ?? 22 })));
+      this.#sshHash = rosterHash(net);
+      this.#sshError = null;
+    } catch (error) {
+      this.#sshHash = null;
+      if (this.#sshError !== error.message) console.error('[helm] Could not update the SSH files:', error.message);
+      this.#sshError = error.message;
+    }
   }
 
   #reconcileLinks() {
@@ -1136,18 +1180,20 @@ export class Daemon {
    * the steady state is a no-op.
    */
   async #publishSelf() {
-    const net = loadNetwork() ?? this.net;
     const endpoints = [...new Set(this.extra)].filter(secureHubAddress);
     const ssh = await sshInfo().catch(() => ({}));
-    const code = codeKeyInfo();
-    const signing = codeSigningInfo();
+    // Read after the wait: this saves the whole member list, and an older
+    // copy would undo a removal, or a `helm leave`, made during it.
+    const net = loadNetwork();
+    if (!net) return;
+    const keys = publishedKeys();
     this.net = describeSelf(net, {
       endpoints,
       pubkey: ssh.pubkey,
       sshUser: ssh.sshUser,
       sshPort: ssh.sshPort,
-      codePubkey: code.codePubkey,
-      codeSignPubkey: signing.codeSignPubkey,
+      codePubkey: keys.codePubkey,
+      codeSignPubkey: keys.codeSignPubkey,
       sendV2: true,
       signedHub: true,
     });
@@ -1219,15 +1265,15 @@ export class Daemon {
     // wire. A daemon running in a terminal is not restarted: the flags it
     // was started with are the owner's to change, and the note says so.
     const underService = Boolean(process.env.INVOCATION_ID);
-    const reinstall = (args) => {
+    const reinstall = (address) => {
       if (!underService) {
         notes.push('Helm runs outside the installed service. ' +
           'Restart `helm up` with the new flags to keep this change.');
         return;
       }
       setTimeout(async () => {
-        const { installService } = await import('./service.js');
-        await installService({ mode: 'serve', args })
+        const { installForHome } = await import('./service.js');
+        await installForHome(address)
           .catch((err) => console.error(`[helm] service after redesignate: ${err?.message || err}`));
       }, 1500);
     };
@@ -1248,8 +1294,8 @@ export class Daemon {
         ?? await (await import('./caddy.js')).claimFreeHttps(this.port);
       if (!this.advertised.includes(home)) this.advertised.push(home);
       if (!this.extra.includes(home)) this.extra.push(home);
-      // --host 127.0.0.1: behind Caddy only this machine itself should answer.
-      reinstall(['--advertise', home, '--host', '127.0.0.1']);
+      // Behind Caddy only this machine itself should answer (homeOptions).
+      reinstall(home);
       notes.push(`This machine serves the network at ${home}.`);
     } else if (from === 'vm') {
       // The advertised https address is what made it the home. Tunnels and
@@ -1257,7 +1303,7 @@ export class Daemon {
       const drop = new Set(this.advertised.filter((e) => e.startsWith('https://')));
       this.advertised = this.advertised.filter((e) => !drop.has(e));
       this.extra = this.extra.filter((e) => !drop.has(e));
-      reinstall(['--host', '0.0.0.0']);
+      reinstall(null);
       notes.push('Remove its Caddy site with: ' +
         'sudo rm /etc/caddy/helm.caddy && sudo systemctl reload caddy');
     }
@@ -1265,7 +1311,10 @@ export class Daemon {
     // Publish the new endpoint set before the kind lands, so the record
     // never says "vm" while still advertising a dead address or vice versa.
     await this.#publishSelf();
-    const fresh = loadNetwork() ?? net;
+    // Not the list from before the waits above: that would undo a removal,
+    // or a `helm leave`, made meanwhile.
+    const fresh = loadNetwork();
+    if (!fresh) throw new Error('This machine left the network.');
     fresh.role = kind;
     this.net = describeSelf(fresh, { kind });
     saveNetwork(this.net);
@@ -1291,6 +1340,7 @@ export class Daemon {
       link.send(T.WAKE_STATE, { records: Object.values(wakeState.records(net)) });
     }
     link.send(T.OWNER, { hash: ownerHash(loadOwner()) });
+    link.send(T.SIDEBAR, sidebarVersion());
     if (!local) this.mesh?.up(link);
     // One way into each machine's hub: whichever of a heard address and the
     // roster's came up first, the other is dropped now rather than at the
@@ -1378,6 +1428,7 @@ export class Daemon {
 
   attachHub(hub) {
     this.localOnline = hub.online;
+    this.guests = hub.guests;
     // Direct channels to other machines, with the hubs as the backup. Off
     // with `"directRoutes": false` in ~/.helm/config.json.
     this.mesh = new HubMesh(loadNetwork, hub.meshChanged, hub.meshEvent, hub.meshSignal,
@@ -1450,6 +1501,33 @@ export class Daemon {
       cwd: text(about.cwd), home: text(about.home), generation: Number.isInteger(about.generation) ? about.generation : 0 };
   }
 
+  async #heavyHelper(p) {
+    const parent = this.sessions.get(p.id);
+    const generation = parent.stopGeneration;
+    const cwd = parent.cwd;
+    const model = p.model;
+    if (!model || !cwd || parent.quick || parent.folderLost || (!parent.driver && !parent.nativeChat)) return null;
+    const { helperProject, placeHelper } = await import('./helper-placement.js');
+    const { machineStats } = await import('./machine-stats.js');
+    const net = loadNetwork() ?? this.net;
+    const project = await helperProject(cwd);
+    const pick = project && await placeHelper({
+      net, presence: this.sendPresence(), local: machineStats,
+      request: { project, profileId: p.profileId, engine: p.heavy, model },
+      probe: (machine, params) => hubRpc(net, machine, 'session.helper-offer', params, { timeout: 3500, budget: 3500 }),
+    });
+    // Recheck edits made while a slow peer answered.
+    const current = pick && await helperProject(cwd);
+    if (generation !== parent.stopGeneration || cwd !== parent.cwd || this.sessions.get(p.id) !== parent) {
+      throw new Error('The parent stopped or moved before the helper started.');
+    }
+    if (!pick || current?.commit !== project.commit || current.origin !== project.origin || !this.sendPresence()[pick.machine]?.online) return null;
+    // Never retry locally once a launch might have reached the other machine.
+    const reply = await this.#delegateAway({ ...p, ...pick, model, worktree: true, helperCommit: project.commit });
+    reply.session.machineName = net.machines[pick.machine].name;
+    return reply;
+  }
+
   /** `helm delegate --machine`: start the helper there and keep it under its chat here. */
   async #delegateAway(p) {
     const parent = this.sessions.get(p.id);
@@ -1459,7 +1537,7 @@ export class Daemon {
     }
     const net = loadNetwork() ?? this.net;
     const target = net.machines?.[p.machine];
-    if (!target) throw new Error('Helm does not know that machine.');
+    if (!target || net.revoked?.[p.machine]) throw new Error('Helm does not know that machine.');
     const { id: _id, machine, callerThreadId: _thread, ...ask } = p;
     let reply;
     try {
@@ -1580,7 +1658,7 @@ export class Daemon {
     // answer changes only when an update lands, and an update restarts us.
     this.#about ??= Promise.all([
       this.#versionP ?? currentVersion().catch(() => null),
-      this.sessions.terminalBackend().catch(() => 'panes'),
+      this.sessions.terminalBackend().catch(() => 'unavailable'),
     ]);
     const [version, terminals] = await this.#about;
     this.version = version;
@@ -1606,10 +1684,9 @@ export class Daemon {
       platform: platform(),
       arch: arch(),
       release: release(),
-      runtime: this.runtimeInfo,
+      runtime: { name: 'helm' },
       logReader,
       rustFeatures: nativeFeatures,
-      // 'pty' or 'panes': what a terminal here will actually be.
       terminals,
       // Whether this machine can turn a recording into words. The composer
       // only offers a microphone when something in the network can, so a
@@ -1753,6 +1830,10 @@ export class Daemon {
         return;
       }
 
+      case T.SIDEBAR:
+        syncSidebar(msg, part => link.send(T.SIDEBAR, part));
+        return;
+
       // The owner's preferences: the roster's exchange above, for one record
       // any machine may write (protocol/owner.js).
       case T.OWNER: {
@@ -1787,10 +1868,8 @@ export class Daemon {
           this.#reconcileLinks();
         }
         const known = loadNetwork() ?? net;
-        if (!known) return;
-        return applyPeers(Object.values(known.machines ?? {})
-          .filter((m) => m.pubkey && m.id !== known.self)
-          .map((m) => ({ name: m.name, pubkey: m.pubkey, sshUser: m.sshUser, sshPort: m.sshPort ?? 22 })));
+        if (known) this.#syncSsh(known);
+        return;
       }
 
       case T.TUNNEL_OPEN:
@@ -1939,13 +2018,15 @@ export class Daemon {
    * interface. This is how ssh reaches a box behind NAT: the daemon already
    * holds the outbound connection, so nothing has to accept an inbound one.
    */
-  #openTunnel(link, { sid, port, flow, window }, { direct = false } = {}) {
+  #openTunnel(link, { sid, port, flow, window, http }, { direct = false } = {}) {
     const wanted = Number(port) || 22;
     if (!this.#allowedTunnelPorts().includes(wanted)) {
       return link.send(T.TUNNEL_CLOSE, { sid, reason: 'port not allowed' });
     }
     const key = this.#key(link, sid);
-    const sock = connectLoopback(wanted);
+    // A link's page and files: HTTP that Helm answers for the app.
+    const web = http === 1 && flow === 1;
+    const sock = web ? connectApp(wanted) : connectLoopback(wanted);
     const tunnel = { sock, link, direct, release: beginTransferActivity() };
     this.#tunnels.set(key, tunnel);
     // The entry under this key, if it is still this stream's: a new stream
@@ -1960,7 +2041,7 @@ export class Daemon {
       link.send(T.TUNNEL_CLOSE, { sid, reason });
       sock.destroy();
     };
-    sock.on('connect', () => {
+    const ready = () => {
       const negotiated = flow === 1;
       // `window`: what this end takes. Offered only when the open carried an
       // offer, so an older hub that drops it keeps both directions at 512 KiB.
@@ -1978,7 +2059,9 @@ export class Daemon {
       } else {
         sock.on('data', chunk => link.send(T.TUNNEL_DATA, { sid, data: chunk.toString('base64') }));
       }
-    });
+    };
+    // The hub sends its request right behind the open, so take it now.
+    if (web) ready(); else sock.on('connect', ready);
     sock.on('error', err => end(err.message));
     sock.on('close', () => {
       if (tunnel.sender && mine()) tunnel.sender.finish(() => end('closed'));
@@ -2041,6 +2124,11 @@ export class Daemon {
   }
 
   async dispatch(method, p, caller) {
+    if (caller && OWNER_METHODS.has(method)) noteOwnerDevice((loadNetwork() ?? this.net)?.devices?.[caller]);
+    if (method === 'browser.ownerCheck') {
+      if (!this.#selfOrOwner(caller) || caller === this.net.self) throw new Error('Open this check on a linked owner device.');
+      return this.browsers.manager.ownerCheck(p, caller);
+    }
     if (method.startsWith('browser.')) return this.browsers.dispatch(method, p);
     // Admin commands: only this machine's own helm and the owner's devices.
     // A screen shows and drives the whole desktop: the owner only.
@@ -2065,7 +2153,8 @@ export class Daemon {
     }
     if (method.startsWith('phone.')) {
       if (!this.phone) throw new Error('Helm is starting. Try again.');
-      return this.phone.dispatch(method, p, { trusted: this.#selfOrOwner(caller) });
+      const trusted = this.#selfOrOwner(caller);
+      return this.phone.dispatch(method, p, { trusted, ownerDevice: trusted && caller !== this.net.self });
     }
     if (method.startsWith('keys.') && !['keys.exec', 'keys.start', 'keys.delegate'].includes(method)) {
       await this.sessionRecovery;
@@ -2076,10 +2165,21 @@ export class Daemon {
       const net = loadNetwork() ?? this.net;
       if (!caller || !net.devices?.[caller] || net.revoked?.[caller]) throw new Error('Approve shared keys in the Helm app.');
     }
+    // The answer to an admin card follows the same rule as `sudo.*` above.
+    if ([M.SESSION_ANSWER, 'session.answer-deliver'].includes(method) && this.sudo?.owns(p.requestId) && !this.#selfOrOwner(caller)) {
+      throw new Error('Answer this admin command in the Helm app, or on the machine that asks.');
+    }
     switch (method) {
+      case M.GUEST_MANAGE:
+        if (!this.#selfOrOwner(caller)) this.#pairedCaller(caller);
+        return this.guests.manage(p);
+      case M.GUEST_OPTIONS: return this.guestWork.options(this.localModels);
+      case M.GUEST_RUN: return this.guestWork.run(p, this.localModels);
+      case M.GUEST_CANCEL: this.guestWork.cancel(p.id); return { ok: true };
       case 'keys.exec':
       case M.EXEC_START: {
-        if (p.sessionId && ['plan', 'readonly', 'read'].includes(this.sessions.get(p.sessionId).mode)) {
+        const chat = p.sessionId && this.sessions.get(p.sessionId);
+        if (chat && isReadOnly(chat.engine, chat.mode)) {
           throw new Error('a read-only session cannot start managed commands');
         }
         if (method === 'keys.exec') {
@@ -2139,7 +2239,7 @@ export class Daemon {
         else if (p.relay) return { on: await this.agentMessages.deliveryEnabled(p.relay) };
         return { on: this.inputDelivery.enabled };
 
-      case M.ENV_BUNDLE: return makeBundle({ have: Array.isArray(p.have) ? p.have : [] });
+      case M.ENV_BUNDLE: return makeBundle({ have: Array.isArray(p.have) ? p.have : [], after: p.after });
       // Another machine runs a newer version: check now. The round itself
       // asks every machine, so a false notice costs one check.
       case M.ENV_NEWER: {
@@ -2206,20 +2306,22 @@ export class Daemon {
       // The owner's preferences: the same list on every machine, so any one
       // answers; the keeper's run state lives on the keeper's machine.
       case M.OWNER_GET:
-        return { record: loadOwner(), keeper: this.keeper.status() };
+        // `merges`: owner.set takes `base` and keeps changes from other devices.
+        return { record: loadOwner(), keeper: this.keeper.status(), merges: true };
       case M.OWNER_SET: {
-        const { record, changed } = editOwner({
+        const { record, changed, merged } = editOwner({
           lines: p.lines === undefined ? undefined : Array.isArray(p.lines) ? p.lines.map(String) : String(p.lines),
+          base: Array.isArray(p.base) ? p.base.map(String) : undefined,
           keeper: typeof p.keeper === 'boolean' ? p.keeper : undefined,
         }, {
           by: 'owner', where: this.name,
           why: p.lines === undefined ? `Keeper turned ${p.keeper ? 'on' : 'off'}` : 'Edited in the app',
         });
         if (changed) this.broadcastFrame(T.OWNER, { record });
-        return { record, keeper: this.keeper.status() };
+        return { record, keeper: this.keeper.status(), merges: true, ...(merged ? { merged } : {}) };
       }
       case M.OWNER_KEEP:
-        return { record: loadOwner(), keeper: this.keeper.runNow() };
+        return { record: loadOwner(), keeper: this.keeper.runNow(), merges: true };
       case M.SESSION_SEARCH: {
         // The first search after install reads every chat log once (a second
         // or two); after that the index follows live events and only logs that grew.
@@ -2243,7 +2345,8 @@ export class Daemon {
         // Only a hub's own call (no member behind it) gets the hashes. A
         // private link goes only to a hub that says it can keep one private:
         // an older hub would not know the flag and serve it to anyone.
-        if (p.forHub && !caller) return { shares: p.members ? shares : shares.filter((s) => !s.private) };
+        // `http`: this machine ends a link's tunnel in share-http.js.
+        if (p.forHub && !caller) return { shares: p.members ? shares : shares.filter((s) => !s.private), features: ['http'] };
         // `features` tells the app and CLI this machine can make private links.
         return { shares: shares.map(this.#shareView), features: ['private', 'name-check'] };
       }
@@ -2266,7 +2369,7 @@ export class Daemon {
         return { removed: removeShare(p.name) };
 
       case M.FORWARD_LIST:
-        return { forwards: this.forwards.list(), ownerSeenAt: ownerSeenAt(), features: ['forward'] };
+        return { forwards: this.forwards.list(), ownerSeenAt: ownerSeenAt(), ownerDevice: ownerDevice(), features: ['forward'] };
       case M.FORWARD_ADD:
         return { forward: await this.forwards.add(p) };
       case M.FORWARD_REMOVE:
@@ -2343,6 +2446,12 @@ export class Daemon {
       case M.INTEGRATIONS_PLUGINS_ADD: return changePlugin(p);
       case M.INTEGRATIONS_PLUGINS_REMOVE: return changePlugin(p, true);
 
+      case M.CODEX_LOGIN: {
+        const net = loadNetwork() ?? this.net;
+        if (!caller || !net.devices?.[caller] || net.revoked?.[caller]) throw new Error('Sign in from a paired Helm device.');
+        return codexLogin(await getProfiles(), caller, p);
+      }
+
       case M.PROFILE_LIST: {
         // Asked for the list means somebody is looking at what this machine
         // can run - the one moment a stale answer is a wrong one. Discovery
@@ -2361,8 +2470,23 @@ export class Daemon {
           profiles: profiles.map((x) => ({
             ...x, account: accountKey(x), prefs: modelPrefs(x, cfg), defaults: startPrefs(x, cfg),
           })),
+          codexSignIns: codexSignIns(found, profiles),
           picker: pickerPrefs(cfg),
         };
+      }
+
+      case 'session.helper-offer': {
+        this.#pairedCaller(caller);
+        const { matchingCheckout, acceptsHelper, helperRoom } = await import('./helper-placement.js');
+        const { machineStats } = await import('./machine-stats.js');
+        const profile = (await currentProfiles()).find(a => a.id === p.profileId && a.engine === p.engine && !a.disabled);
+        if (!profile || pickerPrefs().hidden.includes(accountKey(profile))) return null;
+        const recent = readSnapshot().machines?.[this.id]?.sessions ?? [];
+        const cwd = await matchingCheckout(p.project, [...listProjects().map(x => x.path), ...recent.map(x => x.cwd)]);
+        if (!cwd) return null;
+        const [agent] = await agentCatalog([profile], await authStatuses([profile]));
+        if (!agent || !acceptsHelper({ ...agent, limits: this.sessions.limits.windows(profile) }, p)) return null;
+        return { cwd, room: helperRoom(await machineStats()) };
       }
 
       case M.AGENT_LIST: {
@@ -2472,7 +2596,7 @@ export class Daemon {
         // `models` is the cached catalogue object - copy before folding in
         // prefs/extras so the cache never carries one session's answer.
         let filtered = applyModelPrefs({ ...models }, prefs, { all: !!p.all });
-        if (extra.length) filtered.more = [...(filtered.more ?? []), ...extra];
+        if (extra.length) filtered.more = [...(filtered.more ?? []), ...extra.filter(id => id !== prefs?.default)];
         // Models behind a refused sign-in go last; the settings editor still sees all.
         if (!p.all) filtered = setAsideSignedOut(filtered);
         // A stored default the running agent refuses must not read as the
@@ -2497,7 +2621,7 @@ export class Daemon {
       case M.MODEL_PREFS: {
         const profile = (await getProfiles()).find((x) => x.id === p.profileId);
         if (!profile) throw new Error(`unknown profile: ${p.profileId}`);
-        return { ok: true, prefs: saveModelPrefs(profile, { default: p.default, approved: p.approved, auto: p.auto, keepApproved: p.keepApproved === true }), ...modelWatch(profile) };
+        return { ok: true, prefs: saveModelPrefs(profile, { default: p.default, approved: p.approved, auto: p.auto, keepApproved: p.keepApproved === true, base: p.base }), ...modelWatch(profile) };
       }
 
       case M.MODEL_NEWS: {
@@ -2509,7 +2633,8 @@ export class Daemon {
 
       case M.SESSION_LIST: {
         if (p.parentId) await this.sessions.reconcileRemoteHelpers(p.parentId);
-        let sessions = await this.sessions.list({ parentId: p.parentId, includeDelegations: p.includeDelegations === true, includeDetected: p.includeDetected === true, nested: p.nested === true });
+        const one = p.includeDelegations === true && !p.parentId && !p.projects && FULL_ID.test(p.find) ? this.sessions.listOne(p.find) : null;
+        let sessions = one ?? await this.sessions.list({ parentId: p.parentId, includeDelegations: p.includeDelegations === true, includeDetected: p.includeDetected === true, nested: p.nested === true });
         // `helm thread <id>` and the like look for one chat on every machine.
         // The whole list with every helper was megabytes on a slow link.
         if (typeof p.find === 'string' && p.find) sessions = sessions.filter((s) => sessionMatches(s, p.find));
@@ -2522,6 +2647,9 @@ export class Daemon {
         const dirs = sessions.flatMap((s) => [s.cwd, s.delegation?.worktree?.repo]);
         return { sessions, projects: await projectKeysFor(dirs) };
       }
+      case 'session.coworkers':
+        if (p.files !== undefined) this.agentMessages.address(p.id, p.callerThreadId);
+        return this.sessions.coworkers(p.id, p);
       case 'session.agent-address': return { address: this.agentMessages.address(p.id, p.callerThreadId) };
       case 'session.agent-messages': return this.agentMessages.list(p.id, p);
       case 'session.agent-send':
@@ -2556,6 +2684,10 @@ export class Daemon {
         }
         if (!p?.id) throw new Error('A helper needs the chat that starts it. To start work on another machine, use helm spawn.');
         if (p.machine && p.machine !== this.id) return this.#delegateAway(p);
+        if (p.heavy && !p.machine && !p.keyPermit && !p.cwd && caller === this.id) {
+          const reply = await this.#heavyHelper(p);
+          if (reply) return reply;
+        }
         const { machine: _machine, ...ask } = p;
         return this.sessions.delegate({ ...ask, keySource: caller, hidden: false, tour: false });
       }
@@ -2654,7 +2786,7 @@ export class Daemon {
       case M.SESSION_TITLE:   return this.sessions.rename(p.id, p.title);
       case M.SESSION_ARCHIVE: return this.sessions.archive(p.id, p.archived !== false);
       case M.SESSION_PIN:     return this.sessions.pin(p.id, p.pinned !== false);
-      case M.SESSION_FOLDER:  return this.sessions.changeFolder(p.id, p.cwd, { all: p.all !== false });
+      case M.SESSION_FOLDER:  return this.sessions.changeFolder(p.id, p.cwd, { all: p.all !== false, sketch: p.sketch === true, name: p.name });
       case M.SESSION_DISMISS_CHILD_FAILURES: return this.sessions.dismissChildFailures(p.id);
       case M.SESSION_SEEN:    return this.sessions.markSeen(p.id);
       case M.SESSION_FORK: return { session: await this.sessions.fork(p.id, p.turnId) };
@@ -2671,6 +2803,7 @@ export class Daemon {
         await this.sessions.prepareHistory(p.id);
         return this.sessions.history(p.id, {
           since: p.since ?? 0, limit: p.limit ?? 500, tail: p.tail ?? 0, before: p.before ?? 0, pageBytes: p.pageBytes ?? 0,
+          deferOutput: p.deferOutput === true,
         });
       // A view owns its lease. Refreshing or closing one tab cannot cancel
       // another device's stream, even when both use the same login.
@@ -2688,6 +2821,7 @@ export class Daemon {
       case M.SESSION_SEND_NOW: return this.sessions.sendNow(p.id, p.turnId);
       case M.SESSION_QUEUE_EDIT: return this.sessions.editQueued(p.id, p.turnId, p.text, p.attachments);
       case M.SESSION_QUEUE_REORDER: return this.sessions.reorderQueue(p.id, p.turnIds);
+      case M.SESSION_RECOVERY_ACTION: return this.sessions.recoveryAction(p.id, p.recovery, p.action, p.clone, p.updatedAt);
       case M.SESSION_RECOVER: return this.sessions.recover(p.id, { recoveryAt: p.recoveryAt, reconnect: p.reconnect === true });
       case M.SESSION_SIGN_IN:
         if (!this.inputDelivery?.enabled) throw new Error(`unknown method: ${method}`);
@@ -2817,6 +2951,7 @@ export class Daemon {
         const rollup = await this.#usageRollup(!!p.rebuild);
         this.#shareUsage(rollup);
         return foldBuckets(rollup.buckets, {
+          prices: p.prices,
           model: typeof p.model === 'string' ? p.model : null,
           since: p.since ?? null,
           until: p.until ?? null,
@@ -2851,9 +2986,11 @@ export class Daemon {
       case M.SEND_LIST: return this.sendEngine.list(p, caller);
       case M.SEND_CANCEL: return this.sendEngine.cancel(p, caller);
       case M.SEND_RETRY: return this.sendEngine.retry(p, caller);
-      case M.SEND_RECEIPT: {
+      case M.SEND_RECEIPT:
+      case M.SEND_CHANGES: {
         const net = loadNetwork() ?? this.net;
         if (!net.machines?.[caller] || net.revoked?.[caller]) throw new Error('send receipts are for current source machines only');
+        if (method === M.SEND_CHANGES) return this.copyReceiver.sendReceiver.changes(p, caller);
         return this.copyReceiver.sendReceiver.status(p.jobId, caller);
       }
       case M.TASK_SEND:

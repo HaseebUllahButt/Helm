@@ -2,19 +2,20 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 let browser, script;
 before(async () => {
-  const result = await build({
+  script = await appScript({
     stdin: { contents: `
       import React from 'react'; import { createRoot } from 'react-dom/client'; import { flushSync } from 'react-dom';
       import { SessionView } from './apps/web/src/App';
       import { DrivenSession } from './apps/web/src/session/DrivenSession';
       import { QueueEdit } from './apps/web/src/session/QueueEdit';
-      import { clipboardImages } from './apps/web/src/session/image';
-      window.clipboardImages = clipboardImages;
+      import { pastedFiles } from './apps/web/src/session/image';
+      window.pastedFiles = pastedFiles;
       window.calls=[]; window.messageNumbers=[]; window.fail=false;
-      const client={pendingActions:()=>[],resumeActions:async()=>[],input:(env,params,_timeout,id)=>{window.messageNumbers.push(id);return client.rpc(env,'session.input',params);},on:()=>()=>{},subscribe:()=>()=>{},rpc:async(env,method,params)=>{
+      window.pending=[];
+      const client={pendingActions:()=>window.pending,resumeActions:async()=>[],input:(env,params,_timeout,id)=>{window.messageNumbers.push(id);return client.rpc(env,'session.input',params);},on:()=>()=>{},subscribe:()=>()=>{},rpc:async(env,method,params)=>{
         if(method==='session.messages')return {messages:[],status:'idle'};
         if(method==='session.pending')return {pending:[]};
         if(method==='session.events')return {events:[],pending:[],last:0,session:{status:'idle'}};
@@ -22,7 +23,7 @@ before(async () => {
         if(method==='session.input'){
           window.calls.push({env,method,params});
           if(window.fail)throw Error('upload failed');
-          if(window.hold)return new Promise(resolve=>window.resolveSend=resolve);
+          if(window.hold)return new Promise((resolve,reject)=>{window.resolveSend=resolve;window.rejectSend=reject;});
         }
         return {ok:true,pending:[]};
       }};
@@ -38,17 +39,16 @@ before(async () => {
         session={{id,engine:'claude',nativeChat:true,nativeCli:true,pty:true,status:'idle',cwd:'/project',title:'Native Claude'}}
         onBack={()=>{}} onClosed={()=>{}} onArchived={()=>{}} onSession={()=>{}} />);
       window.showNative();
-    `, resolveDir: process.cwd(), loader:'tsx' }, bundle:true, write:false, format:'iife', jsx:'automatic',
+    `, resolveDir: process.cwd(), loader:'tsx' },
     plugins:[{name:'test-session-view',setup(b){ b.onLoad({filter:/\/App\.tsx$/}, async a=>({contents:await readFile(a.path,'utf8')+'\nexport { SessionView };',loader:'tsx'})); }}],
   });
-  script=result.outputFiles[0].text;
   browser=await chromium.launch({headless:true,...(process.env.HELM_TEST_CHROMIUM?{executablePath:process.env.HELM_TEST_CHROMIUM}:{})});
 });
 after(async()=>browser?.close());
 async function pageFor(t){
   const p=await browser.newPage();t.after(()=>p.close()); p.on("pageerror", e=>t.diagnostic(e.message));
   await p.route('http://helm.test/**',r=>r.fulfill({contentType:'text/html',body:'<div id="root"></div>'}));
-  await p.goto('http://helm.test/');await p.addScriptTag({content:script});await p.locator('textarea').waitFor();
+  await p.goto('http://helm.test/');await script(p);await p.locator('textarea').waitFor();
   await p.waitForFunction(()=>!document.querySelector('[data-preparing]'));return p;
 }
 async function paste(p, count=1){
@@ -64,7 +64,7 @@ async function paste(p, count=1){
   await p.locator('.attach-preview img').first().waitFor();
   await p.waitForFunction(()=>!document.querySelector('.attach-preview[aria-busy]')); }
 async function reload(p,mode){
-  await p.reload();await p.addScriptTag({content:script});
+  await p.reload();await script(p);
   if(mode==='Driven')await p.evaluate(()=>window.showDriven());
   await p.locator('textarea').waitFor();
   await p.waitForFunction(()=>!document.querySelector('[data-preparing]'));
@@ -133,6 +133,37 @@ test('Driven draft images stay with their machine and chat',async t=>{
   await p.evaluate(()=>window.showDriven());
   await p.waitForFunction(()=>document.querySelectorAll('.attach-preview').length===1);
 });
+test('Driven chat opened again during a picture send has an empty box, and keeps the next message when the send ends',async t=>{
+  const p=await pageFor(t);await p.evaluate(()=>window.showDriven());
+  await paste(p);
+  await p.waitForFunction(()=>document.querySelector('textarea').value.includes('[Image #1]'));
+  await p.evaluate(()=>window.hold=true);
+  await p.getByRole('button',{name:'send',exact:true}).click();
+  await p.waitForFunction(()=>window.calls.length===1);
+  await p.evaluate(()=>{window.pending=[{env:'laptop',method:'session.deliver',actionId:window.messageNumbers[0],params:window.calls[0].params}];});
+  const visit=async()=>{for(const id of ['other-chat','driven-image-test'])await p.evaluate(id=>window.showDriven('laptop',id),id);
+    await p.waitForFunction(()=>!document.querySelector('[data-preparing]'));};
+  await visit();
+  await p.waitForFunction(()=>document.querySelector('textarea').value===''&&!document.querySelector('.attach-preview'));
+  await p.locator('textarea').fill('the next message');
+  await p.evaluate(async()=>{window.pending=[];window.resolveSend({ok:true});await new Promise(resolve=>setTimeout(resolve));});
+  await visit();
+  assert.equal(await p.locator('textarea').inputValue(),'the next message');
+});
+test('Native message that is still on its way leaves the box, so Send cannot repeat it',async t=>{
+  const p=await pageFor(t);
+  await p.locator('textarea').fill('restart the server');
+  await p.evaluate(()=>window.hold=true);
+  await p.getByRole('button',{name:'send',exact:true}).click();
+  await p.waitForFunction(()=>window.calls.length===1);
+  // Two minutes without an answer: the app keeps the message and keeps trying.
+  await p.evaluate(()=>{
+    window.pending=[{env:'laptop',method:'session.deliver',actionId:window.messageNumbers[0],params:window.calls[0].params}];
+    window.rejectSend(Object.assign(new Error('Checking delivery.'),{code:'delivery_pending'}));
+  });
+  await p.waitForFunction(()=>!document.querySelector('[data-preparing]'));
+  assert.equal(await p.locator('textarea').inputValue(),'');
+});
 test('Driven reload during an unconfirmed send keeps the image draft',async t=>{
   const p=await pageFor(t);await p.evaluate(()=>window.showDriven());
   await paste(p);await p.evaluate(()=>window.hold=true);
@@ -164,8 +195,14 @@ test('native Claude paste prepares a preview and sends image bytes to the thread
 test('clipboard file items work when the clipboard file list is empty, without duplicating normal files',async t=>{
   const p=await pageFor(t);const counts=await p.evaluate(()=>{
     const file=new File(['x'],'s.png',{type:'image/png'});const items=[{kind:'file',getAsFile:()=>file}];
-    return [window.clipboardImages({files:[],items}).length,window.clipboardImages({files:[file],items}).length];
+    return [window.pastedFiles({files:[],items}).length,window.pastedFiles({files:[file],items}).length];
   });assert.deepEqual(counts,[1,1]);
+  // Copied cells come with a picture of themselves; a copied file comes with its name or path.
+  const kept=await p.evaluate(()=>{
+    const cells=new File(['x'],'image.png',{type:'image/png'});const doc=new File(['x'],'my plan.pdf',{type:'application/pdf'});
+    const from=(file,text)=>window.pastedFiles({files:[file],items:[],getData:()=>text}).length;
+    return [from(cells,'Name\tTotal\nAlice\t42'),from(cells,''),from(doc,'my plan.pdf'),from(doc,'/home/me/my plan.pdf'),from(doc,'file:///home/me/my%20plan.pdf')];
+  });assert.deepEqual(kept,[0,1,1,1,1]);
 });
 for(const mode of ['Driven'])test(`${mode} documents dropped anywhere on the chat become file chips and send as they are`,async t=>{
   const p=await pageFor(t);if(mode==='Driven')await p.evaluate(()=>window.showDriven());

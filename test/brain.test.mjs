@@ -39,6 +39,22 @@ test('CLI lookup rejects prefixes shared by a regular session and a hidden helpe
   assert.equal((await findNetworkSession('abcdef222222', options)).env, 'vm');
 });
 
+test('CLI lookup of a full id asks this machine, then the one that had it, then the rest', async () => {
+  const here = { id: 'aaaaaa111111', title: 'Here' }, there = { id: 'bbbbbb222222', title: 'There' }, fresh = { id: 'cccccc333333', title: 'New' };
+  const held = { laptop: [here], vm: [there], why: [fresh] };
+  let asked = [];
+  const options = {
+    self: 'laptop', machines: { why: { name: 'why' }, vm: { name: 'VM' }, laptop: { name: 'Laptop' } },
+    snapshot: { machines: { vm: { name: 'VM', sessions: [there] } } },
+    rpc: async (env) => { asked.push(env); return { sessions: held[env] }; },
+  };
+  const look = async (id) => { asked = []; return [(await findNetworkSession(id, options)).env, ...asked]; };
+  assert.deepEqual(await look(here.id), ['laptop', 'laptop']);
+  assert.deepEqual(await look(there.id), ['vm', 'laptop', 'vm']);
+  assert.deepEqual(await look(fresh.id), ['why', 'laptop', 'why', 'vm']);
+  assert.deepEqual(await look('aaaaaa'), ['laptop', 'why', 'vm', 'laptop'], 'a short id can match on any machine');
+});
+
 test('CLI lookup retains offline candidates and rejects live/offline prefix collisions', async () => {
   const offline = { id: 'abcdef222222', title: 'Offline work' };
   const options = {
@@ -129,5 +145,9 @@ test('a machine that did not answer keeps its last known state, dated', () => {
     const text = render(merged, { roster: { vm: { name: 'vm', online: true }, lap: { name: 'laptop', online: false } } });
     assert.match(text, /laptop \(offline · last seen 3h ago\)/);
     assert.match(text, /refactor/);
+    const now = Date.now();
+    const woke = render(merged, { now, connections: { lap: { lastSeen: now - 120000 } } });
+    assert.match(woke, /laptop \(offline · last seen 2m ago\)/);
+    assert.equal(merged.machines.lap.at, t0);
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });

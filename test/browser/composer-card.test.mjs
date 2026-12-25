@@ -2,13 +2,13 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 
 // A question or approval is the top of the composer card. Keys and typed
 // text answer it; a sudo password never reaches the agent.
 let browser, bundle, styles;
 before(async () => {
-  bundle = await build({ stdin: { contents: `
+  bundle = await appScript({ stdin: { contents: `
     import React from 'react';
     import {createRoot} from 'react-dom/client';
     import {DrivenSession} from './apps/web/src/session/DrivenSession';
@@ -61,7 +61,7 @@ before(async () => {
     }};
     window.mount=(name)=>{window.scene=name;window.answered=false;window.calls=[];
       createRoot(document.getElementById('root')).render(<DrivenSession client={client} env={env} session={{...session,...scenes[name].session,status:scenes[name].status??'idle'}} onBack={()=>{}} onClosed={()=>{}} onArchived={()=>{}} onSession={()=>{}} />);};
-  `, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'iife', jsx: 'automatic' });
+  `, resolveDir: process.cwd(), loader: 'tsx' } });
   styles = (await readFile('apps/web/src/styles.css', 'utf8')).replace(/^@import[^;]+;/gm, '');
   browser = await chromium.launch({ headless: true, ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
 });
@@ -75,7 +75,7 @@ async function open(t, scene, width = 1280, height = 844) {
   await page.route('http://helm-card-test/**', (route) => route.fulfill({ contentType: 'text/html', body: '<meta name="viewport" content="width=device-width,initial-scale=1"><div class="main showing" style="height:100vh;display:flex;flex-direction:column"><div class="session" id="root" style="flex:1;display:flex;flex-direction:column;min-height:0"></div></div>' }));
   await page.goto('http://helm-card-test/');
   await page.addStyleTag({ content: styles });
-  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  await bundle(page);
   await page.evaluate((name) => window.mount(name), scene);
   await page.locator('.slab textarea').waitFor();
   return page;
@@ -146,6 +146,26 @@ test('several questions go one by one; a multi-select needs its own Send', async
   assert.deepEqual((await decisionOf(multi)).answerLists, { 'Which checks should run?': ['Types', 'Lint'] });
 });
 
+test('the second tap of a double tap does not answer the next question', async (t) => {
+  const page = await open(t, 'two');
+  await page.locator('.slab .sheet.banner.question').waitFor();
+  await page.evaluate(() => {
+    window.tap = () => document.querySelector('.q-opt').dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true, detail: 1 }));
+    const seen = new MutationObserver(() => {
+      if (!document.querySelector('.q-text')?.textContent.includes('How loud?')) return;
+      seen.disconnect(); window.tap();
+      setTimeout(() => { window.early = document.querySelector('.q-opt')?.getAttribute('aria-checked') ?? 'sent'; window.settled = true; }, 0);
+    });
+    seen.observe(document.body, { subtree: true, childList: true, characterData: true });
+  });
+  await page.keyboard.press('Control+Alt+1');
+  await page.waitForFunction(() => window.settled);
+  assert.equal(await page.evaluate(() => window.early), 'false');
+  // A later tap is a real answer.
+  await page.waitForFunction(() => { if (window.calls.some((c) => c.method === 'session.answer')) return true; window.tap(); return false; }, null, { polling: 200 });
+  assert.deepEqual((await decisionOf(page)).answers, { 'Which cache?': 'Disk', 'How loud?': 'Quiet' });
+});
+
 test('Shift Tab walks every permission mode, bypass included, and comes back round', async (t) => {
   const modeAfterShiftTab = async (scene) => {
     const page = await open(t, scene);
@@ -155,6 +175,17 @@ test('Shift Tab walks every permission mode, bypass included, and comes back rou
     return page.evaluate(() => window.calls.find((c) => c.method === 'session.mode').params.mode);
   };
   assert.equal(await modeAfterShiftTab('edits'), 'bypassPermissions');
+  // On a button, in another box or in the canvas it is not a mode key.
+  const page = await open(t, 'edits');
+  await page.waitForFunction(() => document.querySelector('.slab textarea').placeholder.includes('/ for commands'));
+  await page.evaluate(() => { const box = document.createElement('textarea'); box.id = 'other'; document.body.append(box); });
+  for (const place of ['#other', '.session-bar button']) {
+    await page.locator(place).last().focus();
+    await page.keyboard.press('Shift+Tab');
+  }
+  await page.evaluate(() => { document.getElementById('other').remove(); document.activeElement.blur(); document.body.append(Object.assign(document.createElement('div'), { className: 'canvas' })); });
+  await page.keyboard.press('Shift+Tab');
+  assert.equal(await page.evaluate(() => window.calls.some((c) => c.method === 'session.mode')), false);
   assert.equal(await modeAfterShiftTab('yolo'), 'default');
 });
 

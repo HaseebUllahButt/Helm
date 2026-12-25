@@ -25,6 +25,10 @@ const DONE_GRACE_MS = 5_000;
 // (an interrupted parent, a closed terminal). A quiet tool call can hold a
 // subagent silent for minutes, so this errs long, never forever.
 export const NATIVE_STALE_MS = 10 * 60_000;
+// A helper that ended its turn while its own background job runs wakes
+// again when the job ends. A server it left running never ends, so stop
+// waiting after this long without a write.
+const BACKGROUND_MS = 30 * 60_000;
 // The newest runs a thread shows; a session that spawned hundreds keeps its
 // payload small, and the oldest are history no one is waiting on.
 const MAX_AGENTS = 24;
@@ -96,9 +100,11 @@ const parseLines = (text, { dropFirst = false, dropLast = false } = {}) => {
 };
 
 /** Head and tail records; a small file is read once, whole. */
-async function readEnds(path, size) {
+async function readEnds(path) {
   const fh = await open(path, 'r');
   try {
+    const info = await fh.stat();
+    const { size } = info;
     const read = async (start, length) => {
       const buf = Buffer.alloc(length);
       const { bytesRead } = await fh.read(buf, 0, length, start);
@@ -106,12 +112,11 @@ async function readEnds(path, size) {
     };
     if (size <= HEAD_BYTES + TAIL_BYTES) {
       const all = parseLines(await read(0, size));
-      return { head: all, tail: all };
+      return { head: all, tail: all, info, stable: identity(info) === identity(await fh.stat()) };
     }
-    return {
-      head: parseLines(await read(0, HEAD_BYTES), { dropLast: true }),
-      tail: parseLines(await read(size - TAIL_BYTES, TAIL_BYTES), { dropFirst: true }),
-    };
+    const head = parseLines(await read(0, HEAD_BYTES), { dropLast: true });
+    const tail = parseLines(await read(size - TAIL_BYTES, TAIL_BYTES), { dropFirst: true });
+    return { head, tail, info, stable: identity(info) === identity(await fh.stat()) };
   } finally {
     await fh.close();
   }
@@ -123,8 +128,15 @@ function summarise(head, tail) {
   const prompt = first ? lines(first.message.content).text : '';
   let phase = null, model = null, final = null, error = null;
   const activity = [];
+  // Background jobs the helper started and has not been told about yet.
+  const jobs = new Set();
   for (const rec of tail) {
     const msg = rec.message;
+    if (rec.type === 'user' && msg) {
+      const raw = typeof msg.content === 'string' ? msg.content : JSON.stringify(msg.content ?? '');
+      for (const [, id] of raw.matchAll(/running in background with ID: ([\w-]+)/g)) jobs.add(id);
+      for (const [, id] of raw.matchAll(/<task-id>([\w-]+)<\/task-id>/g)) jobs.delete(id);
+    }
     if (rec.type === 'assistant' && msg) {
       model = msg.model ?? model;
       const { text, tools } = lines(msg.content);
@@ -144,6 +156,7 @@ function summarise(head, tail) {
       if (phase === 'working' && text) final = null; // a follow-up opens a new answer
     }
   }
+  if (phase === 'done' && jobs.size) phase = 'background';
   return {
     phase, model, prompt,
     startedAt: when(head.find((r) => r.timestamp)?.timestamp),
@@ -154,26 +167,38 @@ function summarise(head, tail) {
 
 // path -> { stamp, parsed, meta }; a file that has not moved is not re-read.
 const cache = new Map();
+const identity = (file) => file && `${file.dev}:${file.ino}:${file.size}:${file.mtimeMs}`;
 
 async function readAgent(dir, id, info) {
   const path = join(dir, `agent-${id}.jsonl`);
   info ??= await stat(path);
-  const stamp = `${info.size}:${info.mtimeMs}`;
+  const metaPath = join(dir, `agent-${id}.meta.json`);
+  const metaInfo = await stat(metaPath).catch(() => null);
+  const stamp = `${identity(info)}:${identity(metaInfo)}`;
   let hit = cache.get(path);
   if (hit?.stamp !== stamp) {
-    const meta = await readFile(join(dir, `agent-${id}.meta.json`), 'utf8').then(JSON.parse).catch(() => null);
-    const { head, tail } = await readEnds(path, info.size);
-    hit = { stamp, meta: meta && typeof meta === 'object' ? meta : {}, parsed: summarise(head, tail), birth: info.birthtimeMs || info.mtimeMs };
-    cache.set(path, hit);
-    if (cache.size > 1024) cache.delete(cache.keys().next().value);
+    const meta = await readFile(metaPath, 'utf8').then(JSON.parse).catch(() => null);
+    const file = await readEnds(path);
+    // A write may land between the directory scan and the open. Age the
+    // reply using the file that supplied it. Keep the last complete read
+    // when a writer changes that same file while we read it.
+    if (!file.stable && hit) return hit;
+    const { mtimeMs: mtime, birthtimeMs } = file.info;
+    hit = { stamp: `${identity(file.info)}:${identity(metaInfo)}`, meta: meta && typeof meta === 'object' ? meta : {},
+      parsed: summarise(file.head, file.tail), birth: birthtimeMs || mtime, mtime };
+    if (file.stable) {
+      cache.set(path, hit);
+      if (cache.size > 1024) cache.delete(cache.keys().next().value);
+    }
   }
-  return { ...hit, mtime: info.mtimeMs };
+  return hit;
 }
 
 /** The settled state, now: the file's last word, aged by its mtime. */
 export function nativeStatus(phase, mtime, now = Date.now()) {
   const quiet = now - mtime;
   if (phase === 'done') return quiet < DONE_GRACE_MS ? 'working' : 'done';
+  if (phase === 'background') return quiet < BACKGROUND_MS ? 'working' : 'done';
   if (phase === 'error' || phase === 'interrupted') return phase;
   return quiet > NATIVE_STALE_MS ? 'interrupted' : 'working';
 }

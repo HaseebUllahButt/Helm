@@ -67,8 +67,10 @@ The owner uses the same browser window. Helm has no browser panel.
   so it survives a restart. In the owner's browser the add-on keeps it too.
   A held tab shows a note at its top (`drawHeld`), because the add-on
   button sits in the browser's add-on menu until the owner pins it.
+- **Permission.** Use `helm phone approve` for a decision on one action
+  the agent may perform. Read the target and details again before acting.
 - **Hand-off (`helm browser handoff <tab> --note`).** For a login, a code,
-  a payment or a send, the agent gives the tab to the owner: it comes to
+  a payment or a required manual step, the agent gives the tab to the owner. It comes to
   the front and is held. The owner answers Done on a `helm phone ask` card
   in the chat, which brings the notice, the waiting box and restarts for
   free. The tab goes back to the agent however the wait ends, and the agent
@@ -81,14 +83,17 @@ The owner uses the same browser window. Helm has no browser panel.
   (`helm browser close all`). Other machines' tabs a chat uses with
   `--machine` are not listed there.
 - **It cleans up after itself.** A chat's tabs that nobody used for 10
-  minutes close, unless the owner is looking at one; they sleep and come
-  back with the next step. The window closes when no chat has a tab there
+  minutes close, unless the owner holds one or looks at one in their own
+  browser; they sleep and come back with the next step. Never ask the page
+  if it is in front: Helm keeps background tabs drawing, so each says yes.
+  The add-on answers. In Helm's window only the owner's input counts as use. The window closes when no chat has a tab there
   and the owner has none of their own. Deleting a chat closes its tabs and
   removes its folder; tidying removes the per-chat windows of before. Windows start with `--disable-component-update`, so a chat's
   profile does not fetch ~150 MB of speech, DRM (Widevine) and model files;
   DRM video does not play there. Some time after Helm starts, closed
   windows lose component downloads and graphics files. Folders of chats gone
-  for a day are removed. Cached site files and compiled scripts stay ready
+  for a day are removed, but never a guest's (its chat lives on another
+  machine) or one without a chat's own files, such as the add-on's `main`. Cached site files and compiled scripts stay ready
   for repeat visits, including after a window sleeps or Helm restarts.
 - **A new tab opens at its address** (`Target.createTarget` with the URL).
   A native browser starts without an unused New Tab page. Helm copies logins
@@ -135,6 +140,16 @@ The owner uses the same browser window. Helm has no browser panel.
   script still answers with a page read. A script has no step count limit
   and no time limit unless `--timeout`. The idea comes from Browser Use
   (MIT), where the model writes Python cells.
+- **The CLI prints a page read as text.** A read's controls are already
+  lines in its text; the same list as JSON was about four times longer and
+  agents filtered it by hand. `--json` prints the full answer. Agents read
+  pages as text and take a screenshot only to check looks, of one element
+  when they can: a picture stays in the chat and costs again on each step.
+- **A resize never fixes the size of the owner's window.** A hidden tab
+  takes the size. In a window, the page takes it in the top-left corner
+  (Chromium's device emulation), and `{"resize":"window"}` or any owner
+  input in that tab fills the window again. Playwright's own resize stays
+  until the tab closes, so it is not used there.
 - **Show me** (`helm browser point`) highlights an element and changes
   nothing, so it works in read-only chats. Read-only agents can read,
   navigate, wait and check; a batch holding any change is refused before
@@ -143,10 +158,12 @@ The owner uses the same browser window. Helm has no browser panel.
   either: Browser Use's free code only waits for their paid cloud. Each read
   names a visible CAPTCHA (`captcha` field and one line), found by frame
   address and by element in the frames it already reads. `helm browser
-  captcha <tab>` points at it, sends the same notice as a question, and
-  reads until an answer field has a value or the CAPTCHA is gone twice in a
-  row. It skips the tab's queue. A hub call ends after 130 s, so the CLI
-  waits in calls of 100 s. Without a screen it stops at once.
+  captcha <tab>` opens a card on the chat's machine. A linked owner
+  device can request the check from the browser machine, even without
+  a screen. Each view accepts one tap from that device. Only the site
+  address and request details go in the card. The image and tap stay
+  out of chat history. The browser waits for a filled answer or two
+  reads without the check. Older machines use the screen notice.
 
 ## Extended mode: the owner's own browser
 
@@ -263,7 +280,9 @@ The idea comes from opencode's Browse (MIT).
   this turned the add-on off in the owner's Brave, so a popup fix never
   ran there. Without Developer mode the older add-on keeps running until
   the browser starts again; `helm browser mode` says so, and says where
-  the browser turned the add-on off. The add-on keeps its tabs when Helm restarts and reconnects
+  the browser turned the add-on off. A reload empties the add-on's memory,
+  so it saves its tab list first and takes the same tabs back after, each
+  known by the browser's random target id. The add-on keeps its tabs when Helm restarts and reconnects
   every second for a minute, then every 30 s. Helm takes the tabs back by
   address, as with its own window. When the add-on disconnects, the chats'
   tabs go to sleep.
@@ -307,9 +326,15 @@ The idea comes from opencode's Browse (MIT).
   can trigger a site's control checks. Logs from an earlier page are not
   kept unless the agent read them before navigation.
 - A viewport screenshot captures the visible page without waiting for fonts.
-  A full-page screenshot still waits for fonts.
-- Each chat's cookies and site storage are saved privately under
-  `~/.helm/browser` and come back after a restart. Actions, half-done
+  A full-page screenshot still waits for fonts. An element screenshot
+  (`screenshot <tab> <element>`) is cut to the visible part of that element,
+  at full screen sharpness up to 1568 pixels, the most a model keeps.
+- A hidden chat's cookies and site storage are saved privately under
+  `~/.helm/browser` and come back after a restart. The shared window keeps
+  its sign-ins in its own profile folder. Only cookies that Chromium drops
+  with the window are saved, in one file for all chats
+  (`window-storage.json`). Never save a copy for each chat: a chat that
+  slept for a week then signs every chat out. Actions, half-done
   navigation and form contents are not replayed.
 - Saved flows are kept only when every step succeeds, in 0600 files at
   `~/.helm/browser/flows/<name>.json`. Use names or selectors in flows, not

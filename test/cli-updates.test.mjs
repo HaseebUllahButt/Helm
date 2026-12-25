@@ -1,4 +1,6 @@
 import test from 'node:test';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
 import assert from 'node:assert/strict';
 import { mkdtempSync, mkdirSync, writeFileSync, chmodSync, readFileSync, symlinkSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -174,6 +176,43 @@ test('a tool it can not update safely is never attempted', async () => {
   assert.equal(one[0].skipped, true);
   assert.deepEqual(m.calls(), []);
   assert.throws(() => updater.begin({ engine: 'not-a-tool' }), /unknown coding tool/);
+});
+
+test('npm waits for a busy Codex chat and a fresh server waits for npm to restore the command', async t => {
+  const { CodexServer } = await import('../packages/connect/src/drivers/codex.js');
+  const m = machine();
+  m.npm('@openai/codex', 'codex', '1.0.0', '2.0.0');
+  let busy = true;
+  const updater = m.updater({ busy: async id => busy && id === 'codex' });
+  t.after(() => updater.stop());
+  const [first] = await updater.update({ engine: 'codex' });
+  assert.equal(first.deferred, true);
+  assert.deepEqual(m.calls(), []);
+
+  // Pause npm between removing and restoring the link.
+  busy = false;
+  const socket = join(m.root, 'install.sock');
+  const gate = createServer().listen(socket);
+  t.after(() => gate.close());
+  await once(gate, 'listening');
+  const cmd = join(m.bin, 'codex');
+  writeFileSync(join(m.bin, 'npm'), `#!/bin/sh
+if [ "$1" = root ]; then echo '${m.root}/npm/lib/node_modules'; exit; fi
+exec '${process.execPath}' -e 'const fs = require("fs"), cmd = "${cmd}";
+fs.renameSync(cmd, cmd + ".old");
+require("net").connect("${socket}").on("end", () => fs.renameSync(cmd + ".old", cmd)).resume();'
+`);
+  const connected = once(gate, 'connection', { signal: AbortSignal.timeout(5000) });
+  const update = updater.update({ engine: 'codex' });
+  const [client] = await connected;
+  const server = new CodexServer(cmd, {}, () => {}, {
+    hasProc: () => false,
+    openProc() { readFileSync(cmd); throw new Error('reached restored command'); },
+  });
+  const launch = server.ensure();
+  client.end();
+  await assert.rejects(launch, /reached restored command/);
+  assert.equal((await update)[0].ok, true);
 });
 
 test('a failed update is recorded and the old version stays', async () => {

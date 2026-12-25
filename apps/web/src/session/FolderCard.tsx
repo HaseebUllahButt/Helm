@@ -42,6 +42,6 @@ export function FolderCard({ lost, busy, offline, onUse, onPick, numberedDeliver
   );
 }
 
-/** A chat Helm runs in a folder of its own: not a sketch, the brain, or a terminal chat. */
-export const canChangeFolder = (s: Session) => !!s.driver && !s.quick && !!s.cwd && !s.brain && !s.external
+/** A chat Helm runs, including a sketch that needs its first folder. */
+export const canChangeFolder = (s: Session) => !!s.driver && !!s.cwd && !s.brain && !s.external
   && !s.nativeCli && !s.nativeChat && !s.movedAway && !/^(pane:|found:)/.test(s.id);

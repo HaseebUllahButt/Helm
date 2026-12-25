@@ -37,8 +37,12 @@ const IDLE_EXIT_MS = 60_000;
  * conversation stays in the CLI's history to resume.
  */
 const NATIVE_ABANDONED_MS = Number(process.env.HELM_NATIVE_ABANDONED_MS) || 30 * 60_000;
-/** Per-proc output kept while nobody is attached - a restart's worth, not a history. */
-const PROC_BACKLOG_MAX = 256 * 1024;
+/**
+ * Per-proc output kept while nobody is attached - a restart's worth, not a
+ * history. One picture an agent reads is over 1 MB on its own line; at 256 KB
+ * a restart lost it and every reply before it (2026-12-25).
+ */
+const PROC_BACKLOG_MAX = 32 * 1024 * 1024;
 
 const terminals = new Terminals();
 const clients = new Set();
@@ -58,7 +62,9 @@ const nativeSessions = new Map();
 const terminalInputs = new Map();
 
 const send = (sock, msg) => {
-  if (sock.writable) sock.write(JSON.stringify(msg) + '\n');
+  if (!sock.writable) return;
+  const accepted = sock.write(JSON.stringify(msg) + '\n');
+  if (!accepted && msg.t === 'data') terminals.waitForDrain(msg.id, sock);
 };
 const broadcast = (msg) => { for (const c of clients) send(c, msg); };
 
@@ -128,11 +134,12 @@ function procOpen(msg) {
     };
     const reportExit = (code, stderr = null, signal = null) => {
       remove();
+      const at = Date.now();
       // Keep a record of every stop that was not a clean exit (agent-stops.js):
       // the sender of a stray SIGTERM is otherwise never known.
       if (code !== 0 || signal) {
         const entry = {
-          at: Date.now(), id: msg.id, pid: child.pid, cmd: String(msg.cmd || '').split('/').pop(),
+          at, id: msg.id, pid: child.pid, cmd: String(msg.cmd || '').split('/').pop(),
           code, signal, askedByHelm: proc.askedByHelm, daemonConnected: clients.size > 0,
           ranMs: Date.now() - proc.startedAt,
           stderr: (stderr || proc.errTail.trim().split('\n').pop() || '').slice(0, 300) || null,
@@ -140,7 +147,7 @@ function procOpen(msg) {
         void recentPrograms().then((programs) => recordStop({ ...entry, programs }));
       }
       broadcast({
-        t: 'proc.exit', id: msg.id, code, signal,
+        t: 'proc.exit', id: msg.id, code, signal, at, pid: child.pid, unit: msg.unit,
         stderr: stderr || proc.errTail.trim().split('\n').pop() || null,
       });
     };
@@ -338,6 +345,8 @@ const server = createServer((sock) => {
   });
 
   const gone = () => { clients.delete(sock); for (const id of terminals.list()) terminals.unview(id, sock); armIdleExit(); };
+  // A daemon that says goodbye reads up to here: later output waits for the next one.
+  sock.on('end', gone);
   sock.on('close', gone);
   sock.on('error', gone);
 });

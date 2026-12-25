@@ -172,7 +172,7 @@ export class LocalModelAccounts {
         const { models, gateway } = await this.#read(id, fresh);
         return { id, models, url: models.length ? await this.endpoint(id, gateway) : null };
       } catch (error) {
-        if (!/offline|unknown method|unreachable|timed out/i.test(error.message)) this.log(`Model accounts on ${id}. ${error.message}`);
+        if (!/offline|unknown method|unreachable|timed out|could not reach/i.test(error.message)) this.log(`Model accounts on ${id}. ${error.message}`);
         return { id, models: null };
       }
     }));

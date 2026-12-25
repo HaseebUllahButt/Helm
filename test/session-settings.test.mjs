@@ -29,7 +29,7 @@ class Host extends EventEmitter {
   detach() {}
 }
 test('new native chats learn model, effort and actual permissions; refresh retains them',async()=>{
-  const host=new Host(), sessions=new Sessions(new EventEmitter(),{nativeHost:host,nativeDiscovery:false});
+  const host=new Host(), sessions=new Sessions({nativeHost:host,nativeDiscovery:false});
   await sessions.hooks;
   try {
     await sendHook('native-claude',{hook_event_name:'SessionStart',session_id:'c',model:'claude-opus-5-5',effort:{level:'xhigh'},permission_mode:'bypassPermissions'});
@@ -72,8 +72,7 @@ test('every driven provider reports startup settings and partial init does not e
     async start(){this.emit('init',{model:`${this.engine}/actual`,effort:'high',permissionMode:this.engine==='claude'?'acceptEdits':undefined});}
     async kill(){}
   }
-  const runtime=new EventEmitter();
-  const sessions=new Sessions(runtime,{nativeDiscovery:false,nativeHost:new Host(),makeDriver:(engine,opts)=>new Driver({engine,...opts})});
+  const sessions=new Sessions({nativeDiscovery:false,nativeHost:new Host(),makeDriver:(engine,opts)=>new Driver({engine,...opts})});
   try {
     for(const engine of engines){
       const s=await sessions.start({cwd:root,profileId:engine});
@@ -129,7 +128,7 @@ test('native startup flags distinguish enabling Claude bypass from actually sele
   assert.equal(reportedMode('codex',{approvalPolicy:'never',sandbox:'workspace-write',approvalsReviewer:'auto_review'}),'edit');
 });
 test('stopping a terminal Pi mid-reply presses Esc there, and never at its prompt',async()=>{
-  const host=new Host(), sessions=new Sessions(new EventEmitter(),{nativeHost:host,nativeDiscovery:false});
+  const host=new Host(), sessions=new Sessions({nativeHost:host,nativeDiscovery:false});
   await sessions.hooks;
   try {
     await sendHook('native-pi',{hook_event_name:'Stop'});
@@ -178,7 +177,7 @@ test('an ACP setting the agent refuses or does not answer is not saved as accept
   };
   const fake = fakeCli('devin', 'plain');
   const procHost = { hasProc: () => true, procPipe: () => pipe, async openProc() {} };
-  const sessions = new Sessions(new EventEmitter(), { nativeDiscovery: false, nativeHost: new Host(),
+  const sessions = new Sessions({ nativeDiscovery: false, nativeHost: new Host(),
     makeDriver: (engine, opts) => new DevinDriver({ ...opts, cmd: fake.cmd, engineSessionId: 'acp-session', procHost, procId: 'adopted' }) });
   t.after(() => sessions.stop());
   const s = await sessions.start({ cwd: root, profileId: 'devin', model: 'swe-2-max', effort: 'high', mode: 'edit' });

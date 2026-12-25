@@ -4,7 +4,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, symli
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { snapshotBaseline, applyReturnedSnapshot } from '../packages/connect/src/task-return.js';
+import { snapshotBaseline, applyReturnedSnapshot, checkReturnDeletions } from '../packages/connect/src/task-return.js';
 import { taskCheckpoint, checkpointChanges } from '../packages/connect/src/task-git.js';
 
 const snapshot = (files) => ({ files: Object.entries(files).map(([path, text]) => ({
@@ -41,6 +41,28 @@ test('unchanged files and prototype-like names survive while remote additions an
   assert.equal(readFileSync(join(folder, 'local'), 'utf8'), 'local edit');
   assert.equal(existsSync(join(folder, 'remove')), false);
   assert.deepEqual(applyReturnedSnapshot(folder, baseline, returned, 'return'), { status: 'returned', changed: 0, conflicts: [] });
+});
+
+test('a late conflict rolls back additions, edits and deletions without undoing a new local edit', () => {
+  const folder = join(root, 'late');
+  mkdirSync(folder);
+  const before = { removed: 'old', edited: 'old' };
+  for (const path of Object.keys(before)) writeFileSync(join(folder, path), 'old', { mode: 0o600 });
+  const after = snapshot({ edited: 'new', 'nested/new': 'new', last: 'new' });
+  const file = after.files.at(-1), bytes = file.data;
+  let reads = 0;
+  Object.defineProperty(file, 'data', { get() {
+    if (++reads === 2) writeFileSync(join(folder, 'last'), 'concurrent');
+    return bytes;
+  } });
+  const baseline = snapshotBaseline(snapshot(before));
+  const result = applyReturnedSnapshot(folder, baseline, after, 'return');
+  assert.deepEqual(result, { status: 'conflict', conflicts: ['last'], changed: 0 });
+  assert.equal(readFileSync(join(folder, 'last'), 'utf8'), 'concurrent');
+  assert.equal(readFileSync(join(folder, 'removed'), 'utf8'), 'old');
+  assert.equal(readFileSync(join(folder, 'edited'), 'utf8'), 'old');
+  assert.equal(statSync(join(folder, 'edited')).mode & 0o777, 0o600);
+  assert.equal(existsSync(join(folder, 'nested')), false);
 });
 
 test('Git checkpoints are deterministic across storage locations and isolate deletions and executable changes', () => {
@@ -91,4 +113,17 @@ test('a failed Git batch keeps its previous saved point and removes private inpu
   }
   assert.throws(() => taskCheckpoint(directory, snapshot({ app: 'new' }), `${base}\nreset refs/heads/task`));
   assert.equal(head(), base);
+});
+
+test('task return preserves project entries omitted by a file-only snapshot', () => {
+  const folder = join(root, 'ordinary-project');
+  mkdirSync(join(folder, 'notes'), { recursive: true });
+  writeFileSync(join(folder, 'draft.txt'), 'local draft');
+  writeFileSync(join(folder, 'notes', 'readme.txt'), 'project notes');
+  assert.doesNotThrow(() => checkReturnDeletions(folder, ['removed.txt', 'old-directory/file.txt']));
+  for (const path of ['notes', 'draft.txt', 'draft.txt/chapter.txt']) {
+    assert.throws(() => checkReturnDeletions(folder, [path]), /File conflict/);
+  }
+  assert.equal(readFileSync(join(folder, 'draft.txt'), 'utf8'), 'local draft');
+  assert.equal(readFileSync(join(folder, 'notes', 'readme.txt'), 'utf8'), 'project notes');
 });

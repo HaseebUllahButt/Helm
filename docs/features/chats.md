@@ -1,6 +1,24 @@
 # Chats and the composer
 
-Start with a quick chat on the Fake agent (see [README](README.md)).
+Start with a sketch on the Fake agent (see [README](README.md)).
+
+## Start a sketch and choose the project
+- Open **New chat**, pick a machine and select **Chat now**. Home and the
+  palette also start this kind of chat. Name a project
+  or describe the work. General questions can stay in the sketch.
+- Agents that can run commands use `helm chat-folder --find "words"`.
+  It checks projects, local folders and Git account folders on this machine.
+  The agent checks the match and runs `helm chat-folder --use "path"` or
+  `helm chat-folder --new "account folder" "name"`. A new folder stays local.
+  Web chats cannot run commands. Use **Change folder** to pick a folder by hand.
+- Only that sketch moves. Its agent uses the printed path for the current
+  step. The next message opens the same conversation there. Helm keeps files
+  in place. The agent carries over relevant work. A project can give the chat
+  its own worktree as usual.
+- **Prove** with the private Fake agent. Open Chat now, send a message and
+  use the private Helm command with the chat ID in `HELM_SESSION_ID`.
+  Check the folder notice and send again after a restart.
+- **Tests** include `test/chat-folder.test.mjs` and `test/quick-chat.test.mjs`.
 
 ## Send and reply
 - **Prove (driven 2026-10-15):**
@@ -132,7 +150,9 @@ Start with a quick chat on the Fake agent (see [README](README.md)).
   `restart-delivery`.
 
 ## Permission mode, model and thinking
-- **Reach:** the chips under the box; Shift+Tab next mode (bypass included),
+- **Reach:** the chips under the box; Shift+Tab next mode (bypass included)
+  in the message box, or with no box or button selected. Elsewhere it moves
+  back one place, so it cannot turn on bypass from the canvas or a button.
   Ctrl/⌘+Shift+M next model, Ctrl/⌘+Shift+Y next thinking level, Ctrl/⌘+/
   lists every key.
 - **Rules:** a chip shows the new value at once with "saving…"; a failed
@@ -213,18 +233,28 @@ Start with a quick chat on the Fake agent (see [README](README.md)).
 
 ## Long chats: folds, copy, selection
 - **Latest first:** opening a chat reads its newest window. Saved text can
-  appear first when offline. Older replies load as the reader scrolls up,
+  appear immediately, even offline. Older replies load as the reader scrolls up,
   or with the earlier-history control. Loaded pages stay on the device.
 - **Messages first (borrowed from T3 Code, 2026-11-10):** a chat's first
   page goes on the link alone. Its helper list, models, commands, limits
   and changed files wait for it, four seconds at most. A new read that a
   chat screen sends on open must join that list in `client.ts`. The `@` list
-  uses the chat list the device holds; it sends no request.
+  uses the chat list the device holds. It sends no request.
+- Hovering a chat warms only the saved copy. A remote history read can
+  import an external chat. Start that read only on navigation. A saved
+  copy can be far behind. Still ask for the latest page when opening it.
+- The app asks for `deferOutput` on first pages. Large successful command
+  and tool results stay on the machine until the reader opens the step.
+  Read one event after `seq - 1`. Check its number, time, type and item ID
+  before saving it for offline use. Keep errors and plans inline. Older
+  machines, live updates and the CLI still send the result directly.
 - **Usage readings:** a page holds one usage reading, the newest. A run of
   readings is one row that says in `from` where the run began, in pages and
   in compacted files. An idle Codex chat ended in 462 readings and opened
   with no message.
 - **Long views:** draw only nearby turns. Keep measured space for the rest.
+  Size decides as well as count: a first page can hold a dozen turns, each
+  several screens tall.
   Keep selected words, open tools and focused controls alive off screen.
   Native chat polls read the latest window and keep older pages already
   loaded; a live refresh must not replace them or move the reader.
@@ -232,6 +262,8 @@ Start with a quick chat on the Fake agent (see [README](README.md)).
   an open view receive its text. Text redraws before repeated tool updates;
   events keep their original order. Repeated tool output sends its newest
   value within each short batch. Full history stays on the machine.
+  Save the offline copy after two quiet seconds or every 30 seconds
+  during a continuous reply. Save again when leaving or hiding the chat.
 - **Prove latest first (driven 2026-10-23 with the Rust reader):** close a private chat, add many replies to its private
   history, restart the private daemon, and reopen the chat. Check that the
   latest answer appears. Load earlier replies and check that they appear.

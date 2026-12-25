@@ -1,3 +1,4 @@
+import { guestAccess } from './guests.js';
 import { loadNetwork } from '@helm/protocol/network';
 import { createServer } from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -42,7 +43,9 @@ export async function startRelay({
     : { password: null, expiresAt: 0 };
 
   const { wss, online, reachable, attachMesh, meshChanged, meshEvent, meshSignal, connectedDevices, kick, callEnv, openTcp, stop: stopWs } = createWsLayer();
-  const api = makeHttpHandler({ online: reachable, kick, connectedDevices, callEnv });
+  const { db, saveSeen } = await import('./db.js');
+  const guests = guestAccess({ db, network: loadNetwork, online: reachable, callEnv, port });
+  const api = makeHttpHandler({ online: reachable, kick, connectedDevices, callEnv, guests });
   // Public links on <name>.<this host> - see share.js.
   const shares = (await import('./share.js')).createShareRoute({ online, callEnv, openTcp });
 
@@ -163,6 +166,9 @@ export async function startRelay({
   });
 
   server.on('upgrade', (req, socket, head) => {
+    // Node takes its own error listener off the socket before this event. A
+    // caller who drops the connection at any step below must not stop Helm.
+    socket.on('error', () => socket.destroy());
     if ((!loopback(req) && !req.socket.encrypted) || req.headers['x-forwarded-proto'] === 'http') {
       socket.end('HTTP/1.1 426 Upgrade Required\r\nConnection: close\r\n\r\n');
       return;
@@ -223,6 +229,9 @@ export async function startRelay({
       return socket.destroy();
     }
 
+    // A program or browser on this machine, talking to it directly. Caddy
+    // also comes over loopback, but with the public host and X-Forwarded-For.
+    const local = loopback(req) && LOCAL_HOST.test(String(req.headers.host || '')) && !forwarded(req);
     const asClient = () =>
       wss.handleUpgrade(req, socket, head, (ws) =>
         // `sub` is who this socket authenticated as, kept so a revocation can
@@ -232,10 +241,7 @@ export async function startRelay({
         // queue, which a device token never may.
         wss.emit('connection', ws, req, {
           role: 'client', sub: claims.sub, machine: claims.role === ROLE.MACHINE,
-          // The app served by this machine to a browser on this machine.
-          // Caddy also comes over loopback, but with the public host and
-          // X-Forwarded-For.
-          local: loopback(req) && LOCAL_HOST.test(String(req.headers.host || '')) && !forwarded(req),
+          local,
         })
       );
 
@@ -249,7 +255,7 @@ export async function startRelay({
       try { info = JSON.parse(url.searchParams.get('info') || '{}'); } catch {}
       return wss.handleUpgrade(req, socket, head, (ws) =>
         wss.emit('connection', ws, req, {
-          role: 'env', env: { id: machine.id, name: machine.name }, info,
+          role: 'env', env: { id: machine.id, name: machine.name }, info, local,
         })
       );
     }
@@ -266,9 +272,9 @@ export async function startRelay({
     });
   });
   return {
-    server, port, online, attachMesh, meshChanged, meshEvent, meshSignal,
+    server, port, guests, online, attachMesh, meshChanged, meshEvent, meshSignal,
     password: auth.password,
     expiresAt: auth.expiresAt,
-    stop: () => { stopWs(); server.close(); },
+    stop: () => { guests.stop(); stopWs(); server.close(); saveSeen(); },
   };
 }

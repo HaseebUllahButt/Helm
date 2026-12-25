@@ -1,13 +1,12 @@
 # Rewind: Edit from here, Branch from here
 
-Design: [`docs/rewind.md`](../rewind.md). Neither works with the fake agent
-(Devin), so nothing here was driven. A real Claude or Codex chat costs
-money; use a small one you made and delete it after.
+See [`docs/rewind.md`](../rewind.md). The fake agent (Devin) does not support
+these actions. Use a private test chat. Delete it after the check.
 
 ## Edit from here
-- **Not yet driven.** In a quick Claude chat send two messages, click "Edit
-  from here" on the second, confirm. `rpc session.rewind-check` says whether
-  files can be restored.
+- Open an idle Claude or Codex chat that Helm started. Select "Edit from here"
+  on the second message and confirm. For Codex, also try an older chat
+  (`historyMode: legacy`). Use `rpc session.rewind-check` to check file restore.
 - **Proof:** the second message and its reply are gone; its text is back
   in the box; nothing new was sent.
 - **Traps:** file restore needs the chat's own git worktree; the main

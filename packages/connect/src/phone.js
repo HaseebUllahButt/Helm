@@ -5,7 +5,7 @@ import { HELM_DIR } from './paths.js';
 
 /**
  * `helm phone`: an agent asks the owner for something only the phone has:
- * an answer, a photo, the location, or a one-time sign-in code. The owner
+ * an approval, an answer, a photo, the location or a sign-in code. The owner
  * sees a card in the chat (and in the waiting box, and as a notification)
  * on every controller, and sends it or refuses.
  *
@@ -22,7 +22,7 @@ import { HELM_DIR } from './paths.js';
  */
 
 export const PHONE_DIR = join(HELM_DIR, 'phone');
-export const TYPES = ['ask', 'photo', 'location', 'code'];
+export const TYPES = ['ask', 'approve', 'photo', 'location', 'code'];
 const REQUEST_ID = /^phone-[A-Za-z0-9_-]{8,64}$/;
 /** One `phone.wait` call, short enough for any RPC on the way. */
 const WAIT_SLICE_MS = 20_000;
@@ -44,25 +44,52 @@ const noLongerOpen = () => Object.assign(new Error('This request is no longer op
 
 /** What the card says at the top, for each kind of request. */
 export function cardTitle(type, site = '') {
+  if (type === 'browserCheck') return 'Complete the site check';
+  if (type === 'approve') return 'Approve this action?';
   if (type === 'photo') return 'Send a photo';
   if (type === 'location') return 'Share your location';
   if (type === 'code') return site ? `Send the sign-in code for ${site}` : 'Send a sign-in code';
   return 'Answer a question';
 }
 
+/** Money words that stand next to an amount, never next to a code. */
+const MONEY = '(?:[$€£₹¥]|\\b(?:pkr|rs|inr|usd|eur|gbp|aed|sar|cad|aud)\\b\\.?)';
+const CODE_WORD = '\\b(?:code|otp|pin|passcode|password)\\b';
+/** How much a group in a message looks like its code: `before` and `after` are the words around it. */
+function codeScore(found, before, after) {
+  const digits = found.replace(/\D/g, ''), parts = /^(\d{1,4})[ -](\d{1,2})[ -](\d{1,4})$/.exec(found)?.slice(1).map(Number);
+  // 12-24-2026, 24 12 26 or 2026-12-24.
+  const date = parts && Math.min(...parts) <= 12 && (parts[0] > 1900 ? parts[2] <= 31 : parts[0] <= 31 && parts[1] <= 31 && !(parts[2] > 99 && parts[2] < 1900));
+  const money = new RegExp(`${MONEY}\\s*$`, 'i').test(before) || new RegExp(`^\\s*${MONEY}`, 'i').test(after);
+  let score = date || money ? -6 : 0;
+  if (new RegExp(`${CODE_WORD}.{0,20}$`, 'is').test(before)) score += 3;
+  if (new RegExp(`(?:\\bis|${CODE_WORD})\\W{0,3}$`, 'i').test(before)) score += 2;
+  if (new RegExp(`^.{0,20}${CODE_WORD}`, 'is').test(after)) score += 2;
+  if (/^[A-Z]{1,3}-/i.test(found)) score += 2;
+  if (digits.length === 6) score += 1;
+  if (/^(?:19|20)\d\d$/.test(found) || /[A-Z]/i.test(found.replace(/^[A-Z]{1,3}-/i, ''))) score -= 1;
+  return score;
+}
+
 /**
- * The code in a pasted or shared text message: the first group of 4 to 10
- * digits (dashes and spaces inside are dropped), else a short word with a
- * digit in it. The whole text when nothing looks like a code.
+ * The code in a pasted or shared text message, without the dashes and spaces
+ * inside it. A message can also hold a date, an amount or an order number:
+ * the group that stands closest to a word like "code" wins. The whole text
+ * when nothing looks like a code. Keep it the same in apps/web/src/session/phoneShare.ts.
  */
 export function findCode(text) {
   const t = String(text ?? '').trim();
   if (!t) return '';
   if (/^[A-Za-z0-9-]{3,12}$/.test(t)) return t;
-  const digits = /(?<![\d-])(\d[\d -]{2,12}\d)(?![\d-])/.exec(t)?.[1]?.replace(/[ -]/g, '');
-  if (digits && digits.length >= 4 && digits.length <= 10) return digits;
-  const word = /\b(?=[A-Za-z0-9]*\d)(?=[A-Za-z0-9]*[A-Za-z])[A-Za-z0-9]{4,10}\b/.exec(t)?.[0];
-  return word ?? t.slice(0, 200);
+  // Up to three letters and a dash can come first (Google writes G-482913).
+  const groups = /(?<![\w-]|\d[.,:/])(?:[A-Z]{1,3}-\d{4,10}|\d{2,4}(?:[ -]\d{2,4}){1,3}|\d(?:[ -]\d){3,9}|\d{4,10})(?![\w-]|[.,:/]\d)/gi;
+  const words = /(?<![\w/.+-])(?=[A-Z0-9]*\d)(?=[A-Z0-9]*[A-Z])[A-Z0-9]{4,10}(?![\w/+-])/gi;
+  let best = null;
+  for (const m of [...t.matchAll(groups), ...t.matchAll(words)]) {
+    const score = codeScore(m[0], t.slice(0, m.index), t.slice(m.index + m[0].length));
+    if (score >= -1 && score > (best?.score ?? -Infinity)) best = { score, code: /^[A-Z]/i.test(m[0]) ? m[0] : m[0].replace(/[ -]/g, '') };
+  }
+  return best && best.code.length <= 14 ? best.code : t.slice(0, 200);
 }
 
 /** The requests on this machine. `sessions` is Sessions (sessions.js). */
@@ -120,16 +147,17 @@ export class PhoneRequests {
       const temp = `${this.#recordFile}.${randomBytes(6).toString('hex')}`;
       writeFileSync(temp, JSON.stringify(this.#records), { mode: 0o600 });
       renameSync(temp, this.#recordFile);
-    } catch (error) { this.log(`phone: could not save requests: ${error.message}`); }
+      return true;
+    } catch (error) { this.log(`phone: could not save requests: ${error.message}`); return false; }
   }
 
   /** What survives a restart. An answer stays only until the agent reads it. */
   #record(r) {
-    const keep = ['sessionId', 'type', 'question', 'choices', 'why', 'site', 'chat', 'at', 'until', 'state', 'endedAt', 'message', 'back'];
+    const keep = ['sessionId', 'type', 'question', 'target', 'check', 'choices', 'why', 'site', 'chat', 'at', 'until', 'state', 'endedAt', 'message', 'back'];
     const record = Object.fromEntries(keep.filter((k) => r[k] != null && r[k] !== '').map((k) => [k, r[k]]));
     if (r.answer && !r.readAt) record.answer = r.answer;
     this.#records[r.requestId] = record;
-    this.#writeRecords();
+    return this.#writeRecords();
   }
 
   // ------------------------------------------------------------ cards
@@ -139,12 +167,15 @@ export class PhoneRequests {
   }
 
   #card(r) {
+    const approval = r.type === 'approve';
     return {
       requestId: r.requestId, kind: 'tool', tool: 'phone',
       title: cardTitle(r.type, r.site),
       ...(r.why ? { reason: sentence(r.why) } : {}),
       phone: {
         type: r.type,
+        ...(r.check ? { check: r.check } : {}),
+        ...(approval ? { target: r.target } : {}),
         ...(r.question ? { question: r.question } : {}),
         ...(r.choices?.length ? { choices: r.choices } : {}),
         ...(r.site ? { site: r.site } : {}),
@@ -153,11 +184,11 @@ export class PhoneRequests {
         ...(this.envId() ? { envId: this.envId() } : {}),
         until: r.until,
       },
-      options: [
-        { id: 'send', role: 'allow', label: 'Send' },
-        { id: 'refuse', role: 'deny', label: 'Refuse' },
+      options: r.check ? [{ id: 'refuse', role: 'deny', label: 'Stop waiting' }] : [
+        { id: 'send', role: 'allow', label: approval ? 'Approve once' : 'Send' },
+        { id: 'refuse', role: 'deny', label: approval ? 'Decline' : 'Refuse' },
       ],
-      defaultTo: 'allow', allowEdit: false, ownLabels: true, at: r.at,
+      defaultTo: approval || r.check ? 'deny' : 'allow', allowEdit: false, ownLabels: true, at: r.at,
     };
   }
 
@@ -185,6 +216,15 @@ export class PhoneRequests {
   }
 
   #told(r) {
+    // Only one waiter may act on this decision, including across a restart.
+    if (r.type === 'approve' && r.state === 'answered') {
+      if (!r.answer) return { requestId: r.requestId, state: 'cancelled', message: 'The approval was read already.' };
+      const answer = r.answer;
+      delete r.answer;
+      if (!this.#record(r)) return { requestId: r.requestId, state: 'cancelled', message: 'Helm could not save this decision. Do not proceed.' };
+      if (this.now() >= r.until) return { requestId: r.requestId, state: 'timeout' };
+      return { requestId: r.requestId, state: 'answered', answer };
+    }
     return {
       requestId: r.requestId, state: r.state,
       ...(r.state === 'answered' && r.answer ? { answer: r.answer } : {}),
@@ -197,7 +237,8 @@ export class PhoneRequests {
   #fromRecord(requestId, sessionId) {
     const record = this.#records[requestId];
     if (!record || record.state === OPEN) return null;
-    if (sessionId && record.sessionId !== sessionId) throw new Error('This request belongs to another chat.');
+    if ((sessionId || record.type === 'approve') && record.sessionId !== sessionId) throw new Error('This request belongs to another chat.');
+    if (record.type === 'approve') return this.#told({ ...record, requestId });
     if (record.state === 'answered' && !record.answer) return { requestId, state: 'cancelled', message: 'The answer was read already.' };
     return { requestId, state: record.state, ...(record.answer ? { answer: record.answer } : {}), ...(record.message ? { message: record.message } : {}) };
   }
@@ -207,13 +248,34 @@ export class PhoneRequests {
     if (!this.owns(requestId)) throw new Error('A phone request needs a request id.');
     if (typeof sessionId !== 'string' || !sessionId) throw new Error('Run helm phone in a Helm chat.');
     const type = p.type;
-    if (!TYPES.includes(type)) throw new Error(`Ask for one of: ${TYPES.join(', ')}.`);
-    const question = clean(p.question, 1000);
+    let check;
+    if (type === 'browserCheck') {
+      const { env, id, tabId, checkId, origin } = p.check ?? {};
+      if (![env, id, tabId, checkId, origin].every(s => typeof s === 'string' && s.length && s.length <= 500) ||
+          !/^[a-f0-9]{32}$/.test(checkId) || !/^https?:\/\//.test(origin) || new URL(origin).origin !== origin) {
+        throw new Error('Open the site in the original browser.');
+      }
+      check = { env, id, tabId, checkId, origin };
+    } else if (!TYPES.includes(type)) throw new Error(`Ask for one of: ${TYPES.join(', ')}.`);
+    const approval = type === 'approve';
+    // Never shorten the scope or collapse spaces in the text the owner reviews.
+    const question = approval ? p.question : clean(p.question, 1000);
+    const target = approval ? p.target : undefined;
+    if (approval) {
+      if (typeof question !== 'string' || !question.trim() || question.length > 1000) throw new Error('Give one action in 1 to 1000 characters.');
+      if (typeof target !== 'string' || !target.trim() || target.length > 500) throw new Error('Give a target in 1 to 500 characters.');
+      if (p.why != null && (typeof p.why !== 'string' || p.why.length > 500)) throw new Error('Use up to 500 characters for the reason.');
+    }
     if (type === 'ask' && !question) throw new Error('Give the question: helm phone ask "<question>"');
     const choices = Array.isArray(p.choices) ? [...new Set(p.choices.map((c) => clean(c, 120)).filter(Boolean))].slice(0, 9) : [];
     const minutes = Number.isFinite(p.timeoutMinutes) && p.timeoutMinutes > 0 ? Math.min(p.timeoutMinutes, MAX_TIMEOUT_MIN) : DEFAULT_TIMEOUT_MIN;
 
     const held = this.#requests.get(requestId);
+    const prior = held || this.#records[requestId];
+    if (prior && (approval || prior.type === 'approve') &&
+        (prior.type !== type || prior.question !== question || prior.target !== target || (prior.why || '') !== (p.why || ''))) {
+      throw new Error('The action changed. Ask for a new approval.');
+    }
     if (held) {
       if (held.sessionId !== sessionId) throw new Error('This request belongs to another chat.');
       held.polledAt = this.now();
@@ -225,7 +287,7 @@ export class PhoneRequests {
     const session = this.#chat(sessionId);
     if (!session || session.adopted) throw new Error('Run helm phone in a Helm chat on this machine.');
     const r = {
-      requestId, sessionId, type, question, choices, why: clean(p.why, 500), site: clean(p.site, 120),
+      requestId, sessionId, type, question, target, check, choices, why: approval ? p.why : clean(p.why, 500), site: clean(p.site, 120),
       chat: clean(session.title || session.name, 120),
       at: this.now(), until: this.now() + minutes * 60_000,
       state: OPEN, waiters: new Set(), polledAt: this.now(),
@@ -242,7 +304,8 @@ export class PhoneRequests {
     if (!this.owns(requestId)) throw new Error('A phone request needs a request id.');
     const slice = Number.isInteger(p?.wait) ? Math.max(0, Math.min(p.wait, WAIT_SLICE_MS)) : WAIT_SLICE_MS;
     const r = this.#requests.get(requestId);
-    if (!r) return this.#fromRecord(requestId) ?? { requestId, state: 'unknown' };
+    if (!r) return this.#fromRecord(requestId, p.sessionId) ?? { requestId, state: 'unknown' };
+    if ((p.sessionId || r.type === 'approve') && r.sessionId !== p.sessionId) throw new Error('This request belongs to another chat.');
     r.polledAt = this.now();
     // A chat that lost the card (its agent restarted) gets it back.
     if (r.state === OPEN && !this.sessions.events.pending(r.sessionId).some((x) => x.requestId === requestId)) this.#show(r);
@@ -263,6 +326,9 @@ export class PhoneRequests {
   /** The agent stopped waiting (Ctrl+C), or the owner closed it with `helm phone cancel`. */
   cancel(p) {
     const r = this.#requests.get(p?.requestId);
+    // A late cancel must not collect a decision meant for the waiting chat.
+    const prior = r || this.#records[p?.requestId];
+    if (prior?.type === 'approve' && prior.state !== OPEN) throw noLongerOpen();
     if (!r) return this.#fromRecord(p?.requestId) ?? { requestId: p?.requestId, state: 'unknown' };
     if (r.state === OPEN) this.#finish(r, 'cancelled', { message: clean(p?.message, 200) || 'The agent stopped asking.' });
     return this.#told(r);
@@ -272,7 +338,7 @@ export class PhoneRequests {
   list() {
     return [...this.#requests.values()].filter((r) => r.state === OPEN)
       .map((r) => ({ requestId: r.requestId, sessionId: r.sessionId, chat: r.chat || null, type: r.type, title: cardTitle(r.type, r.site),
-        ...(r.question ? { question: r.question } : {}), ...(r.why ? { why: r.why } : {}), at: r.at, until: r.until }));
+        ...(r.question ? { question: r.question } : {}), ...(r.target ? { target: r.target } : {}), ...(r.why ? { why: r.why } : {}), at: r.at, until: r.until }));
   }
 
   #open(requestId, sessionId) {
@@ -300,11 +366,20 @@ export class PhoneRequests {
   }
 
   /** The owner's answer from the card: text, a code, a location, or a refusal. */
-  give(p = {}) {
+  give(p = {}, ownerDevice = false) {
     const r = this.#open(p.requestId, p.sessionId);
     if (p.refuse) { this.#finish(r, 'refused', note(p.note)); return { ok: true }; }
+    if (r.check) throw new Error('Complete the check on the site.');
     let answer;
-    if (r.type === 'ask') {
+    if (r.type === 'approve') {
+      if (!ownerDevice || p.approved !== true) throw new Error('Approve once on the card in the Helm app.');
+      if (this.now() >= r.until) {
+        this.#finish(r, 'timeout', { message: 'The approval expired.' });
+        throw noLongerOpen();
+      }
+      if (p.action !== r.question || p.target !== r.target) throw new Error('The action changed. Open the current card.');
+      answer = { approved: true, action: r.question, target: r.target };
+    } else if (r.type === 'ask') {
       const text = typeof p.text === 'string' ? p.text.trim().slice(0, 4000) : '';
       if (!text) throw new Error('Type or choose an answer.');
       answer = { text, ...(r.choices?.includes(text) ? { choice: r.choices.indexOf(text) + 1 } : {}) };
@@ -384,13 +459,13 @@ export class PhoneRequests {
    * `phone.*` calls. `trusted` is true only for this machine's own `helm`
    * and the owner's devices (agent.js decides).
    */
-  async dispatch(method, p, { trusted } = {}) {
+  async dispatch(method, p, { trusted, ownerDevice = false } = {}) {
     if (!trusted) throw new Error('Only this machine and the owner\'s devices can use phone requests here.');
     if (method === 'phone.ask') return this.ask(p);
     if (method === 'phone.wait') return this.wait(p);
     if (method === 'phone.cancel') return this.cancel(p);
     if (method === 'phone.list') return { requests: this.list() };
-    if (method === 'phone.give') return this.give(p);
+    if (method === 'phone.give') return this.give(p, ownerDevice);
     if (method === 'phone.photo') return this.photo(p);
     throw new Error(`unknown phone method: ${method}`);
   }

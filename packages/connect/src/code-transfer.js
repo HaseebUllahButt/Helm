@@ -1,3 +1,4 @@
+import { checkContents, checkSettings, privateFiles, privateFolders } from './transfer-secrets.js';
 import { machineSigningInfo } from '@helm/protocol/network';
 /**
  * Code-only handoff.
@@ -6,12 +7,8 @@ import { machineSigningInfo } from '@helm/protocol/network';
  * is trust-on-first-use. Provider profiles, environment variables, and the
  * source machine's home directory never enter the snapshot.
  *
- * What gets left behind is decided by a conservative *filename* policy:
- * files whose names are conventionally secrets stay on the source. It is a
- * policy, not a guarantee - a token pasted into a source file is a line of
- * code to this module and travels like any other. The skipped list on the
- * receipt is so the caller can see what stayed behind, not a claim that the
- * rest is clean.
+ * Helm excludes common private file names and checks small settings
+ * files. Other files can still carry private data.
  */
 import {
   createCipheriv, createDecipheriv, createHash, createHmac, createPrivateKey,
@@ -20,10 +17,10 @@ import {
 } from 'node:crypto';
 import {
   chmodSync, existsSync, lstatSync, mkdirSync, readFileSync,
-  readdirSync, writeFileSync,
+  readdirSync, statSync, writeFileSync,
 } from 'node:fs';
 import {
-  chmod as aChmod, lstat as aLstat, mkdir as aMkdir, readFile as aReadFile,
+  chmod as aChmod, lstat as aLstat, mkdir as aMkdir, mkdtemp as aMkdtemp, readFile as aReadFile,
   rename as aRename, rm as aRm, writeFile as aWriteFile,
 } from 'node:fs/promises';
 import { execFile, execFileSync } from 'node:child_process';
@@ -32,8 +29,11 @@ import { brotliCompressSync, brotliDecompressSync, constants as zlib } from 'nod
 import { basename, dirname, join, relative, resolve, sep } from 'node:path';
 import { HELM_DIR, expand, HOME } from './paths.js';
 import { Worker } from 'node:worker_threads';
+import { BULK_SKIP_DIRS } from './bulk-transfer.js';
+import { GIT_SEND_FILES, GIT_IGNORED_FILES, selectedGitPaths } from './send-selection.js';
 
 const KEY_FILE = join(HELM_DIR, 'code_x25519');
+const SIGN_KEY_FILE = join(HELM_DIR, 'code_ed25519');
 const MAX_FILES = 20_000;
 const MAX_FILE_BYTES = 16 * 1024 * 1024;
 const MAX_SNAPSHOT_BYTES = 32 * 1024 * 1024;
@@ -132,6 +132,33 @@ const SIGN_PREFIX = 'helm-handoff-v1:';
 /** The machine's signing identity; the private key never leaves it. */
 export function codeSigningInfo() {
   return machineSigningInfo();
+}
+
+const PUBLISHED_FILES = [HELM_DIR, KEY_FILE, `${KEY_FILE}.pub`, SIGN_KEY_FILE, `${SIGN_KEY_FILE}.pub`];
+const publishedStamp = () => {
+  try {
+    return PUBLISHED_FILES.map((path, index) => {
+      const info = statSync(path, { bigint: true });
+      // The folder's own time moves with every file Helm saves in it.
+      return `${info.dev}:${info.ino}:${info.mode}${index ? `:${info.size}:${info.mtimeNs}` : ''}`;
+    }).join('|');
+  } catch { return null; }
+};
+let published = null;
+
+/**
+ * The two public keys this machine puts in the roster. They are asked for
+ * every few seconds, and reading a pair also sets its file modes, a disk
+ * write each time. Read again only when a file or its mode is different.
+ */
+export function publishedKeys() {
+  const stamp = publishedStamp();
+  if (!stamp || published?.stamp !== stamp) {
+    const { codePubkey } = codeKeyInfo();
+    const { codeSignPubkey } = codeSigningInfo();
+    published = { stamp, keys: { codePubkey, codeSignPubkey } };
+  }
+  return published.keys;
 }
 
 /**
@@ -445,7 +472,7 @@ const MAX_SKIPPED_ENTRIES = 200;
 
 function skipReason(name, isDir) {
   if (isDir && SKIP_DIRS.has(name)) return 'generated';
-  if (SECRET_NAME.test(name)) return 'secret-name';
+  if (privateFiles.includes(name) || SECRET_NAME.test(name)) return 'secret-name';
   if (isDir && SECRET_DIR.test(name)) return 'secret-dir';
   return null;
 }
@@ -584,11 +611,34 @@ export async function restoreGitMetadata(folder, git, { exec = promisify(execFil
   }
 }
 
+function sentFolderSelection(source) {
+  const git = args => execFileSync('git', ['-C', source, ...args], {
+    encoding: 'utf8', maxBuffer: 256 * 1024 * 1024,
+    stdio: ['ignore', 'pipe', 'ignore'], timeout: 120_000,
+  });
+  let top;
+  try { top = git(['rev-parse', '--show-toplevel']).trim(); }
+  catch (error) {
+    try { lstatSync(join(source, '.git')); }
+    catch (markerError) { if (markerError.code === 'ENOENT') return null; throw markerError; }
+    throw error;
+  }
+  if (top !== source) return null;
+  const files = selectedGitPaths(git(GIT_SEND_FILES), git(GIT_IGNORED_FILES));
+  const directories = new Set();
+  for (const path of files) {
+    let dir = dirname(path);
+    while (dir !== '.') { directories.add(dir); dir = dirname(dir); }
+  }
+  return { files, directories };
+}
+
 /** Build a bounded file map. Symlinks are skipped to prevent outside-tree reads. */
-export function createCodeSnapshot(root, { includeEnv = false } = {}) {
+export function createCodeSnapshot(root, { includeEnv = false, sentFolder = false } = {}) {
   const source = resolve(expand(root || process.cwd()));
   const stat = lstatSync(source);
   if (!stat.isDirectory()) throw new Error(`code source is not a folder: ${source}`);
+  const selection = sentFolder ? sentFolderSelection(source) : null;
   const files = [];
   const skippedEntries = [];
   let bytes = 0;
@@ -603,16 +653,24 @@ export function createCodeSnapshot(root, { includeEnv = false } = {}) {
     if (info.size > MAX_FILE_BYTES) throw new Error(`${safeRelative(source, full)} is too large for a code handoff`);
     bytes += info.size;
     if (bytes > MAX_SNAPSHOT_BYTES) throw new Error(`code handoff exceeds ${MAX_SNAPSHOT_BYTES / 1024 / 1024} MB`);
+    const path = safeRelative(source, full);
+    const data = readFileSync(full);
+    if (!secret && checkContents(path, data.length)) checkSettings(path, data);
     files.push({
-      path: safeRelative(source, full),
+      path,
       mode: info.mode & 0o111 ? 0o755 : 0o644,
-      data: b64(readFileSync(full)),
+      data: b64(data),
       ...(secret ? { secret: true } : {}),
     });
   };
   const visit = (dir, envOnly = false) => {
     for (const entry of readdirSync(dir, { withFileTypes: true })) {
       const full = join(dir, entry.name);
+      // The streamed folder copy leaves out all .env variants by default,
+      // even templates. Its return baseline must match what arrived.
+      if (sentFolder && (privateFolders.includes(entry.name) || !includeEnv && /^\.env/i.test(entry.name))) continue;
+      if (sentFolder && !selection && entry.isDirectory() && BULK_SKIP_DIRS.includes(entry.name)) continue;
+      if (selection && !(entry.isDirectory() ? selection.directories : selection.files).has(safeRelative(source, full))) continue;
       if (envOnly) {
         if (entry.isDirectory()) {
           const reason = skipReason(entry.name, true);
@@ -624,7 +682,10 @@ export function createCodeSnapshot(root, { includeEnv = false } = {}) {
       }
       const envFile = includeEnv && !entry.isDirectory() && ENV_NAME.test(entry.name);
       const reason = skipReason(entry.name, entry.isDirectory());
-      if (reason && !envFile) {
+      // A streamed project can include tracked files in build or dist.
+      // The send plan already excluded caches for non-Git projects.
+      const sentDirectory = sentFolder && reason === 'generated' && entry.name !== '.git';
+      if (reason && !envFile && !sentDirectory) {
         note(safeRelative(source, full), reason);
         if (includeEnv && reason === 'secret-dir' && entry.isDirectory()) visit(full, true);
         continue;
@@ -759,7 +820,7 @@ export async function materializeCode(envelope, handoffId, requestedFolder, { pr
     throw new Error('target folder must be inside the target home directory');
   }
   assertNoSymlinkParent(destination);
-  if (await aExists(destination)) {
+  async function claimPublished() {
     // A crash between the rename below and the caller recording the
     // receipt leaves a finished folder behind. Its marker says which
     // handoff made it and what was inside: the identical request may
@@ -777,10 +838,11 @@ export async function materializeCode(envelope, handoffId, requestedFolder, { pr
     throw new Error(`target folder already exists: ${destination}`);
   }
 
-  const stage = `${destination}.helm-stage-${handoffId}`;
-  if (await aExists(stage)) throw new Error('a code handoff with this id is already in progress');
+  if (await aExists(destination)) return claimPublished();
+  // Each attempt owns one sibling folder. A crash cannot block the next
+  // attempt, and cleanup cannot remove another writer's files.
   await aMkdir(dirname(destination), { recursive: true, mode: 0o700 });
-  await aMkdir(stage, { mode: 0o700 });
+  const stage = await aMkdtemp(join(dirname(destination), '.helm-stage-'));
   try {
     // Every directory the files need, plus .helm, made before any file
     // lands - shallowest first so a parent always precedes its children.
@@ -826,6 +888,8 @@ export async function materializeCode(envelope, handoffId, requestedFolder, { pr
     await aRename(stage, destination);
   } catch (err) {
     await aRm(stage, { recursive: true, force: true }).catch(() => {});
+    // A concurrent rename won. Its receipt must match this request.
+    if (await aExists(destination)) return claimPublished();
     throw err;
   }
   return {

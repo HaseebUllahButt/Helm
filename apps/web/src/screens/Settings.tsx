@@ -1,3 +1,6 @@
+import { reloadApp } from '../reload';
+import { CodexLogin } from '../CodexLogin';
+import type { LoginChoice } from '../accountsCache';
 import { errorMessage } from '../errors';
 import { useEffect, useState, lazy, Suspense } from 'react';
 import { accountsFrom, type Account } from '../accounts';
@@ -15,18 +18,17 @@ import { SharedKeys } from '../SharedKeys';
 
 const AppearanceSettings = lazy(() => import('../AppearanceSettings').then((m) => ({ default: m.AppearanceSettings })));
 
-/**
- * The settings page: everything that used to fill the bottom of the home
- * screen.
- *
- * None of it is the day's work - what the machines cost, what this device
- * can do, a join code for a new computer - so it lives one tap away under
- * the gear instead of under the machine list, where it outweighed the
- * machines themselves.
- */
-export function SettingsView({ client, envs, onBack, onVoice, onOpen, onUnpair }: {
+const settingsLinks = [
+  ['owner', 'Your preferences'], ['network-settings', 'Agent defaults'],
+  ['dashboard', 'Dashboard'], ['usage', 'Usage & cost'],
+  ['devices', 'Devices'], ['guests', 'Guest access'],
+  ['tools', 'Tools'], ['schedules', 'Schedules'],
+  ['links', 'Spins'], ['updates', 'Updates'],
+] as const;
+
+export function SettingsView({ client, envs, onHeader, headerLabel, onBack, onVoice, onOpen, onUnpair }: {
   client: Client; envs: Environment[]; onBack: () => void; onVoice: (envIds: string[]) => void;
-  onOpen: (v: MainView) => void; onUnpair: () => void;
+  onHeader: () => void; headerLabel: string; onOpen: (v: MainView) => void; onUnpair: () => void;
 }) {
   return (
     <>
@@ -34,80 +36,65 @@ export function SettingsView({ client, envs, onBack, onVoice, onOpen, onUnpair }
         <button className="iconbtn back" aria-label="Back" onClick={onBack}><BackIcon /></button>
         <div className="titles"><h1>Settings</h1></div>
       </div>
-      <div className="scroll"><div className="pad column">
-        <ConnectionCheck client={client} envs={envs} />
-        <div className="rows">
-          <button className="row" onClick={() => onOpen({ kind: 'owner' })}>
-            <span className="grow"><span className="rt">Your preferences</span></span>
-            <span className="chev"><Icon name="forward" size={15} /></span>
-          </button>
-          <button className="row" onClick={() => onOpen({ kind: 'devices' })}>
-            <span className="grow"><span className="rt">Devices</span></span>
-            <span className="chev"><Icon name="forward" size={15} /></span>
-          </button>
-          <button className="row" onClick={() => onOpen({ kind: 'network-settings' })}>
-            <span className="grow"><span className="rt">Agent defaults</span></span>
-            <span className="chev"><Icon name="forward" size={15} /></span>
-          </button>
-          <button className="row" onClick={() => onOpen({ kind: 'links' })}>
-            <span className="grow"><span className="rt">Spins</span></span>
-            <span className="chev"><Icon name="forward" size={15} /></span>
-          </button>
-          <button className="row" onClick={() => onOpen({ kind: 'schedules' })}>
-            <span className="grow"><span className="rt">Schedules</span></span>
-            <span className="chev"><Icon name="forward" size={15} /></span>
-          </button>
-          <button className="row" onClick={() => onOpen({ kind: 'tools' })}>
-            <span className="grow"><span className="rt">Tools</span></span>
-            <span className="chev"><Icon name="forward" size={15} /></span>
-          </button>
-          <button className="row" onClick={() => onOpen({ kind: 'usage' })}>
-            <span className="grow"><span className="rt">Usage & cost</span></span>
-            <span className="chev"><Icon name="forward" size={15} /></span>
-          </button>
-          <button className="row" onClick={() => onOpen({ kind: 'dashboard' })}>
-            <span className="grow"><span className="rt">Dashboard</span></span>
-            <span className="chev"><Icon name="forward" size={15} /></span>
-          </button>
-          <button className="row" onClick={() => onOpen({ kind: 'updates' })}>
-            <span className="grow"><span className="rt">Updates</span></span>
-            <span className="chev"><Icon name="forward" size={15} /></span>
-          </button>
-        </div>
+      <div className="scroll"><div className="pad column settings-page">
+        <nav className="rows settings-links" aria-label="Settings">
+          {settingsLinks.map(([kind, label]) => (
+            <button key={kind} className="row" onClick={() => onOpen({ kind })}>
+              <span className="grow"><span className="rt">{label}</span></span>
+              <span className="chev"><Icon name="forward" size={15} /></span>
+            </button>
+          ))}
+        </nav>
 
-        <SharedKeys client={client} envs={envs} />
-
-        <div className="section">Speech input</div>
-        <DictationKey client={client} envs={envs} onSaved={onVoice} />
-
-        <div className="section">appearance</div>
+        <div className="section">Appearance</div>
         <div className="rows">
           <Suspense fallback={<div className="row appearance"><span className="grow"><span className="rt">Appearance</span></span></div>}>
             <AppearanceSettings />
           </Suspense>
-          <Notifications client={client} />
-          <InstallPwa />
-        </div>
-
-        <details className="note">
-          <summary>Connection details</summary>
-          <p>App address: {location.origin}</p>
-          <p>App version: {document.querySelector<HTMLScriptElement>('script[type="module"]')?.src.split('/').at(-1) ?? 'development'}</p>
-          <p>Helm home: {client.relay}</p>
-          <p>Connection: {client.connected ? 'connected' : 'reconnecting'}</p>
-          {client.lastError && <p>{errorMessage(client.lastError)}</p>}
-          {envs.map(env => {
-            const direct = client.directStatus(env.id);
-            return direct.state === 'not requested' ? null : <p key={env.id}>
-              {env.name}: direct link {direct.state}.{direct.reason ? ` ${direct.reason}` : ''}
-            </p>;
-          })}
-        </details>
-        <div className="rows">
-          <button className="row destructive" onClick={onUnpair}>
-            <span className="grow"><span className="rt">Sign out this device</span></span>
+          <button className="row" onClick={reloadApp}>
+            <img width={34} height={34} style={{ borderRadius: 8 }} alt=""
+              src={document.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]')?.href || '/icon.svg'} />
+            <span className="grow">
+              <span className="rt">Refresh Helm logo</span>
+              <span className="rm wrap">Reload Helm to check for the latest home screen icon.</span>
+            </span>
+          </button>
+          <button className="row" onClick={onHeader}>
+            <span className="grow"><span className="rt">Customize sidebar</span>
+              <span className="rm" role="status">{headerLabel}</span></span>
+            <span className="chev"><Icon name="forward" size={15} /></span>
           </button>
         </div>
+
+        <div className="rows settings-tools">
+          <Notifications client={client} />
+          <InstallPwa />
+          <SharedKeys client={client} envs={envs} />
+          <details>
+            <summary>Speech input</summary>
+            <DictationKey client={client} envs={envs} onSaved={onVoice} />
+          </details>
+          <details>
+            <summary>Connection details</summary>
+            <ConnectionCheck client={client} envs={envs} />
+            <div className="note">
+              <p>App address: {location.origin}</p>
+              <p>App version: {document.querySelector<HTMLScriptElement>('script[type="module"]')?.src.split('/').at(-1) ?? 'development'}</p>
+              <p>Helm home: {client.relay}</p>
+              <p>Connection: {client.connected ? 'connected' : 'reconnecting'}</p>
+              {client.lastError && <p>{errorMessage(client.lastError)}</p>}
+              {envs.map(env => {
+                const direct = client.directStatus(env.id);
+                return direct.state === 'not requested' ? null : <p key={env.id}>
+                  {env.name}: direct link {direct.state}.{direct.reason ? ` ${direct.reason}` : ''}
+                </p>;
+              })}
+            </div>
+          </details>
+        </div>
+        <button className="row destructive" onClick={onUnpair}>
+          <span className="rt">Sign out this device</span>
+        </button>
       </div></div>
     </>
   );
@@ -144,6 +131,7 @@ export function LinksView({ client, envs, onBack }: { client: Client; envs: Envi
 export function NetworkSettings({ client, envs, onBack, onOpen }: {
   client: Client; envs: Environment[]; onBack: () => void; onOpen: (envId: string, account: Account) => void;
 }) {
+  const [choices, setChoices] = useState<Record<string, LoginChoice[]>>({});
   const [accounts, setAccounts] = useState<Record<string, Account[]>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
 
@@ -151,7 +139,12 @@ export function NetworkSettings({ client, envs, onBack, onOpen }: {
     let stale = false;
     for (const env of envs.filter((e) => e.online)) {
       client.rpc(env.id, 'profile.list')
-        .then((r: any) => { if (!stale) setAccounts((all) => ({ ...all, [env.id]: accountsFrom(r.profiles) })); })
+        .then((r: any) => {
+          if (!stale) {
+            setChoices(all => ({ ...all, [env.id]: r.codexSignIns ?? [] }));
+            setAccounts(all => ({ ...all, [env.id]: accountsFrom(r.profiles) }));
+          }
+        })
         .catch((e) => { if (!stale) setErrors((all) => ({ ...all, [env.id]: errorMessage(e, { machine: env.name }) })); });
     }
     return () => { stale = true; };
@@ -169,6 +162,10 @@ export function NetworkSettings({ client, envs, onBack, onOpen }: {
           return (
             <div key={env.id}>
               <div className="section">{env.name}</div>
+              <CodexLogin client={client} env={env} choices={choices[env.id] ?? []} onReady={r => {
+                setChoices(all => ({ ...all, [env.id]: r.codexSignIns ?? [] }));
+                setAccounts(all => ({ ...all, [env.id]: accountsFrom(r.profiles) }));
+              }} />
               <div className="rows">
                 {!env.online ? (
                   <div className="empty quiet">offline</div>
@@ -176,7 +173,7 @@ export function NetworkSettings({ client, envs, onBack, onOpen }: {
                   <div className="empty quiet">{errors[env.id]}</div>
                 ) : !list ? (
                   <div className="empty quiet">Finding agents…</div>
-                ) : list.length === 0 ? (
+                ) : list.length === 0 && !choices[env.id]?.length ? (
                   <div className="empty quiet">Helm found no supported agent programs.</div>
                 ) : list.map((a) => (
                   <button key={a.key} className="row tall" onClick={() => onOpen(env.id, a)}>

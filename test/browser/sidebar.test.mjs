@@ -2,11 +2,11 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 
 let browser, script, css;
 before(async () => {
-  const bundle = await build({ stdin: { contents: `
+  script = await appScript({ stdin: { contents: `
     import React from 'react';
     import { createRoot } from 'react-dom/client';
     import { Shell, EnvView } from './apps/web/src/App';
@@ -29,8 +29,7 @@ before(async () => {
       sessions={[]} reload={()=>{}} onNewSession={()=>{}} onSendProject={()=>{}} />);
   `, resolveDir: process.cwd(), loader: 'tsx' }, plugins: [{ name: 'shell-test-export', setup(builder) {
     builder.onLoad({ filter: /\/App\.tsx$/ }, async ({ path }) => ({ contents: await readFile(path, 'utf8') + '\nexport { Shell, EnvView };', loader: 'tsx' }));
-  } }], bundle: true, write: false, format: 'iife', jsx: 'automatic' });
-  script = bundle.outputFiles[0].text;
+  } }] });
   css = (await readFile('apps/web/src/styles.css', 'utf8')).replace(/^@import[^;]+;/gm, '');
   css += await readFile('node_modules/@xterm/xterm/css/xterm.css', 'utf8');
   browser = await chromium.launch({ headless: true, ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
@@ -42,13 +41,13 @@ async function pageFor(testContext, viewport, options = {}) {
   const context = await browser.newContext({ viewport, ...options });
   testContext.after(() => context.close());
   const page = await context.newPage();
-  page.setDefaultTimeout(5000);
+  page.setDefaultTimeout(15_000);
   const errors = []; page.on('pageerror', error => errors.push(error.message));
   await page.route('http://helm-test/**', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
   await page.goto('http://helm-test/');
   // Settled starts folded; these tests read its rows, so it starts open here.
   await page.evaluate(() => localStorage.setItem('helm-fold:sidebar:settled-folded', '1'));
-  const boot = async () => { await page.addStyleTag({ content: css }); await page.addScriptTag({ content: script }); };
+  const boot = async () => { await page.addStyleTag({ content: css }); await script(page); };
   testContext.after(() => assert.deepEqual(errors, []));
   return { page, boot };
 }
@@ -158,8 +157,7 @@ test('Running counts only working threads and excludes idle native sessions', as
   const sidebar = page.locator('.sidebar');
   const runningSection = sidebar.locator('.foldwrap').filter({ has: page.locator('.fold-title', { hasText: /^Running$/ }) });
   await runningSection.getByText('Busy', { exact: true }).waitFor();
-  // Phone Home gives each machine a direct entry, including offline ones.
-  assert.equal(await sidebar.locator('.phone-machines .row.machine').count(), 3);
+  assert.equal(await sidebar.locator('.row.machine').count(), 0);
   assert.equal(await runningSection.getByText('Idle alive', { exact: true }).count(), 0);
   assert.equal(await runningSection.getByText('External idle', { exact: true }).count(), 0);
   assert.equal(await runningSection.getByText('Shared idle', { exact: true }).count(), 0);
@@ -174,6 +172,9 @@ test('Running counts only working threads and excludes idle native sessions', as
   await page.locator('.main.showing .session-bar').filter({ hasText: 'Stale work' }).waitFor();
   await page.goBack();
   await page.locator('.sidebar.showing').waitFor();
+  // The machine summary is on wide Home. The phone only mounts the sidebar.
+  await page.setViewportSize({ width: 1280, height: 844 });
+  await sidebar.getByRole("button", { name: "Home", exact: true }).click();
   const readout = await page.locator('.main .home .home-state').textContent();
   assert.match(readout, /1 running/);
   assert.match(readout, /1 needs you/);

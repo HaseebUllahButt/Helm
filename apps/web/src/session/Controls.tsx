@@ -1,6 +1,7 @@
 import { errorMessage } from '../errors';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import type { Client, Mode, ModelList, ModelNote, Session, NativeControl } from '../client';
+import type { PickerPrefs } from '../accounts';
 import { Icon, type IconName } from '../Icon';
 import { modelRing, nextInRing } from './chatKeys';
 import { foldTiers, levelsOf, prettyName, providerOf, shelve, variantFor } from './modelShelf';
@@ -161,8 +162,13 @@ export function trayPrefs({ client, env, engine, profileId, options, setOptions,
   setError: (message: string) => void;
 }) {
   const onFavs = (next: string[]) => {
+    const before = options?.favs ?? [];
+    // Another device may star a model too: `base` lets the machine keep both.
+    const show = (favs: string[]) => setOptions((now) => now?.favs === next ? { ...now, favs } : now);
     setOptions((now) => now && { ...now, favs: next });
-    client.rpc(env, 'picker.prefs', { favs: { [engine]: next } }, 15_000).catch((e) => setError(errorMessage(e)));
+    client.rpc<{ picker?: PickerPrefs }>(env, 'picker.prefs', { favs: { [engine]: next }, base: { favs: { [engine]: before } } }, 15_000)
+      .then((r) => { if (r?.picker) show(r.picker.favs?.[engine] ?? []); })
+      .catch((e) => { show(before); setError(errorMessage(e)); });
   };
   const onDefault = profileId ? async (kind: Kind, value: string) => {
     if (!options) return;
@@ -450,7 +456,9 @@ export function ChoiceSheet({ title, note, choices, more = [], current, saved, b
   }, [machineFavs, shared]);
   const toggleFav = (id: string) => {
     if (!favKey) return;
-    const next = favs.includes(id) ? favs.filter((f) => f !== id) : [...favs, id];
+    // This browser's own list is read again: another window may have changed it.
+    const now = machineFavs ? favs : favsOf(favKey);
+    const next = favs.includes(id) ? now.filter((f) => f !== id) : [...now.filter((f) => f !== id), id];
     setFavs(next);
     if (machineFavs) onFavs!(next);
     else try { localStorage.setItem(`helm.favmodels:${favKey}`, JSON.stringify(next)); } catch { /* full */ }

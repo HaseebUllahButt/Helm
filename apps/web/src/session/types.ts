@@ -6,6 +6,8 @@
  * events build: turns of items, and the prompts still waiting on a person.
  */
 
+import { isCodexContext, stripBrief, WRITING_REMINDER } from '@helm/protocol/brief';
+
 export interface HelmEvent { seq: number; at: number; type: string; [k: string]: any }
 
 export type ItemKind = 'text' | 'thinking' | 'tool' | 'command' | 'edit' | 'subagent' | 'error' | 'visual';
@@ -58,14 +60,42 @@ function stopAgents(turns: Turn[], seq: number) {
   }
 }
 
+// A replay appends thousands of turns. Reuse lookups until a remove, merge
+// or reset replaces the array. Old screens retain no separate global log.
+type TurnIndex = {
+  byId: Map<string, Turn>;
+  tickets: Set<Turn>;
+  compactions: Map<Item, Turn>;
+};
+const indexes = new WeakMap<Turn[], TurnIndex>();
+const isCompaction = (item: Item) => item.kind === 'tool' && (item.name === 'compact' || item.name === 'contextCompaction');
+
+function track(index: TurnIndex, turn: Turn) {
+  index.byId.set(turn.id, turn);
+  if (turn.id.startsWith('local-') && !turn.done) index.tickets.add(turn);
+  for (const item of turn.items) if (isCompaction(item)) index.compactions.set(item, turn);
+}
+
+function indexOfTurns(turns: Turn[]): TurnIndex {
+  let index = indexes.get(turns);
+  if (!index) {
+    index = { byId: new Map(), tickets: new Set(), compactions: new Map() };
+    for (const turn of turns) track(index, turn);
+    indexes.set(turns, index);
+  }
+  return index;
+}
+
 /** Any compaction still marked running is over: a newer one has started or ended. */
 function closeCompactions(turns: Turn[], at: number, seq: number) {
-  for (const turn of turns) for (const it of turn.items) {
-    if (it.status !== 'streaming' || it.kind !== 'tool' || (it.name !== 'compact' && it.name !== 'contextCompaction')) continue;
+  const { compactions } = indexOfTurns(turns);
+  for (const [it, turn] of compactions) {
+    if (it.status !== 'streaming' || !isCompaction(it)) continue;
     it.status = 'ok';
     it.doneAt = at;
     touch(turn, it, seq);
   }
+  compactions.clear();
 }
 
 export interface Item {
@@ -94,6 +124,7 @@ export interface Item {
   status: ItemStatus;
   retrying?: boolean;
   output?: string;
+  deferredOutput?: { seq: number; at: number; lines: number };
   exitCode?: number;
   error?: string;
   elapsed?: number;
@@ -125,6 +156,7 @@ export interface TurnEnd {
 }
 
 export interface Turn {
+  suggestion?: string;
   /** Stable identity of the owner's send, also kept when the CLI echoes it. */
   messageId?: string;
   numbered?: boolean;
@@ -170,7 +202,9 @@ export interface Question {
 }
 
 export interface PhoneAsk {
-  type: 'ask' | 'photo' | 'location' | 'code';
+  type: 'ask' | 'approve' | 'photo' | 'location' | 'code' | 'browserCheck';
+  check?: { env: string; id: string; tabId: string; checkId: string; origin: string };
+  target?: string;
   question?: string;
   choices?: string[];
   site?: string;
@@ -256,9 +290,6 @@ const findItem = (turns: Turn[], id: string, revision: number): Item | undefined
   return undefined;
 };
 
-/** What Codex sends ahead of the owner's words and stores as a user message. */
-const CODEX_CONTEXT = /^(?:<environment_context>|<user_instructions>|<permissions instructions>|<skills_instructions>|# AGENTS\.md instructions for )/;
-
 /**
  * A turn copied in from the CLI's own file that is not a message to show:
  * Codex's instructions, or a copy of a message still being answered live
@@ -268,7 +299,20 @@ const CODEX_CONTEXT = /^(?:<environment_context>|<user_instructions>|<permission
 const hiddenCopy = (turns: Turn[], e: HelmEvent, numbered: boolean): boolean => {
   if (!e.imported) return false;
   const text = String(e.text ?? '').trim();
-  if (CODEX_CONTEXT.test(text)) return true;
+  if (isCodexContext(text)) return true;
+  // Codex records Helm's reminder but drops the send ID. A late import
+  // can also contain earlier replies from the same file. Compare only
+  // against live sends, never against another imported message.
+  if (!e.messageId && text.endsWith(WRITING_REMINDER)) {
+    const owner = stripBrief(text).trim();
+    if (turns.some(t => {
+      if (t.queued || t.id.startsWith('imported-') || (t.done && !e.sourceId)) return false;
+      if (t.text.trim() === text) return true;
+      if ((t.attachments?.length ?? 0) !== (e.attachments?.length ?? 0)) return false;
+      const original = t.attachments?.length ? t.text.replace(/^(?:\[Image #\d+\]\s*)+/, '') : t.text;
+      return !!owner && original.trim() === owner;
+    })) return true;
+  }
   if (!numbered && !e.numbered) return !!text && turns.some(t => !t.done && !t.queued && !t.numbered && t.text.trim() === text);
   return !!e.messageId && turns.some(t => !t.done && !t.queued && t.messageId === e.messageId);
 };
@@ -276,9 +320,13 @@ const hiddenCopy = (turns: Turn[], e: HelmEvent, numbered: boolean): boolean => 
 function legacyEcho(turns: Turn[], id: string, e: HelmEvent) {
   if (e.wake || id.startsWith('local-')) return;
   const echo = commandText(e.text ?? '').trim();
-  for (const turn of turns) {
+  const index = indexOfTurns(turns);
+  if (e.inputId != null) {
+    const owner = index.byId.get(e.inputId);
+    return owner && !owner.done && !owner.steered && owner.items.every(item => item.turnId === id) ? owner : undefined;
+  }
+  for (const turn of index.tickets) {
     if (turn.done || turn.steered || turn.items.some(item => item.turnId !== id)) continue;
-    if (e.inputId != null) { if (turn.id === e.inputId) return turn; continue; }
     if (turn.numbered || turn.delivered || !turn.id.startsWith('local-')) continue;
     const text = turn.text.trim();
     if (text === echo || text && echo.startsWith(text + '\n')) return turn;
@@ -286,7 +334,7 @@ function legacyEcho(turns: Turn[], id: string, e: HelmEvent) {
 }
 
 const turnFor = (turns: Turn[], turnId?: string): Turn | undefined =>
-  (turnId && turns.find((t) => t.id === turnId)) || turns[turns.length - 1];
+  (turnId && indexOfTurns(turns).byId.get(turnId)) || turns[turns.length - 1];
 
 /**
  * The last turn still open that a helm-answered turn can land inside -
@@ -314,15 +362,21 @@ export function apply(state: LogState, e: HelmEvent, numbered = false): void {
       Object.assign(state, emptyLog(), { last: e.seq, loaded: true, status: 'idle' });
       return;
     }
+    case 'turn.suggestion': {
+      const turn = state.turns.at(-1);
+      if (turn && turn.id === e.turnId && turn.done?.status === 'ok') turn.suggestion = e.text;
+      return;
+    }
     case 'turn.checkpoint': {
-      const turn = state.turns.find(t => t.id === e.turnId);
+      const turn = indexOfTurns(state.turns).byId.get(e.turnId);
       if (turn) { turn.checkpoint = e.checkpoint; turn.revision = e.seq; }
       return;
     }
     case 'turn.start': {
       const id = e.turnId ?? String(e.seq);
       if (hiddenCopy(state.turns, e, numbered)) { (state.hidden ??= new Set()).add(id); return; }
-      let open = !e.wake && e.inputId ? state.turns.find(t => t.id === e.inputId && !t.done) : undefined;
+      let open = !e.wake && e.inputId ? indexOfTurns(state.turns).byId.get(e.inputId) : undefined;
+      if (open?.done) open = undefined;
       if (!numbered && !open && !e.numbered) open = legacyEcho(state.turns, id, e);
       // Older Claude daemons omit the input ID on a synthetic slash answer.
       // Match only one open legacy bubble, before any numbered write marker.
@@ -331,7 +385,7 @@ export function apply(state: LogState, e: HelmEvent, numbered = false): void {
           && !t.numbered && !t.steered && !t.items.length && t.text.trim() === e.text.trim());
         if (candidates.length === 1) [open] = candidates;
       }
-      const duplicate = state.turns.find(t => t.id === id);
+      const duplicate = indexOfTurns(state.turns).byId.get(id);
       if (duplicate && duplicate !== open) {
         if (!open) return;
         open.items.push(...duplicate.items);
@@ -346,7 +400,12 @@ export function apply(state: LogState, e: HelmEvent, numbered = false): void {
       const host = e.local ? hostFor(state.turns, open) : undefined;
       if (open) {
         open.revision = e.seq;
+        const index = indexOfTurns(state.turns);
+        index.byId.delete(open.id);
+        index.tickets.delete(open);
         open.id = id;
+        index.byId.set(id, open);
+        if (id.startsWith('local-')) index.tickets.add(open);
         open.queued = false;
         if (open.steered) {
           delete open.steered;
@@ -369,6 +428,7 @@ export function apply(state: LogState, e: HelmEvent, numbered = false): void {
         turn.insideOf = host?.id;
         turn.insideAt = host?.items.length;
       }
+      track(indexOfTurns(state.turns), turn);
       state.turns.push(turn);
       return;
     }
@@ -388,6 +448,7 @@ export function apply(state: LogState, e: HelmEvent, numbered = false): void {
         parentId: e.parentId, agent: e.agent, visual: e.visual,
       };
       turn.items.push(item);
+      if (isCompaction(item)) indexOfTurns(state.turns).compactions.set(item, turn);
       touch(turn, item, e.seq);
       return;
     }
@@ -404,7 +465,12 @@ export function apply(state: LogState, e: HelmEvent, numbered = false): void {
       const it = findItem(state.turns, e.id, e.seq);
       if (!it) return;
       const { type: _t, seq: _s, at: _a, id: _i, agent, ...rest } = e;
+      if (rest.output !== undefined) delete it.deferredOutput;
       Object.assign(it, rest);
+      if (isCompaction(it) && it.status === 'streaming') {
+        const turn = state.turns.find(t => t.items.includes(it));
+        if (turn) indexOfTurns(state.turns).compactions.set(it, turn);
+      }
       if (agent) it.agent = foldAgent(it.agent, agent);
       return;
     }
@@ -413,12 +479,16 @@ export function apply(state: LogState, e: HelmEvent, numbered = false): void {
       if (!it) return;
       it.status = e.status ?? 'ok';
       it.doneAt = e.at;
-      if (e.output != null) it.output = e.output;
+      if (e.output != null) { it.output = e.output; delete it.deferredOutput; }
+      else if (e.deferredOutput) {
+        delete it.output;
+        it.deferredOutput = { seq: e.seq, at: e.at, lines: e.deferredOutput };
+      }
       if (e.exitCode != null) it.exitCode = e.exitCode;
       if (e.error) it.error = e.error;
       if (e.changes) it.changes = e.changes;
       if (e.result !== undefined) it.result = e.result;
-      if (it.kind === 'tool' && (it.name === 'compact' || it.name === 'contextCompaction')) closeCompactions(state.turns, e.at, e.seq);
+      if (isCompaction(it)) closeCompactions(state.turns, e.at, e.seq);
       return;
     }
     case 'permission.request':
@@ -436,12 +506,12 @@ export function apply(state: LogState, e: HelmEvent, numbered = false): void {
       return;
     }
     case 'turn.deliver': {
-      const turn = state.turns.find((t) => t.id === e.turnId);
+      const turn = indexOfTurns(state.turns).byId.get(e.turnId);
       if (turn) { turn.delivered = e.requeued !== true; turn.revision = e.seq; }
       return;
     }
     case 'turn.edit': {
-      const turn = state.turns.find((entry) => entry.id === e.turnId);
+      const turn = indexOfTurns(state.turns).byId.get(e.turnId);
       if (turn?.queued && !turn.delivered) {
         turn.text = e.text;
         if (e.attachments) turn.attachments = e.attachments;
@@ -450,7 +520,7 @@ export function apply(state: LogState, e: HelmEvent, numbered = false): void {
       return;
     }
     case 'turn.images': {
-      const turn = state.turns.find((entry) => entry.id === e.turnId);
+      const turn = indexOfTurns(state.turns).byId.get(e.turnId);
       if (turn) {
         turn.text = e.text ?? turn.text;
         turn.attachments = e.attachments ?? turn.attachments;
@@ -462,8 +532,11 @@ export function apply(state: LogState, e: HelmEvent, numbered = false): void {
       // The CLI used a message typed mid-turn: it is a transcript bubble
       // now, not a queue row, at the point the turn had reached - the rest
       // of the turn's work flows below it, the way it does in the CLI.
-      const turn = state.turns.find((t) => t.id === e.turnId);
-      if (!turn) return;
+      const turn = indexOfTurns(state.turns).byId.get(e.turnId);
+      // A receipt can correct a failed send, but a turn that ended well
+      // stays where it is. Older machines accepted a /compact after it
+      // ended, and the bubble then stuck under the next reply.
+      if (!turn || turn.done?.status === 'ok') return;
       turn.revision = e.seq;
       turn.queued = false;
       turn.steered = true;
@@ -480,7 +553,7 @@ export function apply(state: LogState, e: HelmEvent, numbered = false): void {
       // under an id of its own. That ticket is gone; falling back to the
       // last turn marked the reply still running as finished, and a message
       // typed into it then had no turn to sit inside and stuck to the bottom.
-      if (e.turnId?.startsWith('local-') && !state.turns.some((t) => t.id === e.turnId)) return;
+      if (e.turnId?.startsWith('local-') && !indexOfTurns(state.turns).byId.has(e.turnId)) return;
       if (state.hidden?.has(e.turnId)) return;
       const turn = turnFor(state.turns, e.turnId);
       // An older daemon closed withdrawn and stop-cleared tickets with an
@@ -495,6 +568,7 @@ export function apply(state: LogState, e: HelmEvent, numbered = false): void {
       }
       if (turn) {
         turn.revision = e.seq;
+        indexOfTurns(state.turns).tickets.delete(turn);
         // The turn's error is usually the same sentence an `error` event
         // already put in the transcript ("Not logged in - run /login"), and
         // printing it twice reads like two things went wrong. Keep the item,
@@ -531,7 +605,7 @@ export function apply(state: LogState, e: HelmEvent, numbered = false): void {
       return;
     case 'error': {
       const turn = e.kind === 'provider-reply' && e.turnId
-        ? state.turns.find(t => t.id === e.turnId)
+        ? indexOfTurns(state.turns).byId.get(e.turnId)
         : state.turns[state.turns.length - 1];
       const retrying = numbered && e.kind === 'retrying';
       const note = e.tone === 'note';
@@ -542,7 +616,11 @@ export function apply(state: LogState, e: HelmEvent, numbered = false): void {
       const item: Item = { id: `err-${e.seq}`, kind: 'error', text, retrying, status, startedAt: e.at,
         ...(note ? { tone: 'note' } : {}), ...(e.kind === 'folder' ? { own: true } : {}) };
       if (turn && (!turn.done || e.kind === 'provider-reply')) { turn.items.push(item); turn.revision = e.seq; }
-      else state.turns.push({ id: `sys-${e.seq}`, revision: e.seq, text: '', at: e.at, items: [item], done: { status: retrying || note ? 'ok' : 'error' } });
+      else {
+        const system: Turn = { id: `sys-${e.seq}`, revision: e.seq, text: '', at: e.at, items: [item], done: { status: retrying || note ? 'ok' : 'error' } };
+        track(indexOfTurns(state.turns), system);
+        state.turns.push(system);
+      }
       return;
     }
     default:

@@ -51,8 +51,8 @@ edited files in; with none, the Git sheet says so.
 
 ## A worktree per chat (`helm.json`)
 - **Rules:** a repo opts in with a committed `helm.json` at its root:
-  `{"worktrees": "per-chat", "setup": "<optional command>"}`. Never for
-  quick chats, the brain, clones, hidden helpers, a folder that is already
+  `{"worktrees": "per-chat", "setup": "<optional command>"}`. A sketch gets its copy
+  when it joins the project. Never for the brain, clones, hidden helpers, a folder that is already
   a linked worktree, or the checkout Helm runs from. Only the branch is
   renamed after the chat; the folder keeps its `-chat-<id>` name because
   the CLI files its conversation under that path.
@@ -74,7 +74,9 @@ edited files in; with none, the Git sheet says so.
   and "worktree". Commit in the worktree, merge into main in `$W`, send one
   more message: the folder and branch are gone. Send again: it is back.
 - **Traps:** the agent's process runs in that folder, so Helm stops it
-  before removing a merged worktree; a rebuilt branch starts afresh. A
+  before removing a merged worktree; a rebuilt branch starts afresh. Files
+  Git ignores, commits on another branch or on none, and another chat in the
+  folder keep an unused worktree; a merged one still loses ignored files. A
   Codex thread still open in its daemon keeps its folder: the native check
   joins it again within 2.5 s and rebuilds it, which looped every 3 s.
   `helm ship` merges first and installs after, so the merged chat looked
@@ -89,7 +91,8 @@ edited files in; with none, the Git sheet says so.
 - **Not yet driven;** needs a GitHub repo and account. Merge needs an
   explicit choice.
 - **Traps:** a passing check does not prove a deploy. GitHub text is
-  untrusted for the agent.
+  untrusted for the agent. Pending GitHub messages wait for Read only
+  or, for agents without it, Ask before acting.
 - **Tests:** `test/github`; `test/browser/git-notifications`. Run with `npm run test:automation`.
 
 ## Schedules
@@ -98,6 +101,12 @@ edited files in; with none, the Git sheet says so.
   palette. The screen shows timed tasks and triggers from each machine.
   Use `helm when --help` to add a trigger. Use `helm when list` to find
   triggers and `helm schedule list` to find both kinds of task.
+- **Late runs.** A task at a set time waits for a busy chat, then runs once.
+  When the machine was off, or the chat was stopped, for more than 10 minutes
+  after the set time, Helm skips that run and shows the missed time.
+  An open error blocks a task in that chat, and Schedules says so. A
+  dismissed error does not. A task that starts new chats also runs after its
+  last chat failed; it waits only for a usage limit.
 - **Events.** Watch a path or glob, a check command's output or exit code,
   a private webhook POST, a chat or helper completion, or a machine that
   comes online. With `--machine`, that machine keeps the trigger and runs
@@ -114,7 +123,12 @@ edited files in; with none, the Git sheet says so.
   consecutive check failures or task failures pause the trigger and send
   a notice. Resume takes a new starting sample. A restart keeps the saved
   run, event samples and accepted POST IDs.
-- **Webhooks.** Run `helm when show <id> --link` to read the private address.
+- **Webhooks.** New webhook chats use Read only. If the agent lacks that
+  mode, Helm uses Ask before acting. Other accounts cannot take webhook
+  messages. For an existing chat, select the required mode before dispatch.
+  If Helm pauses the task, resume it to retry. Commands still take the
+  original bytes on standard input.
+  Run `helm when show <id> --link` to read the private address.
   Reuse the same `Idempotency-Key` when you retry a POST. The address uses
   the machine's webhook Spin when available and localhost otherwise. Stop
   on the Spin pauses its webhook tasks (see [spins.md](spins.md)).

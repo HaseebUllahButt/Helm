@@ -1,0 +1,52 @@
+# Real Mac and Windows machines from GitHub, on request only.
+# Start it with: node scripts/real-machines.mjs [mac|windows] [test files]
+name: Real machines
+on:
+  push:
+    branches: ['real/**']
+permissions:
+  contents: read
+jobs:
+  mac:
+    if: startsWith(github.ref_name, 'real/mac/') || startsWith(github.ref_name, 'real/both/')
+    runs-on: macos-15
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v6
+        with:
+          node-version: 24
+          package-manager-cache: false
+      - name: Install Helm
+        run: |
+          git branch install-check HEAD
+          HELM_REPO="file://$PWD" HELM_BRANCH=install-check /bin/bash install.sh
+          # Some tests compare with an older version.
+          git -C "$HOME/.helm-src" fetch --quiet --unshallow
+      - name: Run the tests
+        env:
+          # The test files, one on each line after the title. All of them when there are none.
+          MESSAGE: ${{ github.event.head_commit.message }}
+        run: bash .github/real-machines/mac.sh
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac-tests
+          path: ${{ runner.temp }}/tests.txt
+          if-no-files-found: ignore
+  windows:
+    if: startsWith(github.ref_name, 'real/windows/') || startsWith(github.ref_name, 'real/both/')
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - name: Install and start Helm in Ubuntu, then sign in to Windows again
+        shell: pwsh
+        env:
+          BRANCH: ${{ github.ref_name }}
+        run: .github/real-machines/windows.ps1

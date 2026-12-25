@@ -4,6 +4,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { generateKeyPairSync, sign } from 'node:crypto';
+import { connect } from 'node:net';
+import { request } from 'node:http';
+import { once } from 'node:events';
 import { proofBody } from '../packages/protocol/proof.js';
 
 /**
@@ -129,6 +132,69 @@ test('a page from anywhere else is not answered', async () => {
   assert.equal((await cli.json()).network, net.id);
 });
 
+test('a caller who drops a refused socket upgrade does not stop the hub', async () => {
+  const accepted = once(hub.server, 'connection');
+  const caller = connect(PORT, '127.0.0.1');
+  const [socket] = await accepted;
+  const closed = new Promise(resolve => socket.once('close', resolve));
+  caller.write('GET /ws HTTP/1.1\r\nHost: x\r\nX-Forwarded-Proto: http\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n\r\n');
+  const [answer] = await once(caller, 'data');
+  assert.match(String(answer), /^HTTP\/1\.1 426 /);
+  caller.resetAndDestroy();
+  await closed;
+  assert.equal((await fetch(`${BASE}/api/health`)).status, 200);
+});
+
+/** A request the hub has accepted, whose body is sent only by `finish`. */
+async function held(path, body, token) {
+  const text = JSON.stringify(body);
+  const accepted = once(hub.server, 'request');
+  const req = request(`${BASE}${path}`, { method: 'POST', headers: {
+    'content-type': 'application/json', 'content-length': Buffer.byteLength(text),
+    ...(token ? { authorization: `Bearer ${token}` } : {}),
+  } });
+  const answered = once(req, 'response');
+  req.write(text.slice(0, 1));
+  await accepted;
+  return async () => {
+    req.end(text.slice(1));
+    const [res] = await answered;
+    res.resume();
+    return res.statusCode;
+  };
+}
+
+test('a removal made while a request body arrives stays made', async () => {
+  const pair = async () => (await post('/api/auth/login', { password: hub.password, label: 'lost phone' })).json();
+  const remove = (id) => fetch(`${BASE}/api/devices/${id}`, { method: 'DELETE', headers: { authorization: `Bearer ${MACHINE}` } });
+  const removed = (id) => {
+    const now = N.loadNetwork();
+    assert.equal(now.devices[id], undefined);
+    assert.ok(now.revoked[id]);
+  };
+
+  // Each of these saves the member list, or acts for its caller.
+  for (const [path, body, token] of [
+    ['/api/roster', asRoster({ deadbeefcafe: hostile }), MACHINE],
+    ['/api/auth/login', { password: hub.password, label: 'another phone' }, null],
+  ]) {
+    const { deviceId } = await pair();
+    // Something new in the list, so the merge has a reason to save it.
+    if (path === '/api/roster') body.devices = { aa11: { id: 'aa11', label: 'elsewhere', updatedAt: Date.now() } };
+    const finish = await held(path, body, token);
+    assert.equal((await remove(deviceId)).status, 200);
+    assert.equal(await finish(), 200);
+    removed(deviceId);
+  }
+
+  for (const path of ['/api/invite', '/api/auth/rotate', '/api/push/subscribe']) {
+    const phone = await pair();
+    const finish = await held(path, { endpoint: 'https://push.example/x', keys: { p256dh: 'a', auth: 'b' } }, phone.token);
+    assert.equal((await remove(phone.deviceId)).status, 200);
+    assert.equal(await finish(), 401, path);
+  }
+});
+
 test('a device paired at one hub can still probe the others', async () => {
   // The reason `*` was there: a phone keeps the origin of whichever hub served
   // it, and probes every other address in the network from that page. Those
@@ -171,4 +237,64 @@ test('the login window is burned once it is being guessed at', async () => {
 test('devices already paired are undisturbed by any of it', async () => {
   const res = await fetch(`${BASE}/api/network`, { headers: { authorization: `Bearer ${DEVICE}` } });
   assert.equal(res.status, 200);
+});
+
+test('guest access stays on the chosen tools, survives a restart and ends during work', async t => {
+  const { guestAccess } = await import('../apps/relay/src/guests.js');
+  const { DatabaseSync } = await import('node:sqlite');
+  const db = new DatabaseSync(':memory:');
+  const network = { id: 'network', self: 'vm', machines: {
+    vm: { name: 'VM', endpoints: ['https://guest.example'] }, pc: { name: 'PC' },
+  }, revoked: {} };
+  let clock = 100;
+  const started = Promise.withResolvers();
+  const options = {
+    db, network: () => network, now: () => clock, online: new Set(['vm', 'pc']),
+    callEnv: async (machine, method, params) => {
+      if (method === 'guest.options') return ['python', 'chat:model'];
+      if (method === 'guest.run') {
+        if (params.tool === 'python') {
+          started.resolve();
+          return new Promise(() => {});
+        }
+        return { output: { machine, input: params.input } };
+      }
+    },
+  };
+  let access = guestAccess(options);
+  t.after(() => { access.stop(); db.close(); });
+  const issue = tool => access.manage({ action: 'create', minutes: 2, targets: [{ machine: 'pc', tool }] });
+  await assert.rejects(issue('exec.start'));
+  const link = await issue('chat:model');
+  const { id } = link;
+  const token = new URL(link.url).hash.split('.')[1];
+  const browser = 'a'.repeat(43);
+  const request = (action, more) => access.visit({ id, browser, action, ...more }, (status, body) => ({ status, body }));
+  assert.equal((await request('join', { token: 'b'.repeat(43) })).status, 403);
+  assert.equal((await request('join', { token })).status, 200);
+  access.stop();
+  access = guestAccess(options);
+  assert.equal((await request('join', { token, browser: 'c'.repeat(43) })).status, 403);
+  assert.equal((await request('status')).status, 200);
+  assert.equal((await request('guest.manage')).status, 400);
+  assert.equal((await request('run', { target: 1 })).status, 400);
+  const result = await request('run', { target: 0, tool: 'python', machine: 'vm', input: [{ role: 'system', content: 'hi', tools: [{}] }] });
+  assert.deepEqual(result.body.output, { machine: 'pc', input: [{ role: 'user', content: 'hi' }] });
+  network.revoked.pc = true;
+  assert.equal((await request('run', { target: 0 })).status, 503);
+  delete network.revoked.pc;
+  await access.manage({ action: 'extend', id, minutes: 1 });
+  clock = link.expires;
+  assert.equal((await request('status')).status, 200);
+  clock += 60_000;
+  assert.equal((await request('status')).status, 403);
+  await assert.rejects(access.manage({ action: 'extend', id, minutes: 5 }));
+  const next = await issue('python');
+  await request('join', { id: next.id, token: new URL(next.url).hash.split('.')[1] });
+  const pending = request('run', { id: next.id, target: 0, input: 'print(1)' });
+  await started.promise;
+  await access.manage({ action: 'revoke', id: next.id });
+  assert.equal((await pending).status, 403);
+  assert.equal((await request('status', { id: next.id })).status, 403);
+  assert.deepEqual((await access.manage({ action: 'list' })).links, []);
 });

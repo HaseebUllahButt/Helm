@@ -3,7 +3,7 @@ import { materialize, loadProfiles } from './profiles.js';
 import { localProfileCatalog } from './local-model-accounts.js';
 import { listModels } from './models.js';
 import { modelPrefs, startPrefs, subagentPrefs, accountKey } from './settings.js';
-import { modesFor, defaultMode } from './modes.js';
+import { modesFor, defaultMode, isReadOnly } from './modes.js';
 import { credentialScan } from './credentials.js';
 import { fold } from './brain.js';
 import { activeTurnFromEvents } from './events.js';
@@ -12,9 +12,9 @@ import { browserNote, browserReady } from './browser.js';
 import { loadOwner } from '../../protocol/owner.js';
 import { balance, pickRoomiest } from '../../protocol/balance.js';
 import { resolve } from 'node:path';
-import { createReadStream } from 'node:fs';
-import { createInterface } from 'node:readline';
+import { fileLines } from './file-lines.js';
 import { expand } from './paths.js';
+import { CLAUDE_OUTPUT_CHARS, CLAUDE_READ_TOKENS, CODEX_OUTPUT_TOKENS } from './read-limits.js';
 
 /** Same words as SAFETY_BLOCK in apps/web/src/errors.ts. */
 const SAFETY_BLOCK = /flagged for possible|content (?:was|has been) flagged|violates? (?:our|the) (?:usage|content) polic|appears to violate|cyber permissive/i;
@@ -87,8 +87,7 @@ export function codexHelperHistory(events) {
 export async function readCodexHelperHistory(file) {
   const events = [];
   try {
-    const lines = createInterface({ input: createReadStream(file), crlfDelay: Infinity });
-    for await (const line of lines) {
+    for await (const line of fileLines(file)) {
       let event;
       try { event = JSON.parse(line); } catch { continue; }
       if (event.type === 'turn.start' || /^item\.(?:start|delta|update|done)$/.test(event.type)) events.push(event);
@@ -166,26 +165,16 @@ function cheapModels(engine, models = []) {
   return models.filter((m) => want.test(m));
 }
 
-/**
- * Keep helpers visible to the owner, at the lowest usage. Claude's own Agent
- * tool is cheaper for short work on the same account: a fork reuses the
- * parent's cached context, and Claude runs its helpers with its own savings.
- * Its helpers show as cards the owner can open and message, but not stop one
- * by one; the owner accepts that for long work too, and steps in by message.
- * Helpers run in the foreground; only in orchestrator mode, when the owner
- * asks for it, do they run in the background so the parent stays free to
- * talk. Codex
- * keeps helm delegate: Helm's same-account fork reuses the cache, and
- * Codex's own child had no cached input (docs/features/helpers.md). Other
- * tools are not measured, so they keep helm delegate too.
- */
+// Claude and Codex both show their own helpers under the parent chat.
+// Use Helm for a separate account, machine, or project copy.
 const SAME_TOOL_HELPERS = {
+  codex: 'For parallel work or a large side task on this account in this folder, use native spawn_agent. Keep your model unless the owner asks for another. Fork only if the helper needs this chat and Codex supports it. Use native tools to message the helper or wait for its result. Use helm delegate for another account, tool, machine, worktree, work that must continue after your turn, or if native helpers are unavailable. Keep Helm helpers attached. Never unset HELM_SESSION_ID. Keep judgment calls yourself.',
   claude: 'For a side task that would flood your context or truly runs in parallel on your account, use your Agent tool: a fork if it needs this chat, keep your model unless the owner asks for another. Use helm delegate for another account, tool or machine, or a worktree. Keep it attached to this chat: never unset HELM_SESSION_ID or start one detached. Keep judgment calls yourself.',
 };
 export function delegationNote(engine = null) {
   const route = SAME_TOOL_HELPERS[engine]
     ?? 'For a side task that would flood your context or truly runs in parallel, start a Helm helper with helm delegate, never your CLI\'s own subagent tool, so the owner can open, message and stop it. Keep it attached to this chat: never unset HELM_SESSION_ID or start one detached. Use helm delegate same and your model unless the owner names another account. Keep judgment calls yourself.';
-  return `[Helm helpers: Do the work yourself by default. Stay free to talk: run work that takes minutes (builds, tests, deploys, waits) in the background or a background helper, then end your turn. ${route} Brief a helper like a new teammate: it has none of your context. Give the goal, the exact files, what other helpers own, the result you expect and the check to run. The owner: "orchestrator mode is when u give work to others and u are always there to talk to me". Only when the owner asks, give all work to background helpers. Keep your helpers: the owner reads them under this chat. When done, remove your scratch folders and worktrees; Helm removes helper copies. Delete (helm delete) only test chats that are not helpers.]`;
+  return `[Helm helpers: Do the work yourself by default, except wide reading (see Helm usage). Stay free to talk: run work that takes minutes (builds, tests, deploys, waits) in the background or a background helper, then end your turn. ${route} Give each helper the goal, the exact files, what other helpers own, the result you expect and the check to run. The owner: "orchestrator mode is when u give work to others and u are always there to talk to me". Only when the owner asks, give all work to background helpers. Keep your helpers: the owner reads them under this chat. When done, remove your scratch folders and worktrees; Helm removes helper copies. Delete (helm delete) only test chats that are not helpers.]`;
 }
 
 /**
@@ -197,7 +186,7 @@ export function delegationNote(engine = null) {
  * Kept to a few lines: it rides along in every session.
  */
 export function agentMessageNote() {
-  return '[Helm agent messages: Talk to other agents with helm say and helm reply. The reader has none of your context: name the files, commits and exact ask, and drop your own shorthand. Send only what the reader must act on; never trade acknowledgements or progress notes. Never stop another chat\'s agent process (kill, pkill): it loses that chat\'s work. Ask that chat with helm say, or ask the owner.]';
+  return '[Helm agent messages: Before editing, run helm coworkers --edit <files> to share your plan and check for other agents in this folder. Run helm coworkers to check again before you commit. Use helm say <id> -- "text" and helm reply to agree on shared files. Keep other edits intact. The reader has none of your context: name the files, commits and exact ask, and drop your own shorthand. Send only what the reader must act on; never trade acknowledgements or progress notes. Never stop another chat\'s agent process (kill, pkill): it loses that chat\'s work. Ask that chat with helm say, or ask the owner.]';
 }
 
 /**
@@ -212,6 +201,12 @@ const ENGINE_WAITS = {
   codex: ' To wait for a running command, call write_stdin with empty chars and one long yield_time_ms that the tool allows and this chat\'s rules permit: it returns as soon as the command ends. Do not check it again and again with short waits. Send real input to a command as usual.',
 };
 
+/** What the agent sees when it meets a limit from read-limits.js, so the limit is never a surprise. */
+const ENGINE_READS = {
+  claude: `Helm limits one file read to ${CLAUDE_READ_TOKENS} tokens and one command output to ${CLAUDE_OUTPUT_CHARS} characters. Longer command output goes to a file: search that file or read a part. Use allow_large only when you must have the whole file. `,
+  codex: `Helm limits one command output to ${CODEX_OUTPUT_TOKENS} tokens, and Codex cuts the middle. Send long output to a file, then search it or read a part. `,
+};
+
 /**
  * Cost habits that keep the work the same. Measured on 2026-11-10 (about
  * $507 in one day): two thirds of the spend was each step re-reading its
@@ -221,7 +216,7 @@ const ENGINE_WAITS = {
  * touched: the owner wants no loss of quality.
  */
 export function usageNote(engine = null) {
-  return '[Helm usage: Each step re-reads this whole chat, so a long chat makes every step cost more. Keep the same models and checks; cut only waste. Put independent reads and checks in one step: several tool calls at once, or one command. Give each new job a new helper; never give a finished helper an unrelated job. As a lead, keep your chat short: give long reading, builds and test runs to helpers. Never check a running helper or job again and again (sleep loops, watch, Monitor, ScheduleWakeup, repeated helm delegate-result or tail): each check re-reads this chat. Helm messages you when a helper ends; start your own long run once in the background, and you are told when it ends. To see what another chat did, read it with helm thread; helm say wakes it, and a chat idle for over an hour re-reads its whole history at full price. When the task changes and this chat is very long, tell the owner that a new chat with helm pickup costs less.' + (ENGINE_WAITS[engine] ?? '') + ']';
+  return '[Helm usage: Each step re-reads this whole chat, so a long chat makes every step cost more. Keep the same models and checks; cut only waste. Put independent reads and checks in one step: several tool calls at once, or one command. Give each new job a new helper; never give a finished helper an unrelated job. Keep what you read small in every chat. Search before you open a file, then open only the lines you need, at most 200 at a time. Read in full only instructions (AGENTS.md, SKILL.md) and files that you truly need whole. If a job needs more than 5 files, send a helper to read them and return a short summary with file and line numbers; if you are that helper, read them yourself. Finish one item before you read for the next. ' + (ENGINE_READS[engine] ?? '') + 'As a lead, give builds and test runs to helpers too. Never check a running helper or job again and again (sleep loops, watch, Monitor, ScheduleWakeup, repeated helm delegate-result or tail): each check re-reads this chat. Helm messages you when a helper ends; start your own long run once in the background, and you are told when it ends. To see what another chat did, read it with helm thread; helm say wakes it, and a chat idle for over an hour re-reads its whole history at full price. When the task changes and this chat is very long, tell the owner that a new chat with helm pickup costs less.' + (ENGINE_WAITS[engine] ?? '') + ']';
 }
 
 /**
@@ -272,7 +267,7 @@ export function sudoNote() {
  * what only the owner's phone has (helm phone, phone.js).
  */
 export function toolsNote() {
-  return '[Helm tools: For a capability you lack, run helm tools list: the owner\'s saved commands. Run one with helm tools run <name> [args]. To start a task on an event, see helm when --help. For an answer, photo, location or SMS code from the owner\'s phone, run helm phone ask|photo|location|code with a long time limit.]';
+  return '[Helm tools: Use helm map NAME for callers and tests. Add --code for source. Search text for gaps. Find tools across machines with helm tools find <words>. Run helm tools run [--machine <name> --wake] <tool> [args]. Use helm when for events. Read helm phone --help first. Use a long timeout for helm phone approve|ask|photo|location|code. When an action needs owner approval, run helm phone approve "<exact action>" --target "<who or what>" [--why "<effect>"]. Include material details. Keep secrets out. Only exit 0 means the owner approved that exact action once. Recheck the target and details before acting. Stop on refusal, expiry or error. Ask again if the action changes. Keep required manual steps and tool restrictions. Use helm devices and helm phone control <phone> for Android.]';
 }
 
 /**
@@ -290,6 +285,11 @@ const sharedKeyNote = '[Helm keys: Agent tools save output. Use helm run --key N
 
 const toolNotes = (parentId, engine) => [parentId && helperNote(parentId), delegationNote(engine), usageNote(engine), webchatNote(), pickupNote(), agentMessageNote(), visualNote(), toolsNote(), browserReady() && browserNote(), process.platform !== 'win32' && sudoNote(), sharedKeyNote, writingNote(), ownerNote()].filter(Boolean).join('\n');
 
+export function quickChatNote(s) {
+  if (!s.quick || s.engine === 'webchat' || s.delegation) return '';
+  return `[Helm sketch: When the owner names a project or describes project work, move this chat there before working. Check later requests too. Keep general questions here. Run helm chat-folder --find "project words" to see local matches and Git account folders. Check related names and the project contents. Reuse the right folder with helm chat-folder --use "full path". For a new project, infer a short name from the work. Run helm chat-folder --new "account folder" "name" inside the right GitHub account, beside related projects. Use the personal account for personal work. Never guess between plausible projects or accounts. Ask only if still unclear. Creating a local folder needs no GitHub publication. Use the returned path for all commands and edits now. Carry over only your own relevant files without overwriting anything. Once this chat has a project, stay there.]`;
+}
+
 export function helmBrief(net, { parentId = null, engine = null } = {}) {
   const machines = Object.values(net?.machines ?? {});
   const self = net?.machines?.[net?.self];
@@ -298,7 +298,7 @@ export function helmBrief(net, { parentId = null, engine = null } = {}) {
     .filter((m) => m.id !== net?.self && m.name && !seen.has(m.name) && seen.add(m.name))
     .map((m) => (m.kind ? `${m.name} (${m.kind})` : m.name));
   if (!self?.name || !others.length) return toolNotes(parentId, engine);
-  return `[Helm: you are running on ${self.name}, one of the owner's machines joined by Helm. The others: ${others.join(', ')}. Reach them through helm (helm exec, helm copy, helm spawn), not SSH: helm help lists every command and helm <command> --help explains one. Use helm delegate --machine <name> for its accounts. Add --wake to start an offline machine. See shared models with helm models list; use one with helm delegate local-<model> -- "task". Never rerun a helm exec that may have started; read it with helm exec-status. Links from helm share (spins) end after 3 hours; add --keep only when the owner asks. To show the owner a dev server, run helm forward <port> yourself; send only the localhost link it prints.]
+  return `[Helm: you are running on ${self.name}, one of the owner's machines joined by Helm. The others: ${others.join(', ')}. Work on any joined machine. Use helm exec, helm copy or helm spawn, never SSH. Run helm <command> --help for options. Find accounts with helm agents --model <words>. Use helm delegate --machine <name> to start a helper there. For heavy builds or tests on committed code, use helm delegate <account> --model <id> --heavy to pick a machine with room. Add --wake to start an offline machine. See shared models with helm models list; use one with helm delegate local-<model> -- "task". Never rerun a helm exec that may have started; read it with helm exec-status. Use helm guest --help for temporary access to selected tools. Links from helm share (spins) end after 3 hours; add --keep only when the owner asks. To show the owner a dev server, run helm forward <port> yourself; send only the localhost link it prints. A phone cannot open that link: for a phone, run helm share <port> and send the https link.]
 ${toolNotes(parentId, engine)}`;
 }
 
@@ -321,13 +321,13 @@ export function visualNote() {
 export function delegationMode(engine, parentMode, requested, configured = null, parentEngine = engine) {
   const modes = modesFor(engine);
   if (requested === 'plan') throw new Error('plan mode is not supported for subagents; dispatch a task instead');
-  const readOnly = ['plan', 'readonly', 'read'].includes(parentMode);
-  const safe = readOnly ? modes.find((m) => ['readonly', 'read'].includes(m.id)) : null;
+  const readOnly = isReadOnly(parentEngine, parentMode);
+  const safe = readOnly ? modes.find((m) => m.short === 'read') : null;
   if (readOnly && !safe) throw new Error(`${engine} has no verified read-only delegation mode`);
   if (requested && !modes.some((m) => m.id === requested)) {
     throw new Error(`invalid subagent mode: ${requested}`);
   }
-  if (readOnly && requested && !['readonly', 'read'].includes(requested)) {
+  if (readOnly && requested && !isReadOnly(engine, requested)) {
     throw new Error('a read-only parent requires a read-only subagent');
   }
   const parent = modesFor(parentEngine).find((m) => m.id === parentMode);

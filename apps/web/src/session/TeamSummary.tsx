@@ -9,10 +9,13 @@ export type TeamMember = { session: Session; depth: number; envId?: string };
 
 type TeamRead = { sessions: Session[]; offline: boolean };
 
+/** What `useThreadTeam` gives before its first answer: not "no helpers". */
+export const TEAM_UNREAD: TeamMember[] = [];
+
 /** Read the tree by chat ID and machine. Account names and titles are not keys. */
 export function useThreadTeam(client: Client, envId: string, parentId: string, remote: NonNullable<Session['remoteHelpers']> = []) {
   const remoteKey = JSON.stringify(remote);
-  const [team, setTeam] = useState<TeamMember[]>([]);
+  const [team, setTeam] = useState<TeamMember[]>(TEAM_UNREAD);
   const remembered = useRef<TeamMember[]>([]);
   const offlineMachines = useRef(new Set<string>()).current;
   useEffect(() => {
@@ -138,6 +141,7 @@ export function useThreadTeam(client: Client, envId: string, parentId: string, r
 
 export const helperState = (session: Session) => {
   const state = session.delegation?.status ?? session.status;
+  if (['done', 'idle'].includes(state) && session.team?.background) return 'working';
   return ['done', 'idle'].includes(state) && !!(session.team?.working || session.team?.blocked)
     ? 'waiting' : state;
 };
@@ -173,7 +177,7 @@ export function TeamSummary({ team, onManage, onOpen, onReview, onStop }: {
       const result = session.delegation?.summary || (session.recovery?.message ? errorMessage(session.recovery.message) : undefined);
       return <li key={session.id} style={{ marginLeft: Math.min(depth, 3) * 14 }}>
         <button className="team-task" onClick={() => onOpen ? onOpen(session) : onManage()}>
-          <EngineMark engine={session.engine} /><span className="team-task-copy"><b>{session.title}</b><small>{session.model || session.engineModel || session.engine} · {elapsed < 1 ? '<1m' : `${elapsed}m`}</small></span>
+          <EngineMark engine={session.engine} /><span className="team-task-copy"><b dir="auto">{session.title}</b><small>{session.model || session.engineModel || session.engine} · {elapsed < 1 ? '<1m' : `${elapsed}m`}</small></span>
           <span className={`team-state state-${session.offline ? 'idle' : state}`}>{session.offline ? 'Last seen: ' : ''}{names[state] || state}</span>
         </button>
         {result && <p className="team-result">{result}</p>}

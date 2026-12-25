@@ -1,3 +1,5 @@
+import { CodexLogin } from './CodexLogin';
+import type { LoginChoice } from './accountsCache';
 import { errorMessage } from './errors';
 import { useDialog } from './useDialog';
 import { useEffect, useId, useMemo, useRef, useState } from 'react';
@@ -72,7 +74,7 @@ interface Row {
   sub?: string;
   group?: string;
   engine?: string;
-  icon?: 'machine' | 'folder' | 'repo' | 'quill' | 'plus' | 'back' | 'github' | 'lock';
+  icon?: 'machine' | 'folder' | 'repo' | 'chat' | 'plus' | 'back' | 'github' | 'lock';
   quiet?: boolean;
   tag?: string;
   disabled?: boolean;
@@ -186,6 +188,7 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
   const [anchor, setAnchor] = useState<{ id: string; path: string } | null>(null);
 
   // CLI step.
+  const [logins, setLogins] = useState<LoginChoice[]>([]);
   const [accounts, setAccounts] = useState<Account[] | null>(null);
   const [picker, setPicker] = useState<(PickerPrefs & { onMachine: boolean }) | null>(null);
   const [viewHidden, setViewHidden] = useState(false);
@@ -223,7 +226,7 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
   useEffect(() => {
     if (!machine) return;
     let stale = false;
-    setAccountError(''); setAccounts(null); setPicker(null);
+    setLogins([]); setAccountError(''); setAccounts(null); setPicker(null);
     // The remembered list first, so the agent step never waits on a slow
     // machine; the machine's own answer replaces it when it lands.
     const stop = watchAccounts(client, machine.id, (r) => {
@@ -231,6 +234,7 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
       const local = loadPrefs()[machine.id];
       const prefs: PickerPrefs = r.picker ?? { hidden: local?.hidden ?? [], last: local?.account ?? null };
       setPicker({ ...prefs, onMachine: !!r.picker });
+      setLogins(r.codexSignIns ?? []);
       setAccounts(accountsFrom(r.profiles));
     }, (message) => { if (!stale) { setAccounts((now) => now ?? []); setAccountError(message); } });
     return () => { stale = true; stop(); };
@@ -420,9 +424,13 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
     const before = new Set(picker.hidden);
     if (before.has(key)) before.delete(key); else before.add(key);
     const hidden = [...before];
+    const show = (list: string[]) => setPicker((now) => now?.hidden === hidden ? { ...now, hidden: list } : now);
     setPicker({ ...picker, hidden });
     if (viewHidden && !accounts?.some((a) => before.has(a.key))) setViewHidden(false);
-    if (picker.onMachine) client.rpc(machine.id, 'picker.prefs', { hidden }, 15_000).catch((e) => setError(errorMessage(e)));
+    // Another device may hide an agent too: `base` lets the machine keep both.
+    if (picker.onMachine) client.rpc<{ picker: PickerPrefs }>(machine.id, 'picker.prefs', { hidden, base: { hidden: picker.hidden } }, 15_000)
+      .then((r) => show(r.picker.hidden))
+      .catch((e) => { show(picker.hidden); setError(errorMessage(e)); });
     else {
       const prefs = loadPrefs();
       savePrefs({ ...prefs, [machine.id]: { ...prefs[machine.id], hidden } });
@@ -444,10 +452,8 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
     // The chat opens now and says it is starting; the agent comes up behind it.
     const params = {
       ...(quick ? { quick: true } : { cwd: folder }), profileId: a.profile.id,
-      model: a.prefs?.default || undefined,
-      effort: a.defaults?.effort || undefined,
-      mode: a.defaults?.mode && a.defaults.mode !== 'plan' ? a.defaults.mode : undefined,
-      speed: a.defaults?.speed || undefined,
+      // No model, thinking, permission or speed: this box does not show them,
+      // and its list can be old. The machine uses its own current defaults.
       // The repo comes down into the folder inside the chat, which opens now.
       ...(cloneFrom ? { clone: { repo: cloneFrom, login: gh?.login ?? undefined } } : {}),
     };
@@ -508,10 +514,10 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
       }
       else for (const e of home ?? []) add(e.path, e.name, e.isRepo, 0);
       if (step === 'into') return out;
-      const quickRow: Row = { id: QUICK_ROW, title: 'No folder · sketch', sub: 'Ask a short question.', icon: 'quill', pick: pickQuick };
+      const quickRow: Row = { id: QUICK_ROW, title: 'Chat now', icon: 'chat', pick: pickQuick };
       const githubRow: Row = { id: GITHUB_ROW, title: 'Copy from GitHub', icon: 'github', pick: () => go('github') };
       if (!query || matches(githubRow, query)) out.unshift(githubRow);
-      if (!query || matches(quickRow, query)) out.unshift(quickRow);
+      if (!query || matches({ ...quickRow, sub: 'sketch no folder quick' }, query)) out.unshift(quickRow);
       // Offered once the typed name is not a folder that is already there.
       const known = [...(hits ?? []), ...(home ?? []), ...(inside[newParent] ?? [])];
       if (query && (!searching || hits !== null) && !known.some((f) => f.path === newPath)) {
@@ -664,7 +670,7 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
           <span className="newchat-steps">
             <span className={step === 'machine' ? 'on' : ''}>{machine?.name ?? 'Machine'}</span>
             <Icon name="forward" size={12} />
-            <span className={step === 'folder' || step === 'github' || step === 'into' ? 'on' : ''}>{step === 'cli' ? quick ? 'Sketch' : leaf(folder) : step === 'github' || step === 'into' ? 'GitHub' : 'Folder'}</span>
+            <span className={step === 'folder' || step === 'github' || step === 'into' ? 'on' : ''}>{step === 'cli' ? quick ? 'Chat now' : leaf(folder) : step === 'github' || step === 'into' ? 'GitHub' : 'Folder'}</span>
             <Icon name="forward" size={12} />
             <span className={step === 'cli' ? 'on' : ''}>Agent</span>
           </span>
@@ -676,21 +682,23 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
             : step === 'folder' ? <>Pick a folder on <b>{machine?.name}</b>.</>
             : step === 'github' ? <>Pick a GitHub project.</>
             : step === 'into' ? <>Pick a folder for <b>{chosen.split('/')[1] ?? chosen}</b>.</>
-            : quick ? <>Pick an agent for a <b>sketch</b>.</>
+            : quick ? <>Pick an agent to start chatting.</>
             : <>Pick an agent in <b>{leaf(folder)}</b>.</>}
         </h2>
         {step === 'cli' && <details className="newchat-note">
           <summary>First chat help</summary>
           <p>Pick an agent. Send a short question. Wait for its reply before you give it project work.</p>
-          <p>For a first check, use “No folder · sketch” on the folder step.</p>
-          <p>Helm uses the agent accounts on {machine?.name}. Open the agent in a terminal there and sign in first.</p>
+          <p>For a first check, use “Chat now” on the folder step.</p>
+          <p>Helm uses the agent accounts on {machine?.name}. Select Log in to Codex if available. For other agents, sign in on that machine.</p>
           <p>If the chat cannot start, run <code>helm doctor</code> on that machine. Follow its checks, then try again.</p>
         </details>}
         {step === 'cli' && accountError && <div className="banner warn" role="alert">
           Helm could not check agents on {machine?.name}. {accountError}
           <button type="button" className="ghost" onClick={() => setAccountCheck(n => n + 1)}>Check agents again</button>
         </div>}
-        {step === 'cli' && accounts !== null && !accounts.length && !accountError && <div className="newchat-signin">
+        {step === 'cli' && machine && !accountError && <CodexLogin key={machine.id} client={client} env={machine} choices={logins}
+          onReady={() => { setQ(''); setAt(0); }} />}
+        {step === 'cli' && accounts !== null && !accounts.length && !logins.length && !accountError && <div className="newchat-signin">
           <p>No agent account is ready on {machine?.name}.</p>
           <p>Install an agent on that machine. Open it in a terminal and sign in. Then check again.</p>
           <p>Run <code>helm doctor</code> there if the account still does not appear.</p>
@@ -742,7 +750,7 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
               <button type="button" className="ghost" onClick={reloadGh}><Icon name="refresh" size={14} />Check again</button>
             </div>
           )}
-          {busy && step !== 'github' && <div className="empty quiet">{step === 'into' ? `Helm is checking the folder for ${chosen.split('/')[1] ?? chosen}.` : step === 'folder' ? `Helm is creating ${newPath}.` : quick ? `Helm is starting ${rows[selected]?.title} for a sketch.` : `Helm is starting ${rows[selected]?.title} in ${leaf(folder)}.`}</div>}
+          {busy && step !== 'github' && <div className="empty quiet">{step === 'into' ? `Helm is checking the folder for ${chosen.split('/')[1] ?? chosen}.` : step === 'folder' ? `Helm is creating ${newPath}.` : quick ? `Helm is starting ${rows[selected]?.title} for this chat.` : `Helm is starting ${rows[selected]?.title} in ${leaf(folder)}.`}</div>}
           {!busy && loading && !rows.length && <div className="empty quiet">{step === 'cli' ? 'Helm is looking for agents.' : step === 'github' ? 'Helm is checking GitHub.' : 'Helm is looking for folders.'}</div>}
           {!busy && !loading && (!rows.length || (viewHidden && rows.every(row => row.quiet))) && step !== 'github' && (
             <div className="empty quiet">
@@ -781,16 +789,17 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
                     role="option" id={`${listId}-${i}`} tabIndex={-1} aria-selected={i === selected}
                     aria-disabled={row.disabled || undefined} disabled={row.disabled}
                     aria-expanded={row.folder && !row.disabled ? row.folder.open : undefined}
-                    className={`palette-row${row.quiet ? ' quiet' : ''}${i === selected ? ' on' : ''}`}
+                    className={`palette-row${row.id === QUICK_ROW ? ' chat-now' : ''}${row.quiet ? ' quiet' : ''}${i === selected ? ' on' : ''}`}
                     onMouseMove={() => { if (i !== selected) point(i); }} onClick={() => row.pick()}
                   >
                     {row.quiet ? <span className="newchat-quiet-glyph">{row.icon && <Icon name={row.icon} size={14} />}</span>
                       : row.engine ? <EngineMark engine={engineOf(row.engine).cls} />
-                      : !row.disabled && <span className="pglyph"><Icon name={row.icon ?? 'folder'} size={15} /></span>}
+                      : !row.disabled && <span className="pglyph"><Icon name={row.icon ?? 'folder'} size={row.id === QUICK_ROW ? 20 : 15} /></span>}
                     <span className="grow">
                       <span className="palette-title">{row.title}{row.tag && <span className="tag">{row.tag}</span>}</span>
                       {row.sub && <span className="palette-sub">{row.sub}</span>}
                     </span>
+                    {row.id === QUICK_ROW && <Icon name="forward" size={17} />}
                   </button>
                   {row.hide && (
                     <button

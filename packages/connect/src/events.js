@@ -1,12 +1,13 @@
-import { appendFileSync, closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, writeFileSync, rmSync, renameSync, statSync } from 'node:fs';
-import { createHash } from 'node:crypto';
+import { appendFileSync, closeSync, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, writeFileSync, rmSync, renameSync, statSync } from 'node:fs';
+import { createHash, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { HELM_DIR } from './paths.js';
 import { EventFile } from './event-file.js';
 import { latestToolEvent } from './event-stream.js';
-import { nativeFunction } from './log-index-native.js';
+import { nativeReader } from './log-index-native.js';
+import { ScanStore, fileStamp } from './scan-store.js';
 
-const scanGlancePositions = nativeFunction('scanGlancePositions');
+const scanGlancePositions = nativeReader('scanGlancePositions');
 
 /**
  * What happened in a session, in order.
@@ -340,6 +341,26 @@ function retain(tail, older, full = event => event, legacy) {
  * and `list()` touched them all.
  */
 const OPEN_LOGS = 24;
+/** A smaller log is read again as fast as its saved scan would be. */
+const SCAN_KEEP_BYTES = 32 * 1024;
+
+/** The last `n` non-empty lines of a file (every line for 0), without reading a long file whole. */
+function lastLines(file, n) {
+  if (!(n > 0)) return readFileSync(file, 'utf8').split('\n').filter(Boolean);
+  const fd = openSync(file, 'r');
+  try {
+    const { size } = fstatSync(fd);
+    for (let want = 256 * 1024; ; want *= 4) {
+      const start = Math.max(0, size - want), bytes = Buffer.allocUnsafe(size - start);
+      let read = 0;
+      while (read < bytes.length) { const got = readSync(fd, bytes, read, bytes.length - read, start + read); if (!got) break; read += got; }
+      // The first line can be cut: it starts after the first line end.
+      const from = start ? bytes.indexOf(10) + 1 : 0;
+      const lines = start && !from ? [] : bytes.toString('utf8', from, read).split('\n').filter(Boolean);
+      if (!start || lines.length >= n) return lines.slice(-n);
+    }
+  } finally { closeSync(fd); }
+}
 
 export class EventLog {
   /** sessionId -> { seq, events[] }, least recently used first */
@@ -352,9 +373,15 @@ export class EventLog {
    */
   #pending = new Map();
 
+  #scans;
+
   constructor(dir = EVENTS_DIR) {
     this.dir = dir;
+    this.#scans = new ScanStore(dir);
   }
+
+  /** Save what the next start can reuse, and let go of the file. */
+  close() { this.#scans.close(); }
 
   #file(id) { return join(this.dir, `${id}.jsonl`); }
 
@@ -373,14 +400,7 @@ export class EventLog {
       this.#indexed(id, indexed => {
         const view = indexed.view();
         log.diskFirst = indexed.first;
-        const from = Math.max(0, view.length - KEEP), tail = [];
-        for (let i = from; i < view.length; i++) { const event = view.at(i); if (event) tail.push(event); }
-        // Retention needs identities and turn records, never old text deltas.
-        // Parse those records once, then share them across retention's passes.
-        const context = [...view.contextBefore(from)].map(e => isTurn(e) ? e : anchor(e)).reverse();
-        const older = function* () { yield* context; };
-        Object.assign(log, retain(tail, older, event => indexed.get(event.seq) ?? event, this.legacyDelivery?.(id) !== false));
-        log.context = log.events.length - tail.length;
+        Object.assign(log, this.#retained(id, indexed, view, view.length));
         if (log.events.length) log.seq = log.events[log.events.length - 1].seq;
       });
     }
@@ -395,17 +415,66 @@ export class EventLog {
     return log;
   }
 
+  /** What memory holds of the first `length` events: the newest, and what those need. */
+  #retained(id, indexed, view, length) {
+    const from = Math.max(0, length - KEEP), tail = [];
+    for (let i = from; i < length; i++) { const event = view.at(i); if (event) tail.push(event); }
+    // Retention needs identities and turn records, never old text deltas.
+    // Parse those records once, then share them across retention's passes.
+    const context = [...view.contextBefore(from)].map(e => isTurn(e) ? e : anchor(e)).reverse();
+    const older = function* () { yield* context; };
+    const kept = retain(tail, older, event => indexed.get(event.seq) ?? event, this.legacyDelivery?.(id) !== false);
+    return { ...kept, context: kept.events.length - tail.length };
+  }
+
+  /**
+   * The conversation as it was when a rewind checkpoint was taken: all that
+   * comes before its mark, without the message it belongs to and without
+   * messages that still waited then. Found by the mark, because a rewind
+   * numbers the events again. Null when the log has no such mark.
+   */
+  before(id, checkpoint) {
+    this.flushDelta(id);
+    let history = null;
+    this.#indexed(id, indexed => {
+      const view = indexed.view();
+      let at = -1;
+      const own = new Set();
+      for (let i = view.length - 1; i >= 0; i--) {
+        const event = view.at(i);
+        if (event?.checkpoint !== checkpoint) continue;
+        at = i; own.add(event.turnId); own.add(event.inputId);
+        if (event.type === 'turn.checkpoint') break;
+      }
+      if (at < 0) return;
+      own.delete(undefined);
+      // Every saved event, not the newest ones that memory holds: the caller
+      // writes this over the file, so what is missing here is lost for good.
+      const events = [];
+      for (let i = 0; i < at; i++) { const event = view.at(i); if (event) events.push(event); }
+      const settled = new Set();
+      for (const e of events) {
+        if (e.inputId) settled.add(e.inputId);
+        if (e.type === 'turn.done' || e.type === 'turn.remove') settled.add(e.turnId);
+      }
+      history = events.filter(e => !own.has(e.turnId) && !(e.type === 'turn.start' && e.queued && !settled.has(e.turnId)));
+    });
+    return history;
+  }
+
   #track(open, e) {
     if (e.type === 'permission.request') open.set(e.requestId, e);
     else if (e.type === 'permission.resolved') open.delete(e.requestId);
   }
+
+  #sizeOf(file) { try { return statSync(file).size; } catch { return -1; } }
 
   #attDir(id) { return join(this.dir, `${id}.att`); }
 
   /**
    * Park one attachment's bytes on disk and hand back the reference that
    * goes in the event. Content-addressed, so the same image pasted twice
-   * costs one copy.
+   * costs one copy. A copy that a full disk cut short is written again.
    */
   putAttachment(id, { filename, mime, data }) {
     const bytes = Buffer.from(String(data ?? ''), 'base64');
@@ -413,7 +482,13 @@ export class EventLog {
     const dir = this.#attDir(id);
     mkdirSync(dir, { recursive: true });
     const file = join(dir, `${ref}.bin`);
-    if (!existsSync(file)) writeFileSync(file, bytes, { mode: 0o600 });
+    if (this.#sizeOf(file) !== bytes.length) {
+      const temporary = `${file}.${randomBytes(8).toString('hex')}.tmp`;
+      try {
+        writeFileSync(temporary, bytes, { mode: 0o600 });
+        renameSync(temporary, file);
+      } finally { rmSync(temporary, { force: true }); }
+    }
     return { filename, mime, bytes: bytes.length, ref };
   }
 
@@ -425,7 +500,7 @@ export class EventLog {
     const dir = this.#attDir(id);
     mkdirSync(dir, { recursive: true });
     const file = join(dir, `${key}.part`);
-    const size = offset === 0 ? 0 : (() => { try { return statSync(file).size; } catch { return -1; } })();
+    const size = offset === 0 ? 0 : this.#sizeOf(file);
     if (size !== offset) throw new Error('file pieces arrived out of order; send the file again');
     if (offset === 0) writeFileSync(file, bytes, { mode: 0o600 });
     else appendFileSync(file, bytes);
@@ -442,7 +517,7 @@ export class EventLog {
     try { for (let n; (n = readSync(fd, piece, 0, piece.length, null)) > 0; bytes += n) hash.update(piece.subarray(0, n)); }
     finally { closeSync(fd); }
     const ref = hash.digest('hex').slice(0, 32), file = join(dir, `${ref}.bin`);
-    if (existsSync(file)) rmSync(part, { force: true }); else renameSync(part, file);
+    if (this.#sizeOf(file) === bytes) rmSync(part, { force: true }); else renameSync(part, file);
     return { ref, bytes };
   }
 
@@ -518,12 +593,39 @@ export class EventLog {
   /** Save every chat's waiting streamed text: the daemon is stopping. */
   flushDeltas() { for (const id of [...this.#deltas.keys()]) this.flushDelta(id); }
 
+  /**
+   * Add one line. A write that a full disk or a power cut stopped part way
+   * leaves half a line; the next one must not join it, or both are lost.
+   */
+  #write(id, log, line) {
+    const fd = openSync(this.#file(id), 'a+', 0o600);
+    try {
+      const { size } = fstatSync(fd);
+      if (!log.whole && size) {
+        const last = Buffer.alloc(1);
+        readSync(fd, last, 0, 1, size - 1);
+        if (last[0] !== 10) line = '\n' + line;
+      }
+      log.whole = false;
+      try { appendFileSync(fd, line); }
+      catch (error) { try { ftruncateSync(fd, size); } catch { /* the next write ends the half line */ } throw error; }
+      log.whole = true;
+    } finally { closeSync(fd); }
+  }
+
   /** Append one event; returns it with `seq` and `at` filled in. */
   append(id, event) {
     if (this.#deltas.has(id)) this.flushDelta(id);
     const log = this.#open(id);
     const indexed = this.#files.get(id)?.refresh();
-    const full = { seq: ++log.seq, at: Date.now(), ...event };
+    const seq = log.seq + 1;
+    const full = { seq, at: Date.now(), ...event };
+    const line = JSON.stringify(full) + '\n';
+    // The disk comes first: when it is full, memory must not hold an event,
+    // or use up a number, that the file does not have.
+    mkdirSync(this.dir, { recursive: true });
+    this.#write(id, log, line);
+    log.seq = seq;
     log.events.push(full);
     this.#track(this.#pending.get(id), full);
     // `context` counts the older events kept ahead of the tail for it.
@@ -535,9 +637,6 @@ export class EventLog {
       log.context = log.events.length - KEEP;
     } else if (!log.context) log.first = log.events[0]?.seq ?? 0;
     log.diskFirst ||= full.seq;
-    mkdirSync(this.dir, { recursive: true });
-    const line = JSON.stringify(full) + '\n';
-    appendFileSync(this.#file(id), line, { mode: 0o600 });
     indexed?.append(full, line);
     return full;
   }
@@ -573,7 +672,7 @@ export class EventLog {
    * they drop items they have no start for - but tolerating it and showing
    * it are different things.
    */
-  window(id, { since = 0, tail = 0, before = 0, maxBytes = MAX_PAGE } = {}) {
+  window(id, { since = 0, tail = 0, before = 0, maxBytes = MAX_PAGE, deferOutput = false } = {}) {
     this.flushDelta(id);
     const log = this.#open(id);
     // Memory holds the newest part. Paging back, or catching up from further
@@ -584,7 +683,31 @@ export class EventLog {
     if (before > 0 && before <= log.diskFirst) list = [];
     if (!fromDisk && since > 0) list = list.filter((e) => e.seq > since);
 
-    const shaped = (e) => forWire(this.#hydrate(id, e));
+    // Only the app asks for light first pages. Keep failures, plans, live
+    // progress and unknown item kinds inline. A normal read from seq - 1
+    // still returns the original result, including on older machines.
+    let folded;
+    const shaped = (e) => {
+      const row = forWire(this.#hydrate(id, e));
+      if (!deferOutput || !tail || before || since || row.type !== 'item.done' || row.status !== 'ok'
+        || row.error || row.exitCode || typeof row.output !== 'string' || row.output.length < 2048) return row;
+      if (!folded) {
+        folded = new Set();
+        const tools = new Set();
+        for (const event of list) {
+          if (event.type === 'history.reset') tools.clear();
+          if (event.type === 'item.start') {
+            if (event.kind === 'command' || event.kind === 'tool'
+              && !['plan', 'TodoWrite', 'compact', 'contextCompaction', 'codexReview'].includes(event.name)) tools.add(event.id);
+            else tools.delete(event.id);
+          }
+          if (event.type === 'item.done' && tools.delete(event.id)) folded.add(event.seq);
+        }
+      }
+      if (!folded.has(row.seq)) return row;
+      const { output, ...rest } = row;
+      return { ...rest, deferredOutput: output.trimEnd().split('\n').length };
+    };
     const fullContext = e => indexed ? indexed.get(e.seq) ?? e : e;
     // Bytes on the wire, not string units: Urdu or Chinese text is up to
     // three bytes a character, and a page of it was three times its budget.
@@ -739,6 +862,14 @@ export class EventLog {
     return n > 0 && events.length > n ? events.slice(-n) : events;
   }
 
+  /** Every event in the chat's file. tail() has only what memory holds of a long chat. */
+  all(id) {
+    this.flushDelta(id);
+    let events = [];
+    if (existsSync(this.#file(id))) this.#indexed(id, indexed => { events = [...indexed.view()]; });
+    return events;
+  }
+
   /** id -> fn -> { stamp, value } for derive(): kept until the thread changes. */
   #derived = new Map();
 
@@ -750,14 +881,18 @@ export class EventLog {
    * re-parsed their whole log, and a busy machine sat at full CPU. A log not
    * already open is read here without being cached or compacted.
    */
-  derive(id, fn, n = 400) {
+  derive(id, fn, n = 400, { name = '' } = {}) {
     const log = this.#logs.get(id);
-    let stamp = log ? `seq:${log.seq}:${log.first}` : 'none';
-    if (!log) { try { const st = statSync(this.#file(id)); stamp = `file:${st.size}:${st.mtimeMs}`; } catch {} }
+    let stamp = log ? `seq:${log.seq}:${log.first}` : 'none', size = 0;
+    if (!log) { try { const st = statSync(this.#file(id)); stamp = fileStamp(st); size = st.size; } catch {} }
     let kept = this.#derived.get(id);
     if (!kept) this.#derived.set(id, kept = new Map());
     const hit = kept.get(fn);
     if (hit?.stamp === stamp) return hit.value;
+    // A named value of a closed log also outlives this run of Helm.
+    const saves = !log && name && size > SCAN_KEEP_BYTES;
+    const saved = saves ? this.#scans.get(id, stamp, name) : null;
+    if (saved) { kept.set(fn, { stamp, value: saved }); return saved; }
     let events = log?.events ?? [];
     if (!log && (fn === activeTurnFromEvents || fn === legacyActiveTurnFromEvents) && n === 0) {
       // Live-turn state needs only turn records. Share the restart scan so
@@ -766,12 +901,13 @@ export class EventLog {
       // not also keep every historical prompt just to remember one turn.
       events = this.glance(id, { cache: false }).turns;
     } else if (!log && stamp !== 'none') {
-      const lines = readFileSync(this.#file(id), 'utf8').split('\n').filter(Boolean).slice(-n);
+      const lines = lastLines(this.#file(id), n);
       events = [];
       for (const line of lines) { try { events.push(JSON.parse(line)); } catch { /* a torn last line */ } }
     }
     const value = fn(n > 0 && events.length > n ? events.slice(-n) : events);
     kept.set(fn, { stamp, value });
+    if (saves) this.#scans.set(id, stamp, value, name);
     return value;
   }
 
@@ -791,10 +927,16 @@ export class EventLog {
     const pick = (turns, seq) => ({ seq, turns, pending: this.pending(id) });
     const log = this.#logs.get(id);
     if (log) return pick(log.events.filter(isTurn), log.seq);
-    let stamp = null;
-    try { const st = statSync(this.#file(id)); stamp = `${st.size}:${st.mtimeMs}`; } catch { /* no log yet */ }
+    let stamp = null, size = 0;
+    try { const st = statSync(this.#file(id)); stamp = fileStamp(st); size = st.size; } catch { /* no log yet */ }
     const hit = stamp && this.#glanced.get(id);
     if (hit?.stamp === stamp) return pick(hit.turns, hit.seq);
+    const saved = size > SCAN_KEEP_BYTES ? this.#scans.get(id, stamp) : null;
+    if (saved) {
+      if (!this.#pending.has(id)) this.#pending.set(id, new Map(saved.pending.map(e => [e.requestId, e])));
+      if (cache) this.#glanced.set(id, { stamp, seq: saved.seq, turns: saved.turns });
+      return pick(saved.turns, saved.seq);
+    }
     let buf = null;
     try { buf = stamp ? readFileSync(this.#file(id)) : null; } catch { /* removed meanwhile */ }
     // Where each non-empty line starts. Searching the bytes and decoding only
@@ -839,6 +981,7 @@ export class EventLog {
     }
     if (!this.#pending.has(id)) this.#pending.set(id, open);
     if (cache) this.#glanced.set(id, { stamp, seq, turns });
+    if (size > SCAN_KEEP_BYTES) this.#scans.set(id, stamp, { seq, turns, pending: [...open.values()] });
     return pick(turns, seq);
   }
 
@@ -909,7 +1052,7 @@ export class EventLog {
     // reload a fresh window rather than retain discarded cached messages.
     let seq = this.last(id) + 1;
     const kept = history.filter(e => e.type !== 'history.reset');
-    const events = [{ type: 'history.reset', seq: ++seq, at: Date.now() }, ...kept.map(e => ({ ...e, seq: ++seq }))];
+    const events = [{ type: 'history.reset', seq: ++seq, at: Date.now() }, ...kept.map(({ from: _joined, ...e }) => ({ ...e, seq: ++seq }))];
     this.replace(id, events);
     return events;
   }
@@ -990,6 +1133,15 @@ export class EventLog {
     return [...this.#pending.get(id).values()];
   }
 
+  /** What the file looks like now, to know later if it changed. Null without one. */
+  stamp(id) {
+    this.flushDelta(id);
+    try { const st = statSync(this.#file(id)); return `${st.size}:${st.mtimeMs}`; } catch { return null; }
+  }
+
+  /** The caller knows that nothing is open in this log, so nobody has to read it to ask. */
+  trustFinished(id) { if (!this.#pending.has(id)) this.#pending.set(id, new Map()); }
+
   /** The turn still running, if the log ends without its turn.done. */
   openTurn(id) {
     const events = this.#open(id).events;
@@ -1034,6 +1186,7 @@ export class EventLog {
     this.#derived.delete(id);
     this.#glanced.delete(id);
     this.#pending.delete(id);
+    this.#scans.remove(id);
     rmSync(this.#file(id), { force: true });
     rmSync(this.#attDir(id), { force: true, recursive: true });
   }

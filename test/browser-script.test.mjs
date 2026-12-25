@@ -13,7 +13,7 @@ for (const [key, file] of Object.entries({ HELM_DB: 'test.db', HELM_SSH_DIR: 'ss
 test.after(() => rmSync(process.env.HELM_DIR, { recursive: true, force: true }));
 const { BrowserManager } = await import('../packages/connect/src/browser.js');
 const { createBrowserRoutes } = await import('../packages/connect/src/browser-routes.js');
-const { runBrowserCommand } = await import('../packages/connect/src/browser-cli.js');
+const { runBrowserCommand, browserOutput } = await import('../packages/connect/src/browser-cli.js');
 
 const scripts = mkdtempSync(join(process.env.HELM_DIR, 'scripts-'));
 let named = 0;
@@ -22,7 +22,7 @@ const file = (source, ext = 'js') => { const path = join(scripts, `script-${++na
 const cli = (routes, chat, extra = {}) => async args => {
   const printed = [], exits = [];
   const result = await runBrowserCommand(args, { env: { HELM_SESSION_ID: chat }, self: () => 'local', print: text => printed.push(text), exit: (...a) => exits.push(a), rpc: (env, method, params) => routes.dispatch(method, params), ...extra });
-  assert.deepEqual(JSON.parse(printed.at(-1)), JSON.parse(JSON.stringify(result)), 'the CLI prints the answer as JSON');
+  assert.equal(printed.at(-1), browserOutput(JSON.parse(JSON.stringify(result))), 'the CLI prints the answer, with the page as text');
   return { result, exits };
 };
 
@@ -144,4 +144,50 @@ test('a hand-off gives the tab back to the agent however the owner answers', asy
     assert.equal(calls.filter(c => c === 'release').length, 1);
     if (!done) assert.ok(result.note);
   }
+});
+
+test('only the linked owner can tap the current site check, once, in its original tab', { timeout: 60000 }, async t => {
+  const env = await shop(t); if (!env) return;
+  const { manager, routes, url } = env;
+  const { tab } = await manager.open('one', { url });
+  const page = manager.tabs.get(tab.id).page;
+  await page.setContent('<button class=g-recaptcha onclick="this.remove()">Local demo</button>');
+  const id = 'one', tabId = tab.id;
+  const { checkId, origin } = await manager.captcha(id, tabId, { phone: true, wait: 0 });
+  const check = { id, tabId, checkId, origin };
+  await assert.rejects(routes.dispatch('browser.ownerCheck', check), /unknown browser method/);
+  await assert.rejects(manager.ownerCheck(check, null), /ended/);
+  await assert.rejects(manager.ownerCheck({ ...check, origin: 'https://other.example' }, 'owner'), /ended/);
+  const open = () => manager.ownerCheck(check, 'owner');
+  const tap = (view, device = 'owner') => manager.ownerCheck({ ...check, tap: { view, x: .5, y: .5 } }, device);
+  const first = await open();
+  assert.match(first.image, /^data:image\/jpeg;base64,/);
+  await assert.rejects(tap(first.view, 'different'), /Refresh/);
+  const before = await open();
+  await page.evaluate(() => { location.hash = 'changed'; });
+  await assert.rejects(tap(before.view), /Refresh/);
+  const current = await open();
+  assert.equal((await tap(current.view)).tapped, true);
+  assert.equal(await page.locator('button').count(), 0);
+  assert.equal((await manager.captcha(id, tabId, { checkId, wait: 1000 })).solved, true);
+  await assert.rejects(tap(current.view), /ended/);
+});
+
+test('the site check goes to the home chat and stopping it releases the remote browser', async () => {
+  const calls = [];
+  const rpc = async (env, method, p) => {
+    calls.push([env, method]);
+    if (method === 'browser.captcha') return p.stop ? { solved: false } : { waiting: true, checkId: 'a'.repeat(32), origin: 'https://example.com' };
+    if (method === 'phone.ask') {
+      assert.equal(p.sessionId, 'one');
+      assert.equal(p.check.env, 'away');
+      assert.equal(p.guest, undefined);
+      return { state: 'asking' };
+    }
+    if (method === 'phone.wait') return { state: 'refused' };
+  };
+  const { result } = await cli(null, 'one', { rpc, machine: () => 'away', findSession: async () => null })(['captcha', 'tab', '--machine', 'away']);
+  assert.equal(result.solved, false);
+  assert.deepEqual(calls, [['away', 'browser.captcha'], ['local', 'phone.ask'], ['away', 'browser.captcha'],
+    ['local', 'phone.wait'], ['local', 'phone.cancel'], ['away', 'browser.captcha']]);
 });

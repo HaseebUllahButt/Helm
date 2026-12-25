@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, openSync, fsyncSync, closeSync, fchmodSync, realpathSync, renameSync, rmSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { dirname } from 'node:path';
 import { CONFIG_FILE } from './paths.js';
 
@@ -24,9 +25,29 @@ export function accountKey(profile) {
   return `${profile.engine}|${home}|${creds}`;
 }
 
+/**
+ * Write a file whole or not at all: a full disk or a power cut leaves the old
+ * one. A link stays a link, and its target gets the new text.
+ */
+export function replaceFile(file, body, mode = 0o600) {
+  const target = existsSync(file) ? realpathSync(file) : file;
+  const temp = `${target}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  try {
+    const fd = openSync(temp, 'wx', mode);
+    try { writeFileSync(fd, body); fchmodSync(fd, mode); fsyncSync(fd); } finally { closeSync(fd); }
+    renameSync(temp, target);
+  } finally { rmSync(temp, { force: true }); }
+}
+
+/** On settings that stand in for a file Helm could not read: a save of them would wipe it. */
+const UNREAD = Symbol('unread');
+
 export function loadSettings() {
   if (!existsSync(CONFIG_FILE)) return {};
-  try { return JSON.parse(readFileSync(CONFIG_FILE, 'utf8')); } catch { return {}; }
+  try {
+    const text = readFileSync(CONFIG_FILE, 'utf8');
+    return text.trim() ? JSON.parse(text) : {};
+  } catch { return { [UNREAD]: true }; }
 }
 
 /** Retain saved choices when rediscovery separates formerly shared token slots. */
@@ -92,16 +113,32 @@ export function saveSubagentPrefs(profile, values = {}) {
   return next;
 }
 
-/** Replace defaults, or change only the fields sent by a single-choice picker. */
+/**
+ * A list saved from a screen that showed `base`: what the owner added and
+ * removed there, applied to the list as it is now. Another device may have
+ * changed it since. No `base` (an older app): the sent list as it is.
+ */
+export function mergeChoices(current, sent, base) {
+  if (!Array.isArray(base)) return sent;
+  return [...new Set([...current.filter((x) => sent.includes(x) || !base.includes(x)), ...sent.filter((x) => !base.includes(x))])];
+}
+
+/**
+ * Replace defaults, or change only the fields sent by a single-choice picker.
+ * `base` holds the values the screen showed: one that the owner left as shown
+ * is not a change, and keeps what is saved now.
+ */
 export function saveStartPrefs(profile, values = {}) {
   const cfg = loadSettings();
   cfg.starts ??= {};
+  const saved = startPrefs(profile, cfg) ?? {};
   const patch = ['effort', 'mode', 'speed'].includes(values.patch) ? values.patch : null;
-  const clean = patch ? { ...startPrefs(profile, cfg) } : {};
+  const clean = patch ? { ...saved } : {};
   for (const key of ['effort', 'mode', 'speed']) {
     if (patch && key !== patch) continue;
-    const value = typeof values[key] === 'string' ? values[key].trim() : '';
+    let value = typeof values[key] === 'string' ? values[key].trim() : '';
     if (key === 'mode' && value === 'plan') throw new Error('plan mode is not supported; dispatch the task directly');
+    if (!patch && values.base && typeof values.base === 'object' && value === (values.base[key] || '')) value = saved[key] ?? '';
     if (value) clean[key] = value; else delete clean[key];
   }
   const key = accountKey(profile);
@@ -118,8 +155,10 @@ export function saveStartPrefs(profile, values = {}) {
  * left out, it is kept. `keepApproved` is for a screen holding an old copy of
  * the list (the in-chat picker): it sets the default and leaves the list alone,
  * so it can neither undo a model that joined meanwhile nor "remove" it.
+ * `base` ({ default, approved } as the settings screen showed them) saves only
+ * what the owner changed there, for the same reason.
  */
-export function saveModelPrefs(profile, { default: def = null, approved = [], auto, keepApproved = false } = {}) {
+export function saveModelPrefs(profile, { default: def = null, approved = [], auto, keepApproved = false, base } = {}) {
   const cfg = loadSettings();
   cfg.models ??= {};
   // This arrives over the network from a phone and is read back by the
@@ -127,8 +166,20 @@ export function saveModelPrefs(profile, { default: def = null, approved = [], au
   const name = (v) => (typeof v === 'string' && v.trim() ? v.trim() : null);
   const key = accountKey(profile);
   const before = cfg.models[key]?.approved ?? [];
-  const list = keepApproved ? before : [...new Set((Array.isArray(approved) ? approved : []).map(name).filter(Boolean))];
-  const pick = name(def);
+  const names = (v) => [...new Set((Array.isArray(v) ? v : []).map(name).filter(Boolean))];
+  const sent = names(approved);
+  let list = keepApproved ? before : sent, pick = name(def);
+  if (base && typeof base === 'object') {
+    const shown = names(base.approved);
+    const untouched = sent.length === shown.length && sent.every((m) => shown.includes(m));
+    if (untouched) list = before;
+    // An empty list means "offer all", so it is never one half of a merge.
+    else if (sent.length && before.length) {
+      const both = mergeChoices(before, sent, shown);
+      if (both.length) list = both;
+    }
+    if (pick === name(base.default)) pick = cfg.models[key]?.default ?? null;
+  }
   if (!pick && !list.length) delete cfg.models[key];
   else cfg.models[key] = { default: pick, approved: list };
 
@@ -212,6 +263,7 @@ export function syncNewModels(profile, ids, labels = {}) {
   const have = [...new Set((Array.isArray(ids) ? ids : []).filter((x) => typeof x === 'string' && x.trim()))];
   if (!have.length) return [];
   const cfg = loadSettings();
+  if (cfg[UNREAD]) return []; // the model list must still open
   const key = accountKey(profile);
   cfg.modelWatch ??= {};
   const watch = cfg.modelWatch[key] ??= {};
@@ -277,18 +329,22 @@ export function pickerPrefs(cfg = loadSettings()) {
   };
 }
 
-/** Merge a partial change into the picker prefs. Fields left out are kept. */
+/**
+ * Merge a partial change into the picker prefs. Fields left out are kept.
+ * `base` holds the lists the screen showed (mergeChoices).
+ */
 export function savePickerPrefs(change = {}) {
   const cfg = loadSettings();
   const next = pickerPrefs(cfg);
-  if ('hidden' in change) next.hidden = pickerPrefs({ picker: { hidden: change.hidden } }).hidden;
+  if ('hidden' in change) next.hidden = mergeChoices(next.hidden, pickerPrefs({ picker: { hidden: change.hidden } }).hidden, change.base?.hidden);
   if ('last' in change) next.last = typeof change.last === 'string' && change.last ? change.last : null;
   if ('agent' in change) next.agent = typeof change.agent === 'string' && change.agent ? change.agent : null;
   if (change.favs && typeof change.favs === 'object') {
     for (const [engine, list] of Object.entries(change.favs)) {
       if (!/^[\w.-]{1,40}$/.test(engine)) continue;
-      const clean = pickerPrefs({ picker: { favs: { [engine]: list } } }).favs[engine];
-      if (clean) next.favs[engine] = clean; else delete next.favs[engine];
+      const sent = pickerPrefs({ picker: { favs: { [engine]: list } } }).favs[engine] ?? [];
+      const clean = mergeChoices(next.favs[engine] ?? [], sent, change.base?.favs?.[engine]);
+      if (clean.length) next.favs[engine] = clean; else delete next.favs[engine];
     }
   }
   cfg.picker = next;
@@ -324,7 +380,8 @@ export function saveNewMessageDelivery(on) {
 
 function writeSettings(cfg) {
   mkdirSync(dirname(CONFIG_FILE), { recursive: true });
-  writeFileSync(CONFIG_FILE, JSON.stringify({ version: 1, ...cfg }, null, 2), { mode: 0o600 });
+  if (cfg[UNREAD]) throw new Error(`Helm cannot read its settings in ${CONFIG_FILE}. Repair or delete that file, then try again.`);
+  replaceFile(CONFIG_FILE, JSON.stringify({ version: 1, ...cfg }, null, 2));
 }
 
 export function listProjects(cfg = loadSettings()) {
@@ -362,7 +419,10 @@ export function removeProject(path) {
 export function applyModelPrefs(models, prefs, { all = false } = {}) {
   if (!prefs) return models;
   const out = { ...models };
-  if (prefs.default) out.default = prefs.default;
+  if (prefs.default) {
+    out.default = prefs.default;
+    if (!out.models.includes(prefs.default)) out.models = [prefs.default, ...out.models];
+  }
   if (all || !prefs.approved?.length) return out;
   const ok = new Set([...prefs.approved, prefs.default].filter(Boolean));
   const keep = out.models.filter((m) => ok.has(m));

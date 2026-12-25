@@ -90,7 +90,7 @@ export function transferPreflight(snapshot) {
   }
   warnings.push({
     code: 'filename-policy',
-    message: 'Helm picks skipped files by name. It does not check file contents, required app packages or settings.',
+    message: 'Helm skips private file names and checks common settings files up to 1 MB. Other files can still contain secrets.',
   });
 
   return {

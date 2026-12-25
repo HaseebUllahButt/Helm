@@ -29,7 +29,7 @@ export function EmptyChat({ cwd, quick, brain, machine, agent, model, note, stil
       <h2 className="empty-chat-title">
         {folder
           ? <>What should we build in <span className="empty-chat-folder" title={cwd}>{folder}</span>?</>
-          : quick ? 'What is on your mind?' : brain ? 'What should we work on?' : 'What should we build?'}
+          : quick ? 'Name a project or describe the work.' : brain ? 'What should we work on?' : 'What should we build?'}
       </h2>
       <p className="empty-chat-sub">
         {[machine, agent, model && modelName(model)].filter(Boolean).map((part, i) => (

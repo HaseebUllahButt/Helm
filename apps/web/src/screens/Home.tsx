@@ -1,14 +1,17 @@
-import { useEffect, useRef, useState, type KeyboardEvent } from 'react';
+import { CodexLogin } from '../CodexLogin';
+import type { LoginChoice } from '../accountsCache';
+import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
 import { accountsFrom, loadPrefs, savePrefs, type Account, type PickerPrefs } from '../accounts';
 import { watchAccounts } from '../accountsCache';
 import { type Client, type Environment, type ModelList, type Session } from '../client';
 import { EngineMark } from '../EngineMark';
 import { engineOf } from '../engines';
-import { Icon } from '../Icon';
+import { BackIcon, Icon } from '../Icon';
 import { loadModels, saveModels } from '../modelCache';
 import { followModelRefresh } from '../modelRefresh';
 import { ChoiceSheet, Controls, trayPrefs, type Kind } from '../session/Controls';
 import type { StartInfo } from '../startingChats';
+import { useDraftStorage } from '../useDraftStorage';
 import { ago } from './common';
 import { useAccountLimits } from '../AccountLimits';
 import { balanced } from '../balancer';
@@ -43,11 +46,13 @@ type Picks = { model?: string; effort?: string; mode?: string; speed?: string };
  * Home on a wide screen, where the logo leads. The box starts a quick chat
  * at once, with the same chips as the message box: machine, agent, model,
  * thinking, permissions. Under it, one row per machine opens that machine.
- * Chats themselves stay in the sidebar.
+ * Waiting chats also appear here so the owner can answer without leaving Home.
  */
-export function Home({ client, machines, brain, near, onOpenMachine, onDashboard, onStart }: {
+export function Home({ client, machines, needs, brain, near, onOpenMachine, onDashboard, onStart, onBack }: {
+  onBack?: () => void;
   client: Client;
   machines: HomeMachine[];
+  needs?: ReactNode;
   brain: HomeBrain;
   /** The machine open before Home: the box starts there. */
   near: string | null;
@@ -60,25 +65,30 @@ export function Home({ client, machines, brain, near, onOpenMachine, onDashboard
   const online = envs.filter((env) => env.online);
   const [picked, setPicked] = useState<string | null>(() => near ?? savedPick());
   const machine = online.find((e) => e.id === picked) ?? online.find((e) => e.id === savedPick()) ?? online[0] ?? null;
+  const [logins, setLogins] = useState<LoginChoice[]>([]);
   const [accounts, setAccounts] = useState<Account[] | null>(null);
   const [picker, setPicker] = useState<(PickerPrefs & { onMachine: boolean }) | null>(null);
   const [account, setAccount] = useState('');
   const [catalog, setCatalog] = useState<ModelList | null>(null);
   const [picks, setPicks] = useState<Picks>({});
   const [sheet, setSheet] = useState<'machine' | 'agent' | null>(null);
-  const [text, setText] = useState('');
+  // The words outlive this screen, like a chat's.
+  const storage = useDraftStorage('home', 'new-chat');
+  const [text, setTextNow] = useState(storage.initial);
+  const setText = (next: string) => { setTextNow(next); storage.save(next); };
   const [error, setError] = useState('');
   const box = useRef<HTMLTextAreaElement>(null);
 
   // The machine's agents: what this device remembers first, then its answer.
   useEffect(() => {
-    setAccounts(null); setPicker(null); setAccount('');
+    setLogins([]); setAccounts(null); setPicker(null); setAccount('');
     if (!machine) return;
     let stale = false;
     const stop = watchAccounts(client, machine.id, (r) => {
       if (stale) return;
       const local = loadPrefs()[machine.id];
       setPicker({ ...(r.picker ?? { hidden: local?.hidden ?? [], last: local?.account ?? null }), onMachine: !!r.picker });
+      setLogins(r.codexSignIns ?? []);
       setAccounts(accountsFrom(r.profiles));
     }, (message) => { if (!stale) { setAccounts((now) => now ?? []); setError(message); } });
     return () => { stale = true; stop(); };
@@ -114,7 +124,7 @@ export function Home({ client, machines, brain, near, onOpenMachine, onDashboard
 
   // What a new chat on this account starts with, unless picked here.
   const now: Picks = {
-    model: agent?.prefs?.default || undefined,
+    model: (catalog ? catalog.prefs?.default : agent?.prefs?.default) || undefined,
     effort: agent?.defaults?.effort || undefined,
     mode: agent?.defaults?.mode && agent.defaults.mode !== 'plan' ? agent.defaults.mode : undefined,
     speed: agent?.defaults?.speed || undefined,
@@ -145,14 +155,14 @@ export function Home({ client, machines, brain, near, onOpenMachine, onDashboard
     const env = machine.id;
     const params = {
       quick: true, profileId: agent.profile.id,
-      model: now.model || undefined, effort: now.effort || undefined,
+      model: picks.model || undefined, effort: now.effort || undefined,
       mode: now.mode && now.mode !== 'plan' ? now.mode : undefined, speed: now.speed || undefined,
     };
     try { onStart(
       { startParams: params, envId: env, title: 'Sketch', folder: null, account: agent.account, profileId: agent.profile.id, engine: agent.engine, agent: engineOf(agent.engine).label },
       () => client.rpc<{ session: Session }>(env, 'session.start', params, 70_000).then((r) => r.session),
       text.trim(),
-    ); } catch { setError('Cannot save this chat. Keep your text and try again.'); }
+    ); setText(''); } catch { setError('Cannot save this chat. Keep your text and try again.'); }
   };
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); start(); }
@@ -171,6 +181,11 @@ export function Home({ client, machines, brain, near, onOpenMachine, onDashboard
   };
 
   return (
+    <>
+    {onBack && <div className="bar">
+      <button type="button" className="iconbtn back" aria-label="Back" onClick={onBack}><BackIcon /></button>
+      <div className="titles"><h1>Chat now</h1></div>
+    </div>}
     <div className="scroll"><div className="pad column home">
       <div className="home-hero">
         <h2 className="home-title">What should we build?</h2>
@@ -204,8 +219,8 @@ export function Home({ client, machines, brain, near, onOpenMachine, onDashboard
         ) : controls.sheet}
         <form className="home-ask" onSubmit={(e) => { e.preventDefault(); start(); }}>
           <textarea
-            ref={box} rows={2} value={text} autoFocus
-            placeholder={machine ? 'Ask anything…' : 'No machine is online.'} aria-label="Ask anything"
+            data-saved="" ref={box} rows={2} value={text} autoFocus
+            placeholder={machine ? 'Name a project or describe the work…' : 'No machine is online.'} aria-label="Ask anything"
             disabled={!machine} onChange={(e) => setText(e.target.value)} onKeyDown={onKey}
           />
           <div className="home-ask-bar">
@@ -222,18 +237,25 @@ export function Home({ client, machines, brain, near, onOpenMachine, onDashboard
               </button>
               {agent && <span className="home-chip-rest" onClickCapture={() => setSheet(null)}>{controls.chips}</span>}
             </span>
-            <button type="submit" className="home-send" disabled={!ready} aria-label="Start sketch" title="Start sketch (Enter)">
+            <button type="submit" className="home-send" disabled={!ready} aria-label="Start chat" title="Start chat (Enter)">
               <Icon name="arrow-up" size={16} />
             </button>
           </div>
         </form>
       </div>
+      {machine && <CodexLogin key={machine.id} client={client} env={machine} choices={logins} onReady={() => setAccount('')} />}
       {error && <p className="error" role="alert">{error}</p>}
+      {storage.error && <p className="error" role="alert">{storage.error.replace('this chat', 'this screen')}</p>}
       {moved?.until !== undefined && <p className="home-balance" role="status">
         {agentName(moved.from ?? moved.account)} is out of limit{moved.until ? `, back ${whenPhrase(moved.until * 1000, limits.now)}` : ''}.
         {moved.from && <> This chat uses {agentName(moved.account)}. <button type="button" className="linkish"
           onClick={() => { setAccount(moved.from!.key); box.current?.focus(); }}>Use {agentName(moved.from)} anyway</button></>}
       </p>}
+
+      {needs && <>
+        <div className="section">Needs you</div>
+        <div className="home-needs">{needs}</div>
+      </>}
 
       <div className="section home-machines-head">Machines
         <button type="button" className="linkish" onClick={onDashboard} title="Machine load and account limits (Ctrl+Shift+D)">Dashboard</button>
@@ -277,5 +299,6 @@ export function Home({ client, machines, brain, near, onOpenMachine, onDashboard
         </button>
       </div>
     </div></div>
+    </>
   );
 }

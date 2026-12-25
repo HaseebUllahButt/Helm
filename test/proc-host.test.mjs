@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync, writeFileSync, chmodSync, existsSync, readdirSync, readFileSync } from 'node:fs';
-import { EventEmitter } from 'node:events';
 import { createHash } from 'node:crypto';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -49,6 +48,40 @@ async function until(fn, ms = 8000) {
     await new Promise((r) => setTimeout(r, 50));
   }
 }
+
+test('a chat whose agent was still starting when Helm restarted takes the next message', async (t) => {
+  // An ACP agent that refuses a chat it did not open. The first one never answers its handshake.
+  let agent = null, started = 0;
+  const host = { hasProc: () => !!agent, async openProc() { agent = { mute: ++started === 1, chats: new Set() }; },
+    procPipe() {
+      const own = agent; let data = () => {}, exit = () => {};
+      const stop = () => { if (agent === own) { agent = null; exit({ code: 0 }); } };
+      return { onData: (cb) => { data = cb; }, onExit: (cb) => { exit = cb; }, detach() {}, end: stop, kill: stop, write(line) {
+        const m = JSON.parse(line);
+        if (own.mute || m.id === undefined) return;
+        if (/^session\/(load|resume)$/.test(m.method)) own.chats.add(m.params.sessionId);
+        data(JSON.stringify({ id: m.id, ...(m.method === 'session/prompt' && !own.chats.has(m.params.sessionId)
+          ? { error: { code: -32602, message: `Session not found: ${m.params.sessionId}` } } : { result: { stopReason: 'end_turn' } }) }) + '\n');
+      } };
+    } };
+  const make = () => {
+    const driver = new DevinDriver({ cmd: 'unused', cwd: dir, env: {}, engineSessionId: 'saved', procHost: host, procId: 'half-started' });
+    const events = []; driver.on('event', (e) => events.push(e));
+    t.after(() => driver.kill());
+    return { driver, sent: async () => { events.length = 0; await driver.send('hello'); return until(() => events.find((e) => e.type === 'turn.done')?.status); } };
+  };
+  const first = make();
+  void first.driver.start().catch(() => {});
+  await until(() => agent);
+  await first.driver.suspend();
+  const second = make();
+  assert.equal(await second.sent(), 'ok');
+  assert.equal(started, 2);
+  // The chat is open now, so a restart keeps this agent.
+  await second.driver.suspend();
+  assert.equal(await make().sent(), 'ok');
+  assert.equal(started, 2);
+});
 
 test('a missing hosted command fails proc.open instead of creating a ghost', async (t) => {
   const host = procHost();
@@ -117,6 +150,36 @@ test('a proc survives the daemon that started it, backlog intact', async (t) => 
   await until(() => !second.hasProc('p1'), 4000);
 });
 
+test('a restart in the middle of a line, and a large picture after it, loses no output', async (t) => {
+  const go = join(dir, 'carry-go'), done = join(dir, 'carry-done');
+  const script = `const fs = require('fs'); process.stdout.write('{"half":"aa');
+    const wait = setInterval(() => { if (!fs.existsSync(${JSON.stringify(go)})) return; clearInterval(wait);
+      process.stdout.write('bb"}\\n' + 'p'.repeat(1500000) + '\\nlast\\n', () => fs.writeFileSync(${JSON.stringify(done)}, '')); }, 5);
+    setInterval(() => {}, 1000);`;
+  const first = procHost();
+  assert.equal(await first.ensure(), true);
+  await first.openProc('carry', { cmd: process.execPath, args: ['-e', script], env: {} });
+  const pipe = first.procPipe('carry');
+  let seen = '';
+  pipe.onData((d) => { seen += d; });
+  await until(() => seen === '{"half":"aa', 4000);
+  pipe.detach();
+  await first.handOff();
+  writeFileSync(go, '');
+  await until(() => existsSync(done), 4000);
+  const second = procHost();
+  t.after(() => second.detach());
+  assert.equal(await second.ensure(), true);
+  const next = second.procPipe('carry');
+  let rest = '';
+  next.onData((d) => { rest += d; });
+  await until(() => rest.endsWith('last\n'), 4000);
+  const lines = rest.split('\n');
+  assert.deepEqual([lines[0], lines[1].length, lines[2]], ['{"half":"aabb"}', 1500000, 'last']);
+  next.kill('SIGTERM');
+  await until(() => !second.hasProc('carry'), 4000);
+});
+
 for (const oldHost of [false, true]) test(`a surviving Pi queue moves after the ${oldHost ? 'old' : 'new'} host's output buffer rolls over`, async t => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
@@ -143,7 +206,7 @@ for (const oldHost of [false, true]) test(`a surviving Pi queue moves after the 
         while (!existsSync(${JSON.stringify(release)})) await new Promise(resolve => setTimeout(resolve, 10));
       }
       emit({ type: 'response', id: m.id, command: 'prompt', success: true });
-      if (writes === 1) await new Promise(resolve => process.stdout.write(' '.repeat(300_000) + '\\n', resolve));
+      if (writes === 1) await new Promise(resolve => process.stdout.write(' '.repeat(33 * 1024 * 1024) + '\\n', resolve));
       emit({ type: 'agent_start' });
       emit({ type: 'agent_end', messages: [] });
       emit({ type: 'agent_settled' });
@@ -154,10 +217,10 @@ for (const oldHost of [false, true]) test(`a surviving Pi queue moves after the 
   writeFileSync(profiles, JSON.stringify({ version: 1, profiles: [{ id: 'pi-test', cmd: command, engine: 'pi', env: { PI_CODING_AGENT_DIR: project } }] }));
   t.after(() => rmSync(profiles, { force: true }));
   const make = host => {
-    const runtime = new EventEmitter();
-    runtime.watch = () => {};
-    const sessions = new Sessions(runtime, { procHost: host, nativeDiscovery: false,
+    const sessions = new Sessions({ procHost: host, nativeDiscovery: false,
       launchAuth: async () => new Map([['pi-test', 'authenticated']]), launchModels: async () => null });
+    // The machine chooses numbered delivery before any driver reconnects.
+    sessions.machineInputDelivery = { enabled: true };
     const inbox = new NumberedInputDelivery(sessions);
     t.after(async () => { inbox.stop(); await sessions.stop(); });
     return { sessions, inbox };
@@ -180,7 +243,8 @@ for (const oldHost of [false, true]) test(`a surviving Pi queue moves after the 
   const id = (oldHost ? '3' : '1').repeat(32), nextId = (oldHost ? '4' : '2').repeat(32);
   const sending = first.inbox.deliver({ id: chat.id, data: 'First request', messageId: id });
   void sending.catch(() => {});
-  await until(() => existsSync(firstSeen));
+  // The program can read the prompt before the host confirms the write.
+  await until(() => existsSync(firstSeen) && first.inbox.status(id).delivery.state === 'sent');
   await first.inbox.deliver({ id: chat.id, data: 'Next request', messageId: nextId, delivery: 'queue' });
   assert.equal(first.inbox.status(id).delivery.state, 'sent');
   first.inbox.stop();

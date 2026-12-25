@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import '../src/compile-cache.js';
 import { hostname, platform } from 'node:os';
 import { rmSync, existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
@@ -8,13 +9,15 @@ import { argv, exit } from 'node:process';
 import {
   loadNetwork, requireNetwork, forgetNetwork, revoke, allEndpoints, hubCredential, secureHubAddress,
   localKey, describeSelf, saveNetwork, machineKind, MACHINE_KINDS,
-  createNetwork,
+  createNetwork, findMachine,
 } from '@helm/protocol/network';
-import { HELM_DIR, expand } from '../src/paths.js';
+import { HELM_DIR, SSH_DIR, expand } from '../src/paths.js';
 import { M, CONTROLLER_WORDS, CONTROLLER_REFUSAL } from '@helm/protocol';
 import { brainHost } from '@helm/protocol/brain-host';
+import { lastDevice } from '@helm/protocol/owner-seen';
+import { localOpenUrl } from '@helm/protocol/open-links';
 import { hubRpc, hubBroadcastRpc, mergeQueueReceipts } from '../src/hub-client.js';
-import { USAGE, OVERVIEW, commandHelp, wantsHelp } from '../src/help.js';
+import { USAGE, OVERVIEW, commandHelp, wantsHelp, unknownCommand } from '../src/help.js';
 import { inputDeliveryNote } from '@helm/protocol/reliable-input';
 import {
   render, shortId, readThread, readSnapshot, writeSnapshot, mergeSnapshot, findNetworkSession,
@@ -116,29 +119,50 @@ async function printDeviceLink(args = rest) {
   console.log(`\n  Scan this code with the phone you want to add, or open the link on it:\n`);
   console.log(terminalQr(pairUrl).split('\n').map((line) => `    ${line}`).join('\n'));
   console.log(`\n    ${pairUrl}\n`);
-  console.log(`  It expires in ${valid} minute${valid === 1 ? '' : 's'}.`);
-  console.log('  The device stays signed in until you remove it.\n');
+  console.log(`  Keep this link private. It expires in ${valid} minute${valid === 1 ? '' : 's'}.`);
+  console.log('  Run helm add controller to make a new link.\n');
 }
 
-/**
- * The app, on the machine you are sitting at.
- *
- * No pairing link: the local key in ~/.helm signs this browser in, which is
- * the same trust as being able to read the network key beside it. This is
- * what makes a laptop a controller for every other machine, the VM included.
- */
-async function openApp() {
+// Use the desktop that ran the command. Never send a browser ticket to
+// stdout, a remote terminal, or an address outside the signed roster.
+function browserOpener() {
+  if (process.env.SSH_CONNECTION || process.env.SSH_TTY) return null;
+  if (platform() === 'darwin') return '/usr/bin/open';
+  if (process.env.WSL_DISTRO_NAME) return 'explorer.exe';
+  return process.env.DISPLAY || process.env.WAYLAND_DISPLAY ? 'xdg-open' : null;
+}
+
+async function openApp(home) {
   const net = requireNetwork();
-  const url = `http://127.0.0.1:${net.port ?? 8787}/#local=${encodeURIComponent(localKey())}`;
-  console.log(`\n    ${url}\n`);
-  const opener = platform() === 'darwin' ? 'open' : 'xdg-open';
+  const local = `http://127.0.0.1:${net.port ?? 8787}/`;
+  const opener = browserOpener();
+  if (!opener) { console.log(`  Open ${local} on this computer.`); return; }
+  const base = home ? new URL(home).origin : orderedEndpoints(net).find(url => url.startsWith('https://'));
+  let url = local;
+  if (base?.startsWith('https://') && !net.provisional && net.role === 'pc') {
+    try {
+      const credential = await hubCredential(net, base, { timeout: 5000 });
+      const res = await fetch(base + '/api/auth/browser', {
+        method: 'POST', redirect: 'error', headers: { authorization: 'Bearer ' + credential },
+        signal: AbortSignal.timeout(5000),
+      });
+      const ticket = res.ok && (await res.json()).ticket;
+      // The ticket stays off the browser's command line, where every
+      // account on this computer could read it (@helm/protocol/open-links).
+      if (/^desktop-[a-f0-9]{64}$/.test(ticket)) url = localOpenUrl(net.port ?? 8787, base + '/#pair=' + ticket);
+    } catch { /* An older or unreachable home still has the local app. */ }
+  }
   const child = spawn(opener, [url], { stdio: 'ignore', detached: true });
-  child.on('error', () => console.log('  (open that in a browser)\n'));
+  child.on('error', () => console.log(`  Open ${local} on this computer.`));
   child.unref();
 }
 
 /** Point the relay's local database at this machine's helm directory. */
 const useHubDb = () => { process.env.HELM_DB = join(HELM_DIR, 'hub.sqlite'); };
+
+const serviceLogs = () => platform() === 'darwin'
+  ? '  Read logs with: tail -f ~/Library/Logs/helm/serve.log'
+  : '  Read logs with: journalctl --user -u helm-serve -f';
 
 const short = (id) => id.slice(0, 8);
 const ago = (t) => {
@@ -162,11 +186,12 @@ const ago = (t) => {
  */
 function checkHome(home) {
   let url;
-  try { url = new URL(home); } catch { die(`The home address is not valid: ${home}`); }
+  try { url = new URL(home); } catch { die('Use an HTTPS address such as https://helm.example.com.'); }
   if (url.protocol !== 'https:') die('Start the Helm home address with https://.');
-  if (url.pathname !== '/' || url.search || url.hash) {
-    die('Use an address without a path, such as https://helm.example.com.');
+  if (url.username || url.password || url.pathname !== '/' || url.search || url.hash) {
+    die('Use only the HTTPS address, such as https://helm.example.com.');
   }
+  return url.origin;
 }
 
 async function up() {
@@ -176,7 +201,7 @@ async function up() {
     const { installed, unit } = await installService({ mode: 'serve', args });
     if (installed) {
       console.log(`\n  Helm installed ${unit}. Helm starts when this machine starts.`);
-      console.log('  Read logs with: journalctl --user -u helm-serve -f');
+      console.log(serviceLogs());
       console.log('  Stop it with: helm service uninstall --serve\n');
     }
     return;
@@ -200,13 +225,16 @@ async function up() {
   // A service file from before Helm started Node under its own name: fix
   // it, and let systemd start Helm again under that name (own-node.js).
   if (process.env.INVOCATION_ID) {
-    const { renameService } = await import('../src/service.js');
+    const { renameService, raiseShare } = await import('../src/service.js');
+    raiseShare().catch(() => { /* an old systemd: Helm keeps the normal share */ });
     if (await renameService().catch((err) => { console.error(`helm: service file: ${err.message}`); return false; })) {
       console.log('helm: starting again so Helm keeps normal CPU priority');
       // systemd stops this process; go on as before if it does not.
       await new Promise((r) => setTimeout(r, 15_000));
     }
   }
+  await import('../src/start-profile.js').then((m) => m.profileStart())
+    .catch((err) => console.error(`helm: start profile: ${err.message}`));
   if (platform() === 'linux') {
     // A new logo reaches the launcher too, not only the app.
     import('../src/desktop.js').then((m) => m.refreshAppIcons())
@@ -273,19 +301,11 @@ async function inviteMachine(role) {
   const net = requireNetwork();
   const { base: where, value } = await postToHome(net, '/api/invite', { role });
   const { code } = value;
-  console.log(`\n  Run this on the ${role === 'vm' ? 'VM' : 'computer'} you want to add:\n`);
+  const target = role === 'vm' ? 'VM' : 'computer';
   const link = `${where}/#join=${encodeURIComponent(code)}`;
-  console.log('    helm join');
-  console.log(`    Paste this link: ${link}\n`);
-  console.log(`  Or run: helm join '${link}'\n`);
-  if (role === 'vm') {
-    console.log('  This machine gets its own HTTPS address.');
-    console.log('  Other machines can connect to it and this home.');
-  } else {
-    console.log('  This machine connects to this Helm home without its own address.');
-  }
-  console.log('  The invitation works once and expires in 10 minutes.');
-  console.log('  Keep the invitation private. It contains the network key.\n');
+  console.log(`\n  Install Helm on the new ${target}, then run:\n`);
+  console.log(`    helm join '${link}'\n`);
+  console.log('  Keep this command private. It works once and expires in 10 minutes.\n');
 }
 
 async function joinCmd() {
@@ -300,7 +320,9 @@ async function joinCmd() {
   let code = input;
   let linkAt;
   if (/^https?:\/\//i.test(input || '')) {
-    const link = new URL(input);
+    let link;
+    try { link = new URL(input); }
+    catch { die('Copy the full private link from helm add pc or helm add vm.'); }
     code = new URLSearchParams(link.hash.replace(/^#\/?/, '')).get('join');
     if (!code || link.username || link.password || link.pathname !== '/' || link.search) {
       die('Use the private computer invite link with #join= in it.');
@@ -312,20 +334,6 @@ async function joinCmd() {
   const positionalAt = rest[codeIndex + 1]?.startsWith('--') ? null : rest[codeIndex + 1];
   const at = linkAt || strFlag('at', positionalAt || process.env.HELM_AT);
   if (!at) die('Set --at to https://host.example, or http://127.0.0.1:8787 for this machine.');
-
-  // Check the runtime before joining, so a machine that cannot actually run
-  // agents never shows up in the app as one that can.
-  process.stdout.write('Checking agent software... ');
-  try {
-    const { createRuntime } = await import('../src/runtime/index.js');
-    const rt = await createRuntime();
-    const info = await rt.ensureReady();
-    rt.stop();
-    console.log(`herdr ${info.version} (protocol ${info.protocol})`);
-  } catch (err) {
-    console.log('failed');
-    die(`${err.message}\n  install it with: curl -fsSL https://herdr.dev/install.sh | sh`);
-  }
 
   process.stdout.write('Finding agent accounts... ');
   const { refreshProfiles } = await import('../src/profiles.js');
@@ -349,6 +357,7 @@ async function joinCmd() {
     throw err;
   }
   console.log(`\n  This machine joined the network. The network has ${Object.keys(net.machines).length} machines.`);
+  tellSharedName(net);
 
   // An invite made with `helm add vm` says so, and a vm is a home: it needs an
   // address of its own and https in front of it, which is the rest of what
@@ -389,10 +398,11 @@ async function joinCmd() {
         console.log('    helm up --install --host 127.0.0.1');
       }
       await installLocalApp(net);
+      if (process.stdin.isTTY && browserOpener() && !rest.includes('--no-open')) await openApp(at);
       console.log('\n  This computer and its web app joined the network.');
       console.log(`  Open http://127.0.0.1:${localPort}/ or run helm open.`);
       console.log('  Check status with: helm status');
-      console.log('  Read logs with: journalctl --user -u helm-serve -f');
+      console.log(serviceLogs());
       console.log('  Stop the service, then run helm up to use this terminal.\n');
       return;
     }
@@ -405,7 +415,7 @@ async function installLocalApp(net) {
   if (platform() !== 'linux') return;
   const { installApp } = await import('../src/desktop.js');
   try {
-    installApp({ url: `http://127.0.0.1:${net.port ?? 8787}/` });
+    installApp({ url: `http://127.0.0.1:${loadNetwork()?.port ?? net.port ?? 8787}/` });
     console.log('  Helm is in your applications, already signed in.');
   } catch (err) { console.log(`  Helm did not add the app launcher: ${err.message}`); }
 }
@@ -427,13 +437,22 @@ async function startInstalled() {
   if (!installed) die('Helm cannot start the background service on this platform.');
   await waitForLocal(net);
   await installLocalApp(net);
-  console.log('\n  Helm is active. Run helm join, then paste your private join link.\n');
+  console.log('\n  Helm is running.');
+  console.log('    helm open   Open Helm on this computer.');
+  if (net.provisional) {
+    console.log('    helm join   Paste a private link to join your network.');
+    console.log('    helm setup  Create a home on an always-on Linux VM.');
+  }
+  console.log();
 }
 
 async function waitForLocal(net) {
-  for (let i = 0; i < 40; i++) {
+  // launchd can throttle a second start for ten seconds after installation.
+  const attempts = platform() === 'darwin' ? 120 : 40;
+  for (let i = 0; i < attempts; i++) {
     try {
-      const res = await fetch(`http://127.0.0.1:${net.port ?? 8787}/api/health`, {
+      // Read again each time: the service saves the port it opened.
+      const res = await fetch(`http://127.0.0.1:${loadNetwork()?.port ?? net.port ?? 8787}/api/health`, {
         signal: AbortSignal.timeout(1000),
       });
       if (res.ok && (await res.json()).network === net.id) return;
@@ -477,17 +496,18 @@ async function setup({ alreadyJoined = false } = {}) {
   let home = alreadyJoined
     ? cleanEndpoint(strFlag('advertise'))
     : cleanEndpoint(rest.find((a, i) => !a.startsWith('--') && !flagValues.has(i)));
-  if (!home) {
+  const localPort = port();
+  if (flagOf('port') === true || !Number.isInteger(localPort) || localPort < 1 || localPort > 65535) {
+    die('Set --port to a port number from 1 to 65535.');
+  }
+  if (home) {
+    home = checkHome(home);
+  } else {
     const { claimFreeHttps } = await import('../src/caddy.js');
-    home = await claimFreeHttps(port(), {
-      found: (hostname) => {
-        console.log(`Using free address: https://${hostname}`);
-        console.log('You do not need a website, paid domain or DNS setup.');
-        console.log('Setting up HTTPS with Caddy. Enter your password if sudo asks.');
-      },
+    home = await claimFreeHttps(localPort, {
+      found: (hostname) => console.log(`Setting up HTTPS at https://${hostname} with Caddy.`),
     });
   }
-  checkHome(home);
 
   // Join the existing mesh before the service starts, so it comes up already
   // holding the shared key rather than founding a network of its own. Skipped
@@ -505,9 +525,10 @@ async function setup({ alreadyJoined = false } = {}) {
         useHubDb();
         const { join: joinNet } = await import('../src/serve.js');
         const net = await joinNet({
-          code: joinCode, at: joinAt, name: strFlag('name', hostname()), port: port(),
+          code: joinCode, at: joinAt, name: strFlag('name', hostname()), port: localPort,
         });
         console.log(`joined (${Object.keys(net.machines).length} machines).`);
+        tellSharedName(net);
       } catch (err) {
         await resumeServices(paused);
         console.log('failed');
@@ -516,20 +537,27 @@ async function setup({ alreadyJoined = false } = {}) {
     }
   }
 
+  console.log('Starting Helm in the background.');
   const { installService } = await import('../src/service.js');
+  const name = strFlag('name');
   const result = await installService({
     mode: 'serve',
-    args: ['--advertise', home, '--host', '127.0.0.1', '--port', String(port())],
+    args: [
+      '--advertise', home, '--host', '127.0.0.1', '--port', String(localPort),
+      ...(name ? ['--name', name] : []),
+    ],
   });
   if (!result.installed) return;
 
-  process.stdout.write('Waiting for your Helm home... ');
+  console.log(`Checking that devices can reach ${home}.`);
   let ready = false;
   for (let i = 0; i < 60; i++) {
     try {
       const res = await fetch(`${home}/api/health`, { signal: AbortSignal.timeout(2000) });
       const net = loadNetwork();
-      if (res.ok && net && allEndpoints(net).map(cleanEndpoint).includes(home)) {
+      const health = res.ok ? await res.json() : null;
+      if (net && health?.network === net.id && health.machine === net.self
+          && net.machines[net.self]?.endpoints?.some((url) => cleanEndpoint(url) === home)) {
         ready = true;
         break;
       }
@@ -537,12 +565,11 @@ async function setup({ alreadyJoined = false } = {}) {
     await new Promise((resolve) => setTimeout(resolve, 500));
   }
   if (!ready) {
-    console.log('not reachable');
-    die(`Nothing answered at ${home}\n` +
-        '  helm:   journalctl --user -u helm-serve -n 50\n' +
-        '  https:  sudo journalctl -u caddy -n 50   (ports 80 and 443 must be open)');
+    die(`Cannot reach this Helm home at ${home}.\n` +
+        '  Run helm doctor to check the local service.\n' +
+        `  Check that ports 80 and 443 are open and HTTPS forwards to 127.0.0.1:${localPort}.\n` +
+        '  Read HTTPS logs with sudo journalctl -u caddy -n 50. Then run helm setup again.');
   }
-  console.log('ready');
 
   // The thing `helm setup` means: this machine is the network's home. Say so
   // on its record too - it answers "what is this machine for" the same way
@@ -552,6 +579,7 @@ async function setup({ alreadyJoined = false } = {}) {
     const net = loadNetwork();
     if (net) {
       net.role = 'vm';
+      delete net.provisional;
       describeSelf(net, { kind: 'vm' });
       saveNetwork(net);
     }
@@ -566,7 +594,9 @@ async function setup({ alreadyJoined = false } = {}) {
     console.log('  Devices can use this VM if another home stops working.\n');
     return;
   }
-  await printDeviceLink();
+  console.log(`\n  Your Helm home is ready at ${home}.`);
+  await printDeviceLink([]);
+  console.log('  Run helm add pc to add a computer. Run helm open to open the app here.\n');
 }
 
 function listDevices() {
@@ -767,14 +797,18 @@ async function untilBack(env, call) {
 /** A machine by name, short id or full id. */
 function machineId(who) {
   const net = requireNetwork();
-  const all = Object.values(net.machines ?? {});
-  const want = String(who ?? '').toLowerCase();
-  const hit = all.find((m) => m.id === who)
-    || all.find((m) => m.name.toLowerCase() === want)
-    || all.find((m) => m.id.startsWith(want))
-    || all.find((m) => m.name.toLowerCase().startsWith(want));
-  if (!hit) die(`No machine called "${who}" - try: ${all.map((m) => m.name).join(', ')}.`);
-  return hit.id;
+  try { return findMachine(net, who).id; }
+  catch (error) { return die(error.message); }
+}
+
+/** A joined machine can have the name of another one. Say so while it is easy to fix. */
+function tellSharedName(net) {
+  const { name } = net.machines[net.self];
+  const same = Object.values(net.machines).filter((m) => m.id !== net.self && m.name.toLowerCase() === name.toLowerCase());
+  if (!same.length) return;
+  console.log(`  The network already has a machine called "${name}" (${same.map((m) => short(m.id)).join(', ')}).`);
+  console.log('  Give one of them another name in the Helm app.');
+  console.log(`  If the other one is gone, remove it with: helm remove ${short(same[0].id)}`);
 }
 
 /** The same home from every terminal, including on the VM itself. */
@@ -856,6 +890,7 @@ async function findSession(id) {
   const net = requireNetwork();
   return findNetworkSession(id, {
     machines: net.machines,
+    self: net.self,
     snapshot: readSnapshot(),
     // Every route to this machine ends at the same daemon, so it gets one
     // long try. Another machine's hubs each get half the budget, so one slow
@@ -911,6 +946,12 @@ async function say() {
  * from here only when the chat is on this machine.
  */
 async function chatFolder() {
+  if (['--find', '--use', '--new'].includes(rest[0])) {
+    const { quickProject } = await import('../src/quick-project.js');
+    const env = requireNetwork().self;
+    console.log(await quickProject(rest, (method, params, timeout) => brainRpc(env, method, params, timeout)));
+    return;
+  }
   const words = rest.filter((x) => !x.startsWith('-'));
   const [id, folder] = words;
   if (!id) die('Pick a chat: `helm chat-folder <chat-id> [folder]`. Run helm digest to list chats.');
@@ -1247,12 +1288,14 @@ async function sendTask() {
 
 async function send() {
   if (rest.includes('--grant')) return legacySend();
-  const positional = []; let destination, includeEnv = true, dryRun = false;
+  const positional = []; let destination, includeEnv = false, dryRun = false, overwrite = false;
+  if (rest.includes('--include-env') && rest.includes('--no-env')) die('Choose either --include-env or --no-env.');
   for (let i = 0; i < rest.length; i++) {
     const arg = rest[i];
     if (arg === '--no-env') { includeEnv = false; continue; }
-    if (arg === '--include-env') continue;
+    if (arg === '--include-env') { includeEnv = true; continue; }
     if (arg === '--dry-run') { dryRun = true; continue; }
+    if (arg === '--overwrite') { overwrite = true; continue; }
     if (arg === '--to' || arg === '--target-folder') {
       if (destination !== undefined || !rest[i+1] || rest[i+1].startsWith('--')) die(`${arg} needs a value`);
       destination = rest[++i]; continue;
@@ -1261,18 +1304,18 @@ async function send() {
     positional.push(arg);
   }
   if (positional.length > 2) die(`helm send: unexpected argument ${JSON.stringify(positional[2])}`);
-  if (positional.length < 1) die('usage: helm send <machine> <path> [--to <folder>] [--no-env]');
+  if (positional.length < 1) die('usage: helm send <machine> <path> [--to <folder>] [--include-env] [--overwrite]');
   const path = resolve(expand(positional[1] ?? process.cwd()));
   if (dryRun) {
     const { scanSend } = await import('../src/send-plan.js');
     const plan = await scanSend(path, { includeEnv });
     console.log(`${plan.files} file${plan.files === 1 ? '' : 's'} · ${plan.bytes} bytes to ${positional[0]}:${destination ?? '~/' + plan.name}`);
-    console.log(`${plan.envFiles.length} .env file${plan.envFiles.length === 1 ? '' : 's'} ${includeEnv ? 'included. Use --no-env to leave them here.' : 'excluded'}`);
+    console.log(`${plan.envFiles.length} .env file${plan.envFiles.length === 1 ? '' : 's'} ${includeEnv ? 'included' : 'excluded. Use --include-env to send them.'}`);
     for (const item of plan.left) console.log(`  ${item.path}: ${item.why}`);
     return;
   }
   const net = requireNetwork(), targetMachineId = machineId(positional[0]);
-  let { job } = await brainRpc(net.self, M.SEND_START, { path, targetMachineId, destination, includeEnv });
+  let { job } = await brainRpc(net.self, M.SEND_START, { path, targetMachineId, destination, includeEnv, overwrite });
   console.log(`Sending ${job.id} to ${job.target.name}. Press Ctrl-C to cancel. Retry with send.retry {jobId}.`);
   let cancelling = false;
   const cancel = () => { cancelling = true; void brainRpc(net.self, M.SEND_CANCEL, { jobId: job.id }).catch(e => console.error(e.message)); };
@@ -1288,6 +1331,12 @@ async function send() {
     if (process.stdout.isTTY) console.log();
     console.log(`${job.phase}: ${job.target.name}:${job.target.path} (${job.id})`);
     if (job.error) console.error(job.error);
+    if (job.conflict) {
+      for (const file of job.conflict.files) console.error(`  ${file}`);
+      if (job.conflict.count > job.conflict.files.length) console.error(`  and ${job.conflict.count - job.conflict.files.length} more files`);
+      if (job.conflict.commits) console.error(`  ${job.conflict.commits} commit${job.conflict.commits === 1 ? '' : 's'} that ${job.conflict.commits === 1 ? 'is' : 'are'} not on this machine`);
+      console.error('Use --to <folder> to send to a new folder. Use --overwrite to replace the work there.');
+    }
     if (job.phase !== 'done') process.exitCode = cancelling ? 130 : 1;
   } finally { process.removeListener('SIGINT', cancel); }
 }
@@ -1516,7 +1565,8 @@ const KIND_LIST = MACHINE_KINDS.join(', ');
  * touches. Writing the record here is the fallback for when it is down.
  */
 async function redesignate() {
-  const args = rest.filter((a) => !a.startsWith('--'));
+  // The word after a flag is its value, not a machine or a kind.
+  const args = rest.filter((a, i) => !a.startsWith('--') && !['--advertise', '--port'].includes(rest[i - 1]));
   const net = requireNetwork();
   if (args.length < 1 || args.length > 2) {
     die(`usage: helm redesignate [machine] <${KIND_LIST}>`);
@@ -1548,7 +1598,7 @@ async function redesignate() {
     if (isDevice) die(CONTROLLER_REFUSAL);
   }
 
-  const target = who ? machineId(who) : net.self;
+  const target = who !== null ? machineId(who) : net.self;
   const remote = target !== net.self;
   const record = net.machines[target];
   const from = (remote ? record?.kind : record?.kind ?? net.role) ?? 'pc';
@@ -1590,7 +1640,7 @@ async function redesignate() {
     throw err;
   });
   if (r) { reportKind(record?.name ?? net.self, r); return; }
-  await redesignateLocally(net, kind, { from, home });
+  await redesignateLocally(kind, { from, home });
 }
 
 /** Ask a machine's daemon to redesignate itself. */
@@ -1625,7 +1675,10 @@ async function claimFreeHome() {
  * daemon is up it does all of this itself - and republishes its live
  * endpoint set - so this only runs when nothing answered.
  */
-async function redesignateLocally(net, kind, { from, home }) {
+async function redesignateLocally(kind, { from, home }) {
+  // Getting an address and asking the daemon can take minutes. Saving the
+  // member list from before that would undo a removal made meanwhile.
+  const net = requireNetwork();
   const me = net.machines[net.self] ?? {};
   const fields = { kind };
   if (kind === 'vm') {
@@ -1639,18 +1692,16 @@ async function redesignateLocally(net, kind, { from, home }) {
   describeSelf(net, fields);
   saveNetwork(net);
 
-  const { installService } = await import('../src/service.js');
+  const { installForHome } = await import('../src/service.js');
   if (kind === 'vm') {
-    const r = await installService({
-      mode: 'serve', args: ['--advertise', home, '--host', '127.0.0.1'],
-    });
+    const r = await installForHome(home);
     console.log(`\n  This machine is now a VM at ${home}.`);
     if (!r.installed) {
       console.log('  Run `helm up --install` to start Helm after this machine restarts.');
     }
   } else {
     if (from === 'vm') {
-      await installService({ mode: 'serve', args: ['--host', '0.0.0.0'] });
+      await installForHome(null);
       console.log('\n  Helm no longer shares the old HTTPS address.');
       console.log('  Remove its Caddy site with:');
       console.log('    sudo rm /etc/caddy/helm.caddy && sudo systemctl reload caddy');
@@ -1693,6 +1744,7 @@ async function shareCmd() {
   const args = rest.filter((a, i) => !a.startsWith('--') && !['--name', '--password', '--on', '--for', '--to'].includes(rest[i - 1]));
   const verb = /^\d+$/.test(args[0] ?? '') ? 'add' : (args.shift() ?? 'list');
   const on = strFlag('on');
+  if (rest.includes('--on') && !on) die('Give a machine name after --on.');
   const target = on ? machineId(on) : net.self;
   const where = net.machines[target]?.name ?? 'this machine';
   const host = shareLib.publicHosts(net)[0];
@@ -1806,13 +1858,10 @@ async function shareCmd() {
   if (!host) { console.log('\n  Add a public HTTPS address to a machine in this network before opening this link.\n'); return; }
   // The first visit is when the certificate is made; do it now, so the
   // person you send it to does not wait - and so a problem shows up here.
-  try {
-    const r = await fetch(url, { redirect: 'manual', signal: AbortSignal.timeout(30_000) });
-    console.log(r.status === 502 ? `\n  The link works. Nothing answered on port ${share.port} here.\n`
-      : `\n  Live. Stop it with: helm share stop ${share.name}${on ? ` --on ${on}` : ''}\n`);
-  } catch (err) {
-    console.log(`\n  Helm saved the link. It did not answer: ${err.cause?.code || err.message}.\n  Run \`helm share setup\` once on your VM for a new link.\n`);
-  }
+  const { linkReady, linkProblem } = await import('../src/share-ready.js');
+  const seen = await linkReady(url, { onWait: () => console.log('\n  Helm waits for the secure certificate of the new link. This can take a minute.') });
+  console.log(seen.state === 'live' ? `\n  Live. Stop it with: helm share stop ${share.name}${on ? ` --on ${on}` : ''}\n`
+    : `\n  ${linkProblem(seen, { name: share.name, port: share.port, where })}\n`);
 }
 
 /**
@@ -1842,7 +1891,7 @@ async function forwardCmd() {
   const port = Number(pushing ? args[0] : args[1]);
   if (!Number.isInteger(port) || port < 1 || port > 65535) die(usage);
   const source = pushing ? net.self : machineId(args[0]);
-  const target = pushing ? (strFlag('to') ? machineId(strFlag('to')) : await ownerMachine(net)) : net.self;
+  const target = pushing ? (strFlag('to') ? machineId(strFlag('to')) : await ownerMachine(net, port)) : net.self;
   await forwardOpen(net, { source, target, port });
 }
 
@@ -1852,7 +1901,7 @@ async function forwardTo() {
   const port = Number(rest.find((a, i) => /^\d+$/.test(a) && rest[i - 1] !== '--to' && rest[i - 1] !== '--for'));
   if (!Number.isInteger(port) || port < 1 || port > 65535) die('usage: helm share <port> --to <machine>');
   const to = flagOf('to');
-  const target = typeof to === 'string' ? machineId(to) : await ownerMachine(net);
+  const target = typeof to === 'string' ? machineId(to) : await ownerMachine(net, port);
   await forwardOpen(net, { source: net.self, target, port });
 }
 
@@ -1860,17 +1909,26 @@ const machineName = (net, id) => net.machines[id]?.name ?? id;
 
 /**
  * The machine where the owner used the Helm app last (each hub notes it,
- * see protocol/owner-seen.js). Says which one it picked.
+ * see protocol/owner-seen.js). Says which one it picked. On a phone, a
+ * localhost link opens nothing, so say what does.
  */
-async function ownerMachine(net) {
+async function ownerMachine(net, port) {
   const machines = Object.values(net.machines).filter((m) => !net.revoked?.[m.id]);
   const seen = await Promise.all(machines.map(async (m) => {
     try {
       const r = await hubRpc(net, m.id, M.FORWARD_LIST, {}, { timeout: 5000, budget: 6000 });
-      return { id: m.id, at: Number(r?.ownerSeenAt) || 0 };
+      return { id: m.id, at: Number(r?.ownerSeenAt) || 0, device: r?.ownerDevice };
     } catch { return { id: m.id, at: 0 }; }
   }));
   const best = seen.sort((a, b) => b.at - a.at)[0];
+  const device = lastDevice(seen.map((s) => s.device));
+  if (device?.phone && device.at > (best?.at ?? 0)) {
+    die(`The owner used Helm on a phone last (${device.name}, ${ago(device.at)}). A phone cannot open a localhost link.\n`
+      + `  Run this instead, then give the owner the https link it prints:\n`
+      + `    helm share ${port}              anyone with the link can open it, for 3 hours\n`
+      + `    helm share ${port} --private    only devices signed in to your Helm can open it\n`
+      + `  Add --to <machine> only when the owner wants the app on that computer.`);
+  }
   if (!best?.at) {
     die(`Helm does not know which machine the owner uses. Add --to <machine>: ${machines.map((m) => m.name).join(', ')}.`);
   }
@@ -1914,7 +1972,8 @@ async function forwardOpen(net, { source, target, port }) {
   const ends = expiresAt ? `It ends in ${left >= 120 ? `${Math.round(left / 60)} hours` : `${left} min`}, at ${new Date(expiresAt).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })} here (add --keep to keep it)` : 'It stays until you stop it';
   console.log(`\n  ${url}  on ${to}  ->  ${from}, port ${port}`);
   console.log(`  ${ends}. Stop it: helm forward stop ${id}`);
-  console.log(`  Give the owner only this link: ${url}\n`);
+  console.log(`  Give the owner only this link: ${url}`);
+  console.log(`  It opens on ${to} only. A phone cannot open it: use helm share ${port} for a phone.\n`);
 }
 
 /** Both halves of every forward in the network, one line per forward. */
@@ -1993,6 +2052,26 @@ function remove() {
   console.log('Each machine blocks it when it gets the updated member list.');
 }
 
+/**
+ * Ask another hub to remove this machine: leaving only deletes files here,
+ * and nobody would hear of it. One hub is enough, the others learn it from
+ * that one. False when none answered.
+ */
+async function removeSelfElsewhere(net) {
+  const own = new Set((net.machines[net.self]?.endpoints ?? []).map(cleanEndpoint));
+  for (const base of orderedEndpoints(net).filter((url) => !own.has(url))) {
+    try {
+      const res = await fetch(`${base}/api/machines/${net.self}`, {
+        method: 'DELETE',
+        headers: { authorization: `Bearer ${await hubCredential(net, base, { timeout: 5000 })}` },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (res.ok || res.status === 404) return true;
+    } catch { /* the next one */ }
+  }
+  return false;
+}
+
 async function leave() {
   const net = loadNetwork();
   if (!net) { console.log('This machine has not joined a network.'); return; }
@@ -2003,12 +2082,23 @@ async function leave() {
     console.log('\nRun again with --yes to confirm.');
     return;
   }
+  const others = Object.keys(net.machines).some((id) => id !== net.self);
+  const told = others && await removeSelfElsewhere(net);
   // Stop the background service first: left running, it would restart and
   // silently create a brand-new network on the next boot.
   const { uninstallService } = await import('../src/service.js');
   await uninstallService({ mode: 'serve' }).catch(() => {});
   await uninstallService({ mode: 'agent' }).catch(() => {});
   forgetNetwork();
+  // After the member list is gone, so a Helm that still runs cannot write the
+  // old members back.
+  const { applyPeers } = await import('../src/ssh.js');
+  try { applyPeers([]); }
+  catch (error) {
+    console.error(`Helm could not remove the SSH keys of the other machines: ${error.message}`);
+    console.error(`Remove the lines between the "helm managed" marks in ${join(SSH_DIR, 'authorized_keys')}.`);
+    process.exitCode = 1;
+  }
   rmSync(join(HELM_DIR, 'hub.sqlite'), { force: true });
   rmSync(join(HELM_DIR, 'hub.sqlite-wal'), { force: true });
   rmSync(join(HELM_DIR, 'hub.sqlite-shm'), { force: true });
@@ -2016,7 +2106,8 @@ async function leave() {
   rmSync(join(HELM_DIR, 'config.json'), { force: true });
   rmSync(join(HELM_DIR, 'local.json'), { force: true });
   console.log('This machine left the network. Run `helm up` to start a new network.');
-  console.log('Other machines remove this one when they get the updated member list.');
+  if (told) console.log('Other machines remove this one when they get the updated member list.');
+  else if (others) console.log(`Helm could not tell the other machines. Run this on one of them: helm remove ${short(net.self)}`);
 }
 
 // ---------------------------------------------------------------- dispatch
@@ -2024,7 +2115,7 @@ async function leave() {
 // `helm help <command>` and `helm <command> --help` print that command's
 // usage and details. run and chat pass their arguments on to another program.
 const helpFor = cmd === 'help' || cmd === '--help' || cmd === '-h' ? rest[0]
-  : cmd && !['run', 'chat'].includes(cmd) && wantsHelp(rest) ? cmd : null;
+  : cmd && !['run', 'chat'].includes(cmd) && wantsHelp(rest, cmd) ? (cmd === 'tool' ? 'tools' : cmd) : null;
 
 try {
   if (helpFor === '--all') {
@@ -2033,7 +2124,7 @@ try {
   }
   if (helpFor) {
     const text = commandHelp(helpFor, USAGE);
-    if (!text) die(`No command "${helpFor}" - helm help lists them all.`);
+    if (!text) die(unknownCommand(helpFor));
     console.log(text);
     exit(0);
   }
@@ -2109,6 +2200,7 @@ try {
 
     case 'devices':
       listDevices();
+      await (await import('../src/phone-android.js')).listPhones(console.log);
       break;
 
     case 'machines':
@@ -2136,6 +2228,42 @@ try {
       await redesignate();
       break;
 
+    case 'guest': {
+      const net = requireNetwork();
+      const all = Object.values(net.machines);
+      const home = brainHost(all) ?? (all.length === 1 ? all[0] : null);
+      if (!home) die('Choose a VM for your Helm home first.');
+      const [action, id] = rest;
+      const target = name => {
+        if (!name) die('Name a machine.');
+        const matches = all.filter(m => m.id === name || m.name.toLowerCase() === name.toLowerCase());
+        if (matches.length !== 1) die('Give the full name or ID of one machine.');
+        return matches[0].id;
+      };
+      if (action === 'tools') {
+        const tools = await hubRpc(net, target(id), M.GUEST_OPTIONS);
+        console.log(tools.join('\n') || 'No guest tools available.');
+        break;
+      }
+      if (!['create', 'list', 'revoke', 'extend'].includes(action)) die('See helm guest --help.');
+      const params = { action, id, minutes: Number(strFlag('minutes')), label: strFlag('name') };
+      if (action === 'create') {
+        const tool = strFlag('tool');
+        if (!tool) die('Choose a tool with --tool. See helm guest tools <machine>.');
+        params.targets = allFlags('machine').map(name => ({ machine: target(name), tool }));
+      }
+      const result = await hubRpc(net, home.id, M.GUEST_MANAGE, params);
+      if (result.local) console.error('Only ' + home.name + ' can open these links. Add an HTTPS address to share them.');
+      if (result.url) console.log(result.url);
+      if (result.revoked) console.log('Guest access ended.');
+      if (result.links?.length === 0) console.log('No active guest links.');
+      for (const link of result.links ?? (result.expires ? [result] : [])) {
+        const tools = link.targets.map(t => t.name + ' / ' + t.tool).join(', ');
+        console.log(link.id, link.label, tools, link.seen ? 'used' : 'unused', 'ends', new Date(link.expires).toISOString());
+      }
+      break;
+    }
+
     case 'spin':
     case 'share':
       await shareCmd();
@@ -2161,9 +2289,10 @@ try {
     case 'tools':
     case 'tool': {
       const { runToolsCommand } = await import('../src/tools-cli.js');
-      const net = requireNetwork();
+      let net = requireNetwork();
       try {
         process.exitCode = await runToolsCommand(rest, { net, machineId,
+          wake: async target => { net = await wakeTarget(target); return net; },
           rpc: (env, method, params, timeout) => hubRpc(net, env, method, params, { timeout, budget: timeout }) });
       } catch (error) { die(error.message); }
       break;
@@ -2228,9 +2357,14 @@ try {
       // GitHub's version, only when asked. --replace overrides this machine's
       // own changes and keeps them on a backup branch.
       const r = await selfUpdate(undefined, { replace: rest.includes('--replace') });
-      if (!r.updated) { console.log(`  not updated - ${r.reason}`); break; }
+      if (r.backup) console.log(`  your changes are on branch ${r.backup}, with the unsaved ones`);
+      if (!r.updated) {
+        console.log(`  not updated - ${r.reason}`);
+        // `helm update && next` must stop here, except when there was nothing to do.
+        if (!r.reason.startsWith('already at ')) process.exitCode = 1;
+        break;
+      }
       if (r.failed?.length) die('The files updated, but Helm could not restart. Run helm doctor.');
-      if (r.backup) console.log(`  your changes are kept on branch ${r.backup}`);
       console.log(r.restarting?.length
         ? `  Helm updated. ${r.restarting.join(', ')} restart now and keep active chats.`
         : '  Helm updated. Restart Helm to use the update.');
@@ -2435,18 +2569,6 @@ try {
           ? 'routes:   the Helm running here is too old to say - update it'
           : 'routes:   Helm is not running here, so nothing is being routed');
       }
-      try {
-        const { createRuntime } = await import('../src/runtime/index.js');
-        const rt = await createRuntime();
-        const info = await rt.ensureReady();
-        rt.stop();
-        console.log(`runtime:  herdr ${info.version} (protocol ${info.protocol})`);
-      } catch (err) {
-        console.log(`runtime:  unavailable - ${err.message}`);
-      }
-
-      // Which terminal you actually get. The fallback works but is slow
-      // enough to notice, and it used to be invisible until you used it.
       const { loadPty, ptyUnavailable } = await import('../src/pty.js');
       if (await loadPty()) {
         const { TerminalHost } = await import('../src/terminals.js');
@@ -2459,8 +2581,8 @@ try {
         host.detach();
         console.log(`terminals: own pty${up ? `, host running (${open} open)` : ', host idle'}`);
       } else {
-        console.log(`terminals: herdr panes (slow) - no pty: ${ptyUnavailable()}`);
-        console.log('           Install a compiler, then run install.sh again to add fast terminal support.');
+        console.log(`terminals: unavailable - no pty: ${ptyUnavailable()}`);
+        console.log('           Install a compiler, then run install.sh again to add terminal support.');
       }
       break;
     }
@@ -2546,6 +2668,12 @@ try {
       break;
     }
 
+    case 'map': {
+      const { codeMap } = await import('../src/code-map.js');
+      console.log(codeMap(rest));
+      break;
+    }
+    case 'coworkers':
     case 'messages':
     case 'reply': {
       const { runMessageCommand } = await import('../src/agent-message-cli.js');
@@ -2688,9 +2816,7 @@ try {
       break;
 
     default:
-      console.error(`helm: unknown command "${cmd}"\n`);
-      usage();
-      exit(1);
+      die(unknownCommand(cmd));
   }
 } catch (err) {
   die(err?.message || String(err));

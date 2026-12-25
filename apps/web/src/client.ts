@@ -15,6 +15,7 @@ import { HubAuth, browserProofKey, type HubTrust } from './hubAuth';
  */
 
 import { isLegacyInputReceipt, newMessageId, retryableDelivery } from '@helm/protocol/reliable-input';
+import { txn } from './idb';
 
 export type Status = 'idle' | 'working' | 'blocked' | 'done' | 'shell' | 'exited' | 'unknown';
 
@@ -34,11 +35,12 @@ export interface Environment {
   endpoints?: string[];
   info: {
     host?: string;
+    /** This machine's home folder, as a full path. */
+    home?: string;
     sharedKeys?: boolean;
     platform?: string;
     arch?: string;
-    /** 'pty' when terminals are helm's own; 'panes' is the slow fallback. */
-    terminals?: 'pty' | 'panes';
+    terminals?: 'pty' | 'unavailable';
     /** This machine holds a Groq key, so it can transcribe what you say. */
     voice?: boolean;
     /** Named agent messages and reply history. */
@@ -49,7 +51,7 @@ export interface Environment {
     remoteHelpers?: boolean;
     /** Can send a wake signal on a local network. */
     wakeSender?: boolean;
-    runtime?: { version: string };
+    runtime?: { name: string };
     /** Which helm this machine runs; null where it is not a git checkout. */
     version?: { commit: string; full?: string; time?: number; dirty?: boolean; dir?: string; branch: string; subject: string; updatable: boolean } | null;
     /** This machine and another both have their own saved changes. */
@@ -90,7 +92,6 @@ export interface Profile {
 }
 
 export interface Session {
-  paneId?: string;
   /** When the agent began summarising its conversation, while it still is. */
   compacting?: number | boolean;
   id: string;
@@ -103,7 +104,7 @@ export interface Session {
    * agent has not started and what is sent waits; `cloned` on a failure
    * means the repo is in and only the agent failed to start.
    */
-  clone?: { repo: string; login?: string | null; state: 'cloning' | 'done' | 'failed'; percent: number; error?: string; cloned?: boolean };
+  clone?: { repo: string; login?: string | null; state: 'cloning' | 'done' | 'failed'; percent: number; error?: string; cloned?: boolean; dismissed?: boolean };
   /** The chat's own git worktree, in a repo whose helm.json asks for one. */
   chatWorktree?: { repo: string; path: string; branch: string; base: string; setup?: 'running' | 'failed' };
   /** In a linked worktree: the same folder in the repo it came from. */
@@ -125,7 +126,7 @@ export interface Session {
   seenAt?: number;
   queueOrder?: string[];
   /** Delegated children's states, plus native subagents; a card only adds to `working`. */
-  team?: { working: number; blocked: number; failed: number };
+  team?: { background?: boolean; working: number; blocked: number; failed: number };
   /** The helper's machine did not answer. The state is from its last update. */
   offline?: boolean;
   /** Claude Code's own subagents (its Agent/Task tool), read from its files; no Helm session behind them. */
@@ -133,7 +134,8 @@ export interface Session {
   autoResumeLimited?: boolean;
   /** The chat's folder is missing. Candidates are repos that look like it. */
   folderLost?: { path: string; at: number; candidates?: string[] };
-  recovery?: { kind: 'limited' | 'error' | 'interrupted' | 'restart'; message: string; at: number; turnId?: string;
+  recovery?: { kind: 'limited' | 'error' | 'interrupted' | 'restart'; message: string; at: number; turnId?: string; dismissed?: boolean;
+    deliveryTurnId?: string; deliveryPending?: boolean; deliveryUncertain?: boolean; retryHelperTask?: boolean;
     retryTurnId?: string; resetAt?: number | null; autoResumeError?: string; autoResumeCancelled?: boolean; errorCode?: string };
   /** How full the conversation's context is after its latest reply (Claude, Codex). */
   context?: { used: number; window: number; at: number; /** The model that replied (`claude-opus-5-5`). */ model?: string; /** The model's whole window, before the account's "compact at" size cuts it down. */ full?: number; /** Just compacted; the new size comes with the next reply. */ compacted?: boolean; /** How long Claude keeps it cached, in ms. */ ttl?: number };
@@ -146,7 +148,7 @@ export interface Session {
   rewindSupported?: boolean;
   /** A managed provider shared by the terminal client and paired apps. */
   shared?: boolean;
-  /** Set on a terminal helm owns: a pty, not a herdr pane. */
+  /** The terminal host owns this chat. */
   pty?: boolean;
   /** A normal local CLI launch; app and laptop share its native terminal. */
   nativeCli?: boolean;
@@ -176,7 +178,7 @@ export interface Session {
   /** Prompts waiting on a person, for the list view. */
   pending?: number;
   /** What the newest of those prompts is about - the question's first line. */
-  ask?: { kind: 'question' | 'command' | 'edit' | 'plan' | 'tool'; text: string; more: number; requestId?: string; whole?: boolean; phone?: string } | null;
+  ask?: { kind: 'question' | 'command' | 'edit' | 'plan' | 'tool'; text: string; more: number; requestId?: string; whole?: boolean; multiSelect?: boolean; phone?: string } | null;
   adopted?: boolean;
   /** Archived threads stay on the machine but are hidden from active groups. */
   archived?: boolean;
@@ -187,6 +189,7 @@ export interface Session {
   /** What the whole thread has cost and how many turns it took, so far. */
   costUsd?: number;
   turns?: number;
+  hasInput?: boolean;
   /** Whether this thread announces each completed turn. */
   notifyDone?: boolean;
   /** The id the CLI itself gave this session; matches inventory rows. */
@@ -203,7 +206,7 @@ export interface Session {
     parentMachine?: string };
   /** This chat's helpers on other machines, with the state each one last sent. */
   removed?: boolean;
-  remoteHelpers?: { result?: DelegationResult; removed?: boolean; team?: { working: number; blocked: number; failed: number }; machine: string; id: string; title?: string; status?: string; startedAt?: number; finishedAt?: number; dismissedFailureAt?: number; archived?: boolean }[];
+  remoteHelpers?: { result?: DelegationResult; removed?: boolean; team?: { background?: boolean; working: number; blocked: number; failed: number }; machine: string; id: string; title?: string; status?: string; startedAt?: number; finishedAt?: number; dismissedFailureAt?: number; archived?: boolean }[];
   taskTransfer?: TaskReturnState & { handoffId: string; role: 'source' | 'destination'; machineId: string; machineName: string };
   parent?: { machineId: string; sessionId: string };
   /** Set while Helm moves this chat to another machine with its conversation. */
@@ -331,6 +334,8 @@ export interface ModelList {
  * were spent. On a subscription that is not what you paid - it is the
  * API-equivalent figure, and the screen says so.
  */
+export type UsagePrices = Record<string, { input: number; output: number; cacheRead: number; cacheWrite: number }>;
+
 export interface UsageTotals {
   input: number;
   output: number;
@@ -425,6 +430,8 @@ export interface SendJob {
   changed: { files: number; bytes: number } | null;
   route: 'direct' | 'relay' | null; error: string | null;
   left: { path: string; why: string }[];
+  /** The other machine has newer work in the folder. An empty one: Helm could not check. */
+  conflict?: { files: string[]; count: number; commits: number };
 }
 
 /** What a send will carry - and what it deliberately will not. */
@@ -667,6 +674,10 @@ const PROBE_PATIENCE_MS = 30_000;
 
 /** How many addresses to keep for a network. Newest win. */
 const MAX_ENDPOINTS = 12;
+
+/** Files up to this many base64 characters stay inside a saved send. Bigger ones go to IndexedDB. */
+const INLINE_FILES = 64 * 1024;
+const FILES_KEY = 'send-files:';
 
 /**
  * Can this page even try that address? A page served over https is forbidden
@@ -1386,7 +1397,17 @@ export class Client {
         this.stopPresencePoll();
         if (!this.reachPoll) this.reachPoll = setInterval(() => this.refreshReachability(), 15_000);
         for (const env of this.subscribed) if (!this.quiet.has(env)) ws.send(JSON.stringify({ t: 'subscribe', env }));
-        heartbeat = setInterval(beat, 5000);
+        // The laptop can sleep with the tab still focused. A missed
+        // heartbeat then gives us the only wake signal.
+        let previousBeat = Date.now();
+        heartbeat = setInterval(() => {
+          const previous = previousBeat;
+          previousBeat = Date.now();
+          if (!document.hidden && previousBeat - previous > 15_000 && previousBeat - lastReceived > 15_000) {
+            this.wokeAt = previousBeat;
+            probeSocket(true);
+          } else beat();
+        }, 5000);
         for (const [env, peer] of this.peers) if (!peer.ready) this.dropDirect(env, peer);
         this.retryDirectNow();
         this.emit('', 'connection', { online: true, hub });
@@ -1567,7 +1588,7 @@ export class Client {
    * after that, because the daemon keeps a per-file index. The timeout is
    * generous for exactly that first call.
    */
-  usage(env: string, opts: { model?: string; since?: string; until?: string; by?: string[]; rebuild?: boolean } = {}) {
+  usage(env: string, opts: { prices?: UsagePrices; model?: string; since?: string; until?: string; by?: string[]; rebuild?: boolean } = {}) {
     // Days are cut at this device's midnight, not the machine's or UTC's.
     const tz = -new Date().getTimezoneOffset();
     return this.rpc<UsageReport>(env, 'usage.report', { ...opts, tz }, 120_000);
@@ -1593,7 +1614,7 @@ export class Client {
   sendList(env: string, limit = 30) { return this.rpc<{ jobs: SendJob[] }>(env, 'send.list', { limit }); }
   sendStatus(env: string, jobId: string) { return this.rpc<{ job: SendJob }>(env, 'send.status', { jobId }); }
   sendCancel(env: string, jobId: string) { return this.rpc<{ job: SendJob }>(env, 'send.cancel', { jobId }); }
-  sendRetry(env: string, jobId: string) { return this.rpc<{ job: SendJob }>(env, 'send.retry', { jobId }); }
+  sendRetry(env: string, jobId: string, choice: { overwrite?: boolean; newFolder?: boolean } = {}) { return this.rpc<{ job: SendJob }>(env, 'send.retry', { jobId, ...choice }); }
 
   /** Ask the target for the one-time invitation this send will be bound to. */
   transferInvite(env: string, sourceMachineId: string) {
@@ -1633,9 +1654,39 @@ export class Client {
             || typeof file?.mime !== 'string' || typeof file?.data !== 'string')))) {
         throw new Error('Cannot read saved deliveries. Check the chat before sending again.');
       }
-      saved.push(action);
+      saved.push(this.withFiles(action));
     }
     return saved;
+  }
+  /**
+   * Files of unconfirmed sends, by action number. localStorage holds about
+   * 5 MB for the whole app, so one PDF used to fill it and block the send.
+   * The record there keeps only each file's name and size; the bytes wait
+   * here, and in IndexedDB for a reload.
+   */
+  private sendFiles = new Map<string, any[]>();
+  private withoutFiles(action: any) {
+    const files: any[] = action.params.attachments ?? [];
+    if (files.some(file => file.stored) || files.reduce((sum, file) => sum + file.data.length, 0) <= INLINE_FILES) return action;
+    if (!this.sendFiles.has(action.actionId)) {
+      this.sendFiles.set(action.actionId, files);
+      // A failed write costs only the resend after a reload, which then says so.
+      txn('kv', 'readwrite', store => store.put(files, FILES_KEY + action.actionId)).catch(() => {});
+    }
+    return { ...action, params: { ...action.params, attachments: files.map(({ data, ...file }) => ({ ...file, data: '', stored: data.length })) } };
+  }
+  private withFiles(action: any) {
+    const files = action.params.attachments?.some((file: any) => file.stored) && this.sendFiles.get(action.actionId);
+    return files ? { ...action, params: { ...action.params, attachments: files } } : action;
+  }
+  /** The complete request, with its files read back after a reload. */
+  private async loadFiles(actionId: string, params: any) {
+    if (!params.attachments?.some((file: any) => file.stored)) return params;
+    const files = this.sendFiles.get(actionId)
+      ?? await txn<any[] | undefined>('kv', 'readonly', store => store.get(FILES_KEY + actionId)).catch(() => undefined);
+    if (!files) throw Object.assign(new Error('This device no longer has the attached file. Attach it again.'), { code: 'files_missing' });
+    this.sendFiles.set(actionId, files);
+    return { ...params, attachments: files };
   }
   private confirmedActions = new Set<string>();
   private confirmedNative = new Map<string, any>();
@@ -1697,8 +1748,13 @@ export class Client {
   private saveAction(action: any, remove = false) {
     // Separate records keep simultaneous tabs from replacing each other's work.
     const key = this.deliveryKey() + '.' + action.actionId;
-    if (remove) localStorage.removeItem(key);
-    else localStorage.setItem(key, JSON.stringify(action));
+    if (remove) {
+      localStorage.removeItem(key);
+      if (action.params.attachments?.length) {
+        this.sendFiles.delete(action.actionId);
+        txn('kv', 'readwrite', store => store.delete(FILES_KEY + action.actionId)).catch(() => {});
+      }
+    } else localStorage.setItem(key, JSON.stringify(this.withoutFiles(action)));
     this.emit(action.env, 'delivery', { id: action.params.id });
   }
   resumeActions(env: string, id: string, check = false) {
@@ -1727,7 +1783,7 @@ export class Client {
     if (!action || action.method !== 'session.deliver') throw new Error('Helm cannot find this message.');
     if (!action.numbered && !action.delivery && !action.failure.noWrite
       && !['delivery_not_found', 'delivery_failed'].includes(action.failure.code)) {
-      const { messageId: _old, ...params } = action.params;
+      const { messageId: _old, ...params } = await this.loadFiles(actionId, action.params);
       const next = newMessageId();
       const fresh = { env: action.env, method: 'session.deliver', actionId: next,
         params: { ...params, messageId: next }, savedAt: Date.now() };
@@ -1930,7 +1986,7 @@ export class Client {
   private async checkAction(action: any, timeout: number, signal: AbortSignal, manualCheck: boolean): Promise<any> {
     const { env, method, params, actionId } = action;
     const attemptId = action.legacyRetryId ?? actionId;
-    const request = action.legacyRetryId ? { ...params, messageId: attemptId } : params;
+    let request = action.legacyRetryId ? { ...params, messageId: attemptId } : params;
     if (action.failure) throw Object.assign(new Error(action.failure.message), { code: action.failure.code, deliveryRejected: true });
     if (action.legacy) throw Object.assign(new Error('Checking delivery. Check the terminal before sending again.'), { code: 'delivery_pending' });
     let firstAttempt = !manualCheck && !action.started;
@@ -1988,6 +2044,8 @@ export class Client {
           if (method === 'session.deliver' && ['sent', 'uncertain'].includes(action.delivery?.state)) {
             return { ok: true, queued: true, delivery: action.delivery };
           }
+          try { request = await this.loadFiles(actionId, request); }
+          catch (error) { finalFailure = true; throw Object.assign(error as Error, { safeToRetry: false, noWrite: true }); }
           // Both routes use the receiver's saved action ID. Give the web
           // backup a head start after 1.5 s without expiring the live call.
           // A backup failure must not discard a slower successful live reply.
@@ -2034,7 +2092,7 @@ export class Client {
         if (signal.aborted) return;
         if (native && !finalFailure && ['helper_delivery_uncertain', 'helper_delivery_unconfirmed'].includes(error?.code)) throw error;
         if (method === 'session.deliver' && error?.code === 'delivery_unsupported') {
-          const { messageId: _messageId, retry: _retry, retryFrom: _retryFrom, ...input } = params;
+          const { messageId: _messageId, retry: _retry, retryFrom: _retryFrom, ...input } = request;
           this.saveAction({ ...action, legacy: true });
           const result = await this.call(env, 'session.input', input, Math.max(1, deadline - Date.now()));
           this.finishAction(action, result);
@@ -2075,9 +2133,13 @@ export class Client {
     const actionId = messageId ?? newMessageId();
     const frozen = JSON.parse(JSON.stringify({ ...params, messageId: actionId }));
     const held = this.pendingActions().find(item => item.env === env && item.actionId === actionId);
-    if (held && JSON.stringify(held.params) !== JSON.stringify(frozen)) {
+    // After a reload the held record has only the names and sizes of its files.
+    const same = held?.params.attachments?.some((file: any) => file.stored)
+      ? { ...frozen, attachments: frozen.attachments?.map(({ data, ...file }: any) => ({ ...file, data: '', stored: data.length })) } : frozen;
+    if (held && JSON.stringify(held.params) !== JSON.stringify(same)) {
       return Promise.reject(new Error('This message number belongs to another message.'));
     }
+    if (held && same !== frozen) this.sendFiles.set(actionId, frozen.attachments);
     return this.deliverAction(held ?? { env, method: 'session.deliver', actionId, params: frozen, savedAt: Date.now(), numbered: this.numberedDelivery.has(env) }, timeout);
   }
 
@@ -2208,14 +2270,15 @@ export class Client {
   private call<T = any>(env: string, method: string, params: any = {}, timeout = 30_000): Promise<T> {
     // Watching an open chat includes restored tabs and deep links, which
     // never visit the machine screen that originally started direct links.
-    if (method === 'session.watch') void this.openDirect(env).catch(() => {});
+    // A try that failed waits its turn: each watch would skip that wait.
+    if (method === 'session.watch' && !this.directRetry?.has(env)) void this.openDirect(env).catch(() => {});
     if (this.closed) return Promise.reject(new Error('client closed'));
     const peer = this.peers.get(env);
-    // Use a recently proven direct link for settings too. An open channel
+    // Use a recently proven direct link for settings and starts too. An open channel
     // alone is insufficient after a network change. Never replay a write.
     const directAnswered = peer?.answeredAt !== undefined && Date.now() - peer.answeredAt < 60_000
       && peer.heard !== undefined && Date.now() - peer.heard < 10_000;
-    const settingsWrite = ['profile.defaults', 'model.prefs', 'picker.prefs',
+    const settingsWrite = ['session.start', 'profile.defaults', 'model.prefs', 'picker.prefs',
       'session.model', 'session.effort', 'session.mode', 'session.speed'].includes(method);
     // Image uploads can fill the data channel's send buffer while its
     // synchronous chunk loop is still running. Use the hub for these writes
@@ -2673,6 +2736,7 @@ export class Client {
     const peer = this.peers.get(env);
     if (!peer || (expected && peer !== expected)) return;
     this.peers.delete(env);
+    const carried = peer.ready;
     peer.ready = false;
     clearTimeout(peer.deadline);
     clearTimeout(peer.disconnectedTimer);
@@ -2680,7 +2744,9 @@ export class Client {
     try { peer.channel.close(); peer.pc.close(); } catch { /* already gone */ }
     peer.inflate?.close();
     const gap = this.wakeHub(env);
-    this.emit(env, 'transport', { direct: false, gap });
+    // A link that never opened carried nothing, so no route changed. Telling
+    // open chats would make each renew its watch, which tries the link again.
+    if (carried || gap) this.emit(env, 'transport', { direct: false, gap });
     // The machine-scoped transport notice catches up its open chats. Other
     // machines did not lose their link and must not download history again.
     // Losing it is not the end of trying for it.
@@ -2737,6 +2803,35 @@ export class Client {
       if (!this.closed && hub !== this.relay) return this.environments();
       throw error;
     }
+  }
+
+  async downloadPhoneControl() {
+    const { apk } = await this.http<{ apk: string }>('/api/phone-control/installer', { method: 'POST' });
+    const bytes = Uint8Array.from(atob(apk), c => c.charCodeAt(0));
+    const link = document.createElement('a');
+    link.href = URL.createObjectURL(new Blob([bytes], { type: 'application/vnd.android.package-archive' }));
+    link.download = 'Helm.apk';
+    link.click();
+    setTimeout(() => URL.revokeObjectURL(link.href), 60000);
+  }
+
+  unlinkPhone(name: string) {
+    return this.http('/api/phone-control/disconnect', { method: 'POST', body: JSON.stringify({ name }) });
+  }
+
+  async linkPhone(name: string) {
+    const base = this.relay;
+    if (!base.startsWith('https://')) throw new Error('Open Helm on your phone over HTTPS.');
+    const { code } = await this.httpAt<{ code: string }>(base, '/api/phone-control/connect', {
+      method: 'POST', body: JSON.stringify({ name }),
+    });
+    return `${base}/#phone=${code}`;
+  }
+
+  // Passkeys belong to the site the browser opened, even if the live
+  // connection has moved to another machine.
+  passkey<T = { saved: boolean }>(action: 'register' | 'save' | 'remove' | 'status', body: object = {}) {
+    return this.httpAt<T>(location.origin, '/api/passkey/' + action, { method: 'POST', body: JSON.stringify(body) });
   }
 
   devices(base = this.relay) { return this.httpAt<{ devices: Device[] }>(base, '/api/devices'); }
@@ -2854,6 +2949,7 @@ export const validMachineName = (value: string) =>
   /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(value.trim());
 
 export interface Device {
+  control?: { name: string; online: boolean };
   id: string;
   label: string;
   addedAt: number;

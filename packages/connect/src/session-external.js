@@ -3,7 +3,8 @@ import { join, basename } from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
 import { expand } from './paths.js';
 import { getProfiles } from './profiles.js';
-import { messages as readMessages, sessionActivity, IncrementalTranscript } from './transcript.js';
+import { localCommandRecord } from './drivers/claude.js';
+import { claudePrompts, messages as readMessages, sessionActivity, IncrementalTranscript } from './transcript.js';
 import { ENGINES, isInteractiveProc } from './engines.js';
 import { EVENT_KEEP } from './events.js';
 import { EventFile } from './event-file.js';
@@ -13,7 +14,7 @@ import { inventory } from './inventory.js';
 import { opencodeServiceActive, opencodeServiceStatus, opencodeServiceSessions } from './opencode-service.js';
 import { claudeLiveSessions, claudeLiveStatus } from './external-process.js';
 import { readProcess, resumeCommand, safePoint, stopProcess, tellTerminal } from './takeover.js';
-import { fileLocked, openFiles, processArgv, processCwd } from './procinfo.js';
+import { fileLocked, openFiles, processArgv, processCwd, processStart } from './procinfo.js';
 import { claudeChatArgs } from './claude-hooks.js';
 import { wire } from './session-wire.js';
 import { externalInput } from './session-transcript-events.js';
@@ -301,9 +302,12 @@ export class ExternalSessions {
 
     // Already resumed once: hand back the thread rather than making a second
     // one that fights the first for the same conversation.
-    for (const s2 of this.#core.index.values()) {
-      if (s2.engineSessionId === id && (s2.driver || s2.external)) return this.#sessions.get(s2.id);
-    }
+    const opened = () => {
+      const s2 = [...this.#core.index.values()].find((s) => s.engineSessionId === id && (s.driver || s.external));
+      return s2 && this.#sessions.get(s2.id);
+    };
+    const open = opened();
+    if (open) return open;
 
     const profiles = await getProfiles();
     const forEngine = profiles.filter((x) => x.engine === engine);
@@ -341,6 +345,9 @@ export class ExternalSessions {
       ? this.#core.lastDetected.byId.get(`${engine}:${id}`) : null;
     const found = recent ?? (await inventory(profiles.filter((p) => p.engine === engine), { limit: Infinity })).find((x) => x.engine === engine && x.id === id);
     if (!found) throw new Error(`that ${engine} conversation is no longer available on this machine; refresh the list`);
+    // Another device can have opened it during the reads above.
+    const other = opened();
+    if (other) return other;
 
     // Opening history must not create a provider process. Besides being
     // wasteful, a cold Devin/OpenCode/Claude process can take long enough to
@@ -533,6 +540,8 @@ export class ExternalSessions {
     const owners = s.engine === 'claude' ? claudeLiveSessions(s.externalHome).get(s.engineSessionId) ?? [] : [];
     const pid = owners[0]?.pid ?? s.externalPid;
     if (!pid) throw new Error('could not find the terminal this conversation is open in');
+    const start = processStart(pid);
+    if (!start) throw new Error('Helm could not check when the program started.');
     readProcess(pid); // fails now, not after the wait, if it cannot be read
     const cancel = new AbortController();
     this.#takeovers.set(id, cancel);
@@ -545,16 +554,19 @@ export class ExternalSessions {
     (async () => {
       const { wasWorking } = await safePoint({ status, transcript: s.transcript, signal: cancel.signal, pid });
       const proc = readProcess(pid);
-      const first = (await readMessages({ engine: s.engine, path: s.transcript, sessionId: s.engineSessionId, all: true }))
-        .find((m) => m.role === 'user')?.text ?? '';
-      const resumed = resumeCommand(s.engine, proc.argv, s.engineSessionId, first);
+      const prompts = s.engine === 'claude'
+        ? (await claudePrompts(s.transcript)).map((text) => localCommandRecord(text)?.text ?? text)
+        : (await readMessages({ engine: s.engine, path: s.transcript, sessionId: s.engineSessionId, all: true }))
+          .filter((m) => m.role === 'user').map((m) => m.text);
+      const resumed = resumeCommand(s.engine, proc.argv, s.engineSessionId, prompts);
       const nativeChat = s.engine === 'claude' && proc.env.HELM_NATIVE_CHAT !== '0';
       const cmd = resumed.cmd, args = nativeChat ? claudeChatArgs(resumed.args, proc.cwd || expand(s.cwd)) : s.engine === 'pi' ? piChatArgs(resumed.args) : resumed.args;
       if (cancel.signal.aborted) throw new Error('cancelled');
       // Prepare the host before closing the original provider.
       if (!await this.#sessions.nativeTerminals.ensure()) throw new Error('the shared terminal could not start');
       if (cancel.signal.aborted) throw new Error('cancelled');
-      await stopProcess(pid);
+      if (!wasWorking && status() === 'working') throw new Error('The agent started work. Try again after this step.');
+      await stopProcess(pid, { start });
       const moved = `native-${randomBytes(8).toString('hex')}`;
       const configHome = expand(proc.env[ENGINES[s.engine].homeEnv] || ENGINES[s.engine].defaultHome);
       const opened = await this.#sessions.nativeTerminals.open(moved, { cmd, args, cwd: proc.cwd || expand(s.cwd), cols: 120, rows: 36,
@@ -653,13 +665,11 @@ export class ExternalSessions {
   }
 
   /** Mark the CLI's history as already shown, without copying any of it. */
-  async skipExternalTranscript(s) {
+  async skipExternalTranscript(s, transcript) {
     if (!s.transcript) return;
-    const { messages, revision, digests } = await this.readTranscript(s).catch(() => ({}))
-      .finally(() => this.releaseTranscript(s));
+    const { messages, revision, digests } = transcript ?? await this.readTranscript(s).catch(() => ({}));
+    this.releaseTranscript(s);
     if (!messages) return;
-    const state = this.#transcripts.get(s);
-    if (state) { state.reset = false; state.changedFrom = Infinity; }
     s.externalTranscriptRevision = revision;
     s.externalImported = messages.length;
     this.#saveTranscriptDigests(s, digests, 0, messages);
@@ -670,7 +680,19 @@ export class ExternalSessions {
 
   async #readExternalTranscript(s) {
     if (!s.transcript) return;
-    const { messages, reset, changedFrom, revision, digests } = await this.readTranscript(s);
+    const transcript = await this.readTranscript(s).catch(error => {
+      // Native Codex can report a path before it writes the first message.
+      if (error.code === 'ENOENT' && s.engine === 'codex' && s.nativeSocket) return null;
+      throw error;
+    });
+    if (!transcript) return;
+    // A phone can open history after Codex announces the path but before
+    // the file exists. Check again after reading it. Helm already records
+    // the live chat, including images, from the first send.
+    if (s.nativeManaged && s.hasInput && !s.external && !s.externalImported) {
+      return this.skipExternalTranscript(s, transcript);
+    }
+    const { messages, reset, changedFrom, revision, digests } = transcript;
     let rebuild = null;
     s.externalTranscriptRevision = revision;
     const state = this.#transcripts.get(s);

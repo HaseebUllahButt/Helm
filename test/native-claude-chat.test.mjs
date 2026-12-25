@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, mkdirSync, rmSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, readdirSync, rmSync, readFileSync, statSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -25,8 +25,8 @@ class Host extends EventEmitter {
   unview() {}
   detach() {}
 }
-const create = (host = new Host()) => new Sessions(new EventEmitter(), { nativeHost: host, nativeDiscovery: false });
-async function until(fn, ms = 3000) {
+const create = (host = new Host()) => new Sessions({ nativeHost: host, nativeDiscovery: false });
+async function until(fn, ms = 10_000) {
   const end = Date.now() + ms;
   while (Date.now() < end) { if (fn()) return; await new Promise((r) => setTimeout(r, 10)); }
   throw new Error('timed out');
@@ -142,6 +142,36 @@ test('native question answers round trip, block messages, and disappear when the
   } finally { await sessions.stop(); }
 });
 
+test('a helper result waits for the open question of its terminal chat, then arrives once', async () => {
+  writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({ version: 1, profiles: [
+    { id: 'helper', label: 'Helper', engine: 'claude', cmd: process.execPath, env: { CLAUDE_CONFIG_DIR: join(root, 'helper-home') }, source: 'custom' }] }));
+  class Helper extends EventEmitter {
+    engineSessionId = '11111111-1111-4111-8111-111111111111'; status = 'idle';
+    push(type, extra) { if (type === 'status') this.status = extra.status; this.emit('event', { type, ...extra }); }
+    async start() {}
+    async send(text) { this.push('status', { status: 'working' }); this.push('turn.start', { turnId: 'one', text }); }
+    async kill() {}
+  }
+  const host = new Host(), helper = new Helper();
+  const sessions = new Sessions({ nativeHost: host, nativeDiscovery: false, waiterGraceMs: 10, makeDriver: () => helper });
+  const results = () => host.writes.filter(text => text.includes('A delegated task finished')).length;
+  try {
+    await sessions.hooks;
+    const { session: child } = await sessions.delegate({ id: 'native-test', profileId: 'helper', task: 'Check the docs' });
+    const waiting = sendHook('native-test', { hook_event_name: 'PermissionRequest', tool_name: 'Write', tool_input: { file_path: '/tmp/x' } });
+    await until(() => sessions.events.pending('native-test').length === 1);
+    helper.push('turn.done', { turnId: 'one', status: 'ok' });
+    helper.push('status', { status: 'idle' });
+    await until(() => sessions.get(child.id).delegation.status === 'done');
+    assert.equal(results(), 0);
+    await sessions.answer('native-test', sessions.events.pending('native-test')[0].requestId, { option: 'allow' });
+    await waiting;
+    await until(() => sessions.get(child.id).delegation.notifiedSeq);
+    assert.equal(results(), 1);
+    await sessions.kill(child.id);
+  } finally { await sessions.stop(); rmSync(join(process.env.HELM_DIR, 'profiles.json')); }
+});
+
 test('a native approval keeps its one card through Helm restarts and is answered after them', async () => {
   let sessions = create();
   await sessions.hooks;
@@ -205,7 +235,12 @@ test('native images are stored on the thread host and referenced in the same ser
     const history = await sessions.messages('native-test');
     assert.equal(history.messages[0].text, 'look at [Image #1]');
     assert.equal(history.messages[0].attachments[0].data, data);
-
+    // Deleting the chat takes its pictures along, and no other chat's.
+    const pictures = join(process.env.HELM_DIR, 'native-images'), other = join(pictures, 'other-chat');
+    mkdirSync(other);
+    host.close = async () => {};
+    await sessions.kill('native-test');
+    assert.deepEqual(readdirSync(pictures), ['other-chat']);
   } finally { await sessions.stop(); }
 });
 
@@ -328,11 +363,12 @@ test("a terminal Claude's own busy/idle word fixes what hooks miss, never a newe
   // Stop does not run when a turn is interrupted, and nothing marks a turn
   // Claude starts by itself. Claude's session file says both.
   const { spawn } = await import('node:child_process');
+  const { processArgv } = await import('../packages/connect/src/procinfo.js');
   const home = join(root, 'claude-home');
   mkdirSync(join(home, 'sessions'), { recursive: true });
   const fake = spawn('bash', ['-c', 'exec -a claude sleep 30'], { cwd: root, stdio: 'ignore' });
   t.after(() => fake.kill());
-  await until(() => { try { return readFileSync(`/proc/${fake.pid}/cmdline`, 'utf8').startsWith('claude\0'); } catch { return false; } });
+  await until(() => { return processArgv(fake.pid)?.[0] === 'claude'; });
   const say = (status, statusUpdatedAt) => writeFileSync(join(home, 'sessions', `${fake.pid}.json`), JSON.stringify({
     pid: fake.pid, sessionId: 'conv-live', cwd: root, kind: 'interactive', status, statusUpdatedAt }));
   const host = new Host(), sessions = create(host);

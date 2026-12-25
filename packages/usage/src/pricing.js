@@ -52,10 +52,10 @@ export const SONNET_5_STANDARD = { input: 3, output: 15, cacheWrite: 3.75, cache
 
 // Model names in ccusage's JSON sometimes carry a dated suffix
 // (claude-haiku-4-5-20251001) — strip it to match the rate table above.
-const isClaudeModel = (m) => /^claude-/.test(String(m || '')) && !!claudeRatesFor(String(m), new Date().toISOString());
+const isClaudeModel = (m) => /^(?:anthropic\/)?claude-/.test(m);
 
 export function normalizeClaudeModel(modelName) {
-  return modelName.replace(/-\d{8}$/, '');
+  return String(modelName ?? '').replace(/^anthropic\//, '').replace(/-(minimal|low|medium|high|xhigh|max|thinking)$/, '').replace(/-\d{8}$/, '');
 }
 
 export function claudeRatesFor(modelName, asOfDate) {
@@ -63,7 +63,7 @@ export function claudeRatesFor(modelName, asOfDate) {
   if (base === 'claude-sonnet-5') {
     return new Date(asOfDate) < new Date(SONNET_5_INTRO_ENDS_UTC) ? SONNET_5_INTRO : SONNET_5_STANDARD;
   }
-  return CLAUDE_PRICING[base] || null;
+  return Object.hasOwn(CLAUDE_PRICING, base) ? CLAUDE_PRICING[base] : null;
 }
 
 export function claudeModelCost(modelName, tokens, asOfDate) {
@@ -84,6 +84,8 @@ export const CODEX_PRICING = {
   // https://developers.openai.com/api/docs/models/gpt-6.2-sol and -astra
   // (checked 2026-12-01). Above 272K prompt tokens both bill 2x input and
   // 1.5x output. Buckets do not keep prompt sizes, so these are floors.
+  // https://openai.com/index/introducing-gpt-6-3-astra/
+  'gpt-6.3-astra': { input: 8, cachedInput: 0.4, output: 40 },
   'gpt-6.2-astra': { input: 8, cachedInput: 0.4, output: 40 },
   'gpt-6.2-sol': { input: 2, cachedInput: 0.1, output: 10 },
   'gpt-6-astra': { input: 10, cachedInput: 1, output: 50 },
@@ -118,9 +120,9 @@ export const CODEX_PRICING_PRE_SOL_PROMO = {
 export function codexRatesFor(modelName, date) {
   const key = String(modelName || '').replace(/-\d{4}-\d{2}-\d{2}$/, '');
   const ms = date ? Date.parse(date) : NaN;
-  if (Number.isFinite(ms) && ms < CODEX_CUTOVER_MS && CODEX_PRICING_PRE_CUT[key]) return CODEX_PRICING_PRE_CUT[key];
-  if (Number.isFinite(ms) && ms < CODEX_SOL_PROMO_START_MS && CODEX_PRICING_PRE_SOL_PROMO[key]) return CODEX_PRICING_PRE_SOL_PROMO[key];
-  return CODEX_PRICING[key];
+  if (Number.isFinite(ms) && ms < CODEX_CUTOVER_MS && Object.hasOwn(CODEX_PRICING_PRE_CUT, key)) return CODEX_PRICING_PRE_CUT[key];
+  if (Number.isFinite(ms) && ms < CODEX_SOL_PROMO_START_MS && Object.hasOwn(CODEX_PRICING_PRE_SOL_PROMO, key)) return CODEX_PRICING_PRE_SOL_PROMO[key];
+  return Object.hasOwn(CODEX_PRICING, key) ? CODEX_PRICING[key] : undefined;
 }
 
 /**
@@ -132,11 +134,15 @@ export function codexRatesFor(modelName, date) {
  * OpenCode's free models are listed at $0 on purpose: OpenCode records their
  * cost as nothing, and leaving them out made them read as unknown rather than
  * free. Models nobody publishes a rate for - OpenCode's union-alpha, Devin's
- * swe-2 and compactor, Codex's own codex-auto-review and chatgpt-web - stay
+ * compactor, Codex's own codex-auto-review and chatgpt-web - stay
  * out, so they still say unpriced.
  */
 const FREE = { input: 0, cachedInput: 0, output: 0 };
 export const OTHER_PRICING = {
+  // https://docs.devin.ai/desktop/models (extra usage, before plan allowances)
+  'swe-2': { input: 3, cachedInput: 0.3, output: 15 },
+  'swe-2.1': { input: 2, cachedInput: 0.2, output: 10 },
+  'swe-2-flash': { input: 0.1, cachedInput: 0.01, cacheWrite: 0.125, output: 0.5 },
   'big-pickle': FREE,
   'fledge-alpha-free': FREE,
   'hy3-free': FREE,
@@ -172,7 +178,11 @@ export function otherRatesFor(modelName, date) {
   const name = String(modelName || '').replace(/^[a-z0-9-]+\//, '');
   const plain = name.replace(/-(?:minimal|low|medium|high|xhigh|max)$/, '');
   for (const id of [name, plain, plain.replace(/(\d)-(\d)/g, '$1.$2')]) {
-    if (OTHER_PRICING[id]) return OTHER_PRICING[id];
+    // Devin's promotional extra-usage rates end at midnight Pacific.
+    const end = id === 'swe-2' ? '2027-01-01T08' : id === 'swe-2.1' ? '2027-01-31T08' : null;
+    if (end && date && date < end) return { input: 0.5, cachedInput: 0.05, output: 2.5 };
+    if (id === 'zai-glm-5-3-flash') return OTHER_PRICING['glm-5.3-flash'];
+    if (Object.hasOwn(OTHER_PRICING, id)) return OTHER_PRICING[id];
     const codex = codexRatesFor(id, date);
     if (codex) return codex;
   }
@@ -204,12 +214,21 @@ export function normalizeAntigravityModelName(modelName) {
 // database per conversation. These helpers decode only the documented fields
 // needed for usage; message content is never loaded or exposed.
 
-export function providerOf(modelName) {
+export function providerOf(modelName, engine) {
+  modelName = String(modelName ?? '').replace(/^(?!chatgpt-web\/)[a-z0-9-]+\//, '');
+  if (/^(?:swe-|compactor$)/.test(modelName)) return 'Cognition';
+  if (/^(?:chatgpt-web|codex-)/.test(modelName)) return 'OpenAI';
+  if (/^deepseek-/.test(modelName)) return 'DeepSeek';
+  if (/^(?:zai-)?glm-/.test(modelName)) return 'Z.ai';
+  if (/^minimax-/.test(modelName)) return 'MiniMax';
+  if (/^mimo-/.test(modelName)) return 'Xiaomi';
+  if (/^nemotron-/.test(modelName)) return 'NVIDIA';
+  if (/^muse-spark-/.test(modelName)) return 'Meta';
   if (/^claude-/.test(modelName)) return 'Anthropic';
   if (/^gpt-/.test(modelName)) return 'OpenAI';
   if (/^grok-/.test(modelName)) return 'xAI';
   if (/^gemini-/.test(modelName)) return 'Google';
-  return 'Google';
+  return engine === 'opencode' || engine === 'opencode2' ? 'OpenCode' : 'Unknown';
 }
 
 // Granular breakdown: real tokens x real published per-category rate for
@@ -250,6 +269,10 @@ export function cacheRatesFor(modelName, engine, asOfDate) {
 
 /** Cost of one (date, model) bucket of raw token counts, or null if unpriced. */
 export function priceBucket(engine, modelName, tokens, date) {
+  // OpenCode labels free variants separately from the paid model.
+  if ((engine === 'opencode' || engine === 'opencode2') && modelName?.endsWith('-free')) {
+    return { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 };
+  }
   // A Claude model is priced as one whichever CLI ran it: Devin and OpenCode
   // can drive Claude too, and the OpenAI-shaped table below has no entry for
   // it - those buckets used to come out unpriced.

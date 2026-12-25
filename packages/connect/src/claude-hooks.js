@@ -1,11 +1,12 @@
 import { createConnection, createServer } from 'node:net';
 import { createHash, randomUUID } from 'node:crypto';
 import { chmodSync, readFileSync, unlinkSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HELM_DIR, HOME, expand } from './paths.js';
 import { ownNode } from './own-node.js';
 import { NATIVE_SOCKET_PATH } from './terminals.js';
+import { takeClaudeSettings, withReadLimits } from './read-limits.js';
 
 /**
  * A Claude started in a terminal, followed and answered through Claude
@@ -59,16 +60,7 @@ const quote = (s) => `'${String(s).replaceAll("'", "'\\''")}'`;
 
 /** Claude accepts one settings override; retain its settings and append our hooks. */
 export function claudeChatArgs(args, cwd = process.cwd()) {
-  const rest = [];
-  let settings = {};
-  for (let i = 0; i < args.length; i++) {
-    const arg = args[i];
-    if (arg !== '--settings' && !arg.startsWith('--settings=')) { rest.push(arg); continue; }
-    const value = arg === '--settings' ? args[++i] : arg.slice('--settings='.length);
-    if (!value) throw new Error('--settings needs a JSON object or file');
-    settings = JSON.parse(value.trimStart().startsWith('{') ? value : readFileSync(resolve(cwd, value), 'utf8'));
-    if (!settings || Array.isArray(settings) || typeof settings !== 'object') throw new Error('--settings needs a JSON object');
-  }
+  const { rest, settings } = takeClaudeSettings(args, cwd);
   const hooks = { ...settings.hooks };
   for (const [name, entries] of Object.entries(JSON.parse(hookSettings()).hooks)) {
     hooks[name] = [...(hooks[name] ?? []), ...entries];
@@ -77,22 +69,22 @@ export function claudeChatArgs(args, cwd = process.cwd()) {
   if (!rest.includes('--allow-dangerously-skip-permissions') && !rest.includes('--dangerously-skip-permissions')) {
     rest.push('--allow-dangerously-skip-permissions');
   }
-  const statusLine = claudeStatusLine(rest, settings, cwd);
-  return [...rest, '--settings', JSON.stringify({ ...settings, hooks, statusLine })];
+  const statusLine = claudeStatusLine(rest, settings);
+  return [...rest, '--settings', JSON.stringify({ ...withReadLimits(settings), hooks, statusLine })];
 }
 
 /** Capture native quota updates while passing the effective status-line command its original stdin. */
-function claudeStatusLine(args, settings, cwd) {
+function claudeStatusLine(args, settings) {
   let statusLine;
   const at = args.indexOf('--setting-sources');
   const sources = (at >= 0 ? args[at + 1] : args.find(arg => arg.startsWith('--setting-sources='))?.split('=')[1]) ?? 'user,project,local';
-  const files = { user: join(expand(process.env.CLAUDE_CONFIG_DIR || join(HOME, '.claude')), 'settings.json'),
-    project: join(cwd, '.claude', 'settings.json'), local: join(cwd, '.claude', 'settings.local.json') };
-  for (const source of sources.split(',')) {
+  // The wrapper runs a shell command. Do not promote project settings
+  // into an explicit command that bypasses Claude's project trust check.
+  if (sources.split(',').includes('user')) {
     try {
-      const config = JSON.parse(readFileSync(files[source], 'utf8'));
-      if (Object.hasOwn(config, 'statusLine')) statusLine = config.statusLine;
-    } catch { /* absent or disabled source */ }
+      const file = join(expand(process.env.CLAUDE_CONFIG_DIR || join(HOME, '.claude')), 'settings.json');
+      statusLine = JSON.parse(readFileSync(file, 'utf8')).statusLine;
+    } catch { /* no user status line */ }
   }
   if (Object.hasOwn(settings, 'statusLine')) statusLine = settings.statusLine;
   // A take-over may already contain Helm's override. Keep a single wrapper.
@@ -183,6 +175,7 @@ export function sendHook(native, event, { path = hookSocketPath(), timeoutMs = 3
       if (!question) socket.setTimeout(timeoutMs, () => finish(null));
       socket.on('error', lost);
       socket.on('connect', () => { socket.write(JSON.stringify({ native, event, ask }) + '\n'); });
+      socket.setEncoding('utf8');
       socket.on('data', (chunk) => {
         input += chunk;
         if (!input.includes('\n')) return;

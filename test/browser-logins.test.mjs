@@ -207,7 +207,7 @@ test('default seeds only new contexts, imports refresh open or unopened contexts
   const root = await config(t), fake = fakeBrowser(), reads = [], profile = { key: 'chromium:Default', readable: true };
   const cookie = { name: 'fixture', value: 'synthetic', domain: 'example.test', path: '/', expires: -1, httpOnly: true, secure: true, sameSite: 'Lax' };
   const logins = { listProfiles: async () => [profile], resolveProfile: async () => profile, readLogins: async (p, options) => { reads.push(options); return { cookies: [cookie], sites: 1, failed: 0, profile: 'Personal' }; } };
-  const manager = new BrowserManager({ directory: root, session: id => id !== 'missing' ? { id } : null, launch: async () => fake.browser, logins }); t.after(() => manager.stop());
+  const manager = new BrowserManager({ directory: root, session: id => id !== 'missing' ? { id } : null, launch: async () => fake.browser, canWindow: false, logins }); t.after(() => manager.stop());
   const routes = createBrowserRoutes({ manager });
   await assert.rejects(routes.dispatch('browser.profiles', { id: 'missing' }), /not found/);
   await routes.dispatch('browser.loginDefault', { id: 'one', profileKey: 'Personal' });

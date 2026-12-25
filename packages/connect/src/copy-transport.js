@@ -9,6 +9,7 @@ import { T } from '@helm/protocol';
 import { beginTransferActivity } from '@helm/protocol/transfer-activity';
 import { codeKeyInfo, signHandoffDigest, verifyHandoffSignature } from './code-transfer.js';
 import { CopyArguments } from './copy-arguments.js';
+import { rsyncCommand } from './rsync.js';
 import { SendReceiver } from './send-receiver.js';
 import { TunnelSender, TunnelReceiver, TUNNEL_WINDOW, COPY_WINDOW } from './tunnel-flow.js';
 
@@ -16,7 +17,7 @@ const MACHINE_ID = /^[a-f0-9]{1,64}$/;
 const COPY_ID = /^[a-f0-9]{24}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 const B64URL = /^[A-Za-z0-9_-]+$/;
-const SERVER_FLAGS = /^-s[logDtprRznv]*(?:e\.[A-Za-z]{1,100})?$/;
+const SERVER_FLAGS = /^-s[clogDtprRznv]*(?:e\.[A-Za-z]{1,100})?$/;
 const MAX_REQUEST = 8 * 1024;
 const MAX_FOLDER = 1024;
 const MAX_STREAMS = 8;
@@ -284,7 +285,7 @@ export class CopyReceiver {
     try {
       if (request.sendJob) sendProof = this.sendReceiver.begin(request.sendJob, caller, request.targetFolder);
       // Home-relative targets arrive as relative paths, so rsync starts at home.
-      child = this.spawnProcess('rsync', request.serverArgs, { shell: false, cwd: homedir(), stdio: ['pipe', 'pipe', 'pipe'] });
+      child = this.spawnProcess(rsyncCommand(), request.serverArgs, { shell: false, cwd: homedir(), stdio: ['pipe', 'pipe', 'pipe'] });
     } catch (err) {
       if (request.sendJob) this.sendReceiver.release(request.sendJob.id);
       return fail(`could not start rsync on this machine: ${err.message}`);

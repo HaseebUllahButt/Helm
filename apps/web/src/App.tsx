@@ -4,7 +4,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Confirm } from './Modal';
 import { openScreen, showScreen, screenReady, type ScreenReady } from './screen';
 import { useNow } from './useNow';
-import { isUnread, markSeen, seenHere, unseenFinish, useSeenVersion } from './threadStatus';
+import { hasMessages, isUnread, markSeen, seenHere, unseenFinish, useSeenVersion } from './threadStatus';
 import { usePageHidden } from './usePageHidden';
 import { Palette, ShortcutsHelp, type PaletteItem, type PaletteSearchResults } from './Palette';
 import { NewChat } from './NewChat';
@@ -16,13 +16,21 @@ import { BrowserTabs, hasBrowserTabs } from './session/BrowserTabs';
 import { canChangeFolder } from './session/FolderCard';
 import { NativeAgentView } from './session/NativeAgentView';
 import { StartingChatView } from './session/StartingChatView';
+import { FirstCodexLogin } from './CodexLogin';
 import { StartingTerminalView } from './session/StartingTerminalView';
 import { beginTerminal, type StartingTerminal } from './startingTerminals';
 import { beginChat, startingChatsError, restoreStartingChats, forgetChat, onStartingChat, sendWhenReady, startAgain, type StartingChat } from './startingChats';
-import { loadDraft } from './draftStore';
+import { beginChatRead, readAheadWith } from './session/useSessionLog';
+import { draftFailure, loadDraft } from './draftStore';
+import { holdsDraftImages } from './session/useDraftImages';
 import { EngineMark } from './EngineMark';
-import { SidebarSunset } from './SidebarSunset';
-import { WaitingIsland, type IslandCall } from './WaitingIsland';
+import { clearSignedOut, unsentMessages, unsentWarning } from './signOut';
+import { ErrorBar } from './ErrorBar';
+import { SidebarScene } from './SidebarSunset';
+import { useSidebarHeader } from './useSidebarHeader';
+import { SidebarEditor } from './SidebarEditor';
+import { WatchHelpers, attentionRows, rowId, type Teams, type AttentionRow } from './WaitingHelpers';
+import { WaitingIsland, waitingKey, type IslandCall } from './WaitingIsland';
 import { MachineUpdateNotice } from './MachineUpdateNotice';
 import { sameSends, sending, useSendPart, useSendWatch } from './send/store';
 import { LiveSendActivity, SendNotice } from './send/SendActivity';
@@ -32,7 +40,8 @@ import { loadAuthSync, loadAuthDurable, saveAuth, clearAuth } from './store';
 import { loadBrains, saveBrain, forgetBrain, type RememberedBrain } from './brainStore';
 import { brainHost } from '@helm/protocol/brain-host';
 import { Client, LOOPBACK_HOST, chatFolder, type Environment, type Session, type Project, type NativeAgent } from './client';
-import { busyWord, needsAttention, runningThread, settledThread, unknownThread, listedThread } from './format';
+import { dismissError } from './session/problem';
+import { busyWord, needsAttention, needsRecovery, needsCloneRetry, runningThread, settledThread, unknownThread, listedThread } from './format';
 import { saveWorkspace, forgetWorkspace, workspaceScope } from './workspaceCache';
 import { sameSession, useWorkspaceData } from './useWorkspaceData';
 import { engineOf } from './engines';
@@ -44,7 +53,6 @@ import { shareHopTarget, clearShareHop, ShareHop } from './screens/ShareHop';
 import { type Auth, Login } from './screens/Login';
 import { EnvView } from './screens/EnvView';
 import { Home, type HomeBrain } from './screens/Home';
-import { MachineWakeRow } from './MachineWakeRow';
 import { BrainView } from './screens/Brain';
 import { Start } from './screens/Start';
 import { SessionView as SessionViewScreen } from './session/SessionView';
@@ -75,6 +83,7 @@ const VerifyView = deferredScreen('Check setup', () => import('./Transfer').then
 const DevicesView = deferredScreen('Devices', () => import('./screens/Devices').then(m => ({ default: m.DevicesView })));
 const EnvSettings = deferredScreen('Machine settings', () => import('./screens/MachineSettings').then(m => ({ default: m.EnvSettings })));
 const SettingsView = deferredScreen('Settings', () => import('./screens/Settings').then(m => ({ default: m.SettingsView })));
+const GuestAccess = deferredScreen('Guest access', () => import('./GuestAccess'));
 const LinksView = deferredScreen('Links', () => import('./screens/Settings').then(m => ({ default: m.LinksView })));
 const SchedulesView = deferredScreen('Schedules', () => import('./screens/Schedules').then(m => ({ default: m.SchedulesView })));
 const ToolsView = deferredScreen('Tools', () => import('./screens/Tools').then(m => ({ default: m.ToolsView })));
@@ -93,6 +102,21 @@ export function App() {
   const [conn, setConn] = useState<{ online: boolean; reachable: boolean; error?: string }>({ online: false, reachable: true });
   const [notice, setNotice] = useState('');
 
+  // The join command can open a new tab while an earlier tab still
+  // shows the pairing screen. Both use this origin's browser key.
+  useEffect(() => {
+    if (auth) {
+      if (location.hash.startsWith('#pair=desktop-')) history.replaceState(null, '', location.pathname + location.search);
+      return;
+    }
+    const receive = () => {
+      const saved = loadAuthSync();
+      if (saved) setAuth(current => current ?? saved);
+    };
+    window.addEventListener('storage', receive);
+    return () => window.removeEventListener('storage', receive);
+  }, [auth]);
+
   // localStorage was empty: check the durable copy. It must never replace a
   // pairing made while it was being read - that read can take long enough
   // for a person to pair in the meantime, and then a stale "nothing stored"
@@ -104,9 +128,11 @@ export function App() {
     return () => { cancelled = true; };
   }, []);
 
+  const leaving = useRef<'signed out' | 'refused' | null>(null);
   useEffect(() => {
     if (!auth) return;
     const c = new Client(auth.endpoints, auth.token, auth.trust);
+    readAheadWith(c);
     setPhoneRpc((env, method, params, timeout) => c.rpc(env, method, params, timeout));
     const off = c.on((_e, kind, payload) => {
       if (kind === 'connection') setConn({ online: !!payload.online, reachable: payload.reachable ?? !!payload.online, error: payload.error });
@@ -115,7 +141,8 @@ export function App() {
       if (kind === 'unauthorized') {
         forgetWorkspace(workspaceScope(auth.token));
         clearAuth();
-        setNotice('Sign in again with a new pairing code from `helm login`.');
+        leaving.current = 'refused';
+        setNotice('Sign in again. If you removed this device, use a new pairing link.');
         setAuth(null); setClient(null);
       }
     });
@@ -124,7 +151,14 @@ export function App() {
     return () => { off(); setPhoneRpc(null); c.close?.(); };
   }, [auth]);
 
-  const signOut = () => { forgetWorkspace(workspaceScope(auth?.token)); clearAuth(); setAuth(null); setClient(null); };
+  const signOut = () => { forgetWorkspace(workspaceScope(auth?.token)); clearAuth(); leaving.current = 'signed out'; setAuth(null); setClient(null); };
+  // After the chats have left the screen: a chat saves itself as it closes.
+  useEffect(() => {
+    if (auth || !leaving.current) return;
+    const unsent = leaving.current === 'signed out';
+    leaving.current = null;
+    void clearSignedOut(unsent);
+  }, [auth]);
   const [shareHop, setShareHop] = useState(shareHopTarget);
   const leaveShareHop = () => { clearShareHop(); history.replaceState(null, '', location.pathname + location.search); setShareHop(null); };
   useEffect(() => {
@@ -146,6 +180,7 @@ export function App() {
 // ------------------------------------------------------------------- shell
 
 export type MainView =
+  | { kind: 'quick' }
   | { kind: 'env' }
   | { kind: 'integrations' }
   // Every machine summed, or one machine's own scope. Same screen, same
@@ -167,6 +202,7 @@ export type MainView =
   | { kind: 'network-settings' }
   | { kind: 'schedules' }
   // Every machine's public and private links (`helm share`) in one list.
+  | { kind: 'guests' }
   | { kind: 'links' }
   | { kind: 'tools' }
   // Which helm each machine runs, and updating them from here.
@@ -189,9 +225,9 @@ export type MainView =
   | { kind: 'terminal-opening'; openId: string };
 
 const VIEW_KINDS: Record<MainView['kind'], true> = {
-  env: true, integrations: true, usage: true, dashboard: true, brain: true, new: true,
+  quick: true, env: true, integrations: true, usage: true, dashboard: true, brain: true, new: true,
   browse: true, 'transfer-browse': true, 'chat-folder': true, transfer: true, verify: true,
-  start: true, settings: true, 'network-settings': true, links: true, schedules: true, tools: true,
+  start: true, settings: true, 'network-settings': true, links: true, guests: true, schedules: true, tools: true,
   updates: true, owner: true, models: true, devices: true, 'app-settings': true,
   session: true, 'native-agent': true, starting: true,
   'terminal-opening': true,
@@ -218,6 +254,8 @@ function Shell({ client, conn, onSignOut }: {
   } = useWorkspaceData(client, conn.online);
   const sessionsNow = useRef(sessions);
   sessionsNow.current = sessions;
+  const envsNow = useRef(envs);
+  envsNow.current = envs;
   const [savedSend] = useState(() => history.state?.helm && history.state.stack?.at(-1)?.kind === 'transfer'
     ? history.state : null);
   const [selected, setSelected] = useState<string | null>(savedSend?.selected ?? cached.view?.envId ?? null);
@@ -243,6 +281,8 @@ function Shell({ client, conn, onSignOut }: {
       each opens the waiting box at the top on that chat. */
   const [islandPing, setIslandPing] = useState<IslandCall | null>(null);
   const [islandPick, setIslandPick] = useState<IslandCall | null>(null);
+  const { header, save: saveHeader, label: headerLabel } = useSidebarHeader(client, scope);
+  const [editHeader, setEditHeader] = useState(false);
   const [palette, setPalette] = useState(false);
   /** The keyboard new-chat box; a folder skips straight to the agent picker. */
   const [newChat, setNewChat] = useState<{ envId?: string; folder?: string; quick?: boolean; draft?: string; replaces?: string } | null>(null);
@@ -308,35 +348,41 @@ function Shell({ client, conn, onSignOut }: {
   const reopen = useRef<(key: string) => void>(() => {});
 
   /**
+   * Whether this device holds something the owner wrote in this chat: a
+   * message on its way or failed, or unsent words or pictures. The machine
+   * has not seen any of it, so it calls the chat empty. Leaving such a chat
+   * deleted it with the message still waiting (2026-11-18, four first
+   * messages to the laptop), and left unsent words with no chat to open them
+   * in. A read error keeps the chat too.
+   */
+  const writtenHere = useCallback((envId: string, id: string) => {
+    try { return !!(client.holdsDelivery?.(envId, id) || draftFailure(envId, id)?.text?.trim() || loadDraft(envId, id).trim()); }
+    catch { return true; }
+  }, [client]);
+  /**
    * Leaving an unused chat should not leave an empty row behind. The machine
    * re-checks that no input has reached the chat, so a send from another
    * device between our last refresh and this navigation can never be lost.
    */
-  /**
-   * A message this device sent may still be on its way, or have failed with
-   * its words kept. The machine has not seen it, so it calls the chat empty.
-   * Leaving such a chat deleted it with the message still waiting
-   * (2026-11-18, four first messages to the laptop). A read error keeps it too.
-   */
-  const holdsWords = useCallback((envId: string, id: string) => {
-    try { return client.holdsDelivery?.(envId, id) ?? false; } catch { return true; }
-  }, [client]);
+  const discardUnused = useCallback(async (envId: string, id: string, key = id) => {
+    if (writtenHere(envId, id) || await holdsDraftImages(envId, id)) return;
+    const top = nav.current.stack.at(-1);
+    if (nav.current.selected === envId && top?.kind === 'session' && top.session.id === id) return; // Opened again meanwhile.
+    try {
+      const r = await client.rpc<{ discarded: boolean }>(envId, 'session.discard-empty', { id }, 10_000);
+      if (!r.discarded) return;
+      removeSession(envId, id);
+      letGo.current.add(key);
+      reopen.current(key);
+    } catch { /* offline: the still-empty chat remains recoverable */ }
+  }, [client, removeSession, writtenHere]);
   const discardEmpty = useCallback((from: typeof nav.current, to?: MainView[]) => {
     const current = from.stack[from.stack.length - 1];
     const next = to?.[to.length - 1];
     if (current?.kind !== 'session' || current.session.brain || current.session.engine === 'shell') return;
     if (next?.kind === 'session' && next.session.id === current.session.id) return;
-    const envId = from.selected;
-    if (!envId || holdsWords(envId, current.session.id)) return;
-    client.rpc<{ discarded: boolean }>(envId, 'session.discard-empty', { id: current.session.id }, 10_000)
-      .then((r) => {
-        if (!r.discarded) return;
-        removeSession(envId, current.session.id);
-        letGo.current.add(current.session.id);
-        reopen.current(current.session.id);
-      })
-      .catch(() => { /* offline: the still-empty chat remains recoverable */ });
-  }, [client, removeSession, holdsWords]);
+    if (from.selected) void discardUnused(from.selected, current.session.id);
+  }, [discardUnused]);
 
   useEffect(() => {
     history.replaceState({ helm: 1, ...nav.current }, '');
@@ -361,13 +407,16 @@ function Shell({ client, conn, onSignOut }: {
   /** A real move: new view, new history entry, phone-back returns from it. */
   const navigate = (next: MainView[], sel = nav.current.selected) => {
     autoPicked.current = null;
+    const top = next.at(-1);
+    const current = nav.current.stack.at(-1);
+    if (sel && top?.kind === 'session' && (current?.kind !== 'session'
+      || current.session.id !== top.session.id || nav.current.selected !== sel)) beginChatRead(client, sel, top.session);
     discardEmpty(nav.current, next);
     const depth = nav.current.depth + 1;
     nav.current = { stack: next, selected: sel, depth };
     setStack(next);
     setSelected(sel);
     history.pushState({ helm: 1, depth, stack: next, selected: sel }, '');
-    const top = next.at(-1);
     saveWorkspace(scope, { view: sel && top?.kind === 'session' && top.session.engine !== 'shell'
       ? { envId: sel, session: top.session } : undefined });
   };
@@ -419,24 +468,52 @@ function Shell({ client, conn, onSignOut }: {
    *
    * Two ways in, because a phone can be in either state: the app was closed
    * and the service worker opened it at `#open=<env>/<session>`, or the app
-   * was already open and the worker posted a message to it. Both land here,
-   * and both have to wait - the session list for that machine may not have
-   * arrived yet, so the target is parked and the effect below spends it once
-   * the record it names exists.
+   * was already open and the worker posted a message to it. Both land here.
+   * A chat the list has opens at once. On a fresh start the list may not have
+   * arrived yet, so the target is parked and the effect below spends it. A
+   * chat no list has is asked for by its id, and the owner hears it is gone.
+   * The machine changes only together with the chat: changed first, it put
+   * the open chat, and what is sent from it, under the other machine.
    */
-  const wanted = useRef<{ envId: string; sessionId: string } | null>(null);
+  const wanted = useRef<{ envId: string; sessionId: string; asked?: boolean } | null>(null);
+  const openWanted = useRef<(ask?: boolean) => void>(() => {});
+  openWanted.current = (ask = false) => {
+    const want = wanted.current;
+    if (!want) return;
+    const show = (found: Session) => {
+      wanted.current = null;
+      const orchestrator = !listedThread(found) && found.delegation?.parentId
+        ? (sessionsNow.current[want.envId] ?? []).find((s) => s.id === found.delegation?.parentId) : null;
+      if (!listedThread(found) && !orchestrator) return;
+      navigate([{ kind: 'env' }, { kind: 'session', session: orchestrator ?? found }], want.envId);
+    };
+    const found = (sessionsNow.current[want.envId] ?? []).find((x) => x.id === want.sessionId);
+    if (found) { show(found); return; }
+    if (want.asked || (!ask && !liveListsSeen.current.has(want.envId))) return;
+    want.asked = true;
+    client.rpc<{ session?: Session }>(want.envId, 'session.events', { id: want.sessionId, limit: 1 }, 15_000).then(
+      (r) => { if (wanted.current === want && r.session) show(r.session); },
+      (failure) => {
+        if (wanted.current !== want) return;
+        wanted.current = null;
+        const name = envsNow.current.find((e) => e.id === want.envId)?.name;
+        setScreenNote({ text: /unknown session/i.test(failure?.message ?? '')
+          ? `This chat is no longer on ${name ?? 'that machine'}.`
+          : `Helm cannot open the chat${name ? ` on ${name}` : ''}. ${errorMessage(failure)}` });
+      });
+  };
   useEffect(() => {
-    const take = (envId?: string, sessionId?: string) => {
+    const take = (envId?: string, sessionId?: string, first = false) => {
       if (!envId || !sessionId) return;
       wanted.current = { envId, sessionId };
-      setSelected(envId);
+      openWanted.current(!first);
     };
     // "A new device paired" is about the list of devices, not a session.
     const devicesScreen = () => navigate([{ kind: 'app-settings' }, { kind: 'devices' }]);
     const schedulesScreen = () => navigate([{ kind: 'app-settings' }, { kind: 'schedules' }]);
     const m = /^#open=([^/]+)\/(.+)$/.exec(location.hash);
     if (m) {
-      take(m[1], m[2]);
+      take(m[1], m[2], true);
       history.replaceState(history.state, '', location.pathname + location.search);
     } else if (location.hash === '#devices') {
       devicesScreen();
@@ -459,17 +536,7 @@ function Shell({ client, conn, onSignOut }: {
     };
   }, []);
 
-  useEffect(() => {
-    const want = wanted.current;
-    if (!want) return;
-    const found = (sessions[want.envId] ?? []).find((x) => x.id === want.sessionId);
-    if (!found) return;
-    wanted.current = null;
-    const orchestrator = !listedThread(found) && found.delegation?.parentId
-      ? (sessions[want.envId] ?? []).find((s) => s.id === found.delegation?.parentId) : null;
-    if (!listedThread(found) && !orchestrator) return;
-    navigate([{ kind: 'env' }, { kind: 'session', session: orchestrator ?? found }], want.envId);
-  }, [sessions]);
+  useEffect(() => { openWanted.current(); }, [sessions, envs, tick]);
 
   // Unconfirmed sends keep going while the app is open, in every chat, not
   // only the one on screen. Each keeps its number; the machine drops repeats.
@@ -508,7 +575,7 @@ function Shell({ client, conn, onSignOut }: {
         // later with `asked`; that fills in the notice already showing, or
         // raises one for a second prompt in a thread that was already waiting.
         const s = update;
-        if ((payload?.transition?.to === 'blocked' || payload?.asked) && s && listedThread(s)) {
+        if ((payload?.transition?.to === 'blocked' || payload?.asked) && s && !s.archived) {
           const top = nav.current.stack[nav.current.stack.length - 1];
           const looking = top?.kind === 'session' && top.session.id === s.id;
           if (!looking) {
@@ -531,7 +598,7 @@ function Shell({ client, conn, onSignOut }: {
   useEffect(() => {
     if (!wide || !envs.length || autoPickDone.current) return;
     autoPickDone.current = true;
-    if (!selected) { restate(nav.current.stack, envs[0].id); autoPicked.current = envs[0].id; }
+    if (!nav.current.selected) { restate(nav.current.stack, envs[0].id); autoPicked.current = envs[0].id; }
   }, [wide, selected, envs]);
 
   // Keys, on a keyboard. Every one needs Ctrl/Cmd - never a bare key, which
@@ -572,6 +639,12 @@ function Shell({ client, conn, onSignOut }: {
     return () => window.removeEventListener('keydown', onKey);
   }, []);
 
+  const quickChat = () => {
+    const box = document.querySelector<HTMLTextAreaElement>('.main.showing .home-ask textarea');
+    if (box) box.focus();
+    else navigate([{ kind: 'quick' }], null);
+  };
+
   /** Everything the palette can find, built when it opens. */
   const paletteItems = (): PaletteItem[] => {
     const items: PaletteItem[] = [];
@@ -582,9 +655,10 @@ function Shell({ client, conn, onSignOut }: {
         run: () => openEnv(e.id),
       });
       const liveThreads = agentsOf(e.id);
-      const snapshotThreads = !e.online
+      const liveIds = !e.online ? new Set(liveThreads.map(thread => thread.id)) : null;
+      const snapshotThreads = liveIds
         ? (snap?.machines?.[e.id]?.sessions ?? []).filter((thread) => listedThread(thread) && thread.engine !== 'shell'
-          && !thread.archived && !liveThreads.some((liveThread) => liveThread.id === thread.id))
+          && !thread.archived && !liveIds.has(thread.id))
         : [];
       for (const s of [...liveThreads, ...snapshotThreads]) {
         if (s.brain) continue; // "Helm brain" below opens it the checked way
@@ -613,8 +687,8 @@ function Shell({ client, conn, onSignOut }: {
     if (brainEnv) items.push({ id: 'a:brain', group: 'action', title: 'Helm brain', keywords: 'brain network agent', run: () => void openBrain() });
     // A chat in no folder, on the machine on screen (or asked, when that one is not there).
     items.push({
-      id: 'a:quick', group: 'action', title: 'Sketch', sub: 'Ask a short question without a folder.', keywords: 'start new agent question scratch quick chat',
-      run: () => setNewChat({ envId: envs.find((e) => e.id === selected && e.online)?.id, quick: true }),
+      id: 'a:quick', group: 'action', title: 'Chat now', keywords: 'start new agent question scratch quick chat project sketch no folder',
+      run: quickChat,
     });
     const go = (id: string, title: string, keywords: string, stack: MainView[]) =>
       items.push({ id, group: 'action', title, keywords, run: () => navigate(stack) });
@@ -625,6 +699,7 @@ function Shell({ client, conn, onSignOut }: {
     go('a:cost', 'Cost', 'usage tokens spend', [{ kind: 'usage' }]);
     go('a:dashboard', 'Dashboard', 'machines compute cpu memory gpu load limits balancer accounts', [{ kind: 'dashboard' }]);
     go('a:defaults', 'Agent defaults', 'model thinking permissions', [{ kind: 'app-settings' }, { kind: 'network-settings' }]);
+    go('a:guests', 'Guest access', 'temporary link invite revoke', [{ kind: 'app-settings' }, { kind: 'guests' }]);
     go('a:links', 'Spins', 'share spin private forward port', [{ kind: 'app-settings' }, { kind: 'links' }]);
     go('a:schedules', 'Schedules', 'trigger event task webhook', [{ kind: 'app-settings' }, { kind: 'schedules' }]);
     go('a:tools', 'Tools', 'tools commands registry scripts agents helm tools', [{ kind: 'app-settings' }, { kind: 'tools' }]);
@@ -682,7 +757,7 @@ function Shell({ client, conn, onSignOut }: {
   const threadActions = (e: Environment, s: Session) => {
     const act = async (method: string, params: object) => {
       try { await client.rpc(e.id, method, params, 20_000); return true; }
-      catch (err: any) { console.error(`${method} failed on ${e.name}: ${err.message}`); return false; }
+      catch (err) { setScreenNote({ text: `Helm could not change ${s.title} on ${e.name}. ${errorMessage(err)}` }); return false; }
       finally { loadSessions(e.id); }
     };
     // A finished chat carries on in a fresh one: no handoff file, the new
@@ -799,7 +874,8 @@ function Shell({ client, conn, onSignOut }: {
     if (env) loadSessions(env.id);
   }, [loadSessions, env?.id]); // eslint-disable-line react-hooks/exhaustive-deps
   const openEnv = (id: string) => {
-    if (id === nav.current.selected && nav.current.stack.length === 1) return;
+    // The one screen can also be the Dashboard or another page of its own.
+    if (id === nav.current.selected && nav.current.stack.length === 1 && nav.current.stack[0].kind === 'env') return;
     navigate([{ kind: 'env' }], id);
   };
   const attentionVisit = useRef(0);
@@ -863,16 +939,7 @@ function Shell({ client, conn, onSignOut }: {
     const top = nav.current.stack.at(-1);
     if (nav.current.selected === chat.envId && top?.kind === 'starting' && top.startId === chat.id) {
       restate([...nav.current.stack.slice(0, -1), { kind: 'session', session }]);
-    } else if (!chat.message && !chat.draft.trim() && !holdsWords(chat.envId, session.id)) {
-      client.rpc<{ discarded: boolean }>(chat.envId, 'session.discard-empty', { id: session.id }, 10_000)
-        .then((r) => {
-          if (!r.discarded) return;
-          removeSession(chat.envId, session.id);
-          letGo.current.add(chat.id);
-          reopen.current(chat.id);
-        })
-        .catch(() => { /* offline: the empty chat stays recoverable */ });
-    }
+    } else if (!chat.message && !chat.draft.trim()) void discardUnused(chat.envId, session.id, chat.id);
     forgetChat(chat.id);
   };
   useEffect(() => onStartingChat((chat) => chatStarted.current(chat)), []);
@@ -892,6 +959,18 @@ function Shell({ client, conn, onSignOut }: {
     if (nav.current.depth > 0) history.back();
     else if (nav.current.stack.length > 1) restate([{ kind: 'env' }]);
     else if (!wide) restate([{ kind: 'env' }], null);
+  };
+
+  /** Whether this chat is still the one on screen. A slow machine answers after the owner moved on. */
+  const onTop = (envId: string, id: string) => {
+    const top = nav.current.stack.at(-1);
+    return nav.current.selected === envId && top?.kind === 'session' && top.session.id === id;
+  };
+  /** True while the owner has not gone anywhere since this was called. */
+  const stillHere = () => {
+    const { depth, selected: at, stack: views } = nav.current;
+    const kind = views.at(-1)?.kind;
+    return () => nav.current.depth === depth && nav.current.selected === at && nav.current.stack.at(-1)?.kind === kind;
   };
 
   const openRelatedSession = (envId: string, session: Session) => {
@@ -944,13 +1023,14 @@ function Shell({ client, conn, onSignOut }: {
     if (resuming) return;
     setResuming(s.id);
     setError('');
+    const waiting = stillHere();
     try {
       const r = await client.rpc<{ session: Session }>(envId, 'session.resume', {
         engine: s.engine, account: (s as any).account,
         id: s.engineSessionId, cwd: s.cwd,
       }, 60_000);
       loadSessions(envId);
-      navigate([...nav.current.stack, { kind: 'session', session: r.session }], envId);
+      if (waiting()) navigate([...nav.current.stack, { kind: 'session', session: r.session }], envId);
     } catch (e: any) {
       setError(errorMessage(e, { fallback: 'Helm cannot continue this chat. Try again.' }));
     } finally { setResuming(null); }
@@ -1049,11 +1129,13 @@ function Shell({ client, conn, onSignOut }: {
     if (!s) { navigate([{ kind: 'brain' }], brainEnv.id); return; }
     if (!brainEnv.online) { navigate([{ kind: 'session', session: s }], brainEnv.id); return; }
     setBrainOpening(true);
+    setError('');
+    const waiting = stillHere();
     try {
       const r = await client.rpc<{ session: Session }>(brainEnv.id, 'brain.open', {}, 60_000);
       rememberBrain(brainEnv.id, r.session);
       loadSessions(brainEnv.id);
-      navigate([{ kind: 'session', session: r.session }], brainEnv.id);
+      if (waiting()) navigate([{ kind: 'session', session: r.session }], brainEnv.id);
     } catch (e: any) { setError(errorMessage(e, { fallback: 'Helm cannot open its brain. Try again.' })); }
     finally { setBrainOpening(false); }
   };
@@ -1079,7 +1161,18 @@ function Shell({ client, conn, onSignOut }: {
     setRemembered((prev) => prev.filter((b) => b.envId !== envId));
   };
 
-  const blocked = envs.flatMap((e) => agentsOf(e.id).filter(needsAttention).map((s) => ({ env: e, s })));
+  const [teams, setTeams] = useState<Teams>({});
+  const publishTeam = useCallback((key: string, team?: Teams[string]) => {
+    setTeams(old => {
+      if (old[key] === team) return old;
+      const next = { ...old };
+      if (team) next[key] = team;
+      else delete next[key];
+      return next;
+    });
+  }, []);
+  const roots = envs.flatMap((e) => agentsOf(e.id).filter(needsAttention).map((s) => ({ env: e, s })));
+  const blocked = attentionRows(roots, teams, envs);
   // Home is one list across every machine: what needs you, and what is
   // running. A brain has its own place under "brains".
   const everyone = envs.flatMap((e) => agentsOf(e.id).filter((s) => !s.brain).map((s) => ({ env: e, s })));
@@ -1153,7 +1246,7 @@ function Shell({ client, conn, onSignOut }: {
   instantTerminal.current = () => {
     const online = envs.filter((e) => e.online);
     const current = nav.current.stack.at(-1);
-    const global = !current || ['usage', 'dashboard', 'brain', 'links', 'schedules', 'tools', 'updates', 'owner', 'models', 'devices', 'app-settings', 'network-settings'].includes(current.kind)
+    const global = !current || ['usage', 'dashboard', 'brain', 'guests', 'links', 'schedules', 'tools', 'updates', 'owner', 'models', 'devices', 'app-settings', 'network-settings'].includes(current.kind)
       && !(current.kind === 'usage' && current.envId);
     const chosen = !global && nav.current.selected !== autoPicked.current ? nav.current.selected : null;
     const lastUsed = (e: Environment) => Math.max(0, ...(sessions[e.id] ?? []).filter(ownTerminal).map((s) => s.updatedAt ?? 0));
@@ -1259,7 +1352,7 @@ function Shell({ client, conn, onSignOut }: {
   }, [screenSetup, client, openScreenOn]);
   // Ctrl/Cmd+Shift+T: pick a device, land in its terminal. Only the Helm app
   // window gets this key; an ordinary browser tab keeps it for "reopen tab".
-  const [terminalPicker, setTerminalPicker] = useState(false);
+  const [terminalPicker, setTerminalPicker] = useState<'input' | 'dialog' | null>(null);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.code !== 'KeyT' || !(event.ctrlKey || event.metaKey) || !event.shiftKey || event.altKey || event.isComposing
@@ -1267,7 +1360,7 @@ function Shell({ client, conn, onSignOut }: {
       event.preventDefault();
       event.stopPropagation();
       setPalette(false);
-      setTerminalPicker(true);
+      setTerminalPicker('input');
     };
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
@@ -1298,8 +1391,9 @@ function Shell({ client, conn, onSignOut }: {
   // the live machine list arrives (or with no connection at all) the saved
   // lists are all there is, and they show, marked as saved.
   // A chat that cloned a repo stays listed before its first message: the
-  // owner leaves it while the repo comes down and comes back to it here.
-  const doneNow = everyone.filter(({ env: machine, s }) => ((s.driver || s.adopted) && ((s.turns ?? 0) > 0 || !!s.clone) || s.nativeCli && s.alive && !s.blank)
+  // owner leaves it while the repo comes down and comes back to it here. So
+  // does a chat with unsent words: this row is the only way back to them.
+  const doneNow = everyone.filter(({ env: machine, s }) => ((s.driver || s.adopted) && (hasMessages(s) || !!s.clone || writtenHere(machine.id, s.id)) || s.nativeCli && s.alive && !s.blank)
     && (machine.online || !liveEnvsSeen.current)
     && settledThread(s)
     && tick - (s.updatedAt ?? 0) < DONE_FOR_MS).sort(byNewest);
@@ -1308,7 +1402,7 @@ function Shell({ client, conn, onSignOut }: {
   const isOpen = ({ env: e, s }: { env: Environment; s: Session }) => selected === e.id && view.kind === 'session' && view.session.id === s.id;
   const homeRow = (x: { env: Environment; s: Session }, slim = false) => {
     const calls = rowCallsFor(x.env, x.s);
-    return <HomeRow key={x.s.id} s={x.s} machine={x.env.name} slim={slim} selected={isOpen(x)} onOpen={calls.onOpen} actions={calls.actions} />;
+    return <HomeRow envId={x.env.id} key={x.s.id} s={x.s} machine={x.env.name} slim={slim} selected={isOpen(x)} onOpen={calls.onOpen} actions={calls.actions} />;
   };
   // A chat you have open is a chat you have seen, including what it finishes while you watch.
   const openId = view.kind === 'session' ? view.session.id : null;
@@ -1320,19 +1414,58 @@ function Shell({ client, conn, onSignOut }: {
   if (reviewing.current.open !== openId) reviewing.current = { open: openId, keep: false };
   if (openStamp && (isUnread(openStamp) || !settledThread(openStamp))) reviewing.current.keep = true;
   const finishedNow = doneNow.filter(({ s }) => isUnread(s) || (s.id === openId && reviewing.current.keep));
-  const settledNow = doneNow.filter((x) => !finishedNow.includes(x));
+  const finishedSet = new Set(finishedNow);
+  const settledNow = doneNow.filter((x) => !finishedSet.has(x));
   // Pinned chats sit above every other shelf, whatever they are doing, and
   // leave the other shelves (owner, 2026-10-31). The newest pin is on top.
   // The waiting box still sees them; the folded rail and Ctrl+Tab put them first.
   type Row = { env: Environment; s: Session };
   const unpinned = (x: Row) => !x.s.pinnedAt;
-  const pinnedNow = everyone.filter(({ env: machine, s }) => !!s.pinnedAt && (machine.online || !liveEnvsSeen.current))
+  const dismissalFor = ({ env, s, lead }: AttentionRow) => {
+    if (s.status !== 'blocked' && !lead && (needsRecovery(s) || needsCloneRetry(s))) {
+      return { label: 'Dismiss error', run: () => dismissError(client, env.id, s) };
+    }
+    const helper = lead && s.status !== 'blocked';
+    if (!helper && !s.team?.failed) return;
+    const owner = lead ?? { env, s };
+    const label = helper ? 'Dismiss all helper failures in this chat'
+      : s.team?.failed === 1 ? 'Dismiss helper failure' : 'Dismiss helper failures';
+    return { label, run: async () => {
+      await client.rpc(owner.env.id, 'session.dismiss-child-failures', { id: owner.s.id });
+      await Promise.all((owner.s.remoteHelpers ?? []).filter(h => !h.archived && h.team?.failed)
+        .map(h => client.rpc(h.machine, 'session.dismiss-child-failures', { id: h.id })));
+    } };
+  };
+  const waiting = ({ env: e, s, lead }: AttentionRow) => ({
+    dismissal: dismissalFor({ env: e, s, lead }),
+    envId: e.id, machine: e.name, s, current: isOpen({ env: e, s }),
+    online: conn.online && e.online && !s.offline,
+  });
+  const pickNeed = (row: Row) => setIslandPick({
+    envId: row.env.id, id: row.s.id, at: Date.now(), requestKey: waitingKey(waiting(row)),
+  });
+  const needRow = (row: AttentionRow) => {
+    const { env: e, s, lead } = row;
+    const owner = lead ?? row;
+    return <NeedCard key={rowId(row)} s={s} machine={e.name} selected={isOpen(row)}
+      onOpen={() => openSession(e.id, s)} onPick={() => pickNeed(row)}
+      onReview={() => openSession(owner.env.id, owner.s, true)}
+      helperFailure={!!lead && s.status !== 'blocked' && !!s.recovery}
+      actions={rowCallsFor(e, s).actions}
+      dismissal={dismissalFor(row)} />;
+  };
+  const byId = new Map(blocked.map(row => [rowId(row), row]));
+  const pinnedNow = everyone.filter(({ env: machine, s }) => !!s.pinnedAt && (machine.online || !liveEnvsSeen.current || needsAttention(s)))
     .sort((a, b) => (b.s.pinnedAt ?? 0) - (a.s.pinnedAt ?? 0));
-  const needShelf = blocked.filter(unpinned);
+  const pinnedNeed = (x: Row) => byId.get(rowId(x)) ?? blocked.find(r => r.root && rowId(r.root) === rowId(x));
+  const needShelf = blocked.filter(x => unpinned(x) && !(x.root?.s.pinnedAt && pinnedNeed(x.root) === x));
   const finishedShelf = finishedNow.filter(unpinned);
   const runningShelf = runningNow.filter(unpinned);
   const settledShelf = settledNow.filter(unpinned);
-  const pinnedRow = (x: Row) => homeRow(x, !runningThread(x.s) || needsAttention(x.s));
+  const pinnedRow = (x: Row) => {
+    const need = pinnedNeed(x);
+    return need ? needRow(need) : homeRow(x, !runningThread(x.s));
+  };
   // Alt+1, Alt+2 and Alt+3 open the top chat of Finished, Running and
   // Settled, in sidebar order. The folded rail then shows the pinned chats
   // and the picked group: Needs you with Finished (the default), Running on
@@ -1343,7 +1476,7 @@ function Shell({ client, conn, onSignOut }: {
   const [pickedShelf, setPickedShelf] = useState<Group>('finished');
   type RailRow = Row & { need: boolean; word: string; cls: string };
   const railRowsFor = (group: Group): RailRow[] => [
-    ...pinnedNow.map((x) => blocked.includes(x) ? { ...x, need: true, word: 'needs you', cls: 'rail-need' }
+    ...pinnedNow.map((x) => pinnedNeed(x) ? { ...pinnedNeed(x)!, need: true, word: 'needs you', cls: 'rail-need' }
       : finishedNow.includes(x) ? { ...x, need: false, word: 'finished', cls: 'rail-finished' }
       : runningNow.includes(x) ? { ...x, need: false, word: 'working', cls: 'rail-working' }
       : { ...x, need: false, word: 'pinned', cls: 'rail-settled' }),
@@ -1355,9 +1488,12 @@ function Shell({ client, conn, onSignOut }: {
   ];
   const railRows = railRowsFor(pickedShelf);
   const openRailRow = ({ env: e, s, need }: RailRow) =>
-    openSession(e.id, s, need && s.status !== 'blocked' && !s.recovery && !!(s.team?.blocked || s.team?.failed));
-  const walk = useRef<{ rows: (group: Group) => RailRow[]; open: (row: RailRow) => void }>({ rows: railRowsFor, open: openRailRow });
-  walk.current = { rows: railRowsFor, open: openRailRow };
+    need ? pickNeed({ env: e, s }) : openSession(e.id, s);
+  // The keys always open the chat itself, also one that needs you: the answer
+  // box would stop the next Ctrl+Tab (owner, 2026-12-25).
+  const openWalked = ({ env: e, s }: Row) => openSession(e.id, s);
+  const walk = useRef({ rows: railRowsFor, open: openWalked });
+  walk.current = { rows: railRowsFor, open: openWalked };
   const shelfOf = useRef<(x: Row) => Group | null>(() => null);
   shelfOf.current = (x) => {
     const has = (list: Row[]) => list.some((y) => y.s.id === x.s.id && y.env.id === x.env.id);
@@ -1369,7 +1505,7 @@ function Shell({ client, conn, onSignOut }: {
   picked.current = pickedShelf;
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
-      if (event.isComposing || document.querySelector('[aria-modal="true"]')) return;
+      if (event.isComposing || document.querySelector('[aria-modal="true"]:not(.island)')) return;
       const jump = event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey
         ? ({ Digit1: 'finished', Digit2: 'running', Digit3: 'settled' } as const)[event.code as 'Digit1'] : undefined;
       const step = event.key === 'Tab' && event.ctrlKey && !event.metaKey && !event.altKey;
@@ -1382,7 +1518,7 @@ function Shell({ client, conn, onSignOut }: {
         event.stopPropagation();
         setPickedShelf(jump);
         const top = tops.current[jump][0];
-        if (top && !isCurrent(top)) walk.current.open({ ...top, need: false, word: '', cls: '' });
+        if (top && !isCurrent(top)) walk.current.open(top);
         return;
       }
       // In a terminal, Ctrl+Tab walks that machine's terminals (SessionView).
@@ -1433,9 +1569,9 @@ function Shell({ client, conn, onSignOut }: {
   // so it has to open the main pane on a phone without one being selected -
   // and what devices hold keys, and the settings they live under, belong to
   // no machine either.
-  const showMain = wide || !!selected || view.kind === 'usage' || view.kind === 'dashboard' || view.kind === 'devices'
+  const showMain = wide || view.kind === 'quick' || !!selected || view.kind === 'usage' || view.kind === 'dashboard' || view.kind === 'devices'
     || view.kind === 'network-settings' || view.kind === 'app-settings' || view.kind === 'updates'
-    || view.kind === 'links' || view.kind === 'schedules' || view.kind === 'tools' || view.kind === 'owner';
+    || view.kind === 'guests' || view.kind === 'links' || view.kind === 'schedules' || view.kind === 'tools' || view.kind === 'owner';
 
   // Honest connection words. A dropped socket with a hub that still answers
   // HTTP is "reconnecting", quietly; only a long silence from everything
@@ -1443,63 +1579,66 @@ function Shell({ client, conn, onSignOut }: {
   const downFor = downSince ? Date.now() - downSince : 0;
   const status = conn.online ? 'live' : conn.reachable ? 'reconnecting' : downFor > 12_000 ? 'offline' : 'connecting';
 
-  const dashboardRow = (
-    <button key="dashboard" type="button" className="row" onClick={() => navigate([{ kind: 'dashboard' }])}>
-      <span className="grow"><span className="rt"><span className="rt-text">Dashboard</span></span></span>
-      <span className="rm">Load and limits</span>
-      <span className="chev"><Icon name="forward" size={15} /></span>
-    </button>
-  );
+  const hasOnlineMachine = envs.some((e) => e.online);
   const homeMachines = envs.map((e) => ({ env: e, running: workingThreadsOn(e).length, waiting: e.online ? waitingCountOn(e) : 0 }));
-
-  const phoneMachineRow = (e: Environment) => (
-    <MachineWakeRow key={e.id} client={client} env={e} machines={envs}>
-      <button type="button" className={`row machine${e.online ? '' : ' offline'}`} onClick={() => openEnv(e.id)}>
-        <span className={`mdot ${e.online ? 'on' : 'off'}`} />
-        <span className="grow"><span className="rt"><span className="rt-text">{e.name}</span></span></span>
-        <span className="rm">{e.online ? 'Online' : 'Offline'}</span>
-        <span className="chev"><Icon name="forward" size={15} /></span>
-      </button>
-    </MachineWakeRow>
-  );
 
   return (
     <div className="shell">
       <aside className={`sidebar${!showMain ? ' showing' : ''}${wide && sidebarCollapsed ? ' collapsed' : ''}`}>
-        <SidebarSunset />
-        <div className="bar side">
-          {/* The logo goes home: on a wide screen the machines overview,
-              on a phone this list. Nothing else leaves a machine. */}
-          <div className="brand">
-            <button type="button" className="brand-home" onClick={goHome} title="Home" aria-label="Home">
-              <img src="/favicon.svg?v=8" alt="" />
-              <b className="wordmark">helm</b>
+        <SidebarScene look={header}>
+          <div className="bar side">
+            {/* The logo goes home: on a wide screen the machines overview,
+                on a phone this list. Nothing else leaves a machine. */}
+            <div className="brand">
+              <button type="button" className="brand-home" onClick={goHome} title="Home" aria-label="Home">
+                <b className="wordmark">helm</b>
+              </button>
+            </div>
+            {status !== 'live' && (
+              <span className={`conn ${status}`} title={conn.error ? errorMessage(conn.error) : status} role="status">
+                <i />{status}
+              </span>
+            )}
+            <span className="side-tools">
+              <button
+                className="iconbtn settings-toggle" title="Settings" aria-label="Settings"
+                onClick={() => navigate([{ kind: 'app-settings' }])}
+              ><Gear /></button>
+              <button
+                className="iconbtn collapse-toggle"
+                title={sidebarCollapsed ? 'Expand sidebar (Ctrl+S)' : 'Collapse sidebar (Ctrl+S)'}
+                aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-keyshortcuts="Control+S Meta+S"
+                onClick={() => collapseSidebar(!sidebarCollapsed)}
+              ><Icon name="sidebar" size={17} /></button>
+            </span>
+          </div>
+          <div className="side-actions">
+            <button
+              type="button" className="home-search" onClick={() => setPalette(true)}
+              aria-label="Search chats, machines, and folders" aria-keyshortcuts="/ Control+K Meta+K"
+              title="Search chats, machines, and folders"
+            >
+              <Icon name="search" size={17} />
+              <span className="grow">Search<span className="search-detail"> anything</span></span>
+            </button>
+            {!wide && (
+              <button
+                type="button" className="home-search terminal" onClick={() => setTerminalPicker('dialog')}
+                disabled={!hasOnlineMachine} aria-haspopup="dialog"
+              >
+                <Icon name="terminal" size={18} />
+                Terminal
+              </button>
+            )}
+            <button
+              type="button" className="home-search new" onClick={() => setNewChat({})}
+              disabled={!hasOnlineMachine}
+              aria-label="New chat" aria-keyshortcuts="Control+N Meta+N Control+Shift+N Meta+Shift+N Control+Shift+O Meta+Shift+O" title="New chat (Ctrl+N); in current folder (Ctrl+Shift+N)"
+            >
+              <Icon name="plus" size={20} />
             </button>
           </div>
-          {/* Live is just the dot, even with some machines off: the machines
-              list below already says who is online. Words appear only when
-              this device cannot reach Helm. */}
-          {(() => {
-            const online = envs.filter((e) => e.online).length;
-            const live = status === 'live';
-            return <span className={`conn ${status}`} title={conn.error ? errorMessage(conn.error) : (live ? `Connected · ${online} of ${envs.length} machines online` : status)}
-              role="status" aria-label={live ? `Connected, ${online} of ${envs.length} machines online` : undefined}>
-              <i />{live ? '' : status}
-            </span>;
-          })()}
-          <span className="side-tools">
-            <button
-              className="iconbtn settings-toggle" title="Settings" aria-label="Settings"
-              onClick={() => navigate([{ kind: 'app-settings' }])}
-            ><Gear /></button>
-            <button
-              className="iconbtn collapse-toggle"
-              title={sidebarCollapsed ? 'Expand sidebar (Ctrl+S)' : 'Collapse sidebar (Ctrl+S)'}
-              aria-label={sidebarCollapsed ? 'Expand sidebar' : 'Collapse sidebar'} aria-keyshortcuts="Control+S Meta+S"
-              onClick={() => collapseSidebar(!sidebarCollapsed)}
-            ><Icon name="sidebar" size={17} /></button>
-          </span>
-        </div>
+        </SidebarScene>
 
         {/* Folded, the sidebar keeps the inbox: a new chat, the pinned chats,
             then each chat that needs you or finished - or, after Alt+2, each
@@ -1508,7 +1647,7 @@ function Shell({ client, conn, onSignOut }: {
           <nav className="side-rail" aria-label="Active chats">
             <button
               type="button" className="iconbtn rail-new" onClick={() => setNewChat({})}
-              disabled={!envs.some((e) => e.online)} aria-label="New chat" title="New chat (Ctrl+N)"
+              disabled={!hasOnlineMachine} aria-label="New chat" title="New chat (Ctrl+N)"
             ><Icon name="plus" size={17} /></button>
             {railRows.map((row) => {
               const { env: e, s, word, cls } = row;
@@ -1540,32 +1679,6 @@ function Shell({ client, conn, onSignOut }: {
               </div>
             )}
 
-            <div className="side-actions">
-            <button
-              type="button" className="home-search" onClick={() => setPalette(true)}
-              aria-label="Search chats, machines, and folders" aria-keyshortcuts="/ Control+K Meta+K"
-              title="Search chats, machines, and folders"
-            >
-              <Icon name="search" size={15} />
-              <span className="grow">Search anything</span>
-            </button>
-            <button
-              type="button" className="home-search new" onClick={() => setNewChat({})}
-              disabled={!envs.some((e) => e.online)}
-              aria-label="New chat" aria-keyshortcuts="Control+N Meta+N Control+Shift+N Meta+Shift+N Control+Shift+O Meta+Shift+O" title="New chat (Ctrl+N); in current folder (Ctrl+Shift+N)"
-            >
-              <Icon name="plus" size={17} />
-            </button>
-            </div>
-
-            {!wide && envs.length > 0 && <div className="phone-machines">
-              <Fold shelf title="Machines" count={envs.length}
-                note={`${envs.filter((e) => e.online).length} online`}
-                peek={<div className="rows plain">{envs.filter((e) => e.online).map(phoneMachineRow)}{dashboardRow}</div>}>
-                <div className="rows plain">{envs.map(phoneMachineRow)}{dashboardRow}</div>
-              </Fold>
-            </div>}
-
             {pinnedNow.length > 0 && (
               <Fold
                 shelf defaultOpen title="Pinned" count={pinnedNow.length} remember="sidebar:pinned"
@@ -1578,21 +1691,7 @@ function Shell({ client, conn, onSignOut }: {
 
             {needShelf.length > 0 && (
               <Fold shelf attention defaultOpen title="Needs you" count={needShelf.length} remember="sidebar:needs">
-                {needShelf.map(({ env: e, s }) => (
-                  <NeedCard
-                    key={s.id} s={s} machine={e.name} selected={isOpen({ env: e, s })}
-                    onOpen={() => openSession(e.id, s, s.status !== 'blocked' && !s.recovery && !!(s.team?.blocked || s.team?.failed))}
-                    onReview={() => openSession(e.id, s, true)}
-                    actions={rowCallsFor(e, s).actions}
-                    onPick={isOpen({ env: e, s }) ? undefined : () => setIslandPick({ envId: e.id, id: s.id, at: Date.now() })}
-                    onDismiss={async () => {
-                      await client.rpc(e.id, 'session.dismiss-child-failures', { id: s.id });
-                      // A failure under a helper on another machine is cleared on that machine.
-                      await Promise.all((s.remoteHelpers ?? []).filter((h) => !h.archived && h.team?.failed)
-                        .map((h) => client.rpc(h.machine, 'session.dismiss-child-failures', { id: h.id }).catch(() => { /* offline: the count stays */ })));
-                    }}
-                  />
-                ))}
+                {needShelf.map(needRow)}
               </Fold>
             )}
 
@@ -1617,7 +1716,7 @@ function Shell({ client, conn, onSignOut }: {
 
             {/* A first open, or every chat gone: say so, and where to start.
                 Only once a machine has answered, so loading never looks like
-                nothing. Machines live on Home and in search, not here. */}
+                nothing. Search and Dashboard list the machines. */}
             {!envs.length && !error && (
               <div className="rows plain">
                 <div className="empty quiet">
@@ -1631,6 +1730,7 @@ function Shell({ client, conn, onSignOut }: {
                 <div className="empty quiet" role="status">
                   You have no chats yet.
                   <div className="note">Select New chat to start.</div>
+                  {envs.length === 1 && envs[0].online && <FirstCodexLogin key={envs[0].id} client={client} env={envs[0]} />}
                 </div>
               </div>
             )}
@@ -1641,7 +1741,7 @@ function Shell({ client, conn, onSignOut }: {
 
             {/* Setup, spend and pairing are a page of their own now - the
                 gear up top. */}
-            {error && <div className="error">{error}</div>}
+            <ErrorBar text={error} />
             {envError && <p className="note" role="status">{envs.length ? 'Helm shows saved chats and is reconnecting.' : 'Helm is connecting to your machines.'}</p>}
           </div>
           {/* Settled sits at the foot of the sidebar, folded at first: the
@@ -1679,6 +1779,8 @@ function Shell({ client, conn, onSignOut }: {
         <MachineUpdateNotice envs={envs} onOpen={() => push({ kind: 'updates' })} />
         {view.kind === 'app-settings' ? (
           <SettingsView
+            onHeader={() => setEditHeader(true)}
+            headerLabel={headerLabel}
             client={client} envs={envs} onBack={back}
             onVoice={markVoice}
             onOpen={(v) => push(v)} onUnpair={() => setUnpairing(true)}
@@ -1691,6 +1793,8 @@ function Shell({ client, conn, onSignOut }: {
           <DevicesView client={client} onBack={back} />
         ) : view.kind === 'updates' ? (
           <UpdatesView client={client} envs={envs} onBack={back} onRefresh={loadEnvs} onOpenSession={openSession} />
+        ) : view.kind === 'guests' ? (
+          <GuestAccess client={client} envs={envs} onBack={back} />
         ) : view.kind === 'links' ? (
           <LinksView client={client} envs={envs} onBack={back} />
         ) : view.kind === 'schedules' ? (
@@ -1706,10 +1810,10 @@ function Shell({ client, conn, onSignOut }: {
               { kind: 'env' }, { kind: 'settings' }, { kind: 'models', account },
             ], envId)}
           />
-        ) : !env ? (
-          // A wide screen with no machine open: Home, where the logo leads.
+        ) : !showMain ? null : !env || view.kind === 'quick' ? (
           <Home
-            client={client} near={lastMachine.current}
+            needs={blocked.length ? blocked.map(needRow) : null}
+            client={client} near={lastMachine.current} onBack={!wide ? back : undefined}
             machines={homeMachines}
             onDashboard={() => push({ kind: 'dashboard' })}
             brain={brainRow()}
@@ -1736,6 +1840,12 @@ function Shell({ client, conn, onSignOut }: {
           />
         ) : view.kind === 'env' ? (
           <EnvView
+            needs={list => {
+              const ids = new Set(list.map(s => s.id));
+              const rows = blocked.filter(x => x.env.id === env.id && ids.has(x.s.id)
+                || x.root?.env.id === env.id && ids.has(x.root.s.id));
+              return rows.length ? rows.map(needRow) : null;
+            }}
             key={env.id}
             client={client} env={env} wide={wide} onBack={back}
             sendJobs={sends.done} sendTarget={envs.find(e => e.id !== env.id && e.name.toLowerCase() === 'vm')?.name ?? envs.find(e => e.id !== env.id && e.online)?.name}
@@ -1798,7 +1908,7 @@ function Shell({ client, conn, onSignOut }: {
             title="Chat folder" action="Use this folder"
             onInto={(path) => push({ kind: 'chat-folder', session: view.session, path })}
             onPick={async (cwd) => {
-              const r = await client.rpc<{ session: Session }>(env.id, 'session.folder', { id: view.session.id, cwd }, 30_000);
+              const r = await client.rpc<{ session: Session }>(env.id, 'session.folder', { id: view.session.id, cwd, all: !view.session.quick }, view.session.quick ? 180_000 : 30_000);
               onSessionChanged(env.id)(r.session);
               loadSessions(env.id);
               const stack = nav.current.stack;
@@ -1861,8 +1971,8 @@ function Shell({ client, conn, onSignOut }: {
             onOpenSession={(s, envId) => openRelatedSession(envId ?? env.id, s)}
             onOpenNative={(agent) => push({ kind: 'native-agent', parent: view.session, agent })}
             onOpenMachineSession={openSession}
-            onClosed={() => { if (view.session.brain) dropBrain(env.id); loadSessions(env.id); back(); }}
-            onArchived={() => { loadSessions(env.id); back(); }}
+            onClosed={() => { if (view.session.brain) dropBrain(env.id); loadSessions(env.id); if (onTop(env.id, view.session.id)) back(); }}
+            onArchived={() => { loadSessions(env.id); if (onTop(env.id, view.session.id)) back(); }}
             onSession={onSessionChanged(env.id)}
           />
         ) : (
@@ -1882,6 +1992,7 @@ function Shell({ client, conn, onSignOut }: {
               // A closed terminal leaves the list now, before its machine answers.
               if (view.session.engine === 'shell') removeSession(env.id, view.session.id);
               loadSessions(env.id);
+              if (!onTop(env.id, view.session.id)) return;
               // Closing one terminal of several lands on a neighbour, not the machine.
               const next = view.session.engine === 'shell'
                 ? (sessions[env.id] ?? []).filter((s) => ownTerminal(s) && s.id !== view.session.id).sort(byRecent)[0]
@@ -1889,19 +2000,18 @@ function Shell({ client, conn, onSignOut }: {
               if (next) restate([...nav.current.stack.slice(0, -1), { kind: 'session', session: next }]);
               else back();
             }}
-            onArchived={() => { loadSessions(env.id); back(); }}
+            onArchived={() => { loadSessions(env.id); if (onTop(env.id, view.session.id)) back(); }}
             onSession={onSessionChanged(env.id)}
           />
         )}
       </section>
 
-      {/* Every chat that waits on you, except the one on screen: its own
-          card in the chat is the notice for that one. */}
+      {roots.filter(({ s }) => s.team?.blocked || s.team?.failed).map(row =>
+        <WatchHelpers key={rowId(row)} client={client} row={row} publish={publishTeam} />)}
       <WaitingIsland
         client={client} ping={islandPing} pick={islandPick}
-        items={blocked.filter(({ env: e, s }) => !(view.kind === 'session' && selected === e.id && view.session.id === s.id))
-          .map(({ env: e, s }) => ({ envId: e.id, machine: e.name, s }))}
-        onOpen={(envId, s) => openSession(envId, s, s.status !== 'blocked' && !s.recovery && !!(s.team?.blocked || s.team?.failed))}
+        items={blocked.map(waiting)}
+        onOpen={(envId, s) => openSession(envId, s, s.status !== 'blocked' && !needsRecovery(s) && !needsCloneRetry(s) && !!(s.team?.blocked || s.team?.failed))}
       />
 
       {browserTabsOf && envs.some((e) => e.id === browserTabsOf.envId) && (
@@ -1918,10 +2028,11 @@ function Shell({ client, conn, onSignOut }: {
           <span className="undo-text">Archived <b>{archiveUndo.s.title}</b></span>
           <button onClick={() => {
             const { envId, s } = archiveUndo; setArchiveUndo(null);
-            client.rpc(envId, 'session.archive', { id: s.id, archived: false }, 20_000).catch((err: any) => console.error(`unarchive failed: ${err.message}`)).finally(() => loadSessions(envId));
+            client.rpc(envId, 'session.archive', { id: s.id, archived: false }, 20_000).catch((err) => setScreenNote({ text: `Helm could not bring back ${s.title}. ${errorMessage(err)}` })).finally(() => loadSessions(envId));
           }}>Undo</button>
         </div>
       )}
+      {editHeader && <SidebarEditor value={header} close={() => setEditHeader(false)} save={saveHeader} />}
       {palette && <Palette items={paletteItems()} search={searchSaid} onClose={() => setPalette(false)} engineOf={engineOf} />}
       {screenPicker && <Palette heading="Open a screen" placeholder="Pick a machine" engineOf={engineOf}
         none="No other machine is online. A screen shows another machine, not this one."
@@ -1954,12 +2065,13 @@ function Shell({ client, conn, onSignOut }: {
       )}
       {screenNote && (
         <div className="undo" role="status">
-          <span className="undo-text">{screenNote.text}</span>
+          <span className="undo-text whole">{screenNote.text}</span>
           {!screenNote.busy && <button onClick={() => setScreenNote(null)}>Close</button>}
         </div>
       )}
       {terminalPicker && <Palette heading="Open a terminal" placeholder="Pick a machine" engineOf={engineOf}
-        onClose={() => setTerminalPicker(false)}
+        initialFocus={terminalPicker} none="No machines are online."
+        onClose={() => setTerminalPicker(null)}
         items={envs.filter((e) => e.online).map((e) => {
           const open = (sessions[e.id] ?? []).filter(ownTerminal).length;
           return { id: `term:${e.id}`, group: 'machine' as const, title: e.name,
@@ -1979,9 +2091,9 @@ function Shell({ client, conn, onSignOut }: {
 
       {unpairing && (
         <Confirm
-          title="Unpair this device?"
-          body="Use a new link from `helm link` to sign in again."
-          confirmLabel="Unpair" danger
+          title="Sign out this device?"
+          body={`${unsentWarning(unsentMessages(client))}Helm deletes the saved chats from this browser. Your machines keep them. Sign in again with a saved passkey or a new pairing link. To block access, remove this device in Devices.`}
+          confirmLabel="Sign out" danger
           onCancel={() => setUnpairing(false)}
           onConfirm={() => { setUnpairing(false); onSignOut(); }}
         />

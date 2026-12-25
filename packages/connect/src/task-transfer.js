@@ -51,7 +51,7 @@ export class TaskTransfers {
       targetMachineId: params.targetMachineId, folder: params.folder,
       targetFolder: params.targetFolder || null, sessionId: params.sessionId || null,
       profileId: params.profileId, model: params.model || null, mode: params.mode || null,
-      prompt: params.prompt || '', includeEnv: params.includeEnv !== false,
+      prompt: params.prompt || '', includeEnv: params.includeEnv === true,
       returnToSource: params.returnToSource !== false,
       ...(params.keyPermit ? { keyPermit: params.keyPermit } : {}),
     };
@@ -367,7 +367,7 @@ export class TaskTransfers {
             // Return baselines are local state only; code always travels over SendEngine.
             if (intent.returnToSource) {
               try {
-                const baseline = createCodeSnapshot(intent.folder, { includeEnv: intent.includeEnv });
+                const baseline = createCodeSnapshot(intent.folder, { includeEnv: intent.includeEnv, sentFolder: true });
                 record.sourceFolder = resolve(expand(intent.folder)); record.baseline = snapshotBaseline(baseline);
                 record.checkpoint = taskCheckpoint(join(this.directory, `${params.handoffId}.git-checkpoints`), baseline);
                 record.baselineEnvelope = sealCodeSnapshot(baseline, codeKeyInfo().codePubkey, params.handoffId);
@@ -377,7 +377,9 @@ export class TaskTransfers {
               plan: { rootName: bulk.rootName, files: null, bytes: null, git: existsSync(join(resolve(expand(intent.folder)), '.git')) ? {} : null } });
             bulk.markerDigest = marker.digest;
             const { job: send } = this.sendEngine.start({ path: intent.folder, targetMachineId: target.id,
-              destination: intent.targetFolder || undefined, includeEnv: intent.includeEnv,
+              // An earlier task can still work in the folder it got. Each task
+              // gets a new one unless the owner names a folder.
+              destination: intent.targetFolder || undefined, fresh: !intent.targetFolder, includeEnv: intent.includeEnv,
               marker: { handoffId: params.handoffId, body: marker.body, git: marker.parent === '.git' } }, net.self);
             bulk.jobId = send.id; this.#save(params.handoffId, record);
           } else {
@@ -397,6 +399,7 @@ export class TaskTransfers {
           }, 250); timer.unref?.();
           let send;
           try { send = await this.sendEngine.wait(bulk.jobId); } finally { clearInterval(timer); }
+          if (send.conflict) throw new Error(`${target.name} can have newer work in this folder. Start the task again with a new folder.`);
           if (send.phase !== 'done') throw new Error(send.error || `Send ${send.phase}`);
           if (send.error) { record.preflight.warnings.push({ code: 'legacy-send', message: send.error + (record.baseline ? ' Automatic return is unavailable on this older target.' : '') }); record.baseline = null; }
           bulk.folder = send.target.path; bulk.files = send.files.total; bulk.bytes = send.bytes.total;

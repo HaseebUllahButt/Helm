@@ -6,8 +6,8 @@
 - **Prove (driven 2026-10-15):**
   ```sh
   $V key Control+n
-  $V click "verify-<you>"; $V click "No folder · sketch"; $V click "fake"
-  $V text | tail -8         # "What is on your mind?", last line "fake"
+  $V click "verify-<you>"; $V click "Chat now"; $V click "fake"
+  $V text | tail -8         # "Name a project or describe the work.", last line "fake"
   ```
 - **Folders open at once** from the list the device keeps; the machine's
   answer replaces it. Prove it slow (driven 2026-10-16): `$V eval` a wrapper
@@ -16,16 +16,17 @@
 - **Traps:** with `up --real` the folder list is the owner's home: make no
   folders there. Only bind Ctrl/⌘+N, never a bare letter. The box once hung
   on "looking for agents" with the VM off; it must show the saved list.
-- **Going back to an unused chat (owner, 2026-10-26):** leaving a chat with
-  nothing sent still deletes it. A chat whose message this device still
-  holds (on its way or failed) is never deleted: the machine has not seen
-  the message, so it calls the chat empty. That lost four first messages to
-  the laptop on 2026-11-18. Back or forward to it starts the same chat
-  again (same folder, agent and settings, and the unsent text), so it is
-  never an empty page. Prove (driven 2026-10-26): new fake chat, type
-  "keep me" without sending, open another chat, `$V key Control+BracketLeft`
-  (headless Chrome ignores Alt+Left): "What is on your mind?" with "keep me"
-  in the box, and `rpc session.list` holds one new "Sketch".
+- **Going back to an unused chat (owner, 2026-10-26):** leaving
+  an empty chat still deletes it. The app keeps a chat that holds something
+  you wrote on this device: a message on its way or failed, or unsent words
+  or pictures. The machine has not seen these, so it calls the chat empty.
+  That lost four first messages to the laptop on 2026-11-18, and the unsent
+  words of anyone who pressed Back on a phone. Back or forward to a deleted
+  chat starts the same chat again (same folder, agent and settings), so it is
+  never an empty page. Prove (driven 2026-12-24): new fake chat, type
+  "keep me" without sending, go Back: `rpc session.list` still holds the
+  "Sketch", it is under Settled, and it opens with "keep me" in the box.
+  Clear the box and go Back: the chat is gone.
 - **First message:** open the chat as soon as it exists. Do not wait for
   the first message receipt. Keep an uncertain send under its saved message
   number. Only a clear refusal returns the text to the box.
@@ -44,7 +45,10 @@
   If Helm knows an account cannot start, use a visible signed-in account
   of the same tool. A limit switch needs a known
   available limit. A pinned chat keeps its account and returns the reason.
-  An account model list can replace an unavailable model with its default.
+  The machine reads the account default at launch. A cached picker sends
+  only a manual model choice. A partial list cannot replace a saved model.
+  A signed-out provider can force a switch. Only a confirmed refusal can
+  clear a saved model. A timeout or a different name for it keeps the default.
   The chat shows which account or model Helm used.
   Codex chat setup gets 90 seconds, in its native daemon and in Helm's own;
   discovery reads keep their shorter wait. The old five-second start timeout
@@ -57,7 +61,7 @@
 
 ## First chat setup
 
-- **Reach:** New chat, pick a machine, then “No folder · sketch”.
+- **Reach:** New chat, pick a machine, then “Chat now”.
   Open “First chat help”. Follow the short question and reply check.
 - **Saved accounts:** discovery keeps saved accounts when a tool or shell alias is missing.
   An installer can briefly remove a binary. Removing an account needs an explicit user action.
@@ -103,6 +107,13 @@
 - **Tests:** `test/github-repos`, `test/clone-chat`.
 
 ## Accounts, models, defaults
+- **Codex sign-in.** On a machine with Codex installed and signed out, select
+  Log in to Codex on the agent step, Home, or in Settings. Select Sign in
+  with a device code. Open the OpenAI page on a signed-in device. Approve
+  access, return to Helm and select Done. Check that Codex appears without
+  a reload. Cancel ends the attempt. Use `codex logout` on the machine to sign out.
+  The login belongs to the machine account. Only the device that started
+  the request can read its code. Older machines omit the sign-in choices.
 - **Prove (driven):** `$V rpc profile.list` lists `fake` and `fake-ask`;
   `$V rpc agent.list` gives CLI details. `$V key Control+Shift+s; $V click
   "Agent defaults"` shows rows for "Devin · fake" and "Devin · fake-ask".

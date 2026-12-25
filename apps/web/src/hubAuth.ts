@@ -15,11 +15,20 @@ let creating: Promise<Keys> | undefined;
 async function keys(expected?: string): Promise<Keys> {
   const slot = expected ? `helm.proof-key:${expected}` : 'helm.proof-key';
   const saved = memory.get(slot) ?? await txn<Keys | undefined>('kv', 'readonly', s => s.get(slot)).catch(() => undefined);
-  if (saved && (!expected || saved.key === expected)) { memory.set(slot, saved); return saved; }
+  if (saved?.pair?.privateKey && saved.key && (!expected || saved.key === expected)) { memory.set(slot, saved); return saved; }
   if (expected) throw Object.assign(new Error('Sign in again to restore this browser key.'), { code: 'unauthorized' });
   if (creating) return creating;
   creating = (async () => {
-    const pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, false, ['sign', 'verify']) as CryptoKeyPair;
+    if (!crypto.subtle) throw new Error('Open your Helm home over HTTPS to pair this device.');
+    let pair: CryptoKeyPair;
+    try {
+      pair = await crypto.subtle.generateKey({ name: 'Ed25519' }, false, ['sign', 'verify']) as CryptoKeyPair;
+    } catch (error) {
+      if ((error as Error).name === 'NotSupportedError') {
+        throw new Error('Update your browser to pair this device. On iPhone or iPad, update the system.');
+      }
+      throw error;
+    }
     const value = { pair, key: encode(await crypto.subtle.exportKey('spki', pair.publicKey)) };
     memory.set(slot, value); memory.set(`helm.proof-key:${value.key}`, value);
     await txn('kv', 'readwrite', s => s.put(value, `helm.proof-key:${value.key}`)).catch(() => {});

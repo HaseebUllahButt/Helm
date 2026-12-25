@@ -1,16 +1,21 @@
+import { passkeyRequest } from './passkeys.js';
+import { phoneRequest, phoneInfo } from './phone-control.js';
+import { forgetDevice } from './forget-device.js';
 import { timingSafeEqual } from 'node:crypto';
 import { gzip } from 'node:zlib';
-import { q, now, newId, newInviteCode } from './db.js';
+import { q, now, newId, newInviteCode, pushRows, noteSeen, seenTimes } from './db.js';
 import {
   loadNetwork, saveNetwork, roster, mergeRoster, issueDevice, revoke,
   authenticate, allEndpoints, localKey, deviceToken,
   hubHelloAnswer, issueChallenge, HELLO_PATH, sanitizeRoster, hubTrust, signNetworkProof, checkDeviceRequest,
-  admitMachine,
+  admitMachine, stillMember,
 } from '@helm/protocol/network';
 import { possibleWakers, wakeState } from '@helm/protocol/wake-state';
 import { ROLE } from '@helm/protocol/identity';
 import { fanOut } from './notify.js';
 import { desktop } from './desktop-notify.js';
+import { sameUserPeer } from './peer-user.js';
+import { takeOpenLink } from '@helm/protocol/open-links';
 
 /** Compare two secrets without leaking where they first differ. */
 const safeEqual = (a, b) => {
@@ -31,6 +36,7 @@ export const forwarded = (req) => Object.keys(req.headers).some(k => k === 'forw
 function localPage(req) {
   if (forwarded(req)) return false;
   if (!isLoopback(req) || !LOOPBACK_HOST.test(String(req.headers.host))) return false;
+  if (!sameUserPeer(req)) return false;
   const origin = req.headers.origin;
   if (!origin) return true;
   try { return LOOPBACK_HOST.test(new URL(origin).host); } catch { return false; }
@@ -38,6 +44,7 @@ function localPage(req) {
 
 function desktopOrigin(req, net) {
   if (forwarded(req) || !isLoopback(req) || !LOOPBACK_HOST.test(String(req.headers.host))) return null;
+  if (!sameUserPeer(req)) return null;
   const origin = req.headers.origin;
   if (!origin || !net) return null;
   return allEndpoints(net).some((endpoint) => {
@@ -278,6 +285,7 @@ export const readBody = (req, maxBytes = 1_000_000) =>
       try {
         const raw = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
         const body = raw ? JSON.parse(raw) : {};
+        if (!body || typeof body !== 'object' || Array.isArray(body)) throw new Error('expected an object');
         settled = true;
         cleanup();
         resolve(body);
@@ -366,11 +374,11 @@ export function listMachines(online) {
  * on the sign-in screen. The new device has no subscription yet, so it cannot
  * be woken by its own arrival.
  */
-function announceNewDevice(device) {
+function announceNewDevice(device, restored = false) {
   if (!device) return;
-  fanOut(q.pushAll.all(), {
+  fanOut(pushRows(loadNetwork()), {
     tag: `device-paired-${device.id}`,
-    title: 'A new device paired',
+    title: restored ? 'Passkey used to sign in' : 'A new device paired',
     view: 'devices', // where tapping it should land
     body: `${device.label} can now control your machines. Not you? Open Devices and remove it.`,
   }, {
@@ -387,7 +395,11 @@ const HTTP_READ_METHODS = new Set([
   'project.list', 'net.routes',
 ]);
 
-export function makeHttpHandler({ online, kick, connectedDevices = () => new Set(), callEnv }) {
+export function makeHttpHandler({ online, kick, connectedDevices = () => new Set(), callEnv, guests }) {
+  // A desktop opens the public website after joining. A browser that
+  // blocks loopback can still prove it came from that computer. Keep this
+  // separate from the phone password and never reuse a machine invite.
+  const browserTickets = new Map();
   return async function handle(req, res) {
     const url = new URL(req.url, 'http://localhost');
     const path = url.pathname;
@@ -397,9 +409,22 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
     const origin = allowedOrigin(req, loadNetwork());
     const json = (r, code, body) => reply(r, code, body, origin);
 
+    // A secret link for this computer's own browser, kept off the command
+    // line (@helm/protocol/open-links). Checked before it is spent, so a
+    // refused caller cannot use up the owner's link.
+    const opening = /^\/api\/open\/([a-f0-9]{32})$/.exec(path);
+    if (opening && req.method === 'GET') {
+      if (forwarded(req) || !isLoopback(req) || !LOOPBACK_HOST.test(String(req.headers.host)) || !sameUserPeer(req)) {
+        return reply(res, 403, { error: 'only a browser of this computer\'s owner may open that' });
+      }
+      const target = takeOpenLink(opening[1]);
+      if (!target) return reply(res, 410, { error: 'This link was used or is too old. Run the command again.' });
+      res.writeHead(302, { location: target, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer', ...SECURITY_HEADERS });
+      return res.end();
+    }
+
     if (path === '/api/auth/desktop') {
-      const net = loadNetwork();
-      const trusted = desktopOrigin(req, net);
+      const trusted = desktopOrigin(req, loadNetwork());
       if (!trusted) return reply(res, 403, { error: 'this page is not in this computer\'s network' });
       if (req.method === 'OPTIONS') {
         if (req.headers['access-control-request-private-network'] === 'true') {
@@ -409,6 +434,8 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
       }
       if (req.method !== 'POST') return reply(res, 405, { error: 'POST required' }, trusted);
       const body = await readBody(req).catch(() => ({}));
+      const net = loadNetwork();
+      if (!desktopOrigin(req, net)) return reply(res, 403, { error: 'this page is not in this computer\'s network' });
       if (body.network !== net.id) {
         return reply(res, 409, { error: 'this computer belongs to a different network' }, trusted);
       }
@@ -427,18 +454,18 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
     // answer. Unauthenticated by nature - it is how the caller decides
     // whether we are worth authenticating to. See hubCredential.
     if (path === HELLO_PATH && req.method === 'POST') {
+      const body = await readBody(req).catch(() => ({}));
       const net = loadNetwork();
       if (!net) return json(res, 503, { error: 'this machine is not in a network yet' });
-      const body = await readBody(req).catch(() => ({}));
       const nonce = typeof body?.nonce === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(body.nonce) ? body.nonce : null;
       if (!nonce) return json(res, 400, { error: 'nonce required' });
       return json(res, 200, hubHelloAnswer(net, nonce));
     }
 
     if (path === '/api/hub/identity' && req.method === 'POST') {
+      const body = await readBody(req, 4096).catch(() => ({}));
       const net = loadNetwork();
       if (!net || net.revoked?.[net.self]) return json(res, 403, { error: 'This machine is no longer a network member.' });
-      const body = await readBody(req, 4096).catch(() => ({}));
       if (typeof body.nonce !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(body.nonce)) return json(res, 400, { error: 'Send a valid challenge.' });
       return json(res, 200, signNetworkProof(net, 'hub-identity', {
         nonce: body.nonce, network: net.id, challenge: issueChallenge(), key: net.machines[net.self]?.codeSignPubkey,
@@ -475,7 +502,7 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
       if (req.headers.origin) {
         try { localOrigin = LOOPBACK.test(new URL(req.headers.origin).host); } catch { localOrigin = false; }
       }
-      if (!isLoopback(req) || forwarded(req) || !localHost || !sameSite || !localOrigin) {
+      if (!isLoopback(req) || forwarded(req) || !localHost || !sameSite || !localOrigin || !sameUserPeer(req)) {
         res.writeHead(403, { 'content-type': 'application/json', ...SECURITY_HEADERS });
         return res.end(JSON.stringify({ error: 'only a page served by this machine may do that' }));
       }
@@ -485,14 +512,37 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
       return res.end(JSON.stringify({ local: localKey() }));
     }
 
+    const passkey = /^\/api\/passkey\/(register|save|status|remove|login|verify)$/.exec(path);
+    if (passkey && req.method === 'POST') {
+      const action = passkey[1];
+      const signingIn = action === 'login' || action === 'verify';
+      const caller = signingIn ? null : identify(clientTokenFrom(req.headers.authorization), req);
+      if (!signingIn && caller?.claims.role !== ROLE.DEVICE) return json(res, 401, { error: 'Pair this device first.' });
+      const body = await readBody(req, 64 * 1024).catch(() => null);
+      const current = caller ? stillMember(caller.net, caller.claims) : loadNetwork();
+      if (caller && !current) {
+        return json(res, 403, { error: 'Pair this device again.' });
+      }
+      return passkeyRequest(current, origin, caller?.claims.sub, action, body, (code, result) => {
+        if (result.token) {
+          noteSeen(result.deviceId, now());
+          announceNewDevice(current.devices[result.deviceId], true);
+          result.endpoints = allEndpoints(current);
+          result.trust = hubTrust(current);
+        }
+        return json(res, code, result);
+      });
+    }
+
     // Exchange the short-lived password for a durable device token. The token
     // is signed with the network key, so every machine in the network will
     // accept it - including ones that have never heard of this device.
     if (path === '/api/auth/login' && req.method === 'POST') {
+      // Read the body first: this route saves the member list, and a copy from
+      // before the wait would undo a removal made during it.
+      const body = await readBody(req).catch(() => ({}));
       const net = loadNetwork();
       if (!net) return json(res, 503, { error: 'this machine is not in a network yet' });
-
-      const body = await readBody(req).catch(() => ({}));
       if (body.proofKey !== undefined && (typeof body.proofKey !== 'string' || body.proofKey.length > 512)) return json(res, 400, { error: 'Send a valid browser key.' });
 
       // A browser on the machine itself signs in with the local key instead of
@@ -517,6 +567,20 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
         // a new one is issued - which is what makes pruning stick rather than
         // locking the owner out of their own machine.
         return json(res, 200, localSignIn(net, body.label, body.proofKey));
+      }
+
+      if (typeof body.password === 'string' && body.password.startsWith('desktop-')) {
+        const ticket = browserTickets.get(body.password);
+        browserTickets.delete(body.password);
+        const current = loadNetwork();
+        if (!ticket || !body.proofKey || ticket.expires <= now() || current?.id !== ticket.network ||
+            current.revoked?.[current.self] || current.revoked?.[ticket.machine] || !current.machines[ticket.machine]) {
+          return json(res, 403, { error: 'Open Helm again on the joined computer.' });
+        }
+        const { id, token } = issueDevice(current, body.label || 'this computer', body.proofKey);
+        noteSeen(id, now());
+        announceNewDevice(current.devices[id]);
+        return json(res, 200, { token, deviceId: id, network: current.id, endpoints: allEndpoints(current), trust: hubTrust(current) });
       }
 
       const expected = currentPassword();
@@ -550,7 +614,7 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
       // Pairing is the first time this device was here, and the moment the
       // owner most wants to hear about it: a link that leaked would look
       // exactly like this, and the only witness is a device already paired.
-      q.seenSet.run(id, now());
+      noteSeen(id, now());
       announceNewDevice(net.devices[id]);
       return json(res, 200, {
         token, deviceId: id, network: net.id, endpoints: allEndpoints(net), trust: hubTrust(net),
@@ -561,14 +625,14 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
     // are single-use, short-lived, and only exist because someone with access
     // asked for one moments ago.
     if (path === '/api/join' && req.method === 'POST') {
-      const net = loadNetwork();
-      if (!net) return json(res, 503, { error: 'this machine is not in a network yet' });
-
       if (!joinAllowed()) {
         return json(res, 429, { error: 'too many join attempts - wait a minute' });
       }
 
+      // Read the body first, for the reason given at login above.
       const body = await readBody(req).catch(() => ({}));
+      const net = loadNetwork();
+      if (!net) return json(res, 503, { error: 'this machine is not in a network yet' });
       const code = String(body.code || '').trim().toUpperCase();
       q.inviteSweep.run(now());
       const row = q.inviteGet.get(code);
@@ -596,16 +660,38 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
       });
     }
 
+    if (path === '/api/guest' && guests && req.method === 'POST') {
+      const body = await readBody(req, 256 * 1024).catch(() => null);
+      if (!body) return reply(res, 400, { error: 'Send less than 256 KB.' });
+      return guests.visit(body, (code, value) => reply(res, code, value));
+    }
+
+    if (path.startsWith('/api/phone-control/')) {
+      const action = path.slice('/api/phone-control/'.length);
+      const caller = ['pair', 'receive', 'answer'].includes(action) ? null : identify(clientTokenFrom(req.headers.authorization), req);
+      return phoneRequest(req, res, action, caller, readBody, (status, body) => json(res, status, body));
+    }
+
     // ---------------------------------------------------- authenticated routes
 
     const who = identify(clientTokenFrom(req.headers.authorization), req);
     if (!who) return json(res, 401, { error: 'unauthorized' });
-    const { net, claims } = who;
+    const { claims } = who;
+    let { net } = who;
+    // Every route below that waits for its body must call this before it acts:
+    // the caller, or another member, can be removed during the wait.
+    const stillIn = () => {
+      const current = stillMember(net, claims);
+      if (current) net = current;
+      else json(res, 401, { error: 'unauthorized' });
+      return !!current;
+    };
 
     if (path === '/api/action' && req.method === 'POST') {
       let body;
       try { body = await readBody(req, 64 * 1024 * 1024); }
       catch { return json(res, 400, { error: 'Cannot read this action.' }); }
+      if (!stillIn()) return;
       if (!body || typeof body.env !== 'string' || !Object.hasOwn(net.machines, body.env)
         || !body.params || typeof body.params !== 'object' || Array.isArray(body.params)) {
         return json(res, 400, { error: 'Choose a valid machine and action.' });
@@ -626,6 +712,7 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
       let body;
       try { body = await readBody(req, 16_384); }
       catch { return json(res, 400, { error: 'invalid read request' }); }
+      if (!stillIn()) return;
       if (!body || typeof body.env !== 'string' || !Object.hasOwn(net.machines, body.env)
         || !body.params || typeof body.params !== 'object' || Array.isArray(body.params)) {
         return json(res, 400, { error: 'invalid machine or parameters' });
@@ -672,13 +759,17 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
     if (path === '/api/share/grant' && req.method === 'POST') {
       const { shareName, publicHosts, mintShareGrant, safeSharePath } = await import('@helm/protocol/share');
       const body = await readBody(req, 8192).catch(() => ({}));
+      if (!stillIn()) return;
       const name = shareName(body?.name);
       const host = String(body?.host ?? '').toLowerCase();
       const hosts = [...publicHosts(net), ...(process.env.HELM_SHARE_DOMAIN ? [process.env.HELM_SHARE_DOMAIN] : [])];
       if (!name || !hosts.includes(host)) return json(res, 400, { error: 'not a link of this network' });
+      // As in `authenticate`: a device stays a member until it is removed, and
+      // its expiry is only for older Helm. Every other credential's is a limit.
+      const credentialExpiresAt = claims.role === ROLE.DEVICE ? undefined : claims.exp;
       return json(res, 200, {
         action: `https://${name}.${host}/.helm-share/enter`,
-        grant: mintShareGrant(net, { name, host, sub: claims.sub, authority: claims.issuer, credentialExpiresAt: claims.exp }),
+        grant: mintShareGrant(net, { name, host, sub: claims.sub, authority: claims.issuer, credentialExpiresAt }),
         next: safeSharePath(body?.next),
       });
     }
@@ -697,6 +788,7 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
         return json(res, 403, { error: 'only a machine can gossip the roster' });
       }
       const body = await readBody(req).catch(() => ({}));
+      if (!stillIn()) return;
       mergeRoster(net, body);
       return json(res, 200, roster(loadNetwork()));
     }
@@ -713,6 +805,7 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
 
     if (path === '/api/push/subscribe' && req.method === 'POST') {
       const body = await readBody(req).catch(() => ({}));
+      if (!stillIn()) return;
       const endpoint = String(body.endpoint ?? '');
       const p256dh = String(body.keys?.p256dh ?? '');
       const auth = String(body.keys?.auth ?? '');
@@ -733,6 +826,7 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
     if (path === '/api/desktop/wait' && req.method === 'POST') {
       if (!localPage(req)) return json(res, 403, { error: 'only a Helm window on this computer' });
       const body = await readBody(req).catch(() => ({}));
+      if (!stillIn()) return;
       const id = `${claims.sub}:${String(body.window ?? '').slice(0, 40)}`;
       const state = {
         focused: !!body.focused,
@@ -751,6 +845,7 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
 
     if (path === '/api/push/unsubscribe' && req.method === 'POST') {
       const body = await readBody(req).catch(() => ({}));
+      if (!stillIn()) return;
       if (body.endpoint) q.pushDelete.run(String(body.endpoint));
       else for (const row of q.pushForDevice.all(claims.sub)) q.pushDelete.run(row.endpoint);
       return json(res, 200, { ok: true });
@@ -760,9 +855,20 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
       return json(res, 200, { subscribed: q.pushForDevice.all(claims.sub).length > 0 });
     }
 
+    if (path === '/api/auth/browser' && req.method === 'POST') {
+      if (claims.role !== ROLE.MACHINE || !net.machines[claims.sub] || net.provisional) {
+        return json(res, 403, { error: 'Open Helm on a joined computer.' });
+      }
+      const ticket = 'desktop-' + newId(32);
+      browserTickets.set(ticket, { machine: claims.sub, network: net.id, expires: now() + 60_000 });
+      setTimeout(() => browserTickets.delete(ticket), 60_000).unref();
+      return json(res, 200, { ticket });
+    }
+
     if (path === '/api/auth/rotate' && req.method === 'POST') {
-      confirmNetwork(net);
       const body = await readBody(req).catch(() => ({}));
+      if (!stillIn()) return;
+      confirmNetwork(net);
       return json(res, 200, rotatePassword(null, passwordTtl(body.ttlMs)));
     }
 
@@ -778,9 +884,10 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
     if (path === '/api/invite' && req.method === 'POST') {
       // Paired controllers are the owner's devices too: adding a computer
       // must work from a phone just as adding another controller does.
+      const body = await readBody(req).catch(() => ({}));
+      if (!stillIn()) return;
       confirmNetwork(net);
       q.inviteSweep.run(now());
-      const body = await readBody(req).catch(() => ({}));
       // The kind the inviter says the machine will be. Anything outside the
       // set quietly becomes 'pc', the kind with no extra duties - an invite
       // must never mint something the network does not have a meaning for.
@@ -800,11 +907,12 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
       // hub shows as not online here. It is answered as "seen by this hub",
       // not "seen", and kept out of the roster (see `device_seen`).
       const live = connectedDevices();
-      const seen = new Map(q.seenAll.all().map((r) => [r.device_id, r.seen_at]));
+      const seen = seenTimes();
       return json(res, 200, {
         devices: Object.values(net.devices).map((d) => ({
           ...d,
           self: d.id === claims.sub,
+          control: phoneInfo(net.id, d.id),
           online: live.has(d.id),
           lastSeen: live.has(d.id) ? now() : seen.get(d.id) ?? null,
         })),
@@ -823,7 +931,7 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
         });
       }
       revoke(net, id);
-      if (kind === 'devices') q.seenDelete.run(id);
+      if (kind === 'devices') forgetDevice(net.id, id);
       // Close what they have open, not just what they open next: a machine's
       // daemon socket, and every client socket a removed device holds.
       if (kick) kick(id);
@@ -832,7 +940,8 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
     }
 
     if (path === '/api/digests' && req.method === 'GET') {
-      const limit = Math.min(Number(url.searchParams.get('limit')) || 50, 500);
+      const requested = Number(url.searchParams.get('limit'));
+      const limit = Number.isInteger(requested) && requested > 0 ? Math.min(requested, 500) : 50;
       const env = url.searchParams.get('env');
       return json(res, 200, {
         digests: env ? q.digestByEnv.all(env, limit) : q.digestRecent.all(limit),

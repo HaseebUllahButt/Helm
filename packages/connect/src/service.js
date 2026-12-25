@@ -1,21 +1,33 @@
 import { writeFileSync, mkdirSync, rmSync, existsSync, readFileSync, renameSync } from 'node:fs';
 import { execFile } from 'node:child_process';
+import { setTimeout as delay } from 'node:timers/promises';
 import { promisify } from 'node:util';
-import { join } from 'node:path';
-import { platform, userInfo } from 'node:os';
+import { join, dirname, delimiter } from 'node:path';
+import { platform, setPriority, userInfo } from 'node:os';
 import { fileURLToPath } from 'node:url';
-import { delimiter } from 'node:path';
 import { HOME } from './paths.js';
 import { ensureFastTcp, ensureTcpRecovery } from './network-recovery.js';
+import { configureWsl } from './wsl-service.js';
 import { OWN_NAME } from './own-node.js';
 
 const exec = promisify(execFile);
+async function windowsStartup(unit, remove = false) {
+  try { await configureWsl(unit, remove); }
+  catch (err) {
+    console.warn('Helm could not ' + (remove ? 'remove' : 'set up') + ' Windows sign-in. ' +
+      'Keep Ubuntu open. Check Windows access in Ubuntu. ' + (err.code || ''));
+  }
+}
 const AGENT_UNIT = 'helm-agent.service';
 const SERVE_UNIT = 'helm-serve.service';
 const unitDir = join(HOME, '.config/systemd/user');
 const binPath = fileURLToPath(new URL('../bin/helm.js', import.meta.url));
 const LAUNCH_LABEL = 'dev.helm.serve';
 const launchFile = join(HOME, 'Library/LaunchAgents', `${LAUNCH_LABEL}.plist`);
+// npm and agent launchers must find the same Node as the service, even
+// when both Intel and Apple silicon Homebrew installations exist.
+const macPath = () => [...new Set([join(HOME, '.local/bin'), dirname(process.execPath),
+  ...(process.env.PATH || '').split(':'), '/opt/homebrew/bin', '/usr/local/bin', '/usr/bin', '/bin'].filter(Boolean))].join(':');
 const launchDomain = () => `gui/${userInfo().uid}`;
 const xml = (value) => String(value).replaceAll('&', '&amp;').replaceAll('<', '&lt;')
   .replaceAll('>', '&gt;').replaceAll('"', '&quot;').replaceAll("'", '&apos;');
@@ -44,6 +56,42 @@ export function renamedUnit(text) {
   return next === text ? null : next;
 }
 
+const QUOTED = '"(?:[^"\\\\]|\\\\.)*"';
+/** A start line as Helm writes it: Node, Helm's name, helm.js, then the owner's options. */
+const START_LINE = new RegExp(`^ExecStart=(?:@(${QUOTED}) "${OWN_NAME}"|(${QUOTED})) (${QUOTED}) (?="up"(?: |$))(.*)$`, 'm');
+const plainWord = (quoted) => quoted.slice(1, -1).replace(/\\(.)/g, '$1').replaceAll('%%', '%');
+
+/** The options after `up` in a unit, or null for a start line Helm did not write. */
+export function unitOptions(text) {
+  const line = START_LINE.exec(text);
+  return line ? line[4].match(new RegExp(QUOTED, 'g')).slice(1).map(plainWord) : null;
+}
+
+/**
+ * A unit names Node by its full path, and nvm, fnm and others move it. Only
+ * the program and Node's folder in PATH change: the options and the other
+ * lines are the owner's. A helm.js that is still there stays too, so a
+ * `helm start` from another checkout does not take over the service. Returns the new text, or null when nothing changes.
+ */
+export function refreshedUnit(text, { node = process.execPath, bin = binPath } = {}) {
+  const line = START_LINE.exec(text);
+  if (!line) return null;
+  const old = plainWord(line[1] ?? line[2]);
+  const program = existsSync(plainWord(line[3])) ? plainWord(line[3]) : bin;
+  if (old === node && program === plainWord(line[3])) return null;
+  let next = text.replace(START_LINE, () => `${execStart(node, [program])} ${line[4]}`);
+  if (dirname(old) !== dirname(node)) {
+    next = next.replace(new RegExp(`^Environment=(${QUOTED})$`, 'gm'), (whole, quoted) => {
+      const value = plainWord(quoted);
+      if (!value.startsWith('PATH=')) return whole;
+      const dirs = value.slice(5).split(delimiter).map((dir) => dir === dirname(old) ? dirname(node) : dir);
+      if (!dirs.includes(dirname(node))) dirs.push(dirname(node));
+      return `Environment=${systemdArg(`PATH=${[...new Set(dirs)].join(delimiter)}`)}`;
+    });
+  }
+  return next;
+}
+
 /**
  * Give an installed service the new start line, and start it again so it
  * takes effect now. Only the unit that runs this process, and only once:
@@ -64,7 +112,12 @@ export async function renameService({ dir = unitDir, run = exec, units = [SERVE_
     if (!next) continue;
     // A `helm up` run by hand must not restart the service under it.
     if (Number(await show(unit, 'MainPID').catch(() => '')) !== process.pid) continue;
-    const before = program(await show(unit, 'ExecStart'));
+    const loaded = await show(unit, 'ExecStart');
+    // An extra file (a drop-in) can hold the start line. Then this file does
+    // not count: a change here has no effect, and its undo costs seconds.
+    const own = START_LINE.exec(text);
+    if (own && !loaded.includes(plainWord(own[3]))) continue;
+    const before = program(loaded);
     const write = (body) => { writeFileSync(`${file}.tmp`, body); renameSync(`${file}.tmp`, file); };
     write(next);
     await run('systemctl', ['--user', 'daemon-reload']);
@@ -78,6 +131,33 @@ export async function renameService({ dir = unitDir, run = exec, units = [SERVE_
     return true;
   }
   return false;
+}
+
+/**
+ * Each agent runs in its own systemd group, and Linux divides a busy
+ * processor evenly between groups. With twenty agents that build and test,
+ * Helm waited longer for its turn than it ran, and every agent waits for
+ * Helm. A larger share lets Helm go first; it takes nothing from the agents
+ * while Helm is idle. A share that the owner set stays. It lasts until the
+ * computer restarts, and Helm asks again at each start.
+ *
+ * Some schedulers (scx_lavd on the owner's `why`) ignore shares and follow
+ * only a process's own priority. Where the owner's account may raise that,
+ * Helm does so for its main thread alone: with reset-on-fork, agents and
+ * other programs it starts keep the normal priority.
+ */
+export async function raiseShare({ run = exec, units = [SERVE_UNIT, AGENT_UNIT] } = {}) {
+  if (platform() !== 'linux' || process.env.HELM_NO_SERVICE === '1' || !process.env.INVOCATION_ID) return;
+  for (const unit of units) {
+    const { stdout } = await run('systemctl', ['--user', 'show', unit, '-p', 'MainPID,CPUWeight']);
+    if (!stdout.split('\n').includes(`MainPID=${process.pid}`)) continue;
+    if (!/^CPUWeight=\d+$/m.test(stdout)) {
+      await run('systemctl', ['--user', 'set-property', '--runtime', unit, 'CPUWeight=1000']);
+    }
+    await run('chrt', ['--reset-on-fork', '--other', '--pid', '0', String(process.pid)]);
+    try { setPriority(process.pid, -10); } catch { /* This account may not. */ }
+    return;
+  }
 }
 
 /**
@@ -105,7 +185,7 @@ export async function installService({ mode = 'agent', args = [] } = {}) {
   const fast = await ensureFastTcp();
   if (fast.repair) console.warn(`  fast sending on lossy links needs setup: run ${fast.repair}`);
   if (platform() === 'darwin') {
-    const searchPath = [join(HOME, '.local/bin'), '/opt/homebrew/bin', '/usr/local/bin', process.env.PATH].filter(Boolean).join(':');
+    const searchPath = macPath();
     const logs = join(HOME, 'Library/Logs/helm');
     mkdirSync(logs, { recursive: true });
     mkdirSync(join(HOME, 'Library/LaunchAgents'), { recursive: true });
@@ -119,9 +199,7 @@ export async function installService({ mode = 'agent', args = [] } = {}) {
 <key>StandardOutPath</key><string>${xml(join(logs, 'serve.log'))}</string>
 <key>StandardErrorPath</key><string>${xml(join(logs, 'serve.log'))}</string>
 </dict></plist>\n`);
-    await exec('launchctl', ['bootout', `${launchDomain()}/${LAUNCH_LABEL}`]).catch(() => {});
-    await exec('launchctl', ['bootstrap', launchDomain(), launchFile]);
-    return { installed: true, unit: LAUNCH_LABEL };
+    return loadMacService();
   }
   if (platform() !== 'linux') {
     console.log(
@@ -134,27 +212,12 @@ export async function installService({ mode = 'agent', args = [] } = {}) {
   mkdirSync(unitDir, { recursive: true });
 
   // systemd hands a unit a minimal PATH, which will not include the places a
-  // single-binary tool installs itself. Carry the paths that matter, and pin
-  // the runtime binary outright if we can find it now.
+  // single-binary tool installs itself. Include the paths used by agent programs.
   const searchPath = [
     join(HOME, '.local/bin'), join(HOME, 'bin'),
     '/usr/local/bin', '/usr/bin', '/bin',
     ...(process.env.PATH ?? '').split(delimiter),
   ].filter((p, i, a) => p && a.indexOf(p) === i).join(':');
-
-  let herdrBin = '';
-  if (process.env.HELM_HERDR_BIN?.trim()) {
-    herdrBin = `Environment=${systemdArg(`HELM_HERDR_BIN=${process.env.HELM_HERDR_BIN.trim()}`)}\n`;
-  } else {
-    try {
-      // Resolve against the PATH we put in the unit. A login shell can rewrite
-      // PATH and select a different Herdr install than helm's own launcher.
-      const { stdout } = await exec('sh', ['-c', 'command -v herdr'], {
-        env: { ...process.env, PATH: searchPath },
-      });
-      if (stdout.trim()) herdrBin = `Environment=${systemdArg(`HELM_HERDR_BIN=${stdout.trim()}`)}\n`;
-    } catch { /* fall back to PATH lookup at run time */ }
-  }
 
   writeFileSync(
     join(unitDir, UNIT),
@@ -174,7 +237,7 @@ Restart=always
 RestartSec=3
 Environment=NODE_ENV=production
 Environment=${systemdArg(`PATH=${searchPath}`)}
-${herdrBin}
+
 [Install]
 WantedBy=default.target
 `
@@ -202,6 +265,7 @@ WantedBy=default.target
       `    sudo loginctl enable-linger ${userInfo().username}`
     );
   }
+  await windowsStartup(UNIT);
   return { installed: true, unit: UNIT, lingering };
 }
 
@@ -219,6 +283,7 @@ export async function uninstallService({ mode = 'agent' } = {}) {
   await (await import('./update.js')).removeUpdateTimer().catch(() => {});
   const file = join(unitDir, UNIT);
   if (existsSync(file)) rmSync(file);
+  await windowsStartup(UNIT, true);
   await exec('systemctl', ['--user', 'daemon-reload']).catch(() => {});
   return { removed: true };
 }
@@ -252,25 +317,101 @@ export async function pauseServices() {
 
 export async function resumeServices(units) {
   if (platform() === 'darwin') {
-    if (units.length) await exec('launchctl', ['bootstrap', launchDomain(), launchFile]);
+    if (units.length) await bootstrapMacService();
     return;
   }
   for (const unit of units) await exec('systemctl', ['--user', 'start', unit]);
 }
 
+// bootout returns before launchd releases the old service label. During
+// that interval bootstrap reports EIO (5), even for a valid login service.
+async function bootstrapMacService() {
+  const deadline = Date.now() + 15_000;
+  for (;;) {
+    try { return await exec('launchctl', ['bootstrap', launchDomain(), launchFile]); }
+    catch (error) {
+      if (error.code !== 5 || Date.now() >= deadline) throw error;
+      await delay(250);
+    }
+  }
+}
+
+async function loadMacService() {
+  await exec('launchctl', ['bootout', `${launchDomain()}/${LAUNCH_LABEL}`]).catch(() => {});
+  await bootstrapMacService();
+  return { installed: true, unit: LAUNCH_LABEL };
+}
+
+/** The options the installed service starts `helm up` with; none when it has no service file Helm wrote. */
+async function savedOptions() {
+  if (platform() === 'darwin') {
+    if (!existsSync(launchFile)) return [];
+    const { stdout } = await exec('/usr/bin/plutil', ['-convert', 'json', '-o', '-', launchFile]);
+    const { ProgramArguments: saved } = JSON.parse(stdout);
+    return Array.isArray(saved) && saved[2] === 'up' ? saved.slice(3) : [];
+  }
+  const file = [SERVE_UNIT, AGENT_UNIT].map((unit) => join(unitDir, unit)).find((path) => existsSync(path));
+  return (file && unitOptions(readFileSync(file, 'utf8'))) || [];
+}
+
+/**
+ * Start options for a machine that becomes the home at `home`, or a pc again
+ * (`home` null). Only that address and the listen address change: the port,
+ * name, tunnel and other addresses are the owner's.
+ */
+export function homeOptions(options, home) {
+  const kept = [];
+  for (let i = 0; i < options.length; i++) {
+    const flag = options[i];
+    if (flag !== '--advertise' && flag !== '--host') { kept.push(flag); continue; }
+    const value = options[i + 1]?.startsWith('--') === false ? options[++i] : null;
+    if (flag === '--host' || !value || value.replace(/\/$/, '') === home) continue;
+    // An https address is what made this machine the home.
+    if (home || !value.startsWith('https://')) kept.push(flag, value);
+  }
+  return [...(home ? ['--advertise', home] : []), ...kept, '--host', home ? '127.0.0.1' : '0.0.0.0'];
+}
+
+/** Install the service again for a new home address, with its other options kept. */
+export async function installForHome(home) {
+  return installService({ mode: 'serve', args: homeOptions(await savedOptions(), home) });
+}
+
 /** Reinstalling preserves an existing home's listen/advertise arguments. */
 export async function startService({ port = 8787 } = {}) {
   if (platform() === 'darwin' && process.env.HELM_NO_SERVICE !== '1' && existsSync(launchFile)) {
-    await exec('launchctl', ['bootout', `${launchDomain()}/${LAUNCH_LABEL}`]).catch(() => {});
-    await exec('launchctl', ['bootstrap', launchDomain(), launchFile]);
-    return { installed: true, unit: LAUNCH_LABEL };
+    // Homebrew moves Node when it upgrades. Refresh only the executable
+    // paths and keep the owner's arguments and other login settings.
+    const plist = (...args) => exec('/usr/bin/plutil', args);
+    const { stdout } = await plist('-convert', 'json', '-o', '-', launchFile);
+    const { ProgramArguments: saved, EnvironmentVariables: env } = JSON.parse(stdout);
+    if (!Array.isArray(saved) || saved[2] !== 'up') throw new Error(`Check the Helm login service in ${launchFile}.`);
+    const path = macPath();
+    if (saved[0] !== process.execPath || saved[1] !== binPath || env?.PATH !== path) {
+      const temp = `${launchFile}.${process.pid}.tmp`;
+      writeFileSync(temp, readFileSync(launchFile), { flag: 'wx', mode: 0o600 });
+      try {
+        const args = [process.execPath, binPath, ...saved.slice(2)];
+        await plist('-replace', 'ProgramArguments', '-json', JSON.stringify(args), temp);
+        await plist('-replace', 'EnvironmentVariables.PATH', '-string', path, temp);
+        renameSync(temp, launchFile);
+      } finally { rmSync(temp, { force: true }); }
+    }
+    return loadMacService();
   }
   if (platform() === 'linux' && process.env.HELM_NO_SERVICE !== '1') {
     for (const unit of [SERVE_UNIT, AGENT_UNIT]) {
-      if (existsSync(join(unitDir, unit))) {
+      const file = join(unitDir, unit);
+      if (existsSync(file)) {
+        const next = refreshedUnit(readFileSync(file, 'utf8'));
+        if (next) {
+          writeFileSync(`${file}.tmp`, next);
+          renameSync(`${file}.tmp`, file);
+        }
         await exec('systemctl', ['--user', 'daemon-reload']);
         await exec('systemctl', ['--user', 'enable', unit]);
         await exec('systemctl', ['--user', 'restart', unit]);
+        await windowsStartup(unit);
         return { installed: true, unit };
       }
     }

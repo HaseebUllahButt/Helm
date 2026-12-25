@@ -1,4 +1,5 @@
 import { errorMessage } from '../errors';
+import { ErrorBar } from '../ErrorBar';
 import { WindowedRow, useEarlierOnScroll } from './WindowedRow';
 import { useCopySelection } from '../useCopySelection';
 import type { Transcribe } from './voice';
@@ -7,6 +8,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { Confirm, TextPrompt } from '../Modal';
 import { recacheWarning, type Recache } from '@helm/usage/recache';
 import { Markdown } from '../Markdown';
+import { MessageText } from '../leftToRight';
 import { DeliveryStatus } from './DeliveryStatus';
 import { Composer } from './Composer';
 import { Controls, trayPrefs, type Kind } from './Controls';
@@ -16,11 +18,13 @@ import { useAccountLimits } from './useAccountLimits';
 import { nativeConversation } from './nativeView';
 import { CompactionLine, GoneImage } from './Transcript';
 import { CanvasContext, VisualReply, Visuals, type CanvasVisuals, type VisualReader, visualPart } from './VisualReply';
-import { useChatKeys, useDeleteKey } from './chatKeys';
+import { modeKey, useChatKeys, useDeleteKey } from './chatKeys';
 import { Canvas, chatPages, useCanvas } from './Canvas';
 import { isImageAttachment, numbered, prepareAttachment } from './image';
 import { useDraftImages } from './useDraftImages';
 import { useDraftStorage } from '../useDraftStorage';
+import { useSentDraft } from './useSentDraft';
+import { newMessageId } from '@helm/protocol/reliable-input';
 import { userMessage } from './userMessage';
 import { useGitStatus } from './gitStatus';
 import { ThreadDetails, type DetailsTab } from './ThreadDetails';
@@ -304,6 +308,16 @@ export function SessionView({ client, env, machines, session, terminals = [], on
 
   const [sending, setSending] = useState(false);
   const { images, setImages, loading: loadingImages, saving: savingImages } = useDraftImages<{ name: string; mime: string; data: string; url: string }>(env.id, session.id, setError);
+  const sent = useSentDraft(client, env.id, session.id, () => { setDraft(''); void setImages([]); });
+  useEffect(() => {
+    // Retry on the failure card sends the same words: they leave the box.
+    const retried = (event: Event) => {
+      const { env: machine, id, messageId } = (event as CustomEvent).detail;
+      if (machine === env.id && id === session.id && sent.owns(messageId)) { setDraft(''); void setImages([]); }
+    };
+    window.addEventListener('helm:retried-send', retried);
+    return () => window.removeEventListener('helm:retried-send', retried);
+  }, [env.id, session.id]);
   const [preparingImages, setPreparingImages] = useState(false);
   const imageBusy = useRef(0);
   const attachImages = async (files: FileList | File[]) => {
@@ -341,11 +355,18 @@ export function SessionView({ client, env, machines, session, terminals = [], on
       return;
     }
     setSending(true); setError('');
-    try {
-      const result = await client.input(env.id, { id: session.id, data: body + '\n',
-        ...(attachments.length ? { attachments: attachments.map(image => ({ filename: image.name, mime: image.mime, data: image.data })) } : {}) });
+    const messageId = newMessageId();
+    sent.begin(messageId);
+    const clearSent = async () => {
+      // After a chat switch the saved draft can hold the next message.
+      if (!sent.mounted.current && !sent.owns(messageId)) return;
       setDraft(current => current === body ? '' : current);
       await setImages(current => current.filter(image => !attachments.includes(image)));
+    };
+    try {
+      const result = await client.input(env.id, { id: session.id, data: body + '\n',
+        ...(attachments.length ? { attachments: attachments.map(image => ({ filename: image.name, mime: image.mime, data: image.data })) } : {}) }, 120_000, messageId);
+      await clearSent();
       if (session.nativeChat && (result?.terminal || body.trimStart().startsWith('/'))) setNativeNotice(body.trim());
       else {
         // The next read replaces this guess, as it always did.
@@ -354,8 +375,13 @@ export function SessionView({ client, env, machines, session, terminals = [], on
           attachments: attachments.map(image => ({ filename: image.name, mime: image.mime, data: image.data })) }] : m);
       }
       setTimeout(refresh, 600);
-    } catch (e: any) { setError(errorMessage(e)); }
-    finally { setSending(false); }
+    } catch (e: any) {
+      // Still on its way: the app keeps sending it and the chat shows it.
+      // Words left in the box would invite a second copy.
+      if (sent.onItsWay(messageId)) await clearSent();
+      else setError(errorMessage(e));
+    }
+    finally { sent.end(messageId); setSending(false); }
   };
 
   const key = async (k: string) => {
@@ -478,9 +504,7 @@ export function SessionView({ client, env, machines, session, terminals = [], on
   useEffect(() => {
     if (!session.nativeChat || raw) return;
     const onKey = (event: KeyboardEvent) => {
-      if (event.key !== 'Tab' || !event.shiftKey || event.ctrlKey || event.metaKey || event.altKey
-        || settingBusy || sending || status === 'blocked' || !env.online
-        || document.querySelector('[aria-modal="true"]')) return;
+      if (!modeKey(event) || settingBusy || sending || status === 'blocked' || !env.online) return;
       const ring = (nativeOptions?.modes ?? []).filter(mode => mode.id !== 'plan');
       if (ring.length < 2) return;
       event.preventDefault();
@@ -523,8 +547,8 @@ export function SessionView({ client, env, machines, session, terminals = [], on
           onConfirm={() => { const { value } = switchAsk; setSwitchAsk(null); void pickNative('model', value, true); }}
         />
       )}
-      {(error || (!messages && readError)) && <div className="error floating" role="alert" onClick={() => setError('')}>{error || readError}</div>}
-      {storage.error && <div className="error floating" role="alert">{storage.error}</div>}
+      <ErrorBar className="floating" text={error || (!messages && readError) || ''} onClose={error ? () => setError('') : undefined} />
+      <ErrorBar className="floating" text={storage.error} />
     </Composer>
   );
 
@@ -539,7 +563,7 @@ export function SessionView({ client, env, machines, session, terminals = [], on
         {/* As in a Helm chat: the title and what needs a look now. Where it
             runs and with what are a hover away and in the ⋯ menu. */}
         <div className="titles" title={where}>
-          <h1>{session.title}</h1>
+          <h1 dir="auto">{session.title}</h1>
           {!isShell && messages && (readError || !env.online) && <span className="sub"><span className="offline" role="status">Saved chat · reconnecting…</span></span>}
         </div>
         <StatusChip status={compacting && status === 'working' ? 'compacting' : status} at={statusAt} />
@@ -651,8 +675,8 @@ export function SessionView({ client, env, machines, session, terminals = [], on
       {(!raw || session.nativeCli) && (session.nativeChat
         ? <NativeClaudeApprovals client={client} env={env.id} sessionId={session.id} handle={questionHandle}>{composer}</NativeClaudeApprovals>
         : composer())}
-      {raw && !session.nativeCli && error && <div className="error floating" role="alert" onClick={() => setError('')}>{error}</div>}
-      {raw && !session.nativeCli && storage.error && <div className="error floating" role="alert">{storage.error}</div>}
+      {raw && !session.nativeCli && <ErrorBar className="floating" text={error} onClose={() => setError('')} />}
+      {raw && !session.nativeCli && <ErrorBar className="floating" text={storage.error} />}
     </>
   );
 }
@@ -681,7 +705,7 @@ function NativeClaudeApprovals({ client, env, sessionId, handle, children }: {
       banner: pending ? <div className="ask-box">
         <PermissionSheet key={pending.requestId} variant="banner" permission={pending} busy={busy} onAnswer={d => void answer(d)} onHandle={hold}
           savePassword={(password) => client.rpc(env, 'sudo.setup', { do: 'save', password }, 30_000)} />
-        {error && <div className="error" role="alert">{error}</div>}
+        <ErrorBar text={error} onClose={() => setError('')} />
       </div> : undefined,
     })}</>;
   }
@@ -689,7 +713,7 @@ function NativeClaudeApprovals({ client, env, sessionId, handle, children }: {
   return <div className="composer-wrap"><div className="composer-col">
     {pending && <PermissionSheet key={pending.requestId} permission={pending} busy={busy} onAnswer={d => void answer(d)}
       savePassword={(password) => client.rpc(env, 'sudo.setup', { do: 'save', password }, 30_000)} />}
-    {error && <div className="error" role="alert">{error}</div>}
+    <ErrorBar text={error} onClose={() => setError('')} />
   </div></div>;
 }
 
@@ -787,7 +811,7 @@ const Turn = memo(function Turn({ m }: { m: Message }) {
         <div className="bubble">{!!display.attachments?.length && <div className="turn-images">{display.attachments.map((a, i) => a.data
           ? <img key={i} className="turn-image" src={`data:${a.mime};base64,${a.data}`} alt={a.filename} title={`Image #${i + 1}${a.filename ? ` · ${a.filename}` : ''}`} loading="lazy" decoding="async" />
           : <GoneImage key={i} filename={a.filename} />
-        )}</div>}{display.text}</div>
+        )}</div>}<MessageText text={display.text ?? ''} /></div>
       </div>
     );
   }

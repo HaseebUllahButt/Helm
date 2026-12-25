@@ -126,7 +126,7 @@ export async function diagnose({
   checks.push(stray.length
     ? check('agent-stops', 'warning',
       `${stray.length === 1 ? '1 agent process' : `${stray.length} agent processes`} stopped in the last 7 days without Helm asking. Newest: ${describeStop(stray.at(-1))}`,
-      `Read ${STOPS_FILE()}: each line lists the programs that started just before the stop.`)
+      `See ${STOPS_FILE()} for details.`)
     : check('agent-stops', 'ok', 'No agent process stopped without Helm asking in the last 7 days.'));
   if (!net) return finish(checks);
 
@@ -151,7 +151,7 @@ export async function diagnose({
         checks.push(check('app-version', 'warning', 'The app and running Helm use different versions.', 'Check Settings > Updates. Let the current update finish.'));
       }
       if (value?.sync?.reason || value?.sync?.diverged) checks.push(check('updates', 'warning', 'Automatic updates need attention.', 'Open Settings > Updates to see the reason.'));
-      if (value?.terminals === 'panes') checks.push(check('terminals', 'warning', 'Terminals use the slower fallback.', 'Check terminal support in the installer before reinstalling.'));
+      if (value?.terminals === 'unavailable') checks.push(check('terminals', 'warning', 'Helm cannot open terminals.', 'Run the Helm installer again on this computer.'));
     }
     if (routes.status === 'rejected' || !Array.isArray(routes.value?.machines)) {
       checks.push(check('routes', 'warning', 'Helm could not report its machine connections.', 'Check helm status and Settings > Updates.'));

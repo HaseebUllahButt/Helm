@@ -94,7 +94,7 @@ test('the link lets in only the add-on with the key, and the driver with the tok
 });
 
 // A stand-in for one profile's copy of the add-on: it proves the key and opens tabs.
-const fakeAddOn = (dir, { profile, userAgent = 'Chrome/150', firstTab = 100 }) => new Promise((resolve, reject) => {
+const fakeAddOn = (dir, { profile, userAgent = 'Chrome/150', firstTab = 100, onCdp }) => new Promise((resolve, reject) => {
   const { port, key } = JSON.parse(readFileSync(join(dir, 'helm-link.json'), 'utf8'));
   const ws = new WebSocket(`ws://127.0.0.1:${port}/extension`, { origin: `chrome-extension://${ext.EXTENSION_ID}` });
   const addOn = { ws, calls: [], closedWith: null }; let next = firstTab;
@@ -103,6 +103,7 @@ const fakeAddOn = (dir, { profile, userAgent = 'Chrome/150', firstTab = 100 }) =
     if (message.type === 'challenge') { ws.send(JSON.stringify({ type: 'hello', proof: createHmac('sha256', Buffer.from(key, 'hex')).update(`helm-extension:${message.nonce}`).digest('hex'), nonce: 'n1', userAgent, version: ext.EXTENSION_VERSION, profile, tabs: [] })); return; }
     if (message.type === 'welcome') { resolve(addOn); return; }
     addOn.calls.push(message.method);
+    if (onCdp && message.method === 'cdp') { onCdp(message.params.method, () => ws.send(JSON.stringify({ id: message.id, result: {} }))); return; }
     const tabId = next++;
     ws.send(JSON.stringify({ id: message.id, result: message.method === 'tabs.create' ? { tabId, targetId: `T${tabId}` } : { from: profile } }));
   });
@@ -141,6 +142,30 @@ test('each profile of the owner\'s browser has its own link, and a tab\'s steps 
   assert.equal(relay.tabs.has(100), false); assert.equal(relay.tabs.has(200), true);
   assert.deepEqual(relay.profiles, [work]);
   two.ws.close();
+});
+
+test('a new tab goes to its address only after its set-up has its answers', async t => {
+  // A page that loaded before that was never seen as loaded: the open waited 10 s and failed.
+  const dir = mkdtempSync(join(process.env.HELM_DIR, 'setup-'));
+  const relay = await new ExtensionRelay({ linkFile: join(dir, 'helm-link.json'), extensionId: ext.EXTENSION_ID, version: ext.EXTENSION_VERSION }).start();
+  t.after(() => relay.stop());
+  const seen = []; let answerSetup, went; const gone = new Promise(resolve => { went = resolve; });
+  const asked = new Promise(resolve => { answerSetup = resolve; });
+  await fakeAddOn(dir, { profile: 'a'.repeat(32), onCdp: (method, answer) => {
+    seen.push(method);
+    if (method === 'Page.getFrameTree') answerSetup(answer); else answer();
+    if (method === 'Page.navigate') went();
+  } });
+  const client = { announced: new Set(), aliases: new Set(), tabAliases: new Map(), ws: { readyState: 3 } };
+  await relay.command(client, { method: 'Target.createTarget', params: { url: 'https://example.test/' } });
+  const { sessionId } = [...relay.tabs.values()][0];
+  const setup = relay.command(client, { method: 'Page.getFrameTree', sessionId });
+  await relay.command(client, { method: 'Runtime.runIfWaitingForDebugger', sessionId });
+  const answer = await asked;
+  // This later command makes the whole trip, so a page load sent too early would show here.
+  await relay.command(client, { method: 'Page.enable', sessionId });
+  assert.equal(seen.includes('Page.navigate'), false, 'the tab still waits');
+  answer(); await setup; await gone;
 });
 
 test('a new Helm reloads the add-on only where Developer mode keeps it on, and sees where the browser turned it off', async t => {

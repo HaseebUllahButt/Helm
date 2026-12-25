@@ -1,12 +1,12 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 import { readFile } from 'node:fs/promises';
 import { chromium } from '@playwright/test';
 
 let browser, script, css;
 before(async () => {
-  const result = await build({ stdin: { contents: `
+  script = await appScript({ stdin: { contents: `
     import React, {useLayoutEffect} from 'react';
     import {WindowedRow} from './apps/web/src/session/WindowedRow';
     import { createRoot } from 'react-dom/client';
@@ -23,6 +23,18 @@ before(async () => {
       emit({type:'turn.done',turnId:'t'+i,status:'ok'});
     }
     const root = createRoot(document.getElementById('root'));
+    window.tallChat=()=>{
+      const tall = emptyLog(); let n = 0;
+      const add = e => apply(tall, {seq: ++n, at: n, ...e});
+      for (let i = 0; i < 12; i++) {
+        add({type:'turn.start',turnId:'t'+i,text:'Tall question '+i});
+        add({type:'item.start',turnId:'t'+i,id:'a'+i,kind:'text'});
+        add({type:'item.delta',id:'a'+i,text:'A line of a long answer.\\n\\n'.repeat(200)+'End '+i});
+        add({type:'item.done',id:'a'+i,status:'ok'});
+        add({type:'turn.done',turnId:'t'+i,status:'ok'});
+      }
+      root.render(<Transcript key="tall" turns={tall.turns} status="idle" loaded />);
+    };
     window.selectionList=()=>root.render(<SelectedList />);
     function SelectedList() {
       useLayoutEffect(()=>{
@@ -34,8 +46,7 @@ before(async () => {
       return <div className="chat"><div className="timeline">{Array.from({length:40},(_,i)=><WindowedRow key={i} enabled eager><p data-select={i} style={{height:100}}>Selected words {i}</p></WindowedRow>)}</div></div>;
     }
     root.render(<Transcript place="long" turns={log.turns} status="idle" loaded />);
-  `, loader: 'tsx', resolveDir: process.cwd() }, bundle: true, write: false, format: 'iife', jsx: 'automatic' });
-  script = result.outputFiles[0].text;
+  `, loader: 'tsx', resolveDir: process.cwd() } });
   css = (await readFile('apps/web/src/styles.css', 'utf8')).replace(/^@import[^;]+;/gm, '');
   browser = await chromium.launch({ headless: true, ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
 });
@@ -45,7 +56,7 @@ async function open(t, width = 390) {
   t.after(() => page.close());
   await page.setContent('<div id="root" style="height:100vh;display:flex;flex-direction:column;min-height:0"></div>');
   await page.addStyleTag({ content: css });
-  await page.addScriptTag({ content: script });
+  await script(page);
   await page.locator('[data-turn-id="t299"]').first().waitFor({ state: 'visible' });
   return page;
 }
@@ -60,6 +71,25 @@ for (const width of [390, 1280]) test(`long chats draw nearby turns and reveal o
   await page.getByRole('button', { name: 'Scroll to the latest message' }).click();
   await page.locator('.turn.user[data-turn-id="t299"]').waitFor({ state: 'visible' });
   assert.ok(await page.locator('.turn.user').count() < 35);
+});
+
+test('a few very long turns draw only near the reader', async t => {
+  const page = await open(t);
+  await page.evaluate(() => window.tallChat());
+  await page.getByText('End 11', { exact: true }).waitFor({ state: 'visible' });
+  assert.equal(await page.locator('[data-row-turn]').count(), 12);
+  assert.ok(await page.locator('.md').count() <= 3, 'opening formats only the newest answers');
+  // Each jump lands on its message, though turns drawn on the way grow.
+  for (const turn of ['t11', 't10', 't9', 't8']) {
+    await page.getByRole('button', { name: 'Go to your previous message' }).click();
+    await page.waitForFunction(id => {
+      const top = document.querySelector('.chat').getBoundingClientRect().top;
+      return Math.abs(document.querySelector(`[data-row-turn="${id}"]`).getBoundingClientRect().top - top - 10) < 2;
+    }, turn, { timeout: 5000 });
+  }
+  await page.locator('.chat').evaluate(el => { el.scrollTop = 0; });
+  await page.locator('.turn.user[data-turn-id="t0"]').waitFor({ state: 'visible' });
+  await page.waitForFunction(() => document.querySelectorAll('.md').length <= 3);
 });
 
 test('selected words and open tools survive offscreen cleanup', async t => {

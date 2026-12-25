@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, writeFileSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
@@ -13,7 +13,8 @@ import { execFileSync } from 'node:child_process';
  */
 // The update lock lives in HELM_DIR; never the real one from a test.
 process.env.HELM_DIR = mkdtempSync(join(tmpdir(), 'helm-update-dir-'));
-const { selfUpdate, restartServices, currentVersion, makeBundle, syncFromBundle, rebuildIfCommitted, rebuildStaleApp, watchCheckout } = await import('../packages/connect/src/update.js');
+const { selfUpdate, restartServices, currentVersion, makeBundle, syncFromBundle, recentCommits, rebuildIfCommitted, rebuildStaleApp, watchCheckout } = await import('../packages/connect/src/update.js');
+const { synchronizeVersion } = await import('../packages/connect/src/version-sync.js');
 
 const git = (cwd, args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
 
@@ -73,7 +74,7 @@ test('restart is immediate with busy chats and an active transfer', async (t) =>
   assert.equal(calls().length, 1);
 });
 
-test('an update retires old waiters and immediately queues daemon replacement', async (t) => {
+test('an update retires old waiters and immediately queues daemon replacement', { skip: process.platform === 'darwin' && 'a fake systemd records the restart' }, async (t) => {
   const calls = fakeServices(t);
   const { remote, installed } = make();
   commit(remote, 'two');
@@ -87,7 +88,7 @@ test('an update retires old waiters and immediately queues daemon replacement', 
   ]);
 });
 
-test('a refused restart is reported and remains retryable', async (t) => {
+test('a refused restart is reported and remains retryable', { skip: process.platform === 'darwin' && 'a fake systemd refuses the restart' }, async (t) => {
   fakeServices(t, true);
   const { remote, installed } = make();
   commit(remote, 'two');
@@ -133,6 +134,17 @@ test('a living updater owns its lock until it finishes', async () => {
   assert.equal(result.reason, 'an update is already running');
   const { rmSync } = await import('node:fs');
   rmSync(lock);
+});
+
+test('a full disk is named, and leaves no lock behind', async t => {
+  const { installed } = make();
+  const { default: fs } = await import('node:fs');
+  const { syncBuiltinESMExports } = await import('node:module');
+  const full = t.mock.method(fs, 'writeFileSync', () => { throw Object.assign(new Error('ENOSPC'), { code: 'ENOSPC' }); });
+  syncBuiltinESMExports();
+  try { await assert.rejects(update(installed), /disk is full/); }
+  finally { full.mock.restore(); syncBuiltinESMExports(); }
+  assert.match((await update(installed)).reason, /already at/);
 });
 
 test('a new commit lands as a hard reset to it', async () => {
@@ -384,6 +396,11 @@ test('a lock left by a crashed update goes stale instead of blocking forever', a
   const old = new Date(Date.now() - 31 * 60_000);
   (await import('node:fs')).utimesSync(lock, old, old);
   assert.equal((await update(installed)).updated, true);
+  // A Mac notes no start time: another program with that number is not the updater.
+  commit(remote, 'three');
+  writeFileSync(lock, JSON.stringify({ pid: process.pid, start: null }));
+  (await import('node:fs')).utimesSync(lock, old, old);
+  assert.equal((await update(installed)).updated, true);
 });
 
 // ------------------------------------------------- the owner's own versions
@@ -404,8 +421,31 @@ test('GitHub only replaces my changes when asked, and keeps them on a backup bra
   const r = await selfUpdate(installed, { rebuild: false, restart: false, replace: true });
   assert.equal(r.updated, true);
   assert.equal(git(installed, ['rev-parse', 'HEAD']), git(remote, ['rev-parse', 'HEAD']));
-  assert.equal(git(installed, ['rev-parse', r.backup]), mine, 'the saved change is on the backup branch');
-  assert.match(git(installed, ['stash', 'list']), /helm backup/, 'the unsaved one is stashed');
+  assert.equal(git(installed, ['rev-parse', `${r.backup}^`]), mine, 'the saved change is on the backup branch');
+  assert.equal(git(installed, ['show', `${r.backup}:draft.txt`]), 'not saved yet', 'and the unsaved one too');
+  assert.equal(git(installed, ['status', '--porcelain']), '');
+});
+
+test('a replace that fails leaves the unsaved edits in the folder', async t => {
+  const { remote, installed } = make();
+  own(installed, 'gone.txt', 'deleted below');
+  const edits = () => [git(installed, ['status', '--porcelain']), readFileSync(join(installed, 'v'), 'utf8')];
+  writeFileSync(join(installed, 'v'), 'half done\n'); writeFileSync(join(installed, 'draft.txt'), 'new\n');
+  rmSync(join(installed, 'gone.txt'));
+  const before = edits();
+  // GitHub does not answer.
+  git(installed, ['remote', 'set-url', 'origin', join(remote, 'missing')]);
+  await assert.rejects(selfUpdate(installed, { restart: false, replace: true }));
+  assert.deepEqual(edits(), before);
+  // The new version does not build.
+  git(installed, ['remote', 'set-url', 'origin', remote]);
+  commit(remote, 'two');
+  const bin = mkdtempSync(join(tmpdir(), 'helm-update-bin-')), path = process.env.PATH;
+  writeFileSync(join(bin, 'npm'), '#!/bin/sh\nexit 1\n'); chmodSync(join(bin, 'npm'), 0o755);
+  process.env.PATH = `${bin}:${path}`; t.after(() => { process.env.PATH = path; });
+  await assert.rejects(selfUpdate(installed, { restart: false, replace: true }), /npm/);
+  assert.deepEqual(edits(), before);
+  assert.equal(git(installed, ['branch', '--list', 'helm-backup-*']), '');
 });
 
 test('a newer saved version on another machine is copied over, never past changes made here', async () => {
@@ -423,10 +463,33 @@ test('a newer saved version on another machine is copied over, never past change
   // Both now save their own changes: neither is overwritten.
   own(a, 'x.txt', 'laptop only');
   const vmOwn = own(b, 'y.txt', 'vm only');
-  const r2 = await sync(b, (await makeBundle({ have: [saved] }, a)).bundle);
+  // The laptop does not know the VM's last commit. It knows an earlier one,
+  // so the answer holds only what came after that.
+  const newer = (await makeBundle({ have: await recentCommits(b) }, a)).bundle;
+  assert.ok(Buffer.from(newer, 'base64').toString('latin1').split('\n\n')[0].includes(`\n-${saved}`), 'only the new commits are sent');
+  const r2 = await sync(b, newer);
   assert.equal(r2.updated, false);
   assert.equal(r2.diverged, true);
   assert.equal(git(b, ['rev-parse', 'HEAD']), vmOwn);
+  const { bundle: none, differs } = await makeBundle({ have: await recentCommits(b), after: vmOwn }, a);
+  assert.deepEqual([none, differs], [null, true], 'a machine that says what it runs gets no commits it cannot take');
+});
+
+test('a version saved on top of one with a later time still spreads, and nobody reports different changes', async () => {
+  const { installed: laptop } = make();
+  const why = join(laptop, '..', 'why');
+  const when = new Date(Date.now() + 5 * 3600_000).toISOString();
+  const fast = { ...process.env, GIT_COMMITTER_DATE: when, GIT_AUTHOR_DATE: when };
+  for (const [k, v] of [['user.email', 't@t'], ['user.name', 't']]) git(laptop, ['config', k, v]);
+  execFileSync('git', ['-C', laptop, 'commit', '-q', '--allow-empty', '-m', 'one'], { env: fast });
+  execFileSync('git', ['clone', '-q', laptop, why]);
+  const fix = own(laptop, 'fix.txt', 'fix');
+  const check = async (me, other) => synchronizeVersion({ running: git(me, ['rev-parse', 'HEAD']), currentVersion: () => currentVersion(me),
+    syncFromBundle: (bundle) => sync(me, bundle), net: { machines: { me: {}, other: {} } }, id: 'me',
+    rpc: async (_net, _id, method, p) => method === 'env.bundle' ? makeBundle(p, other) : { name: 'other', version: await currentVersion(other) } });
+  assert.deepEqual(await check(laptop, why), { note: null });
+  assert.equal((await check(why, laptop)).updated, true);
+  assert.equal(git(why, ['rev-parse', 'HEAD']), fix);
 });
 
 test('unsaved edits never take a synced version, and a version saved here is built in place', async () => {

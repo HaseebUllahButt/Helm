@@ -1,3 +1,4 @@
+import { canUsePasskeys, savePasskey } from '../passkeys';
 import { errorMessage } from '../errors';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Confirm } from '../Modal';
@@ -23,6 +24,10 @@ export function DevicesView({ client, onBack }: { client: Client; onBack: () => 
   const [error, setError] = useState('');
   const [removing, setRemoving] = useState<Device | null>(null);
   const [signingOut, setSigningOut] = useState(false);
+  const control = devices?.find(device => device.self)?.control;
+  const [phoneName, setPhoneName] = useState('');
+  const [phoneSetup, setPhoneSetup] = useState(false);
+  const [phoneLink, setPhoneLink] = useState('');
   const [busy, setBusy] = useState(false);
   const [invite, setInvite] = useState<{ link: string; expiresAt: number } | null>(null);
   const [copied, setCopied] = useState(false);
@@ -40,6 +45,11 @@ export function DevicesView({ client, onBack }: { client: Client; onBack: () => 
       .catch((e) => setError(errorMessage(e)));
   }, [client]);
   useEffect(load, [load]);
+  useEffect(() => {
+    const refresh = () => { if (!document.hidden) load(); };
+    document.addEventListener('visibilitychange', refresh);
+    return () => document.removeEventListener('visibilitychange', refresh);
+  }, [load]);
 
   // Resolves to whether the hub really closed it. The screen leaves the link
   // either way - it also dies on its own, and a failure must not strand the
@@ -187,8 +197,44 @@ export function DevicesView({ client, onBack }: { client: Client; onBack: () => 
           </button>
         )}
 
+        {canUsePasskeys() && <DevicePasskey client={client} />}
         <div className="rows"><AddMachine client={client} /></div>
 
+        {/Android/i.test(navigator.userAgent) && (control ? (<>
+          <a className="action" href="intent://control/#Intent;scheme=helmphone;package=dev.helm.phone;end">Open phone control</a>
+          <button className="action" disabled={busy} onClick={async () => {
+            setBusy(true);
+            try { await client.unlinkPhone(control.name); setPhoneLink(''); setPhoneSetup(false); load(); }
+            catch (e) { setError(errorMessage(e)); }
+            finally { setBusy(false); }
+          }}>Disconnect phone control</button>
+        </>) : (
+          <div className="column">
+            <button className="action" onClick={() => { setPhoneSetup(!phoneSetup); setPhoneLink(''); }}>
+              {phoneSetup ? 'Close phone setup' : 'Set up phone control'}
+            </button>
+            {phoneSetup && <div className="setup-open">
+              <p className="note">Install the Helm component once. Return here to name this phone. Agents can see and use its screen while control is on.</p>
+              <button className="action" onClick={() => client.downloadPhoneControl().catch(e => setError(errorMessage(e)))}>
+                Download Helm for Android
+              </button>
+              {phoneLink ? (
+                <a className="action" href={`intent://control/#Intent;scheme=helmphone;package=dev.helm.phone;S.link=${encodeURIComponent(phoneLink)};end`}>
+                  Open Android setup
+                </a>
+              ) : <>
+                <input className="field" aria-label="Phone name" placeholder="Phone name" maxLength={40}
+                  value={phoneName} onChange={e => setPhoneName(e.target.value)} />
+                <button className="action" disabled={busy || !phoneName.trim()} onClick={async () => {
+                  setBusy(true); setError('');
+                  try { setPhoneLink(await client.linkPhone(phoneName.trim())); }
+                  catch (e) { setError(errorMessage(e)); }
+                  finally { setBusy(false); }
+                }}>Connect this phone</button>
+              </>}
+            </div>}
+          </div>
+        ))}
         <div className="section">Paired devices</div>
         <div className="rows">
           {devices === null && !error && <div className="empty quiet">Loading devices…</div>}
@@ -202,6 +248,7 @@ export function DevicesView({ client, onBack }: { client: Client; onBack: () => 
                     {!d.online && !d.self && d.lastSeen != null && now - d.lastSeen > STALE_MS
                       && <span className="tag">Last seen over 30 days ago</span>}
                   </span>
+                  {d.control && <span className="rm">{d.control.name} · Phone control {d.control.online ? 'online' : 'paused or offline'}</span>}
                   <span className="rm" title={`paired ${ago(d.addedAt)}`}>
                     {d.online || d.self ? 'online' : d.lastSeen != null ? `last seen ${ago(d.lastSeen)}` : 'not seen lately'}
                   </span>
@@ -225,8 +272,8 @@ export function DevicesView({ client, onBack }: { client: Client; onBack: () => 
         <Confirm
           title={removing.self ? 'Remove this device?' : `Remove ${removing.label}?`}
           body={removing.self
-            ? 'This device will sign out. Run `helm link` to get a new link and sign in again.'
-            : 'This device loses access to every machine at once.'}
+            ? 'This signs you out and blocks this device’s passkey on all browsers. Pair again to reconnect.'
+            : 'This device and its passkey lose access to every machine.'}
           confirmLabel="Remove" danger busy={busy}
           onCancel={() => setRemoving(null)}
           onConfirm={remove}
@@ -242,5 +289,42 @@ export function DevicesView({ client, onBack }: { client: Client; onBack: () => 
         />
       )}
     </>
+  );
+}
+
+function DevicePasskey({ client }: { client: Client }) {
+  const [saved, setSaved] = useState<boolean | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [confirm, setConfirm] = useState(false);
+  useEffect(() => {
+    client.passkey('status').then(r => setSaved(r.saved)).catch(() => {});
+  }, [client]);
+
+  const change = async () => {
+    setBusy(true); setError('');
+    try {
+      if (saved) await client.passkey('remove');
+      else await savePasskey(client);
+      setSaved(!saved);
+    } catch (e) { setError(errorMessage(e)); }
+    finally { setBusy(false); setConfirm(false); }
+  };
+  if (saved === null) return null;
+  return (
+    <div className="rows">
+      <button className="row" disabled={busy} onClick={() => saved ? setConfirm(true) : change()}>
+        <span className="grow">
+          <span className="rt">{saved ? 'Remove passkey' : 'Save a passkey'}</span>
+          <span className="rm wrap">{saved
+            ? 'You can sign back in here with your screen lock. Synced copies use this same device entry.'
+            : 'Use your screen lock to sign back in after you reinstall Helm.'}</span>
+        </span>
+      </button>
+      {error && <div className="error">{error}</div>}
+      {confirm && <Confirm title="Remove passkey?" confirmLabel="Remove" danger busy={busy}
+        body="Helm will stop accepting this passkey. Browsers stay signed in until you remove the device."
+        onCancel={() => setConfirm(false)} onConfirm={change} />}
+    </div>
   );
 }

@@ -30,7 +30,7 @@ class Host extends EventEmitter {
 }
 test.after(() => rmSync(root,{recursive:true,force:true}));
 for (const engine of engines) test(`${engine}: native tray targets the same terminal without claiming changes`, async () => {
-  const host = new Host(engine), sessions = new Sessions(new EventEmitter(), {nativeHost:host,nativeDiscovery:false});
+  const host = new Host(engine), sessions = new Sessions({nativeHost:host,nativeDiscovery:false});
   try {
     const s = sessions.get(host.id);
     const daemon = new Daemon(); daemon.sessions = sessions;
@@ -50,7 +50,7 @@ for (const engine of engines) test(`${engine}: native tray targets the same term
   } finally { await sessions.stop(); }
 });
 test('native controls refuse unknown kinds, busy, blocked, and exited sessions without sending bytes', async () => {
-  const host = new Host('pi'), sessions = new Sessions(new EventEmitter(), {nativeHost:host,nativeDiscovery:false});
+  const host = new Host('pi'), sessions = new Sessions({nativeHost:host,nativeDiscovery:false});
   try {
     const s = sessions.get(host.id);
     await assert.rejects(sessions.control(s.id,'mode'),/does not offer/);
@@ -62,7 +62,7 @@ test('native controls refuse unknown kinds, busy, blocked, and exited sessions w
   } finally { await sessions.stop(); }
 });
 test('native messages and picker commands keep each paste paired with its Enter', async () => {
-  const host = new Host('pi'), sessions = new Sessions(new EventEmitter(), {nativeHost:host,nativeDiscovery:false});
+  const host = new Host('pi'), sessions = new Sessions({nativeHost:host,nativeDiscovery:false});
   try {
     await Promise.all([sessions.input(host.id,'first\nline'),sessions.control(host.id,'model'),sessions.input(host.id,'second')]);
     assert.deepEqual(host.writes,['\x1b[200~first\nline\x1b[201~','\r','\x1b[200~/model\x1b[201~','\r','\x1b[200~second\x1b[201~','\r']);
@@ -73,7 +73,7 @@ test('native messages and picker commands keep each paste paired with its Enter'
 });
 
 test('native model and effort choices write provider commands without inventing accepted settings', async () => {
-  const host = new Host('pi'), sessions = new Sessions(new EventEmitter(), {nativeHost:host,nativeDiscovery:false});
+  const host = new Host('pi'), sessions = new Sessions({nativeHost:host,nativeDiscovery:false});
   try {
     const s = sessions.get(host.id);
     s.engineModel='provider/old'; s.engineEffort='low';

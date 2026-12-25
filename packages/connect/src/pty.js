@@ -3,23 +3,8 @@ import { EventEmitter } from 'node:events';
 import { homedir } from 'node:os';
 import { scopeCommand, scopeEnv } from './cgroup-scope.js';
 
-/**
- * Terminals helm owns.
- *
- * The alternative, and what this replaces, was to let herdr own every
- * terminal and read its *rendered screen* back on a timer. That cost a full
- * screen read every 120ms, and because a full-screen program repaints rather
- * than appends, the common case was the whole screen crossing the network
- * several times a second. It also meant two emulators in series: herdr's
- * renderer, then xterm in the browser, which would answer control queries
- * (device attributes, cursor position) that were never addressed to it and
- * send those answers back as keystrokes - the junk that appeared at the
- * prompt before anyone had typed.
- *
- * A pty is the thing xterm was built to talk to. Bytes out, bytes in, and a
- * size that can actually change. herdr keeps the panes you start at the
- * keyboard; this is for the terminal inside the app.
- */
+// Send the original terminal bytes to xterm. Rendering a screen twice
+// can send cursor position replies back to the shell as keystrokes.
 
 /** Output is gathered for this long before being sent, to make one frame of many writes. */
 const FLUSH_MS = 16;
@@ -139,6 +124,25 @@ export class Terminals extends EventEmitter {
     const text = t.pending;
     t.pending = '';
     this.emit('data', { id, text, position: t.position });
+  }
+
+  // A terminal can have several readers during a reconnect. Resume only
+  // after every socket that filled up has drained or disconnected.
+  waitForDrain(id, socket) {
+    const t = this.#live.get(id);
+    if (!t || t.closed || socket.destroyed) return;
+    const waiting = t.waiting ??= new Set();
+    if (waiting.has(socket)) return;
+    if (!waiting.size) t.pty.pause();
+    waiting.add(socket);
+    const release = () => {
+      socket.off('drain', release);
+      socket.off('close', release);
+      waiting.delete(socket);
+      if (!waiting.size && this.#live.get(id) === t) t.pty.resume();
+    };
+    socket.once('drain', release);
+    socket.once('close', release);
   }
 
   /** How long it has drawn nothing, with nobody looking; 0 while watched. */

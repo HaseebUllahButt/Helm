@@ -60,7 +60,8 @@ and a project copy nobody kept. A helper can run on another machine
   lists such a helper as `opencode2`, so matching uses `conversationKey`
   (engines.js), never the tool name. Helpers sharing a folder can clash; use `--worktree` (its copy ends as
   in git-and-schedules.md, "A worktree per chat").
-  A finished helper releases its process after 30 s idle and resumes on a
+  A finished helper releases its process after 30 s idle (the wait starts again
+  when a background job ends, because the agent then wakes) and resumes on a
   follow-up. A Codex helper that shares its parent's context keeps the
   native connection open instead. The "no nested CLI" rule is a request,
   not a lock.
@@ -123,13 +124,20 @@ and a project copy nobody kept. A helper can run on another machine
   the VM). `helm delegate <account> --machine <name>` runs the helper there,
   on that machine's accounts. `helm agents --machine <name>` lists them.
   In the app: **New task** → the machine chip.
+- **Heavy builds and tests:** `helm delegate <account> --model <id> --heavy`
+  compares free CPU and memory on connected machines. The account name,
+  tool and model must exist there. The machine must know a clean checkout
+  with the same origin and commit. Remote work starts in a new worktree
+  pinned to that commit. No files transfer. Use relative paths in the task.
+  A missing offer keeps work local. Once Helm asks another machine to start,
+  a connection loss cannot trigger a second launch.
 - **Rules:** the helper lives on its machine with `delegation.parentMachine`;
   it is no sidebar row there. The chat's machine keeps `remoteHelpers`
   (id, machine, last state) for team counts, "Needs you", Stop and offline
   cards. The helper sends `session.helper-state` on each change and
   `session.helper-result` once per turn; the chat's machine checks the
-  sender against `remoteHelpers`. A result is retried for about ten
-  minutes, so a restart there does not lose it. `delegate-result` on the
+  sender against `remoteHelpers`. The helper's machine keeps a result until
+  the chat's machine takes it, however long that is offline. `delegate-result` on the
   chat's machine reads the helper there. Folder: `--cwd`, else the chat's
   folder at the same place under that home, else that home. A machine
   without `remoteHelpers` in its info gets "runs an older Helm".
@@ -154,21 +162,22 @@ and a project copy nobody kept. A helper can run on another machine
 - **Tests:** `test/remote-helpers`.
 
 ## The CLIs' own subagents
-- **Which one an agent uses (`delegationNote`):** Claude chats use their own
-  Agent tool for work on the same account, short or long. Helpers keep
-  the parent's model unless the owner asks for another. A fork reuses
-  the parent's cached context, and a non-fork helper starts smaller than a
-  new chat (16.7k against 28k tokens in the 2026-11-06 run). Short work
-  stays in the foreground. Work that takes minutes runs in the background,
-  and the lead ends its turn, so it stays free to talk (owner, 2026-11-20:
-  "don't overemphasize it so that the model just sends everything to
-  helpers"). In orchestrator mode, only when the owner asks, all work goes
-  to background helpers. The owner
-  cannot stop one built-in helper alone, only
-  its parent, and accepts that: they step in by message. Another account,
-  tool or machine, and worktrees go to `helm delegate`. Codex and every
-  other tool keep `helm delegate`; Codex's own child had no cached input
-  (below), and the others are not measured.
+- **Open a helper** from its row in the chat or from Agents. It opens as
+  a full chat, like any other chat. Owner decision (2026-12-13): no side
+  panel for helpers.
+- **Working or finished:** a Claude helper can end its turn while its own
+  background job runs. It wakes when the job ends, so it shows as working.
+  After 30 minutes with no new line it shows as finished (a server it left
+  running never ends). Claude's "background job ended" notes are hidden
+  from the chat; nobody typed them.
+- **Which one an agent uses (`delegationNote`):** For parallel work or a
+  large side task in the same folder on the same account, Claude uses
+  Agent and Codex uses `spawn_agent`. Keep the lead's model unless the
+  owner asks for another. Fork only when the helper needs the chat.
+  Use `helm delegate` for another account, tool, machine or worktree,
+  when the CLI lacks native helpers, or when work must continue after
+  the Codex turn ends. Only give all work to helpers when the owner asks.
+  The owner can message a native helper. Stopping it stops the parent too.
 - **Claude proof (driven 2026-11-06, real Haiku chat in `verify-helm up
   --real`):** asked for "a helper", the chat used Agent on Haiku. Agents
   showed "Count .conf files in /etc · Finished". A message typed in its
@@ -181,12 +190,11 @@ and a project copy nobody kept. A helper can run on another machine
   call can leave delivery uncertain. Check the helper, then use **Check the
   previous message** to clear that check. The message may already have arrived.
   Older machines must update before the app can send a helper message.
-- **Codex proof (driven 2026-10-27):** a private real chat started one v2
-  child with `fork_turns="all"`. Agents showed one finished child. Its
-  view showed its own task and "OK" reply, including after a private
-  daemon restart. The child's input had no cached tokens, so Helm leaves
-  `multi_agent_v2` unchanged. Do not enable it merely because the child
-  cards work.
+- **Codex:** Let Codex select its helper version. A fork can copy the
+  chat without reusing cached input (measured on 2026-10-27). Match
+  helpers by child ID. Older versions report it in the spawn result.
+  Newer versions send activity for the same child across several turns.
+  Keep the original card usable when Codex saves the child's own record.
 - A failed child puts the parent in "Needs you".
 - **Tests:** `test/native-subagents`, `cli-subagents`;
   `driver-codex`; `test/browser/subagents`.
@@ -195,6 +203,14 @@ and a project copy nobody kept. A helper can run on another machine
 - **Reach:** Agents → **Messages between agents**. In a chat: `helm say
   <chat-id> -- "q"`, `helm reply <message-id> -- "a"`, `helm messages
   --json`. Outside a chat `helm say` is a plain owner message.
+- **Shared folders:** Run `helm coworkers` to see other agents at work in
+  this folder on this machine. Separate worktrees have separate lists.
+  Before editing, run `helm coworkers --edit src/file.js` to share paths
+  from the chat folder. The command lists overlaps. Agree on changes with
+  `helm say`. File plans survive a restart and clear on idle or `--clear`.
+  Terminal chats can appear in the list without support for messages.
+  To check, run two fake-slow chats in one folder. Announce the same file
+  from each chat. Check the warning, restart Helm and check again.
 - **Rules:**
   - Only the message travels, not history. It waits for the next turn and
     never interrupts. It does not also wake the parent with a result. No

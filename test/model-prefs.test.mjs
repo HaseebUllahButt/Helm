@@ -51,12 +51,6 @@ test('subagent defaults persist per account without changing normal defaults', a
   assert.throws(() => saveSubagentPrefs(profile, { mode: 'plan' }), /plan mode is not supported/);
 });
 
-class StubRuntime extends EventEmitter {
-  async read() { return { text: '' }; }
-  watch() {}
-  async listLive() { return new Map(); }
-}
-
 class FakeDriver extends EventEmitter {
   static made = [];
   constructor(opts) {
@@ -131,7 +125,7 @@ test('a new session starts with the account default; a pick always wins', async 
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { saveModelPrefs } = await import('../packages/connect/src/settings.js');
   const { getProfiles } = await import('../packages/connect/src/profiles.js');
-  const sessions = new Sessions(new StubRuntime(), { makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
+  const sessions = new Sessions({ makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
   t.after(() => sessions.stop());
   const [oc, , dv] = await getProfiles();
 
@@ -145,13 +139,26 @@ test('a new session starts with the account default; a pick always wins', async 
 
   const s3 = await sessions.start({ cwd: '/tmp', profileId: 'dv' });
   assert.equal(s3.model, null, 'an account with no prefs starts as before');
+
+  // A partial list differs from a known sign-in failure.
+  for (const engine of ['pi', 'opencode', 'opencode2']) {
+    const profile = { ...oc, engine };
+    saveModelPrefs(profile, { default: 'zen/new' });
+    const catalog = { default: 'other/old', selectableModels: ['other/old'] };
+    sessions.launchModels = async () => catalog;
+    assert.equal((await sessions.prepareLaunchModel(profile)).model, 'zen/new', engine);
+    assert.equal((await sessions.prepareLaunchModel(profile, 'zen/new')).model, 'zen/new', engine);
+    catalog.signedOut = ['zen'];
+    assert.equal((await sessions.prepareLaunchModel(profile)).model, 'other/old', engine);
+    saveModelPrefs(profile, {});
+  }
 });
 
 test('a new session uses machine-held CLI defaults and starts notifications on', async t => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { saveStartPrefs } = await import('../packages/connect/src/settings.js');
   const { getProfiles } = await import('../packages/connect/src/profiles.js');
-  const sessions = new Sessions(new StubRuntime(), { makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
+  const sessions = new Sessions({ makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
   t.after(() => sessions.stop());
   const [oc] = await getProfiles();
   saveStartPrefs(oc, { effort: 'high', mode: 'edit', speed: 'fast' });
@@ -206,4 +213,36 @@ test('a picker change keeps the fields it does not mention and leaves model defa
   assert.equal(modelPrefs(codex).default, 'gpt-6-luna');
   assert.deepEqual(loadSettings().picker.hidden, ['x']);
   assert.deepEqual(pickerPrefs().favs.codex, ['gpt-6-luna']);
+});
+
+test('a save from a screen that showed an older list keeps what another device changed', async () => {
+  const { pickerPrefs, savePickerPrefs, saveModelPrefs, modelPrefs, saveStartPrefs, startPrefs, loadSettings, accountKey } = await import('../packages/connect/src/settings.js');
+  const stars = () => pickerPrefs().favs.claude;
+  savePickerPrefs({ hidden: ['a'], favs: { claude: ['opus'] } });
+  const base = { hidden: ['a'], favs: { claude: ['opus'] } };
+  savePickerPrefs({ hidden: ['a', 'b'], favs: { claude: ['opus', 'sonnet'] }, base });
+  savePickerPrefs({ hidden: ['c'], favs: { claude: ['haiku'] }, base });
+  assert.deepEqual(pickerPrefs().hidden, ['b', 'c'], 'one hid b; the other showed a and hid c');
+  assert.deepEqual(stars(), ['sonnet', 'haiku']);
+  savePickerPrefs({ favs: { claude: [] }, base: { favs: { claude: ['sonnet', 'haiku'] } } });
+  assert.equal(stars(), undefined);
+
+  const account = { engine: 'claude', env: { CLAUDE_CONFIG_DIR: '~/.two-devices' } };
+  const shown = { default: 'a', approved: ['a', 'b'] };
+  saveModelPrefs(account, shown);
+  saveModelPrefs(account, { default: 'c', approved: ['a', 'b', 'c'], base: shown });
+  saveModelPrefs(account, { default: 'a', approved: ['a', 'd'], base: shown });
+  assert.deepEqual(modelPrefs(account), { default: 'c', approved: ['a', 'c', 'd'] });
+  assert.deepEqual(loadSettings().modelWatch[accountKey(account)].hidden, ['b'], 'only a model the owner took off is refused later');
+  // An empty list means "offer all": it is a choice of its own, never half of a merge.
+  saveModelPrefs(account, { default: null, approved: [], base: { approved: ['a', 'c'] } });
+  assert.equal(modelPrefs(account).approved.length, 0);
+  saveModelPrefs(account, { approved: ['a'] });
+  saveModelPrefs(account, { approved: ['b'], base: { approved: ['a', 'b'] } });
+  assert.deepEqual(modelPrefs(account).approved, ['b']);
+
+  saveStartPrefs(account, { effort: 'low', mode: 'read' });
+  saveStartPrefs(account, { effort: 'high', mode: 'read', base: { effort: 'low', mode: 'read' } });
+  saveStartPrefs(account, { effort: 'low', mode: 'edit', speed: 'fast', base: { effort: 'low', mode: 'read' } });
+  assert.deepEqual(startPrefs(account), { effort: 'high', mode: 'edit', speed: 'fast' });
 });

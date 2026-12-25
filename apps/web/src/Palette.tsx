@@ -43,32 +43,34 @@ const SAID_AFTER_MS = 250;
 const SAID_MIN_CHARS = 2;
 
 /** 0 for no match; higher is better. Every word must match somewhere. */
-function score(item: PaletteItem, q: string): number {
-  const words = q.toLowerCase().split(/\s+/).filter(Boolean);
-  if (!words.length) return 1;
+function score(item: PaletteItem, words: string[]): number {
   const title = item.title.toLowerCase();
-  const rest = `${item.sub ?? ''} ${item.keywords ?? ''}`.toLowerCase();
+  let rest: string | undefined;
+  let parts: string[] | undefined;
   let total = 0;
   for (const w of words) {
     if (title.startsWith(w)) total += 6;
-    else if (title.split(/[\s/._-]+/).some((t) => t.startsWith(w))) total += 4;
-    else if (title.includes(w)) total += 3;
-    else if (rest.includes(w)) total += 2;
+    else if (title.includes(w)) {
+      parts ??= title.split(/[\s/._-]+/);
+      total += parts.some((t) => t.startsWith(w)) ? 4 : 3;
+    } else if ((rest ??= `${item.sub ?? ''} ${item.keywords ?? ''}`.toLowerCase()).includes(w)) total += 2;
     else return 0;
   }
   return total;
 }
 
-export function Palette({ items, onClose, engineOf, search, heading = 'Go anywhere', placeholder = 'Search chats, machines, and actions', none }: {
+export function Palette({ items, onClose, engineOf, search, heading, initialFocus, placeholder = 'Search chats, machines, and actions', none }: {
   items: PaletteItem[]; onClose: () => void; engineOf: (id?: string) => { cls: string };
   /** Asks the machines which chats said these words; the answers are listed under "Said in chats". */
   search?: (query: string, onResults?: (results: PaletteSearchResults) => void) => Promise<PaletteSearchResults>;
   /** The same box, narrowed to one job (Ctrl+Shift+T: pick a device for a terminal). */
   heading?: string; placeholder?: string;
+  /** Keep the phone keyboard out of the way when choosing from a list. */
+  initialFocus?: 'input' | 'dialog';
   /** What the box says when it has nothing to list at all. */
   none?: string;
 }) {
-  const dialog = useDialog(onClose);
+  const dialog = useDialog(onClose, true, initialFocus);
   const listId = useId();
   const [q, setQ] = useState('');
   const [selection, setSelection] = useState<{ id: string | null; at: number }>({ id: null, at: 0 });
@@ -103,8 +105,9 @@ export function Palette({ items, onClose, engineOf, search, heading = 'Go anywhe
       const threads = items.filter((i) => i.group === 'thread').sort((a, b) => (b.at ?? 0) - (a.at ?? 0)).slice(0, 8);
       return [...threads, ...machines, ...actions];
     }
+    const words = q.trim().toLowerCase().split(/\s+/);
     return items
-      .map((item) => ({ item, s: score(item, q) }))
+      .map((item) => ({ item, s: score(item, words) }))
       .filter((x) => x.s > 0)
       .sort((a, b) => b.s - a.s || (b.item.at ?? 0) - (a.item.at ?? 0))
       .map((x) => x.item);
@@ -131,8 +134,8 @@ export function Palette({ items, onClose, engineOf, search, heading = 'Go anywhe
 
   return (
     <div className="modal-back palette-back" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }}>
-      <div className="palette-box" role="dialog" aria-modal="true" aria-label="Search and actions" ref={dialog} tabIndex={-1}>
-        <div className="palette-heading"><span>{heading}</span><button className="iconbtn" onClick={onClose} aria-label="Close search and actions" title="Close"><Icon name="close" size={16} /></button></div>
+      <div className="palette-box" role="dialog" aria-modal="true" aria-label={heading ?? 'Search and actions'} ref={dialog} tabIndex={-1}>
+        <div className="palette-heading"><span>{heading ?? 'Go anywhere'}</span><button className="iconbtn" onClick={onClose} aria-label="Close search and actions" title="Close"><Icon name="close" size={16} /></button></div>
         <input
           ref={input} className="palette-input" value={q} placeholder={placeholder}
           autoCapitalize="off" autoCorrect="off" autoComplete="off" spellCheck={false}
@@ -166,7 +169,7 @@ export function Palette({ items, onClose, engineOf, search, heading = 'Go anywhe
                 >
                   {item.engine ? <EngineMark engine={engineOf(item.engine).cls} /> : <span className="pglyph"><Icon name={item.group === 'machine' ? 'machine' : 'forward'} size={15} /></span>}
                   <span className="grow">
-                    <span className="palette-title">{item.title}</span>
+                    <span dir="auto" className="palette-title">{item.title}</span>
                     {item.sub && <span className={`palette-sub${item.group === 'said' ? ' said' : ''}`}>{item.sub}</span>}
                   </span>
                 </button>
@@ -215,7 +218,7 @@ const SHORTCUTS: [string, [string, string][]][] = [
     ['Super Ctrl Esc', 'Give the keys back to this computer (after full keyboard)'],
   ]],
   ['In the new-chat box', [
-    ['Ctrl/⌘ Enter', 'Sketch, no folder'],
+    ['Ctrl/⌘ Enter', 'Chat now'],
     ['Ctrl/⌘ Shift Enter', 'Create a folder with the typed name'],
     ['→ ←', 'Open or close a folder'],
   ]],
@@ -224,7 +227,7 @@ const SHORTCUTS: [string, [string, string][]][] = [
     ['Shift Enter', 'Add a line to a message'],
     ['↑ ↓', 'Show earlier messages in the box'],
     ['Ctrl Shift Space', 'Dictate a message'],
-    ['Shift Tab', 'Select the next permission mode'],
+    ['Shift Tab', 'Select the next permission mode (in the message box)'],
     ['Ctrl/⌘ Shift Y', 'Select the next thinking level'],
     ['Ctrl/⌘ Shift M', 'Select the next model (favorites first)'],
     ['Ctrl/⌘ Shift A', 'Open or close agents'],

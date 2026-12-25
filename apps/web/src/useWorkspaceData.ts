@@ -11,11 +11,13 @@ import { useLiveInterval } from './useLiveInterval';
  */
 function keepUnchanged<T extends { id: string }>(old: T[] | undefined, fresh: T[]) {
   if (!old?.length) return fresh;
+  // The client returns the very same objects for unchanged rows.
+  if (old.length === fresh.length && fresh.every((row, i) => row === old[i])) return old;
   const before = new Map(old.map((item) => [item.id, item]));
   let same = old.length === fresh.length;
   const next = fresh.map((item, index) => {
     const was = before.get(item.id);
-    const kept = was && JSON.stringify(was) === JSON.stringify(item) ? was : item;
+    const kept = was && (was === item || JSON.stringify(was) === JSON.stringify(item)) ? was : item;
     if (kept !== old[index]) same = false;
     return kept;
   });
@@ -134,6 +136,7 @@ export function useWorkspaceData(client: Client, connected: boolean) {
     client.rpc<{ sessions: Session[] }>(envId, 'session.list', { includeDetected: true }, 15_000)
       .then((result) => {
         if (!active.current) return;
+        const first = !liveListsSeen.current.has(envId);
         liveListsSeen.current.add(envId);
         delete listRetries.current[envId];
         const list = pushed.size
@@ -142,11 +145,13 @@ export function useWorkspaceData(client: Client, connected: boolean) {
             return update && !olderSession(update, session) ? { ...session, ...update, recovery: update.recovery } : session;
           })
           : result.sessions;
+        const known = sessionsRef.current[envId];
+        const unchanged = !first && !pushed.size && known?.length === list.length && list.every((row, i) => row === known[i]);
         setSessions((current) => {
           const kept = keepUnchanged(current[envId], list);
           return kept === current[envId] ? current : { ...current, [envId]: kept };
         });
-        saveWorkspace(scope, { sessions: { [envId]: list } });
+        if (!unchanged) saveWorkspace(scope, { sessions: { [envId]: list } });
       })
       .catch(() => {
         const tries = listRetries.current[envId] = (listRetries.current[envId] ?? 0) + 1;

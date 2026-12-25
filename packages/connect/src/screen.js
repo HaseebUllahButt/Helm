@@ -2,11 +2,13 @@ import { spawn } from 'node:child_process';
 import { createHash, randomBytes } from 'node:crypto';
 import { accessSync, closeSync, constants as fsConstants, cpSync, existsSync, mkdirSync, openSync, readFileSync, readdirSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
-import { join } from 'node:path';
+import { basename, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HELM_DIR } from './paths.js';
+import { processArgv } from './procinfo.js';
 import { runAsAdmin } from './sudo.js';
 import { openAppWindow } from './desktop.js';
+import { localOpenUrl } from '@helm/protocol/open-links';
 
 /**
  * Remote screens: the owner sees and uses another machine's real desktop.
@@ -167,7 +169,11 @@ export function connectionsTo(port, read = (f) => readFileSync(f, 'utf8')) {
   return count;
 }
 
-const alive = (pid) => { try { process.kill(pid, 0); return true; } catch (e) { return e.code === 'EPERM'; } };
+/** Is this process our engine on this port? After a reboot the saved number can belong to any other program, and Helm must never stop that. */
+function isEngine({ pid, port }) {
+  const argv = processArgv(pid);
+  return basename(argv?.[0] ?? '') === 'relay-engine' && argv[argv.indexOf('--port') + 1] === String(port);
+}
 
 function freePort() {
   return new Promise((resolve, reject) => {
@@ -236,7 +242,9 @@ export class Screens {
 
   #running() {
     const s = this.#state();
-    return s && alive(s.pid) ? s : null;
+    if (!s || isEngine(s)) return s;
+    rmSync(stateFile(), { force: true });
+    return null;
   }
 
   #enginePath(backend) { return join(stateDir(), `engine-${sourceHash(this.source)}-${backend}`, 'relay-engine'); }
@@ -438,7 +446,8 @@ export class Screens {
     if (display.error) return { opened: false };
     const env = { ...process.env, ...display.env };
     if (!env.DBUS_SESSION_BUS_ADDRESS && display.env.XDG_RUNTIME_DIR) env.DBUS_SESSION_BUS_ADDRESS = `unix:path=${display.env.XDG_RUNTIME_DIR}/bus`;
-    return { opened: openAppWindow(url, { env }) };
+    // The screen key stays off the browser's command line (@helm/protocol/open-links).
+    return { opened: openAppWindow(localOpenUrl(this.network()?.port ?? 8787, url), { env }) };
   }
 
   #name(id) { return this.network()?.machines?.[id]?.name ?? id; }

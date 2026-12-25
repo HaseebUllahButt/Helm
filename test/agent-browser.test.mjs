@@ -14,6 +14,7 @@ for (const [key, file] of Object.entries({ HELM_DB: 'test.db', HELM_SSH_DIR: 'ss
 test.after(() => rmSync(process.env.HELM_DIR, { recursive: true, force: true }));
 const { BrowserManager } = await import('../packages/connect/src/browser.js');
 const { systemChromium } = await import('../packages/connect/src/browser-window.js');
+const { runBrowserCommand, browserOutput } = await import('../packages/connect/src/browser-cli.js');
 
 test('tabs from one chat do not block another and all saved tabs survive recovery', async t => {
   const directory = mkdtempSync(join(process.env.HELM_DIR, 'many-tabs-'));
@@ -86,9 +87,10 @@ const fakeTab = (page, extra = {}) => ({ id: 'tab', sessionId: 'one', engine: 'c
 // Wait for a state, checking now and then, never for a fixed time.
 const until = async check => { while (!check()) await new Promise(resolve => setTimeout(resolve, 20)); };
 // Every close check the pages started, to wait for them all.
-const watchCloses = manager => { const all = [], real = manager.pageClosed.bind(manager); manager.pageClosed = (...args) => { const done = real(...args); all.push(done); return done; }; return () => Promise.all(all); };
+const watchCloses = (manager, t) => { const all = [], real = manager.pageClosed.bind(manager); manager.pageClosed = (...args) => { const done = real(...args); all.push(done); return done; }; return () => { t.mock.timers.tick(manager.closeGraceMs); return Promise.all(all); }; };
 
-test('tab list writes are coalesced after busy bursts but never lost on navigation, close or stop', async () => {
+test('tab list writes are coalesced after busy bursts but never lost on navigation, close or stop', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const directory = mkdtempSync(join(tmpdir(), 'helm-persist-')), file = join(directory, 'one', 'tabs.json'), { page } = fakePage(); let closed = 0;
   const context = { storageState: async () => ({ cookies: [], origins: [] }), close: async () => { closed++; } };
   const manager = new BrowserManager({ directory, session: sid => ({ id: sid }) }); let writes = 0, wrote = () => {}; const write = manager.persistTabs.bind(manager);
@@ -98,7 +100,9 @@ test('tab list writes are coalesced after busy bursts but never lost on navigati
   const tab = fakeTab(page); manager.tabs.set('tab', tab);
   for (let i = 0; i < 8; i++) await manager.run('one', 'tab', { kind: 'click', x: 1, y: 1 });
   assert.equal(writes, 0, 'a burst of clicks writes nothing yet'); assert.equal(existsSync(file), false);
-  await new Promise(resolve => { wrote = resolve; }); assert.equal(writes, 1, 'one write for the whole burst'); assert.equal(JSON.parse(readFileSync(file, 'utf8'))[0].url, 'http://x/1');
+  const saved = new Promise(resolve => { wrote = resolve; });
+  t.mock.timers.tick(1000); await saved; t.mock.timers.reset();
+  assert.equal(writes, 1, 'one write for the whole burst'); assert.equal(JSON.parse(readFileSync(file, 'utf8'))[0].url, 'http://x/1');
   await manager.run('one', 'tab', { kind: 'navigate', url: 'http://x/2' }); assert.equal(writes, 2, 'navigation writes at once'); assert.equal(JSON.parse(readFileSync(file, 'utf8'))[0].url, 'http://x/2');
   await manager.run('one', 'tab', { kind: 'click', x: 1, y: 1 }); page.u = 'http://x/3'; assert.equal(writes, 2); assert.equal(manager.persistTimers.size, 1);
   await manager.stop(); assert.equal(JSON.parse(readFileSync(file, 'utf8'))[0].url, 'http://x/3', 'stop writes what the timer was still holding'); assert.equal(manager.persistTimers.size, 0);
@@ -119,24 +123,25 @@ test('a crashed browser does not let a held write erase the saved tab list', asy
   rmSync(directory, { recursive: true, force: true });
 });
 
-test('Chromium dying before Helm keeps the tab list, and a page closing on its own still updates it', async () => {
+test('Chromium dying before Helm keeps the tab list, and a page closing on its own still updates it', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const directory = mkdtempSync(join(tmpdir(), 'helm-persist-')), file = join(directory, 'one', 'tabs.json');
   const page = () => Object.assign(new EventEmitter(), { url: () => 'http://x/1', viewportSize: () => ({ width: 800, height: 600 }) });
   const saved = () => JSON.parse(readFileSync(file, 'utf8')).length;
   // A restart: Chromium's pages close while the browser still looks connected, then Helm stops.
-  let manager = new BrowserManager({ directory, session: sid => ({ id: sid }) }); manager.closeGraceMs = 30; manager.recovered.set('one', Promise.resolve()); let closes = watchCloses(manager);
+  let manager = new BrowserManager({ directory, session: sid => ({ id: sid }) }); manager.closeGraceMs = 30; manager.recovered.set('one', Promise.resolve()); let closes = watchCloses(manager, t);
   let connected = true; manager.browser = { isConnected: () => connected, on() {}, close: async () => {} };
   const a = page(), b = page(); manager.register('one', a); manager.register('one', b); await manager.persistTabs('one'); assert.equal(saved(), 2);
   a.emit('close'); b.emit('close'); await manager.stop();
   assert.equal(saved(), 2, 'stopping after the pages closed forgets nothing');
   await closes(); assert.equal(saved(), 2, 'nor does the close check that was still waiting');
   // A crash: the pages close and the browser is gone.
-  manager = new BrowserManager({ directory, session: sid => ({ id: sid }) }); manager.closeGraceMs = 30; manager.recovered.set('one', Promise.resolve()); closes = watchCloses(manager);
+  manager = new BrowserManager({ directory, session: sid => ({ id: sid }) }); manager.closeGraceMs = 30; manager.recovered.set('one', Promise.resolve()); closes = watchCloses(manager, t);
   manager.browser = { isConnected: () => false, on() {} };
   const c = page(); manager.register('one', c); await manager.persistTabs('one'); c.emit('close'); await closes();
   assert.equal(saved(), 1);
   // window.close(): the browser is alive without the page.
-  manager = new BrowserManager({ directory, session: sid => ({ id: sid }) }); manager.closeGraceMs = 30; manager.recovered.set('one', Promise.resolve()); closes = watchCloses(manager);
+  manager = new BrowserManager({ directory, session: sid => ({ id: sid }) }); manager.closeGraceMs = 30; manager.recovered.set('one', Promise.resolve()); closes = watchCloses(manager, t);
   manager.browser = { isConnected: () => true, on() {} };
   const d = page(), e = page(); manager.register('one', d); manager.register('one', e); await manager.persistTabs('one');
   d.emit('close'); await closes();
@@ -201,6 +206,48 @@ test('real browser isolation, batched actions, uploads, answering a dialog, and 
   const restored = (await manager.list('one')).tabs[0]; assert.equal(restored.id, savedId); assert.deepEqual(restored.viewport, { width: 390, height: 844 });
   assert.equal((await manager.run('one', savedId, { kind: 'evaluate', script: 'localStorage.getItem("private")' })).value, 'one');
   await manager.close('one', savedId); assert.equal((await manager.list('one')).tabs.length, 0); assert.equal(manager.browser, null);
+});
+
+test('an element screenshot shows only that element, and a window resize comes back', { timeout: 30000 }, async t => {
+  const server = createServer((req, res) => { res.setHeader('Content-Type', 'text/html'); res.end('<title>Parts</title><body style="margin:0;height:3000px;background:#e61914"><div style="height:1500px"></div><button id="go" style="display:block;width:200px;height:60px;border:0;background:#173be8;color:#173be8">Go</button></body>'); });
+  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  const manager = new BrowserManager({ directory: join(process.env.HELM_DIR, 'part-shot'), session: id => ({ id }), canWindow: false });
+  t.after(async () => { await manager.stop(); server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); });
+  const opened = await manager.open('part', { url: `http://127.0.0.1:${server.address().port}` });
+  const tab = manager.get('part', opened.tab.id), width = () => tab.page.evaluate(() => innerWidth);
+  const ref = (await manager.run('part', tab.id, { kind: 'look' })).elements.find(e => e.name === 'Go').ref;
+  for (const target of [{ ref }, { selector: '#go' }]) {
+    const { image } = await manager.run('part', tab.id, { kind: 'screenshot', ...target });
+    const shot = await tab.page.evaluate(async source => {
+      const bitmap = await createImageBitmap(await (await fetch(source)).blob()), canvas = new OffscreenCanvas(bitmap.width, bitmap.height), context = canvas.getContext('2d');
+      context.drawImage(bitmap, 0, 0); return { size: [bitmap.width, bitmap.height], corner: [...context.getImageData(1, 1, 1, 1).data] };
+    }, image);
+    assert.deepEqual(shot.size, [200, 60], 'only the button, scrolled into view');
+    assert.ok(shot.corner[2] > 200 && shot.corner[0] < 50, 'the blue button, not the red page');
+  }
+  // A tab in the owner's window: the page takes the size, and comes back.
+  tab.window = true;
+  await manager.run('part', tab.id, { resize: { width: 390, height: 844 } });
+  assert.equal(await width(), 390); assert.deepEqual((await manager.run('part', tab.id, { kind: 'look' })).tab.viewport, { width: 390, height: 844 });
+  await manager.run('part', tab.id, { resize: 'window' });
+  await tab.page.waitForFunction(() => innerWidth === 1280);
+  await manager.run('part', tab.id, { resize: { width: 390, height: 844 } });
+  tab.agentDoneAt = 0; manager.ownerInput(tab.page);
+  await tab.page.waitForFunction(() => innerWidth === 1280);
+});
+
+test('browser CLI prints a page read as text without the element list', async () => {
+  const read = { tab: { id: 't1' }, text: 'Shop\n\n[1] button "Buy"', elements: [{ ref: 1, role: 'button', name: 'Buy', inViewport: true }] };
+  assert.equal(browserOutput(read), '{\n  "tab": {\n    "id": "t1"\n  }\n}\n\nShop\n\n[1] button "Buy"');
+  const failed = browserOutput({ results: [{ text: 'inner', elements: [{ ref: 2 }] }], failedAt: 1, error: 'no Save', candidates: [{ ref: 5, name: 'Save draft' }], text: 'Page', elements: [{ ref: 5 }] });
+  for (const kept of [/"error": "no Save"/, /Save draft/, /"text": "inner"/]) assert.match(failed, kept); assert.doesNotMatch(failed, /"elements"/); assert.ok(failed.endsWith('\n\nPage'));
+  assert.equal(browserOutput({ ok: true, page: { text: 'Done' } }), '{\n  "ok": true\n}\n\nDone', 'a script answer prints its page as text too');
+  const printed = [], calls = [], rpc = async (...args) => { calls.push(args[2].action); return calls.at(-1).kind === 'screenshot' ? { image: 'data:image/jpeg;base64,aGVsbG8=' } : read; };
+  const cli = words => runBrowserCommand(words, { env: { HELM_SESSION_ID: 's1' }, self: () => 'me', rpc, print: line => printed.push(line) });
+  await cli(['look', 'tab']); await cli(['look', 'tab', '--json']);
+  assert.equal(printed[0], browserOutput(read)); assert.deepEqual(JSON.parse(printed[1]), read, '--json keeps the full answer');
+  await cli(['screenshot', 'tab', '7', '--output', join(process.env.HELM_DIR, 'part.jpg')]);
+  assert.deepEqual(calls.at(-1), { kind: 'screenshot', fullPage: false, ref: 7 });
 });
 
 test('a check waits for a late change, and ignored input fails once', { timeout: 60000 }, async t => {

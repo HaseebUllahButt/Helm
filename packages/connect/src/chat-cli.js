@@ -153,13 +153,14 @@ export class ManagedChat {
     for (const request of next.values()) {
       if (this.#pending.has(request.requestId)) continue;
       this.write(`\n[Request ${safe(request.requestId)}] ${safe(request.title)}\n`);
-      if (request.detail) this.write(`${safe(typeof request.detail === 'string' ? request.detail : JSON.stringify(request.detail, null, 2)).slice(0, 16000)}\n`);
+      if (request.detail) this.write(`${safe(typeof request.detail === 'string' ? request.detail : JSON.stringify(request.detail, null, 2))}\n`);
       if (request.kind === 'question') {
         for (const [index, question] of (request.questions ?? []).entries()) {
           this.write(`${index + 1}. ${safe(question.question)}${question.multiSelect ? ' (Separate choices with commas.)' : ''}\n`);
           for (const [choice, option] of (question.options ?? []).entries()) this.write(`   ${choice + 1}) ${safe(option.label)}${option.description ? ` — ${safe(option.description)}` : ''}\n`);
         }
         this.write(`/answer ${safe(request.requestId)} <question number> <choice number or text>\n`);
+        if (request.options?.some((option) => option.id === 'deny')) this.write(`/deny ${safe(request.requestId)}\n`);
       } else {
         this.write(`${(request.options ?? []).map((option) => `/${safe(option.id)} ${safe(request.requestId)}`).join(' · ')}\n`);
       }

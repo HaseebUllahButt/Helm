@@ -1,6 +1,5 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { EventEmitter } from 'node:events';
 import { mkdtempSync, mkdirSync, writeFileSync, appendFileSync, rmSync, realpathSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -62,6 +61,14 @@ test('reopening keeps the settings and drops what picked the conversation and th
     { cmd: '/bin/codex', args: ['resume', 'abc', '--yolo'] });
   assert.deepEqual(resumeCommand('claude', ['/bin/claude', '--fork-session', '--model', 'opus'], 'abc'),
     { cmd: '/bin/claude', args: ['--model', 'opus', '--resume', 'abc'] });
+  // --resume with no id opens Claude's list; the flag after it is a setting.
+  assert.deepEqual(resumeCommand('claude', ['/bin/claude', '-r', '--permission-mode', 'plan'], 'abc'),
+    { cmd: '/bin/claude', args: ['--permission-mode', 'plan', '--resume', 'abc'] });
+  // A saved chat opened with a prompt has it after its older messages. "plan" stays: it is a value.
+  const long = 'long '.repeat(2000);
+  assert.deepEqual(resumeCommand('claude', ['/bin/claude', '--permission-mode', 'plan', '/deploy  staging', long], 'abc',
+    ['hello', '/deploy staging', 'plan', `${long.slice(0, 8000).trim()}\n…`]),
+    { cmd: '/bin/claude', args: ['--permission-mode', 'plan', '--resume', 'abc'] });
   assert.deepEqual(resumeCommand('codex', ['/bin/codex', '-c', 'model="test"', 'resume', '--last'], 'abc'),
     { cmd: '/bin/codex', args: ['resume', 'abc', '-c', 'model="test"'] });
 });
@@ -88,8 +95,10 @@ test('claude -c or --resume in the old window joins the shared terminal instead 
 test('a result already in the transcript is not a new safe point', async () => {
   const path = join(root, 'old-result.jsonl');
   const result = JSON.stringify({ type: 'user', message: { content: [{ type: 'tool_result', content: 'done' }] } });
-  writeFileSync(path, result + '\n');
+  writeFileSync(path, 'x'.repeat(100000) + '\n' + result + '\n' + result.slice(0, 15));
   const cancel = new AbortController();
+  // The watcher and poll timer do not keep Node running by themselves.
+  const deadline = setTimeout(() => cancel.abort(), 10000);
   let checked;
   const checkedAgain = new Promise(resolve => { checked = resolve; });
   let calls = 0, finished = false;
@@ -98,12 +107,13 @@ test('a result already in the transcript is not a new safe point', async () => {
     return 'working';
   } }).then(value => { finished = true; return value; });
   try {
-    appendFileSync(path, '\n');
+    appendFileSync(path, result.slice(15) + '\n');
     await checkedAgain;
     assert.equal(finished, false, 'the prior step must not stop the current step');
     appendFileSync(path, result + '\n');
     assert.deepEqual(await waiting, { wasWorking: true });
   } finally {
+    clearTimeout(deadline);
     cancel.abort();
     await waiting.catch(() => {});
   }
@@ -114,12 +124,15 @@ test('a Pi tool step landing is a safe point, even though Pi records it as a too
   writeFileSync(path, JSON.stringify({ type: 'session', version: 3, id: 'pi1', cwd: work }) + '\n'
     + JSON.stringify({ type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'go' }] } }) + '\n');
   const cancel = new AbortController();
+  // The watcher and poll timer do not keep Node running by themselves.
+  const deadline = setTimeout(() => cancel.abort(), 10000);
   const waiting = safePoint({ transcript: path, pid: process.pid, signal: cancel.signal, status: () => 'working' });
   try {
     appendFileSync(path, JSON.stringify({ type: 'message', message: { role: 'assistant', content: [{ type: 'toolCall', name: 'bash' }] } }) + '\n');
     appendFileSync(path, JSON.stringify({ type: 'message', message: { role: 'toolResult', content: [{ type: 'text', text: 'done' }] } }) + '\n');
     assert.deepEqual(await waiting, { wasWorking: true });
   } finally {
+    clearTimeout(deadline);
     cancel.abort();
     await waiting.catch(() => {});
   }
@@ -135,9 +148,8 @@ test('take over waits for the running step, then moves the same CLI into a share
   await until(() => /PID=\d+/.test(screen));
   const original = Number(screen.match(/PID=(\d+)/)[1]);
 
-  class Runtime extends EventEmitter { async listLive() { return new Map(); } watch() {} }
   const host = new TerminalHost({ socketPath: NATIVE_SOCKET_PATH, unit: 'helm-native-test' });
-  const sessions = new Sessions(new Runtime(), { nativeHost: host, nativeDiscovery: false, makeDriver: () => ({ start() {}, kill() {}, on() {} }) });
+  const sessions = new Sessions({ nativeHost: host, nativeDiscovery: false, makeDriver: () => ({ start() {}, kill() {}, on() {} }) });
   t.after(() => sessions.stop());
   const updates = []; sessions.on('session', (s) => updates.push(s));
   const external = await sessions.resumeExternal({ engine: 'claude', account: 'claude', id: conversation, cwd: work });
@@ -172,13 +184,12 @@ test('take over waits for the running step, then moves the same CLI into a share
 });
 
 test('a takeover wait saved before restart does not remain stuck', async t => {
-  class Runtime extends EventEmitter { async listLive() { return new Map(); } watch() {} }
   const options = { nativeDiscovery: false, makeDriver: () => { throw new Error('must not start a driver'); } };
-  const original = new Sessions(new Runtime(), options);
+  const original = new Sessions(options);
   const external = await original.resumeExternal({ engine: 'claude', account: 'claude', id: conversation, cwd: work });
   external.takeover = 'waiting';
   await original.stop();
-  const restarted = new Sessions(new Runtime(), options);
+  const restarted = new Sessions(options);
   t.after(() => restarted.stop());
   await restarted.resume();
   assert.notEqual(restarted.get(external.id).takeover, 'waiting');

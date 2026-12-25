@@ -8,6 +8,10 @@
 const HELM_BRIEF_TAGGED = /^\s*<helm_instructions>[\s\S]*?<\/helm_instructions>\s*(?:<user_request>\n?([\s\S]*?)\n?<\/user_request>\s*$)?/;
 const HELM_BRIEF_OLD = /^\[Helm[ :][\s\S]*?\]\n\n/;
 
+/** Codex saves setup blocks as user messages, with or without a folder name. */
+const CODEX_CONTEXT = /^(?:<environment_context>|<user_instructions>|<permissions instructions>|<skills_instructions>|# AGENTS\.md instructions(?: for |[ \t]*\r?\n\s*<INSTRUCTIONS>))/;
+export const isCodexContext = text => CODEX_CONTEXT.test(text.trimStart());
+
 /**
  * The writing rules, said again at the end of every message. The full rules
  * sit in the standing instructions (writingNote, delegation.js), but agents

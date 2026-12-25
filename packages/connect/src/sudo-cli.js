@@ -92,7 +92,9 @@ export async function runSudoCommand(args, {
     if (stopping === 1) say('Stopping the admin command.');
     // A third Ctrl+C leaves at once; the card or command is told to stop.
     if (stopping >= 3) quit?.(code);
-    void rpc(self(), 'sudo.cancel', { requestId }, 10_000).catch(() => {});
+    void rpc(self(), 'sudo.cancel', { requestId }, 10_000).then((r) => {
+      if (r?.stopFailed) say('Helm could not stop all of the admin command. A part of it may still run.');
+    }).catch(() => {});
   };
   const onInt = () => stop(130);
   const onEnd = (signal) => () => { void rpc(self(), 'sudo.cancel', { requestId }, 5_000).catch(() => {}).finally(() => quit?.(signal === 'SIGHUP' ? 129 : 143)); };

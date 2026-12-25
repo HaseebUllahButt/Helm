@@ -16,27 +16,29 @@ test('a remote machine hands notifications to the hub that owns the phone subscr
   t.after(() => rmSync(dir, { recursive: true, force: true }));
 
   const received = [];
+  const paths = [];
   const pushService = createServer((req, res) => {
     const chunks = [];
     req.on('data', (chunk) => chunks.push(chunk));
     req.on('end', () => {
       received.push(Buffer.concat(chunks));
+      paths.push(req.url);
       res.writeHead(201).end();
     });
   });
   await new Promise((resolve) => pushService.listen(0, '127.0.0.1', resolve));
   t.after(() => pushService.close());
 
-  const { createNetwork, loadNetwork, machineToken } = await import('@helm/protocol/network');
+  const { createNetwork, issueDevice, loadNetwork, machineToken, revoke } = await import('@helm/protocol/network');
   const { T } = await import('@helm/protocol');
   const { q } = await import('../apps/relay/src/db.js');
   const { startRelay } = await import('@helm/relay');
   const { default: WebSocket } = await import('ws');
 
-  createNetwork({ name: 'home', port: 8787 });
+  const phone = issueDevice(createNetwork({ name: 'home', port: 8787 }), 'phone');
   const pushPort = pushService.address().port;
   q.pushSet.run(
-    `http://127.0.0.1:${pushPort}/phone`, 'phone-1',
+    `http://127.0.0.1:${pushPort}/phone`, phone.id,
     'BCVxsr7N_eNgVRqvHtD0zTZsEc6-VV-JvLexhqUzORcxaOzi6-AYWXvTBHm4bjyPjs7Vd8pZGH6SRpkNtoIAiw4',
     'BTBZMqHH6r4Tts7J_aSIgg', 'phone', Date.now(),
   );
@@ -71,4 +73,15 @@ test('a remote machine hands notifications to the hub that owns the phone subscr
   machine.send(JSON.stringify({ t: T.NOTIFY, payload }));
   await sleep(100);
   assert.equal(received.length, 1, 'the same permission request was not sent twice');
+
+  // The phone is removed on another machine, so only the roster changes here.
+  // A second phone shows when the send is done.
+  const kept = issueDevice(loadNetwork(), 'kept phone');
+  const [{ p256dh, auth }] = q.pushAll.all();
+  q.pushSet.run(`http://127.0.0.1:${pushPort}/kept`, kept.id, p256dh, auth, 'kept phone', Date.now());
+  revoke(loadNetwork(), phone.id);
+  machine.send(JSON.stringify({ t: T.NOTIFY, payload: { ...payload, tag: 'helm-session-1-request-2' } }));
+  for (let i = 0; i < 50 && !paths.includes('/kept'); i += 1) await sleep(20);
+  assert.deepEqual(paths, ['/phone', '/kept'], 'only the phone that is still paired was told');
+  assert.deepEqual(q.pushAll.all().map((row) => row.device_id), [kept.id], 'the removed subscription is gone');
 });

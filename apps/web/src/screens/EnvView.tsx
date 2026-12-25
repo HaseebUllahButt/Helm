@@ -1,5 +1,5 @@
 import { errorMessage } from '../errors';
-import { useDismiss } from '../useDismiss';
+import { useRowMenu } from '../useRowMenu';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import { Confirm, TextPrompt } from '../Modal';
 import { useNow, waitingSince } from '../useNow';
@@ -47,10 +47,10 @@ const thisWeek = (s: Session) =>
   s.alive === true || needsAttention(s) || runningThread(s) ||
   (s.updatedAt ?? 0) >= Date.now() - WEEK;
 
-/** `~/x` on the machine and `/home/u/x` on the wire are the same folder. */
-const collapseCwd = (p: string) => p.replace(/^\/home\/[^/]+/, '~');
-
-const sameDir = (a: string, b: string) => collapseCwd(a) === collapseCwd(b);
+/** `~/x` on the machine and `/home/u/x` on the wire are the same folder. An older Helm does not say where its home is. */
+const collapseCwd = (p: string, home?: string) => home
+  ? p === home || p.startsWith(`${home}/`) ? `~${p.slice(home.length)}` : p
+  : p.replace(/^(\/home\/[^/]+|\/Users\/[^/]+|\/root)(?=\/|$)/, '~');
 
 /** An inventory row wearing the shape a session row draws. */
 const foundRow = (x: InventorySession): Session => ({
@@ -88,7 +88,8 @@ function dedupeDetected(list: Session[], found: InventorySession[]): InventorySe
  */
 const botThread = (s: Session) => /^whatsapp-/i.test(s.title);
 
-export function EnvView({ client, env, wide, sessions, remembered, rememberedAt, reload, onBack, onNewSession, onAddProject, onSendProject, onIntegrations, onCheckProject, onStart, onSettings, onUsage, onOpen, onNewTerminal, onScreen, onResume, resuming, sendJobs = [], sendTarget }: {
+export function EnvView({ needs, client, env, wide, sessions, remembered, rememberedAt, reload, onBack, onNewSession, onAddProject, onSendProject, onIntegrations, onCheckProject, onStart, onSettings, onUsage, onOpen, onNewTerminal, onScreen, onResume, resuming, sendJobs = [], sendTarget }: {
+  needs?: (sessions: Session[]) => React.ReactNode;
   client: Client; env: Environment; wide: boolean; sessions: Session[]; sendJobs?: SendJob[]; sendTarget?: string;
   /** What this machine last said it was running, while it cannot be asked. */
   remembered?: Session[]; rememberedAt?: number;
@@ -244,8 +245,9 @@ export function EnvView({ client, env, wide, sessions, remembered, rememberedAt,
   const recentIds = new Set(recent.map((s) => s.id));
 
   // A thread belongs to a project by its folder - or by being in a worktree of it.
+  const folderKey = (path: string) => collapseCwd(path, env.info?.home);
   const belongsTo = (s: Session, p: Project) =>
-    sameDir(s.cwd || '~', p.path) || (p.worktrees ?? []).some((w) => sameDir(s.cwd || '~', w));
+    [p.path, ...(p.worktrees ?? [])].some((path) => folderKey(path) === folderKey(s.cwd || '~'));
   const projectFolds = projects
     .map((p) => ({
       project: p,
@@ -418,14 +420,11 @@ export function EnvView({ client, env, wide, sessions, remembered, rememberedAt,
         </div>
         <button
           className="iconbtn mono"
-          // A machine with no pty falls back to sampling a herdr pane's
-          // screen, which is slow enough to be worth saying before you open
-          // one and wonder what is wrong with it.
-          title={env.info.terminals === 'panes' ? 'Open terminal (slow on this machine)' : 'terminal'}
-          aria-label={env.info.terminals === 'panes' ? 'Open terminal (slow on this machine)' : 'terminal'}
+          title="terminal"
+          aria-label="terminal"
           disabled={!env.online}
           onClick={openTerminal}
-        ><Icon name="terminal" size={18} />{env.info.terminals === 'panes' && <b className="slowmark" aria-hidden="true">!</b>}</button>
+        ><Icon name="terminal" size={18} /></button>
         {onScreen && (
           <button className="iconbtn" title={`Open the screen of ${env.name} (Ctrl+Shift+R)`} aria-label={`Open the screen of ${env.name}`}
             disabled={!env.online} onClick={onScreen}><Icon name="machine" size={18} /></button>
@@ -456,7 +455,7 @@ export function EnvView({ client, env, wide, sessions, remembered, rememberedAt,
         )}
         {!env.online && (
           <div className="banner warn">
-            Offline{env.lastSeen ? ` · last seen ${ago(env.lastSeen)}` : ''}. Chats open when the machine connects again.
+            {env.lastSeen ? `Last seen ${ago(env.lastSeen)}. ` : ''}Chats open when the machine connects again.
           </div>
         )}
 
@@ -467,12 +466,12 @@ export function EnvView({ client, env, wide, sessions, remembered, rememberedAt,
           <h2 className="home-title">
             {env.online ? <>What should we build on <span className="home-machine">{env.name}</span>?</> : <><span className="home-machine">{env.name}</span> is offline</>}
           </h2>
-          <p className={`home-state${env.online ? '' : ' down'}`}>
-            <i className={`mdot ${env.online ? 'on' : 'off'}`} />
-            {env.online ? 'online' : 'offline'}
-            {env.online && (blocked.length + working.length > 0) && ` · ${blocked.length + working.length} running`}
-            {env.online && (blocked.length > 0) && ` · ${blocked.length} need${blocked.length === 1 ? 's' : ''} you`}
-          </p>
+          {env.online && <p className="home-state">
+            <i className="mdot on" />
+            online
+            {(blocked.length + working.length > 0) && ` · ${blocked.length + working.length} running`}
+            {(blocked.length > 0) && ` · ${blocked.length} need${blocked.length === 1 ? 's' : ''} you`}
+          </p>}
         </div>
         <button className="home-compose" disabled={!env.online} onClick={onNewSession} aria-label="New chat" title={`New chat on ${env.name}`}>
           <span className="plus"><Icon name="plus" size={16} /></span>
@@ -522,7 +521,7 @@ export function EnvView({ client, env, wide, sessions, remembered, rememberedAt,
         {blocked.length > 0 && (
           <div>
             <div className="section attention">needs you</div>
-            <div className="rows plain">{blocked.map(row)}</div>
+            <div className="rows plain">{needs?.(blocked) ?? blocked.map(row)}</div>
           </div>
         )}
         {working.length > 0 && (
@@ -618,7 +617,7 @@ export function EnvView({ client, env, wide, sessions, remembered, rememberedAt,
                   <div className="rowmain">
                     <EngineMark engine={engineOf(s.engine).cls} />
                     <span className="grow">
-                      <span className="rt"><span className="rt-text">{s.title}</span></span>
+                      <span className="rt"><span dir="auto" className="rt-text">{s.title}</span></span>
                       <span className="rm">
                         {[engineOf(s.engine).label, s.model, pathOf(s)].filter(Boolean).join(' · ')}
                         {s.updatedAt ? ` · ${waitingSince(s.updatedAt, now)}` : ''}
@@ -693,7 +692,7 @@ function ProjectActions({ title, online, sendLabel = 'Send', onStart, onSend, on
   onRename: () => void; onRemove: () => void;
 }) {
   const [menu, setMenu] = useState(false);
-  useDismiss(menu, useCallback(() => setMenu(false), []));
+  const place = useRowMenu(menu, useCallback(() => setMenu(false), []));
   return (
     <>
       <button
@@ -707,7 +706,7 @@ function ProjectActions({ title, online, sendLabel = 'Send', onStart, onSend, on
         onClick={() => setMenu((v) => !v)}
       ><Icon name="more" size={16} /></button>
       {menu && (
-        <div className="menu">
+        <div className="menu row-menu" ref={place}>
           <button disabled={!online} onClick={() => { setMenu(false); onSend(); }}>{sendLabel}</button>
           <button disabled={!online} onClick={() => { setMenu(false); onCheck(); }}>Check setup</button>
           <button onClick={() => { setMenu(false); onRename(); }}>Rename project</button>
@@ -758,7 +757,7 @@ function SessionRow({ s, onOpen, onRename, onPin, onArchive, onDelete, onBrowser
           <EngineMark engine={eng.cls} />
           <span className="grow">
             <span className="rt">
-              <span className="rt-text">{s.title}</span>
+              <span dir="auto" className="rt-text">{s.title}</span>
               {adopted && !found && <span className="tag">external</span>}
               {s.archived && <span className="tag">Archived</span>}
             </span>

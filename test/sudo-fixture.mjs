@@ -58,12 +58,6 @@ export const setFake = (password) => writeFileSync(fakeConfig, password);
 writeFakeSudo();
 process.env.PATH = `${bin}:${process.env.PATH}`;
 
-class StubRuntime extends EventEmitter {
-  async read() { return { text: '' }; }
-  watch() {}
-  async listLive() { return new Map(); }
-}
-
 class FakeDriver extends EventEmitter {
   constructor(opts) { super(); Object.assign(this, opts); this.status = 'idle'; this.engineSessionId = 'engine-1'; this.pending = new Map(); this.sent = []; this.answers = []; }
   push(type, payload) { if (type === 'status') this.status = payload.status; this.emit('event', { type, ...payload }); }
@@ -84,7 +78,7 @@ export async function setup(t, { password = 'right horse', saved = 'right horse'
   const { AdminRuns, AdminPassword } = await import('../packages/connect/src/sudo.js');
   const dir = mkdtempSync(join(process.env.HELM_DIR, 'sudo-'));
   let driver = null;
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, `events-${Math.random().toString(36).slice(2)}`)),
     makeDriver: (engine, opts) => (driver = new FakeDriver({ engine, ...opts })),
   });

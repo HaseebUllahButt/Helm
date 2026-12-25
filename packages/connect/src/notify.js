@@ -21,11 +21,11 @@ const whoWhere = (session, action) => [`${agentLabel(session?.engine)} ${action}
  * agent's own words and goes under it; a command or a file stays in the chat.
  */
 /** helm phone (phone.js): what the owner's phone is asked for. */
-export const PHONE_ACTIONS = { ask: 'asks you a question', photo: 'wants a photo', location: 'wants your location', code: 'wants a sign-in code' };
+export const PHONE_ACTIONS = { browserCheck: 'needs a site check', approve: 'needs your approval', ask: 'asks you a question', photo: 'wants a photo', location: 'wants your location', code: 'wants a sign-in code' };
 
 export function describe(session, event) {
   if (event.phone) {
-    const asked = notificationLine(event.phone.question ?? event.reason ?? '');
+    const asked = event.phone.type === 'approve' ? 'Review one action in Helm.' : notificationLine(event.phone.question ?? event.reason ?? '');
     return {
       title: notificationContext(session),
       body: [whoWhere(session, PHONE_ACTIONS[event.phone.type] ?? 'needs your phone'), asked].filter(Boolean).join('\n'),
@@ -61,6 +61,8 @@ export function askPreview(event) {
     const t = String(v ?? '').split('\n').find((l) => l.trim())?.replace(/\s+/g, ' ').trim() ?? '';
     return t.length > 120 ? `${t.slice(0, 119)}…` : t;
   };
+  // A command of more lines says so: its first line alone can look harmless.
+  const commandLine = (v) => { const t = line(v); return /\n\s*\S/.test(v) && !t.endsWith('…') ? `${t} …` : t; };
   // helm phone: the card is answered on its own, so the notice says what it wants.
   if (event.phone) return { kind: 'tool', phone: event.phone.type, text: line(event.phone.question || event.title), more: 0 };
   const question = event.kind === 'question' || !!event.questions?.length;
@@ -68,14 +70,13 @@ export function askPreview(event) {
   // helm sudo (sudo.js): the notice says the command runs as admin.
   const admin = kind === 'command' && event.tool === 'sudo';
   const text = question ? line(event.questions?.[0]?.question)
-    : admin ? line(`As admin: ${event.detail ?? ''}`)
-    : kind === 'command' ? line(event.detail)
+    : kind === 'command' ? commandLine((admin ? 'As admin: ' : '') + String(event.detail ?? '').trim())
     : kind === 'edit' ? line(event.title)
     : kind === 'plan' ? ''
     : line(event.title || event.tool);
   // A command shown whole can be allowed from the notice; a cut one is read in the chat.
   const whole = kind === 'command' && !admin && !!text && text === String(event.detail ?? '').trim();
-  return { kind, text, more: question ? Math.max(0, (event.questions?.length ?? 1) - 1) : 0, ...(whole ? { whole } : {}) };
+  return { kind, text, ...(question && event.questions?.[0]?.multiSelect ? { multiSelect: true } : {}), more: question ? Math.max(0, (event.questions?.length ?? 1) - 1) : 0, ...(whole ? { whole } : {}) };
 }
 
 /** A page in the chat's browser shows a CAPTCHA: the owner solves it, and the agent waits. */

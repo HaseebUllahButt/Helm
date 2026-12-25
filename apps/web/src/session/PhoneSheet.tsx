@@ -1,6 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNow, waitingSince } from '../useNow';
 import { errorMessage } from '../errors';
+import { BrowserCheck } from './BrowserCheck';
+import { ErrorBar } from '../ErrorBar';
 import type { Permission } from './types';
 import { IMAGE_ACCEPT, prepareImage } from './image';
 import { findCode, forgetSharedText, phoneRpc, SHARE_EVENT, sharedText } from './phoneShare';
@@ -11,7 +13,7 @@ const MAX_PHOTO = 20 * 1024 * 1024;
 
 export type PhoneVariant = 'sheet' | 'banner' | 'island';
 
-const KIND_LABEL: Record<string, string> = { ask: 'Question', photo: 'Photo', location: 'Location', code: 'Sign-in code' };
+const KIND_LABEL: Record<string, string> = { browserCheck: 'Site check', approve: 'Approval', ask: 'Question', photo: 'Photo', location: 'Location', code: 'Sign-in code' };
 
 /**
  * A helm phone card (phone.js): an agent wants an answer, a photo, the
@@ -19,11 +21,12 @@ const KIND_LABEL: Record<string, string> = { ask: 'Question', photo: 'Photo', lo
  * the owner sends or refuses. It answers with its own calls, so a photo or
  * a code is never kept in browser storage.
  */
-export function PhoneSheet({ permission: p, variant = 'sheet', envId, onSent }: {
+export function PhoneSheet({ permission: p, variant = 'sheet', envId, onSent, check }: {
   permission: Permission; variant?: PhoneVariant;
   /** The chat's machine. The card names it too; the waiting box knows it already. */
   envId?: string;
   /** The answer arrived. `said` is a short line for the waiting box. */
+  check?: () => Promise<void>;
   onSent?: (said: string) => void;
 }) {
   const phone = p.phone!;
@@ -57,6 +60,7 @@ export function PhoneSheet({ permission: p, variant = 'sheet', envId, onSent }: 
 
   const call = async (method: string, params: any, said: string, timeout = 30_000) => {
     if (!env) throw new Error('Helm does not know the machine of this chat. Open the chat and try again.');
+    await check?.();
     await phoneRpc()(env, method, { requestId: p.requestId, ...params }, timeout);
     onSent?.(said);
   };
@@ -68,7 +72,8 @@ export function PhoneSheet({ permission: p, variant = 'sheet', envId, onSent }: 
     finally { setBusy(false); setProgress(null); }
   };
 
-  const refuse = () => run(() => call('phone.give', { refuse: true }, 'Refused'));
+  const approval = phone.type === 'approve';
+  const refuse = () => run(() => call('phone.give', { refuse: true }, phone.check ? 'Stopped waiting' : approval ? 'Declined' : 'Refused'));
   const sendText = (answer: string) => answer.trim() && run(() => call('phone.give', { text: answer.trim() }, `Answered: ${answer.trim()}`));
   const sendCode = () => {
     const c = findCode(code);
@@ -106,6 +111,7 @@ export function PhoneSheet({ permission: p, variant = 'sheet', envId, onSent }: 
       data = await asBase64(photo.file); mime = photo.file.type || 'image/jpeg';
     }
     const pieces = Math.max(1, Math.ceil(data.length / PIECE));
+    if (pieces > 1) await check?.();
     for (let i = 0; i < pieces; i++) {
       setProgress(Math.round((i / pieces) * 100));
       const last = i === pieces - 1;
@@ -121,7 +127,21 @@ export function PhoneSheet({ permission: p, variant = 'sheet', envId, onSent }: 
 
   let body: JSX.Element | null = null;
   let actions: JSX.Element;
-  if (phone.type === 'ask') {
+  if (phone.type === 'browserCheck') {
+    body = phone.check ? <BrowserCheck key={p.requestId} site={phone.check} check={check} button={btn(true)} /> : null;
+    actions = <button className={btn(false)} disabled={busy} onClick={() => void refuse()}>Stop waiting</button>;
+  } else if (approval) {
+    const approve = () => run(() => call('phone.give', { approved: true, action: phone.question, target: phone.target }, 'Approved once'));
+    body = <div className="phone-approval">
+      <p>{phone.question}</p>
+      <p><strong>Target</strong> {phone.target}</p>
+      {p.reason && <p className="phone-note">{p.reason}</p>}
+    </div>;
+    actions = <>
+      <button className={btn(false)} disabled={busy} onClick={() => void refuse()}>Decline</button>
+      <button className={btn(true)} disabled={busy || !phone.question || !phone.target} onClick={() => void approve()}>Approve once</button>
+    </>;
+  } else if (phone.type === 'ask') {
     const choices = phone.choices ?? [];
     body = <>
       {!!choices.length && <div className={island ? 'island-opts' : 'q-options'} role="group" aria-label={title}>
@@ -170,12 +190,13 @@ export function PhoneSheet({ permission: p, variant = 'sheet', envId, onSent }: 
   }
 
   const from = phone.chat ? `Asked by ${phone.chat}` : 'Asked by this chat';
+  const problem = <ErrorBar text={error} onClose={() => setError('')} />;
   if (island) return (
     <div className="phone-island">
       <p className="island-q">{title}</p>
-      {p.reason && <p className="island-where">{p.reason}</p>}
+      {!approval && p.reason && <p className="island-where">{p.reason}</p>}
       {body}
-      {error && <p className="error" role="alert">{error}</p>}
+      {problem}
       <div className="island-acts phone-acts">{actions}</div>
     </div>
   );
@@ -189,10 +210,10 @@ export function PhoneSheet({ permission: p, variant = 'sheet', envId, onSent }: 
       </div>
       <div className="sheet-title">
         <b>{title}</b>
-        {p.reason && <span className="sheet-reason">{p.reason}</span>}
+        {!approval && p.reason && <span className="sheet-reason">{p.reason}</span>}
       </div>
       <div className="sheet-body phone-body">{body}</div>
-      {error && <div className="error" role="alert">{error}</div>}
+      {problem}
       <div className="sheet-actions">{actions}</div>
     </div>
   );

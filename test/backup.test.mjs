@@ -36,9 +36,12 @@ test('encrypted offline backup keeps removals and receipts; restore cannot start
   bytes[bytes.length - 1] ^= 1; writeFileSync(join(root, 'damaged'), bytes);
   assert.throws(() => restoreBackup({ archive: join(root, 'damaged'), destination: join(root, 'damage'), password }), /Cannot open/);
   assert.equal(existsSync(join(root, 'damage')), false);
-  symlinkSync(join(source, 'network.json'), join(source, 'link'));
-  assert.throws(() => createBackup({ source, destination: join(root, 'link-backup'), password, offline: true }), /regular files/);
-  rmSync(join(source, 'link'));
+  symlinkSync(join(source, 'network.json'), join(source, 'send-receipts', 'helm-node'));
+  assert.throws(() => createBackup({ source, destination: join(root, 'link-backup'), password, offline: true }), /regular files.*send-receipts\/helm-node/);
+  rmSync(join(source, 'send-receipts', 'helm-node'));
+  // Helm puts this link in every data folder on Linux, and makes it again.
+  symlinkSync(process.execPath, join(source, 'helm-node'));
+  assert.equal(createBackup({ source, destination: join(root, 'own-link'), password, offline: true }).files, 4);
   writeFileSync(join(source, REVIEW_FILE), 'invalid marker');
   assert.throws(() => assertRestoreReviewed(source), /blocked for review/);
 });
@@ -61,6 +64,30 @@ test('an encrypted backup cannot write outside its restore folder', async t => {
 });
 
 
+test('a file larger than one piece, odd names and empty files come back byte for byte, and older archives still open', async t => {
+  const { createCipheriv, randomBytes, scryptSync } = await import('node:crypto');
+  const root = mkdtempSync(join(tmpdir(), 'helm-backup-pieces-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const source = join(root, 'source'), archive = join(root, 'saved.helm'), password = Buffer.from('private pieces test secret');
+  // Windows reads a backslash as a folder mark; elsewhere it is part of a name.
+  const files = { [process.platform === 'win32' ? 'swap' : 'dev-disk-by\\x2duuid.swap']: randomBytes(5), 'a"},"kind":"folder"}': randomBytes(10), 'big file': randomBytes(7 * 1024 * 1024 + 1), empty: Buffer.alloc(0), 'exact': randomBytes(3 * 1024 * 1024), 'نام': Buffer.from('x') };
+  mkdirSync(join(source, 'empty folder'), { recursive: true });
+  for (const [name, bytes] of Object.entries(files)) writeFileSync(join(source, name), bytes);
+  assert.equal(createBackup({ source, destination: archive, password, offline: true }).files, 6);
+  // The text an older Helm writes, and reads: one JSON.stringify of all entries.
+  const entries = readdirSync(source).sort().map(path => path === 'empty folder' ? { path, kind: 'folder' } : { path, kind: 'file', data: files[path].toString('base64') });
+  const salt = randomBytes(16), iv = randomBytes(12), cipher = createCipheriv('aes-256-gcm', scryptSync(password, salt, 32), iv);
+  cipher.setAAD(Buffer.from('HELMBK01'));
+  const encrypted = Buffer.concat([cipher.update(JSON.stringify({ format: 1, entries })), cipher.final()]);
+  writeFileSync(join(root, 'older.helm'), Buffer.concat([Buffer.from('HELMBK01'), salt, iv, cipher.getAuthTag(), encrypted]));
+  assert.equal(readFileSync(archive).length, 52 + encrypted.length);
+  for (const from of [archive, join(root, 'older.helm')]) {
+    const { data } = restoreBackup({ archive: from, destination: `${from}-restored`, password });
+    for (const [name, bytes] of Object.entries(files)) assert.ok(readFileSync(join(data, name)).equals(bytes), name);
+    assert.ok(existsSync(join(data, 'empty folder')));
+  }
+});
+
 test('a failed archive write leaves no published or temporary backup', t => {
   const root = mkdtempSync(join(tmpdir(), 'helm-backup-full-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
@@ -68,8 +95,8 @@ test('a failed archive write leaves no published or temporary backup', t => {
   mkdirSync(source); writeFileSync(join(source, 'record'), 'Keep this record');
   const password = Buffer.from('private failure test secret');
   assert.throws(() => createBackup({ source, destination, password, offline: true,
-    write(file, bytes, options) {
-      writeFileSync(file, bytes.subarray(0, 10), options);
+    write(file, bytes) {
+      writeFileSync(file, bytes.subarray(0, 10));
       throw Object.assign(new Error('Disk is full'), { code: 'ENOSPC' });
     },
   }), /Disk is full/);

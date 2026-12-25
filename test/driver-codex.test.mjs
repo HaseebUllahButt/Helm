@@ -10,6 +10,7 @@ const helmDir = mkdtempSync(join(tmpdir(), 'helm-driver-codex-'));
 process.env.HELM_DIR = helmDir;
 test.after(() => rmSync(helmDir, { recursive: true, force: true }));
 const { CodexDriver, CodexServer, formatRateLimits } = await import('../packages/connect/src/drivers/codex.js');
+const { eventSubagents } = await import('../packages/connect/src/cli-subagents.js');
 
 // One app-server is shared per account home; every test gets its own so the
 // fake replays the right recording.
@@ -78,7 +79,6 @@ test('Codex v2 activity keeps one card per child and nests each reply under the 
       assert.equal(log.of('subagent.status').findLast(e => e.id === card.id).status, 'idle');
       assert.equal(log.of('item.done').filter(e => e.id === card.id).length, 1);
     }
-    const { eventSubagents } = await import('../packages/connect/src/cli-subagents.js');
     assert.deepEqual(eventSubagents(log.events, { engine: 'codex' }).map(c => [c.threadId, c.status]), [['child-a', 'done'], ['child-b', 'done']]);
   } finally { await driver.kill(); rmSync(fake.dir, { recursive: true, force: true }); }
 });
@@ -100,13 +100,16 @@ test('Codex v2 interruption settles only its child and later activity keeps the 
   assert.equal(log.of('turn.done').length, 0, 'a child activity must not end the parent turn');
 });
 
-test('Codex ignores activity that names the parent as its own helper', () => {
+test('Codex ignores self activity and late completions for unknown helpers', () => {
   const driver = new CodexDriver({ cmd: 'unused', env: {}, cwd: '/tmp' });
   driver.threadId = 'parent';
   const log = collect(driver);
-  driver.onNotification('item/completed', { threadId: 'parent', item: {
-    type: 'subAgentActivity', id: 'self-card', agentThreadId: 'parent', agentPath: '/root', kind: 'started',
-  } });
+  for (const [agentThreadId, kind] of [['parent', 'started'], ['old-child', 'completed']]) {
+    driver.onNotification('item/started', { threadId: 'parent', turnId: 'old', item: {
+      type: 'subAgentActivity', id: 'ignored', agentThreadId, kind,
+    } });
+  }
+  assert.equal(log.of('turn.start').length, 0);
   assert.equal(log.of('subagent.status').length, 0);
   assert.equal(log.of('item.start').filter(e => e.kind === 'subagent').length, 0);
 });
@@ -198,12 +201,12 @@ test('Codex reports how full the context is from the latest call, not the runnin
   driver.onNotification('thread/tokenUsage/updated', { ...usage({ totalTokens: 5 }, {}), threadId: 'helper' });
   driver.onNotification('thread/tokenUsage/updated', { threadId: 'ctx-thread', tokenUsage: { last: { totalTokens: 7 } } });
   assert.deepEqual(log.of('context'), [
-    { type: 'context', used: 30_000, window: 240_000 },
-    { type: 'context', used: 60_000, window: 240_000 },
+    { type: 'context', used: 30_000, window: 258_000 },
+    { type: 'context', used: 60_000, window: 258_000 },
   ]);
   // After a compaction the latest call is empty: the ring says compacted.
   driver.onNotification('thread/tokenUsage/updated', usage({ totalTokens: 0, inputTokens: 0, outputTokens: 0 }, { totalTokens: 90_000 }));
-  assert.deepEqual(log.of('context').at(-1), { type: 'context', used: 0, window: 240_000, compacted: true });
+  assert.deepEqual(log.of('context').at(-1), { type: 'context', used: 0, window: 258_000, compacted: true });
 });
 
 function adoptedCodex(t, { thread, afterRead, error, unsupportedTurns = false, reply: override } = {}) {
@@ -261,10 +264,20 @@ test('idle Codex release checks background commands and keeps unknown state runn
     reply: request => request.method === 'thread/backgroundTerminals/list' ? work : undefined,
   });
   await driver.start();
+  const activity = [];
+  driver.on('background', active => activity.push(active));
+  const checking = driver.refreshBackground();
+  driver.onNotification('thread/status/changed', { threadId: 'recovered-thread', status: { type: 'idle' } });
+  await checking;
+  assert.deepEqual(activity, [true], 'a second idle notice must not discard the command list');
   assert.equal(await driver.canRelease(), false);
   work = { error: { code: -32601, message: 'Method not found' } };
+  await driver.refreshBackground();
+  assert.deepEqual(activity, [true], 'an unknown answer cannot settle a command');
   assert.equal(await driver.canRelease(), false);
   work = { result: { data: [], nextCursor: null } };
+  await driver.refreshBackground();
+  assert.deepEqual(activity, [true, false]);
   assert.equal(await driver.canRelease(), true);
   assert.equal(writes.some(r => r.method === 'thread/unsubscribe'), false);
 });
@@ -434,7 +447,9 @@ function scriptedCodex(t, { openTurn = null, transcript, reply }) {
     onExit: () => {},
     write(data) {
       const request = JSON.parse(data); writes.push(request);
-      emit({ id: request.id, ...(reply(request, notify) ?? { result: {} }) });
+      // false: a frozen server that never answers.
+      const answer = reply(request, notify);
+      if (answer !== false) emit({ id: request.id, ...(answer ?? { result: {} }) });
     },
     end() {}, kill() {},
   };
@@ -459,6 +474,119 @@ test('answering one Codex approval keeps the next request blocked', async t => {
   assert.equal(driver.status, 'blocked');
   await driver.answer([...driver.pending.keys()][0], { option: 'deny' });
   assert.equal(driver.status, 'working');
+});
+
+test('a connected tool and its form get the answer in the form that Codex reads', async t => {
+  const { driver, emit, writes } = scriptedCodex(t, { reply(request) {
+    if (request.method === 'thread/read') return { result: { thread: { status: { type: 'idle' }, turns: [] } } };
+    if (!request.method) return false;
+  } });
+  await driver.start();
+  const asked = (id, params) => {
+    emit({ id, method: 'mcpServer/elicitation/request', params: { threadId: 'scripted-thread', turnId: 'turn', serverName: 'tickets', mode: 'form', ...params } });
+    return driver.pending.get(String(id));
+  };
+  const answered = async (id, decision) => { await driver.answer(String(id), decision); return writes.at(-1).result; };
+  const tool = { message: 'Allow the tool?', requestedSchema: { type: 'object', properties: {} },
+    _meta: { codex_approval_kind: 'mcp_tool_call', persist: ['session', 'always'], tool_name: 'close_ticket', tool_params: { id: '42' } } };
+  assert.equal(asked(1, tool).title, 'Use close_ticket from tickets');
+  assert.deepEqual(await answered(1, { option: 'allow' }), { action: 'accept', content: {}, _meta: null });
+  asked(2, tool);
+  assert.deepEqual(await answered(2, { option: 'always' }), { action: 'accept', content: {}, _meta: { persist: 'session' } });
+  asked(3, tool);
+  assert.equal((await answered(3, { option: 'deny' })).action, 'decline');
+
+  const form = asked(4, { message: 'New ticket', requestedSchema: { type: 'object', required: ['count', 'urgent'], properties: {
+    count: { type: 'integer', title: 'Count' }, urgent: { type: 'boolean' },
+    team: { type: 'string', oneOf: [{ const: 'w', title: 'Web' }] }, tags: { type: 'array', items: { type: 'string', enum: ['a', 'b'] } }, note: { type: 'string' },
+  } } });
+  const [count, urgent, team, tags, note] = form.questions.map(q => q.question);
+  const answerLists = { [count]: ['two'], [urgent]: ['No'], [team]: ['Web'], [tags]: ['a', 'b'], [note]: ['Skip'] };
+  await assert.rejects(driver.answer('4', { option: 'allow', answerLists }), /Type a number/);
+  assert.ok(driver.pending.has('4'), 'the card stays open for a right answer');
+  assert.deepEqual((await answered(4, { option: 'allow', answerLists: { ...answerLists, [count]: ['2'] } })).content,
+    { count: 2, urgent: false, team: 'w', tags: ['a', 'b'] });
+});
+
+test('a Codex server that the last Helm never greeted is greeted by the next one', async t => {
+  let ready = false;
+  const { driver, log } = scriptedCodex(t, { reply(request, notify) {
+    if (request.method === 'initialize') { ready = true; return; }
+    if (!ready) return { error: { message: 'Not initialized' } };
+    if (request.method === 'thread/read') return { result: { thread: { status: { type: 'idle' }, turns: [] } } };
+    if (request.method === 'turn/start') {
+      queueMicrotask(() => notify('turn/completed', { turn: { id: 'turn', status: 'completed' } }));
+      return { result: { turn: { id: 'turn' } } };
+    }
+  } });
+  await driver.send('hello');
+  assert.equal((await log.until(e => e.type === 'turn.done')).status, 'ok');
+});
+
+test('a Codex reply counts all its model calls, also after a restart in the middle', async t => {
+  const { driver, log, notify } = scriptedCodex(t, { reply(request) {
+    if (request.method === 'thread/read') return { result: { thread: { status: { type: 'active', activeFlags: [] }, turns: [{ id: 'one', status: 'inProgress', items: [] }] } } };
+  } });
+  driver.resumeEvents = () => [{ type: 'turn.done', turnId: 'before', codexTotal: { inputTokens: 100, outputTokens: 10, cachedInputTokens: 50 } }];
+  await driver.start();
+  const use = (n) => notify('thread/tokenUsage/updated', { turnId: 'x', tokenUsage: { last: { inputTokens: 100 }, total: { inputTokens: n, outputTokens: n / 10, cachedInputTokens: n / 2 } } });
+  const end = (id) => { notify('turn/completed', { turn: { id, status: 'completed' } }); return log.of('turn.done').at(-1).usage; };
+  use(400);
+  assert.deepEqual(end('one'), { input: 300, output: 30, cacheRead: 150, cacheWrite: undefined, inputIncludesCache: true });
+  use(500); // Codex repeats its total between replies, for example after use elsewhere.
+  notify('turn/started', { turn: { id: 'two' } });
+  use(600); use(700);
+  assert.equal(end('two').input, 200);
+});
+
+test('a Codex approval shows the whole command, never its summary', async t => {
+  const { driver, log, notify, emit } = scriptedCodex(t, { reply(request) {
+    if (request.method === 'thread/read') return { result: { thread: { status: { type: 'idle' }, turns: [] } } };
+  } });
+  await driver.start();
+  const commandActions = [{ type: 'read', command: 'cat notes.txt', name: 'notes.txt' }];
+  const long = `cat notes.txt | tee ${'x'.repeat(20_000)} last`;
+  const pairs = [
+    ["/usr/bin/bash -lc 'cat notes.txt | tee -a out'", 'cat notes.txt | tee -a out'],
+    [String.raw`/bin/zsh -lc "cat notes.txt | awk 'BEGIN{system(\"id\")}' \$HOME"`, `cat notes.txt | awk 'BEGIN{system("id")}' $HOME`],
+    [`/usr/bin/bash -lc '${long}'`, long],
+    // More than one quoted script, or a shell that is not the system's own: shown as it is.
+    ["/usr/bin/bash -lc 'cat notes.txt'; id", "/usr/bin/bash -lc 'cat notes.txt'; id"],
+    ["/usr/bin/bash -lc 'cat notes.txt' \"$(id)\"", "/usr/bin/bash -lc 'cat notes.txt' \"$(id)\""],
+    ["/tmp/bash -lc 'cat notes.txt'", "/tmp/bash -lc 'cat notes.txt'"],
+  ];
+  for (const [i, [command, shown]] of pairs.entries()) {
+    const item = { type: 'commandExecution', id: `item-${i}`, command, commandActions };
+    notify('item/started', { turnId: 'turn', item });
+    emit({ id: i, method: 'item/commandExecution/requestApproval',
+      params: { threadId: 'scripted-thread', turnId: 'turn', itemId: item.id, command, commandActions } });
+    assert.equal(log.of('permission.request').at(-1).detail, shown);
+    assert.equal(log.of('item.start').at(-1).command, shown);
+  }
+});
+
+test('Stop ends a send that a frozen Codex never answers', async t => {
+  const { driver, log } = scriptedCodex(t, { reply(request) {
+    if (request.method === 'thread/read') return { result: { thread: { status: { type: 'idle' }, turns: [] } } };
+    if (request.method === 'turn/start') return false;
+  } });
+  await driver.start();
+  const sent = driver.send('Make the cards');
+  await log.until(e => e.type === 'status' && e.status === 'working');
+  await driver.interrupt();
+  await assert.rejects(sent, e => e.deliveryUncertain === true);
+  assert.equal(driver.status, 'idle');
+});
+
+test('a message that a stop refuses leaves the Codex chat idle', async t => {
+  const { fake, driver, log } = make('plain');
+  t.after(async () => { await driver.kill(); rmSync(fake.dir, { recursive: true, force: true }); });
+  const refused = { beforeWrite: () => { throw new Error('stopped'); } };
+  for (const text of ['hello', '/review']) {
+    await assert.rejects(driver.send(text, refused), /stopped/);
+    assert.equal(driver.status, 'idle');
+  }
+  assert.equal(log.of('turn.done').length, log.of('turn.start').length, 'the /review card closes');
 });
 
 test('Stop reports only the unread numbered Codex steer as dropped', async t => {
@@ -731,6 +859,19 @@ test('a provider-supplied limit label cannot smuggle markup into /usage', () => 
   assert.match(two, /\*gpt\*/);
 });
 
+test('normal speed is asked for, because Codex keeps the last speed of a chat', async t => {
+  const { fake, driver, log } = make('plain', { speed: 'fast' });
+  t.after(async () => { await driver.kill(); rmSync(fake.dir, { recursive: true, force: true }); });
+  await driver.send('hello');
+  await log.until(e => e.type === 'turn.done');
+  assert.equal(fake.stdinLines().find(l => l.method === 'turn/start').params.serviceTier, 'fast');
+  await driver.send('/fast off');
+  assert.equal(log.of('settings').at(-1).speed, null);
+  void driver.send('again').catch(() => {});
+  while (fake.stdinLines().filter(l => l.method === 'turn/start').length < 2) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(fake.stdinLines().findLast(l => l.method === 'turn/start').params.serviceTier, null);
+});
+
 test('informational slash commands do not clear an active turn status', async () => {
   const { driver, log, fake } = make('plain');
   await driver.send('Reply with exactly the words: hello from helm');
@@ -768,7 +909,7 @@ test('plain: initialize, thread/start, turn/start; text streams as deltas', asyn
   assert.deepEqual(sent[0].params.clientInfo.name, 'helm');
   assert.equal(sent[1].method, 'initialized');
   assert.equal(sent[2].method, 'thread/start');
-  assert.deepEqual(sent[2].params, { cwd: fake.dir, approvalPolicy: 'on-request', approvalsReviewer: 'user', sandbox: 'workspace-write', config: { 'features.apps': false, model_auto_compact_token_limit: 240_000, thread_unload_delay_secs: 0 } });
+  assert.deepEqual(sent[2].params, { cwd: fake.dir, approvalPolicy: 'on-request', approvalsReviewer: 'user', sandbox: 'workspace-write', config: { 'features.apps': false, model_auto_compact_token_limit: 258_000, tool_output_token_limit: 6_000, thread_unload_delay_secs: 0 } });
   assert.equal(sent[3].method, 'turn/start');
   assert.deepEqual(sent[3].params.input, [{ type: 'text', text: 'Reply with exactly the words: hello from helm', text_elements: [] }]);
   assert.equal(sent[3].params.effort, 'low');
@@ -830,7 +971,7 @@ test('each thread names its own session; the shared app-server names none', asyn
   await driver.send('Reply with exactly the words: hello from helm');
   await log.until((e) => e.type === 'turn.done');
   const start = fake.stdinLines().find((l) => l.method === 'thread/start');
-  assert.deepEqual(start.params.config, { 'features.apps': false, model_auto_compact_token_limit: 240_000, thread_unload_delay_secs: 0, ...Object.fromEntries(Object.entries(ids).map(([k, v]) => [`shell_environment_policy.set.${k}`, v])) });
+  assert.deepEqual(start.params.config, { 'features.apps': false, model_auto_compact_token_limit: 258_000, tool_output_token_limit: 6_000, thread_unload_delay_secs: 0, ...Object.fromEntries(Object.entries(ids).map(([k, v]) => [`shell_environment_policy.set.${k}`, v])) });
   const serverEnv = readFileSync(envFile, 'utf8');
   for (const k of Object.keys(ids)) assert.doesNotMatch(serverEnv, new RegExp(`^${k}=`, 'm'));
   await driver.kill();
@@ -969,12 +1110,15 @@ test('question answers preserve commas and keep older clients working', async t 
 test('simultaneous native Codex helpers keep separate request targets and settle separately', () => {
   const driver = new CodexDriver({ cmd: 'unused', cwd: '/tmp', engineSessionId: 'parent' });
   const log = collect(driver);
-  for (const id of ['a', 'b']) {
-    const item = { type: 'collabAgentToolCall', id: 'spawn-' + id, tool: 'spawn_agent', status: 'completed',
-      agentsStates: { ['thread-' + id]: { status: 'running' } } };
-    driver.onNotification('item/started', { threadId: 'parent', turnId: 'turn', item });
-    driver.onNotification('item/completed', { threadId: 'parent', turnId: 'turn', item });
-  }
+  driver.threadId = 'parent';
+  const spawn = id => ({ type: 'collabAgentToolCall', id: 'spawn-' + id, tool: 'spawnAgent' });
+  const send = (method, item) => driver.onNotification(method, { threadId: 'parent', turnId: 'turn', item });
+  for (const id of ['a', 'b']) send('item/started', { ...spawn(id), status: 'inProgress' });
+  send('item/completed', { ...spawn('b'), status: 'completed', agentsStates: { 'thread-b': { status: 'running' } } });
+  send('item/completed', { ...spawn('a'), status: 'completed', receiverThreadIds: ['thread-a'] });
+  send('item/started', { type: 'collabAgentToolCall', id: 'wait', tool: 'wait', agentsStates: { unrelated: { status: 'running' } } });
+  assert.deepEqual(eventSubagents(log.events, { engine: 'codex' }).map(c => [c.id, c.threadId, c.status]),
+    [['spawn-a', 'thread-a', 'working'], ['spawn-b', 'thread-b', 'working']]);
   driver.onServerRequest({ id: 42, method: 'item/tool/requestUserInput', params: { threadId: 'thread-a', itemId: 'question', questions: [] } });
   assert.equal(log.of('permission.request').at(-1).parentId, 'spawn-a');
   driver.onNotification('turn/completed', { threadId: 'thread-b', turn: { status: 'completed' } });
@@ -1321,18 +1465,62 @@ test('native Codex setup survives the discovery timeout while reads still time o
   assert.match((await hung).error.message, /timed out/);
 });
 
-test("Helm's own Codex gives up on opening a chat that never answers, but lets turns run", async t => {
+test('a message that a full Codex refuses goes out again, and only a refused one', async () => {
+  const sent = [];
+  let receive, answer;
+  const pipe = { onData(fn) { receive = fn; }, onExit() {}, end() {}, kill() {},
+    write(data) { const m = JSON.parse(data); sent.push(m); queueMicrotask(() => receive(`${JSON.stringify({ id: m.id, ...answer(sent.length) })}\n`)); } };
+  const server = new CodexServer('unused', {}, () => {}, { hasProc: () => true, procPipe: () => pipe }, '/unused', true);
+  await server.ensure();
+  sent.length = 0;
+  const full = { error: { code: -32001, message: 'Server overloaded; retry later.' } };
+  let confirmed = 0;
+  answer = (n) => n < 3 ? full : { result: { turn: { id: 'once' } } };
+  const res = await server.call('turn/start', { text: 'hello' }, undefined, () => { confirmed += 1; });
+  assert.equal(res.result.turn.id, 'once');
+  assert.deepEqual(sent.map((m) => m.params), Array(3).fill({ text: 'hello' }));
+  assert.equal(confirmed, 1);
+  sent.length = 0;
+  answer = () => full;
+  assert.equal((await server.call('turn/start', {}, 200)).error.code, -32001, 'a Codex that stays full says so');
+  sent.length = 0;
+  answer = () => ({ error: { message: 'thread not found' } });
+  await server.call('turn/start', {});
+  assert.equal(sent.length, 1);
+});
+
+test("Helm's own Codex gives up on opening a chat that never answers", async t => {
   const pipe = { onData() {}, onExit() {}, write() {}, end() {}, kill() {} };
   const server = new CodexServer('unused', {}, () => {}, { hasProc: () => true, procPipe: () => pipe });
   await server.ensure();
   t.mock.timers.enable({ apis: ['setTimeout'] });
-  let turnSettled = false;
-  void server.call('turn/start', {}).then(() => { turnSettled = true; });
   for (const method of ['thread/start', 'thread/resume', 'thread/fork']) {
     const hung = server.call(method, {});
     t.mock.timers.tick(90_001);
     assert.equal((await hung).error.message, `Codex ${method} timed out`);
   }
-  await Promise.resolve();
-  assert.equal(turnSettled, false, 'a turn has no time limit');
+});
+
+test("Helm restarts its own Codex only when a message and a check both go unanswered", async t => {
+  for (const answersCheck of [false, true]) {
+    const kills = [];
+    let receive;
+    const pipe = {
+      onData(cb) { receive = cb; }, onExit() {}, end() {}, kill(signal) { kills.push(signal); },
+      write(data) {
+        const request = JSON.parse(data);
+        if (answersCheck && request.method === 'thread/loaded/list') queueMicrotask(() => receive(`${JSON.stringify({ id: request.id, result: { data: [] } })}\n`));
+      },
+    };
+    const server = new CodexServer('unused', {}, () => {}, { hasProc: () => true, procPipe: () => pipe });
+    await server.ensure();
+    t.mock.timers.enable({ apis: ['setTimeout'] });
+    const sent = server.call('turn/start', {});
+    t.mock.timers.tick(60_001);
+    assert.equal((await sent).error.deliveryUncertain, true);
+    t.mock.timers.tick(15_001);
+    await new Promise(setImmediate);
+    assert.deepEqual(kills, answersCheck ? [] : ['SIGKILL']);
+    t.mock.timers.reset();
+  }
 });

@@ -3,7 +3,7 @@ import { EventEmitter } from 'node:events';
 import { LineBuffer } from './line-buffer.js';
 import { connect } from 'node:net';
 import { spawn } from 'node:child_process';
-import { existsSync, unlinkSync, mkdirSync, openSync, lstatSync, chmodSync, readFileSync, readdirSync } from 'node:fs';
+import { existsSync, unlinkSync, mkdirSync, openSync, lstatSync, chmodSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { createHash } from 'node:crypto';
@@ -17,8 +17,7 @@ import { scopeCommand, scopeEnv, scopePrefix, stoppedForMemory, CODEX_SCOPE_PREF
  *
  * Not inside HELM_DIR, because a unix socket path is capped at about 107
  * bytes by the kernel and a helm directory nested a few levels deep blows
- * through that - `listen` then fails with EINVAL and terminals quietly fall
- * back to the slow path. The runtime directory is short and per-user; the
+ * through that - `listen` then fails with EINVAL and terminals cannot start. The runtime directory is short and per-user; the
  * name carries a hash of HELM_DIR so a sandboxed daemon never reaches the
  * real one's terminals.
  */
@@ -88,9 +87,9 @@ let memoryWatch = false;
 export function watchTerminalMemory() { memoryWatch = true; }
 
 /** One line in agent-stops.jsonl for a stop by the memory guard. */
-function recordMemoryStop({ id, code = null, signal = 'SIGKILL', cmd = null }) {
+function recordMemoryStop({ id, at = Date.now(), pid, code = null, signal = 'SIGKILL', cmd = null }) {
   void import('./agent-stops.js').then(({ recordStop }) => recordStop({
-    at: Date.now(), id, cmd, code, signal: signal || 'SIGKILL', memory: true, askedByHelm: false, daemonConnected: true,
+    at, id, pid, cmd, code, signal, memory: true, askedByHelm: false, daemonConnected: true,
   })).catch(() => {});
 }
 
@@ -135,6 +134,9 @@ function hostLog() {
 /** How long to wait for a freshly spawned host to start listening. */
 const START_TIMEOUT_MS = 8000;
 
+/** Output of one agent kept until its driver binds. Matches the host's own limit. */
+const PROC_BACKLOG_MAX = 32 * 1024 * 1024;
+
 /**
  * The daemon's handle on the terminal host.
  *
@@ -162,6 +164,9 @@ export class TerminalHost extends EventEmitter {
   #procListeners = new Map();
   /** proc id -> output nobody is holding yet, kept for whichever driver asks */
   #procBacklog = new Map();
+  /** proc id -> the start of a line whose end has not come yet */
+  #procPartial = new Map();
+  #leaving = false;
   #connecting = null;
   #pty = null;
   #inputWrites = false;
@@ -199,8 +204,7 @@ export class TerminalHost extends EventEmitter {
    * terminals to reconcile, and starting one just to be told so would leave a
    * process behind on every restart.
    *
-   * Returns false when no host can be had - a machine without the pty addon,
-   * say - so the caller can fall back to a herdr pane rather than fail.
+   * Returns false when the terminal host is unavailable.
    */
   async ensure({ spawn = true } = {}) {
     if (this.#sock && !this.#sock.destroyed) return this.usable;
@@ -289,6 +293,7 @@ export class TerminalHost extends EventEmitter {
       this.#ids = new Set(msg.ids ?? []);
       this.#procs = new Set(msg.procs ?? []);
       this.#nativeSessions = new Map((msg.nativeSessions ?? []).map((s) => [s.id, s]));
+      this.#takeCarried();
       this.emit('hello', msg);
       return;
     }
@@ -304,15 +309,20 @@ export class TerminalHost extends EventEmitter {
     // just because the daemon has not reopened the session.
     if (msg.t === 'proc.data') {
       const l = this.#procListeners.get(msg.id);
-      if (l?.onData) l.onData(msg.data);
-      else {
+      if (l?.onData) {
+        const end = msg.data.lastIndexOf('\n');
+        this.#procPartial.set(msg.id, end < 0 ? (this.#procPartial.get(msg.id) ?? '') + msg.data : msg.data.slice(end + 1));
+        l.onData(msg.data);
+      } else {
         let backlog = this.#procBacklog.get(msg.id);
-        if (!backlog) this.#procBacklog.set(msg.id, backlog = createReplayBuffer(262144, { trimLine: false }));
+        if (!backlog) this.#procBacklog.set(msg.id, backlog = createReplayBuffer(PROC_BACKLOG_MAX, { trimLine: false }));
         backlog.append(msg.data);
       }
       return;
     }
     if (msg.t === 'proc.exit') {
+      this.#procPartial.delete(msg.id);
+      if (this.#leaving) return; // the next daemon finds it gone
       this.#procs.delete(msg.id);
       const l = this.#procListeners.get(msg.id);
       this.#procListeners.delete(msg.id);
@@ -325,13 +335,14 @@ export class TerminalHost extends EventEmitter {
         // the dead process left open - it cannot wait for somebody to look.
         else this.emit('proc.exit', { id: msg.id, code: msg.code, signal: msg.signal, memory });
       };
-      // The memory guard kills; a Codex connection instead ends when the
-      // Codex daemon it talks to is killed. Only those wait for the journal.
+      // A wrapper can report a killed child as 137 or terminate with 143.
+      // Only the journal can confirm that the group ran out of memory.
       const codex = String(msg.id).startsWith('codex-');
-      if (asked || (msg.signal !== 'SIGKILL' && !codex)) return deliver(false);
-      void stoppedForMemory([scopePrefix('proc', msg.id), codex && CODEX_SCOPE_PREFIX], { since: Date.now() - 30_000 })
+      const wrapped = process.platform === 'linux' && (msg.code === 137 || msg.code === 143);
+      if (asked || (msg.signal !== 'SIGKILL' && !wrapped && !codex)) return deliver(false);
+      void stoppedForMemory([msg.unit || scopePrefix('proc', msg.id), codex && CODEX_SCOPE_PREFIX], { since: Date.now() - 30_000 })
         .then((memory) => {
-          if (memory) recordMemoryStop({ id: msg.id, code: msg.code, signal: msg.signal });
+          if (memory) recordMemoryStop(msg);
           deliver(memory);
         });
       return;
@@ -429,7 +440,9 @@ export class TerminalHost extends EventEmitter {
       if (!this.#sock || this.#sock.destroyed) return reject(new Error('no terminal host'));
       const rid = ++this.#rid;
       this.#waiting.set(rid, { resolve, reject });
-      this.#sock.write(JSON.stringify({ ...msg, rid }) + '\n');
+      // Plain ASCII: a process host from an older Helm lives on after an
+      // update, and it breaks a letter whose bytes arrive in two pieces.
+      this.#sock.write(JSON.stringify({ ...msg, rid }).replace(/[\u0080-\uffff]/g, (c) => `\\u${c.charCodeAt(0).toString(16).padStart(4, '0')}`) + '\n');
       setTimeout(() => {
         if (this.#waiting.delete(rid)) reject(new Error(`${msg.t} timed out`));
       }, 15_000).unref?.();
@@ -485,7 +498,7 @@ export class TerminalHost extends EventEmitter {
     if (!this.#procs.has(id)) {
       this.#ending.delete(id);
       const scoped = await scopeCommand('proc', id, spec.cmd, spec.args ?? [], env);
-      if (scoped) { spec = { ...spec, cmd: scoped.cmd, args: scoped.args }; env = scopeEnv(env); }
+      if (scoped) { spec = { ...spec, cmd: scoped.cmd, args: scoped.args, unit: scoped.unit }; env = scopeEnv(env); }
     }
     const r = await this.#call({ t: 'proc.open', id, ...spec, env });
     this.#procs.add(id);
@@ -533,6 +546,41 @@ export class TerminalHost extends EventEmitter {
   async shutdown() {
     await this.#call({ t: 'shutdown' }).catch(() => {});
     this.detach();
+  }
+
+  /**
+   * The daemon is going away: leave its agents' unread output for the next
+   * one. Reads what the host already sent, then saves it with the half line
+   * each driver was still waiting on. Without this, a restart in the middle
+   * of a line lost that reply.
+   */
+  async handOff() {
+    const sock = this.#sock;
+    if (!sock || sock.destroyed) return;
+    this.#leaving = true;
+    this.#sock = null;
+    await new Promise((resolve) => {
+      const timer = setTimeout(resolve, 1000);
+      sock.once('close', () => { clearTimeout(timer); resolve(); });
+      sock.end();
+    });
+    sock.destroy();
+    const carried = {};
+    for (const id of this.#procs) {
+      const text = (this.#procPartial.get(id) ?? '') + (this.#procBacklog.get(id)?.text() ?? '');
+      if (text) carried[id] = text;
+    }
+    if (Object.keys(carried).length) writeFileSync(this.#carriedPath, JSON.stringify(carried), { mode: 0o600 });
+  }
+
+  get #carriedPath() { return `${this.#socketPath}.carried`; }
+
+  /** What the last daemon had not read goes in front of what the host kept. */
+  #takeCarried() {
+    let carried;
+    try { carried = JSON.parse(readFileSync(this.#carriedPath, 'utf8')); } catch { carried = {}; }
+    rmSync(this.#carriedPath, { force: true });
+    for (const [id, text] of Object.entries(carried)) if (this.#procs.has(id)) this.#dispatch({ t: 'proc.data', id, data: text });
   }
 
   /** Drop the connection without touching the terminals it holds. */

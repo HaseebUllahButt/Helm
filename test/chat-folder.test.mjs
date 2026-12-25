@@ -1,12 +1,13 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, rmSync, statSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { inputDeliveryNote } from '../packages/protocol/reliable-input.js';
+import { initTestRepo } from './helpers/git.mjs';
 
 // A chat lives in its folder and must not die of it: a symlink removed, a
 // folder renamed, a folder deleted, or a folder changed on purpose.
@@ -30,12 +31,6 @@ const { EventLog } = await import('../packages/connect/src/events.js');
 const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
 const { MachineInputDelivery } = await import('../packages/connect/src/machine-input-delivery.js');
 const { claudeKey, recordedFolder, findMovedFolder } = await import('../packages/connect/src/chat-folder.js');
-
-class StubRuntime extends EventEmitter {
-  async read() { return { text: '' }; }
-  watch() {}
-  async listLive() { return new Map(); }
-}
 
 class FakeDriver extends EventEmitter {
   constructor(opts) { super(); Object.assign(this, opts); this.engineSessionId ??= randomUUID(); this.pending = new Map(); this.status = 'idle'; }
@@ -63,7 +58,7 @@ function helm() {
   const events = new EventLog(join(process.env.HELM_DIR, `events-${n++}`));
   const drivers = [];
   const make = (hasProc = () => false) => {
-    const s = new Sessions(new StubRuntime(), {
+    const s = new Sessions({
       events,
       procHost: Object.assign(new EventEmitter(), { hasProc }),
       makeDriver: (engine, opts) => { const d = new FakeDriver({ engine, ...opts }); drivers.push(d); return d; },
@@ -137,7 +132,7 @@ test('symlink removed: an older chat moves to the folder the AI recorded, and ke
   first.pin(s.id, false);
   first.flush();
   claudeConversation(real, s.engineSessionId);
-  rmSync(link);
+  unlinkSync(link);
 
   const next = h.make();
   await next.input(s.id, 'carry on');
@@ -277,10 +272,7 @@ test('folder deleted, repo cloned again elsewhere: found by its git identity', a
   const h = helm();
   const first = h.make();
   const repo = join(work(), 'app');
-  mkdirSync(repo);
-  git(repo, 'init', '-q', '-b', 'main');
-  git(repo, 'config', 'user.email', 't@t');
-  git(repo, 'config', 'user.name', 't');
+  initTestRepo(repo);
   writeFileSync(join(repo, 'a.txt'), 'a\n');
   git(repo, 'add', '.');
   git(repo, 'commit', '-qm', 'first');
@@ -367,4 +359,41 @@ test('change folder on purpose: one command moves the chat and its folder mates'
   assert.deepEqual(alone.moved, [mate.id]);
   assert.equal(sessions.get(s.id).cwd, to, '--only leaves the others');
   await sessions.stop();
+});
+
+test('a quick chat chooses its project while working and resumes there with the same history', async t => {
+  const h = helm(), sessions = h.make();
+  t.after(() => sessions.stop());
+  const parent = work();
+  const chat = await sessions.start({ quick: true, profileId: 'claudea' });
+  const first = h.of(chat.id);
+  const old = claudeConversation(chat.cwd, chat.engineSessionId);
+  await sessions.input(chat.id, 'Build Atlas');
+  await until(() => first.sent?.length);
+  first.emit('event', { type: 'status', status: 'working' });
+  const sibling = await sessions.start({ cwd: chat.cwd, profileId: 'claudea' });
+  const project = join(parent, 'Atlas');
+  const options = { sketch: true, name: 'Atlas' };
+  await assert.rejects(sessions.changeFolder(chat.id, parent, { sketch: true, name: '../escape' }), /separator/);
+  const placed = await sessions.changeFolder(chat.id, parent, options);
+  assert.equal(placed.session.cwd, project);
+  assert.equal(placed.session.quick, false);
+  assert.equal(sessions.get(sibling.id).cwd, first.cwd);
+  assert.ok(!first.killed);
+  await assert.rejects(sessions.changeFolder(chat.id, parent, { sketch: true, name: 'Wrong' }), /already works/);
+  assert.ok(!existsSync(join(parent, 'Wrong')));
+  await sessions.input(chat.id, 'continue', { delivery: 'queue' });
+  finish(h, sessions, chat.id);
+  await until(() => h.of(chat.id)?.sent?.includes('continue'));
+  assert.equal(h.of(chat.id).cwd, project);
+  assert.equal(statSync(join(claudeHome, 'projects', claudeKey(project), `${chat.engineSessionId}.jsonl`)).ino, statSync(old).ino);
+  finish(h, sessions, chat.id);
+  await sessions.stop();
+  const next = h.make();
+  t.after(() => next.stop());
+  assert.equal(next.get(chat.id).cwd, project);
+  const other = await next.start({ quick: true, profileId: 'claudea' });
+  await next.changeFolder(other.id, project, { sketch: true });
+  await next.kill(other.id);
+  assert.ok(existsSync(project));
 });

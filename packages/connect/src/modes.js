@@ -52,15 +52,17 @@ export const MODES = {
   // configOptions, whichever the running build advertises.
   grok: [
     { id: 'default', label: 'Ask before acting', short: 'ask', hint: 'The agent asks before each edit and command.', acp: 'default' },
-    { id: 'acceptEdits', label: 'Edit freely', short: 'edit', hint: 'The agent edits files without asking. Commands need approval.', acp: 'acceptEdits' },
+    { id: 'acceptEdits', label: 'Edit freely', short: 'edit', hint: 'The agent edits files without asking. Commands need approval.', acp: 'acceptEdits', autoAllow: ['edit'] },
     { id: 'auto', label: 'Act without asking', short: 'auto', hint: 'Grok blocks risky actions without sending phone notifications.', acp: 'auto' },
     { id: 'bypassPermissions', label: 'Bypass all checks', short: 'yolo', hint: 'The agent skips permission checks.', acp: 'bypassPermissions', approveAll: true, danger: true },
   ],
   // Cursor's execution modes are the ones its `--mode` flag documents; the
   // agent is free to refuse a name it does not carry, and the correction
-  // lands as a settings update.
+  // lands as a settings update. Its "ask" answers questions and runs nothing.
+  // The id stays "ask": saved chats and older machines know only that one,
+  // and an id that a machine does not know gives its default, full access.
   cursor: [
-    { id: 'ask', label: 'Ask before acting', short: 'ask', hint: 'The agent asks before each edit and command.', acp: 'ask' },
+    { id: 'ask', label: 'Read only', short: 'read', hint: 'The agent answers without changing files or running commands.', acp: 'ask' },
     { id: 'edit', label: 'Edit freely', short: 'edit', hint: 'The agent edits files and runs commands.', acp: 'agent' },
     { id: 'auto', label: 'Act without asking', short: 'yolo', hint: 'The agent acts without approval requests or permission blocks.', acp: 'agent', autoAllow: 'all', danger: true },
   ],
@@ -98,6 +100,30 @@ export const defaultMode = (engine) =>
   (modesFor(engine).find((m) => m.short === 'yolo') ?? modesFor(engine)[0])?.id ?? null;
 export const modeFor = (engine, id) =>
   modesFor(engine).find((m) => m.id === id) ?? modesFor(engine).find((m) => m.id === defaultMode(engine)) ?? null;
+
+/** A mode in which the agent may only read, whatever its engine calls it. */
+export const isReadOnly = (engine, id) => ['plan', 'readonly', 'read'].includes(id)
+  || modesFor(engine).some((m) => m.id === id && m.short === 'read');
+
+// Outside messages may reach the agent without the owner seeing them.
+export function outsideMode(engine) {
+  const modes = modesFor(engine);
+  return modes.find(m => m.short === 'read') ?? modes.find(m => m.short === 'ask');
+}
+
+export function outsideModeError({ engine, mode }) {
+  const required = outsideMode(engine);
+  if (!required) return 'Choose an account with Read only or Ask before acting for outside messages.';
+  if (required.id !== mode) return 'Select “' + required.label + '” in this chat to receive outside messages.';
+  return null;
+}
+
+/** Where a saved or waiting message came from, when that is outside Helm. Old saved messages have only their id. */
+export function outsideSource(message) {
+  if (['webhook', 'github-watch'].includes(message?.source)) return message.source;
+  const [, kind] = /^local-(hook|gh)-/.exec(message?.turnId ?? '') ?? [];
+  return kind ? kind === 'gh' ? 'github-watch' : 'webhook' : null;
+}
 
 /** What the old `auto` toggle meant, for callers that still send it. */
 export const modeFromAuto = (engine, auto) => {

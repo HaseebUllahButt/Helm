@@ -185,7 +185,8 @@ export function createDesktopNotifier({ onOpen = () => false } = {}) {
       `--urgency=${done ? 'normal' : 'critical'}`,
       '--print-id', '--action=default=Open',
       ...(previous?.id ? [`--replace-id=${previous.id}`] : []),
-      title, bodyText(String(payload.body || ''), env),
+      // A chat name can start with a dash, which would read as an option.
+      '--', title, bodyText(String(payload.body || ''), env),
     ];
     let child;
     try {

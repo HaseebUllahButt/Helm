@@ -5,14 +5,16 @@ import { Duplex, PassThrough, Writable } from 'node:stream';
 import { TunnelSender, TunnelReceiver, TUNNEL_CHUNK, TUNNEL_SOCKET_LIMIT } from '../../../packages/connect/src/tunnel-flow.js';
 import { T, E, M, PROTOCOL_VERSION } from '@helm/protocol';
 import { foldBuckets } from '@helm/usage';
-import { q, now, newId } from './db.js';
+import { q, now, newId, pushRows, noteSeen } from './db.js';
 import {
   loadNetwork, saveNetwork, roster, mergeRoster, rosterHash, watchNetwork, isRevoked,
 } from '@helm/protocol/network';
 import { loadOwner, mergeOwner, ownerHash } from '../../../packages/protocol/owner.js';
+import { readSidebar, saveSidebar, syncSidebar, watchSidebar } from '../../../packages/protocol/sidebar.js';
 import { wakeState, wakeHash } from '@helm/protocol/wake-state';
 import { fanOut, isNew } from './notify.js';
 import { desktop } from './desktop-notify.js';
+import { forgetDevice } from './forget-device.js';
 import { encodeTunnelFrame, decodeTunnelFrame, frameCompress, TunnelFrames } from '../../../packages/protocol/tunnel-frame.js';
 import { CHUNK_MAX } from '../../../packages/protocol/frame-chunks.js';
 import { FrameLanes, FramePieces, laneKey } from '../../../packages/protocol/frame-lanes.js';
@@ -66,6 +68,7 @@ export function createWsLayer() {
     text: () => sock.lanes === true || sock.chunks === true,
     binary: () => sock.lanes === true && sock.binaryTunnel === true,
     maxPieces: () => (sock.lanes === true ? Infinity : CHUNK_MAX),
+    local: sock.here === true,
   });
   /** What this socket still has to send: its own buffer and its large lane. */
   const outgoing = sock => sock.out?.bufferedAmount ?? sock.bufferedAmount ?? 0;
@@ -76,6 +79,13 @@ export function createWsLayer() {
     lanesFor(sock).send(encoded,
       { key: laneKey(frame), rid: t === T.RPC_RESULT ? extra?.id : undefined, compress: frameCompress(frame, encoded) });
   };
+
+  const stopSidebar = watchSidebar((record, source) => {
+    for (const sock of online.values()) send(sock, T.SIDEBAR, { version: record.version });
+    for (const sock of clients.keys()) {
+      if (sock.sidebar && sock !== source) send(sock, T.EVENT, { env: '', kind: 'sidebar', payload: record });
+    }
+  });
 
   /** Whether a browser or another hub here wants this machine's live events. */
   function watched(envId) {
@@ -188,6 +198,7 @@ export function createWsLayer() {
     if (!row) return null;
     try {
       const report = foldBuckets(JSON.parse(row.buckets), {
+        prices: params.prices,
         model: typeof params.model === 'string' ? params.model : null,
         since: params.since ?? null,
         until: params.until ?? null,
@@ -508,7 +519,7 @@ export function createWsLayer() {
         if (!payload.resolve && !isNew(payload.tag)) return;
         // This computer's own Helm app turned notifications on: show them
         // natively and leave its browser subscription out of the push.
-        let rows = q.pushAll.all();
+        let rows = pushRows(loadNetwork());
         const here = desktop();
         if (here.capable && rows.some((row) => row.local)) {
           rows = rows.filter((row) => !row.local);
@@ -578,6 +589,10 @@ export function createWsLayer() {
         } catch (error) { console.warn('[helm] Could not save wake details:', error.message); }
         return;
       }
+
+      case T.SIDEBAR:
+        syncSidebar(msg, part => send(sock, T.SIDEBAR, part));
+        return;
 
       case T.OWNER: {
         // The owner's preferences (owner.js): the roster's fingerprint
@@ -698,6 +713,20 @@ export function createWsLayer() {
         if (sock.ownerHere && OWNER_METHODS.has(msg.method)) noteOwnerSeen();
         // Hub-owned methods are answered from this hub's own store and are
         // never dispatched to an environment.
+        if (msg.method === M.SIDEBAR_GET || msg.method === M.SIDEBAR_SET) {
+          try {
+            sock.sidebar = true;
+            const writing = msg.method === M.SIDEBAR_SET;
+            const record = writing ? saveSidebar(msg.params, sock) : readSidebar();
+            // The sender already has the photo. Only send it on a changed read or a conflict.
+            const known = writing ? record?.look === msg.params.look : record?.version === msg.params?.version;
+            const result = known ? { version: record?.version } : { record };
+            send(sock, T.RPC_RESULT, { id: msg.id, ok: true, result });
+          } catch (err) {
+            send(sock, T.RPC_RESULT, { id: msg.id, ok: false, error: { message: err.message } });
+          }
+          return;
+        }
         if (msg.method === M.DISPATCH_SUBMIT || msg.method === M.DISPATCH_STATUS) {
           try {
             const result = msg.method === M.DISPATCH_SUBMIT
@@ -842,6 +871,8 @@ export function createWsLayer() {
       return send(target, T.TUNNEL_OPEN, {
         sid, port: msg.port || 22,
         ...(msg.flow === 1 ? { flow: 1 } : {}),
+        // HTTP the far end answers for the app (share-http.js).
+        ...(msg.http === 1 ? { http: 1 } : {}),
         // What the initiator takes (tunnel-flow.js STREAM_WINDOW); the far
         // end checks it. Absent: the far end sends 512 KiB at a time.
         ...(Number.isSafeInteger(msg.window) && msg.window > 0 ? { window: msg.window } : {}),
@@ -911,6 +942,7 @@ export function createWsLayer() {
     // Protocol/transport errors occur before the JSON message handler. Keep
     // a malformed frame confined to its socket, including normal close cleanup.
     sock.on('error', () => sock.terminate());
+    sock.here = !!auth.local;
     sock.isAlive = true;
     sock.progressBytes = sock._socket?.bytesRead ?? 0;
     sock.on('pong', () => { sock.isAlive = true; });
@@ -1032,7 +1064,7 @@ export function createWsLayer() {
 
   /** Remember that this member was connected to this hub just now. */
   function markSeen(id) {
-    try { q.seenSet.run(id, now()); } catch { /* presence is a courtesy */ }
+    noteSeen(id, now());
   }
 
   /** Who holds an open client socket to this hub right now. */
@@ -1106,8 +1138,9 @@ export function createWsLayer() {
     for (const id of Object.keys(net.revoked ?? {})) {
       kick(id);
       // Removed from the CLI or by gossip rather than through this hub's own
-      // DELETE: without this its presence row would outlive it for ever.
-      try { q.seenDelete.run(id); } catch { /* presence is a courtesy */ }
+      // DELETE: without this its rows would outlive it for ever. A failed
+      // cleanup is safe: pushRows, phone control and passkeys check the roster.
+      try { forgetDevice(net.id, id); } catch { /* cleanup only */ }
     }
     for (const sock of online.values()) send(sock, T.ROSTER, { hash });
     meshChanged();
@@ -1123,6 +1156,7 @@ export function createWsLayer() {
     clearInterval(uploadProgress);
     clearInterval(redeliver);
     stopWatch();
+    stopSidebar();
   };
 
   // --------------------------------------------------- the hub itself asking
@@ -1183,8 +1217,12 @@ export function createWsLayer() {
    * its daemon already holds open - the initiator's half of the same tunnel
    * ssh uses. The daemon still decides which ports it will connect to; this
    * asks, it cannot compel.
+   *
+   * `web`: HTTP to a machine that said it ends such a stream itself
+   * (share-http.js). It takes bytes at once, so the request leaves with the
+   * open instead of one round trip later. A refusal comes back as an error.
    */
-  function openTcp(env, port, { timeout = 10_000 } = {}) {
+  function openTcp(env, port, { timeout = 10_000, web = false } = {}) {
     return new Promise((resolve, reject) => {
       const sid = newId(8);
       let opened = false;
@@ -1254,6 +1292,9 @@ export function createWsLayer() {
       stream.setTimeout = () => stream;
       stream.ref = () => stream;
       stream.unref = () => stream;
+      // A caller can still be busy when the app resets the connection. With no
+      // listener that error would end the whole hub.
+      stream.on('error', () => {});
 
       const fail = (err) => {
         if (!opened) { reject(err); stream.destroy(); }
@@ -1261,30 +1302,32 @@ export function createWsLayer() {
       };
       const timer = setTimeout(() => fail(new Error('tunnel timed out')), timeout);
       timer.unref?.();
+      const flow = () => {
+        input = new PassThrough({ highWaterMark: TUNNEL_CHUNK });
+        // A push that fills the readable side holds credit until _read
+        // asks for more. Pausing one visitor must not pause the hub ws.
+        output = new Writable({ highWaterMark: TUNNEL_CHUNK, write(chunk, _enc, cb) {
+          readDone = cb;
+          if (stream.push(chunk)) { readDone = null; cb(); }
+        } });
+        input.on('error', fail);
+        output.on('error', fail);
+        receiver = new TunnelReceiver(output,
+          bytes => routeTunnel(inner, { t: T.TUNNEL_ACK, sid, bytes }), fail);
+        sender = new TunnelSender(input,
+          chunk => routeTunnel(inner, { t: T.TUNNEL_DATA, sid, data: chunk.toString('base64') }), fail,
+          { canSend: () => {
+            const target = tunnels.get(inner.sidMap.get(sid))?.target;
+            return target?.readyState === 1 && outgoing(target) < TUNNEL_SOCKET_LIMIT;
+          } });
+      };
 
       inner.streamWaiters.set(sid, (t, msg) => {
-        if (t === T.TUNNEL_READY && !opened) {
-          opened = true;
+        if (t === T.TUNNEL_READY) {
           clearTimeout(timer);
-          if (msg.flow === 1) {
-            input = new PassThrough({ highWaterMark: TUNNEL_CHUNK });
-            // A push that fills the readable side holds credit until _read
-            // asks for more. Pausing one visitor must not pause the hub ws.
-            output = new Writable({ highWaterMark: TUNNEL_CHUNK, write(chunk, _enc, cb) {
-              readDone = cb;
-              if (stream.push(chunk)) { readDone = null; cb(); }
-            } });
-            input.on('error', fail);
-            output.on('error', fail);
-            receiver = new TunnelReceiver(output,
-              bytes => routeTunnel(inner, { t: T.TUNNEL_ACK, sid, bytes }), fail);
-            sender = new TunnelSender(input,
-              chunk => routeTunnel(inner, { t: T.TUNNEL_DATA, sid, data: chunk.toString('base64') }), fail,
-              { canSend: () => {
-                const target = tunnels.get(inner.sidMap.get(sid))?.target;
-                return target?.readyState === 1 && outgoing(target) < TUNNEL_SOCKET_LIMIT;
-              } });
-          }
+          if (opened) return;
+          opened = true;
+          if (msg.flow === 1) flow();
           resolve(stream);
         } else if (t === T.TUNNEL_ACK) {
           sender?.ack(msg.bytes);
@@ -1306,7 +1349,10 @@ export function createWsLayer() {
         }
       });
 
-      routeTunnel(inner, { t: T.TUNNEL_OPEN, env, sid, port, flow: 1 });
+      if (web) flow();
+      routeTunnel(inner, { t: T.TUNNEL_OPEN, env, sid, port, flow: 1, ...(web ? { http: 1 } : {}) });
+      // An offline machine was refused inside that call.
+      if (web && !ended && !stream.destroyed) { opened = true; resolve(stream); }
     });
   }
 

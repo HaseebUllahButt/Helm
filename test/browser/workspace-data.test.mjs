@@ -1,11 +1,11 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 
 let browser, script;
 before(async () => {
-  const bundle = await build({ stdin: { contents: `
+  script = await appScript({ stdin: { contents: `
     import React from 'react';
     import { createRoot } from 'react-dom/client';
     import { useWorkspaceData } from './apps/web/src/useWorkspaceData';
@@ -27,9 +27,7 @@ before(async () => {
       return <pre>{JSON.stringify({envs:data.envs,sessions:data.sessions,error:data.envError})}</pre>;
     }
     window.mount=()=>createRoot(document.getElementById('root')).render(<Probe/>);
-  `, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false,
-    format: 'iife', jsx: 'automatic' });
-  script = bundle.outputFiles[0].text;
+  `, resolveDir: process.cwd(), loader: 'tsx' } });
   browser = await chromium.launch({ headless: true,
     ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}),
   });
@@ -46,7 +44,7 @@ async function pageFor(t) {
     contentType: 'text/html', body: '<div id="root"></div>',
   }));
   await page.goto('http://helm-workspace-test/');
-  await page.addScriptTag({ content: script });
+  await script(page);
   t.after(() => assert.deepEqual(errors, []));
   return page;
 }

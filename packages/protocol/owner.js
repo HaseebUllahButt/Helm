@@ -8,7 +8,8 @@
  * exactly one author, the machine it describes, while this list is edited
  * from any machine and by the keeper. So it is one record with one stamp and
  * the newer record wins whole. Two edits while partitioned keep the later one;
- * with a list this small that is what the owner expects.
+ * with a list this small that is what the owner expects. Two edits that reach
+ * one machine both stay (editOwner's `base`).
  *
  * A machine that has never heard of a change holds the seed below. Every
  * machine starts from the same seed with the same stamp, so they agree before
@@ -118,6 +119,8 @@ export function mergeOwner(incoming, { file = OWNER_FILE, now = Date.now() } = {
   return true;
 }
 
+const sameLines = (a, b) => a.length === b.length && a.every((l, i) => l === b[i]);
+
 /** One line as it is kept: trimmed, one line, bullets and doubles gone. */
 export function cleanLines(lines) {
   const out = [];
@@ -129,22 +132,92 @@ export function cleanLines(lines) {
 }
 
 /**
+ * What `next` did to each line of `base`: `to[i]` is that line now, its new
+ * words, or null when it is gone; `added[i]` are new lines in front of it
+ * (the last entry: at the end).
+ */
+function lineEdits(base, next) {
+  const n = base.length, m = next.length;
+  const same = Array.from({ length: n + 1 }, () => new Array(m + 1).fill(0));
+  for (let i = n - 1; i >= 0; i--) for (let j = m - 1; j >= 0; j--) {
+    same[i][j] = base[i] === next[j] ? same[i + 1][j + 1] + 1 : Math.max(same[i + 1][j], same[i][j + 1]);
+  }
+  const to = [...base], added = Array.from({ length: n + 1 }, () => []);
+  for (let i = 0, j = 0; i < n || j < m; i++, j++) {
+    const gone = [], fresh = [];
+    while ((i < n || j < m) && !(i < n && j < m && base[i] === next[j])) {
+      if (j >= m || (i < n && same[i + 1][j] >= same[i][j + 1])) gone.push(i++); else fresh.push(next[j++]);
+    }
+    gone.forEach((at, k) => { to[at] = fresh[k] ?? null; });
+    added[i].push(...fresh.slice(gone.length));
+  }
+  return { to, added };
+}
+
+/**
+ * Two lists that both started from `base`, as one list with both changes.
+ *
+ * When both changed the same line, both texts stay, unless `yields(text, was,
+ * side)` says that one side ('theirs' or 'mine') gives way. `clash` says that
+ * this happened; `dropped` holds each text that gave way.
+ */
+export function mergeLines(base, theirs, mine, yields = () => false) {
+  const a = lineEdits(base, theirs), b = lineEdits(base, mine);
+  const out = [], dropped = [];
+  let clash = false;
+  const put = (text) => { if (text !== null) out.push(text); };
+  for (let i = 0; i <= base.length; i++) {
+    out.push(...a.added[i], ...b.added[i]);
+    if (i === base.length) break;
+    const was = base[i], x = a.to[i], y = b.to[i];
+    if (x === was || x === y) { put(y); continue; }
+    if (y === was) { put(x); continue; }
+    clash = true;
+    for (const [text, side] of [[x, 'theirs'], [y, 'mine']]) {
+      if (!yields(text, was, side)) put(text);
+      else if (text !== null) dropped.push(text);
+    }
+  }
+  // A line that one side moved and the other side removed is removed.
+  const removed = (l) => base.includes(l) && !(theirs.includes(l) && mine.includes(l));
+  return { lines: cleanLines(out.filter((l) => !removed(l))), clash, dropped };
+}
+
+/**
  * Change the list here, as the owner (from the app) or the keeper.
+ *
+ * `base` is the list that the change was made from. When the list changed
+ * since then, both changes stay (mergeLines), and `merged` in the answer says
+ * so. The owner's text wins over the keeper's when both changed one line.
+ * Without `base` (an older app) the new list replaces the old one.
  *
  * Nothing changes when nothing would: the same lines and switch return the
  * record as it was, stamp and all, so a save with no edit spreads nothing.
  * The stamp only moves forward, even on a machine whose clock is behind the
  * record it holds, or the edit would lose to the older record.
  */
-export function editOwner({ lines, keeper } = {}, { by = 'owner', where, why, now = Date.now(), file = OWNER_FILE } = {}) {
+export function editOwner({ lines, base, keeper } = {}, { by = 'owner', where, why, now = Date.now(), file = OWNER_FILE } = {}) {
   const current = loadOwner(file);
-  const next = lines === undefined ? [...current.lines] : cleanLines(lines);
+  let next = lines === undefined ? [...current.lines] : cleanLines(lines);
   if (next.length > MAX_LINES) throw new Error(`keep the list to ${MAX_LINES} lines or fewer`);
+  let merged;
+  if (lines !== undefined && Array.isArray(base)) {
+    const from = cleanLines(base), now = cleanLines(current.lines);
+    const { added = [], removed = [] } = current.learned ?? {};
+    const both = mergeLines(from, now, next, (text, was, side) => by === 'keeper' ? side === 'mine'
+      : side === 'theirs' && (text === null ? removed.includes(was) : added.includes(text)));
+    if (both.lines.length > MAX_LINES) {
+      throw new Error(by === 'keeper' ? `the list is full. The limit is ${MAX_LINES} lines`
+        : `the list changed after you opened it. Together, both lists have ${both.lines.length} lines. The limit is ${MAX_LINES}. Remove some lines, then save again.`);
+    }
+    if (both.clash || !sameLines(both.lines, next)) merged = { clash: both.clash, dropped: both.dropped };
+    next = both.lines;
+  }
   const long = next.find((l) => l.length > MAX_LINE);
   if (long) throw new Error(`a line can be at most ${MAX_LINE} characters: "${long.slice(0, 40)}…"`);
   const on = keeper === undefined ? current.keeper : keeper === true;
-  const same = next.length === current.lines.length && next.every((l, i) => l === current.lines[i]);
-  if (same && on === current.keeper) return { record: current, changed: false };
+  const same = sameLines(next, current.lines);
+  if (same && on === current.keeper) return { record: current, changed: false, ...(merged ? { merged } : {}) };
   const record = {
     lines: next,
     keeper: on,
@@ -162,5 +235,5 @@ export function editOwner({ lines, keeper } = {}, { by = 'owner', where, why, no
     };
   }
   if (!checkOwner(record, { now: record.updatedAt })) throw new Error('that list cannot be saved');
-  return { record: write(record, file), changed: true };
+  return { record: write(record, file), changed: true, ...(merged ? { merged } : {}) };
 }

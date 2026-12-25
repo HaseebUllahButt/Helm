@@ -132,10 +132,10 @@ export function Browse({ client, env, path, title = 'Pick a folder', action = 'S
           <>
             {!path && onQuick && (
               <div className="rows">
-                <button className="row" onClick={onQuick}>
+                <button className="row chat-now" onClick={onQuick}>
+                  <span className="pglyph"><Icon name="chat" size={20} /></span>
                   <span className="grow">
-                    <span className="rt"><span className="rt-text">Start a sketch</span></span>
-                    <span className="rm">Ask a question without a project folder.</span>
+                    <span className="rt"><span className="rt-text">Chat now</span></span>
                   </span>
                   <span className="chev"><Icon name="forward" size={15} /></span>
                 </button>

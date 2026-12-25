@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
-import { chromium } from 'playwright';
+import { chromium, devices, webkit } from 'playwright';
 import { build } from 'esbuild';
 
 const root = mkdtempSync(join(tmpdir(), 'helm-browser-proof-'));
@@ -21,10 +21,11 @@ test('a real browser signs remote requests and refuses retired addresses', async
   const hub = await startRelay({ port: 0, host: '127.0.0.1', dbFile: process.env.HELM_DB });
   t.after(() => hub.stop());
   const target = `http://127.0.0.1:${hub.server.address().port}`;
-  const browser = await chromium.launch({ headless: true,
+  const iphone = process.env.HELM_TEST_WEBKIT === '1';
+  const browser = iphone ? await webkit.launch() : await chromium.launch({ headless: true,
     ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
   t.after(() => browser.close());
-  const page = await browser.newPage();
+  const page = await browser.newPage(iphone ? devices['iPhone 15'] : {});
   const requests = [];
   // The secure browser origin is intercepted. No public host is contacted.
   await page.route('**/*', async route => {
@@ -59,4 +60,9 @@ test('a real browser signs remote requests and refuses retired addresses', async
   await page.reload();
   await page.addScriptTag({ content: bundle.outputFiles[0].text });
   assert.equal(await page.evaluate(() => window.browserProofKey()), proofKey, 'the private browser key survives a page reload');
+  const afterReload = await page.evaluate(async ({ token, trust }) => {
+    const proof = await new window.HubAuth(token, trust).headers(location.origin, 'GET', '/api/network');
+    return (await fetch('/api/network', { headers: { authorization: `Bearer ${token}`, ...proof } })).status;
+  }, { token: phone.token, trust: N.hubTrust(net) });
+  assert.equal(afterReload, 200, 'the restored private key can still sign requests');
 });

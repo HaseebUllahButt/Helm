@@ -1,8 +1,21 @@
-import { readdirSync, readFileSync } from 'node:fs';
+import { readdirSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { expand } from './paths.js';
 import { isInteractiveProc } from './engines.js';
 import { processArgv, processCwd, processStart, parentOf } from './procinfo.js';
+
+const registry = new Map();
+
+function registryEntry(path) {
+  const { dev, ino, size, mtimeMs } = statSync(path);
+  const stamp = `${dev}:${ino}:${size}:${mtimeMs}`;
+  const cached = registry.get(path);
+  if (cached?.stamp === stamp) return cached.record;
+  const record = JSON.parse(readFileSync(path, 'utf8'));
+  registry.set(path, { stamp, record });
+  if (registry.size > 1024) registry.delete(registry.keys().next().value);
+  return record;
+}
 
 /** Claude opens its transcript only for each append. Its session registry,
  * unlike a cwd guess, identifies multiple conversations in the same folder.
@@ -16,7 +29,7 @@ export function claudeLiveSessions(home) {
   for (const file of files) {
     if (!/^\d+\.json$/.test(file)) continue;
     try {
-      const rec = JSON.parse(readFileSync(join(root, file), 'utf8'));
+      const rec = registryEntry(join(root, file));
       if (!Number.isSafeInteger(rec.pid) || rec.pid <= 0 || file !== `${rec.pid}.json`
         || !rec.sessionId || !rec.cwd || rec.kind !== 'interactive') continue;
       const argv = processArgv(rec.pid);

@@ -73,11 +73,6 @@ class OfflineHost extends EventEmitter {
   nativeSessions() { return []; }
   detach() {}
 }
-class Runtime extends EventEmitter {
-  async listLive() { return new Map(); }
-  watch() {}
-}
-
 // This models the process boundary. The session, queue, send records, RPC,
 // CLI retry, account fallback, and daemon replacement all use production code.
 class Agent extends Driver {
@@ -174,7 +169,7 @@ async function scenario(seed, clock) {
         if (messageId) nativeWrites.set(messageId, (nativeWrites.get(messageId) ?? 0) + 1);
       }
     }();
-    sessions = new Sessions(new Runtime(), {
+    sessions = new Sessions({
       events, nativeDiscovery: false, terminals: host, nativeHost, procHost, turnSettleMs: 1,
       makeDriver: (_, opts) => new Agent(opts, peer),
       launchAuth: async rows => new Map(rows.map(p => [p.id, p.id.endsWith('-chosen') ? 'unauthenticated' : 'authenticated'])),
@@ -464,7 +459,7 @@ test('Stop sends the next message and gives a safe Retry for the Claude message 
   };
   const host = new OfflineHost();
   const procHost = Object.assign(new OfflineHost(), { openProc: async () => {}, procPipe: () => pipe });
-  const sessions = new Sessions(new Runtime(), {
+  const sessions = new Sessions({
     events: new EventLog(join(place, 'events')), terminals: host, nativeHost: host, procHost, nativeDiscovery: false,
     makeDriver: (_, opts) => driver = new ClaudeDriver({ ...opts, cmd: process.execPath }),
   });
@@ -554,7 +549,7 @@ for (const steerRepliesFirst of [false, true]) {
     };
     const host = new OfflineHost();
     const procHost = Object.assign(new OfflineHost(), { openProc: async () => {}, procPipe: () => pipe });
-    const sessions = new Sessions(new Runtime(), {
+    const sessions = new Sessions({
       events: new EventLog(join(place, 'events')), terminals: host, nativeHost: host, procHost, nativeDiscovery: false,
       makeDriver: (_, opts) => new OpencodeDriver({ ...opts, cmd }),
     });
@@ -642,7 +637,7 @@ for (const cut of ['queued', 'claimed', 'reading draft', 'before terminal write'
       async write() { assert.fail('a numbered send used the old terminal writer'); }
     }();
     const boot = () => {
-      const sessions = new Sessions(new Runtime(), { nativeDiscovery: false, nativeHost: host, terminals: new OfflineHost(),
+      const sessions = new Sessions({ nativeDiscovery: false, nativeHost: host, terminals: new OfflineHost(),
         procHost: new OfflineHost(), events: new EventLog(join(place, 'events')) });
       sessions.machineInputDelivery = { enabled: true };
       const inbox = new NumberedInputDelivery(sessions, { dir: join(place, 'sends') });

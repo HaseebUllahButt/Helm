@@ -19,11 +19,6 @@ const { EventLog } = await import('../packages/connect/src/events.js');
 const { PhoneRequests, findCode } = await import('../packages/connect/src/phone.js');
 const { joinHelmAsks } = await import('../packages/connect/src/helm-asks.js');
 
-class StubRuntime extends EventEmitter {
-  async read() { return { text: '' }; }
-  watch() {}
-  async listLive() { return new Map(); }
-}
 class FakeDriver extends EventEmitter {
   constructor(opts) { super(); Object.assign(this, opts); this.status = 'idle'; this.engineSessionId = 'engine-1'; this.pending = new Map(); this.sent = []; }
   push(type, payload) { if (type === 'status') this.status = payload.status; this.emit('event', { type, ...payload }); }
@@ -38,9 +33,10 @@ let n = 0;
 const newId = () => `phone-test${String(++n).padStart(8, '0')}`;
 
 async function setup(t, { now } = {}) {
-  const sessions = new Sessions(new StubRuntime(), {
+  let driver;
+  const sessions = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, `events-${Math.random().toString(36).slice(2)}`)),
-    makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
+    makeDriver: (engine, opts) => (driver = new FakeDriver({ engine, ...opts })),
   });
   const session = await sessions.start({ cwd: '/tmp', profileId: 'devin', title: 'Fix the login' });
   await sessions.input(session.id, 'Work');
@@ -55,7 +51,7 @@ async function setup(t, { now } = {}) {
   t.after(() => { sessions.helmAsks?.stop(); return sessions.stop(); });
   const cards = () => sessions.events.pending(session.id).filter((p) => p.requestId.startsWith('phone-'));
   const ask = (type, extra = {}) => sessions.helmAsks.owners[0].ask({ sessionId: session.id, requestId: extra.requestId ?? newId(), type, ...extra });
-  return { sessions, session, phone, make, dir, uploads, cards, ask };
+  return { sessions, session, phone, make, dir, uploads, cards, ask, driver: () => driver };
 }
 
 test('a question shows a card for its chat, and the answer comes back', async (t) => {
@@ -115,6 +111,10 @@ test('findCode takes the code out of a text message', () => {
   assert.equal(findCode('Your verification code is 7731 09. It ends in 10 minutes.'), '773109');
   assert.equal(findCode('Use code AB12CD to sign in'), 'AB12CD');
   assert.equal(findCode('  '), '');
+  assert.equal(findCode('G-482913 is your Google verification code.'), 'G-482913');
+  assert.equal(findCode('On 12-24-2026 your code is 583920'), '583920');
+  assert.equal(findCode('Your OTP for PKR 15000 at Daraz is 482913. Do not share it.'), '482913');
+  assert.equal(findCode('<#> 482913 is your code\nH29Q+Fsn4Sr'), '482913');
 });
 
 test('a photo comes in pieces and is saved with the chat\'s uploads', async (t) => {
@@ -133,6 +133,40 @@ test('a photo comes in pieces and is saved with the chat\'s uploads', async (t) 
   assert.deepEqual(done.answer, { path, bytes: statSync(path).size });
 });
 
+test('only the owner card approves one unchanged action, even across a restart', async (t) => {
+  let now = Date.now();
+  const { phone, session, cards, ask, make } = await setup(t, { now: () => now });
+  const scope = { question: 'Publish release 3', target: 'Team site', timeoutMinutes: 1 };
+  const { requestId } = await ask('approve', scope);
+  const reply = { requestId, approved: true, action: scope.question, target: scope.target };
+  const owner = { trusted: true, ownerDevice: true };
+  assert.equal(cards()[0].phone.target, scope.target);
+  await assert.rejects(ask('approve', { ...scope, requestId, target: 'Other site' }), /changed/);
+  await assert.rejects(phone.answer(session.id, requestId, { option: 'allow', message: 'yes' }), /card/);
+  await assert.rejects(phone.dispatch('phone.give', reply, { trusted: true }), /card/);
+  await assert.rejects(phone.dispatch('phone.give', { ...reply, approved: 'true' }, owner), /card/);
+  await assert.rejects(phone.dispatch('phone.give', { ...reply, action: 'Publish release 4' }, owner), /changed/);
+  await phone.dispatch('phone.give', reply, owner);
+  await assert.rejects(phone.dispatch('phone.give', reply, owner), /no longer open/);
+  phone.stop();
+  const again = make();
+  const wait = { requestId, sessionId: session.id, wait: 0 };
+  await assert.rejects(again.wait({ requestId, wait: 0 }), /another chat/);
+  assert.throws(() => again.cancel({ requestId }), /no longer open/);
+  await assert.rejects(again.wait({ ...wait, sessionId: 'another-chat' }), /another chat/);
+  const [first, second] = await Promise.all([again.wait(wait), again.wait(wait)]);
+  assert.deepEqual(first, { requestId, state: 'answered', answer: { approved: true, action: scope.question, target: scope.target } });
+  assert.equal(second.state, 'cancelled');
+  const next = await ask('approve', scope);
+  await again.dispatch('phone.give', { ...reply, requestId: next.requestId }, owner);
+  assert.equal((await again.wait({ ...wait, requestId: next.requestId })).state, 'answered');
+  assert.equal((await again.wait({ ...wait, requestId: next.requestId })).state, 'cancelled');
+  const late = await ask('approve', scope);
+  now += 60_000;
+  await assert.rejects(again.dispatch('phone.give', { ...reply, requestId: late.requestId }, owner), /no longer open/);
+  assert.equal((await again.wait({ ...wait, requestId: late.requestId })).state, 'timeout');
+});
+
 test('a restart shows the same card, and the waiting helm phone gets its answer', async (t) => {
   const { session, phone, make, cards, ask } = await setup(t);
   const asked = await ask('code', { site: 'the bank' });
@@ -145,6 +179,21 @@ test('a restart shows the same card, and the waiting helm phone gets its answer'
   again.stop();
   const third = make();
   assert.deepEqual((await third.wait({ requestId: asked.requestId, wait: 0 })).answer, { code: '555123' });
+});
+
+test('an answer after the turn ended leaves the chat idle, so the next message is sent', async (t) => {
+  const { sessions, session, phone, ask, driver } = await setup(t);
+  const { requestId } = await ask('ask', { question: 'Is it done?' });
+  // 2026-12-25: the turn ended while `helm phone` still waited, and its card came back.
+  driver().push('permission.resolved', { requestId, decision: 'cancelled' });
+  driver().push('turn.done', { turnId: 't1', status: 'ok' });
+  driver().push('status', { status: 'idle' });
+  await phone.wait({ requestId, wait: 0 });
+  assert.equal(sessions.get(session.id).status, 'blocked');
+  phone.give({ requestId, text: 'Yes' });
+  assert.equal(sessions.get(session.id).status, 'idle');
+  await sessions.input(session.id, 'Go on');
+  assert.match(driver().sent.at(-1), /Go on/);
 });
 
 test('deleting or stopping the chat closes its requests', async (t) => {
@@ -189,4 +238,16 @@ test('the photo and the code are never kept on disk with the answer queue', () =
   const sheet = readFileSync(new URL('../apps/web/src/session/PhoneSheet.tsx', import.meta.url), 'utf8');
   assert.equal(sheet.includes("'session.answer'"), false);
   assert.ok(existsSync(new URL('../apps/web/src/session/phoneShare.ts', import.meta.url)));
+});
+
+test('a site check accepts only the site address and cannot be approved on its card', async t => {
+  const { phone, ask, cards } = await setup(t);
+  const check = { env: 'here', id: 'chat', tabId: 'tab', checkId: 'a'.repeat(32), origin: 'https://example.com' };
+  await assert.rejects(ask('browserCheck', { check: { ...check, origin: check.origin + '/private' } }), /original browser/);
+  const { requestId } = await ask('browserCheck', { check: { ...check, image: 'private' } });
+  assert.deepEqual(cards()[0].phone.check, check);
+  assert.throws(() => phone.give({ requestId, approved: true }, true), /on the site/);
+  assert.equal((await phone.wait({ requestId, wait: 0 })).state, 'asking');
+  phone.give({ requestId, refuse: true });
+  assert.equal((await phone.wait({ requestId })).state, 'refused');
 });

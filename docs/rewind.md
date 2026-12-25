@@ -27,9 +27,16 @@ conversation rewind.
   Helm stages a separate one, so a failed file restore cannot change the
   current provider. Claude forks with `--fork-session` and
   `--resume-session-at`, and its initialize reply must confirm the candidate.
-  Codex forks a candidate thread before `thread/revert`; only an explicit
-  unknown-method reply allows the older `thread/rollback`. A timeout never
-  retries a mutation that may have completed.
+  For older chats (`historyMode: legacy`), Codex copies only the turns before
+  the selected message. It cannot run `thread/revert` on that format.
+  Otherwise Helm forks first and runs `thread/revert` on the copy. Only an
+  explicit unknown-method reply allows `thread/rollback`. Helm never retries
+  after a timeout because the first change might have succeeded.
+- A checkpoint holds no copy of the history: rewind reads the chat's own log
+  up to the `turn.checkpoint` mark (`EventLog.before`). Checkpoints of an
+  older Helm hold a copy, and rewind uses that. Checkpoints go when their
+  chat is deleted; nothing removes them by age. A later check also removes
+  those of chats deleted before (no list entry and no log).
 - Discarded events, attachments, the old provider identity and pre-restore
   files live under `HELM_DIR/checkpoints/<recovery-id>`, owner only.
   Provider, files and history publish as one step guarded by a saved

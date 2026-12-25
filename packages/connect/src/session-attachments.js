@@ -101,13 +101,18 @@ export function acceptImages(attachments) {
     let actual;
     try { actual = imageMime(Buffer.from(data.slice(0, 24), 'base64')); }
     catch { /* The file has no supported picture header. */ }
-    if (actual !== mime) {
+    if (!actual) {
       throw Object.assign(new Error(`Helm cannot read ${filename} as ${mime.slice(6).toUpperCase()}. Save the picture as JPEG or PNG and attach it again.`),
         { code: 'image_type', deliveryNotSent: true });
     }
+    if (!CHAT_IMAGE_TYPES.has(actual)) {
+      throw Object.assign(new Error(`Helm cannot send ${filename} as a picture. Use JPEG, PNG, WebP, or GIF.`), { code: 'image_type', deliveryNotSent: true });
+    }
     total += bytes;
     if (total > MAX_ATTACHED_BYTES) throw new Error(`those attachments come to ${MB(total)}; the limit is ${MB(MAX_ATTACHED_BYTES)} a message`);
-    out.push({ filename, mime, data });
+    // The sender's extension or MIME can be wrong (for example, a PNG
+    // forwarded by WhatsApp as a JPEG). Agents must receive the real type.
+    out.push({ filename, mime: actual, data });
   }
   return out;
 }

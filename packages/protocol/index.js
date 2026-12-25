@@ -81,6 +81,7 @@ export const T = {
   // The owner's preferences (owner.js): one owner-wide record, reconciled the
   // same way - a fingerprint, and the record itself only when they differ.
   OWNER: 'owner',                 // daemon <-> hub { hash } | { record }
+  SIDEBAR: 'sidebar',             // daemon <-> hub { version } | { record }
 
   // daemon -> every connected hub, like NOTIFY: the machine's whole usage
   // rollup, so a hub can keep answering for it after it goes to sleep. Small
@@ -128,7 +129,7 @@ export const M = {
   CLI_UPDATE: 'cli.update',        // { engine? } -> { started, busy?, results[] }  now, one tool or all
   CLI_AUTO_UPDATE: 'cli.autoUpdate', // { on } -> { auto }  this machine's setting, on by default
   MESSAGE_DELIVERY_SETTING: 'session.delivery-setting', // { on? } -> { on } for new sends to this machine
-  ENV_BUNDLE: 'env.bundle',        // { have } -> { head, bundle }  this machine's saved version, for another to take
+  ENV_BUNDLE: 'env.bundle',        // { have, after? } -> { head, bundle, differs? }  this machine's saved version, for another to take
   // A machine runs a newer version: the one told checks at once, not on its
   // next two-minute round. Older machines refuse the method, which is fine.
   ENV_NEWER: 'env.newer',          // { full, time } -> { checking }
@@ -139,12 +140,12 @@ export const M = {
   GIT_TOUR: 'git.tour',            // { sessionId, cwd, scope: edits|branch|commit, hash?, action: get|start|stop }
   GIT_STATUS: 'git.status',        // { cwd } -> { repo, branch?, ahead?, behind?, files[], worktree?, head? }
   GIT_GRAPH: 'git.graph',          // { cwd } -> bounded commit ancestry and live agents by checkout
-  GIT_DIFF: 'git.diff',            // { cwd, path } -> { path, diff, truncated }
+  GIT_DIFF: 'git.diff',            // { cwd, path } -> { path, diff, truncated } | { path, hidden: true }
   GIT_FILES: 'git.files',          // { cwd } -> { root, start, files[], secret[], truncated }  for the read-only file viewer
   GIT_FILE: 'git.file',            // { cwd, path, since? } -> { path, size, text?, hash?, truncated?, binary?, hidden? } | { same }
   GIT_DOWNLOAD: 'git.download',    // { cwd, path, offset } -> { data, offset, size, name }  one piece of a project file, for Download
   GIT_WRITE: 'git.write',          // { cwd, path, text, base: hash | null } -> { path, hash, size } | { conflict, gone? } | { exists }  the canvas saving a file
-  GIT_COMMIT: 'git.commit',        // { cwd, hash } -> { hash, subject, body, author, date, parents[], files[] }
+  GIT_COMMIT: 'git.commit',        // { cwd, hash, path? } -> { hash, subject, body, author, date, parents[], files[], diff?, truncated?, hidden? }
   GIT_WORKTREE: 'git.worktree',    // { cwd, name? } -> { path, branch, base }  a sibling checkout on a new branch
   GIT_PRS: 'git.prs',              // { cwd, state?, page? } -> bounded PR list
   GIT_PR_DETAIL: 'git.pr-detail',  // { cwd, number } -> PR, activity, files, head checks
@@ -178,19 +179,21 @@ export const M = {
   INTEGRATIONS_SKILLS_REMOVE: 'integrations.skills.remove', // { name, profileId?, folder? } -> { ok }; shared by default
   INTEGRATIONS_PLUGINS_ADD: 'integrations.plugins.add', // { profileId, name, scope?, cwd? } -> { ok }
   INTEGRATIONS_PLUGINS_REMOVE: 'integrations.plugins.remove', // { profileId, name, scope?, cwd? } -> { ok }
-  PROFILE_LIST: 'profile.list',    // {} -> { profiles[] }
+  CODEX_LOGIN: 'codex.login',      // { profileId, action: start | status | cancel, id? }
+  PROFILE_LIST: 'profile.list',    // {} -> { profiles[], codexSignIns[] }
   AGENT_LIST: 'agent.list',        // { refresh?, models? } -> { agents[] } credential-free CLI capabilities
-  PROFILE_DEFAULTS: 'profile.defaults', // { profileId, effort?, mode?, speed? } -> { defaults }
+  PROFILE_DEFAULTS: 'profile.defaults', // { profileId, effort?, mode?, speed?, base? } -> { defaults }  base: the values the screen showed; one left as shown is not saved
   MODEL_LIST: 'model.list',        // { profileId, id?, all? } -> { default, models[], more?[], prefs?, effort?, efforts? }
-  MODEL_PREFS: 'model.prefs',      // { profileId, default, approved[], auto?, keepApproved? } -> { prefs, auto, news }  per-account picker filter; keepApproved: leave the saved list as it is
+  MODEL_PREFS: 'model.prefs',      // { profileId, default, approved[], auto?, keepApproved?, base? } -> { prefs, auto, news }  per-account picker filter; keepApproved: leave the saved list as it is; base: { default, approved } as the screen showed them, so only the owner's own changes are saved
   MODEL_NEWS: 'model.news',        // { profileId } -> { ok }  the owner has seen the notes about auto-added models
   CONTEXT_LIMIT: 'account.contextLimit', // { profileId | account, model, window: number|null } -> { matched, window, limits }  Claude's "compact at" size; omit window to only read
-  PICKER_PREFS: 'picker.prefs',    // { hidden?, last?, favs? } -> { picker }  what the new-session picker shows, shared by every device
+  PICKER_PREFS: 'picker.prefs',    // { hidden?, last?, favs?, base? } -> { picker }  what the new-session picker shows, shared by every device; base: { hidden?, favs? } as the screen showed them, so another device's change stays
   SESSION_LIST: 'session.list',    // { projects?: true } -> { sessions[], projects?: { [folder]: keys[] } }  keys: project-key.js
   SESSION_START: 'session.start',  // { cwd | quick: true, profileId, model?, effort?, mode?, speed?, title?, parent?, clone?: { repo, login? }, attach?: { cols, rows, watcher } } -> { session, attach?: { text, pty } }  attach: a new terminal's first screen in the same reply, its watcher already viewing. quick: no folder; runs in an empty ~/.helm/quick/<id> removed on delete. clone: the repo is cloned into cwd first; the chat is there at once with session.clone { repo, state, percent, error? }
   SESSION_START_REPLACE: 'session.start-replace', // { startId, replacementId } -> { ok }  only a safely refused start can be claimed
   SESSION_CLONE_RETRY: 'session.cloneRetry', // { id } -> { ok }: clone again (or start the agent again) after session.clone failed
   SESSION_LINK:  'session.link',   // { id, child } -> { session }  durable parent/child handoff link
+  SESSION_COWORKERS: 'session.coworkers', // { id?, cwd?, files?, callerThreadId? } -> { folder, files, agents }
   SESSION_AGENT_MESSAGES: 'session.agent-messages', // { id, before?, limit? } -> { messages, next }
   SESSION_AGENT_ADDRESS: 'session.agent-address', // { id, callerThreadId? } -> { address }
   SESSION_AGENT_SEND: 'session.agent-send', // { id, to?, replyTo?, text, messageId, asUser? } -> { message }
@@ -212,7 +215,8 @@ export const M = {
   SESSION_DISCARD_EMPTY: 'session.discard-empty', // { id } -> { discarded }  safe navigation cleanup
   SESSION_TITLE:   'session.title',  // { id, title } -> { session }  the name the owner typed
   SESSION_ARCHIVE: 'session.archive', // { id, archived? } -> { session }
-  SESSION_FOLDER: 'session.folder', // { id, cwd, all? } -> { session, moved[] }  the chat works in this folder from its next step; all (default): the other chats of its old folder move too
+  // sketch: choose a project while the agent works. With name, create it under cwd.
+  SESSION_FOLDER: 'session.folder', // { id, cwd, all?, sketch?, name? } -> { session, moved[] }  the chat works in this folder from its next step; all (default): the other chats of its old folder move too
   SESSION_PIN:     'session.pin',     // { id, pinned? } -> { session }  kept above every other chat in the sidebar
   SESSION_DISMISS_CHILD_FAILURES: 'session.dismiss-child-failures', // { id } -> { session }; acknowledge current failures, keep history
   SESSION_SEEN:    'session.seen',    // { id } -> { seenAt }  the owner looked at it, on some device
@@ -223,7 +227,7 @@ export const M = {
   SESSION_KEYS: 'session.keys',    // { id, keys[] }  e.g. ["Enter"], ["C-c"]
   SESSION_MESSAGES: 'session.messages', // { id, limit? } -> { messages[], source }
   // Headless agent sessions: the conversation as helm's own event stream.
-  SESSION_EVENTS: 'session.events',   // { id, since?, tail?, before?, limit? } -> { events[], pending[], last, session, hasMore, earlier, firstSeq }
+  SESSION_EVENTS: 'session.events',   // { id, since?, tail?, before?, limit?, deferOutput? } -> { events[], pending[], last, session, hasMore, earlier, firstSeq }
   SESSION_CANVAS: 'session.canvas', // { id, path, requestId } -> { canvas } select a project file beside chat
   SESSION_CANVAS_CLOSED: 'session.canvas-closed', // { id, requestId } -> { canvas }  the owner closed it; no device opens that ask again
   SESSION_RENDER: 'session.render',   // { id, html, title?, height?, renderId, placement?: 'canvas', url? } -> { visual } saved, never provider work
@@ -239,6 +243,7 @@ export const M = {
   SESSION_QUEUE_EDIT: 'session.queue-edit',
   SESSION_QUEUE_REORDER: 'session.queue-reorder',
   SESSION_RECOVER: 'session.recover',
+  SESSION_RECOVERY_ACTION: 'session.recovery-action', // { id, recovery, action } requires the same failure
   SESSION_SIGN_IN: 'session.sign-in',
   SESSION_AUTO_RESUME: 'session.auto-resume', // { id, on } -> persisted usage-reset continuation choice
   SCHEDULE_LIST: 'schedule.list',
@@ -261,8 +266,10 @@ export const M = {
   // The brain: one agent for the whole network rather than one per folder.
   // The owner's preferences, the same list on every machine (owner.js), and
   // the keeper that updates it from chats on one machine (owner-keeper.js).
-  OWNER_GET: 'owner.get',          // {} -> { record, keeper }
-  OWNER_SET: 'owner.set',          // { lines?, keeper? } -> { record, keeper }
+  OWNER_GET: 'owner.get',          // {} -> { record, keeper, merges }
+  SIDEBAR_GET: 'sidebar.get',      // device -> hub { version? } -> { record? }, subscribe to sidebar changes
+  SIDEBAR_SET: 'sidebar.set',      // device -> hub { look, base?, seen?, legacy? } -> { version } or conflicting { record }
+  OWNER_SET: 'owner.set',          // { lines?, base?, keeper? } -> { record, keeper, merges, merged? }  base: the lines the edit started from; a change saved since then stays, and merged says so
   OWNER_KEEP: 'owner.keep',        // {} -> { record, keeper }  run the keeper now, on its machine
   OWNER_WORDS: 'owner.words',      // { since, read } -> { chats[] }  what the owner wrote here since
   BRAIN_DIGEST: 'brain.digest',    // {} -> { name, sessions[] }  this machine's line in the digest
@@ -280,7 +287,7 @@ export const M = {
   // wrote. Pre-aggregated here: a phone over the hub gets day-by-model
   // buckets, never the gigabytes of transcript behind them.
   USAGE_LIMITS: 'usage.limits',    // latest provider-reported windows per account
-  USAGE_REPORT: 'usage.report',    // { model?, since?, until?, by?[], rebuild? } -> { totals, daily[], groups[], accounts[], scan }
+  USAGE_REPORT: 'usage.report',    // { model?, since?, until?, by?[], rebuild?, prices? } -> { totals, daily[], groups[], accounts[], scan }
   // The same scan as a raw bucket map - what a hub stores so it can still
   // answer usage.report for this machine after it disconnects.
   USAGE_BUCKETS: 'usage.buckets',  // { rebuild? } -> { buckets, accounts, scan, at }
@@ -311,8 +318,9 @@ export const M = {
   SEND_STATUS: 'send.status',
   SEND_LIST: 'send.list',
   SEND_CANCEL: 'send.cancel',
-  SEND_RETRY: 'send.retry',
+  SEND_RETRY: 'send.retry', // { jobId, overwrite?, newFolder? } -> { job }; newFolder starts another job
   SEND_RECEIPT: 'send.receipt', // machine-only recovery of a lost commit receipt
+  SEND_CHANGES: 'send.changes', // machine-only: { destination, kind, git } -> what changed there since the last send
   TRANSFER_RECEIVE: 'transfer.receive',
   // The controller-driven path: preview on the source, invite on the target,
   // then one signed send from source to target. The device sees choices and
@@ -330,12 +338,17 @@ export const M = {
   DISPATCH_SUBMIT: 'dispatch.submit', // { targetMachineId, params } -> queue receipt
   DISPATCH_STATUS: 'dispatch.status', // { handoffId } -> queue receipt
 
+  GUEST_MANAGE: 'guest.manage',
+  GUEST_OPTIONS: 'guest.options',
+  GUEST_RUN: 'guest.run',
+  GUEST_CANCEL: 'guest.cancel',
+
   // Public links: a name, a local port, maybe a password (protocol/share.js).
   // The hub asks every machine for its list when a link is opened.
   SHARE_LIST: 'share.list',        // { forHub?, members? } -> { shares[], features? }  hashes and private links only for a hub that asks
   SHARE_ADD: 'share.add',          // { name?, port, password?, private? } -> { share }
   SHARE_REMOVE: 'share.remove',    // { name } -> { removed }
-  FORWARD_LIST: 'forward.list',    // {} -> { forwards[], ownerSeenAt }  ownerSeenAt: when the owner last used Helm in a browser on this machine
+  FORWARD_LIST: 'forward.list',    // {} -> { forwards[], ownerSeenAt, ownerDevice }  ownerSeenAt: when the owner last used Helm in a browser on this machine; ownerDevice: the device that last drove a chat here (owner-seen.js)
   FORWARD_ADD: 'forward.add',      // { id, side: 'in'|'out', peer, port, localPort?, expiresAt? } -> { forward }  in: listen here; out: let the peer reach port here
   FORWARD_REMOVE: 'forward.remove', // { id, notify? } -> { removed }  notify: tell the other machine to remove its side too
   LOCAL_MODELS_CATALOG: 'models.catalog',
@@ -366,12 +379,7 @@ export const M = {
 export const E = {
   SEND_UPDATE: 'send.update', // { job } source-owned durable send progress
   GIT_MONITOR: 'git.monitor',      // { id, snapshot, watching } background GitHub watch update
-  // Terminal output, pushed while a viewer is attached.
-  //
-  // From a pty helm owns this is the raw byte stream, appended as it arrives.
-  // From a herdr pane it is the *rendered screen*, sampled: `reset` then means
-  // the program redrew and `text` replaces everything rather than being
-  // appended.
+  // The host pushes terminal bytes while a viewer is attached.
   SESSION_DATA: 'session.data',     // { id, text, reset? }
   SESSION_EXIT: 'session.exit',     // { id, code }
   SESSION_UPDATE: 'session.update', // { session }

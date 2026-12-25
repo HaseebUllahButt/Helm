@@ -47,7 +47,14 @@ const chats = new Map<string, StartingChat>();
 const runs = new Map<string, () => Promise<Session>>();
 const listeners = new Set<(chat: StartingChat) => void>();
 const storageKey = 'helm.startingChat.v1:';
+const forgotten = new Set<string>();
+/** Signing out: a start still under way must not save its words again. */
+export function forgetStartingChats() {
+  for (const id of chats.keys()) forgotten.add(id);
+  chats.clear(); runs.clear(); origins.clear();
+}
 function persist(chat: StartingChat) {
+  if (forgotten.has(chat.id)) return;
   try { localStorage.setItem(storageKey + chat.id, JSON.stringify(chat)); }
   catch { throw new Error('Cannot save this chat. Keep your text and try again.'); }
 }
@@ -121,6 +128,42 @@ export function onStartingChat(listener: (chat: StartingChat) => void) {
 const canReplaceStart = (chat: StartingChat) => chat.state === 'failed' && !chat.session
   && ['chat_folder_missing', 'account_sign_in', 'account_limit', 'account_check_pending'].includes(chat.errorCode ?? '');
 
+const ASK_AGAIN_MS = [4_000, 8_000, 15_000, 30_000];
+const ASK_FOR_MS = 120_000;
+const LINK_LOST_MS = 30_000;
+/** The link failed; the machine itself said nothing about this start. */
+const linkLost = (error: any) => !error?.code && /^(not connected|disconnected|session\.start timed out)$/.test(error?.message ?? '');
+
+/**
+ * Ask for a numbered start until the machine answers. The machine makes one
+ * chat per number and gives it to every ask, so asking again is safe. One
+ * lost answer used to leave the chat on "starting" for a minute while its
+ * agent was up and waiting.
+ */
+function askUntilStarted(ask: () => Promise<Session>): Promise<Session> {
+  const began = Date.now();
+  return new Promise((resolve, reject) => {
+    let settled = false, open = 0, asked = 0;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const settle = (end: () => void) => { if (settled) return; settled = true; clearTimeout(timer); end(); };
+    const next = (wait: number) => { clearTimeout(timer); timer = setTimeout(again, wait); };
+    const again = () => {
+      if (settled) return;
+      // Each ask ends by itself, and the last one to end reports the failure.
+      if (Date.now() - began >= ASK_FOR_MS && open) return;
+      open++;
+      next(ASK_AGAIN_MS[Math.min(asked++, ASK_AGAIN_MS.length - 1)]);
+      ask().then(session => settle(() => resolve(session)), error => {
+        open--;
+        if (!linkLost(error)) settle(() => reject(error));
+        else if (!open && Date.now() - began >= LINK_LOST_MS) settle(() => reject(error));
+        else if (!open) next(1_000);
+      });
+    };
+    again();
+  });
+}
+
 async function launchSaved(client: Client, chat: StartingChat) {
   if (chat.replacement) {
     const { startId, envId } = chat.replacement;
@@ -145,7 +188,8 @@ async function launchSaved(client: Client, chat: StartingChat) {
     origins.delete(startId);
     notify(chat);
   }
-  return (await client.rpc<{ session: Session }>(chat.envId, 'session.start', { ...chat.startParams, startId: chat.id }, 120_000)).session;
+  return askUntilStarted(async () =>
+    (await client.rpc<{ session: Session }>(chat.envId, 'session.start', { ...chat.startParams, startId: chat.id }, 120_000)).session);
 }
 
 export function beginChat(client: Client, info: StartInfo, run: () => Promise<Session>, draft = '', replaces?: string): StartingChat {

@@ -19,12 +19,6 @@ writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({
   ],
 }));
 
-class StubRuntime extends EventEmitter {
-  async read() { return { text: '' }; }
-  watch() {}
-  async listLive() { return new Map(); }
-}
-
 class FakeDriver extends EventEmitter {
   static made = [];
   constructor(opts) {
@@ -71,7 +65,7 @@ const tick = () => new Promise((resolve) => setImmediate(resolve));
 async function chat(t, profileId) {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
-  const sessions = new Sessions(new StubRuntime(), {
+  const sessions = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, `events-${Math.random().toString(36).slice(2)}`)),
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
   });
@@ -134,4 +128,15 @@ test('the same answer twice sends the note once', async (t) => {
   await tick();
   assert.equal(notes().length, 1);
   assert.equal(driver.sent.filter((text) => stripBrief(text).endsWith('not now')).length, 1);
+});
+
+test('a note on a later request with the same number is sent too', async (t) => {
+  const { sessions, session, driver, notes } = await chat(t, 'devin');
+  await sessions.answer(session.id, 'r1', { option: 'allow', message: 'use Node 24' });
+  driver.finish();
+  await tick();
+  // The agent program started again and counts its requests from the start.
+  driver.ask();
+  await sessions.answer(session.id, 'r1', { option: 'allow', message: 'beta channel only' });
+  assert.deepEqual(notes().map((note) => note.text.split('\n').at(-1)), ['use Node 24', 'beta channel only']);
 });

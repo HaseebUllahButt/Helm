@@ -1,11 +1,12 @@
-import { createReadStream } from 'node:fs';
-import { createInterface } from 'node:readline';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { claudeKey, claudeTranscript, realFolder } from './chat-folder.js';
 import { expand } from './paths.js';
+import { fileLines } from './file-lines.js';
 
-// Claude uses task frames for both helpers and background services. A shell
-// command or a passive watch does not keep the conversation working.
-const SERVICE_TYPES = new Set(['local_bash', 'monitor_mcp', 'monitor_ws']);
+// Claude uses task frames for helpers, commands and passive watches.
+// Commands count as work, but neither commands nor watches are helpers.
+const SERVICE_TYPES = new Set(['local_bash', 'monitor_mcp', 'monitor_ws', 'monitor']);
 const SERVICE_TOOLS = new Set(['Bash', 'Monitor', 'Artifact']);
 
 export const nonAgentClaudeTask = (task) => SERVICE_TYPES.has(task?.type)
@@ -17,11 +18,13 @@ export const nonAgentClaudeTask = (task) => SERVICE_TYPES.has(task?.type)
 export async function claudeServiceTasks({ home, cwd, sessionId, ids }) {
   if (!cwd || !/^[a-f0-9-]{36}$/i.test(sessionId ?? '') || !ids.length) return [];
   const wanted = new Set(ids), services = [];
-  const path = join(expand(home), 'projects', expand(cwd).replace(/\//g, '-'), `${sessionId}.jsonl`);
-  const input = createReadStream(path, { encoding: 'utf8' });
-  const lines = createInterface({ input, crlfDelay: Infinity });
+  const root = expand(home);
+  const own = join(root, 'projects', claudeKey(realFolder(expand(cwd))), `${sessionId}.jsonl`);
+  // Claude shortens a very long folder name, and a folder can move: then find the file by its id.
+  const path = existsSync(own) ? own : claudeTranscript(root, sessionId);
+  if (!path) return [];
   try {
-    for await (const line of lines) {
+    for await (const line of fileLines(path)) {
       if (![...wanted].some(id => line.includes(id))) continue;
       let record;
       try { record = JSON.parse(line); } catch { continue; }
@@ -34,7 +37,6 @@ export async function claudeServiceTasks({ home, cwd, sessionId, ids }) {
       if (!wanted.size) break;
     }
   } catch { /* unavailable transcript: preserve the alert until it is reviewed */ }
-  finally { lines.close(); input.destroy(); }
   return services;
 }
 

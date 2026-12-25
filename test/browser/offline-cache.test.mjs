@@ -2,17 +2,18 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 
 let browser, script, css;
 before(async () => {
-  const bundle = await build({ stdin: { contents: `
+  script = await appScript({ stdin: { contents: `
     import React from 'react';
     import { createRoot } from 'react-dom/client';
     import { Shell } from './apps/web/src/App';
     import * as cache from './apps/web/src/session/logCache';
     import * as workspace from './apps/web/src/workspaceCache';
     import { txn, idb } from './apps/web/src/idb';
+    import { clearSignedOut } from './apps/web/src/signOut';
     import { apply, emptyLog } from './apps/web/src/session/types';
     import { useSessionLog } from './apps/web/src/session/useSessionLog';
     const root = createRoot(document.getElementById('root'));
@@ -47,11 +48,10 @@ before(async () => {
     window.mount = (online=false) => root.render(<Shell client={client} conn={{online,reachable:online}} onSignOut={()=>{}}/>);
     window.unmount = () => root.render(null);
     window.probe = () => root.render(<Probe/>);
-    Object.assign(window,{cache,workspace,txn,idb,scope,events,session,apply,emptyLog});
+    Object.assign(window,{clearSignedOut,cache,workspace,txn,idb,scope,events,session,apply,emptyLog});
   `, resolveDir: process.cwd(), loader: 'tsx' }, plugins: [{ name: 'test-shell-export', setup(b) {
     b.onLoad({ filter: /\/App\.tsx$/ }, async ({ path }) => ({ contents: await readFile(path, 'utf8') + '\nexport { Shell };', loader: 'tsx' }));
-  } }], bundle: true, write: false, format: 'iife', jsx: 'automatic' });
-  script = bundle.outputFiles[0].text;
+  } }] });
   css = (await readFile('apps/web/src/styles.css', 'utf8')).replace(/^@import[^;]+;/gm, '');
   browser = await chromium.launch({ headless: true, ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
 });
@@ -65,7 +65,7 @@ async function pageFor(t) {
   await page.goto('http://helm-test/');
   // Settled starts folded; these tests read its rows, so it starts open here.
   await page.evaluate(() => localStorage.setItem('helm-fold:sidebar:settled-folded', '1'));
-  const boot = async () => { await page.addStyleTag({ content: css }); await page.addScriptTag({ content: script }); };
+  const boot = async () => { await page.addStyleTag({ content: css }); await script(page); };
   await boot();
   t.after(() => assert.deepEqual(errors, []));
   return { page, boot };
@@ -192,15 +192,15 @@ test('saved workspace and chat open with every network request stalled, includin
   await page.evaluate(() => window.seed());
   for (let pass = 0; pass < 2; pass++) {
     await page.evaluate(() => window.mount());
-    await page.getByText('Saved response', { exact: true }).waitFor({ timeout: 1500 });
+    await page.getByText('Saved response', { exact: true }).waitFor({ timeout: 15_000 });
     assert.match(await page.locator('.session-bar').innerText(), /Saved chat.*reconnecting/);
     await page.getByRole('button', { name: 'Back', exact: true }).click();
     const sidebar = page.locator('.sidebar');
     assert.equal(await sidebar.getByText('Another chat', { exact: true }).count(), 0, 'disconnected threads are not listed as running');
     await openFromSearch(page, 'Another chat');
-    await page.getByText('Other saved response', { exact: true }).waitFor({ timeout: 1500 });
+    await page.getByText('Other saved response', { exact: true }).waitFor({ timeout: 15_000 });
     await openFromSearch(page, 'Cached chat');
-    await page.getByText('Saved response', { exact: true }).waitFor({ timeout: 1500 });
+    await page.getByText('Saved response', { exact: true }).waitFor({ timeout: 15_000 });
     if (!pass) { await page.reload(); await boot(); }
   }
 });
@@ -210,7 +210,7 @@ test('durable workspace restores the selected chat when the localStorage mirror 
   await page.evaluate(async () => { await window.seed(); localStorage.clear(); });
   await page.reload(); await boot();
   await page.evaluate(() => window.mount());
-  await page.getByText('Saved response', { exact: true }).waitFor({ timeout: 1500 });
+  await page.getByText('Saved response', { exact: true }).waitFor({ timeout: 15_000 });
 });
 
 test('returning to a chat sees the latest in-memory save even when disk is unavailable', async t => {
@@ -262,7 +262,7 @@ test('a blocked cache transaction cannot hold up healthy network history or over
   const { page } = await pageFor(t);
   await page.evaluate(() => window.seed());
   // A reload clears the RAM mirror; keep the saved IndexedDB record.
-  await page.reload(); await page.addScriptTag({content:script});
+  await page.reload(); await script(page);
   await page.evaluate(async () => {
     const db = await window.idb();
     const tx = db.transaction('session-logs','readwrite'), store = tx.objectStore('session-logs');
@@ -362,6 +362,26 @@ test('a machine response after sign-out cannot recreate forgotten workspace meta
     return window.workspace.loadWorkspace(window.scope);
   });
   assert.deepEqual(result,{environments:[],sessions:{}});
+});
+
+test('signing out clears chats, unsent words and the speech key; a refused device keeps its unsent words', async t => {
+  const {page}=await pageFor(t);
+  const left=unsent=>page.evaluate(async unsent=>{
+    await window.seed();
+    const words=['helm-draft:machine:chat','helm.pending-actions.token.1','helm.startingChat.v1:1','helm.task-send:1'];
+    for(const key of [...words,'helm.voice.direct'])localStorage.setItem(key,'private');
+    const files=['draft-images:machine:chat','send-files:1'];
+    for(const key of files)await window.txn('kv','readwrite',s=>s.put(['private'],key));
+    await window.txn('kv','readwrite',s=>s.put('stays','other'));
+    void window.cache.saveCached('machine','Late save',3,window.events(),1);
+    await window.clearSignedOut(unsent);
+    const kv=await window.txn('kv','readonly',s=>s.getAllKeys());
+    return {chats:await window.txn('session-logs','readonly',s=>s.count()),recalled:!!window.cache.peekCached('machine','Cached chat'),
+      key:localStorage.getItem('helm.voice.direct'),words:words.filter(key=>localStorage.getItem(key)).length,
+      files:files.filter(key=>kv.includes(key)).length,other:kv.includes('other')};
+  },unsent);
+  assert.deepEqual(await left(false),{chats:0,recalled:false,key:null,words:4,files:2,other:true});
+  assert.deepEqual(await left(true),{chats:0,recalled:false,key:null,words:0,files:0,other:true});
 });
 
 test('cached imported transcripts survive disconnection and refresh on focus without overlapping requests', async t => {

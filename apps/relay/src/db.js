@@ -10,10 +10,8 @@
  * machine to come online.
  *
  * Almost everything here is disposable: the network survives in the roster,
- * not here. The exception is `handoff_queue` - a stored row is the task
- * itself, encrypted for the target but still real work in flight, so unlike
- * the cache rows it is intentionally durable. Deleting this file can drop a
- * queued handoff; everything else it holds is only history.
+ * not here. Deleting this file can drop queued handoffs and passkey
+ * registrations for this home.
  */
 import { DatabaseSync } from 'node:sqlite';
 import { randomBytes } from 'node:crypto';
@@ -170,6 +168,20 @@ for (const [table, column, spec] of [
   if (!has) db.exec(`ALTER TABLE ${table} ADD COLUMN ${column} ${spec}`);
 }
 
+/**
+ * The push subscriptions of devices that are in the network now. Every send
+ * starts here: a removal made on another machine can reach this hub's roster
+ * before its rows are deleted, and rows from before that cleanup can remain.
+ */
+export function pushRows(net) {
+  if (!net) return [];
+  return q.pushAll.all().filter((row) => {
+    if (Object.hasOwn(net.devices, row.device_id)) return true;
+    q.pushDeleteDevice.run(row.device_id);
+    return false;
+  });
+}
+
 export const now = () => Date.now();
 export const newId = (n = 8) => randomBytes(n).toString('hex');
 
@@ -251,6 +263,7 @@ export const q = {
   pushAll: db.prepare('SELECT * FROM push_subs'),
   pushForDevice: db.prepare('SELECT * FROM push_subs WHERE device_id = ?'),
   pushDelete: db.prepare('DELETE FROM push_subs WHERE endpoint = ?'),
+  pushDeleteDevice: db.prepare('DELETE FROM push_subs WHERE device_id = ?'),
   pushMarkLocal: db.prepare('UPDATE push_subs SET local = ? WHERE endpoint = ?'),
   pushMarkLocalDevice: db.prepare('UPDATE push_subs SET local = 1 WHERE device_id = ? AND local = 0'),
 
@@ -303,3 +316,39 @@ export const q = {
      WHERE (status = 'running' AND updated_at < ?) OR created_at < ?`
   ),
 };
+
+/**
+ * When each device was last here. A write waits for the disk, and one for
+ * every socket opened or closed held all requests on a busy machine, so the
+ * times are kept in memory and saved together.
+ */
+const SEEN_SAVE_MS = 5000;
+const unsavedSeen = new Map();
+let seenTimer = null;
+
+export function noteSeen(id, at) {
+  if (!id) return;
+  unsavedSeen.set(id, at);
+  seenTimer ??= setTimeout(saveSeen, SEEN_SAVE_MS);
+  seenTimer.unref?.();
+}
+
+export function forgetSeen(id) {
+  unsavedSeen.delete(id);
+  q.seenDelete.run(id);
+}
+
+export function saveSeen() {
+  clearTimeout(seenTimer); seenTimer = null;
+  const rows = [...unsavedSeen];
+  unsavedSeen.clear();
+  if (!rows.length) return;
+  try {
+    db.exec('BEGIN');
+    for (const [id, at] of rows) q.seenSet.run(id, at);
+    db.exec('COMMIT');
+  } catch { try { db.exec('ROLLBACK'); } catch { /* presence is a courtesy */ } }
+}
+
+/** Device id -> when it was last here, with what is not saved yet. */
+export const seenTimes = () => new Map([...q.seenAll.all().map((r) => [r.device_id, r.seen_at]), ...unsavedSeen]);

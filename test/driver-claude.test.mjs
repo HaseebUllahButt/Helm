@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import { MADE_WAY_NOTE } from '../packages/protocol/brief.js';
 import assert from 'node:assert/strict';
-import { rmSync, mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdirSync, rmSync, mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fakeCli, collect } from './helpers.mjs';
@@ -168,11 +168,21 @@ async function modelControl(t, version = '2.1.302') {
 }
 
 test('answering one Claude approval keeps the next question blocked', async t => {
-  const { driver } = await modelControl(t);
+  const { driver, reply } = await modelControl(t);
   driver.push('permission.request', { requestId: 'permission', kind: 'permission', raw: { input: {} } });
   driver.push('permission.request', { requestId: 'question', kind: 'question', raw: { input: {} } });
   driver.push('status', { status: 'blocked' });
-  await driver.setMode('bypassPermissions');
+  const before = driver.mode;
+  const rejected = driver.setMode('bypassPermissions');
+  assert.equal(driver.pending.size, 2);
+  await assert.rejects(driver.setMode('auto'), /Wait for Claude/);
+  reply({ subtype: 'error' });
+  await assert.rejects(rejected, /did not confirm/);
+  assert.equal(driver.mode, before);
+  assert.equal(driver.pending.size, 2);
+  const change = driver.setMode('bypassPermissions');
+  reply({ subtype: 'success' });
+  await change;
   assert.equal(driver.pending.size, 1);
   assert.ok(driver.pending.has('question'));
   assert.equal(driver.status, 'blocked');
@@ -545,6 +555,9 @@ test('reattaching Claude restores its active text block and completes the origin
   await driver.start();
   receive(JSON.stringify({ type: 'stream_event', event: { type: 'content_block_delta', index: 0, delta: { type: 'text_delta', text: 'continued' } } }) + '\n');
   receive(JSON.stringify({ type: 'result', is_error: false, total_cost_usd: 0 }) + '\n');
+  receive(JSON.stringify({ type: 'prompt_suggestion', suggestion: 'Run the tests' }) + '\n');
+  assert.equal(log.of('turn.suggestion')[0].turnId, 'original-turn');
+  assert.equal(log.of('turn.suggestion')[0].text, 'Run the tests');
   assert.equal(log.of('item.delta')[0].id, 'message-1#0');
   assert.equal(log.of('item.delta')[0].text, 'continued');
   assert.equal(log.of('turn.done')[0].turnId, 'original-turn');
@@ -648,9 +661,11 @@ test('Claude counts the work it left running after its turn, also across a reatt
   frame({ subtype: 'task_started', task_id: 'bash-1', tool_use_id: 'toolu_bash', task_type: 'local_bash', description: 'checks' });
   frame({ subtype: 'task_started', task_id: 'watch-1', tool_use_id: 'toolu_watch', task_type: 'monitor', description: 'log' });
   assert.equal(driver.backgroundTasks, 2);
+  assert.equal(driver.backgroundCommands, true);
   frame({ subtype: 'task_progress', task_id: 'bash-1' });
   frame({ subtype: 'task_notification', task_id: 'bash-1', status: 'completed', summary: 'exit 0' });
   assert.equal(driver.backgroundTasks, 1);
+  assert.equal(driver.backgroundCommands, false, 'a passive watch alone is not work');
   frame({ subtype: 'task_notification', task_id: 'watch-1', status: 'stopped' });
   assert.equal(driver.backgroundTasks, 0);
   await driver.suspend();
@@ -662,7 +677,20 @@ test('Claude counts the work it left running after its turn, also across a reatt
     ] }).driver;
   await again.start();
   assert.equal(again.backgroundTasks, 1, 'the one still running before the restart');
+  assert.equal(again.backgroundCommands, true);
+  frame({ subtype: 'task_notification', task_id: 'bash-a', status: 'completed' });
+  assert.equal(again.backgroundCommands, false);
   await again.suspend();
+
+  const restored = make('plain', { procId: 'alive', procHost: { hasProc: () => true, procPipe: () => pipe }, openTurn: () => null,
+    claudeCommands: [['live', 'live-tool']], resumeEvents: () => [
+      { type: 'item.update', id: 'old-tool', agent: { id: 'old', status: 'running', type: 'local_bash' } },
+    ] }).driver;
+  await restored.start();
+  assert.equal(restored.backgroundCommands, true, 'sleep started before the log tail');
+  frame({ subtype: 'task_notification', task_id: 'live', status: 'completed' });
+  assert.equal(restored.backgroundCommands, false, 'a start from a previous process cannot revive it');
+  await restored.suspend();
 });
 
 test('reattaching Claude does not revive a background shell command as a helper', async () => {
@@ -885,6 +913,11 @@ test('the owner\'s message mid-reply stops Claude\'s step and goes at once, or m
       // An older Claude reads it when the step ends.
       assert.equal(sendNow, undefined);
       assert.equal(message.message.content[0].text, 'Stop and look at this');
+      // It can also cut the step short, and says so in a debug note.
+      send({ type: 'result', subtype: 'error_during_execution', is_error: true, session_id: 'existing-conversation',
+        errors: ['[ede_diagnostic] result_type=user last_content_type=n/a stop_reason=null'] });
+      const cut = events.find((e) => e.type === 'turn.done');
+      assert.deepEqual([cut.status, cut.error], ['ok', undefined]);
       continue;
     }
     // Only a stopped step needs the note to go back to the work.
@@ -897,10 +930,13 @@ test('the owner\'s message mid-reply stops Claude\'s step and goes at once, or m
     const done = events.find((e) => e.type === 'turn.done');
     assert.equal(done.status, 'ok');
     assert.equal(done.error, undefined);
+    // The chat did not stop: it never reads as done between the two replies.
+    assert.ok(!events.some((e) => e.type === 'status' && e.status === 'idle'));
     // The message runs next under its own ticket.
     send({ type: 'user', isReplay: true, uuid: 'msg-1', message: message.message });
     const next = events.findLast((e) => e.type === 'turn.start');
     assert.equal(next.inputId, 'ticket-1');
+    assert.equal(events.findLast((e) => e.type === 'status').status, 'working');
   }
 });
 
@@ -916,6 +952,7 @@ test('Stop also stops the commands and watches Claude left running; a stop for t
     [['interrupt', undefined], ['stop_task', 'bash-1'], ['stop_task', 'watch-1']]);
   answer();
   await stopped;
+  assert.equal(driver.backgroundCommands, false, 'a confirmed stop can have no later notice');
   writes.length = 0;
   const replyOnly = driver.interrupt();
   assert.deepEqual(stops().map(w => w.request.subtype), ['interrupt']);
@@ -989,6 +1026,25 @@ test('deltas to one item are coalesced into fewer events', async () => {
 const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
 
+test('read limits join the alias settings, and a number the owner set wins', (t) => {
+  // A Claude chat that runs this test already has the limit in its own environment.
+  const inherited = process.env.CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS;
+  delete process.env.CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS;
+  t.after(() => { if (inherited !== undefined) process.env.CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS = inherited; });
+  const home = mkdtempSync(join(tmpdir(), 'helm-read-limits-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  const settings = (args = []) => {
+    const a = new ClaudeDriver({ cmd: 'claude', env: { CLAUDE_CONFIG_DIR: home }, args, cwd: home, mode: 'default' }).args;
+    assert.equal(a.filter((x) => x.startsWith('--settings')).length, 1, 'Claude reads one --settings');
+    return JSON.parse(a[a.indexOf('--settings') + 1]);
+  };
+  const read = 'CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS';
+  assert.deepEqual(settings(['--settings', '{"env":{"A":"1"},"theme":"dark"}']),
+    { theme: 'dark', env: { A: '1', [read]: '8000' }, bashOutputMaxChars: 16_000 });
+  writeFileSync(join(home, 'settings.json'), JSON.stringify({ bashOutputMaxChars: 50_000, env: { [read]: '20000' } }));
+  assert.deepEqual(settings(), {});
+});
+
 test('a branch starts as a fork of the parent, cut at a message, into its own id', () => {
   const d = new ClaudeDriver({ cmd: 'claude', env: {}, cwd: '/x', mode: 'default', forkFrom: { sessionId: A, at: B } });
   const a = d.args;
@@ -1018,6 +1074,27 @@ test('a finished turn says where a branch could be cut, and the branch stands al
   assert.equal(driver.forkFrom, null, 'after its first turn a branch resumes like any thread');
   assert.ok(!driver.args.includes('--fork-session'));
   await driver.kill();
+});
+
+test('a branch whose first reply was cut off continues its saved conversation', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'helm-claude-branch-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  mkdirSync(join(home, 'projects', '-x'), { recursive: true });
+  const id = '33333333-3333-4333-8333-333333333333', file = join(home, 'projects', '-x', `${id}.jsonl`);
+  const start = async () => {
+    const { driver } = make('plain', { env: { CLAUDE_CONFIG_DIR: home }, engineSessionId: id, forkFrom: { sessionId: A, at: B } });
+    await driver.start();
+    const { args } = driver;
+    await driver.kill();
+    return args;
+  };
+  writeFileSync(file, '{"type":"mode"}\n{"type":"user","message":{"role":"user","content":"hi"}}\n');
+  const saved = await start();
+  assert.ok(saved.includes(`--resume=${id}`) && !saved.includes('--fork-session'));
+  // Claude takes neither a fork into this file nor a resume of it.
+  writeFileSync(file, '{"type":"mode"}\n');
+  const empty = await start();
+  assert.ok(empty.includes(`--resume=${A}`) && empty.includes('--fork-session') && !empty.includes(`--session-id=${id}`));
 });
 
 test('helm\'s brief goes in the system prompt, not the owner\'s message', () => {

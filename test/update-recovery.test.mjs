@@ -22,7 +22,9 @@ test.after(() => {
 function assertOnlyCheckpoint() {
   const file = join(process.env.HELM_DIR, 'previous-release.json');
   const checkpoint = existsSync(file) ? JSON.parse(readFileSync(file)) : null;
-  assert.deepEqual(readdirSync(process.env.HELM_DIR).sort(), checkpoint
+  const entries = readdirSync(process.env.HELM_DIR);
+  if (entries.includes('helm-node')) assert.equal(readlinkSync(join(process.env.HELM_DIR, 'helm-node')), process.execPath);
+  assert.deepEqual(entries.filter(file => file !== 'helm-node').sort(), checkpoint
     ? [checkpoint.artifacts.id, 'previous-release.json'].sort() : [], 'keep one previous release, with no pending update');
 }
 
@@ -268,7 +270,7 @@ fs.writeFileSync('native/log-index/log-index.new.node', 'new reader');`);
   assert.equal((await selfUpdate(f.installed, {restart:false})).updated, true);
   assert.equal(readFileSync(join(f.installed, 'native/log-index/log-index.new.node'), 'utf8'), 'new reader');
 });
-test('startup recovery restores the previous chat reader and removes the failed reader', async t => {
+test('startup recovery restores the previous chat reader and removes the failed reader', { skip: process.platform === 'darwin' && 'a fake systemd refuses the restart' }, async t => {
   const f = fixture(t);
   put(f.installed, 'native/log-index/log-index.old.node', 'old reader');
   f.npm(`${damage}
@@ -284,6 +286,13 @@ fs.writeFileSync('native/log-index/log-index.new.node', 'new reader');`);
   writeFileSync(journal, JSON.stringify(state));
   await watchRelease();
   assert.equal(git(f.installed, 'rev-parse', 'HEAD'), f.previous);
+  const { bundle } = await makeBundle({}, f.remote);
+  const retry = await syncFromBundle(bundle, f.installed, { restart: false });
+  assert.equal(retry.updated, false);
+  assert.match(retry.reason, /Keep the restored release/);
+  const hold = join(process.env.HELM_DIR, 'rollback-hold.json');
+  assert.deepEqual(JSON.parse(readFileSync(hold)), { dir: f.installed, restoredHead: f.previous, rejectedHead: state.targetHead });
+  rmSync(hold);
   assert.equal(readFileSync(join(f.installed, 'native/log-index/log-index.old.node'), 'utf8'), 'old reader');
   assert.equal(existsSync(join(f.installed, 'native/log-index/log-index.new.node')), false);
   assertRestored(f.installed);

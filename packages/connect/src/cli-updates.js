@@ -29,6 +29,11 @@ const FIRST_RUN_MS = 3 * 60_000;
 const EVERY_MS = 6 * 60 * 60_000;
 const RETRY_BUSY_MS = 10 * 60_000;
 
+// npm removes the old command before the new package finishes downloading.
+// Only a new app-server needs the command. Existing servers stay usable.
+let codexInstall = null;
+export function pendingCodexInstall() { return codexInstall; }
+
 /**
  * How each tool can be brought up to date.
  *   self  the tool's own update command, checked with its --help
@@ -317,6 +322,7 @@ function saveState(state) {
 export class CliUpdater {
   #timer = null;
   #retry = null;
+  #deferred = new Set();
   #stopped = false;
   #queue = [];
   #active = null;
@@ -326,7 +332,7 @@ export class CliUpdater {
 
   /**
    * auto        () => bool        is automatic updating on for this machine
-   * busy        (engine) => bool  does a chat of this tool have work in flight (checked on Windows only)
+   * busy        (engine) => bool  does a chat of this tool have work in flight
    * env, platform, home, npmRoot, now   all replaceable so tests never touch the real machine
    */
   constructor({ auto = () => true, busy = async () => false, env = process.env, platform = process.platform,
@@ -428,28 +434,34 @@ export class CliUpdater {
   /** Update one tool or all of them, one at a time. Resolves with what happened to each. */
   update({ engine } = {}) {
     if (this.#job) return this.#job;
-    this.#job = this.#runAll(engine).finally(() => { this.#job = null; this.#active = null; this.#queue = []; this.#shown = null; });
+    return this.#updateTools(engine ? [engine] : Object.values(ENGINES).filter((e) => e.bin && !e.managed).map((e) => e.id));
+  }
+
+  #updateTools(ids) {
+    this.#job = this.#runAll(ids).finally(() => { this.#job = null; this.#active = null; this.#queue = []; this.#shown = null; });
     return this.#job;
   }
 
-  async #runAll(only) {
+  async #runAll(ids) {
     const root = await this.#root();
-    const ids = only ? [only] : Object.values(ENGINES).filter((e) => e.bin && !e.managed).map((e) => e.id);
     this.#queue = [...ids];
     const results = [];
-    let deferred = false;
     for (const id of ids) {
       this.#queue = this.#queue.filter((x) => x !== id);
       this.#active = id;
       const r = await this.#updateOne(id, root);
-      if (!r) continue;
-      if (r.deferred) deferred = true;
-      results.push(r);
+      if (r?.deferred) this.#deferred.add(id);
+      else this.#deferred.delete(id);
+      if (r) results.push(r);
     }
     this.#active = null;
-    if (deferred && !this.#stopped) {
-      clearTimeout(this.#retry);
-      this.#retry = setTimeout(() => { this.#retry = null; if (!this.#stopped) void this.update().catch(() => {}); }, this.retryMs);
+    if (this.#deferred.size && !this.#stopped && !this.#retry) {
+      this.#retry = setTimeout(() => {
+        this.#retry = null;
+        if (!this.#stopped && !this.#job && this.#deferred.size) {
+          void this.#updateTools([...this.#deferred]).catch(err => this.log(`coding tool update: ${err.message}`));
+        }
+      }, this.retryMs);
       this.#retry.unref?.();
     }
     return results;
@@ -461,14 +473,18 @@ export class CliUpdater {
     const base = { engine: id, label: tool.label, from: tool.version };
     // Nothing is attempted unless the install was recognised as ours to update.
     if (!tool.canUpdate) return { ...base, ok: false, skipped: true, reason: tool.reason };
-    // Replacing a program that is running fails on Windows, so wait for the
-    // chat to finish. Elsewhere the running copy simply keeps its own file.
-    if (this.platform === 'win32' && await this.busy(id).catch(() => true)) {
+    // Windows locks running programs. On every platform npm can leave a
+    // working chat without a command when it needs to restart its agent.
+    if ((this.platform === 'win32' || tool.method === 'npm') && await this.busy(id).catch(() => true)) {
       return { ...base, ok: false, skipped: true, deferred: true, reason: 'a chat is using it right now - trying again later' };
     }
 
     const cmd = tool.command.cmd ?? tool.path;
-    const r = await run(cmd, tool.command.args, { timeout: UPDATE_TIMEOUT_MS, env: this.env, platform: this.platform });
+    const install = run(cmd, tool.command.args, { timeout: UPDATE_TIMEOUT_MS, env: this.env, platform: this.platform });
+    if (id === 'codex' && tool.method === 'npm') codexInstall = install;
+    let r;
+    try { r = await install; }
+    finally { if (codexInstall === install) codexInstall = null; }
     let to = r.ok ? await this.#version(tool.path) : tool.version;
     const failure = r.ok ? '' : failureOutput(r);
     let message = r.ok ? tail(r.out) : failure.slice(0, 300);

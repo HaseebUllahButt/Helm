@@ -8,9 +8,7 @@ home. Return materialization refuses folders outside that home. Never use the
 owner's home or network to bypass this check.
 
 ## Machines and devices
-- **Reach:** Open a machine from Home on a computer, from the machine list on
-  phone Home, or from search on any screen.
-- Phone Home shows online machines. Expand **Machines** to see offline machines too.
+- Open a machine from search or Settings → Dashboard. On a computer, you can also use Home.
 - **Prove (driven 2026-10-15):** `$V click "Search anything"; $V type
   verify-<you>; $V key Enter` opens its screen. `$V key
   Control+Shift+s; $V click "Devices & pairing"; $V text` shows "Linux
@@ -27,7 +25,17 @@ owner's home or network to bypass this check.
   machine's private range only: at start with `sudo -n`, and with a password
   prompt in `helm network-repair`. `helm status` warns while a rule is
   missing. Other firewalls are left alone.
-  A browser stays signed in until it is removed.
+  A desktop join opens the browser unless the command has `--no-open`.
+  The machine requests a single-use browser ticket from its authenticated
+  home. The ticket lasts one minute and travels in the URL fragment.
+  This keeps the public web address when the browser blocks local access.
+  Older homes and offline computers use the local page. Test both paths
+  with `test/onboarding` and `test/browser/onboarding`.
+  A paired browser can save a passkey in Settings → Devices on its HTTPS home.
+  If site data is lost, **Sign in with a passkey** binds a fresh browser key
+  to the same device. Each home stores its own registrations. Removing the
+  device blocks recovery even if another home still has the registration.
+  Test with `test/browser/onboarding`.
   Its credential still carries a seven-day expiry, because older Helm refuses
   one without it; newer Helm ignores the expiry.
   Old credentials stop working after the security update. A browser pairs
@@ -37,7 +45,13 @@ owner's home or network to bypass this check.
   A machine connects only to a hub that signs as the owner of the address
   it dialled. A machine that joined through an older Helm has no inviter
   receipt. Machines that have not seen it yet refuse it: make a new join
-  command.
+  command. The machine that removes an inviter signs new receipts for the
+  machines it invited (`admissions` in the roster, outside the fingerprint).
+- **Signing out** deletes the saved chats, the speech key and the unsent
+  messages from this browser, after a warning that counts the messages. When
+  a machine refuses the device (removed, or its key is lost), the chats and
+  the speech key go too. Unsent messages stay: nobody was asked, and they
+  exist only there. Test: `test/browser/offline-cache`.
 - **Traps:** never press "Make join command" or remove devices on the real
   network to test. Removing a device signs it out everywhere. Join links
   expire in minutes. Public machines need inbound UDP 44301–44332 in both
@@ -51,8 +65,8 @@ owner's home or network to bypass this check.
 
 ## Wake an offline machine
 
-- On phone Home, expand **Machines**. On a computer, open Home or
-  Dashboard. **Wake** appears next to an offline machine when Helm can see
+- Open Settings → Dashboard or use Home on a computer.
+  **Wake** appears next to an offline machine when Helm can see
   an online sender on its last wired network.
 - Run `helm wake <machine>` to send a signal. Add `--wait <minutes>`
   to wait for the machine to connect. Add `--wake` to `exec`, `spawn`,
@@ -157,7 +171,7 @@ owner's home or network to bypass this check.
   in a visible browser on a private Wayland compositor.
 
 ## Check installation and connections
-- Open Settings and select **Check connection**. Each answering machine reports
+- Open Settings → Connection details → **Check connection**. Each answering machine reports
   its paths to the others. A failed read identifies the device-to-machine step.
   A route proves a path is present, not that a chat or agent can run.
 - Open **Recent connection changes** for observations from each machine. The
@@ -189,11 +203,20 @@ owner's home or network to bypass this check.
   Interrupted-job and signed-receipt recovery are also covered by the tests.
 - **Traps:** current Send streams files without the old snapshot size or
   file-count caps. It keeps source files. Sending again keeps files created
-  on the target.
+  on the target, and stops before it replaces work done there: files changed
+  since the last send (by their change time, `send-changes.js`) and commits
+  the source lacks. The owner then chooses a new folder or replaces the work.
+  A target with an older Helm cannot answer, so the owner chooses there too.
+  A source with an older Helm does not ask, and still replaces. Send task
+  uses a new folder unless one is named. Send and Send task leave working .env files here unless
+  you select them or add --include-env. Git history may contain old copies.
+  Folder copies skip private paths such as .ssh, .helm and .npmrc.
+  Helm checks common settings files up to 1 MB for likely passwords and
+  keys. This check cannot find every secret.
   Older targets show a compatibility message: their copy has no atomic
   publication or signed completion receipt. A lost start reply needs **Check
   status**, not another send. A stopped send's **Retry** uses its original
-  destination. Git history travels with current Send; dependencies and caches
+  destination, or a new one if you choose it. Git history travels with current Send; dependencies and caches
   stay behind. It does not use GitHub; a new agent rebuilds dependencies.
   Task sends save their request number and content before sending. Reopening
   Send keeps that request until its confirmed result is dismissed. Source
@@ -209,7 +232,8 @@ owner's home or network to bypass this check.
 
 ## Move a chat to another machine
 - **Reach:** ⋯ on a sidebar row or in the chat → **Move to another machine**.
-  Claude and Codex chats only; not helpers, terminal chats or a working reply.
+  Claude and Codex chats only; not helpers, terminal chats, a working reply or
+  a chat that waits for a helper (its result would reach neither copy).
 - **Rules:** the move copies the folder, then the CLI's own conversation
   file with a new id and the new folder path (`chat-move.js`). Only `cwd`,
   `*roots` and the id change: Claude signs its thinking, so message text
@@ -217,7 +241,8 @@ owner's home or network to bypass this check.
   …"); the next message resumes it with full memory. The old copy is
   archived, shows "Moved to …" and refuses messages. Both copies are kept
   when left unused (`discardEmpty`). Each step is saved; a restart
-  continues it, and **Try again** resends what changed.
+  continues it, and **Try again** resends what changed. Newer work in the
+  folder there stops the move until the owner replaces it or names another folder.
 - **Prove (driven 2026-10-30):** pair two private copies (join code from
   `helm add pc` against the first copy's address), give both a `claude`
   account whose `auth status` says logged in, write a Claude transcript into
@@ -225,6 +250,9 @@ owner's home or network to bypass this check.
   the row ⋯; "Open chat on …" shows its messages and "Moved from". A real
   Claude resumed a moved conversation in a new folder and still knew a word
   from before the move.
+- **Usage:** both machines hold the old replies, and the first one counts
+  them. The target saves the size of the copied part in `moved-chats.json`
+  and counts only what follows it.
 - **Traps:** both copies are hidden Send jobs (`internal`), so no "View …
   on …" notice appears. The receiver checks rsync's options per job
   (`copy-arguments.js`); a new Send flag needs a line there.
@@ -239,7 +267,8 @@ owner's home or network to bypass this check.
   read it with `exec-status`. A detached supervisor saves its output and
   result across daemon restarts. Output keeps only the last 256 KB for an
   hour. The exit details and reserved ID remain after the output expires.
-  `helm copy` needs rsync 3.2.3+ on both ends; a break resumes on rerun.
+  `helm copy` needs rsync 3.2.3+ on both ends (`rsync.js` finds the Homebrew one
+  on a Mac); a break resumes on rerun.
   With protected arguments, rsync receives its folder and options inside
   the byte stream. Check those before passing them to rsync, and bind the
   folder to the signed request. A Send must also match its approved stage.
@@ -250,12 +279,18 @@ owner's home or network to bypass this check.
   `copy-transport`, `copy-arguments`, `copy-binary`, `bulk-transfer`.
 
 ## Tools: `helm tools`
-- **Reach:** `helm tools add|list|show|run|remove`, and **Settings >
+- **Reach:** `helm tools find|add|list|show|run|remove`, and **Settings >
   Tools** (also in the palette). The app lists and removes; adding is
   only through the command, on the machine that has the program.
 - **Rules:** each machine keeps its own tools in `~/.helm/tools.json`.
-  `list` asks every machine; what it hears is kept in `tools-seen.json`,
-  so an offline machine still shows its last known tools. A tool on this
+  `find` searches Helm commands and saved descriptions. It never searches
+  private command arguments. `list` shows saved tools. Both ask every
+  machine unless you give `--machine`. Helm keeps the last answers in
+  `tools-seen.json`. Offline results show the last known tools.
+  With `run --machine <name> --wake`, Helm wakes the machine first and
+  reads the current command from it. Never run a cached command.
+  Helm passes all options after the tool name to the tool, including
+  `--help`. Use `show` to inspect a command without running it. A tool on this
   machine runs like `helm run` (this shell's settings, live input). On
   another machine it runs like `helm exec`: the caller reads all piped
   input first (1 MB, sent with `exec.start` as `stdin`). An older Helm

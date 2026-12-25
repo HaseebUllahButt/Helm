@@ -1,9 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, writeFileSync, existsSync, mkdirSync, rmSync, symlinkSync, readFileSync } from 'node:fs';
+import { mkdtempSync, utimesSync, writeFileSync, existsSync, mkdirSync, renameSync, rmSync, symlinkSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
+import { initTestRepo } from './helpers/git.mjs';
 
 /**
  * The git a phone asks about, against real repositories. What has to hold:
@@ -16,10 +17,7 @@ const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encodi
 const repo = () => {
   const root = mkdtempSync(join(tmpdir(), 'helm-git-'));
   const dir = join(root, 'proj');
-  mkdirSync(dir);
-  git(dir, 'init', '-q', '-b', 'main');
-  git(dir, 'config', 'user.email', 't@t');
-  git(dir, 'config', 'user.name', 't');
+  initTestRepo(dir);
   writeFileSync(join(dir, 'a.txt'), 'one\ntwo\nthree\n');
   writeFileSync(join(dir, 'b.txt'), 'keep\n');
   git(dir, 'add', '.');
@@ -42,11 +40,44 @@ test('edits, additions, deletions and untracked files are told apart, with count
   assert.equal(by['new.txt'].add, 2);
 });
 
+test('a second edit with the same line counts gets a new mark, and an untouched file keeps its mark', async () => {
+  const dir = repo();
+  const file = join(dir, 'a.txt');
+  const mark = async () => (await status(dir)).files.find((f) => f.path === 'a.txt').mark;
+  writeFileSync(file, 'one\nFIRST\nthree\n');
+  utimesSync(file, 1000, 1000);
+  const first = await mark();
+  assert.equal(await mark(), first);
+  writeFileSync(file, 'one\nOTHER\nthree\n');
+  assert.notEqual(await mark(), first);
+});
+
 test('a file with spaces in its name survives the null-separated parse', async () => {
   const dir = repo();
   writeFileSync(join(dir, 'my notes.txt'), 'hi\n');
   const s = await status(dir);
   assert.ok(s.files.some((f) => f.path === 'my notes.txt'));
+});
+
+test('a renamed file that is only marked to be added does not list a file that is not there', async () => {
+  const dir = repo();
+  writeFileSync(join(dir, 'old-name.txt'), 'line\n'.repeat(50));
+  git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'named');
+  renameSync(join(dir, 'old-name.txt'), join(dir, 'new-name.txt'));
+  git(dir, 'add', '-N', 'new-name.txt');
+  assert.deepEqual((await status(dir)).files.map((f) => [f.path, f.originalPath, f.status, f.staged]),
+    [['new-name.txt', 'old-name.txt', 'R', false]]);
+});
+
+test('status can read a checkout whose path contains a line break', async t => {
+  const dir = repo();
+  t.after(() => rmSync(join(dir, '..'), { recursive: true, force: true }));
+  const renamed = dir + '\nsecond line';
+  renameSync(dir, renamed);
+  const result = await status(renamed);
+  assert.equal(result.root, renamed);
+  assert.equal(result.worktree, false);
+  assert.deepEqual(result.files, []);
 });
 
 test('a diff is the change against HEAD, for tracked and untracked files alike', async () => {
@@ -58,6 +89,52 @@ test('a diff is the change against HEAD, for tracked and untracked files alike',
   assert.match(tracked.diff, /^\+TWO$/m);
   const fresh = await diff(dir, 'new.txt');
   assert.match(fresh.diff, /^\+fresh$/m);
+});
+
+test('changes and commit details hide private names, including both ends of renames', async (t) => {
+  const dir = repo();
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, 'config'));
+  writeFileSync(join(dir, 'config', 'prod.pem'), 'private fixture\n');
+  writeFileSync(join(dir, '.gitignore'), '.env\n');
+  writeFileSync(join(dir, '.env'), 'ignored fixture\n');
+  writeFileSync(join(dir, '.env.example'), 'public template\n');
+  git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'settings');
+  const first = git(dir, 'rev-parse', 'HEAD');
+  const hidden = result => {
+    assert.equal(result.hidden, true);
+    assert.equal(result.diff, undefined);
+  };
+  writeFileSync(join(dir, 'config', 'prod.pem'), 'new private fixture\n');
+  hidden(await diff(dir, 'config/prod.pem'));
+  hidden(await diff(dir, '.env'));
+  hidden(await commit(dir, first, 'config/prod.pem'));
+  assert.match((await commit(dir, first, '.env.example')).diff, /public template/);
+  for (const path of ['config', 'config/*', ':(glob)**']) {
+    assert.doesNotMatch((await diff(dir, path)).diff ?? '', /private fixture/);
+    assert.doesNotMatch((await commit(dir, first, path)).diff ?? '', /private fixture/);
+  }
+  git(dir, 'restore', 'config/prod.pem');
+  git(dir, 'mv', 'config/prod.pem', 'renamed.txt');
+  git(dir, 'mv', 'b.txt', 'renamed.key');
+  for (const name of ['renamed.txt', 'b.txt']) hidden(await diff(dir, name));
+  git(dir, 'commit', '-qm', 'rename files');
+  const last = git(dir, 'rev-parse', 'HEAD');
+  for (const name of ['renamed.txt', 'b.txt']) hidden(await commit(dir, last, name));
+});
+
+test('a very large change to a tracked file shows as a change, cut short', async () => {
+  const dir = repo();
+  const rows = Array.from({ length: 200_000 }, (_, i) => `row ${i} aaaaaaaaaaaaaaaa`);
+  writeFileSync(join(dir, 'data.csv'), rows.join('\n'));
+  git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'data');
+  writeFileSync(join(dir, 'data.csv'), rows.map((row) => `${row}b`).join('\n'));
+  const change = await diff(dir, 'data.csv');
+  assert.equal(change.truncated, true);
+  assert.match(change.diff, /^--- [a-z]\/data\.csv$/m);
+  assert.doesNotMatch(change.diff, /new file mode/);
+  git(dir, 'commit', '-qam', 'more');
+  assert.equal((await commit(dir, git(dir, 'rev-parse', 'HEAD'), 'data.csv')).truncated, true);
 });
 
 test('a diff will not name anything outside the folder', async () => {

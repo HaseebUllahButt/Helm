@@ -10,6 +10,10 @@ the code, `git log` or `helm help` shows is not repeated here.
   worktree: it merges, pushes, and waits until each online machine runs the
   new commit and serves an app built from it. Fix what it reports; never
   call the work shipped while it fails.
+- Ship through GitHub: open an issue that says what the owner sees go wrong,
+  open a pull request from your branch that names it ("Fixes #12"), and merge
+  it with a merge commit. Then update your branch to main and run `helm ship`.
+  Only `why` has the GitHub login that can do this: `helm exec why -- gh ...`.
 - Develop in the source checkout or a worktree. Temporary scripts go under
   ~/.helm, never inside an installed checkout.
 - Installed copies often hold other chats' unsaved edits. Never reset or stash
@@ -75,6 +79,9 @@ Helm keeps a small test suite. Most fixes need no new test.
   layer only, the lowest one that fails without the fix.
 - Write a browser test only when the check needs a real browser: layout,
   scroll, focus, or pointer and key input. Otherwise write a fast unit test.
+- In a browser test, build the app with `appScript`
+  (test/browser/app-script.mjs). One file with the whole app costs each page
+  5 to 12 seconds.
 - For a visual bug, show a before and after screenshot. Add no test.
 - A test that fails at random gets fixed or deleted. Never rerun it to see
   if it passes.
@@ -87,7 +94,12 @@ Helm keeps a small test suite. Most fixes need no new test.
 - `check` lists changed files with no test of their own. Pick their tests by
   name (docs/features lists tests per feature). Add `--near` only when needed.
 - Never run `npm test`, `test:browser`, `test:network`, `check:full` or
-  `--wide` unless the owner asks. No hosted server runs them for Helm.
+  `--wide` unless the owner asks. No hosted server runs them on a push.
+- For work that touches programs, files, sound, windows, install or start-up on
+  a Mac or on Windows, commit it and run `node scripts/real-machines.mjs`. It
+  tries the commit on a real Mac and a real Windows machine from GitHub, for
+  free. Name tests to finish sooner. Its log is public. Do not run it for
+  other work.
 - New tests wait for an event or a state, never for a fixed time.
 - `test:smart` gives each run its own temporary folder, then stops what the
   tests left running and deletes the folder. When it says it stopped
@@ -126,6 +138,9 @@ Helm keeps a small test suite. Most fixes need no new test.
 - Roster cleaning must leave a valid record exactly as it is, or machines
   re-send rosters forever. Validate and reject; normalise where it is used.
 - A latency number is only real after about 10 seconds of samples.
+- Never attach an inspector to the live Helm: it crashed once. To see what
+  blocks it after a start, `touch ~/.helm/profile-next-start`; the next start
+  writes `~/.helm/start.cpuprofile` two minutes later.
 - On a machine with ananicy (the owner's `why`), a program that starts as
   `node` gets idle CPU and disk priority, and so does all it starts. Start
   Helm's own Node programs with `ownNode()` (own-node.js), never with

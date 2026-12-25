@@ -10,11 +10,11 @@ import { EngineMark } from '../EngineMark';
 import { Icon } from '../Icon';
 import { Markdown } from '../Markdown';
 import { useDialog } from '../useDialog';
-import { clipboardFiles, isImageAttachment, prepareAttachment } from './image';
+import { pastedFiles, isImageAttachment, prepareAttachment } from './image';
 import { AgentMessages } from './AgentMessages';
 import { PermissionSheet } from './PermissionSheet';
 import type { Permission, Decision } from './types';
-import { useThreadTeam, helperState, type TeamMember } from './TeamSummary';
+import { TEAM_UNREAD, useThreadTeam, helperState, type TeamMember } from './TeamSummary';
 
 const STATUS: Record<string, string> = {
   blocked: 'Needs approval', working: 'Working', starting: 'Starting', waiting: 'Waiting for its helpers', done: 'Done',
@@ -62,7 +62,7 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
   const seed = (team ?? []).filter((member) => member.depth === 0).map((member) => member.session);
   const [sessions, setSessions] = useState<Session[]>(seed);
   const liveTeam = useThreadTeam(client, env.id, parent.id, parent.remoteHelpers);
-  useEffect(() => { setSessions(liveTeam.map((member) => member.session)); setListed(true); setRevision((n) => n + 1); }, [liveTeam]);
+  useEffect(() => { if (liveTeam === TEAM_UNREAD) return; setSessions(liveTeam.map((member) => member.session)); setListed(true); setRevision((n) => n + 1); }, [liveTeam]);
   const [listed, setListed] = useState(seed.length > 0);
   const [account, setAccount] = useState(parent.profileId ?? '');
   const [model, setModel] = useState<string | null>(null);
@@ -152,8 +152,9 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
     native: nativeIn(g.id === 'finished' ? [...g.states, ...natives.map((a) => a.status).filter((state) => !known.includes(state))] : g.states) }));
   groups.push({ id: 'offline', title: 'Offline', states: [], items: shown.filter(offline), native: [] });
   const openNative = natives.find((agent) => agent.id === nativeOpen);
-  const readOnly = ['plan', 'readonly', 'read'].includes(parent.mode ?? '');
-  const modes = agent?.modes.filter((option) => option.id !== 'plan' && (!readOnly || ['readonly', 'read'].includes(option.id))) ?? [];
+  const readOnly = ['plan', 'readonly', 'read'].includes(parent.mode ?? '')
+    || agents.find((a) => a.id === parent.profileId)?.modes.find((m) => m.id === parent.mode)?.short === 'read';
+  const modes = agent?.modes.filter((option) => option.id !== 'plan' && (!readOnly || option.short === 'read')) ?? [];
   // The same chips and sheets as the message box, fed the machine's own
   // list for the chosen account: its models, favorites and defaults. What
   // the account list carried paints first, the machine's answer replaces it.
@@ -327,7 +328,7 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
   };
   const onPaste = (event: ClipboardEvent) => {
     if (!canAttachFiles) return;
-    const pasted = clipboardFiles(event.clipboardData);
+    const pasted = pastedFiles(event.clipboardData);
     if (!pasted.length) return;
     event.preventDefault();
     void attach(pasted);
@@ -340,10 +341,15 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
   const start = async () => {
     if (!agent?.available || !task.trim() || busy || preparing) return;
     setBusy(true); setError(null);
+    // The permission chip can show an old default. Send what it shows, so the
+    // helper never gets more. The widest one is left to the machine, whose own
+    // default can only be the same or stricter.
+    const shownMode = modes.find((option) => option.id === options?.defaultMode);
+    const allowed = mode || (shownMode?.short === 'yolo' ? undefined : shownMode?.id);
     try {
       const { session } = await client.rpc<{ session: Session }>(env.id, 'session.delegate', {
         id: parent.id, profileId: account, model: model || undefined,
-        ...(effort ? { effort } : {}), mode: mode || undefined, task: task.trim(),
+        ...(effort ? { effort } : {}), mode: allowed, task: task.trim(),
         ...(files.length ? { attachments: files.map((file) => ({ filename: file.name, mime: file.mime, data: file.data })) } : {}),
         ...(away ? { machine: targetEnv.id } : {}),
       }, 120_000);
@@ -489,7 +495,7 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
           onClick={() => nested.length ? setExpanded((now) => { const next = new Set(now); if (next.has(child.id)) next.delete(child.id); else next.add(child.id); return next; }) : child.removed ? toggle() : onOpen && !child.removed && !offline(child) ? onOpen(child, envOf(child.id)) : toggle()}
           aria-expanded={nested.length ? unfolded : undefined}>
           <EngineMark engine={child.engine} />
-          <span className="grow"><b>{child.title}</b>{nested.length > 0 && <small>{nested.length} {nested.length === 1 ? 'helper' : 'helpers'} <Icon name={unfolded ? 'up' : 'down'} size={12} /></small>}<small>{offline(child) ? `${nameOf(where ?? '')} is offline`
+          <span className="grow"><b dir="auto">{child.title}</b>{nested.length > 0 && <small>{nested.length} {nested.length === 1 ? 'helper' : 'helpers'} <Icon name={unfolded ? 'up' : 'down'} size={12} /></small>}<small>{offline(child) ? `${nameOf(where ?? '')} is offline`
             : [child.profileId, child.model || child.engineModel || 'Agent default', where && `on ${nameOf(where)}`].filter(Boolean).join(' · ')}</small></span>
         </button>
         <button type="button" className={`delegation-status state-${offline(child) ? 'idle' : state}`} data-task={child.id} aria-label={`${label}, details`}
@@ -514,7 +520,7 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
           aria-expanded={onOpenNative ? undefined : open} aria-controls={onOpenNative ? undefined : `task-detail-${key}`}
           onClick={() => onOpenNative ? onOpenNative(agent) : toggle()}>
           <EngineMark engine={agent.engine ?? parent.engine} />
-          <span className="grow"><b>{agent.title}</b>
+          <span className="grow"><b dir="auto">{agent.title}</b>
             <small>{[agent.agentType || 'subagent', agent.model || 'Agent default', agent.branch].filter(Boolean).join(' · ')}</small></span>
         </button>
         <button type="button" className={`delegation-status state-${agent.status}`} data-task={key} aria-label={`${label}, details`}

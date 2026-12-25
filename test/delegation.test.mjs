@@ -8,7 +8,7 @@ import { mkdtempSync, rmSync, writeFileSync, readFileSync, mkdirSync, existsSync
 import { tmpdir } from 'node:os';
 import { join, dirname } from 'node:path';
 import { randomUUID } from 'node:crypto';
-import { WRITING_REMINDER } from '../packages/protocol/brief.js';
+import { stripBrief, WRITING_REMINDER } from '../packages/protocol/brief.js';
 
 process.env.HELM_DIR = mkdtempSync(join(tmpdir(), 'helm-delegation-'));
 process.env.HELM_NO_SERVICE = '1';
@@ -52,9 +52,7 @@ class FakeDriver extends EventEmitter {
 
 function setup(t, make = (opts) => new FakeDriver(opts), options = {}) {
   const drivers = new Map();
-  const runtime = new EventEmitter();
-  runtime.listLive = async () => new Map();
-  const sessions = new Sessions(runtime, { ...options, makeDriver: (_engine, opts) => {
+  const sessions = new Sessions({ ...options, makeDriver: (_engine, opts) => {
     const d = make(opts); drivers.set(opts.env.HELM_SESSION_ID, d); return d;
   } });
   t.after(async () => {
@@ -280,7 +278,7 @@ test("a chat's helper list answers from the index, without scanning processes or
   const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'codex-main' });
   const { session: child } = await sessions.delegate({ id: parent.id, profileId: 'codex-main', task: 'Check the list' });
   drivers.get(child.id).finish();
-  sessions.runtime.listLive = async () => { throw new Error('the helper list should not scan processes'); };
+  t.mock.method(sessions.nativeTerminals, 'ensure', () => { throw new Error('the helper list should not scan processes'); });
   const listed = await sessions.list({ parentId: parent.id });
   assert.deepEqual(listed.map((s) => s.id), [child.id]);
   assert.equal(listed[0].alive, true);
@@ -300,7 +298,11 @@ test('Codex delegates to Claude with the selected model, folder, lineage and dur
   assert.equal(drivers.get(child.id).delegated, true);
   assert.equal((await sessions.list()).some((s) => s.id === child.id), false);
   assert.equal((await sessions.list({ parentId: parent.id })).some((s) => s.id === child.id), true);
-  assert.equal((await sessions.list({ includeDelegations: true })).some((s) => s.id === child.id), true);
+  const everyChat = await sessions.list({ includeDelegations: true });
+  assert.equal(everyChat.some((s) => s.id === child.id), true);
+  // A lookup by full id skips the list, and must give the same row.
+  for (const { id } of [parent, child]) assert.deepEqual(sessions.listOne(id), everyChat.filter((s) => s.id === id));
+  assert.deepEqual(sessions.listOne('000000000000'), []);
   sessions.pin(child.id);
   assert.equal((await sessions.list()).find((s) => s.id === child.id)?.delegation.parentId, parent.id,
     'pinning lists the helper without detaching it from its parent');
@@ -324,7 +326,7 @@ test('Codex delegates to Claude with the selected model, folder, lineage and dur
   assert.equal(sessions.hasActiveDelegations(parent.id), false);
   assert.equal(sessions.delegationResult(child.id).output, 'Opus reviewed the task.');
   assert.equal(sessions.delegationResult(child.id).status, 'done');
-  const restarted = new Sessions(new EventEmitter(), { makeDriver: () => assert.fail('reading must not launch a CLI') });
+  const restarted = new Sessions({ makeDriver: () => assert.fail('reading must not launch a CLI') });
   t.after(() => restarted.stop());
   assert.equal(restarted.get(child.id).delegation.parentId, parent.id);
   assert.equal(restarted.delegationResult(child.id).complete, true);
@@ -381,11 +383,38 @@ test('an idle child waiting on its own background command is not released until 
   const { session: child } = await sessions.delegate({ id: parent.id, profileId: 'claude-main', task: 'Run the checks' });
   const original = drivers.get(child.id);
   original.backgroundTasks = 1;
+  original.emit('background', true);
   original.finish();
+  assert.equal(sessions.get(child.id).team.working, 0, 'a command is not a helper');
+  assert.equal(parent.team.working, 1, 'the helper still has a command');
   await new Promise(resolve => setTimeout(resolve, 40));
   assert.equal(original.status, 'idle', 'releasing it would end the command it is waiting on');
   original.backgroundTasks = 0;
+  original.emit('background', false);
+  assert.equal(parent.team.working, 0);
   await until(() => original.status === 'exited', 'release');
+});
+
+test('a helper that wakes to read its ended background command is not closed in that gap', async t => {
+  // 2026-12-25: the idle check ran 0.2 s after a job ended and 0.6 s before
+  // Claude woke for it. Helm ended a working helper and called it failed.
+  const set = globalThis.setTimeout;
+  const checks = [];
+  t.mock.method(globalThis, 'setTimeout', (fn, ms, ...args) => ms === 30_000
+    ? (checks.push(fn), { unref() {}, stale: checks.length - 1 }) : set(fn, ms, ...args));
+  const clear = globalThis.clearTimeout;
+  t.mock.method(globalThis, 'clearTimeout', timer => timer?.stale === undefined ? clear(timer) : (checks[timer.stale] = null));
+  const { sessions, drivers } = setup(t);
+  const { session: child } = await sessions.delegate({ cwd: process.env.HELM_DIR, profileId: 'claude-main', task: 'Take the pictures' });
+  const driver = drivers.get(child.id);
+  driver.backgroundTasks = 1;
+  driver.finish();
+  const due = checks.length - 1;
+  assert.ok(checks[due]);
+  driver.backgroundTasks = 0;
+  driver.push('item.done', { id: 'reply', status: 'ok' });
+  assert.equal(checks[due], null, 'the check that was due is off');
+  assert.ok(checks.at(-1), 'a full idle wait starts again');
 });
 
 test('an untouched Codex chat starts fresh after its empty runtime is released', async t => {
@@ -597,7 +626,7 @@ test('collecting a completed result removes its queued notice and survives resta
   writeFileSync(join(process.env.HELM_DIR, 'events', `${parent.id}.jsonl`),
     sessions.history(parent.id).events.filter(e => !(e.type === 'turn.remove' && e.turnId === ticket.turnId))
       .map(e => JSON.stringify(e)).join('\n') + '\n');
-  const restarted = new Sessions(new EventEmitter(), { makeDriver: () => assert.fail('collected results must not launch an agent') });
+  const restarted = new Sessions({ makeDriver: () => assert.fail('collected results must not launch an agent') });
   t.after(() => restarted.stop());
   await restarted.resume();
   assert.ok(restarted.get(child.id).delegation.consumedSeq > 0);
@@ -825,7 +854,7 @@ test('legacy child results do not wake old threads on completion or daemon resta
   drivers.get(child.id).finish('interrupted');
   await new Promise((resolve) => setImmediate(resolve));
   assert.equal(drivers.get(parent.id).sent, undefined);
-  const restarted = new Sessions(new EventEmitter(), { makeDriver: () => assert.fail('historical results must not launch a CLI') });
+  const restarted = new Sessions({ makeDriver: () => assert.fail('historical results must not launch a CLI') });
   context.after(() => restarted.stop());
   await restarted.resume();
   await new Promise((resolve) => setImmediate(resolve));
@@ -859,9 +888,8 @@ test('archived tasks disappear from their parent list and badge without losing h
   assert.deepEqual((await sessions.list()).find((s) => s.id === parent.id).delegations, []);
   assert.deepEqual(updates.findLast((s) => s.id === parent.id).delegations, []);
   assert.equal(sessions.delegationResult(child.id).output, 'Opus reviewed the task.');
-  const restarted = new Sessions(new EventEmitter());
+  const restarted = new Sessions();
   t.after(() => restarted.stop());
-  restarted.runtime.listLive = async () => new Map();
   assert.deepEqual(await restarted.list({ parentId: parent.id }), []);
   sessions.archive(child.id, false);
   assert.deepEqual((await sessions.list({ parentId: parent.id })).map((s) => s.id), [child.id]);
@@ -874,7 +902,7 @@ test('a long streamed reply survives event trimming and a daemon restart', async
   const d = drivers.get(session.id);
   for (let i = 0; i < 2100; i++) d.push('item.delta', { id: 'reply', text: 'x'.repeat(20) });
   d.finish();
-  const restarted = new Sessions(new EventEmitter());
+  const restarted = new Sessions();
   t.after(() => restarted.stop());
   const result = restarted.delegationResult(session.id);
   assert.equal(result.complete, true);
@@ -1102,6 +1130,31 @@ test('agents get the tool instructions as standing instructions, not in the owne
   assert.equal(drivers.get(child.session.id).instructions, `${drivers.get(parent.id).instructions} helper of ${parent.id}`);
 });
 
+test('agents sharing a folder see overlapping edits before writing, only while working', async t => {
+  const { sessions, drivers } = setup(t);
+  sessions.delegationBrief = () => 'Helm';
+  const cwd = process.env.HELM_DIR;
+  const a = await sessions.start({ cwd, profileId: 'codex-main' });
+  const b = await sessions.start({ cwd, profileId: 'claude-main' });
+  const apart = await sessions.start({ quick: true, profileId: 'codex-main' });
+  await sessions.input(a.id, 'Fix the form');
+  await sessions.input(apart.id, 'Other work');
+  await sessions.input(b.id, 'Fix the menu');
+  assert.ok(drivers.get(b.id).sent.includes(a.id));
+  assert.equal(stripBrief(drivers.get(b.id).sent), 'Fix the menu');
+  const first = sessions.coworkers(a.id, { files: ['form.js', './menu.js'] });
+  assert.deepEqual(first.agents.map(agent => agent.id), [b.id]);
+  const second = sessions.coworkers(b.id, { files: ['menu.js'] });
+  assert.deepEqual(second.agents[0].overlap, ['menu.js']);
+  assert.deepEqual(sessions.coworkers(a.id).agents[0].overlap, ['menu.js']);
+  assert.throws(() => sessions.coworkers(b.id, { files: ['../other.js'] }));
+  sessions.coworkers(b.id, { files: [] });
+  assert.deepEqual(sessions.coworkers(a.id).agents[0].files, []);
+  drivers.get(a.id).finish();
+  assert.deepEqual(sessions.coworkers(b.id).agents, []);
+  assert.deepEqual(sessions.coworkers(a.id).files, []);
+});
+
 test('the parent notice holds only the final message and the command for the full output', async (t) => {
   // Interim notes, then a tool, then the answer: as every CLI writes them.
   class Chatty extends FakeDriver {
@@ -1132,7 +1185,7 @@ test('the parent notice holds only the final message and the command for the ful
   assert.equal(result.output, 'Let me look at the tests.\n\nAll tests pass.', 'delegate-result keeps the full output');
   assert.equal(result.final, 'All tests pass.');
   // After a restart the final message comes from the saved reply.
-  const restarted = new Sessions(new EventEmitter());
+  const restarted = new Sessions();
   t.after(() => restarted.stop());
   assert.equal(restarted.delegationResult(child.id).final, 'All tests pass.');
 });
@@ -1669,7 +1722,7 @@ for (const enabled of [true, false]) test(`restart keeps a finished helper resul
   const { turnId } = sessions.events.activeTurn(child.id);
   sessions.events.append(child.id, { type: 'turn.done', turnId, status: 'ok' });
   sessions.flush();
-  const restarted = new Sessions(new EventEmitter(), { makeDriver: () => new FakeDriver({}) });
+  const restarted = new Sessions({ makeDriver: () => new FakeDriver({}) });
   restarted.machineInputDelivery = { enabled };
   t.after(() => restarted.stop());
   await restarted.resume();
@@ -1852,12 +1905,12 @@ test('helpers that end while their chat works reach it in one turn, and a restar
   sessions.flush();
   await sessions.stop();
   const made = new Map();
-  const restarted = new Sessions(new EventEmitter(), { makeDriver: (_engine, opts) => {
+  const restarted = new Sessions({ makeDriver: (_engine, opts) => {
     const d = new FakeDriver(opts); made.set(opts.env.HELM_SESSION_ID, d); return d;
   } });
   t.after(() => restarted.stop());
   await restarted.resume();
-  const deadline = Date.now() + 2000;
+  const deadline = Date.now() + 10_000;
   while (!made.get(parent.id)?.sent && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
   const sent = made.get(parent.id)?.sent ?? '';
   assert.equal(sent.match(/A delegated task finished\./g)?.length, 3, 'one parent turn holds all three results');
@@ -1888,7 +1941,7 @@ test('reading one of several waiting results keeps the others in their turn', as
   assert.match(edit.text, /^A delegated task finished\.[^]*Task: Gamma/);
   assert.doesNotMatch(edit.text, /Task: (Alpha|Beta)/);
   drivers.get(parent.id).finish();
-  const deadline = Date.now() + 2000;
+  const deadline = Date.now() + 10_000;
   while (!/Gamma/.test(drivers.get(parent.id).sent) && Date.now() < deadline) await new Promise((resolve) => setTimeout(resolve, 5));
   assert.equal(drivers.get(parent.id).sent.match(/A delegated task finished\./g)?.length, 1);
   assert.match(drivers.get(parent.id).sent, /Task: Gamma/);

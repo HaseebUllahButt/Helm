@@ -3,26 +3,31 @@ import { reportedMode } from './native-settings.js';
 import { BASH_GUARD_MODES } from './pi-settings.js';
 import { nativeAccount } from './native-account.js';
 import { nativeCommands, nativeSettingCommand } from './native-controls.js';
-import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync, rmSync } from 'node:fs';
-import { join } from 'node:path';
+import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync, rmdirSync, rmSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
+import { isDeepStrictEqual } from 'node:util';
 import { EventEmitter } from 'node:events';
-import { HELM_DIR, expand, quickDir, isQuickDir } from './paths.js';
+import { HELM_DIR, HOME, expand, quickDir, isQuickDir } from './paths.js';
 import { Checkpoints } from './checkpoints/store.js';
 import { getProfiles, loadProfiles, materialize } from './profiles.js';
 import { nativeActive } from './native-subagents.js';
 import { nonAgentClaudeTask, claudeServiceTasks, staleAgentCards } from './claude-tasks.js';
 import { ENGINES, conversationKey } from './engines.js';
-import { localDigest, pathWithShim } from './brain.js';
+import { digestLine, hasDigestLine, localDigest, pathWithShim } from './brain.js';
+import { breather } from './breather.js';
 import { forWire } from './events.js';
 import { optionArgs, peekModels, listModels, followNewModels } from './models.js';
 import { modelPrefs, startPrefs, saveModelPrefs, accountKey, pickerPrefs } from './settings.js';
 import { EventLog } from './events.js';
 import { nativeCodexSocket } from './drivers/codex.js';
-import { defaultMode, modeFromAuto } from './modes.js';
+import { defaultMode, modeFromAuto, modesFor, outsideMode, outsideModeError } from './modes.js';
 import { ModeFooter, MODE_FROM_LABEL } from './native-mode.js';
-import { TerminalHost, NativeHosts, PROC_SOCKET_PATH, watchTerminalMemory } from './terminals.js';
+import { TerminalHost, NativeHosts, PROC_SOCKET_PATH, NATIVE_SOCKET_PATH, watchTerminalMemory } from './terminals.js';
 import { inventory, scratchFolder } from './inventory.js';
+import { watchSessionChanges } from './session-changes.js';
+import { opencodeDbs } from './cli-subagents.js';
 import { opencodeServiceSessions } from './opencode-service.js';
 import { claudeLiveSessions, claudeLiveStatus, descendsFrom, dedupeNativeConversations } from './external-process.js';
 import { readProcess } from './takeover.js';
@@ -89,12 +94,9 @@ const IDLE_REAP_MS = 30 * 60_000;
 const DELEGATION_IDLE_MS = 30_000;
 
 /**
- * Rows helm does not own: a herdr pane it did not start (`pane:`), and a past
- * session read out of a CLI's own history (`found:`). They are real work and
- * belong in the list, but helm has no record of its own to archive or delete -
- * so what the owner does with one is kept beside the sessions as a mark.
+ * Keep archive and delete marks for chats found in a CLI's history.
  */
-const EXTERNAL = /^(pane:|found:)/;
+const EXTERNAL = /^found:/;
 /** A look at a chat Helm did not start is forgotten after this long. */
 const SEEN_KEEP_MS = 30 * 86_400_000;
 
@@ -105,7 +107,6 @@ const EXTERNAL_INFO_COMMANDS = [
 
 /**
  * The quick keys above the phone keyboard, as the bytes a terminal expects.
- * herdr takes these by name; a pty takes what a keyboard would have sent.
  */
 const NAMED_KEYS = {
   Enter: '\r', Escape: '\x1b', Tab: '\t', Backspace: '\x7f', Space: ' ',
@@ -120,21 +121,7 @@ const KEY_BYTES = (key) => {
   return key;
 };
 
-/** herdr requires agent names to match [a-z][a-z0-9_-]{0,31} and be unique. */
-const agentName = (profileId) =>
-  (profileId.toLowerCase().replace(/[^a-z0-9_-]/g, '-').replace(/^[^a-z]+/, 'a') +
-    '-' + randomBytes(2).toString('hex')).slice(0, 32);
-
-/**
- * helm's view of sessions.
- *
- * Two kinds live here. Agent sessions are driven headless (`drivers/`):
- * helm owns the process, and what the agent does arrives as a stream of
- * events kept in `EventLog`. Terminal sessions, and agents someone started
- * at the keyboard, are herdr panes: herdr owns those processes and this
- * class only maps a helm session to the workspace/pane behind it, so that a
- * daemon restart reconnects to work that never stopped running.
- */
+/** Drivers run chats. The terminal host keeps shells and interactive CLIs alive across restarts. */
 export class Sessions extends EventEmitter {
   // Session updates can arrive after archive from provider and recovery tasks.
   // Apply the same helper visibility rule as list() to every published update.
@@ -148,8 +135,6 @@ export class Sessions extends EventEmitter {
     return super.emit(kind, ...args);
   }
   #index = new Map();
-  /** paneId -> what the runtime last told us about a pane we do not own */
-  #adopted = new Map();
   /** sessionId -> live driver */
   #drivers = new Map();
   checkpoints = new Checkpoints();
@@ -160,7 +145,7 @@ export class Sessions extends EventEmitter {
   #retiring = new Map();
   /** external id -> 'archived' | 'removed', for rows helm does not own */
   #marks = new Map();
-  /** When the owner last looked at a chat Helm did not start (pane:, found:). */
+  /** When the owner last looked at a chat Helm did not start. */
   #seen = new Map();
   /** When a row was removed, so new activity in its CLI can bring it back. */
   #removedAt = new Map();
@@ -168,13 +153,12 @@ export class Sessions extends EventEmitter {
   /** sessionId -> open command cards (turn.start with local: true). */
   #commandCards = new Map();
 
-  constructor(runtime, { events = new EventLog(), makeDriver = null, launchAuth = makeDriver ? async () => new Map() : authStatuses,
+  constructor({ events = new EventLog(), makeDriver = null, launchAuth = makeDriver ? async () => new Map() : authStatuses,
     launchAuthWaitMs = 4_000,
     launchModels = makeDriver ? async () => null : listModels, findSavedHistory = makeDriver ? async () => ({}) : savedChatTranscript,
     log = () => {}, terminals = new TerminalHost(), procHost = null, nativeHost = null, nativeDiscovery = !process.env.HELM_NO_SERVICE, turnSettleMs = 1500, waiterGraceMs = 3000, delegationIdleMs = DELEGATION_IDLE_MS, reattachRetryMs = 90_000, reattachConcurrency = 4, nativeRetryMs = 2500 } = {}) {
     super();
     this.#makeParts();
-    this.runtime = runtime;
     this.turnSettleMs = turnSettleMs;
     this.waiterGraceMs = waiterGraceMs;
     this.delegationIdleMs = delegationIdleMs;
@@ -207,10 +191,6 @@ export class Sessions extends EventEmitter {
         if (!pending.reasks) this.events.append(s.id, { type: 'permission.resolved', requestId: pending.requestId });
       }
     }
-    runtime.on('status', (e) => this.#onStatus(e));
-    runtime.on('closed', (e) => this.#onClosed(e));
-    // A pty's bytes go out on the same event a watched pane's text does, so
-    // the client has one thing to listen to.
     this.terminals.on('data', (d) => this.emit('data', d));
     this.terminals.on('exit', ({ id, code }) => {
       const s = this.#index.get(id);
@@ -261,35 +241,143 @@ export class Sessions extends EventEmitter {
       this.emit('session', { ...wire(s), status: 'exited', alive: false });
     });
     for (const s of this.nativeTerminals.nativeSessions()) this.#natives.adoptNative(s);
-    this.nativePoll = setInterval(async () => {
-      // Chat viewers do not attach xterm. Keep a quiet long-running tool or
-      // pending question out of the terminal host's abandoned-CLI reaper.
-      for (const s of this.#index.values()) if (s.nativeChat && ['working', 'blocked'].includes(s.status)) {
-        this.nativeTerminals.renew(s.id).catch(() => {});
-      }
-      this.#natives.syncNativeClaude();
-      // A CLI's own subagents start while their parent works and can run
-      // on in the background after it settles; follow both, nothing idle.
-      for (const s of this.#index.values()) {
-        if (this.#subagents.hasNative(s) && (['working', 'starting', 'blocked'].includes(s.status) || nativeActive(s.nativeCards))) void this.#subagents.refreshNative(s);
-      }
-      // New outside O2 tabs have no Helm driver to publish their arrival.
-      // Reuse this poll to push a list refresh, including when a tab closes.
-      const openCode = JSON.stringify([...(await opencodeServiceSessions())].sort(([a], [b]) => a.localeCompare(b)));
-      if (openCode !== this.#openCodeState) {
-        this.#openCodeState = openCode;
-        this.emit('discovery');
-      }
-      if (!this.nativeDiscovery) return;
-      try {
-        await this.nativeTerminals.ensure({ spawn: false });
-        await this.#natives.discoverNativeCodex(await getProfiles());
-      } catch (err) { this.log(`native CLI discovery: ${err.message}`); }
-    }, 2500);
-    this.nativePoll.unref?.();
+    this.#stopNativeWatch = watchSessionChanges((changes) => this.#sweepNative(changes), {
+      roots: () => this.#nativeRoots(),
+      onError: (err) => this.log(`native CLI discovery: ${err.message}`),
+    });
+    this.#scheduleNativeCheck();
     this.hooks = startHookServer((native, event, reply) => this.#natives.onHook(native, event, reply))
       .then((h) => { h.server.unref(); return h; })
       .catch((err) => { this.log(`claude hooks: ${err.message}`); return null; });
+  }
+
+  #stopNativeWatch;
+  #nativeCheck;
+  #nativeViewers = () => true;
+
+  setNativeViewers(connected) { this.#nativeViewers = connected; }
+
+  #nativeClaudeHomes(saved) {
+    const homes = new Set([process.env.CLAUDE_CONFIG_DIR || ENGINES.claude.defaultHome,
+      ...saved.filter(p => p.engine === 'claude').map(p => p.env?.CLAUDE_CONFIG_DIR).filter(Boolean)]);
+    for (const s of this.#index.values()) if (s.nativeHome && s.engine === 'claude') homes.add(s.nativeHome);
+    return new Set([...homes].map(expand));
+  }
+
+  #nativeRoots() {
+    const roots = [];
+    const add = (path, group, { recursive = false, match } = {}) =>
+      roots.push({ path: resolve(expand(path)), group, recursive, match });
+    const saved = loadProfiles()?.profiles ?? [];
+    for (const home of this.#nativeClaudeHomes(saved)) {
+      add(join(home, 'sessions'), 'claude', { match: name => /^\d+\.json$/.test(name) });
+      add(join(home, 'projects'), 'claude-helpers', { recursive: true, match: name => /^agent-.*\.jsonl?$/.test(name) });
+    }
+    const codexHomes = new Set([process.env.CODEX_HOME || ENGINES.codex.defaultHome,
+      ...saved.filter(p => p.engine === 'codex').map(p => p.env?.CODEX_HOME || ENGINES.codex.defaultHome)]);
+    for (const home of codexHomes) {
+      add(home, 'codex', { match: name => /^state.*\.sqlite(?:-wal)?$/.test(name) });
+      add(join(home, 'sessions'), 'codex', { recursive: true, match: name => name.endsWith('.jsonl') });
+      add(join(home, 'app-server-control'), 'codex');
+      add(join(home, 'thread-writer-locks'), 'codex');
+    }
+    const state = process.env.XDG_STATE_HOME || join(HOME, '.local', 'state');
+    add(join(state, 'opencode'), 'opencode', { match: name => name === 'service.json' });
+    add(join(state, 'opencode', 'latest', 'tui'), 'opencode', { match: name => name === 'tabs.json' });
+    const data = new Set([process.env.XDG_DATA_HOME || join(HOME, '.local', 'share'),
+      ...saved.filter(p => p.engine === 'opencode' || p.engine === 'opencode2').map(p => p.env?.XDG_DATA_HOME).filter(Boolean)]);
+    for (const base of data) {
+      for (const dir of new Set([join(base, 'opencode'), ...opencodeDbs(base).map(dirname)])) {
+        add(dir, 'opencode-db', { match: name => /^opencode\.db(?:-wal)?$/.test(name) });
+        add(join(dir, 'storage', 'session'), 'opencode-db', { recursive: true });
+      }
+    }
+    add(dirname(NATIVE_SOCKET_PATH), 'terminal', { match: name => name === basename(NATIVE_SOCKET_PATH) ||
+      (name.startsWith('helm-native-') && name.endsWith('.sock')) });
+    add(HELM_DIR, 'all', { match: name => name === 'profiles.json' });
+    return roots;
+  }
+
+  async #sweepNative(changes) {
+    const changed = group => changes.has('all') || changes.has(group);
+    const refresh = [];
+    if (changed('claude')) {
+      const homes = new Map();
+      if (this.nativeDiscovery && this.#nativeViewers()) {
+        const seen = [];
+        for (const home of this.#nativeClaudeHomes(loadProfiles()?.profiles ?? [])) {
+          const live = claudeLiveSessions(home);
+          homes.set(home, live);
+          for (const [id, owners] of live) for (const owner of owners) seen.push(JSON.stringify([home, id, owner.pid, owner.status, owner.procStart]));
+        }
+        const state = JSON.stringify(seen.sort());
+        if (state !== this.#claudeState) {
+          this.#claudeState = state;
+          this.emit('discovery');
+        }
+      }
+      this.#natives.syncNativeClaude(homes);
+    }
+    for (const s of this.#index.values()) {
+      const group = s.engine === 'claude' ? 'claude-helpers' : ['opencode', 'opencode2'].includes(s.engine) ? 'opencode-db' : s.engine;
+      if (changed(group) && this.#subagents.hasNative(s) &&
+        (['working', 'starting', 'blocked'].includes(s.status) || nativeActive(s.nativeCards))) {
+        refresh.push(this.#subagents.refreshNative(s, { force: true }));
+      }
+    }
+    if (changed('opencode')) refresh.push(this.#checkOpenCode());
+    else if (changed('opencode-db')) refresh.push(this.#checkOpenCode(true));
+    if (this.nativeDiscovery && changed('terminal')) refresh.push(this.nativeTerminals.ensure({ spawn: false }));
+    if (this.nativeDiscovery && changed('codex')) refresh.push(this.#discoverChangedCodex());
+    const results = await Promise.allSettled(refresh);
+    for (const result of results) if (result.status === 'rejected') this.log(`native CLI discovery: ${result.reason?.message ?? result.reason}`);
+  }
+
+  async #discoverChangedCodex() {
+    const profiles = await getProfiles();
+    // A list may already be reading a snapshot taken before this file changed.
+    await this.#natives.nativeDiscovery?.catch(() => {});
+    if (!this.#stopped) await this.#natives.discoverNativeCodex(profiles);
+  }
+
+  async #checkOpenCode(statusOnly = false) {
+    const state = await opencodeServiceSessions({ fresh: !statusOnly, statusOnly });
+    if (this.#stopped) return;
+    this.#openCodeRunning = !!state.running;
+    const openCode = JSON.stringify([...state].sort(([a], [b]) => a.localeCompare(b)));
+    if (openCode === this.#openCodeState) return;
+    this.#openCodeState = openCode;
+    this.emit('discovery');
+  }
+
+  #claudeState = '[]';
+  #openCodeRunning = false;
+  #nativeRenewAt = 0;
+
+  #scheduleNativeCheck() {
+    const renewMs = Math.min(30_000, Math.max(1, Number(process.env.HELM_NATIVE_ABANDONED_MS) / 2 || 30_000));
+    this.#nativeCheck = setTimeout(async () => {
+      if (this.#stopped) return;
+      const now = Date.now();
+      const renew = now >= this.#nativeRenewAt;
+      const work = [];
+      if (renew) this.#nativeRenewAt = now + renewMs;
+      for (const s of this.#index.values()) {
+        if (renew && s.nativeChat && ['working', 'blocked'].includes(s.status)) work.push(this.nativeTerminals.renew(s.id));
+        if (s.team?.background && s.status === 'idle') void this.#drivers.get(s.id)?.refreshBackground?.();
+        // A quiet helper can settle as its last reply ages, without a write.
+        if (nativeActive(s.nativeCards) || (!['claude', 'codex', 'opencode', 'opencode2'].includes(s.engine) &&
+          this.#subagents.hasNative(s) && ['working', 'starting', 'blocked'].includes(s.status))) {
+          work.push(this.#subagents.refreshNative(s));
+        }
+      }
+      // OpenCode can change its in-memory status without writing a file.
+      // Only ask while a screen is open, and reuse the known terminal tabs.
+      if (this.#openCodeRunning && this.#nativeViewers()) work.push(this.#checkOpenCode(true));
+      await Promise.allSettled(work);
+      if (!this.#stopped) this.#scheduleNativeCheck();
+    }, Math.min(this.#nativeViewers() ? 2500 : 5000, renewMs));
+    this.#nativeCheck.unref?.();
   }
 
   /**
@@ -325,7 +413,6 @@ export class Sessions extends EventEmitter {
       setContext: this.#setContext.bind(this),
       get lastDetected() { return sessions.#lastDetected; },
       inventory: this.#inventory.bind(this),
-      handle: this.#handle.bind(this),
       save: this.#save.bind(this),
       forgetSession: this.#forgetSession.bind(this),
       flush: () => this.flush(),
@@ -337,6 +424,7 @@ export class Sessions extends EventEmitter {
       settled: this.#settled.bind(this),
       reap: this.#reap.bind(this),
       release: this.#release.bind(this),
+      helmStatus: this.#helmStatus.bind(this),
     };
     core.titles = this.#titles = new SessionTitles(this, core);
     core.rewinder = this.#rewinder = new SessionRewind(this, core);
@@ -371,6 +459,40 @@ export class Sessions extends EventEmitter {
   cancelLimitContinuation(session) { return this.#limitRecovery.cancelLimitContinuation(session); }
   startLimitRecovery() { return this.#limitRecovery.startLimitRecovery(); }
   tickLimitRecovery(now) { return this.#limitRecovery.tickLimitRecovery(now); }
+  // A separate method keeps older machines from treating a check as a resume.
+  async recoveryAction(id, expected, action, clone, updatedAt) {
+    const s = this.get(id);
+    if (s.archived || s.status === 'blocked' || s.status === 'working') return { skipped: true };
+    if (clone) {
+      if (s.clone?.state !== 'failed' || s.updatedAt !== updatedAt
+        || JSON.stringify(s.clone) !== JSON.stringify(clone)) return { skipped: true };
+      if (action === 'Retry') return this.retryClone(id);
+      if (action !== 'Dismiss') return { skipped: true };
+      s.clone = { ...s.clone, dismissed: true };
+      return this.markSeen(id);
+    }
+    const r = s.recovery;
+    if (!r || !expected || !Number.isFinite(r.at) || s.movedAway || s.moving
+      || ['at', 'kind', 'message', 'turnId', 'retryTurnId', 'retryHelperTask', 'deliveryTurnId', 'deliveryUncertain', 'deliveryPending', 'errorCode']
+        .some(key => expected[key] !== r[key])) return { skipped: true };
+    if (action === 'Dismiss') {
+      // Keep the same recovery object. A pending retry checks its identity.
+      if (r.autoResumeError !== expected.autoResumeError) return { skipped: true };
+      r.dismissed = true;
+      return this.markSeen(id);
+    }
+    if (r.deliveryPending || r.deliveryUncertain || r.deliveryTurnId || /could not confirm delivery|the agent may have received this message/i.test(r.message)) {
+      if (action !== 'Check') return { skipped: true };
+      const ticket = r.deliveryTurnId ?? r.turnId;
+      const confirmed = ticket && await this.inputDelivery?.checkTicket(id, ticket);
+      return { confirmed: !!confirmed };
+    }
+    const reconnect = this.#resumer.unreachable(s);
+    const intent = reconnect ? 'Check' : r.retryTurnId || r.retryHelperTask ? 'Retry' : 'Resume';
+    if (action !== intent) return { skipped: true };
+    return this.recover(id, { recoveryAt: r.at, reconnect });
+  }
+
   recover(id, options) {
     const s = this.get(id);
     if (!options?.automatic && (!s.recovery || options?.recoveryAt != null && options.recoveryAt !== s.recovery.at
@@ -443,28 +565,13 @@ export class Sessions extends EventEmitter {
       : available;
   }
 
-  /**
-   * What a terminal on this machine will be: helm's own pty, or the slow
-   * herdr-pane fallback. While the app is loading machine details, start the
-   * pty host in the background so the first terminal does not have to wait
-   * for its process and socket to come up.
-   */
+  /** Warm up the terminal host while the app loads machine details. */
   async terminalBackend() {
     if (this.terminals.usable) return 'pty';
     const { loadPty } = await import('./pty.js');
-    if (!(await loadPty())) return 'panes';
+    if (!(await loadPty())) return 'unavailable';
     this.terminals.ensure().catch(() => {});
     return 'pty';
-  }
-
-  /** The runtime handle for a stored session record. */
-  #handle(s) {
-    return {
-      paneId: s.paneId,
-      workspaceId: s.workspaceId,
-      tabId: s.tabId,
-      agentName: s.agentName,
-    };
   }
 
   // ------------------------------------------------------------- persistence
@@ -515,7 +622,14 @@ export class Sessions extends EventEmitter {
   #dropNonAgentTasks() {
     let changed = false;
     for (const s of this.#index.values()) {
-      if (s.engine !== 'claude' || !Object.keys(s.nativeAgents ?? {}).length) continue;
+      if (!Object.keys(s.nativeAgents ?? {}).length) continue;
+      if (s.engine === 'codex') {
+        try {
+          if (this.#subagents.logCards(s).repaired) { changed = true; this.#delegation.refreshTeam(s); }
+        } catch (error) { this.log(`Cannot read saved Codex helpers for ${s.id}: ${error.message}`); }
+        continue;
+      }
+      if (s.engine !== 'claude') continue;
       let events;
       try { events = this.events.since(s.id, 0); } catch { continue; }
       const services = new Set(events.filter((e) => (e.type === 'item.start' && nonAgentClaudeTask(e))
@@ -547,35 +661,86 @@ export class Sessions extends EventEmitter {
 
   #saveTimer = null;
   #flushSave = () => this.flush();
+  /** The timer's write in progress, and the number of the newest write. */
+  #saving = null;
+  #saveNumber = 0;
 
   /** Mark the index changed; it is written within SAVE_DELAY_MS. */
   #save() {
     if (this.#saveTimer) return;
-    this.#saveTimer = setTimeout(this.#flushSave, SAVE_DELAY_MS);
+    this.#saveTimer = setTimeout(() => this.#saveInBackground(), SAVE_DELAY_MS);
     this.#saveTimer.unref?.();
     pendingSaves.add(this.#flushSave);
   }
 
+  // Finished helpers hold most of the bytes on a busy machine. Reuse
+  // their encoded rows across saves. Replies and delivery flags change in
+  // place, even after completion, so compare with a separate snapshot.
+  #savedHelpers = new WeakMap();
+  #indexBytes() {
+    const parts = [Buffer.from('{"version":1,"sessions":[')];
+    const comma = Buffer.from(',');
+    for (const session of this.#index.values()) {
+      if (parts.length > 1) parts.push(comma);
+      const saved = this.#savedHelpers.get(session);
+      if (saved && isDeepStrictEqual(saved.snapshot, session)) {
+        parts.push(saved.bytes);
+        continue;
+      }
+      // Subagent cards come from Claude's files, never from the saved list.
+      const row = Object.hasOwn(session, 'nativeCards') ? { ...session, nativeCards: undefined } : session;
+      const bytes = Buffer.from(JSON.stringify(row));
+      parts.push(bytes);
+      if (row.delegation && row === session) {
+        try {
+          this.#savedHelpers.set(session, { snapshot: structuredClone(session), bytes });
+        } catch { this.#savedHelpers.delete(session); } // An unsaved callback need not prevent a save.
+      }
+    }
+    const rest = JSON.stringify({
+      external: Object.fromEntries(this.#marks),
+      seen: Object.fromEntries(this.#seen),
+      removedAt: Object.fromEntries(this.#removedAt),
+    });
+    parts.push(Buffer.from('],' + rest.slice(1)));
+    return Buffer.concat(parts);
+  }
+
+  /**
+   * The timer's write leaves the daemon free: the list is megabytes on a busy
+   * machine, and writing it in place held every request several times a
+   * second. Until its rename the change still counts as waiting, so a flush
+   * meanwhile writes at once and this older copy is thrown away.
+   */
+  async #saveInBackground() {
+    this.#saveTimer = null;
+    if (this.#saving) { this.#save(); return; }
+    const number = ++this.#saveNumber, next = `${INDEX_FILE}.${process.pid}-${number}.tmp`;
+    try {
+      mkdirSync(HELM_DIR, { recursive: true });
+      this.#saving = writeFile(next, this.#indexBytes(), { mode: 0o600 });
+      await this.#saving;
+      if (number === this.#saveNumber) renameSync(next, INDEX_FILE);
+    } catch (error) {
+      // A full disk must not end the daemon. The next change tries again.
+      this.log(`could not save the session list: ${error.message}`);
+    } finally {
+      rmSync(next, { force: true });
+      this.#saving = null;
+      if (!this.#saveTimer) pendingSaves.delete(this.#flushSave);
+    }
+  }
+
   /** Write a waiting index change now. Nothing waiting, nothing written. */
   flush() {
-    if (!this.#saveTimer) return true;
+    if (!this.#saveTimer && !this.#saving) return true;
     clearTimeout(this.#saveTimer);
     this.#saveTimer = null;
+    this.#saveNumber++;
     pendingSaves.delete(this.#flushSave);
     try {
       mkdirSync(HELM_DIR, { recursive: true });
-      writeFileSync(
-        `${INDEX_FILE}.tmp`,
-        JSON.stringify({
-          version: 1,
-          // Subagent cards are re-read from Claude's files, never remembered.
-          sessions: [...this.#index.values()].map(({ nativeCards, ...s }) => s),
-          external: Object.fromEntries(this.#marks),
-          seen: Object.fromEntries(this.#seen),
-          removedAt: Object.fromEntries(this.#removedAt),
-        }),
-        { mode: 0o600 }
-      );
+      writeFileSync(`${INDEX_FILE}.tmp`, this.#indexBytes(), { mode: 0o600 });
       renameSync(`${INDEX_FILE}.tmp`, INDEX_FILE);
       return true;
     } catch (error) {
@@ -586,94 +751,18 @@ export class Sessions extends EventEmitter {
     }
   }
 
-  // ------------------------------------------------------------------ events
-
-  #onStatus({ paneId, status }) {
-    if (!status) return;
-    const session = this.#byPane(paneId);
-    if (!session) {
-      // A pane we do not own changed state; still worth telling the phone,
-      // especially when it just became blocked.
-      const pane = this.#adopted.get(paneId);
-      if (pane && pane.status !== status) {
-        pane.status = status;
-        this.emit('status', { session: this.get(`pane:${paneId}`), from: null, to: status });
-      }
-      return;
-    }
-    // A plain shell has no agent, so herdr classifies it as 'unknown'. That is
-    // not a state worth showing - `list()` already reports a live shell as
-    // 'shell' - so ignore agent-status updates for one entirely.
-    if (session.engine === 'shell') return;
-
-    const previous = session.status;
-    // `pane_updated` repeats the current status on unrelated changes; only a
-    // real transition is worth writing to disk and waking every client for.
-    if (status === previous) return;
-    session.status = status;
-    session.updatedAt = Date.now();
-    this.#save();
-    this.emit('session', session);
-
-    // `blocked` is the one the phone cares about: the agent has stopped and
-    // is waiting on a human.
-    this.emit('status', { session, from: previous, to: status });
-    this.#digest(session).catch(() => {});
-  }
-
-  #onClosed({ paneId, workspaceId }) {
-    // Closing a workspace reports only the workspace id, not its panes.
-    const session = paneId
-      ? this.#byPane(paneId)
-      : this.#byWorkspace(workspaceId);
-    if (!session || session.status === 'exited') return;
-    session.status = 'exited';
-    session.exitedAt = Date.now();
-    this.#save();
-    this.emit('session', session);
-    this.#digest(session).catch(() => {});
-  }
-
-  #byPane(paneId) {
-    if (!paneId) return null;
-    for (const s of this.#index.values()) if (s.paneId === paneId) return s;
-    return null;
-  }
-
-  #byWorkspace(workspaceId) {
-    if (!workspaceId) return null;
-    for (const s of this.#index.values()) if (s.workspaceId === workspaceId) return s;
-    return null;
-  }
+  // ------------------------------------------------------------------- verbs
 
   /**
-   * A rolling summary of what this session is doing, built from the pane's own
-   * output. This is what the cross-environment brain reads; it costs nothing
-   * because herdr already holds the scrollback.
+   * One chat by its whole id, as the list shows it. Empty when this machine
+   * does not have it. Null when only the full list can say: a chat from
+   * another program needs the process scan.
    */
-  async #digest(session) {
-    let tail = '';
-    try {
-      const read = await this.runtime.read(this.#handle(session), { lines: 40 });
-      tail = (read.text ?? '').trim();
-    } catch { /* pane may have gone away mid-read */ }
-
-    const lines = tail.split('\n').map((l) => l.trimEnd()).filter(Boolean);
-    this.emit('digest', {
-      sessionId: session.id,
-      cwd: session.cwd,
-      engine: session.engine,
-      summary: lines.slice(-12).join('\n').slice(0, 4000),
-      state: {
-        status: session.status,
-        profileId: session.profileId,
-        title: session.title,
-        updatedAt: session.updatedAt,
-      },
-    });
+  listOne(id) {
+    const s = this.#index.get(id);
+    if (!s) return [];
+    return s.driver && !s.external ? this.#shape([this.#drivenRow(s)], { includeDelegations: true }) : null;
   }
-
-  // ------------------------------------------------------------------- verbs
 
   async list({ includeDelegations = false, parentId = null, includeDetected = false, nested = false } = {}) {
     // One chat's helpers are Helm-driven sessions in the index: answer them
@@ -686,12 +775,9 @@ export class Sessions extends EventEmitter {
       const children = [...this.#index.values()].filter((s) => team.has(s.id));
       if (children.every((s) => s.driver && !s.external)) return this.#shape(children.map((s) => this.#drivenRow(s)), { parentId, team });
     }
-    // The runtime is the authority on what is still alive; our index only
-    // remembers which of those panes are ours.
-    const live = await this.runtime.listLive();
     const profiles = await getProfiles();
     // A hung Codex daemon must not stall every list: after the first, wait
-    // a second at most and let the 2.5s poll catch up behind it.
+    // a second at most and let discovery catch up behind it.
     const discovery = this.#natives.discoverNativeCodex(profiles).catch((err) => this.log(`native CLI discovery: ${err.message}`));
     if (!this.#natives.nativeDiscovered) await discovery;
     else await Promise.race([discovery, new Promise((r) => setTimeout(r, 1000).unref?.())]);
@@ -705,36 +791,9 @@ export class Sessions extends EventEmitter {
     if (detected.length) this.#lastDetected = { at: Date.now(), byId: detectedById };
 
     const out = [];
-    const ours = new Set([...this.#index.values()].map((s) => s.paneId));
-
-    // Anything running that helm did not start is still yours, so show it.
-    this.#adopted.clear();
-    for (const [paneId, pane] of live) {
-      if (ours.has(paneId)) continue;
-      const mark = this.#marks.get(`pane:${paneId}`);
-      if (mark === 'removed') continue;
-      this.#adopted.set(paneId, pane);
-      this.runtime.watch({ paneId });
-      out.push({
-        id: `pane:${paneId}`,
-        paneId,
-        workspaceId: pane.workspaceId,
-        tabId: pane.tabId,
-        agentName: pane.agentName,
-        engine: pane.engine ?? 'shell',
-        profileId: null,
-        cwd: pane.cwd,
-        title: pane.agentName ?? pane.title ?? paneId,
-        status: pane.engine ? (pane.status ?? 'unknown') : 'shell',
-        archived: mark === 'archived',
-        alive: true,
-        adopted: true,
-        updatedAt: Date.now(),
-      });
-    }
 
     for (const s of this.#index.values()) {
-      await this.#external.monitorService(s, detectedById.get(`${s.engine}:${s.engineSessionId}`))
+      if (s.engine === 'opencode2') await this.#external.monitorService(s, detectedById.get(`${s.engine}:${s.engineSessionId}`))
         .catch(err => this.log(`OpenCode 2 monitor: ${err.message}`));
       if (s.external) {
         const profile = profiles.find((p) => p.id === s.profileId);
@@ -761,6 +820,9 @@ export class Sessions extends EventEmitter {
         continue;
       }
       if (s.driver) {
+        // Skip building a private helper row and reading its pending
+        // questions for each sidebar refresh. Still reserve its native id.
+        if (!parentId && !includeDelegations && s.delegation && !s.pinnedAt && !this.#delegation.unhomedDelegation(s)) continue;
         out.push(this.#drivenRow(s));
         continue;
       }
@@ -802,20 +864,14 @@ export class Sessions extends EventEmitter {
           ...pendingSummary(this.events.pending(s.id)) });
         continue;
       }
-      const pane = live.get(s.paneId);
-      // herdr is the authority on what is still running, so no pane means the
-      // process is gone - whatever the session was last seen doing. Keeping
-      // the remembered status here is how a machine that rebooted mid-turn
-      // ended up showing "needs you" for a session nobody could answer.
-      // A plain shell has no agent for the runtime to classify, so its status
-      // would always read 'unknown'. Say what it actually is.
-      const status = !pane ? 'exited'
-        : s.engine === 'shell' ? 'shell'
-        : (pane.status ?? s.status ?? 'unknown');
-      out.push({ ...wire(s), archived: !!s.archived, alive: !!pane, status, cwd: pane?.cwd ?? s.cwd, adopted: false });
+      // Keep history from older installations without reporting an unreachable prompt as live.
+      out.push({ ...wire(s), alive: false, status: 'exited', adopted: false });
     }
     if (!parentId) {
       const known = new Set(out.filter((s) => s.engineSessionId).map((s) => conversationKey(s.engine, s.engineSessionId)));
+      for (const s of this.#index.values()) {
+        if (s.delegation && s.engineSessionId) known.add(conversationKey(s.engine, s.engineSessionId));
+      }
       for (const x of detected) {
         // V2 service chats have no terminal for the native discovery path.
         if (!includeDetected && !x.serviceActive) continue;
@@ -823,12 +879,9 @@ export class Sessions extends EventEmitter {
         const mark = this.#marks.get(id);
         // Removed stays removed - unless it was used again in a terminal since.
         const reused = mark === 'removed' && this.#removedAt.get(id) && x.updatedAt > this.#removedAt.get(id) + 60_000;
-        if ((mark === 'removed' && !reused) || known.has(conversationKey(x.engine, x.id)) || this.isDelegatedConversation(x.engine, x.id)) continue;
+        if ((mark === 'removed' && !reused) || known.has(conversationKey(x.engine, x.id))) continue;
         // A test's chat under /tmp is not one the owner had.
         if (scratchFolder(x.cwd)) continue;
-        // A shared V2 service can own several exact IDs in the same folder.
-        // Only terminal-owned chats can use the folder fallback.
-        if (x.active && !x.serviceActive && out.some((s) => s.paneId && s.alive && s.engine === x.engine && expand(s.cwd) === expand(x.cwd))) continue;
         out.push({ id, engine: x.engine, engineSessionId: x.id, account: x.account,
           title: x.title, cwd: x.cwd, quick: isQuickDir(x.cwd) || undefined, profileId: x.account, model: x.model, engineModel: x.model, engineEffort: x.effort, mode: x.mode,
           status: x.status, turns: x.turns, alive: !!x.active, externalActive: !!x.active,
@@ -836,7 +889,7 @@ export class Sessions extends EventEmitter {
       }
     }
     // A session's own subagents are found once here, then followed by the
-    // poll; the first read lands as a session event, not a wait. One at a
+    // watcher; the first read lands as a session event, not a wait. One at a
     // time: just after a start that is every chat on the machine at once.
     for (const s of this.#index.values()) {
       if (this.#subagents.hasNative(s) && !s.archived && !this.#subagents.native.has(s.id)) this.#subagents.firstNativeRead(s);
@@ -847,14 +900,18 @@ export class Sessions extends EventEmitter {
   /** The ids of a chat's helpers that are not archived, and with `nested` theirs too. */
   #team(parentId, nested) {
     const team = new Set();
-    const visit = (id) => {
-      for (const s of this.#index.values()) {
-        if (s.archived || s.delegation?.parentId !== id || team.has(s.id) || s.id === parentId) continue;
-        team.add(s.id);
-        if (nested) visit(s.id);
-      }
-    };
-    visit(parentId);
+    const children = new Map();
+    for (const s of this.#index.values()) {
+      const parent = s.delegation?.parentId;
+      if (s.archived || !parent || s.id === parentId || (!nested && parent !== parentId)) continue;
+      if (!children.has(parent)) children.set(parent, []);
+      children.get(parent).push(s.id);
+    }
+    // Set iteration visits each newly added child once, even in a cycle.
+    for (const id of children.get(parentId) ?? []) team.add(id);
+    if (nested) for (const id of team) {
+      for (const child of children.get(id) ?? []) team.add(child);
+    }
     return team;
   }
 
@@ -887,10 +944,46 @@ export class Sessions extends EventEmitter {
       .sort((a, b) => rank(a) - rank(b) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
   }
 
+  // Publish and compare in one synchronous step. Two agents starting together
+  // cannot both see an empty list. Plans are advice, never file locks.
+  coworkers(id, { cwd, files } = {}) {
+    const self = id ? this.get(id) : null;
+    const folder = self?.cwd || (typeof cwd === 'string' && cwd && realFolder(cwd));
+    if (!folder) throw new Error('Choose a chat folder.');
+    const busy = s => ['working', 'blocked', 'starting'].includes(s.status) || this.#deliveryState.isSending(s.id);
+    if (files !== undefined) {
+      if (!self || !busy(self) || self.stoppedAt || self.archived) throw new Error('Share file names from a working chat.');
+      if (!Array.isArray(files)) throw new Error('Give a list of files.');
+      const paths = files.map(file => {
+        if (typeof file !== 'string' || !file || /[\x00-\x1f]/.test(file)) throw new Error('Give a file name.');
+        const path = relative(folder, realFolder(resolve(folder, file)));
+        if (!path || path === '..' || path.startsWith('..' + sep) || isAbsolute(path)) throw new Error('Choose files inside the chat folder.');
+        return path;
+      });
+      if (paths.length) self.editFiles = [...new Set([...(self.editFiles ?? []), ...paths])];
+      else delete self.editFiles;
+      this.#save();
+    }
+    const mine = self?.editFiles ?? [];
+    const agents = [];
+    for (const s of this.#index.values()) {
+      if (s === self || !busy(s) || s.stoppedAt || s.archived || s.delegation?.hidden || !s.cwd
+        || ENGINES[s.engine]?.answersOnly || (!s.driver && !s.nativeCli)) continue;
+      // Helm resolves its own folders when starting or moving a chat.
+      if (s.cwd !== folder && (!(s.external || s.nativeCli || s.nativeSocket) || realFolder(expand(s.cwd)) !== folder)) continue;
+      const contact = !!s.driver && !s.external && !s.nativeChat && !s.nativeCli;
+      const editing = s.editFiles ?? [];
+      agents.push({ id: s.id, engine: s.engine, title: s.title, status: s.status, contact,
+        files: editing, overlap: editing.filter(file => mine.includes(file)) });
+    }
+    return { folder, files: mine, agents };
+  }
+
   // Helpers a chat delegates to (session-delegation.js)
   dismissChildFailures(id) { return this.#delegation.dismissChildFailures(id); }
   isDelegatedConversation(engine, id) { return this.#delegation.isDelegatedConversation(engine, id); }
   hasActiveDelegations(id) { return this.#delegation.hasActiveDelegations(id); }
+  waitsForHelpers(id) { return this.#delegation.waitsForHelpers(id); }
   delegate(options) { return this.#delegation.delegate(options); }
   delegationResult(id, options) { return this.#delegation.delegationResult(id, options); }
   messageDelegation(parentId, id, data) { return this.#delegation.messageDelegation(parentId, id, data); }
@@ -912,6 +1005,12 @@ export class Sessions extends EventEmitter {
     return ['idle', 'done'].includes(this.get(id).status)
       && !this.#deliveryState.isSending(id) && !this.#deliveryState.hasSettling(id) && !this.get(id).queuePaused && !this.#deliveryState.hasQueue(id)
       && !this.events.activeTurn(id) && !this.events.pending(id).length && !this.hasActiveDelegations(id);
+  }
+
+  /** Remove rewind points of deleted chats that a stop or an older Helm left. A chat with a log is not deleted. */
+  async cleanCheckpoints() {
+    if (!existsSync(this.events.dir)) return 0;
+    return this.checkpoints.clean((id) => !this.#index.has(id) && !existsSync(join(this.events.dir, `${id}.jsonl`)));
   }
 
   // Rewind and fork (session-rewind.js)
@@ -947,7 +1046,7 @@ export class Sessions extends EventEmitter {
     if (!saved.sessions?.some(s => s.id === id)) throw new Error('Cannot save this chat. Check free disk space.');
   }
 
-  async #start({ reservedSessionId, onStartSetup, cwd, quick = false, profileId, title, model, auto, effort, mode, speed, brain = false, parent = null, originHandoffId = null, delegation = null, originAutomationId = null, clone = null, size = null, helperWorktree = null, keyPermit, launchNotice }) {
+  async #start({ outsideInput = false, reservedSessionId, onStartSetup, cwd, quick = false, profileId, title, model, auto, effort, mode, speed, brain = false, parent = null, originHandoffId = null, delegation = null, originAutomationId = null, clone = null, size = null, helperWorktree = null, keyPermit, launchNotice }) {
     if (originAutomationId != null) {
       if (!/^[A-Za-z0-9._:-]{1,120}$/.test(originAutomationId)) throw new Error('invalid automation identity');
       const existing = this.findAutomationSession(originAutomationId);
@@ -1000,6 +1099,10 @@ export class Sessions extends EventEmitter {
     const defaults = startPrefs(profile) ?? {};
     if (!effort) effort = defaults.effort ?? null;
     if (mode === 'plan') throw new Error('plan mode is not supported; dispatch the task directly');
+    if (outsideInput) {
+      mode = outsideMode(profile.engine)?.id;
+      if (!mode) throw new Error(outsideModeError(profile));
+    }
     if (!mode) mode = defaults.mode === 'plan' ? defaultMode(profile.engine) : defaults.mode ?? null;
     if (!speed) speed = defaults.speed ?? null;
     const lineage = parentLink(parent);
@@ -1027,14 +1130,14 @@ export class Sessions extends EventEmitter {
     if (ENGINES[profile.engine]?.driver) return this.#startDriven({ cwd, quick, profile, title, model, effort, mode, speed, auto, brain, parent: lineage, originHandoffId, delegation, originAutomationId, cloning, own, startRetrySafe: !clone && !own, reservedSessionId, chatWorktree: helperWorktree, launchNotice });
     if (brain) throw new Error(`${profile.engine} cannot be the brain: it has no headless driver`);
 
+    if (!await this.terminals.ensure()) throw new Error('Terminal support is missing. Run the Helm installer again on this computer.');
     const spec = materialize(profile);
     // What was chosen in the app, in the CLI's own words. An explicit choice
     // goes after the alias's own arguments so it wins if the two disagree.
     spec.args = [...spec.args, ...optionArgs(profile.engine, { model, auto, effort })];
     let dir = expand(cwd);
-    const named = dir;
     // A CLI in a terminal has no chat to show progress in: its worktree and
-    // setup are done before its pane opens, and problems go to the log.
+    // setup are done before its terminal opens, and problems go to the log.
     const id = reservedSessionId ?? randomBytes(6).toString('hex');
     let chatWorktree;
     if (own && !spec.plain) {
@@ -1049,67 +1152,15 @@ export class Sessions extends EventEmitter {
       }
     }
 
-    // A plain shell is a terminal, and helm can run one itself - far better
-    // than borrowing a herdr pane and reading its screen back. Where the pty
-    // addon is missing the old path still works, slowly.
-    if (spec.plain && await this.terminals.ensure()) {
-      return this.#startTerminal({ dir, profileId, title, env: spec.env, parent: lineage, originHandoffId, size, reservedSessionId });
-    }
-
-    const handle = await this.runtime.createSession({
-      cwd: dir,
-      env: spec.env,
-      label: title || `${profile.label} · ${named.split('/').pop()}`,
-    });
-
-    const session = {
-      id,
-      workspaceId: handle.workspaceId,
-      paneId: handle.paneId,
-      tabId: handle.tabId,
-      profileId,
-      engine: profile.engine,
-      model: model || null,
-      auto: !!auto,
-      cwd: dir,
-      title: title || `${named.split('/').pop() || named}`,
-      titleBy: title ? 'user' : null,
-      status: 'starting',
-      createdAt: Date.now(),
-      updatedAt: Date.now(),
-      parent: lineage,
-      originHandoffId: originHandoffId || undefined,
-      chatWorktree,
-      launchNotice: launchNotice || undefined,
-    };
-
-    if (spec.plain) {
-      // A plain shell pane is already the thing we wanted; nothing to start.
-      session.status = 'idle';
-    } else {
-      const { agentName: name } = await this.runtime.startAgent(handle, {
-        kind: spec.kind, args: spec.args, name: agentName(profileId),
-      });
-      session.agentName = name;
-      handle.agentName = name;
-      session.status = 'working';
-    }
-
-    this.#index.set(session.id, session);
-    this.#save();
-    this.runtime.watch(handle);
-    this.emit('session', session);
-    return session;
+    // A terminal-only CLI can run in the same host as a shell. Pass its
+    // arguments directly and bypass the wrappers that would adopt it twice.
+    const program = spec.plain ? null : { cmd: spec.cmd, args: spec.args };
+    return this.#startTerminal({ dir, profileId, title: title || (program && profile.label), env: spec.env,
+      parent: lineage, originHandoffId, size, reservedSessionId: id, program, chatWorktree });
   }
 
   // ---------------------------------------------------------------- terminals
 
-  /**
-   * A terminal helm owns. Unlike a herdr pane it does not outlive the daemon:
-   * the shell is our child, so a restart ends it. `list()` reports that
-   * honestly as `exited` and the app offers a new one, which is better than
-   * reconnecting you to something that is no longer there.
-   */
   /**
    * The next free "Terminal N".
    *
@@ -1148,11 +1199,12 @@ export class Sessions extends EventEmitter {
       command: [spec.cmd, ...args].map(quote).join(' ') });
   }
 
-  async #startTerminal({ dir, profileId, title, env, parent = null, originHandoffId = null, size = null, reservedSessionId }) {
+  async #startTerminal({ dir, profileId, title, env, parent = null, originHandoffId = null, size = null, reservedSessionId, program, chatWorktree }) {
     this.#rewinder.assertRewindUnlocked(null, dir);
     const session = {
       id: reservedSessionId ?? randomBytes(6).toString('hex'),
       pty: true,
+      chatWorktree,
       profileId,
       engine: 'shell',
       cwd: dir,
@@ -1171,7 +1223,8 @@ export class Sessions extends EventEmitter {
     try {
       // Opened at the size the app draws at, so the first prompt fits it.
       const fits = size?.cols > 0 && size?.rows > 0 ? { cols: size.cols, rows: size.rows } : {};
-      await this.terminals.open(session.id, { cwd: dir, env, ...fits });
+      await this.terminals.open(session.id, { cwd: dir, ...program, ...fits,
+        env: program ? { ...env, HELM_NATIVE_BYPASS: '1' } : env });
     } catch (err) {
       this.#forgetSession(session.id);
       throw err;
@@ -1275,12 +1328,9 @@ export class Sessions extends EventEmitter {
     try {
       driver = await this.#driver(session);
       await driver.start();
-      // A model the agent refused is corrected by a settings event mid-start
-      // (the record then carries what is actually running). When the refused
-      // value was the account's stored default it is stale - providers retire
-      // names - so drop it rather than fail the same way on every new
-      // session. An explicit pick that missed is left alone.
-      if (model && session.model !== model) {
+      // An alias can come back as a full model ID. Only a confirmed
+      // refusal can invalidate the account default, never a timeout or rename.
+      if (model && driver.refusedModel === model && session.model !== model) {
         try {
           const prefs = modelPrefs(profile);
           if (prefs?.default === model) {
@@ -1357,7 +1407,7 @@ export class Sessions extends EventEmitter {
   }
 
   async #startAfterClone(s) {
-    s.clone = { ...s.clone, state: 'done', percent: 100, error: undefined };
+    s.clone = { ...s.clone, state: 'done', percent: 100, error: undefined, dismissed: undefined };
     s.status = 'starting';
     this.emit('session', s);
     // The repo is in; only the agent has to be tried again.
@@ -1402,7 +1452,7 @@ export class Sessions extends EventEmitter {
     if (s.clone.cloned) { void this.#startAfterClone(s); return { ok: true }; }
     // A clone cut off half way can be cleared: this chat made that folder.
     const job = await this.cloner.begin({ repo: s.clone.repo, target: s.cwd, login: s.clone.login ?? undefined, partialOk: true });
-    s.clone = { ...s.clone, state: 'cloning', percent: 0, error: undefined };
+    s.clone = { ...s.clone, state: 'cloning', percent: 0, error: undefined, dismissed: undefined };
     s.status = 'starting';
     this.#save();
     this.emit('session', s);
@@ -1606,10 +1656,11 @@ export class Sessions extends EventEmitter {
       model: s.nativeSocket && !s.nativeManaged ? null : s.model, effort: s.nativeSocket && !s.nativeManaged ? null : s.effort,
       // A reported native policy is for display. Rejoining must not turn it
       // into a policy override; the provider terminal owns that configuration.
-      mode: s.nativeSocket && !s.nativeManaged ? null : s.mode, speed: s.nativeSocket && !s.nativeManaged ? null : s.speed,
+      mode: s.nativeSocket && !s.nativeManaged ? null : s.mode, speed: s.nativeSocket && !s.nativeManaged ? null : s.speed ?? (s.normalSpeed ? 'default' : null),
       engineSessionId: s.engineSessionId,
       nativeSocket: s.nativeSocket,
       nativeManaged: s.nativeManaged,
+      projectSelected: s.quick === false,
       unsent: !!s.unsent,
       // helm's brief to the agent - which CLI accounts it can delegate to -
       // as standing instructions rather than glued onto the owner's first
@@ -1629,17 +1680,30 @@ export class Sessions extends EventEmitter {
       // getters answer what the log still has open - read only when the
       // driver actually finds its process there to rebind.
       procHost: this.procs, procId: s.rewindProcId || s.id,
+      claudeCommands: s.claudeCommands,
       openTurn: () => (s.driver === 'webchat' && this.#resumer.webchatDispatch(s, this.events.tail(s.id, 0))
         || this.events.activeTurn(s.id))?.turnId ?? null,
       pendingEvents: () => this.events.pending(s.id),
       resumeEvents: () => this.events.tail(s.id, 0),
       log: (m) => this.log(`[${s.id}] ${m}`),
     });
+    // A hosted CLI can survive a restart in the original sketch folder.
+    d.inSketch = !!s.quick || (s.quick === false && s.engine !== 'codex' && !!this.procs.hasProc?.(s.id));
     return this.#bindDriver(s, d, profile);
   }
 
   #bindDriver(s, d, profile) {
     this.#drivers.set(s.id, d);
+    // A CLI can accept input while its command is still running. Keep the
+    // command separate from both the input state and the number of helpers.
+    d.on('background', (background, commands) => {
+      if (this.#drivers.get(s.id) !== d || this.#index.get(s.id) !== s) return;
+      this.#stillBusy(s, d);
+      if (commands) s.claudeCommands = commands;
+      if (!!s.team?.background !== background) this.#delegation.refreshTeam(s, { background });
+      else if (!commands) return;
+      this.#save();
+    });
     d.on('activity', () => {
       if (this.#drivers.get(s.id) === d) this.inputDelivery?.activity(s.id);
     });
@@ -1647,12 +1711,15 @@ export class Sessions extends EventEmitter {
       if (this.#drivers.get(s.id) === d) this.restartSavedChat(s);
     });
     d.on('event', (e) => {
+      if ((e.type === 'item.update' || e.type === 'item.done') && this.#drivers.get(s.id) === d) this.#stillBusy(s, d);
       if (e.type === 'limits' && this.#drivers.get(s.id) === d) {
         s.lastLimits = mergeUsageLimits(s.lastLimits, e);
         try { this.limits.record(accountKey(profile), e); }
         catch (err) { this.log(`account limits: ${err.message}`); }
       }
       this.#driverEvents.onDriverEvent(s, d, e);
+      if (e.status === 'idle' && (e.type === 'status' || e.type === 'subagent.status')
+        && this.#drivers.get(s.id) === d) void d.refreshBackground?.();
     });
     // Both CLIs announce what they actually started with. Keep it: when the
     // owner has not picked a model, this is the only way to say which one is
@@ -1660,6 +1727,8 @@ export class Sessions extends EventEmitter {
     // chosen, so it stays separate from `model` and never becomes an
     // argument on the next launch.
     d.on('init', (info) => {
+      // An adopted idle driver need not emit a status change.
+      if (this.#drivers.get(s.id) === d) void d.refreshBackground?.();
       if (!info) return;
       let changed = false;
       if (s.nativeManaged && s.nativeSocket && !d.nativeSocket) {
@@ -1700,7 +1769,7 @@ export class Sessions extends EventEmitter {
     await this.#retiring.get(s.id);
     const d = this.#drivers.get(s.id);
     if (!d) return true;
-    if (d.status !== 'idle' || s.status !== 'idle' || d.pending?.size || d.backgroundTasks > 0 || d.pendingSteerInputs?.length
+    if (d.status !== 'idle' || s.status !== 'idle' || d.pending?.size || s.team?.background || d.backgroundTasks > 0 || d.pendingSteerInputs?.length
       || this.#deliveryState.isSending(s.id) || this.#deliveryState.hasQueue(s.id) && !waitingForFolder(s)
       || this.events.pending(s.id).length || this.events.activeTurn(s.id)) return false;
     clearTimeout(this.#reapers.get(s.id));
@@ -1730,6 +1799,15 @@ export class Sessions extends EventEmitter {
       }
     }
     return { ...result, session: wire(result.session) };
+  }
+
+  /**
+   * A background job reported while its agent is idle. The agent wakes a
+   * moment later to read the result, so its idle wait starts again. Without
+   * this, a check in that gap closed a working helper (2026-12-25).
+   */
+  #stillBusy(s, d) {
+    if (d.status === 'idle' && !this.#retiring.has(s.id)) this.#reap(s, 'idle');
   }
 
   /** Finished children release their runtime quickly; their conversation stays resumable. */
@@ -1799,7 +1877,15 @@ export class Sessions extends EventEmitter {
    * schedule for people who are not asking for it.
    */
   async digest() {
-    const sessions = localDigest(await this.list({ includeDelegations: true }), this.events);
+    const rows = await this.list({ includeDelegations: true });
+    // Read each chat's line with pauses first: 530 at once, after a restart,
+    // stopped Helm for 6 s. `localDigest` then finds them all read.
+    const { due, breathe } = breather();
+    for (const s of rows) {
+      if (due()) await breathe();
+      if (hasDigestLine(s)) try { digestLine(this.events, s.id); } catch { /* no line for this chat */ }
+    }
+    const sessions = localDigest(rows, this.events);
     // Saved in every machine's snapshot, so `helm pickup` can still match an
     // offline machine's chats to a project.
     const keys = await projectKeysFor(sessions.map((s) => s.cwd));
@@ -1864,12 +1950,13 @@ export class Sessions extends EventEmitter {
    * happened while it was away. Every shape is budgeted in bytes by
    * `events.window`, so no reply is ever too big to arrive.
    */
-  history(id, { since = 0, limit = 500, tail = 0, before = 0, pageBytes = 0 } = {}) {
+  history(id, { since = 0, limit = 500, tail = 0, before = 0, pageBytes = 0, deferOutput = false } = {}) {
     const s = this.get(id);
     const back = tail > 0 || before > 0;
     const w = this.events.window(s.id, {
       since,
       before,
+      deferOutput,
       tail: tail ? Math.max(1, Math.min(Number(tail), 1000)) : 0,
       // A device fetching a whole chat behind the first screen asks for
       // bigger pages: each page redraws the chat, so 17 small ones stalled
@@ -2071,7 +2158,8 @@ export class Sessions extends EventEmitter {
     // A card Helm asked itself (helm sudo, helm phone, shared keys): Helm answers it, not the agent.
     if (this.helmAsks?.owns(requestId)) return this.helmAsks.answer(id, requestId, decision ?? {});
     const ask = this.#natives.hookAsks.get(requestId);
-    const asked = this.events.pending(id).find((request) => request.requestId === requestId);
+    const asked = this.events.pending(id).find((request) => request.requestId === requestId)
+      ?? this.events.tail(id, 0).findLast((e) => e.type === 'permission.request' && e.requestId === requestId);
     if (s.nativeCli) {
       if (!ask || ask.id !== id) throw Object.assign(new Error('This question was already answered in the terminal.'), { deliveryNotSent: true });
       // The same answer `claude -p` takes, printed by the waiting hook.
@@ -2085,14 +2173,14 @@ export class Sessions extends EventEmitter {
       }
       ask.reply({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: response } });
       this.#natives.closeHookAsk(requestId, decision?.option);
-      return { ok: true, ...await this.#approvalNote(s, requestId, decision, asked?.title, decision?.option === 'deny') };
+      return { ok: true, ...await this.#approvalNote(s, requestId, decision, asked, decision?.option === 'deny') };
     }
     const d = this.#drivers.get(id);
     if (!d) throw Object.assign(new Error('The agent stopped. This request is no longer open.'), { deliveryNotSent: true });
     await d.answer(requestId, decision);
     // Only Claude's decline takes the owner's words with the answer.
     const carried = decision?.option === 'deny' && DRIVERS[s.driver] === DRIVERS.claude;
-    return { ok: true, ...await this.#approvalNote(s, requestId, decision, asked?.title, carried) };
+    return { ok: true, ...await this.#approvalNote(s, requestId, decision, asked, carried) };
   }
 
   /**
@@ -2120,7 +2208,12 @@ export class Sessions extends EventEmitter {
       s.lastSeq = event.seq;
       this.emit('event', { id, event });
     }
-    if (s.status === 'blocked' && !this.events.pending(id).length) this.#helmStatus(s, back);
+    if (s.status !== 'blocked' || this.events.pending(id).length) return;
+    // The turn can end while the card is open (`helm phone` can outlive it).
+    // The agent knows; "working" with no turn held every later message.
+    const now = this.#drivers.get(id)?.status;
+    this.#helmStatus(s, ['working', 'idle'].includes(now) ? now : back);
+    if (s.status === 'idle') this.#delivery.pump(s);
   }
 
   #helmStatus(s, status) {
@@ -2141,16 +2234,17 @@ export class Sessions extends EventEmitter {
   /**
    * The note the owner added to an approval. Most answers have no place for
    * words, so it goes to the agent as the owner's next message, after the
-   * answer was taken. The turn id comes from the request, so it is sent once.
+   * answer was taken. The turn id comes from the card's place in the log: an
+   * agent counts its requests from 0 again each time its program starts.
    * A note that fails is said in the chat: the answer itself already counted.
    */
-  async #approvalNote(s, requestId, decision, title, carried) {
+  async #approvalNote(s, requestId, decision, asked, carried) {
     const note = typeof decision?.message === 'string' ? decision.message.trim() : '';
     if (!note || carried || decision?.answers) return {};
-    const what = String(title || 'the request').replace(/[\[\]\n\r]+/g, ' ').trim().slice(0, 80);
+    const what = String(asked?.title || 'the request').replace(/[\[\]\n\r]+/g, ' ').trim().slice(0, 80);
     const verb = decision.option === 'deny' ? 'declined' : 'approved';
     const text = `[helm The owner ${verb} "${what}" and added this note.]\n\n${note}`;
-    const turnId = `approval-note-${String(requestId).replace(/[^A-Za-z0-9._:-]/g, '-')}`.slice(0, 120);
+    const turnId = `approval-note-${asked?.seq ?? 0}-${String(requestId).replace(/[^A-Za-z0-9._:-]/g, '-')}`.slice(0, 120);
     try {
       await this.input(s.id, text, { turnId });
       return { note: 'sent' };
@@ -2242,7 +2336,6 @@ export class Sessions extends EventEmitter {
   /** Persist the child created by a remote code handoff on the parent host. */
   linkChild(id, child = {}) {
     const s = this.get(id);
-    if (String(id).startsWith('pane:')) throw new Error('a pane session cannot own a handoff link');
     if (!child || typeof child !== 'object') throw new Error('invalid handoff child');
     const text = (value, max = 200) => typeof value === 'string' && value.length > 0
       && value.length <= max && !/[\u0000-\u001f\u007f]/.test(value) ? value : null;
@@ -2267,6 +2360,9 @@ export class Sessions extends EventEmitter {
     this.emit('session', s);
     return { ok: true, session: s };
   }
+
+  /** Chats that came here from another machine. */
+  movedHere() { return [...this.#index.values()].filter((s) => s.movedFrom); }
 
   /** Mark a chat moving, moved away, or moved here (chat-move.js). A null field clears it. */
   setMove(id, fields) {
@@ -2320,6 +2416,7 @@ export class Sessions extends EventEmitter {
       return this.#natives.nativeWrite(s, '/bash-guard', { confirmedMode: mode });
     }
     if (s.nativeChat && s.engine === 'claude') return this.#natives.nativeMode(s, mode);
+    if (!modesFor(s.engine).some(option => option.id === mode)) throw new Error('Choose a permission mode that this agent supports.');
     if (!s.driver) throw new Error('not a headless session');
     const d = this.#drivers.get(id);
     // A driver that says not applied (an ACP refusal, or no answer) keeps
@@ -2356,6 +2453,7 @@ export class Sessions extends EventEmitter {
     const s = this.get(id);
     if (!s.driver) throw new Error('not a headless session');
     s.speed = speed || null;
+    s.normalSpeed = !s.speed || undefined;
     this.#save();
     const d = this.#drivers.get(id);
     if (d?.setSpeed) await d.setSpeed(s.speed);
@@ -2432,29 +2530,7 @@ export class Sessions extends EventEmitter {
     return [...new Set(chats.map((s) => s.model))].slice(0, count);
   }
 
-  /**
-   * A session record for an id.
-   *
-   * Ids prefixed `pane:` refer to work helm did not start - an agent you
-   * launched at the keyboard. They have no stored record, so we build one from
-   * the pane id itself. This is what lets the phone act as a view onto
-   * everything running on the machine, not just what it started.
-   */
   get(id) {
-    if (id.startsWith('pane:')) {
-      const paneId = id.slice(5);
-      const adopted = this.#adopted.get(paneId);
-      return {
-        id, paneId,
-        workspaceId: adopted?.workspaceId ?? paneId.split(':')[0],
-        tabId: adopted?.tabId,
-        agentName: adopted?.agentName,
-        engine: adopted?.engine ?? 'unknown',
-        cwd: adopted?.cwd ?? '~',
-        title: adopted?.title ?? paneId,
-        adopted: true,
-      };
-    }
     const s = this.#index.get(id);
     if (!s) throw new Error(`unknown session: ${id}`);
     return s;
@@ -2536,11 +2612,6 @@ export class Sessions extends EventEmitter {
     return [...this.#index.values()].find(s => s.originAutomationId === identity) || null;
   }
 
-  /**
-   * The viewer's size. A pty renders for it; a herdr pane has its own
-   * geometry that the phone does not get to choose, so this is a no-op there
-   * rather than an error - the terminal view sends it either way.
-   */
   resize(id, cols, rows) {
     const s = this.get(id);
     if (s.pty) this.#terminal(s).resize(id, cols, rows);
@@ -2549,16 +2620,9 @@ export class Sessions extends EventEmitter {
 
   keys(id, keys) {
     const s = this.get(id);
-    if (s.driver) throw new Error('a headless session has no terminal');
-    const bytes = keys.map(KEY_BYTES).join('');
-    if (s.pty) {
-      this.#terminal(s).write(id, bytes);
-      return { ok: true };
-    }
-    // The same bytes, down the same road typing takes. herdr's own key
-    // names ("esc", lower case) are not the ones the app sends, and a name
-    // it does not know was silently dropped - every quick key but a few.
-    return this.runtime.sendText(this.#handle(s), bytes);
+    if (!s.pty) throw new Error('This chat has no connected terminal.');
+    this.#terminal(s).write(id, keys.map(KEY_BYTES).join(''));
+    return { ok: true };
   }
 
   /** `deleted` on the last session event tells every device with this chat open to leave it. */
@@ -2618,26 +2682,25 @@ export class Sessions extends EventEmitter {
       // On disk before its log goes, so a crash never lists a chat whose history is gone.
       this.#save();
       this.flush();
-      this.events.remove(id);
-      rmSync(join(HELM_DIR, 'agent-messages', id), { recursive: true, force: true });
-      rmSync(join(HELM_DIR, 'uploads', id), { recursive: true, force: true });
+      this.#dropFiles(id);
       this.#delegation.updateTeam(s);
       this.emit('session', { ...s, status: 'exited', alive: false, deleted: true });
       return { ok: true };
     }
-    if (s.pty) {
-      await this.#terminal(s).close(id);
-      this.#forgetSession(id);
-      this.#save();
-      this.emit('session', { ...s, status: 'exited', alive: false, deleted: true });
-      return { ok: true };
-    }
-    await this.runtime.close(this.#handle(s));
-    if (!s.adopted) {
-      this.#forgetSession(id);
-      this.#save();
-    }
+    if (s.pty) await this.#terminal(s).close(id);
+    this.#forgetSession(id);
+    this.#save();
+    this.flush();
+    this.#dropFiles(id);
+    this.emit('session', { ...s, status: 'exited', alive: false, deleted: true });
     return { ok: true };
+  }
+
+  /** What Helm itself kept for a deleted chat: its log, pictures, files and rewind points. */
+  #dropFiles(id) {
+    this.events.remove(id);
+    void this.checkpoints.clean((owner) => owner === id).catch((err) => this.log(`[${id}] could not remove its rewind points: ${err.message}`));
+    for (const kind of ['agent-messages', 'uploads', 'native-images']) rmSync(join(HELM_DIR, kind, id), { recursive: true, force: true });
   }
 
   /**
@@ -2645,9 +2708,16 @@ export class Sessions extends EventEmitter {
    * it, or a child it started, still works there. Archiving keeps it.
    */
   #dropQuickDir(s) {
-    if (!s.quick || !isQuickDir(s.cwd)) return;
-    const dir = expand(s.cwd);
+    // Once a sketch joins a project, only remove its original empty folder.
+    // The project and any earlier files in the sketch belong to the owner.
+    if (s.quick == null) return;
+    const dir = s.quick ? expand(s.cwd) : quickDir(s.id);
+    if (!isQuickDir(dir)) return;
     if ([...this.#index.values()].some((o) => o !== s && expand(o.cwd ?? '') === dir)) return;
+    if (!s.quick) {
+      try { rmdirSync(dir); } catch { /* missing or still holds work */ }
+      return;
+    }
     try { rmSync(dir, { recursive: true, force: true }); }
     catch (err) { this.log(`[${s.id}] could not remove ${dir}: ${err.message}`); }
   }
@@ -2729,9 +2799,7 @@ export class Sessions extends EventEmitter {
   /** Hide a session from the active list without stopping or deleting it. */
   archive(id, archived = true) {
     this.#rewinder.assertRewindUnlocked(id);
-    // Nothing of helm's to write on, so the mark is the record. Archiving one
-    // of these is the only way to get a machine's own terminal panes and a
-    // CLI's year of history out of the way without pretending they are gone.
+    // Keep archive marks separate from a CLI's own history.
     if (EXTERNAL.test(id)) return this.#mark(id, archived ? 'archived' : null);
     const s = this.get(id);
     s.archived = !!archived;
@@ -2824,7 +2892,8 @@ export class Sessions extends EventEmitter {
     this.limitRecoveryTimer = null;
     for (const timer of this.#natives.modeReads) clearTimeout(timer);
     this.#natives.modeReads.clear();
-    clearInterval(this.nativePoll);
+    clearTimeout(this.#nativeCheck);
+    await this.#stopNativeWatch();
     this.#viewers.stop();
     this.#worktrees.stop();
     for (const timer of this.#reapers.values()) clearTimeout(timer);
@@ -2842,11 +2911,13 @@ export class Sessions extends EventEmitter {
     // Let go of the hosts, without closing what they hold: their shells and
     // agents outlive this daemon by design. A socket left open here kept a
     // stopped daemon's process alive indefinitely.
+    await this.procs.handOff?.().catch((err) => this.log(`could not keep unread agent output: ${err.message}`));
     this.terminals.detach?.();
     this.nativeTerminals.detach?.();
     this.procs.detach?.();
     this.events.flushDeltas?.();
     // Stopping settles turns and drivers, which change the index again.
     this.flush();
+    this.events.close?.();
   }
 }

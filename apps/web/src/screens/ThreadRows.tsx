@@ -1,5 +1,5 @@
 import { errorMessage } from '../errors';
-import { useDismiss } from '../useDismiss';
+import { useRowMenu } from '../useRowMenu';
 import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Confirm, TextPrompt } from '../Modal';
 import { useNow, waitingSince } from '../useNow';
@@ -8,10 +8,13 @@ import { plainProblem } from '../session/problem';
 import { EngineMark } from '../EngineMark';
 import { Icon } from '../Icon';
 import { chatFolder, type Session } from '../client';
-import { shownTitle, unknownThread } from '../format';
+import { needsCloneRetry, needsRecovery, shownTitle, unknownThread } from '../format';
 import { engineOf } from '../engines';
 import { fadeWhenCut } from '../fadeWhenCut';
+import { warmChat } from '../session/useSessionLog';
 import { deleteKey } from '../session/chatKeys';
+import { ErrorBar } from '../ErrorBar';
+import { recoveryLabel, useDismissFailure, type Dismissal } from '../WaitingRecovery';
 import { waitingLine } from '../WaitingIsland';
 
 /**
@@ -117,11 +120,6 @@ export function PagedRows<T extends { s: { id: string } }>({ items, isSelected, 
   );
 }
 
-/** A row menu near the bottom of the screen opens upward, so all of it shows. */
-const flipUp = (menu: HTMLDivElement | null) => {
-  if (menu && menu.getBoundingClientRect().bottom > window.innerHeight - 8) menu.classList.add('up');
-};
-
 /** What the ⋯ on a chat row can do. */
 export type RowActions = {
   onContinue?: () => void; onRename?: (title: string) => void; onPin?: () => void; onArchive?: () => void; onDelete?: () => void; onMove?: () => void;
@@ -147,7 +145,7 @@ export function ThreadActions({ s, onContinue, onRename, onPin, onArchive, onDel
   const adopted = s.adopted;
   const found = s.id.startsWith('found:');
   const [menu, setMenu] = useState(false);
-  useDismiss(menu, useCallback(() => setMenu(false), []));
+  const place = useRowMenu(menu, useCallback(() => setMenu(false), []));
   const [naming, setNaming] = useState(false);
   const [endingHere, setEndingHere] = useState(false);
   const ending = askedToEnd ?? endingHere;
@@ -159,7 +157,7 @@ export function ThreadActions({ s, onContinue, onRename, onPin, onArchive, onDel
         onClick={(e) => { e.stopPropagation(); setMenu((open) => !open); }}
       ><Icon name="more" size={16} /></button>
       {menu && (
-        <div className="menu row-menu" ref={flipUp} onClick={(e) => e.stopPropagation()}>
+        <div className="menu row-menu" ref={place} onClick={(e) => e.stopPropagation()}>
           {extra.map((item) => (
             <button key={item.label} disabled={item.disabled} onClick={() => { setMenu(false); item.onClick(); }}>{item.label}</button>
           ))}
@@ -226,57 +224,55 @@ const dirName = (p = '') => p.replace(/\/+$/, '').split('/').pop() || '~';
 /** Where a thread runs, in a word: its folder, or "quick chat" when it has none. */
 export const whereOf = (s: Session) => (s.quick ? 'sketch' : dirName(chatFolder(s)));
 
-/**
- * A chat that waits on you, as a plain sidebar row: a breathing dot, the
- * title, and what it wants. A row with a question or a request opens the
- * waiting box at the top (`onPick`); a failure opens the chat at the failed
- * helper. The ⋯ is the same menu as every other row, with what this chat
- * needs first: see why a helper failed, or dismiss that failure.
- */
-export function NeedCard({ s, machine, selected = false, onOpen, onPick, onDismiss, onReview, actions }: {
+/** Keep the action and its context in one target. Opening the chat is optional. */
+export function NeedCard({ s, machine, helperFailure, selected = false, onOpen, onPick, dismissal, onReview, actions }: {
   s: Session; machine: string; selected?: boolean; onOpen: () => void; onPick?: () => void;
-  onDismiss: () => Promise<void>;
+  helperFailure?: boolean;
+  dismissal?: Dismissal;
   /** Open the chat at the helper that failed or waits. */
   onReview?: () => void;
   actions?: RowActions;
 }) {
-  const [dismissing, setDismissing] = useState(false);
-  const [dismissError, setDismissError] = useState('');
-  const dismiss = async () => {
-    setDismissing(true); setDismissError('');
-    try { await onDismiss(); }
-    catch (error: any) { setDismissError(errorMessage(error, { fallback: 'Helm cannot clear this failure alert. Try again.' })); }
-    finally { setDismissing(false); }
-  };
-  const eng = engineOf(s.engine);
-  const n = s.pending ?? 0;
+  const clear = useDismissFailure(dismissal);
   const ask = s.status === 'blocked' ? s.ask : null;
-  const problem = s.status !== 'blocked' && s.recovery ? plainProblem(s.recovery.kind, s.recovery.message) : null;
-  const line = waitingLine(s);
-  const failed = s.team?.failed ?? 0;
+  const problem = s.status !== 'blocked' && needsRecovery(s) && s.recovery
+    ? plainProblem(s.recovery.kind, s.recovery.message, true, !!s.delegation) : null;
+  const cloneError = s.status !== 'blocked' && needsCloneRetry(s) && s.clone
+    ? errorMessage(s.clone.error, { fallback: 'Could not copy the project.' }) : '';
+  const line = ask?.text || cloneError || (problem?.title === 'Task failed' ? problem.text : problem?.title)
+    || (helperFailure && !ask ? s.delegation?.summary || 'Helper failed' : waitingLine(s));
+  const failed = helperFailure ? 1 : s.team?.failed ?? 0;
+  const failure = problem || cloneError || (!ask && !s.team?.blocked && failed);
+  const action = !onPick ? 'Open' : failure ? recoveryLabel(s)
+    : ask?.kind === 'question' ? (ask.multiSelect ? 'Choose' : 'Answer')
+    : ask?.phone === 'ask' ? 'Answer' : 'Review';
+  const icon = failure ? 'alert' : ask?.kind === 'command' ? 'terminal'
+    : ask?.kind === 'edit' || ask?.kind === 'plan' ? ask.kind : 'ask';
   const extra = [
+    ...(onPick ? [{ label: 'Open chat', onClick: onOpen }] : []),
     ...(failed && onReview ? [{ label: failed === 1 ? 'See why the helper failed' : 'See why the helpers failed', onClick: onReview }] : []),
     ...(s.team?.blocked && onReview ? [{ label: 'Answer the helper', onClick: onReview }] : []),
-    ...(failed ? [{ label: dismissing ? 'Dismissing…' : failed === 1 ? 'Dismiss failure' : 'Dismiss failures', onClick: () => void dismiss(), disabled: dismissing }] : []),
+    ...(clear.label ? [{ label: clear.label, onClick: clear.dismiss, disabled: clear.busy }] : []),
   ];
   return (
-    <div className={`need${s.recovery && s.status !== 'blocked' ? ' need-recovery' : ''}${selected ? ' active' : ''}`}>
+    <div className={`need${failure ? ' need-recovery' : ''}${selected ? ' active' : ''}`}>
       <div className="need-row">
-        <button className="need-main" onClick={ask && onPick ? onPick : onOpen} title={problem?.text ?? `${s.title}\n${line}`}>
-          <span className="need-t">
-            <i className="need-dot" />
-            <span className="need-title">{s.title}</span>
-            {n > 1 && <span className="need-n">{n}</span>}
-          </span>
-          <span className="need-k">
-            <EngineMark engine={eng.cls} />
+        <button className="need-main" onClick={onPick ?? onOpen} title={`${s.title} · ${machine}\n${line}`} aria-haspopup={onPick ? 'dialog' : undefined}>
+          <Icon name={icon} size={17} />
+          <span className="need-info">
+            <span className="need-context">
+              <span dir="auto" className="need-title">{s.title}</span>
+              {s.delegation && <span className="need-helper">· Helper</span>}
+              <span className="need-machine">· {machine}</span>
+              {(s.pending ?? 0) > 1 && <span className="need-count">{s.pending}</span>}
+            </span>
             <span className="need-what">{line}</span>
-            <span className="need-m">{machine}</span>
           </span>
+          <span className="need-action">{action}</span>
         </button>
         {(actions || extra.length > 0) && <ThreadActions s={s} {...actions} extra={extra} buttonClass="need-more" />}
       </div>
-      {dismissError && <p className="error" role="alert">{dismissError}</p>}
+      <ErrorBar text={clear.error} />
     </div>
   );
 }
@@ -288,8 +284,8 @@ export function NeedCard({ s, machine, selected = false, onOpen, onPick, onDismi
  * gets the whole line; the second line has the agent, folder, machine,
  * branch and its clock.
  */
-export const HomeRow = memo(function HomeRow({ s, machine, onOpen, note, selected = false, slim = false, actions }: {
-  s: Session; machine: string; onOpen: () => void; note?: string; selected?: boolean;
+export const HomeRow = memo(function HomeRow({ envId, s, machine, onOpen, note, selected = false, slim = false, actions }: {
+  envId: string; s: Session; machine: string; onOpen: () => void; note?: string; selected?: boolean;
   /** One line: the title, its status and the agent. */
   slim?: boolean;
   /** Rename, archive, delete - the same ⋯ the machine screen's rows have. */
@@ -308,15 +304,31 @@ export const HomeRow = memo(function HomeRow({ s, machine, onOpen, note, selecte
   const chip = mood === 'working' || mood === 'needs' || mood === 'failed' ? null
     : s.recovery?.kind === 'interrupted' ? <span className="chip exited">stopped</span>
     : unknownThread(s) ? <StatusChip status="unknown" /> : null;
-  const title = <span className={`tri-title${name.cut ? ' cut' : ''}`} ref={fadeWhenCut}>{name.text}</span>;
+  const title = <span dir="auto" className={`tri-title${name.cut ? ' cut' : ''}`} ref={fadeWhenCut}>{name.text}</span>;
   const status = note && slim ? <span className="tstat quiet" data-mood="quiet">{note}</span> : chip ?? <ThreadStatus s={s} mood={mood} now={now} />;
   const mark = <EngineMark engine={eng.cls} className="tri-mark" />;
+  const hover = useRef<ReturnType<typeof setTimeout>>();
+  const cancelHover = () => clearTimeout(hover.current);
+  useEffect(() => cancelHover, [envId, s.id]);
   // A row with focus takes the Delete key for its own chat, before the open chat can.
   const [ending, setEnding] = useState(false);
   return (
     <div className={`row tall rowx tri-row mood-${mood}${slim ? ' slim' : ''}${selected ? ' active' : ''}`}>
       <button
         className={`rowmain thread-row tri${slim ? ' slim' : ''}${selected ? ' active' : ''}`} aria-current={selected ? 'page' : undefined} onClick={onOpen}
+        onPointerEnter={e => {
+          if (!selected && e.pointerType === 'mouse') hover.current = setTimeout(() => warmChat(envId, s), 150);
+        }}
+        onPointerLeave={cancelHover}
+        onPointerDown={e => {
+          cancelHover();
+          if (selected) return;
+          // A finger that starts to scroll also presses a row first. The
+          // browser then cancels the press, before this short wait ends.
+          if (e.pointerType === 'mouse') warmChat(envId, s);
+          else hover.current = setTimeout(() => warmChat(envId, s), 60);
+        }}
+        onPointerCancel={cancelHover}
         onKeyDown={actions?.onDelete ? (e) => { if (deleteKey(e, e.currentTarget)) { e.preventDefault(); setEnding(true); } } : undefined}
         title={`${s.title}\n${where}`} data-where={where}
       >

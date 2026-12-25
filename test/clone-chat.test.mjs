@@ -18,12 +18,6 @@ writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({
   profiles: [{ id: 'claudea', label: 'Claude · personal', engine: 'claude', cmd: 'claude', args: [], env: {}, source: 'alias' }],
 }));
 
-class StubRuntime extends EventEmitter {
-  async read() { return { text: '' }; }
-  watch() {}
-  async listLive() { return new Map(); }
-}
-
 class FakeDriver extends EventEmitter {
   constructor(opts) { super(); Object.assign(this, opts); this.engineSessionId = 'engine-clone'; this.pending = new Map(); }
   async start() { this.started = true; }
@@ -59,7 +53,7 @@ const setup = async (name) => {
   const drivers = [];
   const cloner = fakeCloner();
   const make = () => {
-    const s = new Sessions(new StubRuntime(), {
+    const s = new Sessions({
       events: new EventLog(join(process.env.HELM_DIR, `events-${name}`)),
       procHost: Object.assign(new EventEmitter(), { hasProc: () => false }),
       makeDriver: (engine, opts) => { const d = new FakeDriver({ engine, ...opts }); drivers.push(d); return d; },
@@ -134,10 +128,15 @@ test('a failed clone says why and tries again; deleting the chat stops a clone',
   cloner.job.finish('failed', 'GitHub says that repo is not there, or this account cannot see it.');
   await until(() => sessions.get(s.id).clone.state === 'failed' && sessions.get(s.id).status === 'idle');
   assert.equal(sessions.get(s.id).clone.state, 'failed');
-  assert.match(sessions.get(s.id).clone.error, /not there/);
-  assert.equal(sessions.get(s.id).status, 'idle');
+  const failed = sessions.get(s.id);
+  assert.match(failed.clone.error, /not there/);
+  assert.equal(failed.status, 'idle');
+  assert.ok((await sessions.recoveryAction(s.id, null, 'Dismiss', failed.clone, failed.updatedAt)).ok);
+  assert.equal(failed.clone.dismissed, true);
+  assert.equal(cloner.calls.length, 1);
 
   await sessions.retryClone(s.id);
+  assert.equal(failed.clone.dismissed, undefined);
   assert.equal(cloner.calls.at(-1).partialOk, true);
   assert.equal(sessions.get(s.id).clone.state, 'cloning');
   cloner.job.finish('done');

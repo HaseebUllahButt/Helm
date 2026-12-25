@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { request } from 'node:http';
 import { accessSync, constants, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { promisify } from 'node:util';
@@ -41,7 +42,7 @@ WantedBy=default.target
 export async function ensureOllamaService(port, {
   run = runCommand, binary = ollamaBinary(), platform = process.platform,
   dir = join(process.env.XDG_CONFIG_HOME || join(HOME, '.config'), 'systemd/user'),
-  allowService = process.env.HELM_NO_SERVICE !== '1', fetcher = fetch,
+  allowService = process.env.HELM_NO_SERVICE !== '1', fetcher = ollamaFetch,
 } = {}) {
   if (platform !== 'linux') throw new Error('Choose a Linux machine with a systemd user service to serve a model.');
   if (!allowService) throw new Error('This Helm copy has user services turned off.');
@@ -70,7 +71,32 @@ export async function ensureOllamaService(port, {
   throw new Error('The Ollama user service did not answer. Check systemctl --user status helm-ollama.');
 }
 
-export async function ollamaJson(port, path, body, { fetcher = fetch, timeout = 4000 } = {}) {
+/**
+ * fetch() for Ollama. Node's own gives up when no answer starts within 5
+ * minutes, and Ollama can be silent for longer: until a model is downloaded,
+ * or until a slow machine has its first word. Only `signal` ends the wait.
+ */
+export function ollamaFetch(url, { method = 'GET', headers, body, signal } = {}) {
+  return new Promise((resolve, reject) => {
+    // A connection of its own: a kept one can close just as it is used again.
+    const req = request(url, { method, headers, signal, agent: false }, (res) => {
+      resolve({
+        status: res.statusCode, ok: res.statusCode >= 200 && res.statusCode < 300,
+        headers: new Headers(Object.entries(res.headersDistinct).flatMap(([name, values]) => values.map((v) => [name, v]))),
+        body: res,
+        async json() {
+          const parts = [];
+          for await (const part of res) parts.push(part);
+          return JSON.parse(Buffer.concat(parts));
+        },
+      });
+    });
+    req.once('error', reject);
+    req.end(body);
+  });
+}
+
+export async function ollamaJson(port, path, body, { fetcher = ollamaFetch, timeout = 4000 } = {}) {
   let reply;
   try {
     reply = await fetcher(`http://127.0.0.1:${port}${path}`, {

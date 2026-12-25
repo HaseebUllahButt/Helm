@@ -25,6 +25,7 @@ test('opening the website and installed app inherits the terminal join without p
       import React from 'react';
       import { createRoot } from 'react-dom/client';
       import { Login, AddMachine } from './apps/web/src/screens/Login';
+      import { DevicesView } from './apps/web/src/screens/Devices';
       import { Client } from './apps/web/src/client';
       import { loadAuthSync, saveAuth } from './apps/web/src/store';
       const root = createRoot(document.getElementById('root'));
@@ -41,6 +42,8 @@ test('opening the website and installed app inherits the terminal join without p
         c.relay = local;
         return c;
       };
+      window.showDevices = () => root.render(<DevicesView
+        client={new Client([location.origin], window.auth.token, window.auth.trust)} onBack={() => {}} />);
       window.showAdd = () => root.render(<AddMachine client={window.localClient()} />);
     `, resolveDir: process.cwd(), loader: 'tsx' },
     plugins: [{ name: 'login-test-hub', setup(b) {
@@ -66,7 +69,8 @@ test('opening the website and installed app inherits the terminal join without p
       for await (const chunk of req) chunks.push(chunk);
       const response = await fetch(`http://127.0.0.1:${hubPort}${req.url}`, {
         method: req.method,
-        headers: { 'content-type': 'application/json', authorization: req.headers.authorization || '' },
+        headers: { 'content-type': 'application/json', authorization: req.headers.authorization || '',
+          origin: req.headers.origin || '', 'x-helm-proof': req.headers['x-helm-proof'] || '' },
         ...(chunks.length ? { body: Buffer.concat(chunks) } : {}),
       });
       res.writeHead(response.status, { 'content-type': 'application/json' });
@@ -106,6 +110,57 @@ test('opening the website and installed app inherits the terminal join without p
   await app.goto(remoteOrigin);
   await app.getByText('Signed in to the joined network', { exact: true }).waitFor();
   assert.equal(await app.evaluate(() => window.auth.deviceId), auth.deviceId);
+
+  // A fresh desktop browser can block access to the local service.
+  // The machine opens its own website with a one-time ticket after join.
+  const localBase = 'http://127.0.0.1:' + hubPort;
+  const blocked = await browser.newContext({ ignoreHTTPSErrors: true });
+  await blocked.route(localBase + '/**', route => route.abort());
+  const ticket = await fetch(localBase + '/api/auth/browser', {
+    method: 'POST', headers: { authorization: 'Bearer ' + N.machineToken(N.loadNetwork()) },
+  }).then(r => r.json());
+  const tab = await blocked.newPage();
+  await tab.goto(remoteOrigin + '/#pair=' + ticket.ticket);
+  await tab.getByText('Signed in to the joined network', { exact: true }).waitFor({timeout: 5000});
+  assert.equal(new URL(tab.url()).hash, '');
+  assert.ok(N.authenticate(N.loadNetwork(), await tab.evaluate(() => window.auth.token)));
+  await tab.reload();
+  await tab.getByText('Signed in to the joined network', { exact: true }).waitFor({timeout: 5000});
+  // Clearing the site's data removes the browser key, but not a passkey.
+  const security = await blocked.newCDPSession(tab);
+  await security.send('WebAuthn.enable');
+  await security.send('WebAuthn.addVirtualAuthenticator', { options: {
+    protocol: 'ctap2', transport: 'internal', hasResidentKey: true,
+    hasUserVerification: true, isUserVerified: true, automaticPresenceSimulation: true,
+  } });
+  const original = await tab.evaluate(() => window.auth);
+  await tab.setViewportSize({ width: 390, height: 844 });
+  await tab.evaluate(() => window.showDevices());
+  await tab.getByRole('button', { name: /Save a passkey/ }).click({ timeout: 5000 });
+  await tab.getByRole('button', { name: /Remove passkey/ }).waitFor({ timeout: 5000 });
+  const restore = async () => {
+    await security.send('Storage.clearDataForOrigin', { origin: remoteOrigin, storageTypes: 'all' });
+    await tab.reload();
+    const [check] = await Promise.all([
+      tab.waitForResponse(r => r.url().endsWith('/api/passkey/verify'), { timeout: 5000 }),
+      tab.getByRole('button', { name: 'Sign in with a passkey' }).click({ timeout: 5000 }),
+    ]);
+    return check;
+  };
+  const restored = await restore();
+  assert.equal(restored.status(), 200);
+  await tab.getByText('Signed in to the joined network', { exact: true }).waitFor({ timeout: 5000 });
+  const recovered = await tab.evaluate(() => window.auth);
+  assert.equal(recovered.deviceId, original.deviceId);
+  assert.notEqual(N.authenticate(N.loadNetwork(), recovered.token).proofKey, N.authenticate(N.loadNetwork(), original.token).proofKey);
+  assert.ok(await tab.evaluate(async () => (await window.localClient().passkey('status')).saved));
+  const replay = await blocked.request.post(localBase + '/api/passkey/verify', {
+    headers: { origin: remoteOrigin }, data: restored.request().postDataJSON(),
+  });
+  assert.equal(replay.status(), 403);
+  N.revoke(N.loadNetwork(), original.deviceId);
+  assert.equal((await restore()).status(), 403, 'a passkey cannot restore a removed device');
+  await blocked.close();
 
   await page.evaluate(() => window.showAdd());
   await page.getByLabel('Computer kind').selectOption('vm');

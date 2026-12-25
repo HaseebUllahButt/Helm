@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 
@@ -42,6 +42,22 @@ function paths(root) {
   return [...new Set(git(root, 'ls-files', '-z', '--cached', '--others', '--exclude-standard').split('\0').filter(Boolean))].sort();
 }
 
+/**
+ * Keep one copy of a file's bytes, named by their hash. A copy is complete
+ * before it takes that name. An older Helm could leave a short one there on a
+ * full disk, and every later snapshot of the file then linked to it.
+ */
+function saveBlob(blobDir, sha, bytes) {
+  const blob = join(blobDir, sha);
+  if (lstatSync(blob, { throwIfNoEntry: false })?.size === bytes.length) return;
+  mkdirSync(blobDir, { recursive: true, mode: 0o700 });
+  const temporary = `${blob}.${randomBytes(8).toString('hex')}.tmp`;
+  try {
+    writeFileSync(temporary, bytes, { mode: 0o600, flag: 'wx' });
+    renameSync(temporary, blob);
+  } finally { rmSync(temporary, { force: true }); }
+}
+
 export function captureFiles(cwd, destination, { blobDir = null } = {}) {
   const ws = workspace(cwd);
   mkdirSync(destination, { recursive: true, mode: 0o700 });
@@ -65,10 +81,12 @@ export function captureFiles(cwd, destination, { blobDir = null } = {}) {
       const bytes = readFileSync(file);
       entry.sha = createHash('sha256').update(bytes).digest('hex');
       if (blobDir) {
-        mkdirSync(blobDir, { recursive: true, mode: 0o700 });
-        const blob = join(blobDir, entry.sha);
-        if (!existsSync(blob)) writeFileSync(blob, bytes, { mode: 0o600, flag: 'wx' });
-        linkSync(blob, join(destination, entry.blob));
+        for (let left = 3; ; left--) {
+          saveBlob(blobDir, entry.sha, bytes);
+          try { linkSync(join(blobDir, entry.sha), join(destination, entry.blob)); break; }
+          // Deleting another chat can sweep this copy just before the link.
+          catch (error) { if (error.code !== 'ENOENT' || !left) throw error; }
+        }
       } else writeFileSync(join(destination, entry.blob), bytes, { mode: 0o600 });
     }
     files.push(entry);
@@ -130,7 +148,11 @@ export function restoreFiles(cwd, directory, options) {
   const temporaryIndex = `${index}.helm-rewind-${token}`;
   try {
     writeFileSync(fd, `helm-rewind:${token}\n`);
-    for (const name of current) rmSync(safePath(saved.root, name), { force: true });
+    // Remove the directory entry itself, including a link with a missing target.
+    for (const name of current) {
+      const file = safePath(saved.root, name);
+      try { unlinkSync(file); } catch (err) { if (err.code !== 'ENOENT') throw err; }
+    }
     for (const entry of saved.files) {
       const file = safePath(saved.root, entry.name);
       mkdirSync(dirname(file), { recursive: true });

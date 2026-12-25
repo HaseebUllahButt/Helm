@@ -1,3 +1,5 @@
+import { CodexLogin } from '../CodexLogin';
+import type { LoginChoice } from '../accountsCache';
 import { errorMessage } from '../errors';
 import { useEffect, useRef, useState } from 'react';
 import { Sheet } from '../Modal';
@@ -27,12 +29,9 @@ export function Start({ client, env, cwd, quick = false, onBack, onStarted }: {
   quick?: boolean;
   onBack: () => void; onStarted: (s: Session) => void;
 }) {
+  const [logins, setLogins] = useState<LoginChoice[]>([]);
   const [accounts, setAccounts] = useState<Account[] | null>(null);
   const [key, setKey] = useState<string>('');
-  const [model, setModel] = useState('');
-  const [effort, setEffort] = useState('');
-  const [mode, setMode] = useState('');
-  const [speed, setSpeed] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const prefs = useRef(loadPrefs());
@@ -43,11 +42,18 @@ export function Start({ client, env, cwd, quick = false, onBack, onStarted }: {
   // The agent picked on purpose as this machine's default; null when none is.
   const [preferred, setPreferred] = useState<string | null>(null);
 
-  const savePicker = (change: Partial<PickerPrefs>) => {
+  // `before`: the hidden list as this screen showed it. Another device may
+  // hide an agent too, and the machine then keeps both.
+  const savePicker = (change: Partial<PickerPrefs>, before?: string[]) => {
     if (onMachine.current) {
-      client.rpc(env.id, 'picker.prefs', change, 15_000).catch((e) => setError(errorMessage(e)));
+      // Unless the owner has already changed the list again.
+      const show = (list: string[]) => setHidden((now) => [...now].join('\n') === change.hidden?.join('\n') ? new Set(list) : now);
+      client.rpc<{ picker: PickerPrefs }>(env.id, 'picker.prefs', { ...change, ...(before ? { base: { hidden: before } } : {}) }, 15_000)
+        .then((r) => show(r.picker.hidden))
+        .catch((e) => { if (before) show(before); setError(errorMessage(e)); });
       return;
     }
+    prefs.current = loadPrefs();
     const slot = { ...prefs.current[env.id] };
     if (change.hidden) slot.hidden = change.hidden;
     if (change.last) slot.account = change.last;
@@ -58,6 +64,7 @@ export function Start({ client, env, cwd, quick = false, onBack, onStarted }: {
   // The remembered list paints at once; the machine's answer replaces it.
   useEffect(() => watchAccounts(client, env.id, (r: any, fresh) => {
     const list = accountsFrom(r.profiles);
+    setLogins(r.codexSignIns ?? []);
     setAccounts(list);
     const local = prefs.current[env.id];
     let picker: PickerPrefs = { hidden: local?.hidden ?? [], last: local?.account ?? null };
@@ -68,7 +75,7 @@ export function Start({ client, env, cwd, quick = false, onBack, onStarted }: {
       // choice over once, then forget the local copy.
       if (fresh && local && !picker.hidden.length && !picker.last && (local.hidden?.length || local.account)) {
         picker = { ...picker, hidden: local.hidden ?? [], last: local.account ?? null };
-        savePicker({ hidden: picker.hidden, last: picker.last });
+        savePicker({ hidden: picker.hidden, last: picker.last }, []);
       }
       if (fresh && local) {
         const { [env.id]: _gone, ...rest } = prefs.current;
@@ -99,32 +106,25 @@ export function Start({ client, env, cwd, quick = false, onBack, onStarted }: {
     const next = new Set(hidden);
     if (next.has(a.key)) next.delete(a.key); else next.add(a.key);
     setHidden(next);
-    savePicker({ hidden: [...next] });
+    savePicker({ hidden: [...next] }, [...hidden]);
     // A row nobody can see cannot be the one that starts.
     if (next.has(a.key)) {
       if (a.key === key) setKey(accounts?.find((x) => !next.has(x.key))?.key ?? '');
     }
   };
 
-  // The defaults belong to the machine/account, not this browser, so opening
-  // the same picker from a phone or laptop starts the same CLI configuration.
-  useEffect(() => {
-    if (!account) return;
-    setModel(account.prefs?.default ?? '');
-    setEffort(account.defaults?.effort ?? '');
-    setMode(account.defaults?.mode === 'plan' ? '' : account.defaults?.mode ?? '');
-    setSpeed(account.defaults?.speed ?? '');
-  }, [account?.key]);
-
   const start = async () => {
     if (!account) return;
     setBusy(true); setError('');
     savePicker({ last: account.key });
+    // Exactly what the row says now (startSummary): the machine's answer can
+    // replace the remembered defaults while this screen is open.
+    const { effort, mode, speed } = account.defaults ?? {};
     try {
       const r = await client.rpc<{ session: Session }>(env.id, 'session.start', {
         ...(quick ? { quick: true } : { cwd }), profileId: account.profile.id,
-        model: model || undefined, effort: effort || undefined,
-        mode: mode || undefined, speed: speed || undefined,
+        effort: effort || undefined,
+        mode: mode && mode !== 'plan' ? mode : undefined, speed: speed || undefined,
       }, 70_000);
       onStarted(r.session);
     } catch (e: any) { setError(errorMessage(e)); setBusy(false); }
@@ -146,6 +146,10 @@ export function Start({ client, env, cwd, quick = false, onBack, onStarted }: {
       </div>
       <div className="scroll"><div className="pad column">
         <div className="section">agent</div>
+        <CodexLogin key={env.id} client={client} env={env} choices={logins} onReady={r => {
+          const list = accountsFrom(r.profiles);
+          setKey(list.find(a => a.engine === 'codex' && !hidden.has(a.key))?.key ?? key);
+        }} />
         {accounts === null && <div className="empty quiet">{env.online ? 'Finding agents…' : `Helm cannot reach ${env.name}.`}</div>}
         {shown?.length === 0 && (accounts?.length ?? 0) > 0 && (
           <div className="empty quiet">All agents are hidden. Select the controls above to show agents.</div>
@@ -174,7 +178,7 @@ export function Start({ client, env, cwd, quick = false, onBack, onStarted }: {
             Set {engineOf(account.engine).label} · {accountName(account)} the default on {env.name}
           </button>
         )}
-        {accounts?.length === 0 && (
+        {accounts?.length === 0 && !logins.length && (
           <div className="empty quiet">
             {env.name} has no agents.
             <div className="note" style={{ marginTop: 6 }}>Install an agent program there. Run <code>helm profiles --refresh</code></div>

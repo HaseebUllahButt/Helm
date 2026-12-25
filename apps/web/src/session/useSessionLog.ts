@@ -1,8 +1,8 @@
 import { errorMessage } from '../errors';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import type { Client } from '../client';
-import { apply, emptyLog, type HelmEvent, type LogState, type Permission } from './types';
-import { loadCached, saveCached } from './logCache';
+import type { Client, Session } from '../client';
+import { apply, emptyLog, type HelmEvent, type Item, type LogState, type Permission } from './types';
+import { loadCached, loadMessages, peekCached, saveCached } from './logCache';
 
 const TAIL = 200;
 const CATCH_UP = 1000;
@@ -15,12 +15,14 @@ type History = {
 
 /** Sparse tail anchors must not replace richer events from an earlier page. */
 function mergeEvent(existing: HelmEvent, incoming: HelmEvent): HelmEvent {
+  if (incoming.deferredOutput && (existing.id !== incoming.id || existing.at !== incoming.at)) return incoming;
   const merged = { ...existing };
   for (const [key, value] of Object.entries(incoming)) {
     if (value === undefined || value === null) continue;
     if (typeof value === 'string' && value === '' && merged[key]) continue;
     merged[key] = value;
   }
+  if (merged.output != null) delete merged.deferredOutput;
   return merged;
 }
 
@@ -39,26 +41,130 @@ function keep(key: string, view: Kept) {
   while (kept.size > KEEP_CHATS) kept.delete(kept.keys().next().value!);
 }
 
+// The last page of a chat the reader points at or presses, asked for before
+// the click. The view that opens takes it, and its watch then asks for
+// anything newer, so a page some seconds old is never the last word.
+const AHEAD_MS = 15_000;
+const AHEAD_CHATS = 6;
+type Ahead = { page: Promise<History>; value?: History; at: number };
+const ahead = new WeakMap<Client, Map<string, Ahead>>();
+// The app's one connection. A chat row knows its machine, not the connection.
+let reader: Client | undefined;
+export function readAheadWith(client: Client) { reader = client; }
+function readAhead(client: Client, env: string, session: Session) {
+  const key = `${env}:${session.id}`;
+  let pages = ahead.get(client);
+  if (!pages) ahead.set(client, pages = new Map());
+  const held = pages.get(key);
+  if (held && Date.now() - held.at < AHEAD_MS) return;
+  const entry: Ahead = { at: Date.now(),
+    page: client.rpc<History>(env, 'session.events', { id: session.id, tail: TAIL, deferOutput: true }, 20_000) };
+  pages.delete(key);
+  pages.set(key, entry);
+  while (pages.size > AHEAD_CHATS) pages.delete(pages.keys().next().value!);
+  entry.page.then(value => { entry.value = value; }, () => { if (pages!.get(key) === entry) pages!.delete(key); });
+}
+function takeAhead(client: Client, key: string) {
+  const pages = ahead.get(client), entry = pages?.get(key);
+  pages?.delete(key);
+  return entry && Date.now() - entry.at < AHEAD_MS ? entry : undefined;
+}
+
+// Start reading on intent. A read on the machine can import an external
+// chat, so only a chat Helm runs itself is asked for there before a click.
+export function warmChat(env: string, session: Session) {
+  if (session.engine === 'shell' || session.id.startsWith('found:')) return;
+  if (!session.driver) { void loadMessages(env, session.id); return; }
+  if (kept.has(`${env}:${session.id}`)) return;
+  void loadCached(env, session.id);
+  if (!session.external && session.engine !== 'opencode2' && reader?.connected) readAhead(reader, env, session);
+}
+
+/** The first screen from a page that arrived before the click, over the saved copy when they join. */
+function aheadView(page: History, cached: { events: HelmEvent[]; last: number; first: number } | null | undefined, numbered: boolean): Kept | undefined {
+  if (!page.events.length || page.events.some(event => event.type === 'history.reset')) return undefined;
+  const front = page.firstSeq ?? page.events[0].seq;
+  const joins = !!cached?.events.length && cached.last <= page.last && cached.last >= front - 1;
+  const bySeq = new Map((joins ? cached!.events : []).map(event => [event.seq, event]));
+  for (const event of page.events) {
+    const old = bySeq.get(event.seq);
+    bySeq.set(event.seq, old ? mergeEvent(old, event) : event);
+  }
+  const raw = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+  const log = emptyLog();
+  for (const event of raw) apply(log, event, numbered);
+  if (!log.turns.length) return undefined;
+  log.loaded = true;
+  log.pending = page.pending ?? [];
+  if (page.session?.status) log.status = page.session.status;
+  return { log, raw, first: joins ? Math.min(cached!.first || front, front) : front, logFirst: page.logFirst ?? 0, numbered };
+}
+
+// Overlap the first page with mounting the editor and the chat list.
+// Hand the result to one view only. The watch checks for changes since
+// this request, including live events that arrived before mount.
+const opening = new WeakMap<Client, { key: string; page: Promise<History>; value?: History }>();
+export function beginChatRead(client: Client, env: string, session: Session) {
+  opening.delete(client);
+  const key = `${env}:${session.id}`;
+  const early = takeAhead(client, key);
+  if (session.driver) { if (!kept.has(key)) void loadCached(env, session.id); }
+  else warmChat(env, session);
+  if (!session.driver || session.external || session.id.startsWith('found:') || kept.has(key) || !client.connected) return;
+  const page = early?.page ?? client.rpc<History>(env, 'session.events', { id: session.id, tail: TAIL, deferOutput: true }, 20_000);
+  const entry = { key, page, value: early?.value };
+  opening.set(client, entry);
+  const drop = () => { if (opening.get(client) === entry) opening.delete(client); };
+  void page.catch(drop);
+  setTimeout(drop, 1000);
+}
+
 /**
  * Open at the latest work. Read older pages when the reader scrolls up.
  * Keep fetched pages on the device, so returning to them needs no network
  * read. Explicit wholeChat callers may still request background loading.
  */
 export function useSessionLog(client: Client, env: string, sessionId: string, { wholeChat = false, numbered = false } = {}) {
+  // Show the warmed copy on the first screen, before effects run. Keep
+  // its own event array so live messages cannot change the saved record.
+  const warmed = useRef<Kept | undefined>();
   const [state, setState] = useState<LogState>(() => {
-    const view = kept.get(`${env}:${sessionId}`);
+    let view = kept.get(`${env}:${sessionId}`);
+    if (!view) {
+      const cached = peekCached(env, sessionId);
+      const early = opening.get(client);
+      if (early?.value && early.key === `${env}:${sessionId}`) {
+        try { view = warmed.current = aheadView(early.value, cached, numbered); } catch { /* The effect reads the same page. */ }
+      }
+      if (!view && cached?.events.length) {
+        try {
+          const log = emptyLog();
+          const raw = [...cached.events].sort((a, b) => a.seq - b.seq);
+          for (const event of raw) apply(log, event, numbered);
+          if (log.turns.length) {
+            log.loaded = true;
+            view = warmed.current = { log, raw, first: cached.first, logFirst: 0, numbered };
+          }
+        } catch { /* Reload a damaged record from the machine. */ }
+      }
+    }
     return view ? { ...view.log, pending: [...view.log.pending] } : emptyLog();
   });
   const [error, setError] = useState('');
   const [syncing, setSyncing] = useState(true);
   const [earlier, setEarlier] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
-  const actions = useRef({ refresh: async () => {}, earlier: async () => {} });
+  const actions = useRef({ refresh: async () => {}, earlier: async () => {}, output: async (_item: Item) => {} });
 
   useEffect(() => {
     let stopped = false, fetching = false, pagingBack = false, renewing = false, refreshAgain = false;
     const key = `${env}:${sessionId}`;
-    const view = kept.get(key);
+    const saved = warmed.current;
+    warmed.current = undefined;
+    const view = saved ?? kept.get(key);
+    const openingPage = opening.get(client);
+    let firstRead = (!view || saved) && openingPage?.key === key ? openingPage.page : undefined;
+    if (firstRead) opening.delete(client);
     kept.delete(key);
     let log = view?.log ?? emptyLog(), raw: HelmEvent[] = view?.raw ?? [], first = view?.first ?? 0, windowVersion = 0, visibilityVersion = 0;
     if (view && view.numbered !== numbered) {
@@ -70,6 +176,7 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
     let dirty = false, retryDelay = 1000, urgentPaint = false;
     let paint: ReturnType<typeof setTimeout> | undefined;
     let writer: ReturnType<typeof setTimeout> | undefined;
+    let checkpoint: ReturnType<typeof setTimeout> | undefined;
     let retry: ReturnType<typeof setTimeout> | undefined;
     let networkRead = false, filling = false, logFirst = view?.logFirst ?? 0, liveVersion = 0;
     let more = !!logFirst && !!first && logFirst < first;
@@ -88,6 +195,7 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
     };
     const persist = () => {
       clearTimeout(writer); writer = undefined;
+      clearTimeout(checkpoint); checkpoint = undefined;
       if (!dirty || !raw.length) return;
       dirty = false;
       void saveCached(env, sessionId, log.last, [...raw], first);
@@ -96,7 +204,11 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
       if (!event.type.startsWith('item.')) return true;
       if (event.kind === 'text' || event.kind === 'error') return true;
       if (event.type !== 'item.delta') return false;
-      return log.turns.some(turn => turn.items.some(item => item.id === event.id && item.kind === 'text'));
+      for (let i = log.turns.length - 1; i >= 0; i--) {
+        const item = log.turns[i].items.find(item => item.id === event.id);
+        if (item) return item.kind === 'text';
+      }
+      return false;
     };
     const changed = (events: HelmEvent[]) => {
       dirty = true; needsPaint = true;
@@ -105,7 +217,11 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
       // event in order; priority changes painting, never conversation order.
       if (urgent && !urgentPaint) { clearTimeout(paint); paint = undefined; urgentPaint = true; }
       paint ??= setTimeout(publish, urgentPaint ? 16 : 150);
-      writer ??= setTimeout(persist, 2000);
+      // Save a burst once it goes quiet. A continuous reply still gets
+      // checkpoints, and hiding or leaving the chat always flushes it.
+      clearTimeout(writer);
+      writer = setTimeout(persist, 2000);
+      checkpoint ??= setTimeout(persist, 30_000);
     };
     const consume = (events: HelmEvent[]) => {
       for (const event of events) {
@@ -145,8 +261,13 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
     // end instead drops the history behind it, and the reader who was up
     // there lands at the front of the new window. Only a reset log or a very
     // long gap opens at the end.
+    // The saved screen can be far behind. Always ask for the latest
+    // page first, even if the hover finished before navigation.
+    let needTail = !!saved;
     const read = async (): Promise<History> => {
-      if (log.loaded && log.last > 0) {
+      const tail = needTail;
+      needTail = false;
+      if (!tail && log.loaded && log.last > 0) {
         const after = log.last;
         const events: HelmEvent[] = [];
         for (let page = 0; page < CATCH_UP_PAGES; page++) {
@@ -161,7 +282,12 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
           if (!r.events.length) break;
         }
       }
-      return client.rpc<History>(env, 'session.events', { id: sessionId, tail: TAIL }, 20_000);
+      if (firstRead) {
+        const page = firstRead;
+        firstRead = undefined;
+        return page;
+      }
+      return client.rpc<History>(env, 'session.events', { id: sessionId, tail: TAIL, deferOutput: true }, 20_000);
     };
 
     const refresh = async () => {
@@ -191,6 +317,11 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
         let fresh: HelmEvent[] | null = null;
         if (!overlap) {
           raw = [...r.events]; first = boundary; windowVersion++;
+        } else if (r.events.every((event, i) => event.type !== 'history.reset'
+          && event.seq > (i ? r.events[i - 1].seq : log.last))) {
+          // An unchanged reopen or a clean append needs no copy, sort or replay.
+          fresh = r.events;
+          for (const event of fresh) raw.push(event);
         } else {
           const bySeq = new Map(raw.map(event => [event.seq, event]));
           const added: HelmEvent[] = [];
@@ -210,14 +341,15 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
         else rebuild();
         log.loaded = true;
         if (liveAhead) {
-          const resolved = new Set(raw.filter(e => e.type === 'permission.resolved').map(e => e.requestId));
+          // An agent can use a request number again after its program starts again.
+          const resolved = new Map(raw.filter(e => e.type === 'permission.resolved').map(e => [e.requestId, e.seq]));
           log.pending = [...new Map([...(r.pending ?? []), ...livePending].map(p => [p.requestId, p])).values()]
-            .filter(p => !resolved.has(p.requestId));
+            .filter(p => !((resolved.get(p.requestId) ?? -1) > ((p as { seq?: number }).seq ?? 0)));
         } else log.pending = r.pending ?? [];
         if (r.session?.status && !(liveAhead && raw.some(e => e.seq > r.last && e.type === 'status'))) log.status = r.session.status;
         noteWindow(r.logFirst); publish();
         stale = false; setError(''); setSyncing(false); retryDelay = 1000;
-        dirty = true; persist();
+        if (!fresh || fresh.length) { dirty = true; persist(); }
         void fill();
       } catch (e: any) {
         failed = true;
@@ -304,14 +436,35 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
       // The network won the race. The saved copy can still supply the part
       // of the chat in front of the fresh window, so it is not fetched again.
       if (networkRead && log.loaded) {
-        const older = cached.events.filter(event => event.seq < first);
+        if (cached.last < first - 1 || pagingBack) return;
         const front = cached.first || cached.events[0].seq;
-        if (!older.length || front >= first || cached.last < first - 1 || pagingBack) return;
-        raw = [...older, ...raw].sort((a, b) => a.seq - b.seq);
-        first = front;
+        const older = front < first ? cached.events.filter(event => event.seq < first) : [];
+        // Keep previously opened results offline even if the network
+        // returned the new, lighter page before the disk read finished.
+        let restored = false;
+        if (raw.some(event => event.deferredOutput)) {
+          const outputs = new Map(cached.events.filter(e => e.type === 'item.done' && e.output != null).map(e => [e.seq, e]));
+          for (const [i, event] of raw.entries()) {
+            if (!event.deferredOutput) continue;
+            const saved = outputs.get(event.seq);
+            if (!saved || saved.at !== event.at || saved.id !== event.id) continue;
+            raw[i] = mergeEvent(saved, event);
+            restored = true;
+          }
+        }
+        if (!older.length && !restored) return;
+        if (older.length) {
+          const bySeq = new Map(older.map(e => [e.seq, e]));
+          for (const event of raw) {
+            const existing = bySeq.get(event.seq);
+            bySeq.set(event.seq, existing ? mergeEvent(existing, event) : event);
+          }
+          raw = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+          first = front;
+        }
         const { loaded, pending, status } = log;
         rebuild(); Object.assign(log, { loaded, pending, status });
-        noteWindow(); publish();
+        noteWindow(); publish(); dirty = true; persist();
         return;
       }
       if (raw.length) return;
@@ -362,7 +515,22 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
       } finally { filling = false; }
     };
     // A tap that works after a failed background page carries the rest on.
-    actions.current = { refresh, earlier: async () => { if (await loadEarlier()) void fill(); } };
+    const output = async (item: Item) => {
+      const ref = item.deferredOutput;
+      if (!ref) return;
+      const result = await client.rpc<History>(env, 'session.events', { id: sessionId, since: ref.seq - 1, limit: 1 });
+      if (stopped || item.deferredOutput !== ref) return;
+      const event = result.events[0];
+      const index = raw.findIndex(e => e.seq === ref.seq && e.id === item.id && e.at === ref.at);
+      if (index < 0 || event?.type !== 'item.done' || event.seq !== ref.seq || event.id !== item.id
+        || event.at !== ref.at || typeof event.output !== 'string') throw new Error('This output is no longer available.');
+      item.output = event.output;
+      delete item.deferredOutput;
+      raw[index] = mergeEvent(raw[index], event);
+      dirty = true;
+      writer ??= setTimeout(persist, 2000);
+    };
+    actions.current = { refresh, output, earlier: async () => { if (await loadEarlier()) void fill(); } };
     const timer = setInterval(() => { if (visible()) void renew(); }, RENEW_MS);
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('focus', catchUp);
@@ -384,5 +552,6 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
 
   const refresh = useCallback(() => actions.current.refresh(), []);
   const loadEarlier = useCallback(() => actions.current.earlier(), []);
-  return { log: state, error, syncing, earlier, loadingEarlier, loadEarlier, refresh };
+  const readOutput = useCallback((item: Item) => actions.current.output(item), []);
+  return { readOutput, log: state, error, syncing, earlier, loadingEarlier, loadEarlier, refresh };
 }

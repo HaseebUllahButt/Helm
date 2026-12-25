@@ -81,8 +81,8 @@ export async function makeChatWorktree(plan, id) {
  * removed these by hand, and a helper whose folder was gone failed on every
  * message.
  */
-export async function makeHelperWorktree(cwd, name) {
-  const made = await addWorktree(cwd, name);
+export async function makeHelperWorktree(cwd, name, commit) {
+  const made = await addWorktree(cwd, name, commit);
   const path = expand(made.path);
   linkCheckout(expand(made.repo), path);
   return { ...made, start: await git(path, ['rev-parse', 'HEAD']) };
@@ -219,12 +219,6 @@ export async function renameChatBranch(record, title) {
 }
 
 /**
- * Why a chat's worktree must stay, or null when it can go: the branch tip
- * is already in the base (`merged` asks for at least one commit of its own
- * too) and nothing is left uncommitted. Links Helm made do not count as
- * changes.
- */
-/**
  * `helm ship` merges a chat's branch first and installs after. The merged,
  * idle chat then looked finished: its folder went mid-install, and the
  * agent, its background jobs and the install's own helper program lost the
@@ -252,6 +246,15 @@ export async function shipping(dir) {
   } catch { return false; }
 }
 
+/**
+ * Why a chat's worktree must stay, or null when it can go: the branch tip
+ * is already in the base (`merged` asks for at least one commit of its own
+ * too) and nothing is left uncommitted. Links Helm made do not count as
+ * changes. The agent can also commit on another branch or on none: what is
+ * checked out must be in the base or on the chat's branch as well. A branch
+ * with no commits says nothing about its folder, so files Git ignores keep
+ * that one too.
+ */
 export async function keepReason(record, { merged = true } = {}) {
   const dir = expand(record.path);
   if (!existsSync(dir)) return 'gone';
@@ -261,9 +264,11 @@ export async function keepReason(record, { merged = true } = {}) {
   if (merged && tip === record.start) return 'no commits';
   const base = await git(dir, ['rev-parse', '--verify', '--quiet', `${record.base}^{commit}`]).catch(() => null);
   if (!base) return 'no base';
-  const inBase = await exec('git', ['-C', dir, 'merge-base', '--is-ancestor', tip, base]).then(() => true, () => false);
-  if (!inBase) return 'unmerged';
-  return await uncommitted(record) ? 'uncommitted' : null;
+  const within = (commit, other) => exec('git', ['-C', dir, 'merge-base', '--is-ancestor', commit, other]).then(() => true, () => false);
+  const head = await git(dir, ['rev-parse', '--verify', '--quiet', 'HEAD^{commit}']).catch(() => null);
+  if (!head || !await within(head, base) && !await within(head, tip)) return 'other commits';
+  if (!await within(tip, base)) return 'unmerged';
+  return await uncommitted(record, { ignored: tip === record.start }) ? 'uncommitted' : null;
 }
 
 /** Built output a tool makes again; a parked folder may lose it. */
@@ -274,12 +279,12 @@ const REBUILT = /(^|\/)(dist|build|out|coverage|\.next|\.nuxt|\.turbo|\.cache|\.
  * and with `ignored` also files git ignores (a local database, an .env made
  * there). Links Helm made and `node_modules` do not count; with `ignored`,
  * built output does not either. A merged chat's ignored files go with it;
- * a parked one keeps its folder for them.
+ * a parked or unused one keeps its folder for them.
  */
 export async function uncommitted(record, { ignored = false } = {}) {
   const dir = expand(record.path);
   const main = await mainCheckout(dir);
-  const raw = await git(dir, ['status', '--porcelain=v1', '-z', '--untracked-files=normal', ...(ignored ? ['--ignored'] : [])]);
+  const raw = await git(dir, ['--no-optional-locks', 'status', '--porcelain=v1', '-z', '--untracked-files=normal', ...(ignored ? ['--ignored'] : [])]);
   return raw.split('\0').filter(Boolean).some((line) => {
     if (!line.startsWith('?? ') && !line.startsWith('!! ')) return true;
     const rel = line.slice(3).replace(/\/$/, '');
@@ -326,9 +331,11 @@ export async function dropMergedBranch(record) {
   // A base branch deleted since (a helper's parent, merged) gives way to what
   // the repo has checked out now, as restoreChatWorktree does. A tip that
   // branch holds loses nothing when its own branch goes.
-  const now = await baseOf(repo).catch(() => null);
-  const base = await git(repo, ['rev-parse', '--verify', '--quiet', `${record.base}^{commit}`]).catch(() => null)
-    ?? (now && now !== record.branch ? await git(repo, ['rev-parse', '--verify', '--quiet', `${now}^{commit}`]).catch(() => null) : null);
+  let base = await git(repo, ['rev-parse', '--verify', '--quiet', `${record.base}^{commit}`]).catch(() => null);
+  if (!base) {
+    const now = await baseOf(repo).catch(() => null);
+    if (now && now !== record.branch) base = await git(repo, ['rev-parse', '--verify', '--quiet', `${now}^{commit}`]).catch(() => null);
+  }
   if (!base || !await exec('git', ['-C', repo, 'merge-base', '--is-ancestor', tip, base]).then(() => true, () => false)) return false;
   await git(repo, ['branch', '-D', record.branch]);
   return true;

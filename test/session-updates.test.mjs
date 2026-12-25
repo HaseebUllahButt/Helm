@@ -28,6 +28,28 @@ test('an update that changes nothing the devices hold is not sent', async (t) =>
   assert.equal(sent.length, 2, 'a real change still goes');
 });
 
+test('a field that the machine removed reaches the devices as null, also in the first update', async (t) => {
+  const { u, sent, tick } = updates();
+  t.after(() => u.stop());
+  // What a device holds after it lays each update over its chat, as every app version does.
+  let device = chat({ compacting: 5, folderLost: { path: '/old' } });
+  const push = async (session) => { u.push({ session }); await tick(); device = { ...device, ...sent.at(-1).session }; };
+  await push(chat({ compacting: 6 }));
+  assert.equal(device.compacting, 6);
+  assert.equal(device.folderLost, null);
+  await push(chat());
+  assert.equal(device.compacting, null);
+  const count = sent.length;
+  u.push({ session: chat() });
+  await tick();
+  assert.equal(sent.length, count, 'the end is sent once');
+  // A part of a chat does not end what it leaves out.
+  u.push({ session: chat({ compacting: 7 }) });
+  u.push({ session: { id: 'c1', seenAt: 9 } });
+  await tick();
+  assert.equal(sent.at(-1).session.compacting, 7);
+});
+
 test('a plain update and its transition in the same tick make one frame', async (t) => {
   const { u, sent, tick } = updates();
   t.after(() => u.stop());

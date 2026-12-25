@@ -6,7 +6,9 @@ import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fakeCli, collect } from './helpers.mjs';
 import { OpencodeDriver, Opencode2Driver, forgetSpentFree } from '../packages/connect/src/drivers/opencode.js';
+import { GrokDriver } from '../packages/connect/src/drivers/grok.js';
 import { DevinDriver } from '../packages/connect/src/drivers/devin.js';
+import { tokensOf } from '../packages/connect/src/drivers/acp.js';
 
 // Both ACP engines run the same turn against the same vocabulary; the only
 // difference is argv and which session modes exist. The devin fixtures are
@@ -190,6 +192,74 @@ test('opencode: auto mode answers a permission request without asking the phone'
   await driver.kill();
 });
 
+/** An agent on a proc host that answers every call; `ask` makes its prompts wait. */
+const hostedAgent = () => {
+  const starts = [], calls = [];
+  let live = null;
+  const host = {
+    hasProc: () => !!live,
+    openProc: async (_id, spec) => { starts.push(spec); live = {}; },
+    procPipe: () => {
+      const pipe = live;
+      const exit = () => { if (live === pipe) live = null; pipe.exited?.({ code: 0 }); };
+      return { onData(fn) { pipe.receive = fn; }, onExit(fn) { pipe.exited = fn; }, end: exit, kill: exit, detach() {},
+        write(line) {
+          const m = JSON.parse(line);
+          calls.push(m);
+          queueMicrotask(() => pipe.receive(JSON.stringify({ id: m.id, result: { sessionId: 'chat', stopReason: 'end_turn' } }) + '\n'));
+        } };
+    },
+  };
+  return { starts, calls, host };
+};
+const idle = (driver) => new Promise(resolve => driver.on('event', e => { if (e.type === 'turn.done') resolve(); }));
+
+test('opencode: "Ask before acting" makes the program ask, and a new mode gets a new start on the same chat', async () => {
+  const { starts, host } = hostedAgent();
+  const own = { permission: { bash: { 'rm *': 'deny' }, webfetch: 'deny' } };
+  const driver = new OpencodeDriver({ cmd: 'opencode', cwd: '/tmp', mode: 'auto', procId: 'p', procHost: host,
+    env: { OPENCODE_CONFIG_CONTENT: JSON.stringify(own) } });
+  const log = collect(driver);
+  const say = async () => { const done = idle(driver); await driver.send('go'); await done; };
+  const rules = () => JSON.parse(starts.at(-1).env.OPENCODE_CONFIG_CONTENT).permission;
+  await say();
+  assert.deepEqual(rules(), own.permission, 'a mode that answers for the owner keeps the owner\'s own rules');
+  await driver.setMode('ask');
+  await say(); await say();
+  assert.deepEqual(rules(), { webfetch: 'deny', edit: 'ask', bash: 'ask' });
+  await driver.setMode('auto');
+  await say();
+  assert.deepEqual(rules(), own.permission);
+  assert.equal(starts.length, 3, 'one start for each change, none for a second message');
+  assert.equal(log.of('status').filter(e => e.status === 'exited').length, 0, 'the chat keeps this driver');
+  await driver.kill();
+});
+
+test('grok: a mode or thinking change reaches the open session, and so do the saved ones after a restart', async () => {
+  const { calls, host } = hostedAgent();
+  const opts = { cmd: 'grok', cwd: '/tmp', env: {}, procId: 'p', procHost: host };
+  const driver = new GrokDriver({ ...opts, mode: 'bypassPermissions' });
+  const modes = () => calls.filter(c => c.method === 'session/resume').map(c => c.params._meta);
+  await driver.start();
+  assert.deepEqual(modes().splice(0), [{ yoloMode: true }]);
+  await driver.setMode('default');
+  assert.deepEqual(modes().at(-1), { yoloMode: false, autoMode: false });
+  await driver.setMode('auto');
+  await driver.setMode('default');
+  assert.deepEqual(modes().slice(-3), [{ yoloMode: false, autoMode: true }, { yoloMode: true }, { yoloMode: false, autoMode: false }],
+    'only always-approve ends auto mode');
+  const efforts = () => calls.filter(c => c.method === 'session/set_config_option').map(c => [c.params.configId, c.params.value]);
+  assert.deepEqual(await driver.setEffort('low'), {});
+  assert.deepEqual(efforts(), [['reasoning_effort', 'low']]);
+  await driver.suspend();
+  calls.length = 0;
+  const next = new GrokDriver({ ...opts, mode: 'default', effort: 'high', engineSessionId: 'chat' });
+  await next.start();
+  assert.deepEqual(modes(), [{ yoloMode: false, autoMode: false }]);
+  assert.deepEqual(efforts(), [['reasoning_effort', 'high']]);
+  await next.kill();
+});
+
 test('opencode2: the separate v2 driver starts an ACP session and exposes commands', async () => {
   const fake = fakeCli('opencode', 'plain');
   const driver = new Opencode2Driver({
@@ -301,6 +371,10 @@ async function onMessage(m) {
         await sleep(50);
         return reply({ stopReason: 'end_turn' });
       }
+      if (scenario === 'cost') {
+        globalThis.cost = (globalThis.cost ?? 0) + 0.25;
+        out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: sid, update: { sessionUpdate: 'usage_update', used: 1, size: 2, cost: { amount: globalThis.cost, currency: 'USD' } } } });
+      }
       await sleep(Number(process.env.FAKE_TURN_MS ?? 0));
       return reply({ stopReason: 'end_turn' });
     }
@@ -400,6 +474,50 @@ test('acp: a start that fails settles back to idle', async () => {
   assert.deepEqual(log.of('status').map((e) => e.status), ['working', 'idle']);
 });
 
+test('acp: a stop while the agent starts leaves a chat that takes the next message', async (t) => {
+  const refused = live(t, 'plain');
+  await assert.rejects(refused.driver.send('one', { beforeWrite: () => { throw new Error('stopped'); } }), /stopped/);
+  assert.equal(refused.driver.status, 'idle', 'the message was refused after the agent came up');
+  await refused.driver.interrupt();
+  await refused.driver.send('two');
+  assert.equal((await refused.log.until((e) => e.type === 'turn.done')).status, 'ok');
+
+  // An agent that never answers the handshake must not hold the chat.
+  const stuck = live(t, 'plain', { FAKE_INIT_MS: '600000' });
+  const sending = assert.rejects(stuck.driver.send('one'), { code: 'delivery_cancelled' });
+  await stuck.log.until((e) => e.type === 'status');
+  while (!stuck.sent().length) await new Promise((resolve) => setImmediate(resolve));
+  await stuck.driver.interrupt();
+  await sending;
+  assert.deepEqual(stuck.log.of('status').map((e) => e.status), ['working', 'exited']);
+  assert.equal(stuck.log.of('error').length, 0);
+});
+
+test('acp: the token counts of a reply hold each token once', async () => {
+  const opencode = { inputTokens: 2, outputTokens: 1, thoughtTokens: 9, cachedReadTokens: 50, cachedWriteTokens: 60, totalTokens: 122 };
+  assert.deepEqual(tokensOf(opencode), { input: 2, output: 10, cacheRead: 50, cacheWrite: 60 });
+  const inside = { inputTokens: 100, outputTokens: 10, thoughtTokens: 4, cachedReadTokens: 60, totalTokens: 110 };
+  assert.deepEqual(tokensOf(inside), { input: 40, output: 10, cacheRead: 60, cacheWrite: undefined });
+
+  // Devin's result has the last model call only; the record has two.
+  const { driver, log } = make('devin', 'command');
+  await driver.send('go');
+  const ask = await log.until((e) => e.type === 'permission.request');
+  await driver.answer(ask.requestId, { option: 'allow' });
+  const { usage } = await log.until((e) => e.type === 'turn.done');
+  assert.deepEqual([usage.input, usage.output, usage.cacheRead], [6807, 119, 21370]);
+  await driver.kill();
+});
+
+test('acp: a running total of the chat gives the price of each reply', async (t) => {
+  const { driver, log } = live(t, 'cost');
+  for (const n of [1, 2]) {
+    await driver.send('go');
+    await log.until(() => log.of('turn.done').length === n);
+  }
+  assert.deepEqual(log.of('turn.done').map((e) => e.costUsd), [0.25, 0.25]);
+});
+
 test('acp: a palette read during a cold start shares it instead of racing the prompt', async (t) => {
   const spawns = join(mkdtempSync(join(tmpdir(), 'helm-acp-spawns-')), 'n');
   const { driver, log } = live(t, 'plain', { FAKE_INIT_MS: '200', FAKE_SPAWNS: spawns });
@@ -463,6 +581,38 @@ test('acp adopt: a prompt that failed while helm restarted ends its turn as an e
   assert.equal(done.status, 'error');
   assert.match(done.error, /overloaded/);
   assert.equal(driver.status, 'idle');
+});
+
+test('acp adopt: the rest of a reply goes on after its open step, not into its first paragraph', async (t) => {
+  const { driver: first, log } = live(t, 'plain', { FAKE_TURN_MS: '600000' });
+  let read;
+  const pipe = { onData: (cb) => { read = cb; }, onExit: () => {}, write: () => {}, end: () => {}, kill: () => {}, detach: () => {} };
+  await first.send('go');
+  await log.until((e) => e.type === 'item.start');
+  const { turnId, acpPromptId } = log.of('turn.start')[0];
+  const events = [...log.events,
+    { type: 'item.done', id: log.of('item.start')[0].id, status: 'ok' },
+    { type: 'item.start', id: 'call', turnId, kind: 'command', name: 'Bash', input: { command: 'npm test' }, command: 'npm test' }];
+  const second = new DevinDriver({ cmd: 'devin', args: [], cwd: tmpdir(), env: {}, mode: 'edit', engineSessionId: 'live-1',
+    procHost: { hasProc: () => true, procPipe: () => pipe }, procId: 's', openTurn: () => turnId, resumeEvents: () => events });
+  const after = collect(second);
+  await second.start();
+  const update = (u) => read(JSON.stringify({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 'live-1', update: u } }) + '\n');
+  update({ sessionUpdate: 'tool_call_update', toolCallId: 'call', status: 'completed' });
+  update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: 'next' } });
+  read(JSON.stringify({ jsonrpc: '2.0', id: acpPromptId, result: { stopReason: 'end_turn' } }) + '\n');
+  assert.deepEqual(after.of('item.update').map((e) => [e.kind, e.name, e.command]), [['command', 'Bash', 'npm test']]);
+  const [thought] = after.of('item.start');
+  assert.ok(!events.some((e) => e.id === thought.id), 'a new part gets a new id');
+
+  // The words that the last Helm was in the middle of go on in the same part.
+  const third = new DevinDriver({ cmd: 'devin', args: [], cwd: tmpdir(), env: {}, mode: 'edit', engineSessionId: 'live-1',
+    procHost: { hasProc: () => true, procPipe: () => pipe }, procId: 's', openTurn: () => turnId, resumeEvents: () => log.events });
+  const same = collect(third);
+  await third.start();
+  update({ sessionUpdate: 'agent_thought_chunk', content: { type: 'text', text: ' more' } });
+  assert.equal(same.of('item.start').length, 0);
+  assert.equal(same.of('item.delta')[0].id, log.of('item.start')[0].id);
 });
 
 test('acp adopt: a saved busy status with nothing open is corrected to idle', async (t) => {

@@ -1,11 +1,11 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 import { chromium } from '@playwright/test';
 
 let browser, script;
 before(async () => {
-  const bundle = await build({ stdin: { contents: `
+  script = await appScript({ stdin: { contents: `
     import React from 'react';
     import { createRoot } from 'react-dom/client';
     import { useSessionLog } from './apps/web/src/session/useSessionLog';
@@ -18,14 +18,14 @@ before(async () => {
     function Probe() {
       const state = useSessionLog(client, 'machine', 'chat', { wholeChat: window.wholeChat === true });
       window.state = state; window.renders++;
+      if (window.renders === 1) window.firstReply = state.log.turns[0]?.items[0]?.text;
       return <><output>{state.log.turns.flatMap(t => t.items).filter(i => i.kind === 'text').map(i => i.text).join('')}</output>
         <button onClick={state.loadEarlier}>Earlier</button></>;
     }
     const root = createRoot(document.getElementById('root'));
     window.mount = () => root.render(<Probe />); window.unmount = () => root.render(null);
     window.cache = cache;
-  `, loader: 'tsx', resolveDir: process.cwd() }, bundle: true, write: false, format: 'iife', jsx: 'automatic' });
-  script = bundle.outputFiles[0].text;
+  `, loader: 'tsx', resolveDir: process.cwd() } });
   browser = await chromium.launch({ headless: true, ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
 });
 after(async () => browser?.close());
@@ -51,7 +51,7 @@ async function device(t) {
     window.latest = { events: window.events(1, 'Current reply'), firstSeq: 1, logFirst: 1, last: 3, pending: [], session: { status: 'working' } };
     window.reply = async method => method === 'session.events' ? window.latest : { last: window.latest.last, status: window.latest.session.status };
   });
-  await page.addScriptTag({ content: script });
+  await script(page);
   return page;
 }
 const ready = page => page.waitForFunction(() => window.state?.log.loaded && !window.state.syncing);
@@ -65,6 +65,7 @@ test('a saved chat opens at the latest reply without replaying missed events', a
     window.mount();
   });
   await page.waitForFunction(() => window.release && document.querySelector('output').textContent === 'Saved reply');
+  assert.equal(await page.evaluate(() => window.firstReply), 'Saved reply');
   await page.evaluate(() => window.release());
   await ready(page);
   assert.equal(await page.locator('output').innerText(), 'Latest finished reply');

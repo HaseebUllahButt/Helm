@@ -31,7 +31,7 @@ Edits made before publication remain untouched when the final source check refus
 Running agent and terminal hosts remain alive during daemon replacement.
 
 After rollback succeeds, peer sync keeps the restored release.
-It refuses the exact commit that the owner removed.
+It refuses the exact commit that failed startup or that the owner removed.
 A newer saved commit can install and clears this hold.
 An explicit normal self-update can also install the removed commit again.
 Rollback does not add a timer or wait for running chats.
@@ -50,3 +50,12 @@ Private checks:
 - `test/update-recovery.test.mjs`: interrupted updates, compiled reader recovery, and kept packages and app.
 - `test/version-sync.test.mjs`: the `env.newer` notice.
 - `test/release.test.mjs`: prepared files and startup confirmation.
+- **Agent output during a restart:** the old Helm saves the half line it was
+  reading (`TerminalHost.handOff`), and the process host keeps up to 32 MB per
+  agent until the new Helm reads it. A running host keeps its old limit until
+  it ends. Finished Codex chats are not reattached: one server holds them all,
+  and each attaches at its next message.
+- **Start time:** a start reads a chat's log only if the chat was busy or its
+  log changed (`finishedLog` in sessions.json, `events.stamp`). Long loops over
+  all chats pause with `breather.js`, so messages get an answer. Do not add a
+  loop that reads every log at start: 1,626 logs froze Helm for 20 s.

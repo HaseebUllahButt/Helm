@@ -1,6 +1,7 @@
 import { defineConfig } from 'vite';
 import react from '@vitejs/plugin-react';
 import { retainAssets } from './retainAssets.mjs';
+import { stampIcons } from './stampIcons.mjs';
 import { stampBuild } from './stampBuild.mjs';
 
 /**
@@ -14,10 +15,12 @@ import { stampBuild } from './stampBuild.mjs';
  * itself stays with the chat so failed optional chunks cannot leave raw fences.
  */
 export default defineConfig({
-  plugins: [react(), retainAssets(), stampBuild()],
+  plugins: [react(), retainAssets(), stampIcons(), stampBuild()],
   server: { port: 5273 },
   build: {
     outDir: 'dist',
+    // Avoid compressing every chunk just to print its size in the build log.
+    reportCompressedSize: false,
     // Keep open PWAs working during and after a deploy. The plugin expires
     // old hashed files after a week, once the new build has been written.
     emptyOutDir: false,

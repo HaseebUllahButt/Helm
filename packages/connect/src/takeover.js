@@ -1,5 +1,5 @@
-import { openSync, writeSync, closeSync, readFileSync, statSync, watch } from 'node:fs';
-import { processArgv, processCwd, processTty } from './procinfo.js';
+import { openSync, writeSync, closeSync, readFileSync, readSync, fstatSync, watch } from 'node:fs';
+import { macProcess, processArgv, processCwd, processTty, processStart } from './procinfo.js';
 import { execFileSync } from 'node:child_process';
 import { ENGINES } from './engines.js';
 
@@ -16,9 +16,10 @@ import { ENGINES } from './engines.js';
 
 /** Exactly how a running CLI was started: what it ran, with which settings, where, on which terminal. */
 export function readProcess(pid) {
-  const argv = processArgv(pid);
+  const exact = macProcess(pid);
+  const argv = exact?.argv ?? processArgv(pid);
   if (!argv) throw new Error('that CLI is no longer running');
-  return { argv, env: processEnv(pid), cwd: processCwd(pid), tty: processTty(pid) };
+  return { argv, env: exact ? { ...process.env, ...exact.env } : processEnv(pid), cwd: processCwd(pid), tty: processTty(pid) };
 }
 
 function processEnv(pid) {
@@ -41,19 +42,28 @@ const VALUE_FLAGS = new Set(['--resume', '-r', '--session', '--session-id', '--r
 /**
  * The same command, pointed at this conversation. Settings stay; whatever
  * said which conversation to open goes, and so does the opening prompt -
- * reopening must not ask the same thing again.
+ * reopening must not ask the same thing again. `prompts` is what the owner
+ * said in the conversation, first message first: a CLI that opened a saved
+ * chat with a prompt has it later than the first message.
  */
-export function resumeCommand(engine, argv, conversation, openingPrompt = '') {
+export function resumeCommand(engine, argv, conversation, prompts = []) {
   const [cmd, ...rest] = argv;
   const args = [];
   const bareFlags = new Set(engine === 'codex' ? ['--last', '--fork'] : ['--continue', '-c', '--fork-session']);
-  const said = openingPrompt.trim();
+  const plain = (text) => text.replace(/\s+/g, ' ').trim();
+  const said = [prompts].flat().map(plain).filter(Boolean);
+  // A long message comes back cut, with "…" at the end.
+  const wasSaid = (a) => { const text = plain(a); return said.findIndex((s) => s === text || s.length > 5000 && s.endsWith(' …') && text.startsWith(s.slice(0, -2))); };
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
-    if (VALUE_FLAGS.has(a)) { i++; continue; }
+    // Without a value, --resume and -r open the CLI's own list of chats.
+    if (VALUE_FLAGS.has(a)) { if (rest[i + 1] && !rest[i + 1].startsWith('-')) i++; continue; }
     if (bareFlags.has(a) || VALUE_FLAGS.has(a.split('=')[0])) continue;
     if (engine === 'codex' && a === 'resume') { if (rest[i + 1] && !rest[i + 1].startsWith('-')) i++; continue; }
-    if (said && a.trim() === said) continue;
+    // One word after a flag can be its value (`--model opus`), so only the
+    // first message counts there.
+    const at = a.startsWith('-') ? -1 : wasSaid(a);
+    if (at === 0 || at > 0 && (/[\s/]/.test(a) || !rest[i - 1]?.startsWith('-'))) continue;
     args.push(a);
   }
   const resume = ENGINES[engine].resumeArgs(conversation);
@@ -79,35 +89,38 @@ export function safePoint({ status, transcript, signal, pid }) {
       err ? reject(err) : resolve(value);
     };
     const aborted = () => finish(null, new Error('cancelled'));
+    if (signal?.aborted) return aborted();
     signal?.addEventListener('abort', aborted);
     const now = status();
     if (now !== 'working') return finish({ wasWorking: false });
     if (!alive(pid)) return finish({ wasWorking: false });
     // Only records written after this wait began can end the current step.
     let baseline = 0, inode = null, partial = false;
-    try {
-      const bytes = readFileSync(transcript);
-      baseline = bytes.length;
-      partial = baseline > 0 && bytes[baseline - 1] !== 10;
-      inode = statSync(transcript).ino;
-    } catch { /* the transcript may not exist yet */ }
-    const stepLanded = () => {
+    const stepLanded = (initial = false) => {
+      let fd;
       try {
-        const stat = statSync(transcript);
-        const bytes = readFileSync(transcript);
-        if ((inode !== null && stat.ino !== inode) || bytes.length < baseline) {
-          inode = stat.ino; baseline = bytes.length;
-          partial = baseline > 0 && bytes[baseline - 1] !== 10;
+        fd = openSync(transcript, 'r');
+        const { ino, size } = fstatSync(fd);
+        if (initial || (inode !== null && ino !== inode) || size < baseline) {
+          const last = Buffer.alloc(1);
+          partial = size > 0 && (readSync(fd, last, 0, 1, size - 1) !== 1 || last[0] !== 10);
+          inode = ino;
+          baseline = size;
           return false;
         }
-        inode = stat.ino;
-        let added = bytes.subarray(baseline).toString('utf8');
-        if (partial) {
+        inode = ino;
+        if (size === baseline) return false;
+        // Never mistake a fragment at the start of the window for a new record.
+        const start = Math.max(baseline, size - 65536);
+        const bytes = Buffer.alloc(size - start);
+        if (readSync(fd, bytes, 0, bytes.length, start) !== bytes.length) return false;
+        let added = bytes.toString('utf8');
+        if (partial || start > baseline) {
           const end = added.indexOf('\n');
           if (end < 0) return false;
           added = added.slice(end + 1);
         }
-        const tail = added.slice(-65_536).trimEnd().split('\n').at(-1);
+        const tail = added.trimEnd().split('\n').at(-1);
         const rec = JSON.parse(tail);
         const content = rec.message?.content ?? rec.payload?.content;
         // A finished command or edit, however the CLI records one: Claude and
@@ -117,7 +130,9 @@ export function safePoint({ status, transcript, signal, pid }) {
           || /_output$/.test(rec.payload?.type ?? '')
           || rec.message?.role === 'toolResult';
       } catch { return false; }
+      finally { if (fd != null) closeSync(fd); }
     };
+    stepLanded(true);
     const check = () => {
       if (!alive(pid)) return finish({ wasWorking: false });
       const s = status();
@@ -130,13 +145,15 @@ export function safePoint({ status, transcript, signal, pid }) {
   });
 }
 
-/** Ask it to finish; insist only if it will not. Resolves once it is gone. */
-export async function stopProcess(pid, { graceMs = 8000 } = {}) {
-  try { process.kill(pid, 'SIGTERM'); } catch { return; }
+// A slow exit is not permission to kill a CLI or start a second writer.
+export async function stopProcess(pid, { start, graceMs = 8000 } = {}) {
+  if (!start || processStart(pid) !== start) throw new Error('The original program changed. Open the chat again.');
+  process.kill(pid, 'SIGTERM');
   const deadline = Date.now() + graceMs;
-  while (alive(pid) && Date.now() < deadline) await new Promise((r) => setTimeout(r, 100));
-  if (alive(pid)) { try { process.kill(pid, 'SIGKILL'); } catch { /* gone */ } }
-  while (alive(pid)) await new Promise((r) => setTimeout(r, 50));
+  while (alive(pid) && processStart(pid) === start) {
+    if (Date.now() >= deadline) throw new Error('The original program is still open. Close it before you resume this chat.');
+    await new Promise(resolve => setTimeout(resolve, 100));
+  }
 }
 
 /** A line in the window the CLI was running in, so nobody wonders where it went. */

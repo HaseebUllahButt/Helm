@@ -10,8 +10,10 @@
   was dropped: a device that saved Navy opens in Tokyo Night. Also in
   search ("Theme:"). The owner tried and rejected a second "New" look
   (Omarchy tiles, then Apple polish); do not bring one back unasked.
-- **Traps:** appearance is kept per device. An installed app keeps the old
-  icon and style until closed and reopened.
+- **Traps:** keep the manifest address and app identity stable. The build
+  updates icon addresses from the official artwork. Android decides when
+  to apply the new icon. **Refresh Helm logo** loads the latest page so
+  the browser can check again. Keep the pairing and drafts.
   Optional screens load when opened. A failed app file leaves Back and
   Reload Helm in the current pane. Use Reload Helm, then reopen the screen;
   browsers can keep a failed import until the page reloads.
@@ -29,29 +31,36 @@
   then `up --real`, `rpc profile.list '{"refresh":true}'` and Run now: the
   list gains a line and "What the keeper last changed" shows it. With only
   fake accounts Run now says no account has a small model.
+- **Two devices (driven 2026-12-25):** type a line and do not save. Save another
+  list with `$V rpc owner.set '{"lines":[…]}'`. Then press Save: both changes
+  stay, and a note says so. The same holds for hidden agents, starred models
+  and Agent defaults.
+- **Rule:** a screen that saves a whole list or form also sends `base`, the
+  values that it showed. The machine then saves only what the owner changed.
+  An older app sends no `base`; its whole list replaces the saved one.
 - **Traps:** the copy reads the web build only at `up`; rebuild, then
   `down`/`up`. The keeper runs on one machine (the vm, else the oldest).
 - **Tests:** `test/owner-preferences`, `owner-sync`.
 
 ## Usage & cost
-- **Prove (driven 2026-11-11):** `$V key Control+Shift+4; $V text | head -20`
-  shows "At pay-per-use prices · last 7 days", "Cost per day" and "Usage by
-  group"; `$V rpc usage.report '{}'` gives the same totals. The layout
-  follows the pane width, not the window: check 390, 960 and 1280 wide.
-  Usage and Dashboard share one look (cards, tiles, meters): look at both
-  after a change to either. "Today" has no chart; "All" past two months
-  shows one bar a week.
-- **Traps:** an unpriced model shows "unpriced" or "–", never $0. With
-  `up --real` this is the owner's real spend. Devin spend can be five
-  minutes late. Costs are API prices, not money spent. Pi and OMP chats
-  carry the cost Pi wrote down, so a free model shows $0, not "unpriced".
+- **Prove:** Use `$V key Control+Shift+4`. Select cost, tokens and turns.
+  Check that the chart and the sorted list change together. Select a model
+  to see its history. Compare the totals with `$V rpc usage.report` for
+  the same machine, dates and time zone. Check widths of 390, 960 and 1280.
+  Usage and Dashboard share account rows. Check both screens.
+  Today has no chart. All shows weekly totals after 62 days.
+- **Traps:** A plus sign marks a partial cost. Use Add prices to fill missing
+  rates. The browser saves these rates and sends them with each report request.
+  Machines and hubs use them only for models with no known price.
+  Pi and OMP can report a price of zero. Keep that price.
+  Costs use pay-per-use rates before plan allowances. Devin data can be five
+  minutes late. With `up --real` the screen shows the owner's usage.
 - **Tests:** `test/browser/usage`; `test/usage`, `usage-sync`,
-  `cost-accounting`, `devin-usage`.
+  `usage-estimates`, `cost-accounting`, `devin-usage`.
 
 ## Dashboard and the limit balancer
 - **Reach:** Ctrl/⌘+Shift+D, the palette ("Dashboard"), Settings →
-  Dashboard, the Dashboard link over Home's machines, and the phone's
-  Machines list. `helm machines --load` and `helm agents` give the same
+  Dashboard, and the Dashboard link on computer Home. `helm machines --load` and `helm agents` give the same
   numbers to agents.
 - **What it shows:** compute online (machines, CPU, memory, GPUs), each
   machine's load (`machine.stats`, read only while the screen is open; GPUs
@@ -95,7 +104,10 @@
 - **Prove (screen only):** `$V key Control+Shift+s; $V click Updates; $V
   text` shows "verify-<you>" and the repo's current commit.
 - **Traps:** never press either GitHub button in the private copy: it runs
-  from the real repo. Machines sync the newest committed version between
+  from the real repo. To prove a button, run `verify-helm` inside a private
+  clone whose `origin` is another private clone, with a `systemctl` that
+  always fails first in `PATH`. Without that, the update restarts the owner's
+  real Helm. Machines sync the newest committed version between
   themselves; GitHub pulls happen only from the explicit button. Linux
   background services and macOS login services can take these updates.
   Native Windows has no automatic service replacement. Open apps reload at a quiet moment.
@@ -103,9 +115,11 @@
   chats and open transfers never postpone replacement.
 - **Coding tools:** Helm runs each tool's own updater every six hours. An
   npm tool in a folder in the home (`npm i -g --prefix ~/.local`, used where
-  npm's own folder needs sudo) updates into that same folder. Before this,
-  Codex and Pi on `why` stayed old with "another Node version?". On a
-  model launch, the Claude Code build that knows the model is often only on
+  npm's own folder needs sudo) updates into that same folder. Helm postpones
+  npm updates while a chat uses the tool. During a Codex update, npm can
+  remove the command while it downloads the package. A new Codex server
+  waits for npm to finish. Running servers can still take messages.
+  On a model launch, the Claude Code build that knows the model is often only on
   the early channel. A build that does not know a model treats it as 200k
   and compacts early. So when the program does not name a model on
   Anthropic's page, Helm installs the newer early build.
@@ -128,3 +142,25 @@
   both.
 - **Tests:** `test/integrations`. Design:
   [`docs/integrations.md`](../integrations.md).
+
+## Guest access
+
+- Open Settings and select Guest access. Use the command palette or
+  `helm guest --help` for the other ways in. The VM holds all guest links.
+  Select tools on one or more machines. A link with a loopback address
+  works only on the VM. Use a public HTTPS home for other people.
+- Keep guests out of pairing. The first tab to select **Open workspace**
+  exchanges the link for temporary access. Reload in that tab to reconnect.
+  Closing it loses access. Create a new link for a different browser.
+  Guest code and conversations stay in the page. Copy them before leaving.
+- Each Python run starts with empty temporary storage. The tool requires
+  Linux with systemd user scopes, Bubblewrap, Python 3 and libseccomp.
+  Chat uses a shared local model or a paid OpenAI API profile. Select an
+  API profile only if the guest can spend from that account. Guest chats
+  have no tools. The owner's terminal agents and login sessions stay private.
+- **Prove** in a private Helm. Choose Python and create a link. Open it
+  in a fresh browser and run the sample. Check for “Hello from Helm!”.
+  Try the link in another browser. It must refuse access. Extend the link,
+  then revoke it during a run. The workspace must close.
+- **Tests** in `test/hub-authz.test.mjs` cover reuse, machine selection,
+  expiry, restarts and revocation.

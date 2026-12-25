@@ -134,8 +134,12 @@ export class SessionWorktrees {
   }
 
   async sweep() {
+    const visited = new Set();
     for (const s of [...this.#core.index.values()]) {
-      if (s.chatWorktree && s.chatWorktree.setup !== 'running') await this.tidy(s);
+      const worktree = s.chatWorktree;
+      if (!worktree || worktree.setup === 'running' || visited.has(worktree.path)) continue;
+      visited.add(worktree.path);
+      await this.tidy(s);
     }
   }
 
@@ -160,6 +164,7 @@ export class SessionWorktrees {
     const merged = !quiet;
     // What to do with the folder: null keeps it, 'park' keeps only the branch.
     const verdict = async () => {
+      if (this.#visited(s)) return null;
       const reason = await keepReason(s.chatWorktree, { merged });
       if (!reason) return 'remove';
       if (reason === 'unmerged' && quiet && !await uncommitted(s.chatWorktree, { ignored: true })) return 'park';
@@ -228,6 +233,27 @@ export class SessionWorktrees {
   }
 
   /**
+   * A chat the owner opened in this folder has no worktree record, so Helm
+   * could not rebuild the folder for it: the folder stays while it is listed.
+   * Helpers of the worktree's own chats do not count; `canReturnTask` waits
+   * for them.
+   */
+  #visited(s) {
+    const root = expand(s.chatWorktree.path), index = this.#core.index;
+    const own = (o) => {
+      for (const seen = new Set(); o && !seen.has(o); o = index.get(o.delegation?.parentId)) {
+        if (o === s || o.chatWorktree?.path === s.chatWorktree.path) return true;
+        seen.add(o);
+      }
+      return false;
+    };
+    return [...index.values()].some((o) => {
+      const cwd = o.cwd ? expand(o.cwd) : '';
+      return (cwd === root || cwd.startsWith(`${root}/`)) && !own(o);
+    });
+  }
+
+  /**
    * A deleted chat takes its worktree along when nothing in it would be lost.
    * A parked one has only its branch: it goes if merged, because no chat is
    * left to check it later. Unmerged work stays.
@@ -237,7 +263,7 @@ export class SessionWorktrees {
     if ([...this.#core.index.values()].some((o) => o !== s && o.chatWorktree?.path === s.chatWorktree.path)) return;
     try {
       if (!existsSync(expand(s.chatWorktree.path))) await dropMergedBranch(s.chatWorktree);
-      else if (!await keepReason(s.chatWorktree, { merged: false })) await removeChatWorktree(s.chatWorktree);
+      else if (!this.#visited(s) && !await keepReason(s.chatWorktree, { merged: false })) await removeChatWorktree(s.chatWorktree);
     } catch (err) { this.#sessions.log(`[${s.id}] could not remove its worktree: ${err.message}`); }
   }
 }

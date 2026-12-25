@@ -40,6 +40,9 @@ export function launchAccount(wanted, profiles, statuses, windows, now = Date.no
 export function launchModel(requested, catalog, preferred) {
   const list = catalog?.selectableModels;
   if (!requested || !list?.length || list.includes(requested)) return { model: requested };
+  // A saved model can work before a provider lists it. Only a known
+  // sign-in failure rules it out before the driver gets a chance to try it.
+  if (requested === preferred && !catalog.signedOut?.some(id => requested.startsWith(`${id}/`))) return { model: requested };
   if (!requested.includes('/') && list.filter(value => value.endsWith(`/${requested}`)).length === 1) return { model: requested };
   const model = [preferred, catalog.startModel, catalog.default].find(value => list.includes(value)) ?? list[0];
   return { model, notice: `Helm used ${model} because this account cannot use ${requested}.` };

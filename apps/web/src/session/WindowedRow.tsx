@@ -35,7 +35,10 @@ export function WindowedRow({ children, enabled, eager = false, force = false, t
     const node = box.current, root = node?.closest('.chat');
     if (!enabled || !node || !root) return;
     const change = (inside: boolean) => {
-      pin.current = inside && !rendered.current && root.scrollHeight - root.scrollTop - root.clientHeight < 80;
+      // The observer reports every placeholder once on mount. An empty
+      // row outside the window has no selection or height to measure.
+      if (!inside && !rendered.current && !visible.current) return;
+      pin.current = inside && !rendered.current && root.scrollHeight - root.scrollTop - root.clientHeight < 2;
       visible.current = inside;
       if (!inside) {
         const selection = window.getSelection();
@@ -53,8 +56,9 @@ export function WindowedRow({ children, enabled, eager = false, force = false, t
     return observe(root, node, change);
   }, [enabled]);
   useLayoutEffect(() => {
+    if (!shown) return;
     const node = box.current, root = node?.closest('.chat');
-    if (!shown || !node || !root) return;
+    if (!node || !root) return;
     const measure = () => {
       const next = node.getBoundingClientRect().height;
       const delta = next - height.current;
@@ -62,6 +66,8 @@ export function WindowedRow({ children, enabled, eager = false, force = false, t
       if (pin.current) root.scrollTop = root.scrollHeight;
       else if (above.current && delta) root.scrollTop += delta;
       above.current = false; pin.current = false;
+      // Moving the page ends a smooth scroll halfway. Let a jump go on.
+      if (delta) root.dispatchEvent(new Event('rowresize'));
     };
     measure();
     const resize = new ResizeObserver(measure); resize.observe(node);

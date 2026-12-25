@@ -5,8 +5,10 @@ import { EventEmitter } from 'node:events';
 import { mkdtempSync, writeFileSync, chmodSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
+import { buildSync } from 'esbuild';
 import { fakeCli, collect } from './helpers.mjs';
 import { PiDriver, OmpDriver } from '../packages/connect/src/drivers/pi.js';
+import { PI_SETTINGS_EXTENSION } from '../packages/connect/src/pi-settings.js';
 import { ManagedChat } from '../packages/connect/src/chat-cli.js';
 import { LegacyInputDelivery } from '../packages/connect/src/legacy-input-delivery.js';
 import { EventLog } from '../packages/connect/src/events.js';
@@ -29,7 +31,7 @@ test('pi: get_state seeds model/effort/title, prompt streams text exactly once',
   await driver.send('say helm-ok');
   const done = await log.until((e) => e.type === 'turn.done');
   assert.equal(done.status, 'ok');
-  assert.deepEqual(done.usage, { input: 120, output: 6, cacheRead: 10 });
+  assert.deepEqual(done.usage, { input: 120, output: 6, cacheRead: 10, cacheWrite: 0 });
   assert.equal(done.costUsd, 0.0042);
 
   // init carries the provider-qualified selector, not the bare id.
@@ -157,9 +159,24 @@ const compaction = async (prefix, reason, willRetry, before) => {
 };
 const confirm = (id) => {
   const answered = new Promise((r) => answers.set(id, r));
-  out({ type: 'extension_ui_request', id, method: 'confirm', title: 'Allow ' + id + '?', message: id });
+  out({ type: 'extension_ui_request', id, method: 'confirm', title: 'Allow ' + id + '?', message: id,
+    ...(process.env.FAKE_ASK_MS ? { timeout: Number(process.env.FAKE_ASK_MS) } : {}) });
   return answered;
 };
+// The add-on side of a question, as each tool answers a cancel: omp sends a
+// frame, pi says nothing. Helm's own extension watches pi's.
+const ui = {
+  setStatus: (statusKey, statusText) => out({ type: 'extension_ui_request', id: 's', method: 'setStatus', statusKey, statusText }),
+  confirm: (id, message, { signal } = {}) => Promise.race([confirm(id), new Promise((r) => signal?.addEventListener('abort', () => {
+    if (scenario.startsWith('omp')) out({ type: 'extension_ui_request', id: 'c', method: 'cancel', targetId: id });
+    r(false);
+  }))]),
+};
+if (process.env.FAKE_EXTENSION) {
+  const handlers = new Map();
+  (await import(process.env.FAKE_EXTENSION)).default({ on: (name, fn) => handlers.set(name, fn), getCommands: () => [], getThinkingLevel: () => 'high' });
+  await handlers.get('session_start')({}, { ui, sessionManager: { getSessionId: () => 'live', getSessionFile: () => null } });
+}
 async function onMessage(m) {
   if (m.type === 'extension_ui_response') { answers.get(m.id)?.(m); return; }
   switch (m.type) {
@@ -167,6 +184,7 @@ async function onMessage(m) {
     case 'get_commands': return ok(m, { commands: [] });
     case 'get_available_thinking_levels': return ok(m, { levels: ['low', 'high'] });
     case 'set_thinking_level':
+      if (scenario.endsWith('cancelled-question')) stopped();
       if (scenario === 'failed-follow-up') {
         out({ type: 'agent_start' });
         text('follow-up answer');
@@ -277,6 +295,15 @@ async function onMessage(m) {
     out({ type: 'agent_end', messages: [], willRetry: false });
   } else if (scenario === 'dialogs') {
     await Promise.all([confirm('d1'), confirm('d2')]);
+    text('done');
+    out({ type: 'agent_end', messages: [], willRetry: false });
+  } else if (scenario.endsWith('cancelled-question') && m.message === 'ask') {
+    // The test cancels it, once the card is open: see set_thinking_level.
+    const stop = new AbortController();
+    stopped = () => stop.abort();
+    if (process.env.FAKE_BACKGROUND_ASK) void ui.confirm('background', '');
+    const asked = ui.confirm('q', '', { signal: stop.signal });
+    await asked;
     text('done');
     out({ type: 'agent_end', messages: [], willRetry: false });
   } else if (scenario === 'overflow') {
@@ -501,6 +528,86 @@ test('pi: answering one of two dialogs keeps "needs you"', async (t) => {
   assert.equal(driver.status, 'idle');
 });
 
+test('pi: a stop closes the open questions, and the reply ends', async (t) => {
+  const { driver, log } = livePi(t, 'dialogs');
+  await driver.send('two asks');
+  await log.until(() => log.of('permission.request').length === 2);
+  await driver.interrupt();
+  assert.deepEqual(log.of('permission.resolved').map((e) => e.decision), ['cancelled', 'cancelled']);
+  assert.equal((await log.until((e) => e.type === 'turn.done')).status, 'interrupted');
+  assert.equal(driver.status, 'idle');
+});
+
+/** Helm's own Pi extension, as a file that the fake agent can load. */
+const helmExtension = (t) => {
+  const dir = mkdtempSync(join(tmpdir(), 'helm-pi-extension-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const outfile = join(dir, 'helm-settings.mjs');
+  buildSync({ entryPoints: [PI_SETTINGS_EXTENSION], outfile, bundle: true, platform: 'node', format: 'esm', logLevel: 'error' });
+  return outfile;
+};
+
+for (const [name, scenario, cls] of [['pi', 'cancelled-question', PiDriver], ['omp', 'omp-cancelled-question', OmpDriver]]) {
+  test(`${name}: a question that its add-on cancels closes, and the next message arrives`, async (t) => {
+    const { driver, log } = livePi(t, scenario, { cls, env: name === 'pi' ? { FAKE_EXTENSION: helmExtension(t) } : {} });
+    await driver.send('ask');
+    await log.until((e) => e.type === 'permission.request' && e.requestId === 'q');
+    assert.equal(driver.status, 'blocked');
+    await driver.setEffort('high'); // the fake add-on cancels its question now
+    await log.until((e) => e.type === 'turn.done');
+    assert.deepEqual(log.of('permission.resolved').map((e) => [e.requestId, e.decision]), [['q', 'cancelled']]);
+    assert.equal(driver.pending.size, 0);
+    assert.equal(driver.status, 'idle');
+    await driver.send('next');
+    await log.until(() => log.of('turn.done').length === 2);
+    assert.ok(log.of('item.delta').some((e) => e.text === 'answer'));
+    assert.equal(driver.status, 'idle');
+  });
+}
+
+test('pi: a cancelled question leaves another open question alone, also after a restart', async (t) => {
+  const { driver, log } = livePi(t, 'cancelled-question', { env: { FAKE_EXTENSION: helmExtension(t), FAKE_BACKGROUND_ASK: '1' } });
+  await driver.send('ask');
+  await log.until((e) => e.type === 'permission.request' && e.requestId === 'q');
+  assert.deepEqual([...driver.pending.keys()], ['background', 'q']);
+  await driver.setEffort('high'); // the fake add-on cancels its question now
+  await log.until((e) => e.type === 'turn.done');
+  assert.deepEqual([...driver.pending.keys()], ['background']);
+  assert.equal(driver.status, 'blocked');
+
+  const asks = log.of('permission.request');
+  const closed = JSON.stringify({ closed: asks.find((e) => e.requestId === 'q').dialogKey });
+  const child = spawn(process.execPath, ['-e', `process.stdin.on("data", d => { for (const l of String(d).trim().split("\\n")) { const m = JSON.parse(l); console.log(JSON.stringify({ id: m.id, type: "response", command: m.type, success: true, data: {} })); } });
+    console.log(JSON.stringify({ type: "extension_ui_request", id: "s", method: "setStatus", statusKey: "helm-dialog", statusText: ${JSON.stringify(closed)} }))`],
+  { stdio: ['pipe', 'pipe', 'ignore'] });
+  const next = new PiDriver({ cmd: '/bin/false', args: [], cwd: tmpdir(), env: {}, procHost: heldBy(child), procId: 's',
+    openTurn: () => null, pendingEvents: () => asks, resumeEvents: () => [] });
+  t.after(() => next.kill());
+  const after = collect(next);
+  await next.start();
+  await after.until((e) => e.type === 'permission.resolved');
+  assert.deepEqual([...next.pending.keys()], ['background']);
+});
+
+test('pi: a question closes when its time is over, also after a restart', async (t) => {
+  const { driver, log } = livePi(t, 'dialogs', { env: { FAKE_ASK_MS: '30' } });
+  await driver.send('two asks');
+  await log.until(() => log.of('permission.resolved').length === 2);
+  assert.equal(driver.pending.size, 0);
+  assert.equal(driver.status, 'working');
+
+  const ask = log.of('permission.request')[0];
+  const child = spawn(process.execPath, ['-e', 'process.stdin.on("data", d => { for (const l of String(d).trim().split("\\n")) { const m = JSON.parse(l); console.log(JSON.stringify({ id: m.id, type: "response", command: m.type, success: true, data: {} })); } })'],
+    { stdio: ['pipe', 'pipe', 'ignore'] });
+  const next = new PiDriver({ cmd: '/bin/false', args: [], cwd: tmpdir(), env: {}, procHost: heldBy(child), procId: 's',
+    openTurn: () => null, pendingEvents: () => [ask], resumeEvents: () => [] });
+  t.after(() => next.kill());
+  const after = collect(next);
+  await next.start();
+  await after.until((e) => e.type === 'permission.resolved' && e.requestId === ask.requestId);
+  assert.equal(next.pending.size, 0);
+});
+
 test('pi: a palette read and a send during a cold start share one finished start', async (t) => {
   // The palette starts the agent first; the send must wait for that whole
   // start - the version check included - not prompt a half-started one
@@ -513,6 +620,16 @@ test('pi: a palette read and a send during a cold start share one finished start
   await log.until((e) => e.type === 'turn.done');
   assert.equal(readFileSync(spawns, 'utf8').trim().split('\n').length, 1, 'one pi process');
   assert.deepEqual(log.of('status').map((e) => e.status), ['working', 'idle']);
+});
+
+test('pi: a message that a stop refuses leaves the chat idle', async (t) => {
+  const { driver, log } = livePi(t, 'plain');
+  const refused = { beforeWrite: () => { throw new Error('stopped'); } };
+  await assert.rejects(driver.send('one', refused), /stopped/);
+  assert.equal(driver.status, 'idle');
+  await driver.interrupt();
+  await driver.send('two');
+  assert.equal((await log.until((e) => e.type === 'turn.done')).status, 'ok');
 });
 
 test('pi: a start that fails settles back to idle', async () => {
@@ -561,6 +678,36 @@ test('pi adopt: a process still running keeps its turn working', async (t) => {
   await driver.start();
   assert.equal(log.of('turn.done').length, 0);
   assert.equal(driver.status, 'working');
+});
+
+test('pi adopt: the message that Pi was writing is not shown again, and the price is of the whole reply', async () => {
+  let read;
+  const lines = (...frames) => read(frames.map((frame) => JSON.stringify(frame) + '\n').join(''));
+  const pipe = { onData: (cb) => { read = cb; }, onExit: () => {}, end: () => {}, kill: () => {}, detach: () => {},
+    write: (line) => { const { id, type } = JSON.parse(line); lines({ id, type: 'response', command: type, success: true, data: { isStreaming: true } }); } };
+  const events = [{ type: 'turn.start', turnId: 'turn-a' },
+    { type: 'item.start', id: 'k1:0', turnId: 'turn-a', kind: 'thinking' }, { type: 'item.done', id: 'k1:0' },
+    { type: 'reply.usage', turnId: 'turn-a', usage: { input: 5, output: 1, cost: { total: 0.5 } } },
+    { type: 'item.start', id: 'm1:1', turnId: 'turn-a', kind: 'text' }];
+  const driver = new PiDriver({ cmd: '/bin/false', args: [], cwd: tmpdir(), env: {}, procHost: { hasProc: () => true, procPipe: () => pipe }, procId: 's',
+    openTurn: () => 'turn-a', resumeEvents: () => events });
+  const log = collect(driver);
+  await driver.start();
+  const content = [{ type: 'thinking', text: 'plan' }, { type: 'text', text: 'All done.' }];
+  lines({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 1, delta: ' done.' } },
+    { type: 'message_end', message: { role: 'assistant', content } });
+  assert.deepEqual(log.of('item.start'), []);
+  assert.deepEqual(log.of('item.delta').map((e) => [e.id, e.text]), [['m1:1', ' done.']]);
+  assert.deepEqual(log.of('item.done').map((e) => e.id), ['m1:1']);
+  lines({ type: 'message_start', message: { role: 'assistant', content: [] } },
+    { type: 'message_end', message: { role: 'assistant', content, usage: { input: 7, output: 2, cost: { total: 0.25 } } } });
+  assert.equal(log.of('item.start').length, 2);
+  assert.ok(log.of('item.start').every((e) => !events.some((old) => old.id === e.id)));
+  // The price is for all model calls, also the one before the restart.
+  lines({ type: 'message_end', message: { role: 'assistant', content: [], usage: { input: 1, output: 1, cost: { total: 0.125 } } } },
+    { type: 'agent_end', messages: [{ role: 'assistant', content: [], usage: { input: 1, output: 1, cost: { total: 0.125 } } }] }, { type: 'agent_settled' });
+  const [{ usage, costUsd }] = log.of('turn.done');
+  assert.deepEqual([usage.input, usage.output, costUsd], [13, 4, 0.875]);
 });
 
 test('pi: a cycle the agent starts by itself is its own turn, open through a quiet gap until it settles', async (t) => {

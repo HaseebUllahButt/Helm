@@ -1,3 +1,4 @@
+import { MEMORY_STOP } from './cgroup-scope.js';
 import { usageResetAt, isUsageLimit, isAccountAuthError } from './usage-recovery.js';
 import { nonAgentClaudeTask } from './claude-tasks.js';
 import { isWakeTurn, trackDelegationReply, unreadHelperTask } from './delegation.js';
@@ -115,11 +116,13 @@ export class DriverEvents {
         this.#core.save();
       }
     }
-    // A helper started or moved on: its card follows now, not at the next poll.
-    if (e.type === 'subagent.status' || (e.type === 'item.start' && e.kind === 'subagent')
-      || (e.type === 'item.done' && s.nativeCards?.some((card) => card.toolUseId === e.id))) void this.#core.subagents.refreshNative(s);
     if ((e.type === 'turn.done' && e.status === 'interrupted') || (e.type === 'status' && e.status === 'exited')) {
-      if (s.nativeAgents) { delete s.nativeAgents; this.#core.delegation.refreshTeam(s); this.#core.save(); }
+      if (e.status === 'exited') delete s.claudeCommands;
+      if (s.nativeAgents || (e.status === 'exited' && s.team?.background)) {
+        delete s.nativeAgents;
+        this.#core.delegation.refreshTeam(s, { background: e.status === 'exited' ? false : s.team?.background });
+        this.#core.save();
+      }
     }
     const staleClaudeConversation = s.engine === 'claude'
       && e.type === 'turn.done'
@@ -144,6 +147,8 @@ export class DriverEvents {
       for (const key of ['model', 'effort', 'mode', 'speed', 'permissionControl']) {
         if (Object.hasOwn(e, key)) s[key] = e[key] || null;
       }
+      // Remembered, so it holds after the agent starts again (codex.js `setSpeed`).
+      if (Object.hasOwn(e, 'speed')) s.normalSpeed = !s.speed || undefined;
       if (this.#core.index.has(s.id)) this.#core.save();
       this.#sessions.emit('session', s);
       return;
@@ -156,6 +161,7 @@ export class DriverEvents {
       return;
     }
     if (e.type === 'status') {
+      if (e.status === 'exited' && current === d && !d.killed && !s.delegation && !s.external) this.#endLostTurn(s, d, e);
       if (e.status === 'exited' && current === d) this.#core.delegation.processGone(s, { code: e.code, signal: e.signal, memory: e.memory === true });
       // A closed process is not a closed conversation: the next message
       // resumes it. Only an explicit kill removes the session.
@@ -178,6 +184,7 @@ export class DriverEvents {
       if (status !== s.status && this.#core.index.has(s.id)) {
         const previous = s.status;
         s.status = status;
+        if (s.editFiles && (status === 'idle' || previous === 'idle')) delete s.editFiles;
         s.updatedAt = Date.now();
         this.#core.save();
         this.#sessions.emit('session', s);
@@ -378,6 +385,13 @@ export class DriverEvents {
     }
     const event = this.#sessions.events.append(s.id, forwarded);
     s.lastSeq = event.seq;
+    // Read after append so the last helper cannot leave a stale working card.
+    const finishedHelper = e.type === 'subagent.status' && e.status !== 'working'
+      || e.type === 'turn.done' && s.nativeCards?.some(c => c.fromLog && c.status === 'working');
+    if (finishedHelper || e.type === 'subagent.status' || (e.type === 'item.start' && e.kind === 'subagent')
+      || (e.type === 'item.done' && s.nativeCards?.some((card) => card.toolUseId === e.id))) {
+      void this.#core.subagents.refreshNative(s, { force: !!finishedHelper });
+    }
     this.#sessions.emit('event', { id: s.id, event });
     if (recoveredAfterAppend) this.#core.delivery.confirmUnconfirmed(s, recoveredAfterAppend, true);
     if (e.type === 'subagent.status' && e.status === 'idle' && s.delegation && !this.#sessions.hasActiveDelegations(s.id)
@@ -421,6 +435,22 @@ export class DriverEvents {
     return { forwarded: ticket || recovered ? { ...event, inputId: ticket ?? recovered,
       ...(entry?.source === 'agent' ? { source: 'agent' } : {}),
       ...(entry?.checkpoint ? { checkpoint: entry.checkpoint } : {}) } : event, recovered };
+  }
+
+  /**
+   * The agent died in the middle of a reply and its driver did not end that
+   * reply. End it here, so the chat says so and offers to resume. A helper's
+   * lost work is closed by processGone.
+   */
+  #endLostTurn(s, d, exit) {
+    const turn = this.#sessions.events.activeTurn(s.id);
+    // A message the agent never confirmed is settled by its delivery record.
+    if (!turn || String(turn.turnId).startsWith('local-')) return;
+    const { forkFrom } = s;
+    this.onDriverEvent(s, d, { type: 'turn.done', turnId: turn.turnId, status: s.stoppedAt ? 'interrupted' : 'error',
+      ...(s.stoppedAt ? {} : { error: exit.memory ? MEMORY_STOP : 'The agent stopped before the reply finished.' }) });
+    // The branch may not be saved yet: its next start checks (drivers/claude.js).
+    if (forkFrom) { s.forkFrom = forkFrom; this.#core.save(); }
   }
 
   /** Record a driver's turn.done; false when that turn was already closed. */

@@ -40,7 +40,7 @@ const setup = async (t, extra = {}) => {
 
 test('a native browser starts at the requested page with copied logins already present', { timeout: 60000, skip: noChromium }, async t => {
   const wrapper = join(process.env.HELM_DIR, 'chromium-first-page');
-  writeFileSync(wrapper, `#!/bin/sh\nexec ${realChromium} --headless=new --no-sandbox "$@"\n`, { mode: 0o755 });
+  writeFileSync(wrapper, `#!/bin/sh\nexec '${realChromium}' --headless=new --no-sandbox "$@"\n`, { mode: 0o755 });
   const before = process.env.HELM_WINDOW_CHROMIUM;
   process.env.HELM_WINDOW_CHROMIUM = wrapper;
   t.after(() => { if (before === undefined) delete process.env.HELM_WINDOW_CHROMIUM; else process.env.HELM_WINDOW_CHROMIUM = before; });
@@ -63,19 +63,19 @@ test('a native browser starts at the requested page with copied logins already p
 test('a lock left by a crash never closes another program that now has its process number', { skip: process.platform === 'win32' }, async t => {
   const profile = mkdtempSync(join(process.env.HELM_DIR, 'lock-'));
   const run = (...args) => {
-    const child = spawn(process.execPath, ['-e', 'setInterval(() => {}, 1000)', ...args], { stdio: 'ignore' });
+    const child = spawn(process.execPath, ['-e', 'console.log("up"); setInterval(() => {}, 1000)', '--', ...args], { stdio: ['ignore', 'pipe', 'ignore'] });
     t.after(() => child.kill('SIGKILL'));
     return child;
   };
   const lock = (pid, host = hostname()) => { rmSync(join(profile, 'SingletonLock'), { force: true }); symlinkSync(`${host}-${pid}`, join(profile, 'SingletonLock')); };
   // Wait until each program really runs, so its command line is its own.
-  const other = run(); await once(other, 'spawn');
+  const other = run(); await once(other.stdout, 'data');
   lock(other.pid);
   assert.equal(profilePid(profile), null);
   assert.equal(await stopWindow(profile), false);
   assert.equal(other.exitCode, null); assert.equal(other.signalCode, null);
   // Another machine's lock in a synced folder is not this machine's process.
-  const owner = run(`--user-data-dir=${profile}`); await once(owner, 'spawn');
+  const owner = run(`--user-data-dir=${profile}`); await once(owner.stdout, 'data');
   lock(owner.pid, 'elsewhere');
   assert.equal(profilePid(profile), null);
   // The browser that really runs this profile is still closed.
@@ -108,6 +108,25 @@ test('a closed window keeps its tabs asleep; listing does not reopen it, the age
   // The agent's next step opens the window again, on the same tab and page.
   assert.equal((await manager.run('one', a.tab.id, { kind: 'evaluate', script: 'location.origin' })).value, url);
   assert.equal(windows.length, 2); assert.equal((await manager.list('one')).open, true);
+});
+
+test('a Helm restart, or a move to the owner’s browser, while saved tabs open again loses none of them', { timeout: 60000, skip: noChromium }, async t => {
+  const held = [], waiters = []; let asked = 0;
+  const slow = createServer((req, res) => { asked++; held.push(res); for (const wake of waiters.splice(0)) wake(); });
+  await new Promise(resolve => slow.listen(0, '127.0.0.1', resolve));
+  t.after(() => { slow.closeAllConnections(); slow.close(); });
+  const { manager, url } = await setup(t);
+  const rows = [`${url}/a`, `http://127.0.0.1:${slow.address().port}/b`, `${url}/c`].map((address, i) => ({ id: String(i).repeat(16), engine: 'chromium', url: address }));
+  mkdirSync(join(manager.directory, 'one')); writeFileSync(join(manager.directory, 'one', 'tabs.json'), JSON.stringify(rows));
+  const step = manager.run('one', rows[0].id, { kind: 'look' }).catch(() => {});
+  while (!asked) await new Promise(resolve => waiters.push(resolve));
+  // The owner's browser connects: the tabs move only once they are all open.
+  const { shared, modeChoice } = manager;
+  shared.helmFallback = true; manager.modeChoice = 'extended'; manager.relay = { connected: true, stop: async () => {} };
+  await manager.sweep(); manager.modeChoice = modeChoice; manager.relay = null;
+  assert.ok(manager.shared === shared, 'the window stays while its tabs open');
+  await manager.stop(); await step;
+  assert.deepEqual((await manager.savedRows('one')).map(row => row.id).sort(), rows.map(row => row.id));
 });
 
 test('a saved browser tab waits for its own profile after Helm restarts', async () => {
@@ -183,6 +202,22 @@ test('a web chat uses the copied profile in Helm’s window, including after the
   assert.equal(await readAccount(), 'account=Work');
 });
 
+test('a chat that comes back never puts old sign-ins over the ones the shared window has now', { timeout: 60000, skip: noChromium }, async t => {
+  const { manager, url } = await setup(t);
+  const cookie = (name, value) => ({ name, value, domain: '127.0.0.1', path: '/', expires: -1, httpOnly: false, secure: false, sameSite: 'Lax' });
+  const signIn = async (sid, value) => { const { tab } = await manager.open(sid, { url }); await manager.run(sid, tab.id, { kind: 'evaluate', script: `document.cookie = 'account=${value}; path=/'` }); return tab; };
+  const cookies = async (sid, tab) => (await manager.run(sid, tab.id, { kind: 'evaluate', script: 'document.cookie' })).value.split('; ').sort();
+  const one = await signIn('one', 'first'); await manager.closeShared();
+  const two = await signIn('two', 'second'); await manager.closeShared();
+  // An older Helm left this chat its own copy.
+  const old = join(manager.directory, 'one', 'storage.json');
+  writeFileSync(old, JSON.stringify({ cookies: [cookie('account', 'first'), cookie('other', 'kept')] }));
+  assert.deepEqual(await cookies('one', one), ['account=second', 'other=kept']);
+  assert.equal(existsSync(old), false, 'the copy is used once');
+  await manager.closeShared();
+  assert.deepEqual(await cookies('two', two), ['account=second', 'other=kept'], 'also a sign-in Chromium drops with its window');
+});
+
 test('every chat shares one window: each has its own tabs, the owner keeps theirs, and the window closes when no chat needs it', { timeout: 60000, skip: noChromium }, async t => {
   const { manager, url, windows } = await setup(t);
   const a = await manager.open('one', { url }), b = await manager.open('two', { url: `${url}/#two` });
@@ -211,11 +246,15 @@ test('every chat shares one window: each has its own tabs, the owner keeps their
 test('a window nobody used for a while is put away; its tabs sleep and come back', { timeout: 60000, skip: noChromium }, async t => {
   const { manager, url, windows } = await setup(t, { windowIdleMs: 60000 });
   const a = await manager.open('one', { url });
-  manager.watched = async () => false;
+  const tab = manager.tabs.get(a.tab.id), watched = manager.watched;
   await manager.sweep(); assert.equal(manager.windowContexts.size, 1, 'used a moment ago');
-  manager.tabs.get(a.tab.id).lastUsed -= 61000; manager.watched = async () => true;
+  tab.lastUsed -= 61000; manager.watched = async () => true;
   await manager.sweep(); assert.equal(manager.windowContexts.size, 1, 'the owner is looking at it');
-  manager.watched = async () => false;
+  manager.watched = watched;
+  await manager.hold('one', a.tab.id, true, { by: 'handoff', note: 'pay' }); tab.lastUsed -= 61000;
+  await manager.sweep(); assert.equal(manager.windowContexts.size, 1, 'the owner has it, maybe with a half-filled form');
+  await manager.hold('one', a.tab.id, false); await manager.sweep(); assert.equal(manager.windowContexts.size, 1, 'the agent gets time to read it');
+  tab.lastUsed -= 61000;
   await manager.sweep(); assert.equal(manager.windowContexts.size, 0);
   assert.deepEqual((await manager.list('one')).tabs.map(tab => [tab.id, tab.asleep]), [[a.tab.id, true]]);
   assert.equal((await manager.run('one', a.tab.id, { kind: 'evaluate', script: 'location.origin' })).value, url);
@@ -237,10 +276,14 @@ test('a deleted chat takes its browser with it; tidying removes old folders and 
   const { utimesSync } = await import('node:fs');
   for (const sid of ['old', 'recent', 'alive']) { mkdirSync(join(windowProfile(manager.directory, sid), 'component_crx_cache'), { recursive: true }); writeFileSync(join(manager.directory, sid, 'tabs.json'), '[]'); }
   const dayAgo = new Date(Date.now() - 25 * 3600000);
-  for (const path of [join(manager.directory, 'old'), join(manager.directory, 'old', 'tabs.json')]) utimesSync(path, dayAgo, dayAgo);
+  // The add-on of a chosen main browser, a folder nobody knows, and a chat that lives on another machine.
+  const kept = ['main/6272/extension/helm-link.json', 'unknown/file', 'guest-vm-chat1/tabs.json'].map(path => join(manager.directory, path));
+  for (const path of kept) { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, '[]'); }
+  for (const path of ['old', 'old/tabs.json', 'main', 'unknown', 'guest-vm-chat1', 'guest-vm-chat1/tabs.json']) utimesSync(join(manager.directory, path), dayAgo, dayAgo);
   manager.session = sid => { if (sid !== 'alive') throw new Error('unknown session'); return { id: sid }; };
   await manager.tidy();
   assert.equal(existsSync(join(manager.directory, 'old')), false, 'a chat gone for a day');
+  assert.deepEqual(kept.filter(path => !existsSync(path)), [], 'only a folder that is surely a deleted local chat’s goes');
   assert.equal(existsSync(join(manager.directory, 'recent', 'tabs.json')), true, 'maybe not loaded yet: kept');
   assert.equal(existsSync(join(manager.directory, 'alive', 'tabs.json')), true);
   assert.equal(existsSync(join(windowProfile(manager.directory, 'alive'), 'component_crx_cache')), false);
@@ -249,7 +292,7 @@ test('a deleted chat takes its browser with it; tidying removes old folders and 
 test('a Helm restart leaves the window open; the next Helm takes its tabs back without reloading them', { timeout: 90000, skip: !realChromium && 'no Chromium installed' }, async t => {
   // The real way of starting a window, kept off the screen for the test.
   const wrapper = join(process.env.HELM_DIR, 'chromium-headless');
-  writeFileSync(wrapper, `#!/bin/sh\nexec ${realChromium} --headless=new --no-sandbox "$@"\n`, { mode: 0o755 });
+  writeFileSync(wrapper, `#!/bin/sh\nexec '${realChromium}' --headless=new --no-sandbox "$@"\n`, { mode: 0o755 });
   const before = process.env.HELM_WINDOW_CHROMIUM; process.env.HELM_WINDOW_CHROMIUM = wrapper;
   t.after(() => { if (before === undefined) delete process.env.HELM_WINDOW_CHROMIUM; else process.env.HELM_WINDOW_CHROMIUM = before; });
   const { manager, url } = await setup(t, { launchWindow });

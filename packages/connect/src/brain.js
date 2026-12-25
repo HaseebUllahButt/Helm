@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HELM_DIR } from './paths.js';
+import { ConnectionHistory } from './connection-history.js';
 import { ownNode } from './own-node.js';
 import { M } from '@helm/protocol';
 import { stripBrief } from '@helm/protocol/brief';
@@ -17,7 +18,7 @@ import { stripBrief } from '@helm/protocol/brief';
  * off, before an id is called unknown - so a helper is never reported
  * missing just because its machine was slow to say so.
  */
-export async function findNetworkSession(id, { machines, snapshot, rpc, waitMs = 0, waitFor = () => true, onWait, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
+export async function findNetworkSession(id, { machines, snapshot, self, rpc, waitMs = 0, waitFor = () => true, onWait, sleep = (ms) => new Promise((r) => setTimeout(r, ms)) }) {
   if (!id) throw new Error('which session? `helm digest` lists them');
   const ask = async (env, machine) => {
     try {
@@ -33,7 +34,22 @@ export async function findNetworkSession(id, { machines, snapshot, rpc, waitMs =
     }
   };
   const entries = Object.entries(machines ?? {});
-  let inventories = await Promise.all(entries.map(([env, machine]) => ask(env, machine)));
+  // A full id names one chat on one machine. Ask the likely machines first,
+  // one at a time: this one, then the one that had it last. Every agent
+  // command starts here, and all machines together answer as slowly as the
+  // slowest one.
+  const early = new Map();
+  if (FULL_ID.test(id)) {
+    const last = Object.keys(snapshot?.machines ?? {}).find((env) => savedSessions(snapshot.machines[env]).some((s) => s.id === id));
+    for (const env of new Set([self, last])) {
+      if (!machines?.[env]) continue;
+      const found = await ask(env, machines[env]);
+      const session = found.answered && found.sessions.find((s) => s.id === id);
+      if (session) return { env, machine: found.machine, session, ...(found.numberedDelivery ? { numberedDelivery: true } : {}) };
+      early.set(env, found);
+    }
+  }
+  let inventories = await Promise.all(entries.map(([env, machine]) => early.get(env) ?? ask(env, machine)));
   const deadline = Date.now() + waitMs;
   for (let delay = 1000; ; delay = Math.min(delay * 2, 10_000)) {
     const hits = [];
@@ -125,6 +141,9 @@ export const shortId = (id) => {
   if (s.startsWith('pane:')) return s.slice(5);
   return s.slice(0, 6);
 };
+
+/** A whole chat id. A shorter one can match more than one chat. */
+export const FULL_ID = /^[0-9a-f]{12}$/;
 
 /** Whether a chat is the one a person named by its id, short id or start. */
 export const sessionMatches = (session, id) => session.id === id || shortId(session.id) === id || session.id.startsWith(id);
@@ -272,6 +291,16 @@ export function readThread(events = [], { limit = 40 } = {}) {
   return out.slice(-Math.max(1, limit));
 }
 
+/** A helper that ended more than a day ago has no line in the digest. */
+const oldHelper = (s, now) => !!s.delegation?.parentId && !s.unhomed
+  && ['done', 'error', 'interrupted'].includes(s.delegation.status ?? s.status)
+  && now - (s.delegation.finishedAt ?? s.updatedAt ?? 0) > DIGEST_HELPER_MS;
+/** Whether the digest shows a line of this chat, and so reads its log. */
+export const hasDigestLine = (s, now = Date.now()) => !s.archived && !oldHelper(s, now);
+
+/** The derived line of one chat; the log keeps it until the chat changes. */
+export const digestLine = (events, id) => events.derive(id, lastLine, 400, { name: 'last-line' });
+
 /**
  * This machine's own contribution to the digest: its session list, plus the
  * derived line for each driven session. Archived threads are left out - the
@@ -286,7 +315,7 @@ export function localDigest(sessions, events, now = Date.now()) {
   // digest, for every session, bought nothing.
   const lineOf = (s) => {
     if (String(s.id).startsWith('pane:') || String(s.id).startsWith('found:')) return null;
-    try { return events.derive ? events.derive(s.id, lastLine) : lastLine(events.tail?.(s.id, 400) ?? events.since(s.id, 0) ?? []); } catch { return null; }
+    try { return events.derive ? digestLine(events, s.id) : lastLine(events.tail?.(s.id, 400) ?? events.since(s.id, 0) ?? []); } catch { return null; }
   };
   // A thread's helpers ride along under it, nested, so a team started on a
   // machine nobody is watching still shows who is working on what. Finished
@@ -295,9 +324,7 @@ export function localDigest(sessions, events, now = Date.now()) {
   for (const s of sessions) {
     const parentId = s.delegation?.parentId;
     if (!parentId || s.unhomed || s.archived) continue;
-    const state = s.delegation.status ?? s.status;
-    if (['done', 'error', 'interrupted'].includes(state)
-      && now - (s.delegation.finishedAt ?? s.updatedAt ?? 0) > DIGEST_HELPER_MS) continue;
+    if (oldHelper(s, now)) continue;
     if (!kids.has(parentId)) kids.set(parentId, []);
     kids.get(parentId).push(s);
   }
@@ -320,7 +347,7 @@ export function localDigest(sessions, events, now = Date.now()) {
         engine: s.engine,
         model: s.model ?? null,
         brain: !!s.brain,
-        status: s.status === 'blocked' || s.team?.blocked ? 'blocked' : s.team?.working ? 'working' : s.status,
+        status: s.status === 'blocked' || s.team?.blocked ? 'blocked' : s.team?.working || s.team?.background ? 'working' : s.status,
         adopted: !!s.adopted,
         costUsd: s.costUsd ?? null,
         updatedAt: s.updatedAt ?? null,
@@ -360,7 +387,13 @@ export function snapshotReply(snap, { machines, have } = {}) {
 
 export function writeSnapshot(snap, file = SNAPSHOT) {
   mkdirSync(HELM_DIR, { recursive: true, mode: 0o700 });
-  writeFileSync(file, JSON.stringify(snap, null, 2), { mode: 0o600 });
+  // In one step: a file cut short by a full disk reads as empty, and the
+  // machines that are off cannot say again what they have.
+  const temporary = `${file}.${process.pid}.tmp`;
+  try {
+    writeFileSync(temporary, JSON.stringify(snap, null, 2), { mode: 0o600 });
+    renameSync(temporary, file);
+  } finally { rmSync(temporary, { force: true }); }
   return snap;
 }
 
@@ -398,7 +431,8 @@ const collapse = (p) => String(p ?? '').replace(/^\/home\/[^/]+/, '~');
  * short: this is prepended to what the owner types, so every line has to earn
  * a place in every message.
  */
-export function render(snap, { roster = {}, now = Date.now(), limit = 12 } = {}) {
+export function render(snap, { roster = {}, now = Date.now(), limit = 12,
+  connections = new ConnectionHistory(join(HELM_DIR, 'connection-history.json')).states } = {}) {
   const out = [];
   const ids = Object.keys({ ...roster, ...(snap?.machines ?? {}) });
   if (!ids.length) return 'No machines in this network yet.';
@@ -409,7 +443,10 @@ export function render(snap, { roster = {}, now = Date.now(), limit = 12 } = {})
     const name = roster[id]?.name ?? entry?.name ?? id.slice(0, 6);
     const online = !!roster[id]?.online;
     const sessions = entry?.sessions ?? [];
-    const when = online ? '' : ` · last seen ${ago(entry?.at, now)}`;
+    // A brief wake can connect the machine without refreshing its chat list.
+    const seen = connections[id]?.lastSeen;
+    const at = Number.isFinite(seen) && seen <= now && seen > (entry?.at ?? 0) ? seen : entry?.at;
+    const when = online ? '' : ` · last seen ${ago(at, now)}`;
     out.push(`${name} (${online ? 'online' : 'offline'}${when})`);
     if (entry?.folders?.length) {
       out.push('  Known folders (last observed; verify before using):');
