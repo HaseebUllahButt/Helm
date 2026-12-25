@@ -518,7 +518,7 @@ export class BrowserManager {
   async closeShared() {
     const context = this.shared; if (!context) return;
     const sids = [...this.windowContexts].filter(([, value]) => value === context).map(([sid]) => sid);
-    if (!context.helmOwnBrowser && sids.length && await this.savedCopiedProfile(sids[0], context)) await this.saveContext(sids[0], context).catch(() => {});
+    if (!context.helmOwnBrowser && sids.length) await this.saveContext(sids[0], context).catch(() => {});
     for (const sid of sids) { await this.persistTabs(sid).catch(() => {}); this.suspending.add(sid); }
     try {
       for (const sid of sids) { this.windowContexts.delete(sid); this.contexts.delete(sid); this.recovered.delete(sid); }
@@ -597,9 +597,18 @@ export class BrowserManager {
       context.helmJoined.add(sessionId);
       // The owner's own browser keeps its own logins: Helm never writes cookies there.
       if (context.helmOwnBrowser) { this.windowContexts.set(sessionId, context); return context; }
-      // Sign-ins this chat made in its own window, before the window was shared.
-      let storage; try { storage = JSON.parse(await readFile(join(this.directory, sessionId, 'storage.json'), 'utf8')); } catch { /* nothing signed in yet */ }
-      if (storage?.cookies?.length && !existsSync(this.copiedProfileFile(sessionId, context))) await context.addCookies(storage.cookies).catch(() => {});
+      // Sign-ins this chat made before the window was shared move in once. One
+      // the window already has is newer, so it stays.
+      const old = join(this.directory, sessionId, 'storage.json');
+      let storage; try { storage = JSON.parse(await readFile(old, 'utf8')); } catch { /* nothing signed in yet */ }
+      if (Array.isArray(storage?.cookies) && !existsSync(this.copiedProfileFile(sessionId, context))) {
+        const name = c => JSON.stringify([c.name, c.domain, c.path]);
+        try {
+          const has = new Set((await context.cookies()).map(name)), missing = storage.cookies.filter(c => !has.has(name(c)));
+          if (missing.length) await context.addCookies(missing);
+          await this.saveContext(sessionId, context); await rm(old, { force: true });
+        } catch { /* tried again when the chat joins the next window */ }
+      }
     }
     if (loginSeed?.cookies?.length && !context.helmOwnBrowser) await context.addCookies(loginSeed.cookies).catch(() => {});
     this.windowContexts.set(sessionId, context);
@@ -621,13 +630,15 @@ export class BrowserManager {
         if (existsSync(this.copiedProfileFile(null, { helmWindow: true }))) {
           try { seed = JSON.parse(await readFile(this.copiedWindowStorage(), 'utf8')); } catch { /* Chromium can have saved the cookies itself. */ }
         } else if (fresh) { const choice = await this.startingProfile(); if (choice.profileKey) seed = await this.logins.readLogins(choice.profileKey, { saved: true }).catch(() => null); }
+        else { try { seed = JSON.parse(await readFile(this.windowStorage(), 'utf8')); } catch { /* nothing to bring back */ } }
         try { context = await this.launchWindow(folder, { name: 'helm-browser' }); }
         catch (error) { throw new Error(`The browser could not open a window. ${String(error.message).split('\n')[0]}`); }
         context.helmFallback = this.extended;
       }
       context.helmWindow = true; context.helmJoined = new Set(); context.setDefaultTimeout(STEP_MS); context.setDefaultNavigationTimeout(NAV_MS);
       try {
-        if (seed?.cookies?.length) await context.addCookies(seed.cookies).catch(() => {});
+        // A window that stayed open has newer sign-ins than any saved copy.
+        if (seed?.cookies?.length && !context.helmAttached) await context.addCookies(seed.cookies).catch(() => {});
         await context.exposeBinding('__helmOwnerInput', ({ page }) => this.ownerInput(page));
         await context.addInitScript(WINDOW_PAGE_SCRIPT);
       } catch (error) { await context.close().catch(() => {}); throw error; }
@@ -844,6 +855,8 @@ export class BrowserManager {
   copiedProfileFile(sessionId, context) {
     return join(context.helmWindow ? this.directory : join(this.directory, sessionId), 'webchat-copied-profile.json');
   }
+  /** Sign-ins that Chromium itself drops when the shared window closes. */
+  windowStorage() { return join(this.directory, 'window-storage.json'); }
   copiedWindowStorage() { return join(this.directory, 'webchat-copied-storage.json'); }
   async savedCopiedProfile(sessionId, context) {
     try { return JSON.parse(await readFile(this.copiedProfileFile(sessionId, context), 'utf8')); }
@@ -872,11 +885,14 @@ export class BrowserManager {
     // Nothing from the owner's own browser is copied out.
     if (context.helmOwnBrowser) return;
     const folder = join(this.directory, sessionId); mkdirSync(folder, { recursive: true, mode: 0o700 }); await chmod(this.directory, 0o700); await chmod(folder, 0o700);
-    // A window keeps its own sign-ins in its profile folder; only its cookies
-    // are copied here. Reading site storage visits every framed site in a
-    // hidden tab, which flashes on the owner's screen.
-    const file = context.helmWindow && await this.savedCopiedProfile(sessionId, context) ? this.copiedWindowStorage() : join(folder, 'storage.json');
-    await this.writePrivate(file, context.helmWindow ? { cookies: await context.cookies(), origins: [] } : await context.storageState({ indexedDB: true }));
+    if (!context.helmWindow) return this.writePrivate(join(folder, 'storage.json'), await context.storageState({ indexedDB: true }));
+    // Every chat shares the window, and its profile folder keeps the sign-ins.
+    // A copy for each chat would bring old ones back over newer ones. Only
+    // cookies that end with the window are saved, once for all chats. Reading
+    // site storage visits every framed site in a hidden tab, which flashes on
+    // the owner's screen.
+    const cookies = await context.cookies(), copied = await this.savedCopiedProfile(sessionId, context);
+    await this.writePrivate(copied ? this.copiedWindowStorage() : this.windowStorage(), { cookies: copied ? cookies : cookies.filter(cookie => cookie.expires === -1), origins: [] });
   }
   register(sessionId, page) {
     const existing = [...this.tabs.values()].find(t => t.page === page); if (existing) return existing;

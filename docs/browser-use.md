@@ -320,8 +320,12 @@ The idea comes from opencode's Browse (MIT).
   A full-page screenshot still waits for fonts. An element screenshot
   (`screenshot <tab> <element>`) is cut to the visible part of that element,
   at full screen sharpness up to 1568 pixels, the most a model keeps.
-- Each chat's cookies and site storage are saved privately under
-  `~/.helm/browser` and come back after a restart. Actions, half-done
+- A hidden chat's cookies and site storage are saved privately under
+  `~/.helm/browser` and come back after a restart. The shared window keeps
+  its sign-ins in its own profile folder. Only cookies that Chromium drops
+  with the window are saved, in one file for all chats
+  (`window-storage.json`). Never save a copy for each chat: a chat that
+  slept for a week then signs every chat out. Actions, half-done
   navigation and form contents are not replayed.
 - Saved flows are kept only when every step succeeds, in 0600 files at
   `~/.helm/browser/flows/<name>.json`. Use names or selectors in flows, not

@@ -202,6 +202,22 @@ test('a web chat uses the copied profile in Helm’s window, including after the
   assert.equal(await readAccount(), 'account=Work');
 });
 
+test('a chat that comes back never puts old sign-ins over the ones the shared window has now', { timeout: 60000, skip: noChromium }, async t => {
+  const { manager, url } = await setup(t);
+  const cookie = (name, value) => ({ name, value, domain: '127.0.0.1', path: '/', expires: -1, httpOnly: false, secure: false, sameSite: 'Lax' });
+  const signIn = async (sid, value) => { const { tab } = await manager.open(sid, { url }); await manager.run(sid, tab.id, { kind: 'evaluate', script: `document.cookie = 'account=${value}; path=/'` }); return tab; };
+  const cookies = async (sid, tab) => (await manager.run(sid, tab.id, { kind: 'evaluate', script: 'document.cookie' })).value.split('; ').sort();
+  const one = await signIn('one', 'first'); await manager.closeShared();
+  const two = await signIn('two', 'second'); await manager.closeShared();
+  // An older Helm left this chat its own copy.
+  const old = join(manager.directory, 'one', 'storage.json');
+  writeFileSync(old, JSON.stringify({ cookies: [cookie('account', 'first'), cookie('other', 'kept')] }));
+  assert.deepEqual(await cookies('one', one), ['account=second', 'other=kept']);
+  assert.equal(existsSync(old), false, 'the copy is used once');
+  await manager.closeShared();
+  assert.deepEqual(await cookies('two', two), ['account=second', 'other=kept'], 'also a sign-in Chromium drops with its window');
+});
+
 test('every chat shares one window: each has its own tabs, the owner keeps theirs, and the window closes when no chat needs it', { timeout: 60000, skip: noChromium }, async t => {
   const { manager, url, windows } = await setup(t);
   const a = await manager.open('one', { url }), b = await manager.open('two', { url: `${url}/#two` });
