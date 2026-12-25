@@ -56,8 +56,8 @@ try {
     const log = (await api(`actions/jobs/${job.id}/logs`, '--allow-escape-sequences')).split('\n')
       .map(line => line.replace(/^\S+Z /, '').replace(/\x1b\[[0-9;]*m/g, '').trimEnd());
     const from = log.findIndex(line => /failing tests:/.test(line));
-    say(log.filter((line, at) => /^(ℹ|✔ (the|Ubuntu|Helm|A )|✖|test at |##\[error\])/.test(line)
-      || from >= 0 && at > from && at < from + 400 && !/^\s+at |^\s*$/.test(line)).join('\n'));
+    say(log.filter((line, at) => /^(ℹ|✔ (the whole|Ubuntu|Helm|A )|✖|test at |##\[error\])/.test(line)
+      || from >= 0 && at > from && !/^\s+at |^\s*$/.test(line)).join('\n'));
   }
 } catch (error) { console.error(error.message); bad = 1; } finally { clean(); }
 process.exit(bad);

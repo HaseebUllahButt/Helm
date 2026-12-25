@@ -99,11 +99,11 @@ test('Windows keeps one Ubuntu session until the Helm service is removed', { ski
   const { spawn, spawnSync } = await import('node:child_process');
   const { once } = await import('node:events');
   const unit = 'helm-serve.service';
-  const opts = { distro: 'Ubuntu 24', user: 'guest', unit };
+  const opts = { distro: 'Ubuntu-24.04', user: 'guest', unit };
   const script = wslStartup(opts);
   const command = Buffer.from(script.match(/-EncodedCommand (\S+)'/)[1], 'base64').toString('utf16le');
   assert.ok(script.endsWith(command));
-  assert.match(command, /--distribution "Ubuntu 24" --user "guest"/);
+  assert.match(command, /--distribution Ubuntu-24\.04 --user guest /);
   assert.throws(() => wslStartup({ ...opts, distro: "Ubuntu'; exit" }));
   assert.doesNotMatch(wslStartup({ ...opts, remove: true }), /Start-Process/);
   const home = mkdtempSync(join(tmpdir(), 'helm-wsl-'));

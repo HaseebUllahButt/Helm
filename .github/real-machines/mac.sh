@@ -12,11 +12,21 @@ while IFS= read -r line; do
 done <<< "$MESSAGE"
 ALL=no
 if [ "${#FILES[@]}" = 0 ]; then ALL=yes; FILES=(test/*.test.mjs); fi
+# What a Mac user is told to install, and what some tests need.
+brew install --quiet rsync > /dev/null 2>&1
+npx playwright install chromium > /dev/null 2>&1
+sudo ifconfig lo0 alias 127.0.0.2
+# This test runs every other test two more times.
+if [ "$ALL" = yes ]; then KEEP=(); for f in "${FILES[@]}"; do [ "$f" = test/main-suite-off.test.mjs ] || KEEP+=("$f"); done; FILES=("${KEEP[@]}"); fi
 OUT="$RUNNER_TEMP/tests.txt"
 STATUS=0
 node --test --test-concurrency=3 --test-timeout=90000 --test-reporter=spec "${FILES[@]}" > "$OUT" 2>&1 || STATUS=1
 grep -E '^ℹ (tests|pass|fail|cancelled|skipped)' "$OUT"
-sed -n '/failing tests/,$p' "$OUT" | head -c 60000
+awk '/failing tests/ { on = 1 } /^test at / { n = 0 } on && n++ < 40' "$OUT"
+# Helm in the background does not see Homebrew in its PATH.
+NODE=$(command -v node)
+if PATH=/usr/bin:/bin "$NODE" --input-type=module -e "const { rsyncCommand } = await import('$PWD/packages/connect/src/rsync.js'); console.log('✔ Helm uses ' + rsyncCommand());"
+then :; else echo '✖ Helm did not find the rsync from Homebrew'; STATUS=1; fi
 if [ "$ALL" = yes ]; then
   echo 'An admin command with the real sudo:'
   cat > "$TMPDIR/sudo.mjs" <<'JS'

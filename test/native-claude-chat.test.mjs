@@ -358,11 +358,12 @@ test("a terminal Claude's own busy/idle word fixes what hooks miss, never a newe
   // Stop does not run when a turn is interrupted, and nothing marks a turn
   // Claude starts by itself. Claude's session file says both.
   const { spawn } = await import('node:child_process');
+  const { processArgv } = await import('../packages/connect/src/procinfo.js');
   const home = join(root, 'claude-home');
   mkdirSync(join(home, 'sessions'), { recursive: true });
   const fake = spawn('bash', ['-c', 'exec -a claude sleep 30'], { cwd: root, stdio: 'ignore' });
   t.after(() => fake.kill());
-  await until(() => { try { return readFileSync(`/proc/${fake.pid}/cmdline`, 'utf8').startsWith('claude\0'); } catch { return false; } });
+  await until(() => { return processArgv(fake.pid)?.[0] === 'claude'; });
   const say = (status, statusUpdatedAt) => writeFileSync(join(home, 'sessions', `${fake.pid}.json`), JSON.stringify({
     pid: fake.pid, sessionId: 'conv-live', cwd: root, kind: 'interactive', status, statusUpdatedAt }));
   const host = new Host(), sessions = create(host);

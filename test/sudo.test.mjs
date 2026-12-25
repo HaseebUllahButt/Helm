@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { randomBytes } from 'node:crypto';
 import { newId, setFake, setup } from './sudo-fixture.mjs';
@@ -37,7 +37,7 @@ test('the card shows, and Allow once runs the command as admin', async (t) => {
   const result = await finish(runs, asked.requestId);
   assert.equal(result.state, 'done');
   assert.equal(result.exitCode, 0);
-  assert.equal(result.out, 'hello from /tmp\n');
+  assert.equal(result.out, `hello from ${realpathSync('/tmp')}\n`);
   assert.equal(result.err, 'oops\n');
   assert.equal(cards().length, 0);
   assert.equal(sessions.get(session.id).status, 'working');

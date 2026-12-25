@@ -13,6 +13,7 @@ import { copyProxy, CopyConnections } from './copy-proxy.js';
 import { sendReceiptDigest } from './send-receiver.js';
 import { verifyHandoffSignature } from './code-transfer.js';
 import { runCopy, rsyncPath } from './copy.js';
+import { rsyncCommand } from './rsync.js';
 import { beginTransferActivity } from '@helm/protocol/transfer-activity';
 const ACTIVE = new Set(['preparing', 'sending', 'finishing']);
 const ID = /^[a-f0-9]{24}$/;
@@ -273,9 +274,10 @@ export class SendEngine {
           // A replaced folder must not keep part of the old work.
           // A target too old to be asked also refuses this option.
           if (r.options.overwrite && r.compares) flags.push('--checksum');
+          const rsync = rsyncCommand();
           let output = '', start = Date.now();
           const code = await new Promise((resolve, reject) => {
-            const child = this.spawnProcess('rsync', [...flags, '-e', remote, '--', plan.path + (plan.kind === 'folder' ? '/' : ''), `${r.job.target.machineId}:${rsyncPath(r.stage)}/`], { stdio: ['ignore','pipe','pipe'], detached: process.platform !== 'win32' }); run.child = child;
+            const child = this.spawnProcess(rsync, [...flags, '-e', remote, '--', plan.path + (plan.kind === 'folder' ? '/' : ''), `${r.job.target.machineId}:${rsyncPath(r.stage)}/`], { stdio: ['ignore','pipe','pipe'], detached: process.platform !== 'win32' }); run.child = child;
             const abort = () => { try { if (process.platform !== 'win32') process.kill(-child.pid, 'SIGTERM'); else child.kill(); } catch {} };
             run.abort.signal.addEventListener('abort', abort, { once: true });
             child.stdout.on('data', chunk => {

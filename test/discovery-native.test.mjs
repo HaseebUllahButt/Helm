@@ -122,7 +122,7 @@ nativeTest('bad filename bytes use the existing JavaScript path', async () => {
   rmSync(bad, { recursive: true });
 });
 
-test('missing, stale, incompatible and incomplete binaries retain the JavaScript results', () => {
+test('missing, stale, incompatible and incomplete binaries retain the JavaScript results', { skip: process.platform !== 'linux' && 'reads /proc' }, () => {
   const checkout = join(root, 'fallback');
   mkdirSync(join(checkout, 'packages/connect/src'), { recursive: true });
   mkdirSync(join(checkout, 'native/log-index'), { recursive: true });

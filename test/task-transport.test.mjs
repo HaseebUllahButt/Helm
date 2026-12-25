@@ -10,19 +10,18 @@ process.env.HELM_DIR = root;
 process.env.HELM_DB = join(root, 'hub.sqlite');
 process.env.HELM_NO_SERVICE = '1';
 await import('./fixtures/loopback-rtc.mjs');
-const { createNetwork, saveNetwork } = await import('@helm/protocol/network');
-const { mintToken, ROLE } = await import('@helm/protocol/identity');
+const { createNetwork, machineToken, saveNetwork } = await import('@helm/protocol/network');
 const { T, M } = await import('@helm/protocol');
 const { startRelay } = await import('@helm/relay');
 const { PeerHub } = await import('../packages/connect/src/peer.js');
 const { hubRpc, hubBroadcastRpc } = await import('../packages/connect/src/hub-client.js');
 const net = createNetwork({ name: 'source', port: 18739 });
 const targetId = 'bb22cc33dd44';
-net.machines[targetId] = { id: targetId, name: 'target', endpoints: [], addedAt: Date.now(), updatedAt: Date.now() };
+net.machines[targetId] = { ...net.machines[net.self], id: targetId, name: 'target', endpoints: [], addedAt: Date.now(), updatedAt: Date.now() };
 saveNetwork(net);
 const hub = await startRelay({ port: net.port, host: '127.0.0.1', dbFile: process.env.HELM_DB });
 const socket = new WebSocket(`ws://127.0.0.1:${net.port}/helm/ws?name=target`, {
-  headers: { authorization: `Bearer ${mintToken(net.key, { net: net.id, sub: targetId, role: ROLE.MACHINE })}` },
+  headers: { authorization: `Bearer ${machineToken({ ...net, self: targetId })}` },
 });
 let signalling = true;
 let relayed = 0;

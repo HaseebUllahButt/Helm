@@ -175,7 +175,7 @@ fs.appendFileSync(${JSON.stringify(join(f.base,'service-calls'))},JSON.stringify
 process.exit(args.includes('is-active')?0:1);
 `);chmodSync(join(f.bin,'systemctl'),0o755);
 }
-test('rollback retries its built record after a refused restart',async t=>{
+test('rollback retries its built record after a refused restart',{ skip: process.platform === 'darwin' && 'a fake systemd refuses the restart' },async t=>{
  const f=await fixture(t);refuseRestart(f);
  const first=await rollbackPreviousRelease(f.dir);
  assert.equal(first.updated,true);assert.equal(first.failed.length,2);oldFiles(f);
@@ -187,7 +187,7 @@ test('rollback retries its built record after a refused restart',async t=>{
  assert.equal((await rollbackPreviousRelease(f.dir,{restart:false})).updated,true);oldFiles(f);
  assert.equal(existsSync(journal()),false);
 });
-test('retrying a built rollback preserves later owner edits',async t=>{
+test('retrying a built rollback preserves later owner edits',{ skip: process.platform === 'darwin' && 'a fake systemd refuses the restart' },async t=>{
  const f=await fixture(t);refuseRestart(f);
  await rollbackPreviousRelease(f.dir);
  put(f.dir,'source','owner edit after restart refusal');
