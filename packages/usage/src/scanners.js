@@ -104,10 +104,17 @@ export const claudeParser = {
  * the top, which is why parser state has to survive an incremental read.
  */
 export const codexParser = {
+  version: 2,
   initState: () => ({ model: null, cwd: null }),
-  wants: (line) => line.includes('"token_count"') || line.includes('"turn_context"'),
+  wants: (line) => line.includes('"token_count"') || line.includes('"turn_context"') || line.includes('"task_started"'),
   line: (d, state, add) => {
     const p = d.payload || {};
+    // A fork rewrites event times but keeps turn IDs. Several calls can
+    // share a turn, even across incremental reads of the same file.
+    if (p.type === 'task_started' || (p.turn_id && p.turn_id !== state.turn)) {
+      state.turn = p.turn_id;
+      state.call = 0;
+    }
     if (d.type === 'turn_context' || p.type === 'turn_context') {
       if (p.model) state.model = p.model;
       if (p.cwd) state.cwd = p.cwd;
@@ -131,9 +138,11 @@ export const codexParser = {
     const reasoning = Number(u.reasoning_output_tokens) || 0;
     const total = Number(u.total_tokens) || (input + cacheRead + output);
     if (!(input || output || cacheRead)) return;
+    state.startedAt ??= Date.parse(d.timestamp);
+    const id = state.turn && `${state.turn}:${++state.call}`;
     add({ date, model: state.model || 'gpt-5.6-luna', project: state.cwd || '' }, {
       input, output, cacheRead, reasoning, total, turns: 1,
-    });
+    }, id, '');
   },
 };
 
@@ -147,10 +156,15 @@ export const codexParser = {
  * then still priced, from Pi's own figure.
  */
 export const piParser = {
+  version: 2,
   initState: () => ({ cwd: null }),
   wants: (line) => line.includes('"usage"') || line.includes('"type":"session"'),
   line: (d, state, add) => {
-    if (d.type === 'session') { if (d.cwd) state.cwd = d.cwd; return; }
+    if (d.type === 'session') {
+      if (d.cwd) state.cwd = d.cwd;
+      state.startedAt = Date.parse(d.timestamp);
+      return;
+    }
     const msg = d.message;
     if (d.type !== 'message' || msg?.role !== 'assistant' || !msg.usage) return;
     const u = msg.usage;
@@ -169,7 +183,7 @@ export const piParser = {
       total: Number(u.totalTokens) || input + output + cacheRead + cacheWrite,
       turns: 1,
       billedUsd: Number(u.cost?.total) || 0,
-    });
+    }, d.id && `${d.id}:${ts}`);
   },
 };
 
