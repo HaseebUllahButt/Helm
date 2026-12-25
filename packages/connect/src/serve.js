@@ -53,6 +53,13 @@ export async function up({
     }
     throw err;
   }
+  // Every other `helm` command finds this Helm at the saved port, so it has to
+  // be the one that opened. Read the list again: startRelay waited.
+  const saved = loadNetwork();
+  if (saved && port > 0 && (saved.port ?? 8787) !== port) {
+    saved.port = port;
+    saveNetwork(saved);
+  }
 
   // A tunnel is a hub address like any other, so it has to exist before the
   // daemon advertises where it can be found.

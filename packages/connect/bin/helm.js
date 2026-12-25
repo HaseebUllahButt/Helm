@@ -409,7 +409,7 @@ async function installLocalApp(net) {
   if (platform() !== 'linux') return;
   const { installApp } = await import('../src/desktop.js');
   try {
-    installApp({ url: `http://127.0.0.1:${net.port ?? 8787}/` });
+    installApp({ url: `http://127.0.0.1:${loadNetwork()?.port ?? net.port ?? 8787}/` });
     console.log('  Helm is in your applications, already signed in.');
   } catch (err) { console.log(`  Helm did not add the app launcher: ${err.message}`); }
 }
@@ -445,7 +445,8 @@ async function waitForLocal(net) {
   const attempts = platform() === 'darwin' ? 120 : 40;
   for (let i = 0; i < attempts; i++) {
     try {
-      const res = await fetch(`http://127.0.0.1:${net.port ?? 8787}/api/health`, {
+      // Read again each time: the service saves the port it opened.
+      const res = await fetch(`http://127.0.0.1:${loadNetwork()?.port ?? net.port ?? 8787}/api/health`, {
         signal: AbortSignal.timeout(1000),
       });
       if (res.ok && (await res.json()).network === net.id) return;
