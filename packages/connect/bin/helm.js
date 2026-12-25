@@ -888,6 +888,7 @@ async function findSession(id) {
   const net = requireNetwork();
   return findNetworkSession(id, {
     machines: net.machines,
+    self: net.self,
     snapshot: readSnapshot(),
     // Every route to this machine ends at the same daemon, so it gets one
     // long try. Another machine's hubs each get half the budget, so one slow
