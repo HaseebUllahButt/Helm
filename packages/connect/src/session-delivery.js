@@ -265,7 +265,9 @@ export class SessionDelivery {
       // cannot, since the first send into an idle session is briefly local
       // too without ever having waited.
       let sideband = !this.#sendHold(s) && delivery !== 'queue' && !raw && compact == null && !images.length && d?.canRunWhileBusy?.(clean);
-      let busy = !sideband && (s.queuePaused || this.#core.deliveryState.isSending(s.id) || this.#core.deliveryState.hasSettling(s.id) || s.status === 'working' || s.status === 'blocked' || this.#core.preparing(s));
+      // Messages kept waiting by a usage limit or a stop go first: this one joins them.
+      const waiting = !sideband && this.#core.deliveryState.queue(s.id)?.length > 0;
+      let busy = !sideband && (waiting || s.queuePaused || this.#core.deliveryState.isSending(s.id) || this.#core.deliveryState.hasSettling(s.id) || s.status === 'working' || s.status === 'blocked' || this.#core.preparing(s));
       const commandText = compact != null ? `/compact${compact ? ` ${compact}` : ''}` : clean;
       if (s.stoppedAt || stopGeneration !== (s.stopGeneration ?? 0) || !this.#core.index.has(id)) throw new Error('message cancelled because the thread was stopped');
       const item = { turnId, messageId, text: commandText, images, compact, delivery, references, referenceContext, stopGeneration, introduce, source, queued: busy };
@@ -331,6 +333,7 @@ export class SessionDelivery {
           try { await this.#sessions.sendNow(s.id, turnId); }
           catch (err) { this.#sessions.log(`[${s.id}] could not send a message now: ${err.message}`); }
         } else if (delivery === 'auto') void this.handOver(s);
+        if (waiting) this.pump(s);
         return { ok: true, ...(shorten ? { compacted: shorten.tokens } : {}) };
       }
       this.#core.deliveryState.setSending(s.id);

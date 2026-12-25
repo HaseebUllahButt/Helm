@@ -68,7 +68,7 @@ function fixture({ engine = 'claude', fail } = {}) {
   mkdirSync(project, { recursive: true });
   writeFileSync(join(project, 'main.js'), 'console.log(1)\n');
   const records = engine === 'claude'
-    ? [{ type: 'user', sessionId: OLD, cwd: project, message: { content: `look at ${project}/main.js` } },
+    ? [{ type: 'user', sessionId: OLD, cwd: project, message: { content: `look at ${project}/main.js \u2028\u2029` } },
       { type: 'assistant', sessionId: OLD, cwd: project, message: { content: [{ type: 'thinking', thinking: `${project} is the app`, signature: 'sig' }] } }]
     : [{ type: 'session_meta', payload: { id: OLD, session_id: OLD, cwd: project, runtime_workspace_roots: [project] } },
       { type: 'turn_context', payload: { cwd: project } }];
@@ -141,7 +141,7 @@ test('a Claude chat moves with its whole conversation and the old chat closes', 
   const [said, thought] = lines(join(folder, `${opened.id}.jsonl`));
   assert.equal(said.sessionId, opened.id);
   assert.equal(said.cwd, f.targetFolder);
-  assert.equal(said.message.content, `look at ${f.project}/main.js`);
+  assert.equal(said.message.content, `look at ${f.project}/main.js \u2028\u2029`);
   assert.equal(thought.message.content[0].thinking, `${f.project} is the app`);
   assert.equal(lines(join(folder, opened.id, 'subagents', 'agent-1.jsonl'))[0].sessionId, opened.id);
   assert.equal(f.target.get('moved1').movedFrom.machineName, 'Laptop');
@@ -152,6 +152,26 @@ test('a Claude chat moves with its whole conversation and the old chat closes', 
   assert.equal(old.archived, true);
   assert.equal(existsSync(join(process.env.HELM_DIR, 'incoming-chats', f.params.moveId)), false, 'the staging folder is cleaned up');
   await assert.rejects(f.moves.move({ ...f.params, moveId: 'f'.repeat(24) }, 'phone'), /already moved to VM/);
+});
+
+test('newer work in the folder stops a move until the owner chooses another folder', async () => {
+  const f = fixture();
+  const start = f.sendEngine.start;
+  f.sendEngine.start = (params) => {
+    const { job } = start(params);
+    if (params.destination === f.targetFolder) Object.assign(job, { phase: 'failed', error: 'stopped', conflict: { files: ['main.js'], count: 1, commits: 0 } });
+    return { job };
+  };
+  await f.moves.move(f.params, 'phone');
+  await f.moves.running.get(f.params.moveId);
+  const stopped = f.moves.status({ moveId: f.params.moveId }, 'phone');
+  assert.equal(stopped.newerWork, true);
+  assert.equal(f.source.get('chat1').movedAway, undefined);
+  const other = `${f.targetFolder}-2`;
+  await f.moves.move({ ...f.params, targetFolder: other, retry: true }, 'phone');
+  await f.moves.running.get(f.params.moveId);
+  const done = f.moves.status({ moveId: f.params.moveId }, 'phone');
+  assert.deepEqual([done.phase, done.folder, done.newerWork], ['done', other, false], done.error);
 });
 
 test('a Codex chat keeps its date folders under the new id', async () => {

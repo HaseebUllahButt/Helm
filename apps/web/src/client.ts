@@ -428,6 +428,8 @@ export interface SendJob {
   changed: { files: number; bytes: number } | null;
   route: 'direct' | 'relay' | null; error: string | null;
   left: { path: string; why: string }[];
+  /** The other machine has newer work in the folder. An empty one: Helm could not check. */
+  conflict?: { files: string[]; count: number; commits: number };
 }
 
 /** What a send will carry - and what it deliberately will not. */
@@ -1610,7 +1612,7 @@ export class Client {
   sendList(env: string, limit = 30) { return this.rpc<{ jobs: SendJob[] }>(env, 'send.list', { limit }); }
   sendStatus(env: string, jobId: string) { return this.rpc<{ job: SendJob }>(env, 'send.status', { jobId }); }
   sendCancel(env: string, jobId: string) { return this.rpc<{ job: SendJob }>(env, 'send.cancel', { jobId }); }
-  sendRetry(env: string, jobId: string) { return this.rpc<{ job: SendJob }>(env, 'send.retry', { jobId }); }
+  sendRetry(env: string, jobId: string, choice: { overwrite?: boolean; newFolder?: boolean } = {}) { return this.rpc<{ job: SendJob }>(env, 'send.retry', { jobId, ...choice }); }
 
   /** Ask the target for the one-time invitation this send will be bound to. */
   transferInvite(env: string, sourceMachineId: string) {

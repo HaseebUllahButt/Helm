@@ -12,8 +12,7 @@ import { browserNote, browserReady } from './browser.js';
 import { loadOwner } from '../../protocol/owner.js';
 import { balance, pickRoomiest } from '../../protocol/balance.js';
 import { resolve } from 'node:path';
-import { createReadStream } from 'node:fs';
-import { createInterface } from 'node:readline';
+import { fileLines } from './file-lines.js';
 import { expand } from './paths.js';
 import { CLAUDE_OUTPUT_CHARS, CLAUDE_READ_TOKENS, CODEX_OUTPUT_TOKENS } from './read-limits.js';
 
@@ -88,8 +87,7 @@ export function codexHelperHistory(events) {
 export async function readCodexHelperHistory(file) {
   const events = [];
   try {
-    const lines = createInterface({ input: createReadStream(file), crlfDelay: Infinity });
-    for await (const line of lines) {
+    for await (const line of fileLines(file)) {
       let event;
       try { event = JSON.parse(line); } catch { continue; }
       if (event.type === 'turn.start' || /^item\.(?:start|delta|update|done)$/.test(event.type)) events.push(event);

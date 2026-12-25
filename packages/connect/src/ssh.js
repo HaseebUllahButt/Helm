@@ -1,10 +1,11 @@
-import { readFileSync, writeFileSync, existsSync, mkdirSync, chmodSync, copyFileSync } from 'node:fs';
+import { readFileSync, existsSync, mkdirSync, chmodSync, copyFileSync } from 'node:fs';
 import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { join } from 'node:path';
 import { userInfo } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { HELM_DIR, KEY_FILE, SSH_DIR, HOME } from './paths.js';
+import { replaceFile } from './settings.js';
 
 const exec = promisify(execFile);
 
@@ -59,7 +60,8 @@ function writeManagedBlock(file, body, mode = 0o600) {
     ? existing.replace(pattern, block)
     : (existing.trimEnd() ? existing.trimEnd() + '\n\n' : '') + block + '\n';
 
-  if (next !== existing) writeFileSync(file, next, { mode });
+  // The owner's own keys are in here too, so never leave it half written.
+  if (next !== existing) replaceFile(file, next, mode);
   chmodSync(file, mode);
 }
 
