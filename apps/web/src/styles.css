@@ -2230,6 +2230,8 @@ button.sheet-editlink:hover { color: var(--text); text-decoration-color: current
 }
 @keyframes undo-in { from { opacity: 0; transform: translateX(-50%) translateY(8px); } }
 .undo-text { flex: 1; min-width: 0; font-size: var(--t-body); color: var(--text-dim); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* A sentence to read, not a chat title: it takes the lines it needs. */
+.undo-text.whole { white-space: normal; overflow-wrap: anywhere; }
 .undo-text b { font-weight: 550; color: var(--text); }
 .undo button {
   flex: none; height: 36px; padding: 0 16px; border-radius: 10px;

@@ -241,6 +241,8 @@ function Shell({ client, conn, onSignOut }: {
   } = useWorkspaceData(client, conn.online);
   const sessionsNow = useRef(sessions);
   sessionsNow.current = sessions;
+  const envsNow = useRef(envs);
+  envsNow.current = envs;
   const [savedSend] = useState(() => history.state?.helm && history.state.stack?.at(-1)?.kind === 'transfer'
     ? history.state : null);
   const [selected, setSelected] = useState<string | null>(savedSend?.selected ?? cached.view?.envId ?? null);
@@ -447,24 +449,52 @@ function Shell({ client, conn, onSignOut }: {
    *
    * Two ways in, because a phone can be in either state: the app was closed
    * and the service worker opened it at `#open=<env>/<session>`, or the app
-   * was already open and the worker posted a message to it. Both land here,
-   * and both have to wait - the session list for that machine may not have
-   * arrived yet, so the target is parked and the effect below spends it once
-   * the record it names exists.
+   * was already open and the worker posted a message to it. Both land here.
+   * A chat the list has opens at once. On a fresh start the list may not have
+   * arrived yet, so the target is parked and the effect below spends it. A
+   * chat no list has is asked for by its id, and the owner hears it is gone.
+   * The machine changes only together with the chat: changed first, it put
+   * the open chat, and what is sent from it, under the other machine.
    */
-  const wanted = useRef<{ envId: string; sessionId: string } | null>(null);
+  const wanted = useRef<{ envId: string; sessionId: string; asked?: boolean } | null>(null);
+  const openWanted = useRef<(ask?: boolean) => void>(() => {});
+  openWanted.current = (ask = false) => {
+    const want = wanted.current;
+    if (!want) return;
+    const show = (found: Session) => {
+      wanted.current = null;
+      const orchestrator = !listedThread(found) && found.delegation?.parentId
+        ? (sessionsNow.current[want.envId] ?? []).find((s) => s.id === found.delegation?.parentId) : null;
+      if (!listedThread(found) && !orchestrator) return;
+      navigate([{ kind: 'env' }, { kind: 'session', session: orchestrator ?? found }], want.envId);
+    };
+    const found = (sessionsNow.current[want.envId] ?? []).find((x) => x.id === want.sessionId);
+    if (found) { show(found); return; }
+    if (want.asked || (!ask && !liveListsSeen.current.has(want.envId))) return;
+    want.asked = true;
+    client.rpc<{ session?: Session }>(want.envId, 'session.events', { id: want.sessionId, limit: 1 }, 15_000).then(
+      (r) => { if (wanted.current === want && r.session) show(r.session); },
+      (failure) => {
+        if (wanted.current !== want) return;
+        wanted.current = null;
+        const name = envsNow.current.find((e) => e.id === want.envId)?.name;
+        setScreenNote({ text: /unknown session/i.test(failure?.message ?? '')
+          ? `This chat is no longer on ${name ?? 'that machine'}.`
+          : `Helm cannot open the chat${name ? ` on ${name}` : ''}. ${errorMessage(failure)}` });
+      });
+  };
   useEffect(() => {
-    const take = (envId?: string, sessionId?: string) => {
+    const take = (envId?: string, sessionId?: string, first = false) => {
       if (!envId || !sessionId) return;
       wanted.current = { envId, sessionId };
-      setSelected(envId);
+      openWanted.current(!first);
     };
     // "A new device paired" is about the list of devices, not a session.
     const devicesScreen = () => navigate([{ kind: 'app-settings' }, { kind: 'devices' }]);
     const schedulesScreen = () => navigate([{ kind: 'app-settings' }, { kind: 'schedules' }]);
     const m = /^#open=([^/]+)\/(.+)$/.exec(location.hash);
     if (m) {
-      take(m[1], m[2]);
+      take(m[1], m[2], true);
       history.replaceState(history.state, '', location.pathname + location.search);
     } else if (location.hash === '#devices') {
       devicesScreen();
@@ -487,17 +517,7 @@ function Shell({ client, conn, onSignOut }: {
     };
   }, []);
 
-  useEffect(() => {
-    const want = wanted.current;
-    if (!want) return;
-    const found = (sessions[want.envId] ?? []).find((x) => x.id === want.sessionId);
-    if (!found) return;
-    wanted.current = null;
-    const orchestrator = !listedThread(found) && found.delegation?.parentId
-      ? (sessions[want.envId] ?? []).find((s) => s.id === found.delegation?.parentId) : null;
-    if (!listedThread(found) && !orchestrator) return;
-    navigate([{ kind: 'env' }, { kind: 'session', session: orchestrator ?? found }], want.envId);
-  }, [sessions]);
+  useEffect(() => { openWanted.current(); }, [sessions, envs, tick]);
 
   // Unconfirmed sends keep going while the app is open, in every chat, not
   // only the one on screen. Each keeps its number; the machine drops repeats.
@@ -559,7 +579,7 @@ function Shell({ client, conn, onSignOut }: {
   useEffect(() => {
     if (!wide || !envs.length || autoPickDone.current) return;
     autoPickDone.current = true;
-    if (!selected) { restate(nav.current.stack, envs[0].id); autoPicked.current = envs[0].id; }
+    if (!nav.current.selected) { restate(nav.current.stack, envs[0].id); autoPicked.current = envs[0].id; }
   }, [wide, selected, envs]);
 
   // Keys, on a keyboard. Every one needs Ctrl/Cmd - never a bare key, which
@@ -2014,7 +2034,7 @@ function Shell({ client, conn, onSignOut }: {
       )}
       {screenNote && (
         <div className="undo" role="status">
-          <span className="undo-text">{screenNote.text}</span>
+          <span className="undo-text whole">{screenNote.text}</span>
           {!screenNote.busy && <button onClick={() => setScreenNote(null)}>Close</button>}
         </div>
       )}
