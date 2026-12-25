@@ -5,6 +5,7 @@ import { existsSync, lstatSync, mkdirSync, mkdtempSync, readlinkSync, realpathSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
+import { initTestRepo } from './helpers/git.mjs';
 
 // Every chat in a repo whose helm.json says "per-chat" works in its own git
 // worktree: made before the agent starts, usable at once without an install,
@@ -50,9 +51,7 @@ test('an old worktree can open with a separate Git directory', async () => {
 function repo({ config = { worktrees: 'per-chat' } } = {}) {
   const dir = join(mkdtempSync(join(process.env.HELM_DIR, 'work-')), 'proj');
   mkdirSync(join(dir, 'packages', 'core'), { recursive: true });
-  git(dir, 'init', '-q', '-b', 'main');
-  git(dir, 'config', 'user.email', 't@t');
-  git(dir, 'config', 'user.name', 't');
+  initTestRepo(dir);
   writeFileSync(join(dir, '.gitignore'), 'node_modules/\n.env\n');
   writeFileSync(join(dir, 'packages', 'core', 'index.js'), 'export default 1;\n');
   writeFileSync(join(dir, 'packages', 'core', 'cli.js'), '');
