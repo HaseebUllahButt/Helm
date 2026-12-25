@@ -20,7 +20,8 @@ import { changesOf } from './stepWords';
 import { expandPastes } from './pasteStore';
 import { Confirm, TextPrompt, Sheet } from '../Modal';
 import { useDraftStorage } from '../useDraftStorage';
-import { clearDraftSend, draftSend } from '../draftStore';
+import { clearDraftSend, draftSend, loadDraft } from '../draftStore';
+import { useSentDraft } from './useSentDraft';
 import { loadedChat, startedEmpty } from '../startingChats';
 import { useDraftImages } from './useDraftImages';
 import { recacheCost, recacheWarning } from '@helm/usage/recache';
@@ -169,7 +170,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const [confirmResend, setConfirmResend] = useState<Turn | null>(null);
   const failedSendSeq = useRef(0);
   const retryingSends = useRef(new Set<string>());
-  const [savedRetry] = useState(() => storage.initial ? draftSend(env.id, session.id) : null);
+  const [savedRetry] = useState(() => draftSend(env.id, session.id));
   const retryDraft = useRef<{ revision: number; messageId: string; checkReceipt?: boolean } | null>(savedRetry ? { revision: 0, messageId: savedRetry, checkReceipt: true } : null);
   const editDraftParts = () => {
     if (!retryDraft.current && !draftSend(env.id, session.id)) return;
@@ -177,6 +178,11 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     try { clearDraftSend(env.id, session.id); }
     catch { setError('Cannot save this draft. Keep this chat open to keep your words.'); }
   };
+  const sent = useSentDraft(client, env.id, session.id, () => {
+    retryDraft.current = null;
+    setDraft('');
+    void setAttachments([]);
+  });
   const team = useThreadTeam(client, env.id, session.id, session.remoteHelpers);
   // The CLI's own subagents have no Helm session, so they ride on this one.
   const agentCount = team.length + (session.nativeCards?.length ?? 0);
@@ -419,30 +425,30 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     setSentFirst(true);
     setReferences([]);
     if (!atts.length) setDraft('');
-    if (atts.length) setSendingImages(true);
+    if (atts.length) { setSendingImages(true); sent.begin(messageId); }
     const clearedAt = editRevision.current;
+    // The owner can open another chat while pictures upload. Then the saved
+    // draft says whether these words are still in the box, not this screen.
+    const untouched = () => sent.mounted.current ? editRevision.current === clearedAt : sent.owns(messageId);
+    const clearSent = async () => {
+      if (!atts.length) return;
+      const clear = untouched();
+      if (clear) setDraft('');
+      if (clear || sent.mounted.current) await setAttachments(current => current.filter(image => !atts.includes(image)));
+    };
     try {
       const params = { id: session.id, data: body, references: sentReferences.map(item => item.id),
         attachments: atts.map(a => ({ filename: a.name, mime: a.mime, data: a.data })), ...(history ? { history } : {}) };
       await client.input(env.id, params, 120_000, messageId, retry && (numberedDelivery || held.checkReceipt));
       if (history) setKeepFullHistory(false);
       setFailedSends(current => current.filter(item => item.messageId !== messageId));
-      if (atts.length) {
-        if (editRevision.current === clearedAt) setDraft('');
-        await setAttachments(current => current.filter(image => !atts.includes(image)));
-      }
+      await clearSent();
     }
     catch (e: any) {
       // Still saved as on its way: the app keeps sending it and the chat
       // shows it with a note. Putting the words back too would invite a
       // second copy.
-      if (!rejectedDelivery(e) && stillSending(messageId)) {
-        if (atts.length) {
-          if (editRevision.current === clearedAt) setDraft('');
-          await setAttachments(current => current.filter(image => !atts.includes(image)));
-        }
-        return;
-      }
+      if (!rejectedDelivery(e) && stillSending(messageId)) { await clearSent(); return; }
       const rejected = rejectedDelivery(e);
       const checkReceipt = numberedDelivery || e.noWrite === true || e.deliveryRetained === true;
       const retryId = rejected && !checkReceipt ? newMessageId() : messageId;
@@ -453,7 +459,10 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       // state produced by clearing it. A newer draft or attachment edit -
       // including one from another pending send - belongs to the owner and
       // must not be overwritten by a late RPC failure.
-      const restore = editRevision.current === clearedAt;
+      // After a chat switch, a box with other words stays as it is: the
+      // failed message is on its own card.
+      const boxEmpty = () => { try { return !atts.length && !loadDraft(env.id, session.id); } catch { return false; } };
+      const restore = untouched() || (!sent.mounted.current && boxEmpty());
       if (restore) {
         setDraft(body, retryId === messageId ? messageId : undefined);
         setReferences(sentReferences);
@@ -466,7 +475,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         const failed = { id: `failed-${failedSendSeq.current}`, messageId: retryId, body, checkReceipt, references: sentReferences.map((item) => item.id), attachments: atts, ...(history ? { history } : {}), error: problem, ...(restore ? { restoredRevision: editRevision.current } : {}) };
         setFailedSends((current) => [...current.filter(item => item.messageId !== messageId), failed]);
       }
-    } finally { if (atts.length) setSendingImages(false); }
+    } finally { if (atts.length) { setSendingImages(false); sent.end(messageId); } }
   };
   // The log mutates its turns in place. Its sequence changes when a late
   // confirmation arrives, even when the turns array stays the same.

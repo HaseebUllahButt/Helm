@@ -14,7 +14,8 @@ before(async () => {
       import { clipboardImages } from './apps/web/src/session/image';
       window.clipboardImages = clipboardImages;
       window.calls=[]; window.messageNumbers=[]; window.fail=false;
-      const client={pendingActions:()=>[],resumeActions:async()=>[],input:(env,params,_timeout,id)=>{window.messageNumbers.push(id);return client.rpc(env,'session.input',params);},on:()=>()=>{},subscribe:()=>()=>{},rpc:async(env,method,params)=>{
+      window.pending=[];
+      const client={pendingActions:()=>window.pending,resumeActions:async()=>[],input:(env,params,_timeout,id)=>{window.messageNumbers.push(id);return client.rpc(env,'session.input',params);},on:()=>()=>{},subscribe:()=>()=>{},rpc:async(env,method,params)=>{
         if(method==='session.messages')return {messages:[],status:'idle'};
         if(method==='session.pending')return {pending:[]};
         if(method==='session.events')return {events:[],pending:[],last:0,session:{status:'idle'}};
@@ -132,6 +133,23 @@ test('Driven draft images stay with their machine and chat',async t=>{
   assert.equal(await p.evaluate(()=>window.sawShrink),false);
   await p.evaluate(()=>window.showDriven());
   await p.waitForFunction(()=>document.querySelectorAll('.attach-preview').length===1);
+});
+test('Driven chat opened again during a picture send has an empty box, and keeps the next message when the send ends',async t=>{
+  const p=await pageFor(t);await p.evaluate(()=>window.showDriven());
+  await paste(p);
+  await p.waitForFunction(()=>document.querySelector('textarea').value.includes('[Image #1]'));
+  await p.evaluate(()=>window.hold=true);
+  await p.getByRole('button',{name:'send',exact:true}).click();
+  await p.waitForFunction(()=>window.calls.length===1);
+  await p.evaluate(()=>{window.pending=[{env:'laptop',method:'session.deliver',actionId:window.messageNumbers[0],params:window.calls[0].params}];});
+  const visit=async()=>{for(const id of ['other-chat','driven-image-test'])await p.evaluate(id=>window.showDriven('laptop',id),id);
+    await p.waitForFunction(()=>!document.querySelector('[data-preparing]'));};
+  await visit();
+  await p.waitForFunction(()=>document.querySelector('textarea').value===''&&!document.querySelector('.attach-preview'));
+  await p.locator('textarea').fill('the next message');
+  await p.evaluate(async()=>{window.pending=[];window.resolveSend({ok:true});await new Promise(resolve=>setTimeout(resolve));});
+  await visit();
+  assert.equal(await p.locator('textarea').inputValue(),'the next message');
 });
 test('Driven reload during an unconfirmed send keeps the image draft',async t=>{
   const p=await pageFor(t);await p.evaluate(()=>window.showDriven());
