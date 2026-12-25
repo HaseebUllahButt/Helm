@@ -47,8 +47,11 @@ test('a commit saved locally is rebuilt before attempting network updates', asyn
 });
 test('diverged installs expose the peer name and preserve the local version', async () => {
   const { opts } = fixture({ selfUpdate: async () => ({ updated: false, reason: 'own commits' }),
-    syncFromBundle: async () => ({ updated: false, diverged: true }) });
+    differ: new Map(), syncFromBundle: async () => { asked++; return { updated: false, diverged: true }; } });
+  let asked = 0;
   assert.deepEqual((await synchronizeVersion(opts)).note, { diverged: true, with: 'Peer' });
+  assert.deepEqual((await synchronizeVersion(opts)).note, { diverged: true, with: 'Peer' });
+  assert.equal(asked, 1, 'the same two versions are compared once');
 });
 
 test('a newer divergent peer does not hide a compatible update', async () => {
@@ -106,11 +109,11 @@ test('a local update error stops the search for another bundle', async () => {
 
 test('a machine that runs its checkout also repairs an app built from another commit', async () => {
   const stale = [];
-  const { opts } = fixture({ running: 'new', currentVersion: async () => ({ full: 'new', time: 3 }),
+  const { opts } = fixture({ running: 'new', net: { machines: { self: {} } }, currentVersion: async () => ({ full: 'new', time: 3 }),
     rebuildStaleApp: async (running) => { stale.push(running); return { rebuilt: true }; } });
   await synchronizeVersion(opts);
   assert.deepEqual(stale, ['new']);
-  const { opts: moving } = fixture({ currentVersion: async () => ({ full: 'newer', time: 4 }),
+  const { opts: moving } = fixture({ net: { machines: { self: {} } }, currentVersion: async () => ({ full: 'newer', time: 4 }),
     rebuildIfCommitted: async () => ({ updated: false, reason: 'unsaved changes here' }),
     rebuildStaleApp: async (running) => { stale.push(running); } });
   await synchronizeVersion(moving);

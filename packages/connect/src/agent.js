@@ -386,6 +386,7 @@ export class Link {
       if (!current()) { ws.terminate(); return; }
       this.#backoff = RECONNECT_MIN;
       this.connected = true;
+      this.refused = false;
       this.watched = true;
       this.#heartbeat();
       this.daemon.onLinkUp(this);
@@ -430,6 +431,9 @@ export class Link {
     ws.on('unexpected-response', (_request, response) => {
       response.resume();
       ws.terminate();
+      if (response.statusCode !== 401 || this.refused || !current()) return;
+      this.refused = true;
+      console.log(`[helm] ${this.url} refused the sign-in of this machine. Check that both clocks are correct and that "helm machines" there still lists this machine. Helm tries again.`);
     });
   }
 }
@@ -444,6 +448,8 @@ export class Daemon {
   #syncAgain = false;
   /** Machines told about a version: "machine commit". */
   #toldNewer = new Set();
+  /** Versions already compared that both have their own changes: "mine theirs". */
+  #differ = new Map();
   /** Set when this machine and another both have their own changes. */
   syncNote = null;
 
@@ -459,7 +465,7 @@ export class Daemon {
       const running = (await this.#versionP)?.full;
       const net = loadNetwork() ?? this.net;
       const r = await synchronizeVersion({ running, currentVersion, rebuildIfCommitted,
-        rebuildStaleApp, syncFromBundle, net, id: this.id, rpc: hubRpc, told: this.#toldNewer });
+        rebuildStaleApp, syncFromBundle, net, id: this.id, rpc: hubRpc, told: this.#toldNewer, differ: this.#differ });
       this.syncNote = r.note ?? null;
       if (r.updated) { this.#syncAgain = false; console.log('[helm] updated Helm - restarting now'); }
     } catch (err) {
@@ -2221,7 +2227,7 @@ export class Daemon {
         else if (p.relay) return { on: await this.agentMessages.deliveryEnabled(p.relay) };
         return { on: this.inputDelivery.enabled };
 
-      case M.ENV_BUNDLE: return makeBundle({ have: Array.isArray(p.have) ? p.have : [] });
+      case M.ENV_BUNDLE: return makeBundle({ have: Array.isArray(p.have) ? p.have : [], after: p.after });
       // Another machine runs a newer version: check now. The round itself
       // asks every machine, so a false notice costs one check.
       case M.ENV_NEWER: {
