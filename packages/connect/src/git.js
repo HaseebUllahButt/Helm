@@ -21,6 +21,9 @@ const exec = promisify(execFile);
 const OPTS = { maxBuffer: 8 * 1024 * 1024, timeout: 15_000 };
 const git = (cwd, args) => exec('git', ['-C', cwd, ...args], OPTS).then((r) => r.stdout);
 
+/** A diff, or the first part of one too big to read whole. Empty when Git refuses. */
+const diffText = (cwd, args) => git(cwd, args).catch((e) => e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? e.stdout ?? '' : '');
+
 /** Enough of a diff to read on a phone; past this it says so rather than freezing. */
 const DIFF_LIMIT = 200_000;
 const FILE_LIMIT = 300;
@@ -193,10 +196,10 @@ export async function diff(cwd, path) {
   }
   const root = await toplevel(dir);
   if (!root) throw new Error('not a git repository');
-  let out = await git(root, ['diff', '--no-color', 'HEAD', '--', rel]).catch(() => '');
-  if (!out) out = await git(root, ['diff', '--no-color', '--', rel]).catch(() => '');
-  if (!out && existsSync(join(root, rel))) {
-    // Untracked: diff it against nothing. Exit status 1 just means "they differ".
+  let out = await diffText(root, ['diff', '--no-color', 'HEAD', '--', rel]);
+  if (!out) out = await diffText(root, ['diff', '--no-color', '--', rel]);
+  if (!out && existsSync(join(root, rel)) && !await git(root, ['cat-file', '-e', `HEAD:${rel}`]).then(() => true, () => false)) {
+    // Not in the last commit: diff it against nothing. Exit status 1 just means "they differ".
     out = await exec('git', ['-C', root, 'diff', '--no-color', '--no-index', '--', '/dev/null', rel], OPTS)
       .then((r) => r.stdout, (e) => e.stdout ?? '');
   }
@@ -430,7 +433,7 @@ export async function commit(cwd, hash, path) {
     if (!rel || rel.includes('\0') || rel.startsWith('/') || rel.split('/').includes('..')) {
       throw new Error('that is not a path inside the folder');
     }
-    const text = await git(root, ['show', '--no-color', '--format=', '--first-parent', '-m', id, '--', rel]).catch(() => '');
+    const text = await diffText(root, ['show', '--no-color', '--format=', '--first-parent', '-m', id, '--', rel]);
     out.diff = text.length > DIFF_LIMIT ? text.slice(0, DIFF_LIMIT) : text;
     out.truncated = text.length > DIFF_LIMIT;
   }

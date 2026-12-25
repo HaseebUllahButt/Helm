@@ -81,6 +81,20 @@ test('a diff is the change against HEAD, for tracked and untracked files alike',
   assert.match(fresh.diff, /^\+fresh$/m);
 });
 
+test('a very large change to a tracked file shows as a change, cut short', async () => {
+  const dir = repo();
+  const rows = Array.from({ length: 200_000 }, (_, i) => `row ${i} aaaaaaaaaaaaaaaa`);
+  writeFileSync(join(dir, 'data.csv'), rows.join('\n'));
+  git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'data');
+  writeFileSync(join(dir, 'data.csv'), rows.map((row) => `${row}b`).join('\n'));
+  const change = await diff(dir, 'data.csv');
+  assert.equal(change.truncated, true);
+  assert.match(change.diff, /^--- [a-z]\/data\.csv$/m);
+  assert.doesNotMatch(change.diff, /new file mode/);
+  git(dir, 'commit', '-qam', 'more');
+  assert.equal((await commit(dir, git(dir, 'rev-parse', 'HEAD'), 'data.csv')).truncated, true);
+});
+
 test('a diff will not name anything outside the folder', async () => {
   const dir = repo();
   for (const bad of ['../secret', '/etc/passwd', 'a/../../x', '', 'a\0b']) {
