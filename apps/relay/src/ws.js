@@ -5,7 +5,7 @@ import { Duplex, PassThrough, Writable } from 'node:stream';
 import { TunnelSender, TunnelReceiver, TUNNEL_CHUNK, TUNNEL_SOCKET_LIMIT } from '../../../packages/connect/src/tunnel-flow.js';
 import { T, E, M, PROTOCOL_VERSION } from '@helm/protocol';
 import { foldBuckets } from '@helm/usage';
-import { q, now, newId } from './db.js';
+import { q, now, newId, pushRows } from './db.js';
 import {
   loadNetwork, saveNetwork, roster, mergeRoster, rosterHash, watchNetwork, isRevoked,
 } from '@helm/protocol/network';
@@ -517,7 +517,7 @@ export function createWsLayer() {
         if (!payload.resolve && !isNew(payload.tag)) return;
         // This computer's own Helm app turned notifications on: show them
         // natively and leave its browser subscription out of the push.
-        let rows = q.pushAll.all();
+        let rows = pushRows(loadNetwork());
         const here = desktop();
         if (here.capable && rows.some((row) => row.local)) {
           rows = rows.filter((row) => !row.local);
@@ -1135,8 +1135,9 @@ export function createWsLayer() {
     for (const id of Object.keys(net.revoked ?? {})) {
       kick(id);
       // Removed from the CLI or by gossip rather than through this hub's own
-      // DELETE: without this its presence row would outlive it for ever.
-      try { q.seenDelete.run(id); } catch { /* presence is a courtesy */ }
+      // DELETE: without this its rows would outlive it for ever. A failed
+      // push cleanup is safe: pushRows checks the roster before each send.
+      try { q.seenDelete.run(id); q.pushDeleteDevice.run(id); } catch { /* cleanup only */ }
     }
     for (const sock of online.values()) send(sock, T.ROSTER, { hash });
     meshChanged();

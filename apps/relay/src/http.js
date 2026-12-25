@@ -2,7 +2,7 @@ import { passkeyRequest, forgetPasskey } from './passkeys.js';
 import { phoneRequest, dropPhone, phoneInfo } from './phone-control.js';
 import { timingSafeEqual } from 'node:crypto';
 import { gzip } from 'node:zlib';
-import { q, now, newId, newInviteCode } from './db.js';
+import { q, now, newId, newInviteCode, pushRows } from './db.js';
 import {
   loadNetwork, saveNetwork, roster, mergeRoster, issueDevice, revoke,
   authenticate, allEndpoints, localKey, deviceToken,
@@ -375,7 +375,7 @@ export function listMachines(online) {
  */
 function announceNewDevice(device, restored = false) {
   if (!device) return;
-  fanOut(q.pushAll.all(), {
+  fanOut(pushRows(loadNetwork()), {
     tag: `device-paired-${device.id}`,
     title: restored ? 'Passkey used to sign in' : 'A new device paired',
     view: 'devices', // where tapping it should land
@@ -933,6 +933,7 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
       if (kind === 'devices') {
         dropPhone(net.id, id);
         q.seenDelete.run(id);
+        q.pushDeleteDevice.run(id);
         forgetPasskey.run(net.id, id);
       }
       // Close what they have open, not just what they open next: a machine's
