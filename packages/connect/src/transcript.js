@@ -265,6 +265,11 @@ function summarise(input) {
 
 /** Parse the lines Rust selected from `bytes`; skipped lines need no decoding. */
 function parseSelected(bytes, rows, onLine) {
+  // The native reader failed here: parse every line, as without it.
+  if (!rows) {
+    for (const line of bytes.toString('utf8').split(/[\r\n]+/)) if (line) try { onLine(JSON.parse(line)); } catch { /* torn or malformed line */ }
+    return;
+  }
   for (let i = 0; i < rows.length; i += 2) {
     try { onLine(JSON.parse(bytes.toString('utf8', rows[i], rows[i + 1]))); } catch { /* torn or malformed line */ }
   }
