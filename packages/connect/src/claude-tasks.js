@@ -1,4 +1,6 @@
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
+import { claudeKey, claudeTranscript, realFolder } from './chat-folder.js';
 import { expand } from './paths.js';
 import { fileLines } from './file-lines.js';
 
@@ -16,7 +18,11 @@ export const nonAgentClaudeTask = (task) => SERVICE_TYPES.has(task?.type)
 export async function claudeServiceTasks({ home, cwd, sessionId, ids }) {
   if (!cwd || !/^[a-f0-9-]{36}$/i.test(sessionId ?? '') || !ids.length) return [];
   const wanted = new Set(ids), services = [];
-  const path = join(expand(home), 'projects', expand(cwd).replace(/\//g, '-'), `${sessionId}.jsonl`);
+  const root = expand(home);
+  const own = join(root, 'projects', claudeKey(realFolder(expand(cwd))), `${sessionId}.jsonl`);
+  // Claude shortens a very long folder name, and a folder can move: then find the file by its id.
+  const path = existsSync(own) ? own : claudeTranscript(root, sessionId);
+  if (!path) return [];
   try {
     for await (const line of fileLines(path)) {
       if (![...wanted].some(id => line.includes(id))) continue;

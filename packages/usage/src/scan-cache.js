@@ -39,8 +39,8 @@ export const DEDUPE_RING = 32;
 /**
  * A branched or rewound chat starts as a copy of the first one's messages, in
  * a file of its own. Each file keeps a short key for every message it counted,
- * so the copies are not counted again. The key holds the hour too: a copy
- * keeps it, and a service that reuses one id must not hide real use.
+ * so the copies are not counted again. Include the hour in case a service
+ * reuses one id, except for Codex which rewrites it on a fork.
  */
 const MESSAGE_KEY = 10;
 const messageKey = (id, date) => createHash('sha256').update(`${id}|${date}`).digest('base64').slice(0, MESSAGE_KEY);
@@ -201,7 +201,9 @@ export class FileRollupCache {
       if (root && !path.startsWith(root)) continue;
       for (const key of messageKeys(entry.ids)) owners.set(key, entry);
     }
-    for (const { entry, identified } of read.sort((a, b) => a.st.birthtimeMs - b.st.birthtimeMs)) {
+    // A restore can put the copy on disk before the original.
+    const start = ({ entry, st }) => entry.state?.startedAt || st.birthtimeMs;
+    for (const { entry, identified } of read.sort((a, b) => start(a) - start(b))) {
       const mine = [];
       for (const [key, dims, tokens, copied] of identified) {
         const owner = owners.get(key);
@@ -223,9 +225,9 @@ export class FileRollupCache {
   async #read(filePath, entry, startByte, identified) {
     const { parser } = this;
     let copied = false;
-    const add = (dims, tokens, id) => {
+    const add = (dims, tokens, id, hour = dims.date) => {
       if (!dims?.date || !dims?.model) return;
-      if (id) { identified.push([messageKey(id, dims.date), dims, tokens, copied]); return; }
+      if (id) { identified.push([messageKey(id, hour), dims, tokens, copied]); return; }
       this.#count(entry, dims, tokens, copied);
     };
     const result = await foldLinesFrom(filePath, startByte, (line, at) => {

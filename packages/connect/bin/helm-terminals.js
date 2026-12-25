@@ -134,11 +134,12 @@ function procOpen(msg) {
     };
     const reportExit = (code, stderr = null, signal = null) => {
       remove();
+      const at = Date.now();
       // Keep a record of every stop that was not a clean exit (agent-stops.js):
       // the sender of a stray SIGTERM is otherwise never known.
       if (code !== 0 || signal) {
         const entry = {
-          at: Date.now(), id: msg.id, pid: child.pid, cmd: String(msg.cmd || '').split('/').pop(),
+          at, id: msg.id, pid: child.pid, cmd: String(msg.cmd || '').split('/').pop(),
           code, signal, askedByHelm: proc.askedByHelm, daemonConnected: clients.size > 0,
           ranMs: Date.now() - proc.startedAt,
           stderr: (stderr || proc.errTail.trim().split('\n').pop() || '').slice(0, 300) || null,
@@ -146,7 +147,7 @@ function procOpen(msg) {
         void recentPrograms().then((programs) => recordStop({ ...entry, programs }));
       }
       broadcast({
-        t: 'proc.exit', id: msg.id, code, signal,
+        t: 'proc.exit', id: msg.id, code, signal, at, pid: child.pid, unit: msg.unit,
         stderr: stderr || proc.errTail.trim().split('\n').pop() || null,
       });
     };

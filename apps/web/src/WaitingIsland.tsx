@@ -156,6 +156,18 @@ export function WaitingIsland({ client, items, ping, pick, onOpen }: {
     else { setFlash(words); close(); }
   };
 
+  // Ctrl+Tab and Alt+1..3 go to another chat (App), so the box gets out of the
+  // way. The listener stays in place: App draws again before this one runs, and
+  // a listener replaced by that draw would miss the key.
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      if (e.isComposing || e.metaKey || document.querySelector('[aria-modal="true"]:not(.island)')) return;
+      if (e.ctrlKey ? !e.altKey && e.key === 'Tab' : e.altKey && !e.shiftKey && /^Digit[123]$/.test(e.code)) close();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, []);
+
   useEffect(() => {
     if (mode !== 'open' || flash) return;
     const onKey = (e: KeyboardEvent) => {

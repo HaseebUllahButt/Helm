@@ -88,6 +88,12 @@ test('Ctrl+Tab walks Needs you by default and Running after Alt+2, across machin
     await page.keyboard.press('Control+Tab');
     await expectChat(page, 'laptop', title);
   }
+  // The answer box, opened with the mouse, does not stop the keys.
+  await page.locator('.sidebar .need').getByText('Blocked', { exact: true }).click();
+  await page.locator('.island[aria-modal="true"]').waitFor();
+  await page.keyboard.press('Control+Tab');
+  await expectChat(page, 'laptop', 'Attention');
+  await page.locator('.island[aria-modal="true"]').waitFor({ state: 'detached' });
   await page.keyboard.press('Alt+2');
   await expectChat(page, 'laptop', 'First');
   for (const [env, title] of [['laptop', 'Second'], ['vm', 'Third'], ['laptop', 'First']]) {

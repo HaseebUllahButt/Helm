@@ -1,4 +1,31 @@
+import { randomUUID } from 'node:crypto';
 import { sendHook } from '../src/claude-hooks.js';
+
+/** The dialogs that take an AbortSignal, each in its third argument. */
+const DIALOGS = ['confirm', 'select', 'input'];
+
+/**
+ * Pi does not tell its RPC client that an extension cancelled a dialog.
+ * Name such a dialog just before its request goes out, and report its end
+ * before the extension goes on.
+ */
+function reportDialogs(ui: any, say: (state: object) => void) {
+  const undo = DIALOGS.map((method) => {
+    const original = ui[method];
+    if (typeof original !== 'function') return () => {};
+    const observe = async function (...args: any[]) {
+      const signal = args[2]?.signal;
+      if (!signal || signal.aborted) return original.apply(ui, args);
+      const key = randomUUID();
+      say({ open: key });
+      try { return await original.apply(ui, args); }
+      finally { say({ closed: key }); }
+    };
+    ui[method] = observe;
+    return () => { if (ui[method] === observe) ui[method] = original; };
+  });
+  return () => undo.forEach((put) => put());
+}
 
 /** Observe the running Pi, including changes at the keyboard, without changing its defaults. */
 export default function helmSettings(pi: any) {
@@ -41,7 +68,9 @@ export default function helmSettings(pi: any) {
       }
     };
     ui.setStatus = observe;
-    restore = () => { if (ui.setStatus === observe) ui.setStatus = original; };
+    const unwrap = process.env.HELM_NATIVE_SESSION ? undefined
+      : reportDialogs(ui, (state) => original.call(ui, 'helm-dialog', JSON.stringify(state)));
+    restore = () => { unwrap?.(); if (ui.setStatus === observe) ui.setStatus = original; };
     await report();
     timer = setInterval(() => void report(), 1500); timer.unref?.();
   });

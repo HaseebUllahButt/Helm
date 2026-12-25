@@ -59,7 +59,7 @@ test('each agent process and terminal gets its own memory group', { skip: !ready
   });
   await procs.ensure();
   const a = await procs.openProc('agent-a', { cmd: 'sleep', args: ['30'], cwd: dir, env: {} });
-  const b = await procs.openProc('agent-b', { cmd: '/bin/sh', args: ['-c', 'sleep 30'], cwd: dir, env: {} });
+  const b = await procs.openProc('agent-b', { cmd: 'sleep', args: ['30'], cwd: dir, env: {} });
   const groupA = await until(() => cgroupOf(a.pid).startsWith(scope.scopePrefix('proc', 'agent-a')) && cgroupOf(a.pid));
   const groupB = await until(() => cgroupOf(b.pid).startsWith(scope.scopePrefix('proc', 'agent-b')) && cgroupOf(b.pid));
   assert.notEqual(groupA, groupB);

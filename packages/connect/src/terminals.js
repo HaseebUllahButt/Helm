@@ -87,9 +87,9 @@ let memoryWatch = false;
 export function watchTerminalMemory() { memoryWatch = true; }
 
 /** One line in agent-stops.jsonl for a stop by the memory guard. */
-function recordMemoryStop({ id, code = null, signal = 'SIGKILL', cmd = null }) {
+function recordMemoryStop({ id, at = Date.now(), pid, code = null, signal = 'SIGKILL', cmd = null }) {
   void import('./agent-stops.js').then(({ recordStop }) => recordStop({
-    at: Date.now(), id, cmd, code, signal: signal || 'SIGKILL', memory: true, askedByHelm: false, daemonConnected: true,
+    at, id, pid, cmd, code, signal, memory: true, askedByHelm: false, daemonConnected: true,
   })).catch(() => {});
 }
 
@@ -335,13 +335,14 @@ export class TerminalHost extends EventEmitter {
         // the dead process left open - it cannot wait for somebody to look.
         else this.emit('proc.exit', { id: msg.id, code: msg.code, signal: msg.signal, memory });
       };
-      // The memory guard kills; a Codex connection instead ends when the
-      // Codex daemon it talks to is killed. Only those wait for the journal.
+      // A wrapper can report a killed child as 137 or terminate with 143.
+      // Only the journal can confirm that the group ran out of memory.
       const codex = String(msg.id).startsWith('codex-');
-      if (asked || (msg.signal !== 'SIGKILL' && !codex)) return deliver(false);
-      void stoppedForMemory([scopePrefix('proc', msg.id), codex && CODEX_SCOPE_PREFIX], { since: Date.now() - 30_000 })
+      const wrapped = process.platform === 'linux' && (msg.code === 137 || msg.code === 143);
+      if (asked || (msg.signal !== 'SIGKILL' && !wrapped && !codex)) return deliver(false);
+      void stoppedForMemory([msg.unit || scopePrefix('proc', msg.id), codex && CODEX_SCOPE_PREFIX], { since: Date.now() - 30_000 })
         .then((memory) => {
-          if (memory) recordMemoryStop({ id: msg.id, code: msg.code, signal: msg.signal });
+          if (memory) recordMemoryStop(msg);
           deliver(memory);
         });
       return;
@@ -497,7 +498,7 @@ export class TerminalHost extends EventEmitter {
     if (!this.#procs.has(id)) {
       this.#ending.delete(id);
       const scoped = await scopeCommand('proc', id, spec.cmd, spec.args ?? [], env);
-      if (scoped) { spec = { ...spec, cmd: scoped.cmd, args: scoped.args }; env = scopeEnv(env); }
+      if (scoped) { spec = { ...spec, cmd: scoped.cmd, args: scoped.args, unit: scoped.unit }; env = scopeEnv(env); }
     }
     const r = await this.#call({ t: 'proc.open', id, ...spec, env });
     this.#procs.add(id);
