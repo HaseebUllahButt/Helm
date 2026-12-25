@@ -233,6 +233,8 @@ async function up() {
       await new Promise((r) => setTimeout(r, 15_000));
     }
   }
+  await import('../src/start-profile.js').then((m) => m.profileStart())
+    .catch((err) => console.error(`helm: start profile: ${err.message}`));
   if (platform() === 'linux') {
     // A new logo reaches the launcher too, not only the app.
     import('../src/desktop.js').then((m) => m.refreshAppIcons())
