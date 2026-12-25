@@ -26,7 +26,7 @@ let version;
 const codeVersion = () => {
   if (version) return version;
   const hash = createHash('sha256');
-  for (const file of ['scan-store.js', 'events.js', 'cli-subagents.js']) hash.update(readFileSync(new URL(file, import.meta.url)));
+  for (const file of ['scan-store.js', 'events.js', 'cli-subagents.js', 'brain.js']) hash.update(readFileSync(new URL(file, import.meta.url)));
   return (version = hash.digest('hex').slice(0, 20));
 };
 
