@@ -76,6 +76,8 @@ export class AgyDriver extends Driver {
   #stepUsage = null;
   /** cumulative usage snapshot at the previous result, for per-turn deltas */
   #prevUsage = null;
+  /** this chat had replies before this driver, so its total did not start at zero */
+  #resumed = false;
   #interrupting = false;
   /** process is gone; the next send respawns on --conversation */
   #dead = true;
@@ -99,6 +101,7 @@ export class AgyDriver extends Driver {
     super({ engine: 'agy', ...opts });
     /** Where pictures are saved for the agent to read; tests pass their own. */
     this.imageDir = opts?.imageDir ?? null;
+    this.#resumed = !!this.engineSessionId;
   }
 
   get args() {
@@ -598,9 +601,14 @@ export class AgyDriver extends Driver {
     // usage counters accumulate across the conversation; the turn's share
     // is the delta since the previous result.
     const cur = USAGE(r.usage) ?? USAGE(this.#stepUsage);
-    const prev = this.#prevUsage;
-    this.#prevUsage = cur ?? prev;
-    const usage = cur && {
+    // After a Helm restart the last total comes from the chat's log. Without
+    // one, the share is unknown: record none, not the whole chat again.
+    const conversation = this.engineSessionId;
+    const prev = this.#prevUsage ?? (this.#resumed
+      ? (this.resumeEvents?.() ?? []).findLast((e) => e.type === 'turn.done' && e.agyTotal?.conversation === conversation)?.agyTotal : null);
+    const known = !!prev || !this.#resumed;
+    if (cur) this.#prevUsage = { ...cur, conversation };
+    const usage = cur && known && {
       input: Math.max(0, cur.input - (prev?.input ?? 0)),
       output: Math.max(0, cur.output - (prev?.output ?? 0)),
       cacheRead: Math.max(0, cur.cacheRead - (prev?.cacheRead ?? 0)),
@@ -610,16 +618,16 @@ export class AgyDriver extends Driver {
     const interrupted = this.#interrupting || status === 'CANCELLED' || status === 'INTERRUPTED' || status === 'ABORTED';
     this.#interrupting = false;
     const turnStatus = interrupted ? 'interrupted' : ok ? 'ok' : 'error';
-    this.#settleTurn(turnId, turnStatus, ok || interrupted ? undefined : (r.error || 'agy reported an error'), usage,
-      turnId === this.#numberedTurn && !ok && this.#streamed);
+    this.#settleTurn(turnId, turnStatus, ok || interrupted ? undefined : (r.error || 'agy reported an error'), usage || undefined,
+      turnId === this.#numberedTurn && !ok && this.#streamed, this.#prevUsage);
 
     if (this.#wantRespawn) return this.#restartForArgs();
     this.#pump();
   }
 
-  #settleTurn(turnId, status, error, usage, deliveryUncertain = false) {
+  #settleTurn(turnId, status, error, usage, deliveryUncertain = false, agyTotal = null) {
     this.flush();
-    this.push('turn.done', { turnId, status, error, usage, ...(deliveryUncertain ? { deliveryUncertain: true } : {}) });
+    this.push('turn.done', { turnId, status, error, usage, ...(deliveryUncertain ? { deliveryUncertain: true } : {}), ...(agyTotal ? { agyTotal } : {}) });
     if (!this.#turnQueue.length && !this.#outbox.length && !this.pending.size) {
       this.push('status', { status: 'idle' });
     }
