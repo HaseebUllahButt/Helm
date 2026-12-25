@@ -163,13 +163,10 @@ const gitIn = (dir) => (args, opts) => exec('git', ['-C', dir, ...args], opts).t
  */
 export async function makeBundle({ have = [], after } = {}, dir = ROOT) {
   const git = gitIn(dir);
-  if (typeof after === 'string' && /^[0-9a-f]{40,64}$/.test(after) && !await contains(dir, 'HEAD', after)) {
-    // A new installation holds only its last commits, so there a commit that
-    // it does not know proves nothing.
-    const full = await git(['rev-parse', '--is-shallow-repository']) === 'false';
-    if (full || await git(['cat-file', '-e', `${after}^{commit}`]).then(() => true, () => false)) {
-      return { head: await git(['rev-parse', 'HEAD']), bundle: null, differs: true };
-    }
+  // A new installation holds only the last commits, so its "no" proves nothing.
+  if (typeof after === 'string' && /^[0-9a-f]{40,64}$/.test(after) && !await contains(dir, 'HEAD', after)
+      && await git(['rev-parse', '--is-shallow-repository']) === 'false') {
+    return { head: await git(['rev-parse', 'HEAD']), bundle: null, differs: true };
   }
   const known = [];
   for (const commit of have) {

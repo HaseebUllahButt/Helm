@@ -45,15 +45,16 @@ export async function synchronizeVersion({ running, currentVersion, rebuildIfCom
     // Asking again would send the same commits on every check.
     const pair = `${mine.full} ${peer.v.full}`;
     if (differ.has(pair)) { diverged(peer, differ.get(pair)); continue; }
-    let bundle, differs;
+    let head, bundle, differs;
     have ??= [...new Set([mine.full, ...await recentCommits(mine.dir)])];
-    try { ({ bundle, differs } = await rpc(net, peer.id, M.ENV_BUNDLE, { have, after: mine.full }, { timeout: 120_000, budget: 120_000 })); }
+    try { ({ head, bundle, differs } = await rpc(net, peer.id, M.ENV_BUNDLE, { have, after: mine.full }, { timeout: 120_000, budget: 120_000 })); }
     catch (error) { fetchError = error; continue; }
     if (!bundle && !differs) continue;
     const result = differs ? { updated: false, reason: 'both machines have their own changes', diverged: true } : await syncFromBundle(bundle);
     if (result.older) continue;
     if (result.diverged) {
-      differ.set(pair, result);
+      // Its folder can hold another version for a moment, during an update.
+      if (!head || head === peer.v.full) differ.set(pair, result);
       diverged(peer, result);
       continue;
     }
