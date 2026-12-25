@@ -859,6 +859,19 @@ test('a provider-supplied limit label cannot smuggle markup into /usage', () => 
   assert.match(two, /\*gpt\*/);
 });
 
+test('normal speed is asked for, because Codex keeps the last speed of a chat', async t => {
+  const { fake, driver, log } = make('plain', { speed: 'fast' });
+  t.after(async () => { await driver.kill(); rmSync(fake.dir, { recursive: true, force: true }); });
+  await driver.send('hello');
+  await log.until(e => e.type === 'turn.done');
+  assert.equal(fake.stdinLines().find(l => l.method === 'turn/start').params.serviceTier, 'fast');
+  await driver.send('/fast off');
+  assert.equal(log.of('settings').at(-1).speed, null);
+  void driver.send('again').catch(() => {});
+  while (fake.stdinLines().filter(l => l.method === 'turn/start').length < 2) await new Promise(resolve => setImmediate(resolve));
+  assert.equal(fake.stdinLines().findLast(l => l.method === 'turn/start').params.serviceTier, null);
+});
+
 test('informational slash commands do not clear an active turn status', async () => {
   const { driver, log, fake } = make('plain');
   await driver.send('Reply with exactly the words: hello from helm');

@@ -1028,6 +1028,7 @@ export class CodexDriver extends Driver {
     super({ engine: 'codex', ...opts });
     this.threadId = this.engineSessionId ?? null;
     this.monitorOnly = !!opts.monitorOnly;
+    this.speed = opts.speed || null;
     this.nativeManaged = !!opts.nativeManaged;
     this.projectSelected = !!opts.projectSelected;
     this.helperFork = opts.helperFork || null;
@@ -1511,7 +1512,7 @@ export class CodexDriver extends Driver {
       sandboxPolicy: policy.sandboxPolicy,
       ...(this.model ? { model: this.model } : {}),
       ...(this.effort ? { effort: this.effort } : {}),
-      ...(this.speed ? { serviceTier: this.speed } : {}),
+      ...(this.speed ? { serviceTier: this.#tier } : {}),
       summary: THINKING_NOTES,
     };
     const wasWorking = this.status === 'working';
@@ -1803,7 +1804,7 @@ export class CodexDriver extends Driver {
             `**Thinking:** ${mdEscape(this.effort || this.info?.effort || settings.effort || 'default')}`,
             `**Permissions:** ${mdEscape(this.mode || settings.permissionProfile?.name || settings.approvalPolicy || 'ask')}`,
             `**File access limits:** ${mdEscape(sandboxName(this.info?.sandbox ?? settings.sandboxPolicy))}`,
-            `**Speed:** ${mdEscape(this.speed || settings.serviceTier || 'normal')}`,
+            `**Speed:** ${mdEscape(this.speed ? this.#tier ?? 'normal' : settings.serviceTier || 'normal')}`,
             `**Folder:** ${mdCode(this.cwd || settings.cwd)}`,
             `**Chat:** ${mdCode(this.threadId)}`,
             ...(accountLine ? [`**Account:** ${accountLine}`] : []),
@@ -1839,7 +1840,7 @@ export class CodexDriver extends Driver {
         if (value && !['on', 'off', 'fast', 'normal'].includes(value)) throw new Error('Use /fast, /fast on, or /fast off.');
         const speed = value === 'off' || value === 'normal' ? null : value === 'on' || value === 'fast' ? 'fast' : (this.speed === 'fast' ? null : 'fast');
         await this.setSpeed(speed);
-        this.push('settings', { speed: this.speed });
+        this.push('settings', { speed });
         return `**Fast mode:** ${this.speed === 'fast' ? 'on' : 'off'}.`;
       }
       case 'rename': {
@@ -1931,7 +1932,7 @@ export class CodexDriver extends Driver {
       sandboxPolicy: policy.sandboxPolicy,
       ...(this.model ? { model: this.model } : {}),
       ...(this.effort ? { effort: this.effort } : {}),
-      ...(this.speed ? { serviceTier: this.speed } : {}),
+      ...(this.speed ? { serviceTier: this.#tier } : {}),
       summary: THINKING_NOTES,
     };
     const wasWorking = this.status === 'working';
@@ -2149,7 +2150,7 @@ export class CodexDriver extends Driver {
         sandboxPolicy: policy.sandboxPolicy,
         ...(this.model ? { model: this.model } : {}),
         ...(this.effort ? { effort: this.effort } : {}),
-        ...(this.speed ? { serviceTier: this.speed } : {}),
+        ...(this.speed ? { serviceTier: this.#tier } : {}),
         summary: THINKING_NOTES,
       };
       let res = await this.#callThread('turn/start', params, () => {
@@ -2288,8 +2289,12 @@ export class CodexDriver extends Driver {
   /** Rides `turn/start`, so the next message uses it; nothing to restart. */
   async setEffort(effort) { this.effort = effort || null; }
 
-  /** codex's service tier - what the TUI calls /fast. Also per-turn. */
-  async setSpeed(speed) { this.speed = speed || null; }
+  /**
+   * codex's service tier - what the TUI calls /fast. Also per-turn, and Codex
+   * keeps the last one in the saved chat: only a null takes it back to normal.
+   */
+  async setSpeed(speed) { this.speed = speed || 'default'; }
+  get #tier() { return ['normal', 'default'].includes(this.speed) ? null : this.speed; }
 
   async #hasCommands(server, threadId, { allowMissing = false } = {}) {
     const work = await server.call('thread/backgroundTerminals/list', { threadId }, 10_000);

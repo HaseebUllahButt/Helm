@@ -1606,7 +1606,7 @@ export class Sessions extends EventEmitter {
       model: s.nativeSocket && !s.nativeManaged ? null : s.model, effort: s.nativeSocket && !s.nativeManaged ? null : s.effort,
       // A reported native policy is for display. Rejoining must not turn it
       // into a policy override; the provider terminal owns that configuration.
-      mode: s.nativeSocket && !s.nativeManaged ? null : s.mode, speed: s.nativeSocket && !s.nativeManaged ? null : s.speed,
+      mode: s.nativeSocket && !s.nativeManaged ? null : s.mode, speed: s.nativeSocket && !s.nativeManaged ? null : s.speed ?? (s.normalSpeed ? 'default' : null),
       engineSessionId: s.engineSessionId,
       nativeSocket: s.nativeSocket,
       nativeManaged: s.nativeManaged,
@@ -2392,6 +2392,7 @@ export class Sessions extends EventEmitter {
     const s = this.get(id);
     if (!s.driver) throw new Error('not a headless session');
     s.speed = speed || null;
+    s.normalSpeed = !s.speed || undefined;
     this.#save();
     const d = this.#drivers.get(id);
     if (d?.setSpeed) await d.setSpeed(s.speed);
