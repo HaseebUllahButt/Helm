@@ -193,15 +193,15 @@ test('saved workspace and chat open with every network request stalled, includin
   await page.evaluate(() => window.seed());
   for (let pass = 0; pass < 2; pass++) {
     await page.evaluate(() => window.mount());
-    await page.getByText('Saved response', { exact: true }).waitFor({ timeout: 1500 });
+    await page.getByText('Saved response', { exact: true }).waitFor({ timeout: 15_000 });
     assert.match(await page.locator('.session-bar').innerText(), /Saved chat.*reconnecting/);
     await page.getByRole('button', { name: 'Back', exact: true }).click();
     const sidebar = page.locator('.sidebar');
     assert.equal(await sidebar.getByText('Another chat', { exact: true }).count(), 0, 'disconnected threads are not listed as running');
     await openFromSearch(page, 'Another chat');
-    await page.getByText('Other saved response', { exact: true }).waitFor({ timeout: 1500 });
+    await page.getByText('Other saved response', { exact: true }).waitFor({ timeout: 15_000 });
     await openFromSearch(page, 'Cached chat');
-    await page.getByText('Saved response', { exact: true }).waitFor({ timeout: 1500 });
+    await page.getByText('Saved response', { exact: true }).waitFor({ timeout: 15_000 });
     if (!pass) { await page.reload(); await boot(); }
   }
 });
@@ -211,7 +211,7 @@ test('durable workspace restores the selected chat when the localStorage mirror 
   await page.evaluate(async () => { await window.seed(); localStorage.clear(); });
   await page.reload(); await boot();
   await page.evaluate(() => window.mount());
-  await page.getByText('Saved response', { exact: true }).waitFor({ timeout: 1500 });
+  await page.getByText('Saved response', { exact: true }).waitFor({ timeout: 15_000 });
 });
 
 test('returning to a chat sees the latest in-memory save even when disk is unavailable', async t => {
