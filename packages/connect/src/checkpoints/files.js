@@ -81,8 +81,12 @@ export function captureFiles(cwd, destination, { blobDir = null } = {}) {
       const bytes = readFileSync(file);
       entry.sha = createHash('sha256').update(bytes).digest('hex');
       if (blobDir) {
-        saveBlob(blobDir, entry.sha, bytes);
-        linkSync(join(blobDir, entry.sha), join(destination, entry.blob));
+        for (let left = 3; ; left--) {
+          saveBlob(blobDir, entry.sha, bytes);
+          try { linkSync(join(blobDir, entry.sha), join(destination, entry.blob)); break; }
+          // Deleting another chat can sweep this copy just before the link.
+          catch (error) { if (error.code !== 'ENOENT' || !left) throw error; }
+        }
       } else writeFileSync(join(destination, entry.blob), bytes, { mode: 0o600 });
     }
     files.push(entry);

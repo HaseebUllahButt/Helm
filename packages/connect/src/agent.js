@@ -797,6 +797,10 @@ export class Daemon {
           const done = await this.sessions.events.compactAll({ stopped: () => this.#stopped });
           if (done.removed) console.log(`[helm] chat history: joined ${done.removed} rows in ${done.chats} chats`);
         } catch (err) { console.error('[helm] chat history:', err?.message || err); }
+        try {
+          const removed = await this.sessions.cleanCheckpoints();
+          if (removed) console.log(`[helm] removed ${removed} rewind points of deleted chats`);
+        } catch (err) { console.error('[helm] rewind points:', err?.message || err); }
         if (!this.#stopped) compact(COMPACT_EVERY_MS);
       }, next);
       this.#compactTimer.unref?.();

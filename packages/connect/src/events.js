@@ -373,14 +373,7 @@ export class EventLog {
       this.#indexed(id, indexed => {
         const view = indexed.view();
         log.diskFirst = indexed.first;
-        const from = Math.max(0, view.length - KEEP), tail = [];
-        for (let i = from; i < view.length; i++) { const event = view.at(i); if (event) tail.push(event); }
-        // Retention needs identities and turn records, never old text deltas.
-        // Parse those records once, then share them across retention's passes.
-        const context = [...view.contextBefore(from)].map(e => isTurn(e) ? e : anchor(e)).reverse();
-        const older = function* () { yield* context; };
-        Object.assign(log, retain(tail, older, event => indexed.get(event.seq) ?? event, this.legacyDelivery?.(id) !== false));
-        log.context = log.events.length - tail.length;
+        Object.assign(log, this.#retained(id, indexed, view, view.length));
         if (log.events.length) log.seq = log.events[log.events.length - 1].seq;
       });
     }
@@ -393,6 +386,50 @@ export class EventLog {
       this.#logs.delete(oldest); this.#files.delete(oldest);
     }
     return log;
+  }
+
+  /** What memory holds of the first `length` events: the newest, and what those need. */
+  #retained(id, indexed, view, length) {
+    const from = Math.max(0, length - KEEP), tail = [];
+    for (let i = from; i < length; i++) { const event = view.at(i); if (event) tail.push(event); }
+    // Retention needs identities and turn records, never old text deltas.
+    // Parse those records once, then share them across retention's passes.
+    const context = [...view.contextBefore(from)].map(e => isTurn(e) ? e : anchor(e)).reverse();
+    const older = function* () { yield* context; };
+    const kept = retain(tail, older, event => indexed.get(event.seq) ?? event, this.legacyDelivery?.(id) !== false);
+    return { ...kept, context: kept.events.length - tail.length };
+  }
+
+  /**
+   * The conversation as it was when a rewind checkpoint was taken: all that
+   * comes before its mark, without the message it belongs to and without
+   * messages that still waited then. Found by the mark, because a rewind
+   * numbers the events again. Null when the log has no such mark.
+   */
+  before(id, checkpoint) {
+    this.flushDelta(id);
+    let history = null;
+    this.#indexed(id, indexed => {
+      const view = indexed.view();
+      let at = -1;
+      const own = new Set();
+      for (let i = view.length - 1; i >= 0; i--) {
+        const event = view.at(i);
+        if (event?.checkpoint !== checkpoint) continue;
+        at = i; own.add(event.turnId); own.add(event.inputId);
+        if (event.type === 'turn.checkpoint') break;
+      }
+      if (at < 0) return;
+      own.delete(undefined);
+      const { events } = this.#retained(id, indexed, view, at);
+      const settled = new Set();
+      for (const e of events) {
+        if (e.inputId) settled.add(e.inputId);
+        if (e.type === 'turn.done' || e.type === 'turn.remove') settled.add(e.turnId);
+      }
+      history = events.filter(e => !own.has(e.turnId) && !(e.type === 'turn.start' && e.queued && !settled.has(e.turnId)));
+    });
+    return history;
   }
 
   #track(open, e) {
