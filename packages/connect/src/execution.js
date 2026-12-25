@@ -32,8 +32,8 @@ function alive(pid, directory) {
 export class ExecutionJobs {
   #closed = false;
   #waiters = new Set();
-  constructor({ launch = startDurableWork, directory = join(HELM_DIR, 'execution-jobs'), retainMs = RETAIN_MS } = {}) {
-    Object.assign(this, { launch, directory, retainMs });
+  constructor({ launch = startDurableWork, directory = join(HELM_DIR, 'execution-jobs'), retainMs = RETAIN_MS, watchFiles = watch } = {}) {
+    Object.assign(this, { launch, directory, retainMs, watchFiles });
     mkdirSync(directory, { recursive: true, mode: 0o700 });
     this.sweep = setInterval(() => this.#sweep(), Math.max(1, Math.min(retainMs, 60_000)));
     this.sweep.unref?.();
@@ -144,7 +144,7 @@ export class ExecutionJobs {
       const done = () => { clearTimeout(timer); watcher?.close(); this.#waiters.delete(done); resolve(); };
       const check = () => { try { if (this.#closed || ready(current())) done(); } catch { done(); } };
       this.#waiters.add(done);
-      try { watcher = watch(this.#dir(id), (_event, file) => { if (!file || String(file) === 'state.json') check(); }); }
+      try { watcher = this.watchFiles(this.#dir(id), (_event, file) => { if (!file || String(file) === 'state.json') check(); }); }
       catch { /* The timeout still returns the current state. */ }
       timer = setTimeout(done, ms);
       check();
@@ -154,13 +154,16 @@ export class ExecutionJobs {
 
   async read({ id, since = 0, wait = 0 }, owner, { resultOnly = false } = {}) {
     if (!Number.isInteger(since) || since < 0 || !Number.isInteger(wait) || wait < 0 || wait > 10_000) throw new Error('invalid command cursor or wait');
+    const deadline = Date.now() + wait;
     let job = this.#status(id, this.#load(id, owner));
     if (resultOnly) return { status: job.status, exitCode: job.exitCode, error: job.error };
     const ended = state => state.status === 'exited';
     const pageFull = state => (state.chunks ?? []).reduce((sum, chunk) => chunk.seq > since ? sum + chunk.bytes : sum, 0) >= PAGE_BYTES;
     // A change with no output, such as "running", tells the caller nothing.
     if (wait && !ended(job) && job.seq <= since) job = await this.#until(id, owner, wait, state => ended(state) || state.seq > since);
-    if (wait && !ended(job) && job.seq > since) job = await this.#until(id, owner, Math.min(wait, SETTLE_MS), state => ended(state) || pageFull(state));
+    // The pause is part of the caller's wait, never added to it.
+    const settle = Math.min(SETTLE_MS, deadline - Date.now());
+    if (settle > 0 && !ended(job) && job.seq > since) job = await this.#until(id, owner, settle, state => ended(state) || pageFull(state));
     const chunks = []; let bytes = 0;
     for (const chunk of job.chunks ?? []) {
       if (chunk.seq <= since) continue;
