@@ -149,8 +149,9 @@ A new tool, or a feature for "every tool", must look at each of these:
   runs on the process host, so an answer on its way survives a restart.
   The next question uses a worker that runs the current code.
   The engine session id is the conversation address, or `temporary`: a
-  temporary chat has no address, so a lost tab starts a new one with the
-  earlier answers in front. Helm's agent brief is never sent to the site
+  temporary chat has no address, so Helm marks the page. When the tab is
+  lost or reloaded, or the page no longer shows that the chat is temporary,
+  the next question starts a new one with the earlier answers in front. Helm's agent brief is never sent to the site
   (`takesInstructions`), and an agent message reaches it without Helm's
   header. A temporary chat that does not turn on sends nothing. Only
   Gemini was driven live (2026-11-19); ChatGPT and Claude.ai are tested

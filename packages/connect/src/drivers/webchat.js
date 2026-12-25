@@ -214,7 +214,7 @@ export class WebchatDriver extends Driver {
     const events = this.resumeEvents?.() ?? [];
     const turns = new Map(), items = new Map();
     for (const e of events) {
-      if (e.type === 'turn.start' && e.turnId !== skip && !e.wake) turns.set(e.turnId, { q: e.text ?? '', a: '', ok: false });
+      if (e.type === 'turn.start' && e.turnId !== skip && !e.wake) turns.set(e.turnId, { q: siteText(e.text ?? ''), a: '', ok: false });
       else if (e.type === 'item.start' && e.kind === 'text' && turns.has(e.turnId)) items.set(e.id, e.turnId);
       else if (e.type === 'item.delta' && items.has(e.id)) turns.get(items.get(e.id)).a += e.text ?? '';
       else if (e.type === 'turn.done' && turns.has(e.turnId)) turns.get(e.turnId).ok = e.status === 'ok';
