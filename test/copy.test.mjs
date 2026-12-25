@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, readlinkSync, statSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, symlinkSync, readlinkSync, statSync, utimesSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
@@ -41,6 +41,12 @@ test('a copy lands in the same place by default, and ~ or relative targets mean 
   assert.equal(spec.args.at(-1), 'tester@target:dev/');
 });
 
+test('copy content verification is opt-in for repeat sends', () => {
+  const fresh = { machine: 'target', source: root, excludes: [], mode: 'ssh', targetFolder: '/unused' };
+  assert.equal(copySpec(fresh, net).args.includes('--checksum'), false);
+  assert.equal(copySpec({ ...fresh, verifyContents: true }, net).args.includes('--checksum'), true);
+});
+
 test('streamed full copy preserves hidden files, symlinks and modes; repeat copies preserve unrelated files', t => {
   if (spawnSync('rsync', ['--version']).status !== 0) return t.skip('rsync unavailable');
   const source = join(root, 'source'); const dest = join(root, 'destination with spaces');
@@ -73,6 +79,13 @@ test('streamed full copy preserves hidden files, symlinks and modes; repeat copi
   assert.throws(() => statSync(join(dest, '.cache')));
   result = run(); assert.equal(result.status, 0, result.stderr);
   assert.match(result.stdout, /Number of regular files transferred: 0/);
+  const file = join(source, 'binary');
+  const originalTime = statSync(file).mtime;
+  writeFileSync(file, Buffer.alloc(1024 * 1024, 124));
+  utimesSync(file, originalTime, originalTime);
+  options.verifyContents = true;
+  result = run(); assert.equal(result.status, 0, result.stderr);
+  assert.deepEqual(readFileSync(join(dest, 'binary')), Buffer.alloc(1024 * 1024, 124));
   assert.equal(readFileSync(join(dest, 'keep'), 'utf8'), 'unrelated');
 });
 
