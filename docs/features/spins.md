@@ -15,6 +15,11 @@ for websites that cannot run inside a frame.
   ```
 - **Proof:** "mytest · port 5173 · open to anyone with the link · ends in 2h
   59m", then after Stop "Nothing shared from verify-<you>.".
+- **New link:** the first visit makes Caddy get a certificate (6-10 s). The
+  command opens the link itself and says "Live" only after an answer; a TLS
+  alert or a timeout means wait, not `share setup`. The hub marks its own
+  fault pages with `x-helm-link`. Caddy asks the hub first; the hub never
+  answers "no" from a discovery that began before the question.
 - **Traps:** start the app before sharing it; Helm checks both loopback
   addresses and refuses a closed port. The private copy has no VM, so `url` is null and the page says
   "No machine in your network has a public address yet". A real link needs
@@ -25,6 +30,18 @@ for websites that cannot run inside a frame.
 - **Tests:** `test/share-links`, `share-private`, `share-expiry`,
   `share-flow`, `share-recovery`, `share-input`, `tunnel-flow`, `tunnel-ports`, `proxy`;
   `test/browser/private-links`.
+
+## Speed
+- **Rules:** a page's files travel as HTTP that Helm itself answers on the
+  sharing machine (share-http.js): tunnels stay open between files even when
+  the app closes each connection, the request leaves with the tunnel open,
+  and text is compressed there, so both slow legs carry less. See
+  [share-flow-control](../share-flow-control.md).
+- **Never compressed:** live streams, range requests, HEAD, replies with an
+  encoding or `no-transform`, small and binary files. WebSockets stay raw.
+- **No cache on the hub, on purpose:** the phone's own browser keeps files by
+  the app's headers. A hub copy would save the first visitor nothing, could
+  show an old build of a dev server, and must never hold a private reply.
 
 ## The webhook Spin
 - **Rules:** webhook schedules on a machine share one Spin,
@@ -81,6 +98,10 @@ for websites that cannot run inside a frame.
   (`protocol/owner-seen.js`: the hub notes person-only RPCs from a device
   served over loopback; agents and Caddy visits do not count).
   `helm share <port> --to <machine>` is the same command.
+- **Phone:** a phone cannot open localhost. Each daemon notes the device that
+  last drove a chat there (`ownerDevice`), on any route. When the newest one
+  is a phone, `helm forward` without --to opens nothing and names the
+  `helm share` command. It never makes a public link by itself.
 - **Design:** two halves with one id in `~/.helm/forwards.json`. `out` on
   the app's machine allows that port for tunnels; `in` on the owner's
   machine is a listener the Helm service owns. No Spin is made. Each

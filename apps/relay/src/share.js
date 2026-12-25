@@ -2,7 +2,7 @@ import http from 'node:http';
 import { loadNetwork } from '@helm/protocol/network';
 import {
   checkSharePassword, shareCookie, checkShareCookie, publicHosts,
-  checkShareGrant, memberCookie, checkMemberCookie, safeSharePath, MEMBER_TTL_MS, GRANT_TTL_MS,
+  HOP_HEADERS as HOP, NO_ANSWER, checkShareGrant, memberCookie, checkMemberCookie, safeSharePath, MEMBER_TTL_MS, GRANT_TTL_MS,
 } from '@helm/protocol/share';
 
 /**
@@ -36,11 +36,10 @@ const OURS = [COOKIE, MEMBER, SEEN];
 const COOKIE_DAYS = 30;
 const CACHE_MS = 5000;
 const MISS_MS = 2000;
-// What must not survive a proxy hop, per the HTTP spec.
-const HOP = new Set([
-  'connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'upgrade',
-  'te', 'trailer', 'proxy-authorization', 'proxy-authenticate',
-]);
+// How many idle tunnels one link keeps. A page asks for its files in bursts;
+// a raw tunnel also holds a connection of the app itself, so keep few of those.
+const FREE_WEB = 64;
+const FREE_RAW = 4;
 
 // Set again by the hub itself, so a visitor cannot choose them.
 const FORWARDED = new Set(['x-forwarded-proto', 'x-forwarded-for']);
@@ -52,7 +51,10 @@ const HOST_HEADERS = new Set([
 
 const esc = (s) => String(s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 
-/** The few pages the hub itself shows on a link: a sign-in, or what is wrong. */
+/**
+ * The few pages the hub itself shows on a link: a sign-in, or what is wrong.
+ * `x-helm-link` names the faults, so `helm share` can tell them from the app.
+ */
 function page(res, status, title, body, extra = {}) {
   res.writeHead(status, {
     'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
@@ -133,7 +135,7 @@ export function createShareRoute({ online, callEnv, openTcp }) {
   let cache = { map: new Map() };
   const sources = new Map();
   let sequence = 0, nextDiscoveryAt = 0;
-  let loading = null;
+  let loading = null, asking = false;
   const checking = new Map();
   const misses = new Map();
   const tries = new Map(); // ip|name -> { n, until }
@@ -145,19 +147,20 @@ export function createShareRoute({ online, callEnv, openTcp }) {
       if (s.expiresAt != null && !(s.expiresAt > Date.now())) continue;
       const before = map.get(s.name);
       if (before) map.set(s.name, { ...before, conflict: true });
-      else map.set(s.name, { ...s, env, checkedAt: source.at });
+      else map.set(s.name, { ...s, env, checkedAt: source.at, web: source.web });
     }
     cache = { map };
   }
 
   async function readSource(env, apply = true) {
     const order = ++sequence, at = Date.now();
-    let shares = [];
+    let shares = [], web = false;
     try {
       const answer = await callEnv(env, 'share.list', { forHub: true, members: true }, { timeout: 4000 });
       if (Array.isArray(answer?.shares)) shares = answer.shares.filter(s => s && typeof s === 'object' && !Array.isArray(s));
+      web = !!answer?.features?.includes?.('http');
     } catch { /* no current access decision: refuse until the source answers */ }
-    const source = { env, shares, at, order };
+    const source = { env, shares, at, order, web };
     if (apply) { acceptSource(source); rebuild(); }
     return source;
   }
@@ -172,12 +175,13 @@ export function createShareRoute({ online, callEnv, openTcp }) {
     const wait = nextDiscoveryAt - Date.now();
     if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
     nextDiscoveryAt = Date.now() + 1000;
+    asking = true;
     for (const env of sources.keys()) if (!online.has(env)) sources.delete(env);
     const answers = await Promise.all([...online.keys()].map(env => readSource(env, false)));
     for (const answer of answers) acceptSource(answer);
     rebuild();
     for (const [name, at] of misses) if (cache.map.has(name) || Date.now() - at >= MISS_MS) misses.delete(name);
-  })().finally(() => { loading = null; }));
+  })().finally(() => { loading = null; asking = false; }));
 
   // Refresh a known link only at its source. A slow unrelated machine
   // must not delay this app's access check. Join simultaneous checks.
@@ -213,7 +217,12 @@ export function createShareRoute({ online, callEnv, openTcp }) {
     // Check a new name on its first visit even if another link just warmed
     // the cache. Otherwise freshly created spins fail once with a 404.
     if (Date.now() - (misses.get(name) ?? 0) < MISS_MS) return null;
+    // A discovery that already runs may have asked the machine before this
+    // link existed. Its "no" made Caddy refuse a new link's certificate, so
+    // believe only one that starts after this question.
+    const late = asking;
     await refresh();
+    if (late && !cache.map.has(name)) await refresh();
     const share = cache.map.get(name) ?? null;
     if (!share && misses.size < 1024) misses.set(name, Date.now());
     return share;
@@ -228,12 +237,12 @@ export function createShareRoute({ online, callEnv, openTcp }) {
     idleTimers.delete(stream);
   };
   function agentFor(share) {
-    const key = `${share.env}:${share.port}`;
+    const key = `${share.env}:${share.port}${share.web ? ':web' : ''}`;
     let agent = agents.get(key);
     if (agent) return agent;
     // No maxSockets: live streams and downloads hold a tunnel for as long as
     // they last, so any cap lets a few open pages block the next visitor.
-    agent = new http.Agent({ keepAlive: true, maxFreeSockets: 4, timeout: 30_000 });
+    agent = new http.Agent({ keepAlive: true, maxFreeSockets: share.web ? FREE_WEB : FREE_RAW, timeout: 30_000 });
     const retireEmpty = () => queueMicrotask(() => {
       // Let the HTTP agent finish its close/error bookkeeping first. Empty
       // pools must not retain every shared port ever opened by this hub.
@@ -261,7 +270,7 @@ export function createShareRoute({ online, callEnv, openTcp }) {
       http.Agent.prototype.reuseSocket.call(agent, stream, req);
     };
     agent.createConnection = (_options, done) => {
-      openTcp(share.env, share.port).then((stream) => {
+      openTcp(share.env, share.port, { web: share.web }).then((stream) => {
         // The machine closing its end must free the slot, or the pool would
         // hand the next request a tunnel nobody is reading.
         stream.once('end', () => stream.destroy());
@@ -415,10 +424,10 @@ ${why ? `<div class="e">${esc(why)}</div>` : ''}${hop ? `<a class="b" href="${es
     res.end();
   }
 
-  const offline = (res, share, err) => page(res, 502, `${share.name} - not reachable`, `
-<h1>Not reachable right now</h1><p>${/not connected|offline/i.test(err?.message || '')
+  const offline = (res, share, err, away = /not connected|offline/i.test(err?.message || '')) => page(res, 502, `${share.name} - not reachable`, `
+<h1>Not reachable right now</h1><p>${away
     ? 'The computer sharing this link is offline. Open Helm on that computer and keep it connected.'
-    : `Nothing answered at 127.0.0.1:${share.port} or [::1]:${share.port} on the sharing computer. Start the app on port ${share.port}.`}</p><p>This page tries again in 3 seconds.</p><a class="b" href="">Try now</a>`, { refresh: '3' });
+    : `Nothing answered at 127.0.0.1:${share.port} or [::1]:${share.port} on the sharing computer. Start the app on port ${share.port}.`}</p><p>This page tries again in 3 seconds.</p><a class="b" href="">Try now</a>`, { refresh: '3', 'x-helm-link': away ? 'offline' : 'no-app' });
 
   const sameShare = (share, current) => !!current && !current.conflict && current.env === share.env
     && current.port === share.port && current.createdAt === share.createdAt
@@ -468,11 +477,11 @@ ${why ? `<div class="e">${esc(why)}</div>` : ''}${hop ? `<a class="b" href="${es
     // so nothing would end a request made for them now.
     if (res.destroyed) return true;
     if (!share) {
-      page(res, 404, 'Link not found', `<h1>No link called “${esc(name)}”</h1><p>Check that the computer is online and still shares this link.</p>`);
+      page(res, 404, 'Link not found', `<h1>No link called “${esc(name)}”</h1><p>Check that the computer is online and still shares this link.</p>`, { 'x-helm-link': 'missing' });
       return true;
     }
     if (share.conflict) {
-      page(res, 409, 'Link name in use', '<h1>Two machines use this link name</h1><p>Stop one link or give it another name, then try again.</p>');
+      page(res, 409, 'Link name in use', '<h1>Two machines use this link name</h1><p>Stop one link or give it another name, then try again.</p>', { 'x-helm-link': 'conflict' });
       return true;
     }
     const path = req.url || '/';
@@ -512,6 +521,7 @@ ${why ? `<div class="e">${esc(why)}</div>` : ''}${hop ? `<a class="b" href="${es
       // Once headers arrived, a broken tunnel fails the response stream,
       // not the request. End the visitor too, so downloads do not hang.
       ur.on('error', () => res.destroy());
+      if (share.web && ur.headers[NO_ANSWER]) { ur.resume(); offline(res, share); return; }
       const out = [];
       for (let i = 0; i < ur.rawHeaders.length; i += 2) {
         if (!HOP.has(ur.rawHeaders[i].toLowerCase())) out.push(ur.rawHeaders[i], ur.rawHeaders[i + 1]);
@@ -527,7 +537,7 @@ ${why ? `<div class="e">${esc(why)}</div>` : ''}${hop ? `<a class="b" href="${es
     req.socket.on('close', left);
     up.on('close', () => { stopWatch(); req.socket.off('close', left); });
     up.on('error', (err) => {
-      if (res.headersSent) res.destroy();
+      if (res.headersSent) { if (!res.writableEnded) res.destroy(); }
       else offline(res, share, err);
     });
     req.pipe(up);

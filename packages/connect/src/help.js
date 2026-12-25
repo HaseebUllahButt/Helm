@@ -464,7 +464,9 @@ const DETAILS = {
   Spins are public links.
   Use --keep only when the owner asks for a link that stays open.
   To show the owner a dev server, use helm forward <port> instead.
-  It needs no public link, and the app sees a localhost visit.`,
+  It needs no public link, and the app sees a localhost visit.
+  When the owner uses a phone, use helm share: a phone cannot open a localhost link.
+  A new link needs a certificate first. Helm waits up to a minute, then prints "Live".`,
 
   forward: `
   Show the owner a dev server that runs on this machine:
@@ -472,6 +474,8 @@ const DETAILS = {
   Run it yourself. Do not ask the owner to run a command.
   Helm opens the port on the machine the owner used last and prints it.
   Add --to <machine> to pick the machine.
+  When the owner used a phone last, Helm opens nothing and names the helm share
+  command to run: a phone cannot open a localhost link.
   Give the owner only the http://localhost link that Helm prints.
   The Helm service keeps the forward open after your shell ends,
   after restarts and after the app restarts.

@@ -338,3 +338,37 @@ test('a warm Spin discovers a later duplicate without an unknown-name visit', as
   await request(); await discovered;
   assert.equal(await request(), 409);
 });
+
+test('a link made while the hub is asking for links still gets its certificate', { timeout: 6000 }, async () => {
+  const shares = [];
+  let release, asked;
+  const asking = new Promise(resolve => { asked = resolve; });
+  const held = new Promise(resolve => { release = resolve; });
+  const route = createShareRoute({ online: new Map([['machine', {}]]), openTcp: () => { throw new Error('not used'); },
+    callEnv: async () => { const answer = structuredClone(shares); asked(); await held; return { shares: answer }; } });
+  const caddy = async name => {
+    let status;
+    await route.ask({ url: `/api/share/ask?domain=${name}.recovery.test` }, { writeHead: code => { status = code; }, end() {} });
+    return status;
+  };
+  const other = caddy('other');
+  await asking;
+  shares.push({ name: 'fresh', port: 3000 });
+  const fresh = caddy('fresh');
+  release();
+  assert.equal(await fresh, 200);
+  assert.equal(await other, 404);
+});
+
+test('a new link is live only after it answers; a slow certificate is waited for', async () => {
+  const { linkReady } = await import('../packages/connect/src/share-ready.js');
+  const alert = Object.assign(new TypeError('fetch failed'), { cause: { code: 'ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR' } });
+  const visits = answers => async () => { const next = answers.length > 1 ? answers.shift() : answers[0]; if (next instanceof Error) throw next; return next; };
+  const page = (status, link) => new Response('x', { status, headers: link ? { 'x-helm-link': link } : {} });
+  let told = 0;
+  const wait = { every: 1, wait: 5000, onWait: () => { told++; } };
+  assert.equal((await linkReady('https://x.test', { ...wait, get: visits([alert, alert, page(404, 'missing'), page(404)]) })).state, 'live');
+  assert.equal(told, 1);
+  assert.equal((await linkReady('https://x.test', { ...wait, get: visits([page(502, 'no-app')]) })).state, 'no-app');
+  assert.deepEqual(await linkReady('https://x.test', { ...wait, wait: 20, get: visits([alert]) }), { state: 'certificate', code: 'ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR' });
+});
