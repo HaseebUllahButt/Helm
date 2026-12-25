@@ -616,7 +616,12 @@ export class SessionDelegation {
         this.#dropConsumed(parent);
       }
       sent();
-    } catch (error) { this.#sessions.log(`[${child.id}] could not return task result: ${error.message}`); }
+    } catch (error) {
+      this.#sessions.log(`[${child.id}] could not return task result: ${error.message}`);
+      // Its message failed or was removed, and shows so in the parent. The
+      // same number can never go again, so stop trying at every restart.
+      if (error.code === 'turn_failed') { child.delegation.notifiedSeq = event.seq; this.#core.save(); }
+    }
     finally {
       this.#notifying.delete(key);
       if (this.#returning.get(child.id) === returned) this.#returning.delete(child.id);

@@ -790,6 +790,12 @@ export class SessionResume {
         const tail = this.#sessions.events.tail(s.id, 0);
         this.#restoreOpenTurns(s, tail, true);
         s.lastSeq = this.#sessions.events.last(s.id);
+        // One Codex server holds every chat of the account, so all of them
+        // look alive. A chat with nothing to do attaches at its next message.
+        // Asking for all 131 at each restart held the busy ones back for
+        // minutes, and chats whose history is gone failed every time.
+        if (s.driver === 'codex' && !s.nativeSocket && !this.#inFlight(s) && !this.unreachable(s)
+          && !['background', 'working', 'blocked'].some((key) => s.team?.[key])) continue;
         // Listen immediately, including to unattended threads. Otherwise a
         // turn that finishes during the update stays busy until someone opens
         // the thread, and its queued messages never get delivered.

@@ -2841,6 +2841,7 @@ export class Sessions extends EventEmitter {
     // Let go of the hosts, without closing what they hold: their shells and
     // agents outlive this daemon by design. A socket left open here kept a
     // stopped daemon's process alive indefinitely.
+    await this.procs.handOff?.().catch((err) => this.log(`could not keep unread agent output: ${err.message}`));
     this.terminals.detach?.();
     this.nativeTerminals.detach?.();
     this.procs.detach?.();

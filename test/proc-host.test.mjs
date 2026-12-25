@@ -150,6 +150,36 @@ test('a proc survives the daemon that started it, backlog intact', async (t) => 
   await until(() => !second.hasProc('p1'), 4000);
 });
 
+test('a restart in the middle of a line, and a large picture after it, loses no output', async (t) => {
+  const go = join(dir, 'carry-go'), done = join(dir, 'carry-done');
+  const script = `const fs = require('fs'); process.stdout.write('{"half":"aa');
+    const wait = setInterval(() => { if (!fs.existsSync(${JSON.stringify(go)})) return; clearInterval(wait);
+      process.stdout.write('bb"}\\n' + 'p'.repeat(1500000) + '\\nlast\\n', () => fs.writeFileSync(${JSON.stringify(done)}, '')); }, 5);
+    setInterval(() => {}, 1000);`;
+  const first = procHost();
+  assert.equal(await first.ensure(), true);
+  await first.openProc('carry', { cmd: process.execPath, args: ['-e', script], env: {} });
+  const pipe = first.procPipe('carry');
+  let seen = '';
+  pipe.onData((d) => { seen += d; });
+  await until(() => seen === '{"half":"aa', 4000);
+  pipe.detach();
+  await first.handOff();
+  writeFileSync(go, '');
+  await until(() => existsSync(done), 4000);
+  const second = procHost();
+  t.after(() => second.detach());
+  assert.equal(await second.ensure(), true);
+  const next = second.procPipe('carry');
+  let rest = '';
+  next.onData((d) => { rest += d; });
+  await until(() => rest.endsWith('last\n'), 4000);
+  const lines = rest.split('\n');
+  assert.deepEqual([lines[0], lines[1].length, lines[2]], ['{"half":"aabb"}', 1500000, 'last']);
+  next.kill('SIGTERM');
+  await until(() => !second.hasProc('carry'), 4000);
+});
+
 for (const oldHost of [false, true]) test(`a surviving Pi queue moves after the ${oldHost ? 'old' : 'new'} host's output buffer rolls over`, async t => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { NumberedInputDelivery } = await import('../packages/connect/src/input-delivery.js');
@@ -176,7 +206,7 @@ for (const oldHost of [false, true]) test(`a surviving Pi queue moves after the 
         while (!existsSync(${JSON.stringify(release)})) await new Promise(resolve => setTimeout(resolve, 10));
       }
       emit({ type: 'response', id: m.id, command: 'prompt', success: true });
-      if (writes === 1) await new Promise(resolve => process.stdout.write(' '.repeat(300_000) + '\\n', resolve));
+      if (writes === 1) await new Promise(resolve => process.stdout.write(' '.repeat(33 * 1024 * 1024) + '\\n', resolve));
       emit({ type: 'agent_start' });
       emit({ type: 'agent_end', messages: [] });
       emit({ type: 'agent_settled' });

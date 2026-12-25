@@ -141,6 +141,24 @@ test('a stale mark also clears when the process it was about is gone', async () 
   await again.stop();
 });
 
+test('a finished Codex chat waits for its next message; a busy one is reattached', async () => {
+  const { make, drivers } = setup('idle-codex');
+  const first = await make();
+  const [idle, busy] = [await first.start({ cwd: '/tmp', profileId: 'codex' }), await first.start({ cwd: '/tmp', profileId: 'codex' })];
+  for (const s of [idle, busy]) await first.input(s.id, 'hi');
+  drivers.get(idle.id).finish('t1');
+  await first.stop();
+  drivers.clear();
+  const again = await make();
+  await again.resume();
+  assert.deepEqual([idle, busy].map((s) => drivers.has(s.id)), [false, true]);
+  drivers.get(busy.id).finish('t1');
+  await again.input(idle.id, 'more');
+  assert.match(drivers.get(idle.id).sent.at(-1), /more/);
+  drivers.get(idle.id).finish('t1');
+  await again.stop();
+});
+
 test('reconnects run a few at a time, not all at once', async () => {
   const { make, drivers } = setup('concurrency', { reattachConcurrency: 2 });
   const first = await make();
@@ -173,7 +191,9 @@ test('one account reconnecting slowly does not hold back another account', async
   const first = await make();
   for (const profileId of ['claudea', 'claudea', 'codex', 'codex']) {
     const s = await first.start({ cwd: '/tmp', profileId });
-    await first.input(s.id, 'hi'); drivers.get(s.id).finish('t1');
+    await first.input(s.id, 'hi');
+    // A finished Codex chat is not reattached at all.
+    if (profileId !== 'codex') drivers.get(s.id).finish('t1');
   }
   await first.stop();
   let running = 0, peak = 0;
