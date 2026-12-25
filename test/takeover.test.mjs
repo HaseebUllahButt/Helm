@@ -61,6 +61,14 @@ test('reopening keeps the settings and drops what picked the conversation and th
     { cmd: '/bin/codex', args: ['resume', 'abc', '--yolo'] });
   assert.deepEqual(resumeCommand('claude', ['/bin/claude', '--fork-session', '--model', 'opus'], 'abc'),
     { cmd: '/bin/claude', args: ['--model', 'opus', '--resume', 'abc'] });
+  // --resume with no id opens Claude's list; the flag after it is a setting.
+  assert.deepEqual(resumeCommand('claude', ['/bin/claude', '-r', '--permission-mode', 'plan'], 'abc'),
+    { cmd: '/bin/claude', args: ['--permission-mode', 'plan', '--resume', 'abc'] });
+  // A saved chat opened with a prompt has it after its older messages. "plan" stays: it is a value.
+  const long = 'long '.repeat(2000);
+  assert.deepEqual(resumeCommand('claude', ['/bin/claude', '--permission-mode', 'plan', '/deploy  staging', long], 'abc',
+    ['hello', '/deploy staging', 'plan', `${long.slice(0, 8000).trim()}\n…`]),
+    { cmd: '/bin/claude', args: ['--permission-mode', 'plan', '--resume', 'abc'] });
   assert.deepEqual(resumeCommand('codex', ['/bin/codex', '-c', 'model="test"', 'resume', '--last'], 'abc'),
     { cmd: '/bin/codex', args: ['resume', 'abc', '-c', 'model="test"'] });
 });

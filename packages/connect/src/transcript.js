@@ -632,6 +632,17 @@ async function claudeMessages(path, { tailBytes = 4 << 20, all = false, sidechai
   return parser.out;
 }
 
+/** What the owner said in a Claude chat, whole, with commands as Claude records them. */
+export async function claudePrompts(path) {
+  const said = [];
+  if (path && existsSync(path)) await readLines(path, (rec) => {
+    if (rec.type !== 'user' || rec.isMeta || rec.isSidechain || !rec.message) return;
+    const text = stripTerminalPromptNumber(blocks(rec.message.content).text ?? '');
+    if (text) said.push(text);
+  }, { tailBytes: Infinity, rule: RULES.claudeMessages });
+  return said;
+}
+
 /**
  * A live JSONL reader. Keep display messages, not provider records. The byte
  * cursor includes unfinished bytes. A valid JSON object at EOF also counts

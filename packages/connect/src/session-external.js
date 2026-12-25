@@ -3,7 +3,8 @@ import { join, basename } from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
 import { expand } from './paths.js';
 import { getProfiles } from './profiles.js';
-import { messages as readMessages, sessionActivity, IncrementalTranscript } from './transcript.js';
+import { localCommandRecord } from './drivers/claude.js';
+import { claudePrompts, messages as readMessages, sessionActivity, IncrementalTranscript } from './transcript.js';
 import { ENGINES, isInteractiveProc } from './engines.js';
 import { EVENT_KEEP } from './events.js';
 import { EventFile } from './event-file.js';
@@ -547,9 +548,11 @@ export class ExternalSessions {
     (async () => {
       const { wasWorking } = await safePoint({ status, transcript: s.transcript, signal: cancel.signal, pid });
       const proc = readProcess(pid);
-      const first = (await readMessages({ engine: s.engine, path: s.transcript, sessionId: s.engineSessionId, all: true }))
-        .find((m) => m.role === 'user')?.text ?? '';
-      const resumed = resumeCommand(s.engine, proc.argv, s.engineSessionId, first);
+      const prompts = s.engine === 'claude'
+        ? (await claudePrompts(s.transcript)).map((text) => localCommandRecord(text)?.text ?? text)
+        : (await readMessages({ engine: s.engine, path: s.transcript, sessionId: s.engineSessionId, all: true }))
+          .filter((m) => m.role === 'user').map((m) => m.text);
+      const resumed = resumeCommand(s.engine, proc.argv, s.engineSessionId, prompts);
       const nativeChat = s.engine === 'claude' && proc.env.HELM_NATIVE_CHAT !== '0';
       const cmd = resumed.cmd, args = nativeChat ? claudeChatArgs(resumed.args, proc.cwd || expand(s.cwd)) : s.engine === 'pi' ? piChatArgs(resumed.args) : resumed.args;
       if (cancel.signal.aborted) throw new Error('cancelled');
