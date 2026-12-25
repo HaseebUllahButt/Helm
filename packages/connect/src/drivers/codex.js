@@ -329,6 +329,8 @@ export class CodexServer {
   #pipe = null;
   #hosted = false;
   #adopted = false;
+  /** The handshake of an app-server that an earlier Helm started but never greeted. */
+  #greeting = null;
   #seq = 0;
   /** id -> resolve for requests we sent */
   #calls = new Map();
@@ -522,6 +524,7 @@ export class CodexServer {
         if (!pipe) throw new Error('codex: the process host lost the app-server before Helm could connect');
         this.#hosted = true;
         this.#adopted = adopted;
+        this.#greeting = null;
         // Older than anything the replay below brings.
         if (adopted) this.#loadHeld();
         this.#bindPipe(pipe);
@@ -556,15 +559,21 @@ export class CodexServer {
           finish(-1, err.message, err.message);
         });
       }
-      const init = await this.call('initialize', {
-        clientInfo: { name: 'helm', title: 'Helm', version: '0.1.0' },
-        capabilities: { experimentalApi: true },
-      });
+      const init = await this.#greet();
       if (init.error) throw new Error(`codex initialize failed: ${init.error.message}`);
-      this.notify('initialized');
       return false;
     })();
     try { return await this.#starting; } finally { this.#starting = null; }
+  }
+
+  /** The handshake. A server takes nothing else before it. */
+  async #greet() {
+    const init = await this.call('initialize', {
+      clientInfo: { name: 'helm', title: 'Helm', version: '0.1.0' },
+      capabilities: { experimentalApi: true },
+    });
+    if (!init.error) this.notify('initialized');
+    return init;
   }
 
   #stop() {
@@ -601,7 +610,13 @@ export class CodexServer {
     : this.nativeSocket ? 5000 : 60_000, written) {
     const end = Date.now() + (timeout ?? Infinity);
     for (let wait = 50; ; wait = Math.min(wait * 2, 2000)) {
-      const res = await this.#request(method, params, timeout == null ? null : Math.max(1, end - Date.now()), written);
+      let res = await this.#request(method, params, timeout == null ? null : Math.max(1, end - Date.now()), written);
+      // The last Helm stopped between the start of this app-server and its
+      // handshake. It refuses every request unread, so do that step now.
+      if (this.#adopted && method !== 'initialize' && /^not initialized$/i.test(res.error?.message ?? '')) {
+        await (this.#greeting ??= this.#greet());
+        res = await this.#request(method, params, timeout == null ? null : Math.max(1, end - Date.now()), written);
+      }
       const pause = wait * (0.5 + Math.random());
       if (!codexFull(res.error) || Date.now() + pause >= end) return res;
       written = undefined;

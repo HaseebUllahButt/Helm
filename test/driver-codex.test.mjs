@@ -476,6 +476,21 @@ test('answering one Codex approval keeps the next request blocked', async t => {
   assert.equal(driver.status, 'working');
 });
 
+test('a Codex server that the last Helm never greeted is greeted by the next one', async t => {
+  let ready = false;
+  const { driver, log } = scriptedCodex(t, { reply(request, notify) {
+    if (request.method === 'initialize') { ready = true; return; }
+    if (!ready) return { error: { message: 'Not initialized' } };
+    if (request.method === 'thread/read') return { result: { thread: { status: { type: 'idle' }, turns: [] } } };
+    if (request.method === 'turn/start') {
+      queueMicrotask(() => notify('turn/completed', { turn: { id: 'turn', status: 'completed' } }));
+      return { result: { turn: { id: 'turn' } } };
+    }
+  } });
+  await driver.send('hello');
+  assert.equal((await log.until(e => e.type === 'turn.done')).status, 'ok');
+});
+
 test('Stop ends a send that a frozen Codex never answers', async t => {
   const { driver, log } = scriptedCodex(t, { reply(request) {
     if (request.method === 'thread/read') return { result: { thread: { status: { type: 'idle' }, turns: [] } } };
