@@ -99,6 +99,9 @@ edited files in; with none, the Git sheet says so.
   palette. The screen shows timed tasks and triggers from each machine.
   Use `helm when --help` to add a trigger. Use `helm when list` to find
   triggers and `helm schedule list` to find both kinds of task.
+- **Late runs.** A task at a set time waits for a busy chat, then runs once.
+  When the machine was off, or the chat was stopped, for more than 10 minutes
+  after the set time, Helm skips that run and shows the missed time.
 - **Events.** Watch a path or glob, a check command's output or exit code,
   a private webhook POST, a chat or helper completion, or a machine that
   comes online. With `--machine`, that machine keeps the trigger and runs
