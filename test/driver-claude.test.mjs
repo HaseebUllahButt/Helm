@@ -1,7 +1,7 @@
 import { test } from 'node:test';
 import { MADE_WAY_NOTE } from '../packages/protocol/brief.js';
 import assert from 'node:assert/strict';
-import { rmSync, mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
+import { mkdirSync, rmSync, mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fakeCli, collect } from './helpers.mjs';
@@ -1062,6 +1062,27 @@ test('a finished turn says where a branch could be cut, and the branch stands al
   assert.equal(driver.forkFrom, null, 'after its first turn a branch resumes like any thread');
   assert.ok(!driver.args.includes('--fork-session'));
   await driver.kill();
+});
+
+test('a branch whose first reply was cut off continues its saved conversation', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'helm-claude-branch-'));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  mkdirSync(join(home, 'projects', '-x'), { recursive: true });
+  const id = '33333333-3333-4333-8333-333333333333', file = join(home, 'projects', '-x', `${id}.jsonl`);
+  const start = async () => {
+    const { driver } = make('plain', { env: { CLAUDE_CONFIG_DIR: home }, engineSessionId: id, forkFrom: { sessionId: A, at: B } });
+    await driver.start();
+    const { args } = driver;
+    await driver.kill();
+    return args;
+  };
+  writeFileSync(file, '{"type":"mode"}\n{"type":"user","message":{"role":"user","content":"hi"}}\n');
+  const saved = await start();
+  assert.ok(saved.includes(`--resume=${id}`) && !saved.includes('--fork-session'));
+  // Claude takes neither a fork into this file nor a resume of it.
+  writeFileSync(file, '{"type":"mode"}\n');
+  const empty = await start();
+  assert.ok(empty.includes(`--resume=${A}`) && empty.includes('--fork-session') && !empty.includes(`--session-id=${id}`));
 });
 
 test('helm\'s brief goes in the system prompt, not the owner\'s message', () => {

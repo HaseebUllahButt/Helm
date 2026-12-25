@@ -7,6 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { M } from '@helm/protocol';
 import { HELM_DIR, expand } from './paths.js';
 import { scanSend } from './send-plan.js';
+import { workAtRisk } from './send-changes.js';
 import { records, saveRecord } from './send-journal.js';
 import { copyProxy, CopyConnections } from './copy-proxy.js';
 import { sendReceiptDigest } from './send-receiver.js';
@@ -78,7 +79,7 @@ export class SendEngine {
     this.authorize(caller); const net = this.net(), peer = net.machines?.[params.targetMachineId];
     if (!peer || peer.id === net.self || net.revoked?.[peer.id]) throw new Error('choose another current machine');
     if (typeof params.path !== 'string' || !params.path) throw new Error('send needs a source path');
-    const path = resolve(expand(params.path)), old = this.prior(path, peer.id);
+    const path = resolve(expand(params.path)), old = params.fresh ? null : this.prior(path, peer.id);
     const destination = params.destination ?? old?.job.target.path ?? `~/${basename(path)}`;
     let kind = 'folder'; try { if (lstatSync(path).isFile()) kind = 'file'; } catch {}
     const id = randomBytes(12).toString('hex'), now = Date.now();
@@ -111,10 +112,13 @@ export class SendEngine {
     })().finally(() => { r.cancelPromise = null; });
     return r.cancelPromise;
   }
-  retry({ jobId }, caller) {
+  /** Continue a stopped send. After it found newer work over there, replace that work or use a new folder. */
+  retry({ jobId, overwrite, newFolder }, caller) {
     this.authorize(caller); const r = this.get(jobId);
     if (r.cancelPromise || !['failed','cancelled','interrupted'].includes(r.job.phase)) throw new Error('only a stopped send can be retried');
-    r.job.phase = 'preparing'; r.job.error = null; r.job.finishedAt = null;
+    if (newFolder === true) return this.start({ ...r.options, overwrite: undefined, destination: `${r.job.target.path}-${randomBytes(4).toString('hex')}` }, caller);
+    if (overwrite === true) r.options.overwrite = true;
+    r.job.phase = 'preparing'; r.job.error = null; r.job.finishedAt = null; delete r.job.conflict;
     r.job.rate = null; r.job.eta = null; r.job.route = null; r.job.changed = null; r.tail = '';
     this.update(r, true); this.launch(r); return { job: structuredClone(r.job) };
   }
@@ -168,6 +172,28 @@ export class SendEngine {
     if (!this.capabilities.has(id)) this.capabilities.set(id, this.rpc(id, M.ENV_INFO, {}, { direct: true }).catch(e => { this.capabilities.delete(id); throw e; }));
     return this.capabilities.get(id);
   }
+  /** Stop before a repeat send replaces work that was done on the other machine. */
+  async keepWork(r, plan, signal) {
+    const { machineId, name } = r.job.target;
+    let changes;
+    try { changes = await abortable(this.rpc(machineId, M.SEND_CHANGES, { destination: r.intent.destination, kind: plan.kind, git: !!plan.git }, { timeout: 300_000 }), signal); }
+    catch (error) { if (!/unknown method/i.test(error.message)) throw error; }
+    // Receivers without send.changes also reject rsync's checksum flag.
+    // Even an explicit overwrite cannot safely use size and time alone.
+    if (!changes) {
+      r.job.conflict = { files: [], count: 0, commits: 0 };
+      throw new Error(`Update Helm there before replacing files on ${name}, or send to a new folder.`);
+    }
+    if (r.options.overwrite) return;
+    if (!changes.known) {
+      r.job.conflict = { files: [], count: 0, commits: 0 };
+      throw new Error(`Helm cannot check ${name} for newer work. Send to a new folder, or replace the work there.`);
+    }
+    const { files, commits, more } = await abortable(workAtRisk(plan, changes), signal);
+    if (!files.length && !commits && !more) return;
+    r.job.conflict = { files: files.slice(0, 20), count: files.length, commits };
+    throw new Error(`${name} has newer work in this folder. Helm changed nothing. Send to a new folder, or replace the work there.`);
+  }
   async perform(r, run) {
     const endActivity = beginTransferActivity(); this.timing('job-start', { jobId: r.job.id });
     try {
@@ -191,7 +217,7 @@ export class SendEngine {
       const [plan, info] = await abortable(Promise.all([scanSend(r.options.path, { includeEnv: r.options.includeEnv, filterFile: join(this.directory, `${r.job.id}.filter`) }), this.capability(r.job.target.machineId)]), run.abort.signal);
       this.timing('scan-and-capability', { jobId: r.job.id });
       if (run.abort.signal.aborted) throw new Error('send cancelled');
-      const old = this.prior(plan.path, r.job.target.machineId);
+      const old = r.options.fresh ? null : this.prior(plan.path, r.job.target.machineId);
       Object.assign(r.job.source, { path: plan.path, kind: plan.kind }); r.job.bytes.total = plan.bytes; r.job.files.total = plan.files; r.job.left = plan.left;
       if (plan.kind === 'file' && plan.files === 0) throw new Error('the source environment file was excluded; include it or choose another file');
       if (!r.intent) {
@@ -202,6 +228,7 @@ export class SendEngine {
       r.stage = r.intent.kind === 'folder' && r.intent.again ? r.intent.destination : `${r.intent.destination}.helm-partial-${r.job.id}`;
       run.destinationKey = `${r.job.target.machineId}:${r.intent.destination}`;
       for (const [id, other] of this.running) if (id !== r.job.id && other.destinationKey === run.destinationKey) throw new Error('another send is using this destination; retry when it finishes');
+      if (r.intent.again) await this.keepWork(r, plan, run.abort.signal);
       if (info.sendV2 !== true) {
         if (r.options.marker && info.precopiedHandoff !== true) throw new Error('target cannot receive copied task code; update Helm there');
         r.job.error = 'Older target: using helm copy; atomic publication and durable receiver receipts are unavailable.';

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
 import { execFileSync } from 'node:child_process';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, statSync, symlinkSync, unlinkSync, existsSync, chmodSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, unlinkSync, existsSync, chmodSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -394,6 +394,34 @@ test('async capture blocks overlapping sessions and deleting its owner cannot re
   try { await assert.rejects(sending, /changed while checkpointing/); }
   finally { sessions.checkpoints.capture = capture; }
   assert.equal(existsSync(join(sessions.events.dir, `${s.id}.jsonl`)), false);
+});
+
+test('a rewind point reads its history from the chat, one saved by an older Helm still works, and both go with the chat', async () => {
+  const turns = (sessions, s) => sessions.events.tail(s.id, 0).filter(e => e.type === 'turn.start').map(e => e.text);
+  const point = (sessions, s, turnId) => sessions.events.tail(s.id, 0).findLast(e => e.checkpoint && e.turnId === turnId || e.type === 'turn.checkpoint' && e.turnId === turnId).checkpoint;
+  const { sessions, s, second } = await conversation(repo().cwd);
+  const before = turns(sessions, s), id = point(sessions, s, second);
+  assert.equal('history' in sessions.checkpoints.get(id, s.id), false);
+  const kept = await conversation(repo().cwd), oldId = point(kept.sessions, kept.s, kept.second);
+  const first = kept.sessions.events.tail(kept.s.id, 0).filter(e => e.turnId === kept.first);
+  kept.sessions.checkpoints.write(oldId, 'checkpoint.json', { ...kept.sessions.checkpoints.get(oldId, kept.s.id), history: first });
+  await sessions.rewind(s.id, second);
+  assert.deepEqual(turns(sessions, s), before.filter(text => text !== 'second'));
+  assert.ok(turns(sessions, s).includes('first'));
+
+  const mine = owner => readdirSync(sessions.checkpoints.dir).filter(name => /^[a-f0-9]{32}$/.test(name) && ['checkpoint.json', 'recovery.json'].some(file => {
+    const path = join(sessions.checkpoints.path(name), file);
+    return existsSync(path) && readFileSync(path, 'utf8').includes(owner);
+  }));
+  const others = mine(kept.s.id).length;
+  assert.equal(mine(s.id).length, 3);
+  await sessions.kill(s.id);
+  await sessions.cleanCheckpoints();
+  assert.equal(mine(s.id).length, 0);
+  assert.equal(mine(kept.s.id).length, others);
+  await kept.sessions.rewind(kept.s.id, kept.second, { restoreFiles: true });
+  assert.deepEqual(turns(kept.sessions, kept.s), ['first']);
+  assert.equal(readFileSync(join(kept.s.cwd, 'file'), 'utf8'), 'after first');
 });
 
 test('session constructor recovers an interrupted rewind before binding a provider', async () => {

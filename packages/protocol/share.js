@@ -9,6 +9,15 @@ import { signNetworkProof, checkNetworkProof } from './proof.js';
  * holds. These are the rules both ends have to agree on.
  */
 
+/** What must not survive a proxy hop, per the HTTP spec. */
+export const HOP_HEADERS = new Set([
+  'connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'upgrade',
+  'te', 'trailer', 'proxy-authorization', 'proxy-authenticate',
+]);
+
+/** A machine's word to the hub that the shared app did not answer. An app cannot send it. */
+export const NO_ANSWER = 'x-helm-no-answer';
+
 /** Names become the first label of a hostname: short, lowercase, no dots. */
 export const SHARE_NAME = /^[a-z0-9](?:[a-z0-9-]{0,38}[a-z0-9])?$/;
 export const NAME_RULE = '1–40 letters, numbers or dashes. Start and end with a letter or number';

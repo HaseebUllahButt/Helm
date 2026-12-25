@@ -11,6 +11,7 @@ import { nonAgentClaudeTask, staleAgentCards, stoppedTask } from '../claude-task
 import { bareModel, compactWindow, configDir } from '../context-limit.js';
 import { takeClaudeSettings, withReadLimits } from '../read-limits.js';
 import { expand } from '../paths.js';
+import { savedChatTranscript } from '../transcript.js';
 import { WORTH_SAYING } from '@helm/usage/recache';
 import { cacheTtlOf } from '@helm/usage/idle-history';
 
@@ -273,9 +274,8 @@ export class ClaudeDriver extends Driver {
     args.push('--disallowedTools', 'EnterPlanMode,ExitPlanMode');
     if (this.instructions) args.push('--append-system-prompt', this.instructions);
     if (this.forkFrom) {
-      // Until the branch has said its first word it is not yet a conversation
-      // of its own, so every start - including one after a restart - is the
-      // fork, into the id this thread already has.
+      // Until the branch has a saved conversation of its own (#checkBranch),
+      // every start is the fork, into the id this thread already has.
       args.push(`--resume=${this.forkFrom.sessionId}`, '--fork-session',
         `--resume-session-at=${this.forkFrom.at}`, `--session-id=${this.engineSessionId}`);
     } else {
@@ -305,6 +305,7 @@ export class ClaudeDriver extends Driver {
     }
 
     if (numbered) this.#checkStart();
+    await this.#checkBranch();
     let pipe = null;
     if (this.procId && this.procHost) {
       // No fallback to a child of the daemon: it would die with the next
@@ -326,6 +327,29 @@ export class ClaudeDriver extends Driver {
       pipe = this.#localPipe(child);
     }
     this.#bindPipe(pipe);
+  }
+
+  /**
+   * Claude saves a branch before its first reply ends, and then refuses to
+   * fork into that id again. A first reply cut off by a restart leaves such a
+   * file: continue it. One with no messages yet can be neither continued nor
+   * forked into, so the branch takes a new id.
+   */
+  async #checkBranch() {
+    if (!this.forkFrom) return;
+    const { path } = await savedChatTranscript('claude', this.engineSessionId, { ...process.env, ...this.env });
+    if (!path) return;
+    const file = createReadStream(expand(path), { encoding: 'utf8' });
+    const lines = createInterface({ input: file, crlfDelay: Infinity });
+    let saved = false;
+    try {
+      for await (const line of lines) {
+        try { saved = ['user', 'assistant'].includes(JSON.parse(line).type); } catch { continue; }
+        if (saved) break;
+      }
+    } finally { lines.close(); file.destroy(); }
+    if (saved) { this.forkFrom = null; this.resume = true; }
+    else this.engineSessionId = randomUUID();
   }
 
   #write(obj, written) {
@@ -360,7 +384,7 @@ export class ClaudeDriver extends Driver {
       write: (d) => child.stdin.write(d),
       end: () => child.stdin.end(),
       kill: (s) => child.kill(s),
-      onData: (cb) => child.stdout.on('data', (c) => cb(typeof c === 'string' ? c : c.toString('utf8'))),
+      onData: (cb) => child.stdout.setEncoding('utf8').on('data', cb),
       onExit: cb => {
         exitHandler = cb;
         if (exitResult) queueMicrotask(() => cb(exitResult));

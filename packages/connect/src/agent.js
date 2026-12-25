@@ -51,17 +51,18 @@ import { LocalModelHost } from './local-model-host.js';
 import { LocalModelAccounts, localProfileCatalog } from './local-model-accounts.js';
 import { LocalModelJobs } from './local-model-jobs.js';
 import { Screens } from './screen.js';
-import { ownerSeenAt } from '@helm/protocol/owner-seen';
+import { ownerSeenAt, ownerDevice, noteOwnerDevice, OWNER_METHODS } from '@helm/protocol/owner-seen';
 import { publicHosts } from '@helm/protocol/share';
 import { brief, render, summaryLine, readThread, readSnapshot, sessionMatches, snapshotReply, writeSnapshot, mergeSnapshot, fold } from './brain.js';
 import { forWire } from './events.js';
 import { hubRpc } from './hub-client.js';
 import { HubMesh } from './hub-mesh.js';
 import { transcribe, canTranscribe, setGroqKey, directVoice } from './voice.js';
-import { codeKeyInfo, codeSigningInfo, answerCodeKeyProof } from './code-transfer.js';
+import { publishedKeys, answerCodeKeyProof } from './code-transfer.js';
 import { Handoffs } from './handoffs.js';
 import { TaskTransfers } from './task-transfer.js';
 import { ChatMoves } from './chat-move.js';
+import { connectApp } from './share-http.js';
 import { TunnelSender, TunnelReceiver, TUNNEL_SOCKET_LIMIT, STREAM_WINDOW, tunnelWindow } from './tunnel-flow.js';
 import { Transfers } from './transfers.js';
 import { CliUpdater } from './cli-updates.js';
@@ -478,6 +479,9 @@ export class Daemon {
   #stopped = false;
   #reconcile = null;
   #stopWatch = null;
+  /** The member list our SSH files were last written from, and the last write error. */
+  #sshHash = null;
+  #sshError = null;
   #stopSidebar = null;
   /** This process's half of an event id; a restart must not reuse ids. */
   #boot = Math.random().toString(36).slice(2, 8);
@@ -597,6 +601,7 @@ export class Daemon {
     this.sessions.sentAgentMessage = (from, to, since) => this.agentMessages.sentSince(from, to, since);
     // Helpers on other machines report to their chat's machine through these.
     this.sessions.remoteRpc = (env, method, params) => hubRpc(loadNetwork() ?? this.net, env, method, params, { timeout: 30_000 });
+    this.sessions.machineOnline = (id) => this.sendPresence()[id]?.online;
     this.sessions.selfId = this.id;
     this.sessions.machineName = (id) => (loadNetwork() ?? this.net).machines?.[id]?.name ?? null;
     if (brainHost((loadNetwork() ?? this.net).machines)?.id !== this.id) this.sessions.retireBrains();
@@ -794,6 +799,10 @@ export class Daemon {
           const done = await this.sessions.events.compactAll({ stopped: () => this.#stopped });
           if (done.removed) console.log(`[helm] chat history: joined ${done.removed} rows in ${done.chats} chats`);
         } catch (err) { console.error('[helm] chat history:', err?.message || err); }
+        try {
+          const removed = await this.sessions.cleanCheckpoints();
+          if (removed) console.log(`[helm] removed ${removed} rewind points of deleted chats`);
+        } catch (err) { console.error('[helm] rewind points:', err?.message || err); }
         if (!this.#stopped) compact(COMPACT_EVERY_MS);
       }, next);
       this.#compactTimer.unref?.();
@@ -844,6 +853,7 @@ export class Daemon {
       else this.peers?.dropRevoked(net.revoked);
       this.copyReceiver?.dropRevoked(net.revoked);
       this.mesh?.dropRevoked(net.revoked);
+      this.#syncSsh(net);
     });
     this.#reconcile = setInterval(
       () => this.#tick().catch((err) =>
@@ -1078,8 +1088,7 @@ export class Daemon {
     this.routes();
     void this.#checkNetworkRecovery().catch(error => console.warn('[helm] packet-size recovery:', error.message));
     // `helm leave` removed the roster: this machine is in no network now.
-    // Checked first, because #publishSelf would write the kept copy back;
-    // every direct channel goes, so the other side's streams end too.
+    // Every direct channel goes, so the other side's streams end too.
     let left = false;
     try { left = loadNetwork() === null; } catch { /* unreadable is not gone */ }
     if (left) {
@@ -1107,9 +1116,30 @@ export class Daemon {
       else this.peers?.dropRevoked(net.revoked);
       this.copyReceiver?.dropRevoked(net.revoked);
       this.mesh?.dropRevoked(net.revoked);
+      if (this.#sshHash !== rosterHash(net)) this.#syncSsh(net);
     }
 
     this.#reconcileLinks();
+  }
+
+  /**
+   * Write our SSH files from the member list. Done on every change of that
+   * list, not only when a hub sends PEERS: no hub sends it when the removed
+   * machine was offline, and its key would keep working. A write that failed
+   * is tried again on the next tick.
+   */
+  #syncSsh(net) {
+    try {
+      applyPeers(Object.values(net.machines ?? {})
+        .filter((m) => m.pubkey && m.id !== net.self)
+        .map((m) => ({ name: m.name, pubkey: m.pubkey, sshUser: m.sshUser, sshPort: m.sshPort ?? 22 })));
+      this.#sshHash = rosterHash(net);
+      this.#sshError = null;
+    } catch (error) {
+      this.#sshHash = null;
+      if (this.#sshError !== error.message) console.error('[helm] Could not update the SSH files:', error.message);
+      this.#sshError = error.message;
+    }
   }
 
   #reconcileLinks() {
@@ -1138,18 +1168,20 @@ export class Daemon {
    * the steady state is a no-op.
    */
   async #publishSelf() {
-    const net = loadNetwork() ?? this.net;
     const endpoints = [...new Set(this.extra)].filter(secureHubAddress);
     const ssh = await sshInfo().catch(() => ({}));
-    const code = codeKeyInfo();
-    const signing = codeSigningInfo();
+    // Read after the wait: this saves the whole member list, and an older
+    // copy would undo a removal, or a `helm leave`, made during it.
+    const net = loadNetwork();
+    if (!net) return;
+    const keys = publishedKeys();
     this.net = describeSelf(net, {
       endpoints,
       pubkey: ssh.pubkey,
       sshUser: ssh.sshUser,
       sshPort: ssh.sshPort,
-      codePubkey: code.codePubkey,
-      codeSignPubkey: signing.codeSignPubkey,
+      codePubkey: keys.codePubkey,
+      codeSignPubkey: keys.codeSignPubkey,
       sendV2: true,
       signedHub: true,
     });
@@ -1221,15 +1253,15 @@ export class Daemon {
     // wire. A daemon running in a terminal is not restarted: the flags it
     // was started with are the owner's to change, and the note says so.
     const underService = Boolean(process.env.INVOCATION_ID);
-    const reinstall = (args) => {
+    const reinstall = (address) => {
       if (!underService) {
         notes.push('Helm runs outside the installed service. ' +
           'Restart `helm up` with the new flags to keep this change.');
         return;
       }
       setTimeout(async () => {
-        const { installService } = await import('./service.js');
-        await installService({ mode: 'serve', args })
+        const { installForHome } = await import('./service.js');
+        await installForHome(address)
           .catch((err) => console.error(`[helm] service after redesignate: ${err?.message || err}`));
       }, 1500);
     };
@@ -1250,8 +1282,8 @@ export class Daemon {
         ?? await (await import('./caddy.js')).claimFreeHttps(this.port);
       if (!this.advertised.includes(home)) this.advertised.push(home);
       if (!this.extra.includes(home)) this.extra.push(home);
-      // --host 127.0.0.1: behind Caddy only this machine itself should answer.
-      reinstall(['--advertise', home, '--host', '127.0.0.1']);
+      // Behind Caddy only this machine itself should answer (homeOptions).
+      reinstall(home);
       notes.push(`This machine serves the network at ${home}.`);
     } else if (from === 'vm') {
       // The advertised https address is what made it the home. Tunnels and
@@ -1259,7 +1291,7 @@ export class Daemon {
       const drop = new Set(this.advertised.filter((e) => e.startsWith('https://')));
       this.advertised = this.advertised.filter((e) => !drop.has(e));
       this.extra = this.extra.filter((e) => !drop.has(e));
-      reinstall(['--host', '0.0.0.0']);
+      reinstall(null);
       notes.push('Remove its Caddy site with: ' +
         'sudo rm /etc/caddy/helm.caddy && sudo systemctl reload caddy');
     }
@@ -1267,7 +1299,10 @@ export class Daemon {
     // Publish the new endpoint set before the kind lands, so the record
     // never says "vm" while still advertising a dead address or vice versa.
     await this.#publishSelf();
-    const fresh = loadNetwork() ?? net;
+    // Not the list from before the waits above: that would undo a removal,
+    // or a `helm leave`, made meanwhile.
+    const fresh = loadNetwork();
+    if (!fresh) throw new Error('This machine left the network.');
     fresh.role = kind;
     this.net = describeSelf(fresh, { kind });
     saveNetwork(this.net);
@@ -1454,6 +1489,33 @@ export class Daemon {
       cwd: text(about.cwd), home: text(about.home), generation: Number.isInteger(about.generation) ? about.generation : 0 };
   }
 
+  async #heavyHelper(p) {
+    const parent = this.sessions.get(p.id);
+    const generation = parent.stopGeneration;
+    const cwd = parent.cwd;
+    const model = p.model;
+    if (!model || !cwd || parent.quick || parent.folderLost || (!parent.driver && !parent.nativeChat)) return null;
+    const { helperProject, placeHelper } = await import('./helper-placement.js');
+    const { machineStats } = await import('./machine-stats.js');
+    const net = loadNetwork() ?? this.net;
+    const project = await helperProject(cwd);
+    const pick = project && await placeHelper({
+      net, presence: this.sendPresence(), local: machineStats,
+      request: { project, profileId: p.profileId, engine: p.heavy, model },
+      probe: (machine, params) => hubRpc(net, machine, 'session.helper-offer', params, { timeout: 3500, budget: 3500 }),
+    });
+    // Recheck edits made while a slow peer answered.
+    const current = pick && await helperProject(cwd);
+    if (generation !== parent.stopGeneration || cwd !== parent.cwd || this.sessions.get(p.id) !== parent) {
+      throw new Error('The parent stopped or moved before the helper started.');
+    }
+    if (!pick || current?.commit !== project.commit || current.origin !== project.origin || !this.sendPresence()[pick.machine]?.online) return null;
+    // Never retry locally once a launch might have reached the other machine.
+    const reply = await this.#delegateAway({ ...p, ...pick, model, worktree: true, helperCommit: project.commit });
+    reply.session.machineName = net.machines[pick.machine].name;
+    return reply;
+  }
+
   /** `helm delegate --machine`: start the helper there and keep it under its chat here. */
   async #delegateAway(p) {
     const parent = this.sessions.get(p.id);
@@ -1463,7 +1525,7 @@ export class Daemon {
     }
     const net = loadNetwork() ?? this.net;
     const target = net.machines?.[p.machine];
-    if (!target) throw new Error('Helm does not know that machine.');
+    if (!target || net.revoked?.[p.machine]) throw new Error('Helm does not know that machine.');
     const { id: _id, machine, callerThreadId: _thread, ...ask } = p;
     let reply;
     try {
@@ -1794,10 +1856,8 @@ export class Daemon {
           this.#reconcileLinks();
         }
         const known = loadNetwork() ?? net;
-        if (!known) return;
-        return applyPeers(Object.values(known.machines ?? {})
-          .filter((m) => m.pubkey && m.id !== known.self)
-          .map((m) => ({ name: m.name, pubkey: m.pubkey, sshUser: m.sshUser, sshPort: m.sshPort ?? 22 })));
+        if (known) this.#syncSsh(known);
+        return;
       }
 
       case T.TUNNEL_OPEN:
@@ -1946,13 +2006,15 @@ export class Daemon {
    * interface. This is how ssh reaches a box behind NAT: the daemon already
    * holds the outbound connection, so nothing has to accept an inbound one.
    */
-  #openTunnel(link, { sid, port, flow, window }, { direct = false } = {}) {
+  #openTunnel(link, { sid, port, flow, window, http }, { direct = false } = {}) {
     const wanted = Number(port) || 22;
     if (!this.#allowedTunnelPorts().includes(wanted)) {
       return link.send(T.TUNNEL_CLOSE, { sid, reason: 'port not allowed' });
     }
     const key = this.#key(link, sid);
-    const sock = connectLoopback(wanted);
+    // A link's page and files: HTTP that Helm answers for the app.
+    const web = http === 1 && flow === 1;
+    const sock = web ? connectApp(wanted) : connectLoopback(wanted);
     const tunnel = { sock, link, direct, release: beginTransferActivity() };
     this.#tunnels.set(key, tunnel);
     // The entry under this key, if it is still this stream's: a new stream
@@ -1967,7 +2029,7 @@ export class Daemon {
       link.send(T.TUNNEL_CLOSE, { sid, reason });
       sock.destroy();
     };
-    sock.on('connect', () => {
+    const ready = () => {
       const negotiated = flow === 1;
       // `window`: what this end takes. Offered only when the open carried an
       // offer, so an older hub that drops it keeps both directions at 512 KiB.
@@ -1985,7 +2047,9 @@ export class Daemon {
       } else {
         sock.on('data', chunk => link.send(T.TUNNEL_DATA, { sid, data: chunk.toString('base64') }));
       }
-    });
+    };
+    // The hub sends its request right behind the open, so take it now.
+    if (web) ready(); else sock.on('connect', ready);
     sock.on('error', err => end(err.message));
     sock.on('close', () => {
       if (tunnel.sender && mine()) tunnel.sender.finish(() => end('closed'));
@@ -2048,6 +2112,7 @@ export class Daemon {
   }
 
   async dispatch(method, p, caller) {
+    if (caller && OWNER_METHODS.has(method)) noteOwnerDevice((loadNetwork() ?? this.net)?.devices?.[caller]);
     if (method.startsWith('browser.')) return this.browsers.dispatch(method, p);
     // Admin commands: only this machine's own helm and the owner's devices.
     // A screen shows and drives the whole desktop: the owner only.
@@ -2082,6 +2147,10 @@ export class Daemon {
     if ([M.SESSION_ANSWER, 'session.answer-deliver'].includes(method) && this.sharedKeys?.owns(p.requestId)) {
       const net = loadNetwork() ?? this.net;
       if (!caller || !net.devices?.[caller] || net.revoked?.[caller]) throw new Error('Approve shared keys in the Helm app.');
+    }
+    // The answer to an admin card follows the same rule as `sudo.*` above.
+    if ([M.SESSION_ANSWER, 'session.answer-deliver'].includes(method) && this.sudo?.owns(p.requestId) && !this.#selfOrOwner(caller)) {
+      throw new Error('Answer this admin command in the Helm app, or on the machine that asks.');
     }
     switch (method) {
       case M.GUEST_MANAGE:
@@ -2256,7 +2325,8 @@ export class Daemon {
         // Only a hub's own call (no member behind it) gets the hashes. A
         // private link goes only to a hub that says it can keep one private:
         // an older hub would not know the flag and serve it to anyone.
-        if (p.forHub && !caller) return { shares: p.members ? shares : shares.filter((s) => !s.private) };
+        // `http`: this machine ends a link's tunnel in share-http.js.
+        if (p.forHub && !caller) return { shares: p.members ? shares : shares.filter((s) => !s.private), features: ['http'] };
         // `features` tells the app and CLI this machine can make private links.
         return { shares: shares.map(this.#shareView), features: ['private', 'name-check'] };
       }
@@ -2279,7 +2349,7 @@ export class Daemon {
         return { removed: removeShare(p.name) };
 
       case M.FORWARD_LIST:
-        return { forwards: this.forwards.list(), ownerSeenAt: ownerSeenAt(), features: ['forward'] };
+        return { forwards: this.forwards.list(), ownerSeenAt: ownerSeenAt(), ownerDevice: ownerDevice(), features: ['forward'] };
       case M.FORWARD_ADD:
         return { forward: await this.forwards.add(p) };
       case M.FORWARD_REMOVE:
@@ -2383,6 +2453,20 @@ export class Daemon {
           codexSignIns: codexSignIns(found, profiles),
           picker: pickerPrefs(cfg),
         };
+      }
+
+      case 'session.helper-offer': {
+        this.#pairedCaller(caller);
+        const { matchingCheckout, acceptsHelper, helperRoom } = await import('./helper-placement.js');
+        const { machineStats } = await import('./machine-stats.js');
+        const profile = (await currentProfiles()).find(a => a.id === p.profileId && a.engine === p.engine && !a.disabled);
+        if (!profile || pickerPrefs().hidden.includes(accountKey(profile))) return null;
+        const recent = readSnapshot().machines?.[this.id]?.sessions ?? [];
+        const cwd = await matchingCheckout(p.project, [...listProjects().map(x => x.path), ...recent.map(x => x.cwd)]);
+        if (!cwd) return null;
+        const [agent] = await agentCatalog([profile], await authStatuses([profile]));
+        if (!agent || !acceptsHelper({ ...agent, limits: this.sessions.limits.windows(profile) }, p)) return null;
+        return { cwd, room: helperRoom(await machineStats()) };
       }
 
       case M.AGENT_LIST: {
@@ -2579,6 +2663,10 @@ export class Daemon {
         }
         if (!p?.id) throw new Error('A helper needs the chat that starts it. To start work on another machine, use helm spawn.');
         if (p.machine && p.machine !== this.id) return this.#delegateAway(p);
+        if (p.heavy && !p.machine && !p.keyPermit && !p.cwd && caller === this.id) {
+          const reply = await this.#heavyHelper(p);
+          if (reply) return reply;
+        }
         const { machine: _machine, ...ask } = p;
         return this.sessions.delegate({ ...ask, keySource: caller, hidden: false, tour: false });
       }
@@ -2877,9 +2965,11 @@ export class Daemon {
       case M.SEND_LIST: return this.sendEngine.list(p, caller);
       case M.SEND_CANCEL: return this.sendEngine.cancel(p, caller);
       case M.SEND_RETRY: return this.sendEngine.retry(p, caller);
-      case M.SEND_RECEIPT: {
+      case M.SEND_RECEIPT:
+      case M.SEND_CHANGES: {
         const net = loadNetwork() ?? this.net;
         if (!net.machines?.[caller] || net.revoked?.[caller]) throw new Error('send receipts are for current source machines only');
+        if (method === M.SEND_CHANGES) return this.copyReceiver.sendReceiver.changes(p, caller);
         return this.copyReceiver.sendReceiver.status(p.jobId, caller);
       }
       case M.TASK_SEND:

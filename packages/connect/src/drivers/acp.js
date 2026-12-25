@@ -1,9 +1,12 @@
 import { MEMORY_STOP } from '../cgroup-scope.js';
 import { spawn } from 'node:child_process';
+import { existsSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { join } from 'node:path';
 import { LineBuffer } from '../line-buffer.js';
 import { randomUUID } from 'node:crypto';
 import { Driver, checkVersion, assertFolder, waitForExit, confirmInputWrite } from './index.js';
 import { modeFor, modesFor } from '../modes.js';
+import { HELM_DIR } from '../paths.js';
 
 /**
  * Agent Client Protocol, headless.
@@ -89,6 +92,10 @@ export class AcpDriver extends Driver {
   #pipe = null;
   /** The start in flight, so concurrent callers share it. */
   #starting = null;
+  /** The stop of an agent that did not have this chat; the next start waits for it. */
+  #closing = null;
+  /** This agent was started by an earlier Helm. */
+  #adopted = false;
   /** True when the process lives on the host rather than under this daemon. */
   #hosted = false;
   #exited = null;
@@ -196,12 +203,14 @@ export class AcpDriver extends Driver {
    * than see a pipe and prompt a session that does not exist yet.
    */
   async start() {
+    if (this.#closing) await this.#closing;
     if (this.#starting) return this.#starting;
     if (this.#pipe) return;
     this.#starting = this.#start().catch(async (error) => {
       // A refused handshake leaves a live pipe without a usable session.
       // Close that process before another caller can retry from initialize.
       if (this.#pipe) await this.#stopPipe(this.#pipe, this.#exited);
+      if (this.procId) rmSync(this.#startMark, { force: true });
       throw error;
     }).finally(() => { this.#starting = null; });
     return this.#starting;
@@ -218,12 +227,23 @@ export class AcpDriver extends Driver {
     // conversation standing. Rebind its stream rather than starting over.
     if (this.procId && this.procHost?.hasProc(this.procId)) {
       const pipe = this.procHost.procPipe(this.procId);
-      if (pipe) return this.#adoptPipe(pipe);
+      // Unless Helm restarted before that agent had opened this chat: it
+      // would refuse every message. Nothing was sent to it, so start again.
+      const open = this.openTurn?.() ?? null;
+      if (pipe && (open && isDriverTurn(open) || !existsSync(this.#startMark))) return this.#adoptPipe(pipe);
+      if (pipe) {
+        this.log(`${this.engine}: the agent had not opened this chat before Helm restarted; starting it again`);
+        const exited = new Promise((resolve) => pipe.onExit(resolve));
+        pipe.onData(() => {});
+        await this.#stopPipe(pipe, exited);
+      }
     }
 
     if (numbered) assertFolder(this);
     let pipe = null;
     if (this.procId && this.procHost) {
+      mkdirSync(join(HELM_DIR, 'agent-starts'), { recursive: true });
+      writeFileSync(this.#startMark, '');
       await this.procHost.openProc(this.procId, {
         cmd: this.cmd, args: this.args, cwd: this.cwd, env: this.#spawnEnv(),
       });
@@ -242,6 +262,7 @@ export class AcpDriver extends Driver {
     // A fresh agent reports the state it loaded before helm's choices are
     // applied below; that reporting must not pass for a change it made.
     this.#live = false;
+    this.#adopted = false;
     this.#options = [];
     this.#commands = [];
     this.#imagePrompts = null;
@@ -326,7 +347,11 @@ export class AcpDriver extends Driver {
     const opt = (id) => this.#options.find((o) => o.id === id)?.currentValue;
     this.info = { model: opt('model'), effort: this.spec.effortId ? opt(this.spec.effortId) : null };
     this.emit('init', { ...this.info, mode: this.mode });
+    if (this.#hosted) rmSync(this.#startMark, { force: true });
   }
+
+  /** On disk from the start of a hosted agent until this chat is open in it. */
+  get #startMark() { return join(HELM_DIR, 'agent-starts', this.procId); }
 
   async #load(sessionId) {
     this.#loading = true;
@@ -646,7 +671,7 @@ export class AcpDriver extends Driver {
       write: (d) => child.stdin.write(d),
       end: () => child.stdin.end(),
       kill: (s) => child.kill(s),
-      onData: (cb) => child.stdout.on('data', (c) => cb(typeof c === 'string' ? c : c.toString('utf8'))),
+      onData: (cb) => child.stdout.setEncoding('utf8').on('data', cb),
       onExit: (cb) => {
         exitHandler = cb;
         if (exitResult) queueMicrotask(() => cb(exitResult));
@@ -715,6 +740,7 @@ export class AcpDriver extends Driver {
    */
   async #adoptPipe(pipe) {
     this.#hosted = true;
+    this.#adopted = true;
     this.#live = true;
     this.#bindPipe(pipe);
     const open = this.openTurn?.() ?? null;
@@ -819,6 +845,11 @@ export class AcpDriver extends Driver {
     if ((!this.#pipe || this.#starting) && !this.pending.size) this.push('status', { status: 'working' });
     try {
       await this.start();
+      // An older Helm left no mark of an unfinished start: no chat id, no chat.
+      if (this.#adopted && !this.engineSessionId && this.#pipe && !this.#turnId) {
+        await this.#stopPipe(this.#pipe, this.#exited);
+        await this.start();
+      }
     } catch (err) {
       this.#settleIdle();
       throw err;
@@ -879,6 +910,12 @@ export class AcpDriver extends Driver {
         }
       }
       this.#turnDone(turnId, res);
+      // An older Helm left no mark of an unfinished start. This agent does
+      // not have the chat, so the next message starts one that opens it.
+      const pipe = this.#pipe;
+      if (this.#adopted && pipe && !res.error?.deliveryUncertain && sessionGone(res.error)) {
+        this.#closing = this.#stopPipe(pipe, this.#exited).finally(() => { this.#closing = null; });
+      }
     });
   }
 

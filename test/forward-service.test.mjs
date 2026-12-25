@@ -25,9 +25,8 @@ process.env.HELM_NO_SERVICE = '1';
 delete process.env.INVOCATION_ID;
 
 const N = await import('@helm/protocol/network');
-const { mintToken } = await import('@helm/protocol/identity');
 const { M, T } = await import('@helm/protocol');
-const { ownerSeenAt, resetOwnerSeen } = await import('@helm/protocol/owner-seen');
+const { ownerSeenAt, ownerDevice, noteOwnerDevice, lastDevice, resetOwnerSeen } = await import('@helm/protocol/owner-seen');
 const { startRelay } = await import('@helm/relay');
 const { Daemon } = await import('../packages/connect/src/agent.js');
 const { Forwards, forwardedPorts } = await import('../packages/connect/src/forwards.js');
@@ -36,7 +35,7 @@ const PORT = 18797;
 const HUB = `http://127.0.0.1:${PORT}`;
 const SOURCE = 'ab12cd34ef56';
 let net = N.createNetwork({ name: 'here', port: PORT });
-net.machines[SOURCE] = { id: SOURCE, name: 'Laptop', endpoints: [], addedAt: 1, updatedAt: 1 };
+net.machines[SOURCE] = { id: SOURCE, name: 'Laptop', endpoints: [], addedAt: 1, updatedAt: 1, codeSignPubkey: N.machineSigningInfo().codeSignPubkey };
 N.saveNetwork(net);
 net = N.loadNetwork();
 const hub = await startRelay({ port: PORT, dbFile: process.env.HELM_DB, host: '127.0.0.1' });
@@ -262,7 +261,7 @@ test('the service lets forwarded ports through, lists forwards and says where th
 test('the hub notes the owner only for the app on this machine, not agents or Caddy', async () => {
   resetOwnerSeen();
   const device = N.issueDevice(N.loadNetwork(), 'browser here');
-  const machineToken = mintToken(net.key, { net: net.id, sub: net.self, role: 'machine' });
+  const machineToken = N.machineToken(N.loadNetwork());
   const call = async (token, headers = {}, { asProtocol = true } = {}) => {
     const ws = new WebSocket(`ws://127.0.0.1:${PORT}/helm/ws${asProtocol ? '' : '?role=client'}`, asProtocol ? ['helm', token] : [], {
       headers: { ...headers, ...(asProtocol ? {} : { authorization: `Bearer ${token}` }) },
@@ -278,17 +277,27 @@ test('the hub notes the owner only for the app on this machine, not agents or Ca
   };
   await call(machineToken, {}, { asProtocol: false });
   assert.equal(ownerSeenAt(), null, 'an agent on this machine is not the owner');
-  await call(device.token, { host: 'home.example', 'x-forwarded-for': '1.2.3.4' });
+  // Without a fresh proof, a visit through Caddy gets no further than this.
+  await assert.rejects(call(device.token, { host: 'home.example', 'x-forwarded-for': '1.2.3.4' }), /401/);
   assert.equal(ownerSeenAt(), null, 'a visit through Caddy is not at this machine');
   const before = Date.now();
   await call(device.token);
   assert.ok(ownerSeenAt() >= before);
+
+  // The machine itself notes the device, whatever way its request came.
+  noteOwnerDevice({ id: 'p1', label: 'Android Chrome' }, before);
+  assert.deepEqual(ownerDevice(), { at: before, name: 'Android Chrome', phone: true });
+  noteOwnerDevice(undefined, before + 1); // an agent
+  assert.equal(ownerDevice().phone, true);
+  noteOwnerDevice({ id: 'c1', label: 'Linux Chrome' }, before + 1);
+  assert.equal(ownerDevice().phone, false, 'a change of device is written at once');
+  assert.equal(lastDevice([null, { at: 1, phone: true }, { at: 2, phone: false }]).at, 2);
 });
 
 /** The source machine: forward.list, and tunnels only to allowed ports. */
 async function fakeMachine(id) {
   const ws = new WebSocket(`ws://127.0.0.1:${PORT}/helm/ws?name=Laptop`, {
-    headers: { authorization: `Bearer ${mintToken(net.key, { net: net.id, sub: id, role: 'machine' })}` },
+    headers: { authorization: `Bearer ${N.machineToken({ ...N.loadNetwork(), self: id })}` },
   });
   const tunnels = new Map();
   const send = (o) => ws.send(JSON.stringify(o));

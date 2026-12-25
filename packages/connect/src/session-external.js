@@ -3,7 +3,8 @@ import { join, basename } from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
 import { expand } from './paths.js';
 import { getProfiles } from './profiles.js';
-import { messages as readMessages, sessionActivity, IncrementalTranscript } from './transcript.js';
+import { localCommandRecord } from './drivers/claude.js';
+import { claudePrompts, messages as readMessages, sessionActivity, IncrementalTranscript } from './transcript.js';
 import { ENGINES, isInteractiveProc } from './engines.js';
 import { EVENT_KEEP } from './events.js';
 import { EventFile } from './event-file.js';
@@ -301,9 +302,12 @@ export class ExternalSessions {
 
     // Already resumed once: hand back the thread rather than making a second
     // one that fights the first for the same conversation.
-    for (const s2 of this.#core.index.values()) {
-      if (s2.engineSessionId === id && (s2.driver || s2.external)) return this.#sessions.get(s2.id);
-    }
+    const opened = () => {
+      const s2 = [...this.#core.index.values()].find((s) => s.engineSessionId === id && (s.driver || s.external));
+      return s2 && this.#sessions.get(s2.id);
+    };
+    const open = opened();
+    if (open) return open;
 
     const profiles = await getProfiles();
     const forEngine = profiles.filter((x) => x.engine === engine);
@@ -341,6 +345,9 @@ export class ExternalSessions {
       ? this.#core.lastDetected.byId.get(`${engine}:${id}`) : null;
     const found = recent ?? (await inventory(profiles.filter((p) => p.engine === engine), { limit: Infinity })).find((x) => x.engine === engine && x.id === id);
     if (!found) throw new Error(`that ${engine} conversation is no longer available on this machine; refresh the list`);
+    // Another device can have opened it during the reads above.
+    const other = opened();
+    if (other) return other;
 
     // Opening history must not create a provider process. Besides being
     // wasteful, a cold Devin/OpenCode/Claude process can take long enough to
@@ -547,9 +554,11 @@ export class ExternalSessions {
     (async () => {
       const { wasWorking } = await safePoint({ status, transcript: s.transcript, signal: cancel.signal, pid });
       const proc = readProcess(pid);
-      const first = (await readMessages({ engine: s.engine, path: s.transcript, sessionId: s.engineSessionId, all: true }))
-        .find((m) => m.role === 'user')?.text ?? '';
-      const resumed = resumeCommand(s.engine, proc.argv, s.engineSessionId, first);
+      const prompts = s.engine === 'claude'
+        ? (await claudePrompts(s.transcript)).map((text) => localCommandRecord(text)?.text ?? text)
+        : (await readMessages({ engine: s.engine, path: s.transcript, sessionId: s.engineSessionId, all: true }))
+          .filter((m) => m.role === 'user').map((m) => m.text);
+      const resumed = resumeCommand(s.engine, proc.argv, s.engineSessionId, prompts);
       const nativeChat = s.engine === 'claude' && proc.env.HELM_NATIVE_CHAT !== '0';
       const cmd = resumed.cmd, args = nativeChat ? claudeChatArgs(resumed.args, proc.cwd || expand(s.cwd)) : s.engine === 'pi' ? piChatArgs(resumed.args) : resumed.args;
       if (cancel.signal.aborted) throw new Error('cancelled');

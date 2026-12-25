@@ -150,7 +150,9 @@ Start with a sketch on the Fake agent (see [README](README.md)).
   `restart-delivery`.
 
 ## Permission mode, model and thinking
-- **Reach:** the chips under the box; Shift+Tab next mode (bypass included),
+- **Reach:** the chips under the box; Shift+Tab next mode (bypass included)
+  in the message box, or with no box or button selected. Elsewhere it moves
+  back one place, so it cannot turn on bypass from the canvas or a button.
   Ctrl/⌘+Shift+M next model, Ctrl/⌘+Shift+Y next thinking level, Ctrl/⌘+/
   lists every key.
 - **Rules:** a chip shows the new value at once with "saving…"; a failed
@@ -251,6 +253,8 @@ Start with a sketch on the Fake agent (see [README](README.md)).
   in compacted files. An idle Codex chat ended in 462 readings and opened
   with no message.
 - **Long views:** draw only nearby turns. Keep measured space for the rest.
+  Size decides as well as count: a first page can hold a dozen turns, each
+  several screens tall.
   Keep selected words, open tools and focused controls alive off screen.
   Native chat polls read the latest window and keep older pages already
   loaded; a live refresh must not replace them or move the reader.

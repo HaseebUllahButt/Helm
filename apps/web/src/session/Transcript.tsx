@@ -962,6 +962,28 @@ function placeOf(el: HTMLElement) {
   return { anchors, offset };
 }
 
+/** Characters of prose in a turn: what makes it slow to format and tall. */
+const proseSize = (turn: Turn) => turn.items.reduce((size, item) => size + (item.kind === 'text' ? item.text.length : 0), turn.text.length);
+
+/**
+ * Whether far turns stay undrawn, and which turns at the end draw at once.
+ * The first page of a chat is counted in events, so an agent that works long
+ * on each message fills it with a dozen turns, each several screens tall.
+ * Size decides as well as count, or opening formats every one of them.
+ */
+function drawPlan(turns: Turn[]) {
+  const eagerTurns = new Set<Turn>();
+  let size = 0;
+  for (const turn of turns.slice(-4).reverse()) {
+    if (size >= 8000) break;
+    eagerTurns.add(turn);
+    size += proseSize(turn);
+  }
+  const windowed = turns.length > 24
+    || turns.length > eagerTurns.size && turns.reduce((sum, turn) => sum + proseSize(turn), 0) > 16_000;
+  return { windowed, eagerTurns };
+}
+
 export function Transcript({ place, turns, status, loaded, empty, earlier, loadingEarlier, onEarlier, onResend, onWithdraw, onBranch, onRewind, pending = [], onReviewRequest, focusItem, readVisual, readOutput, openAgent, numberedDelivery = false }: {
   /** Names this chat: leaving and coming back keeps the reader where they were. */
   place?: string;
@@ -1151,16 +1173,32 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
   useEffect(() => () => cancelAnimationFrame(holdFrame.current), []);
 
   /** Jump to the previous or next thing you asked - the landmarks of a long thread. */
+  const endJump = useRef<() => void>();
+  useEffect(() => () => endJump.current?.(), []);
   const step = (dir: -1 | 1) => {
     const el = box.current;
     if (!el) return;
-    const base = el.getBoundingClientRect().top - el.scrollTop;
-    const ys = [...el.querySelectorAll<HTMLElement>('[data-row-prompt]')].map((n) => n.getBoundingClientRect().top - base);
+    endJump.current?.();
+    const at = (node: HTMLElement) => node.getBoundingClientRect().top - el.getBoundingClientRect().top + el.scrollTop;
+    const rows = [...el.querySelectorAll<HTMLElement>('[data-row-prompt]')];
     const here = el.scrollTop;
-    const target = dir < 0 ? [...ys].reverse().find((y) => y < here - 12) : ys.find((y) => y > here + 12);
-    if (target == null) { el.scrollTo({ top: dir < 0 ? 0 : el.scrollHeight, behavior: 'smooth' }); return; }
-    stuck.current = false;
-    el.scrollTo({ top: Math.max(0, target - 10), behavior: 'smooth' });
+    const target = dir < 0 ? rows.reverse().find((node) => at(node) < here - 12) : rows.find((node) => at(node) > here + 12);
+    const go = () => el.scrollTo({ top: target ? Math.max(0, at(target) - 10) : dir < 0 ? 0 : el.scrollHeight, behavior: 'smooth' });
+    if (target) stuck.current = false;
+    // Turns drawn on the way change height, which stops the scroll or moves
+    // the target. Aim again until the jump is over or the reader takes over.
+    const taken = ['wheel', 'touchstart', 'pointerdown', 'keydown'];
+    const end = () => {
+      clearTimeout(timer);
+      el.removeEventListener('rowresize', go);
+      for (const kind of taken) el.removeEventListener(kind, end);
+      endJump.current = undefined;
+    };
+    const timer = setTimeout(end, 1500);
+    el.addEventListener('rowresize', go);
+    for (const kind of taken) el.addEventListener(kind, end, { passive: true });
+    endJump.current = end;
+    go();
   };
   const prompts = turns.filter((t) => t.text).length;
   const [zoom, setZoom] = useState<{ src: string; alt: string } | null>(null);
@@ -1194,7 +1232,7 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
     const next = turns[i + 1];
     if (next && !next.text && next.items.some((it) => it.kind === 'error' && it.tone !== 'note')) saidBelow.add(t.id);
   });
-  const eagerTurns = new Set(turns.slice(-4));
+  const { windowed, eagerTurns } = drawPlan(turns);
   // Reuse the element as well as the answer. A live word should not
   // run the row hooks or compare every prop on thousands of old turns.
   // A hosted answer can split a turn into several slices. Keep those
@@ -1203,7 +1241,7 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
     revision?: number; below: boolean; prompt: boolean; node: ReactNode;
   }>(), [numberedDelivery, status === 'blocked', !!onResend, !!onWithdraw, !!onBranch, !!onRewind]);
   const view = (t: Turn, items?: Item[], head = true, tail = true, key: string = t.id) => {
-    const eager = eagerTurns.has(t), enabled = turns.length > 24;
+    const eager = eagerTurns.has(t), enabled = windowed;
     const active = t === openTurn;
     const force = active || !!shownItem && t.items.some(item => item.id === shownItem.id)
       || !!cameBack.current?.anchors.some(anchor => anchor.includes(CSS.escape(t.id)));

@@ -16,16 +16,17 @@
 - **Traps:** with `up --real` the folder list is the owner's home: make no
   folders there. Only bind Ctrl/⌘+N, never a bare letter. The box once hung
   on "looking for agents" with the VM off; it must show the saved list.
-- **Going back to an unused chat (owner, 2026-10-26):** leaving a chat with
-  nothing sent still deletes it. A chat whose message this device still
-  holds (on its way or failed) is never deleted: the machine has not seen
-  the message, so it calls the chat empty. That lost four first messages to
-  the laptop on 2026-11-18. Back or forward to it starts the same chat
-  again (same folder, agent and settings, and the unsent text), so it is
-  never an empty page. Prove (driven 2026-10-26): new fake chat, type
-  "keep me" without sending, open another chat, `$V key Control+BracketLeft`
-  (headless Chrome ignores Alt+Left): "Name a project or describe the work." with "keep me"
-  in the box, and `rpc session.list` holds one new "Sketch".
+- **Going back to an unused chat (owner, 2026-10-26):** leaving
+  an empty chat still deletes it. The app keeps a chat that holds something
+  you wrote on this device: a message on its way or failed, or unsent words
+  or pictures. The machine has not seen these, so it calls the chat empty.
+  That lost four first messages to the laptop on 2026-11-18, and the unsent
+  words of anyone who pressed Back on a phone. Back or forward to a deleted
+  chat starts the same chat again (same folder, agent and settings), so it is
+  never an empty page. Prove (driven 2026-12-24): new fake chat, type
+  "keep me" without sending, go Back: `rpc session.list` still holds the
+  "Sketch", it is under Settled, and it opens with "keep me" in the box.
+  Clear the box and go Back: the chat is gone.
 - **First message:** open the chat as soon as it exists. Do not wait for
   the first message receipt. Keep an uncertain send under its saved message
   number. Only a clear refusal returns the text to the box.

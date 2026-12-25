@@ -2,8 +2,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHash, generateKeyPairSync } from 'node:crypto';
 import {
-  existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync,
-  rmSync, symlinkSync, writeFileSync,
+  chmodSync, existsSync, lstatSync, mkdtempSync, mkdirSync, readFileSync,
+  rmSync, statSync, symlinkSync, writeFileSync,
 } from 'node:fs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -59,6 +59,30 @@ test('tampering with an encrypted handoff is rejected', async () => {
   );
   envelope.data = `${envelope.data.startsWith('A') ? 'B' : 'A'}${envelope.data.slice(1)}`;
   await assert.rejects(() => materializeCode(envelope, 'tamper-test', join(work, 'tampered')), /authenticate|handoff/i);
+});
+
+test('the published keys follow the key files, and an unchanged pair is not written to', async () => {
+  const { codeKeyInfo, publishedKeys } = await import('../packages/connect/src/code-transfer.js');
+  const file = join(helmDir, 'code_x25519');
+  const changed = () => statSync(file, { bigint: true }).ctimeNs;
+  const first = publishedKeys();
+  assert.equal(first.codePubkey, codeKeyInfo().codePubkey);
+  publishedKeys();
+  const before = changed();
+  assert.deepEqual(publishedKeys(), first);
+  assert.equal(changed(), before);
+  chmodSync(file, 0o644);
+  publishedKeys();
+  assert.equal(statSync(file).mode & 0o777, 0o600);
+  // A restored backup brings another pair.
+  const saved = [readFileSync(file), readFileSync(`${file}.pub`)];
+  const pair = generateKeyPairSync('x25519');
+  writeFileSync(file, pair.privateKey.export({ type: 'pkcs8', format: 'pem' }));
+  writeFileSync(`${file}.pub`, pair.publicKey.export({ type: 'spki', format: 'der' }));
+  assert.equal(publishedKeys().codePubkey, codeKeyInfo().codePubkey);
+  assert.notEqual(publishedKeys().codePubkey, first.codePubkey);
+  writeFileSync(file, saved[0]); writeFileSync(`${file}.pub`, saved[1]);
+  assert.deepEqual(publishedKeys(), first);
 });
 
 test('the target proves it holds the code key, and only that key passes', async () => {
@@ -699,20 +723,20 @@ test('streamed task baseline and Git send select the same ordinary project files
   const { scanSend } = await import('../packages/connect/src/send-plan.js');
   const source = join(helmDir, 'selection-project');
   mkdirSync(join(source, 'src'), { recursive: true });
-  mkdirSync(join(source, 'output'), { recursive: true });
+  mkdirSync(join(source, 'dist'), { recursive: true });
   execFileSync('git', ['init', '-q', source]);
-  writeFileSync(join(source, '.gitignore'), 'notes.txt\noutput/\n');
+  writeFileSync(join(source, '.gitignore'), 'notes.txt\ndist/\n');
   writeFileSync(join(source, 'notes.txt'), 'personal notes');
   writeFileSync(join(source, 'src', 'tracked.txt'), 'existing file');
   writeFileSync(join(source, 'src', 'new.txt'), 'new file');
-  writeFileSync(join(source, 'output', 'tracked.txt'), 'tracked output');
-  writeFileSync(join(source, 'output', 'temporary.txt'), 'untracked output');
+  writeFileSync(join(source, 'dist', 'tracked.txt'), 'tracked dist');
+  writeFileSync(join(source, 'dist', 'temporary.txt'), 'untracked dist');
   execFileSync('git', ['-C', source, 'add', 'src/tracked.txt']);
-  execFileSync('git', ['-C', source, 'add', '-f', 'output/tracked.txt']);
+  execFileSync('git', ['-C', source, 'add', '-f', 'dist/tracked.txt']);
   const filterFile = join(helmDir, 'send-selection-filter');
   await scanSend(source, { includeEnv: false, filterFile });
   const entries = readFileSync(filterFile, 'utf8').split('\0');
-  const expected = ['.gitignore', 'output/tracked.txt', 'src/new.txt', 'src/tracked.txt'];
+  const expected = ['.gitignore', 'dist/tracked.txt', 'src/new.txt', 'src/tracked.txt'];
   assert.deepEqual(createCodeSnapshot(source, { sentFolder: true }).files.map(f => f.path).sort(), expected);
   const sent = entries.filter(line => line.startsWith('+ /') && !line.endsWith('/') && !line.startsWith('+ /.git/')).map(line => line.slice(3)).sort();
   assert.deepEqual(sent, expected);

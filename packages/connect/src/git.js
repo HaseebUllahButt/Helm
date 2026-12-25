@@ -21,9 +21,14 @@ const exec = promisify(execFile);
 const OPTS = { maxBuffer: 8 * 1024 * 1024, timeout: 15_000 };
 const git = (cwd, args) => exec('git', ['-C', cwd, ...args], OPTS).then((r) => r.stdout);
 
+/** A diff, or the first part of one too big to read whole. Empty when Git refuses. */
+const diffText = (cwd, args) => git(cwd, args).catch((e) => e.code === 'ERR_CHILD_PROCESS_STDIO_MAXBUFFER' ? e.stdout ?? '' : '');
+
 /** Enough of a diff to read on a phone; past this it says so rather than freezing. */
 const DIFF_LIMIT = 200_000;
 const FILE_LIMIT = 300;
+/** Lines of a new file are counted up to this size; a bigger one is mostly data. */
+const COUNT_LIMIT = 1024 * 1024;
 
 async function folder(cwd) {
   const dir = resolve(expand(String(cwd ?? '')));
@@ -79,11 +84,13 @@ export async function status(cwd) {
     if (!entry) continue;
     const x = entry[0], y = entry[1];
     const path = entry.slice(3);
-    const originalPath = x === 'R' || x === 'C' ? parts.shift() : undefined;
+    // The second column has a rename too, after `git add -N` on the new name.
+    const renamed = x === 'R' || y === 'R';
+    const originalPath = renamed || x === 'C' || y === 'C' ? parts.shift() : undefined;
     files.push({
       path,
       ...(originalPath ? { originalPath } : {}),
-      status: x === '?' ? '?' : (x === 'R' ? 'R' : (x === 'D' || y === 'D') ? 'D' : (x === 'A' || y === 'A') ? 'A' : 'M'),
+      status: x === '?' ? '?' : (renamed ? 'R' : (x === 'D' || y === 'D') ? 'D' : (x === 'A' || y === 'A') ? 'A' : 'M'),
       staged: x !== ' ' && x !== '?',
       add: 0, del: 0,
     });
@@ -104,7 +111,8 @@ export async function status(cwd) {
     if (s) Object.assign(f, s);
     else if (f.status === '?') {
       // Untracked: git has no numstat for it, so count what would be added.
-      const text = await readFile(join(root, f.path), 'utf8').catch(() => '');
+      const file = join(root, f.path), info = await stat(file).catch(() => null);
+      const text = info?.isFile() && info.size <= COUNT_LIMIT ? await readFile(file, 'utf8').catch(() => '') : '';
       f.add = text ? text.split('\n').length - (text.endsWith('\n') ? 1 : 0) : 0;
     }
   }
@@ -188,10 +196,10 @@ export async function diff(cwd, path) {
   }
   const root = await toplevel(dir);
   if (!root) throw new Error('not a git repository');
-  let out = await git(root, ['diff', '--no-color', 'HEAD', '--', rel]).catch(() => '');
-  if (!out) out = await git(root, ['diff', '--no-color', '--', rel]).catch(() => '');
-  if (!out && existsSync(join(root, rel))) {
-    // Untracked: diff it against nothing. Exit status 1 just means "they differ".
+  let out = await diffText(root, ['diff', '--no-color', 'HEAD', '--', rel]);
+  if (!out) out = await diffText(root, ['diff', '--no-color', '--', rel]);
+  if (!out && existsSync(join(root, rel)) && !await git(root, ['cat-file', '-e', `HEAD:${rel}`]).then(() => true, () => false)) {
+    // Not in the last commit: diff it against nothing. Exit status 1 just means "they differ".
     out = await exec('git', ['-C', root, 'diff', '--no-color', '--no-index', '--', '/dev/null', rel], OPTS)
       .then((r) => r.stdout, (e) => e.stdout ?? '');
   }
@@ -425,7 +433,7 @@ export async function commit(cwd, hash, path) {
     if (!rel || rel.includes('\0') || rel.startsWith('/') || rel.split('/').includes('..')) {
       throw new Error('that is not a path inside the folder');
     }
-    const text = await git(root, ['show', '--no-color', '--format=', '--first-parent', '-m', id, '--', rel]).catch(() => '');
+    const text = await diffText(root, ['show', '--no-color', '--format=', '--first-parent', '-m', id, '--', rel]);
     out.diff = text.length > DIFF_LIMIT ? text.slice(0, DIFF_LIMIT) : text;
     out.truncated = text.length > DIFF_LIMIT;
   }
@@ -439,7 +447,8 @@ export async function commit(cwd, hash, path) {
  * branch starts from whatever this one has checked out, and its name is
  * derived, never taken as typed, so nothing a phone sends can become a ref.
  */
-export async function addWorktree(cwd, name) {
+export async function addWorktree(cwd, name, commit) {
+  if (commit !== undefined && (typeof commit !== 'string' || !/^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit))) throw new Error('Use a full Git commit ID.');
   const dir = await folder(cwd);
   const root = await toplevel(dir);
   if (!root) throw new Error('not a git repository');
@@ -456,7 +465,7 @@ export async function addWorktree(cwd, name) {
   if (existsSync(path)) throw new Error('could not find a free folder name for the worktree');
 
   const base = (await git(root, ['rev-parse', '--abbrev-ref', 'HEAD'])).trim();
-  await git(root, ['worktree', 'add', '-b', branch, path]);
+  await git(root, ['worktree', 'add', '-b', branch, path, ...(commit ? [commit] : [])]);
   return { path: collapse(path), branch, base, repo: collapse(root) };
 }
 

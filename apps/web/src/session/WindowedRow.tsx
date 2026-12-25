@@ -64,6 +64,8 @@ export function WindowedRow({ children, enabled, eager = false, force = false, t
       if (pin.current) root.scrollTop = root.scrollHeight;
       else if (above.current && delta) root.scrollTop += delta;
       above.current = false; pin.current = false;
+      // Moving the page ends a smooth scroll halfway. Let a jump go on.
+      if (delta) root.dispatchEvent(new Event('rowresize'));
     };
     measure();
     const resize = new ResizeObserver(measure); resize.observe(node);

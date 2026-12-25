@@ -49,6 +49,40 @@ async function until(fn, ms = 8000) {
   }
 }
 
+test('a chat whose agent was still starting when Helm restarted takes the next message', async (t) => {
+  // An ACP agent that refuses a chat it did not open. The first one never answers its handshake.
+  let agent = null, started = 0;
+  const host = { hasProc: () => !!agent, async openProc() { agent = { mute: ++started === 1, chats: new Set() }; },
+    procPipe() {
+      const own = agent; let data = () => {}, exit = () => {};
+      const stop = () => { if (agent === own) { agent = null; exit({ code: 0 }); } };
+      return { onData: (cb) => { data = cb; }, onExit: (cb) => { exit = cb; }, detach() {}, end: stop, kill: stop, write(line) {
+        const m = JSON.parse(line);
+        if (own.mute || m.id === undefined) return;
+        if (/^session\/(load|resume)$/.test(m.method)) own.chats.add(m.params.sessionId);
+        data(JSON.stringify({ id: m.id, ...(m.method === 'session/prompt' && !own.chats.has(m.params.sessionId)
+          ? { error: { code: -32602, message: `Session not found: ${m.params.sessionId}` } } : { result: { stopReason: 'end_turn' } }) }) + '\n');
+      } };
+    } };
+  const make = () => {
+    const driver = new DevinDriver({ cmd: 'unused', cwd: dir, env: {}, engineSessionId: 'saved', procHost: host, procId: 'half-started' });
+    const events = []; driver.on('event', (e) => events.push(e));
+    t.after(() => driver.kill());
+    return { driver, sent: async () => { events.length = 0; await driver.send('hello'); return until(() => events.find((e) => e.type === 'turn.done')?.status); } };
+  };
+  const first = make();
+  void first.driver.start().catch(() => {});
+  await until(() => agent);
+  await first.driver.suspend();
+  const second = make();
+  assert.equal(await second.sent(), 'ok');
+  assert.equal(started, 2);
+  // The chat is open now, so a restart keeps this agent.
+  await second.driver.suspend();
+  assert.equal(await make().sent(), 'ok');
+  assert.equal(started, 2);
+});
+
 test('a missing hosted command fails proc.open instead of creating a ghost', async (t) => {
   const host = procHost();
   t.after(() => host.detach());

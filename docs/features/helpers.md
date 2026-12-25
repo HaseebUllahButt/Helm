@@ -123,13 +123,20 @@ and a project copy nobody kept. A helper can run on another machine
   the VM). `helm delegate <account> --machine <name>` runs the helper there,
   on that machine's accounts. `helm agents --machine <name>` lists them.
   In the app: **New task** → the machine chip.
+- **Heavy builds and tests:** `helm delegate <account> --model <id> --heavy`
+  compares free CPU and memory on connected machines. The account name,
+  tool and model must exist there. The machine must know a clean checkout
+  with the same origin and commit. Remote work starts in a new worktree
+  pinned to that commit. No files transfer. Use relative paths in the task.
+  A missing offer keeps work local. Once Helm asks another machine to start,
+  a connection loss cannot trigger a second launch.
 - **Rules:** the helper lives on its machine with `delegation.parentMachine`;
   it is no sidebar row there. The chat's machine keeps `remoteHelpers`
   (id, machine, last state) for team counts, "Needs you", Stop and offline
   cards. The helper sends `session.helper-state` on each change and
   `session.helper-result` once per turn; the chat's machine checks the
-  sender against `remoteHelpers`. A result is retried for about ten
-  minutes, so a restart there does not lose it. `delegate-result` on the
+  sender against `remoteHelpers`. The helper's machine keeps a result until
+  the chat's machine takes it, however long that is offline. `delegate-result` on the
   chat's machine reads the helper there. Folder: `--cwd`, else the chat's
   folder at the same place under that home, else that home. A machine
   without `remoteHelpers` in its info gets "runs an older Helm".

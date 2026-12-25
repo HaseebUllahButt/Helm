@@ -41,19 +41,28 @@ const VALUE_FLAGS = new Set(['--resume', '-r', '--session', '--session-id', '--r
 /**
  * The same command, pointed at this conversation. Settings stay; whatever
  * said which conversation to open goes, and so does the opening prompt -
- * reopening must not ask the same thing again.
+ * reopening must not ask the same thing again. `prompts` is what the owner
+ * said in the conversation, first message first: a CLI that opened a saved
+ * chat with a prompt has it later than the first message.
  */
-export function resumeCommand(engine, argv, conversation, openingPrompt = '') {
+export function resumeCommand(engine, argv, conversation, prompts = []) {
   const [cmd, ...rest] = argv;
   const args = [];
   const bareFlags = new Set(engine === 'codex' ? ['--last', '--fork'] : ['--continue', '-c', '--fork-session']);
-  const said = openingPrompt.trim();
+  const plain = (text) => text.replace(/\s+/g, ' ').trim();
+  const said = [prompts].flat().map(plain).filter(Boolean);
+  // A long message comes back cut, with "…" at the end.
+  const wasSaid = (a) => { const text = plain(a); return said.findIndex((s) => s === text || s.length > 5000 && s.endsWith(' …') && text.startsWith(s.slice(0, -2))); };
   for (let i = 0; i < rest.length; i++) {
     const a = rest[i];
-    if (VALUE_FLAGS.has(a)) { i++; continue; }
+    // Without a value, --resume and -r open the CLI's own list of chats.
+    if (VALUE_FLAGS.has(a)) { if (rest[i + 1] && !rest[i + 1].startsWith('-')) i++; continue; }
     if (bareFlags.has(a) || VALUE_FLAGS.has(a.split('=')[0])) continue;
     if (engine === 'codex' && a === 'resume') { if (rest[i + 1] && !rest[i + 1].startsWith('-')) i++; continue; }
-    if (said && a.trim() === said) continue;
+    // One word after a flag can be its value (`--model opus`), so only the
+    // first message counts there.
+    const at = a.startsWith('-') ? -1 : wasSaid(a);
+    if (at === 0 || at > 0 && (/[\s/]/.test(a) || !rest[i - 1]?.startsWith('-'))) continue;
     args.push(a);
   }
   const resume = ENGINES[engine].resumeArgs(conversation);

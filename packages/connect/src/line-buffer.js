@@ -1,3 +1,5 @@
+import { StringDecoder } from 'node:string_decoder';
+
 /** Collect new text once, then deliver complete lines in their original order. */
 export class LineBuffer {
   #parts = [];
@@ -5,13 +7,13 @@ export class LineBuffer {
   #lines = [];
   #at = 0;
   #pending = false;
+  #decoder = new StringDecoder('utf8');
 
   get tail() { return this.#parts.join(''); }
 
   write(chunk) {
-    // Match the old loops: decode each Buffer separately. Joining its bytes
-    // before decoding would change replacement characters at chunk edges.
-    const text = typeof chunk === 'string' ? chunk : '' + chunk;
+    // A letter of several bytes can fall on the edge of two Buffers.
+    const text = typeof chunk === 'string' ? chunk : this.#decoder.write(chunk);
     if (!text) return;
     if (!this.#pending) {
       const cut = text.indexOf('\n');

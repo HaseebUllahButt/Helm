@@ -384,6 +384,11 @@ test('a lock left by a crashed update goes stale instead of blocking forever', a
   const old = new Date(Date.now() - 31 * 60_000);
   (await import('node:fs')).utimesSync(lock, old, old);
   assert.equal((await update(installed)).updated, true);
+  // A Mac notes no start time: another program with that number is not the updater.
+  commit(remote, 'three');
+  writeFileSync(lock, JSON.stringify({ pid: process.pid, start: null }));
+  (await import('node:fs')).utimesSync(lock, old, old);
+  assert.equal((await update(installed)).updated, true);
 });
 
 // ------------------------------------------------- the owner's own versions

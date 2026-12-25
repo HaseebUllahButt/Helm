@@ -869,6 +869,8 @@ export function createWsLayer() {
       return send(target, T.TUNNEL_OPEN, {
         sid, port: msg.port || 22,
         ...(msg.flow === 1 ? { flow: 1 } : {}),
+        // HTTP the far end answers for the app (share-http.js).
+        ...(msg.http === 1 ? { http: 1 } : {}),
         // What the initiator takes (tunnel-flow.js STREAM_WINDOW); the far
         // end checks it. Absent: the far end sends 512 KiB at a time.
         ...(Number.isSafeInteger(msg.window) && msg.window > 0 ? { window: msg.window } : {}),
@@ -1211,8 +1213,12 @@ export function createWsLayer() {
    * its daemon already holds open - the initiator's half of the same tunnel
    * ssh uses. The daemon still decides which ports it will connect to; this
    * asks, it cannot compel.
+   *
+   * `web`: HTTP to a machine that said it ends such a stream itself
+   * (share-http.js). It takes bytes at once, so the request leaves with the
+   * open instead of one round trip later. A refusal comes back as an error.
    */
-  function openTcp(env, port, { timeout = 10_000 } = {}) {
+  function openTcp(env, port, { timeout = 10_000, web = false } = {}) {
     return new Promise((resolve, reject) => {
       const sid = newId(8);
       let opened = false;
@@ -1289,30 +1295,32 @@ export function createWsLayer() {
       };
       const timer = setTimeout(() => fail(new Error('tunnel timed out')), timeout);
       timer.unref?.();
+      const flow = () => {
+        input = new PassThrough({ highWaterMark: TUNNEL_CHUNK });
+        // A push that fills the readable side holds credit until _read
+        // asks for more. Pausing one visitor must not pause the hub ws.
+        output = new Writable({ highWaterMark: TUNNEL_CHUNK, write(chunk, _enc, cb) {
+          readDone = cb;
+          if (stream.push(chunk)) { readDone = null; cb(); }
+        } });
+        input.on('error', fail);
+        output.on('error', fail);
+        receiver = new TunnelReceiver(output,
+          bytes => routeTunnel(inner, { t: T.TUNNEL_ACK, sid, bytes }), fail);
+        sender = new TunnelSender(input,
+          chunk => routeTunnel(inner, { t: T.TUNNEL_DATA, sid, data: chunk.toString('base64') }), fail,
+          { canSend: () => {
+            const target = tunnels.get(inner.sidMap.get(sid))?.target;
+            return target?.readyState === 1 && outgoing(target) < TUNNEL_SOCKET_LIMIT;
+          } });
+      };
 
       inner.streamWaiters.set(sid, (t, msg) => {
-        if (t === T.TUNNEL_READY && !opened) {
-          opened = true;
+        if (t === T.TUNNEL_READY) {
           clearTimeout(timer);
-          if (msg.flow === 1) {
-            input = new PassThrough({ highWaterMark: TUNNEL_CHUNK });
-            // A push that fills the readable side holds credit until _read
-            // asks for more. Pausing one visitor must not pause the hub ws.
-            output = new Writable({ highWaterMark: TUNNEL_CHUNK, write(chunk, _enc, cb) {
-              readDone = cb;
-              if (stream.push(chunk)) { readDone = null; cb(); }
-            } });
-            input.on('error', fail);
-            output.on('error', fail);
-            receiver = new TunnelReceiver(output,
-              bytes => routeTunnel(inner, { t: T.TUNNEL_ACK, sid, bytes }), fail);
-            sender = new TunnelSender(input,
-              chunk => routeTunnel(inner, { t: T.TUNNEL_DATA, sid, data: chunk.toString('base64') }), fail,
-              { canSend: () => {
-                const target = tunnels.get(inner.sidMap.get(sid))?.target;
-                return target?.readyState === 1 && outgoing(target) < TUNNEL_SOCKET_LIMIT;
-              } });
-          }
+          if (opened) return;
+          opened = true;
+          if (msg.flow === 1) flow();
           resolve(stream);
         } else if (t === T.TUNNEL_ACK) {
           sender?.ack(msg.bytes);
@@ -1334,7 +1342,10 @@ export function createWsLayer() {
         }
       });
 
-      routeTunnel(inner, { t: T.TUNNEL_OPEN, env, sid, port, flow: 1 });
+      if (web) flow();
+      routeTunnel(inner, { t: T.TUNNEL_OPEN, env, sid, port, flow: 1, ...(web ? { http: 1 } : {}) });
+      // An offline machine was refused inside that call.
+      if (web && !ended && !stream.destroyed) { opened = true; resolve(stream); }
     });
   }
 

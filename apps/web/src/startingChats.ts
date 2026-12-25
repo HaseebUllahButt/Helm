@@ -47,7 +47,14 @@ const chats = new Map<string, StartingChat>();
 const runs = new Map<string, () => Promise<Session>>();
 const listeners = new Set<(chat: StartingChat) => void>();
 const storageKey = 'helm.startingChat.v1:';
+const forgotten = new Set<string>();
+/** Signing out: a start still under way must not save its words again. */
+export function forgetStartingChats() {
+  for (const id of chats.keys()) forgotten.add(id);
+  chats.clear(); runs.clear(); origins.clear();
+}
 function persist(chat: StartingChat) {
+  if (forgotten.has(chat.id)) return;
   try { localStorage.setItem(storageKey + chat.id, JSON.stringify(chat)); }
   catch { throw new Error('Cannot save this chat. Keep your text and try again.'); }
 }

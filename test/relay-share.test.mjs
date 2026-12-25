@@ -113,6 +113,46 @@ test('an unexpected Spin refresh error closes the websocket', { timeout: 8000 },
   await closed;
 });
 
+test('an open answer on a link ends with the access to it', { timeout: 15000 }, async t => {
+  const N = await import('@helm/protocol/network');
+  const S = await import('@helm/protocol/share');
+  N.createNetwork({ name: 'home' });
+  const { id } = N.issueDevice(N.loadNetwork(), 'phone');
+  const app = http.createServer((req, res) => {
+    // /quiet is a long poll: it has no answer yet when its access ends.
+    if (req.url === '/live') { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write('data: x\n\n'); }
+  });
+  app.listen(0, '127.0.0.1'); await once(app, 'listening');
+  const { port } = app.address();
+  let shares = ['kept', 'stopped', 'ending', 'members'].map(name => ({ name, port, createdAt: 1 }));
+  shares[2].expiresAt = Date.now() + 1000;
+  shares[3].private = true;
+  const route = createShareRoute({ online: new Map([['machine', {}]]), callEnv: async () => ({ shares }),
+    openTcp: () => new Promise((resolve, reject) => {
+      const stream = connect(port, '127.0.0.1', () => resolve(stream)); stream.once('error', reject);
+    }) });
+  const hub = http.createServer((req, res) => { void route.route(req, res).catch(error => res.destroy(error)); });
+  hub.listen(0, '127.0.0.1'); await once(hub, 'listening');
+  t.after(() => { for (const server of [app, hub]) { server.closeAllConnections(); server.close(); } });
+  const cookie = '__Host-helm-member=' + S.memberCookie(N.loadNetwork(),
+    { name: 'members', host: 'links.test', sub: id, expiresAt: Date.now() + 60_000 });
+  const visit = (name, path = '/live') => http.get({ host: '127.0.0.1', port: hub.address().port, path, agent: false,
+    headers: { host: `${name}.links.test`, cookie } });
+  const open = async name => {
+    const [res] = await once(visit(name), 'response');
+    assert.equal(res.statusCode, 200, name);
+    res.on('error', () => {}); res.resume();
+    return { res, closed: new Promise(resolve => res.once('close', resolve)) };
+  };
+  const quiet = visit('ending', '/quiet');
+  const cut = once(quiet, 'error').catch(() => {});
+  const [kept, ...ended] = await Promise.all(['kept', 'stopped', 'ending', 'members'].map(open));
+  shares = shares.filter(share => share.name !== 'stopped');
+  N.revoke(N.loadNetwork(), id);
+  await Promise.all([cut, ...ended.map(stream => stream.closed)]);
+  assert.equal(kept.res.destroyed, false, 'a link that did not change keeps its stream');
+});
+
 async function proxy(t, openTcp, port) {
   const { value: share, maps } = captureMaps(t, () => createShareRoute({
     online: new Map([['machine', {}]]), openTcp,

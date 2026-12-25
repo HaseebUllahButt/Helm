@@ -44,6 +44,24 @@ test('Codex subagent and one-shot worker rollouts stay out of recent history wit
   assert.deepEqual(rows.filter((r) => r.engine === 'codex').map((r) => r.id).sort(), ['fork', 'root']);
 });
 
+test('many new helper files never push the owner\'s chats out of the list', async () => {
+  const { inventory } = await import('../packages/connect/src/inventory.js');
+  const home = mkdtempSync(join(tmpdir(), 'helm-helpers-inventory-')), now = Date.now() / 1000;
+  const put = (path, row, age) => { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, JSON.stringify(row) + '\n'); utimesSync(path, now - age, now - age); };
+  const claude = (id, extra) => ({ type: 'user', cwd: '/home/x/app', sessionId: id, message: { role: 'user', content: 'Fix it' }, ...extra });
+  const codex = (id, extra) => ({ type: 'session_meta', payload: { id, source: 'cli', cwd: '/home/x/app', ...extra } });
+  put(join(home, 'projects/app/chat.jsonl'), claude('chat'), 1000);
+  put(join(home, 'sessions/chat.jsonl'), codex('chat'), 1000);
+  for (let i = 0; i < 100; i++) {
+    put(join(home, `projects/app/chat/subagents/agent-${i}.jsonl`), claude('chat', { isSidechain: true }), i);
+    put(join(home, `sessions/worker-${i}.jsonl`), codex(`worker-${i}`, { source: 'exec' }), i);
+  }
+  for (const [engine, key] of [['claude', 'CLAUDE_CONFIG_DIR'], ['codex', 'CODEX_HOME']]) {
+    const rows = await inventory([{ id: engine, engine, env: { [key]: home } }]);
+    assert.deepEqual(rows.filter((r) => r.engine === engine).map((r) => r.id), ['chat'], engine);
+  }
+});
+
 function devinStore(accountDir, { hiddenColumn = true } = {}) {
   const dir = join(XDG, accountDir, 'cli');
   mkdirSync(dir, { recursive: true });

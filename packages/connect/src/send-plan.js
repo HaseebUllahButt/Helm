@@ -79,13 +79,16 @@ export async function scanSend(path, { includeEnv = true, filterFile } = {}) {
     };
     pump();
   });
+  // Git needs its folders even when they are empty: after `git gc`, a project
+  // with no remote has no files left in .git/refs.
+  const gitFolders = new Set();
   const add = node => {
     const { p, inGit = false } = node;
     if (node.error) throw node.error;
     if (node.rootOnly) return;
     if (node.private) { leave(p, 'private file or folder'); return; }
     if (node.skipped) { leave(p, 'dependency or cache folder'); return; }
-    if (node.children) { for (const child of node.children) add(child); return; }
+    if (node.children) { if (inGit) gitFolders.add(p); for (const child of node.children) add(child); return; }
     if (allowed && !inGit && !allowed.has(p)) { leave(p, 'ignored by Git'); return; }
     if (!inGit && ENV.test(basename(p))) {
       envFiles.push(p);
@@ -99,12 +102,13 @@ export async function scanSend(path, { includeEnv = true, filterFile } = {}) {
   if (allowed) leave('(Git ignored files)', 'build output and caches ignored by Git');
   const excludes = allowed || kind === 'file' ? [] : [...privateFiles, ...BULK_SKIP_DIRS.map(n => `${n}/`), ...(!includeEnv ? ['.[eE][nN][vV]*'] : [])];
   if (allowed && filterFile) {
-    // Literal rsync filter paths (escape wildcard syntax), with parent traversal.
-    const literal = p => p.replace(/[\\*?\[\]]/g, '\\$&');
-    const dirs = new Set();
+    // Literal rsync filter paths, with parent traversal. rsync reads a
+    // backslash as an escape only in a pattern that also has a wildcard.
+    const literal = p => /[*?[]/.test(p) ? p.replace(/[\\*?\[\]]/g, '\\$&') : p;
+    const dirs = new Set(gitFolders);
     for (const p of selected) { let d = dirname(p); while (d !== '.') { dirs.add(d); d = dirname(d); } }
     await mkdir(dirname(filterFile), { recursive: true, mode: 0o700 });
     await writeFile(filterFile, [...[...dirs].sort().map(p => `+ /${literal(p)}/`), ...[...selected].sort().map(p => `+ /${literal(p)}`), '- *', ''].join('\0'), { mode: 0o600 });
   }
-  return { path: root, name: basename(root), kind, git: repository, files, bytes, envFiles, left, excludes, filterFile: allowed ? filterFile : null };
+  return { path: root, name: basename(root), kind, git: repository, files, bytes, paths: selected, envFiles, left, excludes, filterFile: allowed ? filterFile : null };
 }

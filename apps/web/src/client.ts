@@ -428,6 +428,8 @@ export interface SendJob {
   changed: { files: number; bytes: number } | null;
   route: 'direct' | 'relay' | null; error: string | null;
   left: { path: string; why: string }[];
+  /** The other machine has newer work in the folder. An empty one: Helm could not check. */
+  conflict?: { files: string[]; count: number; commits: number };
 }
 
 /** What a send will carry - and what it deliberately will not. */
@@ -1610,7 +1612,7 @@ export class Client {
   sendList(env: string, limit = 30) { return this.rpc<{ jobs: SendJob[] }>(env, 'send.list', { limit }); }
   sendStatus(env: string, jobId: string) { return this.rpc<{ job: SendJob }>(env, 'send.status', { jobId }); }
   sendCancel(env: string, jobId: string) { return this.rpc<{ job: SendJob }>(env, 'send.cancel', { jobId }); }
-  sendRetry(env: string, jobId: string) { return this.rpc<{ job: SendJob }>(env, 'send.retry', { jobId }); }
+  sendRetry(env: string, jobId: string, choice: { overwrite?: boolean; newFolder?: boolean } = {}) { return this.rpc<{ job: SendJob }>(env, 'send.retry', { jobId, ...choice }); }
 
   /** Ask the target for the one-time invitation this send will be bound to. */
   transferInvite(env: string, sourceMachineId: string) {
@@ -2266,7 +2268,8 @@ export class Client {
   private call<T = any>(env: string, method: string, params: any = {}, timeout = 30_000): Promise<T> {
     // Watching an open chat includes restored tabs and deep links, which
     // never visit the machine screen that originally started direct links.
-    if (method === 'session.watch') void this.openDirect(env).catch(() => {});
+    // A try that failed waits its turn: each watch would skip that wait.
+    if (method === 'session.watch' && !this.directRetry?.has(env)) void this.openDirect(env).catch(() => {});
     if (this.closed) return Promise.reject(new Error('client closed'));
     const peer = this.peers.get(env);
     // Use a recently proven direct link for settings too. An open channel
@@ -2731,6 +2734,7 @@ export class Client {
     const peer = this.peers.get(env);
     if (!peer || (expected && peer !== expected)) return;
     this.peers.delete(env);
+    const carried = peer.ready;
     peer.ready = false;
     clearTimeout(peer.deadline);
     clearTimeout(peer.disconnectedTimer);
@@ -2738,7 +2742,9 @@ export class Client {
     try { peer.channel.close(); peer.pc.close(); } catch { /* already gone */ }
     peer.inflate?.close();
     const gap = this.wakeHub(env);
-    this.emit(env, 'transport', { direct: false, gap });
+    // A link that never opened carried nothing, so no route changed. Telling
+    // open chats would make each renew its watch, which tries the link again.
+    if (carried || gap) this.emit(env, 'transport', { direct: false, gap });
     // The machine-scoped transport notice catches up its open chats. Other
     // machines did not lose their link and must not download history again.
     // Losing it is not the end of trying for it.

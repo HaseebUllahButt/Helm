@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, statSync, symlinkSync, chmodSync, readdirSync, utimesSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync, existsSync, statSync, unlinkSync, symlinkSync, chmodSync, readdirSync, utimesSync } from 'node:fs';
 import { tmpdir, homedir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -38,6 +38,10 @@ async function fixture({ delay = 0, old = false } = {}) {
     rpc:async(_id,method,p)=> { if(method===M.ENV_INFO) return {sendV2:!old,home,precopiedHandoff:true}; if(method===M.FS_LIST) throw new Error('ENOENT'); if(method===M.SEND_RECEIPT) return received.status(p.jobId,'aa11'); throw new Error(`unexpected ${method}`); },
     copy:async(opts,deps)=> { if(deps.signal?.aborted) throw new Error('cancelled'); execFileSync('rsync',['-a','--mkpath',...(opts.verifyContents?['--checksum']:[]),...(opts.filesFrom?[`--files-from=${opts.filesFrom}`,'--from0','-r']:[]),...opts.excludes.flatMap(x=>['--exclude',x]),...(opts.filterFile?['--from0','--filter',`merge ${opts.filterFile}`]:[]),opts.source+(statSync(opts.source).isDirectory()?'/':''),opts.targetFolder.replace(/^~\//,home+'/')+'/']); } };
   const engine = new SendEngine(options);
+  const { rpc } = options;
+  // The older-target tests check the copy itself, so nothing there is newer.
+  engine.rpc = options.rpc = async (id, method, p, opts) => method !== M.SEND_CHANGES ? rpc(id, method, p, opts)
+    : old ? { known: true, files: [], commits: [], more: false } : received.changes(p, 'aa11');
   return { dir,home,net,engine,options,receiver,received,events, metrics:()=>({opens,credentials}), async close() { await engine.stop(); await receiver.stop(); for(const ws of wss.clients) ws.terminate(); await new Promise(r=>wss.close(r)); } };
 }
 const { spawn:importSpawn } = await import('node:child_process');
@@ -74,12 +78,13 @@ test('repeat sends verify ordinary file content on current and older receivers',
       const timestamp = new Date(2025, 0, 1);
       utimesSync(file, timestamp, timestamp);
       const first = await finished(f, source);
-      writeFileSync(join(first.target.path, 'remote-note.txt'), 'remote work');
+      const target = old ? join(f.home, 'repeat-content') : first.target.path;
+      writeFileSync(join(target, 'remote-note.txt'), 'remote work');
       writeFileSync(file, 'later'); utimesSync(file, timestamp, timestamp);
       const repeat = await finished(f, source);
       assert.equal(repeat.again, true);
-      assert.equal(readFileSync(join(repeat.target.path, 'note.txt'), 'utf8'), 'later');
-      assert.equal(readFileSync(join(repeat.target.path, 'remote-note.txt'), 'utf8'), 'remote work');
+      assert.equal(readFileSync(join(target, 'note.txt'), 'utf8'), 'later');
+      assert.equal(readFileSync(join(target, 'remote-note.txt'), 'utf8'), 'remote work');
     } finally { await f.close(); }
   }
 });
@@ -129,6 +134,77 @@ test('Git history, staged/dirty/untracked files travel; ignored caches and exclu
     writeFileSync(join(source,'.env.local'),'changed secret');
     const excluded=await finished(f,source); assert.equal(readFileSync(join(excluded.target.path,'.env.local'),'utf8'),'synthetic');
     assert.equal(execFileSync('git',['-C',excluded.target.path,'rev-parse','HEAD'],{encoding:'utf8'}).toString().trim(),execFileSync('git',['-C',source,'rev-parse','HEAD']).toString().trim());
+  } finally { await f.close(); }
+});
+
+test('sending again never replaces newer work on the other machine without a choice', async () => {
+  const f = await fixture(); try {
+    const git = (dir, ...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', ...args], { encoding: 'utf8' }).trim();
+    const source = join(f.dir, 'shared-work'); mkdirSync(source); git(source, 'init', '-q');
+    for (const name of ['app', 'other', 'same']) writeFileSync(join(source, name), 'one');
+    git(source, 'add', '.'); git(source, 'commit', '-qm', 'one');
+    const again = async (retry) => { const { job } = retry ? f.engine.retry(retry, 'phone') : f.engine.start({ path: source, targetMachineId: 'bb22' }, 'phone'); return f.engine.wait(job.id); };
+    const there = (await finished(f, source)).target.path;
+    // A clean folder there, and a file the source does not have, stop nothing.
+    git(there, 'status'); writeFileSync(join(there, 'notes'), 'agent notes');
+    writeFileSync(join(source, 'app'), 'two');
+    assert.equal((await again()).phase, 'done');
+
+    writeFileSync(join(there, 'app'), 'agent fix'); writeFileSync(join(there, 'same'), 'one');
+    git(there, 'commit', '-qam', 'agent work'); writeFileSync(join(there, 'other'), 'agent edit');
+    const head = git(there, 'rev-parse', 'HEAD');
+    const stopped = await again();
+    assert.equal(stopped.phase, 'failed');
+    assert.deepEqual(stopped.conflict, { files: ['app', 'other'], count: 2, commits: 1 });
+    // A file made there earlier is newer work too when the source adds the same name.
+    writeFileSync(join(source, 'notes'), 'my notes');
+    assert.deepEqual((await again()).conflict.files, ['app', 'notes', 'other']);
+    assert.equal(git(there, 'rev-parse', 'HEAD'), head);
+    assert.equal(readFileSync(join(there, 'other'), 'utf8'), 'agent edit');
+
+    const beside = await again({ jobId: stopped.id, newFolder: true });
+    assert.equal(beside.phase, 'done', beside.error); assert.notEqual(beside.target.path, there);
+    assert.equal(git(there, 'rev-parse', 'HEAD'), head);
+    const replaced = await again({ jobId: stopped.id, overwrite: true });
+    assert.equal(replaced.phase, 'done', replaced.error);
+    assert.equal(git(there, 'rev-parse', 'HEAD'), git(source, 'rev-parse', 'HEAD'));
+    assert.equal(readFileSync(join(there, 'other'), 'utf8'), 'one');
+
+    // Helm cannot ask an older machine: stop there as well.
+    f.engine.rpc = async (id, method, p) => { if (method === M.SEND_CHANGES) throw new Error('unknown method: send.changes'); return f.options.rpc(id, method, p); };
+    const older = await again(); assert.equal(older.phase, 'failed'); assert.match(older.error, /Update Helm there/);
+    const unsupported = await again({ jobId: older.id, overwrite: true });
+    assert.equal(unsupported.phase, 'failed');
+    assert.match(unsupported.error, /Update Helm there/);
+    assert.equal((await again({ jobId: unsupported.id, newFolder: true })).phase, 'done');
+    const file = join(f.dir, 'one.txt'); writeFileSync(file, 'one'); const sent = await finished(f, file);
+    f.engine.rpc = f.options.rpc;
+    assert.equal((await finished(f, file)).again, true);
+    writeFileSync(sent.target.path, 'agent edit');
+    const { job } = f.engine.start({ path: file, targetMachineId: 'bb22' }, 'phone');
+    assert.equal((await f.engine.wait(job.id)).phase, 'failed'); assert.equal(readFileSync(sent.target.path, 'utf8'), 'agent edit');
+  } finally { await f.close(); }
+});
+
+test('Git file names with a backslash or a wildcard arrive', async () => {
+  const f = await fixture(); try {
+    const source = join(f.dir, 'names'), names = ['home-x\\x2dy.mount', 'a[1]*?\\.txt', 'plain'];
+    mkdirSync(source); execFileSync('git', ['init', '-q', source]);
+    for (const name of names) writeFileSync(join(source, name), name);
+    const sent = await finished(f, source);
+    for (const name of names) assert.equal(readFileSync(join(sent.target.path, name), 'utf8'), name);
+  } finally { await f.close(); }
+});
+
+test('a project packed by git gc arrives as a working repository', async () => {
+  const f = await fixture(); try {
+    const source = join(f.dir, 'packed'); mkdirSync(source); execFileSync('git', ['init', '-q', source]);
+    writeFileSync(join(source, 'a'), 'a');
+    const git = (dir, ...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.com', ...args], { encoding: 'utf8' }).trim();
+    git(source, 'add', '.'); git(source, 'commit', '-qm', 'one'); git(source, 'gc', '-q');
+    const sent = await finished(f, source);
+    assert.equal(git(sent.target.path, 'rev-parse', 'HEAD'), git(source, 'rev-parse', 'HEAD'));
+    assert.equal(git(sent.target.path, 'status', '--porcelain'), '');
   } finally { await f.close(); }
 });
 
@@ -245,6 +321,9 @@ test('task.send uses the engine once, includes its marker in the atomic commit, 
     const {TaskTransfers}=await import('../packages/connect/src/task-transfer.js');
     const {Handoffs}=await import('../packages/connect/src/handoffs.js');
     const source=join(f.dir,'task-code');mkdirSync(source);writeFileSync(join(source,'.env.example'),'TEMPLATE=');writeFileSync(join(source,'app'),'code');writeFileSync(join(source,'.env'),'synthetic');
+    execFileSync('git', ['init', '-q', source]);
+    writeFileSync(join(source, '.gitignore'), 'local.txt\n');
+    writeFileSync(join(source, 'local.txt'), 'private working notes');
     const starts=[],inputs=[], destination={id:'fake-task',status:'working'};
     const handoffs=new Handoffs({network:()=>({...f.net,self:'bb22'}),file:join(f.dir,'handoffs.json'),profiles:async()=>[{id:'fixture',engine:'codex'}],sessions:{start:async p=>{starts.push(p);return destination;},input:async(...a)=>inputs.push(a), get:()=>destination, history:async()=>({events:[{type:'turn.done',status:'ok'}],pending:[]}), setTaskTransfer:(_id,taskTransfer)=>{destination.taskTransfer=taskTransfer;}}});
     const sender=new TaskTransfers({network:()=>f.net,sessions:{get:()=>null},sendEngine:f.engine,directory:join(f.dir,'tasks'),enqueue:async()=>{},rpc:async(target,method,p)=> {
@@ -258,9 +337,17 @@ test('task.send uses the engine once, includes its marker in the atomic commit, 
     const until=Date.now()+5000;
     while(result.status==='copying') {if(Date.now()>until)throw new Error('task timed out');await new Promise(r=>setTimeout(r,20));result=await sender.send(params,'phone');}
     assert.equal(result.status,'running');await sender.send(params,'phone');assert.equal(starts.length,1);assert.equal(inputs.length,1);
-    assert.equal(existsSync(join(result.receipt.folder,'.helm','handoff',`${params.handoffId}.json`)),true);
+    assert.equal(existsSync(join(result.receipt.folder,'.git','helm-handoff',`${params.handoffId}.json`)),true);
     assert.equal(existsSync(join(result.receipt.folder,'.env')),false);assert.deepEqual(f.metrics(),{opens:1,credentials:1});
-    writeFileSync(join(result.receipt.folder,'app'),'remote edit');destination.status='done';await sender.collect(params.handoffId);
+    assert.equal(existsSync(join(result.receipt.folder, 'local.txt')), false);
+    const remoteApp = join(result.receipt.folder, 'app');
+    destination.status = 'done';
+    rmSync(remoteApp); symlinkSync('other', remoteApp);
+    await assert.rejects(handoffs.collect(params.handoffId, 'aa11'), /file type or file selection conflict/);
+    assert.equal(readFileSync(join(source, 'app'), 'utf8'), 'code');
+    unlinkSync(remoteApp); writeFileSync(remoteApp, 'remote edit');
+    await sender.collect(params.handoffId);
+    assert.equal(readFileSync(join(source, 'local.txt'), 'utf8'), 'private working notes');
     assert.equal(readFileSync(join(source,'app'),'utf8'),'remote edit');assert.equal(sender.status(params,'phone').return.status,'returned');
     assert.equal(readFileSync(join(source,'.env.example'),'utf8'),'TEMPLATE=');
   }finally {await f.close();}

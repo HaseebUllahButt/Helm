@@ -13,6 +13,7 @@ before(async () => {
     import * as cache from './apps/web/src/session/logCache';
     import * as workspace from './apps/web/src/workspaceCache';
     import { txn, idb } from './apps/web/src/idb';
+    import { clearSignedOut } from './apps/web/src/signOut';
     import { apply, emptyLog } from './apps/web/src/session/types';
     import { useSessionLog } from './apps/web/src/session/useSessionLog';
     const root = createRoot(document.getElementById('root'));
@@ -47,7 +48,7 @@ before(async () => {
     window.mount = (online=false) => root.render(<Shell client={client} conn={{online,reachable:online}} onSignOut={()=>{}}/>);
     window.unmount = () => root.render(null);
     window.probe = () => root.render(<Probe/>);
-    Object.assign(window,{cache,workspace,txn,idb,scope,events,session,apply,emptyLog});
+    Object.assign(window,{clearSignedOut,cache,workspace,txn,idb,scope,events,session,apply,emptyLog});
   `, resolveDir: process.cwd(), loader: 'tsx' }, plugins: [{ name: 'test-shell-export', setup(b) {
     b.onLoad({ filter: /\/App\.tsx$/ }, async ({ path }) => ({ contents: await readFile(path, 'utf8') + '\nexport { Shell };', loader: 'tsx' }));
   } }], bundle: true, write: false, format: 'iife', jsx: 'automatic' });
@@ -362,6 +363,26 @@ test('a machine response after sign-out cannot recreate forgotten workspace meta
     return window.workspace.loadWorkspace(window.scope);
   });
   assert.deepEqual(result,{environments:[],sessions:{}});
+});
+
+test('signing out clears chats, unsent words and the speech key; a refused device keeps its unsent words', async t => {
+  const {page}=await pageFor(t);
+  const left=unsent=>page.evaluate(async unsent=>{
+    await window.seed();
+    const words=['helm-draft:machine:chat','helm.pending-actions.token.1','helm.startingChat.v1:1','helm.task-send:1'];
+    for(const key of [...words,'helm.voice.direct'])localStorage.setItem(key,'private');
+    const files=['draft-images:machine:chat','send-files:1'];
+    for(const key of files)await window.txn('kv','readwrite',s=>s.put(['private'],key));
+    await window.txn('kv','readwrite',s=>s.put('stays','other'));
+    void window.cache.saveCached('machine','Late save',3,window.events(),1);
+    await window.clearSignedOut(unsent);
+    const kv=await window.txn('kv','readonly',s=>s.getAllKeys());
+    return {chats:await window.txn('session-logs','readonly',s=>s.count()),recalled:!!window.cache.peekCached('machine','Cached chat'),
+      key:localStorage.getItem('helm.voice.direct'),words:words.filter(key=>localStorage.getItem(key)).length,
+      files:files.filter(key=>kv.includes(key)).length,other:kv.includes('other')};
+  },unsent);
+  assert.deepEqual(await left(false),{chats:0,recalled:false,key:null,words:4,files:2,other:true});
+  assert.deepEqual(await left(true),{chats:0,recalled:false,key:null,words:0,files:0,other:true});
 });
 
 test('cached imported transcripts survive disconnection and refresh on focus without overlapping requests', async t => {

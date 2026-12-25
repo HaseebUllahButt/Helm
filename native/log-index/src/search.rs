@@ -113,7 +113,7 @@ fn extract(bytes: &[u8]) -> String {
 }
 
 /// Return search fields and lazy delta-text ranges, borrowing one input buffer.
-#[napi]
+#[napi(catch_unwind)]
 pub fn extract_search_events(bytes: Buffer) -> String {
     extract(bytes.as_ref())
 }

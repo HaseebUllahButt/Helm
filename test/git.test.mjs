@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync, existsSync, mkdirSync, renameSync, rmSync, 
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { execFileSync } from 'node:child_process';
+import { initTestRepo } from './helpers/git.mjs';
 
 /**
  * The git a phone asks about, against real repositories. What has to hold:
@@ -16,10 +17,7 @@ const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encodi
 const repo = () => {
   const root = mkdtempSync(join(tmpdir(), 'helm-git-'));
   const dir = join(root, 'proj');
-  mkdirSync(dir);
-  git(dir, 'init', '-q', '-b', 'main');
-  git(dir, 'config', 'user.email', 't@t');
-  git(dir, 'config', 'user.name', 't');
+  initTestRepo(dir);
   writeFileSync(join(dir, 'a.txt'), 'one\ntwo\nthree\n');
   writeFileSync(join(dir, 'b.txt'), 'keep\n');
   git(dir, 'add', '.');
@@ -49,6 +47,16 @@ test('a file with spaces in its name survives the null-separated parse', async (
   assert.ok(s.files.some((f) => f.path === 'my notes.txt'));
 });
 
+test('a renamed file that is only marked to be added does not list a file that is not there', async () => {
+  const dir = repo();
+  writeFileSync(join(dir, 'old-name.txt'), 'line\n'.repeat(50));
+  git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'named');
+  renameSync(join(dir, 'old-name.txt'), join(dir, 'new-name.txt'));
+  git(dir, 'add', '-N', 'new-name.txt');
+  assert.deepEqual((await status(dir)).files.map((f) => [f.path, f.originalPath, f.status, f.staged]),
+    [['new-name.txt', 'old-name.txt', 'R', false]]);
+});
+
 test('status can read a checkout whose path contains a line break', async t => {
   const dir = repo();
   t.after(() => rmSync(join(dir, '..'), { recursive: true, force: true }));
@@ -69,6 +77,20 @@ test('a diff is the change against HEAD, for tracked and untracked files alike',
   assert.match(tracked.diff, /^\+TWO$/m);
   const fresh = await diff(dir, 'new.txt');
   assert.match(fresh.diff, /^\+fresh$/m);
+});
+
+test('a very large change to a tracked file shows as a change, cut short', async () => {
+  const dir = repo();
+  const rows = Array.from({ length: 200_000 }, (_, i) => `row ${i} aaaaaaaaaaaaaaaa`);
+  writeFileSync(join(dir, 'data.csv'), rows.join('\n'));
+  git(dir, 'add', '.'); git(dir, 'commit', '-qm', 'data');
+  writeFileSync(join(dir, 'data.csv'), rows.map((row) => `${row}b`).join('\n'));
+  const change = await diff(dir, 'data.csv');
+  assert.equal(change.truncated, true);
+  assert.match(change.diff, /^--- [a-z]\/data\.csv$/m);
+  assert.doesNotMatch(change.diff, /new file mode/);
+  git(dir, 'commit', '-qam', 'more');
+  assert.equal((await commit(dir, git(dir, 'rev-parse', 'HEAD'), 'data.csv')).truncated, true);
 });
 
 test('a diff will not name anything outside the folder', async () => {

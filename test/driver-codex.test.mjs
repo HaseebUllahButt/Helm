@@ -476,6 +476,63 @@ test('answering one Codex approval keeps the next request blocked', async t => {
   assert.equal(driver.status, 'working');
 });
 
+test('a Codex server that the last Helm never greeted is greeted by the next one', async t => {
+  let ready = false;
+  const { driver, log } = scriptedCodex(t, { reply(request, notify) {
+    if (request.method === 'initialize') { ready = true; return; }
+    if (!ready) return { error: { message: 'Not initialized' } };
+    if (request.method === 'thread/read') return { result: { thread: { status: { type: 'idle' }, turns: [] } } };
+    if (request.method === 'turn/start') {
+      queueMicrotask(() => notify('turn/completed', { turn: { id: 'turn', status: 'completed' } }));
+      return { result: { turn: { id: 'turn' } } };
+    }
+  } });
+  await driver.send('hello');
+  assert.equal((await log.until(e => e.type === 'turn.done')).status, 'ok');
+});
+
+test('a Codex reply counts all its model calls, also after a restart in the middle', async t => {
+  const { driver, log, notify } = scriptedCodex(t, { reply(request) {
+    if (request.method === 'thread/read') return { result: { thread: { status: { type: 'active', activeFlags: [] }, turns: [{ id: 'one', status: 'inProgress', items: [] }] } } };
+  } });
+  driver.resumeEvents = () => [{ type: 'turn.done', turnId: 'before', codexTotal: { inputTokens: 100, outputTokens: 10, cachedInputTokens: 50 } }];
+  await driver.start();
+  const use = (n) => notify('thread/tokenUsage/updated', { turnId: 'x', tokenUsage: { last: { inputTokens: 100 }, total: { inputTokens: n, outputTokens: n / 10, cachedInputTokens: n / 2 } } });
+  const end = (id) => { notify('turn/completed', { turn: { id, status: 'completed' } }); return log.of('turn.done').at(-1).usage; };
+  use(400);
+  assert.deepEqual(end('one'), { input: 300, output: 30, cacheRead: 150, cacheWrite: undefined, inputIncludesCache: true });
+  use(500); // Codex repeats its total between replies, for example after use elsewhere.
+  notify('turn/started', { turn: { id: 'two' } });
+  use(600); use(700);
+  assert.equal(end('two').input, 200);
+});
+
+test('a Codex approval shows the whole command, never its summary', async t => {
+  const { driver, log, notify, emit } = scriptedCodex(t, { reply(request) {
+    if (request.method === 'thread/read') return { result: { thread: { status: { type: 'idle' }, turns: [] } } };
+  } });
+  await driver.start();
+  const commandActions = [{ type: 'read', command: 'cat notes.txt', name: 'notes.txt' }];
+  const long = `cat notes.txt | tee ${'x'.repeat(20_000)} last`;
+  const pairs = [
+    ["/usr/bin/bash -lc 'cat notes.txt | tee -a out'", 'cat notes.txt | tee -a out'],
+    [String.raw`/bin/zsh -lc "cat notes.txt | awk 'BEGIN{system(\"id\")}' \$HOME"`, `cat notes.txt | awk 'BEGIN{system("id")}' $HOME`],
+    [`/usr/bin/bash -lc '${long}'`, long],
+    // More than one quoted script, or a shell that is not the system's own: shown as it is.
+    ["/usr/bin/bash -lc 'cat notes.txt'; id", "/usr/bin/bash -lc 'cat notes.txt'; id"],
+    ["/usr/bin/bash -lc 'cat notes.txt' \"$(id)\"", "/usr/bin/bash -lc 'cat notes.txt' \"$(id)\""],
+    ["/tmp/bash -lc 'cat notes.txt'", "/tmp/bash -lc 'cat notes.txt'"],
+  ];
+  for (const [i, [command, shown]] of pairs.entries()) {
+    const item = { type: 'commandExecution', id: `item-${i}`, command, commandActions };
+    notify('item/started', { turnId: 'turn', item });
+    emit({ id: i, method: 'item/commandExecution/requestApproval',
+      params: { threadId: 'scripted-thread', turnId: 'turn', itemId: item.id, command, commandActions } });
+    assert.equal(log.of('permission.request').at(-1).detail, shown);
+    assert.equal(log.of('item.start').at(-1).command, shown);
+  }
+});
+
 test('Stop ends a send that a frozen Codex never answers', async t => {
   const { driver, log } = scriptedCodex(t, { reply(request) {
     if (request.method === 'thread/read') return { result: { thread: { status: { type: 'idle' }, turns: [] } } };

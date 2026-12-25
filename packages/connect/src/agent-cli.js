@@ -15,7 +15,7 @@ export async function runAgentCommand(command, args, { rpc, self, wake, machine:
   const { options, words } = parseAgentArgs(args, {
     values: command === 'delegate' ? ['model', 'mode', 'effort', 'parent', 'cwd', 'timeout', 'machine'] : command === 'delegate-result' ? ['timeout'] : ['machine', 'model'],
     repeat: command === 'delegate' ? ['key'] : [],
-    switches: command === 'agents' ? ['json', 'refresh', 'wake'] : command === 'delegate' ? ['wait', 'json', 'worktree', 'wake'] : ['wait', 'json'],
+    switches: command === 'agents' ? ['json', 'refresh', 'wake'] : command === 'delegate' ? ['wait', 'json', 'worktree', 'heavy', 'wake'] : ['wait', 'json'],
   });
   // `--machine`: the accounts, and the helper, of another machine.
   const target = options.machine ? findMachine(options.machine) : self;
@@ -108,6 +108,8 @@ export async function runAgentCommand(command, args, { rpc, self, wake, machine:
       if (!agent.cheapModel) throw new Error(`${agent.id} has no small model; choose one from: ${(agent.models ?? []).join(', ') || 'helm agents'}`);
       options.model = agent.cheapModel;
     }
+    // A selected destination, folder or key grant stays on its original machine.
+    const heavy = options.heavy && options.model && !options.machine && !options.cwd && !options.key && named !== 'same' && !localModels;
     const keyPermit = options.key && await authorize(options.key, { target, kind: 'chat' });
     const { session } = await rpc(self, keyPermit ? 'keys.delegate' : M.SESSION_DELEGATE, {
       ...(keyPermit ? { keyPermit } : {}),
@@ -117,15 +119,17 @@ export async function runAgentCommand(command, args, { rpc, self, wake, machine:
       ...(options.worktree ? { worktree: true } : {}),
       // This chat's machine starts it there and keeps its card here.
       ...(away ? { machine: target } : {}),
+      ...(heavy ? { heavy: agent.engine } : {}),
       // Background/native Codex threads can inherit another thread's Helm
       // environment. Verify the actual caller before using that parent.
       ...(!options.parent && parentId && callerThreadId ? { callerThreadId } : {}),
-    }, away ? 120_000 : 70_000);
+    }, away || heavy ? 120_000 : 70_000);
     id = session.id;
+    const destination = away ? options.machine : session.machineName;
     if (!options.wait) {
       const where = session.delegation?.worktree;
       write(options.json ? JSON.stringify({ session, status: session.status })
-        : `${session.launchNotice ? `${session.launchNotice}\n` : ''}Started ${id} (${session.engine}${session.model ? ` / ${session.model}` : ''})${away ? ` on ${options.machine}` : ''}${where ? ` in ${where.path} on branch ${where.branch}` : ''}. Helm messages this chat when it ends: end your turn or do other work, and do not check it. If you cannot go on without it, run helm delegate-result ${id} --wait once.`);
+        : `${session.launchNotice ? `${session.launchNotice}\n` : ''}Started ${id} (${session.engine}${session.model ? ` / ${session.model}` : ''})${destination ? ` on ${destination}` : ''}${where ? ` in ${where.path} on branch ${where.branch}` : ''}. Helm messages this chat when it ends: end your turn or do other work, and do not check it. If you cannot go on without it, run helm delegate-result ${id} --wait once.`);
       return 0;
     }
     if (!options.json && session.launchNotice) write(session.launchNotice);

@@ -48,6 +48,32 @@ test('schedules persist, skip busy work, and dispatch only one missed interval',
   assert.equal(new Schedules(fixture).list().schedules.length, 0);
 });
 
+test('a task at a set time runs once after a long busy chat, and a time missed asleep is shown', async (context) => {
+  const f = setup(context);
+  let scheduler = new Schedules(f);
+  const { schedule } = scheduler.save({ sessionId: 'thread', prompt: 'Report', type: 'fixed_time', timeOfDay: '09:00', timeZone: 'UTC' });
+  const task = () => scheduler.list().schedules[0];
+  f.advance(schedule.nextRunAt - f.now());
+  f.setIdle(false);
+  for (let minutes = 0; minutes < 45; minutes += 5) { await scheduler.tick(); f.advance(5 * 60000); }
+  scheduler = new Schedules(f); // Helm restarts while the chat is still busy.
+  f.setIdle(true);
+  await scheduler.tick(); await scheduler.tick();
+  assert.equal(f.sends.length, 1);
+  assert.equal(task().lastError, undefined);
+  assert.equal(new Date(task().nextRunAt).toISOString().slice(11, 16), '09:00');
+
+  f.advance(task().nextRunAt - f.now() + 3 * 3600_000);
+  await scheduler.tick();
+  assert.equal(f.sends.length, 1);
+  assert.match(new Schedules(f).list().schedules[0].lastError, /missed the run of .*09:00/);
+  assert.equal(task().enabled, true);
+  f.advance(task().nextRunAt - f.now());
+  await scheduler.tick();
+  assert.equal(f.sends.length, 2);
+  assert.equal(task().lastError, undefined);
+});
+
 test('a schedule cannot dispatch twice concurrently and retains a durable retry identity', async (context) => {
   const fixture = setup(context);
   let finish;

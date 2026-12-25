@@ -70,7 +70,8 @@ export function Terminal({ client, env, sessionId }: {
       if (!navigator.clipboard?.readText) return flash('The browser blocked the clipboard.');
       const text = await navigator.clipboard.readText();
       if (!text) return flash('The clipboard is empty.');
-      send(text);
+      // As a keyboard paste goes: marked as one, so the shell waits for Enter.
+      term.current?.paste(text);
     } catch { flash('The browser blocked the clipboard.'); }
   };
   const disarm = () => { pending.current = null; setArmed(null); };
