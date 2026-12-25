@@ -113,5 +113,5 @@ export async function scanSend(path, { includeEnv = true, filterFile } = {}) {
     await mkdir(dirname(filterFile), { recursive: true, mode: 0o700 });
     await writeFile(filterFile, [...[...dirs].sort().map(p => `+ /${literal(p)}/`), ...[...selected].sort().map(p => `+ /${literal(p)}`), '- *', ''].join('\0'), { mode: 0o600 });
   }
-  return { path: root, name: basename(root), kind, git: repository, files, bytes, envFiles, left, excludes, filterFile: allowed ? filterFile : null };
+  return { path: root, name: basename(root), kind, git: repository, files, bytes, paths: selected, envFiles, left, excludes, filterFile: allowed ? filterFile : null };
 }
