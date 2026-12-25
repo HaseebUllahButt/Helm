@@ -1,11 +1,11 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 import { chromium } from '@playwright/test';
 let browser, script, css;
 before(async () => {
-  const result = await build({ stdin: { contents: `
+  script = await appScript({ stdin: { contents: `
     import React from 'react';
     import {createRoot} from 'react-dom/client';
     import {SessionView} from './apps/web/src/session/SessionView';
@@ -34,8 +34,7 @@ before(async () => {
     createRoot(document.getElementById('root')).render(<SessionView client={client} env={{id:'machine',name:'Machine',online:true}}
       session={{id:'native',engine:'claude',profileId:'native',nativeCli:true,nativeChat:true,pty:true,status:'idle',cwd:'/work',title:'Native'}}
       onBack={()=>{}} onClosed={()=>{}} onArchived={()=>{}} onSession={()=>{}} />);
-  `, loader: 'tsx', resolveDir: process.cwd() }, bundle: true, write: false, format: 'iife', jsx: 'automatic' });
-  script = result.outputFiles[0].text;
+  `, loader: 'tsx', resolveDir: process.cwd() } });
   css = (await readFile('apps/web/src/styles.css', 'utf8')).replace(/^@import[^;]+;/gm, '');
   browser = await chromium.launch({ headless: true, ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
 });
@@ -49,7 +48,7 @@ async function open(t, visual = false) {
   await page.goto('http://native.test/');
   await page.evaluate(value => window.visual = value, visual);
   await page.addStyleTag({ content: css });
-  await page.addScriptTag({ content: script });
+  await script(page);
   await page.waitForFunction(() => document.querySelectorAll('.timeline-row').length >= 40);
   return page;
 }

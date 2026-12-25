@@ -2,7 +2,7 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 
 // An edit shows its changed lines in the chat, red and green, without a tap.
 // A long one stops after a few lines and offers the rest.
@@ -14,7 +14,7 @@ const bodyLines = Array.from({ length: 12 }, (_, i) => `-  old ${i + 1}\\n+  new
 const longDiff = `diff --git a/src/Big.tsx b/src/Big.tsx\\n--- a/src/Big.tsx\\n+++ b/src/Big.tsx\\n@@ -1,30 +1,30 @@\\n context before\\n${bodyLines}\\n+${longLine}\\n context after\\n@@ -90,3 +90,3 @@\\n-tail old\\n+tail new`;
 
 before(async () => {
-  const bundle = await build({ stdin: { contents: `
+  const bundle = await appScript({ stdin: { contents: `
     import React from 'react';
     import { createRoot } from 'react-dom/client';
     import { Transcript } from './apps/web/src/session/Transcript';
@@ -31,14 +31,14 @@ before(async () => {
         step('g', { kind: 'text', text: 'Done.' }),
       ], done: { status: 'ok', durationMs: 9000 } },
     ]} />);
-  `, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'iife', jsx: 'automatic' });
+  `, resolveDir: process.cwd(), loader: 'tsx' } });
   browser = await chromium.launch({ headless: true, ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
   page = await browser.newPage({ viewport: { width: 390, height: 844 } });
   await page.route('http://helm.test/**', (route) => route.fulfill({ contentType: 'text/html', body: '<!doctype html>' }));
   await page.goto('http://helm.test/');
   await page.setContent('<div class="main showing" style="height:100vh;width:100%;display:flex;flex-direction:column"><div id="root" style="flex:1;display:flex;flex-direction:column;min-height:0"></div></div>');
   await page.addStyleTag({ content: (await readFile('apps/web/src/styles.css', 'utf8')).replace(/^@import[^;]+;/gm, '') });
-  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  await bundle(page);
   await page.evaluate(() => window.render());
   // Everything before the last reply is one fold; open it to see the edits.
   await page.locator('.work-head').first().waitFor();

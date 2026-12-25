@@ -5,13 +5,13 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { chromium } from 'playwright';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 import { NumberedInputDelivery } from '../../packages/connect/src/input-delivery.js';
 import { ActionDelivery } from '../../packages/connect/src/action-delivery.js';
 
 let browser, script;
 before(async () => {
-  const built = await build({ stdin: { contents: `
+  script = await appScript({ stdin: { contents: `
     import React from 'react'; import {createRoot} from 'react-dom/client';
     import {Client} from './apps/web/src/client';
     import {DrivenSession} from './apps/web/src/session/DrivenSession';
@@ -30,8 +30,7 @@ before(async () => {
         onBack={()=>{}} onClosed={()=>{}} onArchived={()=>{}} onSession={()=>{}} />}
       </AppErrorBoundary>);
     window.saveAction = (action) => localStorage.setItem('helm.pending-actions.phone.' + action.actionId, JSON.stringify(action));
-  `, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'iife', jsx: 'automatic' });
-  script = built.outputFiles[0].text;
+  `, resolveDir: process.cwd(), loader: 'tsx' } });
   browser = await chromium.launch({ headless: true,
     ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
 });
@@ -86,7 +85,7 @@ async function fixture(t) {
     await new Promise(resolve => server.close(resolve)); rmSync(dir, { recursive: true, force: true });
     assert.deepEqual(errors, []);
   });
-  const load = async () => { await page.goto('http://127.0.0.1:' + server.address().port); await page.addScriptTag({ content: script }); };
+  const load = async () => { await page.goto('http://127.0.0.1:' + server.address().port); await script(page); };
   await load();
   return { page, state, load, delivery, approvals };
 }

@@ -2,11 +2,11 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 
 let browser, script;
 before(async () => {
-  const bundle = await build({ stdin: { contents: `
+  script = await appScript({ stdin: { contents: `
     import React from 'react';
     import { createRoot } from 'react-dom/client';
     import { Shell } from './apps/web/src/App';
@@ -53,8 +53,7 @@ before(async () => {
     };
   `, resolveDir: process.cwd(), loader: 'tsx' }, plugins: [{ name: 'shell-export', setup(builder) {
     builder.onLoad({ filter: /\/App\.tsx$/ }, async ({ path }) => ({ contents: await readFile(path, 'utf8') + '\nexport { Shell };', loader: 'tsx' }));
-  } }], bundle: true, write: false, format: 'iife', jsx: 'automatic' });
-  script = bundle.outputFiles[0].text;
+  } }] });
   browser = await chromium.launch({ headless: true, ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
 });
 after(async () => browser?.close());
@@ -69,7 +68,7 @@ async function pageFor(t, failLists) {
   t.after(() => assert.deepEqual(errors, []));
   await page.route('http://helm-test/**', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
   await page.goto('http://helm-test/');
-  await page.addScriptTag({ content: script });
+  await script(page);
   await page.evaluate(failLists => window.mount(failLists), failLists);
   await page.locator('.sidebar').waitFor();
   await page.waitForFunction(() => window.calls.some(c => c.env === 'vm' && c.method === 'session.list'));

@@ -386,10 +386,12 @@ test('a link Codex drops while a chat starts is opened again before the first me
   await d.kill();
 });
 
-test('busy native input uses the active terminal turn and unloaded native threads become offline', async () => {
+test('busy native input uses the active terminal turn and unloaded native threads become offline', async t => {
   nativeId = '01a11111-0000-7000-8000-000000000004';
   activeTurn = 'terminal-active-turn';
   const sessions = createSessions();
+  // A failure here must not leave the fake daemon empty for the tests below.
+  t.after(async () => { loaded = true; activeTurn = null; await sessions.stop(); });
   const s = (await sessions.list()).find(s => s.engineSessionId === nativeId);
   const before = seen.length;
   await sessions.input(s.id, 'Follow the normal CLI behavior');
@@ -399,8 +401,6 @@ test('busy native input uses the active terminal turn and unloaded native thread
   const missing = await listClosed(sessions, s.id);
   assert.equal(missing.alive, false);
   assert.equal(missing.status, 'idle');
-  loaded = true; activeTurn = null;
-  await sessions.stop();
 });
 
 test('Helm-created Codex sessions use the existing daemon while preserving the explicit model and permissions', async () => {
@@ -563,7 +563,7 @@ test('a native thread closed in its terminal drops questions nobody can answer, 
   const s = (await sessions.list()).find((row) => row.engineSessionId === nativeId);
   await until(() => sessions.history(s.id).pending.length === 1);
   loaded = false;
-  const row = (await sessions.list()).find((r) => r.id === s.id);
+  const row = await listClosed(sessions, s.id);
   assert.equal(row.alive, false);
   assert.equal(row.status, 'idle');
   assert.deepEqual(sessions.history(s.id).pending, [], 'the closed terminal cannot answer its old question');

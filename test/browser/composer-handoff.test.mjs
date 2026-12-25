@@ -1,13 +1,13 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 
 // A new chat swaps its "starting" box for the live chat's box while the
 // owner types. The caret must stay where it was, so the next keys land in
 // order and not at the start of the text.
 test('the live chat box keeps the caret of the starting box it replaces', async t => {
-  const bundle = await build({ stdin: { contents: `
+  const bundle = await appScript({ stdin: { contents: `
     import React, {useState} from 'react';
     import {createRoot} from 'react-dom/client';
     import {Composer} from './apps/web/src/session/Composer';
@@ -15,14 +15,14 @@ test('the live chat box keeps the caret of the starting box it replaces', async 
     function App(){const [name,setName]=useState('starting');window.swap=()=>setName('live');return <Box key={name} name={name}/>;}
     window.text='';
     createRoot(document.getElementById('root')).render(<App/>);
-  `, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'iife', jsx: 'automatic' });
+  `, resolveDir: process.cwd(), loader: 'tsx' } });
   const browser = await chromium.launch({ headless: true, ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
   t.after(() => browser.close());
   const page = await browser.newPage({ viewport: { width: 1280, height: 800 } });
   page.setDefaultTimeout(6000);
   await page.route('http://helm.test/**', r => r.fulfill({ contentType: 'text/html', body: '<div class="session" id="root"></div>' }));
   await page.goto('http://helm.test/');
-  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  await bundle(page);
   const box = page.locator('textarea[data-composer]');
   await box.waitFor();
   await box.click();

@@ -1,13 +1,13 @@
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 
 let browser;
 let script;
 
 before(async () => {
-  const bundle = await build({
+  script = await appScript({
     stdin: { contents: `
       import React, { useState } from 'react';
       import { createRoot } from 'react-dom/client';
@@ -45,9 +45,7 @@ before(async () => {
       window.mountIme = () => root.render(<ImeProbe />);
       Object.assign(window, { auth, txn, idb });
     `, resolveDir: process.cwd(), loader: 'tsx' },
-    bundle: true, write: false, format: 'iife', jsx: 'automatic',
   });
-  script = bundle.outputFiles[0].text;
   browser = await chromium.launch({
     headless: true,
     ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}),
@@ -64,7 +62,7 @@ async function pageFor(t) {
     contentType: 'text/html', body: '<div id="root"></div>',
   }));
   await page.goto('http://helm-audit/');
-  await page.addScriptTag({ content: script });
+  await script(page);
   return page;
 }
 

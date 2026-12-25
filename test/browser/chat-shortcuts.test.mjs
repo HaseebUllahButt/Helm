@@ -2,11 +2,11 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 
 let browser, script, css;
 before(async () => {
-  const bundle = await build({ stdin: { contents: `
+  script = await appScript({ stdin: { contents: `
     import React, {useState} from 'react'; import {createRoot} from 'react-dom/client';
     import {DrivenSession} from './apps/web/src/session/DrivenSession';
     import {MODES} from './packages/connect/src/modes.js';
@@ -45,8 +45,7 @@ before(async () => {
         onSession={setSession} onBack={()=>{}} onClosed={()=>{}} onArchived={()=>{}} onOpenSession={(s)=>window.opened.push(s.id)}/>;
     }
     createRoot(document.getElementById('root')).render(<Chat/>);
-  `, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'iife', jsx: 'automatic' });
-  script = bundle.outputFiles[0].text;
+  `, resolveDir: process.cwd(), loader: 'tsx' } });
   css = (await readFile('apps/web/src/styles.css', 'utf8')).replace(/^@import[^;]+;/gm, '');
   browser = await chromium.launch({ headless: true, ...(process.env.HELM_TEST_CHROMIUM ? { executablePath: process.env.HELM_TEST_CHROMIUM } : {}) });
 });
@@ -62,7 +61,7 @@ async function open(t) {
   await page.route('http://helm.test/**', r => r.fulfill({ contentType: 'text/html', body: '<div class="session" id="root"></div>' }));
   await page.goto('http://helm.test/');
   await page.addStyleTag({ content: css });
-  await page.addScriptTag({ content: script });
+  await script(page);
   await page.locator('button[title^="model:"]').waitFor();
   await page.locator('button[title^="thinking:"]').waitFor();
   return page;

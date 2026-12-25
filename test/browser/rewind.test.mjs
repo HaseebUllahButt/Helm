@@ -5,7 +5,7 @@ import { readFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 
 // Configure throwaway state before bundling/importing any Helm code. The UI
 // uses a fake RPC client and fresh browser contexts; no daemon or network starts.
@@ -18,7 +18,7 @@ Object.assign(process.env, {
 
 let browser, script, styles;
 before(async () => {
-  const bundle = await build({ stdin: { contents: `
+  script = await appScript({ stdin: { contents: `
     import React, { useState } from 'react';
     import { createRoot } from 'react-dom/client';
     import { DrivenSession } from './apps/web/src/session/DrivenSession';
@@ -73,8 +73,7 @@ before(async () => {
         onSession={updated=>{window.sessionUpdates.push(updated);setSession(updated)}} />;
     }
     createRoot(document.getElementById('root')).render(<Fixture/>);
-  `, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'iife', jsx: 'automatic' });
-  script = bundle.outputFiles[0].text;
+  `, resolveDir: process.cwd(), loader: 'tsx' } });
   styles = (await readFile('apps/web/src/styles.css', 'utf8'))
     .replace(/^@import[^;]+;/gm, '').replace(/@font-face\s*\{[^}]*\}/g, '');
   browser = await chromium.launch({ headless: true,
@@ -98,7 +97,7 @@ test('Edit from here confirms a refused file restore and restores the RPC draft 
     return route.fulfill({ contentType: 'text/html', body: '<!doctype html><div id="root"></div>' });
   });
   await page.goto('http://helm.test/');
-  await page.addStyleTag({ content: styles }); await page.addScriptTag({ content: script });
+  await page.addStyleTag({ content: styles }); await script(page);
   const composer = page.getByRole('textbox', { name: 'Message Codex', exact: true });
   await composer.fill('Keep this draft until confirmation');
   await page.getByText('Discarded reply', { exact: true }).waitFor();

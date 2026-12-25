@@ -2,11 +2,11 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 
 let browser, page;
 before(async () => {
-  const bundle = await build({
+  const bundle = await appScript({
     stdin: { contents: `
       import React from 'react';
       import { createRoot } from 'react-dom/client';
@@ -26,7 +26,6 @@ before(async () => {
       }))} onClose={() => root.render(null)} engineOf={() => ({cls: 'codex'})} />);
       window.showConfirm = () => root.render(<Confirm title="Delete thread" onCancel={() => root.render(null)} onConfirm={() => { window.confirmed = true; }} />);
     `, resolveDir: process.cwd(), loader: 'tsx' },
-    bundle: true, write: false, format: 'iife', jsx: 'automatic',
   });
   browser = await chromium.launch({
     headless: true,
@@ -35,7 +34,7 @@ before(async () => {
   page = await browser.newPage();
   await page.setContent('<button id="launcher">Open</button><div id="root"></div><button id="behind">Behind</button>');
   await page.addStyleTag({ content: (await readFile('apps/web/src/styles.css', 'utf8')).replace(/^@import[^;]+;/gm, '') });
-  await page.addScriptTag({ content: bundle.outputFiles[0].text });
+  await bundle(page);
 });
 after(async () => { await browser?.close(); });
 

@@ -134,7 +134,7 @@ export function readForm(req, limit = 4096) {
   });
 }
 
-export function createShareRoute({ online, callEnv, openTcp }) {
+export function createShareRoute({ online, callEnv, openTcp, checkMs = CACHE_MS }) {
   let cache = { map: new Map() };
   const sources = new Map();
   let sequence = 0, nextDiscoveryAt = 0;
@@ -223,7 +223,7 @@ export function createShareRoute({ online, callEnv, openTcp }) {
     // A warm tunnel can still reach a stopped or newly protected app.
     // Once this access decision expires, refresh it before serving bytes.
     if (cache.map.has(name)) {
-      if (Date.now() - known.checkedAt > CACHE_MS) {
+      if (Date.now() - known.checkedAt > checkMs) {
         if (known.conflict) await refresh();
         else {
           await refreshSource(known.env);
@@ -463,7 +463,7 @@ ${why ? `<div class="e">${esc(why)}</div>` : ''}${hop ? `<a class="b" href="${es
     let checkTimer, expiryTimer, asking = false, stopped = false;
     const stop = () => { stopped = true; clearTimeout(checkTimer); clearTimeout(expiryTimer); };
     const finish = () => { if (stopped) return; stop(); end(); };
-    const later = () => { checkTimer = setTimeout(check, CACHE_MS); checkTimer.unref?.(); };
+    const later = () => { checkTimer = setTimeout(check, checkMs); checkTimer.unref?.(); };
     const confirm = async () => {
       const source = await confirmOpen(share.env);
       // Read the answer itself: a new request that gave up waiting can have

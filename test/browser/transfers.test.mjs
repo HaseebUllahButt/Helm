@@ -1,9 +1,9 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 test('Send task includes env only when selected, keeps a retry identity, and opens the destination thread', async () => {
-  const bundle = await build({ stdin: { contents: `
+  const bundle = await appScript({ stdin: { contents: `
     import React from 'react';
     import { createRoot } from 'react-dom/client';
     import { TransferView } from './apps/web/src/Transfer';
@@ -36,13 +36,13 @@ test('Send task includes env only when selected, keeps a retry identity, and ope
       onOpenSession={(env,session)=>{window.opened={env,session};}} />);
     window.reopenTransfer = () => { root.unmount(); root = createRoot(document.getElementById('root')); mount(); };
     mount();
-  `, resolveDir:process.cwd(),loader:'tsx' },bundle:true,write:false,format:'iife',jsx:'automatic'});
+  `, resolveDir:process.cwd(),loader:'tsx' }});
   const browser = await chromium.launch({headless:true,...(process.env.HELM_TEST_CHROMIUM ? {executablePath:process.env.HELM_TEST_CHROMIUM} : {})});
   try {
     const page = await browser.newPage();
     await page.route('http://helm-transfer.test/**', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
     await page.goto('http://helm-transfer.test/');
-    await page.addScriptTag({content:bundle.outputFiles[0].text});
+    await bundle(page);
     await page.getByText('Agent and machine options', { exact: true }).click();
     const env = page.getByLabel('Include .env files');
     await page.waitForFunction(() => window.previewEnv === false);

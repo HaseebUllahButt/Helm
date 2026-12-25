@@ -2,14 +2,14 @@ import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import { chromium } from '@playwright/test';
-import { build } from 'esbuild';
+import { appScript } from './app-script.mjs';
 
 // The search box (Ctrl/Cmd+K) finds chats by what was said in them: every
 // online machine is asked `session.search` once typing pauses, its answers
 // sit under "Said in chats" with the words that matched, and a tap opens the chat.
 let browser, script;
 before(async () => {
-  const bundle = await build({ stdin: { contents: `
+  script = await appScript({ stdin: { contents: `
     import React from 'react';
     import { createRoot } from 'react-dom/client';
     import { Shell } from './apps/web/src/App';
@@ -44,8 +44,7 @@ before(async () => {
     };
   `, resolveDir: process.cwd(), loader: 'tsx' }, plugins: [{name:'shell-export',setup(builder) {
     builder.onLoad({filter:/\/App\.tsx$/},async({path})=>({contents:await readFile(path,'utf8')+'\nexport { Shell };',loader:'tsx'}));
-  }}], bundle:true,write:false,format:'iife',jsx:'automatic' });
-  script = bundle.outputFiles[0].text;
+  }}] });
   browser = await chromium.launch({headless:true,...(process.env.HELM_TEST_CHROMIUM?{executablePath:process.env.HELM_TEST_CHROMIUM}:{})});
 });
 after(async()=>browser?.close());
@@ -59,7 +58,7 @@ async function pageFor(t, viewport = {width:390,height:844}, sessionRows) {
   t.after(()=>assert.deepEqual(errors,[]));
   await page.route('http://helm-test/**',route=>route.fulfill({contentType:'text/html',body:'<div id="root"></div>'}));
   await page.goto('http://helm-test/');
-  await page.addScriptTag({content:script});
+  await script(page);
   await page.evaluate((rows)=>{window.sessionRows=rows;window.mount();}, sessionRows);
   await page.locator('.sidebar').waitFor();
   await page.waitForFunction(()=>window.calls.some(c=>c.method==='session.list'));
