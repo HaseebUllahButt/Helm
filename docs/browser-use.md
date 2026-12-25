@@ -276,7 +276,9 @@ The idea comes from opencode's Browse (MIT).
   this turned the add-on off in the owner's Brave, so a popup fix never
   ran there. Without Developer mode the older add-on keeps running until
   the browser starts again; `helm browser mode` says so, and says where
-  the browser turned the add-on off. The add-on keeps its tabs when Helm restarts and reconnects
+  the browser turned the add-on off. A reload empties the add-on's memory,
+  so it saves its tab list first and takes the same tabs back after, each
+  known by the browser's random target id. The add-on keeps its tabs when Helm restarts and reconnects
   every second for a minute, then every 30 s. Helm takes the tabs back by
   address, as with its own window. When the add-on disconnects, the chats'
   tabs go to sleep.
