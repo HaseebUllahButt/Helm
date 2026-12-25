@@ -80,7 +80,8 @@ export function OwnerView({ client, envs, onBack }: { client: Client; envs: Envi
     }
   }, [client, target, state?.keeper?.machine]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  useEffect(() => { void load(); }, [client, onlineKey]); // eslint-disable-line react-hooks/exhaustive-deps
+  // A machine that goes on or off reads the list again; an unsaved edit stays.
+  useEffect(() => { void load(true); }, [client, onlineKey]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // While the keeper reads, look again every few seconds.
   useEffect(() => {
