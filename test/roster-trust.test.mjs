@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -106,6 +107,15 @@ test('ids, and the number of them, are bounded', () => {
   assert.equal(kept['NOT-HEX'], undefined);
 });
 
+test('a removal arrives however many came before it', () => {
+  const revoked = {};
+  for (let i = 0; i < 400; i++) revoked[i.toString(16).padStart(12, 'a')] = i;
+  revoked['NOT-HEX'] = 1;
+  const kept = N.sanitizeRoster({ id: 'n1', revoked }).revoked;
+  delete revoked['NOT-HEX'];
+  assert.deepEqual(kept, revoked);
+});
+
 // ------------------------------------------------------------- convergence
 
 test('what a machine authors is what a peer stores, byte for byte', () => {
@@ -121,6 +131,27 @@ test('what a machine authors is what a peer stores, byte for byte', () => {
   assert.equal(N.rosterHash(authored), N.rosterHash(stored));
   // And again, so a second exchange has nothing left to teach either side.
   assert.equal(N.rosterHash(stored), N.rosterHash(N.sanitizeRoster(stored)));
+});
+
+test('a corrected clock does not hide the next change of this machine', (t) => {
+  const real = Date.now;
+  let ahead = 0;
+  t.mock.method(Date, 'now', () => real() + ahead);
+  const describe = (name) => {
+    const net = N.describeSelf(N.loadNetwork(), { name });
+    return net.machines[net.self].updatedAt;
+  };
+  N.createNetwork({ name: 'first' });
+  ahead = 5 * 3600_000;
+  const before = describe('second');
+  ahead = 0;
+  assert.ok(describe('third') > before, 'the newest record must keep the newest stamp');
+
+  // Peers refuse a stamp this far ahead, so nobody holds it: start again.
+  ahead = 2 * N.MAX_CLOCK_SKEW_MS;
+  describe('fourth');
+  ahead = 0;
+  assert.ok(describe('fifth') < real() + 1000);
 });
 
 test('the names and labels this machine authors survive its own checks', () => {
@@ -189,4 +220,16 @@ test('a real peer list is written exactly as before', () => {
   assert.match(config, /^Host vm-c$/m);
   assert.match(config, /^ {2}User haseeb$/m);
   assert.match(config, /^ {2}Port 2222$/m);
+});
+
+test('helm leave takes the other machines\' keys out and keeps the owner\'s own lines', () => {
+  const file = join(root, 'ssh', 'authorized_keys');
+  applyPeers([{ id: 'aa11bb22cc33', name: 'vm-c', pubkey: 'ssh-ed25519 AAAAREAL', sshUser: 'haseeb', sshPort: 22 }]);
+  writeFileSync(file, `ssh-ed25519 AAAAOWNERSOWN me@desk\n${readFileSync(file, 'utf8')}ssh-ed25519 AAAAAFTER me@other\n`);
+  execFileSync(process.execPath, ['packages/connect/bin/helm.js', 'leave', '--yes'], { env: { ...process.env, HOME: root, HELM_NO_SERVICE: '1' } });
+  const keys = readFileSync(file, 'utf8');
+  assert.doesNotMatch(keys, /AAAAREAL/);
+  assert.match(keys, /^ssh-ed25519 AAAAOWNERSOWN me@desk$/m);
+  assert.match(keys, /^ssh-ed25519 AAAAAFTER me@other$/m);
+  assert.doesNotMatch(readFileSync(join(root, 'ssh', 'config'), 'utf8'), /^Host /m);
 });

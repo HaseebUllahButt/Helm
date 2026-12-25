@@ -120,6 +120,66 @@ test('expiry rejects a new request even when its public tunnel is pooled', { tim
   assert.equal(calls, 1, 'an expired link cannot borrow its warm tunnel');
 });
 
+test('a body of unknown length stays inside its own request', { timeout: 5000 }, async t => {
+  const seen = [];
+  const f = await fixture(t, async (req, res) => {
+    let body = ''; for await (const part of req) body += part;
+    seen.push([req.method, req.url, body]);
+    res.end(req.url);
+  });
+  const body = 'GET /other HTTP/1.1\r\nHost: localhost\r\n\r\n';
+  const expected = [];
+  for (const method of ['GET', 'DELETE', 'OPTIONS', 'POST']) {
+    for (const [path, content] of [['/item', body], ['/next', '']]) {
+      const req = f.request({ method: content ? method : 'GET', path,
+        headers: { host: 'app.recovery.test', ...(content ? { 'transfer-encoding': 'chunked' } : {}) } });
+      req.end(content);
+      const [res] = await once(req, 'response');
+      let text = ''; for await (const part of res) text += part;
+      assert.equal(text, path, method);
+      expected.push([content ? method : 'GET', path, content]);
+    }
+  }
+  assert.deepEqual(seen, expected);
+  assert.equal(f.opened, 1, 'the tunnel is still reused');
+});
+
+test('a visitor who leaves during the access check opens no tunnel', { timeout: 5000 }, async t => {
+  let release, asked;
+  const checking = new Promise(resolve => { asked = resolve; });
+  const held = new Promise(resolve => { release = resolve; });
+  const f = await fixture(t, (_req, res) => res.end('shared'), {}, undefined, [], () => { asked(); return held; });
+  const arrived = once(f.hub, 'request');
+  const req = f.request(); req.on('error', () => {}); req.end();
+  const [, res] = await arrived;
+  await checking;
+  const left = once(res, 'close');
+  req.destroy(); await left; release();
+  const next = f.request(); next.end();
+  const [answer] = await once(next, 'response');
+  answer.resume(); await once(answer, 'end');
+  assert.equal(answer.statusCode, 200);
+  assert.equal(f.opened, 1, 'only the visitor who stayed uses a tunnel');
+});
+
+test('open live streams never make the next visitor wait', { timeout: 5000 }, async t => {
+  const f = await fixture(t, (req, res) => {
+    if (req.url !== '/events') return res.end('shared');
+    res.writeHead(200, { 'content-type': 'text/event-stream' }); res.write(':ok\n\n');
+  });
+  for (let i = 0; i < 12; i++) {
+    const stream = f.request({ path: '/events' }); stream.on('error', () => {}); stream.end();
+    const [res] = await once(stream, 'response'); res.on('error', () => {}); res.resume();
+  }
+  for (let i = 0; i < 2; i++) {
+    const next = f.request(); next.end();
+    const [answer] = await once(next, 'response');
+    answer.resume(); await once(answer, 'end');
+    assert.equal(answer.statusCode, 200);
+  }
+  assert.equal(f.opened, 13, 'the two short requests share one tunnel');
+});
+
 test('leaving during an upload closes the shared app connection', { timeout: 5000 }, async t => {
   let arrived;
   const started = new Promise(resolve => { arrived = resolve; });
@@ -277,4 +337,38 @@ test('a warm Spin discovers a later duplicate without an unknown-name visit', as
   other[0].name = 'app'; now += 5500; watch = true;
   await request(); await discovered;
   assert.equal(await request(), 409);
+});
+
+test('a link made while the hub is asking for links still gets its certificate', { timeout: 6000 }, async () => {
+  const shares = [];
+  let release, asked;
+  const asking = new Promise(resolve => { asked = resolve; });
+  const held = new Promise(resolve => { release = resolve; });
+  const route = createShareRoute({ online: new Map([['machine', {}]]), openTcp: () => { throw new Error('not used'); },
+    callEnv: async () => { const answer = structuredClone(shares); asked(); await held; return { shares: answer }; } });
+  const caddy = async name => {
+    let status;
+    await route.ask({ url: `/api/share/ask?domain=${name}.recovery.test` }, { writeHead: code => { status = code; }, end() {} });
+    return status;
+  };
+  const other = caddy('other');
+  await asking;
+  shares.push({ name: 'fresh', port: 3000 });
+  const fresh = caddy('fresh');
+  release();
+  assert.equal(await fresh, 200);
+  assert.equal(await other, 404);
+});
+
+test('a new link is live only after it answers; a slow certificate is waited for', async () => {
+  const { linkReady } = await import('../packages/connect/src/share-ready.js');
+  const alert = Object.assign(new TypeError('fetch failed'), { cause: { code: 'ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR' } });
+  const visits = answers => async () => { const next = answers.length > 1 ? answers.shift() : answers[0]; if (next instanceof Error) throw next; return next; };
+  const page = (status, link) => new Response('x', { status, headers: link ? { 'x-helm-link': link } : {} });
+  let told = 0;
+  const wait = { every: 1, wait: 5000, onWait: () => { told++; } };
+  assert.equal((await linkReady('https://x.test', { ...wait, get: visits([alert, alert, page(404, 'missing'), page(404)]) })).state, 'live');
+  assert.equal(told, 1);
+  assert.equal((await linkReady('https://x.test', { ...wait, get: visits([page(502, 'no-app')]) })).state, 'no-app');
+  assert.deepEqual(await linkReady('https://x.test', { ...wait, wait: 20, get: visits([alert]) }), { state: 'certificate', code: 'ERR_SSL_TLSV1_ALERT_INTERNAL_ERROR' });
 });

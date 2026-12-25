@@ -56,6 +56,42 @@ export function renamedUnit(text) {
   return next === text ? null : next;
 }
 
+const QUOTED = '"(?:[^"\\\\]|\\\\.)*"';
+/** A start line as Helm writes it: Node, Helm's name, helm.js, then the owner's options. */
+const START_LINE = new RegExp(`^ExecStart=(?:@(${QUOTED}) "${OWN_NAME}"|(${QUOTED})) (${QUOTED}) (?="up"(?: |$))(.*)$`, 'm');
+const plainWord = (quoted) => quoted.slice(1, -1).replace(/\\(.)/g, '$1').replaceAll('%%', '%');
+
+/** The options after `up` in a unit, or null for a start line Helm did not write. */
+export function unitOptions(text) {
+  const line = START_LINE.exec(text);
+  return line ? line[4].match(new RegExp(QUOTED, 'g')).slice(1).map(plainWord) : null;
+}
+
+/**
+ * A unit names Node by its full path, and nvm, fnm and others move it. Only
+ * the program and Node's folder in PATH change: the options and the other
+ * lines are the owner's. A helm.js that is still there stays too, so a
+ * `helm start` from another checkout does not take over the service. Returns the new text, or null when nothing changes.
+ */
+export function refreshedUnit(text, { node = process.execPath, bin = binPath } = {}) {
+  const line = START_LINE.exec(text);
+  if (!line) return null;
+  const old = plainWord(line[1] ?? line[2]);
+  const program = existsSync(plainWord(line[3])) ? plainWord(line[3]) : bin;
+  if (old === node && program === plainWord(line[3])) return null;
+  let next = text.replace(START_LINE, () => `${execStart(node, [program])} ${line[4]}`);
+  if (dirname(old) !== dirname(node)) {
+    next = next.replace(new RegExp(`^Environment=(${QUOTED})$`, 'gm'), (whole, quoted) => {
+      const value = plainWord(quoted);
+      if (!value.startsWith('PATH=')) return whole;
+      const dirs = value.slice(5).split(delimiter).map((dir) => dir === dirname(old) ? dirname(node) : dir);
+      if (!dirs.includes(dirname(node))) dirs.push(dirname(node));
+      return `Environment=${systemdArg(`PATH=${[...new Set(dirs)].join(delimiter)}`)}`;
+    });
+  }
+  return next;
+}
+
 /**
  * Give an installed service the new start line, and start it again so it
  * takes effect now. Only the unit that runs this process, and only once:
@@ -274,6 +310,41 @@ async function loadMacService() {
   return { installed: true, unit: LAUNCH_LABEL };
 }
 
+/** The options the installed service starts `helm up` with; none when it has no service file Helm wrote. */
+async function savedOptions() {
+  if (platform() === 'darwin') {
+    if (!existsSync(launchFile)) return [];
+    const { stdout } = await exec('/usr/bin/plutil', ['-convert', 'json', '-o', '-', launchFile]);
+    const { ProgramArguments: saved } = JSON.parse(stdout);
+    return Array.isArray(saved) && saved[2] === 'up' ? saved.slice(3) : [];
+  }
+  const file = [SERVE_UNIT, AGENT_UNIT].map((unit) => join(unitDir, unit)).find((path) => existsSync(path));
+  return (file && unitOptions(readFileSync(file, 'utf8'))) || [];
+}
+
+/**
+ * Start options for a machine that becomes the home at `home`, or a pc again
+ * (`home` null). Only that address and the listen address change: the port,
+ * name, tunnel and other addresses are the owner's.
+ */
+export function homeOptions(options, home) {
+  const kept = [];
+  for (let i = 0; i < options.length; i++) {
+    const flag = options[i];
+    if (flag !== '--advertise' && flag !== '--host') { kept.push(flag); continue; }
+    const value = options[i + 1]?.startsWith('--') === false ? options[++i] : null;
+    if (flag === '--host' || !value || value.replace(/\/$/, '') === home) continue;
+    // An https address is what made this machine the home.
+    if (home || !value.startsWith('https://')) kept.push(flag, value);
+  }
+  return [...(home ? ['--advertise', home] : []), ...kept, '--host', home ? '127.0.0.1' : '0.0.0.0'];
+}
+
+/** Install the service again for a new home address, with its other options kept. */
+export async function installForHome(home) {
+  return installService({ mode: 'serve', args: homeOptions(await savedOptions(), home) });
+}
+
 /** Reinstalling preserves an existing home's listen/advertise arguments. */
 export async function startService({ port = 8787 } = {}) {
   if (platform() === 'darwin' && process.env.HELM_NO_SERVICE !== '1' && existsSync(launchFile)) {
@@ -298,7 +369,13 @@ export async function startService({ port = 8787 } = {}) {
   }
   if (platform() === 'linux' && process.env.HELM_NO_SERVICE !== '1') {
     for (const unit of [SERVE_UNIT, AGENT_UNIT]) {
-      if (existsSync(join(unitDir, unit))) {
+      const file = join(unitDir, unit);
+      if (existsSync(file)) {
+        const next = refreshedUnit(readFileSync(file, 'utf8'));
+        if (next) {
+          writeFileSync(`${file}.tmp`, next);
+          renameSync(`${file}.tmp`, file);
+        }
         await exec('systemctl', ['--user', 'daemon-reload']);
         await exec('systemctl', ['--user', 'enable', unit]);
         await exec('systemctl', ['--user', 'restart', unit]);

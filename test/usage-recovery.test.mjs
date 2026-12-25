@@ -21,6 +21,7 @@ class Provider extends Driver {
   async send(text) { if (this.refuse) { const error = this.refuse; this.refuse = null; throw error; } this.sent.push(text); this.turn = randomUUID(); this.push('turn.start', { turnId: this.turn, text }); this.push('status', { status: 'working' }); }
   async sendWithAttachments(text, images) { await this.send(text); this.images.push(images); }
   fail(resetAt) { this.push('turn.done', { turnId: this.turn, status: 'error', error: 'usage limit reached', resetAt }); this.push('status', { status: 'idle' }); }
+  async setMode(mode) { this.mode = mode; }
   async interrupt() {}
   async kill() {}
 }
@@ -66,6 +67,30 @@ test('account sign-in failures match both provider codes and driver messages', (
     { error: 'Too many requests' }, { error: 'Could not load the sign-in page' },
     { error: 'Sign in button not found' }, { error: 'The model does not exist' },
   ]) assert.equal(isAccountAuthError(error), false, error.error);
+});
+
+test('an outside message stopped by a usage limit keeps its safety check when Helm continues', async t => {
+  for (const refused of [true, false]) {
+    const f = backend(); t.after(() => f.sessions.stop());
+    const s = await f.sessions.start({ cwd: process.env.HELM_DIR, profileId: 'fake', outsideInput: true });
+    const safe = s.mode, d = f.drivers[0], resetAt = Date.now() + 60000;
+    f.sessions.setAutoResumeLimited(s.id, true);
+    if (refused) d.refuse = Object.assign(new Error('usage limit reached'), { resetAt });
+    await f.sessions.input(s.id, 'Outside text', { turnId: 'outside-1', delivery: 'queue', source: 'webhook' }).catch(() => {});
+    if (!refused) d.fail(resetAt);
+    await until(() => s.recovery?.kind === 'limited');
+    const sent = d.sent.length;
+    await f.sessions.setMode(s.id, 'bypassPermissions');
+    await f.sessions.tickLimitRecovery(resetAt + 1);
+    await delay(20);
+    assert.equal(d.sent.length, sent);
+    assert.match(s.recovery.autoResumeError, /to receive outside messages/);
+    await f.sessions.setMode(s.id, safe);
+    f.sessions.setAutoResumeLimited(s.id, true);
+    await f.sessions.tickLimitRecovery(resetAt + 1);
+    await until(() => d.sent.length === sent + 1);
+    assert.match(d.sent.at(-1), refused ? /Outside text/ : /Continue the previous task/);
+  }
 });
 
 test('auto-continuation is opt-in, persists provider reset and resumes once when due', async t => {
@@ -342,4 +367,15 @@ test('a pre-delivery limit refusal retries the original request before queued fo
   assert.equal(f.drivers[0].sent[0], 'The original refused request');
   f.drivers[0].push('turn.done', { turnId: f.drivers[0].turn, status: 'ok' }); f.drivers[0].push('status', { status: 'idle' });
   await until(() => f.drivers[0].sent.length === 2); assert.equal(f.drivers[0].sent[1], 'Later request');
+});
+
+test('a new message after a usage limit goes behind the messages that already wait', async t => {
+  const f = backend(); t.after(() => f.sessions.stop());
+  const s = await f.sessions.start({ cwd: process.env.HELM_DIR, profileId: 'fake' }), d = f.drivers[0];
+  await f.sessions.input(s.id, 'First'); await f.sessions.input(s.id, 'Older', { delivery: 'queue' });
+  d.fail(Date.now() + 60000); await until(() => s.recovery?.kind === 'limited');
+  await f.sessions.input(s.id, 'Newer'); await until(() => d.sent.length === 2);
+  d.push('turn.done', { turnId: d.turn, status: 'ok' }); d.push('status', { status: 'idle' });
+  await until(() => d.sent.length === 3);
+  assert.deepEqual(d.sent, ['First', 'Older', 'Newer']);
 });

@@ -21,6 +21,21 @@ test('the service starts Node under Helm\'s own name', async () => {
   assert.equal(renamedUnit('ExecStart=/usr/bin/node /x/helm.js up\n'), null);
 });
 
+test('a service file follows Node when it moves and keeps the owner\'s lines', async () => {
+  const { refreshedUnit, unitOptions } = await import('../packages/connect/src/service.js');
+  const unit = (start, path) => `[Service]\n${start} "up" "--port" "9000" "--name" "50%% \\"a\\""\nNice=5\nEnvironment=NODE_ENV=production\nEnvironment="PATH=${path}"\nEnvironment="KEY=a b"\n`;
+  const moved = { node: '/nvm/v26/bin/node', bin: '/new/helm.js' };
+  const next = unit('ExecStart=@"/nvm/v26/bin/node" "helm" "/new/helm.js"', '/me/bin:/nvm/v26/bin:/usr/bin');
+  assert.equal(refreshedUnit(unit('ExecStart=@"/nvm/v24/bin/node" "helm" "/gone/helm.js"', '/me/bin:/nvm/v24/bin:/usr/bin'), moved), next);
+  assert.equal(refreshedUnit(unit('ExecStart="/nvm/v24/bin/node" "/gone/helm.js"', '/me/bin:/nvm/v24/bin:/usr/bin'), moved), next);
+  assert.equal(refreshedUnit(next, moved), null);
+  assert.equal(refreshedUnit('ExecStart=/usr/bin/node /x/helm.js up\n', moved), null);
+  assert.deepEqual(unitOptions(next), ['--port', '9000', '--name', '50% "a"']);
+  // Another checkout's helm.js does not take the place of one that is there.
+  const here = process.argv[1];
+  assert.match(refreshedUnit(unit(`ExecStart=@"/old/node" "helm" "${here}"`, '/usr/bin'), moved), new RegExp(`"helm" "${here}" "up"`));
+});
+
 test('an installed service file is renamed once, and comes back if systemd refuses it', { skip: process.platform !== 'linux' }, async () => {
   const { mkdtempSync, readFileSync, writeFileSync, rmSync } = await import('node:fs');
   const { tmpdir } = await import('node:os');

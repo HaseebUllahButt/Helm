@@ -36,7 +36,7 @@ import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { runFolder, sweep, sweepCrashed } from './test-cleanup.mjs';
 
-const isFile = (f) => { try { return statSync(f).isFile() } catch { return false } };
+const isFile = (f) => { try { return statSync(f, { throwIfNoEntry: false })?.isFile() ?? false } catch { return false } };
 const kebab = (s) => s.replace(/([a-z0-9])([A-Z])/g, '$1-$2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1-$2').toLowerCase();
 const CODE = /\.(m?js|jsx|ts|tsx)$/;
 const TEST = /^test\/(browser\/)?[^/]+\.test\.mjs$/;
@@ -143,14 +143,16 @@ export function selectTests(options = {}) {
     }
     return out;
   }
+  function walk(starts) {
+    const seen = new Set(starts);
+    const stack = [...seen];
+    while (stack.length) for (const d of depsOf(stack.pop())) if (!seen.has(d)) { seen.add(d); stack.push(d) }
+    return seen;
+  }
   const reached = new Map();
   function reach(start) {
-    if (reached.has(start)) return reached.get(start);
-    const seen = new Set([start]);
-    const stack = [start];
-    while (stack.length) for (const d of depsOf(stack.pop())) if (!seen.has(d)) { seen.add(d); stack.push(d) }
-    reached.set(start, seen);
-    return seen;
+    if (!reached.has(start)) reached.set(start, walk([start]));
+    return reached.get(start);
   }
 
   const testFiles = [
@@ -170,10 +172,16 @@ export function selectTests(options = {}) {
   for (const f of lines(git('ls-files', '--cached', '--others', '--exclude-standard', 'apps', 'packages', 'scripts'))) {
     if (CODE.test(f) && !f.includes('/node_modules/')) testNames(f).forEach((n) => sourceNames.add(n));
   }
-  const owners = (t) => {
-    const name = testName(t);
-    return [...sourceNames].filter((n) => name === n || name.startsWith(`${n}-`)).sort((a, b) => b.length - a.length);
-  };
+  // Find the longest matching prefix once per test, across all changed files.
+  const owners = new Map();
+  function ownerOf(name) {
+    if (!owners.has(name)) {
+      let prefix = name;
+      while (!sourceNames.has(prefix) && prefix.includes('-')) prefix = prefix.slice(0, prefix.lastIndexOf('-'));
+      owners.set(name, sourceNames.has(prefix) ? prefix : null);
+    }
+    return owners.get(name);
+  }
 
   const picked = new Map();
   const pick = (t, why) => { if (!picked.has(t)) picked.set(t, []); picked.get(t).push(why) };
@@ -201,7 +209,7 @@ export function selectTests(options = {}) {
         }
         // A longer test name belongs to the longest source name it starts with,
         // and only when the test imports the file itself.
-        const owner = owners(t)[0];
+        const owner = ownerOf(name);
         if (owner && names.includes(owner) && depsOf(path.join(root, t)).has(abs)) { pick(t, `${f} (name and import)`); found = true }
       }
     }
@@ -220,7 +228,7 @@ export function selectTests(options = {}) {
     }
     return out;
   };
-  const nearPicks = wider('near');
+  const nearPicks = gaps.length || (near && !wide) ? wider('near') : new Map();
   // A picked test that imports a file with no test of its own covers it too.
   for (const f of [...gaps]) {
     const by = [...picked.keys()].filter((t) => nearPicks.get(t)?.includes(f));
@@ -233,15 +241,19 @@ export function selectTests(options = {}) {
   // network.sh drives two real hubs through the daemon, protocol and relay.
   const network = changed.some((f) => f === 'test/network.sh' || /^(packages\/(connect|protocol)|apps\/relay)\/(src|bin|index|[^/]+\.js$)/.test(f));
 
-  // tsc checks every file under apps/web/src and what it imports.
-  const webFiles = lines(git('ls-files', '--cached', '--others', '--exclude-standard', 'apps/web/src')).filter((f) => CODE.test(f));
-  const webReach = new Set();
-  for (const f of webFiles) for (const d of reach(path.join(root, f))) webReach.add(rel(d));
-  const types = changed.some((f) => f.startsWith('apps/web/') || webReach.has(f) || /^package(-lock)?\.json$/.test(f) || f === 'apps/web/package.json');
+  // Only --types needs the web graph. Walk all entry points together so
+  // common imports are visited once, even when they form cycles.
+  function needsTypes() {
+    if (!changed.length) return false;
+    if (changed.some((f) => f.startsWith('apps/web/') || /^package(-lock)?\.json$/.test(f))) return true;
+    const webFiles = lines(git('ls-files', '--cached', '--others', '--exclude-standard', 'apps/web/src')).filter((f) => CODE.test(f));
+    const webReach = walk(webFiles.map((f) => path.join(root, f)));
+    return changed.some((f) => webReach.has(path.join(root, f)));
+  }
 
   const tests = [...picked.keys()];
   const browser = tests.filter((t) => t.startsWith('test/browser/')).length;
-  return { root, changed, tests, explicit, picked, gaps, gapImporters, shared, network, types, testFiles, browser, reach, git, lines };
+  return { root, changed, tests, explicit, picked, gaps, gapImporters, shared, network, get types() { return needsTypes() }, testFiles, browser, reach, git, lines };
 }
 
 /**
@@ -321,10 +333,11 @@ async function takeSlot() {
 async function main() {
   const args = process.argv.slice(2);
   const sel = selectTests({ args });
-  const { root, changed, tests, explicit, picked, gaps, gapImporters, shared, network, types, testFiles, browser } = sel;
+  const { root, changed, tests, explicit, picked, gaps, gapImporters, shared, network, testFiles, browser } = sel;
   const listOnly = args.includes('--list');
   const fresh = args.includes('--fresh');
   const withTypes = args.includes('--types');
+  const types = withTypes && sel.types;
 
   console.log(changed.length ? `Changed: ${changed.join(', ')}` : 'No code changes found.');
   for (const [t, why] of picked) console.log(`  ${t}  <- ${why.slice(0, 3).join(', ')}${why.length > 3 ? ` +${why.length - 3}` : ''}`);

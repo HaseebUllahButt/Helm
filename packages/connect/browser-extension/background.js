@@ -12,6 +12,8 @@ const GROUP = 'Helm';
 const COLORS = ['blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange'];
 const STORE = 'helmTabs';
 const PROFILE = 'helmProfile';
+/** The tabs, saved for the add-on's own reload: that empties session storage. */
+const RELOAD = 'helmReloadTabs';
 const enc = new TextEncoder();
 /** Tabs Helm drives: tabId -> { targetId, group, held }. Kept in session storage, so a worker restart keeps them. */
 const tabs = new Map();
@@ -41,7 +43,8 @@ async function sign(text) {
 }
 const send = message => { if (socket?.readyState === WebSocket.OPEN) socket.send(JSON.stringify(message)); };
 const say = (event, fields) => { if (ready) send({ event, ...fields }); };
-const save = () => chrome.storage.session.set({ [STORE]: [...tabs].map(([tabId, value]) => ({ tabId, ...value })) }).catch(() => {});
+const rows = () => [...tabs].map(([tabId, value]) => ({ tabId, ...value }));
+const save = () => chrome.storage.session.set({ [STORE]: rows() }).catch(() => {});
 
 async function targetOf(tabId) {
   const targets = await chrome.debugger.getTargets();
@@ -126,6 +129,11 @@ const commands = {
     await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
     return { shown: true };
   },
+  /** Does the owner look at this tab: in front, in the window they use now? */
+  async 'tabs.watched'({ tabId }) {
+    const tab = tabs.has(tabId) && await chrome.tabs.get(tabId).catch(() => null);
+    return { watched: !!tab?.active && !!(await chrome.windows.get(tab.windowId).catch(() => null))?.focused };
+  },
   /** The chat was renamed: its group takes the new name. */
   async 'tabs.regroup'({ tabId, group: which }) {
     const value = tabs.get(tabId); if (!value) return { regrouped: false };
@@ -146,7 +154,10 @@ const commands = {
     return await chrome.debugger.sendCommand(sessionId ? { tabId, sessionId } : { tabId }, method, params || {}) || {};
   },
   async ping() { return {}; },
-  async reload() { setTimeout(() => chrome.runtime.reload(), 100); return {}; },
+  async reload() {
+    await chrome.storage.local.set({ [RELOAD]: rows() }).catch(() => {});
+    setTimeout(() => chrome.runtime.reload(), 100); return {};
+  },
 };
 
 async function hello(challenge) {
@@ -165,10 +176,12 @@ async function hello(challenge) {
  * runs at once; two links would share the key and the nonce, and Helm would
  * drop the one that proved itself.
  */
-let connecting = null;
+let connecting = null, tabsKnown;
+const known = new Promise(resolve => { tabsKnown = resolve; });
 function connect() { return connecting ||= open().finally(() => { connecting = null; }); }
 
 async function open() {
+  await known; // Helm hears about every tab at once, or it opens the missing ones again.
   if (socket && socket.readyState <= WebSocket.OPEN) return;
   if (Date.now() < retryAt) return;
   let link;
@@ -246,9 +259,26 @@ chrome.alarms.onAlarm.addListener(() => void connect());
 chrome.runtime.onStartup.addListener(() => void connect());
 chrome.runtime.onInstalled.addListener(() => void connect());
 
-(async () => {
+/** The tabs from before this worker started: it was asleep, or the add-on loaded again. */
+async function takeTabsBack() {
   const stored = (await chrome.storage.session.get(STORE).catch(() => ({})))[STORE] || [];
   for (const { tabId, targetId, group: which, held } of stored) if (await chrome.tabs.get(tabId).catch(() => null)) tabs.set(tabId, { targetId, group: groupOf(which), held: !!held });
+  const reloaded = (await chrome.storage.local.get(RELOAD).catch(() => ({})))[RELOAD];
+  if (!reloaded) return;
+  await chrome.storage.local.remove(RELOAD).catch(() => {});
+  // The browser gives each tab a random target id, so a tab number from an
+  // earlier run of the browser never picks one of the owner's tabs.
+  const targets = await chrome.debugger.getTargets();
+  for (const { tabId, targetId, group: which, held } of reloaded) {
+    if (tabs.has(tabId) || !targets.some(t => t.tabId === tabId && t.id === targetId)) continue;
+    tabs.set(tabId, { targetId, group: groupOf(which), held: !!held });
+    await attach(tabId).catch(() => tabs.delete(tabId));
+  }
+  save();
+}
+
+(async () => {
+  await takeTabsBack().catch(() => {}); tabsKnown();
   quickUntil = Date.now() + 60000;
   await connect(); soon();
 })();

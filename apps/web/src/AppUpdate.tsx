@@ -1,4 +1,5 @@
 import { useEffect } from 'react';
+import { draftsAtRisk } from './draftStore';
 import { reloadApp } from './reload';
 
 /** How long nobody has typed, tapped or scrolled before a reload is safe. */
@@ -15,7 +16,9 @@ const JUST_OPENED_MS = 15_000;
  * A new web build reloads the page by itself, at a moment nobody will feel:
  * straight away while the page is in the background, otherwise once the
  * owner has stopped touching it and is not in the middle of typing or a
- * dialog. Drafts are saved as they are typed, so nothing is lost either way.
+ * dialog. It never reloads over words that only this page holds. A box that
+ * keeps its own words says so with `data-saved`; work that is not in a text
+ * box, such as a recording, says `data-unsaved`.
  */
 export function AppUpdate({ reload = reloadApp, quietMs = QUIET_MS, justOpenedMs = JUST_OPENED_MS }: { reload?: () => void; quietMs?: number; justOpenedMs?: number }) {
   useEffect(() => {
@@ -23,13 +26,28 @@ export function AppUpdate({ reload = reloadApp, quietMs = QUIET_MS, justOpenedMs
     let checking = false;
     let ready = false;
     let lastTouch = Date.now();
+    const edited = new Set<HTMLElement>();
+    const onInput = (event: Event) => {
+      const el = event.target as HTMLElement;
+      if (el.matches?.('textarea, [contenteditable], input:not([type=search], [type=checkbox], [type=radio], [type=range], [type=file])')
+        && !el.closest('.xterm')) edited.add(el);
+    };
+    /** Something here would be lost: a box edited since this page opened, or a recording. */
+    const holdsWork = () => {
+      for (const el of edited) {
+        const text = (el as HTMLInputElement).value ?? el.textContent;
+        if (!el.isConnected || !text) edited.delete(el);
+        else if (!el.closest('[data-saved]')) return true;
+      }
+      return draftsAtRisk() || !!document.querySelector('[data-unsaved]');
+    };
     const typing = () => {
       const el = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
       return !!el && (el.tagName === 'TEXTAREA' || el.tagName === 'INPUT' || el.isContentEditable) && !!el.value;
     };
     const busy = () => typing() || !!document.querySelector('[role="dialog"], [aria-modal="true"]');
     const maybeReload = () => {
-      if (!ready || stopped) return;
+      if (!ready || stopped || holdsWork()) return;
       const justOpened = performance.now() < justOpenedMs && !typing();
       if (document.hidden || justOpened || (Date.now() - lastTouch >= quietMs && !busy())) { stopped = true; reload(); }
     };
@@ -48,6 +66,7 @@ export function AppUpdate({ reload = reloadApp, quietMs = QUIET_MS, justOpenedMs
     const touched = () => { lastTouch = Date.now(); };
     const visible = () => { if (document.visibilityState === 'visible') void check(); else maybeReload(); };
     void check();
+    document.addEventListener('input', onInput, true);
     const touches = ['keydown', 'pointerdown', 'wheel', 'touchstart'] as const;
     touches.forEach((type) => window.addEventListener(type, touched, { passive: true, capture: true }));
     document.addEventListener('visibilitychange', visible);
@@ -57,6 +76,7 @@ export function AppUpdate({ reload = reloadApp, quietMs = QUIET_MS, justOpenedMs
     const settle = setInterval(maybeReload, 5_000);
     return () => {
       stopped = true;
+      document.removeEventListener('input', onInput, true);
       clearInterval(poll); clearInterval(settle);
       touches.forEach((type) => window.removeEventListener(type, touched, { capture: true }));
       document.removeEventListener('visibilitychange', visible);

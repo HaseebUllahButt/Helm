@@ -318,8 +318,9 @@ export const M = {
   SEND_STATUS: 'send.status',
   SEND_LIST: 'send.list',
   SEND_CANCEL: 'send.cancel',
-  SEND_RETRY: 'send.retry',
+  SEND_RETRY: 'send.retry', // { jobId, overwrite?, newFolder? } -> { job }; newFolder starts another job
   SEND_RECEIPT: 'send.receipt', // machine-only recovery of a lost commit receipt
+  SEND_CHANGES: 'send.changes', // machine-only: { destination, kind, git } -> what changed there since the last send
   TRANSFER_RECEIVE: 'transfer.receive',
   // The controller-driven path: preview on the source, invite on the target,
   // then one signed send from source to target. The device sees choices and
@@ -347,7 +348,7 @@ export const M = {
   SHARE_LIST: 'share.list',        // { forHub?, members? } -> { shares[], features? }  hashes and private links only for a hub that asks
   SHARE_ADD: 'share.add',          // { name?, port, password?, private? } -> { share }
   SHARE_REMOVE: 'share.remove',    // { name } -> { removed }
-  FORWARD_LIST: 'forward.list',    // {} -> { forwards[], ownerSeenAt }  ownerSeenAt: when the owner last used Helm in a browser on this machine
+  FORWARD_LIST: 'forward.list',    // {} -> { forwards[], ownerSeenAt, ownerDevice }  ownerSeenAt: when the owner last used Helm in a browser on this machine; ownerDevice: the device that last drove a chat here (owner-seen.js)
   FORWARD_ADD: 'forward.add',      // { id, side: 'in'|'out', peer, port, localPort?, expiresAt? } -> { forward }  in: listen here; out: let the peer reach port here
   FORWARD_REMOVE: 'forward.remove', // { id, notify? } -> { removed }  notify: tell the other machine to remove its side too
   LOCAL_MODELS_CATALOG: 'models.catalog',

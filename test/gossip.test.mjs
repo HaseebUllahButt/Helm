@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { joinHub } from './helpers/join-hub.mjs';
 import { execFileSync } from 'node:child_process';
 import { tmpdir } from 'node:os';
@@ -81,4 +81,18 @@ test('a revocation made on a dialling-out machine reaches the hub it dials', {
   let code = await phoneOnA();
   while (code !== 401 && Date.now() < deadline) { await sleep(250); code = await phoneOnA(); }
   assert.equal(code, 401, 'hub A must honour a revocation made on B within 8s');
+
+  // A removed machine that is offline loses its SSH key here too. No hub sends
+  // PEERS for it, so the daemon has to act on the member list itself.
+  const keyFile = join(process.env.HELM_SSH_DIR, 'authorized_keys');
+  const keys = () => readFileSync(keyFile, 'utf8');
+  const holds = async (wanted) => { for (let i = 0; i < 40 && keys().includes('AAAALOSTLAPTOP') !== wanted; i++) await sleep(100); return keys().includes('AAAALOSTLAPTOP'); };
+  writeFileSync(keyFile, `ssh-ed25519 AAAAOWNERSOWN me@desk\n${keys()}`);
+  const net = N.loadNetwork();
+  net.machines.aaaaaaaaaaaa = { id: 'aaaaaaaaaaaa', name: 'lost-laptop', kind: 'pc', endpoints: [], addedAt: 1, updatedAt: 1, pubkey: 'ssh-ed25519 AAAALOSTLAPTOP', sshUser: 'me', sshPort: 22 };
+  N.saveNetwork(net);
+  assert.equal(await holds(true), true, 'a member\'s key is in the file');
+  N.revoke(N.loadNetwork(), 'aaaaaaaaaaaa');
+  assert.equal(await holds(false), false, 'the key goes when the machine is removed');
+  assert.match(keys(), /^ssh-ed25519 AAAAOWNERSOWN me@desk$/m, 'the owner\'s own line stays');
 });

@@ -10,7 +10,7 @@ import { EngineMark } from '../EngineMark';
 import { Icon } from '../Icon';
 import { Markdown } from '../Markdown';
 import { useDialog } from '../useDialog';
-import { clipboardFiles, isImageAttachment, prepareAttachment } from './image';
+import { pastedFiles, isImageAttachment, prepareAttachment } from './image';
 import { AgentMessages } from './AgentMessages';
 import { PermissionSheet } from './PermissionSheet';
 import type { Permission, Decision } from './types';
@@ -327,7 +327,7 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
   };
   const onPaste = (event: ClipboardEvent) => {
     if (!canAttachFiles) return;
-    const pasted = clipboardFiles(event.clipboardData);
+    const pasted = pastedFiles(event.clipboardData);
     if (!pasted.length) return;
     event.preventDefault();
     void attach(pasted);

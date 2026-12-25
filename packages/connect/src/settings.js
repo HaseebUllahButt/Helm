@@ -1,4 +1,5 @@
-import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'node:fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync, openSync, fsyncSync, closeSync, fchmodSync, realpathSync, renameSync, rmSync } from 'node:fs';
+import { randomBytes } from 'node:crypto';
 import { dirname } from 'node:path';
 import { CONFIG_FILE } from './paths.js';
 
@@ -24,9 +25,29 @@ export function accountKey(profile) {
   return `${profile.engine}|${home}|${creds}`;
 }
 
+/**
+ * Write a file whole or not at all: a full disk or a power cut leaves the old
+ * one. A link stays a link, and its target gets the new text.
+ */
+export function replaceFile(file, body, mode = 0o600) {
+  const target = existsSync(file) ? realpathSync(file) : file;
+  const temp = `${target}.${process.pid}.${randomBytes(4).toString('hex')}.tmp`;
+  try {
+    const fd = openSync(temp, 'wx', mode);
+    try { writeFileSync(fd, body); fchmodSync(fd, mode); fsyncSync(fd); } finally { closeSync(fd); }
+    renameSync(temp, target);
+  } finally { rmSync(temp, { force: true }); }
+}
+
+/** On settings that stand in for a file Helm could not read: a save of them would wipe it. */
+const UNREAD = Symbol('unread');
+
 export function loadSettings() {
   if (!existsSync(CONFIG_FILE)) return {};
-  try { return JSON.parse(readFileSync(CONFIG_FILE, 'utf8')); } catch { return {}; }
+  try {
+    const text = readFileSync(CONFIG_FILE, 'utf8');
+    return text.trim() ? JSON.parse(text) : {};
+  } catch { return { [UNREAD]: true }; }
 }
 
 /** Retain saved choices when rediscovery separates formerly shared token slots. */
@@ -212,6 +233,7 @@ export function syncNewModels(profile, ids, labels = {}) {
   const have = [...new Set((Array.isArray(ids) ? ids : []).filter((x) => typeof x === 'string' && x.trim()))];
   if (!have.length) return [];
   const cfg = loadSettings();
+  if (cfg[UNREAD]) return []; // the model list must still open
   const key = accountKey(profile);
   cfg.modelWatch ??= {};
   const watch = cfg.modelWatch[key] ??= {};
@@ -324,7 +346,8 @@ export function saveNewMessageDelivery(on) {
 
 function writeSettings(cfg) {
   mkdirSync(dirname(CONFIG_FILE), { recursive: true });
-  writeFileSync(CONFIG_FILE, JSON.stringify({ version: 1, ...cfg }, null, 2), { mode: 0o600 });
+  if (cfg[UNREAD]) throw new Error(`Helm cannot read its settings in ${CONFIG_FILE}. Repair or delete that file, then try again.`);
+  replaceFile(CONFIG_FILE, JSON.stringify({ version: 1, ...cfg }, null, 2));
 }
 
 export function listProjects(cfg = loadSettings()) {

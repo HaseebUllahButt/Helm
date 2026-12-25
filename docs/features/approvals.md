@@ -29,7 +29,8 @@ Pick **fake-ask** in New chat: every message asks to run `echo hi` first.
   shows each one. `helm sudo status | stop` and Settings show and end it.
   A deny note goes back in `helm sudo`'s output, not as a chat message.
   Only this machine's own `helm` and the owner's devices may call
-  `sudo.*`; another machine is refused. v1 runs on the chat's own machine.
+  `sudo.*` or answer the card; another machine is refused. v1 runs on the
+  chat's own machine.
 - **Rule (owner, 2026-11-16):** with no password saved, the card asks for
   it ("agent should ask if not there"). The card saves it with
   `sudo.setup` (sudo checks it first), then answers. The answer never
@@ -55,7 +56,9 @@ Pick **fake-ask** in New chat: every message asks to run `echo hi` first.
   password out of sight, but they are not a wall against a hostile agent:
   it can read the key file, or call `helm sudo stop`. 15-minute allows live
   in memory, so a restart ends them. A command that ran when Helm restarted
-  is never run again: `helm sudo` says its output is lost. The fake sudo
+  is never run again: `helm sudo` says its output is lost. sudo passes a
+  signal only to the shell it started, and that shell then runs its next
+  step; so a stop goes to the whole process group, through sudo. The fake sudo
   runs the command as you, not as root.
 - **Tests:** `test/sudo`, `sudo-cli`.
 

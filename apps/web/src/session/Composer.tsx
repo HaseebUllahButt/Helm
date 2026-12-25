@@ -2,7 +2,7 @@ import { createPortal } from 'react-dom';
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { useNow } from '../useNow';
 import { fitTextarea } from '../fitTextarea';
-import { looksLikeImage, clipboardFiles, isImageAttachment } from './image';
+import { looksLikeImage, pastedFiles, isImageAttachment } from './image';
 import { useDictation, type Transcribe } from './voice';
 import type { Turn } from './types';
 import { caretPastTag, renumberImages, splitTags, wholeTagEdit } from './attachTags';
@@ -631,14 +631,14 @@ function ComposerBody({ suggestion, ask, compacting, draft, setDraft, onSend, on
             enterKeyHint={touch ? 'enter' : 'send'}
             placeholder={completion ? '' : placeholder}
             aria-description={completion ? `Press Tab to insert “${completion}”` : undefined}
-            aria-label={`Message ${engine}`} data-composer=""
+            aria-label={`Message ${engine}`} data-composer="" data-saved=""
             onChange={(e) => {
               historyAt.current = null;
               if (!deleteTags(e.currentTarget, e.target.value)) setDraft(e.target.value);
             }}
             onPaste={(e) => {
               // Text, however long, goes in as it is: the owner reads and edits it there.
-              if (take(clipboardFiles(e.clipboardData))) e.preventDefault();
+              if (take(pastedFiles(e.clipboardData))) e.preventDefault();
             }}
             onKeyDown={(e) => {
               // Enter confirms an IME composition before it is a prompt.
@@ -716,6 +716,7 @@ function ComposerBody({ suggestion, ask, compacting, draft, setDraft, onSend, on
                 aria-label={dictation.state === 'recording' ? `Stop recording, ${fmtSeconds(dictation.seconds)}`
                   : dictation.state === 'working' ? 'transcribing' : 'Speak a message'}
                 aria-pressed={dictation.state === 'recording'}
+                data-unsaved={dictation.state === 'idle' ? undefined : ''}
               >
                 {dictation.state === 'recording' && <span className="mic-wave" aria-hidden="true" />}
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor"

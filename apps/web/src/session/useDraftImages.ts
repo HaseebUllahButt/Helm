@@ -1,15 +1,27 @@
 import { useCallback, useEffect, useMemo, useState, type SetStateAction } from 'react';
-import { txn } from '../idb';
+import { idb, txn } from '../idb';
 
 type Image = { name: string; mime: string; data: string; url: string };
 type StoredImage = Omit<Image, 'url'>;
 // A remounted chat waits for its previous mount's writes before reading.
 const writes = new Map<string, Promise<void>>();
 
+const imagesKey = (env: string, session: string) => `draft-images:${env}:${session}`;
+
+/** Whether the chat still holds unsent images. A failed read says yes: a chat is deleted on this answer. */
+export async function holdsDraftImages(env: string, session: string): Promise<boolean> {
+  const key = imagesKey(env, session);
+  await writes.get(key);
+  // Without a database nothing was saved. The image labels in the words still count.
+  if (!(await idb())) return false;
+  try { return !!(await txn<StoredImage[] | undefined>('kv', 'readonly', store => store.get(key)))?.length; }
+  catch { return true; }
+}
+
 /** Unsent images belong to the chat, even when its page or view closes. */
 export function useDraftImages<T extends Image>(env: string, session: string, onError: (message: string) => void) {
   const scope = useMemo(() => ({
-    key: `draft-images:${env}:${session}`, images: [] as T[],
+    key: imagesKey(env, session), images: [] as T[],
     ready: Promise.resolve(), active: false, pending: 0,
   }), [env, session]);
   const [state, setState] = useState({ scope, images: [] as T[], loading: true, saving: false });

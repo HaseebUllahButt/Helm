@@ -7,7 +7,7 @@ import {
   loadNetwork, saveNetwork, roster, mergeRoster, issueDevice, revoke,
   authenticate, allEndpoints, localKey, deviceToken,
   hubHelloAnswer, issueChallenge, HELLO_PATH, sanitizeRoster, hubTrust, signNetworkProof, checkDeviceRequest,
-  admitMachine,
+  admitMachine, stillMember,
 } from '@helm/protocol/network';
 import { possibleWakers, wakeState } from '@helm/protocol/wake-state';
 import { ROLE } from '@helm/protocol/identity';
@@ -422,8 +422,7 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
     }
 
     if (path === '/api/auth/desktop') {
-      const net = loadNetwork();
-      const trusted = desktopOrigin(req, net);
+      const trusted = desktopOrigin(req, loadNetwork());
       if (!trusted) return reply(res, 403, { error: 'this page is not in this computer\'s network' });
       if (req.method === 'OPTIONS') {
         if (req.headers['access-control-request-private-network'] === 'true') {
@@ -433,6 +432,8 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
       }
       if (req.method !== 'POST') return reply(res, 405, { error: 'POST required' }, trusted);
       const body = await readBody(req).catch(() => ({}));
+      const net = loadNetwork();
+      if (!desktopOrigin(req, net)) return reply(res, 403, { error: 'this page is not in this computer\'s network' });
       if (body.network !== net.id) {
         return reply(res, 409, { error: 'this computer belongs to a different network' }, trusted);
       }
@@ -451,18 +452,18 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
     // answer. Unauthenticated by nature - it is how the caller decides
     // whether we are worth authenticating to. See hubCredential.
     if (path === HELLO_PATH && req.method === 'POST') {
+      const body = await readBody(req).catch(() => ({}));
       const net = loadNetwork();
       if (!net) return json(res, 503, { error: 'this machine is not in a network yet' });
-      const body = await readBody(req).catch(() => ({}));
       const nonce = typeof body?.nonce === 'string' && /^[A-Za-z0-9_-]{16,128}$/.test(body.nonce) ? body.nonce : null;
       if (!nonce) return json(res, 400, { error: 'nonce required' });
       return json(res, 200, hubHelloAnswer(net, nonce));
     }
 
     if (path === '/api/hub/identity' && req.method === 'POST') {
+      const body = await readBody(req, 4096).catch(() => ({}));
       const net = loadNetwork();
       if (!net || net.revoked?.[net.self]) return json(res, 403, { error: 'This machine is no longer a network member.' });
-      const body = await readBody(req, 4096).catch(() => ({}));
       if (typeof body.nonce !== 'string' || !/^[A-Za-z0-9_-]{16,128}$/.test(body.nonce)) return json(res, 400, { error: 'Send a valid challenge.' });
       return json(res, 200, signNetworkProof(net, 'hub-identity', {
         nonce: body.nonce, network: net.id, challenge: issueChallenge(), key: net.machines[net.self]?.codeSignPubkey,
@@ -516,8 +517,8 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
       const caller = signingIn ? null : identify(clientTokenFrom(req.headers.authorization), req);
       if (!signingIn && caller?.claims.role !== ROLE.DEVICE) return json(res, 401, { error: 'Pair this device first.' });
       const body = await readBody(req, 64 * 1024).catch(() => null);
-      const current = loadNetwork();
-      if (caller && (caller.net.id !== current?.id || !current.devices[caller.claims.sub])) {
+      const current = caller ? stillMember(caller.net, caller.claims) : loadNetwork();
+      if (caller && !current) {
         return json(res, 403, { error: 'Pair this device again.' });
       }
       return passkeyRequest(current, origin, caller?.claims.sub, action, body, (code, result) => {
@@ -535,10 +536,11 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
     // is signed with the network key, so every machine in the network will
     // accept it - including ones that have never heard of this device.
     if (path === '/api/auth/login' && req.method === 'POST') {
+      // Read the body first: this route saves the member list, and a copy from
+      // before the wait would undo a removal made during it.
+      const body = await readBody(req).catch(() => ({}));
       const net = loadNetwork();
       if (!net) return json(res, 503, { error: 'this machine is not in a network yet' });
-
-      const body = await readBody(req).catch(() => ({}));
       if (body.proofKey !== undefined && (typeof body.proofKey !== 'string' || body.proofKey.length > 512)) return json(res, 400, { error: 'Send a valid browser key.' });
 
       // A browser on the machine itself signs in with the local key instead of
@@ -621,14 +623,14 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
     // are single-use, short-lived, and only exist because someone with access
     // asked for one moments ago.
     if (path === '/api/join' && req.method === 'POST') {
-      const net = loadNetwork();
-      if (!net) return json(res, 503, { error: 'this machine is not in a network yet' });
-
       if (!joinAllowed()) {
         return json(res, 429, { error: 'too many join attempts - wait a minute' });
       }
 
+      // Read the body first, for the reason given at login above.
       const body = await readBody(req).catch(() => ({}));
+      const net = loadNetwork();
+      if (!net) return json(res, 503, { error: 'this machine is not in a network yet' });
       const code = String(body.code || '').trim().toUpperCase();
       q.inviteSweep.run(now());
       const row = q.inviteGet.get(code);
@@ -672,12 +674,22 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
 
     const who = identify(clientTokenFrom(req.headers.authorization), req);
     if (!who) return json(res, 401, { error: 'unauthorized' });
-    const { net, claims } = who;
+    const { claims } = who;
+    let { net } = who;
+    // Every route below that waits for its body must call this before it acts:
+    // the caller, or another member, can be removed during the wait.
+    const stillIn = () => {
+      const current = stillMember(net, claims);
+      if (current) net = current;
+      else json(res, 401, { error: 'unauthorized' });
+      return !!current;
+    };
 
     if (path === '/api/action' && req.method === 'POST') {
       let body;
       try { body = await readBody(req, 64 * 1024 * 1024); }
       catch { return json(res, 400, { error: 'Cannot read this action.' }); }
+      if (!stillIn()) return;
       if (!body || typeof body.env !== 'string' || !Object.hasOwn(net.machines, body.env)
         || !body.params || typeof body.params !== 'object' || Array.isArray(body.params)) {
         return json(res, 400, { error: 'Choose a valid machine and action.' });
@@ -698,6 +710,7 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
       let body;
       try { body = await readBody(req, 16_384); }
       catch { return json(res, 400, { error: 'invalid read request' }); }
+      if (!stillIn()) return;
       if (!body || typeof body.env !== 'string' || !Object.hasOwn(net.machines, body.env)
         || !body.params || typeof body.params !== 'object' || Array.isArray(body.params)) {
         return json(res, 400, { error: 'invalid machine or parameters' });
@@ -744,6 +757,7 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
     if (path === '/api/share/grant' && req.method === 'POST') {
       const { shareName, publicHosts, mintShareGrant, safeSharePath } = await import('@helm/protocol/share');
       const body = await readBody(req, 8192).catch(() => ({}));
+      if (!stillIn()) return;
       const name = shareName(body?.name);
       const host = String(body?.host ?? '').toLowerCase();
       const hosts = [...publicHosts(net), ...(process.env.HELM_SHARE_DOMAIN ? [process.env.HELM_SHARE_DOMAIN] : [])];
@@ -769,6 +783,7 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
         return json(res, 403, { error: 'only a machine can gossip the roster' });
       }
       const body = await readBody(req).catch(() => ({}));
+      if (!stillIn()) return;
       mergeRoster(net, body);
       return json(res, 200, roster(loadNetwork()));
     }
@@ -785,6 +800,7 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
 
     if (path === '/api/push/subscribe' && req.method === 'POST') {
       const body = await readBody(req).catch(() => ({}));
+      if (!stillIn()) return;
       const endpoint = String(body.endpoint ?? '');
       const p256dh = String(body.keys?.p256dh ?? '');
       const auth = String(body.keys?.auth ?? '');
@@ -805,6 +821,7 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
     if (path === '/api/desktop/wait' && req.method === 'POST') {
       if (!localPage(req)) return json(res, 403, { error: 'only a Helm window on this computer' });
       const body = await readBody(req).catch(() => ({}));
+      if (!stillIn()) return;
       const id = `${claims.sub}:${String(body.window ?? '').slice(0, 40)}`;
       const state = {
         focused: !!body.focused,
@@ -823,6 +840,7 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
 
     if (path === '/api/push/unsubscribe' && req.method === 'POST') {
       const body = await readBody(req).catch(() => ({}));
+      if (!stillIn()) return;
       if (body.endpoint) q.pushDelete.run(String(body.endpoint));
       else for (const row of q.pushForDevice.all(claims.sub)) q.pushDelete.run(row.endpoint);
       return json(res, 200, { ok: true });
@@ -843,8 +861,9 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
     }
 
     if (path === '/api/auth/rotate' && req.method === 'POST') {
-      confirmNetwork(net);
       const body = await readBody(req).catch(() => ({}));
+      if (!stillIn()) return;
+      confirmNetwork(net);
       return json(res, 200, rotatePassword(null, passwordTtl(body.ttlMs)));
     }
 
@@ -860,9 +879,10 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
     if (path === '/api/invite' && req.method === 'POST') {
       // Paired controllers are the owner's devices too: adding a computer
       // must work from a phone just as adding another controller does.
+      const body = await readBody(req).catch(() => ({}));
+      if (!stillIn()) return;
       confirmNetwork(net);
       q.inviteSweep.run(now());
-      const body = await readBody(req).catch(() => ({}));
       // The kind the inviter says the machine will be. Anything outside the
       // set quietly becomes 'pc', the kind with no extra duties - an invite
       // must never mint something the network does not have a meaning for.
