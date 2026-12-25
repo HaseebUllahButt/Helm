@@ -2025,6 +2025,26 @@ function remove() {
   console.log('Each machine blocks it when it gets the updated member list.');
 }
 
+/**
+ * Ask another hub to remove this machine: leaving only deletes files here,
+ * and nobody would hear of it. One hub is enough, the others learn it from
+ * that one. False when none answered.
+ */
+async function removeSelfElsewhere(net) {
+  const own = new Set((net.machines[net.self]?.endpoints ?? []).map(cleanEndpoint));
+  for (const base of orderedEndpoints(net).filter((url) => !own.has(url))) {
+    try {
+      const res = await fetch(`${base}/api/machines/${net.self}`, {
+        method: 'DELETE',
+        headers: { authorization: `Bearer ${await hubCredential(net, base, { timeout: 5000 })}` },
+        signal: AbortSignal.timeout(5000),
+      });
+      if (res.ok || res.status === 404) return true;
+    } catch { /* the next one */ }
+  }
+  return false;
+}
+
 async function leave() {
   const net = loadNetwork();
   if (!net) { console.log('This machine has not joined a network.'); return; }
@@ -2035,6 +2055,8 @@ async function leave() {
     console.log('\nRun again with --yes to confirm.');
     return;
   }
+  const others = Object.keys(net.machines).some((id) => id !== net.self);
+  const told = others && await removeSelfElsewhere(net);
   // Stop the background service first: left running, it would restart and
   // silently create a brand-new network on the next boot.
   const { uninstallService } = await import('../src/service.js');
@@ -2057,7 +2079,8 @@ async function leave() {
   rmSync(join(HELM_DIR, 'config.json'), { force: true });
   rmSync(join(HELM_DIR, 'local.json'), { force: true });
   console.log('This machine left the network. Run `helm up` to start a new network.');
-  console.log('Other machines remove this one when they get the updated member list.');
+  if (told) console.log('Other machines remove this one when they get the updated member list.');
+  else if (others) console.log(`Helm could not tell the other machines. Run this on one of them: helm remove ${short(net.self)}`);
 }
 
 // ---------------------------------------------------------------- dispatch
