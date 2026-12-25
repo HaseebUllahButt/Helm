@@ -386,6 +386,7 @@ export class Link {
       if (!current()) { ws.terminate(); return; }
       this.#backoff = RECONNECT_MIN;
       this.connected = true;
+      this.refused = false;
       this.watched = true;
       this.#heartbeat();
       this.daemon.onLinkUp(this);
@@ -430,6 +431,9 @@ export class Link {
     ws.on('unexpected-response', (_request, response) => {
       response.resume();
       ws.terminate();
+      if (response.statusCode !== 401 || this.refused || !current()) return;
+      this.refused = true;
+      console.log(`[helm] ${this.url} refused the sign-in of this machine. Check that both clocks are correct and that "helm machines" there still lists this machine. Helm tries again.`);
     });
   }
 }

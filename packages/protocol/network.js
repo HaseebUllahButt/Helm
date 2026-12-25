@@ -581,7 +581,10 @@ export function authenticate(net, token) {
   // A browser stays signed in until it is removed. Its expiry is only for
   // older Helm; removal (`revoked` above, roster membership below) ends it.
   if (claims.role === ROLE.DEVICE && !Object.hasOwn(net.devices ?? {}, claims.sub)) return null;
-  if (claims.role !== ROLE.DEVICE && claims.exp !== undefined && !(claims.exp > Date.now())) return null;
+  // `exp` comes from the clock of the machine that signed, which can be wrong.
+  // A handshake credential does not need it: its one-use challenge, checked
+  // last, ends after one minute on this hub's own clock.
+  if (claims.role === ROLE.MACHINE && claims.ch === undefined && claims.exp !== undefined && !(claims.exp > Date.now())) return null;
   // A credential that names a hub is good at that hub only. A machine that
   // has updated always names one, so a credential of its without a name was
   // signed for someone else's hello.

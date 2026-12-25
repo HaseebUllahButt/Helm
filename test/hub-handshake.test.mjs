@@ -38,14 +38,20 @@ test('a hub proves itself, and its credential is good once', async (t) => {
   // Right key, but a challenge this hub never issued.
   assert.equal((await ask(N.oneTimeToken(net, 'made-up-challenge'))).status, 401);
 
-  // An expired one-time token is refused even with a live challenge.
-  const { mintToken, ROLE } = await import('@helm/protocol/identity');
-  const hello = await (await fetch(`${base}${N.HELLO_PATH}`, {
+  // The hub's own clock ends a credential after a minute. The clock of the
+  // machine that signed can be wrong, so its end time decides nothing.
+  const at = async (offset, run) => {
+    const clock = t.mock.method(Date, 'now', () => performance.timeOrigin + performance.now() + offset);
+    try { return await run(); } finally { clock.mock.restore(); }
+  };
+  const { challenge } = await (await fetch(`${base}${N.HELLO_PATH}`, {
     method: 'POST', headers: { 'content-type': 'application/json' },
     body: JSON.stringify({ nonce: 'n'.repeat(24) }),
   })).json();
-  const stale = mintToken(net.key, { net: net.id, sub: net.self, role: ROLE.MACHINE, ch: hello.challenge, exp: Date.now() - 1 });
-  assert.equal((await ask(stale)).status, 401);
+  const slow = await at(-3600_000, () => N.oneTimeToken(net, challenge, net.self));
+  assert.equal((await ask(slow)).status, 200, 'a slow clock does not lock a machine out');
+  const old = await N.hubCredential(net, base);
+  assert.equal((await at(61_000, () => ask(old))).status, 401, 'an unused credential ends after a minute');
 
   // A nonce that is not one is refused rather than MAC'd.
   const bad = await fetch(`${base}${N.HELLO_PATH}`, {
