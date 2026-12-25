@@ -11,6 +11,7 @@ import { loadModels, saveModels } from '../modelCache';
 import { followModelRefresh } from '../modelRefresh';
 import { ChoiceSheet, Controls, trayPrefs, type Kind } from '../session/Controls';
 import type { StartInfo } from '../startingChats';
+import { useDraftStorage } from '../useDraftStorage';
 import { ago } from './common';
 import { useAccountLimits } from '../AccountLimits';
 import { balanced } from '../balancer';
@@ -71,7 +72,10 @@ export function Home({ client, machines, needs, brain, near, onOpenMachine, onDa
   const [catalog, setCatalog] = useState<ModelList | null>(null);
   const [picks, setPicks] = useState<Picks>({});
   const [sheet, setSheet] = useState<'machine' | 'agent' | null>(null);
-  const [text, setText] = useState('');
+  // The words outlive this screen, like a chat's.
+  const storage = useDraftStorage('home', 'new-chat');
+  const [text, setTextNow] = useState(storage.initial);
+  const setText = (next: string) => { setTextNow(next); storage.save(next); };
   const [error, setError] = useState('');
   const box = useRef<HTMLTextAreaElement>(null);
 
@@ -158,7 +162,7 @@ export function Home({ client, machines, needs, brain, near, onOpenMachine, onDa
       { startParams: params, envId: env, title: 'Sketch', folder: null, account: agent.account, profileId: agent.profile.id, engine: agent.engine, agent: engineOf(agent.engine).label },
       () => client.rpc<{ session: Session }>(env, 'session.start', params, 70_000).then((r) => r.session),
       text.trim(),
-    ); } catch { setError('Cannot save this chat. Keep your text and try again.'); }
+    ); setText(''); } catch { setError('Cannot save this chat. Keep your text and try again.'); }
   };
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); start(); }
@@ -241,6 +245,7 @@ export function Home({ client, machines, needs, brain, near, onOpenMachine, onDa
       </div>
       {machine && <CodexLogin key={machine.id} client={client} env={machine} choices={logins} onReady={() => setAccount('')} />}
       {error && <p className="error" role="alert">{error}</p>}
+      {storage.error && <p className="error" role="alert">{storage.error.replace('this chat', 'this screen')}</p>}
       {moved?.until !== undefined && <p className="home-balance" role="status">
         {agentName(moved.from ?? moved.account)} is out of limit{moved.until ? `, back ${whenPhrase(moved.until * 1000, limits.now)}` : ''}.
         {moved.from && <> This chat uses {agentName(moved.account)}. <button type="button" className="linkish"
