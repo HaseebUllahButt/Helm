@@ -8,6 +8,14 @@ import { loadModels, saveModels } from '../modelCache';
 import { followModelRefresh } from '../modelRefresh';
 import { engineOf } from '../engines';
 
+/** The owner's changes to the list `was`, on the list as it is now. An empty list means "all models", so it is never merged. */
+function withChanges(mine: Set<string>, was: string[], next: string[]) {
+  if (mine.size === was.length && was.every((m) => mine.has(m))) return new Set(next);
+  if (!mine.size || !next.length) return mine;
+  const out = new Set([...next.filter((m) => mine.has(m) || !was.includes(m)), ...[...mine].filter((m) => !was.includes(m))]);
+  return out.size ? out : mine;
+}
+
 /**
  * The model prefs editor for one account: a checklist over the CLI's full
  * list - long for opencode, so it filters - plus the model new sessions
@@ -30,10 +38,9 @@ export function ModelPrefsView({ client, env, account, onBack }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const eng = engineOf(account.engine);
-  // What this screen showed before the owner changed it. The machine then
-  // saves only the owner's changes, and keeps those from another device.
-  const shown = useRef({ default: '', approved: [] as string[], auto: true, effort, mode, speed });
-  const touched = useRef(false);
+  // The saved values under the owner's changes. The machine then saves only
+  // those changes, and keeps what another device saved.
+  const saved = useRef({ default: '', approved: [] as string[], auto: true, effort, mode, speed });
 
   useEffect(() => {
     let stale = false;
@@ -43,14 +50,20 @@ export function ModelPrefsView({ client, env, account, onBack }: {
       setList(r);
       if (!initialized) {
         setNews(r.news ?? []);
-        // A change made on the remembered list stays when the real one lands.
-        if (!touched.current) {
-          const approved = r.prefs?.approved ?? [], def = r.prefs?.default ?? '';
-          setApproved(new Set(approved));
-          setDef(def);
-          setAuto(r.auto !== false);
-          Object.assign(shown.current, { default: def, approved, auto: r.auto !== false });
-        }
+        // A change made on the remembered values stays when the real ones land.
+        const was = saved.current, real = r.defaults === undefined ? was : r.defaults;
+        const next = {
+          default: r.prefs?.default ?? '', approved: r.prefs?.approved ?? [], auto: r.auto !== false,
+          effort: real?.effort ?? '', mode: real?.mode === 'plan' ? '' : real?.mode ?? '', speed: real?.speed ?? '',
+        };
+        saved.current = next;
+        const keep = <T,>(before: T, after: T) => (now: T) => now === before ? after : now;
+        setApproved((now) => withChanges(now, was.approved, next.approved));
+        setDef(keep(was.default, next.default));
+        setAuto(keep(was.auto, next.auto));
+        setEffort(keep(was.effort, next.effort));
+        setMode(keep(was.mode, next.mode));
+        setSpeed(keep(was.speed, next.speed));
       }
       if (!remembered) initialized = true;
       if (!remembered) saveModels(env.id, account.profile.id, r, true);
@@ -67,7 +80,6 @@ export function ModelPrefsView({ client, env, account, onBack }: {
   }, [client, env.id, account.profile.id]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const toggle = (m: string) => {
-    touched.current = true;
     const next = new Set(approved);
     if (next.has(m)) next.delete(m); else next.add(m);
     // A default has to be something the picker offers - unless the picker
@@ -78,7 +90,7 @@ export function ModelPrefsView({ client, env, account, onBack }: {
 
   const save = async () => {
     setBusy(true); setError('');
-    const base = shown.current;
+    const base = saved.current;
     try {
       await Promise.all([
         client.rpc(env.id, 'model.prefs', {
@@ -160,7 +172,7 @@ export function ModelPrefsView({ client, env, account, onBack }: {
               </div>
             )}
             <div className="section">Start new chats with</div>
-            <select value={def} onChange={(e) => { touched.current = true; setDef(e.target.value); }} disabled={!defaults.length}>
+            <select value={def} onChange={(e) => setDef(e.target.value)} disabled={!defaults.length}>
               <option value="">Agent default</option>
               {defaults.map((m) => <option key={m} value={m}>{list.labels?.[m] ?? m}</option>)}
             </select>
@@ -201,7 +213,7 @@ export function ModelPrefsView({ client, env, account, onBack }: {
 
             <div className="section">new models</div>
             <div className="rows">
-              <button className="row tall toggle" role="switch" aria-checked={auto} onClick={() => { touched.current = true; setAuto(!auto); }}>
+              <button className="row tall toggle" role="switch" aria-checked={auto} onClick={() => setAuto(!auto)}>
                 <span className="grow">
                   <span className="rt">Add new models automatically</span>
                   <span className="rm wrap">Helm selects new models. It also updates defaults that follow the newest model.</span>
