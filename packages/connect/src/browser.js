@@ -272,7 +272,7 @@ export class BrowserManager {
     // `mode` sets the browser mode for this run only (tests); else the saved choice counts.
     this.extensionWaitMs = extensionWaitMs; this.browsers = browsers; this.modeChoice = mode;
     this.launchWindow = launchWindow; this.windowCheck = canWindow; this.ownerQuietMs = ownerQuietMs; this.windowContexts = new Map(); this.windowIdleMs = windowIdleMs;
-    this.logins = logins; this.loginImports = new Map(); this.directory = directory; this.session = session; this.launch = launch; this.now = now; this.idleMs = idleMs; this.actionTimeoutMs = actionTimeoutMs; this.tabs = new Map(); this.contexts = new Map(); this.serial = new Map(); this.groupTitles = new Map(); this.recovered = new Map(); this.suspending = new Set(); this.browser = null;
+    this.logins = logins; this.loginImports = new Map(); this.directory = directory; this.session = session; this.launch = launch; this.now = now; this.idleMs = idleMs; this.actionTimeoutMs = actionTimeoutMs; this.tabs = new Map(); this.contexts = new Map(); this.serial = new Map(); this.groupTitles = new Map(); this.recovered = new Map(); this.unread = new Set(); this.restores = new Map(); this.tabWrites = new Map(); this.suspending = new Set(); this.browser = null;
     this.flows = new BrowserFlows(directory);
   }
   /** A screen can appear after Helm starts, when its service starts before the desktop. Once seen, windows stay on. */
@@ -554,6 +554,7 @@ export class BrowserManager {
   async context(sessionId, loginSeed) {
     this.owner(sessionId);
     if (this.contexts.has(sessionId)) return this.contexts.get(sessionId);
+    if (!this.recovered.has(sessionId)) this.unread.add(sessionId);
     if (this.canWindow) {
       const pending = this.windowContext(sessionId, loginSeed);
       this.contexts.set(sessionId, pending);
@@ -881,6 +882,8 @@ export class BrowserManager {
     const existing = [...this.tabs.values()].find(t => t.page === page); if (existing) return existing;
     const tab = { id: id(), sessionId, engine: 'chromium', page, title: '', console: [], network: [], downloads: [], lastUsed: this.now(), dialog: null, window: !!page.context?.().helmWindow, patched: !!page.context?.().helmPatched };
     this.tabs.set(tab.id, tab);
+    // Until the restore names this tab after its saved row, only the row is kept.
+    tab.placing = this.restores.get(sessionId);
     if (tab.window && !page.context?.().helmOwnBrowser) void keepDrawing(page);
     tab.fetching = new Set(); tab.quietAt = 0;
     const changed = () => { tab.quietAt = Date.now(); for (const wake of tab.settleWaiters || []) wake(); };
@@ -889,7 +892,7 @@ export class BrowserManager {
     page.on('requestfinished', finished); page.on('requestfailed', finished);
     page.on('close', () => {
       this.tabs.delete(tab.id);
-      if (this.suspending.has(sessionId)) return;
+      if (this.suspending.has(sessionId) || tab.placing) return;
       if (tab.explicitClose) { if (!this.stopping) this.discardDownloads(tab); return; }
       // A tab nobody closed: Chromium may be going down with Helm, in either
       // order. It stays in the saved list until the browser is seen alive
@@ -939,77 +942,113 @@ export class BrowserManager {
   async recover(sessionId) {
     this.owner(sessionId);
     if (!this.recovered.has(sessionId)) this.recovered.set(sessionId, (async () => {
-      for (const [key, orphan] of this.orphans || []) if (orphan.sessionId === sessionId) this.orphans.delete(key);
-      let rows; try { rows = JSON.parse(await readFile(join(this.directory, sessionId, 'tabs.json'), 'utf8')); } catch { return; }
-      if (!Array.isArray(rows)) return;
-      const restore = [];
-      const connected = this.relay?.profiles ?? [];
-      const saved = await this.savedOwnProfile(sessionId);
-      const defer = (row, profileChoice) => (this.orphans ||= new Map()).set(row.id, {
-        sessionId, row: profileChoice ? { ...row, profileChoice } : row,
-      });
-      let later = false;
-      for (const row of rows) {
-        if (row.engine !== 'chromium' || !/^[a-f0-9]{16}$/.test(row.id)) continue;
-        if (this.tabs.has(row.id)) continue;
-        const context = await this.context(sessionId);
-        const own = context.helmOwnBrowser;
-        const savedProfile = row.profileChoice ?? (!row.profileMark ? saved : undefined);
-        const copied = !own && isCopiedMark(row.profileMark) && await this.savedCopiedProfile(sessionId, context);
-        const mark = own ? row.profileMark || (await this.ownProfile(sessionId, null, { connect: false, remember: false, savedProfile }).catch(() => null))?.mark
-          : copied ? copiedMark(copied) : null;
-        if (own ? !connected.includes(mark) : row.profileMark ? mark !== row.profileMark : savedProfile) {
-          defer(row, savedProfile);
-          later = true;
-          continue;
-        }
-        // The window stayed open through a restart: its tab is already there, loaded.
-        let left;
-        for (const page of context.helmUnclaimed || []) {
-          if (page.isClosed() || page.url() !== row.url) continue;
-          if (own && await this.tabProfileMark({ page }) !== mark) continue;
-          left = page;
-          break;
-        }
-        if (left) context.helmUnclaimed.delete(left);
-        const kept = left ? this.register(sessionId, left) : null;
-        let address = 'about:blank'; try { address = httpUrl(row.url); } catch { /* keep the tab available to retry */ }
-        restore.push({ row, context, kept, address, mark, savedProfile });
+      // Pages take seconds to open. Until every saved row is back, the tab
+      // list keeps the rows no tab holds yet, so a stop in between loses none.
+      const run = {}; this.unread.add(sessionId); this.restores.set(sessionId, run);
+      const mine = () => this.restores.get(sessionId) === run;
+      try {
+        const later = await this.restoreTabs(sessionId);
+        if (mine()) { this.unread.delete(sessionId); if (later) this.recovered.delete(sessionId); }
+      } catch (error) {
+        if (mine()) this.recovered.delete(sessionId);
+        // The next step opens these rows again: a page left half open goes.
+        for (const tab of [...this.tabs.values()]) if (tab.placing === run) { this.tabs.delete(tab.id); void tab.page.close().catch(() => {}); }
+        throw error;
+      } finally {
+        if (mine()) this.restores.delete(sessionId);
+        for (const tab of this.tabs.values()) if (tab.placing === run) tab.placing = null;
       }
-      // The tabs open together, each at its address. One whose site is slow
-      // to answer opens empty and loads behind, as before.
-      const group = this.tabGroup(sessionId); this.groupTitles.set(sessionId, group.title);
-      const pages = await Promise.all(restore.map(({ context, kept, address, mark }) =>
-        kept?.page || this.newPage(context, address, { profile: context.helmOwnBrowser ? mark : undefined, group }).catch(() => mark ? null : context.newPage())));
-      for (const [index, { row, kept, address, mark, savedProfile }] of restore.entries()) {
-        const page = pages[index];
-        if (!page) { defer(row, savedProfile); later = true; continue; }
-        const tab = kept || this.register(sessionId, page);
-        this.tabs.delete(tab.id); tab.id = row.id; tab.title = row.title || tab.title || ''; this.tabs.set(tab.id, tab);
-        if (mark) tab.profileMark = mark;
-        // The owner held this tab before Helm restarted: it stays held.
-        if (row.held && tab.window) { tab.hold = cleanHold(row.held); void this.showHold(tab).catch(() => {}); }
-        if (!tab.window && row.viewport && Number.isInteger(row.viewport.width) && row.viewport.width >= 240 && row.viewport.width <= 1920 && Number.isInteger(row.viewport.height) && row.viewport.height >= 200 && row.viewport.height <= 1200) await page.setViewportSize(row.viewport);
-        for (const download of (Array.isArray(row.downloads) ? row.downloads : []).slice(-20)) {
-          if (!/^[a-f0-9]{16}$/.test(download.id || '') || typeof download.name !== 'string') continue;
-          const path = join(this.directory, sessionId, 'downloads', `${download.id}-${basename(download.name)}`);
-          tab.downloads.push({ ...download, name: basename(download.name), path, status: download.status === 'ready' && existsSync(path) ? 'ready' : 'failed' });
-        }
-        if (kept) continue;
-        // Loads in the background: the tab list answers now, and each page fills in as it arrives.
-        if (address !== 'about:blank') { tab.url = address; tab.ready = (page.helmGoing ? this.arrive(page, address) : page.goto(address, { waitUntil: 'domcontentloaded' })).then(() => {}, () => {}); }
-        else tab.ready = this.blank(page);
-      }
-      if (later) this.recovered.delete(sessionId);
-    })().catch(error => { this.recovered.delete(sessionId); throw error; }));
+    })());
     return this.recovered.get(sessionId);
+  }
+  /** Open the saved tabs again. True when some still wait for their own profile. */
+  async restoreTabs(sessionId) {
+    await this.tabWrites.get(sessionId)?.catch(() => {});
+    const rows = await this.savedRows(sessionId);
+    for (const [key, orphan] of this.orphans || []) if (orphan.sessionId === sessionId) this.orphans.delete(key);
+    const restore = [];
+    const connected = this.relay?.profiles ?? [];
+    const saved = await this.savedOwnProfile(sessionId);
+    const defer = (row, profileChoice) => (this.orphans ||= new Map()).set(row.id, {
+      sessionId, row: profileChoice ? { ...row, profileChoice } : row,
+    });
+    let later = false;
+    for (const row of rows) {
+      if (this.tabs.has(row.id)) continue;
+      const context = await this.context(sessionId);
+      const own = context.helmOwnBrowser;
+      const savedProfile = row.profileChoice ?? (!row.profileMark ? saved : undefined);
+      const copied = !own && isCopiedMark(row.profileMark) && await this.savedCopiedProfile(sessionId, context);
+      const mark = own ? row.profileMark || (await this.ownProfile(sessionId, null, { connect: false, remember: false, savedProfile }).catch(() => null))?.mark
+        : copied ? copiedMark(copied) : null;
+      if (own ? !connected.includes(mark) : row.profileMark ? mark !== row.profileMark : savedProfile) {
+        defer(row, savedProfile);
+        later = true;
+        continue;
+      }
+      // The window stayed open through a restart: its tab is already there, loaded.
+      let left;
+      for (const page of context.helmUnclaimed || []) {
+        if (page.isClosed() || page.url() !== row.url) continue;
+        if (own && await this.tabProfileMark({ page }) !== mark) continue;
+        left = page;
+        break;
+      }
+      if (left) context.helmUnclaimed.delete(left);
+      const kept = left ? this.register(sessionId, left) : null;
+      let address = 'about:blank'; try { address = httpUrl(row.url); } catch { /* keep the tab available to retry */ }
+      restore.push({ row, context, kept, address, mark, savedProfile });
+    }
+    // The tabs open together, each at its address. One whose site is slow
+    // to answer opens empty and loads behind, as before.
+    const group = this.tabGroup(sessionId); this.groupTitles.set(sessionId, group.title);
+    const pages = await Promise.all(restore.map(({ context, kept, address, mark }) =>
+      kept?.page || this.newPage(context, address, { profile: context.helmOwnBrowser ? mark : undefined, group }).catch(() => mark ? null : context.newPage())));
+    if (restore.some(({ context }) => context.helmClosed)) throw new Error('The browser closed while your tabs were opening. Try again.');
+    for (const [index, { row, kept, address, mark, savedProfile }] of restore.entries()) {
+      const page = pages[index];
+      if (!page) { defer(row, savedProfile); later = true; continue; }
+      const tab = kept || this.register(sessionId, page);
+      this.tabs.delete(tab.id); tab.id = row.id; tab.title = row.title || tab.title || ''; this.tabs.set(tab.id, tab);
+      if (mark) tab.profileMark = mark;
+      // The owner held this tab before Helm restarted: it stays held.
+      if (row.held && tab.window) { tab.hold = cleanHold(row.held); void this.showHold(tab).catch(() => {}); }
+      for (const download of (Array.isArray(row.downloads) ? row.downloads : []).slice(-20)) {
+        if (!/^[a-f0-9]{16}$/.test(download.id || '') || typeof download.name !== 'string') continue;
+        const path = join(this.directory, sessionId, 'downloads', `${download.id}-${basename(download.name)}`);
+        tab.downloads.push({ ...download, name: basename(download.name), path, status: download.status === 'ready' && existsSync(path) ? 'ready' : 'failed' });
+      }
+      tab.placing = null;
+      if (!tab.window && row.viewport && Number.isInteger(row.viewport.width) && row.viewport.width >= 240 && row.viewport.width <= 1920 && Number.isInteger(row.viewport.height) && row.viewport.height >= 200 && row.viewport.height <= 1200) await page.setViewportSize(row.viewport);
+      if (kept) continue;
+      // Loads in the background: the tab list answers now, and each page fills in as it arrives.
+      if (address !== 'about:blank') { tab.url = address; tab.ready = (page.helmGoing ? this.arrive(page, address) : page.goto(address, { waitUntil: 'domcontentloaded' })).then(() => {}, () => {}); }
+      else tab.ready = this.blank(page);
+    }
+    return later;
   }
   /** Coalesce the tab-list write after busy bursts of actions; navigation, close, idle and stop still write at once. */
   persistSoon(sessionId) {
     const timers = this.persistTimers ||= new Map(); if (timers.has(sessionId)) return;
     const timer = setTimeout(() => { timers.delete(sessionId); if ([...this.tabs.values()].some(t => t.sessionId === sessionId && t.engine === 'chromium')) void this.persistTabs(sessionId).catch(() => {}); }, 1000); timer.unref?.(); timers.set(sessionId, timer);
   }
-  async persistTabs(sessionId) { clearTimeout(this.persistTimers?.get(sessionId)); this.persistTimers?.delete(sessionId); const folder = join(this.directory, sessionId); mkdirSync(folder, { recursive: true, mode: 0o700 }); await writeFile(join(folder, 'tabs.json'), JSON.stringify([...[...this.tabs.values()].filter(t => t.sessionId === sessionId).map(t => this.savedTab(t)), ...[...this.orphans?.values() || []].filter(o => o.sessionId === sessionId && !this.tabs.has(o.row.id)).map(o => o.row)]), { mode: 0o600 }); }
+  async persistTabs(sessionId) {
+    clearTimeout(this.persistTimers?.get(sessionId)); this.persistTimers?.delete(sessionId);
+    const rows = [...[...this.tabs.values()].filter(t => t.sessionId === sessionId && !t.placing).map(t => this.savedTab(t)), ...[...this.orphans?.values() || []].filter(o => o.sessionId === sessionId && !this.tabs.has(o.row.id)).map(o => o.row)];
+    const ids = this.unread.has(sessionId) && new Set(rows.map(row => row.id));
+    await this.writeTabs(sessionId, async saved => ids ? [...rows, ...(await saved()).filter(row => !ids.has(row.id))] : rows);
+  }
+  /** One write of a chat's tab list at a time, each complete before it replaces the last. */
+  async writeTabs(sessionId, change) {
+    const folder = join(this.directory, sessionId), before = this.tabWrites.get(sessionId);
+    const write = (async () => {
+      await before?.catch(() => {});
+      mkdirSync(folder, { recursive: true, mode: 0o700 });
+      await this.writePrivate(join(folder, 'tabs.json'), await change(() => this.savedRows(sessionId)));
+    })();
+    this.tabWrites.set(sessionId, write);
+    try { await write; } finally { if (this.tabWrites.get(sessionId) === write) this.tabWrites.delete(sessionId); }
+  }
   /** What a closed window, or a restart, left: the saved tab list. */
   async savedRows(sessionId) {
     try { const rows = JSON.parse(await readFile(join(this.directory, sessionId, 'tabs.json'), 'utf8')); return Array.isArray(rows) ? rows.filter(row => row?.engine === 'chromium' && /^[a-f0-9]{16}$/.test(row.id)) : []; } catch { return []; }
@@ -1750,7 +1789,7 @@ export class BrowserManager {
   async save(sessionId) { const context = await this.contexts.get(sessionId); if (context) { (this.savedAt ||= new Map()).set(sessionId, this.now()); await this.saveContext(sessionId, context); } }
   async close(sessionId, tabId) {
     // A sleeping tab closes without waking its window.
-    if (this.canWindow && !this.contexts.has(sessionId) && !this.tabs.has(tabId)) { this.owner(sessionId); const rows = await this.savedRows(sessionId); if (!rows.some(row => row.id === tabId)) throw new Error('browser tab not found in this thread'); await writeFile(join(this.directory, sessionId, 'tabs.json'), JSON.stringify(rows.filter(row => row.id !== tabId)), { mode: 0o600 }); return { ok: true }; }
+    if (this.canWindow && !this.contexts.has(sessionId) && !this.tabs.has(tabId)) { this.owner(sessionId); const rows = await this.savedRows(sessionId); if (!rows.some(row => row.id === tabId)) throw new Error('browser tab not found in this thread'); this.orphans?.delete(tabId); await this.writeTabs(sessionId, async saved => (await saved()).filter(row => row.id !== tabId)); return { ok: true }; }
     await this.recover(sessionId);
     if (!this.tabs.has(tabId) && this.orphans?.get(tabId)?.sessionId === sessionId) {
       this.orphans.delete(tabId);
@@ -1764,7 +1803,8 @@ export class BrowserManager {
     const fallback = this.shared;
     if (fallback?.helmFallback && !fallback.helmClosed && this.extended && this.relay?.connected) {
       const tabs = [...this.tabs.values()].filter(t => t.page?.context?.() === fallback);
-      if (tabs.every(t => !this.serial.has(t.id) && !t.dialog)) await this.closeShared();
+      // Tabs that are still opening again move once they are all there.
+      if (!this.restores.size && tabs.every(t => !this.serial.has(t.id) && !t.dialog)) await this.closeShared();
     }
     for (const sid of [...this.contexts.keys()]) {
       const tabs = [...this.tabs.values()].filter(t => t.sessionId === sid && t.engine === 'chromium');
@@ -1809,12 +1849,13 @@ export class BrowserManager {
     try {
       const context = await this.contexts.get(sessionId)?.catch(() => null);
       this.windowContexts.delete(sessionId); this.contexts.delete(sessionId); this.recovered.delete(sessionId);
-      clearTimeout(this.persistTimers?.get(sessionId)); this.persistTimers?.delete(sessionId); this.savedAt?.delete(sessionId);
+      clearTimeout(this.persistTimers?.get(sessionId)); this.persistTimers?.delete(sessionId); this.savedAt?.delete(sessionId); this.unread.delete(sessionId);
       for (const [key, orphan] of this.orphans || []) if (orphan.sessionId === sessionId) this.orphans.delete(key);
       if (context?.helmWindow) await this.closeTabs(sessionId);
       else await context?.close().catch(() => {});
       for (const tab of [...this.tabs.values()]) if (tab.sessionId === sessionId) this.tabs.delete(tab.id);
       await stopWindow(windowProfile(this.directory, sessionId));
+      await this.tabWrites.get(sessionId)?.catch(() => {});
       await rm(join(this.directory, sessionId), { recursive: true, force: true });
     } finally { this.suspending.delete(sessionId); }
     await this.closeIfEmpty();

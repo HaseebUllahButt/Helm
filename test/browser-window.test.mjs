@@ -110,6 +110,25 @@ test('a closed window keeps its tabs asleep; listing does not reopen it, the age
   assert.equal(windows.length, 2); assert.equal((await manager.list('one')).open, true);
 });
 
+test('a Helm restart, or a move to the owner’s browser, while saved tabs open again loses none of them', { timeout: 60000, skip: noChromium }, async t => {
+  const held = [], waiters = []; let asked = 0;
+  const slow = createServer((req, res) => { asked++; held.push(res); for (const wake of waiters.splice(0)) wake(); });
+  await new Promise(resolve => slow.listen(0, '127.0.0.1', resolve));
+  t.after(() => { slow.closeAllConnections(); slow.close(); });
+  const { manager, url } = await setup(t);
+  const rows = [`${url}/a`, `http://127.0.0.1:${slow.address().port}/b`, `${url}/c`].map((address, i) => ({ id: String(i).repeat(16), engine: 'chromium', url: address }));
+  mkdirSync(join(manager.directory, 'one')); writeFileSync(join(manager.directory, 'one', 'tabs.json'), JSON.stringify(rows));
+  const step = manager.run('one', rows[0].id, { kind: 'look' }).catch(() => {});
+  while (!asked) await new Promise(resolve => waiters.push(resolve));
+  // The owner's browser connects: the tabs move only once they are all open.
+  const { shared, modeChoice } = manager;
+  shared.helmFallback = true; manager.modeChoice = 'extended'; manager.relay = { connected: true, stop: async () => {} };
+  await manager.sweep(); manager.modeChoice = modeChoice; manager.relay = null;
+  assert.ok(manager.shared === shared, 'the window stays while its tabs open');
+  await manager.stop(); await step;
+  assert.deepEqual((await manager.savedRows('one')).map(row => row.id).sort(), rows.map(row => row.id));
+});
+
 test('a saved browser tab waits for its own profile after Helm restarts', async () => {
   const directory = mkdtempSync(join(process.env.HELM_DIR, 'profile-'));
   const chat = 'chat', id = 'abcd'.repeat(4), url = 'https://example.test/chat';
