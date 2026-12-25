@@ -5,6 +5,7 @@ import { HELM_DIR } from './paths.js';
 import { EventFile } from './event-file.js';
 import { latestToolEvent } from './event-stream.js';
 import { nativeReader } from './log-index-native.js';
+import { ScanStore, fileStamp } from './scan-store.js';
 
 const scanGlancePositions = nativeReader('scanGlancePositions');
 
@@ -340,6 +341,26 @@ function retain(tail, older, full = event => event, legacy) {
  * and `list()` touched them all.
  */
 const OPEN_LOGS = 24;
+/** A smaller log is read again as fast as its saved scan would be. */
+const SCAN_KEEP_BYTES = 32 * 1024;
+
+/** The last `n` non-empty lines of a file (every line for 0), without reading a long file whole. */
+function lastLines(file, n) {
+  if (!(n > 0)) return readFileSync(file, 'utf8').split('\n').filter(Boolean);
+  const fd = openSync(file, 'r');
+  try {
+    const { size } = fstatSync(fd);
+    for (let want = 256 * 1024; ; want *= 4) {
+      const start = Math.max(0, size - want), bytes = Buffer.allocUnsafe(size - start);
+      let read = 0;
+      while (read < bytes.length) { const got = readSync(fd, bytes, read, bytes.length - read, start + read); if (!got) break; read += got; }
+      // The first line can be cut: it starts after the first line end.
+      const from = start ? bytes.indexOf(10) + 1 : 0;
+      const lines = start && !from ? [] : bytes.toString('utf8', from, read).split('\n').filter(Boolean);
+      if (!start || lines.length >= n) return lines.slice(-n);
+    }
+  } finally { closeSync(fd); }
+}
 
 export class EventLog {
   /** sessionId -> { seq, events[] }, least recently used first */
@@ -352,9 +373,15 @@ export class EventLog {
    */
   #pending = new Map();
 
+  #scans;
+
   constructor(dir = EVENTS_DIR) {
     this.dir = dir;
+    this.#scans = new ScanStore(dir);
   }
+
+  /** Save what the next start can reuse, and let go of the file. */
+  close() { this.#scans.close(); }
 
   #file(id) { return join(this.dir, `${id}.jsonl`); }
 
@@ -854,14 +881,18 @@ export class EventLog {
    * re-parsed their whole log, and a busy machine sat at full CPU. A log not
    * already open is read here without being cached or compacted.
    */
-  derive(id, fn, n = 400) {
+  derive(id, fn, n = 400, { name = '' } = {}) {
     const log = this.#logs.get(id);
-    let stamp = log ? `seq:${log.seq}:${log.first}` : 'none';
-    if (!log) { try { const st = statSync(this.#file(id)); stamp = `file:${st.size}:${st.mtimeMs}`; } catch {} }
+    let stamp = log ? `seq:${log.seq}:${log.first}` : 'none', size = 0;
+    if (!log) { try { const st = statSync(this.#file(id)); stamp = fileStamp(st); size = st.size; } catch {} }
     let kept = this.#derived.get(id);
     if (!kept) this.#derived.set(id, kept = new Map());
     const hit = kept.get(fn);
     if (hit?.stamp === stamp) return hit.value;
+    // A named value of a closed log also outlives this run of Helm.
+    const saves = !log && name && size > SCAN_KEEP_BYTES;
+    const saved = saves ? this.#scans.get(id, stamp, name) : null;
+    if (saved) { kept.set(fn, { stamp, value: saved }); return saved; }
     let events = log?.events ?? [];
     if (!log && (fn === activeTurnFromEvents || fn === legacyActiveTurnFromEvents) && n === 0) {
       // Live-turn state needs only turn records. Share the restart scan so
@@ -870,12 +901,13 @@ export class EventLog {
       // not also keep every historical prompt just to remember one turn.
       events = this.glance(id, { cache: false }).turns;
     } else if (!log && stamp !== 'none') {
-      const lines = readFileSync(this.#file(id), 'utf8').split('\n').filter(Boolean).slice(-n);
+      const lines = lastLines(this.#file(id), n);
       events = [];
       for (const line of lines) { try { events.push(JSON.parse(line)); } catch { /* a torn last line */ } }
     }
     const value = fn(n > 0 && events.length > n ? events.slice(-n) : events);
     kept.set(fn, { stamp, value });
+    if (saves) this.#scans.set(id, stamp, value, name);
     return value;
   }
 
@@ -895,10 +927,16 @@ export class EventLog {
     const pick = (turns, seq) => ({ seq, turns, pending: this.pending(id) });
     const log = this.#logs.get(id);
     if (log) return pick(log.events.filter(isTurn), log.seq);
-    let stamp = null;
-    try { const st = statSync(this.#file(id)); stamp = `${st.size}:${st.mtimeMs}`; } catch { /* no log yet */ }
+    let stamp = null, size = 0;
+    try { const st = statSync(this.#file(id)); stamp = fileStamp(st); size = st.size; } catch { /* no log yet */ }
     const hit = stamp && this.#glanced.get(id);
     if (hit?.stamp === stamp) return pick(hit.turns, hit.seq);
+    const saved = size > SCAN_KEEP_BYTES ? this.#scans.get(id, stamp) : null;
+    if (saved) {
+      if (!this.#pending.has(id)) this.#pending.set(id, new Map(saved.pending.map(e => [e.requestId, e])));
+      if (cache) this.#glanced.set(id, { stamp, seq: saved.seq, turns: saved.turns });
+      return pick(saved.turns, saved.seq);
+    }
     let buf = null;
     try { buf = stamp ? readFileSync(this.#file(id)) : null; } catch { /* removed meanwhile */ }
     // Where each non-empty line starts. Searching the bytes and decoding only
@@ -943,6 +981,7 @@ export class EventLog {
     }
     if (!this.#pending.has(id)) this.#pending.set(id, open);
     if (cache) this.#glanced.set(id, { stamp, seq, turns });
+    if (size > SCAN_KEEP_BYTES) this.#scans.set(id, stamp, { seq, turns, pending: [...open.values()] });
     return pick(turns, seq);
   }
 
@@ -1094,6 +1133,15 @@ export class EventLog {
     return [...this.#pending.get(id).values()];
   }
 
+  /** What the file looks like now, to know later if it changed. Null without one. */
+  stamp(id) {
+    this.flushDelta(id);
+    try { const st = statSync(this.#file(id)); return `${st.size}:${st.mtimeMs}`; } catch { return null; }
+  }
+
+  /** The caller knows that nothing is open in this log, so nobody has to read it to ask. */
+  trustFinished(id) { if (!this.#pending.has(id)) this.#pending.set(id, new Map()); }
+
   /** The turn still running, if the log ends without its turn.done. */
   openTurn(id) {
     const events = this.#open(id).events;
@@ -1138,6 +1186,7 @@ export class EventLog {
     this.#derived.delete(id);
     this.#glanced.delete(id);
     this.#pending.delete(id);
+    this.#scans.remove(id);
     rmSync(this.#file(id), { force: true });
     rmSync(this.#attDir(id), { force: true, recursive: true });
   }

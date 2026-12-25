@@ -53,7 +53,7 @@ import { LocalModelJobs } from './local-model-jobs.js';
 import { Screens } from './screen.js';
 import { ownerSeenAt, ownerDevice, noteOwnerDevice, OWNER_METHODS } from '@helm/protocol/owner-seen';
 import { publicHosts } from '@helm/protocol/share';
-import { brief, render, summaryLine, readThread, readSnapshot, sessionMatches, snapshotReply, writeSnapshot, mergeSnapshot, fold } from './brain.js';
+import { brief, render, summaryLine, readThread, readSnapshot, FULL_ID, sessionMatches, snapshotReply, writeSnapshot, mergeSnapshot, fold } from './brain.js';
 import { forWire } from './events.js';
 import { hubRpc } from './hub-client.js';
 import { HubMesh } from './hub-mesh.js';
@@ -79,6 +79,7 @@ import { sidebarVersion, syncSidebar, watchSidebar } from '../../protocol/sideba
 import { OwnerKeeper, ownerWords, askHidden } from './owner-keeper.js';
 import { SearchIndex } from './search-index.js';
 import { EVENTS_DIR } from './events.js';
+import { saveCompileCache } from './compile-cache.js';
 import { SendEngine } from './send-engine.js';
 import { CopyReceiver } from './copy-transport.js';
 import { Schedules } from './schedules.js';
@@ -121,6 +122,8 @@ const COMPACT_EVERY_MS = 6 * 60 * 60_000;
 const HEARTBEAT_MS = 20_000;
 /** Cache warm-ups wait this long, so they never compete with coming online. */
 const WARM_DELAY_MS = 2_000;
+/** Everything a start loads is in by now. */
+const SAVE_CODE_MS = 5_000;
 /** The first quiet update check, once startup has settled. */
 const UPDATE_AFTER_START_MS = 20_000;
 /** How often machines compare saved versions. */
@@ -378,7 +381,7 @@ export class Link {
     this.binaryTunnel = false;
     // Pieces go out only after this hub's welcome says it joins them.
     this.lanes = false;
-    this.#out = new FrameLanes(ws, { text: () => this.lanes, binary: () => this.lanes && this.binaryTunnel });
+    this.#out = new FrameLanes(ws, { text: () => this.lanes, binary: () => this.lanes && this.binaryTunnel, local: isSelf });
     const parts = new TunnelFrames();
     const pieces = new FramePieces();
 
@@ -386,6 +389,7 @@ export class Link {
       if (!current()) { ws.terminate(); return; }
       this.#backoff = RECONNECT_MIN;
       this.connected = true;
+      this.refused = false;
       this.watched = true;
       this.#heartbeat();
       this.daemon.onLinkUp(this);
@@ -430,6 +434,9 @@ export class Link {
     ws.on('unexpected-response', (_request, response) => {
       response.resume();
       ws.terminate();
+      if (response.statusCode !== 401 || this.refused || !current()) return;
+      this.refused = true;
+      console.log(`[helm] ${this.url} refused the sign-in of this machine. Check that both clocks are correct and that "helm machines" there still lists this machine. Helm tries again.`);
     });
   }
 }
@@ -444,6 +451,8 @@ export class Daemon {
   #syncAgain = false;
   /** Machines told about a version: "machine commit". */
   #toldNewer = new Set();
+  /** Versions already compared that both have their own changes: "mine theirs". */
+  #differ = new Map();
   /** Set when this machine and another both have their own changes. */
   syncNote = null;
 
@@ -459,7 +468,7 @@ export class Daemon {
       const running = (await this.#versionP)?.full;
       const net = loadNetwork() ?? this.net;
       const r = await synchronizeVersion({ running, currentVersion, rebuildIfCommitted,
-        rebuildStaleApp, syncFromBundle, net, id: this.id, rpc: hubRpc, told: this.#toldNewer });
+        rebuildStaleApp, syncFromBundle, net, id: this.id, rpc: hubRpc, told: this.#toldNewer, differ: this.#differ });
       this.syncNote = r.note ?? null;
       if (r.updated) { this.#syncAgain = false; console.log('[helm] updated Helm - restarting now'); }
     } catch (err) {
@@ -868,6 +877,8 @@ export class Daemon {
     // every couple of minutes.
     const first = setTimeout(() => { if (!this.#stopped) void this.#syncVersions(); }, UPDATE_AFTER_START_MS);
     first.unref?.();
+    const saveCode = setTimeout(saveCompileCache, SAVE_CODE_MS);
+    saveCode.unref?.();
     // Browser folders of chats deleted while Helm was down, and the space
     // closed windows refill by themselves.
     const tidy = setTimeout(() => { if (!this.#stopped) void this.browsers.manager.tidy().catch(() => {}); }, 60_000);
@@ -2221,7 +2232,7 @@ export class Daemon {
         else if (p.relay) return { on: await this.agentMessages.deliveryEnabled(p.relay) };
         return { on: this.inputDelivery.enabled };
 
-      case M.ENV_BUNDLE: return makeBundle({ have: Array.isArray(p.have) ? p.have : [] });
+      case M.ENV_BUNDLE: return makeBundle({ have: Array.isArray(p.have) ? p.have : [], after: p.after });
       // Another machine runs a newer version: check now. The round itself
       // asks every machine, so a false notice costs one check.
       case M.ENV_NEWER: {
@@ -2613,7 +2624,8 @@ export class Daemon {
 
       case M.SESSION_LIST: {
         if (p.parentId) await this.sessions.reconcileRemoteHelpers(p.parentId);
-        let sessions = await this.sessions.list({ parentId: p.parentId, includeDelegations: p.includeDelegations === true, includeDetected: p.includeDetected === true, nested: p.nested === true });
+        const one = p.includeDelegations === true && !p.parentId && !p.projects && FULL_ID.test(p.find) ? this.sessions.listOne(p.find) : null;
+        let sessions = one ?? await this.sessions.list({ parentId: p.parentId, includeDelegations: p.includeDelegations === true, includeDetected: p.includeDetected === true, nested: p.nested === true });
         // `helm thread <id>` and the like look for one chat on every machine.
         // The whole list with every helper was megabytes on a slow link.
         if (typeof p.find === 'string' && p.find) sessions = sessions.filter((s) => sessionMatches(s, p.find));
