@@ -427,6 +427,30 @@ test('OpenCode reasoning counts as output, in the tokens and in the cost', async
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('OpenCode chats without a reasoning column still count, on either side', async () => {
+  const dir = join(process.env.XDG_DATA_HOME, 'opencode'), path = join(dir, 'opencode.db');
+  const before = OPENCODE_CHATS.replace('tokens_reasoning INTEGER DEFAULT 0, ', '');
+  const read = async (v1, v2) => {
+    mkdirSync(dir, { recursive: true });
+    const db = new DatabaseSync(path);
+    db.exec(`CREATE TABLE session ${v1}; CREATE TABLE session_v2 ${v2}`);
+    const chat = (table, schema, output, reasoning) => db.exec(`INSERT INTO ${table} (id, cost, tokens_output, time_created${schema === before ? '' : ', tokens_reasoning'})
+      VALUES ('a', 1, ${output}, ${Date.parse('2026-09-10T10:00:00Z')}${schema === before ? '' : `, ${reasoning}`})`);
+    chat('session', v1, 100, 10); chat('session_v2', v2, 150, 30);
+    db.close();
+    try {
+      const reader = new UsageReader(), seen = async (options) => Object.fromEntries((await reader.report([], options)).groups.map((g) => [g.engine, [g.output, g.reasoning]]));
+      const good = await seen({});
+      writeFileSync(path, 'not a database');
+      assert.deepEqual(await seen({ rebuild: true }), good, 'a failed read keeps the last numbers');
+      return good;
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+  };
+  assert.deepEqual(await read(before, before), { opencode: [100, 0], opencode2: [50, 0] });
+  assert.deepEqual(await read(before, OPENCODE_CHATS), { opencode: [100, 0], opencode2: [80, 30] });
+  assert.deepEqual(await read(OPENCODE_CHATS, before), { opencode: [110, 10], opencode2: [50, 0] });
+});
+
 test('OpenCode use counts on the day of each reply, and a chat adds up to its own total', async () => {
   const dir = join(process.env.XDG_DATA_HOME, 'opencode'), path = join(dir, 'opencode.db');
   // Outside the folder that goes: a scan saves its index in the background.

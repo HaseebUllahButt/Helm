@@ -236,13 +236,16 @@ const opencodeChats = (dbPath, engine, previous) => withDatabase(dbPath, (db) =>
   const modern = engine === 'opencode2';
   const table = modern ? 'session_v2' : 'session', replies = modern ? 'session_message' : 'message';
   if (!hasTable(db, table)) return { chats: {} };
-  const columns = new Set(db.prepare(`PRAGMA table_info(${table})`).all().map((c) => c.name));
+  const columnsOf = (name) => new Set(db.prepare(`PRAGMA table_info(${name})`).all().map((c) => c.name));
+  const columns = columnsOf(table);
   const column = (name) => columns.has(name) ? `s.${name}` : 'NULL';
   // OpenCode 2 copies the chats of OpenCode 1 and continues them in its own
   // table. A new install has no table from OpenCode 1.
-  const old = modern && hasTable(db, 'session');
+  const old = modern && hasTable(db, 'session') && columnsOf('session');
+  // Reasoning may have no column. Any other missing count fails the read.
+  const total = (alias, has, k) => k === 'reasoning' && !has.has(CHAT_COLUMNS[k]) ? '0' : `${alias}.${CHAT_COLUMNS[k]}`;
   const chats = db.prepare(`SELECT s.id, ${column('model')} AS model, s.time_created AS at, ${column('time_updated')} AS changed,
-      ${COUNTS.map((k) => `s.${CHAT_COLUMNS[k]}${old ? ` - COALESCE(o.${CHAT_COLUMNS[k]}, 0)` : ''} AS ${k}`).join(', ')}
+      ${COUNTS.map((k) => `${total('s', columns, k)}${old ? ` - COALESCE(${total('o', old, k)}, 0)` : ''} AS ${k}`).join(', ')}
       ${old ? ', o.id AS shared' : ''}
       FROM ${table} s ${old ? 'LEFT JOIN session o ON o.id = s.id' : ''}`).all();
   const repliesOf = hasTable(db, replies) && db.prepare(`SELECT time_created AS at, json_extract(data, '${modern ? '$.model.id' : '$.modelID'}') AS model,
