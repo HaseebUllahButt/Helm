@@ -52,11 +52,21 @@ export const assertWritableDirectory = () => {
   }
 };
 
+/**
+ * The stamp of a new version of this machine's own record. The newest stamp
+ * wins everywhere, so it must not go back when the clock is corrected. A
+ * stamp too far ahead for a peer to believe was never taken, so that one does.
+ */
+const nextStamp = (last = 0) => {
+  const now = Date.now();
+  return last > now + MAX_CLOCK_SKEW_MS ? now : Math.max(now, last + 1);
+};
+
 const write = (net, { joining = false } = {}) => {
   assertWritableDirectory();
   if (net.machines?.[net.self]) {
     const me = net.machines[net.self];
-    if (!checkMachineRecord(net, me)) me.updatedAt = Math.max(Date.now(), (me.updatedAt ?? 0) + 1);
+    if (!checkMachineRecord(net, me)) me.updatedAt = nextStamp(me.updatedAt);
     signMachineRecord(net, me);
   }
   if (isProductionDirectory()) {
@@ -649,7 +659,32 @@ export function revoke(net, subject) {
   net.revoked[subject] = Date.now();
   delete net.devices[subject];
   delete net.machines[subject];
+  renewAdmissions(net);
   return write(net);
+}
+
+/**
+ * Vouch for the machines whose inviter is gone. Without a new receipt, a
+ * machine that slept through both the invitation and the removal refuses them
+ * for ever. A machine signs its own record, so the new receipt travels beside
+ * it, in `admissions`. Older Helm drops that field, and it is not in the
+ * fingerprint: whoever lacks one of these machines disagrees anyway.
+ */
+function renewAdmissions(net) {
+  dropAdmissions(net);
+  if (!net.machines[net.self] || net.revoked[net.self]) return;
+  for (const [id, m] of Object.entries(net.machines)) {
+    const inviter = (net.admissions?.[id] ?? m.admission)?.issuer;
+    if (id === net.self || !inviter || net.machines[inviter] || !m.codeSignPubkey) continue;
+    (net.admissions ??= {})[id] = admitMachine(net, id, m.codeSignPubkey);
+  }
+}
+
+/** Forget the renewed receipts of, and from, machines that left. */
+function dropAdmissions(net) {
+  for (const [id, a] of Object.entries(net.admissions ?? {})) {
+    if (!net.machines[id] || !net.machines[a.issuer]) delete net.admissions[id];
+  }
 }
 
 // ------------------------------------------------------------------ roster
@@ -738,6 +773,7 @@ export const roster = (net) => ({
   machines: net.machines,
   devices: net.devices,
   revoked: net.revoked,
+  ...(net.admissions ? { admissions: net.admissions } : {}),
 });
 
 // ------------------------------------------------------- what a peer may say
@@ -914,13 +950,12 @@ export function sanitizeRoster(incoming, { now = Date.now() } = {}) {
   };
   take(incoming.machines, machineRecord, out.machines);
   take(incoming.devices, deviceRecord, out.devices);
+  if (incoming.admissions) take(incoming.admissions, (id, a) => admissionOf(a, id, ceiling), out.admissions = {});
 
-  let n = 0;
+  // Every removal counts, however many there are: they are kept for ever, and
+  // a dropped one leaves a removed device its access here.
   for (const [id, at] of Object.entries(incoming.revoked ?? {})) {
-    if (n >= MAX_RECORDS) break;
-    if (!ids.test(id)) continue;
-    out.revoked[id] = stampOf(at, ceiling) ?? now;
-    n += 1;
+    if (ids.test(id)) out.revoked[id] = stampOf(at, ceiling) ?? now;
   }
   return out;
 }
@@ -947,7 +982,8 @@ export function mergeRoster(net, unchecked) {
   for (let progress = true; progress && pending.size;) {
     progress = false;
     for (const [id, their] of pending) {
-      if (!net.machines[id] && !admitted(net, id, their)) continue;
+      if (!net.machines[id] && !admitted(net, id, their.codeSignPubkey, their.admission)
+          && !admitted(net, id, their.codeSignPubkey, incoming.admissions?.[id])) continue;
       pending.delete(id);
       progress = true;
       if (mergeMachine(net, id, their)) changed = true;
@@ -967,6 +1003,13 @@ export function mergeRoster(net, unchecked) {
     delete net.machines[id];
     changed = true;
   }
+  dropAdmissions(net);
+  // Keep a renewed receipt, to pass it on to a machine that is asleep now.
+  for (const [id, a] of Object.entries(incoming.admissions ?? {})) {
+    if (net.admissions?.[id]?.at >= a.at || !admitted(net, id, net.machines[id]?.codeSignPubkey, a)) continue;
+    (net.admissions ??= {})[id] = a;
+    changed = true;
+  }
   if (net.bootstrap && !bootstrapAddress(net)) { delete net.bootstrap; changed = true; }
 
   if (changed) write(net);
@@ -974,13 +1017,12 @@ export function mergeRoster(net, unchecked) {
 }
 
 /**
- * Whether a machine this side has not seen may join its roster: the record
- * must carry an admission receipt for this id and signing key, signed by a
- * current member this side already knows.
+ * Whether the receipt `a` lets a machine this side has not seen join its
+ * roster: it must be for this id and signing key, and signed by a current
+ * member this side already knows.
  */
-function admitted(net, id, their) {
-  const a = their.admission;
-  return !!a && a.machine === id && a.key === their.codeSignPubkey && a.issuer !== id
+function admitted(net, id, key, a) {
+  return !!a && !!key && a.machine === id && a.key === key && a.issuer !== id
     && !!net.machines[a.issuer] && checkNetworkProof(net, MACHINE_ADMISSION, a);
 }
 
@@ -1035,7 +1077,7 @@ export function describeSelf(net, fields) {
   }
   if (!changed && checkMachineRecord(net, me)) return net;
 
-  me.updatedAt = Date.now();
+  me.updatedAt = nextStamp(me.updatedAt);
   return write(net);
 }
 
