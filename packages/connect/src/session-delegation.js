@@ -56,6 +56,8 @@ export class SessionDelegation {
 
   /** `<child>:<turn>` whose report to the parent is on its way. */
   #notifying = new Set();
+  /** child id -> its newest result still on the way to the parent. */
+  #returning = new Map();
   /** child id -> when its parent last asked for the result (`delegate-result --wait`). */
   #waiters = new Map();
   #listStatuses = new WeakMap();
@@ -517,6 +519,19 @@ export class SessionDelegation {
     catch { return true; }
   }
 
+  /** A terminal chat shows a question: typing now would answer that instead. */
+  #asking(parent) {
+    return [...this.#core.natives.hookAsks.values()].some((ask) => ask.id === parent.id)
+      || !!parent.nativeCli && this.#sessions.events.pending(parent.id).some((p) => p.requestId?.startsWith('hook-'));
+  }
+
+  /** Wait for the question to close, and for the terminal to draw its message box again. */
+  async #questionClosed(parent) {
+    for (let clear = 0; clear < 2; clear = this.#asking(parent) ? 0 : clear + 1) {
+      await new Promise((resolve) => setTimeout(resolve, 500).unref?.());
+    }
+  }
+
   async notifyParent(child, event) {
     if (child.delegation?.notifyParent !== true || String(event.turnId).startsWith('local-') || this.#sessions.hasActiveDelegations(child.id)
       || (child.delegation.consumedSeq ?? 0) >= event.seq) return;
@@ -569,6 +584,10 @@ export class SessionDelegation {
       this.updateTeam(child);
       this.#core.save();
     };
+    // Results wait for a question or a machine here, and go out in order.
+    const before = this.#returning.get(child.id);
+    const { promise: returned, resolve: release } = Promise.withResolvers();
+    this.#returning.set(child.id, returned);
     try {
       const result = this.#sessions.delegationResult(child.id);
       // The completion event precedes the driver's idle update. A trailing
@@ -578,16 +597,26 @@ export class SessionDelegation {
       const here = this.#sessions.selfId;
       const machine = away ? this.#sessions.machineName?.(here) ?? here ?? 'another machine' : null;
       const text = resultNotice({ id: child.id, title: child.title, machine, status: outcome, final: result.final, error: result.error });
+      if (before) await before;
       if (away) {
         if (!await this.#sendRemoteResult(child, { seq: event.seq, status: outcome, text })) return;
       } else {
-        await this.#queueResult(parent, ticket, text);
+        for (;;) {
+          if (this.#asking(parent)) await this.#questionClosed(parent);
+          if ((child.delegation.consumedSeq ?? 0) >= event.seq || gone()) return;
+          try { await this.#queueResult(parent, ticket, text); break; }
+          catch (error) { if (!this.#asking(parent)) throw error; }
+        }
         // Collecting the result can race driver startup inside input().
         this.#dropConsumed(parent);
       }
       sent();
     } catch (error) { this.#sessions.log(`[${child.id}] could not return task result: ${error.message}`); }
-    finally { this.#notifying.delete(key); }
+    finally {
+      this.#notifying.delete(key);
+      if (this.#returning.get(child.id) === returned) this.#returning.delete(child.id);
+      release();
+    }
   }
 
   // ------------------------------------------------- helpers on other machines
