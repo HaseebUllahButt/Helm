@@ -14,6 +14,8 @@ const KEY = (env: string, session: string) => `helm-draft:${env}:${session}`;
 const OWNER = (env: string, session: string) => `helm-draft-send:${env}:${session}`;
 const failures = new Map<string, { message: string; text?: string; unread?: boolean }>();
 
+/** Some words could not be saved: only this page still holds them. */
+export const draftsAtRisk = () => [...failures.values()].some((held) => !!held.text);
 export function draftFailure(env: string, session: string) { return failures.get(KEY(env, session)); }
 export function reportDraftFailure(env: string, session: string, message: string, text?: string, unread = false) {
   failures.set(KEY(env, session), { message, text, unread });
