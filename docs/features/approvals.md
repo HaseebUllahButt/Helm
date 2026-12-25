@@ -29,7 +29,8 @@ Pick **fake-ask** in New chat: every message asks to run `echo hi` first.
   shows each one. `helm sudo status | stop` and Settings show and end it.
   A deny note goes back in `helm sudo`'s output, not as a chat message.
   Only this machine's own `helm` and the owner's devices may call
-  `sudo.*`; another machine is refused. v1 runs on the chat's own machine.
+  `sudo.*` or answer the card; another machine is refused. v1 runs on the
+  chat's own machine.
 - **Rule (owner, 2026-11-16):** with no password saved, the card asks for
   it ("agent should ask if not there"). The card saves it with
   `sudo.setup` (sudo checks it first), then answers. The answer never

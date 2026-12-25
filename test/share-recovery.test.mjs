@@ -120,6 +120,30 @@ test('expiry rejects a new request even when its public tunnel is pooled', { tim
   assert.equal(calls, 1, 'an expired link cannot borrow its warm tunnel');
 });
 
+test('a body of unknown length stays inside its own request', { timeout: 5000 }, async t => {
+  const seen = [];
+  const f = await fixture(t, async (req, res) => {
+    let body = ''; for await (const part of req) body += part;
+    seen.push([req.method, req.url, body]);
+    res.end(req.url);
+  });
+  const body = 'GET /other HTTP/1.1\r\nHost: localhost\r\n\r\n';
+  const expected = [];
+  for (const method of ['GET', 'DELETE', 'OPTIONS', 'POST']) {
+    for (const [path, content] of [['/item', body], ['/next', '']]) {
+      const req = f.request({ method: content ? method : 'GET', path,
+        headers: { host: 'app.recovery.test', ...(content ? { 'transfer-encoding': 'chunked' } : {}) } });
+      req.end(content);
+      const [res] = await once(req, 'response');
+      let text = ''; for await (const part of res) text += part;
+      assert.equal(text, path, method);
+      expected.push([content ? method : 'GET', path, content]);
+    }
+  }
+  assert.deepEqual(seen, expected);
+  assert.equal(f.opened, 1, 'the tunnel is still reused');
+});
+
 test('leaving during an upload closes the shared app connection', { timeout: 5000 }, async t => {
   let arrived;
   const started = new Promise(resolve => { arrived = resolve; });
