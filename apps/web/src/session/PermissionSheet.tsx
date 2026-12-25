@@ -86,6 +86,19 @@ export function PermissionSheet({ permission: p, onAnswer, busy: answering, vari
   };
   const noPassword = wantsPassword && !password;
 
+  // A phone hides scroll bars, so a cut command must say that there is more.
+  const body = useRef<HTMLDivElement>(null);
+  const [cut, setCut] = useState(false);
+  useEffect(() => {
+    const el = body.current, cmd = el?.querySelector('.sheet-cmd');
+    if (!el || !cmd) { setCut(false); return; }
+    const check = () => setCut([el, cmd].some((box) => box.scrollHeight > box.clientHeight + 1));
+    check();
+    const watch = new ResizeObserver(check);
+    watch.observe(el); watch.observe(cmd);
+    return () => watch.disconnect();
+  }, [p.requestId, p.detail, editing]);
+
   const banner = variant === 'banner';
   // helm phone: an answer, photo, location or code, sent from its own card.
   if (p.phone) return <PhoneSheet permission={p} variant={variant} />;
@@ -146,7 +159,7 @@ export function PermissionSheet({ permission: p, onAnswer, busy: answering, vari
           {p.reason && <div className="sheet-reason">{p.reason}</div>}
         </>
       )}
-      <div className="sheet-body">
+      <div className="sheet-body" ref={body}>
         {p.kind === 'command' && !editing && <pre className={variant === 'island' ? 'sheet-cmd island-cmd' : 'sheet-cmd'}>{banner ? '' : '❯ '}{original}</pre>}
         {p.kind === 'plan' && !editing && <Markdown text={original} className="prose plan" />}
         {editing && (
@@ -159,6 +172,7 @@ export function PermissionSheet({ permission: p, onAnswer, busy: answering, vari
         {p.kind === 'edit' && <EditDetail detail={p.detail} />}
         {p.kind === 'tool' && p.detail && <pre className="sheet-json">{plainDetail(p.detail)}</pre>}
       </div>
+      {cut && <p className="note">Scroll to read the full command.</p>}
       {wantsPassword && (
         <form className="sheet-password" onSubmit={(e) => { e.preventDefault(); void answer('allow'); }}>
           <label htmlFor={`pw-${p.requestId}`}>Admin password of {p.machine ?? 'this machine'}</label>
