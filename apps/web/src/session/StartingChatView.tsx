@@ -56,7 +56,7 @@ export function StartingChatView({ client, env, startId, onBack, onOpen, onChoos
       <>
         <div className="bar session-bar">
           <button className="iconbtn back" aria-label="Back" onClick={onBack}><BackIcon /></button>
-          <div className="titles"><h1 className="crumb-title">New chat</h1></div>
+          <div className="titles"><h1 dir="auto" className="crumb-title">New chat</h1></div>
         </div>
         <p className="starting-note">This chat is open. Find it in the list.</p>
       </>
@@ -75,7 +75,7 @@ export function StartingChatView({ client, env, startId, onBack, onOpen, onChoos
         <div className="titles">
           <div className="crumb">
             <EngineMark engine={chat.engine} />
-            <h1 className="crumb-title" title={chat.folder ?? chat.title}>{chat.title}</h1>
+            <h1 dir="auto" className="crumb-title" title={chat.folder ?? chat.title}>{chat.title}</h1>
           </div>
           <span className="sub">
             <Route machine={env.name} quick={!chat.folder} />

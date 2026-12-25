@@ -36,6 +36,44 @@ test('an edit moves the stamp forward, cleans lines, and a save with no edit cha
   reset();
 });
 
+test('two edits of the same list both stay, and no text goes away without a word', () => {
+  const from = ['Short replies', 'No jargon', 'Ask before deleting'];
+  // [what another device saved, what this one saves, the result, the notice]
+  const cases = [
+    [[...from, 'Laptop'], [...from, 'Phone'], [...from, 'Laptop', 'Phone'], { clash: false, dropped: [] }],
+    [['No jargon', 'Ask before deleting'], ['Short replies', 'No jargon, ever', 'Ask before deleting'], ['No jargon, ever', 'Ask before deleting'], { clash: false, dropped: [] }],
+    [['Short answers', 'No jargon', 'Ask before deleting'], ['Very short replies', 'No jargon', 'Ask before deleting'],
+      ['Short answers', 'Very short replies', 'No jargon', 'Ask before deleting'], { clash: true, dropped: [] }],
+    [['No jargon', 'Ask before deleting'], ['No jargon', 'Ask before deleting', 'Short replies'], ['No jargon', 'Ask before deleting'], { clash: false, dropped: [] }],
+    [from, ['Ask before deleting', 'Short replies', 'No jargon'], ['Ask before deleting', 'Short replies', 'No jargon'], undefined],
+    [[...from, 'Same'], [...from, 'Same'], [...from, 'Same'], undefined],
+  ];
+  for (const [theirs, mine, lines, merged] of cases) {
+    reset();
+    editOwner({ lines: from });
+    editOwner({ lines: theirs, base: from });
+    const saved = editOwner({ lines: mine, base: from });
+    assert.deepEqual(loadOwner().lines, lines);
+    assert.deepEqual(saved.merged, merged);
+  }
+  // Helm rewrote the line that the owner was typing in: the owner's text wins, and Helm's is named.
+  reset();
+  editOwner({ lines: from });
+  editOwner({ lines: ['Short replies, simple words', 'No jargon', 'Ask before deleting', 'Learned'], base: from }, { by: 'keeper' });
+  const typed = editOwner({ lines: ['Tiny replies', 'No jargon', 'Ask before deleting'], base: from });
+  assert.deepEqual(typed.record.lines, ['Tiny replies', 'No jargon', 'Ask before deleting', 'Learned']);
+  assert.deepEqual(typed.merged, { clash: true, dropped: ['Short replies, simple words'] });
+  // Too long together: nothing is saved.
+  const many = (name, n) => Array.from({ length: n }, (_, i) => `${name} ${i}`);
+  editOwner({ lines: many('a', 15) });
+  assert.throws(() => editOwner({ lines: many('b', 15), base: [] }), /30 lines/);
+  assert.deepEqual(loadOwner().lines, many('a', 15));
+  // An older app sends no base: its list replaces the saved one, as before.
+  editOwner({ lines: ['Whole'] });
+  assert.deepEqual(loadOwner().lines, ['Whole']);
+  reset();
+});
+
 test('records are checked and kept exactly, never repaired', () => {
   const good = { ...SEED, lines: ['One'], updatedAt: 10, future: { kept: true } };
   assert.equal(checkOwner(good), good, 'an unknown field from a newer Helm passes untouched');
@@ -138,6 +176,28 @@ test('an unreachable machine is read next time; a failed model leaves the index 
   failing.keeper.ask = async () => { throw new Error('the model took too long'); };
   assert.equal(await failing.keeper.run(), 'failed: the model took too long');
   assert.equal(JSON.parse(readFileSync(failing.file, 'utf8')).read.home, undefined);
+});
+
+test('an edit that the owner saves while the model reads stays', async () => {
+  const words = { home: () => ({ chats: [{ id: 'c1', last: 4, texts: ['Never deploy on a Friday'] }] }), lap: () => ({ chats: [] }) };
+  reset();
+  editOwner({ lines: ['Short replies', 'English commits'] });
+  const added = keeperRig({ words });
+  added.keeper.ask = async () => {
+    editOwner({ lines: ['Short replies', 'Ask before deleting'] });
+    return '- Short replies\n- English commits\n- Never deploy on a Friday';
+  };
+  assert.equal(await added.keeper.run(), 'changed');
+  assert.deepEqual(loadOwner().lines, ['Short replies', 'Ask before deleting', 'Never deploy on a Friday']);
+
+  const same = keeperRig({ words });
+  same.keeper.ask = async () => {
+    editOwner({ lines: ['Tiny replies', 'Ask before deleting'] });
+    return '- Short replies, simple words\n- Ask before deleting';
+  };
+  assert.match(await same.keeper.run(), /Helm kept your text/);
+  assert.deepEqual(loadOwner().lines, ['Tiny replies', 'Ask before deleting']);
+  assert.equal(JSON.parse(readFileSync(same.file, 'utf8')).read.home, undefined, 'the messages are read again');
 });
 
 test('the keeper refreshes a rejected model and uses a working small model', async () => {

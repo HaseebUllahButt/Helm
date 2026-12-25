@@ -930,10 +930,13 @@ test('the owner\'s message mid-reply stops Claude\'s step and goes at once, or m
     const done = events.find((e) => e.type === 'turn.done');
     assert.equal(done.status, 'ok');
     assert.equal(done.error, undefined);
+    // The chat did not stop: it never reads as done between the two replies.
+    assert.ok(!events.some((e) => e.type === 'status' && e.status === 'idle'));
     // The message runs next under its own ticket.
     send({ type: 'user', isReplay: true, uuid: 'msg-1', message: message.message });
     const next = events.findLast((e) => e.type === 'turn.start');
     assert.equal(next.inputId, 'ticket-1');
+    assert.equal(events.findLast((e) => e.type === 'status').status, 'working');
   }
 });
 
@@ -1024,6 +1027,10 @@ const A = '11111111-1111-4111-8111-111111111111';
 const B = '22222222-2222-4222-8222-222222222222';
 
 test('read limits join the alias settings, and a number the owner set wins', (t) => {
+  // A Claude chat that runs this test already has the limit in its own environment.
+  const inherited = process.env.CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS;
+  delete process.env.CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS;
+  t.after(() => { if (inherited !== undefined) process.env.CLAUDE_CODE_FILE_READ_MAX_OUTPUT_TOKENS = inherited; });
   const home = mkdtempSync(join(tmpdir(), 'helm-read-limits-'));
   t.after(() => rmSync(home, { recursive: true, force: true }));
   const settings = (args = []) => {

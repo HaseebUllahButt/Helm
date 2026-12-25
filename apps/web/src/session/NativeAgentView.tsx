@@ -184,7 +184,7 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
         <div className="titles">
           <div className="crumb">
             <EngineMark engine={engine} />
-            <h1 className="crumb-title" title={card.title}>{card.title}</h1>
+            <h1 dir="auto" className="crumb-title" title={card.title}>{card.title}</h1>
           </div>
           <span className="sub">{[state, card.agentType || 'helper', card.model || 'Agent default'].join(' · ')}</span>
         </div>

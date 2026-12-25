@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { HELM_DIR } from './paths.js';
@@ -379,7 +379,13 @@ export function snapshotReply(snap, { machines, have } = {}) {
 
 export function writeSnapshot(snap, file = SNAPSHOT) {
   mkdirSync(HELM_DIR, { recursive: true, mode: 0o700 });
-  writeFileSync(file, JSON.stringify(snap, null, 2), { mode: 0o600 });
+  // In one step: a file cut short by a full disk reads as empty, and the
+  // machines that are off cannot say again what they have.
+  const temporary = `${file}.${process.pid}.tmp`;
+  try {
+    writeFileSync(temporary, JSON.stringify(snap, null, 2), { mode: 0o600 });
+    renameSync(temporary, file);
+  } finally { rmSync(temporary, { force: true }); }
   return snap;
 }
 

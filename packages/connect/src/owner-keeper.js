@@ -162,7 +162,7 @@ export function pickKeeperAgent(agents = [], refused = new Set()) {
   const modes = modesFor(row.engine);
   // Read only where the CLI has it; else asking first, so a tool it should
   // not want would wait (and the run would stop) rather than run.
-  const mode = modes.find((m) => ['readonly', 'read'].includes(m.id))?.id
+  const mode = modes.find((m) => m.short === 'read')?.id
     ?? modes.find((m) => m.short === 'ask')?.id ?? defaultMode(row.engine);
   return { profileId: row.id, model: row.model, mode, engine: row.engine };
 }
@@ -303,11 +303,14 @@ export class OwnerKeeper {
       const lines = parseKeeperReply(reply, record.lines);
       // The owner may have turned it off while the model was thinking.
       if (lines && loadOwner().keeper !== false) {
-        const { record: next, changed } = editOwner({ lines }, {
+        // So may the owner's own edit: `base` keeps it (editOwner).
+        const { record: next, changed, merged } = editOwner({ lines, base: record.lines }, {
           by: 'keeper', where: this.name(), now: this.now(),
           why: `Learned from ${chats.length} new chat${chats.length === 1 ? '' : 's'}`,
         });
         if (changed) this.changed(next);
+        // The same messages are read again next time, against the owner's new text.
+        if (merged?.clash) return finish('you changed the same line. Helm kept your text');
         return finish(changed ? 'changed' : 'no change', { since: startedAt, read });
       }
       return finish('no change', { since: startedAt, read });

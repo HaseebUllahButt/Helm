@@ -17,8 +17,8 @@ Protocol: JSON over stdin and stdout (`drivers/acp.js`).
 | opencode | ACP `acp`; the folder comes from the process (2.x refuses `--cwd`) | build/plan; Helm starts it with rules that ask, and answers the rest itself | if the agent says so | changed while live | `session/cancel`; `session/load` | no | context only |
 | opencode2 | ACP `acp`, no `--cwd` | as opencode | if the agent says so | as opencode | `session/resume` | no | context only |
 | devin | ACP | its own edit/read/bypass | if the agent says so | effort is `thought_level` | `session/load` replays | no | Helm answers `/usage` |
-| grok | ACP `agent --no-leader … stdio` | `yoloMode` and `autoMode` on `session/resume` | if the agent says so | effort is a start flag | `session/load` | no | context only |
-| cursor | ACP `acp` | ask/agent; Helm answers auto | yes | `cursor-agent models` | load; no history reader | no | context only |
+| grok | ACP `agent --no-leader … stdio` | `yoloMode` and `autoMode` on `session/resume` | if the agent says so | effort is a start flag, then the `reasoning_effort` option | `session/load` | no | context only |
+| cursor | ACP `acp` | ask (read only)/agent; Helm answers auto | yes | `cursor-agent models` | load; no history reader | no | context only |
 | vibe | ACP `vibe-acp`, next to `vibe` | ask/accept-edits/smart-approve/auto-approve | yes | `model` and `thinking` options | `session/load`; no native chat | no | context only |
 | antigravity | ACP, a binary Helm installs | default/auto_edit/yolo | if the agent says so | no effort | `session/resume`; no native chat | no | context only |
 | agy | stream-json NDJSON | none: Helm cannot answer requests | saved as files | each change restarts it | no cancel, stop kills it | no | per-turn difference |
@@ -26,10 +26,11 @@ Protocol: JSON over stdin and stdout (`drivers/acp.js`).
 | gemini, kimi, muse | no driver | – | – | – | native chat only | no | no |
 | webchat | `helm webchat worker` types into a site in the owner's browser | none: answers only, no tools | no | the account's model, chosen in the site's picker | stop presses the site's Stop; the site address continues the chat | no | no |
 
-Questions to the owner: Claude and Codex (`requestUserInput`); Pi and OMP
+Questions to the owner: Claude; Codex (`requestUserInput`, and forms that a
+connected tool server sends, `mcpServer/elicitation/request`); Pi and OMP
 through extension dialogs. Todo cards: Codex (`turn/plan`) and the ACP
 tools. Not checked: Claude and Pi todos, ACP questions beyond approvals,
-Grok effort in a live chat, Cursor effort, the Antigravity model list.
+Cursor effort, the Antigravity model list.
 
 Suggested prompts come from Claude in chats Helm runs. Claude can send one
 after a reply. Press Tab or tap the suggestion in the empty message box
@@ -92,6 +93,9 @@ A new tool, or a feature for "every tool", must look at each of these:
   background task ended) can arrive with no stream events. Each step then
   opens from its full message; without that start, waiting messages sat
   until the whole wake-up ended.
+- **Codex helpers:** a helper that shares its lead's context is a temporary
+  copy, and Codex saves no file for it. Helm saves its token counts in
+  `codex-helper-usage/` for the Usage screen.
 - **Codex:** one app-server serves every chat on an account. Never put a
   chat's variables (`HELM_SESSION_ID` and others) in its environment; each
   thread sets them through Codex's shell policy. A thread rejoined on the

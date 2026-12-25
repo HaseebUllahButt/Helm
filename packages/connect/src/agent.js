@@ -21,7 +21,7 @@ import { wakeState, wakeHash, WAKE_EXEC } from '@helm/protocol/wake-state';
 import { localWakeAdapters, sendWake, wakeExecArgs } from './wake-machine.js';
 import { logReader, nativeFeatures } from './log-index-native.js';
 import { BASH_GUARD_MODES } from './pi-settings.js';
-import { modesFor, defaultMode } from './modes.js';
+import { modesFor, defaultMode, isReadOnly } from './modes.js';
 import { Sessions, wire } from './sessions.js';
 import { getProfiles, refreshProfiles, currentProfiles, materialize } from './profiles.js';
 import { listModels, mergeLiveModelCatalog, followNewModels, setAsideSignedOut } from './models.js';
@@ -2172,7 +2172,8 @@ export class Daemon {
       case M.GUEST_CANCEL: this.guestWork.cancel(p.id); return { ok: true };
       case 'keys.exec':
       case M.EXEC_START: {
-        if (p.sessionId && ['plan', 'readonly', 'read'].includes(this.sessions.get(p.sessionId).mode)) {
+        const chat = p.sessionId && this.sessions.get(p.sessionId);
+        if (chat && isReadOnly(chat.engine, chat.mode)) {
           throw new Error('a read-only session cannot start managed commands');
         }
         if (method === 'keys.exec') {
@@ -2299,20 +2300,22 @@ export class Daemon {
       // The owner's preferences: the same list on every machine, so any one
       // answers; the keeper's run state lives on the keeper's machine.
       case M.OWNER_GET:
-        return { record: loadOwner(), keeper: this.keeper.status() };
+        // `merges`: owner.set takes `base` and keeps changes from other devices.
+        return { record: loadOwner(), keeper: this.keeper.status(), merges: true };
       case M.OWNER_SET: {
-        const { record, changed } = editOwner({
+        const { record, changed, merged } = editOwner({
           lines: p.lines === undefined ? undefined : Array.isArray(p.lines) ? p.lines.map(String) : String(p.lines),
+          base: Array.isArray(p.base) ? p.base.map(String) : undefined,
           keeper: typeof p.keeper === 'boolean' ? p.keeper : undefined,
         }, {
           by: 'owner', where: this.name,
           why: p.lines === undefined ? `Keeper turned ${p.keeper ? 'on' : 'off'}` : 'Edited in the app',
         });
         if (changed) this.broadcastFrame(T.OWNER, { record });
-        return { record, keeper: this.keeper.status() };
+        return { record, keeper: this.keeper.status(), merges: true, ...(merged ? { merged } : {}) };
       }
       case M.OWNER_KEEP:
-        return { record: loadOwner(), keeper: this.keeper.runNow() };
+        return { record: loadOwner(), keeper: this.keeper.runNow(), merges: true };
       case M.SESSION_SEARCH: {
         // The first search after install reads every chat log once (a second
         // or two); after that the index follows live events and only logs that grew.
@@ -2612,7 +2615,7 @@ export class Daemon {
       case M.MODEL_PREFS: {
         const profile = (await getProfiles()).find((x) => x.id === p.profileId);
         if (!profile) throw new Error(`unknown profile: ${p.profileId}`);
-        return { ok: true, prefs: saveModelPrefs(profile, { default: p.default, approved: p.approved, auto: p.auto, keepApproved: p.keepApproved === true }), ...modelWatch(profile) };
+        return { ok: true, prefs: saveModelPrefs(profile, { default: p.default, approved: p.approved, auto: p.auto, keepApproved: p.keepApproved === true, base: p.base }), ...modelWatch(profile) };
       }
 
       case M.MODEL_NEWS: {

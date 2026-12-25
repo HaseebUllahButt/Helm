@@ -5,7 +5,7 @@ import { build } from 'esbuild';
 const bundle = await build({ entryPoints: ['apps/web/src/startingChats.ts'], bundle: true, write: false, format: 'cjs' });
 function fixture(saved = new Map(), { denyRemoval = false, denyDraftRead = false, denyDraftWrite = false } = {}) {
   const events = [];
-  const context = { module: { exports: {} }, exports: {}, Date, crypto: globalThis.crypto, CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail; } },
+  const context = { module: { exports: {} }, exports: {}, Date, clearTimeout, crypto: globalThis.crypto, setTimeout: (run, ms) => { const timer = setTimeout(run, ms); timer.unref?.(); return timer; }, CustomEvent: class { constructor(type, init) { this.type = type; this.detail = init.detail; } },
     window: { dispatchEvent: event => events.push(event) },
     localStorage: { getItem: key => { if (denyDraftRead && key.startsWith('helm-draft:')) throw new Error('read denied'); return saved.get(key) ?? null; }, setItem: (key, value) => { if (denyDraftWrite && key.startsWith('helm-draft:')) throw new Error('write denied'); saved.set(key, value); }, removeItem: key => { if (denyRemoval) throw new Error('Cannot remove saved start'); return saved.delete(key); }, get length() { return saved.size; }, key: i => [...saved.keys()][i] ?? null } };
   vm.runInNewContext(bundle.outputFiles[0].text, context);
@@ -173,7 +173,7 @@ test('retry after a safe start refusal keeps queued words and both numbers', asy
   },input:async(_,params,timeout,messageId)=>{sent({params,messageId});}};
   const chat=h.beginChat(client,{envId:'pc',startParams:{quick:true}},()=>{});
   h.sendWhenReady(chat.id,'keep through refusal');
-  await refused; for(let i=0;i<4;i++) await Promise.resolve();
+  await refused; await new Promise(resolve=>setImmediate(resolve));
   assert.equal(chat.state,'failed');
   const number=chat.messageId;
   fixed=true; h.retryChat(client,chat.id);
@@ -230,4 +230,32 @@ test('a second tab that restores a moved draft keeps the first tab’s words', a
   later();
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(JSON.parse(saved.get(key(replacementId))).draft, 'Move these words');
+});
+
+test('a start whose answer is lost is asked for again under the same number', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'] });
+  const h = fixture();
+  const asks = [], sent = [];
+  const flush = async () => { for (let i = 0; i < 12; i++) await Promise.resolve(); };
+  const client = { rpc: (_env, _method, params) => {
+    asks.push(params.startId);
+    // The first answer never comes, the second link drops, the third answers.
+    return asks.length === 1 ? new Promise(() => {}) : asks.length === 2 ? Promise.reject(new Error('disconnected')) : Promise.resolve({ session: { id: 'chat' } });
+  }, input: async (_env, params) => { sent.push(params.data); } };
+  const chat = h.beginChat(client, { envId: 'pc', startParams: { cwd: '/x' } }, () => assert.fail('a saved start uses its number'));
+  h.sendWhenReady(chat.id, 'first message');
+  t.mock.timers.tick(4_000); await flush();
+  assert.equal(chat.state, 'starting');
+  t.mock.timers.tick(8_000); await flush();
+  assert.equal(chat.state, 'started');
+  assert.deepEqual(asks, [chat.id, chat.id, chat.id]);
+  assert.deepEqual(sent, ['first message']);
+});
+
+test('the machine\'s own refusal of a start shows at once', async () => {
+  const h = fixture(); let asks = 0;
+  const client = { rpc: async () => { asks++; throw Object.assign(new Error('No such folder'), { code: 'chat_folder_missing' }); } };
+  const chat = h.beginChat(client, { envId: 'pc', startParams: { cwd: '/x' } }, async () => {});
+  await new Promise(resolve => setImmediate(resolve));
+  assert.deepEqual([chat.state, chat.errorCode, asks], ['failed', 'chat_folder_missing', 1]);
 });

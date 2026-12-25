@@ -575,7 +575,7 @@ function ComposerBody({ suggestion, ask, compacting, draft, setDraft, onSend, on
                 const busy = queueBusy === item.turn.id;
                 return (
                   <div className="queued-row" key={item.turn.id}>
-                    <span className="queued-text">
+                    <span dir="auto" className="queued-text">
                       {label}
                       {!!item.text && item.attachments > 0 && (
                         <span className="queued-attachments">{item.attachments === 1 ? ' + image' : ` + ${item.attachments} images`}</span>

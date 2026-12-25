@@ -122,7 +122,7 @@ export class SessionRewind {
       const procId = `${id}-rewind-${recoveryId}`;
       candidate = this.#sessions.makeDriver(s.driver, { cmd: spec.cmd, env: { ...spec.env, PATH: pathWithShim(spec.env?.PATH), HELM_SESSION_ID: id,
         HELM_PROFILE_ID: s.profileId, HELM_ENGINE: s.engine, HELM_CWD: s.cwd }, args: spec.args,
-        cwd: s.cwd, model: s.model, effort: s.effort, mode: s.mode, speed: s.speed,
+        cwd: s.cwd, model: s.model, effort: s.effort, mode: s.mode, speed: s.speed ?? (s.normalSpeed ? 'default' : null),
         instructions: original.instructions, delegated: !!s.delegation, procHost: this.#sessions.procs, procId, ...options });
       await candidate.validateRewind();
       if (['working', 'blocked', 'exited'].includes(candidate.status)) throw new Error('The provider did not prepare an idle rewind.');
@@ -148,6 +148,12 @@ export class SessionRewind {
       this.#core.save(); this.#core.flush();
       this.#sessions.checkpoints.write(recoveryId, 'recovery.json', { ...recovery, phase: 'committed', newEngineSessionId: s.engineSessionId });
       committed = true;
+      // The CLI keeps the old conversation, with the messages the owner took
+      // out. It is not a chat of its own, now or after this chat is deleted.
+      const old = `found:${s.engine}:${recovery.session.engineSessionId}`;
+      this.#core.marks.set(old, 'removed');
+      this.#core.removedAt.set(old, Date.now());
+      this.#core.save();
       this.#core.bindDriver(s, candidate, profile);
       this.#core.deliveryState.clearAwaitingEcho(id); this.#core.deliveryState.clearClosedTurns(id);
       this.#sessions.emit('session', s);

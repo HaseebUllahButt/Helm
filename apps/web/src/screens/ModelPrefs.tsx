@@ -1,5 +1,5 @@
 import { errorMessage } from '../errors';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import type { Account } from '../accounts';
 import { newsLines } from '../session/Controls';
 import { BackIcon, Icon } from '../Icon';
@@ -7,6 +7,14 @@ import { Client, type Environment, type ModelList, type ModelNote } from '../cli
 import { loadModels, saveModels } from '../modelCache';
 import { followModelRefresh } from '../modelRefresh';
 import { engineOf } from '../engines';
+
+/** The owner's changes to the list `was`, on the list as it is now. An empty list means "all models", so it is never merged. */
+function withChanges(mine: Set<string>, was: string[], next: string[]) {
+  if (mine.size === was.length && was.every((m) => mine.has(m))) return new Set(next);
+  if (!mine.size || !next.length) return mine;
+  const out = new Set([...next.filter((m) => mine.has(m) || !was.includes(m)), ...[...mine].filter((m) => !was.includes(m))]);
+  return out.size ? out : mine;
+}
 
 /**
  * The model prefs editor for one account: a checklist over the CLI's full
@@ -30,6 +38,9 @@ export function ModelPrefsView({ client, env, account, onBack }: {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const eng = engineOf(account.engine);
+  // The saved values under the owner's changes. The machine then saves only
+  // those changes, and keeps what another device saved.
+  const saved = useRef({ default: '', approved: [] as string[], auto: true, effort, mode, speed });
 
   useEffect(() => {
     let stale = false;
@@ -38,10 +49,21 @@ export function ModelPrefsView({ client, env, account, onBack }: {
       if (stale) return;
       setList(r);
       if (!initialized) {
-        setApproved(new Set(r.prefs?.approved ?? []));
-        setDef(r.prefs?.default ?? '');
-        setAuto(r.auto !== false);
         setNews(r.news ?? []);
+        // A change made on the remembered values stays when the real ones land.
+        const was = saved.current, real = r.defaults === undefined ? was : r.defaults;
+        const next = {
+          default: r.prefs?.default ?? '', approved: r.prefs?.approved ?? [], auto: r.auto !== false,
+          effort: real?.effort ?? '', mode: real?.mode === 'plan' ? '' : real?.mode ?? '', speed: real?.speed ?? '',
+        };
+        saved.current = next;
+        const keep = <T,>(before: T, after: T) => (now: T) => now === before ? after : now;
+        setApproved((now) => withChanges(now, was.approved, next.approved));
+        setDef(keep(was.default, next.default));
+        setAuto(keep(was.auto, next.auto));
+        setEffort(keep(was.effort, next.effort));
+        setMode(keep(was.mode, next.mode));
+        setSpeed(keep(was.speed, next.speed));
       }
       if (!remembered) initialized = true;
       if (!remembered) saveModels(env.id, account.profile.id, r, true);
@@ -68,19 +90,22 @@ export function ModelPrefsView({ client, env, account, onBack }: {
 
   const save = async () => {
     setBusy(true); setError('');
+    const base = saved.current;
     try {
       await Promise.all([
         client.rpc(env.id, 'model.prefs', {
           profileId: account.profile.id,
           default: def || null,
           approved: [...approved],
-          auto,
+          auto: auto === base.auto ? undefined : auto,
+          base: { default: base.default, approved: base.approved },
         }, 20_000),
         client.rpc(env.id, 'profile.defaults', {
           profileId: account.profile.id,
           effort: efforts.includes(effort) ? effort : null,
           mode: mode || null,
           speed: speed || null,
+          base: { effort: base.effort, mode: base.mode, speed: base.speed },
         }, 20_000),
       ]);
       onBack();

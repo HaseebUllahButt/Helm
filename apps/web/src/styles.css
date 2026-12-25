@@ -973,12 +973,12 @@ pre.snippet {
 .md > :last-child { margin-bottom: 0; }
 .md h1, .md h2, .md h3, .md h4, .md h5, .md h6 { margin: 1.25rem 0 0.5rem; font-weight: 600; line-height: 1.3; color: var(--text); }
 .md h1 { font-size: 1.25rem; } .md h2 { font-size: 1.125rem; } .md h3 { font-size: 1rem; } .md h4, .md h5, .md h6 { font-size: 0.875rem; }
-.md ul { padding-left: 1.25rem; } .md ol { padding-left: 1.4rem; }
+.md ul { padding-inline-start: 1.25rem; } .md ol { padding-inline-start: 1.4rem; }
 .md li + li { margin-top: 0.3rem; }
 .md li > p { margin: 0; }
 /* Task lists ("- [x] done"): a small box at the start of the line, not a form field. */
 .md li:has(> input[type="checkbox"]:first-child) { list-style: none; }
-.md li > input[type="checkbox"] { width: 14px; height: 14px; margin: 0 7px 0 -1.25rem; padding: 0; vertical-align: -2px; accent-color: var(--primary); }
+.md li > input[type="checkbox"] { width: 14px; height: 14px; margin-block: 0; margin-inline: -1.25rem 7px; padding: 0; vertical-align: -2px; accent-color: var(--primary); }
 .md a { color: var(--link); text-decoration: none; }
 .md a:hover { text-decoration: underline dotted; }
 .md strong { font-weight: 600; color: var(--text); }
@@ -988,10 +988,10 @@ pre.snippet {
   background: var(--code-bg); border: 1px solid var(--line); font-size: 13.5px;
 }
 .md pre code { background: none; padding: 0; font-size: inherit; color: var(--text-80); }
-.md blockquote { border-left: 2px solid var(--edge-2); padding-left: 0.8rem; color: var(--mutedfg); }
+.md blockquote { border-inline-start: 2px solid var(--edge-2); padding-inline-start: 0.8rem; color: var(--mutedfg); }
 .md hr { border: 0; border-top: 1px solid var(--line); margin: 1rem 0; }
 .md table { border-collapse: collapse; margin: 0.65rem 0; font-size: var(--t-meta); display: block; overflow-x: auto; }
-.md th, .md td { border: 1px solid var(--line-2); padding: 4px 10px; text-align: left; }
+.md th, .md td { border: 1px solid var(--line-2); padding: 4px 10px; text-align: start; }
 /* Math (math.ts). Before KaTeX loads, a formula shows its TeX as quiet code. */
 .md .math:not([data-tex]), .md .math-source { font-family: var(--mono, monospace); font-size: 0.88em; color: var(--mutedfg); white-space: pre-wrap; }
 .md .math-display { display: block; margin: 0.65rem 0; overflow-x: auto; overflow-y: hidden; }
@@ -999,6 +999,17 @@ pre.snippet {
 .md .math .katex { font-size: 1.1em; }
 .md th { background: var(--accent); }
 .md img { max-width: 100%; border-radius: 8px; }
+/* Which side a line starts from: its first letter says. Arabic, Hebrew and
+   Urdu start at the right, also with an English name in the line. Code, paths
+   in code and math always read from the left, and do not decide for the line
+   around them. English text draws as before. */
+.md :is(p, li, h1, h2, h3, h4, h5, h6, th, td, blockquote),
+.bubble, .q-text, .q-label, .q-desc, .island-q, .pr-prose, .helper-row,
+.composer-marks, textarea:not([spellcheck="false"]) { unicode-bidi: plaintext; }
+.md :is(code, .codeblock, .math) { direction: ltr; unicode-bidi: isolate; }
+/* A one-line title is cut at its end, so it needs the whole box turned. It
+   keeps its place at the left of the row. */
+:is(h1, b, span)[dir="auto"] { text-align: left; }
 
 /* --------------------------------------------------------------- composer */
 
@@ -1446,7 +1457,7 @@ pre.snippet {
 .q-wait { margin-left: auto; font: 500 var(--t-micro) var(--mono); color: var(--mutedfg); white-space: nowrap; }
 .q-text {
   font-size: 16px; color: var(--text); font-weight: 600; line-height: 1.4; letter-spacing: -0.01em;
-  margin: 2px 0 14px; text-wrap: pretty;
+  margin: 2px 0 14px; text-wrap: pretty; white-space: pre-line;
 }
 .q-hint { font-size: var(--t-micro); color: var(--mutedfg); margin: -10px 0 10px; }
 .q-options { display: flex; flex-direction: column; width: 100%; border-top: 1px solid var(--edge); border-bottom: 1px solid var(--edge); }
@@ -1496,7 +1507,7 @@ pre.snippet {
   margin: 10px 0 0; padding: 10px 12px; font-size: 12.5px; white-space: pre-wrap; overflow-wrap: anywhere;
   background: var(--code-bg); border-radius: var(--radius); color: var(--text-dim); max-height: 30dvh; overflow: auto;
 }
-.q-actions { display: flex; justify-content: flex-end; }
+.q-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .q-actions button { width: auto; margin: 0; min-height: 40px; padding: 8px 20px; border-radius: 10px; font-size: var(--t-body); }
 .q-actions button.primary { background: var(--text); color: var(--bg); font-weight: 600; }
 .q-actions button.primary:disabled { background: var(--accent); color: var(--mutedfg); }
@@ -3246,6 +3257,7 @@ button.newchat-twisty:hover { background: var(--hover); color: var(--text); }
 .tri-title { flex: 1; min-width: 0; font-size: var(--t-body); font-weight: 450; color: var(--text-dim); overflow: hidden; text-overflow: clip; white-space: nowrap; line-height: 1.35; }
 /* A long name fades out at the edge, like the chat bar's, instead of ending in "…". */
 .tri-title:is([data-more], .cut) { mask-image: linear-gradient(to right, #000 calc(100% - 32px), transparent); }
+.tri-title:is([data-more], .cut):dir(rtl) { mask-image: linear-gradient(to left, #000 calc(100% - 32px), transparent); }
 .row.thread-row.tri:hover .tri-title, .row.thread-row.tri.active .tri-title, .tri-row:hover .tri-title, .thread-row.tri.active .tri-title { color: var(--text); }
 .tri-row .chip { flex: none; font-size: 10.5px; padding: 0 6px; min-height: 18px; }
 .tri-top, .tri-bot { display: flex; align-items: center; gap: 5px; min-width: 0; font-size: var(--t-micro); color: var(--mutedfg); }
@@ -3755,6 +3767,7 @@ button.tf-name:hover { color: var(--text); text-decoration: underline; text-unde
    name, and a long one fades out at the edge instead of ending in "…". */
 .session-bar .crumb .crumb-title { font-weight: 500; letter-spacing: -0.005em; text-overflow: clip; }
 .session-bar .crumb .crumb-title:is([data-more], .cut) { mask-image: linear-gradient(to right, #000 calc(100% - 56px), transparent); }
+.session-bar .crumb .crumb-title:is([data-more], .cut):dir(rtl) { mask-image: linear-gradient(to left, #000 calc(100% - 56px), transparent); }
 .crumb-edit {
   flex: 1 1 auto; min-width: 0; height: 28px; padding: 0 8px; margin: -2px 0;
   font: 600 var(--t-title)/1.3 var(--sans); letter-spacing: -0.017em; color: var(--text);

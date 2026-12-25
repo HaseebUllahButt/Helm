@@ -169,7 +169,7 @@ export function Palette({ items, onClose, engineOf, search, heading, initialFocu
                 >
                   {item.engine ? <EngineMark engine={engineOf(item.engine).cls} /> : <span className="pglyph"><Icon name={item.group === 'machine' ? 'machine' : 'forward'} size={15} /></span>}
                   <span className="grow">
-                    <span className="palette-title">{item.title}</span>
+                    <span dir="auto" className="palette-title">{item.title}</span>
                     {item.sub && <span className={`palette-sub${item.group === 'said' ? ' said' : ''}`}>{item.sub}</span>}
                   </span>
                 </button>

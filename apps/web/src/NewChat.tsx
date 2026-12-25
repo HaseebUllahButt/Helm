@@ -424,9 +424,13 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
     const before = new Set(picker.hidden);
     if (before.has(key)) before.delete(key); else before.add(key);
     const hidden = [...before];
+    const show = (list: string[]) => setPicker((now) => now?.hidden === hidden ? { ...now, hidden: list } : now);
     setPicker({ ...picker, hidden });
     if (viewHidden && !accounts?.some((a) => before.has(a.key))) setViewHidden(false);
-    if (picker.onMachine) client.rpc(machine.id, 'picker.prefs', { hidden }, 15_000).catch((e) => setError(errorMessage(e)));
+    // Another device may hide an agent too: `base` lets the machine keep both.
+    if (picker.onMachine) client.rpc<{ picker: PickerPrefs }>(machine.id, 'picker.prefs', { hidden, base: { hidden: picker.hidden } }, 15_000)
+      .then((r) => show(r.picker.hidden))
+      .catch((e) => { show(picker.hidden); setError(errorMessage(e)); });
     else {
       const prefs = loadPrefs();
       savePrefs({ ...prefs, [machine.id]: { ...prefs[machine.id], hidden } });
@@ -448,10 +452,8 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
     // The chat opens now and says it is starting; the agent comes up behind it.
     const params = {
       ...(quick ? { quick: true } : { cwd: folder }), profileId: a.profile.id,
-      // The machine reads its current default. A cached account can be out of date.
-      effort: a.defaults?.effort || undefined,
-      mode: a.defaults?.mode && a.defaults.mode !== 'plan' ? a.defaults.mode : undefined,
-      speed: a.defaults?.speed || undefined,
+      // No model, thinking, permission or speed: this box does not show them,
+      // and its list can be old. The machine uses its own current defaults.
       // The repo comes down into the folder inside the chat, which opens now.
       ...(cloneFrom ? { clone: { repo: cloneFrom, login: gh?.login ?? undefined } } : {}),
     };

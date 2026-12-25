@@ -214,3 +214,35 @@ test('a picker change keeps the fields it does not mention and leaves model defa
   assert.deepEqual(loadSettings().picker.hidden, ['x']);
   assert.deepEqual(pickerPrefs().favs.codex, ['gpt-6-luna']);
 });
+
+test('a save from a screen that showed an older list keeps what another device changed', async () => {
+  const { pickerPrefs, savePickerPrefs, saveModelPrefs, modelPrefs, saveStartPrefs, startPrefs, loadSettings, accountKey } = await import('../packages/connect/src/settings.js');
+  const stars = () => pickerPrefs().favs.claude;
+  savePickerPrefs({ hidden: ['a'], favs: { claude: ['opus'] } });
+  const base = { hidden: ['a'], favs: { claude: ['opus'] } };
+  savePickerPrefs({ hidden: ['a', 'b'], favs: { claude: ['opus', 'sonnet'] }, base });
+  savePickerPrefs({ hidden: ['c'], favs: { claude: ['haiku'] }, base });
+  assert.deepEqual(pickerPrefs().hidden, ['b', 'c'], 'one hid b; the other showed a and hid c');
+  assert.deepEqual(stars(), ['sonnet', 'haiku']);
+  savePickerPrefs({ favs: { claude: [] }, base: { favs: { claude: ['sonnet', 'haiku'] } } });
+  assert.equal(stars(), undefined);
+
+  const account = { engine: 'claude', env: { CLAUDE_CONFIG_DIR: '~/.two-devices' } };
+  const shown = { default: 'a', approved: ['a', 'b'] };
+  saveModelPrefs(account, shown);
+  saveModelPrefs(account, { default: 'c', approved: ['a', 'b', 'c'], base: shown });
+  saveModelPrefs(account, { default: 'a', approved: ['a', 'd'], base: shown });
+  assert.deepEqual(modelPrefs(account), { default: 'c', approved: ['a', 'c', 'd'] });
+  assert.deepEqual(loadSettings().modelWatch[accountKey(account)].hidden, ['b'], 'only a model the owner took off is refused later');
+  // An empty list means "offer all": it is a choice of its own, never half of a merge.
+  saveModelPrefs(account, { default: null, approved: [], base: { approved: ['a', 'c'] } });
+  assert.equal(modelPrefs(account).approved.length, 0);
+  saveModelPrefs(account, { approved: ['a'] });
+  saveModelPrefs(account, { approved: ['b'], base: { approved: ['a', 'b'] } });
+  assert.deepEqual(modelPrefs(account).approved, ['b']);
+
+  saveStartPrefs(account, { effort: 'low', mode: 'read' });
+  saveStartPrefs(account, { effort: 'high', mode: 'read', base: { effort: 'low', mode: 'read' } });
+  saveStartPrefs(account, { effort: 'low', mode: 'edit', speed: 'fast', base: { effort: 'low', mode: 'read' } });
+  assert.deepEqual(startPrefs(account), { effort: 'high', mode: 'edit', speed: 'fast' });
+});
