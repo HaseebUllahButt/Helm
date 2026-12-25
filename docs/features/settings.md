@@ -97,7 +97,10 @@
 - **Prove (screen only):** `$V key Control+Shift+s; $V click Updates; $V
   text` shows "verify-<you>" and the repo's current commit.
 - **Traps:** never press either GitHub button in the private copy: it runs
-  from the real repo. Machines sync the newest committed version between
+  from the real repo. To prove a button, run `verify-helm` inside a private
+  clone whose `origin` is another private clone, with a `systemctl` that
+  always fails first in `PATH`. Without that, the update restarts the owner's
+  real Helm. Machines sync the newest committed version between
   themselves; GitHub pulls happen only from the explicit button. Linux
   background services and macOS login services can take these updates.
   Native Windows has no automatic service replacement. Open apps reload at a quiet moment.
