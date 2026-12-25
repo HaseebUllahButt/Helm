@@ -1892,17 +1892,21 @@ export class BrowserManager {
   }
   /**
    * Some time after Helm starts: folders of chats deleted while it was down
-   * go, after a day untouched. Closed windows lose component downloads and
+   * go, after a day untouched. Other folders live here too (the add-on's), so
+   * only one that holds a chat's own files goes. A guest's chat is on another
+   * machine, which cannot say here that it is gone: its folder stays. Closed windows lose component downloads and
    * graphics files. Cached site files stay ready for the next visit.
    */
   async tidy() {
     let names; try { names = readdirSync(this.directory); } catch { return; }
     for (const name of names) {
-      if (name === 'flows' || name === 'window' || !/^[\w:-]{1,160}$/.test(name)) continue;
+      if (['flows', 'window', 'extension', 'main'].includes(name) || !/^[\w:-]{1,160}$/.test(name)) continue;
       const folder = join(this.directory, name);
       let info; try { info = statSync(folder); } catch { continue; }
       if (!info.isDirectory() || this.contexts.has(name)) continue;
       let alive; try { alive = !!this.session(name); } catch { alive = false; }
+      const chats = ['tabs.json', 'storage.json', 'profile.json', 'webchat-profile.json'].some(file => existsSync(join(folder, file)));
+      if (!alive && (!chats || name.startsWith('guest-'))) continue;
       const touched = Math.max(info.mtimeMs, ...['tabs.json', 'storage.json'].map(file => { try { return statSync(join(folder, file)).mtimeMs; } catch { return 0; } }));
       if (!alive && this.now() - touched > 24 * 3600000) await this.forget(name);
       // Each chat kept its own window before the window was shared; that profile goes.

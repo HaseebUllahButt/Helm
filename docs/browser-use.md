@@ -90,7 +90,8 @@ The owner uses the same browser window. Helm has no browser panel.
   profile does not fetch ~150 MB of speech, DRM (Widevine) and model files;
   DRM video does not play there. Some time after Helm starts, closed
   windows lose component downloads and graphics files. Folders of chats gone
-  for a day are removed. Cached site files and compiled scripts stay ready
+  for a day are removed, but never a guest's (its chat lives on another
+  machine) or one without a chat's own files, such as the add-on's `main`. Cached site files and compiled scripts stay ready
   for repeat visits, including after a window sleeps or Helm restarts.
 - **A new tab opens at its address** (`Target.createTarget` with the URL).
   A native browser starts without an unused New Tab page. Helm copies logins

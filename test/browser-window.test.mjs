@@ -276,10 +276,14 @@ test('a deleted chat takes its browser with it; tidying removes old folders and 
   const { utimesSync } = await import('node:fs');
   for (const sid of ['old', 'recent', 'alive']) { mkdirSync(join(windowProfile(manager.directory, sid), 'component_crx_cache'), { recursive: true }); writeFileSync(join(manager.directory, sid, 'tabs.json'), '[]'); }
   const dayAgo = new Date(Date.now() - 25 * 3600000);
-  for (const path of [join(manager.directory, 'old'), join(manager.directory, 'old', 'tabs.json')]) utimesSync(path, dayAgo, dayAgo);
+  // The add-on of a chosen main browser, a folder nobody knows, and a chat that lives on another machine.
+  const kept = ['main/6272/extension/helm-link.json', 'unknown/file', 'guest-vm-chat1/tabs.json'].map(path => join(manager.directory, path));
+  for (const path of kept) { mkdirSync(join(path, '..'), { recursive: true }); writeFileSync(path, '[]'); }
+  for (const path of ['old', 'old/tabs.json', 'main', 'unknown', 'guest-vm-chat1', 'guest-vm-chat1/tabs.json']) utimesSync(join(manager.directory, path), dayAgo, dayAgo);
   manager.session = sid => { if (sid !== 'alive') throw new Error('unknown session'); return { id: sid }; };
   await manager.tidy();
   assert.equal(existsSync(join(manager.directory, 'old')), false, 'a chat gone for a day');
+  assert.deepEqual(kept.filter(path => !existsSync(path)), [], 'only a folder that is surely a deleted local chat’s goes');
   assert.equal(existsSync(join(manager.directory, 'recent', 'tabs.json')), true, 'maybe not loaded yet: kept');
   assert.equal(existsSync(join(manager.directory, 'alive', 'tabs.json')), true);
   assert.equal(existsSync(join(windowProfile(manager.directory, 'alive'), 'component_crx_cache')), false);
