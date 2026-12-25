@@ -19,6 +19,8 @@ export default defineConfig({
   server: { port: 5273 },
   build: {
     outDir: 'dist',
+    // Avoid compressing every chunk just to print its size in the build log.
+    reportCompressedSize: false,
     // Keep open PWAs working during and after a deploy. The plugin expires
     // old hashed files after a week, once the new build has been written.
     emptyOutDir: false,
