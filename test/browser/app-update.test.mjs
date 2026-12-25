@@ -21,7 +21,7 @@ test('an arriving update waits while someone is typing, then reloads by itself',
     await page.route('http://helm-test/**', (route) => route.fulfill(route.request().url().endsWith('/api/version')
       ? { contentType: 'application/json', body: JSON.stringify({ build: 'index-new.js' }) }
       : route.request().url().endsWith('.js') ? { contentType: 'text/javascript', body: '' }
-        : { contentType: 'text/html', body: '<input aria-label="Draft"><div id="root"></div><script type="module" src="/assets/index-old.js"></script>' }));
+        : { contentType: 'text/html', body: '<input aria-label="Draft"><textarea aria-label="Note"></textarea><div id="root"></div><script type="module" src="/assets/index-old.js"></script>' }));
     await page.clock.install();
     await page.goto('http://helm-test/');
     await page.getByLabel('Draft').fill('keep this unsent message');
@@ -34,7 +34,18 @@ test('an arriving update waits while someone is typing, then reloads by itself',
     await page.clock.runFor(11_000);
     assert.equal(await page.evaluate(() => window.reloads), 0);
     assert.equal(await page.getByLabel('Draft').inputValue(), 'keep this unsent message');
-    // Stepped away from the box: the next quiet moment reloads.
+    // Words that only this page holds: it waits, even in the background.
+    await page.getByLabel('Note').fill('not saved anywhere');
+    await page.evaluate(() => {
+      document.activeElement.blur();
+      Object.defineProperty(document, 'hidden', { value: true });
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden' });
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await page.clock.runFor(11_000);
+    assert.equal(await page.evaluate(() => window.reloads), 0);
+    // The note is sent and the box is empty: the next check reloads.
+    await page.getByLabel('Note').fill('');
     await page.evaluate(() => document.activeElement.blur());
     await page.clock.runFor(5_000);
     assert.equal(await page.evaluate(() => window.reloads), 1);

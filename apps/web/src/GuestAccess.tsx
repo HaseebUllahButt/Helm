@@ -89,7 +89,7 @@ export default function GuestAccess({ client, envs, onBack }: { client: Client; 
             <button className="primary" disabled={busy || !targets.length}>Create guest link</button>
           </form>
           {created && list.links.some(l => l.id === created.id && !l.seen) && <div className="link-form">
-            <label>Copy this link before you leave<input className="field" readOnly value={created.url} onFocus={e => e.target.select()} /></label>
+            <label>Copy this link before you leave<input className="field" readOnly data-unsaved="" value={created.url} onFocus={e => e.target.select()} /></label>
             <button className="primary" onClick={async () => {
               try { await navigator.clipboard.writeText(created.url); setCopied(true); }
               catch { setError('Select and copy the link.'); }

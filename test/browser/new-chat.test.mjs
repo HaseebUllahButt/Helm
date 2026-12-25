@@ -91,6 +91,26 @@ async function folderStep(page) {
 }
 const startCall = (page) => page.evaluate(()=>window.calls.find(c=>c.method==='session.start'));
 
+test('leaving an unused chat deletes it only when its box holds no unsent words',async t=>{
+  const page=await pageFor(t);
+  const leave=async words=>{
+    await folderStep(page);
+    await page.getByRole('option').filter({hasText:'project'}).click();
+    await page.getByRole('combobox',{name:'Search agents'}).waitFor();
+    await page.keyboard.press('Enter');
+    await page.locator('.main h1').filter({hasText:'Current chat'}).waitFor();
+    await page.getByRole('textbox',{name:/^Message /}).fill(words);
+    await page.evaluate(()=>{window.calls=[];window.visit('laptop',{kind:'env'});});
+  };
+  const deleted=()=>window.calls.some(c=>c.method==='session.discard-empty');
+  await leave('ten minutes of words');
+  await page.locator('.main').getByRole('textbox',{name:/^Message /}).waitFor({state:'detached'});
+  // The same chat, now with an empty box: its delete is the first one asked for.
+  assert.equal(await page.evaluate(deleted),false);
+  await leave('');
+  await page.waitForFunction(deleted);
+});
+
 test('a new chat opens at once while its agent starts, and what you send then goes in when it is up',async t=>{
   const page=await pageFor(t);
   await page.evaluate(()=>{ window.startGate=()=>new Promise((ok,fail)=>{ window.release=ok; window.refuse=fail; }); });
