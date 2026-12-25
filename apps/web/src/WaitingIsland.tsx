@@ -139,6 +139,13 @@ export function WaitingIsland({ client, items, ping, pick, onOpen }: {
   }, [mode, selected, flash]);
 
   const close = () => { setMode('closed'); setTarget(null); setHeld(false); };
+  // A site check ends from the browser, without a Send button.
+  useEffect(() => {
+    if (shown && !w && target?.s.ask?.phone === 'browserCheck') {
+      setFlash('Site check ended');
+      close();
+    }
+  }, [shown, w, target]);
   const open = () => { if (w) { setTarget(w); setMode('open'); } };
   const step = (by: number) => {
     const n = list[(index + by + list.length) % list.length];

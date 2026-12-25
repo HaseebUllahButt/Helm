@@ -31,3 +31,5 @@
 .phone-island .phone-photo { max-height: 28dvh; margin-bottom: 4px; }
 .phone-acts { justify-content: flex-end; }
 .phone-row input + button.ghost, .phone-row input + button { flex: 0 0 auto; }
+.phone-check { grid-template-columns: minmax(0, 1fr); }
+.phone-check img { max-width: 100%; max-height: 45dvh; justify-self: center; cursor: pointer; touch-action: manipulation; }

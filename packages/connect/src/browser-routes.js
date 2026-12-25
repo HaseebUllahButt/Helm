@@ -52,7 +52,7 @@ export function createBrowserRoutes({ sessions, scanApps = discoverApps, alert, 
       if (method === 'browser.open') return manager.open(p.id, p);
       if (method === 'browser.action') return manager.run(p.id, p.tabId, p.action, p);
       if (method === 'browser.close') return manager.close(p.id, p.tabId);
-      if (method === 'browser.captcha') return manager.captcha(p.id, p.tabId, { wait: p.wait, last: !!p.last });
+      if (method === 'browser.captcha') return manager.captcha(p.id, p.tabId, { wait: p.wait, last: !!p.last, phone: p.phone === true, checkId: p.checkId, stop: p.stop === true });
       // The agent gives a tab to the owner for a login, a code or a payment, and takes it back.
       if (method === 'browser.handoff') return manager.handoff(p.id, p.tabId, { note: p.note, release: !!p.release });
       // The owner, from the chat's tab list: hold a tab so the agent waits, or bring it to the front.

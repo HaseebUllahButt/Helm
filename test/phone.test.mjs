@@ -239,3 +239,15 @@ test('the photo and the code are never kept on disk with the answer queue', () =
   assert.equal(sheet.includes("'session.answer'"), false);
   assert.ok(existsSync(new URL('../apps/web/src/session/phoneShare.ts', import.meta.url)));
 });
+
+test('a site check accepts only the site address and cannot be approved on its card', async t => {
+  const { phone, ask, cards } = await setup(t);
+  const check = { env: 'here', id: 'chat', tabId: 'tab', checkId: 'a'.repeat(32), origin: 'https://example.com' };
+  await assert.rejects(ask('browserCheck', { check: { ...check, origin: check.origin + '/private' } }), /original browser/);
+  const { requestId } = await ask('browserCheck', { check: { ...check, image: 'private' } });
+  assert.deepEqual(cards()[0].phone.check, check);
+  assert.throws(() => phone.give({ requestId, approved: true }, true), /on the site/);
+  assert.equal((await phone.wait({ requestId, wait: 0 })).state, 'asking');
+  phone.give({ requestId, refuse: true });
+  assert.equal((await phone.wait({ requestId })).state, 'refused');
+});

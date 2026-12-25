@@ -2,6 +2,13 @@
 
 An agent can ask for an approval, an answer, a photo, a location or a sign-in code.
 
+## Site checks
+
+Use `helm browser captcha <tab>` for a site check. The owner selects
+**Open check** to tap it in the original tab from a linked device.
+Only the browser can report that the check cleared. A check that needs
+typing or dragging still needs the original browser.
+
 ## Approve one action
 
 Run `helm phone approve "Publish version 3" --target "Project website"`.
