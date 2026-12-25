@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, readdirSync, rmSync, watch, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, rmSync, watch, writeFileSync } from 'node:fs';
+import { readdir, readFile } from 'node:fs/promises';
 import { homedir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { HELM_DIR } from './paths.js';
@@ -46,9 +47,9 @@ export class ExecutionJobs {
   constructor({ launch = startDurableWork, directory = join(HELM_DIR, 'execution-jobs'), retainMs = RETAIN_MS, watchFiles = watch } = {}) {
     Object.assign(this, { launch, directory, retainMs, watchFiles });
     mkdirSync(directory, { recursive: true, mode: 0o700 });
-    this.sweep = setInterval(() => this.#sweep(), Math.max(1, Math.min(retainMs, 60_000)));
+    this.sweep = setInterval(() => void this.#sweep(), Math.max(1, Math.min(retainMs, 60_000)));
     this.sweep.unref?.();
-    this.#sweep();
+    void this.#sweep();
   }
 
   #dir(id) { if (!ID.test(id ?? '')) throw new Error('invalid command id'); return join(this.directory, id); }
@@ -63,14 +64,28 @@ export class ExecutionJobs {
     }
     return job;
   }
-  #sweep() {
+  /** command id -> when a sweep must look at it again; never for one that has expired. */
+  #due = new Map();
+  #sweeping = false;
+  /**
+   * One file at a time, and each finished record once. A laptop kept 12,000
+   * of them, and reading all at once every minute stopped Helm for 3 to 6 s.
+   */
+  async #sweep() {
+    if (this.#sweeping) return;
+    this.#sweeping = true;
     try {
-      for (const id of readdirSync(this.directory)) {
-        if (!ID.test(id)) continue;
+      for (const id of await readdir(this.directory)) {
+        if (this.#closed) return;
+        if (!ID.test(id) || Date.now() < (this.#due.get(id) ?? 0)) continue;
         const dir = this.#dir(id);
-        try { this.#expire(dir, readExecution(dir)); } catch { /* Leave an incomplete record in place. */ }
+        try {
+          const job = this.#expire(dir, JSON.parse(await readFile(join(dir, 'state.json'), 'utf8')));
+          if (job.finishedAt) this.#due.set(id, job.expired ? Infinity : job.finishedAt + this.retainMs);
+        } catch { /* Leave an incomplete record in place. */ }
       }
     } catch { /* The next read or sweep can try again. */ }
+    finally { this.#sweeping = false; }
   }
   #load(id, owner) {
     const dir = this.#dir(id);
