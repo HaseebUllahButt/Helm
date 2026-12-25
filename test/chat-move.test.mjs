@@ -190,6 +190,9 @@ test('a move waits for the reply to end and refuses what cannot move', async () 
   f.source.get('chat1').status = 'working';
   await assert.rejects(f.moves.move(f.params, 'phone'), /Wait for the reply to finish/);
   f.source.get('chat1').status = 'idle';
+  f.source.waitsForHelpers = () => true;
+  await assert.rejects(f.moves.move(f.params, 'phone'), /Wait for the helpers to finish/);
+  f.source.waitsForHelpers = () => false;
   await assert.rejects(f.moves.move(f.params, 'stranger'), /paired device/);
   await assert.rejects(f.moves.move({ ...f.params, targetMachineId: sourceId }, 'phone'), /another machine/);
   await assert.rejects(f.moves.move({ ...f.params, profileId: 'nobody' }, 'phone'), /signed-in Claude Code account on VM/);

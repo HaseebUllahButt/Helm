@@ -934,6 +934,7 @@ export class Sessions extends EventEmitter {
   dismissChildFailures(id) { return this.#delegation.dismissChildFailures(id); }
   isDelegatedConversation(engine, id) { return this.#delegation.isDelegatedConversation(engine, id); }
   hasActiveDelegations(id) { return this.#delegation.hasActiveDelegations(id); }
+  waitsForHelpers(id) { return this.#delegation.waitsForHelpers(id); }
   delegate(options) { return this.#delegation.delegate(options); }
   delegationResult(id, options) { return this.#delegation.delegationResult(id, options); }
   messageDelegation(parentId, id, data) { return this.#delegation.messageDelegation(parentId, id, data); }

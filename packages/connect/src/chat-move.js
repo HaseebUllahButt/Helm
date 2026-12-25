@@ -155,7 +155,7 @@ export class ChatMoves {
     if (session.movedAway) throw new Error(`This chat already moved to ${session.movedAway.machineName}.`);
     if (session.moving) throw new Error('Helm is already moving this chat.');
     if (session.externalActive || session.nativeCli || session.nativeChat) throw new Error('This chat runs in a terminal. Close it there first.');
-    if (BUSY.has(session.status)) throw new Error('Wait for the reply to finish, then move the chat.');
+    this.#checkQuiet(session);
     const target = net.machines?.[params.targetMachineId];
     if (!target || target.id === net.self || net.revoked?.[target.id]) throw new Error('Choose another machine in this network.');
     if (!line(params.profileId, 256)) throw new Error('Choose an agent account on the other machine.');
@@ -186,6 +186,12 @@ export class ChatMoves {
     this.sessions.setMove(session.id, { moving: { moveId: record.moveId, machineName: target.name } });
     this.#run(record);
     return this.#view(record);
+  }
+
+  /** A reply or a helper still at work would write into a chat that is closed here. */
+  #checkQuiet(session) {
+    if (BUSY.has(session.status)) throw new Error('Wait for the reply to finish, then move the chat.');
+    if (this.sessions.waitsForHelpers?.(session.id)) throw new Error('Wait for the helpers to finish, then move the chat.');
   }
 
   status(params, caller) {
@@ -330,6 +336,8 @@ export class ChatMoves {
     }
     if (record.phase === 'opening') {
       const source = this.sessions.get(record.sessionId);
+      // A helper can wake up while the copy travels.
+      this.#checkQuiet(source);
       const opened = await this.rpc(record.targetMachineId, M.CHAT_ADOPT, {
         moveId: record.moveId, step: 'open', engine: record.engine, id: record.newId,
         cwd: record.targetFolder, profileId: record.profileId, title: source.title || record.title,
