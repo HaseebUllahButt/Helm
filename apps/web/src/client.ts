@@ -2274,11 +2274,11 @@ export class Client {
     if (method === 'session.watch' && !this.directRetry?.has(env)) void this.openDirect(env).catch(() => {});
     if (this.closed) return Promise.reject(new Error('client closed'));
     const peer = this.peers.get(env);
-    // Use a recently proven direct link for settings too. An open channel
+    // Use a recently proven direct link for settings and starts too. An open channel
     // alone is insufficient after a network change. Never replay a write.
     const directAnswered = peer?.answeredAt !== undefined && Date.now() - peer.answeredAt < 60_000
       && peer.heard !== undefined && Date.now() - peer.heard < 10_000;
-    const settingsWrite = ['profile.defaults', 'model.prefs', 'picker.prefs',
+    const settingsWrite = ['session.start', 'profile.defaults', 'model.prefs', 'picker.prefs',
       'session.model', 'session.effort', 'session.mode', 'session.speed'].includes(method);
     // Image uploads can fill the data channel's send buffer while its
     // synchronous chunk loop is still running. Use the hub for these writes

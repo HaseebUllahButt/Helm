@@ -1056,6 +1056,9 @@ export class ClaudeDriver extends Driver {
       this.#lastSent = '';
       this.#lastSentId = null;
       this.push('turn.start', { turnId: m.uuid, text, ...(input?.numbered && { clientId: m.uuid }), ...(input?.inputId ? { inputId: input.inputId } : {}) });
+      // A message handed over during the last turn starts this one with no
+      // new send. Without this the chat reads "done" while Claude works.
+      if (!this.pending.size) this.push('status', { status: 'working' });
       this.#flushCommandOutput();
       return;
     }
@@ -1294,6 +1297,9 @@ export class ClaudeDriver extends Driver {
       error: !m.is_error || interrupted || madeWay ? undefined
         : cutShort(m) ? 'Claude stopped this reply before it finished.' : m.errors?.join('; ') || m.result || m.subtype,
     });
+    // The owner's message runs next, a second or so from now. The chat never
+    // stopped, so it must not move to Settled or send a "done" alert.
+    if (madeWay && this.#inputs.size) return;
     this.push('status', { status: 'idle' });
   }
 

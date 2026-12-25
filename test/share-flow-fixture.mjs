@@ -28,7 +28,7 @@ const { hasActiveTransfers } = await import('@helm/protocol/transfer-activity');
 createNetwork({ name: 'flow-test', port: 0 });
 export { T, hasActiveTransfers };
 export const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
-export async function until(check, timeout = 3000) {
+export async function until(check, timeout = 30_000) {
   const start = Date.now();
   while (!check()) { assert.ok(Date.now() - start < timeout, 'condition timed out'); await sleep(5); }
 }

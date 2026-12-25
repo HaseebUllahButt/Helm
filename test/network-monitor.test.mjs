@@ -41,6 +41,24 @@ test('VPN on/off and waking with unchanged addresses trigger recovery once each'
   assert.deepEqual(changes, ['network changed', 'network changed', 'woke from sleep']);
 });
 
+test('a busy computer or a slow check is not a wake from sleep', async context => {
+  let now = 0, awake = 0, release;
+  const changes = [];
+  const monitor = new NetworkMonitor(reason => changes.push(reason), { sample: () => new Promise(done => { release = () => done('wifi'); }),
+    now: () => now, awake: () => awake, observe: () => null });
+  context.after(() => monitor.stop());
+  const check = async () => { const done = monitor.check(); release(); await done; };
+  await check();
+  // 40 s late, but the computer ran all that time.
+  now = awake = 40_000;
+  await check();
+  assert.deepEqual(changes, []);
+  // The computer slept 40 s of these 45.
+  now = 85_000; awake = 45_000;
+  await check();
+  assert.deepEqual(changes, ['woke from sleep']);
+});
+
 test('kernel event bursts are coalesced and polling still works without an event watcher', async context => {
   const until = async (ok) => { while (!ok()) await new Promise(resolve => setTimeout(resolve, 5)); };
   const watcher = new EventEmitter(); watcher.stdout = new EventEmitter();
