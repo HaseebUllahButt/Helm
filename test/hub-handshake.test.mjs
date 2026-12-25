@@ -15,8 +15,12 @@ process.env.HELM_DIR = dir;
 process.env.HELM_DB = join(dir, 'hub.sqlite');
 process.env.HELM_NO_SERVICE = '1';
 
-const PORT = 18983;
-const IMPOSTOR = 18984;
+// Free ports: two test runs can use the computer at once.
+const freePort = () => new Promise((resolve) => {
+  const s = createServer().listen(0, '127.0.0.1', () => { const { port } = s.address(); s.close(() => resolve(port)); });
+});
+const PORT = await freePort();
+const IMPOSTOR = await freePort();
 
 test.after(() => rmSync(dir, { recursive: true, force: true }));
 
@@ -262,7 +266,7 @@ test('uncertain key presses, process starts, forks and unknown writes never use 
   net.port = silent.port;
   net.machines = { ...net.machines, peer: { endpoints: [live.url] } };
   for (const method of [M.SESSION_KEYS, M.EXEC_START, M.SESSION_FORK, 'future.write']) {
-    await assert.rejects(hubRpc(net, 'peer', method, {}, { timeout: 30 }), err => err.uncertain);
+    await assert.rejects(hubRpc(net, 'peer', method, {}, { timeout: 400 }), err => err.uncertain);
   }
   assert.deepEqual(silent.calls, [M.SESSION_KEYS, M.EXEC_START, M.SESSION_FORK, 'future.write']);
   assert.deepEqual(live.calls, []);
