@@ -435,7 +435,6 @@ export class DriverEvents {
       ...(entry?.checkpoint ? { checkpoint: entry.checkpoint } : {}) } : event, recovered };
   }
 
-  /** Record a driver's turn.done; false when that turn was already closed. */
   /**
    * The agent died in the middle of a reply and its driver did not end that
    * reply. End it here, so the chat says so and offers to resume. A helper's
@@ -452,6 +451,7 @@ export class DriverEvents {
     if (forkFrom) { s.forkFrom = forkFrom; this.#core.save(); }
   }
 
+  /** Record a driver's turn.done; false when that turn was already closed. */
   #closeTurn(id, turnId) {
     // After a restart the set starts from what the log already shows closed,
     // so a driver replaying a completion it said before cannot count it again.
