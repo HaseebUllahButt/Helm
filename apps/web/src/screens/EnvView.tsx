@@ -47,10 +47,10 @@ const thisWeek = (s: Session) =>
   s.alive === true || needsAttention(s) || runningThread(s) ||
   (s.updatedAt ?? 0) >= Date.now() - WEEK;
 
-/** `~/x` on the machine and `/home/u/x` on the wire are the same folder. */
-const collapseCwd = (p: string) => p.replace(/^\/home\/[^/]+/, '~');
-
-const sameDir = (a: string, b: string) => collapseCwd(a) === collapseCwd(b);
+/** `~/x` on the machine and `/home/u/x` on the wire are the same folder. An older Helm does not say where its home is. */
+const collapseCwd = (p: string, home?: string) => home
+  ? p === home || p.startsWith(`${home}/`) ? `~${p.slice(home.length)}` : p
+  : p.replace(/^(\/home\/[^/]+|\/Users\/[^/]+|\/root)(?=\/|$)/, '~');
 
 /** An inventory row wearing the shape a session row draws. */
 const foundRow = (x: InventorySession): Session => ({
@@ -245,8 +245,9 @@ export function EnvView({ needs, client, env, wide, sessions, remembered, rememb
   const recentIds = new Set(recent.map((s) => s.id));
 
   // A thread belongs to a project by its folder - or by being in a worktree of it.
+  const folderKey = (path: string) => collapseCwd(path, env.info?.home);
   const belongsTo = (s: Session, p: Project) =>
-    sameDir(s.cwd || '~', p.path) || (p.worktrees ?? []).some((w) => sameDir(s.cwd || '~', w));
+    [p.path, ...(p.worktrees ?? [])].some((path) => folderKey(path) === folderKey(s.cwd || '~'));
   const projectFolds = projects
     .map((p) => ({
       project: p,
