@@ -2149,7 +2149,8 @@ export class Daemon {
     }
     if (method.startsWith('phone.')) {
       if (!this.phone) throw new Error('Helm is starting. Try again.');
-      return this.phone.dispatch(method, p, { trusted: this.#selfOrOwner(caller) });
+      const trusted = this.#selfOrOwner(caller);
+      return this.phone.dispatch(method, p, { trusted, ownerDevice: trusted && caller !== this.net.self });
     }
     if (method.startsWith('keys.') && !['keys.exec', 'keys.start', 'keys.delegate'].includes(method)) {
       await this.sessionRecovery;

@@ -24,6 +24,20 @@ async function run(args, script) {
   return { code, out: out.text, err: err.text, calls };
 }
 
+test('only the requested approval can start the next command', async () => {
+  const args = ['approve', 'Publish release 3', '--target', 'Team site', '--json'];
+  const answer = { approved: true, action: args[1], target: args[3] };
+  const decided = change => run(args, (_, { requestId }) => ({ requestId, state: 'answered', answer: { ...answer, ...change } }));
+  const yes = await decided({});
+  assert.equal(yes.code, 0);
+  assert.deepEqual(JSON.parse(yes.out), answer);
+  assert.equal((await decided({ target: 'Other site' })).code, 1);
+  assert.equal((await decided({ approved: false })).code, 1);
+  assert.equal((await run(args, () => ({ state: 'refused' }))).code, 1);
+  assert.equal((await run(args, () => ({ state: 'timeout' }))).code, 3);
+  assert.equal((await run(['approve', 'Publish'], () => assert.fail())).code, 2);
+});
+
 test('a restart of Helm is waited out, and a lost request is asked again with the same id', async () => {
   let n = 0;
   const r = await run(['code', 'GitHub'], (method) => {

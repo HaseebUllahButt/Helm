@@ -74,6 +74,8 @@ export const USAGE = `helm - Control your coding agents from anywhere
                                   Run a command as admin after the owner allows it in the app
   helm sudo password | forget     Save or delete this machine's admin password (owner only)
   helm sudo status | stop [chat]  Show saved password and 15-minute allows, or end them
+  helm phone approve "<action>" --target "<who or what>" [--why "<effect>"]
+                                  Ask the owner to approve this action once
   helm phone ask "<question>" [--choice <a>]... [--why <text>] [--timeout <min>]
                                   Ask the owner on the phone and print the answer
   helm phone photo | location ["<why>"]
@@ -676,7 +678,7 @@ const DETAILS = {
                       read-only chats. With no screen it stops at once.
     handoff <tab> --note <what the owner does>
                       give the tab to the owner for a step only they may
-                      do: a login, a two-step code, a payment or a send.
+                      do: a login, a two-step code or a payment.
                       The tab comes to the front and agent steps wait. A
                       card in the chat asks the owner to choose Done. It
                       waits 30 minutes (--timeout <min> changes it), then
@@ -736,6 +738,12 @@ const DETAILS = {
   The app lists these accounts with the other accounts.`,
 
   phone: `
+  Use approve when you need permission for one action. For example,
+  helm phone approve "Publish version 3" --target "Project website"
+  Give the exact details. Keep secrets out. The command waits for the
+  owner and prints the approved action and target. It runs no action.
+  Continue once only on exit 0. Ask again if the action or target changes.
+  Use --timeout <min> and --json as for ask.
   The owner sees a card in this chat, in the waiting box and as a
   notification on the phone and every other controller. Each card says which
   chat asks and why. The owner can send or refuse.
