@@ -246,11 +246,15 @@ test('every chat shares one window: each has its own tabs, the owner keeps their
 test('a window nobody used for a while is put away; its tabs sleep and come back', { timeout: 60000, skip: noChromium }, async t => {
   const { manager, url, windows } = await setup(t, { windowIdleMs: 60000 });
   const a = await manager.open('one', { url });
-  manager.watched = async () => false;
+  const tab = manager.tabs.get(a.tab.id), watched = manager.watched;
   await manager.sweep(); assert.equal(manager.windowContexts.size, 1, 'used a moment ago');
-  manager.tabs.get(a.tab.id).lastUsed -= 61000; manager.watched = async () => true;
+  tab.lastUsed -= 61000; manager.watched = async () => true;
   await manager.sweep(); assert.equal(manager.windowContexts.size, 1, 'the owner is looking at it');
-  manager.watched = async () => false;
+  manager.watched = watched;
+  await manager.hold('one', a.tab.id, true, { by: 'handoff', note: 'pay' }); tab.lastUsed -= 61000;
+  await manager.sweep(); assert.equal(manager.windowContexts.size, 1, 'the owner has it, maybe with a half-filled form');
+  await manager.hold('one', a.tab.id, false); await manager.sweep(); assert.equal(manager.windowContexts.size, 1, 'the agent gets time to read it');
+  tab.lastUsed -= 61000;
   await manager.sweep(); assert.equal(manager.windowContexts.size, 0);
   assert.deepEqual((await manager.list('one')).tabs.map(tab => [tab.id, tab.asleep]), [[a.tab.id, true]]);
   assert.equal((await manager.run('one', a.tab.id, { kind: 'evaluate', script: 'location.origin' })).value, url);

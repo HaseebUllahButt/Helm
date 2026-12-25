@@ -81,8 +81,10 @@ The owner uses the same browser window. Helm has no browser panel.
   (`helm browser close all`). Other machines' tabs a chat uses with
   `--machine` are not listed there.
 - **It cleans up after itself.** A chat's tabs that nobody used for 10
-  minutes close, unless the owner is looking at one; they sleep and come
-  back with the next step. The window closes when no chat has a tab there
+  minutes close, unless the owner holds one or looks at one in their own
+  browser; they sleep and come back with the next step. Never ask the page
+  if it is in front: Helm keeps background tabs drawing, so each says yes.
+  The add-on answers. In Helm's window only the owner's input counts as use. The window closes when no chat has a tab there
   and the owner has none of their own. Deleting a chat closes its tabs and
   removes its folder; tidying removes the per-chat windows of before. Windows start with `--disable-component-update`, so a chat's
   profile does not fetch ~150 MB of speech, DRM (Widevine) and model files;

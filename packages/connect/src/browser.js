@@ -1328,7 +1328,7 @@ export class BrowserManager {
   async heldInBrowser(targetId, held) {
     for (const tab of this.tabs.values()) {
       if (!this.ownTab(tab) || await this.targetIdOf(tab).catch(() => null) !== targetId) continue;
-      tab.hold = held ? tab.hold || { by: 'owner' } : null;
+      tab.hold = held ? tab.hold || { by: 'owner' } : null; tab.lastUsed = this.now();
       this.paintHold(tab);
       await this.persistTabs(tab.sessionId);
       return;
@@ -1341,7 +1341,7 @@ export class BrowserManager {
   async hold(sessionId, tabId, held, { by = 'owner', note } = {}) {
     await this.recover(sessionId); const tab = this.get(sessionId, tabId);
     if (held && !tab.window) throw new Error('This tab has no window, so nobody can hold it.');
-    tab.hold = held ? cleanHold({ by, note }) : null;
+    tab.hold = held ? cleanHold({ by, note }) : null; tab.lastUsed = this.now();
     await this.showHold(tab).catch(() => {});
     await this.persistTabs(sessionId);
     return { tab: this.metadata(tab) };
@@ -1350,6 +1350,7 @@ export class BrowserManager {
   async show(sessionId, tabId) {
     await this.recover(sessionId); const tab = this.get(sessionId, tabId);
     if (!tab.window) throw new Error('This tab has no window to show. This machine has no screen.');
+    tab.lastUsed = this.now();
     if (this.ownTab(tab)) await this.relay.showTab(await this.targetIdOf(tab));
     else await tab.page.bringToFront();
     return { tab: this.metadata(tab) };
@@ -1391,7 +1392,7 @@ export class BrowserManager {
    */
   async captcha(sessionId, tabId, { wait = CAPTCHA_SLICE_MS, last = false } = {}) {
     await this.recover(sessionId);
-    const tab = this.get(sessionId, tabId); wait = integer(wait, 0, CAPTCHA_SLICE_MS);
+    const tab = this.get(sessionId, tabId); wait = integer(wait, 0, CAPTCHA_SLICE_MS); tab.lastUsed = this.now();
     if (tab.dialog) throw new Error(`A dialog is open on this tab (${tab.dialog.type()}). Answer it first, then run helm browser captcha again.`);
     if (tab.ready) { await tab.ready; tab.ready = null; }
     let now = await this.captchaNow(tab), state = tab.captchaWait;
@@ -1819,8 +1820,9 @@ export class BrowserManager {
     const fallback = this.shared;
     if (fallback?.helmFallback && !fallback.helmClosed && this.extended && this.relay?.connected) {
       const tabs = [...this.tabs.values()].filter(t => t.page?.context?.() === fallback);
-      // Tabs that are still opening again move once they are all there.
-      if (!this.restores.size && tabs.every(t => !this.serial.has(t.id) && !t.dialog)) await this.closeShared();
+      // Tabs that are still opening again move once they are all there. A tab
+      // the owner holds can have their half-filled form in it: it stays.
+      if (!this.restores.size && tabs.every(t => !this.serial.has(t.id) && !t.dialog) && !(await this.anyHeld(tabs))) await this.closeShared();
     }
     for (const sid of [...this.contexts.keys()]) {
       const tabs = [...this.tabs.values()].filter(t => t.sessionId === sid && t.engine === 'chromium');
@@ -1828,9 +1830,13 @@ export class BrowserManager {
       const savedAt = this.savedAt?.get(sid) || 0;
       if (tabs.some(t => t.actedAt > savedAt) && this.now() - savedAt > 15000) await this.save(sid).catch(() => {});
       // A window nobody has used for a while is put away: its tabs sleep and
-      // come back with the next step. One the owner is looking at stays.
+      // come back with the next step. One the owner is looking at or holds stays.
       if (this.windowContexts.has(sid)) {
-        if (tabs.length && tabs.every(t => !this.serial.has(t.id) && !t.dialog && this.now() - t.lastUsed > this.windowIdleMs) && !(await this.watched(tabs))) await this.putAway(sid);
+        if (tabs.length && tabs.every(t => !this.serial.has(t.id) && !t.dialog && this.now() - t.lastUsed > this.windowIdleMs) && !(await this.anyHeld(tabs))) {
+          // A look counts as use: the tabs do not close the moment the owner looks away.
+          if (await this.watched(tabs)) for (const tab of tabs) tab.lastUsed = this.now();
+          else await this.putAway(sid);
+        }
         continue;
       }
       if (!tabs.length || !tabs.every(t => !this.serial.has(t.id) && this.now() - t.lastUsed > this.idleMs)) continue;
@@ -1842,10 +1848,17 @@ export class BrowserManager {
       this.timer = null;
     }
   }
-  /** Is the owner looking at one of these tabs right now? */
+  /** Does the owner hold one of these tabs? */
+  async anyHeld(tabs) { return (await Promise.all(tabs.map(tab => this.holdOf(tab)))).some(Boolean); }
+  /**
+   * Is the owner looking at one of these tabs right now? Never ask the page:
+   * Helm keeps background tabs drawing, so each one says it is in front. In
+   * the owner's browser the add-on answers. In Helm's window only the owner's
+   * input counts, and that sets `lastUsed` already.
+   */
   async watched(tabs) {
-    const looking = tab => Promise.race([tab.page.evaluate(() => document.visibilityState === 'visible' && document.hasFocus()), new Promise(done => setTimeout(() => done(false), 1000).unref?.())]).catch(() => false);
-    return (await Promise.all(tabs.map(looking))).some(Boolean);
+    const looking = async tab => this.ownTab(tab) && this.relay.watchedTab(await this.targetIdOf(tab));
+    return (await Promise.all(tabs.map(tab => looking(tab).catch(() => true)))).some(Boolean);
   }
   /** Close a chat's tabs and keep them asleep; the window closes when no chat has a tab left. */
   async putAway(sessionId) {

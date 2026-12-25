@@ -126,6 +126,11 @@ const commands = {
     await chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
     return { shown: true };
   },
+  /** Does the owner look at this tab: in front, in the window they use now? */
+  async 'tabs.watched'({ tabId }) {
+    const tab = tabs.has(tabId) && await chrome.tabs.get(tabId).catch(() => null);
+    return { watched: !!tab?.active && !!(await chrome.windows.get(tab.windowId).catch(() => null))?.focused };
+  },
   /** The chat was renamed: its group takes the new name. */
   async 'tabs.regroup'({ tabId, group: which }) {
     const value = tabs.get(tabId); if (!value) return { regrouped: false };
