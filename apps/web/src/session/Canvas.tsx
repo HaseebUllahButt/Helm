@@ -5,6 +5,7 @@ import { Icon } from '../Icon';
 import { Markdown } from '../Markdown';
 import { ago } from '../screens/common';
 import { FileView } from './CodeView';
+import { keepLineEnds } from './pageText';
 import { SideDock, readLocal, useWide, writeLocal } from './SideDock';
 import { downloadOriginal, liveUrl, readPieces, saveNamed, saveVisual, usePdfPages, useVisualHtml, VisualFrame, type VisualReader } from './VisualReply';
 import type { Visual } from './types';
@@ -462,6 +463,8 @@ function CanvasFile({ client, env, cwd, path, hidden, onBack, onClose }: {
   const [editing, setEditing] = useState(() => drafts.has(dkey));
   // The file as it now is on disk, when that moved on under unsaved edits.
   const [theirs, setTheirs] = useState<FileText | null>(null);
+  // The page editor cannot keep this file's text as it is, so the plain text editor opens it.
+  const [plain, setPlain] = useState(false);
   const [saving, setSaving] = useState(false);
   const [problem, setProblem] = useState('');
   const area = useRef<HTMLTextAreaElement>(null);
@@ -471,7 +474,7 @@ function CanvasFile({ client, env, cwd, path, hidden, onBack, onClose }: {
   const loaded = typeof file === 'object' && 'text' in file && file.text != null ? file : null;
   const dirty = draft != null && loaded != null && draft !== loaded.text;
   const setDraft = (text: string | null) => {
-    if (text != null && loaded?.text?.includes('\r\n')) text = text.replace(/\r?\n/g, '\r\n');
+    if (text != null && loaded?.text != null) text = keepLineEnds(loaded.text, text);
     setDraftRaw(text);
     if (text == null || (loaded && text === loaded.text)) drafts.delete(dkey);
     else if (loaded) drafts.set(dkey, { text, base: loaded });
@@ -576,7 +579,7 @@ function CanvasFile({ client, env, cwd, path, hidden, onBack, onClose }: {
   // An empty file (a new note) has nothing to read: it opens ready to type.
   const empty = loaded?.text === '' && !!loaded.hash;
   useEffect(() => { if (empty && !editing) startEdit(); }, [empty]); // eslint-disable-line react-hooks/exhaustive-deps
-  const md = isMarkdown(path);
+  const md = isMarkdown(path), page = md && !plain;
   const slash = path.lastIndexOf('/');
   const canEdit = !!loaded && !loaded.truncated && !!loaded.hash;
   const text = draft ?? loaded?.text ?? '';
@@ -587,7 +590,7 @@ function CanvasFile({ client, env, cwd, path, hidden, onBack, onClose }: {
     const parts = await readPieces((offset) => client.rpc<{ data: string; size: number }>(env.id, 'git.download', { cwd, path, offset }, 60_000)
       .catch((e: any) => { throw /unknown|not supported/i.test(e?.message ?? '') ? new Error('Update Helm on this machine to download files.') : e; }), progress);
     saveNamed(new Blob(parts as BlobPart[], { type: 'application/octet-stream' }), base(path));
-  } : undefined, { icon: canEdit && !md });
+  } : undefined, { icon: canEdit && !page });
 
   useEffect(() => {
     const onSave = (e: KeyboardEvent) => {
@@ -604,7 +607,7 @@ function CanvasFile({ client, env, cwd, path, hidden, onBack, onClose }: {
   return <div className="canvas-file" data-saved={dirty ? undefined : ''}>
     <div className="canvas-pad canvas-top">
       <CanvasHead title={base(path)} sub={slash > 0 ? path.slice(0, slash) : './'} onBack={onBack} onClose={onClose}>
-        {canEdit && !md && <div className="segmented canvas-mode" role="group" aria-label="Show">
+        {canEdit && !page && <div className="segmented canvas-mode" role="group" aria-label="Show">
           <button className={!editing ? 'on' : ''} aria-pressed={!editing} onClick={() => setEditing(false)}>View</button>
           <button className={editing ? 'on' : ''} aria-pressed={editing} onClick={startEdit}>Edit</button>
         </div>}
@@ -626,9 +629,9 @@ function CanvasFile({ client, env, cwd, path, hidden, onBack, onClose }: {
       : file.hidden ? <div className="git-state">Helm hides files that can contain passwords or keys.</div>
       : file.binary ? <div className="git-state">This is not a text file.</div>
       // A note is one page: read it and type into it, with no mode to switch.
-      : canEdit && md
+      : canEdit && page
         ? <Suspense fallback={<div className="canvas-body"><Markdown text={text} className="canvas-md" /></div>}>
-            <PageEditor text={text} label={base(path)} focus={empty} onChange={setDraft} />
+            <PageEditor text={text} label={base(path)} focus={empty} onChange={setDraft} onPlain={() => setPlain(true)} />
           </Suspense>
       : editing && canEdit
         ? <textarea ref={area} className="canvas-edit" spellCheck={md} value={text} placeholder="Start writing…" aria-label={`Edit ${base(path)}`}

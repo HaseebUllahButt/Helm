@@ -27,6 +27,8 @@ before(async () => {
     const pages={inline:page('Inline chart'),board:page('Agent board')};
     const visual=(ref,title,extra)=>({ref,title,height:300,bytes:100,...extra});
     window.visual=visual;
+    window.note={text:'# Plan\\n\\nShip the canvas.',hash:'h1'};
+    window.writes=[];
     const events=[
       {seq:1,at:1,type:'turn.start',turnId:'t1',text:'Draw it'},
       {seq:2,at:2,type:'item.start',turnId:'t1',id:'visual-1',kind:'visual',visual:visual('inline','Inline chart')},
@@ -41,7 +43,14 @@ before(async () => {
       if(method==='session.watch')return {last:0};
       if(method==='model.list')return {models:[],modes:[]};
       if(method==='git.files')return {root:'/project',start:'',files:['notes/plan.md'],secret:[],truncated:false};
-      if(method==='git.file')return {path:params.path,text:'# Plan\\n\\nShip the canvas.',hash:'h1'};
+      if(method==='git.file')return params.since===window.note.hash?{path:params.path,same:true}:{path:params.path,...window.note};
+      if(method==='git.write'){
+        window.writes.push(params);
+        await window.holdWrites;
+        if(params.base!==window.note.hash)return {path:params.path,conflict:true};
+        window.note={text:params.text,hash:'h'+(window.writes.length+1)};
+        return {path:params.path,hash:window.note.hash};
+      }
       return {ok:true};
     }};
     function Chat(){
@@ -102,4 +111,27 @@ test('canvas pages stay sealed: saved pages run sandboxed, live sites cannot rea
   await request(page, 'a', { requestId: 'same-origin', visual: { ...agentBoard.visual, url: 'http://helm.test/' } });
   await canvas(page).getByText('Open this Helm address in a new tab.').waitFor();
   assert.equal(await canvas(page).locator('iframe').count(), 0);
+});
+
+/** Opens the note in the canvas with the cursor at the end of the paragraph that has these words. */
+async function openNote(page, text, words) {
+  await page.evaluate(text => { window.note = { text, hash: 'h1' }; }, text);
+  await page.getByRole('button', { name: 'Canvas', exact: true }).click();
+  await canvas(page).getByText('plan.md').click();
+  await canvas(page).locator('.ProseMirror p', { hasText: words }).click();
+  await page.keyboard.press('End');
+}
+
+test('one typed word in a Markdown note changes nothing else in the file', async t => {
+  const page = await open(t, 1280);
+  // A header, a link list, odd marks and mixed line ends: the editor's own writer would change each of them.
+  const note = '---\nname: deploy\ntags: [a, b]\n---\n\n# Deploy\n\nRead [the guide][g] first.\n\n2 * 3 * 4 = 24\n\n'
+    + '1) build\r\n2) send\r\n\n* one\n    * two\n\n| a   | b |\n|-----|---|\n| 1   | 2 |\n\nLast * line\n\n[g]: https://example.com/guide\n';
+  await openNote(page, note, 'Last');
+  await page.keyboard.type(' NEW');
+  await page.waitForFunction(() => window.writes.some(w => w.text.includes('NEW')));
+  assert.equal(await page.evaluate(() => window.writes.at(-1).text), note.replace('Last * line', 'Last * line NEW'));
+  // The header has its own box, and stays a header.
+  await canvas(page).getByLabel('Header of plan.md').fill('---\nname: ship\n---');
+  await page.waitForFunction(() => window.writes.at(-1).text.startsWith('---\nname: ship\n---\n\n# Deploy\n'));
 });
