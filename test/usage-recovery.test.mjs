@@ -343,3 +343,14 @@ test('a pre-delivery limit refusal retries the original request before queued fo
   f.drivers[0].push('turn.done', { turnId: f.drivers[0].turn, status: 'ok' }); f.drivers[0].push('status', { status: 'idle' });
   await until(() => f.drivers[0].sent.length === 2); assert.equal(f.drivers[0].sent[1], 'Later request');
 });
+
+test('a new message after a usage limit goes behind the messages that already wait', async t => {
+  const f = backend(); t.after(() => f.sessions.stop());
+  const s = await f.sessions.start({ cwd: process.env.HELM_DIR, profileId: 'fake' }), d = f.drivers[0];
+  await f.sessions.input(s.id, 'First'); await f.sessions.input(s.id, 'Older', { delivery: 'queue' });
+  d.fail(Date.now() + 60000); await until(() => s.recovery?.kind === 'limited');
+  await f.sessions.input(s.id, 'Newer'); await until(() => d.sent.length === 2);
+  d.push('turn.done', { turnId: d.turn, status: 'ok' }); d.push('status', { status: 'idle' });
+  await until(() => d.sent.length === 3);
+  assert.deepEqual(d.sent, ['First', 'Older', 'Newer']);
+});
