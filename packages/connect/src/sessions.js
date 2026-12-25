@@ -2100,7 +2100,8 @@ export class Sessions extends EventEmitter {
     // A card Helm asked itself (helm sudo, helm phone, shared keys): Helm answers it, not the agent.
     if (this.helmAsks?.owns(requestId)) return this.helmAsks.answer(id, requestId, decision ?? {});
     const ask = this.#natives.hookAsks.get(requestId);
-    const asked = this.events.pending(id).find((request) => request.requestId === requestId);
+    const asked = this.events.pending(id).find((request) => request.requestId === requestId)
+      ?? this.events.tail(id, 0).findLast((e) => e.type === 'permission.request' && e.requestId === requestId);
     if (s.nativeCli) {
       if (!ask || ask.id !== id) throw Object.assign(new Error('This question was already answered in the terminal.'), { deliveryNotSent: true });
       // The same answer `claude -p` takes, printed by the waiting hook.
@@ -2114,14 +2115,14 @@ export class Sessions extends EventEmitter {
       }
       ask.reply({ hookSpecificOutput: { hookEventName: 'PermissionRequest', decision: response } });
       this.#natives.closeHookAsk(requestId, decision?.option);
-      return { ok: true, ...await this.#approvalNote(s, requestId, decision, asked?.title, decision?.option === 'deny') };
+      return { ok: true, ...await this.#approvalNote(s, requestId, decision, asked, decision?.option === 'deny') };
     }
     const d = this.#drivers.get(id);
     if (!d) throw Object.assign(new Error('The agent stopped. This request is no longer open.'), { deliveryNotSent: true });
     await d.answer(requestId, decision);
     // Only Claude's decline takes the owner's words with the answer.
     const carried = decision?.option === 'deny' && DRIVERS[s.driver] === DRIVERS.claude;
-    return { ok: true, ...await this.#approvalNote(s, requestId, decision, asked?.title, carried) };
+    return { ok: true, ...await this.#approvalNote(s, requestId, decision, asked, carried) };
   }
 
   /**
@@ -2175,16 +2176,17 @@ export class Sessions extends EventEmitter {
   /**
    * The note the owner added to an approval. Most answers have no place for
    * words, so it goes to the agent as the owner's next message, after the
-   * answer was taken. The turn id comes from the request, so it is sent once.
+   * answer was taken. The turn id comes from the card's place in the log: an
+   * agent counts its requests from 0 again each time its program starts.
    * A note that fails is said in the chat: the answer itself already counted.
    */
-  async #approvalNote(s, requestId, decision, title, carried) {
+  async #approvalNote(s, requestId, decision, asked, carried) {
     const note = typeof decision?.message === 'string' ? decision.message.trim() : '';
     if (!note || carried || decision?.answers) return {};
-    const what = String(title || 'the request').replace(/[\[\]\n\r]+/g, ' ').trim().slice(0, 80);
+    const what = String(asked?.title || 'the request').replace(/[\[\]\n\r]+/g, ' ').trim().slice(0, 80);
     const verb = decision.option === 'deny' ? 'declined' : 'approved';
     const text = `[helm The owner ${verb} "${what}" and added this note.]\n\n${note}`;
-    const turnId = `approval-note-${String(requestId).replace(/[^A-Za-z0-9._:-]/g, '-')}`.slice(0, 120);
+    const turnId = `approval-note-${asked?.seq ?? 0}-${String(requestId).replace(/[^A-Za-z0-9._:-]/g, '-')}`.slice(0, 120);
     try {
       await this.input(s.id, text, { turnId });
       return { note: 'sent' };

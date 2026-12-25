@@ -129,3 +129,14 @@ test('the same answer twice sends the note once', async (t) => {
   assert.equal(notes().length, 1);
   assert.equal(driver.sent.filter((text) => stripBrief(text).endsWith('not now')).length, 1);
 });
+
+test('a note on a later request with the same number is sent too', async (t) => {
+  const { sessions, session, driver, notes } = await chat(t, 'devin');
+  await sessions.answer(session.id, 'r1', { option: 'allow', message: 'use Node 24' });
+  driver.finish();
+  await tick();
+  // The agent program started again and counts its requests from the start.
+  driver.ask();
+  await sessions.answer(session.id, 'r1', { option: 'allow', message: 'beta channel only' });
+  assert.deepEqual(notes().map((note) => note.text.split('\n').at(-1)), ['use Node 24', 'beta channel only']);
+});
