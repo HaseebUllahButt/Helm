@@ -42,22 +42,33 @@ export function processList(procRoot = '/proc', { containing } = {}) {
   }).filter(Boolean);
 }
 
+/** `await turn()` inside a long loop: gives other work a turn once 4 ms are used. */
+function sharing() {
+  let started = performance.now();
+  return async () => {
+    if (performance.now() - started < 4) return;
+    await new Promise(setImmediate);
+    started = performance.now();
+  };
+}
+
 /**
- * The programs whose command line holds `text`. To read each one takes 15 to
- * 30 ms on a busy computer, so other work gets a turn in between.
+ * Every program, or those whose command line holds `text`. To read each one
+ * takes 15 to 30 ms on a busy computer, so other work gets a turn in between.
  */
-export async function processesWith(text, procRoot = '/proc') {
-  if (!LINUX) return processList(procRoot, { containing: text });
+export async function processesWith(text = '', procRoot = '/proc') {
+  if (!LINUX) return processList(procRoot, text ? { containing: text } : {});
   const list = [];
   let pids = [];
   try { pids = readdirSync(procRoot).filter((x) => /^\d+$/.test(x)); } catch { return list; }
-  let started = performance.now();
+  const turn = sharing();
   for (const pid of pids) {
     try {
       const line = readFileSync(join(procRoot, pid, 'cmdline'), 'utf8');
-      if (line.includes(text)) list.push({ pid: Number(pid), argv: line.split('\0').filter(Boolean) });
+      const argv = line.includes(text) ? line.split('\0').filter(Boolean) : [];
+      if (argv.length) list.push({ pid: Number(pid), argv });
     } catch { /* gone or hidden */ }
-    if (performance.now() - started > 4) { await new Promise(setImmediate); started = performance.now(); }
+    await turn();
   }
   return list;
 }
@@ -155,6 +166,14 @@ export function openFiles(pids, want = () => true) {
     else if (line.startsWith('a')) access = line.slice(1);
     else if (line.startsWith('n') && line[1] === '/' && want(line.slice(1))) out.push({ pid, path: line.slice(1), write: access === 'w' || access === 'u' });
   }
+  return out;
+}
+
+/** `openFiles`, with a turn for other work between the programs. */
+export async function openFilesOf(pids, want) {
+  if (!LINUX) return openFiles(pids, want);
+  const out = [], turn = sharing();
+  for (const pid of pids) { out.push(...openFiles([pid], want)); await turn(); }
   return out;
 }
 

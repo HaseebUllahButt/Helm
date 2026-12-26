@@ -7,7 +7,7 @@ import { HOME, HELM_DIR, expand, collapse } from './paths.js';
 import { ENGINES, isInteractiveProc } from './engines.js';
 import { cliNote, sessionActivity } from './transcript.js';
 import { claudeLiveSessions, claudeLiveStatus } from './external-process.js';
-import { processList, processCwd, openFiles, fileLocked, lockedInodes } from './procinfo.js';
+import { processesWith, processCwd, openFilesOf, fileLocked, lockedInodes } from './procinfo.js';
 import { bareTitle } from './titles.js';
 import { opencodeServiceSessions } from './opencode-service.js';
 
@@ -94,13 +94,13 @@ const parse = (line) => { try { return JSON.parse(line); } catch { return null; 
 /**
  * One walk of /proc, shared by every lookup in an inventory pass. Answering
  * each transcript with its own walk cost ~40ms apiece - 80 Claude files made
- * the recent list take seconds of synchronous time. `inventory()` drops it
+ * the recent list take seconds of synchronous time. `inventory()` reads it
  * on the way in, so no pass sees a process table older than itself.
  */
 let procSnap = null;
-function procs() {
-  if (procSnap) return procSnap;
-  const list = processList();
+const procs = () => procSnap;
+async function readProcs() {
+  const list = await processesWith();
   // Only processes that look like one of the CLIs. Reading every descriptor
   // of every process (a browser alone holds hundreds) was most of a chat
   // list pass on Linux too, not only for lsof on macOS. Names must stand
@@ -108,11 +108,10 @@ function procs() {
   const names = /(?:^|[\s/._@-])(?:claude|codex|opencode|devin|grok|cursor|pi|omp|muse|gemini|kimi|agy|antigravity)(?:$|[\s/._@-])/;
   const candidates = list.filter(({ argv }) => names.test(argv.slice(0, 3).join(' '))).map((p) => p.pid);
   const files = new Map();
-  for (const f of openFiles(candidates, (path) => /\.(jsonl|db)$/.test(path))) {
+  for (const f of await openFilesOf(candidates, (path) => /\.(jsonl|db)$/.test(path))) {
     if (f.write && !files.has(f.path)) files.set(f.path, f.pid);
   }
-  procSnap = { at: Date.now(), files, list };
-  return procSnap;
+  return { files, list };
 }
 
 /** The process holding a rollout open, when this OS exposes process fds. */
@@ -877,7 +876,7 @@ const BY_FILE = new Set(['codex', 'claude', 'pi', 'omp']);
  * no others. Where each chat has its own file, just those files are read.
  */
 export async function inventory(profiles = [], { limit = PER_ENGINE, only } = {}) {
-  procSnap = null;
+  procSnap = await readProcs();
   const seen = new Set();
   const jobs = [];
 
