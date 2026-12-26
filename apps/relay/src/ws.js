@@ -96,10 +96,12 @@ export function createWsLayer() {
     pending.delete(id);
     const to = route.socket;
     if (to?.readyState !== 1) return true;
-    const start = JSON.stringify({ t: T.RPC_RESULT, id: route.originalId, ok: true });
-    const result = typeof data === 'string' ? data.slice(head[0].length) : data.utf8Slice(head[0].length);
-    lanesFor(to).send(`${start.slice(0, -1)},"result":${result}`,
-      { rid: route.originalId });
+    // The hub's own words come last, because the last of two equal names
+    // counts: a reply can then never pass for the answer to another request.
+    const text = typeof data === 'string' ? data : data.utf8Slice();
+    const end = text.lastIndexOf('}');
+    const own = JSON.stringify({ t: T.RPC_RESULT, id: route.originalId, ok: true }).slice(1);
+    lanesFor(to).send(`{"result":${text.slice(head[0].length, end)},${own}`, { rid: route.originalId });
     return true;
   };
 
