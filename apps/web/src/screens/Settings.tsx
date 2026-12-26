@@ -138,11 +138,12 @@ export function NetworkSettings({ client, envs, onBack, onOpen }: {
   const [fresh, setFresh] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
-    setFresh({});
     const stops = envs.filter((e) => e.online).map((env) => watchAccounts(client, env.id, (r, answered) => {
-      setFresh(all => ({ ...all, [env.id]: answered }));
-      if (answered) setErrors(({ [env.id]: _, ...rest }) => rest);
-      setChoices(all => ({ ...all, [env.id]: r.codexSignIns ?? [] }));
+      if (answered) {
+        setFresh(all => ({ ...all, [env.id]: true }));
+        setErrors(({ [env.id]: _, ...rest }) => rest);
+        setChoices(all => ({ ...all, [env.id]: r.codexSignIns ?? [] }));
+      }
       setAccounts(all => ({ ...all, [env.id]: accountsFrom(r.profiles) }));
     }, (message) => setErrors((all) => ({ ...all, [env.id]: message })), env.name));
     return () => { for (const stop of stops) stop(); };

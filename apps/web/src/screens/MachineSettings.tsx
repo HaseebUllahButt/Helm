@@ -204,7 +204,8 @@ export function EnvSettings({ client, env, onBack, onEdit, onRenamed }: {
 
   useEffect(() => watchAccounts(client, env.id, (r, answered) => {
     setFresh(answered);
-    setLogins(r.codexSignIns ?? []); setAccounts(accountsFrom(r.profiles));
+    if (answered) setLogins(r.codexSignIns ?? []);
+    setAccounts(accountsFrom(r.profiles));
   }, setError), [client, env.id]);
 
   return (
