@@ -2053,9 +2053,11 @@ export class Sessions extends EventEmitter {
       // What goes on can have begun before the part the device holds without a
       // gap: a long step without its start would not show.
       const holds = (e) => e.seq === have.seq || (have.first > 0 && e.seq >= have.first);
-      const ids = new Set(rest.map((e) => e.id).filter(Boolean)), turns = new Set(rest.map((e) => e.turnId).filter(Boolean));
+      const ids = new Set(rest.map((e) => e.id).filter(Boolean));
+      const starts = events.filter((e) => e.type === 'item.start' && ids.has(e.id));
+      const turns = new Set([...rest, ...starts].map((e) => e.turnId).filter(Boolean));
       events = events.filter((e) => e.seq > have.last || (!holds(e) && (e.seq < w.firstSeq
-        || (e.type === 'item.start' && ids.has(e.id)) || (e.type.startsWith('turn.') && turns.has(e.turnId)))));
+        || starts.includes(e) || (e.type.startsWith('turn.') && turns.has(e.turnId)))));
       return { events, resumed: true, pending: pending.map(forWire), last,
         session: s, hasMore: false, firstSeq: have.last + 1, logFirst: w.logFirst };
     }

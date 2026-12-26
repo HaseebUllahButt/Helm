@@ -64,14 +64,15 @@ test('a device that continues a chat also gets the start of an old step that goe
   mkdirSync(join(process.env.HELM_DIR, 'events'), { recursive: true });
   const log = [{ type: 'turn.start', turnId: 't', text: 'Go' }, { type: 'item.start', id: 'long', turnId: 't', kind: 'command', input: 'watch' }];
   for (let i = 0; i < 300; i++) log.push({ type: 'item.start', id: `n${i}`, turnId: 't', kind: 'command' });
-  log.push({ type: 'item.done', id: 'long', turnId: 't', status: 'ok', output: 'end' });
+  log.push({ type: 'item.delta', id: 'long', text: 'end' });
   writeFileSync(join(process.env.HELM_DIR, 'events', `${id}.jsonl`), log.map((e, i) => JSON.stringify({ seq: i + 1, at: i + 1, ...e })).join('\n') + '\n');
   try {
     sessions.get = () => ({ id });
     const mark = log.length - 1;
     const rest = sessions.history(id, { tail: 200, have: { last: mark, seq: mark, at: mark, type: 'item.start', first: 50 } });
     assert.equal(rest.resumed, true);
-    assert.deepEqual(rest.events.filter(e => e.id === 'long').map(e => e.type), ['item.start', 'item.done']);
+    assert.deepEqual(rest.events.filter(e => e.id === 'long').map(e => e.type), ['item.start', 'item.delta']);
+    assert.equal(rest.events[0].type, 'turn.start', 'with the turn that the step belongs to');
     assert.ok(rest.events.every(e => e.seq < 50 || e.seq > mark), 'and nothing that the device holds');
   } finally { await sessions.stop(); }
 });
