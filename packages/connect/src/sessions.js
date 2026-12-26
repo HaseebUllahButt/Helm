@@ -1950,10 +1950,10 @@ export class Sessions extends EventEmitter {
    * happened while it was away. Every shape is budgeted in bytes by
    * `events.window`, so no reply is ever too big to arrive.
    */
-  history(id, { since = 0, limit = 500, tail = 0, before = 0, pageBytes = 0, deferOutput = false } = {}) {
+  history(id, { since = 0, limit = 500, tail = 0, before = 0, pageBytes = 0, deferOutput = false, background = false } = {}) {
     const s = this.get(id);
     const back = tail > 0 || before > 0;
-    const w = this.events.window(s.id, {
+    const options = {
       since,
       before,
       deferOutput,
@@ -1962,7 +1962,12 @@ export class Sessions extends EventEmitter {
       // bigger pages: each page redraws the chat, so 17 small ones stalled
       // a phone 17 times.
       ...(Number(pageBytes) > 0 ? { maxBytes: Math.max(16_000, Math.min(Number(pageBytes), 1_000_000)) } : {}),
-    });
+    };
+    if (background) return this.events.readWindow(s.id, options).then(page => this.#historyPage(this.get(id), page, back, limit));
+    return this.#historyPage(s, this.events.windowPage(s.id, options), back, limit);
+  }
+
+  #historyPage(s, { window: w, pending, last }, back, limit) {
     // `limit` caps a page read forwards. A window taken from the end is
     // already bounded by `tail` and by the byte budget, and slicing it here
     // would cut the newest events off - the ones it was asked for.
@@ -1972,8 +1977,8 @@ export class Sessions extends EventEmitter {
       events,
       // A pending prompt is an event like any other and can carry a diff to
       // approve, so it goes through the same cap.
-      pending: this.events.pending(s.id).map(forWire),
-      last: this.events.last(s.id),
+      pending: pending.map(forWire),
+      last,
       session: s,
       hasMore: w.hasMore || events.length < w.events.length,
       // The window's own front, not its first event's: a window that lands
