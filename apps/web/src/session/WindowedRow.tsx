@@ -9,7 +9,7 @@ function observe(root: Element, node: Element, changed: (visible: boolean) => vo
     const rows = new Map<Element, (visible: boolean) => void>();
     const observer = new IntersectionObserver(entries => {
       for (const entry of entries) rows.get(entry.target)?.(entry.isIntersecting);
-    }, { root, rootMargin: '1000px 0px' });
+    }, { root, rootMargin: '500px 0px' });
     group = { observer, rows }; observers.set(root, group);
   }
   group.rows.set(node, changed); group.observer.observe(node);
@@ -59,8 +59,7 @@ export function WindowedRow({ children, enabled, eager = false, force = false, t
     if (!shown) return;
     const node = box.current, root = node?.closest('.chat');
     if (!node || !root) return;
-    const measure = () => {
-      const next = node.getBoundingClientRect().height;
+    const measure = (next: number) => {
       const delta = next - height.current;
       height.current = next;
       if (pin.current) root.scrollTop = root.scrollHeight;
@@ -69,8 +68,13 @@ export function WindowedRow({ children, enabled, eager = false, force = false, t
       // Moving the page ends a smooth scroll halfway. Let a jump go on.
       if (delta) root.dispatchEvent(new Event('rowresize'));
     };
-    measure();
-    const resize = new ResizeObserver(measure); resize.observe(node);
+    // Only a placeholder replaced above the reader needs its new height
+    // immediately. For a fresh chat the browser measures all rows together.
+    if (above.current || pin.current) measure(node.getBoundingClientRect().height);
+    const resize = new ResizeObserver(([entry]) => {
+      measure(entry.borderBoxSize?.[0]?.blockSize ?? entry.contentRect.height);
+    });
+    resize.observe(node);
     const selection = () => { if (!visible.current) changeVisibility.current?.(false); };
     document.addEventListener('selectionchange', selection);
     node.addEventListener('focusout', selection);

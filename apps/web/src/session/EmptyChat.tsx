@@ -48,22 +48,23 @@ export function EmptyChat({ cwd, quick, brain, machine, agent, model, note, stil
  */
 export function useDockLift(empty: boolean) {
   const anchor = useRef<HTMLSpanElement>(null);
-  const was = useRef<{ empty: boolean; top: number } | null>(null);
+  const was = useRef<number | null>(null);
   useLayoutEffect(() => {
+    if (!empty && was.current === null) return;
     const parent = anchor.current?.parentElement;
     const dock = parent?.querySelector<HTMLElement>(':scope > .composer-wrap');
     if (!parent || !dock) return;
     const before = was.current;
-    if (before?.empty && !empty && typeof dock.animate === 'function'
+    if (before !== null && !empty && typeof dock.animate === 'function'
       && !window.matchMedia?.('(prefers-reduced-motion: reduce)').matches) {
-      const delta = before.top - dock.getBoundingClientRect().top;
+      const delta = before - dock.getBoundingClientRect().top;
       if (Math.abs(delta) > 2) {
         dock.animate([{ transform: `translateY(${delta}px)` }, { transform: 'none' }], { duration: 260, easing: 'cubic-bezier(0.2, 0, 0, 1)' });
         parent.querySelector<HTMLElement>(':scope > .chat-wrap')
           ?.animate([{ opacity: 0 }, { opacity: 1 }], { duration: 240, easing: 'ease-out' });
       }
     }
-    was.current = { empty, top: dock.getBoundingClientRect().top };
+    was.current = empty ? dock.getBoundingClientRect().top : null;
   });
   return anchor;
 }

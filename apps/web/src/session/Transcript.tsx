@@ -305,7 +305,8 @@ const LIVE_STEPS = 3;
  * done the same block becomes one quiet "Worked for 8m 41s" row that opens
  * to everything, in order. One block per turn, so nothing jumps.
  */
-function Work({ turn, items, byParent, live, label, blocked }: {
+const Work = memo(function Work({ turn, items, byParent, live, label, blocked }: {
+  revisions: string;
   turn: Turn; items: Item[]; byParent: Map<string, Item[]>; live: boolean; label: string; blocked: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -358,7 +359,11 @@ function Work({ turn, items, byParent, live, label, blocked }: {
       {open && <div className="steps-body">{items.map((it) => <ItemView key={it.id} item={it} byParent={byParent} />)}</div>}
     </div>
   );
-}
+// A reply can grow without changing the steps above it. Items mutate in
+// place, so compare their saved revision numbers as well as their identity.
+}, (a, b) => a.turn === b.turn && a.live === b.live && a.label === b.label && a.blocked === b.blocked
+  && a.revisions === b.revisions && a.items.length === b.items.length
+  && a.items.every((item, i) => item === b.items[i] && sameKids(a.byParent, b.byParent, item.id)));
 
 function CommandItem({ item }: { item: Item }) {
   const live = item.status === 'streaming';
@@ -843,7 +848,7 @@ const TurnView = memo(function TurnView({ turn, items, head = true, tail = true,
     return nodes;
   };
   const answerNodes = outLoud(answer);
-  const answerText = answer.filter((it) => it.kind === 'text' && it.text).map((it) => it.text.trim()).join('\n\n');
+  const answerText = d && tail ? answer.filter((it) => it.kind === 'text' && it.text).map((it) => it.text.trim()).join('\n\n') : '';
   const files = tail && d ? changedFiles(list) : [];
   const lastBlock = blocks.length - 1;
   const workLabel = (i: number) => {
@@ -920,6 +925,7 @@ const TurnView = memo(function TurnView({ turn, items, head = true, tail = true,
           <Fragment key={i ? `block-${block.work[0].id}` : 'block-0'}>
             {block.work.length > 0 && (
               <Work key={i ? `work-${block.work[0].id}` : `work-${turn.id}`} turn={turn} items={block.work} byParent={byParent}
+                revisions={block.work.map(item => item.revision).join(',')}
                 live={live && i === lastBlock} label={workLabel(i)} blocked={blocked} />
             )}
             {outLoud(block.after)}
@@ -999,13 +1005,14 @@ const proseSize = (turn: Turn) => turn.items.reduce((size, item) => size + (item
 function drawPlan(turns: Turn[]) {
   const eagerTurns = new Set<Turn>();
   let size = 0;
-  for (const turn of turns.slice(-4).reverse()) {
-    if (size >= 8000) break;
+  // Start with the last screen. The row observer fills any space above
+  // it and keeps the next screen ready for a scroll.
+  for (const turn of turns.slice(-2).reverse()) {
+    if (size >= 900) break;
     eagerTurns.add(turn);
     size += proseSize(turn);
   }
-  const windowed = turns.length > 24
-    || turns.length > eagerTurns.size && turns.reduce((sum, turn) => sum + proseSize(turn), 0) > 16_000;
+  const windowed = turns.length > eagerTurns.size;
   return { windowed, eagerTurns };
 }
 
