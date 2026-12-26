@@ -168,7 +168,7 @@ export function NetworkSettings({ client, envs, onBack, onOpen }: {
               <div className="rows">
                 {!env.online ? (
                   <div className="empty quiet">offline</div>
-                ) : !list ? (
+                ) : !list || (!list.length && !fresh[env.id]) ? (
                   !errors[env.id] && <div className="empty quiet">Finding agents…</div>
                 ) : list.length === 0 && !choices[env.id]?.length ? (
                   <div className="empty quiet">Helm found no supported agent programs.</div>

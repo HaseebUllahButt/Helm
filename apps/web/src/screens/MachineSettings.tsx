@@ -234,8 +234,8 @@ export function EnvSettings({ client, env, onBack, onEdit, onRenamed }: {
         <CodexLogin key={env.id} client={client} env={env} choices={logins} onReady={r => {
           setLogins(r.codexSignIns ?? []); setAccounts(accountsFrom(r.profiles));
         }} />
-        {accounts === null && !error && <div className="empty quiet">Finding agents…</div>}
-        {accounts?.length === 0 && !logins.length && <div className="empty quiet">{env.name} has no agents.</div>}
+        {(!accounts || (!accounts.length && !fresh)) && !error && <div className="empty quiet">Finding agents…</div>}
+        {fresh && accounts?.length === 0 && !logins.length && <div className="empty quiet">{env.name} has no agents.</div>}
         <div className="rows">
           {accounts?.map((a) => {
             const e = engineOf(a.engine);
