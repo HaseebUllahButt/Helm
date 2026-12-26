@@ -14,7 +14,7 @@
  * Ctrl+W closes that terminal, session/SessionView.tsx), and devtools.
  */
 const CTRL_KEYS = new Set(['n', 't', 'p', 's', 'o', 'u', 'h', 'j', 'd', 'l', 'e']);
-const CTRL_SHIFT_KEYS = new Set(['n', 't', 'b', 'd', 'o', 'delete', 'a']);
+const CTRL_SHIFT_KEYS = new Set(['n', 't', 'b', 'd', 'o', 'p', 'delete', 'a']);
 
 export function isBrowserKey(e: KeyboardEvent): boolean {
   if (e.altKey && e.key === 'Home') return true;

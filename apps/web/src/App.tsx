@@ -711,6 +711,7 @@ function Shell({ client, conn, onSignOut }: {
     }
     items.push({ id: 'a:screen', group: 'action', title: 'Open a screen', sub: 'See and use the desktop of a machine.', keywords: 'remote desktop screen view control rdp vnc', run: () => void askScreen.current() });
     items.push({ id: 'a:keys', group: 'action', title: 'Keyboard shortcuts', keywords: 'keys help', run: () => setHelp(true) });
+    if (viewSession && togglePin) items.push({ id: 'a:pin', group: 'action', title: viewSession.pinnedAt ? 'Unpin chat' : 'Pin chat', sub: viewSession.title, keywords: 'pin unpin pinned top sidebar', run: togglePin });
     // The open chat's browser tabs: show, hold or close them.
     if (env && viewSession && hasBrowserTabs(viewSession)) {
       const open = { envId: env.id, s: viewSession };
@@ -816,6 +817,27 @@ function Shell({ client, conn, onSignOut }: {
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   }, [selected, currentFolder, inQuick, lastFolder]);
+
+  /** Pin or unpin the open chat; null when the screen shows no chat. */
+  const togglePin = env && viewSession ? () => {
+    const pin = threadActions(env, viewSession).onPin;
+    if (pin) void pin();
+    else setScreenNote({ text: `Helm did not start "${viewSession.title}", so it cannot pin it.` });
+  } : null;
+  const pinOpenChat = useRef(togglePin);
+  pinOpenChat.current = togglePin;
+  // Ctrl/Cmd+Shift+P pins or unpins the open chat, also from its terminal.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.code !== 'KeyP' || !(event.ctrlKey || event.metaKey) || !event.shiftKey || event.altKey || event.isComposing
+          || !pinOpenChat.current || document.querySelector('[aria-modal="true"]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) pinOpenChat.current();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, []);
 
   useViewingReport(client, view, selected);
 
