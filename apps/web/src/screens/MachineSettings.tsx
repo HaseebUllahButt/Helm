@@ -198,9 +198,12 @@ export function EnvSettings({ client, env, onBack, onEdit, onRenamed }: {
 }) {
   const [logins, setLogins] = useState<LoginChoice[]>([]);
   const [accounts, setAccounts] = useState<Account[] | null>(null);
+  // A saved row can hold old defaults: it opens only after the machine answers.
+  const [fresh, setFresh] = useState(false);
   const [error, setError] = useState('');
 
-  useEffect(() => watchAccounts(client, env.id, (r) => {
+  useEffect(() => watchAccounts(client, env.id, (r, answered) => {
+    setFresh(answered);
     setLogins(r.codexSignIns ?? []); setAccounts(accountsFrom(r.profiles));
   }, setError), [client, env.id]);
 
@@ -242,7 +245,7 @@ export function EnvSettings({ client, env, onBack, onEdit, onRenamed }: {
             const short = n ? `${n} model${n === 1 ? '' : 's'}` : 'all models';
             const starts = startSummary(a);
             return (
-              <button key={a.key} className="row tall" onClick={() => onEdit(a)}>
+              <button key={a.key} className="row tall" disabled={!fresh} onClick={() => onEdit(a)}>
                 <EngineMark engine={e.cls} />
                 <span className="grow">
                   <span className="rt">{e.label} <span className="dim">· {a.account}</span></span>
