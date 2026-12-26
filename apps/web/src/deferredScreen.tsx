@@ -1,4 +1,4 @@
-import { Component, lazy, Suspense, createElement, type ComponentPropsWithRef, type ComponentType, type ReactNode } from 'react';
+import { Component, lazy, Suspense, createElement, useRef, type ComponentPropsWithRef, type ComponentType, type ReactNode } from 'react';
 import { reloadApp } from './reload';
 
 function ScreenFrame({ title, onBack, children }: { title: string; onBack: () => void; children: ReactNode }) {
@@ -12,16 +12,19 @@ function ScreenFrame({ title, onBack, children }: { title: string; onBack: () =>
 }
 
 class ScreenError extends Component<{
-  title: string; onBack: () => void; children: ReactNode;
+  title?: string; onBack?: () => void; children: ReactNode;
 }, { failed: boolean }> {
   state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
   render() {
     if (!this.state.failed) return this.props.children;
-    return <ScreenFrame title={this.props.title} onBack={this.props.onBack}>
+    const retry = <>
       <p role="alert">Helm cannot open this screen. Reload Helm to try again.</p>
       <button onClick={reloadApp}>Reload Helm</button>
-    </ScreenFrame>;
+    </>;
+    return this.props.onBack
+      ? <ScreenFrame title={this.props.title ?? ''} onBack={this.props.onBack}>{retry}</ScreenFrame>
+      : retry;
   }
 }
 
@@ -29,11 +32,29 @@ class ScreenError extends Component<{
 export function deferredScreen<T extends ComponentType<any>>(
   title: string, load: () => Promise<{ default: T }>,
 ) {
-  const Screen = lazy(load);
-  return function DeferredScreen(props: ComponentPropsWithRef<T> & { onBack: () => void }) {
+  const Lazy = lazy(load);
+  let ready: T | undefined;
+  function DeferredScreen(props: ComponentPropsWithRef<T> & { onBack: () => void }) {
+    const Screen = useRef(ready ?? Lazy).current;
     return <ScreenError title={title} onBack={props.onBack}>
       <Suspense fallback={<ScreenFrame title={title} onBack={props.onBack}><div className="empty quiet" role="status">Helm is loading.</div></ScreenFrame>}>
         {createElement(Screen, props)}
+      </Suspense>
+    </ScreenError>;
+  }
+  // A preloaded screen opens synchronously, without a loading frame on
+  // the first tap. Leave a failed preload for the normal error screen.
+  DeferredScreen.preload = () => load().then(m => { ready = m.default; }, () => {});
+  return DeferredScreen;
+}
+
+/** Keep a failed download inside the waiting panel, so the chat stays usable. */
+export function deferredPanel<T extends ComponentType<any>>(load: () => Promise<{ default: T }>) {
+  const Panel = lazy(load);
+  return function DeferredPanel(props: ComponentPropsWithRef<T>) {
+    return <ScreenError>
+      <Suspense fallback={<span role="status">Helm is loading.</span>}>
+        {createElement(Panel, props)}
       </Suspense>
     </ScreenError>;
   };

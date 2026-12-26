@@ -1,10 +1,12 @@
 import { useEffect, useState } from 'react';
 import type { Client, Environment, Session } from './client';
 import type { Waiting } from './WaitingIsland';
-import { Subagents } from './session/Subagents';
+import { deferredPanel } from './deferredScreen';
 import { helperState, useThreadTeam, type TeamMember } from './session/TeamSummary';
 import { failureUnseen } from './session/helperFailures';
 import { needsAttention } from './format';
+
+const Subagents = deferredPanel(() => import('./session/chatScreens').then(m => ({ default: m.Subagents })));
 
 export type AttentionRow = { env: Environment; s: Session; root?: { env: Environment; s: Session }; lead?: { env: Environment; s: Session } };
 export type Teams = Record<string, TeamMember[]>;
