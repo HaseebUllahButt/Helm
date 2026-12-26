@@ -1950,7 +1950,7 @@ export class Sessions extends EventEmitter {
    * happened while it was away. Every shape is budgeted in bytes by
    * `events.window`, so no reply is ever too big to arrive.
    */
-  history(id, { since = 0, limit = 500, tail = 0, before = 0, pageBytes = 0, deferOutput = false } = {}) {
+  history(id, { since = 0, limit = 500, tail = 0, before = 0, pageBytes = 0, deferOutput = false, have = null } = {}) {
     const s = this.get(id);
     const back = tail > 0 || before > 0;
     const w = this.events.window(s.id, {
@@ -1967,7 +1967,15 @@ export class Sessions extends EventEmitter {
     // already bounded by `tail` and by the byte budget, and slicing it here
     // would cut the newest events off - the ones it was asked for.
     const capped = Math.max(1, Math.min(Number(limit) || 500, 1000));
-    const events = back ? w.events : w.events.slice(0, capped);
+    let events = back ? w.events : w.events.slice(0, capped);
+    // The device holds the chat up to `have.last`. When an event it names is
+    // the same one here, inside this unbroken window, only the rest goes.
+    if (tail > 0 && Number.isSafeInteger(have?.last) && have.last <= this.events.last(s.id) && w.firstSeq <= have.seq
+      && events.some((e) => e.seq === have.seq && e.at === have.at && e.type === have.type)) {
+      events = events.filter((e) => e.seq > have.last);
+      return { events, resumed: true, pending: this.events.pending(s.id).map(forWire), last: this.events.last(s.id),
+        session: s, hasMore: false, firstSeq: have.last + 1, logFirst: w.logFirst };
+    }
     return {
       events,
       // A pending prompt is an event like any other and can carry a diff to

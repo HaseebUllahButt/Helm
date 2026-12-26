@@ -36,6 +36,16 @@ for (const row of rows) test(`${row.engine}: saved outside history opens with th
     const events = sessions.history(opened.id).events;
     assert.ok(events.some(e => e.type === 'turn.start' && e.text === row.user));
     assert.ok(events.some(e => e.type === 'item.delta' && e.text === row.answer));
+    // A device that holds the chat gets only the rest, and the whole page
+    // when the event it names is not the one in this log.
+    const full = sessions.history(opened.id, { tail: 200 });
+    const mark = full.events.findLast(e => e.type === 'turn.start'), { seq, at, type } = mark;
+    const rest = sessions.history(opened.id, { tail: 200, have: { last: seq, seq, at, type } });
+    assert.equal(rest.resumed, true);
+    assert.deepEqual([rest.firstSeq, rest.last, rest.events], [seq + 1, full.last, full.events.filter(e => e.seq > seq)]);
+    for (const have of [{ last: seq, seq, at: at + 1, type }, { last: full.last + 1, seq, at, type }, { last: '1', seq, at, type }]) {
+      assert.deepEqual(sessions.history(opened.id, { tail: 200, have }), full);
+    }
     await sessions.setModel(opened.id, 'model-b');
     await sessions.setEffort(opened.id, 'low');
     assert.equal(driver, undefined, 'tray choices are saved for the next message');
