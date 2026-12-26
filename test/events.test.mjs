@@ -2,8 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { appendFileSync, chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { EventLog, activeTurnFromEvents, compactEvents } from '../packages/connect/src/events.js';
+import { fileStamp } from '../packages/connect/src/scan-store.js';
 import { EventFile } from '../packages/connect/src/event-file.js';
 import { apply, emptyLog } from '../apps/web/src/session/types.ts';
 
@@ -844,6 +846,33 @@ test('compaction leaves one row for each run of usage readings', t => {
   }
   // The next row takes the next number, as if nothing went.
   assert.equal(new EventLog(dir).append('s', { type: 'status', status: 'idle' }).seq, 307);
+});
+
+test('the clean-up after a start reads a clean log once, and again when it changed', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'helm-events-clean-'));
+  const file = join(dir, 's.jsonl'), old = new Date(Date.now() - 3_600_000);
+  const start = () => { const log = new EventLog(dir); t.after(() => log.close()); return log; };
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const write = rows => { writeFileSync(file, rows.map((e, i) => JSON.stringify({ seq: i + 1, at: i, ...e })).join('\n') + '\n'); utimesSync(file, old, old); };
+  write([{ type: 'turn.start', turnId: 't', text: 'Hi' }]);
+  const first = start();
+  assert.deepEqual(await first.compactAll(), { removed: 0, chats: 0 });
+  first.close();
+  // Bytes that need work under a stamp already found clean: only a second look finds them.
+  const db = new DatabaseSync(join(dir, 'scan-index.sqlite'));
+  const row = db.prepare("SELECT code, value FROM scan WHERE key = 's/clean'").get();
+  const pieces = Array.from({ length: 80 }, () => ({ type: 'item.delta', id: 'a', text: 'x' }));
+  write([{ type: 'item.start', id: 'a', kind: 'text' }, ...pieces, { type: 'item.done', id: 'a', status: 'ok' }]);
+  assert.ok(row, 'the first look is remembered');
+  const next = start();
+  next.compact = () => assert.fail('a clean log needs no second look');
+  db.prepare("INSERT OR REPLACE INTO scan (key, code, stamp, value) VALUES ('s/clean', ?, ?, ?)").run(row.code, fileStamp(statSync(file)), row.value);
+  db.close();
+  assert.deepEqual(await next.compactAll(), { removed: 0, chats: 0 });
+  next.close();
+  utimesSync(file, old, new Date(old - 1000));
+  assert.deepEqual(await start().compactAll(), { removed: 79, chats: 1 });
+  assert.equal(start().window('s', { tail: 5 }).events.find(e => e.type === 'item.delta').text, 'x'.repeat(80));
 });
 
 test('compacting a recovered reply keeps its replacement text once', () => {

@@ -342,6 +342,8 @@ function retain(tail, older, full = event => event, legacy) {
  * and `list()` touched them all.
  */
 const OPEN_LOGS = 24;
+/** A rewrite that saves fewer rows than this is not worth it. */
+const MIN_COMPACT = 50;
 /** A smaller log is read again as fast as its saved scan would be. */
 const SCAN_KEEP_BYTES = 32 * 1024;
 
@@ -1092,26 +1094,32 @@ export class EventLog {
 
   last(id) { return this.#logs.get(id)?.seq ?? this.glance(id).seq; }
 
+  /** What a rewrite of this file would keep, or null when it is not worth one. Throws when it cannot read. */
+  compactable(id, { minRemoved = MIN_COMPACT } = {}) {
+    const events = [];
+    for (const line of readFileSync(this.#file(id), 'utf8').split('\n')) {
+      if (!line) continue;
+      try { events.push(JSON.parse(line)); } catch { return null; }
+    }
+    const readings = joinLimitRuns(events);
+    const pieces = compactEvents(readings.events);
+    const removed = readings.removed + pieces.removed;
+    return removed < minRemoved ? null : { kept: pieces.events, removed };
+  }
+
   /**
    * Rewrite one chat's file with its finished items joined (compactEvents)
    * and each run of usage readings as its last row (joinLimitRuns).
    * Returns how many rows went. A file with a row it cannot read is left
    * alone. Synchronous, so no append can land between the read and the rename.
    */
-  compact(id, { minRemoved = 50 } = {}) {
+  compact(id, { minRemoved = MIN_COMPACT } = {}) {
     this.flushDelta(id);
     const file = this.#file(id);
-    let text;
-    try { text = readFileSync(file, 'utf8'); } catch { return 0; }
-    const events = [];
-    for (const line of text.split('\n')) {
-      if (!line) continue;
-      try { events.push(JSON.parse(line)); } catch { return 0; }
-    }
-    const readings = joinLimitRuns(events);
-    const pieces = compactEvents(readings.events);
-    const kept = pieces.events, removed = readings.removed + pieces.removed;
-    if (removed < minRemoved) return 0;
+    let joined;
+    try { joined = this.compactable(id, { minRemoved }); } catch { return 0; }
+    if (!joined) return 0;
+    const { kept, removed } = joined;
     writeFileSync(`${file}.compact`, kept.map(e => JSON.stringify(e)).join('\n') + '\n', { mode: 0o600 });
     renameSync(`${file}.compact`, file);
     this.#logs.delete(id); this.#files.delete(id); this.#pending.delete(id); this.#derived.delete(id); this.#glanced.delete(id);
@@ -1119,21 +1127,37 @@ export class EventLog {
   }
 
   /**
-   * Compact every chat nobody wrote to in the last `idleMs`, one file per
-   * turn of the event loop so live chats never wait behind it.
+   * Compact every chat nobody wrote to in the last `idleMs`, one at a time. The
+   * worker says which need it, so live chats wait only for a rewrite.
    */
   async compactAll({ idleMs = 10 * 60_000, stopped = () => false } = {}) {
     let names = [];
     try { names = readdirSync(this.dir); } catch { /* no chats yet */ }
     let removed = 0, chats = 0;
-    for (const name of names) {
-      if (stopped()) break;
-      if (!name.endsWith('.jsonl')) continue;
-      try { if (Date.now() - statSync(join(this.dir, name)).mtimeMs < idleMs) continue; } catch { continue; }
-      const n = this.compact(name.slice(0, -'.jsonl'.length));
-      if (n) { removed += n; chats++; }
-      await new Promise(resolve => setImmediate(resolve));
-    }
+    // A worker of its own: a tap on a chat must not wait behind this.
+    const checker = new EventLog(this.dir);
+    try {
+      for (const name of names) {
+        if (stopped()) break;
+        if (!name.endsWith('.jsonl')) continue;
+        const id = name.slice(0, -'.jsonl'.length);
+        const stamp = () => { const st = statSync(join(this.dir, name)); return Date.now() - st.mtimeMs < idleMs ? null : fileStamp(st); };
+        try {
+          const before = stamp();
+          // Each start read and parsed every log again, gigabytes on a busy
+          // machine. A log found clean stays clean until its file changes.
+          if (!before || this.#scans.get(id, before, 'clean')) continue;
+          const work = await checker.#readInWorker({ clean: id });
+          if (stopped()) break;
+          // Written to meanwhile, or about to be: its turn comes after the next start.
+          if (stamp() !== before || this.#deltas.has(id)) continue;
+          if (work === false) { this.#scans.set(id, before, { clean: true }, 'clean'); continue; }
+          const n = this.compact(id);
+          if (n) { removed += n; chats++; }
+        } catch (error) { if (error.code !== 'ENOENT') throw error; /* removed meanwhile */ }
+        finally { await new Promise(resolve => setImmediate(resolve)); }
+      }
+    } finally { checker.close(); }
     return { removed, chats };
   }
 
