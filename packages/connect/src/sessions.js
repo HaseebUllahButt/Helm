@@ -83,6 +83,8 @@ const waitingForFolder = s => s.queuePaused && s.recovery?.kind === 'error'
 const SAVE_DELAY_MS = 250;
 /** How old Codex's own word on its open chats may be before a list waits for a new one. */
 const CODEX_CHECK_MS = 90_000;
+/** How long a list waits for that new one otherwise: with 54 chats open, a healthy Codex takes 40 to 95 ms. */
+const CODEX_WAIT_MS = 150;
 /** How often the chats followed from other programs get a look through the whole history. */
 const FOLLOWED_SCAN_MS = 5 * 60_000;
 /** Writes waiting for their timer, across every Sessions in this process. */
@@ -808,13 +810,18 @@ export class Sessions extends EventEmitter {
       if (children.every((s) => s.driver && !s.external)) return this.#shape(children.map((s) => this.#drivenRow(s)), { parentId, team });
     }
     const profiles = await getProfiles();
-    // Codex says what it runs as it changes, and a change found by this check
-    // reaches every screen by itself. So the list waits for the check only when
-    // the last one is old or left something open, and then a second at most: a
-    // hung daemon must not stall every list. The first check is always waited for.
+    // A chat just opened in Codex must be in the list, so wait for a healthy
+    // answer. A slow one does not hold the list: what it finds reaches every
+    // screen by itself. When the last check is old or left something open, wait
+    // a second at most. The first check is always waited for.
     const discovery = this.#natives.discoverNativeCodex(profiles).catch((err) => this.log(`native CLI discovery: ${err.message}`));
     if (!this.#natives.nativeDiscovered) await discovery;
-    else if (!this.#natives.recentlyDiscovered(CODEX_CHECK_MS)) await Promise.race([discovery, new Promise((r) => setTimeout(r, 1000).unref?.())]);
+    else {
+      let timer;
+      const most = this.#natives.recentlyDiscovered(CODEX_CHECK_MS) ? CODEX_WAIT_MS : 1000;
+      await Promise.race([discovery, new Promise((r) => { timer = setTimeout(r, most); timer.unref?.(); })]);
+      clearTimeout(timer);
+    }
     await this.nativeTerminals.ensure({ spawn: false }).catch(() => false);
     const liveO2 = !parentId && profiles.some((p) => p.engine === 'opencode2')
       ? await opencodeServiceSessions() : null;
@@ -823,7 +830,6 @@ export class Sessions extends EventEmitter {
 
     // Everything that waits comes first. The rows are then made in one step,
     // so a chat that changes meanwhile never leaves an older row in the list.
-    const followed = new Map();
     for (const s of this.#index.values()) {
       if (s.engine === 'opencode2') await this.#external.monitorService(s, detectedById.get(`${s.engine}:${s.engineSessionId}`))
         .catch(err => this.log(`OpenCode 2 monitor: ${err.message}`));
@@ -840,8 +846,7 @@ export class Sessions extends EventEmitter {
         if (current.effort) s.engineEffort = current.effort;
         if (current.mode) s.mode = current.mode;
       }
-      const active = this.#external.externalActive(s);
-      followed.set(s.id, { ...await this.#external.refreshExternalActivity(s, active), externalActive: active });
+      await this.#external.refreshExternalActivity(s);
     }
 
     const out = [];
@@ -850,8 +855,8 @@ export class Sessions extends EventEmitter {
         // This record is a read-only window onto another process until its
         // writer lock goes away. Keep it in the ordinary list so an open app
         // continues to receive transcript notifications across refreshes.
-        const activity = followed.get(s.id) ?? { externalActive: !!s.externalActive };
-        out.push({ ...wire(s), alive: activity.externalActive, adopted: true, ...activity });
+        const active = !!s.externalActive;
+        out.push({ ...wire(s), alive: active, adopted: true, externalActive: active });
         continue;
       }
       if (s.driver) {
@@ -910,17 +915,12 @@ export class Sessions extends EventEmitter {
       for (const x of detected) {
         // V2 service chats have no terminal for the native discovery path.
         if (!includeDetected && !x.serviceActive) continue;
+        if (!this.#showsDetected(x) || known.has(conversationKey(x.engine, x.id))) continue;
         const id = `found:${x.engine}:${x.id}`;
-        const mark = this.#marks.get(id);
-        // Removed stays removed - unless it was used again in a terminal since.
-        const reused = mark === 'removed' && this.#removedAt.get(id) && x.updatedAt > this.#removedAt.get(id) + 60_000;
-        if ((mark === 'removed' && !reused) || known.has(conversationKey(x.engine, x.id))) continue;
-        // A test's chat under /tmp is not one the owner had.
-        if (scratchFolder(x.cwd)) continue;
         out.push({ id, engine: x.engine, engineSessionId: x.id, account: x.account,
           title: x.title, cwd: x.cwd, quick: isQuickDir(x.cwd) || undefined, profileId: x.account, model: x.model, engineModel: x.model, engineEffort: x.effort, mode: x.mode,
           status: x.status, turns: x.turns, alive: !!x.active, externalActive: !!x.active,
-          adopted: true, archived: mark === 'archived', updatedAt: x.updatedAt, seenAt: this.#seen.get(id) });
+          adopted: true, archived: this.#marks.get(id) === 'archived', updatedAt: x.updatedAt, seenAt: this.#seen.get(id) });
       }
     }
     // A session's own subagents are found once here, then followed by the
@@ -937,6 +937,15 @@ export class Sessions extends EventEmitter {
     return !s.delegation?.hidden && (!s.delegation || !!s.pinnedAt || this.#delegation.unhomedDelegation(s));
   }
 
+  /** Whether a chat from another program may have a row. */
+  #showsDetected(x) {
+    const id = `found:${x.engine}:${x.id}`, removedAt = this.#removedAt.get(id);
+    // Removed stays removed - unless it was used again in a terminal since.
+    if (this.#marks.get(id) === 'removed' && !(removedAt && x.updatedAt > removedAt + 60_000)) return false;
+    // A test's chat under /tmp is not one the owner had.
+    return !scratchFolder(x.cwd);
+  }
+
   /** The folder of every chat in the ordinary list, without making the list. */
   async folders() {
     const found = new Set();
@@ -944,8 +953,10 @@ export class Sessions extends EventEmitter {
     // OpenCode's service runs chats that Helm has no record of.
     const profiles = await getProfiles();
     if (profiles.some((p) => p.engine === 'opencode2') && (await opencodeServiceSessions()).size) {
-      for (const x of await this.#detected(profiles, { service: true })) {
-        if (x.serviceActive && this.#marks.get(`found:${x.engine}:${x.id}`) !== 'removed' && x.cwd && !isQuickDir(x.cwd) && !scratchFolder(x.cwd)) found.add(x.cwd);
+      const detected = await this.#detected(profiles, { service: true });
+      const known = new Set([...this.#index.values()].map((s) => s.engineSessionId && conversationKey(s.engine, s.engineSessionId)));
+      for (const x of detected) {
+        if (x.serviceActive && x.cwd && !isQuickDir(x.cwd) && this.#showsDetected(x) && !known.has(conversationKey(x.engine, x.id))) found.add(x.cwd);
       }
     }
     return [...found];
