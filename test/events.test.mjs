@@ -846,6 +846,26 @@ test('compaction leaves one row for each run of usage readings', t => {
   assert.equal(new EventLog(dir).append('s', { type: 'status', status: 'idle' }).seq, 307);
 });
 
+test('the clean-up after a start reads a clean log once, and again when it changed', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'helm-events-clean-'));
+  const file = join(dir, 's.jsonl'), old = new Date(Date.now() - 3_600_000);
+  const start = () => { const log = new EventLog(dir); t.after(() => log.close()); return log; };
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const write = rows => { writeFileSync(file, rows.map((e, i) => JSON.stringify({ seq: i + 1, at: i, ...e })).join('\n') + '\n'); utimesSync(file, old, old); };
+  write([{ type: 'turn.start', turnId: 't', text: 'Hi' }]);
+  const first = start();
+  assert.deepEqual(await first.compactAll(), { removed: 0, chats: 0 });
+  first.close();
+  const next = start();
+  next.compact = () => assert.fail('a clean log needs no second look');
+  assert.deepEqual(await next.compactAll(), { removed: 0, chats: 0 });
+  next.close();
+  const pieces = Array.from({ length: 80 }, () => ({ type: 'item.delta', id: 'a', text: 'x' }));
+  write([{ type: 'item.start', id: 'a', kind: 'text' }, ...pieces, { type: 'item.done', id: 'a', status: 'ok' }]);
+  assert.deepEqual(await start().compactAll(), { removed: 79, chats: 1 });
+  assert.equal(start().window('s', { tail: 5 }).events.find(e => e.type === 'item.delta').text, 'x'.repeat(80));
+});
+
 test('compacting a recovered reply keeps its replacement text once', () => {
   const { events } = compactEvents([
     { type: 'item.start', seq: 1, id: 'reply', kind: 'text' },

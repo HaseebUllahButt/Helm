@@ -4,7 +4,14 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { EventLog } from './events.js';
 
 const readers = new Map();
-parentPort.on('message', ({ request, id, stamp, size, legacy, options }) => {
+parentPort.on('message', ({ request, id, stamp, size, legacy, options, clean }) => {
+  if (clean) {
+    // Does this log have rows to join? Null: the caller looks for itself.
+    let result = null;
+    try { result = !!new EventLog(workerData.dir).compactable(clean); } catch { /* as above */ }
+    parentPort.postMessage({ request, result });
+    return;
+  }
   try {
     let reader = readers.get(id);
     readers.delete(id);
