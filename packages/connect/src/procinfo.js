@@ -20,7 +20,7 @@ const run = (cmd, args) => {
 /** Every process this user can see, with its arguments. A root can be supplied for private fixtures. */
 export function processList(procRoot = '/proc', { containing } = {}) {
   if (LINUX) {
-    const native = containing ? null : discoverProcesses(procRoot);
+    const native = discoverProcesses(procRoot);
     if (native !== null) return native;
     const list = [];
     let pids = [];
@@ -28,8 +28,7 @@ export function processList(procRoot = '/proc', { containing } = {}) {
     for (const pid of pids) {
       let argv = null;
       try {
-        const line = readFileSync(join(procRoot, String(Number(pid)), 'cmdline'), 'utf8');
-        if (!containing || line.includes(containing)) argv = line.split('\0').filter(Boolean);
+        argv = readFileSync(join(procRoot, String(Number(pid)), 'cmdline'), 'utf8').split('\0').filter(Boolean);
       } catch { /* gone or hidden */ }
       if (argv?.length) list.push({ pid: Number(pid), argv });
     }
@@ -41,6 +40,26 @@ export function processList(procRoot = '/proc', { containing } = {}) {
     const m = /^\s*(\d+)\s+(.*)$/.exec(line);
     return m && (!containing || m[2].includes(containing)) ? { pid: Number(m[1]), argv: m[2].trim().split(/\s+/) } : null;
   }).filter(Boolean);
+}
+
+/**
+ * The programs whose command line holds `text`. To read each one takes 15 to
+ * 30 ms on a busy computer, so other work gets a turn in between.
+ */
+export async function processesWith(text, procRoot = '/proc') {
+  if (!LINUX) return processList(procRoot, { containing: text });
+  const list = [];
+  let pids = [];
+  try { pids = readdirSync(procRoot).filter((x) => /^\d+$/.test(x)); } catch { return list; }
+  let started = performance.now();
+  for (const pid of pids) {
+    try {
+      const line = readFileSync(join(procRoot, pid, 'cmdline'), 'utf8');
+      if (line.includes(text)) list.push({ pid: Number(pid), argv: line.split('\0').filter(Boolean) });
+    } catch { /* gone or hidden */ }
+    if (performance.now() - started > 4) { await new Promise(setImmediate); started = performance.now(); }
+  }
+  return list;
 }
 
 export function processArgv(pid) {
