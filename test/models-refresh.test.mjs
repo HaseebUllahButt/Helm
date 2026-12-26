@@ -352,3 +352,28 @@ test('a Claude model on Anthropic\'s page joins the list before Models.dev has i
     rmSync(dir, { recursive: true, force: true });
   }
 });
+
+test('model lists saved by the last run are used at their real age, and as old ones after an update', async () => {
+  const { SavedLists } = await import('../packages/connect/src/model-lists.js');
+  const { createHash } = await import('node:crypto');
+  const { mkdtempSync, rmSync, writeFileSync } = await import('node:fs');
+  const { tmpdir } = await import('node:os');
+  const { join } = await import('node:path');
+  const { pathToFileURL } = await import('node:url');
+  const dir = mkdtempSync(join(tmpdir(), 'helm-model-lists-')), file = join(dir, 'lists.json'), code = join(dir, 'code.js');
+  try {
+    process.env.HELM_DIR ??= dir;
+    writeFileSync(code, 'one');
+    const at = Date.now() - 1000, open = () => new SavedLists(file, pathToFileURL(code));
+    writeFileSync(file, JSON.stringify({ version: createHash('sha256').update('one').digest('hex').slice(0, 20),
+      lists: { good: { at, value: { models: ['m'] } }, bad: { at, value: null }, later: { at: at + 1e9, value: { models: [] } } } }));
+    const lists = open();
+    assert.deepEqual(lists.get('good'), { at, value: { models: ['m'] } });
+    assert.equal(lists.get('bad'), undefined);
+    assert.equal(lists.get('later'), undefined, 'a clock set back does not keep a list for ever');
+    writeFileSync(code, 'two');
+    assert.equal(open().get('good').at, 0, 'the updated Helm shows it and asks again');
+    writeFileSync(file, '{');
+    assert.equal(open().get('good'), undefined);
+  } finally { rmSync(dir, { recursive: true, force: true }); }
+});

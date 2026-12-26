@@ -170,7 +170,10 @@ export async function authStatuses(profiles, { refresh = false, retrySignedOut =
     const checkLogin = retrySignedOut && hit?.status === 'unauthenticated' && !recentCheck;
     if (refresh || checkLogin || !known || Date.now() - hit.at >= TTL_MS) {
       const job = check(p, checkLogin);
-      if (refresh || checkLogin || !known) waitFor.push(job);
+      // Codex rewrites its sign-in file each time it renews it. An account
+      // that was signed in and still has the file is not worth a wait.
+      const renewed = hit?.status === 'authenticated' && !loginStamp(p)?.includes('"missing"');
+      if (refresh || checkLogin || (!known && !renewed)) waitFor.push(job);
     }
   }
   if (waitFor.length) {
