@@ -105,10 +105,23 @@ export class Checkpoints {
   recover(events, index) {
     const recovered = [];
     if (!existsSync(this.dir)) return recovered;
+    // A rewind point gets its recovery file as it is made or never, so one
+    // seen without it needs no second look. To look at each of 6,000 at every
+    // start held a laptop 3 s.
+    const note = join(this.dir, 'without-recovery.json');
+    let known = new Set();
+    try { known = new Set(JSON.parse(readFileSync(note, 'utf8'))); } catch { /* the first start that keeps it */ }
+    const without = [];
+    let fresh = false;
     for (const id of readdirSync(this.dir)) {
       if (!/^[a-f0-9]{32}$/.test(id)) continue;
+      if (known.has(id)) { without.push(id); continue; }
       const file = join(this.path(id), 'recovery.json');
-      if (!existsSync(file)) continue;
+      if (!existsSync(file)) {
+        // Without its own file either, it is still being made.
+        if (existsSync(join(this.path(id), 'checkpoint.json'))) { without.push(id); fresh = true; }
+        continue;
+      }
       const recovery = JSON.parse(readFileSync(file, 'utf8'));
       if (recovery.phase !== 'applying') continue;
       // An interrupted transaction is rolled back before any agent reconnects.
@@ -117,6 +130,9 @@ export class Checkpoints {
       events.replace(recovery.session.id, recovery.events);
       index.set(recovery.session.id, recovery.session);
       recovered.push(id);
+    }
+    if (fresh || without.length < known.size) {
+      try { writeFileSync(`${note}.tmp`, JSON.stringify(without), { mode: 0o600 }); renameSync(`${note}.tmp`, note); } catch { /* the next start looks at each again */ }
     }
     return recovered;
   }

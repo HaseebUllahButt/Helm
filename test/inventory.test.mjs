@@ -199,9 +199,11 @@ test('pi inventory trusts each log\'s own session header, not its folder name', 
   writeFileSync(join(dir, 'stray.jsonl'), '{"type":"message"}\n');
 
   const { inventory } = await import('../packages/connect/src/inventory.js');
-  const rows = await inventory([{ id: 'pi', engine: 'pi', env: { PI_CODING_AGENT_DIR: home } }]);
+  const accounts = [{ id: 'pi', engine: 'pi', env: { PI_CODING_AGENT_DIR: home } }];
+  const rows = await inventory(accounts);
   const found = rows.find((r) => r.id === 'pi-1');
   assert.ok(found, 'the session is listed');
+  assert.deepEqual(await inventory(accounts, { only: [{ engine: 'pi', transcript: log }] }), [found], 'a look for one chat says the same');
   assert.equal(found.cwd, '/work/real-folder');
   assert.equal(found.title, 'rebuild the cache layer');
   assert.equal(found.transcript, log);

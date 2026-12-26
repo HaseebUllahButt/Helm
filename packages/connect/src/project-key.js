@@ -8,11 +8,14 @@
  * the same project when they share any of those. A local path remote is left
  * out, since it means a different place on each machine.
  *
- * Answers are kept for a while per folder: `helm pickup` asks every machine
+ * Answers are kept for a while per repo: `helm pickup` asks every machine
  * for all its chats' folders, and should answer in a second or two.
  */
 import { execFile } from 'node:child_process';
 import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { expand } from './paths.js';
+import { repoOf } from './git-head.js';
 
 const KEEP_MS = 10 * 60_000;
 const cache = new Map();
@@ -52,16 +55,25 @@ export async function projectKeys(dir, run = git) {
 
 /** Keys for many folders at once, from the cache where it is fresh. */
 export async function projectKeysFor(dirs, { now = Date.now(), run = git } = {}) {
-  const out = {}, waiting = [...new Set(dirs.filter(Boolean))];
+  const out = {}, waiting = [];
+  // Every worktree and folder of one repo has the same answer, and a folder
+  // outside git has none. Asking for each started hundreds of programs.
+  const repos = new Map();
+  for (const dir of new Set(dirs.filter(Boolean))) {
+    const path = expand(dir);
+    // The second case is a bare repo, which has no `.git` in it.
+    const repo = !existsSync(path) ? null : repoOf(path, now) ?? (existsSync(join(path, 'HEAD')) ? path : null);
+    if (!repo) { out[dir] = []; continue; }
+    if (!repos.has(repo)) { repos.set(repo, []); waiting.push(repo); }
+    repos.get(repo).push(dir);
+  }
   // A few at a time. To start a program holds Helm for 20 to 40 ms on a busy
   // computer, and two for each of 60 folders at once stopped it for 4 s.
   await Promise.all(Array.from({ length: 4 }, async () => {
-    for (let dir; (dir = waiting.shift());) {
-      const hit = cache.get(dir);
-      if (hit && now - hit.at < KEEP_MS) { out[dir] = hit.keys; continue; }
-      const keys = await projectKeys(dir, run);
-      cache.set(dir, { keys, at: now });
-      out[dir] = keys;
+    for (let repo; (repo = waiting.shift());) {
+      let hit = cache.get(repo);
+      if (!hit || now - hit.at >= KEEP_MS) cache.set(repo, hit = { keys: await projectKeys(repo, run), at: now });
+      for (const dir of repos.get(repo)) out[dir] = hit.keys;
     }
   }));
   return out;

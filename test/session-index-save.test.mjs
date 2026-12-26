@@ -67,6 +67,21 @@ test('later changes inside a saved helper reply and its delivery notes survive r
   await restarted.stop();
 });
 
+test('a change inside an ordinary chat is in the next save, and an unchanged chat stays as it was', async () => {
+  writeFileSync(file, JSON.stringify({ version: 1, sessions: [
+    { id: 'plain', engine: 'claude', cwd: root, status: 'idle', context: { used: 1 } }, { id: 'still', engine: 'claude', cwd: root, status: 'idle' }] }));
+  const sessions = open();
+  sessions.markSeen('plain');
+  assert.ok(sessions.flush());
+  const still = saved()[1];
+  sessions.get('plain').context.used = 2;
+  sessions.markSeen('plain');
+  assert.ok(sessions.flush());
+  assert.equal(saved()[0].context.used, 2);
+  assert.deepEqual(saved()[1], still);
+  await sessions.stop();
+});
+
 test('a flush during a background write is the last word, and no part file stays', async () => {
   // Large enough that the background write is still under way when it is seen.
   const big = Array.from({ length: 300 }, (_, i) => ({ id: `s${i}`, engine: 'claude', cwd: root, status: 'idle', note: 'x'.repeat(60_000) }));

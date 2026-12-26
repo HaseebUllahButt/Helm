@@ -517,7 +517,7 @@ export function worktreeBase(cwd) {
   try {
     const dir = resolve(expand(String(cwd ?? '')));
     const marker = join(dir, '.git');
-    if (!statSync(marker).isFile()) return null;
+    if (!statSync(marker, { throwIfNoEntry: false })?.isFile()) return null;
     const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(marker, 'utf8'));
     if (!m) return null;
     const parts = resolve(dir, m[1].trim()).split('/');

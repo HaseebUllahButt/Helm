@@ -10,11 +10,23 @@ import { homedir } from 'node:os';
  */
 const cache = new Map();
 const TTL_MS = 10_000;
+/** Chats' folders share the folders above them: one look at each serves all. */
+const heads = new Map();
+function headNear(dir, now) {
+  const hit = heads.get(dir);
+  if (hit && now - hit.at < TTL_MS) return hit;
+  const look = { at: now, head: headOf(dir) };
+  heads.set(dir, look);
+  if (heads.size > 8192) heads.delete(heads.keys().next().value);
+  return look;
+}
 
 function headOf(dir) {
   const dotgit = join(dir, '.git');
+  // Without an Error for each miss: most folders on the way up have no `.git`.
   let st;
-  try { st = statSync(dotgit); } catch { return undefined; }
+  try { st = statSync(dotgit, { throwIfNoEntry: false }); } catch { /* unreadable */ }
+  if (!st) return undefined;
   let gitdir = dotgit;
   let repo = null;
   if (st.isFile()) {
@@ -49,10 +61,18 @@ export function worktreeHome(cwd, now = Date.now()) {
   return cwd.startsWith('~') && (out === home || out.startsWith(`${home}/`)) ? `~${out.slice(home.length)}` : out;
 }
 
+/** The top folder of the repo that holds `cwd`: the main checkout for a linked worktree. Null outside git. */
+export function repoOf(cwd, now = Date.now()) {
+  const { repo, root } = readHead(cwd, now);
+  return repo ?? root ?? null;
+}
+
 function readHead(cwd, now) {
   if (!cwd || typeof cwd !== 'string') return { branch: null, repo: null };
   const hit = cache.get(cwd);
   if (hit && now - hit.at < TTL_MS) return hit;
+  // As old as the oldest look it rests on, so an answer never ages past TTL_MS.
+  let seen = now;
   let found = { branch: null, repo: null };
   // Detected chats keep their folder as `~/…`; a relative path would be read
   // against wherever this daemon runs and borrow that folder's branch.
@@ -60,15 +80,16 @@ function readHead(cwd, now) {
   try {
     if (!isAbsolute(path)) throw new Error('not a full path');
     for (let dir = resolve(path), i = 0; i < 40; i++) {
-      const head = headOf(dir);
+      const { head, at } = headNear(dir, now);
+      seen = Math.min(seen, at);
       if (head !== undefined) { found = { ...head, root: dir }; break; }
       const up = dirname(dir);
       if (up === dir) break;
       dir = up;
     }
   } catch { found = { branch: null, repo: null }; }
-  const entry = { ...found, at: now };
+  const entry = { ...found, at: seen };
   cache.set(cwd, entry);
-  if (cache.size > 500) cache.delete(cache.keys().next().value);
+  if (cache.size > 4096) cache.delete(cache.keys().next().value);
   return entry;
 }

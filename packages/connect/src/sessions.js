@@ -7,7 +7,6 @@ import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync, rmdirSy
 import { writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
-import { isDeepStrictEqual } from 'node:util';
 import { EventEmitter } from 'node:events';
 import { HELM_DIR, HOME, expand, quickDir, isQuickDir } from './paths.js';
 import { Checkpoints } from './checkpoints/store.js';
@@ -33,6 +32,7 @@ import { claudeLiveSessions, claudeLiveStatus, descendsFrom, dedupeNativeConvers
 import { readProcess } from './takeover.js';
 import { startHookServer } from './claude-hooks.js';
 import { gitBranch, worktreeHome } from './git-head.js';
+import { sameJson, traceJson } from './json-same.js';
 import { AccountLimits } from './account-limits.js';
 import { CLAUDE_NATIVE_COMMANDS } from './commands.js';
 import { canvasPath } from './git.js';
@@ -81,6 +81,10 @@ const waitingForFolder = s => s.queuePaused && s.recovery?.kind === 'error'
  * be on disk before its next move calls flush() itself.
  */
 const SAVE_DELAY_MS = 250;
+/** How old Codex's own word on its open chats may be before a list waits for a new one. */
+const CODEX_CHECK_MS = 90_000;
+/** How often the chats followed from other programs get a look through the whole history. */
+const FOLLOWED_SCAN_MS = 5 * 60_000;
 /** Writes waiting for their timer, across every Sessions in this process. */
 const pendingSaves = new Set();
 /** Put every waiting index write on disk now. */
@@ -412,7 +416,6 @@ export class Sessions extends EventEmitter {
       terminal: this.#terminal.bind(this),
       setContext: this.#setContext.bind(this),
       get lastDetected() { return sessions.#lastDetected; },
-      inventory: this.#inventory.bind(this),
       save: this.#save.bind(this),
       forgetSession: this.#forgetSession.bind(this),
       flush: () => this.flush(),
@@ -525,20 +528,53 @@ export class Sessions extends EventEmitter {
     return true;
   }
 
-  /** What the last list found, so opening a row it just showed skips a rescan. */
+  /** What the last look for detected chats found, so opening a row it just showed skips a rescan. */
   #lastDetected = null;
   #openCodeState = '[]';
 
-  /** Several screens list at once; one scan of every process serves them. */
-  #inventoryScan = null;
-  #inventory(profiles) {
-    if (this.#inventoryScan) return this.#inventoryScan;
-    const work = inventory(profiles);
-    this.#inventoryScan = work;
-    const done = () => { if (this.#inventoryScan === work) this.#inventoryScan = null; };
+  /** Several screens list at once; one scan for the same thing serves them. */
+  #inventoryScans = new Map();
+  #inventory(profiles, options) {
+    const key = JSON.stringify([profiles.map((p) => p.id), options?.only?.map((s) => s.id)]);
+    if (this.#inventoryScans.has(key)) return this.#inventoryScans.get(key);
+    const work = inventory(profiles, options);
+    this.#inventoryScans.set(key, work);
+    const done = () => { if (this.#inventoryScans.get(key) === work) this.#inventoryScans.delete(key); };
     work.then(done, done);
     return work;
   }
+
+  /**
+   * The chats from other programs that a list needs to know about. Asked to
+   * show every one, it reads each CLI's history. Else only these matter: chats
+   * followed from here, those in a live CLI terminal, and those OpenCode's
+   * service runs. One followed chat that ended months ago once cost a look
+   * through the whole history of every CLI, for every list.
+   */
+  async #detected(profiles, { everything, service }) {
+    if (everything) {
+      const found = await this.#inventory(profiles);
+      this.#lastDetected = { at: Date.now(), byId: new Map(found.map((s) => [`${s.engine}:${s.id}`, s])) };
+      return found;
+    }
+    const whole = new Set(service ? ['opencode2'] : []);
+    const followed = [];
+    for (const s of this.#index.values()) {
+      if (s.external) followed.push(s);
+      else if (s.nativeCli && this.#terminal(s).has(s.id)) whole.add(s.engine);
+    }
+    // Now and then look wider: a CLI may have moved a chat to another file.
+    if (followed.length && Date.now() - this.#followedScanAt >= FOLLOWED_SCAN_MS) {
+      this.#followedScanAt = Date.now();
+      for (const s of followed) whole.add(s.engine);
+    }
+    const only = followed.filter((s) => !whole.has(s.engine));
+    const scans = [];
+    if (whole.size) scans.push(this.#inventory(profiles.filter((p) => whole.has(p.engine))));
+    if (only.length) scans.push(this.#inventory(profiles, { only }));
+    return (await Promise.all(scans)).flat();
+  }
+  #followedScanAt = 0;
 
   isDriven(s) { return !!s?.driver; }
 
@@ -673,17 +709,17 @@ export class Sessions extends EventEmitter {
     pendingSaves.add(this.#flushSave);
   }
 
-  // Finished helpers hold most of the bytes on a busy machine. Reuse
-  // their encoded rows across saves. Replies and delivery flags change in
-  // place, even after completion, so compare with a separate snapshot.
-  #savedHelpers = new WeakMap();
+  // Most chats stay as they are from one save to the next. Reuse their encoded
+  // rows. Replies and delivery flags change in place, so compare what each
+  // row was made from (json-same.js).
+  #savedRows = new WeakMap();
   #indexBytes() {
     const parts = [Buffer.from('{"version":1,"sessions":[')];
     const comma = Buffer.from(',');
     for (const session of this.#index.values()) {
       if (parts.length > 1) parts.push(comma);
-      const saved = this.#savedHelpers.get(session);
-      if (saved && isDeepStrictEqual(saved.snapshot, session)) {
+      const saved = this.#savedRows.get(session);
+      if (saved && sameJson(saved.trace, session)) {
         parts.push(saved.bytes);
         continue;
       }
@@ -691,11 +727,7 @@ export class Sessions extends EventEmitter {
       const row = Object.hasOwn(session, 'nativeCards') ? { ...session, nativeCards: undefined } : session;
       const bytes = Buffer.from(JSON.stringify(row));
       parts.push(bytes);
-      if (row.delegation && row === session) {
-        try {
-          this.#savedHelpers.set(session, { snapshot: structuredClone(session), bytes });
-        } catch { this.#savedHelpers.delete(session); } // An unsaved callback need not prevent a save.
-      }
+      if (row === session) this.#savedRows.set(session, { trace: traceJson(session), bytes });
     }
     const rest = JSON.stringify({
       external: Object.fromEntries(this.#marks),
@@ -776,53 +808,56 @@ export class Sessions extends EventEmitter {
       if (children.every((s) => s.driver && !s.external)) return this.#shape(children.map((s) => this.#drivenRow(s)), { parentId, team });
     }
     const profiles = await getProfiles();
-    // A hung Codex daemon must not stall every list: after the first, wait
-    // a second at most and let discovery catch up behind it.
+    // Codex says what it runs as it changes, and a change found by this check
+    // reaches every screen by itself. So the list waits for the check only when
+    // the last one is old or left something open, and then a second at most: a
+    // hung daemon must not stall every list. The first check is always waited for.
     const discovery = this.#natives.discoverNativeCodex(profiles).catch((err) => this.log(`native CLI discovery: ${err.message}`));
     if (!this.#natives.nativeDiscovered) await discovery;
-    else await Promise.race([discovery, new Promise((r) => setTimeout(r, 1000).unref?.())]);
+    else if (!this.#natives.recentlyDiscovered(CODEX_CHECK_MS)) await Promise.race([discovery, new Promise((r) => setTimeout(r, 1000).unref?.())]);
     await this.nativeTerminals.ensure({ spawn: false }).catch(() => false);
     const liveO2 = !parentId && profiles.some((p) => p.engine === 'opencode2')
       ? await opencodeServiceSessions() : null;
-    const detected = (includeDetected && !parentId) || [...this.#index.values()].some((s) => s.external || s.nativeCli)
-      ? await this.#inventory(profiles)
-      : liveO2?.size ? await this.#inventory(profiles.filter((p) => p.engine === 'opencode2')) : [];
+    const detected = await this.#detected(profiles, { everything: includeDetected && !parentId, service: !!liveO2?.size });
     const detectedById = new Map(detected.map((s) => [`${s.engine}:${s.id}`, s]));
-    if (detected.length) this.#lastDetected = { at: Date.now(), byId: detectedById };
 
-    const out = [];
-
+    // Everything that waits comes first. The rows are then made in one step,
+    // so a chat that changes meanwhile never leaves an older row in the list.
+    const followed = new Map();
     for (const s of this.#index.values()) {
       if (s.engine === 'opencode2') await this.#external.monitorService(s, detectedById.get(`${s.engine}:${s.engineSessionId}`))
         .catch(err => this.log(`OpenCode 2 monitor: ${err.message}`));
+      if (!s.external) continue;
+      const profile = profiles.find((p) => p.id === s.profileId);
+      s.externalHome = profile?.env?.[ENGINES[s.engine]?.homeEnv] ?? ENGINES[s.engine]?.defaultHome;
+      const current = detectedById.get(`${s.engine}:${s.engineSessionId}`);
+      if (current) {
+        s.externalPid = current.writerPid || null;
+        s.externalService = !!current.serviceActive;
+        s.transcript = current.transcript || s.transcript;
+        s.updatedAt = current.updatedAt;
+        if (current.model) s.engineModel = current.model;
+        if (current.effort) s.engineEffort = current.effort;
+        if (current.mode) s.mode = current.mode;
+      }
+      const active = this.#external.externalActive(s);
+      followed.set(s.id, { ...await this.#external.refreshExternalActivity(s, active), externalActive: active });
+    }
+
+    const out = [];
+    for (const s of this.#index.values()) {
       if (s.external) {
-        const profile = profiles.find((p) => p.id === s.profileId);
-        s.externalHome = profile?.env?.[ENGINES[s.engine]?.homeEnv] ?? ENGINES[s.engine]?.defaultHome;
-        const current = detectedById.get(`${s.engine}:${s.engineSessionId}`);
-        if (current) {
-          s.externalPid = current.writerPid || null;
-          s.externalService = !!current.serviceActive;
-          s.transcript = current.transcript || s.transcript;
-          s.updatedAt = current.updatedAt;
-          if (current.model) s.engineModel = current.model;
-          if (current.effort) s.engineEffort = current.effort;
-          if (current.mode) s.mode = current.mode;
-        }
-        const active = this.#external.externalActive(s);
         // This record is a read-only window onto another process until its
         // writer lock goes away. Keep it in the ordinary list so an open app
         // continues to receive transcript notifications across refreshes.
-        out.push({
-          ...wire(s), alive: active, adopted: true,
-          ...await this.#external.refreshExternalActivity(s, active),
-          externalActive: active,
-        });
+        const activity = followed.get(s.id) ?? { externalActive: !!s.externalActive };
+        out.push({ ...wire(s), alive: activity.externalActive, adopted: true, ...activity });
         continue;
       }
       if (s.driver) {
         // Skip building a private helper row and reading its pending
         // questions for each sidebar refresh. Still reserve its native id.
-        if (!parentId && !includeDelegations && s.delegation && !s.pinnedAt && !this.#delegation.unhomedDelegation(s)) continue;
+        if (!parentId && !includeDelegations && !this.#listed(s)) continue;
         out.push(this.#drivenRow(s));
         continue;
       }
@@ -867,7 +902,7 @@ export class Sessions extends EventEmitter {
       // Keep history from older installations without reporting an unreachable prompt as live.
       out.push({ ...wire(s), alive: false, status: 'exited', adopted: false });
     }
-    if (!parentId) {
+    if (!parentId && detected.length) {
       const known = new Set(out.filter((s) => s.engineSessionId).map((s) => conversationKey(s.engine, s.engineSessionId)));
       for (const s of this.#index.values()) {
         if (s.delegation && s.engineSessionId) known.add(conversationKey(s.engine, s.engineSessionId));
@@ -897,6 +932,25 @@ export class Sessions extends EventEmitter {
     return this.#shape(out, { parentId, includeDelegations, team });
   }
 
+  /** Whether a chat has a row in the ordinary list. */
+  #listed(s) {
+    return !s.delegation?.hidden && (!s.delegation || !!s.pinnedAt || this.#delegation.unhomedDelegation(s));
+  }
+
+  /** The folder of every chat in the ordinary list, without making the list. */
+  async folders() {
+    const found = new Set();
+    for (const s of this.#index.values()) if (s.engine !== 'shell' && s.cwd && !s.quick && this.#listed(s)) found.add(s.cwd);
+    // OpenCode's service runs chats that Helm has no record of.
+    const profiles = await getProfiles();
+    if (profiles.some((p) => p.engine === 'opencode2') && (await opencodeServiceSessions()).size) {
+      for (const x of await this.#detected(profiles, { service: true })) {
+        if (x.serviceActive && this.#marks.get(`found:${x.engine}:${x.id}`) !== 'removed' && x.cwd && !isQuickDir(x.cwd) && !scratchFolder(x.cwd)) found.add(x.cwd);
+      }
+    }
+    return [...found];
+  }
+
   /** The ids of a chat's helpers that are not archived, and with `nested` theirs too. */
   #team(parentId, nested) {
     const team = new Set();
@@ -917,31 +971,38 @@ export class Sessions extends EventEmitter {
 
   /** A Helm-driven session as a list row. */
   #drivenRow(s) {
-    return { ...wire(s), archived: !!s.archived, alive: s.nativeSocket ? !!this.#drivers.get(s.id)?.nativeConnected : this.#drivers.has(s.id), adopted: false, ...pendingSummary(this.events.pending(s.id)) };
+    const row = wire(s);
+    row.archived = !!s.archived;
+    row.alive = s.nativeSocket ? !!this.#drivers.get(s.id)?.nativeConnected : this.#drivers.has(s.id);
+    row.adopted = false;
+    return Object.assign(row, pendingSummary(this.events.pending(s.id)));
   }
 
-  /** Filter, decorate and order list rows. */
+  /**
+   * Filter, decorate and order list rows. Each row was made for this list, so
+   * it is completed in place: copying hundreds of them for each step was a
+   * third of the work. What a row points at still belongs to the chat.
+   */
   #shape(out, { parentId = null, includeDelegations = false, team = null } = {}) {
-    // Anything waiting on a human floats to the top; that is the whole point
-    // of watching from a phone.
-    const rank = (x) => (x.status === 'blocked' ? 0 : x.status === 'working' ? 1 : 2);
-    return dedupeNativeConversations(out.filter((s) => !s.delegation?.hidden && (parentId ? !s.archived && (s.delegation?.parentId === parentId || !!team?.has(s.id)) : includeDelegations || !s.delegation || !!s.pinnedAt || this.#delegation.unhomedDelegation(s))))
-      .map((s) => {
-        if (!s.delegation) return s;
-        const child = this.#index.get(s.id);
-        return { ...s, delegation: { ...s.delegation, status: this.#delegation.listStatus(child) } };
-      })
-      .map((s) => s.delegations ? { ...s, delegations: this.#delegation.visibleDelegations(s) } : s)
-      .map((s) => (s.delegation && this.#delegation.unhomedDelegation(s) ? { ...s, unhomed: true } : s))
+    const rows = dedupeNativeConversations(out.filter((s) => !s.delegation?.hidden && (parentId ? !s.archived && (s.delegation?.parentId === parentId || !!team?.has(s.id)) : includeDelegations || this.#listed(s))));
+    for (const row of rows) {
+      if (row.delegation) {
+        row.delegation = { ...row.delegation, status: this.#delegation.listStatus(this.#index.get(row.id)) };
+      }
+      if (row.delegations) row.delegations = this.#delegation.visibleDelegations(row);
+      if (row.delegation && this.#delegation.unhomedDelegation(row)) row.unhomed = true;
       // The branch each thread's folder is on, for the sidebar's third line.
       // A chat in a worktree also says where the repo it came from is, so a
       // new chat "here" starts there (the new-chat keys).
-      .map((s) => {
-        if (!s.cwd || s.quick || this.#preparing(s)) return s;
-        const home = worktreeHome(s.cwd);
-        return { ...s, branch: gitBranch(s.cwd), ...(home ? { worktreeHome: home } : {}) };
-      })
-      .sort((a, b) => rank(a) - rank(b) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
+      if (!row.cwd || row.quick || this.#preparing(row)) continue;
+      const home = worktreeHome(row.cwd);
+      row.branch = gitBranch(row.cwd);
+      if (home) row.worktreeHome = home;
+    }
+    // Anything waiting on a human floats to the top; that is the whole point
+    // of watching from a phone.
+    const rank = (x) => (x.status === 'blocked' ? 0 : x.status === 'working' ? 1 : 2);
+    return rows.sort((a, b) => rank(a) - rank(b) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
   }
 
   // Publish and compare in one synchronous step. Two agents starting together

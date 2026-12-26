@@ -24,6 +24,8 @@ const HEARTBEAT_MS = 30_000;
 // failure while the target machine can still complete the operation.
 const RPC_TIMEOUT_MS = 130_000;
 
+/** How a machine's successful reply starts: always in this order. */
+const REPLY = new RegExp(`^\\{"t":"${T.RPC_RESULT}","id":("[^"\\\\]{1,128}"),"ok":true,"result":`);
 const HANDOFF_ID = /^[a-f0-9]{24}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 // A whole serialized handoff.accept request - the encrypted snapshot is
@@ -78,6 +80,27 @@ export function createWsLayer() {
     const encoded = encodeTunnelFrame(frame, sock.binaryTunnel === true);
     lanesFor(sock).send(encoded,
       { key: laneKey(frame), rid: t === T.RPC_RESULT ? extra?.id : undefined, compress: frameCompress(frame, encoded) });
+  };
+
+  /**
+   * Pass a large reply on as the text it came in, with only its id changed.
+   * To read a chat list of a megabyte and write it again held every other
+   * request here for 10 to 20 ms. False when the frame needs the usual way.
+   */
+  const passReply = (sock, data) => {
+    if (!sock.envId || data.length < 8192 || !(typeof data === 'string' || Buffer.isBuffer(data))) return false;
+    const head = REPLY.exec(typeof data === 'string' ? data.slice(0, 256) : data.latin1Slice(0, 256));
+    const id = head && JSON.parse(head[1]);
+    const route = head && pending.get(id);
+    if (!route || route.target !== sock || isRevoked(sock.envId)) return false;
+    pending.delete(id);
+    const to = route.socket;
+    if (to?.readyState !== 1) return true;
+    const start = JSON.stringify({ t: T.RPC_RESULT, id: route.originalId, ok: true });
+    const result = typeof data === 'string' ? data.slice(head[0].length) : data.utf8Slice(head[0].length);
+    lanesFor(to).send(`${start.slice(0, -1)},"result":${result}`,
+      { rid: route.originalId });
+    return true;
   };
 
   const stopSidebar = watchSidebar((record, source) => {
@@ -1003,6 +1026,7 @@ export function createWsLayer() {
 
     sock.on('message', (raw) => {
       let msg;
+      if (passReply(sock, raw)) { sock.isAlive = true; return; }
       try { msg = sock.lanes ? (sock.parts ??= new TunnelFrames()).decode(raw) : decodeTunnelFrame(raw); } catch { return; }
       // Authenticated traffic is liveness evidence even when a pong is
       // waiting behind file data on a slow connection.
@@ -1010,7 +1034,7 @@ export function createWsLayer() {
       if (sock.lanes) {
         const whole = (sock.pieces ??= new FramePieces()).take(msg);
         if (whole === null) return;
-        if (whole !== undefined) { try { msg = decodeTunnelFrame(whole); } catch { return; } }
+        if (whole !== undefined) { if (passReply(sock, whole)) return; try { msg = decodeTunnelFrame(whole); } catch { return; } }
       }
       if (msg === undefined) return;
       try {

@@ -335,9 +335,12 @@ export function identify(token, req, proof) {
   const net = loadNetwork();
   if (!net || net.revoked?.[net.self]) return null;
   const claims = authenticate(net, token);
-  if (claims && req && !localPage(req)) {
+  if (claims && req) {
     const path = new URL(req.url, 'http://localhost').pathname.replace(/^\/helm(?=\/)/, '');
-    if (!checkDeviceRequest(net, claims, proof ?? req.headers['x-helm-proof'], req.method, path)) return null;
+    // The proof first: to see whether the caller is on this computer, the
+    // system lists every connection, which held all requests 5 to 20 ms for
+    // each `helm` command. A machine needs neither.
+    if (!checkDeviceRequest(net, claims, proof ?? req.headers['x-helm-proof'], req.method, path) && !localPage(req)) return null;
   }
   return claims ? { net, claims } : null;
 }
