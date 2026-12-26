@@ -2184,6 +2184,29 @@ export class Client {
     return this.read<T>(env, method, params, timeout);
   }
 
+  /** When each request that a person may wait for went out, by request. */
+  private asked = new Map<object, number>();
+  private lastAsked = 0;
+
+  /** The owner's own requests are on their way, or went out a moment ago. */
+  waiting(): boolean {
+    const now = Date.now();
+    // A request may wait on the machine for minutes. Only its start counts.
+    for (const at of this.asked.values()) if (now - at < 8000) return true;
+    return now - this.lastAsked < 400;
+  }
+
+  /**
+   * Read the end of a chat that nobody has opened yet. It takes one route
+   * only, holds no other read back, and tells the machine that no person
+   * opened the chat, so the machine imports nothing for it.
+   */
+  readAhead<T>(env: string, params: any, timeout = 30_000): Promise<T> {
+    const direct = this.peers.get(env)?.channel.readyState === 'open';
+    if (!direct && !this.connected) return Promise.reject(new Error('not connected'));
+    return this.call<T>(env, 'session.events', { ...params, ahead: true }, timeout);
+  }
+
   private read<T>(env: string, method: string, params: any, timeout: number): Promise<T> {
     if (method === 'session.list' && params?.projects !== true) return this.listSessions(env, params, timeout) as Promise<T>;
     return this.call<T>(env, method, params, timeout);
@@ -2298,7 +2321,8 @@ export class Client {
     const id = `w${++this.seq}`;
     // A model list asked with `settled` waits on the machine for its refresh
     // to end. That wait is not a stalled route, so it is never raced.
-    const hedge = HTTP_READ_METHODS.has(method) && !(method === 'model.list' && params?.settled === true);
+    const background = method === 'session.events' && params.ahead === true;
+    const hedge = HTTP_READ_METHODS.has(method) && !background && !(method === 'model.list' && params?.settled === true);
     const hedgeAfter = this.readGrace(env, method, timeout, params);
     return new Promise<T>((resolve, reject) => {
       const started = Date.now();
@@ -2310,7 +2334,9 @@ export class Client {
       let deadline: ReturnType<typeof setTimeout> | undefined;
       let fallback: ReturnType<typeof setTimeout> | undefined;
       const http = HTTP_READ_METHODS.has(method) ? new AbortController() : undefined;
-      const clear = () => { clearTimeout(deadline); clearTimeout(fallback); http?.abort(); };
+      const asked = {};
+      if (!background) (this.asked ||= new Map()).set(asked, this.lastAsked = started);
+      const clear = () => { clearTimeout(deadline); clearTimeout(fallback); http?.abort(); this.asked?.delete(asked); };
       this.pending.set(id, {
         resolve: (value) => { clear(); resolve(value as T); },
         reject: (error) => { clear(); reject(error); },
@@ -2329,14 +2355,14 @@ export class Client {
         const pending = this.pending.get(id);
         if (pending) { pending.direct = undefined; pending.relay = this.ws!; pending.routes = new Set(['relay']); if (pending.sentAt) pending.sentAt = { relay: started }; }
         if (!this.connected) {
-          this.pending.delete(id);
+          this.pending.delete(id); clear();
           reject(new Error('not connected'));
           return;
         }
         try {
           this.ws!.send(frame);
         } catch (e: any) {
-          this.pending.delete(id);
+          this.pending.delete(id); clear();
           reject(e);
           return;
         }

@@ -2,16 +2,54 @@ import { errorMessage } from '../errors';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Client, Session } from '../client';
 import { apply, emptyLog, type HelmEvent, type Item, type LogState, type Permission } from './types';
-import { loadCached, loadMessages, peekCached, saveCached } from './logCache';
+import { loadCached, loadMessages, peekCached, saveCached, savedLast } from './logCache';
 
-const TAIL = 200;
+export const TAIL = 200;
 const CATCH_UP = 1000;
 const CATCH_UP_PAGES = 10;
 const RENEW_MS = 10_000;
-type History = {
+export type History = {
   events: HelmEvent[]; pending: Permission[]; last: number; hasMore?: boolean;
   firstSeq?: number; logFirst?: number; session?: { status: string };
+  /** Only what came after the events this device said it has. */
+  resumed?: boolean;
 };
+type Saved = { events: HelmEvent[]; last: number; first: number };
+
+const LANDMARKS = new Set(['turn.start', 'turn.done', 'item.start', 'item.done', 'status', 'permission.request', 'permission.resolved']);
+/**
+ * What a last-page read says this device has: up to where, and one late event
+ * that the machine must find unchanged. It then sends only the rest, not
+ * 128 KB again. Text pieces and usage readings join later, so they prove
+ * nothing. A machine with an older Helm ignores this and sends the page.
+ */
+export function haveOf(events: HelmEvent[], last: number) {
+  for (let i = events.length - 1; i >= 0 && i >= events.length - TAIL; i--) {
+    const { seq, at, type } = events[i];
+    if (LANDMARKS.has(type)) return { last, seq, at, type };
+  }
+  return undefined;
+}
+
+/** The machine lost the end of its log and wrote these numbers again. */
+const rewritten = (old: HelmEvent | undefined, event: HelmEvent) => !!old && old.at !== event.at && LANDMARKS.has(event.type);
+
+/** A saved copy with a newer page on its end, the page alone when they do not meet, or null for a page that needs a copy. */
+export function joinPage(saved: Saved | null | undefined, page: History): Saved | null {
+  const front = page.firstSeq ?? page.events[0]?.seq ?? 0;
+  const joins = !!saved?.events.length && saved.last <= page.last && saved.last >= front - 1;
+  if (!page.events.length) return page.resumed && joins ? saved! : null;
+  const alone = () => page.resumed ? null : { events: page.events, last: page.events.at(-1)!.seq, first: front };
+  if (!joins || page.events.some(event => event.type === 'history.reset')) return alone();
+  const bySeq = new Map(saved!.events.map(event => [event.seq, event]));
+  for (const event of page.events) {
+    const old = bySeq.get(event.seq);
+    if (rewritten(old, event)) return alone();
+    bySeq.set(event.seq, old ? mergeEvent(old, event) : event);
+  }
+  const events = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+  return { events, last: events.at(-1)!.seq, first: Math.min(saved!.first || front, front) };
+}
 
 /** Sparse tail anchors must not replace richer events from an earlier page. */
 function mergeEvent(existing: HelmEvent, incoming: HelmEvent): HelmEvent {
@@ -41,6 +79,33 @@ function keep(key: string, view: Kept) {
   while (kept.size > KEEP_CHATS) kept.delete(kept.keys().next().value!);
 }
 
+/** Chats on a screen now. Their screens read and save them. */
+const open = new Map<string, number>();
+export const chatOpen = (key: string) => open.has(key);
+const views = new WeakMap<Kept, Saved>();
+/** A chat left a short time ago, as a saved copy. The same object until it changes. */
+export function keptChat(key: string): Saved | undefined {
+  const view = kept.get(key);
+  if (!view) return undefined;
+  let saved = views.get(view);
+  if (!saved || saved.last !== view.log.last || saved.events.length !== view.raw.length) {
+    views.set(view, saved = { events: view.raw, last: view.log.last, first: view.first });
+  }
+  return saved;
+}
+/** Bring a chat left a short time ago up to date, or drop it when the page does not follow it. */
+export function refreshKept(key: string, page: History) {
+  const view = kept.get(key);
+  if (!view) return;
+  if ((page.firstSeq ?? page.events[0]?.seq ?? Infinity) > view.log.last + 1 || page.last < view.log.last
+    || page.events.some(event => event.type === 'history.reset')) { kept.delete(key); return; }
+  const raw = [...view.raw];
+  for (const event of page.events) if (event.seq > view.log.last) { raw.push(event); apply(view.log, event, view.numbered); }
+  view.raw = raw;
+  view.log.pending = page.pending ?? [];
+  if (page.session?.status) view.log.status = page.session.status;
+}
+
 // The last page of a chat the reader points at or presses, asked for before
 // the click. The view that opens takes it, and its watch then asks for
 // anything newer, so a page some seconds old is never the last word.
@@ -51,14 +116,22 @@ const ahead = new WeakMap<Client, Map<string, Ahead>>();
 // The app's one connection. A chat row knows its machine, not the connection.
 let reader: Client | undefined;
 export function readAheadWith(client: Client) { reader = client; }
+const lastPage = (client: Client, env: string, id: string, saved?: Saved | null) =>
+  client.rpc<History>(env, 'session.events', { id, tail: TAIL, deferOutput: true,
+    ...(saved ? { have: haveOf(saved.events, saved.last) } : {}) }, 20_000);
+/** Ask at once for a chat this device does not hold; else read the copy first and ask only for the rest. */
+function firstPage(client: Client, env: string, id: string) {
+  const saved = peekCached(env, id);
+  return saved || savedLast(env, id) === undefined ? lastPage(client, env, id, saved)
+    : loadCached(env, id).then(copy => lastPage(client, env, id, copy));
+}
 function readAhead(client: Client, env: string, session: Session) {
   const key = `${env}:${session.id}`;
   let pages = ahead.get(client);
   if (!pages) ahead.set(client, pages = new Map());
   const held = pages.get(key);
   if (held && Date.now() - held.at < AHEAD_MS) return;
-  const entry: Ahead = { at: Date.now(),
-    page: client.rpc<History>(env, 'session.events', { id: session.id, tail: TAIL, deferOutput: true }, 20_000) };
+  const entry: Ahead = { at: Date.now(), page: firstPage(client, env, session.id) };
   pages.delete(key);
   pages.set(key, entry);
   while (pages.size > AHEAD_CHATS) pages.delete(pages.keys().next().value!);
@@ -77,27 +150,25 @@ export function warmChat(env: string, session: Session) {
   if (!session.driver) { void loadMessages(env, session.id); return; }
   if (kept.has(`${env}:${session.id}`)) return;
   void loadCached(env, session.id);
+  // Read ahead already, and quiet since: the open asks for anything newer.
+  const { lastSeq } = session as Session & { lastSeq?: number };
+  if (lastSeq && (savedLast(env, session.id) ?? 0) >= lastSeq) return;
   if (!session.external && session.engine !== 'opencode2' && reader?.connected) readAhead(reader, env, session);
 }
 
 /** The first screen from a page that arrived before the click, over the saved copy when they join. */
 function aheadView(page: History, cached: { events: HelmEvent[]; last: number; first: number } | null | undefined, numbered: boolean): Kept | undefined {
   if (!page.events.length || page.events.some(event => event.type === 'history.reset')) return undefined;
-  const front = page.firstSeq ?? page.events[0].seq;
-  const joins = !!cached?.events.length && cached.last <= page.last && cached.last >= front - 1;
-  const bySeq = new Map((joins ? cached!.events : []).map(event => [event.seq, event]));
-  for (const event of page.events) {
-    const old = bySeq.get(event.seq);
-    bySeq.set(event.seq, old ? mergeEvent(old, event) : event);
-  }
-  const raw = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+  const joined = joinPage(cached, page);
+  if (!joined) return undefined;
+  const raw = joined.events;
   const log = emptyLog();
   for (const event of raw) apply(log, event, numbered);
   if (!log.turns.length) return undefined;
   log.loaded = true;
   log.pending = page.pending ?? [];
   if (page.session?.status) log.status = page.session.status;
-  return { log, raw, first: joins ? Math.min(cached!.first || front, front) : front, logFirst: page.logFirst ?? 0, numbered };
+  return { log, raw, first: joined.first, logFirst: page.logFirst ?? 0, numbered };
 }
 
 // Overlap the first page with mounting the editor and the chat list.
@@ -111,7 +182,7 @@ export function beginChatRead(client: Client, env: string, session: Session) {
   if (session.driver) { if (!kept.has(key)) void loadCached(env, session.id); }
   else warmChat(env, session);
   if (!session.driver || session.external || session.id.startsWith('found:') || kept.has(key) || !client.connected) return;
-  const page = early?.page ?? client.rpc<History>(env, 'session.events', { id: session.id, tail: TAIL, deferOutput: true }, 20_000);
+  const page = early?.page ?? firstPage(client, env, session.id);
   const entry = { key, page, value: early?.value };
   opening.set(client, entry);
   const drop = () => { if (opening.get(client) === entry) opening.delete(client); };
@@ -166,6 +237,7 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
     let firstRead = (!view || saved) && openingPage?.key === key ? openingPage.page : undefined;
     if (firstRead) opening.delete(client);
     kept.delete(key);
+    open.set(key, (open.get(key) ?? 0) + 1);
     let log = view?.log ?? emptyLog(), raw: HelmEvent[] = view?.raw ?? [], first = view?.first ?? 0, windowVersion = 0, visibilityVersion = 0;
     if (view && view.numbered !== numbered) {
       const next = emptyLog();
@@ -283,11 +355,14 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
         }
       }
       if (firstRead) {
-        const page = firstRead;
+        const early = firstRead;
         firstRead = undefined;
-        return page;
-      }
-      return client.rpc<History>(env, 'session.events', { id: sessionId, tail: TAIL, deferOutput: true }, 20_000);
+        const page = await early;
+        // A page of only new events needs the copy it continues.
+        if (page.resumed && !log.loaded) await cacheRead;
+        if (!page.resumed || log.loaded && page.firstSeq! <= log.last + 1) return page;
+      } else if (!log.loaded && savedLast(env, sessionId) !== undefined) await cacheRead;
+      return lastPage(client, env, sessionId, log.loaded ? { events: raw, last: log.last, first } : null);
     };
 
     const refresh = async () => {
@@ -325,16 +400,18 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
         } else {
           const bySeq = new Map(raw.map(event => [event.seq, event]));
           const added: HelmEvent[] = [];
-          let altered = false;
+          let altered = false, replaced = false;
           for (const event of r.events) {
             const old = bySeq.get(event.seq);
             if (!old) { added.push(event); bySeq.set(event.seq, event); continue; }
+            if (rewritten(old, event)) { replaced = true; break; }
             const merged = mergeEvent(old, event);
             if (!altered && JSON.stringify(merged) !== JSON.stringify(old)) altered = true;
             bySeq.set(event.seq, merged);
           }
-          raw = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
-          if (!altered && added.every(event => event.seq > log.last && event.type !== 'history.reset')) fresh = added.sort((a, b) => a.seq - b.seq);
+          if (replaced) { raw = [...r.events]; first = boundary; windowVersion++; }
+          else raw = [...bySeq.values()].sort((a, b) => a.seq - b.seq);
+          if (!replaced && !altered && added.every(event => event.seq > log.last && event.type !== 'history.reset')) fresh = added.sort((a, b) => a.seq - b.seq);
         }
         if (r.last < log.last && !liveAhead) buffered.clear();
         if (fresh && (r.last >= log.last || liveAhead)) { for (const event of fresh) apply(log, event, numbered); }
@@ -474,12 +551,19 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
     }).catch(() => {});
     catchUp();
 
+    // A reader who scrolls up fast asks for page after page. When the last
+    // one came quickly, the next is larger, so the scroll stops less often.
+    let earlierAt = 0, earlierBytes = 0;
     const loadEarlier = async (quiet = false) => {
       if (!visible() || pagingBack || !first) return false;
       pagingBack = true; setLoadingEarlier(true);
-      const version = windowVersion;
+      const version = windowVersion, started = Date.now();
+      if (started - earlierAt > 10_000) earlierBytes = 0;
+      const pageBytes = quiet ? 1_000_000 : earlierBytes;
       try {
-        const r = await client.rpc<History>(env, 'session.events', { id: sessionId, before: first, ...(quiet ? { pageBytes: 1_000_000 } : {}) }, 30_000);
+        const r = await client.rpc<History>(env, 'session.events', { id: sessionId, before: first, ...(pageBytes ? { pageBytes } : {}) }, 30_000);
+        earlierAt = Date.now();
+        earlierBytes = earlierAt - started < 700 ? Math.min(1_000_000, (earlierBytes || 128_000) * 2) : 0;
         if (!visible() || version !== windowVersion) return false;
         setError('');
         if (!r.events.length) { more = false; setEarlier(false); return false; }
@@ -539,6 +623,8 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
     window.addEventListener('pagehide', hide);
     return () => {
       stopped = true;
+      const others = (open.get(key) ?? 1) - 1;
+      if (others) open.set(key, others); else open.delete(key);
       off(); clearInterval(timer); clearTimeout(paint); clearTimeout(retry); clearTimeout(updateCheck);
       document.removeEventListener('visibilitychange', onVisibility);
       window.removeEventListener('focus', catchUp);
