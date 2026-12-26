@@ -1,5 +1,5 @@
 import { CodexLogin } from '../CodexLogin';
-import type { LoginChoice } from '../accountsCache';
+import { type LoginChoice, watchAccounts } from '../accountsCache';
 import { errorMessage } from '../errors';
 import { useEffect, useState, type FormEvent } from 'react';
 import { accountsFrom, type Account } from '../accounts';
@@ -200,11 +200,9 @@ export function EnvSettings({ client, env, onBack, onEdit, onRenamed }: {
   const [accounts, setAccounts] = useState<Account[] | null>(null);
   const [error, setError] = useState('');
 
-  useEffect(() => {
-    client.rpc(env.id, 'profile.list')
-      .then((r: any) => { setLogins(r.codexSignIns ?? []); setAccounts(accountsFrom(r.profiles)); })
-      .catch((e) => setError(errorMessage(e)));
-  }, [client, env.id]);
+  useEffect(() => watchAccounts(client, env.id, (r) => {
+    setLogins(r.codexSignIns ?? []); setAccounts(accountsFrom(r.profiles));
+  }, setError), [client, env.id]);
 
   return (
     <>

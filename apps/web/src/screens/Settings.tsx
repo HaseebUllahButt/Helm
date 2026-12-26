@@ -1,6 +1,6 @@
 import { reloadApp } from '../reload';
 import { CodexLogin } from '../CodexLogin';
-import type { LoginChoice } from '../accountsCache';
+import { type LoginChoice, watchAccounts } from '../accountsCache';
 import { errorMessage } from '../errors';
 import { useEffect, useState, lazy, Suspense } from 'react';
 import { accountsFrom, type Account } from '../accounts';
@@ -136,18 +136,11 @@ export function NetworkSettings({ client, envs, onBack, onOpen }: {
   const [errors, setErrors] = useState<Record<string, string>>({});
 
   useEffect(() => {
-    let stale = false;
-    for (const env of envs.filter((e) => e.online)) {
-      client.rpc(env.id, 'profile.list')
-        .then((r: any) => {
-          if (!stale) {
-            setChoices(all => ({ ...all, [env.id]: r.codexSignIns ?? [] }));
-            setAccounts(all => ({ ...all, [env.id]: accountsFrom(r.profiles) }));
-          }
-        })
-        .catch((e) => { if (!stale) setErrors((all) => ({ ...all, [env.id]: errorMessage(e, { machine: env.name }) })); });
-    }
-    return () => { stale = true; };
+    const stops = envs.filter((e) => e.online).map((env) => watchAccounts(client, env.id, (r) => {
+      setChoices(all => ({ ...all, [env.id]: r.codexSignIns ?? [] }));
+      setAccounts(all => ({ ...all, [env.id]: accountsFrom(r.profiles) }));
+    }, (message) => setErrors((all) => ({ ...all, [env.id]: message })), env.name));
+    return () => { for (const stop of stops) stop(); };
   }, [client, envs.map((e) => `${e.id}:${e.online}`).join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
