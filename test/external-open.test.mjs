@@ -58,6 +58,24 @@ for (const row of rows) test(`${row.engine}: saved outside history opens with th
   } finally { await sessions.stop(); }
 });
 
+test('a device that continues a chat also gets the start of an old step that goes on', async () => {
+  const sessions = new Sessions({});
+  const id = 'continued-chat';
+  mkdirSync(join(process.env.HELM_DIR, 'events'), { recursive: true });
+  const log = [{ type: 'turn.start', turnId: 't', text: 'Go' }, { type: 'item.start', id: 'long', turnId: 't', kind: 'command', input: 'watch' }];
+  for (let i = 0; i < 300; i++) log.push({ type: 'item.start', id: `n${i}`, turnId: 't', kind: 'command' });
+  log.push({ type: 'item.done', id: 'long', turnId: 't', status: 'ok', output: 'end' });
+  writeFileSync(join(process.env.HELM_DIR, 'events', `${id}.jsonl`), log.map((e, i) => JSON.stringify({ seq: i + 1, at: i + 1, ...e })).join('\n') + '\n');
+  try {
+    sessions.get = () => ({ id });
+    const mark = log.length - 1;
+    const rest = sessions.history(id, { tail: 200, have: { last: mark, seq: mark, at: mark, type: 'item.start', first: 50 } });
+    assert.equal(rest.resumed, true);
+    assert.deepEqual(rest.events.filter(e => e.id === 'long').map(e => e.type), ['item.start', 'item.done']);
+    assert.ok(rest.events.every(e => e.seq < 50 || e.seq > mark), 'and nothing that the device holds');
+  } finally { await sessions.stop(); }
+});
+
 test('outside histories saved by an older Helm regain the tray and their messages after restart', async () => {
   const row = rows[0];
   const id = 'old-saved-external';

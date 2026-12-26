@@ -130,3 +130,18 @@ test('a chat left a short time ago keeps its older part and gets the new end', a
   await page.waitForFunction(() => window.first !== undefined);
   assert.equal(await page.evaluate(() => window.first), 'One. Two.');
 });
+
+test('a chat left a short time ago does not keep replies that the machine wrote again', async t => {
+  const page = await device(t);
+  await page.evaluate(() => { window.logs.mine = [...window.turn(1, 'Kept.'), ...window.turn(5, 'Lost in a crash.')]; window.mount('mine'); });
+  await page.waitForFunction(() => window.state?.log.loaded && !window.state.syncing);
+  await page.evaluate(() => {
+    window.unmount();
+    window.logs.mine = [...window.turn(1, 'Kept.'), ...window.turn(5, 'Written again.').map(e => ({ ...e, at: e.at + 1000 })), ...window.turn(9, 'New.')];
+    window.rows = [window.chat('mine')]; window.start();
+  });
+  await saved(page, 'mine', 12);
+  await page.evaluate(() => { window.gate = new Promise(() => {}); window.mount('mine'); });
+  await page.waitForFunction(() => window.first !== undefined);
+  assert.equal(await page.evaluate(() => window.first), 'Kept. Written again. New.');
+});

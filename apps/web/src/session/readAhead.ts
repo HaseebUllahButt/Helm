@@ -93,7 +93,7 @@ export function startReadAhead(client: Client, state: () => State) {
       const kept = keptChat(key), saved = kept ?? await loadCached(env, s.id);
       const started = Date.now();
       const page = await client.readAhead<History>(env, { id: s.id, tail: TAIL, deferOutput: true,
-        ...(saved ? { have: haveOf(saved.events, saved.last) } : {}), ...(slow.has(env) || cellular() ? { pageBytes: 48_000 } : {}) });
+        ...(saved ? { have: haveOf(saved) } : {}), ...(slow.has(env) || cellular() ? { pageBytes: 48_000 } : {}) });
       const took = Date.now() - started;
       const bytes = page.events.length ? JSON.stringify(page.events).length : 0;
       if (bytes > 20_000) { if (bytes / Math.max(1, took) < SLOW_BYTES_PER_MS) slow.add(env); else slow.delete(env); }

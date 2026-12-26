@@ -23,10 +23,10 @@ const LANDMARKS = new Set(['turn.start', 'turn.done', 'item.start', 'item.done',
  * 128 KB again. Text pieces and usage readings join later, so they prove
  * nothing. A machine with an older Helm ignores this and sends the page.
  */
-export function haveOf(events: HelmEvent[], last: number) {
+export function haveOf({ events, last, first }: Saved) {
   for (let i = events.length - 1; i >= 0 && i >= events.length - TAIL; i--) {
     const { seq, at, type } = events[i];
-    if (LANDMARKS.has(type)) return { last, seq, at, type };
+    if (LANDMARKS.has(type)) return { last, seq, at, type, ...(first > 0 ? { first } : {}) };
   }
   return undefined;
 }
@@ -99,6 +99,10 @@ export function refreshKept(key: string, page: History) {
   if (!view) return;
   if ((page.firstSeq ?? page.events[0]?.seq ?? Infinity) > view.log.last + 1 || page.last < view.log.last
     || page.events.some(event => event.type === 'history.reset')) { kept.delete(key); return; }
+  // An older event that this view lacks, or that the machine wrote again, needs
+  // a new view. The saved copy has it, so the next open starts from there.
+  const held = new Map(view.raw.map(event => [event.seq, event]));
+  if (page.events.some(event => event.seq <= view.log.last && (!held.has(event.seq) || rewritten(held.get(event.seq), event)))) { kept.delete(key); return; }
   const raw = [...view.raw];
   for (const event of page.events) if (event.seq > view.log.last) { raw.push(event); apply(view.log, event, view.numbered); }
   view.raw = raw;
@@ -118,7 +122,7 @@ let reader: Client | undefined;
 export function readAheadWith(client: Client) { reader = client; }
 const lastPage = (client: Client, env: string, id: string, saved?: Saved | null) =>
   client.rpc<History>(env, 'session.events', { id, tail: TAIL, deferOutput: true,
-    ...(saved ? { have: haveOf(saved.events, saved.last) } : {}) }, 20_000);
+    ...(saved ? { have: haveOf(saved) } : {}) }, 20_000);
 /** Ask at once for a chat this device does not hold; else read the copy first and ask only for the rest. */
 function firstPage(client: Client, env: string, id: string) {
   const saved = peekCached(env, id);
@@ -360,7 +364,8 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
         const page = await early;
         // A page of only new events needs the copy it continues.
         if (page.resumed && !log.loaded) await cacheRead;
-        if (!page.resumed || log.loaded && page.firstSeq! <= log.last + 1) return page;
+        // It must also reach the end of that copy, or it would replace newer replies.
+        if (!page.resumed || log.loaded && page.firstSeq! <= log.last + 1 && page.last >= log.last) return page;
       } else if (!log.loaded && savedLast(env, sessionId) !== undefined) await cacheRead;
       return lastPage(client, env, sessionId, log.loaded ? { events: raw, last: log.last, first } : null);
     };

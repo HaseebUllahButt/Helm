@@ -2049,7 +2049,13 @@ export class Sessions extends EventEmitter {
     // the same one here, inside this unbroken window, only the rest goes.
     if (Number.isSafeInteger(have?.last) && have.last <= last && w.firstSeq <= have.seq
       && events.some((e) => e.seq === have.seq && e.at === have.at && e.type === have.type)) {
-      events = events.filter((e) => e.seq > have.last);
+      const rest = events.filter((e) => e.seq > have.last);
+      // What goes on can have begun before the part the device holds without a
+      // gap: a long step without its start would not show.
+      const holds = (e) => e.seq === have.seq || (have.first > 0 && e.seq >= have.first);
+      const ids = new Set(rest.map((e) => e.id).filter(Boolean)), turns = new Set(rest.map((e) => e.turnId).filter(Boolean));
+      events = events.filter((e) => e.seq > have.last || (!holds(e) && (e.seq < w.firstSeq
+        || (e.type === 'item.start' && ids.has(e.id)) || (e.type.startsWith('turn.') && turns.has(e.turnId)))));
       return { events, resumed: true, pending: pending.map(forWire), last,
         session: s, hasMore: false, firstSeq: have.last + 1, logFirst: w.logFirst };
     }
