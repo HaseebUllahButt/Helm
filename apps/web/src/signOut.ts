@@ -1,6 +1,7 @@
 import type { Client } from './client';
 import { txn } from './idb';
 import { forgetDrafts } from './draftStore';
+import { forgetLists } from './listStore';
 import { forgetCached } from './session/logCache';
 import { settleDraftImages } from './session/useDraftImages';
 import { keepVoice } from './session/voice';
@@ -51,7 +52,7 @@ export async function clearSignedOut(unsent: boolean) {
     forgetStartingChats();
     try { for (const prefix of UNSENT) for (const [key] of saved(prefix)) localStorage.removeItem(key); } catch { /* storage denied */ }
   }
-  await forgetCached();
+  await Promise.all([forgetCached(), forgetLists()]);
   if (!unsent) return;
   await settleDraftImages();
   for (const prefix of UNSENT_FILES) {

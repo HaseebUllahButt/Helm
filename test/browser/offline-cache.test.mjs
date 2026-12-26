@@ -373,15 +373,16 @@ test('signing out clears chats, unsent words and the speech key; a refused devic
     const files=['draft-images:machine:chat','send-files:1'];
     for(const key of files)await window.txn('kv','readwrite',s=>s.put(['private'],key));
     await window.txn('kv','readwrite',s=>s.put('stays','other'));
+    await window.txn('kv','readwrite',s=>s.put({digest:'d',sessions:[window.session('Listed')]},'chat-list:network:device:machine|{}'));
     void window.cache.saveCached('machine','Late save',3,window.events(),1);
     await window.clearSignedOut(unsent);
     const kv=await window.txn('kv','readonly',s=>s.getAllKeys());
     return {chats:await window.txn('session-logs','readonly',s=>s.count()),recalled:!!window.cache.peekCached('machine','Cached chat'),
-      key:localStorage.getItem('helm.voice.direct'),words:words.filter(key=>localStorage.getItem(key)).length,
+      lists:kv.filter(key=>String(key).startsWith('chat-list:')).length,key:localStorage.getItem('helm.voice.direct'),words:words.filter(key=>localStorage.getItem(key)).length,
       files:files.filter(key=>kv.includes(key)).length,other:kv.includes('other')};
   },unsent);
-  assert.deepEqual(await left(false),{chats:0,recalled:false,key:null,words:4,files:2,other:true});
-  assert.deepEqual(await left(true),{chats:0,recalled:false,key:null,words:0,files:0,other:true});
+  assert.deepEqual(await left(false),{chats:0,recalled:false,lists:0,key:null,words:4,files:2,other:true});
+  assert.deepEqual(await left(true),{chats:0,recalled:false,lists:0,key:null,words:0,files:0,other:true});
 });
 
 test('cached imported transcripts survive disconnection and refresh on focus without overlapping requests', async t => {

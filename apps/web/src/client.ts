@@ -16,6 +16,8 @@ import { HubAuth, browserProofKey, type HubTrust } from './hubAuth';
 
 import { isLegacyInputReceipt, newMessageId, retryableDelivery } from '@helm/protocol/reliable-input';
 import { txn } from './idb';
+import { loadList, saveList } from './listStore';
+import { workspaceScope } from './workspaceCache';
 
 export type Status = 'idle' | 'working' | 'blocked' | 'done' | 'shell' | 'exited' | 'unknown';
 
@@ -2261,17 +2263,24 @@ export class Client {
    */
   private async listSessions(env: string, params: any, timeout: number): Promise<any> {
     const key = `${env}|${JSON.stringify(params ?? {})}`;
-    const held = this.lists.get(key);
+    const saved = params?.includeDetected === true && Object.keys(params).length === 1 ? `${workspaceScope(this.token)}:${key}` : '';
+    // The first list after a start continues the one this device saved.
+    const held = this.lists.get(key) ?? (saved ? await loadList(saved) : undefined);
+    const keep = (list: { digest: string; sessions: Session[] }) => {
+      const same = this.lists.get(key)?.digest === list.digest;
+      this.lists.set(key, list);
+      if (saved && !same && !this.closed) saveList(saved, list);
+    };
     let r = await this.call<any>(env, 'session.list', held ? { ...params, have: held.digest } : params, timeout);
     if (r && typeof r === 'object' && 'base' in r) {
       const rebuilt = held && r.base === held.digest ? applyListChanges(held.sessions, r) : null;
       if (rebuilt) {
-        this.lists.set(key, { digest: r.digest, sessions: rebuilt });
+        keep({ digest: r.digest, sessions: rebuilt });
         return { sessions: [...rebuilt] };
       }
       r = await this.call<any>(env, 'session.list', params, timeout);
     }
-    if (typeof r?.digest === 'string' && Array.isArray(r.sessions)) this.lists.set(key, { digest: r.digest, sessions: r.sessions });
+    if (typeof r?.digest === 'string' && Array.isArray(r.sessions)) keep({ digest: r.digest, sessions: r.sessions });
     else this.lists.delete(key);
     return r;
   }
