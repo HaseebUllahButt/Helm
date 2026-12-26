@@ -402,7 +402,7 @@ export class EventLog {
         log.diskFirst = indexed.first;
         Object.assign(log, this.#retained(id, indexed, view, view.length));
         if (log.events.length) log.seq = log.events[log.events.length - 1].seq;
-      });
+      }, KEEP);
     }
     this.#logs.set(id, log);
     const open = new Map();
@@ -419,9 +419,15 @@ export class EventLog {
   #retained(id, indexed, view, length) {
     const from = Math.max(0, length - KEEP), tail = [];
     for (let i = from; i < length; i++) { const event = view.at(i); if (event) tail.push(event); }
-    // Retention needs identities and turn records, never old text deltas.
-    // Parse those records once, then share them across retention's passes.
-    const context = [...view.contextBefore(from)].map(e => isTurn(e) ? e : anchor(e)).reverse();
+    // The index already holds small identities. Old tool rows matter only
+    // for items in the tail, except for visuals and unanswered questions
+    // which can refer to any earlier item.
+    let context = [...view.contextBefore(from)];
+    if (!context.some(e => e.type === 'permission.request' || e.kind === 'visual')) {
+      const items = new Set(tail.filter(e => e.type.startsWith('item.')).map(e => e.id));
+      context = context.filter(e => e.type !== 'item.done' && (e.type !== 'item.start' || items.has(e.id)));
+    }
+    context.reverse();
     const older = function* () { yield* context; };
     const kept = retain(tail, older, event => indexed.get(event.seq) ?? event, this.legacyDelivery?.(id) !== false);
     return { ...kept, context: kept.events.length - tail.length };
@@ -834,7 +840,7 @@ export class EventLog {
     };
   }
 
-  #indexed(id, visit) {
+  #indexed(id, visit, keep = 0) {
     let file = this.#files.get(id);
     if (!file) this.#files.set(id, file = new EventFile(this.#file(id), event => {
       // Exact text is needed to settle queued messages against provider echoes.
@@ -845,7 +851,7 @@ export class EventLog {
       }
       return anchor(event);
     }));
-    return file.refresh(visit, KEEP);
+    return file.refresh(visit, keep);
   }
 
   /**
