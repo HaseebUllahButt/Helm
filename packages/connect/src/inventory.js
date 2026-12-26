@@ -1,6 +1,6 @@
 import { readdir, stat, open } from 'node:fs/promises';
 import { existsSync, readdirSync, readlinkSync, readFileSync, statSync } from 'node:fs';
-import { join, basename, resolve } from 'node:path';
+import { join, basename, dirname, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
 import { HOME, HELM_DIR, expand, collapse } from './paths.js';
@@ -146,6 +146,12 @@ function interactiveProcesses(engine) {
   return out;
 }
 
+/** The same for files already known by name. */
+async function named(paths) {
+  const found = await Promise.all(paths.map(async (path) => { try { return { path, mtime: (await stat(path)).mtimeMs }; } catch { return null; } }));
+  return found.filter(Boolean).sort((a, b) => b.mtime - a.mtime);
+}
+
 /** Newest files first, capped - we never want to stat an entire history. */
 async function newest(dir, filter, limit, required = () => false) {
   const out = [];
@@ -171,7 +177,7 @@ async function newest(dir, filter, limit, required = () => false) {
 /** Rollouts of subagents and one-shot workers. That never changes, so each is read once. */
 const codexHelpers = new Set();
 
-async function codex(home, account, limit) {
+async function codex(home, account, limit, only) {
   const codexHome = expand(home);
   const root = join(codexHome, 'sessions');
   if (!existsSync(root)) return [];
@@ -179,7 +185,7 @@ async function codex(home, account, limit) {
   // The index carries human titles; the rollouts carry the working directory.
   const titles = new Map();
   const indexFile = join(expand(home), 'session_index.jsonl');
-  if (existsSync(indexFile)) {
+  if (!only && existsSync(indexFile)) {
     try {
       const fh = await open(indexFile, 'r');
       const text = await fh.readFile('utf8');
@@ -201,7 +207,7 @@ async function codex(home, account, limit) {
   try { locked = readdirSync(join(codexHome, 'thread-writer-locks')).filter(x => x.endsWith('.lock')).map(x => x.slice(0, -5)).filter(id => fileLocked(lockOf(id), held)); } catch {}
   // Helpers must not use up the places of the owner's chats: count chats, not files.
   const inUse = path => procs().files.has(path) || locked.some(id => path.endsWith(`${id}.jsonl`));
-  const files = await newest(root, (n, path) => n.endsWith('.jsonl') && !codexHelpers.has(path), Infinity);
+  const files = only ? await named(only) : await newest(root, (n, path) => n.endsWith('.jsonl') && !codexHelpers.has(path), Infinity);
   const out = [];
   for (const f of files) {
     if (out.length >= limit && !inUse(f.path)) continue;
@@ -241,12 +247,12 @@ async function codex(home, account, limit) {
 
 // ------------------------------------------------------------------- claude
 
-async function claude(home, account, limit) {
+async function claude(home, account, limit, only) {
   const root = join(expand(home), 'projects');
   if (!existsSync(root)) return [];
 
   const live = claudeLiveSessions(home);
-  const files = await newest(root, (n, path) => n.endsWith('.jsonl') && !path.includes('/subagents/'), limit * 2,
+  const files = only ? await named(only) : await newest(root, (n, path) => n.endsWith('.jsonl') && !path.includes('/subagents/'), limit * 2,
     path => live.has(basename(path, '.jsonl')));
   const out = [];
   for (const f of files) {
@@ -498,11 +504,14 @@ async function readPiSettings(path) {
  * record first. A live writer either holds the file open or shows up as an
  * interactive process in the session's directory.
  */
-async function piFamily(engine, home, account, limit) {
+async function piFamily(engine, home, account, limit, only) {
   const root = join(expand(home), ENGINES[engine]?.sessionsDir ?? 'sessions');
   if (!existsSync(root)) return [];
 
-  const files = await newest(root, (n) => n.endsWith('.jsonl'), limit * 2);
+  // A program without its file open owns the newest chat of its folder, so a
+  // known chat is read together with the others of that folder.
+  const files = only ? (await Promise.all([...new Set(only.map(dirname))].map((dir) => newest(dir, (n) => n.endsWith('.jsonl'), 1, (path) => only.includes(path))))).flat()
+    : await newest(root, (n) => n.endsWith('.jsonl'), limit * 2);
   const active = interactiveProcesses(engine);
   const claimed = new Set();
   const out = [];
@@ -860,7 +869,14 @@ export function scratchFolder(cwd) {
   return false;
 }
 
-export async function inventory(profiles = [], { limit = PER_ENGINE } = {}) {
+/** The CLIs with one file for each chat, and nothing outside it that says which file is whose. */
+const BY_FILE = new Set(['codex', 'claude', 'pi', 'omp']);
+
+/**
+ * `only` names chats by engine and transcript: their CLIs are looked at, and
+ * no others. Where each chat has its own file, just those files are read.
+ */
+export async function inventory(profiles = [], { limit = PER_ENGINE, only } = {}) {
   procSnap = null;
   const seen = new Set();
   const jobs = [];
@@ -868,19 +884,26 @@ export async function inventory(profiles = [], { limit = PER_ENGINE } = {}) {
   for (const p of profiles) {
     const engine = ENGINES[p.engine];
     if (!engine || engine.plain) continue;
+    const chats = only?.filter((s) => s.engine === p.engine);
+    if (only && !chats.length) continue;
 
     const home = p.env?.[engine.homeEnv] ?? engine.defaultHome;
     const key = `${p.engine}:${home}`;
     if (seen.has(key)) continue; // two aliases onto the same account
     seen.add(key);
+    let files;
+    if (only && BY_FILE.has(p.engine) && chats.every((s) => s.transcript && existsSync(s.transcript))) {
+      files = chats.map((s) => s.transcript).filter((path) => path.startsWith(expand(home) + sep));
+      if (!files.length) continue;
+    }
 
-    if (p.engine === 'codex') jobs.push(codex(home, p.id, limit));
-    else if (p.engine === 'claude') jobs.push(claude(home, p.id, limit));
+    if (p.engine === 'codex') jobs.push(codex(home, p.id, limit, files));
+    else if (p.engine === 'claude') jobs.push(claude(home, p.id, limit, files));
     else if (p.engine === 'opencode' || p.engine === 'opencode2') {
       jobs.push(Promise.resolve(opencode(home, p.id, p.engine, limit, profiles.some((p) => p.engine === 'opencode'))));
     }
     else if (p.engine === 'devin') jobs.push(Promise.resolve(devin(home, p.id, limit)));
-    else if (p.engine === 'pi' || p.engine === 'omp') jobs.push(piFamily(p.engine, home, p.id, limit));
+    else if (p.engine === 'pi' || p.engine === 'omp') jobs.push(piFamily(p.engine, home, p.id, limit, files));
     else if (p.engine === 'grok') jobs.push(grok(home, p.id, limit));
     else if (p.engine === 'cursor') jobs.push(Promise.resolve(cursor(home, p.id, limit)));
     else if (p.engine === 'agy') jobs.push(Promise.resolve(agy(home, p.id, limit)));

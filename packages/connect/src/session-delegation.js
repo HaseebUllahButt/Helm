@@ -15,6 +15,7 @@ import { clip } from './session-text.js';
 import { acceptAttachments } from './session-attachments.js';
 import { waitingFolder } from './chat-folder.js';
 import { expand } from './paths.js';
+import { sameJson, traceJson } from './json-same.js';
 
 const UNHOMED_DELEGATION_MS = 24 * 60 * 60_000;
 const ACTIVE = ['starting', 'working', 'blocked'];
@@ -72,11 +73,11 @@ export class SessionDelegation {
   #listStatuses = new WeakMap();
 
   listStatus(session) {
-    const key = JSON.stringify([session.lastSeq, session.updatedAt, session.status, session.delegation, session.delegationReply]);
+    const made = [session.lastSeq, session.updatedAt, session.status, session.delegation, session.delegationReply];
     const cached = this.#listStatuses.get(session);
-    if (cached?.key === key) return cached.status;
+    if (cached && sameJson(cached.trace, made)) return cached.status;
     const status = settledHelper(session) ? session.delegation.status : this.delegationResult(session.id).status;
-    this.#listStatuses.set(session, { key, status });
+    this.#listStatuses.set(session, { trace: traceJson(made), status });
     return status;
   }
 
