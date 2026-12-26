@@ -144,7 +144,7 @@ export function NetworkSettings({ client, envs, onBack, onOpen }: {
         setErrors(({ [env.id]: _, ...rest }) => rest);
         setChoices(all => ({ ...all, [env.id]: r.codexSignIns ?? [] }));
       }
-      setAccounts(all => ({ ...all, [env.id]: accountsFrom(r.profiles) }));
+      setAccounts(all => answered || !all[env.id] ? { ...all, [env.id]: accountsFrom(r.profiles) } : all);
     }, (message) => setErrors((all) => ({ ...all, [env.id]: message })), env.name));
     return () => { for (const stop of stops) stop(); };
   }, [client, envs.map((e) => `${e.id}:${e.online}`).join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
