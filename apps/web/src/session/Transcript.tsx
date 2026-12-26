@@ -1013,7 +1013,10 @@ function drawPlan(turns: Turn[]) {
     size += proseSize(turn);
   }
   const windowed = turns.length > eagerTurns.size;
-  return { windowed, eagerTurns };
+  // Keep small chats searchable and selectable in full, without waiting
+  // for all their Markdown before showing the latest answer.
+  const fill = windowed && turns.length <= 24 && turns.reduce((sum, turn) => sum + proseSize(turn), 0) <= 16_000;
+  return { windowed, eagerTurns, fill };
 }
 
 export function Transcript({ place, turns, status, loaded, empty, earlier, loadingEarlier, onEarlier, onResend, onWithdraw, onBranch, onRewind, pending = [], onReviewRequest, focusItem, readVisual, readOutput, openAgent, numberedDelivery = false }: {
@@ -1264,14 +1267,14 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
     const next = turns[i + 1];
     if (next && !next.text && next.items.some((it) => it.kind === 'error' && it.tone !== 'note')) saidBelow.add(t.id);
   });
-  const { windowed, eagerTurns } = drawPlan(turns);
+  const { windowed, eagerTurns, fill } = drawPlan(turns);
   // Reuse the element as well as the answer. A live word should not
   // run the row hooks or compare every prop on thousands of old turns.
   // A hosted answer can split a turn into several slices. Keep those
   // on the normal render path since their boundaries can move.
   const rows = useMemo(() => new WeakMap<Turn, {
     revision?: number; below: boolean; prompt: boolean; node: ReactNode;
-  }>(), [numberedDelivery, status === 'blocked', !!onResend, !!onWithdraw, !!onBranch, !!onRewind]);
+  }>(), [fill, numberedDelivery, status === 'blocked', !!onResend, !!onWithdraw, !!onBranch, !!onRewind]);
   const view = (t: Turn, items?: Item[], head = true, tail = true, key: string = t.id) => {
     const eager = eagerTurns.has(t), enabled = windowed;
     const active = t === openTurn;
@@ -1283,7 +1286,7 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
     const saved = stable && rows.get(t);
     if (saved && saved.revision === t.revision && saved.below === below && saved.prompt === !!t.text) return saved.node;
     const node = (
-      <WindowedRow key={key} enabled={enabled} eager={eager} turn={t.id} prompt={head && !!t.text} force={force}>
+      <WindowedRow key={key} enabled={enabled} fill={fill} eager={eager} turn={t.id} prompt={head && !!t.text} force={force}>
         <TurnView turn={t} revision={t.revision} items={items} head={head} tail={tail} saidBelow={below} numberedDelivery={numberedDelivery}
           working={working && active} blocked={status === 'blocked'}
           onResend={onResend ? resend : undefined} onWithdraw={onWithdraw ? withdraw : undefined}
