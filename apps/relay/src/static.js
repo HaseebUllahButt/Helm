@@ -1,10 +1,11 @@
 import { createHash } from 'node:crypto';
 import { realpath, readFile, stat } from 'node:fs/promises';
 import { extname, isAbsolute, normalize, relative, resolve, sep } from 'node:path';
-import { brotliCompress, constants, gzip } from 'node:zlib';
+import { brotliCompress, brotliDecompress, constants, gzip } from 'node:zlib';
 import { promisify } from 'node:util';
 
 const compressBrotli = promisify(brotliCompress);
+const decompressBrotli = promisify(brotliDecompress);
 const compressGzip = promisify(gzip);
 
 const MIME = {
@@ -174,6 +175,21 @@ export function createStaticHandler({
     }
   };
 
+  const brotli = async (file, source) => {
+    if (/\.(js|css)$/.test(file)) {
+      try {
+        // An interrupted update can leave either file behind. Check the
+        // actual bytes once before caching this representation.
+        const packed = await realpath(file + '.br');
+        if (isWithin(await rootPromise, packed)) {
+          const body = await readFile(packed);
+          if ((await decompressBrotli(body, { maxOutputLength: source.length })).equals(source)) return body;
+        }
+      } catch { /* Missing, incomplete or from an older build. */ }
+    }
+    return compressBrotli(source, { params: { [constants.BROTLI_PARAM_QUALITY]: 4 } });
+  };
+
   const representation = async (file, entry, encoding) => {
     if (encoding === 'identity') return { body: entry.source, etag: entry.etag };
     const cached = entry.variants.get(encoding);
@@ -182,9 +198,7 @@ export function createStaticHandler({
 
     const flight = (async () => {
       const body = encoding === 'br'
-        ? await compressBrotli(entry.source, {
-            params: { [constants.BROTLI_PARAM_QUALITY]: 4 },
-          })
+        ? await brotli(file, entry.source)
         : await compressGzip(entry.source, { level: 6 });
       const result = { body, etag: etagFor(body) };
       entry.variants.set(encoding, result);

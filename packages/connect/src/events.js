@@ -1,6 +1,7 @@
 import { appendFileSync, closeSync, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readFileSync, readSync, readdirSync, writeFileSync, rmSync, renameSync, statSync } from 'node:fs';
 import { createHash, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { HELM_DIR } from './paths.js';
 import { EventFile } from './event-file.js';
 import { latestToolEvent } from './event-stream.js';
@@ -381,7 +382,11 @@ export class EventLog {
   }
 
   /** Save what the next start can reuse, and let go of the file. */
-  close() { this.#scans.close(); }
+  close() {
+    this.#scans.close();
+    this.#reader?.worker.terminate();
+    this.#reader = null;
+  }
 
   #file(id) { return join(this.dir, `${id}.jsonl`); }
 
@@ -402,7 +407,7 @@ export class EventLog {
         log.diskFirst = indexed.first;
         Object.assign(log, this.#retained(id, indexed, view, view.length));
         if (log.events.length) log.seq = log.events[log.events.length - 1].seq;
-      });
+      }, KEEP);
     }
     this.#logs.set(id, log);
     const open = new Map();
@@ -419,9 +424,15 @@ export class EventLog {
   #retained(id, indexed, view, length) {
     const from = Math.max(0, length - KEEP), tail = [];
     for (let i = from; i < length; i++) { const event = view.at(i); if (event) tail.push(event); }
-    // Retention needs identities and turn records, never old text deltas.
-    // Parse those records once, then share them across retention's passes.
-    const context = [...view.contextBefore(from)].map(e => isTurn(e) ? e : anchor(e)).reverse();
+    // The index already holds small identities. Old tool rows matter only
+    // for items in the tail, except for visuals and unanswered questions
+    // which can refer to any earlier item.
+    let context = [...view.contextBefore(from)];
+    if (!context.some(e => e.type === 'permission.request' || e.kind === 'visual')) {
+      const items = new Set(tail.filter(e => e.type.startsWith('item.')).map(e => e.id));
+      context = context.filter(e => e.type !== 'item.done' && (e.type !== 'item.start' || items.has(e.id)));
+    }
+    context.reverse();
     const older = function* () { yield* context; };
     const kept = retain(tail, older, event => indexed.get(event.seq) ?? event, this.legacyDelivery?.(id) !== false);
     return { ...kept, context: kept.events.length - tail.length };
@@ -626,6 +637,7 @@ export class EventLog {
     mkdirSync(this.dir, { recursive: true });
     this.#write(id, log, line);
     log.seq = seq;
+    log.page = null;
     log.events.push(full);
     this.#track(this.#pending.get(id), full);
     // `context` counts the older events kept ahead of the tail for it.
@@ -647,6 +659,79 @@ export class EventLog {
     return this.#open(id).events
       .filter((e) => e.seq > since)
       .map((e) => this.#hydrate(id, e));
+  }
+
+  // A single reader per EventLog amortizes worker startup across pages.
+  // It stops when idle. A missing worker leaves the normal reader available.
+  #reader;
+
+  #readInWorker(data) {
+    if (!this.#reader) {
+      const worker = new Worker(new URL('./event-window-worker.js', import.meta.url), {
+        workerData: { dir: this.dir }, execArgv: [],
+      });
+      const reader = this.#reader = { worker, waiting: new Map(), request: 0 };
+      const stop = () => {
+        clearTimeout(reader.timer);
+        if (this.#reader === reader) this.#reader = null;
+        for (const resolve of reader.waiting.values()) resolve(null);
+        reader.waiting.clear();
+      };
+      worker.on('error', stop);
+      worker.on('exit', stop);
+      worker.on('message', ({ request, result }) => {
+        reader.waiting.get(request)?.(result);
+        reader.waiting.delete(request);
+        if (!reader.waiting.size) {
+          worker.unref();
+          reader.timer = setTimeout(() => { stop(); worker.terminate(); }, 30_000);
+          reader.timer.unref();
+        }
+      });
+    }
+    const reader = this.#reader;
+    return new Promise(resolve => {
+      const request = ++reader.request;
+      reader.worker.postMessage({ request, ...data });
+      clearTimeout(reader.timer);
+      reader.worker.ref();
+      reader.waiting.set(request, resolve);
+    });
+  }
+
+  windowPage(id, options) {
+    const window = this.window(id, options);
+    return { window, last: this.last(id), pending: this.pending(id), cacheable: !!this.#logs.get(id)?.page };
+  }
+
+  /** Read a cold chat without stopping delivery to other chats. Live logs
+   * stay with their writer, including any deltas it still has to flush. */
+  async readWindow(id, options) {
+    this.flushDelta(id);
+    while (!this.#logs.has(id)) {
+      const file = this.#file(id);
+      const st = statSync(file, { throwIfNoEntry: false });
+      // Short logs take less time to read here than to send to a worker.
+      if (!st || st.size < 384 * 1024) break;
+      const stamp = fileStamp(st), legacy = this.legacyDelivery?.(id) !== false;
+      // Live memory can keep a longer tail than reopening from disk. Only
+      // persist pages built from this exact file, never a writer's page.
+      const opening = st.size >= 1024 * 1024 && options.tail > 0 && !options.before && !options.since && options.deferOutput;
+      const key = opening && JSON.stringify([stamp, legacy, options.tail, options.maxBytes ?? MAX_PAGE]);
+      let page = key && this.#scans.get(id, key, 'window');
+      if (!page) {
+        try { page = await this.#readInWorker({ id, stamp, size: st.size, legacy, options }); }
+        catch { break; }
+        this.flushDelta(id);
+        if (!page || this.#logs.has(id)) break;
+        const current = statSync(file, { throwIfNoEntry: false });
+        if (!current || stamp !== fileStamp(current) || legacy !== (this.legacyDelivery?.(id) !== false)) continue;
+        if (key && page.cacheable) this.#scans.set(id, key, page, 'window');
+      }
+      this.#pending.set(id, new Map(page.pending.map(e => [e.requestId, e])));
+      return page;
+    }
+    return this.windowPage(id, options);
   }
 
   /**
@@ -675,6 +760,14 @@ export class EventLog {
   window(id, { since = 0, tail = 0, before = 0, maxBytes = MAX_PAGE, deferOutput = false } = {}) {
     this.flushDelta(id);
     const log = this.#open(id);
+    const opening = tail > 0 && !before && !since;
+    const legacy = opening && this.legacyDelivery?.(id) !== false;
+    const page = log.page;
+    if (opening && page && page.tail === tail && page.maxBytes === maxBytes
+      && page.deferOutput === deferOutput && page.legacy === legacy) {
+      return { ...page.value, events: page.value.events.slice() };
+    }
+    if (opening) log.page = null;
     // Memory holds the newest part. Paging back, or catching up from further
     // back than that, reads the file, which holds all of it.
     const fromDisk = before > 0 || (since > 0 && since + 1 < log.first);
@@ -686,8 +779,9 @@ export class EventLog {
     // Only the app asks for light first pages. Keep failures, plans, live
     // progress and unknown item kinds inline. A normal read from seq - 1
     // still returns the original result, including on older machines.
-    let folded;
+    let folded, attachments = false;
     const shaped = (e) => {
+      if (e.attachments?.length) attachments = true;
       const row = forWire(this.#hydrate(id, e));
       if (!deferOutput || !tail || before || since || row.type !== 'item.done' || row.status !== 'ok'
         || row.error || row.exitCode || typeof row.output !== 'string' || row.output.length < 2048) return row;
@@ -726,7 +820,7 @@ export class EventLog {
       const newer = new Map();
       // The window's newest usage reading. Older ones add only what it does
       // not say, and take no room: not a row of the count, not a byte.
-      let reading = null;
+      let reading = null, readingBytes = 0;
       for (let i = list.length - 1; i >= 0 && events.length < want; i--) {
         const raw = list.at(i);
         if (!raw) continue;
@@ -740,8 +834,10 @@ export class EventLog {
         // Always at least one: a single event over the budget still has to
         // move, or the client asks forever and never advances.
         if (events.length && bytes + n > maxBytes) break;
-        events.unshift(e); bytes += n; front = i;
+        if (e === reading) readingBytes = n;
+        events.push(e); bytes += n; front = i;
       }
+      events.reverse();
       // Started mid-turn: bring in the turn it belongs to, whole if it fits
       // and otherwise just its opening line, so what is on screen hangs off
       // a question rather than off nothing.
@@ -763,8 +859,8 @@ export class EventLog {
             head.push(e); headBytes += sizeOf(e);
             if (bytes + headBytes > maxBytes) break;
           }
-          if (bytes + headBytes <= maxBytes) { events.unshift(...head); front = at; }
-          else events.unshift(head[0]);
+          if (bytes + headBytes <= maxBytes) { events.unshift(...head); front = at; bytes += headBytes; }
+          else { events.unshift(head[0]); bytes += sizeOf(head[0]); }
         }
       }
       // The front of the unbroken window: what a client may ask "before".
@@ -775,9 +871,11 @@ export class EventLog {
       const included = new Set(events.map((e) => e.seq));
       const itemIds = new Set(events.filter((e) => e.type.startsWith('item.')).map((e) => e.id));
       const owners = new Set(events.map((e) => e.turnId).filter(Boolean));
-      if (!before && !since) for (const turnId of pendingTickets(list, this.legacyDelivery?.(id) !== false)) owners.add(turnId);
+      if (opening) for (const turnId of pendingTickets(list, legacy)) owners.add(turnId);
       const context = [];
-      let contextRoom = Math.max(0, maxBytes - events.reduce((n, e) => n + sizeOf(e), 0));
+      // Only the usage reading can grow after the row was counted.
+      if (reading && readingBytes) bytes += sizeOf(reading) - readingBytes;
+      let contextRoom = Math.max(0, maxBytes - bytes);
       const prefix = list.contextBefore ? [...list.contextBefore(front)] : list.slice(0, front);
       for (const e of prefix) {
         if (e.type !== 'item.start' || !itemIds.has(e.id)) continue;
@@ -819,7 +917,7 @@ export class EventLog {
       if (held && !hasMore) add(held);
     }
 
-    return {
+    const value = {
       events,
       hasMore,
       firstSeq: events.length ? Math.max(fromDisk ? log.diskFirst : log.first, contiguous || events[0]?.seq || 0) : 0,
@@ -832,9 +930,13 @@ export class EventLog {
       // about.
       logFirst: log.diskFirst,
     };
+    // Attachment files can appear or disappear without a log write. Even
+    // one just outside the budget can affect which rows fit on this page.
+    if (opening && !attachments) log.page = { tail, maxBytes, deferOutput, legacy, value: { ...value, events: events.slice() } };
+    return value;
   }
 
-  #indexed(id, visit) {
+  #indexed(id, visit, keep = 0) {
     let file = this.#files.get(id);
     if (!file) this.#files.set(id, file = new EventFile(this.#file(id), event => {
       // Exact text is needed to settle queued messages against provider echoes.
@@ -845,7 +947,7 @@ export class EventLog {
       }
       return anchor(event);
     }));
-    return file.refresh(visit, KEEP);
+    return file.refresh(visit, keep);
   }
 
   /**

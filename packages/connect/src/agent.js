@@ -5,7 +5,7 @@ import { listIntegrations, addMcp, removeMcp, connectMcp, addSkills, removeSkill
 import WebSocket from 'ws';
 import { encodeTunnelFrame, decodeTunnelFrame, frameCompress, TunnelFrames } from '../../protocol/tunnel-frame.js';
 import { FrameLanes, FramePieces, laneKey } from '../../protocol/frame-lanes.js';
-import { createHash } from 'node:crypto';
+import { createHash, hash } from 'node:crypto';
 import { beginTransferActivity } from '@helm/protocol/transfer-activity';
 import { hostname, platform, arch, release, homedir } from 'node:os';
 import { connectLoopback, checkSharePort } from './loopback.js';
@@ -38,6 +38,7 @@ import { ENGINES } from './engines.js';
 import * as fsApi from './fs.js';
 import { join } from 'node:path';
 import { inventory, inventoryPage, scratchFolder } from './inventory.js';
+import { sameJson, traceJson } from './json-same.js';
 import { UsageReader, foldBuckets } from '@helm/usage';
 import { HELM_DIR, collapse, expand } from './paths.js';
 import { sshInfo, applyPeers } from './ssh.js';
@@ -1578,8 +1579,20 @@ export class Daemon {
     return { ...result, machine: helper.machine };
   }
 
+  /** chat id -> what its last row held, and the short name for that row. */
+  #rows = new Map();
+  #rowName(row) {
+    const known = this.#rows.get(row.id);
+    if (known && sameJson(known.trace, row)) return known.name;
+    const name = hash('sha1', JSON.stringify(row), 'base64url').slice(0, 12);
+    // Deleted chats leave a little behind: start again now and then.
+    if (this.#rows.size > 10_000) this.#rows.clear();
+    this.#rows.set(row.id, { trace: traceJson(row), name });
+    return name;
+  }
+
   #listReply(sessions, have) {
-    const rev = (s) => createHash('sha1').update(JSON.stringify(s)).digest('base64url').slice(0, 12);
+    const rev = (s) => this.#rowName(s);
     const order = sessions.map((s) => [s.id, rev(s)]);
     const revs = new Map(order);
     const digest = createHash('sha1').update(order.join('\n')).digest('base64url').slice(0, 16);
@@ -2397,19 +2410,23 @@ export class Daemon {
         // A worktree is a checkout of a repo that already has a project, so
         // its threads belong under that one rather than under a project each.
         const worktrees = new Map();
-        for (const s of await this.sessions.list()) {
-          // A quick chat's scratch folder is not a project.
-          if (s.engine === 'shell' || !s.cwd || s.quick) continue;
-          try {
-            const base = gitq.worktreeBase(s.cwd);
-            const found = await fsApi.project(base ?? s.cwd);
-            if (!byPath.has(found.path)) byPath.set(found.path, found);
-            if (base) {
-              const set = worktrees.get(found.path) ?? new Set();
-              set.add(collapse(expand(s.cwd)));
-              worktrees.set(found.path, set);
-            }
-          } catch {}
+        const checked = new Map();
+        const check = (path) => {
+          if (!checked.has(path)) checked.set(path, fsApi.project(path).catch(() => null));
+          return checked.get(path);
+        };
+        // A quick chat's scratch folder is not a project.
+        const folders = (await this.sessions.folders()).map((cwd) => ({ cwd, base: gitq.worktreeBase(cwd) }));
+        const found = await Promise.all(folders.map(({ cwd, base }) => check(base ?? cwd)));
+        for (const [i, { cwd, base }] of folders.entries()) {
+          const project = found[i];
+          if (!project) continue;
+          if (!byPath.has(project.path)) byPath.set(project.path, project);
+          if (base) {
+            const set = worktrees.get(project.path) ?? new Set();
+            set.add(collapse(expand(cwd)));
+            worktrees.set(project.path, set);
+          }
         }
         return {
           projects: [...byPath.values()]
@@ -2800,10 +2817,12 @@ export class Daemon {
       case M.SESSION_RENDER_FILE: return this.sessions.uploadVisualFile(p.id, p);
       case M.SESSION_VISUAL: return this.sessions.readVisual(p.id, p.ref, p.file === true ? 'file' : p.page, p.file === true ? p.offset : undefined);
       case M.SESSION_EVENTS:
-        await this.sessions.prepareHistory(p.id);
+        // A page read before anyone opens the chat must never import one.
+        if (p.ahead !== true) await this.sessions.prepareHistory(p.id);
         return this.sessions.history(p.id, {
           since: p.since ?? 0, limit: p.limit ?? 500, tail: p.tail ?? 0, before: p.before ?? 0, pageBytes: p.pageBytes ?? 0,
-          deferOutput: p.deferOutput === true,
+          deferOutput: p.deferOutput === true, background: true,
+          have: p.tail > 0 && p.have && typeof p.have === 'object' ? p.have : null,
         });
       // A view owns its lease. Refreshing or closing one tab cannot cancel
       // another device's stream, even when both use the same login.

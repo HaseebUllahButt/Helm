@@ -10,12 +10,9 @@ import { Palette, ShortcutsHelp, type PaletteItem, type PaletteSearchResults } f
 import { NewChat } from './NewChat';
 import type { Account } from './accounts';
 import { loadAppearance, saveAppearance, type Theme } from './appearance';
-import { DrivenSession as DrivenSessionScreen } from './session/DrivenSession';
 import { MoveChat, canMove } from './session/MoveChat';
 import { BrowserTabs, hasBrowserTabs } from './session/BrowserTabs';
 import { canChangeFolder } from './session/FolderCard';
-import { NativeAgentView } from './session/NativeAgentView';
-import { StartingChatView } from './session/StartingChatView';
 import { FirstCodexLogin } from './CodexLogin';
 import { StartingTerminalView } from './session/StartingTerminalView';
 import { beginTerminal, type StartingTerminal } from './startingTerminals';
@@ -55,8 +52,6 @@ import { EnvView } from './screens/EnvView';
 import { Home, type HomeBrain } from './screens/Home';
 import { BrainView } from './screens/Brain';
 import { Start } from './screens/Start';
-import { SessionView as SessionViewScreen } from './session/SessionView';
-import { steady } from './steady';
 import { setPhoneRpc } from './session/phoneShare';
 
 // Tests import the model list editor from here, where it used to live.
@@ -238,10 +233,10 @@ function supportedViews(views: MainView[]): MainView[] {
   return supported.length ? supported : [{ kind: 'env' }];
 }
 
-
-// The open chat draws again when its chat changes, not on every sidebar update.
-const DrivenSession = steady(DrivenSessionScreen);
-const SessionView = steady(SessionViewScreen);
+const DrivenSession = deferredScreen('Chat', () => import('./session/chatScreens').then(m => ({ default: m.DrivenSession })));
+const SessionView = deferredScreen('Chat', () => import('./session/chatScreens').then(m => ({ default: m.SessionView })));
+const NativeAgentView = deferredScreen('Chat', () => import('./session/chatScreens').then(m => ({ default: m.NativeAgentView })));
+const StartingChatView = deferredScreen('Chat', () => import('./session/chatScreens').then(m => ({ default: m.StartingChatView })));
 
 function Shell({ client, conn, onSignOut }: {
   client: Client; conn: { online: boolean; reachable: boolean; error?: string }; onSignOut: () => void;
@@ -252,6 +247,19 @@ function Shell({ client, conn, onSignOut }: {
     cached, envs, sessions, loadEnvs, loadSessions, recordSession, envError,
     liveEnvsSeen, liveListsSeen, restoredView, removeSession, markVoice,
   } = useWorkspaceData(client, conn.online);
+  // Let the first list paint while the chat tools load. A restored chat
+  // requests the same module immediately, without waiting for the frame.
+  const listReady = Object.keys(sessions).length > 0;
+  useEffect(() => {
+    if (!listReady) return;
+    const frame = requestAnimationFrame(() => {
+      void DrivenSession.preload();
+      void SessionView.preload();
+      void NativeAgentView.preload();
+      void StartingChatView.preload();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [listReady]);
   const sessionsNow = useRef(sessions);
   sessionsNow.current = sessions;
   const envsNow = useRef(envs);

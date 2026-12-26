@@ -69,6 +69,17 @@
   font-weight: 600; font-style: normal; font-display: swap;
 }
 
+/* Urdu in the Nastaliq hand that Urdu books use. The browser loads it only when
+   a page shows such letters. They are small and tall, so they are drawn larger
+   than the English around them. Noto Nastaliq Urdu (OFL), with more room
+   between the dots. */
+@font-face {
+  font-family: "Helm Urdu";
+  src: url("/fonts/nastaliq-urdu.woff2") format("woff2");
+  unicode-range: U+0600-06FF, U+0750-077F, U+200C-200D, U+FB50-FDFF, U+FE70-FEFC;
+  size-adjust: 135%; font-weight: 400; font-style: normal; font-display: swap;
+}
+
 :root {
   /* Surfaces. Hull is the page, Deck a panel (a list, the desktop sidebar),
      Plate anything that floats (composer, menus, sheets, dialogs). Each is a
@@ -999,13 +1010,18 @@ pre.snippet {
 .md .math .katex { font-size: 1.1em; }
 .md th { background: var(--accent); }
 .md img { max-width: 100%; border-radius: 8px; }
-/* Which side a line starts from: its first letter says. Arabic, Hebrew and
+/* Which side a line starts from: its first letter says, or in a reply most of
+   its words (md.ts). Arabic, Hebrew and
    Urdu start at the right, also with an English name in the line. Code, paths
    in code and math always read from the left, and do not decide for the line
    around them. English text draws as before. */
 .md :is(p, li, h1, h2, h3, h4, h5, h6, th, td, blockquote),
 .bubble, .q-text, .q-label, .q-desc, .island-q, .pr-prose, .helper-row,
 .composer-marks, textarea:not([spellcheck="false"]) { unicode-bidi: plaintext; }
+/* Nastaliq slopes down along each word, so its lines need more height. */
+.urdu { font-family: "Geist", "Helm Urdu", var(--system); line-height: 2.4; }
+.md .urdu { unicode-bidi: isolate; }
+.md .urdu[dir="ltr"] { line-height: 2; }
 .md :is(code, .codeblock, .math) { direction: ltr; unicode-bidi: isolate; }
 /* A one-line title is cut at its end, so it needs the whole box turned. It
    keeps its place at the left of the row. */
@@ -1064,7 +1080,7 @@ pre.snippet {
    wrapping must match .slab textarea exactly or the boxes drift. */
 .composer-field { position: relative; }
 /* Native caret blinking redraws an idle chat too. Keep the insertion point visible and still. */
-.composer-field textarea { position: relative; caret-animation: manual; }
+.composer-field textarea { position: relative; caret-animation: manual; field-sizing: content; }
 .prompt-suggestion {
   position: absolute; top: 9px; left: 15px; max-width: calc(100% - 29px);
   display: flex; align-items: center; gap: 8px; padding: 0;
