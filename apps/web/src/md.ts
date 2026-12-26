@@ -1,6 +1,6 @@
 import { marked } from 'marked';
 import DOMPurify from 'dompurify';
-import { readsFromRight, splitPaths } from './leftToRight';
+import { mainSide, readsFromRight, splitPaths } from './leftToRight';
 
 let highlighting: typeof import('./highlight') | null = null;
 let pending: Promise<void> | null = null;
@@ -94,11 +94,16 @@ const keepCodeClasses = (_node: Element, data: { attrName: string; attrValue: st
     ).join(' ');
   }
 };
-// Arabic, Hebrew and Urdu read from the right: a list, a table and a quote
-// put their numbers, columns and edge on the side where their text starts.
-// Each line of text finds its own side in styles.css.
+// Arabic, Hebrew and Urdu read from the right. A line, a list, a table or a
+// quote with such letters starts on the side that most of its words read from.
+// Its lines are also marked: they need a font of their own and more height.
 const readingSide = (node: Element) => {
-  if (/^(?:UL|OL|TABLE|BLOCKQUOTE)$/.test(node.tagName)) node.setAttribute('dir', 'auto');
+  if (!/^(?:UL|OL|TABLE|BLOCKQUOTE|P|LI|TH|TD|H[1-6])$/.test(node.tagName)) return;
+  const text = node.textContent ?? '';
+  if (!readsFromRight(text)) return;
+  // A table keeps the side of its headings.
+  node.setAttribute('dir', mainSide(node.querySelector('tr')?.textContent || text));
+  if (/^(?:P|LI|TH|TD|H[1-6])$/.test(node.tagName)) node.classList.add('urdu');
 };
 const CONFIG = {
   ALLOWED_TAGS: ['p', 'br', 'hr', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6',
