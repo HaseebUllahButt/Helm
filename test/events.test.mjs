@@ -2,8 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { appendFileSync, chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { EventLog, activeTurnFromEvents, compactEvents } from '../packages/connect/src/events.js';
+import { fileStamp } from '../packages/connect/src/scan-store.js';
 import { EventFile } from '../packages/connect/src/event-file.js';
 import { apply, emptyLog } from '../apps/web/src/session/types.ts';
 
@@ -856,12 +858,19 @@ test('the clean-up after a start reads a clean log once, and again when it chang
   const first = start();
   assert.deepEqual(await first.compactAll(), { removed: 0, chats: 0 });
   first.close();
-  const next = start();
-  next.compact = () => assert.fail('a clean log needs no second look');
-  assert.deepEqual(await next.compactAll(), { removed: 0, chats: 0 });
-  next.close();
+  // Bytes that need work under a stamp already found clean: only a second look finds them.
+  const db = new DatabaseSync(join(dir, 'scan-index.sqlite'));
+  const row = db.prepare("SELECT code, value FROM scan WHERE key = 's/clean'").get();
   const pieces = Array.from({ length: 80 }, () => ({ type: 'item.delta', id: 'a', text: 'x' }));
   write([{ type: 'item.start', id: 'a', kind: 'text' }, ...pieces, { type: 'item.done', id: 'a', status: 'ok' }]);
+  assert.ok(row, 'the first look is remembered');
+  const next = start();
+  next.compact = () => assert.fail('a clean log needs no second look');
+  db.prepare("INSERT OR REPLACE INTO scan (key, code, stamp, value) VALUES ('s/clean', ?, ?, ?)").run(row.code, fileStamp(statSync(file)), row.value);
+  db.close();
+  assert.deepEqual(await next.compactAll(), { removed: 0, chats: 0 });
+  next.close();
+  utimesSync(file, old, new Date(old - 1000));
   assert.deepEqual(await start().compactAll(), { removed: 79, chats: 1 });
   assert.equal(start().window('s', { tail: 5 }).events.find(e => e.type === 'item.delta').text, 'x'.repeat(80));
 });
