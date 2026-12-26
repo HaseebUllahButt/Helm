@@ -240,9 +240,20 @@ Start with a sketch on the Fake agent (see [README](README.md)).
   and changed files wait for it, four seconds at most. A new read that a
   chat screen sends on open must join that list in `client.ts`. The `@` list
   uses the chat list the device holds. It sends no request.
-- Hovering a chat warms only the saved copy. A remote history read can
-  import an external chat. Start that read only on navigation. A saved
-  copy can be far behind. Still ask for the latest page when opening it.
+- **Read ahead (`readAhead.ts`):** while nobody waits, the app saves the last
+  page of the 80 chats most likely to be opened: running, waiting, unread and
+  pinned first, then the newest. One read at a time from a machine, none
+  beside a request from the screen, none on a hidden page or a metered link.
+  A finished chat is brought up to date at once, a working one each minute.
+  Never read an external chat ahead: a history read can import it. The
+  machine imports nothing for a read marked `ahead`.
+- **A saved chat asks only for the rest:** a last-page read names the end of
+  the saved copy and one late event (`have`). The machine sends only newer
+  events when it finds that same event, else the whole page. An older machine
+  ignores `have` and sends the page. The saved copy shows at once, with
+  "Syncing chat…" until the machine answers.
+- **The chat list after a start:** the app saves each machine's list with its
+  digest (`listStore.ts`) and asks only for changes. A saved list is not shown.
 - The app asks for `deferOutput` on first pages. Large successful command
   and tool results stay on the machine until the reader opens the step.
   Read one event after `seq - 1`. Check its number, time, type and item ID

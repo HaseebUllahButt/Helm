@@ -2,12 +2,13 @@
 // Time what the owner feels, in the real app against a private Helm.
 //
 //   node scripts/bench-app.mjs [--from ~/.helm] [--chats 40] [--label before] [--out file.json]
-//                              [--phone] [--cpu 4] [--delay 80] [--trace dir] [--keep]
+//                              [--settle 0] [--requests] [--phone] [--cpu 4] [--delay 80] [--trace dir] [--keep]
 //
 // The private copy gets this machine's chat list and its newest and largest
 // chat logs. Only harmless fields are copied: no process, socket, worktree or
 // real folder, so nothing starts and no project is touched. Build the web
-// app first. Each number is a middle value of several runs, in milliseconds.
+// app first. --settle waits so many seconds with the app open before the
+// first chat opens. Each number is a middle value of several runs, in milliseconds.
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
@@ -69,6 +70,13 @@ function seed(dir) {
 const probe = () => {
   window.__long = [];
   try { new PerformanceObserver((l) => { for (const e of l.getEntries()) window.__long.push([e.startTime, e.duration]); }).observe({ type: 'longtask', buffered: true }); } catch { /* not here */ }
+  // What the app asks the machine for, and how much text comes back.
+  window.__asked = [];
+  const ids = new Map(), parse = JSON.parse;
+  const note = (frame) => { if (typeof frame !== 'string' || !frame.startsWith('{"t":"rpc"')) return; const m = parse(frame); const p = m.params ?? {}; const row = { at: Math.round(performance.now()), method: m.method + (p.ahead ? ' ahead' : p.tail ? (p.have ? ' rest' : ' page') : p.since !== undefined ? ' since' : p.before ? ' before' : ''), kb: 0 }; ids.set(m.id, row); window.__asked.push(row); };
+  for (const proto of [WebSocket.prototype, window.RTCDataChannel?.prototype]) { if (!proto) continue; const send = proto.send; proto.send = function (frame) { note(frame); return send.call(this, frame); }; }
+  const web = window.fetch; window.fetch = function (url, ...rest) { window.__asked.push({ method: `http ${new URL(url?.url ?? url, location.href).pathname}`, kb: 0, at: 0 }); return web.call(this, url, ...rest); };
+  JSON.parse = function (text, ...rest) { const value = parse.call(this, text, ...rest); const row = value && ids.get(value.id); if (row && 'ok' in value) { row.kb = +(text.length / 1000).toFixed(1); row.ms = Math.round(performance.now() - row.at); ids.delete(value.id); } return value; };
   window.__open = (title) => new Promise((done) => {
     const row = [...document.querySelectorAll('.thread-row')].find((n) => n.querySelector('.tri-title')?.textContent.trim() === title);
     if (!row) return done({ missing: true });
@@ -187,11 +195,19 @@ async function main() {
       await page.waitForFunction(() => document.querySelectorAll('.thread-row').length > 20, null, { timeout: 5000 });
     };
     await shelf();
-    const pass = async (titles) => { const out = []; for (const title of titles) { out.push({ title, ...await page.evaluate((t) => window.__open(t), title) }); if (phone) { await page.goBack(); await sleep(300); } } return out; };
+    await sleep(+opt('settle', 0) * 1000);
+    const asked = async () => {
+      const rows = await page.evaluate(() => window.__asked.splice(0)), by = {};
+      for (const r of rows) { const b = by[r.method] ??= { n: 0, kb: 0, ms: [] }; b.n++; b.kb = +(b.kb + r.kb).toFixed(1); b.ms.push(r.ms); }
+      return Object.fromEntries(Object.entries(by).map(([k, b]) => [k, { ...b, ms: mid(b.ms) }]));
+    };
+    if (has('requests')) result.askedAtStart = await asked();
+    const pass = async (titles) => { const out = []; for (const title of titles) { out.push({ title, ...await page.evaluate((t) => window.__open(t), title) }); if (phone && !out.at(-1).missing) { await page.goBack(); await sleep(300); } } return out; };
     const sum = (runs) => ({ n: runs.length, shell: mid(runs.map((r) => r.shell)), first: mid(runs.map((r) => r.first)), firstP95: high(runs.map((r) => r.first)), blocked: mid(runs.map((r) => r.long)), blockedP95: high(runs.map((r) => r.long)), failed: runs.filter((r) => r.missing || r.timeout).length });
     const titles = set.open.filter((_, i) => i % 3 !== 2).slice(0, 24).map((s) => s.title);
     const first = await pass(titles);
     result.openFirst = sum(first);
+    if (has('requests')) result.askedByFirstOpens = await asked();
     result.switchBack = sum((await pass([...titles.slice(-6), ...titles.slice(-6)])).slice(6));
     result.openAgain = sum(await pass(titles.slice(0, 12)));
     if (trace) { const { profile } = await cdp.send('Profiler.stop'); writeFileSync(join(trace, `app-${result.label}.cpuprofile`), JSON.stringify(profile)); }
@@ -201,6 +217,7 @@ async function main() {
     const { usedSize } = await cdp.send('Runtime.getHeapUsage');
     result.heapMB = Math.round(usedSize / 1e6);
     result.dom = await page.evaluate(() => document.querySelectorAll('*').length);
+    result.failed = first.filter((r) => r.missing || r.timeout).map((r) => r.title + (r.missing ? ' (no row)' : ' (no message)'));
     result.worst = first.sort((a, b) => (b.first ?? 0) - (a.first ?? 0)).slice(0, 3);
   } finally {
     await browser?.close().catch(() => {});

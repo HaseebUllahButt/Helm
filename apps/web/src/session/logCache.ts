@@ -1,5 +1,5 @@
 import type { HelmEvent } from './types';
-import { txn } from '../idb';
+import { idb, txn } from '../idb';
 
 /**
  * On-device cache of session event logs, so opening a chat paints
@@ -24,8 +24,8 @@ import { txn } from '../idb';
 // Version 2 could hold a sent picture as a bare file reference, shown as
 // "Image removed". Fetch a corrected window instead of continuing from it.
 const SHAPE = 3;
-/** How many sessions to keep records for; opening an old chat just refetches. */
-const MAX_SESSIONS = 25;
+/** How many chats to keep records for: every chat read ahead (readAhead.ts), and as many again opened by hand. */
+const MAX_SESSIONS = 160;
 /** And how many for the much smaller message records. */
 const MAX_MESSAGE_SESSIONS = 50;
 /**
@@ -62,10 +62,14 @@ interface Record {
 
 // Returning to a chat must not queue behind this device's disk writes.
 // Bound both count and bytes so a long-running phone never retains every log.
+// Bytes are counted at two for each character; the browser mostly uses one.
+export const HOT_CHATS = 40;
+const HOT_BYTES = 24_000_000;
 const hot = new Map<string, { record: Record; bytes: number }>();
 const writes = new Map<string, Promise<void>>();
 let hotBytes = 0;
-function remember(record: Record) {
+function remember(record: Record, add = true) {
+  if (!add && !hot.has(record.key)) return;
   let bytes = 0;
   const pending: unknown[] = [record];
   while (pending.length && bytes <= 4_000_000) {
@@ -78,7 +82,7 @@ function remember(record: Record) {
   if (previous) { hotBytes -= previous.bytes; hot.delete(record.key); }
   if (bytes > 4_000_000) return;
   hot.set(record.key, { record, bytes }); hotBytes += bytes;
-  while (hot.size > 8 || hotBytes > 12_000_000) {
+  while (hot.size > HOT_CHATS || hotBytes > HOT_BYTES) {
     const oldest = hot.entries().next().value!;
     hot.delete(oldest[0]); hotBytes -= oldest[1].bytes;
   }
@@ -88,6 +92,31 @@ function recall(key: string): Record | undefined {
   if (entry) { hot.delete(key); hot.set(key, entry); }
   return entry?.record;
 }
+/** Up to where each saved chat goes. Read once from an index, then kept with each save. */
+const heads = new Map<string, number>();
+let headsRead: Promise<void> | undefined;
+export const savedLast = (env: string, sessionId: string) => heads.get(`${env}:${sessionId}`);
+export function loadHeads(): Promise<void> {
+  return headsRead ??= (async () => {
+    const db = await idb();
+    if (!db) return;
+    await new Promise<void>((resolve) => {
+      const cursor = db.transaction('session-logs', 'readonly').objectStore('session-logs')
+        .index('head').openKeyCursor(IDBKeyRange.bound([SHAPE], [SHAPE, []]));
+      cursor.onerror = () => resolve();
+      cursor.onsuccess = () => {
+        const at = cursor.result;
+        if (!at) return resolve();
+        const key = String(at.primaryKey);
+        if (!heads.has(key)) heads.set(key, (at.key as [number, number])[1]);
+        at.continue();
+      };
+    });
+  })().catch(() => {});
+}
+/** This chat is ready in memory: its first screen needs no disk read. */
+export const inMemory = (env: string, sessionId: string) => hot.has(`${env}:${sessionId}`);
+
 // A press and the screen it opens can ask for the same saved chat.
 // Share only concurrent reads. Never put an old read over a newer save.
 const reading = new Map<string, Promise<Record | undefined>>();
@@ -98,20 +127,23 @@ function readRecord(key: string) {
   if (current) return current;
   const read = txn<Record | undefined>('session-logs', 'readonly', s => s.get(key)).then(record => {
     if (reading.get(key) !== read) return record;
-    if (record?.shape === SHAPE) remember(record);
+    if (record?.shape === SHAPE) { remember(record); if (record.kind !== 'messages') heads.set(key, record.last ?? 0); }
+    else heads.delete(key);
     return record;
   }).finally(() => { if (reading.get(key) === read) reading.delete(key); });
   reading.set(key, read);
   return read;
 }
-async function write(record: Record): Promise<void> {
+async function write(record: Record, inMemory = true): Promise<void> {
   reading.delete(record.key);
-  remember(record);
+  remember(record, inMemory);
+  const had = heads.has(record.key);
+  if (record.kind !== 'messages') heads.set(record.key, record.last ?? 0);
   const next = (writes.get(record.key) ?? Promise.resolve()).then(async () => {
-    const fresh = !(await known(record.key));
+    const fresh = !had && !(await known(record.key));
     await txn('session-logs', 'readwrite', s => s.put(record, record.key));
     if (fresh) await prune(record.key);
-  }).catch(() => {});
+  }).catch(() => { heads.delete(record.key); });
   writes.set(record.key, next);
   await next;
   if (writes.get(record.key) === next) writes.delete(record.key);
@@ -159,13 +191,13 @@ export async function loadCached(env: string, sessionId: string) {
 }
 
 /** Replace the stored log. Prunes the least-recently-opened sessions. Never throws. */
-export async function saveCached(env: string, sessionId: string, last: number, events: HelmEvent[], first = 0): Promise<void> {
+export async function saveCached(env: string, sessionId: string, last: number, events: HelmEvent[], first = 0, inMemory = true): Promise<void> {
   try {
     const key = `${env}:${sessionId}`;
     const kept = trim(events);
     await write(
       { key, kind: 'events', shape: SHAPE, at: Date.now(), last,
-        first: Math.max(first, kept.first), events: kept.events });
+        first: Math.max(first, kept.first), events: kept.events }, inMemory);
   } catch {
     /* cache is best-effort; the network path still works */
   }
@@ -221,7 +253,7 @@ async function prune(keep: string): Promise<void> {
   }
   if (!drop.length) return;
   await txn('session-logs', 'readwrite', (s) => {
-    for (const key of drop) if (key !== keep) s.delete(key);
+    for (const key of drop) if (key !== keep) { s.delete(key); heads.delete(String(key)); }
     return s.get(keep);
   });
 }
@@ -229,6 +261,6 @@ async function prune(keep: string): Promise<void> {
 /** Signing out: no chat stays readable on this device. Writes under way finish first. */
 export async function forgetCached(): Promise<void> {
   await Promise.allSettled([...writes.values()]);
-  hot.clear(); hotBytes = 0; reading.clear();
+  hot.clear(); hotBytes = 0; reading.clear(); heads.clear();
   await txn('session-logs', 'readwrite', (s) => s.clear()).catch(() => {});
 }
