@@ -515,6 +515,9 @@ including personal study and hobby projects. Commercial use needs a separate
 license from [HaseebUllahButt](https://github.com/HaseebUllahButt). Examples
 include paid client work, internal business work, and selling hosted Helm.
 
+Ali Hussain has named permission to view the source code, change it, and
+develop new work on top of Helm. See the end of the [license](LICENSE).
+
 The license also permits use by the organizations listed in its
 Noncommercial Organizations section, including schools, charities, and
 government institutions. Read the full license for the exact terms.

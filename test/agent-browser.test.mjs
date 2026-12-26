@@ -87,9 +87,10 @@ const fakeTab = (page, extra = {}) => ({ id: 'tab', sessionId: 'one', engine: 'c
 // Wait for a state, checking now and then, never for a fixed time.
 const until = async check => { while (!check()) await new Promise(resolve => setTimeout(resolve, 20)); };
 // Every close check the pages started, to wait for them all.
-const watchCloses = manager => { const all = [], real = manager.pageClosed.bind(manager); manager.pageClosed = (...args) => { const done = real(...args); all.push(done); return done; }; return () => Promise.all(all); };
+const watchCloses = (manager, t) => { const all = [], real = manager.pageClosed.bind(manager); manager.pageClosed = (...args) => { const done = real(...args); all.push(done); return done; }; return () => { t.mock.timers.tick(manager.closeGraceMs); return Promise.all(all); }; };
 
-test('tab list writes are coalesced after busy bursts but never lost on navigation, close or stop', async () => {
+test('tab list writes are coalesced after busy bursts but never lost on navigation, close or stop', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const directory = mkdtempSync(join(tmpdir(), 'helm-persist-')), file = join(directory, 'one', 'tabs.json'), { page } = fakePage(); let closed = 0;
   const context = { storageState: async () => ({ cookies: [], origins: [] }), close: async () => { closed++; } };
   const manager = new BrowserManager({ directory, session: sid => ({ id: sid }) }); let writes = 0, wrote = () => {}; const write = manager.persistTabs.bind(manager);
@@ -99,7 +100,9 @@ test('tab list writes are coalesced after busy bursts but never lost on navigati
   const tab = fakeTab(page); manager.tabs.set('tab', tab);
   for (let i = 0; i < 8; i++) await manager.run('one', 'tab', { kind: 'click', x: 1, y: 1 });
   assert.equal(writes, 0, 'a burst of clicks writes nothing yet'); assert.equal(existsSync(file), false);
-  await new Promise(resolve => { wrote = resolve; }); assert.equal(writes, 1, 'one write for the whole burst'); assert.equal(JSON.parse(readFileSync(file, 'utf8'))[0].url, 'http://x/1');
+  const saved = new Promise(resolve => { wrote = resolve; });
+  t.mock.timers.tick(1000); await saved; t.mock.timers.reset();
+  assert.equal(writes, 1, 'one write for the whole burst'); assert.equal(JSON.parse(readFileSync(file, 'utf8'))[0].url, 'http://x/1');
   await manager.run('one', 'tab', { kind: 'navigate', url: 'http://x/2' }); assert.equal(writes, 2, 'navigation writes at once'); assert.equal(JSON.parse(readFileSync(file, 'utf8'))[0].url, 'http://x/2');
   await manager.run('one', 'tab', { kind: 'click', x: 1, y: 1 }); page.u = 'http://x/3'; assert.equal(writes, 2); assert.equal(manager.persistTimers.size, 1);
   await manager.stop(); assert.equal(JSON.parse(readFileSync(file, 'utf8'))[0].url, 'http://x/3', 'stop writes what the timer was still holding'); assert.equal(manager.persistTimers.size, 0);
@@ -120,24 +123,25 @@ test('a crashed browser does not let a held write erase the saved tab list', asy
   rmSync(directory, { recursive: true, force: true });
 });
 
-test('Chromium dying before Helm keeps the tab list, and a page closing on its own still updates it', async () => {
+test('Chromium dying before Helm keeps the tab list, and a page closing on its own still updates it', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
   const directory = mkdtempSync(join(tmpdir(), 'helm-persist-')), file = join(directory, 'one', 'tabs.json');
   const page = () => Object.assign(new EventEmitter(), { url: () => 'http://x/1', viewportSize: () => ({ width: 800, height: 600 }) });
   const saved = () => JSON.parse(readFileSync(file, 'utf8')).length;
   // A restart: Chromium's pages close while the browser still looks connected, then Helm stops.
-  let manager = new BrowserManager({ directory, session: sid => ({ id: sid }) }); manager.closeGraceMs = 30; manager.recovered.set('one', Promise.resolve()); let closes = watchCloses(manager);
+  let manager = new BrowserManager({ directory, session: sid => ({ id: sid }) }); manager.closeGraceMs = 30; manager.recovered.set('one', Promise.resolve()); let closes = watchCloses(manager, t);
   let connected = true; manager.browser = { isConnected: () => connected, on() {}, close: async () => {} };
   const a = page(), b = page(); manager.register('one', a); manager.register('one', b); await manager.persistTabs('one'); assert.equal(saved(), 2);
   a.emit('close'); b.emit('close'); await manager.stop();
   assert.equal(saved(), 2, 'stopping after the pages closed forgets nothing');
   await closes(); assert.equal(saved(), 2, 'nor does the close check that was still waiting');
   // A crash: the pages close and the browser is gone.
-  manager = new BrowserManager({ directory, session: sid => ({ id: sid }) }); manager.closeGraceMs = 30; manager.recovered.set('one', Promise.resolve()); closes = watchCloses(manager);
+  manager = new BrowserManager({ directory, session: sid => ({ id: sid }) }); manager.closeGraceMs = 30; manager.recovered.set('one', Promise.resolve()); closes = watchCloses(manager, t);
   manager.browser = { isConnected: () => false, on() {} };
   const c = page(); manager.register('one', c); await manager.persistTabs('one'); c.emit('close'); await closes();
   assert.equal(saved(), 1);
   // window.close(): the browser is alive without the page.
-  manager = new BrowserManager({ directory, session: sid => ({ id: sid }) }); manager.closeGraceMs = 30; manager.recovered.set('one', Promise.resolve()); closes = watchCloses(manager);
+  manager = new BrowserManager({ directory, session: sid => ({ id: sid }) }); manager.closeGraceMs = 30; manager.recovered.set('one', Promise.resolve()); closes = watchCloses(manager, t);
   manager.browser = { isConnected: () => true, on() {} };
   const d = page(), e = page(); manager.register('one', d); manager.register('one', e); await manager.persistTabs('one');
   d.emit('close'); await closes();

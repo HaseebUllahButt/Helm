@@ -202,7 +202,9 @@ export interface Question {
 }
 
 export interface PhoneAsk {
-  type: 'ask' | 'photo' | 'location' | 'code';
+  type: 'ask' | 'approve' | 'photo' | 'location' | 'code' | 'browserCheck';
+  check?: { env: string; id: string; tabId: string; checkId: string; origin: string };
+  target?: string;
   question?: string;
   choices?: string[];
   site?: string;

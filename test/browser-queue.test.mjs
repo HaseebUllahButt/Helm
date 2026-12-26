@@ -165,18 +165,32 @@ function framedPage({ child, mainRead } = {}) {
   return { mainFrame: () => main, url: () => 'http://x/', title: async () => 'Page' };
 }
 
-test('a frame whose place could not be read is unknown, so text is not taken as gone', async () => {
+// The fake page has no browser connection to keep Node alive while the
+// manager waits on an unref'ed timer. Let each read start, then advance time.
+function pageClock(t) {
+  t.mock.timers.enable({ apis: ['setTimeout', 'Date'], now: 10000 });
+  return async ms => { await new Promise(setImmediate); t.mock.timers.tick(ms); };
+}
+
+test('a frame whose place could not be read is unknown, so text is not taken as gone', async t => {
+  const tick = pageClock(t);
   const { manager, tab } = fixture(); manager.actionTimeoutMs = 30000;
   tab.page = framedPage({ child: { url: () => 'http://y/', childFrames: () => [], isDetached: () => false, frameElement: async () => { throw new Error('Execution context was destroyed'); } } });
-  const result = await manager.run('chat', 'tab', { check: 'Secret', expect: false, timeout: 200 });
+  const checking = manager.run('chat', 'tab', { check: 'Secret', expect: false, timeout: 200 });
+  await tick(200);
+  const result = await checking;
   assert.equal(result.check.pass, false); assert.equal(result.check.found, null);
   assert.match(result.error, /could not be checked/);
 });
 
-test('a short check whose page cannot answer ends in its time with an unknown result', async () => {
+test('a short check whose page cannot answer ends in its time with an unknown result', async t => {
+  const tick = pageClock(t);
   const { manager, tab } = fixture(); manager.actionTimeoutMs = 30000;
   tab.page = framedPage({ mainRead: () => new Promise(() => {}) });
-  const result = await manager.run('chat', 'tab', { check: { target: 'Name', value: 'Ada' }, timeout: 100 });
+  const checking = manager.run('chat', 'tab', { check: { target: 'Name', value: 'Ada' }, timeout: 100 });
+  await tick(100);
+  await tick(2000); // The follow-up page read also gets no answer.
+  const result = await checking;
   assert.equal(result.check.found, null); assert.match(result.text, /did not answer/);
 });
 
@@ -192,7 +206,8 @@ test('in a window, a call that times out while the pointer finds its control doe
   assert.deepEqual([scrolls, clicks], [0, 0]);
 });
 
-test('a short text check spends its own time once on finding frames, however many parents are busy', async () => {
+test('a short text check spends its own time once on finding frames, however many parents are busy', async t => {
+  const tick = pageClock(t);
   const { manager, tab } = fixture();
   const stuck = { url: () => 'http://z/', isDetached: () => false, childFrames: () => [], frameElement: () => new Promise(() => {}) };
   const parent = () => ({ url: () => 'http://y/', isDetached: () => false, childFrames: () => [stuck], evaluate: async () => false,
@@ -200,12 +215,14 @@ test('a short text check spends its own time once on finding frames, however man
   const parents = Array.from({ length: 5 }, parent);
   const main = { url: () => 'http://x/', isDetached: () => false, childFrames: () => parents, evaluate: async () => false };
   tab.page = { mainFrame: () => main, url: () => 'http://x/', title: async () => 'Page' };
-  const started = Date.now(), found = await manager.holds(tab, { text: 'Secret' }, Date.now() + 100), took = Date.now() - started;
-  assert.equal(found, null);
-  assert.ok(took < 300, `five busy parents took ${took} ms for a 100 ms check`);
+  const checking = manager.holds(tab, { text: 'Secret' }, Date.now() + 100);
+  await tick(100);
+  await tick(1); // Final control lookup when the deadline has passed.
+  assert.equal(await checking, null);
 });
 
-test('a step waits while the owner holds the tab, runs once they give it back, and says why when the call runs out of time', async () => {
+test('a step waits while the owner holds the tab, runs once they give it back, and says why when the call runs out of time', async t => {
+  const tick = pageClock(t);
   const manager = new BrowserManager({ directory: root, session: id => ({ id }), canWindow: false, actionTimeoutMs: 1000 });
   manager.recover = async () => {}; manager.persistTabs = async () => {};
   manager.tabs.set('held', { id: 'held', sessionId: 'chat', engine: 'chromium', window: true, downloads: [] });
@@ -213,12 +230,15 @@ test('a step waits while the owner holds the tab, runs once they give it back, a
   manager.perform = async (tab, action) => { ran.push(action.kind); return {}; };
   await manager.hold('chat', 'held', true);
   const step = manager.run('chat', 'held', { kind: 'click', x: 1, y: 1 });
-  await new Promise(resolve => setTimeout(resolve, 300));
+  await tick(300);
   assert.deepEqual(ran, [], 'nothing reaches a held tab');
   assert.equal((await manager.hold('chat', 'held', false)).tab.held, undefined);
+  await tick(100);
   await step;
   assert.deepEqual(ran, ['click'], 'the step runs once the owner gives the tab back');
   await manager.hold('chat', 'held', true, { by: 'handoff', note: 'Sign in' });
-  await assert.rejects(manager.run('chat', 'held', { kind: 'click', x: 1, y: 1 }), /owner holds this tab \(Sign in\), so this step did not run/);
+  const rejected = assert.rejects(manager.run('chat', 'held', { kind: 'click', x: 1, y: 1 }), /owner holds this tab \(Sign in\), so this step did not run/);
+  await tick(800);
+  await rejected;
   assert.deepEqual(ran, ['click'], 'a step whose time ran out never lands later');
 });

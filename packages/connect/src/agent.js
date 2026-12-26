@@ -2125,6 +2125,10 @@ export class Daemon {
 
   async dispatch(method, p, caller) {
     if (caller && OWNER_METHODS.has(method)) noteOwnerDevice((loadNetwork() ?? this.net)?.devices?.[caller]);
+    if (method === 'browser.ownerCheck') {
+      if (!this.#selfOrOwner(caller) || caller === this.net.self) throw new Error('Open this check on a linked owner device.');
+      return this.browsers.manager.ownerCheck(p, caller);
+    }
     if (method.startsWith('browser.')) return this.browsers.dispatch(method, p);
     // Admin commands: only this machine's own helm and the owner's devices.
     // A screen shows and drives the whole desktop: the owner only.
@@ -2149,7 +2153,8 @@ export class Daemon {
     }
     if (method.startsWith('phone.')) {
       if (!this.phone) throw new Error('Helm is starting. Try again.');
-      return this.phone.dispatch(method, p, { trusted: this.#selfOrOwner(caller) });
+      const trusted = this.#selfOrOwner(caller);
+      return this.phone.dispatch(method, p, { trusted, ownerDevice: trusted && caller !== this.net.self });
     }
     if (method.startsWith('keys.') && !['keys.exec', 'keys.start', 'keys.delegate'].includes(method)) {
       await this.sessionRecovery;

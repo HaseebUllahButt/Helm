@@ -280,6 +280,7 @@ export async function cursorSubagents({ home, chatId, now = Date.now() }) {
 export function eventSubagents(events, { engine, now = Date.now() } = {}) {
   const cards = new Map();
   const spawns = new Map();
+  let reportOrder = 0;
   for (const e of events) {
     // A streamed tool call can end before the CLI starts a helper. Only a
     // helper with its own status can keep working after its turn ends.
@@ -300,7 +301,7 @@ export function eventSubagents(events, { engine, now = Date.now() } = {}) {
         title: oneLine(String(task).split('\n')[0], 80) || e.name || 'Helper',
         agentType: input.subagent_type ?? input.agent_type ?? null, model: input.model ?? null,
         status: 'working', startedAt: e.at ?? now, updatedAt: e.at ?? now, branch: null, toolUseId: e.id, last: '',
-        threadId: null, prompt: typeof input.prompt === 'string' ? input.prompt : typeof input.message === 'string' ? input.message : '',
+        threadId: engine === 'codex' ? e.agent?.id ?? null : null, prompt: typeof input.prompt === 'string' ? input.prompt : typeof input.message === 'string' ? input.message : '',
       });
       if (!spawns.has(e.turnId)) spawns.set(e.turnId, []);
       spawns.get(e.turnId).push(cards.get(e.id));
@@ -312,7 +313,7 @@ export function eventSubagents(events, { engine, now = Date.now() } = {}) {
     // The driver's own word on a helper outlives its spawn call.
     if (e.type === 'subagent.status') {
       card.status = e.status === 'idle' ? 'done' : e.status;
-      card.reported = true;
+      card.reported = ++reportOrder;
       continue;
     }
     if (e.type === 'item.update' && e.agent) {
@@ -326,6 +327,21 @@ export function eventSubagents(events, { engine, now = Date.now() } = {}) {
       // OpenCode's task names the child session it ran in.
       const child = /sessionID="([A-Za-z0-9_-]+)"/.exec(String(e.output ?? ''))?.[1];
       if (child && ['opencode', 'opencode2'].includes(engine)) card.threadId = child;
+    }
+  }
+  // Codex can start a new call for the same child. A delayed tool update
+  // on the old call does not outweigh the child's latest status report.
+  if (engine === 'codex') {
+    const current = new Map();
+    for (const card of cards.values()) {
+      if (!card.threadId || !card.reported) continue;
+      if (card.reported > (current.get(card.threadId)?.reported ?? 0)) current.set(card.threadId, card);
+    }
+    for (const card of cards.values()) {
+      const latest = current.get(card.threadId);
+      if (!latest || latest === card || !card.reported) continue;
+      (latest.previousCalls ??= []).push(card.id);
+      cards.delete(card.id);
     }
   }
   return [...cards.values()].map(({ reported, ...card }) => card);

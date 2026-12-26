@@ -227,6 +227,7 @@ const SHORTCUTS: [string, [string, string][]][] = [
     ['Shift Enter', 'Add a line to a message'],
     ['↑ ↓', 'Show earlier messages in the box'],
     ['Ctrl Shift Space', 'Dictate a message'],
+    ['Ctrl/⌘ Shift P', 'Pin or unpin the chat'],
     ['Shift Tab', 'Select the next permission mode (in the message box)'],
     ['Ctrl/⌘ Shift Y', 'Select the next thinking level'],
     ['Ctrl/⌘ Shift M', 'Select the next model (favorites first)'],

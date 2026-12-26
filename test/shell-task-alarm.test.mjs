@@ -98,3 +98,35 @@ test('a shell failure whose start was trimmed is repaired from the account trans
   const saved = JSON.parse(readFileSync(join(dir, 'sessions.json'), 'utf8')).sessions[0];
   assert.deepEqual(saved.nativeAgents, { 'real-agent': 'error' });
 });
+
+test('a finished Codex helper with several calls no longer keeps the chat running after restart', async t => {
+  const dir = process.env.HELM_DIR;
+  mkdirSync(join(dir, 'events'), { recursive: true });
+  const id = 'codex-calls';
+  const saved = { id, engine: 'codex', title: 'Build', cwd: '/tmp', quick: true, status: 'idle', spawned: true,
+    nativeAgents: { first: 'working', second: 'working', active: 'working' }, team: { working: 3, blocked: 0, failed: 0 } };
+  writeFileSync(join(dir, 'sessions.json'), JSON.stringify({ version: 1, sessions: [saved] }));
+  const call = (id, child) => [
+    { type: 'item.start', kind: 'subagent', name: 'spawn_agent', id, agent: { id: child, status: 'running' } },
+    { type: 'subagent.status', id, status: 'working' },
+    { type: 'item.update', id, agent: { id: child, status: 'running' } },
+  ];
+  const events = [
+    ...call('first', 'child'), ...call('active', 'other'), ...call('second', 'child'), ...call('last', 'child'),
+    { type: 'subagent.status', id: 'last', status: 'idle' },
+    { type: 'item.update', id: 'first', agent: { id: 'child', lastTool: 'old step' } },
+  ];
+  writeFileSync(join(dir, 'events', id + '.jsonl'), events.map((e, i) => JSON.stringify({ seq: i + 1, at: i + 1, ...e })).join('\n') + '\n');
+  const { Sessions } = await import('../packages/connect/src/sessions.js');
+  const sessions = new Sessions({ makeDriver: () => { throw Error('history must not launch'); } });
+  t.after(() => sessions.stop());
+  const chat = sessions.get(id);
+  assert.deepEqual(chat.nativeAgents, { active: 'working' });
+  assert.equal(chat.team.working, 1);
+  const { agent } = await sessions.nativeAgent(id, 'first');
+  assert.equal(agent.status, 'done');
+  assert.equal(chat.nativeCards.length, 2);
+  assert.equal(chat.team.working, 1, 'opening old activity must not bring the count back');
+  sessions.flush();
+  assert.deepEqual(JSON.parse(readFileSync(join(dir, 'sessions.json'))).sessions[0].nativeAgents, { active: 'working' });
+});

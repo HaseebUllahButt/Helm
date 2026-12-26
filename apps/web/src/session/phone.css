@@ -1,6 +1,10 @@
 /* helm phone cards (PhoneSheet.tsx): an answer, a photo, the location or a code. */
 .sheet.phone .sheet-head .tag { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .phone-body { display: flex; flex-direction: column; gap: 10px; }
+.phone-approval { display: grid; gap: 8px; line-height: 1.45; white-space: pre-wrap; overflow-wrap: anywhere; }
+.phone-approval p { margin: 0; }
+.phone-approval strong { margin-right: 5px; font-size: var(--t-meta); }
+.phone-island .phone-approval { margin-bottom: 12px; color: #ededed; max-height: 40dvh; overflow-y: auto; }
 .phone-row { display: flex; gap: 8px; align-items: center; width: 100%; flex-wrap: wrap; }
 .phone-row input { flex: 1 1 12em; min-width: 0; width: auto; min-height: 44px; padding: 10px 12px; font-size: var(--t-body); }
 .phone-row button.ghost, .phone-row button.primary, .phone-row button { flex: 1 0 auto; width: auto; margin: 0; min-height: 44px; padding: 10px 14px; font-size: var(--t-body); }
@@ -27,3 +31,5 @@
 .phone-island .phone-photo { max-height: 28dvh; margin-bottom: 4px; }
 .phone-acts { justify-content: flex-end; }
 .phone-row input + button.ghost, .phone-row input + button { flex: 0 0 auto; }
+.phone-check { grid-template-columns: minmax(0, 1fr); }
+.phone-check img { max-width: 100%; max-height: 45dvh; justify-self: center; cursor: pointer; touch-action: manipulation; }
