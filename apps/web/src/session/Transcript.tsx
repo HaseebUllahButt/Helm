@@ -305,7 +305,8 @@ const LIVE_STEPS = 3;
  * done the same block becomes one quiet "Worked for 8m 41s" row that opens
  * to everything, in order. One block per turn, so nothing jumps.
  */
-function Work({ turn, items, byParent, live, label, blocked }: {
+const Work = memo(function Work({ turn, items, byParent, live, label, blocked }: {
+  revisions: string;
   turn: Turn; items: Item[]; byParent: Map<string, Item[]>; live: boolean; label: string; blocked: boolean;
 }) {
   const [open, setOpen] = useState(false);
@@ -358,7 +359,11 @@ function Work({ turn, items, byParent, live, label, blocked }: {
       {open && <div className="steps-body">{items.map((it) => <ItemView key={it.id} item={it} byParent={byParent} />)}</div>}
     </div>
   );
-}
+// A reply can grow without changing the steps above it. Items mutate in
+// place, so compare their saved revision numbers as well as their identity.
+}, (a, b) => a.turn === b.turn && a.live === b.live && a.label === b.label && a.blocked === b.blocked
+  && a.revisions === b.revisions && a.items.length === b.items.length
+  && a.items.every((item, i) => item === b.items[i] && sameKids(a.byParent, b.byParent, item.id)));
 
 function CommandItem({ item }: { item: Item }) {
   const live = item.status === 'streaming';
@@ -843,7 +848,7 @@ const TurnView = memo(function TurnView({ turn, items, head = true, tail = true,
     return nodes;
   };
   const answerNodes = outLoud(answer);
-  const answerText = answer.filter((it) => it.kind === 'text' && it.text).map((it) => it.text.trim()).join('\n\n');
+  const answerText = d && tail ? answer.filter((it) => it.kind === 'text' && it.text).map((it) => it.text.trim()).join('\n\n') : '';
   const files = tail && d ? changedFiles(list) : [];
   const lastBlock = blocks.length - 1;
   const workLabel = (i: number) => {
@@ -920,6 +925,7 @@ const TurnView = memo(function TurnView({ turn, items, head = true, tail = true,
           <Fragment key={i ? `block-${block.work[0].id}` : 'block-0'}>
             {block.work.length > 0 && (
               <Work key={i ? `work-${block.work[0].id}` : `work-${turn.id}`} turn={turn} items={block.work} byParent={byParent}
+                revisions={block.work.map(item => item.revision).join(',')}
                 live={live && i === lastBlock} label={workLabel(i)} blocked={blocked} />
             )}
             {outLoud(block.after)}
@@ -999,14 +1005,18 @@ const proseSize = (turn: Turn) => turn.items.reduce((size, item) => size + (item
 function drawPlan(turns: Turn[]) {
   const eagerTurns = new Set<Turn>();
   let size = 0;
-  for (const turn of turns.slice(-4).reverse()) {
-    if (size >= 8000) break;
+  // Start with the last screen. The row observer fills any space above
+  // it and keeps the next screen ready for a scroll.
+  for (const turn of turns.slice(-2).reverse()) {
+    if (size >= 900) break;
     eagerTurns.add(turn);
     size += proseSize(turn);
   }
-  const windowed = turns.length > 24
-    || turns.length > eagerTurns.size && turns.reduce((sum, turn) => sum + proseSize(turn), 0) > 16_000;
-  return { windowed, eagerTurns };
+  const windowed = turns.length > eagerTurns.size;
+  // Keep small chats searchable and selectable in full, without waiting
+  // for all their Markdown before showing the latest answer.
+  const fill = windowed && turns.length <= 24 && turns.reduce((sum, turn) => sum + proseSize(turn), 0) <= 16_000;
+  return { windowed, eagerTurns, fill };
 }
 
 export function Transcript({ place, turns, status, loaded, empty, earlier, loadingEarlier, onEarlier, onResend, onWithdraw, onBranch, onRewind, pending = [], onReviewRequest, focusItem, readVisual, readOutput, openAgent, numberedDelivery = false }: {
@@ -1257,14 +1267,14 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
     const next = turns[i + 1];
     if (next && !next.text && next.items.some((it) => it.kind === 'error' && it.tone !== 'note')) saidBelow.add(t.id);
   });
-  const { windowed, eagerTurns } = drawPlan(turns);
+  const { windowed, eagerTurns, fill } = drawPlan(turns);
   // Reuse the element as well as the answer. A live word should not
   // run the row hooks or compare every prop on thousands of old turns.
   // A hosted answer can split a turn into several slices. Keep those
   // on the normal render path since their boundaries can move.
   const rows = useMemo(() => new WeakMap<Turn, {
     revision?: number; below: boolean; prompt: boolean; node: ReactNode;
-  }>(), [numberedDelivery, status === 'blocked', !!onResend, !!onWithdraw, !!onBranch, !!onRewind]);
+  }>(), [fill, numberedDelivery, status === 'blocked', !!onResend, !!onWithdraw, !!onBranch, !!onRewind]);
   const view = (t: Turn, items?: Item[], head = true, tail = true, key: string = t.id) => {
     const eager = eagerTurns.has(t), enabled = windowed;
     const active = t === openTurn;
@@ -1276,7 +1286,7 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
     const saved = stable && rows.get(t);
     if (saved && saved.revision === t.revision && saved.below === below && saved.prompt === !!t.text) return saved.node;
     const node = (
-      <WindowedRow key={key} enabled={enabled} eager={eager} turn={t.id} prompt={head && !!t.text} force={force}>
+      <WindowedRow key={key} enabled={enabled} fill={fill} eager={eager} turn={t.id} prompt={head && !!t.text} force={force}>
         <TurnView turn={t} revision={t.revision} items={items} head={head} tail={tail} saidBelow={below} numberedDelivery={numberedDelivery}
           working={working && active} blocked={status === 'blocked'}
           onResend={onResend ? resend : undefined} onWithdraw={onWithdraw ? withdraw : undefined}

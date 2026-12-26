@@ -235,6 +235,13 @@ export class NativeSessions {
 
   nativeDiscovery = null;
   nativeDiscovered = false;
+  #settledAt = 0;
+  /** Codex answered lately and every chat of its is in order, so its word still counts. */
+  recentlyDiscovered(within) {
+    if (Date.now() - this.#settledAt > within || this.nativeUnknown.size) return false;
+    for (const s of this.#core.index.values()) if (s.nativeSocket && s.recovery) return false;
+    return true;
+  }
   /** Native sessions already announced offline since their thread unloaded. */
   #nativeOffline = new Set();
   /** Native threads the last check found open in their terminal daemon. */
@@ -260,7 +267,7 @@ export class NativeSessions {
       // and the answer can be from just before that. Letting go of the agent
       // then lost the reply, and the chat kept an open turn.
       const sending = (s) => this.#core.deliveryState.isSending(s.id);
-      const asked = new Map([...this.#core.index.values()].filter((s) => !sending(s)).map((s) => [s.id, s.lastSeq]));
+      const asked = new Map([...this.#core.index.values()].filter((s) => s.nativeSocket && !sending(s)).map((s) => [s.id, s.lastSeq]));
       const results = await Promise.allSettled([...accounts.values()].map((p) => nativeCodexThreads(p, this.#sessions.log)));
       const accountProfiles = [...accounts.values()];
       for (const [accountIndex, result] of results.entries()) {
@@ -350,6 +357,7 @@ export class NativeSessions {
             this.#core.drivers.delete(s.id);
             delete s.mode;
           }
+          const title = s.title;
           Object.assign(s, { engine: 'codex', engineSessionId: thread.id,
             profileId: thread.profileId, cwd: s.quick === false && isQuickDir(thread.cwd) ? s.cwd : thread.cwd, transcript: thread.path,
             driver: 'codex', nativeSocket: thread.nativeSocket, nativeCodex: true,
@@ -367,7 +375,7 @@ export class NativeSessions {
           if (first) {
             this.#core.save();
             this.#sessions.emit('session', { ...wire(s), alive: true });
-          }
+          } else if (s.title !== title) this.#sessions.emit('session', { ...wire(s), ...pendingSummary(this.#sessions.events.pending(s.id)) });
           // A chat Helm started already shows every turn live. Copying the
           // CLI's file in when it first appears put each message on screen
           // twice, below the live reply, with Codex's instructions as a
@@ -427,7 +435,7 @@ export class NativeSessions {
       }
     })();
     this.nativeDiscovery = work;
-    try { await work; this.nativeDiscovered = true; } finally { if (this.nativeDiscovery === work) this.nativeDiscovery = null; }
+    try { await work; this.nativeDiscovered = true; this.#settledAt = Date.now(); } finally { if (this.nativeDiscovery === work) this.nativeDiscovery = null; }
   }
 
   adoptNative(meta) {

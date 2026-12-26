@@ -20,7 +20,7 @@ const run = (cmd, args) => {
 /** Every process this user can see, with its arguments. A root can be supplied for private fixtures. */
 export function processList(procRoot = '/proc', { containing } = {}) {
   if (LINUX) {
-    const native = containing ? null : discoverProcesses(procRoot);
+    const native = discoverProcesses(procRoot);
     if (native !== null) return native;
     const list = [];
     let pids = [];
@@ -28,8 +28,7 @@ export function processList(procRoot = '/proc', { containing } = {}) {
     for (const pid of pids) {
       let argv = null;
       try {
-        const line = readFileSync(join(procRoot, String(Number(pid)), 'cmdline'), 'utf8');
-        if (!containing || line.includes(containing)) argv = line.split('\0').filter(Boolean);
+        argv = readFileSync(join(procRoot, String(Number(pid)), 'cmdline'), 'utf8').split('\0').filter(Boolean);
       } catch { /* gone or hidden */ }
       if (argv?.length) list.push({ pid: Number(pid), argv });
     }
@@ -41,6 +40,37 @@ export function processList(procRoot = '/proc', { containing } = {}) {
     const m = /^\s*(\d+)\s+(.*)$/.exec(line);
     return m && (!containing || m[2].includes(containing)) ? { pid: Number(m[1]), argv: m[2].trim().split(/\s+/) } : null;
   }).filter(Boolean);
+}
+
+/** `await turn()` inside a long loop: gives other work a turn once 4 ms are used. */
+function sharing() {
+  let started = performance.now();
+  return async () => {
+    if (performance.now() - started < 4) return;
+    await new Promise(setImmediate);
+    started = performance.now();
+  };
+}
+
+/**
+ * Every program, or those whose command line holds `text`. To read each one
+ * takes 15 to 30 ms on a busy computer, so other work gets a turn in between.
+ */
+export async function processesWith(text = '', procRoot = '/proc') {
+  if (!LINUX) return processList(procRoot, text ? { containing: text } : {});
+  const list = [];
+  let pids = [];
+  try { pids = readdirSync(procRoot).filter((x) => /^\d+$/.test(x)); } catch { return list; }
+  const turn = sharing();
+  for (const pid of pids) {
+    try {
+      const line = readFileSync(join(procRoot, pid, 'cmdline'), 'utf8');
+      const argv = line.includes(text) ? line.split('\0').filter(Boolean) : [];
+      if (argv.length) list.push({ pid: Number(pid), argv });
+    } catch { /* gone or hidden */ }
+    await turn();
+  }
+  return list;
 }
 
 export function processArgv(pid) {
@@ -136,6 +166,14 @@ export function openFiles(pids, want = () => true) {
     else if (line.startsWith('a')) access = line.slice(1);
     else if (line.startsWith('n') && line[1] === '/' && want(line.slice(1))) out.push({ pid, path: line.slice(1), write: access === 'w' || access === 'u' });
   }
+  return out;
+}
+
+/** `openFiles`, with a turn for other work between the programs. */
+export async function openFilesOf(pids, want) {
+  if (!LINUX) return openFiles(pids, want);
+  const out = [], turn = sharing();
+  for (const pid of pids) { out.push(...openFiles([pid], want)); await turn(); }
   return out;
 }
 

@@ -1080,7 +1080,7 @@ pre.snippet {
    wrapping must match .slab textarea exactly or the boxes drift. */
 .composer-field { position: relative; }
 /* Native caret blinking redraws an idle chat too. Keep the insertion point visible and still. */
-.composer-field textarea { position: relative; caret-animation: manual; }
+.composer-field textarea { position: relative; caret-animation: manual; field-sizing: content; }
 .prompt-suggestion {
   position: absolute; top: 9px; left: 15px; max-width: calc(100% - 29px);
   display: flex; align-items: center; gap: 8px; padding: 0;

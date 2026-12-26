@@ -487,7 +487,7 @@ function ComposerBody({ suggestion, ask, compacting, draft, setDraft, onSend, on
 
   // Before paint, so a new line never shows a frame at the old height.
   useLayoutEffect(() => {
-    if (ref.current) fitTextarea(ref.current, 180);
+    if (ref.current && !('fieldSizing' in ref.current.style)) fitTextarea(ref.current, 180);
   }, [draft]);
 
   // A drag over the chat covers it with one clear target, not only a

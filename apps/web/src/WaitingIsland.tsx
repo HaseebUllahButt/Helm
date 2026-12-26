@@ -10,12 +10,14 @@ import { WaitingHelpers } from './WaitingHelpers';
 import { errorMessage } from './errors';
 import { useFreshTapGuard } from './useFreshTapGuard';
 import { plainProblem } from './session/problem';
-import { PermissionSheet } from './session/PermissionSheet';
+import { deferredPanel } from './deferredScreen';
 import type { Decision, Permission } from './session/types';
 import { whereOf } from './screens/ThreadRows';
 import { notificationContext } from '@helm/protocol/notifications';
 import { PhoneSheet } from './session/PhoneSheet';
 import { PHONE_WANTS } from './session/phoneShare';
+
+const PermissionSheet = deferredPanel(() => import('./session/chatScreens').then(m => ({ default: m.PermissionSheet })));
 
 /** "has a question", "wants to run a command" - what a waiting thread wants. */
 export function askAction(ask: Session['ask']): string {

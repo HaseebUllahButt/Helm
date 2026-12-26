@@ -3,6 +3,8 @@ import type { Client } from './client';
 import type { MainView } from './App';
 
 export function useViewingReport(client: Client, view: MainView, selected: string | null) {
+  const sessionId = view?.kind === 'session' ? view.session.id : null;
+  const envId = sessionId ? selected : null;
   /**
    * Which session this window is looking at, told to the service worker so
    * a push about it stays silent: the sheet already on screen is the
@@ -11,11 +13,9 @@ export function useViewingReport(client: Client, view: MainView, selected: strin
    */
   useEffect(() => {
     navigator.serviceWorker?.controller?.postMessage({
-      type: 'helm:viewing',
-      envId: view?.kind === 'session' ? selected : null,
-      sessionId: view?.kind === 'session' ? view.session.id : null,
+      type: 'helm:viewing', envId, sessionId,
     });
-  }, [view, selected]);
+  }, [envId, sessionId]);
 
   /**
    * The same, told to this computer's own hub, which shows desktop
@@ -25,12 +25,9 @@ export function useViewingReport(client: Client, view: MainView, selected: strin
   const viewingNow = useRef<{ envId: string | null; sessionId: string | null }>({ envId: null, sessionId: null });
   const desktopNudge = useRef<() => void>(() => {});
   useEffect(() => {
-    viewingNow.current = {
-      envId: view?.kind === 'session' ? selected : null,
-      sessionId: view?.kind === 'session' ? view.session.id : null,
-    };
+    viewingNow.current = { envId, sessionId };
     desktopNudge.current();
-  }, [view, selected]);
+  }, [envId, sessionId]);
   useEffect(() => {
     if (!/^(127(?:\.\d{1,3}){3}|localhost|\[::1\])$/.test(location.hostname)) return;
     const windowId = Math.random().toString(36).slice(2, 10);

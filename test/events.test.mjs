@@ -686,6 +686,30 @@ test('a restart reuses a saved scan only for the same file, and reads the log wh
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('a saved or in-flight chat page cannot restore old messages or permissions', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'helm-page-'));
+  const log = new EventLog(dir), reader = new EventLog(dir);
+  t.after(() => { log.close(); reader.close(); rmSync(dir, { recursive: true, force: true }); });
+  const options = { tail: 200, deferOutput: true };
+  const file = join(dir, 's.jsonl');
+  const line = event => JSON.stringify(event) + '\n';
+  writeFileSync(file, line({ seq: 1, type: 'item.delta', id: 'a', text: 'x'.repeat(1_100_000) })
+    + line({ seq: 2, type: 'permission.request', requestId: 'ask' }));
+  const first = await log.readWindow('s', options);
+  assert.equal(first.pending[0].requestId, 'ask');
+  log.close();
+  assert.deepEqual((await reader.readWindow('s', options)).window, first.window);
+  appendFileSync(file, line({ seq: 3, type: 'permission.resolved', requestId: 'ask' }));
+  const next = await reader.readWindow('s', options);
+  assert.equal(next.last, 3);
+  assert.deepEqual(reader.pending('s'), []);
+  const opening = reader.readWindow('s', { tail: 20 });
+  reader.replace('s', [{ seq: 10, type: 'turn.start', turnId: 'new', text: 'Replacement' }]);
+  assert.equal((await opening).window.events[0].text, 'Replacement');
+  reader.append('s', { type: 'turn.done', turnId: 'new' });
+  assert.equal((await reader.readWindow('s', { tail: 20 })).window.events.at(-1).seq, 11);
+});
+
 test('a glance at a cold log gives a restart what opening it would', () => {
   const dir = mkdtempSync(join(tmpdir(), 'helm-glance-'));
   try {

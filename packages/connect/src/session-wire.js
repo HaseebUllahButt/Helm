@@ -34,6 +34,15 @@ export const DRIVERS = {
 export const pendingSummary = (pending) => ({ pending: pending.length,
   ask: pending.length ? { ...askPreview(pending[pending.length - 1]), requestId: pending[pending.length - 1].requestId } : null });
 
+const OWN_NOTES = new Set([
+  'promptSample', 'unsent', 'transcript', 'externalHome', 'externalLock', 'externalPid', 'nativeHome',
+  'nativePid', 'nativeSocket', 'claudeCommands', 'nativeAgents', 'dismissedNativeFailures', 'nativeSent',
+  'externalImported', 'externalSource', 'externalTail', 'externalAfter', 'externalImagesVersion',
+  'externalTranscriptDigests', 'externalTranscriptDigestBase', 'externalTranscriptPrefixDigest',
+  'externalTranscriptRevision', 'originHandoffId', 'delegationReply', 'taskReturnContext', 'lastLimits',
+  'rewindProcId', 'rewindFailure', 'folderStamp', 'folderKeys', 'finishedLog',
+]);
+
 /**
  * What a session looks like on the wire: everything but helm's own notes.
  * Both ways out - `list()` and every `session` event - go through it, so a
@@ -41,11 +50,16 @@ export const pendingSummary = (pending) => ({ pending: pending.length,
  * The transcript digests are most of a machine's chat list by size; on a
  * slow link a list that carried them took longer than a device waited.
  */
-export const wire = ({ promptSample, unsent, transcript, externalHome, externalLock, externalPid, nativeHome, nativePid, nativeSocket, claudeCommands, nativeAgents, dismissedNativeFailures, nativeSent, externalImported, externalSource, externalTail, externalAfter, externalImagesVersion, externalTranscriptDigests, externalTranscriptDigestBase, externalTranscriptPrefixDigest, externalTranscriptRevision, originHandoffId, delegationReply, taskReturnContext, lastLimits, rewindProcId, rewindFailure, folderStamp, folderKeys, finishedLog, ...s }) => ({
-  ...s, rewindSupported: !!DRIVERS[s.driver]?.canRewind && !s.external && !nativeSocket && !s.nativeCli && !s.shared && !rewindFailure,
+export function wire(s) {
+  // A loop, not a rest pattern: that took 25 microseconds a chat, a third of
+  // the whole list on a machine with hundreds.
+  const row = {};
+  for (const key in s) if (!OWN_NOTES.has(key)) row[key] = s[key];
+  row.rewindSupported = !!DRIVERS[s.driver]?.canRewind && !s.external && !s.nativeSocket && !s.nativeCli && !s.shared && !s.rewindFailure;
   // SessionUpdates needs a snapshot when the owner dismisses a failure in place.
-  ...(s.recovery && { recovery: { ...s.recovery } }),
+  if (s.recovery) row.recovery = { ...s.recovery };
   // This machine can compact a big, cold history before a send (idle-history.js).
-  ...(s.driver === 'claude' && !s.external && !nativeSocket && !s.nativeCli ? { compactFirst: true } : {}),
-  ...(typeof s.title === 'string' && /\[(?:Image|Pasted text) #/.test(s.title) ? { title: bareTitle(s.title) || s.title } : {}),
-});
+  if (s.driver === 'claude' && !s.external && !s.nativeSocket && !s.nativeCli) row.compactFirst = true;
+  if (typeof s.title === 'string' && /\[(?:Image|Pasted text) #/.test(s.title)) row.title = bareTitle(s.title) || s.title;
+  return row;
+}

@@ -24,6 +24,8 @@ export function useThreadTeam(client: Client, envId: string, parentId: string, r
     let again = false;
     let version = 0;
     let published = false;
+    let ownTeam: string | undefined;
+    let loadedAt = 0;
     const updates = new Map<string, { version: number; session: Session }>();
     const known = new Set([`${envId}/${parentId}`]);
     const knownMachines = new Set([envId]);
@@ -36,7 +38,7 @@ export function useThreadTeam(client: Client, envId: string, parentId: string, r
     };
     const load = async () => {
       if (loading) { again = true; return; }
-      loading = true;
+      loading = true; loadedAt = Date.now();
       const loadVersion = version;
       const reads = new Map<string, Promise<TeamRead>>();
       const read = (machine: string, id: string) => {
@@ -119,7 +121,13 @@ export function useThreadTeam(client: Client, envId: string, parentId: string, r
       if (!session) return;
       const key = `${machine}/${session.id}`;
       const owner = `${session.delegation?.parentMachine || machine}/${session.delegation?.parentId}`;
-      if (key === `${envId}/${parentId}`) void load();
+      if (key === `${envId}/${parentId}`) {
+        // Helpers announce their own changes. The chat's own update matters
+        // only when its count of them moved, not on each step it takes.
+        const count = JSON.stringify([session.team ?? null, session.remoteHelpers ?? null]);
+        if (ownTeam !== undefined && ownTeam !== count) void load();
+        ownTeam = count;
+      }
       else if (known.has(key) || known.has(owner)) {
         known.add(key);
         updates.set(key, { version: ++version, session });
@@ -133,7 +141,11 @@ export function useThreadTeam(client: Client, envId: string, parentId: string, r
       }
     });
     // Older machines and lost broadcasts must also converge to the CLI state.
-    const timer = setInterval(() => void load(), 5000);
+    // Often while helpers work, seldom otherwise, never for a hidden page.
+    const timer = setInterval(() => {
+      const busy = remembered.current.some(m => !['done', 'idle', 'error', 'interrupted', 'exited'].includes(helperState(m.session)));
+      if (!document.hidden && Date.now() - loadedAt >= (busy ? 4900 : 29_000)) void load();
+    }, 5000);
     return () => { stale = true; clearInterval(timer); off(); };
   }, [client, envId, parentId, remoteKey, offlineMachines]);
   return team;

@@ -48,6 +48,24 @@ test('a held list gets only its changes, and an unknown one the full list', asyn
   assert.deepEqual(unknown.sessions, chats);
 });
 
+test('a change made in place, however deep, is never taken for the row sent before', async () => {
+  const chat = { id: 'deep', title: 'deep', status: 'idle', team: { working: 1, names: ['x'] } };
+  chats = [chat];
+  const step = async (change) => {
+    const { digest } = await d.dispatch(M.SESSION_LIST, {});
+    change();
+    const reply = await d.dispatch(M.SESSION_LIST, { have: digest });
+    assert.deepEqual(reply.changed, [JSON.parse(JSON.stringify(chat))], change.toString());
+  };
+  await step(() => { chat.team.working = 0; });
+  await step(() => { chat.team.names.push('y'); });
+  await step(() => { chat.team.names = { 0: 'x', 1: 'y' }; });
+  await step(() => { delete chat.team.names; });
+  await step(() => { chat.team = null; });
+  await step(() => { chat.seenAt = 5; });
+  await step(() => { delete chat.seenAt; chat.pinnedAt = 5; });
+});
+
 test('a request for project keys always gets the full list', async () => {
   chats = [{ id: 'a', title: 'one' }];
   const full = await d.dispatch(M.SESSION_LIST, {});
