@@ -25,7 +25,7 @@ const HEARTBEAT_MS = 30_000;
 const RPC_TIMEOUT_MS = 130_000;
 
 /** How a machine's successful reply starts: always in this order. */
-const REPLY = new RegExp(`^\\{"t":"${T.RPC_RESULT}","id":("[^"\\\\]{1,128}"),"ok":true,"result":`);
+const REPLY = new RegExp(`^\\{"t":"${T.RPC_RESULT}","id":"([\\w-]{1,128})","ok":true,"result":`);
 const HANDOFF_ID = /^[a-f0-9]{24}$/;
 const DIGEST = /^[a-f0-9]{64}$/;
 // A whole serialized handoff.accept request - the encrypted snapshot is
@@ -90,18 +90,19 @@ export function createWsLayer() {
   const passReply = (sock, data) => {
     if (!sock.envId || data.length < 8192 || !(typeof data === 'string' || Buffer.isBuffer(data))) return false;
     const head = REPLY.exec(typeof data === 'string' ? data.slice(0, 256) : data.latin1Slice(0, 256));
-    const id = head && JSON.parse(head[1]);
-    const route = head && pending.get(id);
+    const id = head?.[1];
+    const route = id && pending.get(id);
     if (!route || route.target !== sock || isRevoked(sock.envId)) return false;
+    const text = typeof data === 'string' ? data : data.utf8Slice();
+    // A reply cut short goes the usual way, which leaves its request waiting.
+    if (!text.endsWith('}')) return false;
     pending.delete(id);
     const to = route.socket;
     if (to?.readyState !== 1) return true;
     // The hub's own words come last, because the last of two equal names
     // counts: a reply can then never pass for the answer to another request.
-    const text = typeof data === 'string' ? data : data.utf8Slice();
-    const end = text.lastIndexOf('}');
     const own = JSON.stringify({ t: T.RPC_RESULT, id: route.originalId, ok: true }).slice(1);
-    lanesFor(to).send(`{"result":${text.slice(head[0].length, end)},${own}`, { rid: route.originalId });
+    lanesFor(to).send(`{"result":${text.slice(head[0].length, -1)},${own}`, { rid: route.originalId });
     return true;
   };
 
