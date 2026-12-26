@@ -56,6 +56,7 @@ export function watchAccounts(
   client: Client, env: string,
   apply: (list: ProfileList, fresh: boolean) => void,
   onError: (message: string) => void,
+  machine?: string,
 ): () => void {
   let stale = false, answered = false;
   void loadAccounts(env).then((cached) => {
@@ -69,7 +70,7 @@ export function watchAccounts(
       void saveAccounts(env, r);
       apply(r, true);
     })
-    .catch((e) => { if (!stale) onError(errorMessage(e)); });
+    .catch((e) => { if (!stale) onError(errorMessage(e, { machine })); });
   const listener = (machine: string, list: ProfileList) => {
     if (machine !== env) return;
     stale = true; // Discard an older request still in flight.

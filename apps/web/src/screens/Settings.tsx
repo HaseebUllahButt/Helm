@@ -1,6 +1,6 @@
 import { reloadApp } from '../reload';
 import { CodexLogin } from '../CodexLogin';
-import type { LoginChoice } from '../accountsCache';
+import { type LoginChoice, watchAccounts } from '../accountsCache';
 import { errorMessage } from '../errors';
 import { useEffect, useState, lazy, Suspense } from 'react';
 import { accountsFrom, type Account } from '../accounts';
@@ -134,20 +134,19 @@ export function NetworkSettings({ client, envs, onBack, onOpen }: {
   const [choices, setChoices] = useState<Record<string, LoginChoice[]>>({});
   const [accounts, setAccounts] = useState<Record<string, Account[]>>({});
   const [errors, setErrors] = useState<Record<string, string>>({});
+  // A saved row can hold old defaults: it opens only after the machine answers.
+  const [fresh, setFresh] = useState<Record<string, boolean>>({});
 
   useEffect(() => {
-    let stale = false;
-    for (const env of envs.filter((e) => e.online)) {
-      client.rpc(env.id, 'profile.list')
-        .then((r: any) => {
-          if (!stale) {
-            setChoices(all => ({ ...all, [env.id]: r.codexSignIns ?? [] }));
-            setAccounts(all => ({ ...all, [env.id]: accountsFrom(r.profiles) }));
-          }
-        })
-        .catch((e) => { if (!stale) setErrors((all) => ({ ...all, [env.id]: errorMessage(e, { machine: env.name }) })); });
-    }
-    return () => { stale = true; };
+    const stops = envs.filter((e) => e.online).map((env) => watchAccounts(client, env.id, (r, answered) => {
+      if (answered) {
+        setFresh(all => ({ ...all, [env.id]: true }));
+        setErrors(({ [env.id]: _, ...rest }) => rest);
+        setChoices(all => ({ ...all, [env.id]: r.codexSignIns ?? [] }));
+      }
+      setAccounts(all => answered || !all[env.id] ? { ...all, [env.id]: accountsFrom(r.profiles) } : all);
+    }, (message) => setErrors((all) => ({ ...all, [env.id]: message })), env.name));
+    return () => { for (const stop of stops) stop(); };
   }, [client, envs.map((e) => `${e.id}:${e.online}`).join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
@@ -169,14 +168,12 @@ export function NetworkSettings({ client, envs, onBack, onOpen }: {
               <div className="rows">
                 {!env.online ? (
                   <div className="empty quiet">offline</div>
-                ) : errors[env.id] ? (
-                  <div className="empty quiet">{errors[env.id]}</div>
-                ) : !list ? (
-                  <div className="empty quiet">Finding agents…</div>
+                ) : !list || (!list.length && !fresh[env.id]) ? (
+                  !errors[env.id] && <div className="empty quiet">Finding agents…</div>
                 ) : list.length === 0 && !choices[env.id]?.length ? (
                   <div className="empty quiet">Helm found no supported agent programs.</div>
                 ) : list.map((a) => (
-                  <button key={a.key} className="row tall" onClick={() => onOpen(env.id, a)}>
+                  <button key={a.key} className="row tall" disabled={!fresh[env.id]} onClick={() => onOpen(env.id, a)}>
                     <EngineMark engine={engineOf(a.engine).cls} />
                     <span className="grow">
                       <span className="rt">{engineOf(a.engine).label} <span className="dim">· {a.account}</span></span>
@@ -185,6 +182,7 @@ export function NetworkSettings({ client, envs, onBack, onOpen }: {
                     <span className="chev"><Icon name="forward" size={15} /></span>
                   </button>
                 ))}
+                {env.online && errors[env.id] && <div className="empty quiet">{errors[env.id]}</div>}
               </div>
             </div>
           );
