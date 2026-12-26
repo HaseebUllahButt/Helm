@@ -95,10 +95,9 @@ const parse = (line) => { try { return JSON.parse(line); } catch { return null; 
  * One walk of /proc, shared by every lookup in an inventory pass. Answering
  * each transcript with its own walk cost ~40ms apiece - 80 Claude files made
  * the recent list take seconds of synchronous time. `inventory()` reads it
- * on the way in, so no pass sees a process table older than itself.
+ * on the way in and hands it to each reader: passes overlap, and none may see
+ * a process table older than itself or made for another.
  */
-let procSnap = null;
-const procs = () => procSnap;
 async function readProcs() {
   const list = await processesWith();
   // Only processes that look like one of the CLIs. Reading every descriptor
@@ -115,8 +114,8 @@ async function readProcs() {
 }
 
 /** The process holding a rollout open, when this OS exposes process fds. */
-function writerPid(path) {
-  return procs().files.get(path) ?? null;
+function writerPid(procs, path) {
+  return procs.files.get(path) ?? null;
 }
 
 /**
@@ -133,9 +132,9 @@ function writerPid(path) {
  * a cursor-agent running as bare `node` never masquerade as a TUI someone
  * is typing into.
  */
-function interactiveProcesses(engine) {
+function interactiveProcesses(procs, engine) {
   const out = new Map();
-  for (const { pid, argv } of procs().list) {
+  for (const { pid, argv } of procs.list) {
     try {
       if (!isInteractiveProc(engine, argv)) continue;
       const cwd = processCwd(pid);
@@ -176,7 +175,7 @@ async function newest(dir, filter, limit, required = () => false) {
 /** Rollouts of subagents and one-shot workers. That never changes, so each is read once. */
 const codexHelpers = new Set();
 
-async function codex(home, account, limit, only) {
+async function codex(procs, home, account, limit, only) {
   const codexHome = expand(home);
   const root = join(codexHome, 'sessions');
   if (!existsSync(root)) return [];
@@ -205,7 +204,7 @@ async function codex(home, account, limit, only) {
   let locked = [];
   try { locked = readdirSync(join(codexHome, 'thread-writer-locks')).filter(x => x.endsWith('.lock')).map(x => x.slice(0, -5)).filter(id => fileLocked(lockOf(id), held)); } catch {}
   // Helpers must not use up the places of the owner's chats: count chats, not files.
-  const inUse = path => procs().files.has(path) || locked.some(id => path.endsWith(`${id}.jsonl`));
+  const inUse = path => procs.files.has(path) || locked.some(id => path.endsWith(`${id}.jsonl`));
   const files = only ? await named(only) : await newest(root, (n, path) => n.endsWith('.jsonl') && !codexHelpers.has(path), Infinity);
   const out = [];
   for (const f of files) {
@@ -223,7 +222,7 @@ async function codex(home, account, limit, only) {
       // it as a helper (a Pi chat runs several in parallel), so it is not a
       // chat the owner started and must not appear in Running or Recent.
       if (p.source === 'exec' || p.originator === 'codex_exec') { codexHelpers.add(f.path); continue; }
-      const pid = writerPid(f.path);
+      const pid = writerPid(procs, f.path);
       const active = !!pid || locked.includes(p.session_id ?? p.id);
       out.push({
         engine: 'codex',
@@ -246,7 +245,7 @@ async function codex(home, account, limit, only) {
 
 // ------------------------------------------------------------------- claude
 
-async function claude(home, account, limit, only) {
+async function claude(procs, home, account, limit, only) {
   const root = join(expand(home), 'projects');
   if (!existsSync(root)) return [];
 
@@ -284,7 +283,7 @@ async function claude(home, account, limit, only) {
     if (sidechain || !cwd) continue;
 
     const owners = live.get(id) ?? [];
-    const pid = owners[0]?.pid ?? writerPid(f.path);
+    const pid = owners[0]?.pid ?? writerPid(procs, f.path);
     out.push({
       engine: 'claude',
       account,
@@ -303,7 +302,7 @@ async function claude(home, account, limit, only) {
 
 // ------------------------------------------------------------------- devin
 
-function devin(home, account, limit) {
+function devin(procs, home, account, limit) {
   // Devin's CLI keeps a real database like opencode's, one directory deeper:
   // <XDG_DATA_HOME>/<account dir>/cli/sessions.db. Its clock is seconds, not
   // the milliseconds everything else here reports.
@@ -316,7 +315,7 @@ function devin(home, account, limit) {
   } catch { /* no XDG data dir here */ }
 
   const out = [];
-  const active = interactiveProcesses('devin');
+  const active = interactiveProcesses(procs, 'devin');
   const claimed = new Set();
   for (const db of candidates) {
     if (!existsSync(db)) continue;
@@ -376,7 +375,7 @@ const opencodeModel = (v) => {
   try { return JSON.parse(v).id ?? null; } catch { return null; }
 };
 
-async function opencode(home, account, engine = 'opencode', limit, separateV1 = true) {
+async function opencode(procs, home, account, engine = 'opencode', limit, separateV1 = true) {
   // opencode keeps a real database, so this is the one engine where we get
   // titles, cost and model without parsing anything.
   const base = process.env.XDG_DATA_HOME || join(HOME, '.local', 'share');
@@ -389,7 +388,7 @@ async function opencode(home, account, engine = 'opencode', limit, separateV1 = 
 
   const out = [];
   const service = engine === 'opencode2' ? await opencodeServiceSessions() : new Map();
-  const active = service.available ? new Map() : interactiveProcesses(engine);
+  const active = service.available ? new Map() : interactiveProcesses(procs, engine);
   const claimed = new Set();
   for (const db of candidates) {
     if (!existsSync(db)) continue;
@@ -503,7 +502,7 @@ async function readPiSettings(path) {
  * record first. A live writer either holds the file open or shows up as an
  * interactive process in the session's directory.
  */
-async function piFamily(engine, home, account, limit, only) {
+async function piFamily(procs, engine, home, account, limit, only) {
   const root = join(expand(home), ENGINES[engine]?.sessionsDir ?? 'sessions');
   if (!existsSync(root)) return [];
 
@@ -511,7 +510,7 @@ async function piFamily(engine, home, account, limit, only) {
   // known chat is read together with the others of that folder.
   const files = only ? (await Promise.all([...new Set(only.map(dirname))].map((dir) => newest(dir, (n) => n.endsWith('.jsonl'), 1, (path) => only.includes(path))))).flat()
     : await newest(root, (n) => n.endsWith('.jsonl'), limit * 2);
-  const active = interactiveProcesses(engine);
+  const active = interactiveProcesses(procs, engine);
   const claimed = new Set();
   const out = [];
   for (const f of files) {
@@ -537,7 +536,7 @@ async function piFamily(engine, home, account, limit, only) {
       if (!meta?.id) continue;
       const cwd = meta.cwd ?? meta.workingDirectory ?? HOME;
       const { model, effort } = await piSettings(f.path);
-      let pid = writerPid(f.path);
+      let pid = writerPid(procs, f.path);
       if (!pid) {
         const p = active.get(cwd);
         if (p && !claimed.has(cwd)) { claimed.add(cwd); pid = p; }
@@ -568,7 +567,7 @@ async function piFamily(engine, home, account, limit, only) {
  * summary.json holds id, cwd, model and message counts, chat_history.jsonl
  * the conversation. active_sessions.json names the ids with a live process.
  */
-async function grok(home, account, limit) {
+async function grok(procs, home, account, limit) {
   const root = join(expand(home), 'sessions');
   if (!existsSync(root)) return [];
 
@@ -582,7 +581,7 @@ async function grok(home, account, limit) {
   } catch { /* absent between runs */ }
 
   const summaries = await newest(root, (n) => n === 'summary.json', limit * 2);
-  const active = interactiveProcesses('grok');
+  const active = interactiveProcesses(procs, 'grok');
   const claimed = new Set();
   const out = [];
   for (const f of summaries) {
@@ -592,7 +591,7 @@ async function grok(home, account, limit) {
       if (!id) continue;
       const cwd = s.info?.cwd ?? HOME;
       const transcript = join(f.path, '..', 'chat_history.jsonl');
-      let pid = existsSync(transcript) ? writerPid(transcript) : null;
+      let pid = existsSync(transcript) ? writerPid(procs, transcript) : null;
       if (!pid && activeIds.has(id)) {
         const p = active.get(cwd);
         if (p && !claimed.has(cwd)) { claimed.add(cwd); pid = p; }
@@ -625,9 +624,9 @@ async function grok(home, account, limit) {
  * store helm does not decode. acp-sessions/<id> is the same record kept by
  * `cursor-agent acp` runs.
  */
-async function cursor(home, account, limit) {
+async function cursor(procs, home, account, limit) {
   const out = [];
-  const active = interactiveProcesses('cursor');
+  const active = interactiveProcesses(procs, 'cursor');
   const claimed = new Set();
 
   const readMeta = (dir, depth = 0) => {
@@ -652,7 +651,7 @@ async function cursor(home, account, limit) {
         const id = basename(join(file, '..'));
         const cwd = m.cwd;
         const store = join(file, '..', 'store.db');
-        let pid = existsSync(store) ? writerPid(store) : null;
+        let pid = existsSync(store) ? writerPid(procs, store) : null;
         if (!pid) {
           const p = active.get(cwd);
           if (p && !claimed.has(cwd)) { claimed.add(cwd); pid = p; }
@@ -683,14 +682,14 @@ async function cursor(home, account, limit) {
  * last-write time and an idle flag. The step payloads are protobuf, so the
  * conversation db is only useful as a writer-lock handle - not a transcript.
  */
-async function agy(home, account, limit) {
+async function agy(procs, home, account, limit) {
   // `home` is the gemini root (GEMINI_CLI_HOME); agy's own store sits under
   // it, but tolerate being handed the store directory itself.
   const root = basename(expand(home)) === 'antigravity-cli' ? expand(home) : join(expand(home), 'antigravity-cli');
   const db = join(root, 'conversation_summaries.db');
   if (!existsSync(db)) return [];
 
-  const active = interactiveProcesses('agy');
+  const active = interactiveProcesses(procs, 'agy');
   const claimed = new Set();
   const out = [];
   try {
@@ -711,7 +710,7 @@ async function agy(home, account, limit) {
         if (typeof uri === 'string' && uri) cwd = decodeURIComponent(uri.replace(/^file:\/\//, ''));
       } catch { /* a bare path, or nothing */ }
       const conv = join(root, 'conversations', `${id}.db`);
-      let pid = existsSync(conv) ? writerPid(conv) : null;
+      let pid = existsSync(conv) ? writerPid(procs, conv) : null;
       if (!pid) {
         const p = active.get(cwd);
         if (p && !claimed.has(cwd)) { claimed.add(cwd); pid = p; }
@@ -749,11 +748,11 @@ async function agy(home, account, limit) {
  * the row names the folder it worked in, and the .db is the writer-lock
  * handle for liveness, same deal as agy's protobuf store.
  */
-async function antigravity(home, account, limit) {
+async function antigravity(procs, home, account, limit) {
   const root = join(expand(home), 'antigravity-acp', 'conversations');
   if (!existsSync(root)) return [];
 
-  const active = interactiveProcesses('antigravity');
+  const active = interactiveProcesses(procs, 'antigravity');
   const claimed = new Set();
   const out = [];
   // The .db's mtime is the recency signal, so it is what gets sorted and
@@ -768,7 +767,7 @@ async function antigravity(home, account, limit) {
       if (typeof m.cwd === 'string' && m.cwd) cwd = m.cwd;
     } catch { /* a db without a readable meta */ }
     const dir = cwd;
-    let pid = writerPid(conv);
+    let pid = writerPid(procs, conv);
     if (!pid) {
       const p = active.get(dir);
       if (p && !claimed.has(dir)) { claimed.add(dir); pid = p; }
@@ -797,13 +796,13 @@ async function antigravity(home, account, limit) {
  * title - ride ordinary record fields; anything absent stays absent rather
  * than guessed.
  */
-async function muse(home, account, limit) {
+async function muse(procs, home, account, limit) {
   const base = process.env.XDG_DATA_HOME || join(HOME, '.local', 'share');
   const root = join(base, 'muse', 'sessions');
   if (!existsSync(root)) return [];
 
   const files = await newest(root, (n) => n === 'session.jsonl', limit);
-  const active = interactiveProcesses('muse');
+  const active = interactiveProcesses(procs, 'muse');
   const claimed = new Set();
   const out = [];
   for (const f of files) {
@@ -822,7 +821,7 @@ async function muse(home, account, limit) {
       }
       const dir = cwd ?? HOME;
       const id = basename(join(f.path, '..'));
-      let pid = writerPid(f.path);
+      let pid = writerPid(procs, f.path);
       if (!pid) {
         const p = active.get(dir);
         if (p && !claimed.has(dir)) { claimed.add(dir); pid = p; }
@@ -876,7 +875,7 @@ const BY_FILE = new Set(['codex', 'claude', 'pi', 'omp']);
  * no others. Where each chat has its own file, just those files are read.
  */
 export async function inventory(profiles = [], { limit = PER_ENGINE, only } = {}) {
-  procSnap = await readProcs();
+  const procs = await readProcs();
   const seen = new Set();
   const jobs = [];
 
@@ -896,18 +895,18 @@ export async function inventory(profiles = [], { limit = PER_ENGINE, only } = {}
       if (!files.length) continue;
     }
 
-    if (p.engine === 'codex') jobs.push(codex(home, p.id, limit, files));
-    else if (p.engine === 'claude') jobs.push(claude(home, p.id, limit, files));
+    if (p.engine === 'codex') jobs.push(codex(procs, home, p.id, limit, files));
+    else if (p.engine === 'claude') jobs.push(claude(procs, home, p.id, limit, files));
     else if (p.engine === 'opencode' || p.engine === 'opencode2') {
-      jobs.push(Promise.resolve(opencode(home, p.id, p.engine, limit, profiles.some((p) => p.engine === 'opencode'))));
+      jobs.push(Promise.resolve(opencode(procs, home, p.id, p.engine, limit, profiles.some((p) => p.engine === 'opencode'))));
     }
-    else if (p.engine === 'devin') jobs.push(Promise.resolve(devin(home, p.id, limit)));
-    else if (p.engine === 'pi' || p.engine === 'omp') jobs.push(piFamily(p.engine, home, p.id, limit, files));
-    else if (p.engine === 'grok') jobs.push(grok(home, p.id, limit));
-    else if (p.engine === 'cursor') jobs.push(Promise.resolve(cursor(home, p.id, limit)));
-    else if (p.engine === 'agy') jobs.push(Promise.resolve(agy(home, p.id, limit)));
-    else if (p.engine === 'antigravity') jobs.push(Promise.resolve(antigravity(home, p.id, limit)));
-    else if (p.engine === 'muse') jobs.push(muse(home, p.id, limit));
+    else if (p.engine === 'devin') jobs.push(Promise.resolve(devin(procs, home, p.id, limit)));
+    else if (p.engine === 'pi' || p.engine === 'omp') jobs.push(piFamily(procs, p.engine, home, p.id, limit, files));
+    else if (p.engine === 'grok') jobs.push(grok(procs, home, p.id, limit));
+    else if (p.engine === 'cursor') jobs.push(Promise.resolve(cursor(procs, home, p.id, limit)));
+    else if (p.engine === 'agy') jobs.push(Promise.resolve(agy(procs, home, p.id, limit)));
+    else if (p.engine === 'antigravity') jobs.push(Promise.resolve(antigravity(procs, home, p.id, limit)));
+    else if (p.engine === 'muse') jobs.push(muse(procs, home, p.id, limit));
   }
 
   const all = (await Promise.allSettled(jobs)).flatMap((r) => r.status === 'fulfilled' ? r.value : []);
