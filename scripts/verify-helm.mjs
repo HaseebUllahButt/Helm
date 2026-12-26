@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // See Helm working for real, without touching the owner's Helm.
 //
-//   node scripts/verify-helm.mjs up [--real]   private Helm + free fake agents (--real: your real logins too)
+//   node scripts/verify-helm.mjs up [--real] [--seed <dir>]   private Helm + free fake agents (--real: your real logins too)
 //   node scripts/verify-helm.mjs open [#hash] [--desktop|--phone] [--init file.js]   hidden browser (390×844 phone), signed in
 //   node scripts/verify-helm.mjs click <text> | type <text> | key <key> | wait <text> [ms]
 //   node scripts/verify-helm.mjs text | shot [file.png] [--full] | errors [--clear] | logs [n] | size <w> <h>
@@ -18,7 +18,7 @@
 import { spawn } from 'node:child_process';
 import { systemChromium } from '../packages/connect/src/browser-window.js';
 import { createServer } from 'node:net';
-import { existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync, openSync, statSync, utimesSync } from 'node:fs';
+import { cpSync, existsSync, mkdirSync, readFileSync, writeFileSync, readdirSync, rmSync, openSync, statSync, utimesSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
@@ -96,6 +96,9 @@ async function up() {
   const real = has('real');
   for (const d of ['helm', 'ssh', 'work', 'home']) mkdirSync(join(ROOT, d), { recursive: true, mode: 0o700 });
   writeFakeAccount(ROOT);
+  // Saved chats to start with (scripts/bench-app.mjs makes them).
+  const seed = flag('seed');
+  if (seed) cpSync(resolve(seed), join(ROOT, 'helm'), { recursive: true });
   const port = await freePort();
   const log = openSync(join(ROOT, 'daemon.log'), 'a');
   const child = spawn(process.execPath, [join(REPO, 'packages/connect/bin/helm.js'), 'up',
