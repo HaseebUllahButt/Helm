@@ -181,6 +181,22 @@ export class ClaudeDriver extends Driver {
     if (this.#shellTasks.delete(id)) this.#reportCommands();
   }
 
+  /** The work Claude says is running behind the turn; null before its first list. */
+  #live = null;
+
+  /**
+   * Between turns, only the work on Claude's own list can still run. A lost
+   * "ended" message must not leave a chat at work forever.
+   */
+  #settleTasks() {
+    if (!this.#live) return;
+    for (const id of [...this.#running]) {
+      if (this.#live.has(id)) continue;
+      this.#finishTask(id);
+      this.#endTask(id);
+    }
+  }
+
   #reportCommands() {
     this.emit('background', this.backgroundCommands, [...this.#shellTasks]);
   }
@@ -922,6 +938,23 @@ export class ClaudeDriver extends Driver {
       else if (this.#contextWindow) { this.#contextUsed = null; this.push('context', { used: 0, window: this.#contextWindow, compacted: true }); }
       return this.compactionEnded('ok');
     }
+    // Claude's full list of background work, sent on each change and after
+    // `initialize`. It replaces what the frames below added up to.
+    if (m.subtype === 'background_tasks_changed') {
+      if (!Array.isArray(m.tasks)) return;
+      this.#live = new Set(m.tasks.map((t) => t.task_id));
+      let found = false;
+      for (const t of m.tasks) {
+        this.#running.add(t.task_id);
+        if (t.task_type !== 'local_bash' || this.#shellTasks.has(t.task_id)) continue;
+        this.#shellTasks.set(t.task_id, this.#tasks.get(t.task_id) ?? t.tool_use_id);
+        found = true;
+      }
+      if (found) this.#reportCommands();
+      // Inside a turn, a command or helper it waits for is not on the list.
+      if (!this.#inTurn) this.#settleTasks();
+      return;
+    }
     // Task lifecycle frames. `tool_use_id` is the spawn card; `task_id` is
     // what progress and completion frames key off.
     if (m.subtype === 'task_started') {
@@ -1273,6 +1306,7 @@ export class ClaudeDriver extends Driver {
     if (!this.#inTurn && !m.is_error) return;
     const turnId = this.#inTurn ? this.#turnId : null;
     this.#inTurn = false;
+    this.#settleTasks();
     this.#toolStarts.clear();
     const interrupted = this.#interrupting && m.is_error;
     this.#interrupting = false;
