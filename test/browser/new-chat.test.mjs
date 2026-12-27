@@ -25,7 +25,7 @@ before(async () => {
         openDirect:async()=>{}, directStatus:()=>({state:'not requested'}), route:async()=>null,
         rpc:async(env,method,params)=>{
           window.calls.push({env,method,params});
-          if(method==='dot.inbox') return {messages:[],older:false};
+          if(method==='dot.inbox') return window.pages?.[params.before || 'first'] ?? {messages:[],older:false};
           if(method==='session.delivery-setting') return {on:window.numberedDelivery ?? true};
           if(method==='session.list') return {sessions:env==='laptop'?[session]:[]};
           if(method==='session.events' && params.id==='fresh') return {session:{status:'idle'},events:[],pending:[],last:0};
@@ -302,4 +302,25 @@ test('Ctrl+N opens the shared Dot from the machine list without an agent or cach
   await page.getByText('Send a question or a task.', { exact: false }).waitFor();
   assert.equal(await page.evaluate(() => window.calls.find(c => c.method === 'dot.inbox').env), 'VM');
   assert.equal(await startCall(page), undefined);
+});
+
+test('Dot shows earlier messages once, without sending them as tasks', async t => {
+  const page = await pageFor(t);
+  await page.evaluate(() => {
+    const created = '2026-12-25 20:10:10';
+    window.pages = {
+      first: { messages: [{ id:'1234567890abcdef', archived:true, task:null, reply:'Previous answer', created, answered:created }], older:true },
+      '1234567890abcdef': { messages: [{ id:'1111111111111111', archived:true, task:'Previous question', reply:null, created, files:['example.pdf'] }], older:false },
+    };
+  });
+  await page.keyboard.press('Control+n');
+  await page.getByRole('option').filter({hasText:'Message your Dot'}).click();
+  await page.getByRole('button', {name:'Earlier messages'}).click();
+  await page.getByText('example.pdf').waitFor();
+  await page.getByRole('button', {name:'Refresh messages'}).click();
+  await page.waitForFunction(() => window.calls.filter(c => c.method === 'dot.inbox').length >= 3);
+  assert.equal(await page.locator('.dot-question').count(), 1);
+  assert.equal(await page.locator('.dot-answer').count(), 1);
+  assert.equal(await page.getByText('Queued', { exact:false }).count(), 0);
+  assert.equal(await page.evaluate(() => window.calls.some(c => c.method === 'dot.inbox' && c.params.action !== 'history')), false);
 });

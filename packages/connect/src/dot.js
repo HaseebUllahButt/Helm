@@ -2,7 +2,7 @@ import { execFile } from 'node:child_process';
 
 // Every entry point uses the same saved tool. Never take a command, folder,
 // account or target machine from a message.
-export function dotInbox(tool, { action, text, id, limit = 50 }) {
+export function dotInbox(tool, { action, text, id, limit = 50, before }) {
   if (!tool) throw new Error('The Dot inbox is unavailable.');
   const sending = action === 'send';
   if (sending) {
@@ -11,8 +11,12 @@ export function dotInbox(tool, { action, text, id, limit = 50 }) {
   } else if (action !== 'history' || !Number.isSafeInteger(limit) || limit < 1) {
     throw new Error('Invalid Dot request.');
   }
+  if (before != null && (sending || typeof before !== 'string' || !/^[a-f0-9]{16}$/.test(before))) {
+    throw new Error('Invalid Dot history position.');
+  }
   const [cmd, ...base] = tool.argv;
   const args = sending ? ['send', '--id', id, '-'] : ['history', '--limit', String(limit)];
+  if (before) args.push('--before', before);
   return new Promise((resolve, reject) => {
     const child = execFile(cmd, [...base, ...args], {
       cwd: tool.cwd || undefined, timeout: 20000, maxBuffer: 16 * 1024 * 1024,

@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import type { Client, Environment } from '../client';
 import { errorMessage } from '../errors';
 import { BackIcon, Icon } from '../Icon';
@@ -6,14 +6,25 @@ import { Markdown } from '../Markdown';
 import { usePageHidden } from '../usePageHidden';
 import '../dot.css';
 
-type Message = { id: string; created: string; task: string; reply: string | null; answered: string | null };
+type Message = { id: string; created: string; task: string | null; reply: string | null; answered: string | null;
+  archived?: boolean; files?: string[]; links?: [string, string][]; quote?: string };
+function ArchivedText({ message, text }: { message: Message; text: string }) {
+  return <div className="dot-archive">
+    {message.quote && <blockquote>{message.quote}</blockquote>}
+    {text}
+    {message.files?.map((name, i) => <div className="dot-file" key={i}><Icon name="folder" size={14} /> {name}</div>)}
+    {message.links?.map(([label, href], i) => /^https?:\/\//i.test(href) &&
+      <a key={i} href={href} rel="noopener noreferrer" target="_blank">{label || href}</a>)}
+  </div>;
+}
 type History = { messages: Message[]; older: boolean };
 const time = (value: string) => new Date(value.replace(' ', 'T') + 'Z')
   .toLocaleString(undefined, { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
 
 export function DotView({ client, host, onBack }: { client: Client; host?: Environment; onBack: () => void }) {
   const [history, setHistory] = useState<History>();
-  const [limit, setLimit] = useState(50);
+  const [loadingPast, setLoadingPast] = useState(false);
+  const anchor = useRef<{ row: HTMLElement; top: number }>();
   const [refresh, reload] = useState(0);
   const [error, setError] = useState('');
   const [draft, setDraft] = useState('');
@@ -30,9 +41,14 @@ export function DotView({ client, host, onBack }: { client: Client; host?: Envir
     let closed = false, timer: ReturnType<typeof setTimeout>;
     const read = async () => {
       try {
-        const next = await client.rpc<History>(target, 'dot.inbox', { action: 'history', limit });
+        const next = await client.rpc<History>(target, 'dot.inbox', { action: 'history' });
         if (closed) return;
-        setHistory(next);
+        setHistory(prev => {
+          // Refresh the newest page without downloading earlier pages again.
+          const overlap = prev?.messages.findIndex(m => m.id === next.messages[0]?.id) ?? -1;
+          if (!prev || !next.older || overlap <= 0) return next;
+          return { older: prev.older, messages: [...prev.messages.slice(0, overlap), ...next.messages] };
+        });
         setError('');
         timer = setTimeout(read, 5000);
       } catch (e) {
@@ -41,11 +57,32 @@ export function DotView({ client, host, onBack }: { client: Client; host?: Envir
     };
     void read();
     return () => { closed = true; clearTimeout(timer); };
-  }, [target, client, limit, refresh, hidden]);
+  }, [target, client, refresh, hidden]);
 
-  useEffect(() => {
+  const earlier = async () => {
+    const before = history?.messages[0]?.id;
+    if (!target || !before || loadingPast) return;
+    setLoadingPast(true);
+    try {
+      const page = await client.rpc<History>(target, 'dot.inbox', { action: 'history', before });
+      const row = scroller.current?.querySelector('article');
+      if (row) anchor.current = { row, top: row.getBoundingClientRect().top };
+      pinned.current = false;
+      setHistory(prev => prev?.messages[0]?.id === before
+        ? { older: page.older, messages: [...page.messages, ...prev.messages] } : prev);
+    } catch (e) {
+      setError(errorMessage(e));
+    } finally {
+      setLoadingPast(false);
+    }
+  };
+
+  useLayoutEffect(() => {
     const el = scroller.current;
-    if (el && pinned.current) el.scrollTop = el.scrollHeight;
+    const held = anchor.current;
+    anchor.current = undefined;
+    if (el && held?.row.isConnected) el.scrollTop += held.row.getBoundingClientRect().top - held.top;
+    else if (el && pinned.current) el.scrollTop = el.scrollHeight;
   }, [history]);
 
   const send = async () => {
@@ -90,14 +127,18 @@ export function DotView({ client, host, onBack }: { client: Client; host?: Envir
         <p>Send a question or a task. You can continue here from any machine.</p>
       </div>}
       <div className="dot-column" aria-live="polite">
-        {history?.older && <button className="linkish" onClick={() => { pinned.current = false; setLimit(n => n + 50); }}>Earlier messages</button>}
+        {history?.older && <button className="linkish" disabled={loadingPast} onClick={() => void earlier()}>
+          {loadingPast ? 'Loading…' : 'Earlier messages'}
+        </button>}
         {history?.messages.map(m => <article key={m.id}>
-          <div className="dot-question">{m.task}</div>
-          <div className="dot-stamp">{time(m.created)}{m.reply === null && ' · Queued'}</div>
+          {m.task !== null && <>
+            <div className="dot-question">{m.archived ? <ArchivedText message={m} text={m.task} /> : m.task}</div>
+            <div className="dot-stamp">{time(m.created)}{!m.archived && m.reply === null && ' · Queued'}</div>
+          </>}
           {m.reply !== null && <div className="dot-answer">
             <img className="dot-mark" src="/dot.png" alt="" />
             <div><strong>Dot</strong> {m.answered && <time>{time(m.answered)}</time>}
-              <Markdown text={m.reply} /></div>
+              {m.archived ? <ArchivedText message={m} text={m.reply} /> : <Markdown text={m.reply} />}</div>
           </div>}
         </article>)}
       </div>
