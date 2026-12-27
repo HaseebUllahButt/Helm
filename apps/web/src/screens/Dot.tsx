@@ -74,7 +74,7 @@ export function DotView({ client, host, onBack }: { client: Client; host?: Envir
   return <>
     <div className="bar">
       <button className="iconbtn back" aria-label="Back" onClick={onBack}><BackIcon /></button>
-      <span className="dot-mark" aria-hidden="true" />
+      <img className="dot-mark" src="/dot.png" alt="" />
       <div className="titles"><h1>Dot</h1></div>
       <button className="iconbtn" aria-label="Refresh messages" title="Refresh messages" disabled={!target}
         onClick={() => reload(n => n + 1)}><Icon name="refresh" /></button>
@@ -85,7 +85,7 @@ export function DotView({ client, host, onBack }: { client: Client; host?: Envir
     }}>
       {!history && target && !error && <p className="dot-note">Loading messages…</p>}
       {history?.messages.length === 0 && <div className="dot-welcome">
-        <span className="dot-mark" aria-hidden="true" />
+        <img className="dot-mark" src="/dot.png" alt="" />
         <h2>Message Dot</h2>
         <p>Send a question or a task. You can continue here from any machine.</p>
       </div>}
@@ -95,7 +95,7 @@ export function DotView({ client, host, onBack }: { client: Client; host?: Envir
           <div className="dot-question">{m.task}</div>
           <div className="dot-stamp">{time(m.created)}{m.reply === null && ' · Queued'}</div>
           {m.reply !== null && <div className="dot-answer">
-            <span className="dot-mark" aria-hidden="true" />
+            <img className="dot-mark" src="/dot.png" alt="" />
             <div><strong>Dot</strong> {m.answered && <time>{time(m.answered)}</time>}
               <Markdown text={m.reply} /></div>
           </div>}
