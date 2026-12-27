@@ -193,4 +193,5 @@ test('one Dot inbox handles both PCs and never treats message text as arguments'
   assert.deepEqual(await call('Laptop', { action: 'send', text, id }), { id });
   assert.deepEqual(await call('Desktop', { action: 'history' }), { messages: [text] });
   await assert.rejects(call('Laptop', { action: 'start' }), /Invalid Dot request/);
+  await assert.rejects(call('Laptop', { action: 'history', before: '--machine' }), /Invalid Dot history position/);
 });

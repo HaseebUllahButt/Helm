@@ -179,5 +179,7 @@ Press Ctrl+N or Cmd+N. Select Dot in the machine list.
 All machines open the same conversation. The machine with the signed
 `dot-task` tool stores the messages. Sending uses `send --id ID -` with
 text on standard input. Opening the conversation uses `history --limit N`.
+Earlier messages uses `--before ID` to keep the reading position. Imported
+messages have an author and timestamp. They never enter the task queue.
 Dot receives pending messages when it checks its inbox. A machine switch
 does not start an agent or change the message history.
