@@ -172,3 +172,12 @@
   Start a chat or delegate through the shared account. Restart Helm and
   check the same address. Stop the model and check that the account leaves
   the picker. Run `test/local-models.test.mjs` for the service tests.
+
+## Dot
+
+Press Ctrl+N or Cmd+N. Choose a machine, then select Dot below Chat now.
+All machines open the same conversation. The machine with the signed
+`dot-task` tool stores the messages. Sending uses `send --id ID -` with
+text on standard input. Opening the conversation uses `history --limit N`.
+Dot receives pending messages when it checks its inbox. A machine switch
+does not start an agent or change the message history.

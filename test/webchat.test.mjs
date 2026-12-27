@@ -480,29 +480,3 @@ for (const [enabled, numbered] of [[false, false], [true, false], [true, true]])
   assert.equal((await waitFor(() => host.written[2])).text, 'A later question');
   await sessions.kill(chat.id);
 });
-
-test('Dot sends each message once to the chosen inbox and matches the reply without a browser', async () => {
-  const p = webchatProfile('dot', { site: 'dot', machine: 'VM' });
-  assert.equal(webchatModels(p.env).default, 'Dot');
-  assert.throws(() => webchatProfile('dot', { site: 'dot' }), /--machine/);
-  const input = new PassThrough(), lines = [], calls = [];
-  const id = '1234567890abcdef';
-  const worker = runWebchatWorker({
-    env: { ...p.env, HELM_SESSION_ID: 'chat1' }, input, write: l => lines.push(JSON.parse(l)),
-    dotTool: async (machine, args, text) => {
-      calls.push([machine, args, text]);
-      if (args[0] === 'send') return { id };
-      return { id, reply: calls.length === 2 ? null : 'answer' };
-    },
-  });
-  input.end(JSON.stringify({ type: 'ask', text: 'hello\n--model', turnId: 'a' }) + '\n');
-  await worker;
-  assert.deepEqual(calls, [
-    ['VM', ['send', '-'], '[Helm chat chat1]\nhello\n--model'],
-    ['VM', ['result', id, '--wait', '60'], ''],
-    ['VM', ['result', id, '--wait', '60'], ''],
-  ]);
-  assert.deepEqual(lines.map(l => l.type), ['ready', 'sent', 'progress', 'answer']);
-  assert.equal(lines.at(-1).text, 'answer');
-  assert.equal(lines.at(-1).turnId, 'a');
-});

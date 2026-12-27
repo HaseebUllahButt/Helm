@@ -275,12 +275,9 @@ export function toolsNote() {
  * like any account in helm agents, but answer questions only.
  */
 export function webchatNote(profiles = loadProfiles()?.profiles ?? []) {
-  const accounts = profiles.filter(p => p.engine === 'webchat' && !p.disabled);
-  const dots = accounts.filter(p => p.env?.HELM_WEBCHAT_SITE === 'dot').map(p => p.id);
-  const names = accounts.filter(p => p.env?.HELM_WEBCHAT_SITE !== 'dot').map(p => p.id);
-  const inbox = dots.length ? `[Helm Dot inbox: Send only requested text with helm delegate ${dots[0]} -- "task". Dot reads queued messages when it checks its inbox. Never repeat a pending task.]` : '';
-  if (!names.length) return inbox;
-  return [inbox, `[Helm web chats: The accounts ${names.join(', ')} are signed-in web chats. They only answer questions: no files, tools or commands. Ask with helm delegate <account> --wait -- "question". Put all context into the question. Send follow-ups to the same helper with helm say.]`].filter(Boolean).join('\n');
+  const names = profiles.filter((p) => p.engine === 'webchat' && !p.disabled).map((p) => p.id);
+  if (!names.length) return '';
+  return `[Helm web chats: The accounts ${names.join(', ')} are signed-in web chats. They only answer questions: no files, tools or commands. Ask with helm delegate <account> --wait -- "question". Put all context into the question. Send follow-ups to the same helper with helm say.]`;
 }
 
 // Only notes for tools this machine can use: each one rides along in every session.

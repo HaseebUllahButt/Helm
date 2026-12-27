@@ -7,7 +7,7 @@ import { EngineMark } from './EngineMark';
 import { Icon } from './Icon';
 import type { Client, DirEntry, Environment, Session } from './client';
 import { watchAccounts } from './accountsCache';
-import { accountsFrom, isDot, loadPrefs, rememberFolder, savePrefs, type Account, type PickerPrefs } from './accounts';
+import { accountsFrom, loadPrefs, rememberFolder, savePrefs, type Account, type PickerPrefs } from './accounts';
 import { useAccountLimits } from './AccountLimits';
 import { balanced, windowsOf } from './balancer';
 import { isOut, outUntil } from '@helm/protocol/balance';
@@ -101,7 +101,7 @@ const checked = (at: number, now: number) => {
   return s < 10 ? 'just now' : s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)}m ago` : `${Math.round(s / 3600)}h ago`;
 };
 
-export function NewChat({ client, envs, envId, initialFolder, quick: startQuick = false, near, onFolder, onClose, onStarting, engineOf }: {
+export function NewChat({ client, envs, envId, initialFolder, quick: startQuick = false, near, onFolder, onDot, onClose, onStarting, engineOf }: {
   client: Client;
   envs: Environment[];
   /** Start on this machine's folder step instead of asking which machine. */
@@ -112,6 +112,7 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
   quick?: boolean;
   /** The machine on screen: asked about first, with the cursor already on it. */
   near?: string | null;
+  onDot?: () => void;
   onFolder?: (envId: string, folder: string) => void;
   onClose: () => void;
   /** The chat opens at once; `run` starts its agent in the background. */
@@ -460,7 +461,7 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
     const env = machine.id;
     try {
       onStarting(
-        { startParams: params, envId: env, title: quick ? 'Sketch' : where(folder), folder: quick ? null : folder, account: a.account, profileId: a.profile.id, engine: a.engine, agent: isDot(a) ? 'Dot' : engineOf(a.engine).label },
+        { startParams: params, envId: env, title: quick ? 'Sketch' : where(folder), folder: quick ? null : folder, account: a.account, profileId: a.profile.id, engine: a.engine, agent: engineOf(a.engine).label },
         () => client.rpc<{ session: Session }>(env, 'session.start', params, cloneFrom ? 120_000 : 70_000).then((r) => r.session),
       );
       onClose();
@@ -468,6 +469,7 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
   };
 
   const rows = useMemo((): Row[] => {
+    const dot: Row | null = onDot ? { id: ':dot', title: 'Dot', sub: 'Message your Dot', icon: 'chat', pick: onDot } : null;
     if (step === 'machine') {
       const all = envs.map((e): Row => ({
         id: e.id, title: e.name, icon: 'machine', sub: e.online ? 'online' : 'offline', disabled: !e.online,
@@ -517,6 +519,7 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
       const quickRow: Row = { id: QUICK_ROW, title: 'Chat now', icon: 'chat', pick: pickQuick };
       const githubRow: Row = { id: GITHUB_ROW, title: 'Copy from GitHub', icon: 'github', pick: () => go('github') };
       if (!query || matches(githubRow, query)) out.unshift(githubRow);
+      if (dot && matches(dot, query)) out.unshift(dot);
       if (!query || matches({ ...quickRow, sub: 'sketch no folder quick' }, query)) out.unshift(quickRow);
       // Offered once the typed name is not a folder that is already there.
       const known = [...(hits ?? []), ...(home ?? []), ...(inside[newParent] ?? [])];
@@ -560,9 +563,9 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
         return until ? `out until ${new Date(until * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : 'out of limit';
       };
       return ordered.map((a): Row => ({
-        id: a.key, engine: a.engine, title: isDot(a) ? 'Dot' : engineOf(a.engine).label,
+        id: a.key, engine: a.engine, title: engineOf(a.engine).label,
         group: hiddenView ? 'Hidden agents' : undefined,
-        sub: isDot(a) ? `${a.account} · Send to inbox` : twins.has(`${a.engine}|${a.account}`) ? `${a.account} (${a.profile.id})` : a.account,
+        sub: twins.has(`${a.engine}|${a.account}`) ? `${a.account} (${a.profile.id})` : a.account,
         tag: outTag(a) ?? (moved?.from && a === moved.account ? 'limit left'
           : a.key === picker?.agent ? 'default' : a.key === picker?.last ? 'last used' : undefined),
         hide: () => toggleHidden(a.key),
@@ -579,7 +582,7 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
       pick: () => { setViewHidden(value => !value); setAt(0); input.current?.focus(); },
     });
     return out;
-  }, [step, envs, machine, query, opened, inside, searching, hits, home, accounts, picker, limits, viewHidden, folder, quick, anchor, busy, gh, ghMatches, finding, chosen, cloneParent]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [step, envs, onDot, machine, query, opened, inside, searching, hits, home, accounts, picker, limits, viewHidden, folder, quick, anchor, busy, gh, ghMatches, finding, chosen, cloneParent]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Where "New folder" puts it: inside the folder the cursor is on when that
   // one is open, beside it otherwise.
