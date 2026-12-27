@@ -1753,6 +1753,7 @@ export class Sessions extends EventEmitter {
       // driver actually finds its process there to rebind.
       procHost: this.procs, procId: s.rewindProcId || s.id,
       claudeCommands: s.claudeCommands,
+      claudeCapabilities: s.claudeCapabilities,
       openTurn: () => (s.driver === 'webchat' && this.#resumer.webchatDispatch(s, this.events.tail(s.id, 0))
         || this.events.activeTurn(s.id))?.turnId ?? null,
       pendingEvents: () => this.events.pending(s.id),
@@ -1819,6 +1820,10 @@ export class Sessions extends EventEmitter {
         if (['pi', 'omp'].includes(s.engine) && s[key] != null && typeof info[key] === 'string' && s[key] !== info[key]) {
           s[key] = info[key]; changed = true;
         }
+      }
+      if (info.claudeCapabilities && `${s.claudeCapabilities}` !== `${info.claudeCapabilities}`) {
+        s.claudeCapabilities = info.claudeCapabilities;
+        changed = true;
       }
       const mode = reportedMode(s.engine, info);
       if (mode && s.mode !== mode) { s.mode = mode; changed = true; }

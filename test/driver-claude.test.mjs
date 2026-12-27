@@ -629,6 +629,32 @@ test('a lost "ended" message does not leave a Claude chat at work: its own list 
   await driver.suspend();
 });
 
+test('a background helper at work does not make an idle Claude chat busy, and a restart keeps Send now', async () => {
+  let receive;
+  const pipe = { write: () => {}, onData: cb => { receive = cb; }, onExit: () => {}, detach: () => {} };
+  const { driver, log } = make('plain', { procId: 'alive', procHost: { hasProc: () => true, procPipe: () => pipe },
+    openTurn: () => null, claudeCapabilities: ['interrupt_send_now_v1'], resumeEvents: () => [] });
+  await driver.start();
+  assert.equal(driver.steersNow, true);
+  const frame = (m) => receive(JSON.stringify(m) + '\n');
+  const helper = { parent_tool_use_id: 'toolu_spawn' };
+  frame({ type: 'assistant', ...helper, message: { content: [{ type: 'tool_use', id: 'toolu_wait', name: 'Bash', input: { command: 'sleep 400' } }] } });
+  frame({ type: 'system', subtype: 'task_started', task_id: 'wait', tool_use_id: 'toolu_wait', task_type: 'local_bash' });
+  frame({ type: 'system', subtype: 'task_notification', task_id: 'wait', tool_use_id: 'toolu_wait', status: 'completed', summary: 'sleep 400' });
+  frame({ type: 'user', ...helper, message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_wait', content: 'ok' }] } });
+  assert.equal(log.of('item.start').find(e => e.id === 'toolu_wait').parentId, 'toolu_spawn');
+  assert.deepEqual(log.of('turn.start'), []);
+  assert.equal(driver.status, 'idle');
+
+  // The helper's report does wake Claude, and only that is the reason.
+  frame({ type: 'system', subtype: 'task_notification', task_id: 'agent', tool_use_id: 'toolu_spawn', status: 'completed', summary: 'Site is live' });
+  frame({ type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text: 'It is live.' }] } });
+  const [wake] = log.of('turn.start');
+  assert.equal(wake.wake, true);
+  assert.deepEqual(wake.cause.map(c => c.summary), ['Site is live']);
+  await driver.suspend();
+});
+
 test('a Claude helper woken by SendMessage clears its first card when it ends, also after TaskStop and a reattach', async () => {
   let receive;
   const pipe = { onData: cb => { receive = cb; }, onExit: () => {}, detach: () => {} };
