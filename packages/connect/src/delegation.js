@@ -11,9 +11,9 @@ import { createHash } from 'node:crypto';
 import { browserNote, browserReady } from './browser.js';
 import { loadOwner } from '../../protocol/owner.js';
 import { balance, pickRoomiest } from '../../protocol/balance.js';
-import { resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { fileLines } from './file-lines.js';
-import { expand } from './paths.js';
+import { collapse, expand, SCRATCH_DIR } from './paths.js';
 import { CLAUDE_OUTPUT_CHARS, CLAUDE_READ_TOKENS, CODEX_OUTPUT_TOKENS } from './read-limits.js';
 
 /** Same words as SAFETY_BLOCK in apps/web/src/errors.ts. */
@@ -284,6 +284,15 @@ export function webchatNote(profiles = loadProfiles()?.profiles ?? []) {
 const sharedKeyNote = '[Helm keys: Agent tools save output. Use helm run --key NAME -- <command> so only the command receives the value. See helm keys --help.]';
 
 const toolNotes = (parentId, engine) => [parentId && helperNote(parentId), delegationNote(engine), usageNote(engine), webchatNote(), pickupNote(), agentMessageNote(), visualNote(), toolsNote(), browserReady() && browserNote(), process.platform !== 'win32' && sudoNote(), sharedKeyNote, writingNote(), ownerNote()].filter(Boolean).join('\n');
+
+/**
+ * Where files go. Agents left builds, logs and scripts straight in the home
+ * folder of every machine they touched, 90 rows on one of them.
+ */
+export function filesNote(s) {
+  if (!s?.id || s.engine === 'webchat') return '';
+  return `[Helm files: Keep the owner's folders tidy on every machine. Never make a file or folder directly in the home folder, and never leave loose files in Desktop, Documents, Downloads or Pictures. Put scripts, logs, downloads, trial builds and other temporary files in ${collapse(join(SCRATCH_DIR, s.id))}, also on another machine. Helm deletes that folder with this chat; on another machine, delete it yourself when the job ends. Make a new project or clone beside related projects; find them with helm chat-folder --find "words". Put an app that must stay on in ~/apps/<name>. Put a finished file for the owner in the Documents folder that fits, and say where it is. Look for a folder that fits before you make one. Replace old versions; do not keep numbered copies. Never move or delete files you did not make unless the owner asks. A place the owner names always wins.]`;
+}
 
 export function quickChatNote(s) {
   if (!s.quick || s.engine === 'webchat' || s.delegation) return '';

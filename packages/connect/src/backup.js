@@ -1,7 +1,8 @@
 import { createCipheriv, createDecipheriv, createHash, randomBytes, scryptSync } from 'node:crypto';
 import { closeSync, existsSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readSync, readdirSync, realpathSync, renameSync, rmSync, writeFileSync, writeSync } from 'node:fs';
-import { resolve, join, dirname, sep } from 'node:path';
+import { basename, resolve, join, dirname, sep } from 'node:path';
 import { homedir } from 'node:os';
+import { COPIES_DIR, SCRATCH_DIR } from './paths.js';
 import { REVIEW_FILE } from './restore-guard.js';
 import { KEY_NAME, SEALED_NAME } from './sudo.js';
 
@@ -14,6 +15,8 @@ const OWN_LINK = /^helm-node(\.\d+\.tmp)?$/;
 /** Whether a saved path stays below the restore folder. Only Windows reads a backslash as a folder mark. */
 const safePath = path => typeof path === 'string' && !!path && !path.includes('\0') && !(process.platform === 'win32' && path.includes('\\'))
   && !path.split('/').some(p => !p || p === '.' || p === '..' || p === REVIEW_FILE);
+// Project copies and scratch files hold links, and nothing a restore needs.
+const NOT_DATA = new Set([basename(COPIES_DIR), basename(SCRATCH_DIR)]);
 const inside = (parent, child) => child === parent || child.startsWith(parent + sep);
 const key = (password, salt) => {
   if (!Buffer.isBuffer(password) || password.length < 12) fail('Use a secret with at least 12 bytes. Pass it in memory, not in command arguments.');
@@ -44,6 +47,7 @@ function* entries(root, count, prefix = '') {
   for (const name of readdirSync(join(root, prefix)).sort()) {
     if (NEVER_BACKED_UP.has(name)) continue;
     const path = prefix ? `${prefix}/${name}` : name;
+    if (!prefix && NOT_DATA.has(name)) continue;
     const full = join(root, path), stat = lstatSync(full);
     if (!prefix && stat.isSymbolicLink() && OWN_LINK.test(name)) continue;
     if (!stat.isDirectory() && !stat.isFile()) fail(`Use an offline folder with only regular files and folders. Remove this ${stat.isSymbolicLink() ? 'link' : 'special file'} from the copy: ${path}`);
