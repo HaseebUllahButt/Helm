@@ -1,7 +1,7 @@
 // helm webchat: make a signed-in web chat a Helm account (webchat/).
 import { parseAgentArgs } from './agent-args.js';
 
-const USAGE = 'helm webchat add <account> --site gemini|chatgpt|claude --profile <browser profile> [--model <name>] [--temporary] [--machine <name>] | list [--json] | remove <account>';
+const USAGE = 'helm webchat add <account> --site gemini|chatgpt|claude --profile <browser profile> [--model <name>] [--temporary] [--machine <name>] | add <account> --site dot --machine <inbox machine> | list [--json] | remove <account>';
 
 export async function runWebchatCommand(args, { rpc, self, findSession, machine, print = console.log, env = process.env } = {}) {
   const { words, options } = parseAgentArgs(args, { values: ['site', 'profile', 'model', 'machine'], switches: ['temporary', 'json'] });
@@ -14,7 +14,7 @@ export async function runWebchatCommand(args, { rpc, self, findSession, machine,
   }
   if (command === 'add') {
     if (!name || extra.length) throw new Error(USAGE);
-    if (!options.site) throw new Error('Choose the site: --site gemini, --site chatgpt or --site claude.');
+    if (!options.site) throw new Error('Choose the site: --site gemini, --site chatgpt --site claude or --site dot.');
     // A machine name is checked now, so a typo does not wait for the first question.
     if (options.machine) machine(options.machine);
     const { account, replaced } = accounts.addWebchat(name, {
@@ -22,7 +22,7 @@ export async function runWebchatCommand(args, { rpc, self, findSession, machine,
       machine: options.machine ?? null, temporary: !!options.temporary,
     });
     print(`${replaced ? 'Changed' : 'Added'} ${account.id}: ${line(account)}`);
-    print(`Sign in to ${account.siteLabel} in the browser profile "${account.profile}" first.`);
+    if (account.site !== 'dot') print(`Sign in to ${account.siteLabel} in the browser profile "${account.profile}" first.`);
     print(`Ask it: helm delegate ${account.id} -- "your question"`);
     return 0;
   }
@@ -45,6 +45,7 @@ export async function runWebchatCommand(args, { rpc, self, findSession, machine,
 }
 
 function line(a) {
+  if (a.site === 'dot') return `Dot inbox on ${a.machine}`;
   return [a.siteLabel, `profile ${a.profile}`, a.model ? `model ${a.model}` : 'model: the site default',
     a.temporary ? 'temporary chats' : 'saved chats', a.machine ? `browser on ${a.machine}` : null].filter(Boolean).join(', ');
 }

@@ -14,10 +14,13 @@ const NAME = /^[A-Za-z0-9][A-Za-z0-9._-]{0,40}$/;
 export function webchatProfile(id, { site, profile, model = null, machine = null, temporary = false }) {
   if (!NAME.test(String(id ?? ''))) throw new Error('Name the account with letters, digits, dot, dash or underscore (41 at most).');
   const s = siteFor(site);
-  if (!profile || typeof profile !== 'string') throw new Error('Name the browser profile that is signed in to the site: --profile <name>. helm browser profiles lists them.');
+  if (site === 'dot') {
+    if (!machine || profile || temporary || model) throw new Error('For Dot, use --machine with the machine that runs dot-task. Omit --profile, --temporary and --model.');
+    model = 'Dot';
+  } else if (!profile || typeof profile !== 'string') throw new Error('Name the browser profile that is signed in to the site: --profile <name>. helm browser profiles lists them.');
   return {
     id,
-    label: `${s.label} web · ${id}`,
+    label: site === 'dot' ? s.label : `${s.label} web · ${id}`,
     engine: ENGINE,
     cmd: 'helm',
     args: [],
@@ -25,7 +28,7 @@ export function webchatProfile(id, { site, profile, model = null, machine = null
       // First: this value names the account (settings.js accountKey).
       HELM_WEBCHAT_HOME: `~/.helm/webchat/${id}`,
       HELM_WEBCHAT_SITE: s.id,
-      HELM_WEBCHAT_PROFILE: profile,
+      ...(profile ? { HELM_WEBCHAT_PROFILE: profile } : {}),
       ...(model ? { HELM_WEBCHAT_MODEL: model } : {}),
       ...(machine ? { HELM_WEBCHAT_MACHINE: machine } : {}),
       ...(temporary ? { HELM_WEBCHAT_TEMPORARY: '1' } : {}),

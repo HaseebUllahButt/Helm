@@ -179,6 +179,8 @@ export const USAGE = `helm - Control your coding agents from anywhere
     --model <name>                  Choose this model in the site's model picker
     --temporary                     Use a temporary chat, so answers do not stay in the site history
     --machine <name>                Use the browser of that machine
+  helm webchat add <account> --site dot --machine <inbox machine>
+                                    Send messages through the dot-task tool on that machine
   helm webchat list [--json]        List web chat accounts
   helm webchat remove <account>     Remove a web chat account
   helm handoff <machine> [text...]  Move code and this task to another machine
@@ -730,7 +732,9 @@ const DETAILS = {
   It runs on this machine only; --machine is not supported yet.`,
 
   webchat: `
-  A web chat account types each question into the site in the owner's
+  Dot uses the signed inbox. It receives text only. Ask Dot to check
+  its inbox if it is idle. Stop ends the wait and leaves the task in Dot.
+  Other web chat accounts type each question into the site in the owner's
   browser and returns the answer. It cannot use tools, files or commands.
   Sign in to the site in that browser profile first.
   Use it like any account: helm delegate <account> -- "question".

@@ -1,7 +1,7 @@
 import { CodexLogin } from '../CodexLogin';
 import type { LoginChoice } from '../accountsCache';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { accountsFrom, loadPrefs, savePrefs, type Account, type PickerPrefs } from '../accounts';
+import { accountsFrom, isDot, loadPrefs, savePrefs, type Account, type PickerPrefs } from '../accounts';
 import { watchAccounts } from '../accountsCache';
 import { type Client, type Environment, type ModelList, type Session } from '../client';
 import { EngineMark } from '../EngineMark';
@@ -159,7 +159,7 @@ export function Home({ client, machines, needs, brain, near, onOpenMachine, onDa
       mode: now.mode && now.mode !== 'plan' ? now.mode : undefined, speed: now.speed || undefined,
     };
     try { onStart(
-      { startParams: params, envId: env, title: 'Sketch', folder: null, account: agent.account, profileId: agent.profile.id, engine: agent.engine, agent: engineOf(agent.engine).label },
+      { startParams: params, envId: env, title: 'Sketch', folder: null, account: agent.account, profileId: agent.profile.id, engine: agent.engine, agent: isDot(agent) ? 'Dot' : engineOf(agent.engine).label },
       () => client.rpc<{ session: Session }>(env, 'session.start', params, 70_000).then((r) => r.session),
       text.trim(),
     ); setText(''); } catch { setError('Cannot save this chat. Keep your text and try again.'); }
@@ -176,7 +176,7 @@ export function Home({ client, machines, needs, brain, near, onOpenMachine, onDa
   // Two accounts with the same name also show the alias that starts each.
   const agentName = (a: Account) => {
     const twin = shown.some((b) => b !== a && b.engine === a.engine && b.account === a.account);
-    const name = a.account === 'default' ? engineOf(a.engine).label : `${engineOf(a.engine).label} · ${a.account}`;
+    const name = isDot(a) ? 'Dot' : a.account === 'default' ? engineOf(a.engine).label : `${engineOf(a.engine).label} · ${a.account}`;
     return twin ? `${name} (${a.profile.id})` : name;
   };
 
@@ -212,7 +212,7 @@ export function Home({ client, machines, needs, brain, near, onOpenMachine, onDa
         ) : sheet === 'agent' && agent && machine ? (
           <ChoiceSheet
             title={`Agent on ${machine.name}`} current={agent.key}
-            choices={shown.map((a) => ({ id: a.key, label: engineOf(a.engine).label, hint: a.account, icon: <EngineMark engine={engineOf(a.engine).cls} /> }))}
+            choices={shown.map((a) => ({ id: a.key, label: isDot(a) ? 'Dot' : engineOf(a.engine).label, hint: a.account, icon: <EngineMark engine={engineOf(a.engine).cls} /> }))}
             onPick={(id) => { setAccount(id); setSheet(null); box.current?.focus(); }}
             onClose={() => setSheet(null)}
           />
