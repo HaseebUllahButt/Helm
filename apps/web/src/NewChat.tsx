@@ -7,7 +7,7 @@ import { EngineMark } from './EngineMark';
 import { Icon } from './Icon';
 import type { Client, DirEntry, Environment, Session } from './client';
 import { watchAccounts } from './accountsCache';
-import { accountsFrom, loadPrefs, rememberFolder, savePrefs, type Account, type PickerPrefs } from './accounts';
+import { accountsFrom, isDot, loadPrefs, rememberFolder, savePrefs, type Account, type PickerPrefs } from './accounts';
 import { useAccountLimits } from './AccountLimits';
 import { balanced, windowsOf } from './balancer';
 import { isOut, outUntil } from '@helm/protocol/balance';
@@ -460,7 +460,7 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
     const env = machine.id;
     try {
       onStarting(
-        { startParams: params, envId: env, title: quick ? 'Sketch' : where(folder), folder: quick ? null : folder, account: a.account, profileId: a.profile.id, engine: a.engine, agent: engineOf(a.engine).label },
+        { startParams: params, envId: env, title: quick ? 'Sketch' : where(folder), folder: quick ? null : folder, account: a.account, profileId: a.profile.id, engine: a.engine, agent: isDot(a) ? 'Dot' : engineOf(a.engine).label },
         () => client.rpc<{ session: Session }>(env, 'session.start', params, cloneFrom ? 120_000 : 70_000).then((r) => r.session),
       );
       onClose();
@@ -560,9 +560,9 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
         return until ? `out until ${new Date(until * 1000).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}` : 'out of limit';
       };
       return ordered.map((a): Row => ({
-        id: a.key, engine: a.engine, title: engineOf(a.engine).label,
+        id: a.key, engine: a.engine, title: isDot(a) ? 'Dot' : engineOf(a.engine).label,
         group: hiddenView ? 'Hidden agents' : undefined,
-        sub: twins.has(`${a.engine}|${a.account}`) ? `${a.account} (${a.profile.id})` : a.account,
+        sub: isDot(a) ? `${a.account} · Send to inbox` : twins.has(`${a.engine}|${a.account}`) ? `${a.account} (${a.profile.id})` : a.account,
         tag: outTag(a) ?? (moved?.from && a === moved.account ? 'limit left'
           : a.key === picker?.agent ? 'default' : a.key === picker?.last ? 'last used' : undefined),
         hide: () => toggleHidden(a.key),

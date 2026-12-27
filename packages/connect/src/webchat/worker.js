@@ -17,6 +17,7 @@ import { readJsonLines } from '../drivers/index.js';
 import { guestId } from '../browser-cli.js';
 import { webchatConfig } from './config.js';
 import { siteFor } from './sites/index.js';
+import { askDot } from './dot.js';
 import { askSite, stopSite } from './turn.js';
 
 /**
@@ -61,7 +62,7 @@ export async function browserFor({ rpc, self, findSession, machine, sessionId, m
   };
 }
 
-export async function runWebchatWorker({ rpc, self, findSession, machine, env = process.env, input = process.stdin, write = (line) => process.stdout.write(line), ask = askSite, stop = stopSite }) {
+export async function runWebchatWorker({ rpc, self, findSession, machine, env = process.env, input = process.stdin, write = (line) => process.stdout.write(line), dotTool, ask = askSite, stop = stopSite }) {
   const config = webchatConfig(env);
   const site = siteFor(config.site);
   const sessionId = env.HELM_SESSION_ID;
@@ -73,10 +74,22 @@ export async function runWebchatWorker({ rpc, self, findSession, machine, env = 
   const queue = [];
 
   async function handle(m) {
-    const turn = { turnId: m.turnId, stopped: false };
+    const turn = { turnId: m.turnId, stopped: false, controller: new AbortController() };
     current = turn;
     let submitted = false;
     try {
+      if (site.id === 'dot') {
+        const text = await askDot({
+          machine: config.machine, sessionId, text: m.text, tool: dotTool, signal: turn.controller.signal,
+          sending: () => { submitted = true; },
+          queued: (id) => {
+            out({ type: 'sent', turnId: m.turnId });
+            out({ type: 'progress', turnId: m.turnId, text: `Dot inbox · ${id}\nAsk Dot to check its inbox if it is idle.` });
+          },
+        });
+        out({ type: turn.stopped ? 'stopped' : 'answer', turnId: m.turnId, text, model: config.model });
+        return;
+      }
       const b = await browserReady();
       const result = await ask(b, {
         site, question: String(m.text ?? ''), profile: config.profile, model: config.model, temporary: config.temporary,
@@ -105,6 +118,7 @@ export async function runWebchatWorker({ rpc, self, findSession, machine, env = 
       if (m?.type === 'stop') {
         if (current) current.stopped = true;
         queue.length = 0;
+        if (site.id === 'dot') { current?.controller.abort(); return; }
         // Press stop now: the turn loop may wait a moment before it looks again.
         void browserReady().then((b) => stop(b, { site, tabId: lastTab, profile: config.profile })).catch(() => {});
         return;
