@@ -127,9 +127,9 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
   const listId = useId();
   const list = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  // One machine online: there is nothing to choose, so it starts on its folders.
+  // A connected Dot is another choice even with a single computer online.
   const online = envs.filter((e) => e.online);
-  const startEnv = envId ? envs.find((e) => e.id === envId && e.online) : online.length === 1 ? online[0] : undefined;
+  const startEnv = envId ? envs.find((e) => e.id === envId && e.online) : !onDot && online.length === 1 ? online[0] : undefined;
   const [step, setStep] = useState<Step>(startEnv ? initialFolder || startQuick ? 'cli' : 'folder' : 'machine');
   const [machine, setMachine] = useState<Environment | null>(startEnv ?? null);
   const folderScope = useRef({ machine: startEnv?.id ?? null, active: true });
@@ -469,12 +469,12 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
   };
 
   const rows = useMemo((): Row[] => {
-    const dot: Row | null = onDot ? { id: ':dot', title: 'Dot', sub: 'Message your Dot', icon: 'chat', pick: onDot } : null;
     if (step === 'machine') {
       const all = envs.map((e): Row => ({
         id: e.id, title: e.name, icon: 'machine', sub: e.online ? 'online' : 'offline', disabled: !e.online,
         pick: () => { if (machine?.id !== e.id) setMachine(e); go(quick ? 'cli' : 'folder'); },
       }));
+      if (onDot) all.push({ id: ':dot', title: 'Dot', sub: 'Message your Dot', icon: 'chat', pick: onDot });
       // Online first; offline ones stay visible so a missing machine is explained.
       return all.filter((r) => matches(r, query)).sort((a, b) => Number(!!a.disabled) - Number(!!b.disabled));
     }
@@ -519,7 +519,6 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
       const quickRow: Row = { id: QUICK_ROW, title: 'Chat now', icon: 'chat', pick: pickQuick };
       const githubRow: Row = { id: GITHUB_ROW, title: 'Copy from GitHub', icon: 'github', pick: () => go('github') };
       if (!query || matches(githubRow, query)) out.unshift(githubRow);
-      if (dot && matches(dot, query)) out.unshift(dot);
       if (!query || matches({ ...quickRow, sub: 'sketch no folder quick' }, query)) out.unshift(quickRow);
       // Offered once the typed name is not a folder that is already there.
       const known = [...(hits ?? []), ...(home ?? []), ...(inside[newParent] ?? [])];

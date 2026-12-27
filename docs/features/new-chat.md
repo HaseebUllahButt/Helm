@@ -175,7 +175,7 @@
 
 ## Dot
 
-Press Ctrl+N or Cmd+N. Choose a machine, then select Dot below Chat now.
+Press Ctrl+N or Cmd+N. Select Dot in the machine list.
 All machines open the same conversation. The machine with the signed
 `dot-task` tool stores the messages. Sending uses `send --id ID -` with
 text on standard input. Opening the conversation uses `history --limit N`.
