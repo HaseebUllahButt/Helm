@@ -92,7 +92,10 @@ A new tool, or a feature for "every tool", must look at each of these:
   only questions reach the owner. A turn Claude starts by itself (a
   background task ended) can arrive with no stream events. Each step then
   opens from its full message; without that start, waiting messages sat
-  until the whole wake-up ended.
+  until the whole wake-up ended. A background helper's steps also arrive
+  between turns, with `parent_tool_use_id` set. They never start a turn.
+  Claude names its abilities only when a reply starts, so Helm saves them
+  for the restart.
 - **Codex helpers:** a helper that shares its lead's context is a temporary
   copy, and Codex saves no file for it. Helm saves its token counts in
   `codex-helper-usage/` for the Usage screen.

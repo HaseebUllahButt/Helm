@@ -36,7 +36,7 @@ export const pendingSummary = (pending) => ({ pending: pending.length,
 
 const OWN_NOTES = new Set([
   'promptSample', 'unsent', 'transcript', 'externalHome', 'externalLock', 'externalPid', 'nativeHome',
-  'nativePid', 'nativeSocket', 'claudeCommands', 'nativeAgents', 'dismissedNativeFailures', 'nativeSent',
+  'nativePid', 'nativeSocket', 'claudeCommands', 'claudeCapabilities', 'nativeAgents', 'dismissedNativeFailures', 'nativeSent',
   'externalImported', 'externalSource', 'externalTail', 'externalAfter', 'externalImagesVersion',
   'externalTranscriptDigests', 'externalTranscriptDigestBase', 'externalTranscriptPrefixDigest',
   'externalTranscriptRevision', 'originHandoffId', 'delegationReply', 'taskReturnContext', 'lastLimits',
