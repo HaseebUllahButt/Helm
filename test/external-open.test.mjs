@@ -36,6 +36,16 @@ for (const row of rows) test(`${row.engine}: saved outside history opens with th
     const events = sessions.history(opened.id).events;
     assert.ok(events.some(e => e.type === 'turn.start' && e.text === row.user));
     assert.ok(events.some(e => e.type === 'item.delta' && e.text === row.answer));
+    // A device that holds the chat gets only the rest, and the whole page
+    // when the event it names is not the one in this log.
+    const full = sessions.history(opened.id, { tail: 200 });
+    const mark = full.events.findLast(e => e.type === 'turn.start'), { seq, at, type } = mark;
+    const rest = sessions.history(opened.id, { tail: 200, have: { last: seq, seq, at, type } });
+    assert.equal(rest.resumed, true);
+    assert.deepEqual([rest.firstSeq, rest.last, rest.events], [seq + 1, full.last, full.events.filter(e => e.seq > seq)]);
+    for (const have of [{ last: seq, seq, at: at + 1, type }, { last: full.last + 1, seq, at, type }, { last: '1', seq, at, type }]) {
+      assert.deepEqual(sessions.history(opened.id, { tail: 200, have }), full);
+    }
     await sessions.setModel(opened.id, 'model-b');
     await sessions.setEffort(opened.id, 'low');
     assert.equal(driver, undefined, 'tray choices are saved for the next message');
@@ -45,6 +55,25 @@ for (const row of rows) test(`${row.engine}: saved outside history opens with th
     assert.equal(driver.effort, 'low');
     assert.equal(driver.sent, 'next step');
     assert.equal((await sessions.resumeExternal({ engine: row.engine, account: row.engine, id: row.id })).id, opened.id);
+  } finally { await sessions.stop(); }
+});
+
+test('a device that continues a chat also gets the start of an old step that goes on', async () => {
+  const sessions = new Sessions({});
+  const id = 'continued-chat';
+  mkdirSync(join(process.env.HELM_DIR, 'events'), { recursive: true });
+  const log = [{ type: 'turn.start', turnId: 't', text: 'Go' }, { type: 'item.start', id: 'long', turnId: 't', kind: 'command', input: 'watch' }];
+  for (let i = 0; i < 300; i++) log.push({ type: 'item.start', id: `n${i}`, turnId: 't', kind: 'command' });
+  log.push({ type: 'item.delta', id: 'long', text: 'end' });
+  writeFileSync(join(process.env.HELM_DIR, 'events', `${id}.jsonl`), log.map((e, i) => JSON.stringify({ seq: i + 1, at: i + 1, ...e })).join('\n') + '\n');
+  try {
+    sessions.get = () => ({ id });
+    const mark = log.length - 1;
+    const rest = sessions.history(id, { tail: 200, have: { last: mark, seq: mark, at: mark, type: 'item.start', first: 50 } });
+    assert.equal(rest.resumed, true);
+    assert.deepEqual(rest.events.filter(e => e.id === 'long').map(e => e.type), ['item.start', 'item.delta']);
+    assert.equal(rest.events[0].type, 'turn.start', 'with the turn that the step belongs to');
+    assert.ok(rest.events.every(e => e.seq < 50 || e.seq > mark), 'and nothing that the device holds');
   } finally { await sessions.stop(); }
 });
 

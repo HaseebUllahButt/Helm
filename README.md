@@ -2,6 +2,7 @@
 
 Start a coding task in your terminal and answer the agent from your phone.
 Helm brings Claude Code, Codex, OpenCode and other agents into one app across your computers.
+Keep your coding sessions running across your computers, answer agent questions from your phone, and pick up where you left off.
 
 <p align="center">
   <img src="docs/images/desktop.png" width="76%" alt="Helm on desktop with a gallery update open beside two running chats">
@@ -11,14 +12,6 @@ Helm brings Claude Code, Codex, OpenCode and other agents into one app across yo
 *Sample chats in Helm. Track work on your computer and approve a preview from your phone.*
 
 [Setup guide](SETUP.md) · [Supported agents](docs/engines.md) · [Features](docs/features/README.md) · [Architecture](ARCHITECTURE.md) · [Noncommercial license](LICENSE)
-
-## Under the hood
-
-- **[Live terminals](packages/connect/src/terminals.js)** stay open when Helm restarts. Helm reconnects to each native terminal host through a versioned Unix socket.
-- **[Memory groups](packages/connect/src/cgroup-scope.js)** limit what stops when Linux runs out of memory. After [one incident stopped 3,440 processes](https://github.com/HaseebUllahButt/Helm/commit/d534dfce4578a2d5fd2f4185b9d94bb21bea6b05), Helm began using `systemd-run` to group each terminal and agent separately.
-- **[Encrypted handoffs](packages/connect/src/code-transfer.js)** use X25519 to agree on a key and AES-256-GCM to encrypt the code and prompt. The sender signs the request with Ed25519.
-- **[Remote commands](packages/connect/src/execution.js)** claim a job ID with one atomic directory creation. If the directory exists (`EEXIST`), `helm exec` reuses the job only when the owner, command and input match.
-- **[Local sign-in links](packages/protocol/open-links.js)** expire after 60 seconds. Helm checks [who owns the connection](apps/relay/src/peer-user.js). An atomic file rename lets only one request claim the link.
 
 **One owner, several devices.** Agents run under your system account and can access your Helm files.
 For a team, I would run the Helm service under a separate account and give each job a temporary sandbox.
@@ -39,6 +32,14 @@ helm open
 3. Open **Needs you** when an agent asks a question. Find finished chats under **Settled**.
 
 Run `helm app` to add the desktop app. If a new terminal cannot find Helm, add the export command to `~/.zshrc` or `~/.bashrc`.
+
+## Under the hood
+
+- **[Live terminals](packages/connect/src/terminals.js)** stay open when Helm restarts. Helm reconnects to each native terminal host through a versioned Unix socket.
+- **[Memory groups](packages/connect/src/cgroup-scope.js)** limit what stops when Linux runs out of memory. After [one incident stopped 3,440 processes](https://github.com/HaseebUllahButt/Helm/commit/d534dfce4578a2d5fd2f4185b9d94bb21bea6b05), Helm began using `systemd-run` to group each terminal and agent separately.
+- **[Encrypted handoffs](packages/connect/src/code-transfer.js)** use X25519 to agree on a key and AES-256-GCM to encrypt the code and prompt. The sender signs the request with Ed25519.
+- **[Remote commands](packages/connect/src/execution.js)** claim a job ID with one atomic directory creation. If the directory exists (`EEXIST`), `helm exec` reuses the job only when the owner, command and input match.
+- **[Local sign-in links](packages/protocol/open-links.js)** expire after 60 seconds. Helm checks [who owns the connection](apps/relay/src/peer-user.js). An atomic file rename lets only one request claim the link.
 
 ## Connect your phone and computers
 
@@ -514,6 +515,9 @@ You can use, copy, change, and share Helm for noncommercial purposes,
 including personal study and hobby projects. Commercial use needs a separate
 license from [HaseebUllahButt](https://github.com/HaseebUllahButt). Examples
 include paid client work, internal business work, and selling hosted Helm.
+
+Ali Hussain has named permission to view the source code, change it, and
+develop new work on top of Helm. See the end of the [license](LICENSE).
 
 The license also permits use by the organizations listed in its
 Noncommercial Organizations section, including schools, charities, and

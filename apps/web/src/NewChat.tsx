@@ -57,6 +57,7 @@ interface GhFind { query: string; state: 'looking' | 'done' | 'failed'; found: G
 /** The repo lists already shown on this device, by machine and login: the box opens on them at once. */
 const ghSeen = new Map<string, GhView>();
 
+const DOT_ROW = ':dot';
 const QUICK_ROW = ':quick';
 const NEW_ROW = ':new-folder';
 const HIDDEN_ROW = ':hidden-clis';
@@ -101,7 +102,7 @@ const checked = (at: number, now: number) => {
   return s < 10 ? 'just now' : s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)}m ago` : `${Math.round(s / 3600)}h ago`;
 };
 
-export function NewChat({ client, envs, envId, initialFolder, quick: startQuick = false, near, onFolder, onClose, onStarting, engineOf }: {
+export function NewChat({ client, envs, envId, initialFolder, quick: startQuick = false, near, onFolder, onDot, onClose, onStarting, engineOf }: {
   client: Client;
   envs: Environment[];
   /** Start on this machine's folder step instead of asking which machine. */
@@ -112,6 +113,7 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
   quick?: boolean;
   /** The machine on screen: asked about first, with the cursor already on it. */
   near?: string | null;
+  onDot?: () => void;
   onFolder?: (envId: string, folder: string) => void;
   onClose: () => void;
   /** The chat opens at once; `run` starts its agent in the background. */
@@ -126,9 +128,9 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
   const listId = useId();
   const list = useRef<HTMLDivElement>(null);
   const input = useRef<HTMLInputElement>(null);
-  // One machine online: there is nothing to choose, so it starts on its folders.
+  // A connected Dot is another choice even with a single computer online.
   const online = envs.filter((e) => e.online);
-  const startEnv = envId ? envs.find((e) => e.id === envId && e.online) : online.length === 1 ? online[0] : undefined;
+  const startEnv = envId ? envs.find((e) => e.id === envId && e.online) : !onDot && online.length === 1 ? online[0] : undefined;
   const [step, setStep] = useState<Step>(startEnv ? initialFolder || startQuick ? 'cli' : 'folder' : 'machine');
   const [machine, setMachine] = useState<Environment | null>(startEnv ?? null);
   const folderScope = useRef({ machine: startEnv?.id ?? null, active: true });
@@ -473,6 +475,7 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
         id: e.id, title: e.name, icon: 'machine', sub: e.online ? 'online' : 'offline', disabled: !e.online,
         pick: () => { if (machine?.id !== e.id) setMachine(e); go(quick ? 'cli' : 'folder'); },
       }));
+      if (onDot) all.push({ id: DOT_ROW, title: 'Dot', sub: 'Message your Dot', pick: onDot });
       // Online first; offline ones stay visible so a missing machine is explained.
       return all.filter((r) => matches(r, query)).sort((a, b) => Number(!!a.disabled) - Number(!!b.disabled));
     }
@@ -579,7 +582,7 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
       pick: () => { setViewHidden(value => !value); setAt(0); input.current?.focus(); },
     });
     return out;
-  }, [step, envs, machine, query, opened, inside, searching, hits, home, accounts, picker, limits, viewHidden, folder, quick, anchor, busy, gh, ghMatches, finding, chosen, cloneParent]); // eslint-disable-line react-hooks/exhaustive-deps
+  }, [step, envs, onDot, machine, query, opened, inside, searching, hits, home, accounts, picker, limits, viewHidden, folder, quick, anchor, busy, gh, ghMatches, finding, chosen, cloneParent]); // eslint-disable-line react-hooks/exhaustive-deps
 
   // Where "New folder" puts it: inside the folder the cursor is on when that
   // one is open, beside it otherwise.
@@ -793,6 +796,7 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
                     onMouseMove={() => { if (i !== selected) point(i); }} onClick={() => row.pick()}
                   >
                     {row.quiet ? <span className="newchat-quiet-glyph">{row.icon && <Icon name={row.icon} size={14} />}</span>
+                      : row.id === DOT_ROW ? <img className="dot-mark" src="/dot.png" alt="" />
                       : row.engine ? <EngineMark engine={engineOf(row.engine).cls} />
                       : !row.disabled && <span className="pglyph"><Icon name={row.icon ?? 'folder'} size={row.id === QUICK_ROW ? 20 : 15} /></span>}
                     <span className="grow">

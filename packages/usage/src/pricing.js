@@ -26,6 +26,7 @@ export const CLAUDE_PRICING = {
   'claude-mythos-5': { input: 10, output: 50, cacheWrite: 12.5, cacheRead: 1 },
   'claude-mythos-5-1': { input: 10, output: 50, cacheWrite: 12.5, cacheRead: 0.25 },
   'claude-mythos-5-2': { input: 8, output: 40, cacheWrite: 10, cacheRead: 0.2 },
+  'claude-opus-5-6': { input: 4, output: 20, cacheWrite: 5, cacheRead: 0.2 },
   'claude-opus-5-5': { input: 4, output: 20, cacheWrite: 5, cacheRead: 0.2 },
   'claude-opus-5': { input: 5, output: 25, cacheWrite: 6.25, cacheRead: 0.5 },
   'claude-opus-4-8': { input: 5, output: 25, cacheWrite: 6.25, cacheRead: 0.5 },
@@ -259,6 +260,7 @@ export function cacheRatesFor(modelName, engine, asOfDate) {
       return flat(codexRatesFor(modelName, asOfDate));
     }
     case 'antigravity':
+    case 'agy':
       return flat(ANTIGRAVITY_PRICING[normalizeAntigravityModelName(modelName)]);
     default: {
       const r = otherRatesFor(modelName, asOfDate);
@@ -285,6 +287,15 @@ export function priceBucket(engine, modelName, tokens, date) {
       cacheReadTokens: tokens.cacheRead || 0,
     }, date);
     return c ? { ...c, total: c.input + c.output + c.cacheWrite + c.cacheRead } : null;
+  }
+  if (engine === 'antigravity' || engine === 'agy') {
+    const r = ANTIGRAVITY_PRICING[normalizeAntigravityModelName(modelName)];
+    if (!r) return null;
+    const input = ((tokens.input || 0) * r.input) / 1e6;
+    const cacheRead = ((tokens.cacheRead || 0) * r.cachedInput) / 1e6;
+    const cacheWrite = ((tokens.cacheWrite || 0) * r.input) / 1e6;
+    const output = ((tokens.output || 0) * r.output) / 1e6;
+    return { input, output, cacheWrite, cacheRead, total: input + output + cacheWrite + cacheRead };
   }
   // Codex and the OpenAI-rate engines: the bucket already holds fresh input
   // separately from cached, so this prices it directly.

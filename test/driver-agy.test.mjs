@@ -208,6 +208,12 @@ test('agy: a Helm restart does not count the whole chat again', async t => {
   assert.equal((await old.log.until(e => e.type === 'turn.done')).usage, undefined);
   await old.driver.send('four');
   assert.equal((await old.log.until(e => e.type === 'turn.done' && e.usage)).usage.input, 1000);
+  // A fresh chat that restarts after init before Turn 1 finishes keeps its zero baseline.
+  const fresh = make(hostedAgy(0), {});
+  await fresh.driver.start();
+  const restarted = make(hostedAgy(0), { engineSessionId: 'conv', resumeEvents: () => fresh.log.events });
+  await restarted.driver.send('after-init-restart');
+  assert.equal((await restarted.log.until(e => e.type === 'turn.done')).usage.input, 1000);
 });
 
 // ------------------------------------------------- lifecycle status (live)

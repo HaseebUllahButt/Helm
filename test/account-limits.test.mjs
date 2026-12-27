@@ -154,3 +154,48 @@ test('Codex banked resets come from a private read, survive restart and are aske
   await store.refreshCodex([profile], { read: async () => null, spec, now: 1_000_000 + 16 * 60_000 });
   assert.equal(store.report([profile]).accounts[0].resetCredits.available, 2);
 });
+
+test('agy quota refresh supports wrapper profiles, converts remaining fractions to used %, and retains readings on failure', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'helm-agy-limits-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const store = new AccountLimits({ file: join(dir, 'limits.json') });
+  const agy = { id: 'a3', engine: 'agy', cmd: 'agy-profile', args: ['3'], wraps: 'agy', env: {} };
+  const calls = [];
+  const now = Date.parse('2026-12-27T18:50:00Z');
+  const read = async (cmd, lead) => {
+    calls.push([cmd, lead]);
+    return [{
+      name: 'Gemini Models',
+      buckets: [
+        { window: 'weekly', remaining_fraction: 0.9358, reset_time: '2027-01-03T17:24:54Z' },
+        { window: '5h', remaining_fraction: 0.7434, reset_time: '2026-12-27T22:24:54Z' },
+      ],
+    }];
+  };
+  const spec = p => ({ cmd: p.cmd, args: p.args, env: p.env });
+  await store.refreshAgy([agy, { ...agy, id: 'a3-dup' }], { read, spec, now });
+  assert.deepEqual(calls, [['agy-profile', ['3']]]);
+  const report = store.report([agy]);
+  assert.equal(report.unsupported, 0);
+  assert.equal(report.accounts.length, 1);
+  assert.deepEqual(report.accounts[0].windows.map(w => [w.label, w.used, w.resetsAt]), [
+    ['7d', 6.4, Date.parse('2027-01-03T17:24:54Z') / 1000],
+    ['5h', 25.7, Date.parse('2026-12-27T22:24:54Z') / 1000],
+  ]);
+  await store.refreshAgy([agy], { read, spec, now: now + 60_000 });
+  assert.equal(calls.length, 1);
+  await store.refreshAgy([agy], { read: async () => { calls.push(['fail']); return null; }, spec, now: now + 16 * 60_000 });
+  assert.equal(calls.length, 2);
+  assert.deepEqual(store.report([agy]).accounts[0].windows.map(w => w.used), [6.4, 25.7]);
+  await store.refreshAgy([agy], {
+    read: async () => ([
+      { name: 'Gemini Models', buckets: [{ window: 'weekly', remaining_fraction: 0.9, reset_time: '2027-01-03T17:24:54Z' }] },
+      { name: 'Other', buckets: [{ window: '5h', remaining_fraction: 0.5, reset_time: '2026-12-27T22:24:54Z' }] },
+    ]),
+    spec, now: now + 32 * 60_000,
+  });
+  assert.deepEqual(store.report([agy]).accounts[0].windows.map(w => [w.label, w.used]), [
+    ['Gemini Models 7d', 10],
+    ['Other 5h', 50],
+  ]);
+});

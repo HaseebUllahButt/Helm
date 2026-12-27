@@ -83,10 +83,20 @@ export function markSeen(id: string, at = Date.now()): boolean {
 /** When this device last looked at the thread; 0 when it never did. */
 export const seenHere = (id: string) => readSeen().at[id] ?? 0;
 
+function subscribeSeen(fn: () => void) {
+  watchers.add(fn);
+  return () => { watchers.delete(fn); };
+}
+
+/** Marking one chat read only changes that row and the shelf totals. */
+export function useUnread(s: Thread) {
+  return useSyncExternalStore(subscribeSeen, () => isUnread(s), () => isUnread(s));
+}
+
 /** Re-render when something was marked seen. */
 export function useSeenVersion() {
   return useSyncExternalStore(
-    (fn) => { watchers.add(fn); return () => { watchers.delete(fn); }; },
+    subscribeSeen,
     () => version,
     () => version,
   );

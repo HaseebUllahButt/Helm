@@ -55,7 +55,9 @@ edited files in; with none, the Git sheet says so.
   when it joins the project. Never for the brain, clones, hidden helpers, a folder that is already
   a linked worktree, or the checkout Helm runs from. Only the branch is
   renamed after the chat; the folder keeps its `-chat-<id>` name because
-  the CLI files its conversation under that path.
+  the CLI files its conversation under that path. Copies live in
+  `~/.helm/copies/<project hash>/`, never beside the project: they filled the
+  owner's home folder. Older copies stay where they are until they are merged.
 - **End of a copy:** Helm removes the folder and branch once the branch is
   merged. After an hour of quiet with commits not merged and nothing else in
   the folder (ignored files count, built output does not), the folder goes
@@ -68,7 +70,7 @@ edited files in; with none, the Git sheet says so.
   every message.
 - **Prove (driven 2026-10-20):** make `$W` as above with
   `{"worktrees":"per-chat","setup":"sleep 45"}` and a `node_modules/x`.
-  `session.start` in `$W` returns a `cwd` of `$W-chat-<id>`; open it: the
+  `session.start` in `$W` returns a `cwd` that ends in `-chat-<id>` under `$HELM_DIR/copies`; open it: the
   header says "setting up" and a message waits "Once setup is done". The
   machine page counts it under the repo's project; Git shows the branch
   and "worktree". Commit in the worktree, merge into main in `$W`, send one

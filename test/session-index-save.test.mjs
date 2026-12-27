@@ -13,7 +13,7 @@ test.after(() => rmSync(root, { recursive: true, force: true }));
 
 const file = join(process.env.HELM_DIR, 'sessions.json');
 const saved = () => JSON.parse(readFileSync(file, 'utf8')).sessions;
-class Host extends EventEmitter { nativeSessions() { return []; } has() { return false; } async write() {} async view() { return ''; } unview() {} detach() {} }
+class Host extends EventEmitter { async ensure() { return false; } nativeSessions() { return []; } has() { return false; } async write() {} async view() { return ''; } unview() {} detach() {} }
 const open = () => new Sessions({ nativeHost: new Host(), nativeDiscovery: false });
 
 test('a burst of changes is written once, compact, and nothing is lost', async () => {
@@ -67,6 +67,21 @@ test('later changes inside a saved helper reply and its delivery notes survive r
   await restarted.stop();
 });
 
+test('a change inside an ordinary chat is in the next save, and an unchanged chat stays as it was', async () => {
+  writeFileSync(file, JSON.stringify({ version: 1, sessions: [
+    { id: 'plain', engine: 'claude', cwd: root, status: 'idle', context: { used: 1 } }, { id: 'still', engine: 'claude', cwd: root, status: 'idle' }] }));
+  const sessions = open();
+  sessions.markSeen('plain');
+  assert.ok(sessions.flush());
+  const still = saved()[1];
+  sessions.get('plain').context.used = 2;
+  sessions.markSeen('plain');
+  assert.ok(sessions.flush());
+  assert.equal(saved()[0].context.used, 2);
+  assert.deepEqual(saved()[1], still);
+  await sessions.stop();
+});
+
 test('a flush during a background write is the last word, and no part file stays', async () => {
   // Large enough that the background write is still under way when it is seen.
   const big = Array.from({ length: 300 }, (_, i) => ({ id: `s${i}`, engine: 'claude', cwd: root, status: 'idle', note: 'x'.repeat(60_000) }));
@@ -82,5 +97,16 @@ test('a flush during a background write is the last word, and no part file stays
   while (parts().length && Date.now() < end) await new Promise((resolve) => setTimeout(resolve, 5));
   assert.deepEqual(parts(), []);
   assert.equal(saved()[0].notifyDone, false, 'the older copy did not come after it');
+  await sessions.stop();
+});
+
+test('a followed chat that changes while the list looks at another keeps its newer state in the list', async () => {
+  const chat = (id, status) => ({ id, engine: 'claude', driver: 'claude', external: true, engineSessionId: `${id}-cli`, cwd: root, status, turns: 1, updatedAt: 1 });
+  writeFileSync(file, JSON.stringify({ version: 1, sessions: [chat('first', 'done'), chat('second', 'working')] }));
+  const sessions = open();
+  // The look at the second chat finds it ended. By then the first has moved on.
+  sessions.on('session', (s) => { if (s.id === 'second') Object.assign(sessions.get('first'), { status: 'working', externalActive: true }); });
+  const row = (await sessions.list()).find((s) => s.id === 'first');
+  assert.deepEqual([row.status, row.alive, row.externalActive], ['working', true, true]);
   await sessions.stop();
 });

@@ -172,6 +172,8 @@ export class ClaudeDriver extends Driver {
   get backgroundTasks() { return this.#running.size; }
   // Keep a passive watch connected, but count only commands as background work.
   #shellTools = new Set();
+  /** Tool calls a helper made. Their end is news for the helper, not for Claude. */
+  #helperTools = new Set();
   #shellTasks = new Map();
   #savedCommands;
   get backgroundCommands() { return this.#shellTasks.size > 0; }
@@ -179,6 +181,22 @@ export class ClaudeDriver extends Driver {
   #finishTask(id) {
     this.#running.delete(id);
     if (this.#shellTasks.delete(id)) this.#reportCommands();
+  }
+
+  /** The work Claude says is running behind the turn; null before its first list. */
+  #live = null;
+
+  /**
+   * Between turns, only the work on Claude's own list can still run. A lost
+   * "ended" message must not leave a chat at work forever.
+   */
+  #settleTasks() {
+    if (!this.#live) return;
+    for (const id of [...this.#running]) {
+      if (this.#live.has(id)) continue;
+      this.#finishTask(id);
+      this.#endTask(id);
+    }
   }
 
   #reportCommands() {
@@ -201,6 +219,7 @@ export class ClaudeDriver extends Driver {
    */
   #sendingNow = false;
   #capabilities = new Set();
+  #savedCapabilities;
   /** uuid -> { text, inputId } for messages steered into a turn and not yet read. */
   #inputs = new Map();
   /** Commands this exact Claude Code process accepts, with what each one does. */
@@ -236,6 +255,7 @@ export class ClaudeDriver extends Driver {
     this.resume = !!opts.engineSessionId && !opts.unsent;
     this.instructions = opts.instructions || null;
     this.#savedCommands = opts.claudeCommands;
+    this.#savedCapabilities = opts.claudeCapabilities;
     this.delegated = !!opts.delegated;
     // Helm is an interactive chat client using Claude's stream protocol.
     // Print mode otherwise labels it sdk-cli. Claude sends that label with
@@ -400,6 +420,9 @@ export class ClaudeDriver extends Driver {
     this.#ready = new Promise((r) => { markReady = r; });
     if (adopted) {
       this.resume = true;
+      // Claude names its abilities only when a reply starts. Without them a
+      // message sent after a Helm restart waited for the next step.
+      this.#capabilities = new Set(this.#savedCapabilities ?? []);
       this.#turnId = this.openTurn?.() ?? null;
       this.#inTurn = !!this.#turnId;
       for (const e of this.pendingEvents?.() ?? []) this.pending.set(e.requestId, e);
@@ -411,6 +434,7 @@ export class ClaudeDriver extends Driver {
         const stopped = e.type === 'item.done' && e.status === 'ok' && stoppedTask(e.result);
         if (stopped) { this.#running.delete(stopped); this.#shellTasks.delete(stopped); }
         if (e.type === 'item.start' && (e.name === 'Bash' || e.kind === 'command')) this.#shellTools.add(e.id);
+        if (e.type === 'item.start' && e.parentId) this.#helperTools.add(e.id);
         if ((e.type === 'item.start' && nonAgentClaudeTask(e))
           || (e.type === 'item.update' && nonAgentClaudeTask(e.agent))) this.#nonAgentTasks.add(e.id);
         if (e.type === 'item.update' && e.agent?.status) agents.set(e.id, e.agent.status);
@@ -840,7 +864,10 @@ export class ClaudeDriver extends Driver {
     // up finishing - arrives with no message from us. It is a turn of its
     // own: folded into the last one, every wake-up closed that turn again and
     // a delegated task reported "finished" once per wake-up.
-    if (!this.#inTurn && this.#pipe && WAKE_TYPES.has(m.type) && !(m.type === 'user' && m.isReplay)) this.#wake(m);
+    // A background helper's own steps are not Claude waking up: counted as
+    // that, the chat read "working" and held the owner's messages until the
+    // helper ended.
+    if (!this.#inTurn && this.#pipe && !m.parent_tool_use_id && WAKE_TYPES.has(m.type) && !(m.type === 'user' && m.isReplay)) this.#wake(m);
     switch (m.type) {
       case 'control_request': return this.#onControlRequest(m);
       case 'control_response': {
@@ -890,7 +917,7 @@ export class ClaudeDriver extends Driver {
       // change rewrites the cached prefix, absent when it does not know.
       this.info = { model: m.model, permissionMode: m.permissionMode, version: m.claude_code_version, effort: m.effort,
         effortKeepsCache: typeof m.per_turn_effort_active === 'boolean' ? m.per_turn_effort_active : null,
-        modelSwitchSignal: this.#modelSwitchSignal };
+        modelSwitchSignal: this.#modelSwitchSignal, claudeCapabilities: [...this.#capabilities] };
       this.emit('init', this.info);
       return;
     }
@@ -921,6 +948,23 @@ export class ClaudeDriver extends Driver {
       if (post > 0) { this.#contextUsed = post; this.#pushContext(); }
       else if (this.#contextWindow) { this.#contextUsed = null; this.push('context', { used: 0, window: this.#contextWindow, compacted: true }); }
       return this.compactionEnded('ok');
+    }
+    // Claude's full list of background work, sent on each change and after
+    // `initialize`. It replaces what the frames below added up to.
+    if (m.subtype === 'background_tasks_changed') {
+      if (!Array.isArray(m.tasks)) return;
+      this.#live = new Set(m.tasks.map((t) => t.task_id));
+      let found = false;
+      for (const t of m.tasks) {
+        this.#running.add(t.task_id);
+        if (t.task_type !== 'local_bash' || this.#shellTasks.has(t.task_id)) continue;
+        this.#shellTasks.set(t.task_id, this.#tasks.get(t.task_id) ?? t.tool_use_id);
+        found = true;
+      }
+      if (found) this.#reportCommands();
+      // Inside a turn, a command or helper it waits for is not on the list.
+      if (!this.#inTurn) this.#settleTasks();
+      return;
     }
     // Task lifecycle frames. `tool_use_id` is the spawn card; `task_id` is
     // what progress and completion frames key off.
@@ -960,7 +1004,7 @@ export class ClaudeDriver extends Driver {
     if (m.subtype === 'task_notification') {
       if (['completed', 'failed', 'stopped'].includes(m.status)) {
         this.#finishTask(m.task_id);
-        if (!this.#inTurn && m.summary) this.#woke.push({ summary: m.summary.length > 200 ? `${m.summary.slice(0, 199)}…` : m.summary, status: m.status });
+        if (!this.#inTurn && m.summary && !this.#helperTools.has(this.#tasks.get(m.task_id) ?? m.tool_use_id)) this.#woke.push({ summary: m.summary.length > 200 ? `${m.summary.slice(0, 199)}…` : m.summary, status: m.status });
       }
       const id = this.#tasks.get(m.task_id) ?? m.tool_use_id;
       if (!id) return;
@@ -1167,6 +1211,7 @@ export class ClaudeDriver extends Driver {
     for (const block of m.message?.content ?? []) {
       if (block.type === 'tool_use') {
         if (block.name === 'Bash') this.#shellTools.add(block.id);
+        if (parentId) this.#helperTools.add(block.id);
         if (nonAgentClaudeTask(block)) this.#nonAgentTasks.add(block.id);
         // A sidechain tool_use may never have streamed as a content_block;
         // item.start is deduped downstream, so announce it defensively.
@@ -1273,6 +1318,7 @@ export class ClaudeDriver extends Driver {
     if (!this.#inTurn && !m.is_error) return;
     const turnId = this.#inTurn ? this.#turnId : null;
     this.#inTurn = false;
+    this.#settleTasks();
     this.#toolStarts.clear();
     const interrupted = this.#interrupting && m.is_error;
     this.#interrupting = false;

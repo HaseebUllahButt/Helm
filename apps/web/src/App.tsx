@@ -10,12 +10,9 @@ import { Palette, ShortcutsHelp, type PaletteItem, type PaletteSearchResults } f
 import { NewChat } from './NewChat';
 import type { Account } from './accounts';
 import { loadAppearance, saveAppearance, type Theme } from './appearance';
-import { DrivenSession as DrivenSessionScreen } from './session/DrivenSession';
 import { MoveChat, canMove } from './session/MoveChat';
 import { BrowserTabs, hasBrowserTabs } from './session/BrowserTabs';
 import { canChangeFolder } from './session/FolderCard';
-import { NativeAgentView } from './session/NativeAgentView';
-import { StartingChatView } from './session/StartingChatView';
 import { FirstCodexLogin } from './CodexLogin';
 import { StartingTerminalView } from './session/StartingTerminalView';
 import { beginTerminal, type StartingTerminal } from './startingTerminals';
@@ -51,12 +48,11 @@ import { Gear } from './screens/icons';
 import { whereOf, HomeRow, StatusChip, Fold, NeedCard, PagedRows, SETTLED_FIRST, SETTLED_STEP } from './screens/ThreadRows';
 import { shareHopTarget, clearShareHop, ShareHop } from './screens/ShareHop';
 import { type Auth, Login } from './screens/Login';
+import { DotView } from './screens/Dot';
 import { EnvView } from './screens/EnvView';
 import { Home, type HomeBrain } from './screens/Home';
 import { BrainView } from './screens/Brain';
 import { Start } from './screens/Start';
-import { SessionView as SessionViewScreen } from './session/SessionView';
-import { steady } from './steady';
 import { setPhoneRpc } from './session/phoneShare';
 
 // Tests import the model list editor from here, where it used to live.
@@ -188,6 +184,7 @@ export type MainView =
   | { kind: 'usage'; envId?: string }
   // Every machine's load and every account's limit left, in one screen.
   | { kind: 'dashboard' }
+  | { kind: 'dot' }
   | { kind: 'brain' }
   | { kind: 'new'; path?: string }
   | { kind: 'browse'; path?: string }
@@ -225,7 +222,7 @@ export type MainView =
   | { kind: 'terminal-opening'; openId: string };
 
 const VIEW_KINDS: Record<MainView['kind'], true> = {
-  quick: true, env: true, integrations: true, usage: true, dashboard: true, brain: true, new: true,
+  quick: true, env: true, integrations: true, usage: true, dashboard: true, dot: true, brain: true, new: true,
   browse: true, 'transfer-browse': true, 'chat-folder': true, transfer: true, verify: true,
   start: true, settings: true, 'network-settings': true, links: true, guests: true, schedules: true, tools: true,
   updates: true, owner: true, models: true, devices: true, 'app-settings': true,
@@ -238,10 +235,10 @@ function supportedViews(views: MainView[]): MainView[] {
   return supported.length ? supported : [{ kind: 'env' }];
 }
 
-
-// The open chat draws again when its chat changes, not on every sidebar update.
-const DrivenSession = steady(DrivenSessionScreen);
-const SessionView = steady(SessionViewScreen);
+const DrivenSession = deferredScreen('Chat', () => import('./session/chatScreens').then(m => ({ default: m.DrivenSession })));
+const SessionView = deferredScreen('Chat', () => import('./session/chatScreens').then(m => ({ default: m.SessionView })));
+const NativeAgentView = deferredScreen('Chat', () => import('./session/chatScreens').then(m => ({ default: m.NativeAgentView })));
+const StartingChatView = deferredScreen('Chat', () => import('./session/chatScreens').then(m => ({ default: m.StartingChatView })));
 
 function Shell({ client, conn, onSignOut }: {
   client: Client; conn: { online: boolean; reachable: boolean; error?: string }; onSignOut: () => void;
@@ -252,8 +249,23 @@ function Shell({ client, conn, onSignOut }: {
     cached, envs, sessions, loadEnvs, loadSessions, recordSession, envError,
     liveEnvsSeen, liveListsSeen, restoredView, removeSession, markVoice,
   } = useWorkspaceData(client, conn.online);
+  // Let the first list paint while the chat tools load. A restored chat
+  // requests the same module immediately, without waiting for the frame.
+  const listReady = Object.keys(sessions).length > 0;
+  useEffect(() => {
+    if (!listReady) return;
+    const frame = requestAnimationFrame(() => {
+      void DrivenSession.preload();
+      void SessionView.preload();
+      void NativeAgentView.preload();
+      void StartingChatView.preload();
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [listReady]);
   const sessionsNow = useRef(sessions);
   sessionsNow.current = sessions;
+  // Older machine lists omit the inbox flag. Use the network VM until the live list arrives.
+  const dotHost = envs.filter(e => e.info.dotInbox).sort((a, b) => a.id.localeCompare(b.id))[0] ?? brainHost(envs) ?? undefined;
   const envsNow = useRef(envs);
   envsNow.current = envs;
   const [savedSend] = useState(() => history.state?.helm && history.state.stack?.at(-1)?.kind === 'transfer'
@@ -711,6 +723,7 @@ function Shell({ client, conn, onSignOut }: {
     }
     items.push({ id: 'a:screen', group: 'action', title: 'Open a screen', sub: 'See and use the desktop of a machine.', keywords: 'remote desktop screen view control rdp vnc', run: () => void askScreen.current() });
     items.push({ id: 'a:keys', group: 'action', title: 'Keyboard shortcuts', keywords: 'keys help', run: () => setHelp(true) });
+    if (viewSession && togglePin) items.push({ id: 'a:pin', group: 'action', title: viewSession.pinnedAt ? 'Unpin chat' : 'Pin chat', sub: viewSession.title, keywords: 'pin unpin pinned top sidebar', run: togglePin });
     // The open chat's browser tabs: show, hold or close them.
     if (env && viewSession && hasBrowserTabs(viewSession)) {
       const open = { envId: env.id, s: viewSession };
@@ -816,6 +829,27 @@ function Shell({ client, conn, onSignOut }: {
     window.addEventListener('keydown', onKey, true);
     return () => window.removeEventListener('keydown', onKey, true);
   }, [selected, currentFolder, inQuick, lastFolder]);
+
+  /** Pin or unpin the open chat; null when the screen shows no chat. */
+  const togglePin = env && viewSession ? () => {
+    const pin = threadActions(env, viewSession).onPin;
+    if (pin) void pin();
+    else setScreenNote({ text: `Helm did not start "${viewSession.title}", so it cannot pin it.` });
+  } : null;
+  const pinOpenChat = useRef(togglePin);
+  pinOpenChat.current = togglePin;
+  // Ctrl/Cmd+Shift+P pins or unpins the open chat, also from its terminal.
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.code !== 'KeyP' || !(event.ctrlKey || event.metaKey) || !event.shiftKey || event.altKey || event.isComposing
+          || !pinOpenChat.current || document.querySelector('[aria-modal="true"]')) return;
+      event.preventDefault();
+      event.stopPropagation();
+      if (!event.repeat) pinOpenChat.current();
+    };
+    window.addEventListener('keydown', onKey, true);
+    return () => window.removeEventListener('keydown', onKey, true);
+  }, []);
 
   useViewingReport(client, view, selected);
 
@@ -1246,7 +1280,7 @@ function Shell({ client, conn, onSignOut }: {
   instantTerminal.current = () => {
     const online = envs.filter((e) => e.online);
     const current = nav.current.stack.at(-1);
-    const global = !current || ['usage', 'dashboard', 'brain', 'guests', 'links', 'schedules', 'tools', 'updates', 'owner', 'models', 'devices', 'app-settings', 'network-settings'].includes(current.kind)
+    const global = !current || ['usage', 'dashboard', 'dot', 'brain', 'guests', 'links', 'schedules', 'tools', 'updates', 'owner', 'models', 'devices', 'app-settings', 'network-settings'].includes(current.kind)
       && !(current.kind === 'usage' && current.envId);
     const chosen = !global && nav.current.selected !== autoPicked.current ? nav.current.selected : null;
     const lastUsed = (e: Environment) => Math.max(0, ...(sessions[e.id] ?? []).filter(ownTerminal).map((s) => s.updatedAt ?? 0));
@@ -1569,7 +1603,7 @@ function Shell({ client, conn, onSignOut }: {
   // so it has to open the main pane on a phone without one being selected -
   // and what devices hold keys, and the settings they live under, belong to
   // no machine either.
-  const showMain = wide || view.kind === 'quick' || !!selected || view.kind === 'usage' || view.kind === 'dashboard' || view.kind === 'devices'
+  const showMain = wide || view.kind === 'quick' || !!selected || view.kind === 'usage' || view.kind === 'dashboard' || view.kind === 'dot' || view.kind === 'devices'
     || view.kind === 'network-settings' || view.kind === 'app-settings' || view.kind === 'updates'
     || view.kind === 'guests' || view.kind === 'links' || view.kind === 'schedules' || view.kind === 'tools' || view.kind === 'owner';
 
@@ -1787,6 +1821,8 @@ function Shell({ client, conn, onSignOut }: {
           />
         ) : view.kind === 'usage' ? (
           <UsageView client={client} envs={envs} initialEnvId={view.envId} onBack={back} />
+        ) : view.kind === 'dot' ? (
+          <DotView client={client} host={dotHost} onBack={back} />
         ) : view.kind === 'dashboard' ? (
           <DashboardView client={client} envs={envs} machines={homeMachines} onBack={back} onOpenMachine={openEnv} />
         ) : view.kind === 'devices' ? (
@@ -2082,6 +2118,7 @@ function Shell({ client, conn, onSignOut }: {
         <NewChat
           key={`${newChat.envId ?? ''}:${newChat.folder ?? ''}:${newChat.quick ? 'quick' : ''}`}
           client={client} envs={envs} envId={newChat.envId} initialFolder={newChat.folder} quick={newChat.quick} near={selected} engineOf={engineOf}
+          onDot={dotHost ? () => { setNewChat(null); push({ kind: 'dot' }); } : undefined}
           onFolder={rememberChatFolder}
           onClose={() => setNewChat(null)}
           onStarting={(info, run) => { const chat = beginChat(client, info, run, newChat.draft, newChat.replaces); navigate([{ kind: 'env' }, { kind: 'starting', startId: chat.id }], info.envId); }}

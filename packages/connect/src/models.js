@@ -3,9 +3,10 @@ import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { join } from 'node:path';
 import { ENGINES } from './engines.js';
-import { expand } from './paths.js';
+import { HELM_DIR, expand } from './paths.js';
 import { syncNewModels } from './settings.js';
 import { webchatModels } from './webchat/config.js';
+import { SavedLists } from './model-lists.js';
 
 const exec = promisify(execFile);
 
@@ -29,10 +30,11 @@ const exec = promisify(execFile);
  * opening the settings screen twice in an afternoon spawned twice, and for
  * opencode that is a process enumerating three dozen models while a phone
  * waits. A catalogue changes when a CLI is upgraded or its config is edited,
- * neither of which is urgent to notice, so it is held for ten.
+ * neither of which is urgent to notice, so it is held for ten. It is kept on
+ * disk too (model-lists.js): a restart is no reason to ask every CLI again.
  */
 const CACHE_MS = 10 * 60_000;
-const cache = new Map();
+const cache = new SavedLists(join(HELM_DIR, 'model-lists.json'), new URL(import.meta.url));
 const CODEX_MANIFEST_TTL_MS = 10 * 60_000;
 const CODEX_MANIFEST_URL = 'https://raw.githubusercontent.com/pingdotgg/t3code/main/apps/server/src/provider/model-manifest.json';
 const MODELS_DEV_TTL_MS = 10 * 60_000;
@@ -766,9 +768,10 @@ export async function anthropicCurrentModels() {
 }
 
 /** Only expose effort levels the provider actually advertises for a model. */
-export function parseOpencodeModelCache(catalog) {
+export function parseOpencodeModelCache(catalog, providers = null) {
   const effortsByModel = {}, labels = {}, attachmentByModel = {};
   for (const [provider, prov] of Object.entries(catalog ?? {})) {
+    if (providers && !providers.has(provider)) continue;
     for (const [id, meta] of Object.entries(prov?.models ?? {})) {
       if (!meta || typeof meta !== 'object') continue;
       const slug = `${provider}/${id}`;
@@ -856,8 +859,11 @@ async function opencodeModels(root, bin = 'opencode', environment = {}) {
       try { cache = JSON.parse(readFileSync(f, 'utf8')); break; } catch { /* next */ }
     }
     // Providers sit at the top level - opencode, opencode-go, opencode-zen
-    // and any custom ones - each holding model ids without the prefix.
-    ({ effortsByModel, labels, attachmentByModel } = parseOpencodeModelCache(cache));
+    // and any custom ones - each holding model ids without the prefix. Only
+    // the account's own: the file names 8,000 models of every provider there
+    // is, and each picker that opened downloaded them, 1.4 MB for 51 models.
+    const providers = new Set(models.map((m) => m.split('/')[0]));
+    ({ effortsByModel, labels, attachmentByModel } = parseOpencodeModelCache(cache, providers));
   } catch { /* the live session will advertise its actual levels */ }
 
   return {
@@ -1209,9 +1215,9 @@ export function agyModelsFromOutput(root, stdout) {
   let def = null;
   if (defLabel) def = Object.keys(labels).find((id) => labels[id] === defLabel) ?? null;
   if (def && !models.includes(def)) models.unshift(def);
-  // --effort takes low|medium|high|max. Stream input is text only, so the
-  // driver saves pictures as files and asks the agent to open them.
-  return { default: def, models, labels, effort: null, efforts: ['low', 'medium', 'high', 'max'], images: true };
+  // agy ACP reports thought_level as low|medium|high|xhigh and accepts native
+  // image prompts.
+  return { default: def, models, labels, effort: null, efforts: ['low', 'medium', 'high', 'xhigh'], images: true };
 }
 
 /** `kimi provider list --json` lists the configured providers' models. */

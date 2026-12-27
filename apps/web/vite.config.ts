@@ -1,21 +1,38 @@
-import { defineConfig } from 'vite';
+import { promisify } from 'node:util';
+import { brotliCompress, constants } from 'node:zlib';
+import { defineConfig, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import { retainAssets } from './retainAssets.mjs';
 import { stampIcons } from './stampIcons.mjs';
 import { stampBuild } from './stampBuild.mjs';
 
-/**
- * Three chunks by intent, not by accident:
- *   - `react`, which changes only when the framework is upgraded, so a phone
- *     that has it keeps it across every helm deploy;
- *   - syntax highlighting and the terminal, split through dynamic imports;
- *   - everything else, which is helm itself.
- * The point is the first paint: signing in and picking a machine should not
- * wait on a syntax highlighter or a terminal emulator. Markdown formatting
- * itself stays with the chat so failed optional chunks cannot leave raw fences.
- */
+// Compress only the files needed to open the app and its first chat.
+// The relay can still serve old builds that have no compressed copies.
+const compress = promisify(brotliCompress);
+function precompress(): Plugin {
+  return {
+    name: 'helm-precompress',
+    apply: 'build',
+    generateBundle: {
+      // Vite rewrites preload links and font URLs in its own bundle hooks.
+      order: 'post',
+      async handler(_, bundle) {
+        await Promise.all(Object.values(bundle).map(async file => {
+          if (!/^assets\/(index|react|chatScreens)-[\w-]+\.(js|css)$/.test(file.fileName)) return;
+          const source = await compress(file.type === 'chunk' ? file.code : file.source, {
+            params: { [constants.BROTLI_PARAM_QUALITY]: 6 },
+          });
+          this.emitFile({ type: 'asset', fileName: file.fileName + '.br', source });
+        }));
+      },
+    },
+  };
+}
+
+// Keep React across updates. The chat loads after the first list, including
+// Markdown so a missing highlighter never leaves raw code fences.
 export default defineConfig({
-  plugins: [react(), retainAssets(), stampIcons(), stampBuild()],
+  plugins: [react(), retainAssets(), stampIcons(), stampBuild(), precompress()],
   server: { port: 5273 },
   build: {
     outDir: 'dist',

@@ -169,3 +169,29 @@ test('readInput takes piped input, and gives up on a pipe that stays silent', as
   assert.equal(shellWord('a b'), "'a b'");
   assert.equal(shellWord("it's"), "'it'\\''s'");
 });
+
+test('one Dot inbox handles both PCs and never treats message text as arguments', async t => {
+  const { stores } = fixture(t);
+  const inbox = { tools: stores.bb22 };
+  const call = (from, params) => Daemon.prototype.dispatch.call(inbox, 'dot.inbox', params, from);
+  const id = '1234567890abcdef';
+  await assert.rejects(call('Laptop', { action: 'history' }), /unavailable/);
+  const folder = mkdtempSync(join(tmpdir(), 'dot-history-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  inbox.tools.save({ name: 'dot-task', argv: [process.execPath, '-e', `
+    const fs = require('node:fs');
+    const [file, action, ...args] = process.argv.slice(1);
+    if (action === 'send') {
+      if (args.join(' ') !== '--id 1234567890abcdef -') process.exit(1);
+      fs.writeFileSync(file, fs.readFileSync(0));
+      console.log(JSON.stringify({ id: args[1] }));
+    } else if (action === 'history') {
+      console.log(JSON.stringify({ messages: [fs.readFileSync(file, 'utf8')] }));
+    }
+  `, join(folder, 'message')] });
+  const text = '--machine elsewhere\nSend a message';
+  assert.deepEqual(await call('Laptop', { action: 'send', text, id }), { id });
+  assert.deepEqual(await call('Desktop', { action: 'history' }), { messages: [text] });
+  await assert.rejects(call('Laptop', { action: 'start' }), /Invalid Dot request/);
+  await assert.rejects(call('Laptop', { action: 'history', before: '--machine' }), /Invalid Dot history position/);
+});

@@ -26,7 +26,7 @@ let version;
 const codeVersion = () => {
   if (version) return version;
   const hash = createHash('sha256');
-  for (const file of ['scan-store.js', 'events.js', 'cli-subagents.js', 'brain.js']) hash.update(readFileSync(new URL(file, import.meta.url)));
+  for (const file of ['scan-store.js', 'events.js', 'event-file.js', 'event-stream.js', 'event-window-worker.js', 'cli-subagents.js', 'brain.js']) hash.update(readFileSync(new URL(file, import.meta.url)));
   return (version = hash.digest('hex').slice(0, 20));
 };
 
@@ -36,6 +36,7 @@ export class ScanStore {
   #db;
   #waiting = new Map();
   #timer = null;
+  #cleanup = null;
 
   constructor(dir) { this.file = join(dir, 'scan-index.sqlite'); }
 
@@ -49,12 +50,12 @@ export class ScanStore {
         // Losing the newest rows costs one more read of those logs.
         db.exec('PRAGMA journal_mode = WAL; PRAGMA synchronous = OFF; PRAGMA busy_timeout = 50');
         db.exec('CREATE TABLE IF NOT EXISTS scan (key TEXT PRIMARY KEY, code TEXT NOT NULL, stamp TEXT NOT NULL, value TEXT NOT NULL) WITHOUT ROWID');
-        db.prepare('DELETE FROM scan WHERE code <> ?').run(codeVersion());
         chmodSync(this.file, 0o600);
         this.get_ = db.prepare('SELECT value FROM scan WHERE key = ? AND code = ? AND stamp = ?');
         this.set_ = db.prepare('INSERT OR REPLACE INTO scan (key, code, stamp, value) VALUES (?, ?, ?, ?)');
         this.drop_ = db.prepare('DELETE FROM scan WHERE key = ? OR (key > ? AND key < ?)');
         this.#db = db;
+        this.#discardOld();
       } catch (error) {
         try { db?.close(); } catch { /* never opened */ }
         // Another Helm program holds it: leave the file, and read the logs.
@@ -63,6 +64,22 @@ export class ScanStore {
       }
     }
     return this.#db;
+  }
+
+  // Reads already reject a different code version. Reclaim the space in
+  // small steps so the first read after an update never deletes every page.
+  #discardOld(after = '') {
+    this.#cleanup = setImmediate(() => {
+      try {
+        const keys = this.#db.prepare('SELECT key, code FROM scan WHERE key > ? ORDER BY key LIMIT 8').all(after);
+        if (!keys.length) return;
+        for (const { key, code } of keys) {
+          if (code !== codeVersion()) this.#db.prepare('DELETE FROM scan WHERE key = ? AND code = ?').run(key, code);
+        }
+        this.#discardOld(keys.at(-1).key);
+      } catch { /* a later start can reclaim the space */ }
+    });
+    this.#cleanup.unref();
   }
 
   /** The saved value for this exact file, or null. `name` tells values of one log apart. */
@@ -106,6 +123,7 @@ export class ScanStore {
   close() {
     clearTimeout(this.#timer); this.#timer = null;
     this.flush();
+    clearImmediate(this.#cleanup);
     try { this.#db?.close(); } catch { /* already closed */ }
     this.#db = undefined;
   }

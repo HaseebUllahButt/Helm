@@ -79,6 +79,8 @@ export class AgyDriver extends Driver {
   /** this chat had replies before this driver, so its total did not start at zero */
   #resumed = false;
   #interrupting = false;
+  /** Interrupted process must exit and respawn before accepting queued input. */
+  #draining = false;
   /** process is gone; the next send respawns on --conversation */
   #dead = true;
   #spawning = null;
@@ -94,6 +96,8 @@ export class AgyDriver extends Driver {
   #initWait = null;
   /** the refusal the CLI gave at start-up, so a stranded turn can say why */
   #initError = null;
+  /** true once at least one turn settled on this driver */
+  #hadTurn = false;
   /** the highest step index seen: a step beyond it, with no prompt behind it, is new work */
   #lastStep = -1;
 
@@ -234,6 +238,7 @@ export class AgyDriver extends Driver {
           this.#settleTurn(turnId, status, error, undefined, turnId === this.#numberedTurn);
         }
         this.#interrupting = false;
+        this.#draining = false;
         for (const { id } of this.#open.values()) this.push('item.done', { id, status: 'error' });
         this.#open.clear();
         if (!this.#restarting) this.push('status', { status: 'exited', code, signal, ...(memory ? { memory: true } : {}) });
@@ -308,7 +313,7 @@ export class AgyDriver extends Driver {
       }
       if (this.#dead) return;
     }
-    if (!this.#pipe || this.#turnQueue.length || !this.#outbox.length) return;
+    if (!this.#pipe || this.#draining || this.#turnQueue.length || !this.#outbox.length) return;
     const { turnId, text, beforeWrite, numbered } = this.#outbox.shift();
     let written;
     try { written = beforeWrite?.(); }
@@ -388,9 +393,10 @@ export class AgyDriver extends Driver {
   async interrupt() {
     if (!this.#pipe || this.#dead || !this.#turnQueue.length) return;
     this.#interrupting = true;
+    this.#draining = true;
     this.#write({ event: 'interrupt' });
     setTimeout(() => {
-      if (this.#interrupting && this.#pipe && !this.#dead && this.#turnQueue.length) {
+      if (this.#draining && this.#pipe && !this.#dead && this.#turnQueue.length) {
         try { this.#pipe.end(); } catch { /* closed */ }
         this.#pipe?.kill?.('SIGTERM');
       }
@@ -499,7 +505,13 @@ export class AgyDriver extends Driver {
     switch (event) {
       case 'init': {
         const id = payload?.conversation_id ?? m.conversation_id;
-        if (id) this.engineSessionId = id;
+        if (id) {
+          this.engineSessionId = id;
+          if (!this.#resumed && !this.#prevUsage) {
+            this.#prevUsage = { input: 0, output: 0, cacheRead: 0, conversation: id };
+            this.push('limits', { agyBaseline: this.#prevUsage });
+          }
+        }
         this.#initWait?.();
         return;
       }
@@ -581,14 +593,18 @@ export class AgyDriver extends Driver {
     const turnId = this.#turnQueue.shift();
 
     // A result with no turn behind it is the CLI failing at start-up (the
-    // eligibility check fires before any prompt reaches us).
+    // eligibility check fires before any prompt reaches us). Ignore idle
+    // shutdown cancellations after the process already ran or is closing.
     if (!turnId) {
-      if (!ok) {
+      const idleCancel = (this.killed || this.#restarting || this.#interrupting || this.#draining || this.#hadTurn || this.#lastStep >= 0)
+        && /context canceled/i.test(String(r.error ?? ''));
+      if (!ok && !idleCancel) {
         this.#initError = r.error || 'agy refused the session';
         this.push('error', { message: this.#initError, kind: 'init' });
       }
       return;
     }
+    this.#hadTurn = true;
     if (ok || r.response) this.#receipt(turnId);
 
     // A model that answered without streaming still leaves its text on the
@@ -608,8 +624,11 @@ export class AgyDriver extends Driver {
     // After a Helm restart the last total comes from the chat's log. Without
     // one, the share is unknown: record none, not the whole chat again.
     const conversation = this.engineSessionId;
-    const prev = this.#prevUsage ?? (this.#resumed
-      ? (this.resumeEvents?.() ?? []).findLast((e) => e.type === 'turn.done' && e.agyTotal?.conversation === conversation)?.agyTotal : null);
+    const saved = !this.#prevUsage && this.#resumed
+      ? (this.resumeEvents?.() ?? []).findLast((e) => (e.type === 'turn.done' && e.agyTotal?.conversation === conversation)
+        || (e.type === 'limits' && e.agyBaseline?.conversation === conversation))
+      : null;
+    const prev = this.#prevUsage ?? saved?.agyTotal ?? saved?.agyBaseline ?? null;
     const known = !!prev || !this.#resumed;
     if (cur) this.#prevUsage = { ...cur, conversation };
     const usage = cur && known && {
@@ -625,6 +644,14 @@ export class AgyDriver extends Driver {
     this.#settleTurn(turnId, turnStatus, ok || interrupted ? undefined : (r.error || 'agy reported an error'), usage || undefined,
       turnId === this.#numberedTurn && !ok && this.#streamed, this.#prevUsage);
 
+    if (interrupted && this.#draining) {
+      const pipe = this.#pipe;
+      if (pipe) {
+        try { pipe.end(); } catch { /* closed */ }
+        pipe.kill?.('SIGTERM');
+      }
+      return;
+    }
     if (this.#wantRespawn) return this.#restartForArgs();
     this.#pump();
   }

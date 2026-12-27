@@ -61,55 +61,80 @@ export class EventFile {
     this.complete = 0;
     this.stamp = st ?? null;
     if (!st) { visit?.(this); return this; }
-    const bytes = readFileSync(this.file);
-    // The opening reader can reuse this scan. No whole-file buffer or parsed
-    // tail survives the callback, including when it throws.
-    this.#snapshot = visit ? bytes : null;
     this.#recent = visit && keep > 0 ? new Array(keep) : null;
     try {
-      const positions = scanEventPositions(bytes);
-      if (positions) {
-        for (let n = 0; n < positions.length; n += 4) {
-          const start = positions[n], end = positions[n + 1], seq = positions[n + 2], kind = positions[n + 3];
-          if (kind === 0) {
-            const index = this.#position(seq, start, end);
-            const from = joinedFrom(bytes, start, end);
-            if (from != null && from < seq) this.froms.set(index, from);
-          }
-          else {
-            try {
-              const event = JSON.parse(bytes.toString('utf8', start, end));
-              if (event && typeof event.seq === 'number') this.record(event, start, end);
-            } catch { /* Keep the same recovery for unusual or corrupt rows. */ }
-          }
-        }
-        this.complete = bytes.lastIndexOf(10) + 1;
-        if (this.#recent) {
-          for (let n = Math.max(0, this.seqs.length - keep); n < this.seqs.length; n++) {
-            this.#recent[n % keep] = JSON.parse(bytes.toString('utf8', this.starts[n], this.ends[n]));
-          }
-        }
-        visit?.(this);
-        return this;
-      }
-      for (let from = 0; from < bytes.length;) {
-        const nl = bytes.indexOf(10, from), end = nl < 0 ? bytes.length : nl;
-        if (end > from) {
-          try {
-            const event = JSON.parse(bytes.toString('utf8', from, end));
-            if (event && typeof event.seq === 'number') {
-              this.record(event, from, end);
+      if (this.#recent && st.size > 32 * 1024 * 1024) {
+        // Keep the index and the recent rows, never another copy of a
+        // large chat. Split at newlines so even a long UTF-8 row stays whole.
+        const fd = openSync(this.file, 'r');
+        try {
+          let bytes = Buffer.allocUnsafe(4 * 1024 * 1024);
+          for (let offset = 0; offset < st.size;) {
+            const want = Math.min(bytes.length, st.size - offset);
+            let n = 0;
+            while (n < want) {
+              const got = readSync(fd, bytes, n, want - n, offset + n);
+              if (!got) throw new Error('The chat changed during the read.');
+              n += got;
             }
-          } catch { /* A torn or invalid record must not hide later valid records. */ }
-        }
-        if (nl >= 0) this.complete = nl + 1;
-        from = end + 1;
+            const end = offset + n === st.size ? n : bytes.lastIndexOf(10, n - 1) + 1;
+            if (!end) {
+              bytes = Buffer.allocUnsafe(Math.min(st.size - offset, bytes.length * 2));
+              continue;
+            }
+            this.#scan(bytes.subarray(0, end), offset);
+            offset += end;
+          }
+        } finally { closeSync(fd); }
+      } else {
+        const bytes = readFileSync(this.file);
+        this.#snapshot = visit ? bytes : null;
+        this.#scan(bytes, 0);
       }
       visit?.(this);
       return this;
     } finally {
       this.#snapshot = null;
       this.#recent = null;
+    }
+  }
+
+  #scan(bytes, offset) {
+    const positions = scanEventPositions(bytes);
+    if (positions) {
+      for (let n = 0; n < positions.length; n += 4) {
+        const start = positions[n], end = positions[n + 1], seq = positions[n + 2], kind = positions[n + 3];
+        if (kind === 0) {
+          const index = this.#position(seq, offset + start, offset + end);
+          // This slot can still hold a parsed row from the previous lap.
+          if (this.#recent) this.#recent[index % this.#recent.length] = undefined;
+          const from = joinedFrom(bytes, start, end);
+          if (from != null && from < seq) this.froms.set(index, from);
+        }
+        else {
+          try {
+            const event = JSON.parse(bytes.toString('utf8', start, end));
+            if (event && typeof event.seq === 'number') this.record(event, offset + start, offset + end);
+          } catch { /* Keep the same recovery for unusual or corrupt rows. */ }
+        }
+      }
+      const last = bytes.lastIndexOf(10);
+      if (last >= 0) this.complete = offset + last + 1;
+      if (!this.#snapshot) this.#recent = null;
+      return;
+    }
+    for (let from = 0; from < bytes.length;) {
+      const nl = bytes.indexOf(10, from), end = nl < 0 ? bytes.length : nl;
+      if (end > from) {
+        try {
+          const event = JSON.parse(bytes.toString('utf8', from, end));
+          if (event && typeof event.seq === 'number') {
+            this.record(event, offset + from, offset + end);
+          }
+        } catch { /* A torn or invalid record must not hide later valid records. */ }
+      }
+      if (nl >= 0) this.complete = offset + nl + 1;
+      from = end + 1;
     }
   }
 
@@ -140,7 +165,11 @@ export class EventFile {
 
   event(index, cache) {
     if (index < 0 || index >= this.seqs.length) return null;
-    if (this.#recent && index >= this.seqs.length - this.#recent.length) return this.#recent[index % this.#recent.length];
+    if (this.#recent && index >= this.seqs.length - this.#recent.length) {
+      // record() already parsed turns and tool calls. Read other rows on demand.
+      const event = this.#recent[index % this.#recent.length];
+      if (event) return event;
+    }
     try {
       if (this.#snapshot) return JSON.parse(this.#snapshot.toString('utf8', this.starts[index], this.ends[index]));
       if (!cache) return JSON.parse(this.read(this.starts[index], this.ends[index]).toString('utf8'));

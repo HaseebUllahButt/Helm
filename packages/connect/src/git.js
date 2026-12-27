@@ -5,7 +5,7 @@ import { createHash } from 'node:crypto';
 import { isUtf8 } from 'node:buffer';
 import { existsSync, statSync, readFileSync } from 'node:fs';
 import { join, dirname, basename, resolve, relative } from 'node:path';
-import { expand, collapse } from './paths.js';
+import { expand, collapse, COPIES_DIR } from './paths.js';
 
 /**
  * What a session has done to its folder, as git sees it.
@@ -13,7 +13,7 @@ import { expand, collapse } from './paths.js';
  * The phone asks about a folder it has chosen, so every call resolves that to a
  * real directory first, and the one argument that names a file inside it is
  * refused if it could point anywhere else. Nothing here writes to a repo except
- * `addWorktree`, which only ever adds a sibling checkout on a new branch, and
+ * `addWorktree`, which only ever adds a separate checkout on a new branch, and
  * `write`, which saves one file the owner edited in the canvas.
  */
 
@@ -477,7 +477,9 @@ export async function commit(cwd, hash, path) {
 }
 
 /**
- * A second checkout of this repository on its own new branch, beside it.
+ * A second checkout of this repository on its own new branch, in Helm's own
+ * folder. Each repository has its own folder there, so two with the same name
+ * never take each other's place when a parked copy is rebuilt.
  *
  * Two agents in one folder step on each other's edits; two folders do not. The
  * branch starts from whatever this one has checked out, and its name is
@@ -491,11 +493,12 @@ export async function addWorktree(cwd, name, commit) {
   const slug = String(name ?? '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 40) || 'task';
 
   const exists = (b) => git(root, ['rev-parse', '--verify', '--quiet', `refs/heads/${b}`]).then(() => true, () => false);
+  const home = join(COPIES_DIR, createHash('sha256').update(root).digest('hex').slice(0, 8));
   let suffix = 0, branch, path;
   do {
     const s = suffix ? `${slug}-${suffix + 1}` : slug;
     branch = `helm/${s}`;
-    path = join(dirname(root), `${basename(root)}-${s}`);
+    path = join(home, `${basename(root)}-${s}`);
     suffix += 1;
   } while ((existsSync(path) || await exists(branch)) && suffix < 30);
   if (existsSync(path)) throw new Error('could not find a free folder name for the worktree');
@@ -517,7 +520,7 @@ export function worktreeBase(cwd) {
   try {
     const dir = resolve(expand(String(cwd ?? '')));
     const marker = join(dir, '.git');
-    if (!statSync(marker).isFile()) return null;
+    if (!statSync(marker, { throwIfNoEntry: false })?.isFile()) return null;
     const m = /^gitdir:\s*(.+)$/m.exec(readFileSync(marker, 'utf8'));
     if (!m) return null;
     const parts = resolve(dir, m[1].trim()).split('/');

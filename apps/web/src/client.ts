@@ -16,6 +16,8 @@ import { HubAuth, browserProofKey, type HubTrust } from './hubAuth';
 
 import { isLegacyInputReceipt, newMessageId, retryableDelivery } from '@helm/protocol/reliable-input';
 import { txn } from './idb';
+import { loadList, saveList } from './listStore';
+import { workspaceScope } from './workspaceCache';
 
 export type Status = 'idle' | 'working' | 'blocked' | 'done' | 'shell' | 'exited' | 'unknown';
 
@@ -45,6 +47,7 @@ export interface Environment {
     voice?: boolean;
     /** Named agent messages and reply history. */
     agentMessages?: boolean;
+    dotInbox?: boolean;
     /** A new helper task can carry pasted pictures and files. */
     helperAttachments?: boolean;
     /** Runs helpers for chats on other machines (helm delegate --machine). */
@@ -247,6 +250,7 @@ export interface NativeAgentDetail extends NativeAgent {
 export interface CliAgent {
   id: string; label: string; engine: string; account: string;
   auth: 'authenticated' | 'unauthenticated' | 'unknown'; available: boolean;
+  authReason?: 'verification_required' | string;
   models?: string[]; labels?: Record<string, string>; defaultModel?: string | null;
   modes: Mode[];
   defaultMode?: string | null;
@@ -2184,6 +2188,29 @@ export class Client {
     return this.read<T>(env, method, params, timeout);
   }
 
+  /** When each request that a person may wait for went out, by request. */
+  private asked = new Map<object, number>();
+  private lastAsked = 0;
+
+  /** The owner's own requests are on their way, or went out a moment ago. */
+  waiting(): boolean {
+    const now = Date.now();
+    // A request may wait on the machine for minutes. Only its start counts.
+    for (const at of this.asked.values()) if (now - at < 8000) return true;
+    return now - this.lastAsked < 400;
+  }
+
+  /**
+   * Read the end of a chat that nobody has opened yet. It takes one route
+   * only, holds no other read back, and tells the machine that no person
+   * opened the chat, so the machine imports nothing for it.
+   */
+  readAhead<T>(env: string, params: any, timeout = 30_000): Promise<T> {
+    const direct = this.peers.get(env)?.channel.readyState === 'open';
+    if (!direct && !this.connected) return Promise.reject(new Error('not connected'));
+    return this.call<T>(env, 'session.events', { ...params, ahead: true }, timeout);
+  }
+
   private read<T>(env: string, method: string, params: any, timeout: number): Promise<T> {
     if (method === 'session.list' && params?.projects !== true) return this.listSessions(env, params, timeout) as Promise<T>;
     return this.call<T>(env, method, params, timeout);
@@ -2238,17 +2265,24 @@ export class Client {
    */
   private async listSessions(env: string, params: any, timeout: number): Promise<any> {
     const key = `${env}|${JSON.stringify(params ?? {})}`;
-    const held = this.lists.get(key);
+    const saved = params?.includeDetected === true && Object.keys(params).length === 1 ? `${workspaceScope(this.token)}:${key}` : '';
+    // The first list after a start continues the one this device saved.
+    const held = this.lists.get(key) ?? (saved ? await loadList(saved) : undefined);
+    const keep = (list: { digest: string; sessions: Session[] }) => {
+      const same = this.lists.get(key)?.digest === list.digest;
+      this.lists.set(key, list);
+      if (saved && !same && !this.closed) saveList(saved, list);
+    };
     let r = await this.call<any>(env, 'session.list', held ? { ...params, have: held.digest } : params, timeout);
     if (r && typeof r === 'object' && 'base' in r) {
       const rebuilt = held && r.base === held.digest ? applyListChanges(held.sessions, r) : null;
       if (rebuilt) {
-        this.lists.set(key, { digest: r.digest, sessions: rebuilt });
+        keep({ digest: r.digest, sessions: rebuilt });
         return { sessions: [...rebuilt] };
       }
       r = await this.call<any>(env, 'session.list', params, timeout);
     }
-    if (typeof r?.digest === 'string' && Array.isArray(r.sessions)) this.lists.set(key, { digest: r.digest, sessions: r.sessions });
+    if (typeof r?.digest === 'string' && Array.isArray(r.sessions)) keep({ digest: r.digest, sessions: r.sessions });
     else this.lists.delete(key);
     return r;
   }
@@ -2298,7 +2332,8 @@ export class Client {
     const id = `w${++this.seq}`;
     // A model list asked with `settled` waits on the machine for its refresh
     // to end. That wait is not a stalled route, so it is never raced.
-    const hedge = HTTP_READ_METHODS.has(method) && !(method === 'model.list' && params?.settled === true);
+    const background = method === 'session.events' && params.ahead === true;
+    const hedge = HTTP_READ_METHODS.has(method) && !background && !(method === 'model.list' && params?.settled === true);
     const hedgeAfter = this.readGrace(env, method, timeout, params);
     return new Promise<T>((resolve, reject) => {
       const started = Date.now();
@@ -2310,7 +2345,9 @@ export class Client {
       let deadline: ReturnType<typeof setTimeout> | undefined;
       let fallback: ReturnType<typeof setTimeout> | undefined;
       const http = HTTP_READ_METHODS.has(method) ? new AbortController() : undefined;
-      const clear = () => { clearTimeout(deadline); clearTimeout(fallback); http?.abort(); };
+      const asked = {};
+      if (!background) (this.asked ||= new Map()).set(asked, this.lastAsked = started);
+      const clear = () => { clearTimeout(deadline); clearTimeout(fallback); http?.abort(); this.asked?.delete(asked); };
       this.pending.set(id, {
         resolve: (value) => { clear(); resolve(value as T); },
         reject: (error) => { clear(); reject(error); },
@@ -2329,14 +2366,14 @@ export class Client {
         const pending = this.pending.get(id);
         if (pending) { pending.direct = undefined; pending.relay = this.ws!; pending.routes = new Set(['relay']); if (pending.sentAt) pending.sentAt = { relay: started }; }
         if (!this.connected) {
-          this.pending.delete(id);
+          this.pending.delete(id); clear();
           reject(new Error('not connected'));
           return;
         }
         try {
           this.ws!.send(frame);
         } catch (e: any) {
-          this.pending.delete(id);
+          this.pending.delete(id); clear();
           reject(e);
           return;
         }

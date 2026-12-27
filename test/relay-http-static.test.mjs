@@ -5,7 +5,7 @@ import { createServer, request as httpRequest } from 'node:http';
 import { mkdtemp, mkdir, rm, symlink, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { gunzipSync } from 'node:zlib';
+import { brotliCompressSync, brotliDecompressSync, gunzipSync } from 'node:zlib';
 import { Readable } from 'node:stream';
 import { createStaticHandler } from '../apps/relay/src/static.js';
 
@@ -78,6 +78,23 @@ test('static ETags validate and the cache invalidates after edits', async () => 
     const changed = await collectResponse(`${base}/`, { headers: { 'accept-encoding': 'gzip' } });
     assert.notEqual(changed.headers.etag, first.headers.etag);
     assert.deepEqual(gunzipSync(changed.body), nextBody);
+  });
+});
+
+test('a replacement script never serves the previous build’s compressed bytes', async () => {
+  const root = join(temp, 'compressed');
+  await mkdir(join(root, 'assets'), { recursive: true });
+  const file = join(root, 'assets/app.js');
+  const script = Buffer.from('const a = 1;\n'.repeat(100));
+  const packed = brotliCompressSync(script);
+  await writeFile(file, script);
+  await writeFile(file + '.br', packed);
+  await withStaticServer(root, async base => {
+    const get = () => collectResponse(base + '/assets/app.js', { headers: { 'accept-encoding': 'br' } });
+    assert.deepEqual((await get()).body, packed);
+    const replacement = Buffer.from('const a = 2;\n'.repeat(101));
+    await writeFile(file, replacement);
+    assert.deepEqual(brotliDecompressSync((await get()).body), replacement);
   });
 });
 

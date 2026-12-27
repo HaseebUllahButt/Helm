@@ -2,6 +2,7 @@ import { errorMessage } from './errors';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Client, Environment, Session } from './client';
 import { loadWorkspace, loadWorkspaceDurable, saveWorkspace, updateWorkspaceSession, workspaceScope } from './workspaceCache';
+import { startReadAhead } from './session/readAhead';
 import { useLiveInterval } from './useLiveInterval';
 
 /**
@@ -61,6 +62,15 @@ export function useWorkspaceData(client: Client, connected: boolean) {
   const pushedDuringList = useRef<Record<string, Map<string, Session>>>({});
   const listAgain = useRef(new Set<string>());
   const [restoredView, setRestoredView] = useState<typeof cached.view>();
+
+  const now = useRef({ envs, sessions });
+  now.current = { envs, sessions };
+  const readAhead = useRef<ReturnType<typeof startReadAhead>>();
+  useEffect(() => {
+    const ahead = readAhead.current = startReadAhead(client, () => ({ ...now.current, live: liveListsSeen.current }));
+    return () => ahead.stop();
+  }, [client]);
+  useEffect(() => { readAhead.current?.poke(); }, [envs, sessions]);
 
   useEffect(() => {
     active.current = true;

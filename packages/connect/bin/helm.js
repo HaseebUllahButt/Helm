@@ -2457,16 +2457,18 @@ try {
 
     case 'profiles': {
       const { refreshProfiles, getProfiles } = await import('../src/profiles.js');
-      const { authStatuses } = await import('../src/auth.js');
+      const { authStatuses, authReasons } = await import('../src/auth.js');
       if (rest.includes('--refresh')) await refreshProfiles();
       const net = loadNetwork();
       if (net) await hubRpc(net, net.self, M.AGENT_LIST, { models: false, localModels: true }, { timeout: 5000, budget: 5000 }).catch(() => {});
       const profiles = await getProfiles();
       // The app hides signed-out accounts; list them here, marked, so it's clear why.
       const auth = await authStatuses(profiles, { refresh: rest.includes('--refresh'), waitMs: 30_000 });
+      const reasons = authReasons(profiles);
       for (const p of profiles) {
         const env = Object.entries(p.env || {}).map(([k, v]) => `${k}=${v}`).join(' ');
-        const status = auth.get(p.id) === 'unauthenticated' ? '  (signed out - hidden in the app)' : '';
+        const status = auth.get(p.id) === 'unauthenticated' ? '  (signed out - hidden in the app)'
+          : reasons.get(p.id) === 'verification_required' ? '  (needs browser verification)' : '';
         console.log(
           `${p.id.padEnd(16)} ${p.engine.padEnd(9)} ${env} ${p.cmd} ${(p.args || []).join(' ')}${status}`
         );

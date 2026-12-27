@@ -55,8 +55,8 @@ until `text` starts with "helm / Search anything".
   session.input '{"id":"<id>","data":"more\r"}'`: the chat shows under
   Finished with a green dot. Click it: it stays there. Click another
   chat: it is under Settled.
-- **Pinned (owner, 2026-10-31):** "Pin chat" in any row's ⋯ or the chat's own
-  ⋯ puts it in Pinned, above every shelf, newest pin on top. A pinned chat
+- **Pinned (owner, 2026-10-31):** "Pin chat" in any row's ⋯, the chat's own
+  ⋯ or the palette, or Ctrl/⌘+Shift+P in the open chat, puts it in Pinned, above every shelf, newest pin on top. A pinned chat
   leaves the other shelves but keeps its status; the waiting box sees it, and
   the folded rail and Ctrl+Tab always show it first. The machine keeps the pin (`pinnedAt`,
   `session.pin`), so it shows on every device. A found CLI chat or a
