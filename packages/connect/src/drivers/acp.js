@@ -67,6 +67,8 @@ import { HELM_DIR } from '../paths.js';
 const MAX_OUTPUT = 32_000;
 /** How long a picker change may wait for the agent. Claude's control limit is 15 s too. */
 const OPTION_TIMEOUT_MS = 15_000;
+const INIT_TIMEOUT_MS = 30_000;
+const CANCEL_WAIT_MS = 5_000;
 /** A diff here is whole files, so it needs a tighter cap than output does. */
 const MAX_DIFF = 8_000;
 const clip = (s, n = MAX_OUTPUT) => (typeof s === 'string' && s.length > n ? s.slice(0, n) + `\n… (${s.length - n} more characters)` : s);
@@ -161,6 +163,9 @@ export class AcpDriver extends Driver {
   /** The run's own answer, held while an injected prompt is still out. */
   #turnResult = null;
   #interrupting = false;
+  #cancelWait = null;
+  #cancelDone = null;
+  #supportsClose = false;
   /** The chat's total cost as the agent last gave it, and as it was when the last reply ended. */
   #cost = null;
   #paid = null;
@@ -308,20 +313,23 @@ export class AcpDriver extends Driver {
     this.#commands = [];
     this.#imagePrompts = null;
     this.#bindPipe(pipe);
+    if (this.killed) throw new Error(`${this.engine} stopped while starting`);
 
     // fs and terminal are left unadvertised on purpose: with no client to
     // delegate to, the agent runs its own tools and only stops for
     // permission - which is the one thing a phone is for.
-    const init = await this.#call('initialize', {
+    const init = await this.#timedCall('initialize', {
       protocolVersion: 1,
       clientCapabilities: { fs: { readTextFile: false, writeTextFile: false }, terminal: false },
       clientInfo: { name: 'helm', title: 'Helm', version: '0.1.0' },
-    });
+    }, INIT_TIMEOUT_MS);
+    if (this.killed) throw new Error(`${this.engine} stopped while starting`);
     if (init.error) {
       this.push('error', { message: `${this.engine} initialize failed: ${init.error.message}`, kind: 'init' });
       throw new Error(`${this.engine} initialize failed: ${init.error.message}`);
     }
     this.#imagePrompts = init.result?.agentCapabilities?.promptCapabilities?.image === true;
+    this.#supportsClose = !!init.result?.agentCapabilities?.sessionCapabilities?.close;
 
     // An agent that wants sign-in answers auth_required until a client
     // calls `authenticate` - antigravity is the case today. That refusal
@@ -373,7 +381,9 @@ export class AcpDriver extends Driver {
     // lack the option entirely (an unknown model, a mode it does not have);
     // a refused set is worth a log line, not a dead session.
     const startupEffort = this.effort;
-    if (this.model) await this.#applyModel(this.model, { preserveEffort: !!startupEffort && !this.spec.effortAtStart });
+    const modelOk = this.model
+      ? await this.#applyModel(this.model, { preserveEffort: !!startupEffort && !this.spec.effortAtStart })
+      : true;
     const mode = this.spec.acpMode(this.mode);
     if (mode) {
       const r = await this.#applyMode(this.mode);
@@ -381,7 +391,7 @@ export class AcpDriver extends Driver {
       if (r.error) this.#refused('mode', mode, r.error);
       else this.#takeOptions(r.result);
     }
-    if (startupEffort && !this.spec.effortAtStart) await this.#applyEffort(startupEffort);
+    if (startupEffort && !this.spec.effortAtStart && modelOk !== false) await this.#applyEffort(startupEffort);
     // From here the agent's own switches - its /code, /fast, and the like -
     // are real changes, mirrored into settings by #modeChanged/#optionsChanged.
     this.#live = true;
@@ -606,14 +616,14 @@ export class AcpDriver extends Driver {
   }
 
   /** A settings call that gives up waiting, and still takes a late answer. */
-  async #timedCall(method, params) {
+  async #timedCall(method, params, timeoutMs = OPTION_TIMEOUT_MS) {
     const id = this.#nextId();
     const timer = setTimeout(() => {
       const waiting = this.#calls.get(id);
       if (!waiting) return;
       this.#calls.set(id, (late) => { if (late?.result) this.#optionsChanged(late.result); });
-      waiting({ error: { message: `no answer in ${OPTION_TIMEOUT_MS / 1000} s`, timeout: true } });
-    }, OPTION_TIMEOUT_MS);
+      waiting({ error: { message: `no answer in ${timeoutMs / 1000} s`, timeout: true } });
+    }, timeoutMs);
     timer.unref?.();
     try { return await this.#call(method, params, id); }
     finally { clearTimeout(timer); }
@@ -635,6 +645,12 @@ export class AcpDriver extends Driver {
     const cached = this.#options.find((o) => o.id === 'model');
     const cachedValue = cached?.currentValue;
     if (!this.#pipe || !this.engineSessionId || !requested) return;
+    if (this.spec.validateOptions && cached?.options?.length && !cached.options.some((o) => o.value === model)) {
+      this.refusedModel = requested;
+      this.#refused('model', requested, { message: 'not listed for this account' });
+      if (this.model === (requested || null)) this.model = before;
+      return false;
+    }
     const r = await this.#setOption('model', model);
     if (r.error) {
       if (!r.error.timeout) this.refusedModel = requested;
@@ -675,6 +691,11 @@ export class AcpDriver extends Driver {
     const cached = this.#options.find((o) => o.id === this.spec.effortId);
     const cachedValue = cached?.currentValue;
     if (!this.#pipe || !this.engineSessionId || !this.spec.effortId || !effort) return;
+    if (this.spec.validateOptions && cached?.options?.length && !cached.options.some((o) => o.value === effort)) {
+      this.#refused(this.spec.effortId, effort, { message: 'not listed for this model' });
+      if (this.effort === (effort || null)) this.effort = before;
+      return false;
+    }
     const r = await this.#setOption(this.spec.effortId, effort);
     if (r.error) {
       this.#refused(this.spec.effortId, effort, r.error);
@@ -765,6 +786,7 @@ export class AcpDriver extends Driver {
           this.push('permission.resolved', { requestId, decision: 'cancelled' });
         }
         if (adopted) this.#turnDone(adopted, exit);
+        this.#resolveCancel();
         if (memory) this.push('error', { message: MEMORY_STOP, kind: 'exit' });
         else if (code && code !== 0 && !this.killed) {
           this.push('error', { message: `${this.engine} exited with code ${code}${stderr ? `: ${stderr}` : ''}`, kind: 'exit' });
@@ -864,8 +886,10 @@ export class AcpDriver extends Driver {
   #restoreItems() {
     const items = this.itemsOf(this.#turnId);
     const events = this.#turnId ? this.resumeEvents?.() ?? [] : [];
-    this.#used = events.slice(events.findLastIndex((e) => e.type === 'turn.start' && e.turnId === this.#turnId))
-      .findLast((e) => e.type === 'limits' && e[this.engine]?.reply)?.[this.engine].reply ?? null;
+    const lastLimits = events.slice(events.findLastIndex((e) => e.type === 'turn.start' && e.turnId === this.#turnId))
+      .findLast((e) => e.type === 'limits' && e[this.engine]?.reply)?.[this.engine];
+    this.#used = lastLimits?.reply ?? null;
+    this.#lastCall = typeof lastLimits?.lastCall === 'string' ? lastLimits.lastCall : '';
     const last = items.at(-1);
     if (last?.open && ['text', 'thinking'].includes(last.kind)) this.#stream = { id: last.id, kind: last.kind };
     for (const e of items) {
@@ -934,6 +958,19 @@ export class AcpDriver extends Driver {
    * False (and settled back to idle) when there is no session to prompt.
    */
   async #ready() {
+    if (this.#turnId && this.#interrupting) {
+      if (this.#cancelWait) {
+        let timer;
+        await Promise.race([
+          this.#cancelWait,
+          new Promise((resolve) => { timer = setTimeout(resolve, CANCEL_WAIT_MS); timer.unref?.(); }),
+        ]);
+        clearTimeout(timer);
+      }
+      if (this.#turnId && this.#interrupting && this.#pipe) {
+        await this.#stopForRestart();
+      }
+    }
     if (this.#pipe && !this.#starting && !this.#turnId && !this.pending.size && this.#needsNewStart()) {
       await this.#stopForRestart();
     }
@@ -1166,6 +1203,7 @@ export class AcpDriver extends Driver {
     this.#turnId = null;
     this.#promptId = null;
     this.#interrupting = false;
+    this.#resolveCancel();
     // Unknown until one total was seen: a loaded chat can have cost something before.
     const cost = this.#cost != null && this.#paid != null ? Math.round((this.#cost - this.#paid) * 1e6) / 1e6 : 0;
     this.#paid = this.#cost ?? this.#paid;
@@ -1185,7 +1223,7 @@ export class AcpDriver extends Driver {
         ...(typeof data?.['cognition.ai/retryable'] === 'boolean' ? { retryable: data['cognition.ai/retryable'] } : {}),
       };
       this.push('error', { message: res.error.message, kind: 'turn', ...details });
-      this.push('turn.done', { turnId, status: 'error', error: res.error.message, costUsd, ...details,
+      this.push('turn.done', { turnId, status: 'error', error: res.error.message, usage: this.#used ? tokensOf(this.#used) : undefined, costUsd, ...details,
         ...(this.#numberedTurn && (res.error.deliveryUncertain || this.#promptMadeProgress) ? { deliveryUncertain: true } : {}) });
       this.push('status', { status: 'idle' });
       return;
@@ -1217,7 +1255,7 @@ export class AcpDriver extends Driver {
       const optionId = (decision.option === 'always' ? pick('allow_always') : null) ?? pick('allow_once');
       outcome = optionId ? { outcome: 'selected', optionId } : { outcome: 'cancelled' };
     }
-    this.#respond(raw.id, { outcome });
+    this.#write({ jsonrpc: '2.0', id: raw.id, result: { outcome } });
     this.#requests.delete(requestId);
     this.push('permission.resolved', { requestId, decision: decision.option });
     // Parallel tool calls - a subagent's beside its parent's - can each be
@@ -1237,6 +1275,9 @@ export class AcpDriver extends Driver {
     }
     if (!this.#pipe || !this.engineSessionId) return;
     this.#interrupting = true;
+    if (this.#turnId && !this.#cancelWait) {
+      this.#cancelWait = new Promise((resolve) => { this.#cancelDone = resolve; });
+    }
     this.#notify('session/cancel', { sessionId: this.engineSessionId });
     // ACP: on cancel the client must answer every permission request still
     // open with `cancelled`. An agent parked on one never returns from the
@@ -1281,6 +1322,13 @@ export class AcpDriver extends Driver {
     return await this.#applyEffort(effort) === false ? { applied: false } : {};
   }
 
+  #resolveCancel() {
+    const done = this.#cancelDone;
+    this.#cancelDone = null;
+    this.#cancelWait = null;
+    done?.();
+  }
+
   async kill() {
     this.killed = true;
     const pipe = this.#pipe;
@@ -1289,6 +1337,14 @@ export class AcpDriver extends Driver {
       try { await this.answer(requestId, { option: 'deny' }); } catch { /* already gone */ }
     }
     if (this.status === 'working') this.#notify('session/cancel', { sessionId: this.engineSessionId });
+    if (this.#supportsClose && this.engineSessionId) {
+      let timer;
+      await Promise.race([
+        this.#call('session/close', { sessionId: this.engineSessionId }).catch(() => {}),
+        new Promise((resolve) => { timer = setTimeout(resolve, 1500); timer.unref?.(); }),
+      ]);
+      clearTimeout(timer);
+    }
     await this.#stopPipe(pipe, this.#exited);
   }
 
@@ -1385,7 +1441,8 @@ export class AcpDriver extends Driver {
       case 'usage_update':
         this.#cost = u.cost?.amount ?? this.#cost;
         this.#modelCall(u);
-        this.push('limits', { [this.engine]: { used: u.used, size: u.size, cost: u.cost, ...(this.#used ? { reply: this.#used } : {}) } });
+        this.push('limits', { [this.engine]: { used: u.used, size: u.size, cost: u.cost,
+          ...(this.#used ? { reply: this.#used, ...(this.#lastCall ? { lastCall: this.#lastCall } : {}) } : {}) } });
         return;
       case 'session_info_update': {
         // The name the agent gave its session. It arrives more than once -
@@ -1520,19 +1577,23 @@ export class AcpDriver extends Driver {
     const name = acp._meta?.['cognition.ai/inferenceToolName'] ?? input.tool ?? acp.name ?? null;
     const isSpawn = SUBAGENT_TOOL.test(name ?? acp.title ?? '');
     const inChild = !isSpawn && !!acp._meta?.['cognition.ai/subagent_context'];
-    const changes = u.content === undefined ? (previous?.changes ?? []) : this.#changes(u.content);
-    const kind = isSpawn ? 'subagent' : KIND[acp.kind] ?? (input.command ? 'command' : changes.length ? 'edit' : 'tool');
+    const nextChanges = u.content === undefined ? [] : this.#changes(u.content);
+    const changes = nextChanges.length ? nextChanges : (previous?.changes ?? []);
+    const rawCmd = input.command ?? input.CommandLine ?? input.cmd;
+    const kind = isSpawn ? 'subagent' : KIND[acp.kind] ?? (rawCmd ? 'command' : changes.length ? 'edit' : 'tool');
     if (isSpawn) this.#lastSub = id;
     const script = (u.content ?? []).find((c) =>
       c?.type === 'content' && c.content?.type === 'resource' &&
       (c.content?._meta?.['cognition.ai/preview_is_shell_command'] || c.content?.resource?.mimeType === 'text/x-shellscript')
     )?.content?.resource?.text;
-    const command = input.command
+    const command = rawCmd
       ?? acp._meta?.['cognition.ai/editableCommand']
       ?? script
       ?? previous?.command
       ?? (kind === 'command' ? acp.title : undefined);
-    const output = u.content === undefined ? (previous?.output ?? '') : clip(this.#contentText(u.content));
+    const contentText = this.#contentText(u.content);
+    const rawOut = typeof u.rawOutput === 'string' ? u.rawOutput : typeof u.rawOutput?.output === 'string' ? u.rawOutput.output : '';
+    const output = contentText ? clip(contentText) : (rawOut ? clip(rawOut) : (previous?.output ?? ''));
     const item = { acp, kind, command, changes, name, output };
     this.#items.set(id, item);
     const fields = {
@@ -1623,6 +1684,10 @@ export class AcpDriver extends Driver {
 
   #onPermission(m) {
     const p = m.params ?? {};
+    if (this.#interrupting) {
+      this.#respond(m.id, { outcome: { outcome: 'cancelled' } });
+      return;
+    }
     const requestId = String(m.id);
     const options = p.options ?? [];
     this.#requests.set(requestId, { id: m.id, options });
@@ -1631,13 +1696,15 @@ export class AcpDriver extends Driver {
     const item = (id && this.#items.get(id)) || {};
     // ACP permission requests carry a tool-call update. An agent need not
     // send a tool_call first, and this update can refine an earlier card.
-    const changes = p.toolCall?.content === undefined ? (item.changes ?? []) : this.#changes(p.toolCall.content);
+    const nextChanges = p.toolCall?.content === undefined ? [] : this.#changes(p.toolCall.content);
+    const changes = nextChanges.length ? nextChanges : (item.changes ?? []);
+    const rawCmd = p.toolCall?.rawInput?.command ?? p.toolCall?.rawInput?.CommandLine ?? p.toolCall?.rawInput?.cmd;
     const kind = KIND[p.toolCall?.kind] ?? (item.kind === 'command' || item.kind === 'edit' ? item.kind
-      : p.toolCall?.rawInput?.command ? 'command' : changes.length ? 'edit' : 'tool');
+      : rawCmd ? 'command' : changes.length ? 'edit' : 'tool');
     const tool = p.toolCall?._meta?.['cognition.ai/inferenceToolName'] ?? p.toolCall?.name ?? item.name ?? 'tool';
     const title = p.toolCall?.title || (kind === 'command' ? 'Run a command' : kind === 'edit' ? 'Edit files' : `${this.spec.label ?? this.engine} wants permission`);
     const detail = kind === 'command'
-      ? (p.toolCall?.rawInput?.command ?? p.toolCall?._meta?.['cognition.ai/editableCommand'] ?? item.command ?? title)
+      ? (rawCmd ?? p.toolCall?._meta?.['cognition.ai/editableCommand'] ?? item.command ?? title)
       : kind === 'edit' ? { changes }
       : clip(JSON.stringify(p.toolCall?.rawInput ?? p.toolCall ?? {}, null, 2), 4000);
 

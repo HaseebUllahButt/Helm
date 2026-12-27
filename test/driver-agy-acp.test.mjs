@@ -207,3 +207,242 @@ test('agy-acp: normalizeAgyModel, agyReplyUsage, engines nonInteractiveSub and p
   assert.equal(priceBucket('agy', 'gemini-helium', { input: 1000, output: 100 }), null);
   assert.ok(priceBucket('agy', 'claude-sonnet-4-6', { input: 1000, output: 100 }));
 });
+
+test('agy-acp: tool cards keep CommandLine, rawOutput, and diffs across later text updates; kill sends session/close', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'helm-acp-polish-'));
+  t.after(() => { _resetAgyAcpChecks(); rmSync(dir, { recursive: true, force: true }); });
+  const wireLog = join(dir, 'wire.jsonl');
+  const cmd = join(dir, 'agy-polish');
+  writeFileSync(cmd, `#!/usr/bin/env node
+const fs = require('node:fs');
+const args = process.argv.slice(2);
+if (args.includes('acp') && args.includes('--help')) { console.log('Usage: agy acp'); process.exit(0); }
+const out = (m) => process.stdout.write(JSON.stringify(m) + '\\n');
+let buf = '';
+process.stdin.setEncoding('utf8');
+process.stdin.on('data', (c) => {
+  buf += c;
+  let i;
+  while ((i = buf.indexOf('\\n')) >= 0) {
+    const line = buf.slice(0, i); buf = buf.slice(i + 1);
+    if (!line.trim()) continue;
+    fs.appendFileSync(${JSON.stringify(wireLog)}, line + '\\n');
+    const m = JSON.parse(line);
+    if (m.method === 'initialize') {
+      out({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1,
+        agentCapabilities: { loadSession: true, sessionCapabilities: { close: {} }, promptCapabilities: { image: true } } } });
+    } else if (m.method === 'session/new') {
+      out({ jsonrpc: '2.0', id: m.id, result: { sessionId: 's-polish', configOptions: [] } });
+    } else if (m.method === 'session/set_config_option') {
+      out({ jsonrpc: '2.0', id: m.id, result: { configOptions: [] } });
+    } else if (m.method === 'session/prompt') {
+      out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's-polish', update: {
+        sessionUpdate: 'tool_call', toolCallId: 't1', name: 'edit_file', kind: 'edit',
+        rawInput: { CommandLine: 'npm test' },
+        content: [{ type: 'diff', path: 'a.js', oldText: '1', newText: '2' }],
+      } } });
+      out({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's-polish', update: {
+        sessionUpdate: 'tool_call_update', toolCallId: 't1', status: 'completed',
+        rawOutput: { output: 'ok-from-raw' },
+        content: [{ type: 'content', content: { type: 'text', text: '' } }],
+      } } });
+      out({ jsonrpc: '2.0', id: m.id, result: { stopReason: 'end_turn' } });
+    } else if (m.method === 'session/close') {
+      out({ jsonrpc: '2.0', id: m.id, result: {} });
+    }
+  }
+});
+`);
+  chmodSync(cmd, 0o755);
+  const driver = new AgyAcpDriver({ cmd, args: [], cwd: dir, env: {} });
+  const log = collect(driver);
+  await driver.send('edit');
+  await log.until(e => e.type === 'turn.done');
+  const start = log.of('item.start').find(e => e.id === 't1');
+  const done = log.of('item.done').find(e => e.id === 't1');
+  assert.equal(start.name, 'edit_file');
+  assert.equal(start.command, 'npm test');
+  assert.equal(done.output, 'ok-from-raw');
+  assert.equal(done.changes?.[0]?.path, 'a.js');
+  await driver.kill();
+  const wire = readFileSync(wireLog, 'utf8').trim().split('\n').map(l => JSON.parse(l));
+  assert.ok(wire.some(m => m.method === 'session/close' && m.params.sessionId === 's-polish'));
+});
+
+test('acp: interrupt waits for cancel before next prompt, cancels late approvals, keeps failed card open, and returns error usage', async t => {
+  const { AcpDriver } = await import('../packages/connect/src/drivers/acp.js');
+  let n = 0;
+  let pipeRef = null;
+  const sent = [];
+  const host = {
+    hasProc: () => false,
+    async openProc() {
+      let data = () => {}, exit = () => {};
+      pipeRef = {
+        onData: (cb) => { data = cb; },
+        onExit: (cb) => { exit = cb; },
+        detach: () => {},
+        end: () => queueMicrotask(() => exit({ code: 0 })),
+        kill: () => queueMicrotask(() => exit({ code: 0 })),
+        write: (line) => {
+          const m = JSON.parse(line);
+          sent.push(m);
+          const say = (o) => queueMicrotask(() => data(JSON.stringify(o) + '\n'));
+          if (m.method === 'initialize') say({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1 } });
+          if (m.method === 'session/new') say({ jsonrpc: '2.0', id: m.id, result: { sessionId: 's-cancel', configOptions: [] } });
+          if (m.method === 'session/prompt') {
+            n++;
+            if (n === 1) {
+              say({ jsonrpc: '2.0', method: 'session/update', params: { sessionId: 's-cancel', update: {
+                sessionUpdate: 'usage_update', _meta: { 'cognition.ai/inputTokens': 42, 'cognition.ai/outputTokens': 8 },
+              } } });
+            } else {
+              say({ jsonrpc: '2.0', id: m.id, error: { message: 'boom' } });
+            }
+          }
+          if (m.method === 'session/cancel') {
+            const firstPrompt = sent.find(x => x.method === 'session/prompt');
+            // Late permission request during cancellation must be auto-cancelled.
+            say({ jsonrpc: '2.0', id: 'late-perm', method: 'session/request_permission',
+              params: { sessionId: 's-cancel', toolCall: { name: 'run_command' }, options: [{ optionId: 'a', kind: 'allow_once' }] } });
+            setTimeout(() => say({ jsonrpc: '2.0', id: firstPrompt.id, result: { stopReason: 'cancelled' } }), 40);
+          }
+          return true;
+        },
+      };
+    },
+    procPipe: () => pipeRef,
+  };
+  const driver = new AcpDriver({ engine: 'devin', label: 'Devin', args: () => [], acpMode: () => null }, {
+    cmd: '/bin/true', cwd: '/tmp', env: {}, procHost: host, procId: 'cancel-test',
+  });
+  t.after(() => driver.kill());
+  const log = collect(driver);
+  await driver.send('first');
+  await driver.interrupt();
+  await driver.send('second');
+  await log.until(() => log.of('turn.done').length === 2);
+  const dones = log.of('turn.done');
+  assert.equal(dones[0].status, 'interrupted');
+  assert.equal(dones[1].status, 'error');
+  assert.equal(log.of('permission.request').length, 0);
+  assert.ok(sent.some(m => m.id === 'late-perm' && m.result?.outcome?.outcome === 'cancelled'));
+});
+
+test('acp: devin validates options and grok reverts from temp yoloMode on failure', async t => {
+  const { DevinDriver } = await import('../packages/connect/src/drivers/devin.js');
+  const { GrokDriver } = await import('../packages/connect/src/drivers/grok.js');
+  let devinPipe = null;
+  const devinSent = [];
+  const devinHost = {
+    hasProc: () => false,
+    async openProc() {
+      let data = () => {}, exit = () => {};
+      devinPipe = {
+        onData: (cb) => { data = cb; }, onExit: (cb) => { exit = cb; }, detach: () => {},
+        end: () => queueMicrotask(() => exit({ code: 0 })), kill: () => queueMicrotask(() => exit({ code: 0 })),
+        write: (line) => {
+          const m = JSON.parse(line); devinSent.push(m);
+          const say = (o) => queueMicrotask(() => data(JSON.stringify(o) + '\n'));
+          if (m.method === 'initialize') say({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1 } });
+          if (m.method === 'session/new') say({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'd1', configOptions: [
+            { id: 'model', currentValue: 'ok-model', options: [{ value: 'ok-model', name: 'OK' }] },
+            { id: 'thought_level', currentValue: 'high', options: [{ value: 'high', name: 'High' }] },
+          ] } });
+          if (m.method === 'session/set_config_option') say({ jsonrpc: '2.0', id: m.id, result: { configOptions: [] } });
+          return true;
+        },
+      };
+    },
+    procPipe: () => devinPipe,
+  };
+  const devin = new DevinDriver({ cmd: '/bin/true', cwd: '/tmp', env: {}, model: 'bad-model', effort: 'max', mode: 'ask', procHost: devinHost, procId: 'd1' });
+  t.after(() => devin.kill());
+  await devin.start();
+  assert.equal(devinSent.filter(m => m.method === 'session/set_config_option' && ['model', 'thought_level'].includes(m.params.configId)).length, 0);
+
+  let grokPipe = null;
+  const grokMetas = [];
+  const grokHost = {
+    hasProc: () => false,
+    async openProc() {
+      let data = () => {}, exit = () => {};
+      grokPipe = {
+        onData: (cb) => { data = cb; }, onExit: (cb) => { exit = cb; }, detach: () => {},
+        end: () => queueMicrotask(() => exit({ code: 0 })), kill: () => queueMicrotask(() => exit({ code: 0 })),
+        write: (line) => {
+          const m = JSON.parse(line);
+          const say = (o) => queueMicrotask(() => data(JSON.stringify(o) + '\n'));
+          if (m.method === 'initialize') say({ jsonrpc: '2.0', id: m.id, result: { protocolVersion: 1 } });
+          if (m.method === 'session/new') say({ jsonrpc: '2.0', id: m.id, result: { sessionId: 'g1', configOptions: [] } });
+          if (m.method === 'session/resume') {
+            grokMetas.push(m.params._meta);
+            if (m.params._meta.yoloMode === false && m.params._meta.autoMode === false) {
+              say({ jsonrpc: '2.0', id: m.id, error: { message: 'mode denied' } });
+            } else {
+              say({ jsonrpc: '2.0', id: m.id, result: {} });
+            }
+          }
+          return true;
+        },
+      };
+    },
+    procPipe: () => grokPipe,
+  };
+  const grok = new GrokDriver({ cmd: '/bin/true', cwd: '/tmp', env: {}, mode: 'auto', procHost: grokHost, procId: 'g1' });
+  t.after(() => grok.kill());
+  await grok.start();
+  const res = await grok.setMode('default');
+  assert.deepEqual(res, { applied: false });
+  assert.deepEqual(grokMetas.slice(-3), [
+    { yoloMode: true },
+    { yoloMode: false, autoMode: false },
+    { yoloMode: false, autoMode: true },
+  ]);
+});
+
+test('legacy agy: interrupt drains before sending next queued prompt and ignores idle context canceled', async t => {
+  const spawns = [];
+  let live = null;
+  const host = {
+    hasProc: () => !!live,
+    async openProc() {
+      const own = { writes: [] };
+      spawns.push(own);
+      live = own;
+    },
+    procPipe() {
+      const own = live;
+      let data = () => {}, exit = () => {};
+      const say = (m) => queueMicrotask(() => { if (live === own) data(JSON.stringify(m) + '\n'); });
+      const stop = () => queueMicrotask(() => { if (live === own) { live = null; exit({ code: 0 }); } });
+      say({ event: 'init', init: { conversation_id: 'c-drain' } });
+      return {
+        onData: (cb) => { data = cb; }, onExit: (cb) => { exit = cb; }, detach: () => {},
+        end: stop, kill: stop,
+        write: (line) => {
+          const m = JSON.parse(line);
+          own.writes.push(m);
+          if (m.event === 'interrupt') {
+            say({ event: 'result', result: { status: 'CANCELLED', conversation_id: 'c-drain' } });
+          } else if (m.event === 'user' && spawns.length === 2) {
+            say({ event: 'result', result: { status: 'SUCCESS', conversation_id: 'c-drain', response: 'second ok' } });
+            say({ event: 'result', result: { status: 'ERROR', error: 'stream input cancelled: context canceled' } });
+          }
+          return true;
+        },
+      };
+    },
+  };
+  const driver = new AgyDriver({ cmd: '/bin/true', cwd: '/tmp', env: {}, procHost: host, procId: 'drain-1' });
+  t.after(() => driver.kill());
+  const log = collect(driver);
+  await driver.send('first');
+  await driver.interrupt();
+  await driver.send('second');
+  await log.until(() => log.of('turn.done').length === 2);
+  assert.equal(spawns.length, 2);
+  assert.equal(spawns[0].writes.filter(w => w.event === 'user').length, 1);
+  assert.equal(spawns[1].writes.filter(w => w.event === 'user')[0].message.content, 'second');
+  assert.equal(log.of('error').filter(e => e.kind === 'init').length, 0);
+});
