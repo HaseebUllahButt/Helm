@@ -74,7 +74,7 @@ import { GitTours } from './git-tour.js';
 import { worktreeNote } from './chat-worktree.js';
 import { createGithubMonitor } from './github.js';
 import { createGithubRepos } from './github-repos.js';
-import { agentCatalog, markShown, helmBrief, quickChatNote } from './delegation.js';
+import { agentCatalog, markShown, helmBrief, filesNote, quickChatNote } from './delegation.js';
 import { loadOwner, mergeOwner, ownerHash, editOwner } from '../../protocol/owner.js';
 import { sidebarVersion, syncSidebar, watchSidebar } from '../../protocol/sidebar.js';
 import { OwnerKeeper, ownerWords, askHidden } from './owner-keeper.js';
@@ -643,7 +643,7 @@ export class Daemon {
       publicOrigin: () => { const host = publicHosts(loadNetwork() ?? this.net)[0]; return host ? `https://${this.schedules.shareName}.${host}` : null; } }); }
     catch (error) { console.error(`[helm] schedules unavailable: ${error.message}`); }
     // A chat in its own worktree is also told where its work goes back to.
-    this.sessions.delegationBrief = (s) => [helmBrief(loadNetwork() ?? this.net, { parentId: s?.delegation?.parentId ?? null, engine: s?.engine ?? null }), quickChatNote(s), worktreeNote(s)].filter(Boolean).join('\n');
+    this.sessions.delegationBrief = (s) => [helmBrief(loadNetwork() ?? this.net, { parentId: s?.delegation?.parentId ?? null, engine: s?.engine ?? null }), filesNote(s), quickChatNote(s), worktreeNote(s)].filter(Boolean).join('\n');
     // What was said in every chat here, for the search box (search-index.js).
     this.search = new SearchIndex({ log: (line) => console.log(`[helm] ${line}`) });
     this.keeper = new OwnerKeeper({

@@ -141,7 +141,7 @@ test('a new chat starts in its own worktree; quick chats and plain repos do not'
   const w = chat.chatWorktree;
   assert.equal(w.branch, `helm/chat-${chat.id}`);
   assert.equal(w.base, 'main');
-  assert.equal(real(chat.cwd), real(`${dir}-chat-${chat.id}`));
+  assert.ok(chat.cwd.startsWith(join(process.env.HELM_DIR, 'copies')) && chat.cwd.endsWith(`/proj-chat-${chat.id}`));
   assert.equal(drivers[0].cwd, chat.cwd, 'the agent starts in the worktree');
   assert.equal(chat.title, 'proj', 'named after the repo, not the generated folder');
   assert.equal(git(chat.cwd, 'branch', '--show-current'), w.branch);
@@ -150,7 +150,7 @@ test('a new chat starts in its own worktree; quick chats and plain repos do not'
   assert.equal(worktreeNote({}), '');
 
   const sub = await s.start({ cwd: join(dir, 'packages'), profileId: 'claudea' });
-  assert.equal(real(sub.cwd), real(join(`${dir}-chat-${sub.id}`, 'packages')), 'a subfolder stays a subfolder');
+  assert.ok(sub.cwd.endsWith(`/proj-chat-${sub.id}/packages`), 'a subfolder stays a subfolder');
 
   const helper = await s.start({ cwd: dir, profileId: 'claudea', delegation: { parentId: null, task: 'look', status: 'starting' } });
   assert.ok(helper.chatWorktree, 'a helper in the main checkout gets one too');

@@ -2793,7 +2793,7 @@ export class Sessions extends EventEmitter {
   #dropFiles(id) {
     this.events.remove(id);
     void this.checkpoints.clean((owner) => owner === id).catch((err) => this.log(`[${id}] could not remove its rewind points: ${err.message}`));
-    for (const kind of ['agent-messages', 'uploads', 'native-images']) rmSync(join(HELM_DIR, kind, id), { recursive: true, force: true });
+    for (const kind of ['agent-messages', 'uploads', 'native-images', 'scratch']) rmSync(join(HELM_DIR, kind, id), { recursive: true, force: true });
   }
 
   /**

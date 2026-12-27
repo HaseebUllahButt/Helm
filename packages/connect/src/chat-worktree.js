@@ -1,10 +1,10 @@
 import { execFile, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, isAbsolute, join, relative, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { addWorktree, worktreeBase } from './git.js';
-import { collapse, expand } from './paths.js';
+import { collapse, expand, COPIES_DIR } from './paths.js';
 import { processStart } from './procinfo.js';
 import { worktreeHome } from './git-head.js';
 
@@ -14,7 +14,7 @@ import { worktreeHome } from './git-head.js';
  * Many chats editing one checkout swept each other's half-done work into
  * their commits. A repo opts in with a committed `helm.json` at its root:
  * `{"worktrees": "per-chat", "setup": "<shell command>"}`. A new chat there
- * gets a sibling checkout on a new branch from the repo's current branch,
+ * gets a separate checkout on a new branch from the repo's current branch,
  * made usable at once (dependencies linked, never installed), and its folder
  * is removed again once its branch is merged back and the chat is idle, or
  * after an hour of quiet when it never committed anything. After an hour of
@@ -319,6 +319,8 @@ export async function removeChatWorktree(record, { keepBranch = false } = {}) {
   // --force: the links and node_modules Helm made are untracked files, and
   // keepReason has already said that nothing else is.
   await git(repo, ['worktree', 'remove', '--force', dir]);
+  // The project's own folder in ~/.helm/copies goes with its last copy.
+  if (dir.startsWith(`${COPIES_DIR}/`)) { try { rmdirSync(dirname(dir)); } catch { /* another copy is still there */ } }
   if (!keepBranch) await git(repo, ['branch', '-D', record.branch]).catch(() => {});
 }
 
