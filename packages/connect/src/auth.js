@@ -46,12 +46,16 @@ const PROBES = {
     },
   },
   agy: {
-    // Signed out, agy refuses to list models and says so. Signed in, the
-    // answer *is* the model list - the picker's, which costs agy the same
-    // several seconds to fetch, so it is handed to models.js below.
+    // Signed out, agy refuses to list models and says so. Ineligible accounts
+    // ask for browser verification instead; keep those unknown with a reason
+    // so only signed-out profiles are hidden. Signed in, the answer *is* the
+    // model list - handed to models.js below.
     args: ['models'],
     read(out, err) {
       const text = `${out}\n${err}`;
+      if (/eligibility check failed|verify your account/i.test(text)) {
+        return { status: 'unknown', reason: 'verification_required' };
+      }
       if (/sign in/i.test(text)) return 'unauthenticated';
       return /^\S+\t/m.test(out) ? 'authenticated' : 'unknown';
     },
@@ -77,19 +81,24 @@ const run = (cmd, args, env) =>
     });
   });
 
-export async function probeAuth(profile) {
-  if (profile.source === 'local-model') return 'authenticated';
+export async function probeAuthDetail(profile) {
+  if (profile.source === 'local-model') return { status: 'authenticated', reason: null };
   const probe = PROBES[profile.engine];
-  if (!probe) return 'unknown';
+  if (!probe) return { status: 'unknown', reason: null };
   const spec = materialize(profile);
   // A wrapper script needs its own arguments (`agy-profile 1`); an alias's
   // flags (`--model x`) would only get in the way of a subcommand.
   const lead = profile.wraps ? spec.args : [];
   const result = await run(spec.cmd, [...lead, ...probe.args], spec.env);
-  if (!result) return 'unknown';
-  const status = probe.read(result.out, result.err, result.code);
-  if (status === 'authenticated') probe.prime?.(profile, spec, result.out);
-  return status;
+  if (!result) return { status: 'unknown', reason: null };
+  const raw = probe.read(result.out, result.err, result.code);
+  const detail = typeof raw === 'string' ? { status: raw, reason: null } : { status: raw.status, reason: raw.reason ?? null };
+  if (detail.status === 'authenticated') probe.prime?.(profile, spec, result.out);
+  return detail;
+}
+
+export async function probeAuth(profile) {
+  return (await probeAuthDetail(profile)).status;
 }
 
 // profile identity -> { status, at, pending }. Kept on disk too: a restarted
@@ -117,14 +126,16 @@ function load() {
   loaded = true;
   try {
     for (const [key, v] of Object.entries(JSON.parse(readFileSync(AUTH_FILE(), 'utf8')))) {
-      if (v && typeof v.status === 'string' && typeof v.at === 'number') cache.set(key, { status: v.status, at: v.at, stamp: v.stamp });
+      if (v && typeof v.status === 'string' && typeof v.at === 'number') {
+        cache.set(key, { status: v.status, reason: typeof v.reason === 'string' ? v.reason : null, at: v.at, stamp: v.stamp });
+      }
     }
   } catch { /* first run */ }
 }
 
 function save() {
   const out = {};
-  for (const [key, v] of cache) if (v.at) out[key] = { status: v.status, at: v.at, stamp: v.stamp };
+  for (const [key, v] of cache) if (v.at) out[key] = { status: v.status, ...(v.reason ? { reason: v.reason } : {}), at: v.at, stamp: v.stamp };
   try {
     const tmp = `${AUTH_FILE()}.tmp`;
     writeFileSync(tmp, JSON.stringify(out), { mode: 0o600 });
@@ -140,11 +151,11 @@ function check(profile, forLaunch = false) {
     return hit.pending;
   }
   const stamp = loginStamp(profile);
-  const entry = { status: hit?.status, at: hit?.at ?? 0, stamp: hit?.stamp, forLaunch };
-  entry.pending = probeAuth(profile)
-    .catch(() => 'unknown')
-    .then((status) => {
-      cache.set(key, { status, at: Date.now(), stamp, freshForLaunch: entry.forLaunch });
+  const entry = { status: hit?.status, reason: hit?.reason ?? null, at: hit?.at ?? 0, stamp: hit?.stamp, forLaunch };
+  entry.pending = probeAuthDetail(profile)
+    .catch(() => ({ status: 'unknown', reason: null }))
+    .then(({ status, reason }) => {
+      cache.set(key, { status, reason, at: Date.now(), stamp, freshForLaunch: entry.forLaunch });
       save();
       return status;
     });
@@ -190,6 +201,12 @@ export async function authStatuses(profiles, { refresh = false, retrySignedOut =
     if (retrySignedOut && hit && !hit.pending) hit.freshForLaunch = false;
     return [p.id, waiting ? 'checking' : hit?.status ?? 'unknown'];
   }));
+}
+
+/** Cached probe reasons (for example `verification_required`) keyed by profile id. */
+export function authReasons(profiles) {
+  load();
+  return new Map(profiles.map(p => [p.id, cache.get(keyOf(p))?.reason ?? null]).filter(([, r]) => r));
 }
 
 /** The profiles worth offering: everything the CLI didn't say is signed out. */

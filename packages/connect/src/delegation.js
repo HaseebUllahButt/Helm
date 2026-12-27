@@ -97,11 +97,13 @@ export async function readCodexHelperHistory(file) {
 }
 
 /** Public capabilities and optional credential metadata, never secret values. */
-export async function agentCatalog(profiles, statuses, { models = true, credentials = false, refresh = false } = {}) {
+export async function agentCatalog(profiles, statuses, { models = true, credentials = false, refresh = false, reasons = null } = {}) {
   return Promise.all(profiles.filter((p) => !p.disabled && ENGINES[p.engine]?.driver).map(async (p) => {
     const auth = statuses.get(p.id) ?? 'unknown';
+    const authReason = reasons?.get(p.id) ?? null;
     const account = createHash('sha256').update(accountKey(p)).digest('hex').slice(0, 16);
     const row = { id: p.id, label: p.label, engine: p.engine, account, auth,
+      ...(authReason ? { authReason } : {}),
       available: auth !== 'unauthenticated', modes: modesFor(p.engine),
       defaults: startPrefs(p), subagentDefaults: subagentPrefs(p),
       defaultMode: startPrefs(p)?.mode === 'plan' ? defaultMode(p.engine) : startPrefs(p)?.mode ?? defaultMode(p.engine) };

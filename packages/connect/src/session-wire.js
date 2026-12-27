@@ -6,7 +6,7 @@ import { DevinDriver } from './drivers/devin.js';
 import { GrokDriver } from './drivers/grok.js';
 import { CursorDriver } from './drivers/cursor.js';
 import { VibeDriver } from './drivers/vibe.js';
-import { AgyDriver } from './drivers/agy.js';
+import { AgyAcpDriver } from './drivers/agy-acp.js';
 import { AntigravityDriver } from './drivers/antigravity.js';
 import { PiDriver, OmpDriver } from './drivers/pi.js';
 import { WebchatDriver } from './drivers/webchat.js';
@@ -23,7 +23,7 @@ export const DRIVERS = {
   grok: GrokDriver,
   cursor: CursorDriver,
   vibe: VibeDriver,
-  agy: AgyDriver,
+  agy: AgyAcpDriver,
   antigravity: AntigravityDriver,
   pi: PiDriver,
   omp: OmpDriver,

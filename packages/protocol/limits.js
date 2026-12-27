@@ -35,5 +35,20 @@ export function limitWindows(limits) {
       out.push({ label: prefix + name(w.windowDurationMins), used, resetsAt: reset(w.resetsAt) });
     }
   }
+  const agy = limits?.agy;
+  if (agy && Array.isArray(agy.groups)) {
+    for (const group of agy.groups) {
+      const prefix = agy.groups.length > 1 && group?.name ? `${group.name} ` : '';
+      for (const bucket of group?.buckets ?? []) {
+        const remaining = bucket?.remaining_fraction;
+        if (typeof remaining !== 'number' || !Number.isFinite(remaining) || remaining < 0 || remaining > 1) continue;
+        const used = percent(1 - remaining, 100);
+        if (used === null) continue;
+        const win = bucket.window === 'weekly' ? '7d' : bucket.window === '5h' ? '5h' : (bucket.window || bucket.name || 'usage');
+        const parsed = typeof bucket.reset_time === 'number' ? bucket.reset_time : Date.parse(bucket.reset_time) / 1000;
+        out.push({ label: prefix + win, used, resetsAt: reset(parsed) });
+      }
+    }
+  }
   return out;
 }

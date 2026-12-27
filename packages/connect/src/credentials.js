@@ -154,7 +154,9 @@ const HOME_FILES = {
   claude: [{ rel: '.credentials.json', read: readClaude }],
   codex: [{ rel: 'auth.json', read: readCodex }],
   agy: [{ rel: 'antigravity-cli/antigravity-oauth-token', read: readGoogleOauth }],
-  antigravity: [{ rel: 'antigravity-cli/antigravity-oauth-token', read: readGoogleOauth }],
+  // The managed ACP runtime stores profile state under antigravity-acp/, not
+  // antigravity-cli/. Exact token filename is unverified until installed.
+  antigravity: [{ rel: 'antigravity-acp/antigravity-oauth-token', read: readGoogleOauth }],
   gemini: [{ rel: 'oauth_creds.json', read: readGoogleOauth }],
   // Vibe saves the Mistral key as MISTRAL_API_KEY=... (or in the system keyring).
   vibe: [{ rel: '.env', read: readDevin }],

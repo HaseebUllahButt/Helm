@@ -179,3 +179,21 @@ require("node:readline").createInterface({input:process.stdin}).on("line", raw =
   assert.deepEqual(await call('phone', 'start'), { state: 'done' });
   assert.deepEqual(codexSignIns([p], await usableProfiles([p])), []);
 });
+
+test('agy eligibility verification failure stays unknown with a verification reason and clears on recovery', async () => {
+  _resetAuthCache();
+  const { authStatuses, authReasons, probeAuthDetail } = await import('../packages/connect/src/auth.js');
+  const flag = join(dir, 'agy-verified');
+  const verifyAgy = cli('verify-agy', 'if [ -f "$AGY_VERIFIED" ]; then printf "gemini-helium-high\\tGemini Helium (High)\\n"; else echo "Error: Eligibility check failed: Your current account is not eligible for Antigravity. Verify your account to continue. Please sign in after verification." >&2; exit 1; fi');
+  const p = profile('a-verify', 'agy', verifyAgy, { env: { AGY_VERIFIED: flag } });
+  assert.deepEqual(await probeAuthDetail(p), { status: 'unknown', reason: 'verification_required' });
+  const statuses = await authStatuses([p], { waitMs: 5000 });
+  assert.equal(statuses.get(p.id), 'unknown');
+  assert.equal(authReasons([p]).get(p.id), 'verification_required');
+  const usable = await usableProfiles([p], { waitMs: 5000 });
+  assert.deepEqual(usable.map((x) => [x.id, x.auth]), [[p.id, 'unknown']]);
+  writeFileSync(flag, '');
+  const recovered = await authStatuses([p], { refresh: true, waitMs: 5000 });
+  assert.equal(recovered.get(p.id), 'authenticated');
+  assert.equal(authReasons([p]).get(p.id), undefined);
+});

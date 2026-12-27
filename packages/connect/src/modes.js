@@ -74,14 +74,13 @@ export const MODES = {
     { id: 'smart', label: 'Vibe reviews', short: 'auto', hint: 'Vibe approves safe steps itself; you see the risky ones.', acp: 'smart-approve' },
     { id: 'yolo', label: 'Act without asking', short: 'yolo', hint: 'The agent acts without approval requests.', acp: 'auto-approve', danger: true },
   ],
-  // agy's `--mode` flag knows accept-edits and plan; "everything" is the
-  // --dangerously-skip-permissions flag. There is no way to answer a
-  // permission prompt over stream-json, so ask relies on the account's own
-  // settings/allow rules - unapproved tools simply do not run.
+  // agy 1.6+ runs over ACP with default, accept-edits, auto and plan modes;
+  // full bypass uses --dangerously-skip-permissions at start.
   agy: [
-    { id: 'ask', label: 'Ask before acting', short: 'ask', hint: 'Tools follow your agy permission settings. The agent skips tools without approval.' },
-    { id: 'edit', label: 'Edit freely', short: 'edit', hint: 'accept-edits allows file changes. Other actions follow your settings.', agyMode: 'accept-edits' },
-    { id: 'yolo', label: 'Act without asking', short: 'yolo', hint: 'The agent approves every tool action, including file changes and commands.', skipPermissions: true, danger: true },
+    { id: 'ask', label: 'Ask before acting', short: 'ask', hint: 'The agent asks before edits and commands.', acp: 'default' },
+    { id: 'edit', label: 'Edit freely', short: 'edit', hint: 'The agent approves file edits in the workspace without asking.', acp: 'accept-edits', agyMode: 'accept-edits' },
+    { id: 'auto', label: 'Auto', short: 'auto', hint: 'The agent approves edits and safe commands, and asks before irreversible actions.', acp: 'auto', agyMode: 'auto' },
+    { id: 'yolo', label: 'Act without asking', short: 'yolo', hint: 'The agent approves every tool action, including file changes and commands.', acp: 'default', skipPermissions: true, danger: true },
   ],
   // The managed Google ACP agent carries default/auto_edit/yolo natively;
   // planning is its own /plan command rather than a session mode.

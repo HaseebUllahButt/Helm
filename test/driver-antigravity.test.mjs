@@ -67,7 +67,7 @@ test('antigravity: auth refusal runs authenticate, the printed URL reaches the c
   assert.equal(driver.engineSessionId, 'conv-acp-1');
   const deltas = log.of('item.delta').map((e) => e.text).join('');
   assert.equal(deltas, 'helm-acp-ok');
-  assert.deepEqual(done.usage, { input: 50, output: 5, cacheRead: undefined });
+  assert.deepEqual(done.usage, { input: 50, output: 5, cacheRead: undefined, cacheWrite: undefined });
   await driver.kill();
 });
 
