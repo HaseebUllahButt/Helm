@@ -264,8 +264,8 @@ function Shell({ client, conn, onSignOut }: {
   }, [listReady]);
   const sessionsNow = useRef(sessions);
   sessionsNow.current = sessions;
-  // Never switch inboxes with the selected PC or the order machines reconnect.
-  const dotHost = envs.filter(e => e.info.dotInbox).sort((a, b) => a.id.localeCompare(b.id))[0];
+  // Older machine lists omit the inbox flag. Use the network VM until the live list arrives.
+  const dotHost = envs.filter(e => e.info.dotInbox).sort((a, b) => a.id.localeCompare(b.id))[0] ?? brainHost(envs) ?? undefined;
   const envsNow = useRef(envs);
   envsNow.current = envs;
   const [savedSend] = useState(() => history.state?.helm && history.state.stack?.at(-1)?.kind === 'transfer'

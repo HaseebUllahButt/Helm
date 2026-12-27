@@ -25,6 +25,7 @@ before(async () => {
         openDirect:async()=>{}, directStatus:()=>({state:'not requested'}), route:async()=>null,
         rpc:async(env,method,params)=>{
           window.calls.push({env,method,params});
+          if(method==='dot.inbox') return {messages:[],older:false};
           if(method==='session.delivery-setting') return {on:window.numberedDelivery ?? true};
           if(method==='session.list') return {sessions:env==='laptop'?[session]:[]};
           if(method==='session.events' && params.id==='fresh') return {session:{status:'idle'},events:[],pending:[],last:0};
@@ -289,4 +290,16 @@ test('reload restores a queued first message with the same start and delivery nu
   const send = await page.evaluate(() => window.calls.find(c => c.method === 'session.input'));
   assert.equal(send.params.data, 'keep queued words');
   await page.waitForFunction(() => !Object.keys(localStorage).some(k => k.startsWith('helm.startingChat.v1:')));
+});
+
+test('Ctrl+N opens the shared Dot from the machine list without an agent or cached inbox flag', async t => {
+  const page = await pageFor(t, ['VM', 'Laptop', 'why']);
+  await page.keyboard.press('Control+n');
+  const rows = page.getByRole('option');
+  await rows.filter({ hasText: 'Laptop' }).waitFor();
+  await rows.filter({ hasText: 'Message your Dot' }).click();
+  await page.getByRole('textbox', { name: 'Message Dot' }).waitFor();
+  await page.getByText('Send a question or a task.', { exact: false }).waitFor();
+  assert.equal(await page.evaluate(() => window.calls.find(c => c.method === 'dot.inbox').env), 'VM');
+  assert.equal(await startCall(page), undefined);
 });
