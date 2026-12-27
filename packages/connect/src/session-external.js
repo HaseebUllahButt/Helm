@@ -236,7 +236,7 @@ export class ExternalSessions {
       || this.#sessions.events.activeTurn(s.id) || this.#sessions.events.pending(s.id).length
       || this.#core.driverStarts.has(s.id) || this.#core.retiring.has(s.id)
       || this.#core.deliveryState.isSending(s.id) || this.#core.deliveryState.hasQueue(s.id));
-    if (!idle() || !opencodeServiceStatus(s.engineSessionId)) return;
+    if (!opencodeServiceStatus(s.engineSessionId) || !idle()) return;
     found ??= (await inventory((await getProfiles()).filter(p => p.engine === 'opencode2'), { limit: Infinity }))
       .find(x => x.id === s.engineSessionId);
     if (!found?.serviceActive || this.#core.index.get(s.id) !== s || !idle()) return;

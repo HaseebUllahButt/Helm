@@ -111,13 +111,27 @@ export function saveWorkspace(scope: string, patch: Partial<WorkspaceSnapshot>):
   hot.set(scope, value);
   // Every chat update lands here, many a second while agents work, and
   // sorting and writing the whole list each time held up the screen. Memory
-  // has the change now; the device gets it at most once a second, and when
-  // the page is hidden or closed.
+  // has the change now; the device gets it every few seconds, and when
+  // the page is hidden or closed. A write takes tens of milliseconds on a
+  // phone, so it also waits for a moment when the screen has nothing to do.
   dirty.add(scope);
-  writer ??= setTimeout(writeWorkspaces, 1000);
+  writer ??= setTimeout(() => {
+    if (typeof requestIdleCallback === 'function') requestIdleCallback(() => writeSoon(), { timeout: 2000 });
+    else writeSoon();
+  }, SAVE_MS);
+}
+const SAVE_MS = 4000;
+/** The second copy matters only when the browser drops the first, so it follows less often. */
+const COPY_MS = 60_000;
+/** Scopes whose second copy is older than the first. */
+const behind = new Set<string>();
+const copiedAt = new Map<string, number>();
+function writeSoon() {
+  writer = null;
+  for (const scope of [...dirty]) writeWorkspace(scope, Date.now() - (copiedAt.get(scope) ?? 0) >= COPY_MS);
 }
 
-function writeWorkspace(scope: string): void {
+function writeWorkspace(scope: string, copy = true): void {
   dirty.delete(scope);
   const latest = hot.get(scope);
   if (!latest) return;
@@ -126,7 +140,10 @@ function writeWorkspace(scope: string): void {
       .sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)).slice(0, 200).map(header)])) };
   if (value.view) value.view = { ...value.view, session: header(value.view.session) };
   hot.set(scope, value);
-  try { localStorage.setItem(key(scope), JSON.stringify(value)); } catch { /* quota or private mode */ }
+  try { localStorage.setItem(key(scope), JSON.stringify(value)); } catch { copy = true; /* quota or private mode */ }
+  if (!copy) { behind.add(scope); return; }
+  behind.delete(scope);
+  copiedAt.set(scope, Date.now());
   void txn('kv', 'readwrite', s => s.put(value, key(scope))).catch(() => {});
 }
 
@@ -134,7 +151,7 @@ function writeWorkspace(scope: string): void {
 export function writeWorkspaces(): void {
   if (writer) clearTimeout(writer);
   writer = null;
-  for (const scope of [...dirty]) writeWorkspace(scope);
+  for (const scope of new Set([...dirty, ...behind])) writeWorkspace(scope);
 }
 if (typeof window !== 'undefined') {
   window.addEventListener('pagehide', writeWorkspaces);
@@ -170,6 +187,7 @@ export function forgetWorkspace(scope: string): void {
   revisions.set(scope, (revisions.get(scope) ?? 0) + 1);
   // A change still waiting must not write the signed-out list back.
   dirty.delete(scope);
+  behind.delete(scope);
   touched.delete(scope);
   hot.delete(scope);
   try { localStorage.removeItem(key(scope)); } catch { /* storage denied */ }

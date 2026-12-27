@@ -2,8 +2,10 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { appendFileSync, chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import { tmpdir } from 'node:os';
 import { EventLog, activeTurnFromEvents, compactEvents } from '../packages/connect/src/events.js';
+import { fileStamp } from '../packages/connect/src/scan-store.js';
 import { EventFile } from '../packages/connect/src/event-file.js';
 import { apply, emptyLog } from '../apps/web/src/session/types.ts';
 
@@ -686,6 +688,30 @@ test('a restart reuses a saved scan only for the same file, and reads the log wh
   } finally { rmSync(dir, { recursive: true, force: true }); }
 });
 
+test('a saved or in-flight chat page cannot restore old messages or permissions', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'helm-page-'));
+  const log = new EventLog(dir), reader = new EventLog(dir);
+  t.after(() => { log.close(); reader.close(); rmSync(dir, { recursive: true, force: true }); });
+  const options = { tail: 200, deferOutput: true };
+  const file = join(dir, 's.jsonl');
+  const line = event => JSON.stringify(event) + '\n';
+  writeFileSync(file, line({ seq: 1, type: 'item.delta', id: 'a', text: 'x'.repeat(1_100_000) })
+    + line({ seq: 2, type: 'permission.request', requestId: 'ask' }));
+  const first = await log.readWindow('s', options);
+  assert.equal(first.pending[0].requestId, 'ask');
+  log.close();
+  assert.deepEqual((await reader.readWindow('s', options)).window, first.window);
+  appendFileSync(file, line({ seq: 3, type: 'permission.resolved', requestId: 'ask' }));
+  const next = await reader.readWindow('s', options);
+  assert.equal(next.last, 3);
+  assert.deepEqual(reader.pending('s'), []);
+  const opening = reader.readWindow('s', { tail: 20 });
+  reader.replace('s', [{ seq: 10, type: 'turn.start', turnId: 'new', text: 'Replacement' }]);
+  assert.equal((await opening).window.events[0].text, 'Replacement');
+  reader.append('s', { type: 'turn.done', turnId: 'new' });
+  assert.equal((await reader.readWindow('s', { tail: 20 })).window.events.at(-1).seq, 11);
+});
+
 test('a glance at a cold log gives a restart what opening it would', () => {
   const dir = mkdtempSync(join(tmpdir(), 'helm-glance-'));
   try {
@@ -820,6 +846,33 @@ test('compaction leaves one row for each run of usage readings', t => {
   }
   // The next row takes the next number, as if nothing went.
   assert.equal(new EventLog(dir).append('s', { type: 'status', status: 'idle' }).seq, 307);
+});
+
+test('the clean-up after a start reads a clean log once, and again when it changed', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'helm-events-clean-'));
+  const file = join(dir, 's.jsonl'), old = new Date(Date.now() - 3_600_000);
+  const start = () => { const log = new EventLog(dir); t.after(() => log.close()); return log; };
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const write = rows => { writeFileSync(file, rows.map((e, i) => JSON.stringify({ seq: i + 1, at: i, ...e })).join('\n') + '\n'); utimesSync(file, old, old); };
+  write([{ type: 'turn.start', turnId: 't', text: 'Hi' }]);
+  const first = start();
+  assert.deepEqual(await first.compactAll(), { removed: 0, chats: 0 });
+  first.close();
+  // Bytes that need work under a stamp already found clean: only a second look finds them.
+  const db = new DatabaseSync(join(dir, 'scan-index.sqlite'));
+  const row = db.prepare("SELECT code, value FROM scan WHERE key = 's/clean'").get();
+  const pieces = Array.from({ length: 80 }, () => ({ type: 'item.delta', id: 'a', text: 'x' }));
+  write([{ type: 'item.start', id: 'a', kind: 'text' }, ...pieces, { type: 'item.done', id: 'a', status: 'ok' }]);
+  assert.ok(row, 'the first look is remembered');
+  const next = start();
+  next.compact = () => assert.fail('a clean log needs no second look');
+  db.prepare("INSERT OR REPLACE INTO scan (key, code, stamp, value) VALUES ('s/clean', ?, ?, ?)").run(row.code, fileStamp(statSync(file)), row.value);
+  db.close();
+  assert.deepEqual(await next.compactAll(), { removed: 0, chats: 0 });
+  next.close();
+  utimesSync(file, old, new Date(old - 1000));
+  assert.deepEqual(await start().compactAll(), { removed: 79, chats: 1 });
+  assert.equal(start().window('s', { tail: 5 }).events.find(e => e.type === 'item.delta').text, 'x'.repeat(80));
 });
 
 test('compacting a recovered reply keeps its replacement text once', () => {

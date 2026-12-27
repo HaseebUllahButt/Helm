@@ -1,5 +1,5 @@
 import { CodexLogin } from '../CodexLogin';
-import type { LoginChoice } from '../accountsCache';
+import { type LoginChoice, watchAccounts } from '../accountsCache';
 import { errorMessage } from '../errors';
 import { useEffect, useState, type FormEvent } from 'react';
 import { accountsFrom, type Account } from '../accounts';
@@ -198,13 +198,15 @@ export function EnvSettings({ client, env, onBack, onEdit, onRenamed }: {
 }) {
   const [logins, setLogins] = useState<LoginChoice[]>([]);
   const [accounts, setAccounts] = useState<Account[] | null>(null);
+  // A saved row can hold old defaults: it opens only after the machine answers.
+  const [fresh, setFresh] = useState(false);
   const [error, setError] = useState('');
 
-  useEffect(() => {
-    client.rpc(env.id, 'profile.list')
-      .then((r: any) => { setLogins(r.codexSignIns ?? []); setAccounts(accountsFrom(r.profiles)); })
-      .catch((e) => setError(errorMessage(e)));
-  }, [client, env.id]);
+  useEffect(() => watchAccounts(client, env.id, (r, answered) => {
+    setFresh(answered);
+    if (answered) setLogins(r.codexSignIns ?? []);
+    setAccounts(accountsFrom(r.profiles));
+  }, setError), [client, env.id]);
 
   return (
     <>
@@ -232,8 +234,8 @@ export function EnvSettings({ client, env, onBack, onEdit, onRenamed }: {
         <CodexLogin key={env.id} client={client} env={env} choices={logins} onReady={r => {
           setLogins(r.codexSignIns ?? []); setAccounts(accountsFrom(r.profiles));
         }} />
-        {accounts === null && !error && <div className="empty quiet">Finding agents…</div>}
-        {accounts?.length === 0 && !logins.length && <div className="empty quiet">{env.name} has no agents.</div>}
+        {(!accounts || (!accounts.length && !fresh)) && !error && <div className="empty quiet">Finding agents…</div>}
+        {fresh && accounts?.length === 0 && !logins.length && <div className="empty quiet">{env.name} has no agents.</div>}
         <div className="rows">
           {accounts?.map((a) => {
             const e = engineOf(a.engine);
@@ -244,7 +246,7 @@ export function EnvSettings({ client, env, onBack, onEdit, onRenamed }: {
             const short = n ? `${n} model${n === 1 ? '' : 's'}` : 'all models';
             const starts = startSummary(a);
             return (
-              <button key={a.key} className="row tall" onClick={() => onEdit(a)}>
+              <button key={a.key} className="row tall" disabled={!fresh} onClick={() => onEdit(a)}>
                 <EngineMark engine={e.cls} />
                 <span className="grow">
                   <span className="rt">{e.label} <span className="dim">· {a.account}</span></span>

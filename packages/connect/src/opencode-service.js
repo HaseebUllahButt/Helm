@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { HOME } from './paths.js';
-import { processArgv, processList, processCwd, processTty } from './procinfo.js';
+import { processArgv, processesWith, processCwd, processTty } from './procinfo.js';
 import { isInteractiveProc } from './engines.js';
 
 let latest = new Map();
@@ -20,11 +20,13 @@ export function opencodeServiceProfile() { return profile; }
 // V2 is also distributed as `opencode` and as an npm `opencode2.exe` binary.
 const serviceName = /(?:^|\/)\.?opencode(?:2)?(?:-helm-native|\.exe)?$/;
 
-function openTabs(root, active) {
+async function openTabs(root, active) {
   try {
-    const saved = JSON.parse(readFileSync(join(root, 'opencode/latest/tui/tabs.json'), 'utf8'));
+    const text = readFileSync(join(root, 'opencode/latest/tui/tabs.json'), 'utf8');
+    if (!text.includes('"ses_')) return;
+    const saved = JSON.parse(text);
     const folders = new Set();
-    for (const { pid, argv } of processList('/proc', { containing: 'opencode' })) {
+    for (const { pid, argv } of await processesWith('opencode')) {
       const normalized = argv.map((arg) => arg.replace(/\.exe$/, ''));
       if (!isInteractiveProc('opencode', normalized) && !isInteractiveProc('opencode2', normalized)) continue;
       if (processTty(pid)) folders.add(processCwd(pid));
@@ -68,8 +70,9 @@ async function readActive(statusOnly) {
       cmd: argv[0], args: argv.slice(1, at + 1), env: {}, source: 'service' };
     active.running = true;
     if (!statusOnly || tabsFor !== service.pid) {
-      tabs = new Map();
-      openTabs(root, tabs);
+      const open = new Map();
+      await openTabs(root, open);
+      tabs = open;
       tabsFor = service.pid;
     }
     for (const [id, status] of tabs) active.set(id, status);

@@ -55,13 +55,30 @@ async function tailRecords(path, bytes = TAIL_BYTES) {
   }
 }
 
+/**
+ * After a start every chat asks here, one after another, and to open a large
+ * store and read its layout took 5 ms each time. So one connection serves the
+ * reads that follow closely. No read stays open between them, and it closes
+ * within two seconds, so the CLI can always tidy or replace its store.
+ */
+const OPEN_MS = 2000;
+const openDbs = new Map();
 const withDb = (path, read) => {
-  let conn;
   try {
-    conn = new DatabaseSync(path, { readOnly: true });
+    let conn = openDbs.get(path);
+    if (!conn) {
+      conn = new DatabaseSync(path, { readOnly: true });
+      openDbs.set(path, conn);
+      setTimeout(() => closeDb(path), OPEN_MS).unref();
+    }
     return read(conn);
-  } catch { return null; } finally { try { conn?.close(); } catch { /* already closed */ } }
+  } catch { closeDb(path); return null; }
 };
+function closeDb(path) {
+  const conn = openDbs.get(path);
+  openDbs.delete(path);
+  try { conn?.close(); } catch { /* already closed */ }
+}
 
 const hasTable = (conn, name) => !!conn.prepare(`SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?`).get(name);
 

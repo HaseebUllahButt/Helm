@@ -21,7 +21,7 @@
  */
 
 const NAME = 'helm';
-const VERSION = 3;
+const VERSION = 4;
 const STORES = ['kv', 'session-logs'] as const;
 export type Store = typeof STORES[number];
 
@@ -44,6 +44,8 @@ function openDatabase(): Promise<IDBDatabase | null> {
         for (const s of STORES) if (!req.result.objectStoreNames.contains(s)) req.result.createObjectStore(s);
         const logs = req.transaction!.objectStore('session-logs');
         if (!logs.indexNames.contains('at')) logs.createIndex('at', 'at');
+        // Which chats are saved and up to where, without reading their text.
+        if (!logs.indexNames.contains('head')) logs.createIndex('head', ['shape', 'last']);
       };
       req.onsuccess = () => {
         const db = req.result;

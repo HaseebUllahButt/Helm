@@ -758,7 +758,7 @@ test('a restart opens no idle chat that Codex closed and no finished helper, but
   activeTurn = 'typed-in-the-terminal';
   // A list on a busy machine can answer before the check behind it ends.
   const limit = Date.now() + 5000;
-  while (third.get(s.id).status !== 'working' && Date.now() < limit) await third.list();
+  while (third.get(s.id).status !== 'working' && Date.now() < limit) { await third.list(); await new Promise(setImmediate); }
   assert.equal(third.get(s.id).status, 'working', 'Helm follows the helper when it works again');
   assert.equal(resumes(from), 1);
 });

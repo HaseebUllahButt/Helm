@@ -7,6 +7,8 @@ import { forwardId, hash, hosts, modelDir, modelName, modelUrl, readModelState, 
 const PROVIDER = 'helm-local';
 const LOOKUP_MS = 5000;
 const CATALOG_MS = 15_000;
+/** An answer up to this old is used while the next one is on its way: a slow or sleeping machine held every picker for 2 to 5 s. */
+const HOLD_MS = 60 * 60_000;
 const accountFile = (dir) => join(dir, 'accounts.json');
 const readAccounts = (dir) => {
   try { return readModelState(accountFile(dir), {}); }
@@ -127,8 +129,14 @@ export class LocalModelAccounts {
     if (host === this.network().self) return checkedCatalog(this.host.catalog());
     const before = this.#catalogs.get(host);
     if (before && (!before.at || (!fresh && Date.now() - before.at < CATALOG_MS))) return before.result;
+    if (before?.next && !fresh) return before.result;
     const entry = { at: null };
     entry.result = this.rpc(host, M.LOCAL_MODELS_CATALOG, {}, LOOKUP_MS).then(checkedCatalog).finally(() => { entry.at = Date.now(); });
+    if (before && !fresh && Date.now() - before.at < HOLD_MS) {
+      before.next = true;
+      entry.result.catch(() => {}).then(() => { if (this.#catalogs.get(host) === before) this.#catalogs.set(host, entry); });
+      return before.result;
+    }
     this.#catalogs.set(host, entry);
     return entry.result;
   }

@@ -3,7 +3,7 @@ import { useRowMenu } from '../useRowMenu';
 import { memo, useCallback, useEffect, useRef, useState, type ReactNode } from 'react';
 import { Confirm, TextPrompt } from '../Modal';
 import { useNow, waitingSince } from '../useNow';
-import { ThreadStatus, moodOf, isUnread, useSeenVersion } from '../threadStatus';
+import { ThreadStatus, moodOf, useUnread } from '../threadStatus';
 import { plainProblem } from '../session/problem';
 import { EngineMark } from '../EngineMark';
 import { Icon } from '../Icon';
@@ -291,9 +291,8 @@ export const HomeRow = memo(function HomeRow({ envId, s, machine, onOpen, note, 
   /** Rename, archive, delete - the same ⋯ the machine screen's rows have. */
   actions?: RowActions;
 }) {
-  useSeenVersion();
   const eng = engineOf(s.engine);
-  const mood = moodOf(s, isUnread(s));
+  const mood = moodOf(s, useUnread(s));
   // The age is the only thing here that changes with time, and an age in
   // hours or days turns over far less often than one in minutes.
   const age = Date.now() - (s.updatedAt ?? 0);
