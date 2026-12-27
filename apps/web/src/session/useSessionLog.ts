@@ -276,6 +276,14 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
       dirty = false;
       void saveCached(env, sessionId, log.last, [...raw], first);
     };
+    // Save incoming replies once the burst goes quiet. A continuous reply
+    // still gets checkpoints, and hiding or leaving always flushes it.
+    const saveSoon = () => {
+      dirty = true;
+      clearTimeout(writer);
+      writer = setTimeout(persist, 2000);
+      checkpoint ??= setTimeout(persist, 30_000);
+    };
     const readable = (event: HelmEvent) => {
       if (!event.type.startsWith('item.')) return true;
       if (event.kind === 'text' || event.kind === 'error') return true;
@@ -287,17 +295,13 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
       return false;
     };
     const changed = (events: HelmEvent[]) => {
-      dirty = true; needsPaint = true;
+      needsPaint = true;
       const urgent = events.some(readable);
       // Text can replace a waiting tool redraw. The reducer still sees every
       // event in order; priority changes painting, never conversation order.
       if (urgent && !urgentPaint) { clearTimeout(paint); paint = undefined; urgentPaint = true; }
       paint ??= setTimeout(publish, urgentPaint ? 16 : 150);
-      // Save a burst once it goes quiet. A continuous reply still gets
-      // checkpoints, and hiding or leaving the chat always flushes it.
-      clearTimeout(writer);
-      writer = setTimeout(persist, 2000);
-      checkpoint ??= setTimeout(persist, 30_000);
+      saveSoon();
     };
     const consume = (events: HelmEvent[]) => {
       for (const event of events) {
@@ -431,7 +435,10 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
         if (r.session?.status && !(liveAhead && raw.some(e => e.seq > r.last && e.type === 'status'))) log.status = r.session.status;
         noteWindow(r.logFirst); publish();
         stale = false; setError(''); setSyncing(false); retryDelay = 1000;
-        if (!fresh || fresh.length) { dirty = true; persist(); }
+        // Replacing history must replace the saved copy too. For an append,
+        // let React show the reply before copying the whole chat to storage.
+        if (!fresh) { dirty = true; persist(); }
+        else if (fresh.length) saveSoon();
         void fill();
       } catch (e: any) {
         failed = true;
