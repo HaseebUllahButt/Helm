@@ -1,8 +1,10 @@
+/* ChatGPT Dot avatar: https://chatgpt.com/cdn/assets/startup-v2/optimized/assets/snow-blossie.8e3ecdb39a.png */
 .dot-mark {
-  flex: none; display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 50%;
-  background: radial-gradient(circle at 36% 25%, #bdb1ff, #7964e0 65%, #5644c0);
+  flex: none; display: inline-block; width: 30px; height: 30px;
+  object-fit: contain;
+  filter: drop-shadow(0 1px 1px rgb(25 37 75 / 20%));
 }
-.dot-mark::before { content: ''; width: 32%; height: 32%; border-radius: 50%; background: white; }
+.palette-row .dot-mark { width: 28px; height: 28px; margin-inline: -1px; }
 .dot-scroll { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .dot-column { box-sizing: border-box; width: min(100%, 760px); margin: 0 auto; padding: 16px; }
 .dot-scroll .dot-column { flex: none; }

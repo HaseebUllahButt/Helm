@@ -57,6 +57,7 @@ interface GhFind { query: string; state: 'looking' | 'done' | 'failed'; found: G
 /** The repo lists already shown on this device, by machine and login: the box opens on them at once. */
 const ghSeen = new Map<string, GhView>();
 
+const DOT_ROW = ':dot';
 const QUICK_ROW = ':quick';
 const NEW_ROW = ':new-folder';
 const HIDDEN_ROW = ':hidden-clis';
@@ -474,7 +475,7 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
         id: e.id, title: e.name, icon: 'machine', sub: e.online ? 'online' : 'offline', disabled: !e.online,
         pick: () => { if (machine?.id !== e.id) setMachine(e); go(quick ? 'cli' : 'folder'); },
       }));
-      if (onDot) all.push({ id: ':dot', title: 'Dot', sub: 'Message your Dot', icon: 'chat', pick: onDot });
+      if (onDot) all.push({ id: DOT_ROW, title: 'Dot', sub: 'Message your Dot', pick: onDot });
       // Online first; offline ones stay visible so a missing machine is explained.
       return all.filter((r) => matches(r, query)).sort((a, b) => Number(!!a.disabled) - Number(!!b.disabled));
     }
@@ -795,6 +796,7 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
                     onMouseMove={() => { if (i !== selected) point(i); }} onClick={() => row.pick()}
                   >
                     {row.quiet ? <span className="newchat-quiet-glyph">{row.icon && <Icon name={row.icon} size={14} />}</span>
+                      : row.id === DOT_ROW ? <img className="dot-mark" src="/dot.png" alt="" />
                       : row.engine ? <EngineMark engine={engineOf(row.engine).cls} />
                       : !row.disabled && <span className="pglyph"><Icon name={row.icon ?? 'folder'} size={row.id === QUICK_ROW ? 20 : 15} /></span>}
                     <span className="grow">
