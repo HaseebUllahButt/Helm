@@ -871,6 +871,16 @@ test('the clean-up after a start reads a clean log once, and again when it chang
   assert.deepEqual(await next.compactAll(), { removed: 0, chats: 0 });
   next.close();
   utimesSync(file, old, new Date(old - 1000));
+  // The worker can finish a replacement while the owner sends another message.
+  const busy = start();
+  const cleaning = busy.compactAll({ idleMs: 0 });
+  const message = { seq: 83, at: 83, type: 'turn.start', turnId: 'new', text: 'Keep this' };
+  appendFileSync(file, JSON.stringify(message) + '\n');
+  assert.deepEqual(await cleaning, { removed: 0, chats: 0 });
+  assert.deepEqual(JSON.parse(readFileSync(file, 'utf8').trim().split('\n').at(-1)), message);
+  assert.equal(readdirSync(dir).some(name => name.endsWith('.compact')), false);
+  busy.close();
+  utimesSync(file, old, new Date(old - 2000));
   assert.deepEqual(await start().compactAll(), { removed: 79, chats: 1 });
   assert.equal(start().window('s', { tail: 5 }).events.find(e => e.type === 'item.delta').text, 'x'.repeat(80));
 });
