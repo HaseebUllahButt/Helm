@@ -19,10 +19,6 @@ export interface Account {
   defaults?: { effort?: string; mode?: string; speed?: string } | null;
 }
 
-export function isDot(a: Account) {
-  return a.engine === 'webchat' && a.profile.env?.HELM_WEBCHAT_SITE === 'dot';
-}
-
 export function accountsFrom(profiles: Profile[]): Account[] {
   const by = new Map<string, Account>();
   for (const p of profiles) {

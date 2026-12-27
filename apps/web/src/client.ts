@@ -47,6 +47,7 @@ export interface Environment {
     voice?: boolean;
     /** Named agent messages and reply history. */
     agentMessages?: boolean;
+    dotInbox?: boolean;
     /** A new helper task can carry pasted pictures and files. */
     helperAttachments?: boolean;
     /** Runs helpers for chats on other machines (helm delegate --machine). */

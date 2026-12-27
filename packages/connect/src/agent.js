@@ -85,6 +85,7 @@ import { SendEngine } from './send-engine.js';
 import { CopyReceiver } from './copy-transport.js';
 import { Schedules } from './schedules.js';
 import { Tools } from './tools.js';
+import { dotInbox } from './dot.js';
 import { ExecutionJobs } from './execution.js';
 import { ensureFastTcp, ensureLanFirewall, ensureTcpRecovery } from './network-recovery.js';
 import { NetworkMonitor } from './network-monitor.js';
@@ -1683,6 +1684,7 @@ export class Daemon {
       home: homedir(),
       precopiedHandoff: true,
       agentMessages: true,
+      dotInbox: !!(this.tools ??= new Tools()).get('dot-task'),
       sharedKeys: true,
       // A new helper task can carry pasted pictures and files.
       helperAttachments: true,
@@ -2856,6 +2858,7 @@ export class Daemon {
         if (method === M.SCHEDULE_DELETE) return this.schedules.remove(p.id);
         return this.schedules.run(p.id);
       // The tool registry: this machine's named commands (helm tools).
+      case M.DOT_INBOX: return dotInbox((this.tools ??= new Tools()).get('dot-task'), p);
       case M.TOOL_LIST: return (this.tools ??= new Tools()).dispatchList({ seen: p.seen === true });
       case M.TOOL_SAVE: return (this.tools ??= new Tools()).save(p);
       case M.TOOL_REMOVE: return (this.tools ??= new Tools()).remove(String(p.name ?? ''));

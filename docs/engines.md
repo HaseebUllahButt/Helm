@@ -156,14 +156,6 @@ A new tool, or a feature for "every tool", must look at each of these:
   show in Helm.
 - **Antigravity:** never run `--version` (about 1 GB unpack) and never
   clean its shared temp folder (it kills a live agent).
-- **Dot inbox:** Run `helm webchat add dot --site dot --machine VM` on each
-  machine that needs the account. Use the name of the machine that hosts
-  the signed `dot-task` inbox. Choose Dot in New chat or use
-  `helm spawn VM - dot "message"`. Helm sends the text and chat ID.
-  It sends no files. The tool accepts `send -` on stdin and returns a JSON
-  task ID. Helm waits with `result ID --wait 60` until the matching reply
-  arrives. Dot must check its inbox. Stop ends the wait and leaves the
-  request in the inbox. Use `helm webchat remove dot` to remove the account.
 - **Web chats (`webchat`):** Gemini, ChatGPT and Claude.ai in a signed-in
   browser profile (`helm webchat add`). One site file per site in
   `webchat/sites/`; only `webchat/page.js` reads its selectors. Use the chosen

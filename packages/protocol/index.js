@@ -250,6 +250,7 @@ export const M = {
   SCHEDULE_SAVE: 'schedule.save',
   SCHEDULE_DELETE: 'schedule.delete',
   SCHEDULE_RUN: 'schedule.run',
+  DOT_INBOX: 'dot.inbox',        // { action: history | send, limit?, id?, text? }
   TOOL_LIST: 'tool.list',         // { seen? } -> { tools[], seen?, at }
   TOOL_SAVE: 'tool.save',         // { name, argv[], description?, cwd? } -> { tool, replaced }
   TOOL_REMOVE: 'tool.remove',     // { name } -> { removed }

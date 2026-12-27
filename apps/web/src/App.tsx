@@ -48,6 +48,7 @@ import { Gear } from './screens/icons';
 import { whereOf, HomeRow, StatusChip, Fold, NeedCard, PagedRows, SETTLED_FIRST, SETTLED_STEP } from './screens/ThreadRows';
 import { shareHopTarget, clearShareHop, ShareHop } from './screens/ShareHop';
 import { type Auth, Login } from './screens/Login';
+import { DotView } from './screens/Dot';
 import { EnvView } from './screens/EnvView';
 import { Home, type HomeBrain } from './screens/Home';
 import { BrainView } from './screens/Brain';
@@ -183,6 +184,7 @@ export type MainView =
   | { kind: 'usage'; envId?: string }
   // Every machine's load and every account's limit left, in one screen.
   | { kind: 'dashboard' }
+  | { kind: 'dot' }
   | { kind: 'brain' }
   | { kind: 'new'; path?: string }
   | { kind: 'browse'; path?: string }
@@ -220,7 +222,7 @@ export type MainView =
   | { kind: 'terminal-opening'; openId: string };
 
 const VIEW_KINDS: Record<MainView['kind'], true> = {
-  quick: true, env: true, integrations: true, usage: true, dashboard: true, brain: true, new: true,
+  quick: true, env: true, integrations: true, usage: true, dashboard: true, dot: true, brain: true, new: true,
   browse: true, 'transfer-browse': true, 'chat-folder': true, transfer: true, verify: true,
   start: true, settings: true, 'network-settings': true, links: true, guests: true, schedules: true, tools: true,
   updates: true, owner: true, models: true, devices: true, 'app-settings': true,
@@ -262,6 +264,8 @@ function Shell({ client, conn, onSignOut }: {
   }, [listReady]);
   const sessionsNow = useRef(sessions);
   sessionsNow.current = sessions;
+  // Never switch inboxes with the selected PC or the order machines reconnect.
+  const dotHost = envs.filter(e => e.info.dotInbox).sort((a, b) => a.id.localeCompare(b.id))[0];
   const envsNow = useRef(envs);
   envsNow.current = envs;
   const [savedSend] = useState(() => history.state?.helm && history.state.stack?.at(-1)?.kind === 'transfer'
@@ -1276,7 +1280,7 @@ function Shell({ client, conn, onSignOut }: {
   instantTerminal.current = () => {
     const online = envs.filter((e) => e.online);
     const current = nav.current.stack.at(-1);
-    const global = !current || ['usage', 'dashboard', 'brain', 'guests', 'links', 'schedules', 'tools', 'updates', 'owner', 'models', 'devices', 'app-settings', 'network-settings'].includes(current.kind)
+    const global = !current || ['usage', 'dashboard', 'dot', 'brain', 'guests', 'links', 'schedules', 'tools', 'updates', 'owner', 'models', 'devices', 'app-settings', 'network-settings'].includes(current.kind)
       && !(current.kind === 'usage' && current.envId);
     const chosen = !global && nav.current.selected !== autoPicked.current ? nav.current.selected : null;
     const lastUsed = (e: Environment) => Math.max(0, ...(sessions[e.id] ?? []).filter(ownTerminal).map((s) => s.updatedAt ?? 0));
@@ -1599,7 +1603,7 @@ function Shell({ client, conn, onSignOut }: {
   // so it has to open the main pane on a phone without one being selected -
   // and what devices hold keys, and the settings they live under, belong to
   // no machine either.
-  const showMain = wide || view.kind === 'quick' || !!selected || view.kind === 'usage' || view.kind === 'dashboard' || view.kind === 'devices'
+  const showMain = wide || view.kind === 'quick' || !!selected || view.kind === 'usage' || view.kind === 'dashboard' || view.kind === 'dot' || view.kind === 'devices'
     || view.kind === 'network-settings' || view.kind === 'app-settings' || view.kind === 'updates'
     || view.kind === 'guests' || view.kind === 'links' || view.kind === 'schedules' || view.kind === 'tools' || view.kind === 'owner';
 
@@ -1817,6 +1821,8 @@ function Shell({ client, conn, onSignOut }: {
           />
         ) : view.kind === 'usage' ? (
           <UsageView client={client} envs={envs} initialEnvId={view.envId} onBack={back} />
+        ) : view.kind === 'dot' ? (
+          <DotView client={client} host={dotHost} onBack={back} />
         ) : view.kind === 'dashboard' ? (
           <DashboardView client={client} envs={envs} machines={homeMachines} onBack={back} onOpenMachine={openEnv} />
         ) : view.kind === 'devices' ? (
@@ -2112,6 +2118,7 @@ function Shell({ client, conn, onSignOut }: {
         <NewChat
           key={`${newChat.envId ?? ''}:${newChat.folder ?? ''}:${newChat.quick ? 'quick' : ''}`}
           client={client} envs={envs} envId={newChat.envId} initialFolder={newChat.folder} quick={newChat.quick} near={selected} engineOf={engineOf}
+          onDot={dotHost ? () => { setNewChat(null); push({ kind: 'dot' }); } : undefined}
           onFolder={rememberChatFolder}
           onClose={() => setNewChat(null)}
           onStarting={(info, run) => { const chat = beginChat(client, info, run, newChat.draft, newChat.replaces); navigate([{ kind: 'env' }, { kind: 'starting', startId: chat.id }], info.envId); }}
