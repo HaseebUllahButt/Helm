@@ -595,6 +595,40 @@ test('reattaching Claude restores a background task and routes its completion wi
   await driver.suspend();
 });
 
+test('a lost "ended" message does not leave a Claude chat at work: its own list of background work decides', async () => {
+  let receive;
+  const pipe = { write: () => {}, onData: cb => { receive = cb; }, onExit: () => {}, detach: () => {} };
+  const { driver, log } = make('plain', { procId: 'alive', procHost: { hasProc: () => true, procPipe: () => pipe },
+    openTurn: () => null, claudeCommands: [['lost', 'toolu_lost'], ['live', 'toolu_live']], resumeEvents: () => [
+      { type: 'item.update', id: 'toolu_helper', agent: { id: 'agent-lost', status: 'running', type: 'local_agent' } },
+    ] });
+  let saved;
+  driver.on('background', (_on, commands) => { saved = commands; });
+  await driver.start();
+  assert.equal(driver.backgroundTasks, 3);
+  const frame = (m) => receive(JSON.stringify(m) + '\n');
+  const list = (...ids) => frame({ type: 'system', subtype: 'background_tasks_changed', tasks: ids.map(id => ({ task_id: id, task_type: 'local_bash', description: id })) });
+  // Claude answers a reconnect with the list, between turns.
+  list('live');
+  assert.equal(driver.backgroundTasks, 1);
+  assert.deepEqual(saved, [['live', 'toolu_live']], 'the next restart must not bring the lost one back');
+  assert.equal(log.of('subagent.status').findLast(e => e.id === 'toolu_helper')?.status, 'idle');
+
+  // In a turn, the command it waits for is not on the list: keep it until the turn ends.
+  frame({ type: 'user', isReplay: true, uuid: 'u1', message: { role: 'user', content: 'go' } });
+  frame({ type: 'system', subtype: 'task_started', task_id: 'front', tool_use_id: 'toolu_front', task_type: 'local_bash' });
+  list('live');
+  assert.equal(driver.backgroundTasks, 2);
+  frame({ type: 'result', subtype: 'success', is_error: false, result: 'ok' });
+  assert.equal(driver.backgroundTasks, 1);
+  list();
+  assert.equal(driver.backgroundCommands, false);
+  // A lost "started" message: the list still shows the work.
+  list('unseen');
+  assert.equal(driver.backgroundCommands, true);
+  await driver.suspend();
+});
+
 test('a Claude helper woken by SendMessage clears its first card when it ends, also after TaskStop and a reattach', async () => {
   let receive;
   const pipe = { onData: cb => { receive = cb; }, onExit: () => {}, detach: () => {} };

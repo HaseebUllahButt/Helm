@@ -11,7 +11,7 @@ const SKIP = new Set([
 
 /**
  * A project copy Helm made for one chat or helper: a linked git worktree on
- * a `helm/` branch. Helm puts these next to the project, so without this
+ * a `helm/` branch. Older ones sit next to the project, so without this
  * every chat added a row like `helm-chat-86c426bbecd1` to the folder picker.
  * They are Helm's business; the owner picks the project itself.
  */

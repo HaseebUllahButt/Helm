@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readlinkSync, readFileSync, statSync } from 'n
 import { join, basename, dirname, resolve, sep } from 'node:path';
 import { tmpdir } from 'node:os';
 import { DatabaseSync } from 'node:sqlite';
-import { HOME, HELM_DIR, expand, collapse } from './paths.js';
+import { HOME, HELM_DIR, COPIES_DIR, expand, collapse } from './paths.js';
 import { ENGINES, isInteractiveProc } from './engines.js';
 import { cliNote, sessionActivity } from './transcript.js';
 import { claudeLiveSessions, claudeLiveStatus } from './external-process.js';
@@ -859,12 +859,12 @@ async function muse(procs, home, account, limit) {
 export function scratchFolder(cwd) {
   if (typeof cwd !== 'string' || !cwd) return false;
   const dir = resolve(expand(cwd));
-  // Helm's own folders too: a helper's worktree or a deleted quick chat's
-  // scratch folder is Helm's business, never a chat the owner started.
-  for (const root of [resolve(tmpdir()), resolve(HELM_DIR)]) {
-    if (dir === root || dir.startsWith(root + '/')) return true;
-  }
-  return false;
+  // Helm's own folders too: a deleted quick chat's scratch folder is Helm's
+  // business, never a chat the owner started.
+  const under = (root) => dir === root || dir.startsWith(root + '/');
+  if (under(resolve(tmpdir()))) return true;
+  // A chat the owner starts by hand in a project copy is still theirs.
+  return under(resolve(HELM_DIR)) && !under(resolve(COPIES_DIR));
 }
 
 /** The CLIs with one file for each chat, and nothing outside it that says which file is whose. */

@@ -33,7 +33,15 @@ export const collapse = (p) => {
  */
 export const QUICK_DIR = join(HELM_DIR, 'quick');
 export const quickDir = (id) => join(QUICK_DIR, id);
-/** Whether a path is one of those scratch folders (or inside one). */
+/**
+ * Project copies (git worktrees) Helm makes for chats and helpers. They sat
+ * beside each project and filled the owner's home folder with
+ * `Helm-chat-<id>` rows. Never in a backup: they hold links, and git has the work.
+ */
+export const COPIES_DIR = join(HELM_DIR, 'copies');
+/** A chat's place for scripts, logs and trial output; deleted with the chat, never in a backup. */
+export const SCRATCH_DIR = join(HELM_DIR, 'scratch');
+/** Whether a path is a quick chat's folder (or inside one). */
 export const isQuickDir = (p) => {
   const full = typeof p === 'string' ? resolve(expand(p)) : '';
   return full.startsWith(QUICK_DIR + '/') && full.length > QUICK_DIR.length + 1;

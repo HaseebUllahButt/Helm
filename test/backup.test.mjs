@@ -41,6 +41,9 @@ test('encrypted offline backup keeps removals and receipts; restore cannot start
   rmSync(join(source, 'send-receipts', 'helm-node'));
   // Helm puts this link in every data folder on Linux, and makes it again.
   symlinkSync(process.execPath, join(source, 'helm-node'));
+  // Project copies are full of links; one must not stop the backup.
+  mkdirSync(join(source, 'copies', 'x'), { recursive: true });
+  symlinkSync(root, join(source, 'copies', 'x', 'node_modules'));
   assert.equal(createBackup({ source, destination: join(root, 'own-link'), password, offline: true }).files, 4);
   writeFileSync(join(source, REVIEW_FILE), 'invalid marker');
   assert.throws(() => assertRestoreReviewed(source), /blocked for review/);

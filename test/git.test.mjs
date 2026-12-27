@@ -11,6 +11,7 @@ import { initTestRepo } from './helpers/git.mjs';
  * status says what changed and by how much, a diff is only ever of a file
  * inside the folder, and a worktree is a new folder on a new derived branch.
  */
+process.env.HELM_DIR = mkdtempSync(join(tmpdir(), 'helm-git-home-'));
 const { status, diff, addWorktree, graph, commit, files, file, write } = await import('../packages/connect/src/git.js');
 const git = (cwd, ...args) => execFileSync('git', ['-C', cwd, ...args], { encoding: 'utf8' }).trim();
 
@@ -144,12 +145,16 @@ test('a diff will not name anything outside the folder', async () => {
   }
 });
 
-test('a worktree is a sibling folder on a new derived branch, and reads as one', async () => {
+test('a worktree is a folder in the Helm folder on a new derived branch, and reads as one', async () => {
   const dir = repo();
   const w = await addWorktree(dir, 'Fix the Login Bug!!');
   assert.equal(w.branch, 'helm/fix-the-login-bug');
   assert.equal(w.base, 'main');
   assert.match(w.path, /proj-fix-the-login-bug$/);
+  assert.ok(w.path.startsWith(join(process.env.HELM_DIR, 'copies')), 'nothing appears beside the project');
+  const twin = await addWorktree(repo(), 'Fix the Login Bug!!');
+  assert.equal(twin.branch, w.branch);
+  assert.notEqual(twin.path, w.path, 'two projects with one name keep separate places');
   assert.ok(existsSync(w.path));
   const s = await status(w.path);
   assert.equal(s.worktree, true);
