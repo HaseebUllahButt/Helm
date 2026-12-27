@@ -612,7 +612,9 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
             : choosingAccount ? <ChoiceSheet title={`Agent account on ${targetEnv.name}`} current={account} busy={busy}
             choices={offered.map((candidate) => ({ id: candidate.id, label: `${accountName(candidate)} · ${candidate.engine}`,
               icon: <EngineMark engine={candidate.engine} />,
-              hint: candidate.auth === 'authenticated' ? 'signed in' : candidate.auth === 'unauthenticated' ? 'signed out' : 'sign-in not checked' }))}
+              hint: candidate.auth === 'authenticated' ? 'signed in'
+                : candidate.auth === 'unauthenticated' ? 'signed out'
+                : candidate.authReason === 'verification_required' ? 'verification needed' : 'sign-in not checked' }))}
             onPick={(id) => { setChoosingAccount(false); if (offered.find((candidate) => candidate.id === id)?.available) setAccount(id); }}
             onClose={() => setChoosingAccount(false)}
             footer={<button type="button" className="moderow more" disabled={loading} onClick={() => void loadAgents(true)}>

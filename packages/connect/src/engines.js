@@ -205,8 +205,8 @@ export const ENGINES = {
     proc: {
       names: ['agy'],
       // `agy -c`/`--conversation`/`--prompt-interactive` are TUI sessions and
-      // stay adoptable; print/stream-json invocations are headless.
-      nonInteractiveSub: ['models', 'agent', 'agents', 'mcp', 'mic-serve', 'plugin', 'plugins', 'remote-control', 'install', 'changelog', 'update', 'help'],
+      // stay adoptable; print/stream-json/acp invocations are headless.
+      nonInteractiveSub: ['acp', 'server', 'conversations', 'usage', 'login', 'logout', 'agentview', 'models', 'agent', 'agents', 'mcp', 'mic-serve', 'plugin', 'plugins', 'remote-control', 'install', 'changelog', 'update', 'help'],
       nonInteractiveFlags: ['-p', '--print', '--prompt', '--input-format', '--output-format', '--remote-control'],
     },
   },

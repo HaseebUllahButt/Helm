@@ -247,6 +247,7 @@ export class AcpDriver extends Driver {
       // A refused handshake leaves a live pipe without a usable session.
       // Close that process before another caller can retry from initialize.
       if (this.#pipe) await this.#stopPipe(this.#pipe, this.#exited);
+      else this.spec.onStartError?.(this);
       if (this.procId) rmSync(this.#startMark, { force: true });
       throw error;
     }).finally(() => { this.#starting = null; this.#stopStart = null; });
@@ -267,7 +268,7 @@ export class AcpDriver extends Driver {
       // Unless Helm restarted before that agent had opened this chat: it
       // would refuse every message. Nothing was sent to it, so start again.
       const open = this.openTurn?.() ?? null;
-      if (pipe && (open && isDriverTurn(open) || !existsSync(this.#startMark))) return this.#adoptPipe(pipe);
+      if (this.spec.canAdopt?.(this) !== false && pipe && (open && isDriverTurn(open) || !existsSync(this.#startMark))) return this.#adoptPipe(pipe);
       if (pipe) {
         this.log(`${this.engine}: the agent had not opened this chat before Helm restarted; starting it again`);
         const exited = new Promise((resolve) => pipe.onExit(resolve));
@@ -277,11 +278,13 @@ export class AcpDriver extends Driver {
     }
 
     if (numbered) assertFolder(this);
+    await this.spec.checkStart?.(this);
     this.#startedWith = this.spec.startKey?.(this) ?? null;
     let pipe = null;
     if (this.procId && this.procHost) {
       mkdirSync(join(HELM_DIR, 'agent-starts'), { recursive: true });
       writeFileSync(this.#startMark, '');
+      this.spec.onBeforeOpen?.(this);
       await this.procHost.openProc(this.procId, {
         cmd: this.cmd, args: this.args, cwd: this.cwd, env: this.#spawnEnv(),
       });
@@ -370,7 +373,7 @@ export class AcpDriver extends Driver {
     // lack the option entirely (an unknown model, a mode it does not have);
     // a refused set is worth a log line, not a dead session.
     const startupEffort = this.effort;
-    if (this.model) await this.#applyModel(this.model);
+    if (this.model) await this.#applyModel(this.model, { preserveEffort: !!startupEffort && !this.spec.effortAtStart });
     const mode = this.spec.acpMode(this.mode);
     if (mode) {
       const r = await this.#applyMode(this.mode);
@@ -623,10 +626,10 @@ export class AcpDriver extends Driver {
     this.info = { ...this.info, model: model ?? this.model, effort: effort ?? null };
   }
 
-  async #applyModel(requested) {
+  async #applyModel(requested, { preserveEffort = false } = {}) {
     const normalized = this.spec.normalizeModel?.(requested, this.catalog()) ?? null;
     const model = normalized?.model ?? requested;
-    const resolvedEffort = normalized?.effort ?? null;
+    const resolvedEffort = preserveEffort ? null : (normalized?.effort ?? null);
     const before = this.model;
     this.model = requested || null;
     const cached = this.#options.find((o) => o.id === 'model');
@@ -937,8 +940,10 @@ export class AcpDriver extends Driver {
     if ((!this.#pipe || this.#starting) && !this.pending.size) this.push('status', { status: 'working' });
     try {
       await this.start();
-      // An older Helm left no mark of an unfinished start: no chat id, no chat.
-      if (this.#adopted && !this.engineSessionId && this.#pipe && !this.#turnId) {
+      // Mode or start settings may change while starting (for example YOLO -> Ask),
+      // and an older Helm can leave a hosted process with no open chat id.
+      while (this.#pipe && !this.#turnId && !this.pending.size
+        && (this.#needsNewStart() || (this.#adopted && !this.engineSessionId))) {
         await this.#stopForRestart();
         await this.start();
       }
@@ -1397,7 +1402,13 @@ export class AcpDriver extends Driver {
   }
 
   /** Add one model call to the counts of the open reply. */
-  #modelCall({ _meta: meta }) {
+  #modelCall(u) {
+    if (this.spec.replyUsage) {
+      const reply = this.spec.replyUsage(u);
+      if (reply && this.#turnId) this.#used = reply;
+      return;
+    }
+    const { _meta: meta } = u;
     const count = (name) => meta?.[`cognition.ai/${name}`];
     if (!this.#turnId || count('inputTokens') == null) return;
     const call = { inputTokens: count('inputTokens'), outputTokens: count('outputTokens') ?? 0,
@@ -1506,7 +1517,7 @@ export class AcpDriver extends Driver {
     delete acp.content;
     delete acp.rawOutput;
     const input = acp.rawInput ?? {};
-    const name = acp._meta?.['cognition.ai/inferenceToolName'] ?? input.tool ?? null;
+    const name = acp._meta?.['cognition.ai/inferenceToolName'] ?? input.tool ?? acp.name ?? null;
     const isSpawn = SUBAGENT_TOOL.test(name ?? acp.title ?? '');
     const inChild = !isSpawn && !!acp._meta?.['cognition.ai/subagent_context'];
     const changes = u.content === undefined ? (previous?.changes ?? []) : this.#changes(u.content);
@@ -1623,7 +1634,7 @@ export class AcpDriver extends Driver {
     const changes = p.toolCall?.content === undefined ? (item.changes ?? []) : this.#changes(p.toolCall.content);
     const kind = KIND[p.toolCall?.kind] ?? (item.kind === 'command' || item.kind === 'edit' ? item.kind
       : p.toolCall?.rawInput?.command ? 'command' : changes.length ? 'edit' : 'tool');
-    const tool = p.toolCall?._meta?.['cognition.ai/inferenceToolName'] ?? item.name ?? 'tool';
+    const tool = p.toolCall?._meta?.['cognition.ai/inferenceToolName'] ?? p.toolCall?.name ?? item.name ?? 'tool';
     const title = p.toolCall?.title || (kind === 'command' ? 'Run a command' : kind === 'edit' ? 'Edit files' : `${this.spec.label ?? this.engine} wants permission`);
     const detail = kind === 'command'
       ? (p.toolCall?.rawInput?.command ?? p.toolCall?._meta?.['cognition.ai/editableCommand'] ?? item.command ?? title)

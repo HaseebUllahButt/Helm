@@ -1215,9 +1215,9 @@ export function agyModelsFromOutput(root, stdout) {
   let def = null;
   if (defLabel) def = Object.keys(labels).find((id) => labels[id] === defLabel) ?? null;
   if (def && !models.includes(def)) models.unshift(def);
-  // --effort takes low|medium|high|max. Stream input is text only, so the
-  // driver saves pictures as files and asks the agent to open them.
-  return { default: def, models, labels, effort: null, efforts: ['low', 'medium', 'high', 'max'], images: true };
+  // agy ACP reports thought_level as low|medium|high|xhigh and accepts native
+  // image prompts.
+  return { default: def, models, labels, effort: null, efforts: ['low', 'medium', 'high', 'xhigh'], images: true };
 }
 
 /** `kimi provider list --json` lists the configured providers' models. */

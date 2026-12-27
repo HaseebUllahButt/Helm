@@ -29,7 +29,7 @@ import { nativeControls, nativeModelChoices, nativeEffortChoices } from './nativ
 import { nativeClaudeAccount, nativeAccount } from './native-account.js';
 import { readProcess } from './takeover.js';
 import { codexLogin, codexSignIns } from './codex-login.js';
-import { usableProfiles, authStatuses } from './auth.js';
+import { usableProfiles, authStatuses, authReasons } from './auth.js';
 import { listCommands } from './commands.js';
 import { contextLimit } from './context-limit.js';
 import { projectKeysFor } from './project-key.js';
@@ -2513,7 +2513,7 @@ export class Daemon {
         const local = p.localModels === false ? [] : await this.localModelAccounts.sync(found, { fresh: !!p.refresh || p.localModels === true });
         const profiles = [...found, ...local];
         const statuses = await authStatuses(profiles, { refresh: !!p.refresh });
-        this.cliAgents = markShown(await agentCatalog(profiles, statuses, { models: p.models !== false, credentials: true }),
+        this.cliAgents = markShown(await agentCatalog(profiles, statuses, { models: p.models !== false, credentials: true, reasons: authReasons(profiles) }),
           profiles, pickerPrefs().hidden);
         // The last limit readings, so helm delegate and helm spawn can move
         // work off an account that is out (balance.js). No new reading here.

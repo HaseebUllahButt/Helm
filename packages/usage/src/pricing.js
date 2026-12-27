@@ -260,6 +260,7 @@ export function cacheRatesFor(modelName, engine, asOfDate) {
       return flat(codexRatesFor(modelName, asOfDate));
     }
     case 'antigravity':
+    case 'agy':
       return flat(ANTIGRAVITY_PRICING[normalizeAntigravityModelName(modelName)]);
     default: {
       const r = otherRatesFor(modelName, asOfDate);
@@ -286,6 +287,15 @@ export function priceBucket(engine, modelName, tokens, date) {
       cacheReadTokens: tokens.cacheRead || 0,
     }, date);
     return c ? { ...c, total: c.input + c.output + c.cacheWrite + c.cacheRead } : null;
+  }
+  if (engine === 'antigravity' || engine === 'agy') {
+    const r = ANTIGRAVITY_PRICING[normalizeAntigravityModelName(modelName)];
+    if (!r) return null;
+    const input = ((tokens.input || 0) * r.input) / 1e6;
+    const cacheRead = ((tokens.cacheRead || 0) * r.cachedInput) / 1e6;
+    const cacheWrite = ((tokens.cacheWrite || 0) * r.input) / 1e6;
+    const output = ((tokens.output || 0) * r.output) / 1e6;
+    return { input, output, cacheWrite, cacheRead, total: input + output + cacheWrite + cacheRead };
   }
   // Codex and the OpenAI-rate engines: the bucket already holds fresh input
   // separately from cached, so this prices it directly.

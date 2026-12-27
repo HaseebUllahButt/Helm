@@ -250,6 +250,7 @@ export interface NativeAgentDetail extends NativeAgent {
 export interface CliAgent {
   id: string; label: string; engine: string; account: string;
   auth: 'authenticated' | 'unauthenticated' | 'unknown'; available: boolean;
+  authReason?: 'verification_required' | string;
   models?: string[]; labels?: Record<string, string>; defaultModel?: string | null;
   modes: Mode[];
   defaultMode?: string | null;

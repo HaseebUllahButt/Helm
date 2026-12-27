@@ -499,7 +499,13 @@ export class AgyDriver extends Driver {
     switch (event) {
       case 'init': {
         const id = payload?.conversation_id ?? m.conversation_id;
-        if (id) this.engineSessionId = id;
+        if (id) {
+          this.engineSessionId = id;
+          if (!this.#resumed && !this.#prevUsage) {
+            this.#prevUsage = { input: 0, output: 0, cacheRead: 0, conversation: id };
+            this.push('limits', { agyBaseline: this.#prevUsage });
+          }
+        }
         this.#initWait?.();
         return;
       }
@@ -608,8 +614,11 @@ export class AgyDriver extends Driver {
     // After a Helm restart the last total comes from the chat's log. Without
     // one, the share is unknown: record none, not the whole chat again.
     const conversation = this.engineSessionId;
-    const prev = this.#prevUsage ?? (this.#resumed
-      ? (this.resumeEvents?.() ?? []).findLast((e) => e.type === 'turn.done' && e.agyTotal?.conversation === conversation)?.agyTotal : null);
+    const saved = !this.#prevUsage && this.#resumed
+      ? (this.resumeEvents?.() ?? []).findLast((e) => (e.type === 'turn.done' && e.agyTotal?.conversation === conversation)
+        || (e.type === 'limits' && e.agyBaseline?.conversation === conversation))
+      : null;
+    const prev = this.#prevUsage ?? saved?.agyTotal ?? saved?.agyBaseline ?? null;
     const known = !!prev || !this.#resumed;
     if (cur) this.#prevUsage = { ...cur, conversation };
     const usage = cur && known && {
