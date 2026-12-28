@@ -174,6 +174,11 @@ export const USAGE = `helm - Control your coding agents from anywhere
     --machine <name> [--wake]        Start the helper on another machine
     --key <NAME>                   Give the helper access to a shared key. Repeat for more keys.
   helm delegate-result <id> [--wait] [--json]   Read the helper result or approval request
+  helm dot [--wait <seconds>] -- "message"
+                                    Send a message to the owner's ChatGPT Dot and wait for the reply
+    --machine <name>                Use the browser of that machine
+    --tag <tag>                     Send the same message again safely
+  helm dot read <tag> [--wait <seconds>]   Read Dot's replies to a message
   helm webchat add <account> --site gemini|chatgpt|claude --profile <browser profile>
                                     Make a signed-in web chat a Helm account that answers questions
     --model <name>                  Choose this model in the site's model picker
@@ -292,6 +297,7 @@ Chats and agents
   delegate         Start a helper for this chat
   delegate-result  Read a helper's result
   webchat          Use a signed-in web chat (Gemini, ChatGPT, Claude.ai) as an account
+  dot              Talk to the owner's ChatGPT Dot
   say, reply       Send a message to an agent, or answer one
   map              Find functions, callers and tests
   coworkers        Check who else works in this folder
@@ -728,6 +734,16 @@ const DETAILS = {
   If Helm restarts while the command runs, helm sudo says so: check the
   result before you run it again.
   It runs on this machine only; --machine is not supported yet.`,
+
+  dot: `
+  Dot is the owner's always-on ChatGPT agent. It is one chat that handles
+  many topics at once, so send a message at any time. Do not wait for Dot to
+  finish other work. Say what the message is about.
+  Each message gets a tag. Dot puts the tag in its replies, so each Helm chat
+  finds its own answer. helm dot waits 45 seconds for a reply. Use --wait 0
+  to return at once, or a longer time in the background for bigger work.
+  Helm uses a signed-in browser on this machine, or on another one that is on.
+  When a send is uncertain, repeat it with the --tag that Helm prints.`,
 
   webchat: `
   A web chat account types each question into the site in the owner's

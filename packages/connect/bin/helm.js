@@ -2699,6 +2699,12 @@ try {
       process.exitCode = await runWebchatCommand(rest, { rpc: brainRpc, self: () => requireNetwork().self, findSession, machine: machineId });
       break;
     }
+    case 'dot': {
+      const { runDotCommand } = await import('../src/dot-cli.js');
+      await runDotCommand(rest, { rpc: brainRpc, self: () => requireNetwork().self, findSession, machine: machineId,
+        machines: () => Object.values(requireNetwork().machines) });
+      break;
+    }
     case 'browser': {
       const { runBrowserCommand } = await import('../src/browser-cli.js');
       await runBrowserCommand(rest, { rpc: brainRpc, self: () => requireNetwork().self, findSession, machine: machineId });
