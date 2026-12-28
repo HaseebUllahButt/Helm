@@ -7,7 +7,8 @@ import { usePageHidden } from '../usePageHidden';
 import '../dot.css';
 
 type Message = { id: string; created: string; task: string | null; reply: string | null; answered: string | null;
-  archived?: boolean; files?: string[]; links?: [string, string][]; quote?: string };
+  archived?: boolean; delivery?: 'sent' | 'waiting' | 'sending' | null; files?: string[]; links?: [string, string][]; quote?: string };
+const STAMP = { sent: 'Sent', sending: 'Sending…', waiting: 'Waiting for a computer that is signed in to Dot', none: 'Not sent' };
 function ArchivedText({ message, text }: { message: Message; text: string }) {
   return <div className="dot-archive">
     {message.quote && <blockquote>{message.quote}</blockquote>}
@@ -133,7 +134,7 @@ export function DotView({ client, host, onBack }: { client: Client; host?: Envir
         {history?.messages.map(m => <article key={m.id}>
           {m.task !== null && <>
             <div className="dot-question">{m.archived ? <ArchivedText message={m} text={m.task} /> : m.task}</div>
-            <div className="dot-stamp">{time(m.created)}{!m.archived && m.reply === null && ' · Queued'}</div>
+            <div className="dot-stamp">{time(m.created)}{!m.archived && m.reply === null && ` · ${STAMP[m.delivery ?? 'none']}`}</div>
           </>}
           {m.reply !== null && <div className="dot-answer">
             <img className="dot-mark" src="/dot.png" alt="" />
@@ -159,7 +160,7 @@ export function DotView({ client, host, onBack }: { client: Client; host?: Envir
           <Icon name="arrow-up" size={20} />
         </button>
       </form>
-      <div className="dot-note">{target ? 'Dot receives messages when it checks its inbox.' : 'The Dot inbox is offline.'}</div>
+      <div className="dot-note">{target ? 'Send at any time. Dot can work on many topics at once.' : 'The Dot inbox is offline.'}</div>
     </div>
   </>;
 }

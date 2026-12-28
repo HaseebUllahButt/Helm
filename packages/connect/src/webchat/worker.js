@@ -55,8 +55,9 @@ export async function browserFor({ rpc, self, findSession, machine, sessionId, m
     open: async (url, { profile } = {}) => ({ tab: remember((await call('browser.open',
       { url, ...(profile ? { profile, requireProfile: true } : {}) }, profile ? 50_000 : 30_000)).tab) }),
     tab: (tabId) => ({
-      evaluate: async (script) => (await act(tabId, { evaluate: script })).value,
+      evaluate: async (script, options) => (await act(tabId, { evaluate: script, ...options })).value,
       goto: (url) => act(tabId, { goto: url }),
+      close: () => call('browser.close', { tabId }, 10_000),
     }),
   };
 }

@@ -1708,7 +1708,7 @@ export class BrowserManager {
           if (field) await target.setInputFiles(files.paths, { timeout: left() });
           else { const [chooser] = await Promise.all([page.waitForEvent('filechooser', { timeout: left() }), target.click({ timeout: left() })]); live(); await chooser.setFiles(files.paths); }
         } finally { if (target?.dispose) await target.dispose(); await files.cleanup(); }
-      } else if (kind === 'evaluate') { live(); const script = text(action.script, 20000), value = await (tab.patched ? page.evaluate(script, undefined, undefined, false) : page.evaluate(script)); await this.settle(tab); return { value, ...(!inBatch && action.look !== false ? await this.look(tab) : {}) }; }
+      } else if (kind === 'evaluate') { live(); const script = text(action.script, 20000), value = await (tab.patched ? page.evaluate(script, undefined, undefined, false) : page.evaluate(script)); if (action.settle !== false) await this.settle(tab); return { value, ...(!inBatch && action.look !== false ? await this.look(tab) : {}) }; }
       else if (kind === 'wait') { if (action.selector) await page.locator(text(action.selector, 2000)).first().waitFor({ state: action.state || 'visible', timeout: left() }); else await page.getByText(text(action.text, 2000)).first().waitFor({ timeout: left() }); }
       else if (kind === 'resize') { live(); await this.resize(tab, action); }
       else if (kind === 'dialog') { if (!tab.dialog) throw new Error('no dialog is open'); const dialog = tab.dialog; tab.dialog = null; action.accept ? await dialog.accept(action.text ?? '') : await dialog.dismiss(); }
