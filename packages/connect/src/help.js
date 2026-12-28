@@ -176,7 +176,6 @@ export const USAGE = `helm - Control your coding agents from anywhere
   helm delegate-result <id> [--wait] [--json]   Read the helper result or approval request
   helm dot [--wait <seconds>] -- "message"
                                     Send a message to the owner's ChatGPT Dot and wait for the reply
-    --machine <name>                Use the browser of that machine
     --tag <tag>                     Send the same message again safely
   helm dot read <tag> [--wait <seconds>]   Read Dot's replies to a message
   helm webchat add <account> --site gemini|chatgpt|claude --profile <browser profile>
@@ -740,10 +739,11 @@ const DETAILS = {
   many topics at once, so send a message at any time. Do not wait for Dot to
   finish other work. Say what the message is about.
   Each message gets a tag. Dot puts the tag in its replies, so each Helm chat
-  finds its own answer. helm dot waits 45 seconds for a reply. Use --wait 0
-  to return at once, or a longer time in the background for bigger work.
-  Helm uses a signed-in browser on this machine, or on another one that is on.
-  When a send is uncertain, repeat it with the --tag that Helm prints.`,
+  finds its own answer. helm dot waits 45 seconds for a reply. Later replies
+  arrive in this chat by themselves for one day. Do not wait for them.
+  Helm types into the real Dot chat in a signed-in browser, on this machine or
+  on another one that is on. If none is on, Helm keeps the message and sends it
+  later. After an error, repeat the message with the --tag that Helm prints.`,
 
   webchat: `
   A web chat account types each question into the site in the owner's

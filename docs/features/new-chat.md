@@ -181,5 +181,8 @@ All machines open the same conversation. The machine with the signed
 text on standard input. Opening the conversation uses `history --limit N`.
 Earlier messages uses `--before ID` to keep the reading position. Imported
 messages have an author and timestamp. They never enter the task queue.
-Dot receives pending messages when it checks its inbox. A machine switch
-does not start an agent or change the message history.
+The Helm service (`dot-relay.js`) types each message into the real Dot chat
+in a signed-in browser, on any machine that is on. It keeps a message until
+Dot has it, also through a restart. A tag in the text ties each reply to its
+message, so many topics run at once. `helm dot` uses the same service, and a
+late reply arrives in the chat that asked. Run `test/dot.test.mjs`.

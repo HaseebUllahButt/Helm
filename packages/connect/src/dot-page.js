@@ -11,11 +11,19 @@ export function dotState() {
   };
 }
 
+/** Bring a message to the page. One browser step holds 20,000 characters, so a long one comes in parts. */
+export function dotText({ tag, part, first }) {
+  const all = (window.__helmDotText ??= {});
+  all[tag] = (first ? '' : all[tag] ?? '') + part;
+}
+
 /**
  * Put one message in the Dot chat and wait until the chat shows it. The tag
  * makes a retry safe: a message that is already there is not sent again.
  */
-export async function dotSend({ text, tag }) {
+export async function dotSend({ tag }) {
+  const text = window.__helmDotText?.[tag];
+  if (!text) return { ok: false, sent: false, reason: 'The Dot page loaded again.' };
   const pause = (ms) => new Promise((r) => setTimeout(r, ms));
   const mine = () => [...document.querySelectorAll('article.message-row.self')].findLast((a) => a.innerText.includes(`#${tag}`));
   const shown = (row) => ({ ok: true, time: row.querySelector('time')?.dateTime ?? null });
@@ -51,23 +59,13 @@ export async function dotSend({ text, tag }) {
   return turn;
 }
 
-/** Dot's messages that name this tag, oldest first. Wait up to `ms` for a finished one after `seen` messages. */
-export async function dotReplies({ tag, seen = 0, ms = 0 }) {
-  const pause = (n) => new Promise((r) => setTimeout(r, n));
-  const read = () => [...document.querySelectorAll('article.message-row[data-dot-message]')]
-    .map((a) => ({ time: a.querySelector('time')?.dateTime ?? null, text: (a.querySelector('.message-bubble-content') ?? a).innerText.trim() }))
-    .filter((m) => m.text.includes(`#${tag}`));
-  const end = Date.now() + ms;
-  let last = '', same = 0;
-  for (;;) {
-    const now = read(), key = JSON.stringify(now);
-    same = key === last ? same + 1 : 0;
-    last = key;
-    // Dot writes its answer in pieces. Return it when it stops changing.
-    if (now.length > seen && same >= 3) return now;
-    if (Date.now() >= end) return ms ? [] : now;
-    await pause(400);
-  }
+/** Dot's messages that name one of these tags, oldest first. */
+export function dotReplies({ tags }) {
+  return [...document.querySelectorAll('article.message-row[data-dot-message]')].flatMap((row) => {
+    const text = (row.querySelector('.message-bubble-content') ?? row).innerText.trim();
+    const tag = tags.find((t) => text.includes(`#${t}`));
+    return tag ? [{ tag, id: String(row.dataset.messageId ?? '').split('~').at(-1), text }] : [];
+  });
 }
 
 export const inPage = (fn, arg) => `(${fn})(${JSON.stringify(arg ?? null)})`;

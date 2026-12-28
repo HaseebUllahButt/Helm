@@ -2701,8 +2701,7 @@ try {
     }
     case 'dot': {
       const { runDotCommand } = await import('../src/dot-cli.js');
-      await runDotCommand(rest, { rpc: brainRpc, self: () => requireNetwork().self, findSession, machine: machineId,
-        machines: () => Object.values(requireNetwork().machines) });
+      await runDotCommand(rest, { rpc: brainRpc, self: () => requireNetwork().self });
       break;
     }
     case 'browser': {

@@ -4,7 +4,8 @@ import { execFile } from 'node:child_process';
 // account or target machine from a message.
 export function dotInbox(tool, { action, text, id, limit = 50, before }) {
   if (!tool) throw new Error('The Dot inbox is unavailable.');
-  const sending = action === 'send';
+  // Dot can answer more than once: a later answer replaces the saved text.
+  const sending = action === 'send' || action === 'reply';
   if (sending) {
     if (typeof text !== 'string' || !text.trim()) throw new Error('Enter a message.');
     if (typeof id !== 'string' || !/^[a-f0-9]{16}$/.test(id)) throw new Error('Invalid message ID.');
@@ -15,7 +16,7 @@ export function dotInbox(tool, { action, text, id, limit = 50, before }) {
     throw new Error('Invalid Dot history position.');
   }
   const [cmd, ...base] = tool.argv;
-  const args = sending ? ['send', '--id', id, '-'] : ['history', '--limit', String(limit)];
+  const args = action === 'reply' ? ['reply', '--replace', id, '-'] : sending ? ['send', '--id', id, '-'] : ['history', '--limit', String(limit)];
   if (before) args.push('--before', before);
   return new Promise((resolve, reject) => {
     const child = execFile(cmd, [...base, ...args], {
