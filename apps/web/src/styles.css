@@ -3388,7 +3388,7 @@ button.newchat-twisty:hover { background: var(--hover); color: var(--text); }
 .usage-meter span { display: block; height: 100%; border-radius: 999px; background: var(--dash-ink); }
 .usage-account-windows { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); align-items: start; gap: 10px 24px; min-width: 0; }
 .usage-allowance {
-  display: grid; grid-template-columns: minmax(3.9em, auto) minmax(32px, 1fr) 4.6em; align-items: center; gap: 3px 10px;
+  display: grid; grid-template-columns: minmax(3.9em, auto) minmax(32px, 1fr) 5em; align-items: center; gap: 3px 10px;
   font-size: var(--t-meta); min-width: 0;
 }
 .usage-window { color: var(--text-dim); white-space: nowrap; }
@@ -3396,6 +3396,8 @@ button.newchat-twisty:hover { background: var(--hover); color: var(--text); }
 .usage-allowance small { grid-column: 1 / -1; color: var(--mutedfg); font-size: var(--t-micro); line-height: 1.45; }
 .usage-allowance small em { display: block; font-style: normal; color: var(--red); font-weight: 550; }
 .usage-allowance.dry .usage-meter span { background: var(--red); }
+/* The place of a meter an account does not have; only columns need it. */
+.usage-allowance.none { display: none; color: var(--mutedfg); }
 .usage-account.idle { padding-block: 10px; }
 .usage-account-meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 4px 18px; min-width: 0; font-size: var(--t-meta); color: var(--mutedfg); }
 .usage-resets { margin: 0; }
@@ -3420,23 +3422,28 @@ button.newchat-twisty:hover { background: var(--hover); color: var(--text); }
 .usage-token-detail dd { margin: 0; font-variant-numeric: tabular-nums; }
 @container (max-width: 559px) {
   .usage-account-windows { grid-template-columns: minmax(0, 1fr); }
-  .usage-account-name small { flex-basis: 100%; padding-left: 32px; }
+  .usage-account-name small { flex-basis: 100%; padding-left: 34px; }
 }
 @container (min-width: 700px) {
   .usage-account { grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
-  .usage-account-windows { grid-template-columns: repeat(2, 228px); }
+  .usage-accounts { --meter-col: clamp(228px, 28cqw, 300px); }
+  .usage-account-windows { grid-template-columns: repeat(2, var(--meter-col)); }
+  .usage-cols + .usage-panel .usage-account-windows { padding-top: 2px; }
+  .usage-allowance.none { display: block; }
   .usage-account-name:only-child { grid-column: 1 / -1; }
-  .usage-account:not(.dash-machine) .usage-account-windows > .usage-allowance:first-child:not([data-window="5h"]) { grid-column: 2; }
   .usage-cols {
-    display: grid; grid-template-columns: minmax(0, 1fr) 228px 228px; gap: 24px; padding: 0 18px 9px;
+    display: grid; grid-template-columns: minmax(0, 1fr) var(--meter-col) var(--meter-col); gap: 24px; padding: 0 18px 9px;
     border-bottom: 1px solid var(--dash-rule); font-size: var(--t-micro); color: var(--mutedfg);
   }
   /* Under a column name, a meter needs no label of its own. */
-  .usage-cols + .usage-panel .usage-allowance:is([data-window="5h"], [data-window="7d"]) { grid-template-columns: minmax(32px, 1fr) 4.6em; }
+  .usage-cols + .usage-panel .usage-allowance:is([data-window="5h"], [data-window="7d"]) { grid-template-columns: minmax(32px, 1fr) 5em; }
   .usage-cols + .usage-panel .usage-allowance:is([data-window="5h"], [data-window="7d"]) .usage-window { display: none; }
+  /* Any other meter has its name on a line above, so every bar is one length. */
+  .usage-cols + .usage-panel .usage-allowance:not([data-window="5h"], [data-window="7d"], .none) { grid-template-columns: minmax(32px, 1fr) 5em; }
+  .usage-cols + .usage-panel .usage-allowance:not([data-window="5h"], [data-window="7d"]) .usage-window { grid-column: 1 / -1; }
   .dash-balance { min-width: 340px; }
-  .usage-account:not(.idle) .usage-account-name small { flex-basis: 100%; padding-left: 32px; }
-  .usage-account-meta { grid-column: 1 / -1; padding-left: 32px; }
+  .usage-account:not(.idle) .usage-account-name small { flex-basis: 100%; padding-left: 34px; }
+  .usage-account-meta { grid-column: 1 / -1; padding-left: 34px; }
 }
 
 /* GitHub pipeline: the same quiet rows as Git, with explicit outcome labels. */

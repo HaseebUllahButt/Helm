@@ -77,8 +77,33 @@ const WINDOW_NAMES: Record<string, string> = { '5h': '5 hours', '7d': 'Week' };
 const nameOf = (a: LimitAccount) => a.displayLabel || a.label;
 /** "/home/me/.claude" and "~/.claude" name the same login home. */
 const tilde = (p: string) => p.replace(/^\/(home|Users)\/[^/|]+/, '~');
-/** The short window first, then the week, then anything model-specific. */
-const windowOrder = (label: string) => label === '5h' ? 0 : label === '7d' ? 1 : 2;
+/** "Gemini 7d" is the week of the Gemini models; most accounts have no such part. */
+const windowParts = (label: string) => {
+  const [, group = '', span] = label.match(/^(?:(.*) )?(\d+[mhd])$/) ?? [, label, ''];
+  return { group, span };
+};
+const windowName = (label: string) => {
+  const { group, span } = windowParts(label);
+  const days = span.match(/^(\d+)d$/);
+  return [group, WINDOW_NAMES[span] ?? (days ? `${days[1]} days` : span)].filter(Boolean).join(' · ');
+};
+/**
+ * The meters in lines of two: 5 hours, then the week. Tools send them in any
+ * order, and a line with one of them missing keeps its place empty, so each
+ * column holds one kind. Any other length goes in the second column.
+ */
+function windowLines(windows: Reading[]) {
+  const lines: { group: string; short?: Reading; long?: Reading }[] = [];
+  for (const w of windows) {
+    const { group, span } = windowParts(w.label);
+    const side = span === '5h' ? 'short' : 'long';
+    const line = lines.find(l => l.group === group && !l[side]);
+    if (line) line[side] = w; else lines.push({ group, [side]: w });
+  }
+  return lines.sort((a, b) => Number(!!a.group) - Number(!!b.group));
+}
+/** Whole numbers; "0%" and "100%" only when nothing or everything is left. */
+const leftText = (left: number) => left <= 0 ? '0' : left >= 100 ? '100' : String(Math.min(99, Math.max(1, Math.round(left))));
 const newest = (windows: Reading[]) => windows.length ? Math.max(...windows.map(w => w.at)) : 0;
 const sameReadings = (a: Reading[], b: Reading[]) => a.length === b.length
   && a.every(w => b.some(v => v.label === w.label && v.used === w.used && v.resetsAt === w.resetsAt));
@@ -130,7 +155,7 @@ export function AccountLimits({ targets, limits, spend = [], win }: {
       else twin.machines = twin.machines.map(m => m.env.id === env.id ? { env, at: Math.max(m.at, newest(account.windows)) } : m);
       const merged = new Map(twin.windows.map(w => [w.label, w]));
       for (const w of account.windows) if ((merged.get(w.label)?.at ?? -1) < w.at) merged.set(w.label, w);
-      twin.windows = [...merged.values()].sort((a, b) => windowOrder(a.label) - windowOrder(b.label));
+      twin.windows = [...merged.values()];
       if ((account.resetCredits?.at ?? 0) > (twin.resets?.at ?? 0)) twin.resets = account.resetCredits;
       continue;
     }
@@ -193,7 +218,9 @@ export function AccountLimits({ targets, limits, spend = [], win }: {
           </small>
         </div>
         {live.length > 0 && <div className="usage-account-windows">
-          {live.map(w => {
+          {windowLines(live).flatMap(line => [line.short, line.long].map((w, i) => {
+            // Nothing to show here: the place stays, so the columns line up.
+            if (!w) return <div className="usage-allowance none" key={`${line.group}:${i}`} aria-hidden="true">–</div>;
             const left = Math.round((100 - w.used) * 10) / 10;
             // How far through the window the reading was taken: pace is use
             // so far over time so far. A reading in the window's first
@@ -206,16 +233,16 @@ export function AccountLimits({ targets, limits, spend = [], win }: {
             const out = pace > 100 ? w.at + (100 - w.used) / w.used * elapsed * span : 0;
             return <div className={`usage-allowance${pace > 100 ? ' dry' : ''}`} key={w.label} data-window={w.label}
               title={pace > 0 ? `At this pace: ${Math.round(pace)}% used by the reset` : undefined}>
-              <span className="usage-window">{WINDOW_NAMES[w.label] ?? w.label}</span>
+              <span className="usage-window">{windowName(w.label)}</span>
               <div className="usage-meter" role="meter" aria-label={`${a.engine} ${nameOf(a)} ${w.label} remaining`}
                 aria-valuemin={0} aria-valuemax={100} aria-valuenow={left}><span style={{ width: `${left}%` }} /></div>
-              <b>{left}% left</b>
+              <b>{leftText(left)}% left</b>
               <small>
                 {resetPhrase(w.resetsAt, now) || 'Helm has no reset time.'}
                 {out > 0 && <em>{out > now ? `Runs out ${whenPhrase(out, now)}` : 'Used up now at this pace'}</em>}
               </small>
             </div>;
-          })}
+          }))}
         </div>}
         {(banked || spends.length > 0) && <div className="usage-account-meta">
         {banked && <p className="usage-resets" title="A banked reset sets your Codex limits back to full at once.">{banked}</p>}
