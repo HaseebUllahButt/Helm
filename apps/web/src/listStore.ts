@@ -14,6 +14,7 @@ const FIRST_SAVE_MS = 2000;
 const SAVE_MS = 60_000;
 const waiting = new Map<string, HeldList>();
 let timer: ReturnType<typeof setTimeout> | undefined;
+let firstSavePending = false;
 
 /** The saved list, or nothing when the device has none or is slow to answer. */
 export function loadList(key: string): Promise<HeldList | undefined> {
@@ -26,17 +27,19 @@ const written = new Set<string>();
 /** A list changes many times a minute while agents work. Save the first one soon, later ones now and then. */
 export function saveList(key: string, held: HeldList) {
   waiting.set(key, held);
-  if (!written.has(key)) { clearTimeout(timer); timer = setTimeout(write, FIRST_SAVE_MS); }
+  if (!written.has(key) && !firstSavePending) {
+    clearTimeout(timer); timer = setTimeout(write, FIRST_SAVE_MS); firstSavePending = true;
+  }
   else timer ??= setTimeout(write, SAVE_MS);
 }
 function write() {
-  clearTimeout(timer); timer = undefined;
+  clearTimeout(timer); timer = undefined; firstSavePending = false;
   for (const [key, held] of waiting) written.add(key), void txn('kv', 'readwrite', (s) => s.put(held, PREFIX + key)).catch(() => {});
   waiting.clear();
 }
 if (typeof document !== 'undefined') document.addEventListener('visibilitychange', () => { if (document.hidden && waiting.size) write(); });
 
 export async function forgetLists() {
-  clearTimeout(timer); timer = undefined; waiting.clear();
+  clearTimeout(timer); timer = undefined; firstSavePending = false; waiting.clear();
   await txn('kv', 'readwrite', (s) => s.delete(IDBKeyRange.bound(PREFIX, `${PREFIX}\uffff`))).catch(() => {});
 }
