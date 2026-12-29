@@ -1704,6 +1704,11 @@ export class CodexDriver extends Driver {
   /** app-server does not advertise these: they are client-side in Codex TUI. */
   async availableCommands() { return CODEX_COMMANDS; }
 
+  /** Load a saved conversation before its next message (Sessions.commands). A terminal's own Codex is awake already. */
+  async wake() {
+    if (this.threadId && !this.nativeSocket && !this.helperFork) await this.start();
+  }
+
   canRunWhileBusy(text) {
     const command = slashCommand(text);
     return sidebandCommand(command);

@@ -1293,11 +1293,19 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
     slices.current.set(key, { from: t.items, revision: t.revision, start, end, part });
     return part;
   };
+  // A sent message keeps its row when the machine's copy replaces this
+  // device's, and again when the agent confirms it. A repeat gets its own.
+  const taken = new Set<string>();
+  const rowKey = (t: Turn) => {
+    const key = t.messageId && !taken.has(t.messageId) ? t.messageId : t.id;
+    taken.add(key);
+    return key;
+  };
   const flow: ReactNode[] = [];
   for (const t of shown) {
     if (hostedIds.has(t.id)) continue;
     const hosted = insideByHost.get(t.id)?.sort((a, b) => (a.insideAt ?? 0) - (b.insideAt ?? 0));
-    if (!hosted?.length) { flow.push(view(t)); continue; }
+    if (!hosted?.length) { flow.push(view(t, undefined, true, true, rowKey(t))); continue; }
     let prev = 0;
     hosted.forEach((c, k) => {
       const cut = Math.max(prev, Math.min(c.insideAt ?? t.items.length, t.items.length));
