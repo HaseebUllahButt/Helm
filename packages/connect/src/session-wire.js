@@ -63,3 +63,12 @@ export function wire(s) {
   if (typeof s.title === 'string' && /\[(?:Image|Pasted text) #/.test(s.title)) row.title = bareTitle(s.title) || s.title;
   return row;
 }
+
+/** The chats that work or wait for the owner, and the newest others, in list order. */
+export function firstRows(sessions, count) {
+  const now = (s) => !s.archived && (s.pinnedAt || s.pending || s.recovery && !s.recovery.dismissed || ['working', 'starting', 'blocked'].includes(s.status));
+  const rest = sessions.filter((s) => !now(s) && !s.archived).sort((a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0)).slice(0, count);
+  const keep = new Set([...sessions.filter(now), ...rest]);
+  // A second trip for a few rows costs more than the rows.
+  return sessions.length - keep.size > 10 ? sessions.filter((s) => keep.has(s)) : sessions;
+}

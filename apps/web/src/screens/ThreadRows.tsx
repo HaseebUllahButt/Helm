@@ -278,6 +278,56 @@ export function NeedCard({ s, machine, helperFailure, selected = false, onOpen, 
 }
 
 /**
+ * Swipe a row to the left with a finger to archive the chat. The row follows
+ * the finger. Past a third of its width the phone buzzes, and lifting the
+ * finger archives; before that the row goes back. Undo shows after it.
+ */
+function useSwipeAway(run?: () => void) {
+  const row = useRef<HTMLDivElement>(null);
+  const press = useRef<{ id: number; x: number; y: number; on: boolean; armed: boolean }>();
+  const swiped = useRef(false);
+  const place = (x: number) => {
+    row.current?.style.setProperty('--swipe', `${x}px`);
+    row.current?.toggleAttribute('data-swipe', x < 0);
+  };
+  const end = (commit: boolean) => {
+    const was = press.current;
+    press.current = undefined;
+    if (!was?.on) return;
+    row.current?.removeAttribute('data-armed');
+    place(0);
+    if (commit && was.armed) run?.();
+  };
+  return !run ? { ref: row } : {
+    ref: row,
+    onPointerDown: (e: React.PointerEvent) => {
+      swiped.current = false;
+      if (e.pointerType === 'touch' && e.isPrimary) press.current = { id: e.pointerId, x: e.clientX, y: e.clientY, on: false, armed: false };
+    },
+    onPointerMove: (e: React.PointerEvent) => {
+      const at = press.current;
+      if (!at || at.id !== e.pointerId) return;
+      const x = e.clientX - at.x, y = e.clientY - at.y;
+      if (!at.on) {
+        if (x > -12 || Math.abs(x) < Math.abs(y) * 1.5) return;
+        at.on = swiped.current = true;
+        row.current?.setPointerCapture(e.pointerId);
+      }
+      place(Math.min(0, x));
+      const armed = -x > (row.current?.clientWidth ?? Infinity) / 3;
+      if (armed === at.armed) return;
+      at.armed = armed;
+      row.current?.toggleAttribute('data-armed', armed);
+      if (armed) try { navigator.vibrate?.(12); } catch { /* no buzz here */ }
+    },
+    onPointerUp: () => end(true),
+    onPointerCancel: () => end(false),
+    // The finger that swiped also ends in a tap on the row.
+    onClickCapture: (e: React.MouseEvent) => { if (swiped.current) { swiped.current = false; e.preventDefault(); e.stopPropagation(); } },
+  };
+}
+
+/**
  * A chat in the sidebar. A settled chat is one line: the agent, the title,
  * and one status at the right edge (its age, "new", or a word that says
  * more). A running chat has its status dot before the title, so the title
@@ -311,8 +361,9 @@ export const HomeRow = memo(function HomeRow({ envId, s, machine, onOpen, note, 
   useEffect(() => cancelHover, [envId, s.id]);
   // A row with focus takes the Delete key for its own chat, before the open chat can.
   const [ending, setEnding] = useState(false);
+  const swipe = useSwipeAway(mood === 'working' || mood === 'needs' || s.archived ? undefined : actions?.onArchive);
   return (
-    <div className={`row tall rowx tri-row mood-${mood}${slim ? ' slim' : ''}${selected ? ' active' : ''}`}>
+    <div {...swipe} className={`row tall rowx tri-row mood-${mood}${slim ? ' slim' : ''}${selected ? ' active' : ''}`}>
       <button
         className={`rowmain thread-row tri${slim ? ' slim' : ''}${selected ? ' active' : ''}`} aria-current={selected ? 'page' : undefined} onClick={onOpen}
         onPointerEnter={e => {

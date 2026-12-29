@@ -48,6 +48,30 @@ test('a held list gets only its changes, and an unknown one the full list', asyn
   assert.deepEqual(unknown.sessions, chats);
 });
 
+test('a device that asks for places gets no list of every chat', async () => {
+  const row = (id, more) => ({ id, title: id, status: 'idle', ...more });
+  chats = ['a', 'b', 'c', 'd', 'e'].map((id) => row(id));
+  const { digest } = await d.dispatch(M.SESSION_LIST, {});
+  chats = [row('new'), row('d', { status: 'working' }), row('a'), row('c'), row('e')];
+  const reply = await d.dispatch(M.SESSION_LIST, { have: digest, moves: true });
+  assert.equal(reply.ids, undefined);
+  assert.deepEqual([reply.gone, reply.at, reply.changed], [['b'], [0, 1], [chats[0], chats[1]]]);
+  // Rows that changed places among themselves need the whole order.
+  chats = [chats[0], chats[1], chats[4], chats[2], chats[3]];
+  const mixed = await d.dispatch(M.SESSION_LIST, { have: reply.digest, moves: true });
+  assert.deepEqual([mixed.ids, mixed.changed], [['new', 'd', 'e', 'a', 'c'], []]);
+});
+
+test('a device with no list gets the chats that matter first, then the rest as changes', async () => {
+  chats = Array.from({ length: 60 }, (_, i) => ({ id: `c${i}`, title: 'x', status: i === 2 ? 'working' : 'idle', updatedAt: i }));
+  const first = await d.dispatch(M.SESSION_LIST, { first: 20 });
+  assert.equal(first.more, true);
+  assert.deepEqual(first.sessions, [chats[2], ...chats.slice(40)]);
+  const rest = await d.dispatch(M.SESSION_LIST, { have: first.digest, moves: true });
+  assert.equal(rest.more, undefined);
+  assert.equal(rest.changed.length, 39);
+});
+
 test('a change made in place, however deep, is never taken for the row sent before', async () => {
   const chat = { id: 'deep', title: 'deep', status: 'idle', team: { working: 1, names: ['x'] } };
   chats = [chat];

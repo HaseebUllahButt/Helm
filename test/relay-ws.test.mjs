@@ -328,6 +328,21 @@ test('a client that asks gets large frames as ordered pieces; other clients get 
   assert.equal((await chunked.until(frame => frame.t === 'event')).payload.session.id, 'small', 'small frames stay whole');
 });
 
+test('a photo that the app sends in pieces reaches the machine whole, and a ping passes between them', async t => {
+  const { chunkText } = await import('../packages/protocol/frame-chunks.js');
+  const { open } = await hubFixture(t);
+  const machine = await open('env=m1');
+  const app = await open('chunks=1&pieces=1');
+  assert.equal(app.frames[0].pieces, 1);
+  const pieces = chunkText(JSON.stringify({ t: 'rpc', id: 'p1', env: 'm1', method: 'session.deliver', params: { data: 'z'.repeat(40_000) } }), 'g1');
+  app.send(JSON.parse(pieces[0]));
+  app.send({ t: 'ping' });
+  await app.until(frame => frame.t === 'pong');
+  for (const piece of pieces.slice(1)) app.send(JSON.parse(piece));
+  const asked = await machine.until(frame => frame.t === 'rpc');
+  assert.equal(asked.params.data.length, 40_000);
+});
+
 test('a machine that asks (lanes=1) gets and sends pieces; an older machine gets whole frames', async t => {
   const { chunkText } = await import('../packages/protocol/frame-chunks.js');
   const { open } = await hubFixture(t);
