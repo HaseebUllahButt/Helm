@@ -11,7 +11,7 @@ Keep your coding sessions running across your computers, answer agent questions 
 
 *Sample chats in Helm. Track work on your computer and approve a preview from your phone.*
 
-[Setup guide](SETUP.md) · [Supported agents](docs/engines.md) · [Features](docs/features/README.md) · [Architecture](ARCHITECTURE.md) · [Noncommercial license](LICENSE)
+[Setup guide](SETUP.md) · [Supported agents](docs/engines.md) · [Features](docs/features/README.md) · [Architecture](ARCHITECTURE.md) · [AGPL-3.0 license](LICENSE)
 
 **One owner, several devices.** Agents run under your system account and can access your Helm files.
 For a team, I would run the Helm service under a separate account and give each job a temporary sandbox.
@@ -508,22 +508,20 @@ folder share the policy.
 
 ## License
 
-Helm's original source code and documentation use the
-[PolyForm Noncommercial License 1.0.0](LICENSE).
+Copyright (c) 2026 HaseebUllahButt.
 
-You can use, copy, change, and share Helm for noncommercial purposes,
-including personal study and hobby projects. Commercial use needs a separate
-license from [HaseebUllahButt](https://github.com/HaseebUllahButt). Examples
-include paid client work, internal business work, and selling hosted Helm.
+Helm's original source code and documentation are licensed under the
+[GNU Affero General Public License, version 3 only (AGPL-3.0-only)](LICENSE).
 
-Ali Hussain has named permission to view the source code, change it, and
-develop new work on top of Helm. See the end of the [license](LICENSE).
+You may use, modify, and distribute Helm, including commercially, subject
+to the AGPL's conditions. Distributed modified versions and modified
+versions offered for remote network interaction must provide the
+corresponding source code as required by the license. The full license
+controls the precise terms.
 
-The license also permits use by the organizations listed in its
-Noncommercial Organizations section, including schools, charities, and
-government institutions. Read the full license for the exact terms.
-
-The copyright holder also offers their original code and documentation in
-earlier revisions of this repository under the same license. This does not
-revoke any rights already granted. Third-party code and dependencies keep
-their own licenses.
+Previously granted licenses and permissions are unaffected, including the
+prior PolyForm terms and additional permission in the
+[pre-relicensing license](https://github.com/HaseebUllahButt/Helm/blob/f07da5eb2e499099bbaeca62fd52fa4e3c7dc863/LICENSE).
+Earlier revisions retain their applicable terms. Third-party code and
+dependencies retain their own licenses, including the Apache-2.0 license in
+[native/screen](native/screen/LICENSE).
