@@ -3,6 +3,7 @@ import { txn } from './idb';
 import { forgetDrafts } from './draftStore';
 import { forgetLists } from './listStore';
 import { forgetCached } from './session/logCache';
+import { forgetPhotos } from './session/photos';
 import { settleDraftImages } from './session/useDraftImages';
 import { keepVoice } from './session/voice';
 import { forgetStartingChats } from './startingChats';
@@ -52,7 +53,7 @@ export async function clearSignedOut(unsent: boolean) {
     forgetStartingChats();
     try { for (const prefix of UNSENT) for (const [key] of saved(prefix)) localStorage.removeItem(key); } catch { /* storage denied */ }
   }
-  await Promise.all([forgetCached(), forgetLists()]);
+  await Promise.all([forgetCached(), forgetLists(), forgetPhotos()]);
   if (!unsent) return;
   await settleDraftImages();
   for (const prefix of UNSENT_FILES) {

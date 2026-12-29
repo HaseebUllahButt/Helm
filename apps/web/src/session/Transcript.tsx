@@ -20,6 +20,7 @@ import { Reveal, WorkingLine, ChangedFiles, changedFiles, testResult } from './T
 import { stepWords, thoughtBody, thoughtTitle, toolSummary, tryParse, rawCommand, toolChanges, changesOf, changeStats, unifiedDiff, diffCounts } from './stepWords';
 import { money, shownTitle } from '../format';
 import { fadeWhenCut } from '../fadeWhenCut';
+import { TurnPhoto } from './TurnPhoto';
 
 /** The session is still working, so an open compaction is really running. */
 const Busy = createContext(false);
@@ -28,15 +29,6 @@ const Busy = createContext(false);
 export const isCompaction = (it: Item) => it.kind === 'tool' && (it.name === 'compact' || it.name === 'contextCompaction');
 
 /** The line a compaction draws across the conversation, live while it runs. */
-/** A sent picture Helm has since deleted: one quiet line, not a box of text. */
-export function GoneImage({ filename }: { filename?: string }) {
-  return (
-    <span className="turn-image-gone" title={`${filename ? `${filename}: ` : ''}Helm deleted this image to save space.`}>
-      <Icon name="image" size={13} />Image removed
-    </span>
-  );
-}
-
 export function CompactionLine({ live, item }: { live: boolean; item?: Item }) {
   const took = item?.doneAt && item.startedAt ? item.doneAt - item.startedAt : 0;
   const label = live ? 'Summarizing chat…'
@@ -895,12 +887,7 @@ const TurnView = memo(function TurnView({ turn, items, head = true, tail = true,
             : <span className="turn-note">{said.note}</span>)}
           {/* Pictures sit in their own row above the words, never in the
               line of text, where they pushed it around. */}
-          {!!display.attachments?.length && <div className="turn-images">{display.attachments.map((a, i) => (a.data
-            // A blob the log has swept past still has its name, and saying
-            // so beats a browser's broken-image glyph.
-            ? <img key={i} className="turn-image" src={`data:${a.mime};base64,${a.data}`} alt={a.filename} title={`Image #${i + 1}${a.filename ? ` · ${a.filename}` : ''}`} loading="lazy" decoding="async" />
-            : <GoneImage key={i} filename={a.filename} />
-          ))}</div>}
+          {!!display.attachments?.length && <div className="turn-images">{display.attachments.map((a, i) => <TurnPhoto key={i} photo={a} number={i + 1} />)}</div>}
           <MessageText text={said.text ?? ''} />
           <span className="bubble-meta">
             {queued && <span className="tag">waiting</span>}

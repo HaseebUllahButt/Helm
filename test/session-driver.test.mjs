@@ -588,7 +588,7 @@ test('a daemon restart lists a driven session as idle and resumable', async (t) 
   const sessions = new Sessions({ makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
   const s = await sessions.start({ cwd: '/tmp', profileId: 'claudea' });
   const again = new Sessions({ makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
-  again.resume();
+  await again.resume();
   const listed = (await again.list()).find((x) => x.id === s.id);
   assert.equal(listed.alive, false);
   assert.equal(listed.status, 'idle');
@@ -638,7 +638,7 @@ test('a missing Claude conversation id is cleared and resend starts a fresh thre
   writeFileSync(indexPath, JSON.stringify(saved));
 
   const restarted = new Sessions({ events, makeDriver });
-  restarted.resume();
+  await restarted.resume();
   await restarted.input(s.id, 'resend');
   const second = FakeDriver.made.at(-1);
   assert.deepEqual(second.sent, ['resend']);
@@ -846,7 +846,7 @@ test('a restart writes the settle into the log, so the chat stops drawing "worki
     events: new EventLog(dir),
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
   });
-  again.resume();
+  await again.resume();
   assert.equal(again.get(s.id).status, 'idle');
 
   // The phone draws status from the log, not the record - if the last status
@@ -909,7 +909,7 @@ test('queued prompts and attachments are replayed after a daemon restart', async
     events: new EventLog(dir), makeDriver, procHost: procHost(),
   });
   const driversBeforeRestart = FakeDriver.made.length;
-  restarted.resume();
+  await restarted.resume();
   const deadline = Date.now() + 2000;
   while (FakeDriver.made.length === driversBeforeRestart && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
   const driver = FakeDriver.made.at(-1);
@@ -1265,7 +1265,7 @@ test('a prompt is logged before lazy driver startup yields', async () => {
   const restarted = new Sessions({
     events: new EventLog(dir), makeDriver, procHost: procHost(),
   });
-  restarted.resume();
+  await restarted.resume();
 
   const sending = restarted.input(s.id, 'record before spawn');
   assert.ok(restarted.history(s.id).events.some((e) =>

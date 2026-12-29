@@ -43,6 +43,15 @@ const OWN_NOTES = new Set([
   'rewindProcId', 'rewindFailure', 'folderStamp', 'folderKeys', 'finishedLog',
 ]);
 
+/** What a card shows of a helper whose machine is off. */
+const HELPER_KEEPS = ['id', 'driver', 'engine', 'profileId', 'model', 'effort', 'mode', 'speed', 'cwd', 'engineModel', 'createdAt', 'updatedAt'];
+const briefHelper = (helper) => {
+  const session = helper.result?.session;
+  if (!helper.result) return helper;
+  const { result, ...rest } = helper;
+  return session ? { ...rest, result: { session: Object.fromEntries(HELPER_KEEPS.filter((key) => session[key] != null).map((key) => [key, session[key]])) } } : rest;
+};
+
 /**
  * What a session looks like on the wire: everything but helm's own notes.
  * Both ways out - `list()` and every `session` event - go through it, so a
@@ -55,6 +64,11 @@ export function wire(s) {
   // the whole list on a machine with hundreds.
   const row = {};
   for (const key in s) if (!OWN_NOTES.has(key)) row[key] = s[key];
+  // A finished helper's record holds its task and its whole result. The list
+  // needs neither: they were 70% of it on a machine with many helpers. An
+  // opened helper card asks for its result by itself.
+  if (row.remoteHelpers?.length) row.remoteHelpers = row.remoteHelpers.map(briefHelper);
+  if (row.nativeCards?.length) row.nativeCards = row.nativeCards.map((card) => card.last && card.status === 'done' ? { ...card, last: '' } : card);
   row.rewindSupported = !!DRIVERS[s.driver]?.canRewind && !s.external && !s.nativeSocket && !s.nativeCli && !s.shared && !s.rewindFailure;
   // SessionUpdates needs a snapshot when the owner dismisses a failure in place.
   if (s.recovery) row.recovery = { ...s.recovery };

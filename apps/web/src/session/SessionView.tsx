@@ -16,7 +16,9 @@ import { LimitsLine } from './LimitsLine';
 import { ContextLimit } from './ContextLimit';
 import { useAccountLimits } from './useAccountLimits';
 import { nativeConversation } from './nativeView';
-import { CompactionLine, GoneImage } from './Transcript';
+import { CompactionLine } from './Transcript';
+import { loadPhoto } from './photos';
+import { PhotoLoader, TurnPhoto } from './TurnPhoto';
 import { CanvasContext, VisualReply, Visuals, type CanvasVisuals, type VisualReader, visualPart } from './VisualReply';
 import { modeKey, useChatKeys, useDeleteKey } from './chatKeys';
 import { Canvas, chatPages, useCanvas } from './Canvas';
@@ -220,7 +222,7 @@ export function SessionView({ client, env, machines, session, terminals = [], on
       const limit = older ? messageLimit.current : 40;
       const known = shown.current.id === session.id ? shown.current.version : '';
       const r = await client.rpc<{ messages?: Message[]; unchanged?: boolean; version?: string; hasMore?: boolean; status?: Session['status'] }>(
-        env.id, 'session.messages', { id: session.id, limit, ...(older ? { pageBytes: (4 << 20) * Math.ceil(limit / 40) } : {}), ...(known ? { known } : {}) }, 15_000);
+        env.id, 'session.messages', { id: session.id, limit, photos: 'later', ...(older ? { pageBytes: (4 << 20) * Math.ceil(limit / 40) } : {}), ...(known ? { known } : {}) }, 15_000);
       if (!mounted.current) return;
       // Most reads repeat the chat on screen. A new list redrew every
       // message, rewrote the saved copy and, for a reader scrolled up,
@@ -553,6 +555,7 @@ export function SessionView({ client, env, machines, session, terminals = [], on
   );
 
   const toggleCanvas = canvas.toggle;
+  const loadChatPhoto = useCallback((ref: string) => loadPhoto(client, env.id, session.id, ref), [client, env.id, session.id]);
   const where = [env.name, session.quick ? 'sketch' : chatFolder(session), eng.label, (session as any).model ?? ''].filter(Boolean).join(' · ');
 
   return (
@@ -660,7 +663,7 @@ export function SessionView({ client, env, machines, session, terminals = [], on
         ? <Suspense fallback={<div className="xterm-host" />}>
             <Terminal client={client} env={env.id} sessionId={session.id} />
           </Suspense>
-        : <Chat messages={messages} earlier={moreMessages} loadingEarlier={loadingMessages} onEarlier={readEarlierMessages} status={status} compacting={compacting} readVisual={readVisual} canvas={canvasVisuals} />}
+        : <PhotoLoader.Provider value={loadChatPhoto}><Chat messages={messages} earlier={moreMessages} loadingEarlier={loadingMessages} onEarlier={readEarlierMessages} status={status} compacting={compacting} readVisual={readVisual} canvas={canvasVisuals} /></PhotoLoader.Provider>}
 
       {session.nativeChat && raw && !session.nativeCli && <NativeClaudeApprovals client={client} env={env.id} sessionId={session.id} />}
       {session.nativeChat && !raw && nativeNotice && (
@@ -808,10 +811,7 @@ const Turn = memo(function Turn({ m }: { m: Message }) {
     const display = userMessage(m.text, m.attachments);
     return (
       <div className="turn user">
-        <div className="bubble">{!!display.attachments?.length && <div className="turn-images">{display.attachments.map((a, i) => a.data
-          ? <img key={i} className="turn-image" src={`data:${a.mime};base64,${a.data}`} alt={a.filename} title={`Image #${i + 1}${a.filename ? ` · ${a.filename}` : ''}`} loading="lazy" decoding="async" />
-          : <GoneImage key={i} filename={a.filename} />
-        )}</div>}<MessageText text={display.text ?? ''} /></div>
+        <div className="bubble">{!!display.attachments?.length && <div className="turn-images">{display.attachments.map((a, i) => <TurnPhoto key={i} photo={a} number={i + 1} />)}</div>}<MessageText text={display.text ?? ''} /></div>
       </div>
     );
   }

@@ -6,6 +6,8 @@ import { Client, chatFolder, type Environment, type Session, type ModelList, typ
 import { useNow, waitingSince } from '../useNow';
 import { LiveComposer, createLiveDraft } from './liveDraft';
 import { isImageAttachment, numbered, prepareAttachment } from './image';
+import { loadPhoto, withPhotos } from './photos';
+import { PhotoLoader } from './TurnPhoto';
 import { PermissionSheet, type QuestionHandle } from './PermissionSheet';
 import { TodoStrip, stripTodos } from './Todos';
 import { DeliveryStatus } from './DeliveryStatus';
@@ -518,21 +520,27 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
    * what went in, not a paraphrase typed a second time.
    */
   const referencesFor = (turn: Turn) => (turn.references ?? []).map(id => referenceOptions.find(item => item.id === id) ?? { id, title: id });
-  const attachmentsFor = (turn: Turn) => (turn.attachments ?? []).filter(a => a.data)
+  const loadChatPhoto = useCallback((ref: string) => loadPhoto(client, env.id, session.id, ref), [client, env.id, session.id]);
+  const attachmentsFor = async (turn: Turn) => (await withPhotos(client, env.id, session.id, turn.attachments ?? [])).filter(a => a.data)
     .map(a => ({ name: a.filename, mime: a.mime, data: a.data!, url: `data:${a.mime};base64,${a.data}` }));
+  // The editor sends back every picture it holds, so it opens with all of them.
+  const editQueued = async (turn: Turn) => {
+    try { setEditingQueue({ ...turn, attachments: await withPhotos(client, env.id, session.id, turn.attachments ?? []) }); }
+    catch (e: any) { setError(errorMessage(e)); }
+  };
   const retryHistory = (turn: Turn, messageId: string, atts: Attachment[]) => call(() => client.retryHistoryInput(env.id,
     { id: session.id, data: turn.text.trim(), references: turn.references ?? [],
       attachments: atts.map(a => ({ filename: a.name, mime: a.mime, data: a.data })), ...(turn.delivery ? { delivery: turn.delivery } : {}) }, messageId));
   const resend = async (turn: Turn) => {
     if (!numberedDelivery && !turn.numbered) {
-      if (turn.messageId) return retryHistory(turn, turn.messageId, attachmentsFor(turn));
-      return sendText(turn.text.trim(), attachmentsFor(turn), referencesFor(turn));
+      if (turn.messageId) return retryHistory(turn, turn.messageId, await attachmentsFor(turn));
+      return sendText(turn.text.trim(), await attachmentsFor(turn), referencesFor(turn));
     }
     setConfirmResend(turn);
   };
   const checkResend = async (turn: Turn) => {
     setConfirmResend(null);
-    const atts = attachmentsFor(turn);
+    const atts = await attachmentsFor(turn);
     if (!turn.messageId) {
       setDraft([live.get(), turn.text.trim()].filter(Boolean).join('\n\n'));
       setReferences(current => [...current, ...referencesFor(turn).filter(ref => !current.some(item => item.id === ref.id))].slice(0, 3));
@@ -596,12 +604,14 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     if (queueBusy) return;
     setQueueBusy(turn.id);
     try {
+      // Before the message leaves the machine, and its pictures with it.
+      const files = await attachmentsFor(turn);
       const r: any = await client.rpc(env.id, 'session.dequeue', { id: session.id, turnId: turn.id });
       if (r?.found) {
         const back = splitNote(turn.text).text ?? turn.text;
         setDraft(live.get() ? `${live.get().replace(/\s*$/, '')}\n${back}` : back);
         if (turn.references?.length) setReferences((current) => [...current, ...turn.references!.filter((id) => !current.some((item) => item.id === id)).map((id) => referenceOptions.find((item) => item.id === id) ?? { id, title: id })].slice(0, 3));
-        if (turn.attachments?.length) setAttachments((current) => [...current, ...turn.attachments!.filter((item) => item.data).map((item) => ({ name: item.filename, mime: item.mime, data: item.data!, url: `data:${item.mime};base64,${item.data}` }))]);
+        if (files.length) setAttachments((current) => [...current, ...files]);
       }
     } catch (e: any) { setError(errorMessage(e)); }
     finally { setQueueBusy(''); }
@@ -955,7 +965,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         onTakeOver={(cancel) => client.rpc(env.id, 'session.takeover', { id: session.id, cancel }, 20_000)} />
       <span ref={dockAnchor} hidden />
       {firstMessage && <EmptyChat cwd={chatFolder(session)} quick={session.quick} brain={session.brain} machine={env.name} agent={engine} model={options?.labels?.[modelNow] ?? modelNow} still={cameUpEmpty} />}
-      <CanvasContext.Provider value={canvasVisuals}><Transcript place={`${env.id}:${session.id}`}
+      <CanvasContext.Provider value={canvasVisuals}><PhotoLoader.Provider value={loadChatPhoto}><Transcript place={`${env.id}:${session.id}`}
         turns={transcriptTurns} status={status} loaded={log.loaded} numberedDelivery={numberedDelivery}
         readVisual={readVisual} readOutput={readOutput} openAgent={openAgent}
         pending={log.pending} onReviewRequest={reviewRequest} focusItem={focusItem}
@@ -970,7 +980,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         } : undefined}
         onBranch={session.engine === 'claude' && onOpenSession ? setBranching : undefined}
         empty={preparing ? '' : session.alive === false ? 'Your next message continues this chat.' : sentFirst ? 'Waiting for the agent…' : undefined}
-      /></CanvasContext.Provider>
+      /></PhotoLoader.Provider></CanvasContext.Provider>
 
       {confirmResend && <Confirm
         title="Check the earlier message?"
@@ -1018,7 +1028,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
           attachments: turn.attachments?.length ?? 0, delivered: turn.delivered,
         }))}
         onWithdrawQueued={withdraw}
-        onEditQueued={setEditingQueue}
+        onEditQueued={editQueued}
         onRemoveQueued={(turn) => void queueAction(turn, 'session.dequeue')}
         onMoveQueued={moveQueued}
         onSendQueued={preparing ? undefined : (turn) => void queueAction(turn, 'session.send-now')}

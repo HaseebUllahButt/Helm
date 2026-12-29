@@ -255,6 +255,11 @@ test('image corrections survive retention and are hydrated in cold history windo
   const turn = state.turns.find(t => t.id === 'imported-image');
   assert.equal(turn.text, 'Caption');
   assert.equal(turn.attachments[0].data, data);
+  // A device that loads pictures by number gets the number, and hears when one is gone.
+  const named = () => log.window('chat', { tail: 5, photos: false }).events.findLast(e => e.attachments).attachments[0];
+  assert.equal(named().data, undefined);
+  assert.match(named().ref, /^[a-f0-9]{32}$/);
+  assert.equal(named().missing, undefined);
   assert.equal(turn.done.status, 'ok');
 });
 
