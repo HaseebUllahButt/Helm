@@ -309,6 +309,7 @@ export function SessionView({ client, env, machines, session, terminals = [], on
   useLiveInterval(status === 'exited' ? null : 15_000, refresh, [status, refresh]);
 
   const [sending, setSending] = useState(false);
+  const [echo, setEcho] = useState<Message | null>(null);
   const { images, setImages, loading: loadingImages, saving: savingImages } = useDraftImages<{ name: string; mime: string; data: string; url: string }>(env.id, session.id, setError);
   // A photo starts to travel when it is added, not when its message is sent.
   useEffect(() => { for (const file of images) client.sendPhotoEarly?.(env.id, session.id, file); }, [client, env.id, session.id, images]);
@@ -360,6 +361,8 @@ export function SessionView({ client, env, machines, session, terminals = [], on
     }
     setSending(true); setError('');
     const messageId = newMessageId();
+    // Shown at the tap, not after the machine answers. A failure takes it away again.
+    if (!attachments.length && !body.trimStart().startsWith('/') && status !== 'working') setEcho({ role: 'user', text: body, tools: [], at: Date.now() });
     sent.begin(messageId);
     const clearSent = async () => {
       // After a chat switch the saved draft can hold the next message.
@@ -385,7 +388,7 @@ export function SessionView({ client, env, machines, session, terminals = [], on
       if (sent.onItsWay(messageId)) await clearSent();
       else setError(errorMessage(e));
     }
-    finally { sent.end(messageId); setSending(false); }
+    finally { sent.end(messageId); setSending(false); setEcho(null); }
   };
 
   const key = async (k: string) => {
@@ -557,6 +560,7 @@ export function SessionView({ client, env, machines, session, terminals = [], on
   );
 
   const toggleCanvas = canvas.toggle;
+  const shownMessages = useMemo(() => echo && messages ? [...messages, echo] : messages, [messages, echo]);
   const loadChatPhoto = useCallback((ref: string) => loadPhoto(client, env.id, session.id, ref), [client, env.id, session.id]);
   const where = [env.name, session.quick ? 'sketch' : chatFolder(session), eng.label, (session as any).model ?? ''].filter(Boolean).join(' · ');
 
@@ -665,7 +669,7 @@ export function SessionView({ client, env, machines, session, terminals = [], on
         ? <Suspense fallback={<div className="xterm-host" />}>
             <Terminal client={client} env={env.id} sessionId={session.id} />
           </Suspense>
-        : <PhotoLoader.Provider value={loadChatPhoto}><Chat messages={messages} earlier={moreMessages} loadingEarlier={loadingMessages} onEarlier={readEarlierMessages} status={status} compacting={compacting} readVisual={readVisual} canvas={canvasVisuals} /></PhotoLoader.Provider>}
+        : <PhotoLoader.Provider value={loadChatPhoto}><Chat messages={shownMessages} earlier={moreMessages} loadingEarlier={loadingMessages} onEarlier={readEarlierMessages} status={status} compacting={compacting} readVisual={readVisual} canvas={canvasVisuals} /></PhotoLoader.Provider>}
 
       {session.nativeChat && raw && !session.nativeCli && <NativeClaudeApprovals client={client} env={env.id} sessionId={session.id} />}
       {session.nativeChat && !raw && nativeNotice && (

@@ -879,6 +879,23 @@ test('a message that names a photo sent before it becomes the same request as on
   assert.throws(() => sessions.putPhoto(s.id, { ...file, data: 'bm90IGEgcGljdHVyZQ==' }), { code: 'image_type' });
 });
 
+test('a chat that stays open wakes its agent before the first message, and a look does not', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { Sessions } = await import('../packages/connect/src/sessions.js');
+  const { EventLog } = await import('../packages/connect/src/events.js');
+  const woken = [];
+  class Sleeper extends FakeDriver { async wake() { woken.push(this.procId); } }
+  const sessions = new Sessions({ events: new EventLog(join(process.env.HELM_DIR, 'events-wake')),
+    makeDriver: (engine, opts) => new Sleeper({ engine, ...opts }) });
+  const [open, seen] = [await sessions.start({ cwd: project, profileId: 'codex' }), await sessions.start({ cwd: project, profileId: 'codex' })];
+  sessions.watch(open.id, 'phone'); sessions.watch(seen.id, 'phone');
+  await sessions.commands(open.id); await sessions.commands(seen.id);
+  sessions.unwatch(seen.id, 'phone');
+  assert.deepEqual(woken, []);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(woken, [open.id]);
+});
+
 test('queued prompts and attachments are replayed after a daemon restart', async () => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');

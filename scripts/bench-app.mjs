@@ -3,8 +3,10 @@
 //
 //   node scripts/bench-app.mjs [--from ~/.helm] [--chats 40] [--label before] [--out file.json]
 //                              [--settle 0] [--requests] [--phone] [--cpu 4] [--delay 80] [--trace dir] [--keep]
+//   node scripts/bench-app.mjs --daily [--phone] [--delay 80]
 //   node scripts/bench-app.mjs --wire [--down 12] [--up 6] [--rtt 600]
 //
+// --daily times what the owner does in a chat: type, send, read, scroll, search.
 // --wire puts a slow link (KB/s each way, round trip in ms) between a phone
 // and the hub. It counts the bytes of each step and what they were.
 // The private copy gets this machine's chat list and its newest and largest
@@ -275,6 +277,61 @@ async function wire(set, url, key, rpc) {
   return { speed, steps: done.flatMap((d) => d.value ?? []) };
 }
 
+/** From an action to the frame that shows its result, inside the page. */
+const until = (page, act, shows, arg) => page.evaluate(async ([a, b, value]) => {
+  const run = new Function('v', a), ready = new Function('v', `return ${b}`), t = performance.now();
+  run(value);
+  while (!ready(value)) { if (performance.now() - t > 8000) return NaN; await new Promise(requestAnimationFrame); }
+  await new Promise(requestAnimationFrame);
+  return performance.now() - t;
+}, [act, shows, arg]);
+
+/** What the owner does inside a chat, on the largest saved chat and on a live one. */
+async function daily({ page, cdp, set }) {
+  const out = {}, many = async (n, run) => { const a = []; for (let i = 0; i < n; i++) a.push(await run(i)); return { mid: mid(a), p95: high(a) }; };
+  const row = (title) => page.evaluate((t) => window.__open(t), title);
+  const frames = (run, value) => page.evaluate(async ([a, v]) => {
+    const step = new Function('v', 'i', a), gaps = []; let last = performance.now();
+    for (let i = 0; i < 90; i++) { step(v, i); await new Promise(requestAnimationFrame); const now = performance.now(); gaps.push(now - last); last = now; }
+    return gaps;
+  }, [run, value]).then((gaps) => ({ mid: mid(gaps), p95: high(gaps), late: gaps.filter((g) => g > 34).length }));
+  const box = "document.querySelector('.composer-wrap textarea, textarea')";
+  const type = async (text) => {
+    await page.evaluate((b) => { const el = new Function(`return ${b}`)(); el.focus(); window.__key = []; el.addEventListener('input', () => { const t = performance.now(); requestAnimationFrame(() => setTimeout(() => window.__key.push(performance.now() - t))); }); }, box);
+    for (const c of text) { await cdp.send('Input.dispatchKeyEvent', { type: 'char', text: c }); await sleep(40); }
+    return page.evaluate(() => window.__key).then((a) => ({ mid: mid(a), p95: high(a) }));
+  };
+  // A chat that worked while it was copied waits under "Needs you", not in the list.
+  const listed = await page.evaluate(() => [...document.querySelectorAll('.thread-row .tri-title')].map((n) => n.textContent.trim()));
+  const big = [...set.open].sort((a, b) => b.bytes - a.bytes).find((s) => listed.includes(s.title));
+  out.openBig = (await row(big.title)).first;
+  await sleep(1500);
+  out.typeInBigChat = await type('a short message about nothing at all');
+  await page.evaluate(() => { const el = document.querySelector('.composer-wrap textarea, textarea'); el.select(); document.execCommand('delete'); });
+  out.scrollBigChat = await frames("const c=document.querySelector('.chat'); c.scrollTop -= 90;");
+  if (phone) { await page.goBack(); await sleep(400); }
+  await row('daily talk'); await sleep(1200);
+  const send = "const e=document.querySelector('.composer-wrap textarea, textarea'); Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,v); e.dispatchEvent(new Event('input',{bubbles:true})); setTimeout(()=>[...document.querySelectorAll('button')].find(b=>/^send/i.test(b.getAttribute('aria-label')||''))?.click(),30);";
+  const said = "[...document.querySelectorAll('.turn.user, .bubble')].some(n=>n.textContent.includes(v))";
+  out.ownMessageShows = await many(4, async (i) => { const ms = await until(page, send, said, `message number ${i}`); await sleep(1800); return ms; });
+  out.firstWordsShow = await many(4, async (i) => {
+    const ms = await until(page, `window.__n=(document.querySelector('.chat').innerText.match(/working on it/g)??[]).length;${send}`, "(document.querySelector('.chat').innerText.match(/working on it/g)??[]).length>window.__n", `question ${i}`);
+    await sleep(1800); return ms; });
+  await page.evaluate(() => { window.__long.length = 0; });
+  await until(page, send, said, 'stream: 1200');
+  out.framesWhileItWrites = await frames('');
+  out.typeWhileItWrites = await type('typing during a long answer');
+  await sleep(4000);
+  out.blockedWhileItWrites = await page.evaluate(() => Math.round(window.__long.reduce((n, [, d]) => n + d, 0)));
+  const key = (k, extra = '') => `window.dispatchEvent(new KeyboardEvent('keydown',{key:'${k}',code:'${k.length > 1 ? k : `Key${k.toUpperCase()}`}',ctrlKey:true,bubbles:true,cancelable:true${extra}}));`;
+  const close = async () => { await page.keyboard.press('Escape'); await sleep(400); };
+  out.searchOpens = await many(3, async () => { const ms = await until(page, key('k'), "document.querySelector('[role=dialog] input, .palette input')"); await sleep(300); await close(); return ms; });
+  out.newChatOpens = await many(3, async () => { const ms = await until(page, key('n'), "document.querySelector('[role=dialog]')"); await sleep(300); await close(); return ms; });
+  if (phone) { await page.goBack(); await sleep(500); }
+  out.settingsOpens = await until(page, "[...document.querySelectorAll('button')].find(b=>/^settings/i.test(b.getAttribute('aria-label')||b.title||''))?.click()", "[...document.querySelectorAll('h1,h2,b')].some(n=>/^settings$/i.test(n.textContent.trim()))");
+  return out;
+}
+
 async function main() {
   if (!has('wire')) await alone(); // the slow link is the limit there, not this computer
   if (!existsSync(join(REPO, 'apps/web/dist/index.html'))) throw new Error('build the web app first: npm --workspace @helm/web run build');
@@ -299,6 +356,11 @@ async function main() {
       const value = await hubRpc(net, net.self, method, params, { timeout: 20_000 });
       return { ms: performance.now() - a, bytes: JSON.stringify(value).length };
     };
+    if (has('daily')) {
+      const { session } = await hubRpc(net, net.self, 'session.start', { quick: true, profileId: 'fake', title: 'daily talk' });
+      await hubRpc(net, net.self, 'session.input', { id: session.id, data: 'hello' });
+      await hubRpc(net, net.self, 'session.pin', { id: session.id });
+    }
     if (has('wire')) {
       result.wire = await wire(set, url, localKey(), async (method, params = {}) => hubRpc(net, net.self, method, params, { timeout: 20_000 }));
       if (opt('out')) writeFileSync(opt('out'), JSON.stringify(result, null, 2));
@@ -359,6 +421,14 @@ async function main() {
     };
     await shelf();
     await sleep(+opt('settle', 0) * 1000);
+    if (has('daily')) {
+      result.daily = await daily({ page, cdp, set });
+      if (trace) writeFileSync(join(trace, `daily-${result.label}.cpuprofile`), JSON.stringify((await cdp.send('Profiler.stop')).profile));
+      await page.screenshot({ path: join(tmpdir(), `helm-daily-${result.label}.png`) });
+      console.log(JSON.stringify(result.daily, null, 1));
+      if (opt('out')) writeFileSync(opt('out'), JSON.stringify(result, null, 2));
+      return;
+    }
     const asked = async () => {
       const rows = await page.evaluate(() => window.__asked.splice(0)), by = {};
       for (const r of rows) { const b = by[r.method] ??= { n: 0, kb: 0, ms: [] }; b.n++; b.kb = +(b.kb + r.kb).toFixed(1); b.ms.push(r.ms); }

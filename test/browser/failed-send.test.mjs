@@ -69,6 +69,29 @@ for (const identified of [false, true]) test(`Send again keeps references with d
   await p.evaluate(() => window.answers[0].resolve({ ok: true }));
 });
 
+test('a sent message shows at once, keeps its row when the machine answers, and goes when the send fails', async t => {
+  const page = await browser.newPage(); t.after(() => page.close());
+  page.setDefaultTimeout(5000);
+  await page.route('http://helm.test/**', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
+  await page.goto('http://helm.test/'); await script(page);
+  const box = page.locator('textarea'), sent = page.locator('.chat .turn.user');
+  await box.fill('first words'); await box.press('Enter');
+  await sent.getByText('first words').waitFor();
+  await sent.evaluate(row => { row.dataset.same = 'yes'; });
+  assert.equal(await box.inputValue(), '');
+  await page.evaluate(() => { window.emitTurn({ text: 'first words', queued: false, messageId: window.deliveryIds[0] }); window.answers[0].resolve({ ok: true }); });
+  await page.waitForFunction(() => document.querySelectorAll('[data-turn="local-confirmed"], .turn.user').length > 0);
+  await page.waitForTimeout(0);
+  assert.equal(await sent.count(), 1);
+  assert.equal(await sent.getAttribute('data-same'), 'yes');
+  await page.evaluate(() => window.emitTurn({ seq: 3, turnId: 'local-confirmed', text: 'first words', queued: false, messageId: window.deliveryIds[0], failed: true }));
+  await box.fill('refused words'); await box.press('Enter');
+  await sent.getByText('refused words').waitFor();
+  await page.evaluate(() => window.answers[1].reject(Object.assign(new Error('No room.'), { deliveryRejected: true, code: 'delivery_failed' })));
+  await sent.getByText('refused words').waitFor({ state: 'detached' });
+  assert.equal(await box.inputValue(), 'refused words');
+});
+
 test('Send again still checks a numbered receipt after the setting is OFF', async t => {
   const page = await browser.newPage(); t.after(() => page.close());
   await page.route('http://helm.test/**', route => route.fulfill({ contentType: 'text/html', body: '<div id="root"></div>' }));
