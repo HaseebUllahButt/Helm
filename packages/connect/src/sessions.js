@@ -98,6 +98,8 @@ process.on('exit', flushSessionIndex);
 // resumes the same conversation, so nothing is lost but the warm process.
 const IDLE_REAP_MS = 30 * 60_000;
 const DELEGATION_IDLE_MS = 30_000;
+/** How long a chat stays open before its agent wakes. Someone who only looks through chats wakes none. */
+const WAKE_MS = 700;
 
 /**
  * Keep archive and delete marks for chats found in a CLI's history.
@@ -600,10 +602,25 @@ export class Sessions extends EventEmitter {
     // still exists for a moment, and the app asks again as the agent stops.
     if (!this.#drivers.has(s.id) && ((s.cwd && !existsSync(s.cwd)) || this.#worktrees.removing(s))) return [];
     const driver = await this.#driver(s);
+    if (driver.wake && !s.external && !s.delegation) this.#wakeSoon(s, driver);
     const available = (await driver.availableCommands?.() ?? []).filter((c) => !['plan', 'plan-mode'].includes(c.name));
     return s.externalSource && s.engine !== 'codex'
       ? [...EXTERNAL_INFO_COMMANDS, ...available]
       : available;
+  }
+
+  /**
+   * The owner opened this chat: its agent loads the conversation now, not
+   * after the first message. That message waited 5 seconds longer in a
+   * Codex chat that had rested for half an hour. It uses no tokens.
+   */
+  #wakeSoon(s, driver) {
+    setTimeout(() => {
+      if (this.#stopped || this.#drivers.get(s.id) !== driver || this.#retiring.has(s.id) || !this.watching(s.id)) return;
+      // A failure is told when a message needs the agent, not to a reader.
+      driver.wake().then(() => { if (this.#drivers.get(s.id) === driver && driver.status === 'idle') this.#reap(s, 'idle'); },
+        (error) => this.log(`[${s.id}] could not wake the agent early: ${error.message}`));
+    }, WAKE_MS).unref?.();
   }
 
   /** Warm up the terminal host while the app loads machine details. */

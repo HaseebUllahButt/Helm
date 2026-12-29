@@ -10,7 +10,7 @@ import { loadPhoto, withPhotos } from './photos';
 import { PhotoLoader } from './TurnPhoto';
 import { PermissionSheet, type QuestionHandle } from './PermissionSheet';
 import { TodoStrip, stripTodos } from './Todos';
-import { DeliveryStatus } from './DeliveryStatus';
+import { DeliveryStatus, SEND_NOTE_AFTER_MS } from './DeliveryStatus';
 import { RecoveryCard } from './RecoveryCard';
 import { dismissError, plainProblem } from './problem';
 import { useNumberedDelivery } from '../useNumberedDelivery';
@@ -140,7 +140,17 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     editRevision.current += 1;
     live.set(v);
     storage.save(v, messageId);
+    if (v) wakeAgent.current();
   }, [live, storage.save]);
+  // Its agent went to sleep while the chat stayed open. The first letter wakes
+  // it, so the message does not wait for that.
+  const wakeAgent = useRef(() => {}), asleep = useRef(false);
+  wakeAgent.current = () => {
+    if (session.alive !== false) { asleep.current = false; return; }
+    if (asleep.current || !env.online) return;
+    asleep.current = true;
+    client.rpc(env.id, 'session.commands', { id: session.id }, 20_000).catch(() => {});
+  };
   const [error, setError] = useState('');
   const { images: attachments, setImages: setAttachmentsRaw, loading: loadingImages, saving: savingImages } = useDraftImages<Attachment>(env.id, session.id, setError);
   const setAttachments = useCallback((next: SetStateAction<Attachment[]>) => {
@@ -281,6 +291,14 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const helperTurns = queuedTurns.filter((turn) => !turn.delivered && helperMessage(turn.text));
   const ownQueued = queuedTurns.filter((turn) => !helperTurns.includes(turn));
   const transcriptTurns = log.turns.filter((turn) => !turn.queued);
+  // The message just sent, until the machine's own copy arrives. Over a far
+  // machine the box emptied and nothing showed for half a second.
+  const [echo, setEcho] = useState<Turn | null>(null);
+  const echoing = !!echo && !log.turns.some((turn) => turn.messageId === echo.messageId);
+  // The machine has the message and its agent is still waking up.
+  const newest = transcriptTurns.at(-1);
+  const waking = status === 'idle' && !session.recovery && newest?.queued === false && !newest.done && !newest.local
+    && !newest.items.length && !!newest.text && Date.now() - newest.at < 60_000;
 
   // The catalogue this device last heard, then the machine's answer behind it.
   // Without the first half the model chip reads "default" and the picker is
@@ -427,6 +445,11 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     setReferences([]);
     if (!atts.length) setDraft('');
     if (atts.length) { setSendingImages(true); sent.begin(messageId); }
+    if (!atts.length && !body.startsWith('/') && history !== 'compact' && !working && !pending && !preparing && !queuedTurns.length) {
+      setEcho({ id: `sending-${messageId}`, messageId, text: body, at: Date.now(), items: [], queued: false, references: sentReferences.map(item => item.id) });
+      // Later the note above the box says that it is on its way.
+      setTimeout(() => setEcho(current => current?.messageId === messageId ? null : current), SEND_NOTE_AFTER_MS);
+    }
     const clearedAt = editRevision.current;
     // The owner can open another chat while pictures upload. Then the saved
     // draft says whether these words are still in the box, not this screen.
@@ -446,6 +469,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       await clearSent();
     }
     catch (e: any) {
+      setEcho(current => current?.messageId === messageId ? null : current);
       // Still saved as on its way: the app keeps sending it and the chat
       // shows it with a note. Putting the words back too would invite a
       // second copy.
@@ -968,7 +992,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       <span ref={dockAnchor} hidden />
       {firstMessage && <EmptyChat cwd={chatFolder(session)} quick={session.quick} brain={session.brain} machine={env.name} agent={engine} model={options?.labels?.[modelNow] ?? modelNow} still={cameUpEmpty} />}
       <CanvasContext.Provider value={canvasVisuals}><PhotoLoader.Provider value={loadChatPhoto}><Transcript place={`${env.id}:${session.id}`}
-        turns={transcriptTurns} status={status} loaded={log.loaded} numberedDelivery={numberedDelivery}
+        turns={echoing ? [...transcriptTurns, echo] : transcriptTurns} status={echoing || waking ? 'working' : status} loaded={log.loaded} numberedDelivery={numberedDelivery}
         readVisual={readVisual} readOutput={readOutput} openAgent={openAgent}
         pending={log.pending} onReviewRequest={reviewRequest} focusItem={focusItem}
         earlier={earlier} loadingEarlier={loadingEarlier} onEarlier={loadEarlier}
