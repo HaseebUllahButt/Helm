@@ -2832,7 +2832,7 @@ export class Daemon {
         return this.inputDelivery.deliver(p, caller);
       case M.SESSION_INPUT:   return this.sessions.input(p.id, p.data, { raw: p.raw, attachments: p.attachments, delivery: p.delivery, references: p.references });
       case M.SESSION_KEYS:    await this.sessions.keys(p.id, p.keys); return { ok: true };
-      case M.SESSION_MESSAGES: return this.sessions.messages(p.id, { limit: p.limit, pageBytes: p.pageBytes, known: typeof p.known === 'string' ? p.known : null });
+      case M.SESSION_MESSAGES: return this.sessions.messages(p.id, { limit: p.limit, pageBytes: p.pageBytes, known: typeof p.known === 'string' ? p.known : null, photos: p.photos !== 'later' });
       case M.SESSION_KILL:    return this.sessions.kill(p.id);
       case M.SESSION_DISCARD_EMPTY: return this.sessions.discardEmpty(p.id);
       case M.SESSION_TITLE:   return this.sessions.rename(p.id, p.title);
@@ -2850,6 +2850,7 @@ export class Daemon {
       case M.SESSION_CANVAS_CLOSED: return this.sessions.closeCanvas(p.id, p.requestId);
       case M.SESSION_RENDER: return this.sessions.renderVisual(p.id, p);
       case M.SESSION_RENDER_FILE: return this.sessions.uploadVisualFile(p.id, p);
+      case M.SESSION_PHOTO: return this.sessions.photo(p.id, p.ref);
       case M.SESSION_VISUAL: return this.sessions.readVisual(p.id, p.ref, p.file === true ? 'file' : p.page, p.file === true ? p.offset : undefined);
       case M.SESSION_EVENTS: {
         // A page read before anyone opens the chat must never import one.
@@ -2858,7 +2859,7 @@ export class Daemon {
         // sent more about them than about its messages.
         const page = await this.sessions.history(p.id, {
           since: p.since ?? 0, limit: p.limit ?? 500, tail: p.tail ?? 0, before: p.before ?? 0, pageBytes: p.pageBytes ?? 0,
-          deferOutput: p.deferOutput === true, background: true,
+          deferOutput: p.deferOutput === true, background: true, photos: p.photos !== 'later',
           have: p.tail > 0 && p.have && typeof p.have === 'object' ? p.have : null,
         });
         return p.lean === true ? { ...page, session: { id: page.session?.id, status: page.session?.status } } : page;
@@ -2871,7 +2872,7 @@ export class Daemon {
           throw new Error('invalid session watch ID');
         }
         const watcher = JSON.stringify([caller ?? 'legacy', p.watchId ?? 'legacy']);
-        return method === M.SESSION_WATCH ? this.sessions.watch(p.id, watcher) : this.sessions.unwatch(p.id, watcher);
+        return method === M.SESSION_WATCH ? this.sessions.watch(p.id, watcher, { photos: p.photos === true }) : this.sessions.unwatch(p.id, watcher);
       }
       case M.SESSION_ANSWER:  return this.sessions.answer(p.id, p.requestId, p.decision ?? {});
       case M.SESSION_INTERRUPT: return this.sessions.interrupt(p.id);

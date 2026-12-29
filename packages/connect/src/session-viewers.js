@@ -9,6 +9,8 @@ import { wire } from './session-wire.js';
 const TRANSCRIPT_POLL_MS = 400;
 // Viewers renew while they are open; this is how long a vanished one costs.
 const WATCH_TTL_MS = 60_000;
+// Terminal chats' pictures, held so that showing several reads the file once.
+const HELD_PHOTO_CHARS = 16_000_000;
 
 /**
  * Whoever is looking at a session: which views are open, the terminal
@@ -24,20 +26,30 @@ export class SessionViewers {
 
   /** sessionId -> (view identity -> expiry), independent leases per device/tab */
   #watching = new Map();
+  /** "chat view" of each open view that loads pictures by number. */
+  #photoViews = new Set();
 
   /** Say that somebody is looking at this session; pushes flow while renewed. */
-  watch(id, watcher = 'legacy') {
+  watch(id, watcher = 'legacy', { photos = false } = {}) {
     const session = this.#sessions.get(id);
     this.#sessions.watching(id); // expire old views before renewing this one
     const viewers = this.#watching.get(id) ?? new Map();
     viewers.set(watcher, Date.now() + WATCH_TTL_MS);
+    // `photos`: this view loads pictures by number.
+    if (photos) this.#photoViews.add(`${id} ${watcher}`); else this.#photoViews.delete(`${id} ${watcher}`);
     this.#watching.set(id, viewers);
     if (session.nativeChat) this.#sessions.nativeTerminals.renew(id).catch(() => {});
     return { ok: true, last: this.#sessions.events.last(id), status: session.status };
   }
 
+  /** Every open view of this chat loads pictures by number. */
+  loadPhotos(id) {
+    return this.watching(id) && [...this.#watching.get(id).keys()].every((watcher) => this.#photoViews.has(`${id} ${watcher}`));
+  }
+
   unwatch(id, watcher = 'legacy') {
     const viewers = this.#watching.get(id);
+    this.#photoViews.delete(`${id} ${watcher}`);
     viewers?.delete(watcher);
     if (!viewers?.size) this.#watching.delete(id);
     return { ok: true };
@@ -47,7 +59,7 @@ export class SessionViewers {
     const viewers = this.#watching.get(id);
     if (!viewers) return false;
     const now = Date.now();
-    for (const [watcher, until] of viewers) if (now > until) viewers.delete(watcher);
+    for (const [watcher, until] of viewers) if (now > until) { viewers.delete(watcher); this.#photoViews.delete(`${id} ${watcher}`); }
     if (!viewers.size) this.#watching.delete(id);
     return viewers.size > 0;
   }
@@ -73,7 +85,7 @@ export class SessionViewers {
    * the raw screen asks for it explicitly, and silently returning scrollback
    * here would make the chat view lie about what it is showing.
    */
-  async messages(id, { limit = 120, known = null, pageBytes = 4 << 20 } = {}) {
+  async messages(id, { limit = 120, known = null, pageBytes = 4 << 20, photos = true } = {}) {
     limit = Math.max(1, Math.floor(Number(limit) || 120));
     const s = this.#sessions.get(id);
     if (s.driver) return { messages: [], source: 'events' };
@@ -137,6 +149,9 @@ export class SessionViewers {
         message.attachments = saved.attachments.map(image => ({ ...image, data: this.#sessions.events.attachment(id, image.ref) }));
       }
     }
+    if (!photos) for (const message of messages) {
+      if (message.attachments) message.attachments = message.attachments.map((file) => this.#namePhoto(id, file));
+    }
     const truncated = !database && !(s.external && ['codex', 'claude'].includes(s.engine))
       && s.transcript && (await stat(s.transcript).catch(() => ({ size: 0 }))).size > tailBytes;
     const hasMore = available > limit || !!truncated;
@@ -146,6 +161,37 @@ export class SessionViewers {
     const version = createHash('sha256').update(JSON.stringify(shown)).digest('base64url').slice(0, 22);
     if (known === version) return { unchanged: true, version, hasMore, status: s.status, source: s.transcript };
     return { messages: shown, version, hasMore, status: s.status, source: s.transcript };
+  }
+
+  /** "chat ref" -> base64 of pictures that only the CLI's own file holds. */
+  #photos = new Map();
+  #photoChars = 0;
+
+  /** The same picture with its number (events.js counts it the same way) in place of its bytes. */
+  #namePhoto(id, { data, ...file }) {
+    if (!data) return { ...file, missing: true };
+    const ref = file.ref ?? createHash('sha256').update(Buffer.from(data, 'base64')).digest('hex').slice(0, 32);
+    const key = `${id} ${ref}`;
+    this.#photoChars += data.length - (this.#photos.get(key)?.length ?? 0);
+    this.#photos.delete(key);
+    this.#photos.set(key, data);
+    for (const [old, bytes] of this.#photos) {
+      if (this.#photoChars <= HELD_PHOTO_CHARS || old === key) break;
+      this.#photos.delete(old);
+      this.#photoChars -= bytes.length;
+    }
+    return { ...file, ref };
+  }
+
+  /** One picture of a terminal chat, or null when its file no longer has it. */
+  async photo(id, ref) {
+    const held = this.#photos.get(`${id} ${ref}`);
+    if (held) return held;
+    const { messages } = await this.messages(id, { limit: 1000, pageBytes: 64 << 20 });
+    for (const file of messages.flatMap((message) => message.attachments ?? [])) {
+      if (file.data && this.#namePhoto(id, file).ref === ref) return file.data;
+    }
+    return null;
   }
 
   async read(id) {
@@ -161,6 +207,7 @@ export class SessionViewers {
   /** Stop watches and release their saved state when a chat is removed. */
   forget(id) {
     this.#watching.delete(id);
+    for (const [key, data] of this.#photos) if (key.startsWith(`${id} `)) { this.#photos.delete(key); this.#photoChars -= data.length; }
     const transcript = this.#transcripts.get(id);
     clearInterval(transcript?.poll);
     this.#transcripts.delete(id);

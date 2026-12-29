@@ -60,6 +60,8 @@ function mergeEvent(existing: HelmEvent, incoming: HelmEvent): HelmEvent {
   for (const [key, value] of Object.entries(incoming)) {
     if (value === undefined || value === null) continue;
     if (typeof value === 'string' && value === '' && merged[key]) continue;
+    // A page names its pictures. Keep the ones an older copy already holds.
+    if (key === 'attachments' && existing.attachments?.length === (value as unknown[]).length && existing.attachments?.every((file: { data?: string }) => file.data)) continue;
     merged[key] = value;
   }
   if (merged.output != null) delete merged.deferredOutput;
@@ -123,7 +125,7 @@ const ahead = new WeakMap<Client, Map<string, Ahead>>();
 let reader: Client | undefined;
 export function readAheadWith(client: Client) { reader = client; }
 const lastPage = (client: Client, env: string, id: string, saved?: Saved | null) =>
-  client.rpc<History>(env, 'session.events', { id, tail: TAIL, deferOutput: true, lean: true,
+  client.rpc<History>(env, 'session.events', { id, tail: TAIL, deferOutput: true, lean: true, photos: 'later',
     ...(client.slowLink?.(env) ? { pageBytes: SMALL_PAGE } : {}), ...(saved ? { have: haveOf(saved) } : {}) }, 20_000);
 /** Ask at once for a chat this device does not hold; else read the copy first and ask only for the rest. */
 function firstPage(client: Client, env: string, id: string) {
@@ -354,7 +356,7 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
         const events: HelmEvent[] = [];
         for (let page = 0; page < CATCH_UP_PAGES; page++) {
           const since = events.at(-1)?.seq ?? after;
-          const r = await client.rpc<History>(env, 'session.events', { id: sessionId, since, limit: CATCH_UP, lean: true }, 20_000);
+          const r = await client.rpc<History>(env, 'session.events', { id: sessionId, since, limit: CATCH_UP, lean: true, photos: 'later' }, 20_000);
           // A joined row stands for the numbers from its `from` to its own.
           const joins = r.last === since ? !r.events.length
             : !!r.events.length && Math.min(...r.events.map(event => event.from ?? event.seq)) <= since + 1;
@@ -464,7 +466,7 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
       renewing = true;
       const version = visibilityVersion;
       try {
-        const r = await client.rpc<{ last: number; status?: string }>(env, 'session.watch', { id: sessionId, watchId }, 10_000);
+        const r = await client.rpc<{ last: number; status?: string }>(env, 'session.watch', { id: sessionId, watchId, photos: true }, 10_000);
         if (!visible()) release();
         else if (version === visibilityVersion) {
           const changed = !log.loaded || r.last !== log.last || (r.status && r.status !== log.status);
@@ -575,7 +577,7 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
       if (started - earlierAt > 10_000) earlierBytes = 0;
       const pageBytes = quiet ? 1_000_000 : client.slowLink?.(env) ? SMALL_PAGE : earlierBytes;
       try {
-        const r = await client.rpc<History>(env, 'session.events', { id: sessionId, before: first, lean: true, ...(pageBytes ? { pageBytes } : {}) }, 30_000);
+        const r = await client.rpc<History>(env, 'session.events', { id: sessionId, before: first, lean: true, photos: 'later', ...(pageBytes ? { pageBytes } : {}) }, 30_000);
         earlierAt = Date.now();
         earlierBytes = earlierAt - started < 700 ? Math.min(1_000_000, (earlierBytes || 128_000) * 2) : 0;
         if (!visible() || version !== windowVersion) return false;

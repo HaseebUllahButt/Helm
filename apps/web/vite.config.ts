@@ -18,7 +18,7 @@ function precompress(): Plugin {
       order: 'post',
       async handler(_, bundle) {
         await Promise.all(Object.values(bundle).map(async file => {
-          if (!/^assets\/(index|react|text|chatScreens|highlight)-[\w-]+\.(js|css)$/.test(file.fileName)) return;
+          if (!/^assets\/(index|react|text|chatScreens|highlight|NewChat|EnvView|Home|Controls|Palette)-[\w-]+\.(js|css)$/.test(file.fileName)) return;
           const source = await compress(file.type === 'chunk' ? file.code : file.source, {
             params: { [constants.BROTLI_PARAM_QUALITY]: 11 },
           });

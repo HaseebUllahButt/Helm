@@ -84,6 +84,11 @@ time: receivers keep at most eight part frames.
 - A device with no chat list asks for `first` rows, then for the rest as
   changes. A list with `more` is not whole: do not save it as the machine's
   list and do not take a missing chat as deleted.
+- A chat names its photos by number (`ref`); the app loads one with
+  `session.photo` when it comes near the screen, and keeps it. Events carry
+  the bytes only while an older app has the same chat open.
+- A chat list row never carries a helper's result or finished card text. On
+  a machine with many helpers that was most of the list.
 
 ## Benchmark
 

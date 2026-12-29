@@ -186,7 +186,9 @@ export interface Turn {
    */
   insideOf?: string;
   insideAt?: number;
-  attachments?: { filename: string; mime: string; data?: string; bytes?: number; missing?: boolean }[];
+  attachments?: { filename: string; mime: string; data?: string; bytes?: number; missing?: boolean;
+    /** The picture's number on its machine; it loads by this when `data` is not here. */
+    ref?: string }[];
   items: Item[];
   done?: TurnEnd;
 }
