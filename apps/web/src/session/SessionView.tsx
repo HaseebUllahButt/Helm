@@ -310,6 +310,8 @@ export function SessionView({ client, env, machines, session, terminals = [], on
 
   const [sending, setSending] = useState(false);
   const { images, setImages, loading: loadingImages, saving: savingImages } = useDraftImages<{ name: string; mime: string; data: string; url: string }>(env.id, session.id, setError);
+  // A photo starts to travel when it is added, not when its message is sent.
+  useEffect(() => { for (const file of images) client.sendPhotoEarly?.(env.id, session.id, file); }, [client, env.id, session.id, images]);
   const sent = useSentDraft(client, env.id, session.id, () => { setDraft(''); void setImages([]); });
   useEffect(() => {
     // Retry on the failure card sends the same words: they leave the box.

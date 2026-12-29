@@ -13,6 +13,27 @@ const QUIET_MS = 20_000;
 const JUST_OPENED_MS = 15_000;
 
 /**
+ * Whether the new version is on this device. The worker (sw.js) downloads it
+ * while the old one stays usable; a reload before that showed an empty page
+ * for 20 seconds on a weak link. An older worker does not answer: then the
+ * reload downloads it, as before.
+ */
+function brought(): Promise<boolean> {
+  const worker = navigator.serviceWorker?.controller;
+  if (!worker) return Promise.resolve(true);
+  return new Promise((resolve) => {
+    const { port1, port2 } = new MessageChannel();
+    let timer = setTimeout(() => resolve(true), 5_000);
+    port1.onmessage = ({ data }) => {
+      clearTimeout(timer);
+      if (data?.started) timer = setTimeout(() => resolve(false), 600_000);
+      else resolve(data?.ready === true);
+    };
+    worker.postMessage({ type: 'helm:prepare' }, [port2]);
+  });
+}
+
+/**
  * A new web build reloads the page by itself, at a moment nobody will feel:
  * straight away while the page is in the background, otherwise once the
  * owner has stopped touching it and is not in the middle of typing or a
@@ -59,7 +80,7 @@ export function AppUpdate({ reload = reloadApp, quietMs = QUIET_MS, justOpenedMs
         if (!response.ok || stopped) return;
         const version = await response.json();
         const own = document.querySelector<HTMLScriptElement>('script[type="module"]')?.src;
-        if (version?.build && own && !own.endsWith(version.build)) { ready = true; maybeReload(); }
+        if (version?.build && own && !own.endsWith(version.build) && await brought()) { ready = true; maybeReload(); }
       } catch { /* offline, or a development server without a version route */ }
       finally { checking = false; }
     };

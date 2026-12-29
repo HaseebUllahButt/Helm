@@ -2,11 +2,14 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import vm from 'node:vm';
+import { createHash } from 'node:crypto';
+import { patchOps } from '../apps/relay/src/asset-patch.js';
 
 const workerSource = readFileSync(new URL('../apps/web/public/sw.js', import.meta.url), 'utf8');
 
-function response(body, { ok = true, type = 'basic' } = {}) {
-  return { body, ok, type, status: ok ? 200 : 500, clone() { return response(body, { ok, type }); } };
+function response(body, { ok = true, type = 'basic', headers = {} } = {}) {
+  return { body, ok, type, status: ok ? 200 : 500, headers: new Headers(headers),
+    clone() { return response(body, { ok, type, headers }); }, text: async () => String(body), json: async () => JSON.parse(body) };
 }
 
 function setup({ fetch, shell } = {}) {
@@ -17,10 +20,10 @@ function setup({ fetch, shell } = {}) {
   let timerId = 0;
   const cache = {
     add: async () => {},
-    put: async (key, value) => { entries.set(typeof key === 'string' ? key : new URL(key.url).pathname, value); },
+    put: async (key, value) => { entries.set(typeof key === 'string' ? key : new URL(key.url).pathname, value.clone()); },
     match: async (key) => entries.get(typeof key === 'string' ? key : new URL(key.url).pathname),
-    keys: async () => [...entries.keys()],
-    delete: async (key) => entries.delete(key),
+    keys: async () => [...entries.keys()].filter(key => key.startsWith('/assets/')).map(key => ({ url: `https://helm.test${key}` })),
+    delete: async (key) => entries.delete(new URL(key.url).pathname),
   };
   const caches = {
     open: async () => cache,
@@ -36,10 +39,11 @@ function setup({ fetch, shell } = {}) {
     registration: { getNotifications: async () => [], showNotification: async () => {} },
   };
   class TestResponse {
+    constructor(body, init) { return response(body, init); }
     static error() { return response('network error', { ok: false, type: 'error' }); }
   }
   const context = {
-    self, caches, fetch, URL, Map, Promise, AbortController,
+    self, caches, fetch, URL, Map, Set, Promise, AbortController, TextEncoder, Uint8Array, crypto,
     Response: TestResponse,
     setTimeout(callback, delay) {
       const id = ++timerId;
@@ -61,8 +65,8 @@ function setup({ fetch, shell } = {}) {
       listeners.get('fetch')(event);
       return result;
     },
-    fireDeadline() {
-      const [id, timer] = [...timers.entries()].find(([, t]) => t.delay === 250) ?? [];
+    fireDeadline(ms = 100) {
+      const [id, timer] = [...timers.entries()].find(([, t]) => t.delay === ms) ?? [];
       assert.ok(timer, 'navigation deadline was scheduled');
       timers.delete(id);
       timer.callback();
@@ -92,7 +96,6 @@ test('an explicit app refresh waits for fresh HTML rather than reopening the sta
   } });
   let settled = false;
   const navigation = worker.dispatchNavigation('?helm-refresh=1').then(value => { settled = true; return value; });
-  worker.fireDeadline();
   await Promise.resolve(); await Promise.resolve();
   assert.equal(settled, false);
   assert.equal(options.cache, 'no-store');
@@ -152,4 +155,49 @@ test('a rejected fetch uses a good cached shell and never returns a cached error
   await Promise.resolve();
   resolveFetch(response('network shell'));
   assert.equal((await page).body, 'network shell');
+});
+
+const page = (name) => `<script type="module" src="/assets/index-${name}.js"></script>`;
+const tick = () => new Promise(resolve => setImmediate(resolve));
+
+test('a new page is saved only when its files are here, and only the changes are downloaded', async () => {
+  const before = 'const shared = 1;'.repeat(200), after = before.slice(0, 900) + 'const added = 2;' + before.slice(900);
+  const patch = JSON.stringify({ sum: createHash('sha256').update(after).digest('hex'), ops: patchOps(before, after) });
+  assert.ok(patch.length < 200);
+  const asked = [];
+  let give;
+  const worker = setup({ shell: response(page('aaaaaaaa')), fetch: (request) => {
+    const path = typeof request === 'string' ? request : '/';
+    asked.push(path);
+    if (path === '/') return Promise.resolve(response(page('bbbbbbbb')));
+    return new Promise(resolve => { give = () => resolve(response(patch, { headers: { 'x-helm-patch': '1' } })); });
+  } });
+  worker.entries.set('/assets/index-aaaaaaaa.js', response(before));
+  const opened = worker.dispatchNavigation();
+  for (let i = 0; i < 20 && !give; i++) await tick();
+  worker.fireDeadline(1000);
+  assert.equal((await opened).body, page('aaaaaaaa'), 'the saved app opens while the new one travels');
+  assert.equal(worker.entries.get('/index.html').body, page('aaaaaaaa'));
+  give();
+  await Promise.all(worker.lifetime);
+  assert.deepEqual(asked, ['/', '/assets/index-bbbbbbbb.js?from=index-aaaaaaaa.js']);
+  assert.equal(worker.entries.get('/assets/index-bbbbbbbb.js').body, after);
+  assert.equal(worker.entries.get('/index.html').body, page('bbbbbbbb'));
+});
+
+test('a patch that does not fit is dropped for the whole file, and a lost file keeps the old page', async () => {
+  const worker = setup({ shell: response(page('aaaaaaaa')), fetch: async (request) => typeof request !== 'string' ? response(page('bbbbbbbb'))
+    : request.includes('?from=') ? response(JSON.stringify({ sum: 'wrong', ops: ['x'] }), { headers: { 'x-helm-patch': '1' } }) : response('whole file') });
+  worker.entries.set('/assets/index-aaaaaaaa.js', response('old file'));
+  await worker.dispatchNavigation();
+  await Promise.all(worker.lifetime);
+  assert.equal(worker.entries.get('/assets/index-bbbbbbbb.js').body, 'whole file');
+
+  const lost = setup({ shell: response(page('aaaaaaaa')), fetch: async (request) => {
+    if (typeof request === 'string') throw new Error('the link dropped');
+    return response(page('bbbbbbbb'));
+  } });
+  assert.equal((await lost.dispatchNavigation()).body, page('aaaaaaaa'));
+  await Promise.all(lost.lifetime);
+  assert.equal(lost.entries.get('/index.html').body, page('aaaaaaaa'));
 });

@@ -59,6 +59,21 @@ export function acceptAttachments(attachments) {
 const base64Bytes = (data) => Math.floor(data.length * 3 / 4) - (data.endsWith('==') ? 2 : data.endsWith('=') ? 1 : 0);
 
 /**
+ * A message with the bytes of the photos that came before it (session.photo-put).
+ * The delivery then sees the same request as when they come with it, so a
+ * repeat matches. `read` gives a saved picture's base64, or null.
+ */
+export function fillPhotos(p, read) {
+  if (!Array.isArray(p.attachments) || !p.attachments.some((file) => file?.ref && !file.data)) return p;
+  return { ...p, attachments: p.attachments.map(({ ref, ...file }) => {
+    if (file.data || !ref) return file;
+    const data = /^[a-f0-9]{32}$/.test(ref) ? read(p.id, ref) : null;
+    if (!data) throw Object.assign(new Error('The photo is not on this machine yet. Send it again.'), { code: 'photo_missing', deliveryNotSent: true });
+    return { ...file, data };
+  }) };
+}
+
+/**
  * Write attached files under ~/.helm/uploads/<chat>/ and say where they are,
  * in the words the agent reads after the owner's message. Each message gets
  * its own folder, so two files with one name never overwrite each other.

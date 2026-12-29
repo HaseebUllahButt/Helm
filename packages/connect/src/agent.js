@@ -24,6 +24,7 @@ import { logReader, nativeFeatures } from './log-index-native.js';
 import { BASH_GUARD_MODES } from './pi-settings.js';
 import { modesFor, defaultMode, isReadOnly } from './modes.js';
 import { Sessions, wire } from './sessions.js';
+import { fillPhotos } from './session-attachments.js';
 import { getProfiles, refreshProfiles, currentProfiles, materialize } from './profiles.js';
 import { listModels, mergeLiveModelCatalog, followNewModels, setAsideSignedOut } from './models.js';
 import { nativeControls, nativeModelChoices, nativeEffortChoices } from './native-controls.js';
@@ -2829,7 +2830,8 @@ export class Daemon {
       case M.SESSION_DELIVER:
         await this.sessionRecovery;
         this.inputDelivery ??= new MachineInputDelivery(this.sessions);
-        return this.inputDelivery.deliver(p, caller);
+        return this.inputDelivery.deliver(fillPhotos(p, (id, ref) => this.sessions.events.attachment(id, ref)), caller);
+      case M.SESSION_PHOTO_PUT: return this.sessions.putPhoto(p.id, p);
       case M.SESSION_INPUT:   return this.sessions.input(p.id, p.data, { raw: p.raw, attachments: p.attachments, delivery: p.delivery, references: p.references });
       case M.SESSION_KEYS:    await this.sessions.keys(p.id, p.keys); return { ok: true };
       case M.SESSION_MESSAGES: return this.sessions.messages(p.id, { limit: p.limit, pageBytes: p.pageBytes, known: typeof p.known === 'string' ? p.known : null, photos: p.photos !== 'later' });

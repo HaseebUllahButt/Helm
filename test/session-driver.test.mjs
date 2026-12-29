@@ -859,6 +859,26 @@ test('a restart writes the settle into the log, so the chat stops drawing "worki
   assert.equal(open.length, 0, 'no turn left open');
 });
 
+test('a message that names a photo sent before it becomes the same request as one that brings it', async () => {
+  const { Sessions } = await import('../packages/connect/src/sessions.js');
+  const { EventLog } = await import('../packages/connect/src/events.js');
+  const { fillPhotos } = await import('../packages/connect/src/session-attachments.js');
+  const fill = p => fillPhotos(p, (id, ref) => sessions.events.attachment(id, ref));
+  const sessions = new Sessions({ events: new EventLog(join(process.env.HELM_DIR, 'events-early-photo')),
+    makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
+  const s = await sessions.start({ cwd: '/tmp', profileId: 'claudea' });
+  const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const file = { filename: 'a.png', mime: 'image/png' };
+  const { ref } = sessions.putPhoto(s.id, { ...file, data });
+  const whole = { id: s.id, data: 'look', attachments: [{ ...file, data }] };
+  assert.equal(JSON.stringify(fill({ ...whole, attachments: [{ ...file, ref }] })), JSON.stringify(whole));
+  assert.equal(fill(whole), whole);
+  for (const lost of ['0'.repeat(32), '../../secret']) {
+    assert.throws(() => fill({ ...whole, attachments: [{ ...file, ref: lost }] }), { code: 'photo_missing' });
+  }
+  assert.throws(() => sessions.putPhoto(s.id, { ...file, data: 'bm90IGEgcGljdHVyZQ==' }), { code: 'image_type' });
+});
+
 test('queued prompts and attachments are replayed after a daemon restart', async () => {
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
