@@ -39,7 +39,7 @@ import { canvasPath } from './git.js';
 import { validateVisual, imageMime, MAX_ORIGINAL_BYTES, MAX_PDF_FILE_BYTES, FILE_PIECE_BYTES } from './visual.js';
 import { DeliveryState } from './delivery-state.js';
 import { DRIVERS, pendingSummary, wire } from './session-wire.js';
-import { driverTakesImages } from './session-attachments.js';
+import { acceptImages, driverTakesImages } from './session-attachments.js';
 import { missingClaudeConversation, parentLink } from './session-text.js';
 import { SessionTitles } from './session-titles.js';
 import { SessionRewind } from './session-rewind.js';
@@ -2085,6 +2085,13 @@ export class Sessions extends EventEmitter {
       firstSeq: events.length === w.events.length ? w.firstSeq : (events[0]?.seq ?? 0),
       logFirst: w.logFirst,
     };
+  }
+
+  /** A photo that travels while the owner still writes its message. */
+  putPhoto(id, file) {
+    const s = this.get(id);
+    const [image] = acceptImages([file]);
+    return { ref: this.events.putAttachment(s.id, image).ref };
   }
 
   /** One picture of a chat, for a device that has only its number. */

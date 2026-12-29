@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, readlinkSync, rmSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, existsSync, symlinkSync, readlinkSync, readdirSync, utimesSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { execFileSync } from 'node:child_process';
@@ -41,6 +41,19 @@ test('preparation leaves the live source and app readable and rejects a missing 
   }), /new app is missing/);
   assert.equal(git(f.dir, 'rev-parse', 'HEAD'), f.targetHead);
   assert.deepEqual((await import('node:fs')).readdirSync(process.env.HELM_DIR), []);
+});
+test('a release keeps the recent app files that open apps still ask for', async t => {
+  const f = fixture(t);
+  put(f.dir, 'apps/web/dist/assets/index-aaaaaaaa.js', 'old app');
+  put(f.dir, 'apps/web/dist/assets/index-expired0.js', 'older app');
+  utimesSync(join(f.dir, 'apps/web/dist/assets/index-expired0.js'), 1, 1);
+  const folder = await prepareRelease(f.dir, f.targetHead, async stage => {
+    put(stage, 'apps/web/dist/index.html', 'new');
+    put(stage, 'apps/web/dist/assets/index-bbbbbbbb.js', 'new app');
+  });
+  await publishRelease(folder, f.dir, ['apps/web/dist']);
+  rmSync(folder, {recursive:true, force:true});
+  assert.deepEqual(readdirSync(join(f.dir, 'apps/web/dist/assets')).sort(), ['index-aaaaaaaa.js', 'index-bbbbbbbb.js']);
 });
 test('a wrong build version cannot replace the working app', async t => {
   const f = fixture(t);

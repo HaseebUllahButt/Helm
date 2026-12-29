@@ -232,6 +232,7 @@ export const M = {
   SESSION_CANVAS_CLOSED: 'session.canvas-closed', // { id, requestId } -> { canvas }  the owner closed it; no device opens that ask again
   SESSION_RENDER: 'session.render',   // { id, html, title?, height?, renderId, placement?: 'canvas', url? } -> { visual } saved, never provider work
   SESSION_RENDER_FILE: 'session.visual-file', // { id, renderId, offset, data } -> { size }  one piece of the original file, before session.render with upload: true
+  SESSION_PHOTO_PUT: 'session.photo-put', // { id, filename, mime, data } -> { ref }  a photo sent before its message, which then only names it
   SESSION_PHOTO: 'session.photo',     // { id, ref } -> { data } a picture in a message; null when it is gone
   SESSION_VISUAL: 'session.visual',   // { id, ref, page?, file?, offset? } -> { html } | PDF { total, pages, download? } | { image } | { file, offset, size, name?, mime } lazy authenticated snapshot read
   SESSION_WATCH: 'session.watch',     // { id } -> { ok, last }   start/renew E.SESSION_EVENT pushes

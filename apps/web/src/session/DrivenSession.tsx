@@ -147,6 +147,8 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     editRevision.current += 1;
     return setAttachmentsRaw(next);
   }, [setAttachmentsRaw]);
+  // A photo starts to travel when it is added, not when its message is sent.
+  useEffect(() => { for (const file of attachments) client.sendPhotoEarly?.(env.id, session.id, file); }, [client, env.id, session.id, attachments]);
   const [preparingImages, setPreparingImages] = useState(0);
   const [sendingImages, setSendingImages] = useState(false);
   const [busy, setBusy] = useState(false);

@@ -598,6 +598,36 @@ test('a photo goes up once in pieces, for as long as the hub gets them, and late
   h.client.close();
 });
 
+test('a photo that is added goes up at once, and its message only names it', async () => {
+  const h = harness({ pong: 100 }); h.start(); await h.advance(200);
+  const socket = h.sockets[0];
+  socket.message({ t: 'welcome', pieces: 1 });
+  const data = 'x'.repeat(100_000), attachments = [{ filename: 'a.jpg', mime: 'image/jpeg', data }];
+  const whole = () => { const all = socket.frames.filter(f => f.t === 'dc-chunk'), last = all.filter(f => f.gid === all.at(-1).gid); return JSON.parse(last.map(f => f.data).join('')); };
+  const done = messageId => ({ ok: true, delivery: { messageId, state: 'done', accepted: true, revision: 2 } });
+  h.client.sendPhotoEarly('vm', 'chat', { name: 'a.jpg', mime: 'image/jpeg', data });
+  h.client.sendPhotoEarly('vm', 'chat', { name: 'a.jpg', mime: 'image/jpeg', data });
+  await h.advance(2000);
+  assert.equal(whole().method, 'session.photo-put');
+  assert.equal(new Set(socket.frames.filter(f => f.t === 'dc-chunk').map(f => f.gid)).size, 1, 'one copy');
+  // Sent before the photo is there: the message waits for it.
+  const send = h.client.input('vm', { id: 'chat', data: 'look', attachments }, 120_000, 'a'.repeat(32));
+  await h.advance(500);
+  const sent = () => socket.frames.filter(f => f.method === 'session.deliver');
+  assert.equal(sent().length, 0);
+  const ref = 'c'.repeat(32);
+  socket.message({ t: 'rpcResult', id: whole().id, ok: true, result: { ref } }); await h.advance(100);
+  assert.equal(JSON.stringify(sent()[0].params.attachments), JSON.stringify([{ filename: 'a.jpg', mime: 'image/jpeg', ref }]));
+  // The machine lost it: the same message brings the photo itself.
+  socket.message({ t: 'rpcResult', id: sent()[0].id, ok: false, error: { message: 'missing', code: 'photo_missing' } }); await h.advance(2000);
+  assert.equal(whole().method, 'session.deliver');
+  assert.equal(whole().params.messageId, 'a'.repeat(32));
+  assert.equal(whole().params.attachments[0].data.length, 100_000);
+  socket.message({ t: 'rpcResult', id: whole().id, ok: true, result: done('a'.repeat(32)) });
+  await send;
+  h.client.close();
+});
+
 test('a direct link stops the hub copy of events, and losing it takes the copy back', async () => {
   const h = harness(); h.start(); await h.advance(200);
   const hub = h.sockets[0];

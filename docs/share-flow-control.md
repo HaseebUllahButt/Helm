@@ -87,6 +87,14 @@ time: receivers keep at most eight part frames.
 - A chat names its photos by number (`ref`); the app loads one with
   `session.photo` when it comes near the screen, and keeps it. Events carry
   the bytes only while an older app has the same chat open.
+- A photo goes up when it is added (`session.photo-put`), one at a time. Its
+  message names it by number. The machine fills in the bytes before the
+  delivery sees the request, so a repeat with the bytes is the same message.
+- The saved app and its files change together (`sw.js`, `prepare`). The app
+  asks the worker for a new version and reloads only when all of it is here.
+- A new app file comes as its differences from the older one (`?from=`,
+  `asset-patch.js`). That needs the older files on the hub: each release
+  keeps the app files of the last week (`release.js`).
 - A chat list row never carries a helper's result or finished card text. On
   a machine with many helpers that was most of the list.
 

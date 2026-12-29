@@ -7,6 +7,8 @@ import { loadCached, loadMessages, peekCached, saveCached, savedLast } from './l
 export const TAIL = 200;
 /** One page of a chat on a slow link: about 12 KB on the wire. */
 export const SMALL_PAGE = 48_000;
+/** About one phone screen: the first answer on a slow link. The rest follows. */
+const FIRST_SCREEN = 16_000;
 const CATCH_UP = 1000;
 const CATCH_UP_PAGES = 10;
 const RENEW_MS = 10_000;
@@ -126,7 +128,7 @@ let reader: Client | undefined;
 export function readAheadWith(client: Client) { reader = client; }
 const lastPage = (client: Client, env: string, id: string, saved?: Saved | null) =>
   client.rpc<History>(env, 'session.events', { id, tail: TAIL, deferOutput: true, lean: true, photos: 'later',
-    ...(client.slowLink?.(env) ? { pageBytes: SMALL_PAGE } : {}), ...(saved ? { have: haveOf(saved) } : {}) }, 20_000);
+    ...(client.slowLink?.(env) ? { pageBytes: saved ? SMALL_PAGE : FIRST_SCREEN } : client.quickLink?.(env) === false ? { pageBytes: SMALL_PAGE } : {}), ...(saved ? { have: haveOf(saved) } : {}) }, 20_000);
 /** Ask at once for a chat this device does not hold; else read the copy first and ask only for the rest. */
 function firstPage(client: Client, env: string, id: string) {
   const saved = peekCached(env, id);
@@ -443,7 +445,9 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
         // let React show the reply before copying the whole chat to storage.
         if (!fresh) { dirty = true; persist(); }
         else if (fresh.length) saveSoon();
-        void fill();
+        if (wholeChat) void fill();
+        // The page above the first screen, before the reader scrolls to it.
+        else if (more && r.hasMore && !r.resumed && raw.length === r.events.length && client.slowLink?.(env)) void loadEarlier(true, SMALL_PAGE);
       } catch (e: any) {
         failed = true;
         if (visible() && version === visibilityVersion) { setError(errorMessage(e)); scheduleRetry(); }
@@ -570,12 +574,12 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
     // A reader who scrolls up fast asks for page after page. When the last
     // one came quickly, the next is larger, so the scroll stops less often.
     let earlierAt = 0, earlierBytes = 0;
-    const loadEarlier = async (quiet = false) => {
+    const loadEarlier = async (quiet = false, size = 1_000_000) => {
       if (!visible() || pagingBack || !first) return false;
       pagingBack = true; setLoadingEarlier(true);
       const version = windowVersion, started = Date.now();
       if (started - earlierAt > 10_000) earlierBytes = 0;
-      const pageBytes = quiet ? 1_000_000 : client.slowLink?.(env) ? SMALL_PAGE : earlierBytes;
+      const pageBytes = quiet ? size : client.slowLink?.(env) ? SMALL_PAGE : earlierBytes;
       try {
         const r = await client.rpc<History>(env, 'session.events', { id: sessionId, before: first, lean: true, photos: 'later', ...(pageBytes ? { pageBytes } : {}) }, 30_000);
         earlierAt = Date.now();

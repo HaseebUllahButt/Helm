@@ -245,7 +245,7 @@ async function wire(set, url, key, rpc) {
       await page.getByRole('button', { name: /^send/i }).first().click({ timeout: 4000 });
       await page.waitForFunction(() => (document.querySelector('.chat')?.innerText.match(/working on it\s*done/g) ?? []).length > 1, null, { timeout: 15_000 });
     });
-    await step('send a photo, until the reply shows', async () => {
+    await step('add a photo', async () => {
       // Noise and shapes: about as large as a photo from a phone camera.
       await page.evaluate(async () => {
         const c = Object.assign(document.createElement('canvas'), { width: 2400, height: 1800 }), g = c.getContext('2d');
@@ -256,7 +256,9 @@ async function wire(set, url, key, rpc) {
         input.dispatchEvent(new Event('change', { bubbles: true }));
       });
       await page.getByPlaceholder(/Ask anything/).first().fill('look at this photo');
-      await sleep(700);
+    });
+    await step('write for 12 s', () => sleep(12_000));
+    await step('send the photo, until the reply shows', async () => {
       await page.getByRole('button', { name: /^send/i }).first().click({ timeout: 4000 });
       await page.waitForFunction(() => (document.querySelector('.chat')?.innerText.match(/working on it\s*done/g) ?? []).length > 2, null, { timeout: +opt('photo', 45) * 1000 });
     });

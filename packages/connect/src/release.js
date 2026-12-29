@@ -36,10 +36,33 @@ export async function prepareRelease(dir, tip, build, folder = join(HELM_DIR, `r
     if (existsSync(stamp) && JSON.parse(readFileSync(stamp, 'utf8')).commit !== tip) {
       throw Error('The app has the wrong version. Keep the working release.');
     }
+    await keepAssets(dir, folder).catch(() => {}); // Old files are a help, never a reason to stay on the old release.
     return folder;
   } catch (error) {
     await rm(folder, { recursive: true, force: true });
     throw error;
+  }
+}
+
+const WEEK = 7 * 24 * 60 * 60_000;
+const KEEP_BYTES = 80_000_000;
+/**
+ * An open or saved app still asks for the files of its own build, and gets a
+ * new one as the differences from them. The new folder starts empty, so each
+ * release dropped them.
+ */
+async function keepAssets(dir, folder, now = Date.now()) {
+  const from = join(dir, 'apps/web/dist/assets'), to = join(folder, 'apps/web/dist/assets');
+  if (!existsSync(to)) return;
+  let room = KEEP_BYTES;
+  const old = (await readdir(from).catch(() => []))
+    .filter((name) => /\.(js|css)$/.test(name) && !existsSync(join(to, name)))
+    .map((name) => ({ name, info: lstatSync(join(from, name)) }))
+    .filter(({ info }) => info.isFile() && now - info.mtimeMs < WEEK)
+    .sort((a, b) => b.info.mtimeMs - a.info.mtimeMs);
+  for (const { name, info } of old) {
+    if ((room -= info.size) < 0) break;
+    await cp(join(from, name), join(to, name), { preserveTimestamps: true });
   }
 }
 

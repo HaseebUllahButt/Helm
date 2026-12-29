@@ -29,10 +29,27 @@ function precompress(): Plugin {
   };
 }
 
+// The files that the app loads right after it starts. The worker (public/sw.js)
+// brings them with a new version, so the first chat opens without a download.
+function nameFiles(): Plugin {
+  return {
+    name: 'helm-name-files',
+    apply: 'build',
+    transformIndexHtml: {
+      order: 'post',
+      handler: (html, { bundle }) => {
+        const names = Object.keys(bundle ?? {}).map(name => name.replace('assets/', ''))
+          .filter(name => /^(text|chatScreens|highlight|NewChat|EnvView|Home|Controls|Palette)-[\w-]+\.(js|css)$/.test(name));
+        return html.replace('</head>', `  <meta name="helm-files" content="${names.join(' ')}" />\n  </head>`);
+      },
+    },
+  };
+}
+
 // Keep React across updates. The chat loads after the first list, including
 // Markdown so a missing highlighter never leaves raw code fences.
 export default defineConfig({
-  plugins: [react(), retainAssets(), stampIcons(), stampBuild(), precompress()],
+  plugins: [react(), retainAssets(), stampIcons(), stampBuild(), nameFiles(), precompress()],
   server: { port: 5273 },
   build: {
     outDir: 'dist',
