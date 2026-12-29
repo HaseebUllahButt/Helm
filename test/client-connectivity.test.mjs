@@ -519,6 +519,15 @@ test('a chat list is asked for as changes to the one the device holds', async ()
   assert.equal((await answer({ base: 'd2', digest: 'd2', unchanged: true })).params.have, 'd2');
   assert.equal(JSON.stringify((await third).sessions), JSON.stringify([c, b]));
 
+  // Only the place of each changed chat travels, not every chat number.
+  const placed = h.client.rpc('vm', 'session.list', { includeDetected: true });
+  const c2 = { id: 'c', title: 'renamed' };
+  await answer({ base: 'd2', digest: 'd2b', gone: [], at: [1, 2], changed: [c2, a] });
+  assert.equal(JSON.stringify((await placed).sessions), JSON.stringify([b, c2, a]));
+  const back = h.client.rpc('vm', 'session.list', { includeDetected: true });
+  await answer({ base: 'd2b', digest: 'd2', gone: ['a'], at: [0], changed: [c] });
+  assert.equal(JSON.stringify((await back).sessions), JSON.stringify([c, b]));
+
   // A filter of its own holds its own list.
   const other = h.client.rpc('vm', 'session.list', {});
   assert.equal((await answer({ sessions: [a], digest: 'd9' })).params.have, undefined);
@@ -529,6 +538,63 @@ test('a chat list is asked for as changes to the one the device holds', async ()
   await answer({ base: 'd2', digest: 'd3', ids: ['x'], changed: [] });
   assert.equal((await answer({ sessions: [a], digest: 'd4' })).params.have, undefined);
   assert.equal(JSON.stringify((await lost).sessions), JSON.stringify([a]));
+  h.client.close();
+});
+
+test('a screen that can show a part gets the newest chats first, then the rest', async () => {
+  const h = harness(); h.start(); await h.advance(200);
+  const socket = h.sockets[0], ask = async (result, params = { includeDetected: true, part: true }) => {
+    const read = h.client.rpc('vm', 'session.list', params); await h.advance(1);
+    const frame = socket.frames.filter(f => f.method === 'session.list').at(-1);
+    socket.message({ t: 'rpcResult', id: frame.id, ok: true, result });
+    return [frame.params, await read];
+  };
+  const [first, part] = await ask({ sessions: [{ id: 'a' }], digest: 'p1', more: true });
+  assert.equal(first.first, 40); assert.equal(first.part, undefined); assert.equal(part.more, true);
+  const [rest, whole] = await ask({ base: 'p1', digest: 'p2', gone: [], at: [1], changed: [{ id: 'b' }] });
+  assert.equal(rest.have, 'p1'); assert.equal(whole.more, undefined);
+  assert.equal(JSON.stringify(whole.sessions), JSON.stringify([{ id: 'a' }, { id: 'b' }]));
+  h.client.close();
+});
+
+test('a slow reply on a hub socket that works is not asked for twice', async () => {
+  const h = harness(); h.start(); await h.advance(200);
+  const socket = h.sockets[0], reads = () => h.requests.filter(r => r.url.endsWith('/api/read')).length;
+  const read = h.client.rpc('vm', 'model.list', {});
+  for (let i = 0; i < 6; i++) { await h.advance(1000); socket.message({ t: 'event', env: 'vm', kind: 'other', payload: {} }); }
+  assert.equal(reads(), 0);
+  socket.message({ t: 'rpcResult', id: socket.frames.find(f => f.method === 'model.list').id, ok: true, result: { models: [] } });
+  await read;
+  h.client.close();
+});
+
+test('a photo goes up once in pieces, for as long as the hub gets them, and later words wait', async () => {
+  // The hub answers each piece after 4 s: far longer than one send may take.
+  const h = harness({ pong: 4000 }); h.start(); await h.advance(200);
+  const socket = h.sockets[0];
+  socket.message({ t: 'welcome', pieces: 1 });
+  const photo = { id: 'chat', data: 'look', attachments: [{ filename: 'a.jpg', mime: 'image/jpeg', data: 'x'.repeat(300_000) }] };
+  const send = h.client.input('vm', photo, 120_000, 'a'.repeat(32));
+  await h.advance(100);
+  const words = h.client.input('vm', { id: 'chat', data: 'and this' }, 120_000, 'b'.repeat(32));
+  const pieces = () => socket.frames.filter(f => f.t === 'dc-chunk');
+  await h.advance(3000);
+  assert.equal(pieces().length, 4, 'few pieces at once leave room for small requests');
+  await h.advance(30_000);
+  const all = pieces(), whole = JSON.parse(all.map(f => f.data).join(''));
+  assert.equal(all.length, all[0].n); assert.equal(new Set(all.map(f => f.gid)).size, 1);
+  assert.equal(whole.params.attachments[0].data.length, 300_000);
+  assert.equal(h.requests.filter(r => r.url.endsWith('/api/action')).length, 0);
+  assert.ok(h.client.uploadedPart('a'.repeat(32)) > .9);
+  assert.equal(socket.readyState, 1);
+  assert.equal(socket.frames.some(f => f.method === 'session.deliver'), false, 'the later message waits');
+  const done = messageId => ({ ok: true, delivery: { messageId, state: 'done', accepted: true, revision: 2 } });
+  socket.message({ t: 'rpcResult', id: whole.id, ok: true, result: done('a'.repeat(32)) });
+  await send; await h.advance(100);
+  const later = socket.frames.find(f => f.method === 'session.deliver');
+  assert.equal(later.params.data, 'and this');
+  socket.message({ t: 'rpcResult', id: later.id, ok: true, result: done('b'.repeat(32)) });
+  await words;
   h.client.close();
 });
 

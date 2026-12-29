@@ -3,6 +3,7 @@ import { StartReceipts } from './start-receipts.js';
 import { assertRestoreReviewed } from './restore-guard.js';
 import { listIntegrations, addMcp, removeMcp, connectMcp, addSkills, removeSkill, changePlugin } from './integrations.js';
 import WebSocket from 'ws';
+import { firstRows } from './session-wire.js';
 import { encodeTunnelFrame, decodeTunnelFrame, frameCompress, TunnelFrames } from '../../protocol/tunnel-frame.js';
 import { FrameLanes, FramePieces, laneKey } from '../../protocol/frame-lanes.js';
 import { createHash, hash } from 'node:crypto';
@@ -1604,7 +1605,15 @@ export class Daemon {
     return name;
   }
 
-  #listReply(sessions, have) {
+  /**
+   * With `first`, only the chats a person looks for first: a device with no
+   * list yet waited for hundreds of old rows on a slow link. The device then
+   * asks again with `have` and gets the rest as changes.
+   */
+  #listReply(sessions, have, { first = 0, moves = false } = {}) {
+    const part = first > 0 ? firstRows(sessions, first) : sessions;
+    const more = part.length < sessions.length ? { more: true } : {};
+    sessions = part;
     const rev = (s) => this.#rowName(s);
     const order = sessions.map((s) => [s.id, rev(s)]);
     const revs = new Map(order);
@@ -1617,9 +1626,21 @@ export class Daemon {
       this.#lists.set(key, value);
     }
     while (this.#lists.size > 32) this.#lists.delete(this.#lists.keys().next().value);
-    if (!base) return { sessions, digest };
-    if (have === digest) return { base: have, digest, unchanged: true };
-    return { base: have, digest, ids: order.map(([id]) => id), changed: sessions.filter((s, i) => base.get(s.id) !== order[i][1]) };
+    if (!base) return { sessions, digest, ...more };
+    if (have === digest) return { base: have, digest, unchanged: true, ...more };
+    const changed = sessions.filter((s, i) => base.get(s.id) !== order[i][1]);
+    // The order of 700 chats is 11 KB, on each change of one chat. The rows
+    // that stay keep their order, so the place of each changed row is enough.
+    if (moves) {
+      const moved = new Set(changed.map((s) => s.id));
+      const gone = [...base.keys()].filter((id) => !revs.has(id));
+      const stay = [...base.keys()].filter((id) => revs.has(id) && !moved.has(id));
+      const now = order.filter(([id]) => !moved.has(id));
+      if (stay.length === now.length && stay.every((id, i) => id === now[i][0])) {
+        return { base: have, digest, gone, at: order.flatMap(([id], i) => moved.has(id) ? [i] : []), changed, ...more };
+      }
+    }
+    return { base: have, digest, ids: order.map(([id]) => id), changed, ...more };
   }
 
   /**
@@ -2671,7 +2692,7 @@ export class Daemon {
         if (typeof p.find === 'string' && p.find) sessions = sessions.filter((s) => sessionMatches(s, p.find));
         // A Codex chat's commands name only its thread (codex-caller.js).
         if (typeof p.thread === 'string' && p.thread) sessions = sessions.filter((s) => s.engineSessionId === p.thread);
-        if (p.projects !== true) return { ...this.#listReply(sessions, p.have),
+        if (p.projects !== true) return { ...this.#listReply(sessions, p.have, { first: Number(p.first) || 0, moves: p.moves === true }),
           ...(p.find && this.inputDelivery?.enabled ? { numberedDelivery: true } : {}) };
         // `helm pickup` from another machine: which project each chat's
         // folder holds, worked out here where the folder is.
@@ -2830,14 +2851,18 @@ export class Daemon {
       case M.SESSION_RENDER: return this.sessions.renderVisual(p.id, p);
       case M.SESSION_RENDER_FILE: return this.sessions.uploadVisualFile(p.id, p);
       case M.SESSION_VISUAL: return this.sessions.readVisual(p.id, p.ref, p.file === true ? 'file' : p.page, p.file === true ? p.offset : undefined);
-      case M.SESSION_EVENTS:
+      case M.SESSION_EVENTS: {
         // A page read before anyone opens the chat must never import one.
         if (p.ahead !== true) await this.sessions.prepareHistory(p.id);
-        return this.sessions.history(p.id, {
+        // The app's chat view reads only the status. A chat with many helpers
+        // sent more about them than about its messages.
+        const page = await this.sessions.history(p.id, {
           since: p.since ?? 0, limit: p.limit ?? 500, tail: p.tail ?? 0, before: p.before ?? 0, pageBytes: p.pageBytes ?? 0,
           deferOutput: p.deferOutput === true, background: true,
           have: p.tail > 0 && p.have && typeof p.have === 'object' ? p.have : null,
         });
+        return p.lean === true ? { ...page, session: { id: page.session?.id, status: page.session?.status } } : page;
+      }
       // A view owns its lease. Refreshing or closing one tab cannot cancel
       // another device's stream, even when both use the same login.
       case M.SESSION_WATCH:

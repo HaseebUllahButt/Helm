@@ -8,7 +8,9 @@ import { txn } from './idb';
  * laptop, 2026-12-27). A saved list is never shown: a screen gets it only
  * when the machine answered with the changes.
  */
-export interface HeldList { digest: string; sessions: Session[] }
+export interface HeldList { digest: string; sessions: Session[];
+  /** Only the newest chats so far; the machine has more. */
+  more?: boolean }
 const PREFIX = 'chat-list:';
 const FIRST_SAVE_MS = 2000;
 const SAVE_MS = 60_000;

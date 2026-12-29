@@ -374,7 +374,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     try {
       for (const f of chosen) {
         try {
-          next.push(await prepareAttachment(f));
+          next.push(await prepareAttachment(f, client.slowLink?.(env.id)));
         } catch (e: any) {
           failures.push(`${f.name}: ${errorMessage(e, { fallback: 'Helm cannot read the file.' })}`);
         }

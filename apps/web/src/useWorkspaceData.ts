@@ -143,18 +143,30 @@ export function useWorkspaceData(client: Client, connected: boolean) {
     sessionRequests.current.add(envId);
     const pushed = new Map<string, Session>();
     pushedDuringList.current[envId] = pushed;
-    client.rpc<{ sessions: Session[] }>(envId, 'session.list', { includeDetected: true }, 15_000)
+    client.rpc<{ sessions: Session[]; more?: boolean }>(envId, 'session.list', { includeDetected: true, part: true }, 15_000)
       .then((result) => {
         if (!active.current) return;
-        const first = !liveListsSeen.current.has(envId);
-        liveListsSeen.current.add(envId);
-        delete listRetries.current[envId];
+        // What arrived live while the list travelled is newer than its row.
         const list = pushed.size
           ? result.sessions.map((session) => {
             const update = pushed.get(session.id);
             return update && !olderSession(update, session) ? { ...session, ...update, recovery: update.recovery } : session;
           })
           : result.sessions;
+        if (result.more) {
+          // The newest chats of a list on its way. Saved rows stay until the
+          // whole list says they are gone.
+          delete listRetries.current[envId];
+          setSessions((current) => {
+            const got = new Set(list.map((session) => session.id));
+            return { ...current, [envId]: keepUnchanged(current[envId], [...list, ...(current[envId] ?? []).filter((session) => !got.has(session.id))]) };
+          });
+          listAgain.current.add(envId);
+          return;
+        }
+        const first = !liveListsSeen.current.has(envId);
+        liveListsSeen.current.add(envId);
+        delete listRetries.current[envId];
         const known = sessionsRef.current[envId];
         const unchanged = !first && !pushed.size && known?.length === list.length && list.every((row, i) => row === known[i]);
         setSessions((current) => {

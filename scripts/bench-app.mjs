@@ -3,7 +3,10 @@
 //
 //   node scripts/bench-app.mjs [--from ~/.helm] [--chats 40] [--label before] [--out file.json]
 //                              [--settle 0] [--requests] [--phone] [--cpu 4] [--delay 80] [--trace dir] [--keep]
+//   node scripts/bench-app.mjs --wire [--down 12] [--up 6] [--rtt 600]
 //
+// --wire puts a slow link (KB/s each way, round trip in ms) between a phone
+// and the hub. It counts the bytes of each step and what they were.
 // The private copy gets this machine's chat list and its newest and largest
 // chat logs. Only harmless fields are copied: no process, socket, worktree or
 // real folder, so nothing starts and no project is touched. Build the web
@@ -11,6 +14,7 @@
 // first chat opens. Each number is a middle value of several runs, in milliseconds.
 import { spawnSync } from 'node:child_process';
 import { copyFileSync, constants, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { connect, createServer } from 'node:net';
 import { homedir, tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -23,7 +27,7 @@ const has = (n) => argv.includes(`--${n}`);
 const name = opt('name', `bench-${process.pid}`);
 const ROOT = join(tmpdir(), `helm-verify-${name}`);
 const from = resolve(opt('from', join(homedir(), '.helm')));
-const count = +opt('chats', 40);
+const count = +opt('chats', has('wire') ? 12 : 40);
 const phone = has('phone');
 const cpu = +opt('cpu', phone ? 4 : 1), delay = +opt('delay', 0);
 const log = (s) => console.error(s);
@@ -119,8 +123,158 @@ async function alone() {
   process.on('exit', () => rmSync(lock, { force: true }));
 }
 
+/**
+ * A slow link in front of `port`. All connections share its speed, as on a
+ * phone. Chromium's own slow-network setting leaves WebSockets at full speed.
+ */
+async function slowLink(port, { down, up, rtt }) {
+  const count = { down: 0, up: 0 }, open = new Set(), asks = [], born = performance.now();
+  let cut = false, slow = false;
+  const lane = (key, rate) => {
+    let free = 0;
+    return (from, to) => {
+      const queue = [];
+      from.on('data', (data) => {
+        // Small pieces, or one large file would keep every other connection waiting.
+        for (let i = 0; i < data.length; i += 1400) {
+          const piece = data.subarray(i, i + 1400), now = performance.now();
+          free = slow ? Math.max(free, now) + piece.length / rate : now;
+          queue.push(piece);
+          // Timers that end in the same millisecond can fire in any order. The queue keeps the bytes in theirs.
+          setTimeout(() => { const next = queue.shift(); count[key] += next.length; if (!to.destroyed) to.write(next); }, slow ? free - now + rtt / 2 : 0);
+        }
+        from.pause();
+        setTimeout(() => from.resume(), Math.max(0, free - performance.now() - 200));
+      });
+      from.on('end', () => setTimeout(() => to.end(), Math.max(0, free - performance.now()) + rtt / 2 + 5));
+      from.on('error', () => to.destroy());
+      from.on('close', () => setTimeout(() => to.destroy(), Math.max(0, free - performance.now()) + rtt / 2 + 50));
+    };
+  };
+  const downLane = lane('down', down), upLane = lane('up', up);
+  const server = createServer((phone) => {
+    if (cut) return phone.destroy();
+    const hub = connect(port, '127.0.0.1');
+    open.add(phone); phone.on('close', () => open.delete(phone));
+    phone.setNoDelay(); hub.setNoDelay();
+    // Also what the service worker asks for: the page's own log misses that.
+    phone.on('data', (d) => { const m = /^(GET|POST) (\S+)/.exec(d.subarray(0, 300).toString('latin1')); if (m) asks.push(`${((performance.now() - born) / 1000).toFixed(1)} s ${Math.round(count.down / 1000)} KB ${m[1]} ${m[2]}`); });
+    downLane(hub, phone); upLane(phone, hub);
+  });
+  await new Promise((r) => server.listen(0, '127.0.0.1', r));
+  return { port: server.address().port, count, asks, close: () => { for (const s of open) s.destroy(); server.close(); },
+    slow(on) { slow = on; },
+    cut(on) { cut = on; if (on) for (const s of open) s.destroy(); } };
+}
+
+/** What a phone on a very slow link waits for, and which bytes it waits for. */
+async function wire(set, url, key, rpc) {
+  const speed = { down: +opt('down', 12), up: +opt('up', 6), rtt: +opt('rtt', 600) };
+  const { chromium } = await import('@playwright/test');
+  const { session: talk } = await rpc('session.start', { quick: true, profileId: 'fake-pics', title: 'wire talk' });
+  // A chat with no message is not in the list.
+  await rpc('session.input', { id: talk.id, data: 'hello' });
+  const listed = '.thread-row';
+  /** One phone with its own slow link, so two can run at once. */
+  const phoneOn = async (label, work) => {
+    const link = await slowLink(+new URL(url).port, speed), at = `http://127.0.0.1:${link.port}`;
+    const options = { headless: true, viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true, deviceScaleFactor: 2 };
+    const dir = join(ROOT, `browser-${label}`);
+    const browser = await chromium.launchPersistentContext(dir, options).catch(() => chromium.launchPersistentContext(dir, { ...options, executablePath: systemChromium() }));
+    const steps = [];
+    try {
+      // A direct link would go around the slow one.
+      await browser.addInitScript(() => { delete window.RTCPeerConnection; });
+      const page = browser.pages()[0] ?? await browser.newPage();
+      const cdp = await browser.newCDPSession(page);
+      await cdp.send('Network.enable');
+      page.setDefaultTimeout(4000);
+      let seen = {}; const asked = new Map(), files = new Map();
+      const add = (kind, bytes) => { const b = seen[kind] ??= { n: 0, kb: 0 }; b.n++; b.kb += bytes / 1000; };
+      const frame = (way) => ({ response: { payloadData: text } }) => {
+        let m = {}; try { m = JSON.parse(text); } catch { /* binary */ }
+        if (m.method) asked.set(m.id, m.method + (m.params?.ahead ? ' ahead' : ''));
+        add(`${way} ${m.t ?? 'binary'} ${m.method ?? asked.get(m.id ?? m.rid) ?? m.kind ?? ''} ${m.payload?.ev?.type ?? m.payload?.event?.type ?? ''}`.trim(), text.length);
+      };
+      cdp.on('Network.webSocketFrameReceived', frame('<')); cdp.on('Network.webSocketFrameSent', frame('>'));
+      cdp.on('Network.webSocketCreated', ({ url: to }) => { if (!to.includes(`:${link.port}`)) steps.push({ step: 'WARNING: a socket went around the slow link', to }); });
+      cdp.on('Network.requestWillBeSent', ({ requestId, request }) => files.set(requestId, new URL(request.url).pathname));
+      cdp.on('Network.loadingFinished', ({ requestId, encodedDataLength }) => { if (encodedDataLength) add(`file ${files.get(requestId) ?? '?'}`, encodedDataLength); });
+      const step = async (name, run) => {
+        const was = { ...link.count }, t = performance.now(); seen = {}; link.asks.length = 0;
+        let failed; const value = await run().catch((e) => { failed = e.message.split('\n')[0]; });
+        const kb = (k) => +((link.count[k] - was[k]) / 1000).toFixed(1);
+        const row = { step: `${label}: ${name}`, ms: Math.round(value ?? performance.now() - t), downKB: kb('down'), upKB: kb('up'), ...(failed ? { failed } : {}),
+          top: Object.entries(seen).sort((x, y) => y[1].kb - x[1].kb).slice(0, 14).map(([k, b]) => `${b.kb.toFixed(1)} KB x${b.n} ${k}`), asks: [...link.asks] };
+        steps.push(row); log(JSON.stringify(row, null, 1));
+        if (failed) await page.screenshot({ path: join(tmpdir(), `helm-wire-${label}-${steps.length}.png`) });
+      };
+      const go = async (to, timeout = 60_000) => {
+        await page.goto(to, { timeout, waitUntil: 'commit' });
+        await page.waitForFunction((row) => document.querySelector(row) || [...document.querySelectorAll('button')].some((b) => /^Settled/.test(b.textContent.trim())), listed, { timeout });
+      };
+      await work({ page, link, at, step, go });
+    } finally { await browser.close().catch(() => {}); link.close(); }
+    return steps;
+  };
+  const first = phoneOn('new phone', async ({ step, go, at, link }) => {
+    link.slow(true);
+    await step('first visit, until the list shows', () => go(`${at}/#local=${encodeURIComponent(key)}`, 50_000));
+    await step('the next 5 s', () => sleep(5000));
+  });
+  const daily = phoneOn('known phone', async ({ page, step, go, at, link }) => {
+    await go(`${at}/#local=${encodeURIComponent(key)}`); await sleep(+opt('settle', 4) * 1000);
+    link.slow(true);
+    await step('start again, until the list shows', async () => { await page.goto('about:blank'); await go(at); });
+    await step('10 s at rest', () => sleep(10_000));
+    const row = (title) => page.locator(listed, { hasText: title }).first();
+    const show = async (title) => {
+      if (!await row(title).isVisible()) await page.getByRole('button', { name: /^Settled/ }).first().click({ timeout: 4000 });
+      const t = performance.now();
+      await row(title).tap({ timeout: 4000 });
+      await page.waitForFunction(() => document.querySelector('.chat .msg, .chat .turn, .chat [data-turn], .chat textarea, .chat [contenteditable=true]'), null, { timeout: 20_000 });
+      return performance.now() - t;
+    };
+    const chat = set.open[+opt('nth', 5)];
+    await step(`open a chat with a ${(chat.bytes / 1e6).toFixed(1)} MB log`, () => show(chat.title));
+    await step('4 s in the chat', () => sleep(4000));
+    await page.goBack(); await sleep(500);
+    await step('open the fake chat', () => show('wire talk'));
+    await step('send, until the reply shows', async () => {
+      await page.getByPlaceholder(/Ask anything/).first().fill('hello from a slow phone');
+      await page.getByRole('button', { name: /^send/i }).first().click({ timeout: 4000 });
+      await page.waitForFunction(() => (document.querySelector('.chat')?.innerText.match(/working on it\s*done/g) ?? []).length > 1, null, { timeout: 15_000 });
+    });
+    await step('send a photo, until the reply shows', async () => {
+      // Noise and shapes: about as large as a photo from a phone camera.
+      await page.evaluate(async () => {
+        const c = Object.assign(document.createElement('canvas'), { width: 2400, height: 1800 }), g = c.getContext('2d');
+        for (let i = 0; i < 2500; i++) { g.fillStyle = `hsl(${i * 47 % 360} 60% ${30 + i % 50}%)`; g.fillRect(i * 131 % 2400, i * 197 % 1800, 90 + i % 300, 60 + i % 210); }
+        const blob = await new Promise((r) => c.toBlob(r, 'image/jpeg', .9)), files = new DataTransfer();
+        files.items.add(new File([blob], 'photo.jpg', { type: 'image/jpeg' }));
+        const input = document.querySelector('input[type=file]'); input.files = files.files;
+        input.dispatchEvent(new Event('change', { bubbles: true }));
+      });
+      await page.getByPlaceholder(/Ask anything/).first().fill('look at this photo');
+      await sleep(700);
+      await page.getByRole('button', { name: /^send/i }).first().click({ timeout: 4000 });
+      await page.waitForFunction(() => (document.querySelector('.chat')?.innerText.match(/working on it\s*done/g) ?? []).length > 2, null, { timeout: +opt('photo', 45) * 1000 });
+    });
+    link.cut(true); await sleep(3000);
+    await step('link back after 3 s, until live', async () => {
+      const next = page.waitForEvent('websocket', { timeout: 15_000 }); link.cut(false);
+      await (await next).waitForEvent('framereceived', { timeout: 15_000 });
+    });
+    await step('4 s after the link came back', () => sleep(4000));
+  });
+  const done = await Promise.allSettled([first, daily]);
+  for (const d of done) if (d.status === 'rejected') log(d.reason);
+  if (talk?.id) await rpc('session.delete', { id: talk.id }).catch(() => {});
+  return { speed, steps: done.flatMap((d) => d.value ?? []) };
+}
+
 async function main() {
-  await alone();
+  if (!has('wire')) await alone(); // the slow link is the limit there, not this computer
   if (!existsSync(join(REPO, 'apps/web/dist/index.html'))) throw new Error('build the web app first: npm --workspace @helm/web run build');
   const dir = mkdtempSync(join(tmpdir(), 'helm-bench-seed-'));
   const result = { label: opt('label', 'run'), phone, cpu, delay };
@@ -128,6 +282,8 @@ async function main() {
   try {
     const set = seed(dir);
     const t0 = performance.now();
+    // The hub gives a page on its own computer whole frames. No phone gets those.
+    if (has('wire')) process.env.BENCH_FAR_PAGES = '1';
     verify('up', '--seed', dir);
     result.daemonUp = Math.round(performance.now() - t0);
     log(`private Helm with ${set.sessions} chats, ${set.open.length} chat logs`);
@@ -141,6 +297,11 @@ async function main() {
       const value = await hubRpc(net, net.self, method, params, { timeout: 20_000 });
       return { ms: performance.now() - a, bytes: JSON.stringify(value).length };
     };
+    if (has('wire')) {
+      result.wire = await wire(set, url, localKey(), async (method, params = {}) => hubRpc(net, net.self, method, params, { timeout: 20_000 }));
+      if (opt('out')) writeFileSync(opt('out'), JSON.stringify(result, null, 2));
+      return;
+    }
     await sleep(3000);
     const list = []; for (let i = 0; i < 15; i++) list.push(await rpc('session.list'));
     result.list = { ms: mid(list.map((x) => x.ms)), bytes: list[0].bytes };
