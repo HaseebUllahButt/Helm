@@ -19,7 +19,7 @@ const MAX_ASSETS = 60;
 const SHELL = [
   '/', '/index.html', '/manifest.webmanifest',
   '/icon.svg?v=logo', '/favicon.svg?v=logo', '/icon-180.png?v=logo', '/icon-192.png?v=logo', '/favicon-32.png?v=logo',
-  '/fonts/archivo-semiexpanded-600.woff2', '/fonts/geist-latin-var.woff2',
+  '/fonts/helm-wordmark.woff2', '/fonts/geist-latin-var.woff2',
 ];
 
 /**

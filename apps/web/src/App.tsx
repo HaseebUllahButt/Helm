@@ -6,8 +6,7 @@ import { openScreen, showScreen, screenReady, type ScreenReady } from './screen'
 import { useNow } from './useNow';
 import { hasMessages, isUnread, markSeen, seenHere, unseenFinish, useSeenVersion } from './threadStatus';
 import { usePageHidden } from './usePageHidden';
-import { Palette, ShortcutsHelp, type PaletteItem, type PaletteSearchResults } from './Palette';
-import { NewChat } from './NewChat';
+import type { PaletteItem, PaletteSearchResults } from './Palette';
 import type { Account } from './accounts';
 import { loadAppearance, saveAppearance, type Theme } from './appearance';
 import { MoveChat, canMove } from './session/MoveChat';
@@ -25,14 +24,13 @@ import { clearSignedOut, unsentMessages, unsentWarning } from './signOut';
 import { ErrorBar } from './ErrorBar';
 import { SidebarScene } from './SidebarSunset';
 import { useSidebarHeader } from './useSidebarHeader';
-import { SidebarEditor } from './SidebarEditor';
 import { WatchHelpers, attentionRows, rowId, type Teams, type AttentionRow } from './WaitingHelpers';
 import { WaitingIsland, waitingKey, type IslandCall } from './WaitingIsland';
 import { MachineUpdateNotice } from './MachineUpdateNotice';
 import { sameSends, sending, useSendPart, useSendWatch } from './send/store';
 import { LiveSendActivity, SendNotice } from './send/SendActivity';
 import { Icon } from './Icon';
-import { deferredScreen } from './deferredScreen';
+import { deferredPanel, deferredScreen } from './deferredScreen';
 import { loadAuthSync, loadAuthDurable, saveAuth, clearAuth } from './store';
 import { loadBrains, saveBrain, forgetBrain, type RememberedBrain } from './brainStore';
 import { brainHost } from '@helm/protocol/brain-host';
@@ -45,16 +43,11 @@ import { engineOf } from './engines';
 import { useViewingReport } from './useViewingReport';
 import { ownTerminal, byRecent } from './screens/common';
 import { Gear } from './screens/icons';
-import { loadHighlighting } from './md';
 import { SEND_NOTE_AFTER_MS } from './session/DeliveryStatus';
 import { whereOf, HomeRow, StatusChip, Fold, NeedCard, PagedRows, SETTLED_FIRST, SETTLED_STEP } from './screens/ThreadRows';
 import { shareHopTarget, clearShareHop, ShareHop } from './screens/ShareHop';
 import { type Auth, Login } from './screens/Login';
-import { DotView } from './screens/Dot';
-import { EnvView } from './screens/EnvView';
-import { Home, type HomeBrain } from './screens/Home';
-import { BrainView } from './screens/Brain';
-import { Start } from './screens/Start';
+import type { HomeBrain } from './screens/Home';
 import { setPhoneRpc } from './session/phoneShare';
 
 // Tests import the model list editor from here, where it used to live.
@@ -72,6 +65,19 @@ function useWide() {
   return wide;
 }
 
+// The first screen of a phone is its chat list. Everything behind a tap loads
+// right after the list (see listReady), so it is here before the tap.
+const EnvView = deferredScreen('Machine', () => import('./screens/EnvView').then(m => ({ default: m.EnvView })));
+const Home = deferredScreen('Home', () => import('./screens/Home').then(m => ({ default: m.Home })));
+const DotView = deferredScreen('Dot', () => import('./screens/Dot').then(m => ({ default: m.DotView })));
+const BrainView = deferredScreen('Brain', () => import('./screens/Brain').then(m => ({ default: m.BrainView })));
+const Start = deferredScreen('New chat', () => import('./screens/Start').then(m => ({ default: m.Start })));
+const NewChat = deferredPanel(() => import('./NewChat').then(m => ({ default: m.NewChat })));
+const Palette = deferredPanel(() => import('./Palette').then(m => ({ default: m.Palette })));
+const ShortcutsHelp = deferredPanel(() => import('./Palette').then(m => ({ default: m.ShortcutsHelp })));
+const SidebarEditor = deferredPanel(() => import('./SidebarEditor').then(m => ({ default: m.SidebarEditor })));
+// A computer opens on one of these two.
+if (typeof window !== 'undefined' && window.innerWidth >= 900) { void EnvView.preload(); void Home.preload(); }
 const UsageView = deferredScreen('Usage', () => import('./Usage').then(m => ({ default: m.UsageView })));
 const DashboardView = deferredScreen('Dashboard', () => import('./screens/Dashboard').then(m => ({ default: m.DashboardView })));
 const UpdatesView = deferredScreen('Updates', () => import('./Updates').then(m => ({ default: m.UpdatesView })));
@@ -261,7 +267,8 @@ function Shell({ client, conn, onSignOut }: {
       void SessionView.preload();
       void NativeAgentView.preload();
       void StartingChatView.preload();
-      void loadHighlighting();
+      for (const part of [NewChat, Palette, ShortcutsHelp, EnvView, Home, Start, SidebarEditor, DotView, BrainView]) void part.preload();
+      void import('./md').then((m) => m.loadHighlighting()).catch(() => {});
       window.dispatchEvent(new Event('helm:list-ready'));
     });
     return () => cancelAnimationFrame(frame);

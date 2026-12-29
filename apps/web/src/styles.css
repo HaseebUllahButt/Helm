@@ -63,6 +63,12 @@
   src: url("/fonts/geist-latin-var.woff2") format("woff2");
   font-weight: 100 900; font-style: normal; font-display: swap;
 }
+/* Its four letters alone, 1 KB: the whole face loads only where it is used. */
+@font-face {
+  font-family: "Helm Wordmark";
+  src: url("/fonts/helm-wordmark.woff2") format("woff2");
+  font-weight: 600; font-style: normal; font-display: swap;
+}
 @font-face {
   font-family: "Helm Display";
   src: url("/fonts/archivo-semiexpanded-600.woff2") format("woff2");
@@ -398,7 +404,7 @@ code, pre, kbd { font-family: var(--mono); }
 .brand-home { display: inline-flex; align-items: center; min-height: 36px; border-radius: 6px; }
 .wordmark {
   display: inline-block; background: #000; color: #fff; border-radius: .26em;
-  padding: .24em .4em; font: 600 19px/1.1 "Helm Display", var(--sans); letter-spacing: -.02em;
+  padding: .24em .4em; font: 600 19px/1.1 "Helm Wordmark", "Helm Display", var(--sans); letter-spacing: -.02em;
 }
 
 /* Connection state, as words. Reconnecting is motion (sky); only a long
@@ -1202,6 +1208,8 @@ pre.snippet {
 .turn-images:not(:last-child) { margin-bottom: 8px; }
 .turn-image { width: 100%; aspect-ratio: 4 / 3; height: auto; object-fit: cover; border-radius: 10px; display: block; border: 1px solid var(--line); background: var(--panel); }
 .turn-images > .turn-image:only-child { aspect-ratio: auto; max-height: 200px; }
+.turn-image.waiting, .turn-images > .turn-image.waiting:only-child { aspect-ratio: 4 / 3; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 6px; color: var(--mutedfg); font-size: var(--t-meta); cursor: default; }
+.turn-image.waiting:enabled { cursor: pointer; }
 /* A deleted picture: a small dashed tag on one line, so it reads as an
    empty slot and not as a second message inside the bubble. */
 .turn-image-gone {
@@ -2777,7 +2785,7 @@ kbd { font: 600 12px var(--mono); padding: 3px 8px; border-radius: 6px; backgrou
 .turnnav button:hover { background: var(--hover); color: var(--text); }
 .turnnav button:active { background: var(--hover); }
 
-.turn-image { cursor: zoom-in; }
+img.turn-image { cursor: zoom-in; }
 .lightbox {
   position: fixed; inset: 0; z-index: 70; display: flex; align-items: center; justify-content: center;
   background: rgb(0 0 0 / 88%); animation: screen-in 0.14s var(--ease);

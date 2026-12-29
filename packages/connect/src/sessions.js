@@ -134,8 +134,11 @@ export class Sessions extends EventEmitter {
   emit(kind, ...args) {
     if (kind === 'session' && args[0]?.delegations) args[0] = { ...args[0], delegations: this.#delegation.visibleDelegations(args[0]) };
     // The log keeps a picture as a reference to its file. A live event sent
-    // that way showed the owner's picture as removed on every open screen.
-    if (kind === 'event' && this.events?.hydrate && args[0]?.event?.attachments?.some((a) => a?.ref && !a.data)) {
+    // that way showed the owner's picture as removed on every open screen of
+    // an older app. A newer one loads it by its number, so the phone that
+    // sent a photo does not download it again.
+    if (kind === 'event' && this.events?.hydrate && args[0]?.event?.attachments?.some((a) => a?.ref && !a.data)
+      && !this.#viewers.loadPhotos(args[0].id)) {
       args[0] = { ...args[0], event: this.events.hydrate(args[0].id, args[0].event) };
     }
     return super.emit(kind, ...args);
@@ -2027,13 +2030,14 @@ export class Sessions extends EventEmitter {
    * happened while it was away. Every shape is budgeted in bytes by
    * `events.window`, so no reply is ever too big to arrive.
    */
-  history(id, { since = 0, limit = 500, tail = 0, before = 0, pageBytes = 0, deferOutput = false, have = null, background = false } = {}) {
+  history(id, { since = 0, limit = 500, tail = 0, before = 0, pageBytes = 0, deferOutput = false, have = null, background = false, photos = true } = {}) {
     const s = this.get(id);
     const back = tail > 0 || before > 0;
     const options = {
       since,
       before,
       deferOutput,
+      photos,
       tail: tail ? Math.max(1, Math.min(Number(tail), 1000)) : 0,
       // A device fetching a whole chat behind the first screen asks for
       // bigger pages: each page redraws the chat, so 17 small ones stalled
@@ -2081,6 +2085,13 @@ export class Sessions extends EventEmitter {
       firstSeq: events.length === w.events.length ? w.firstSeq : (events[0]?.seq ?? 0),
       logFirst: w.logFirst,
     };
+  }
+
+  /** One picture of a chat, for a device that has only its number. */
+  async photo(id, ref) {
+    const s = this.get(id);
+    if (!/^[a-f0-9]{32}$/.test(ref ?? '')) throw new Error('invalid picture number');
+    return { data: this.events.attachment(s.id, ref) ?? (s.driver ? null : await this.#viewers.photo(s.id, ref)) };
   }
 
   /** An agent can select a project file without needing a browser click. */
@@ -2240,7 +2251,7 @@ export class Sessions extends EventEmitter {
   }
 
   // Screens and transcripts being watched (session-viewers.js)
-  watch(id, watcher) { return this.#viewers.watch(id, watcher); }
+  watch(id, watcher, options) { return this.#viewers.watch(id, watcher, options); }
   unwatch(id, watcher) { return this.#viewers.unwatch(id, watcher); }
   watching(id) { return this.#viewers.watching(id); }
   watcherRecipients(id) { return this.#viewers.recipients(id); }

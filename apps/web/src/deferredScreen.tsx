@@ -1,10 +1,10 @@
 import { Component, lazy, Suspense, createElement, useRef, type ComponentPropsWithRef, type ComponentType, type ReactNode } from 'react';
 import { reloadApp } from './reload';
 
-function ScreenFrame({ title, onBack, children }: { title: string; onBack: () => void; children: ReactNode }) {
+function ScreenFrame({ title, onBack, children }: { title: string; onBack?: () => void; children: ReactNode }) {
   return <>
     <div className="bar">
-      <button className="iconbtn back" onClick={onBack}>Back</button>
+      {onBack && <button className="iconbtn back" onClick={onBack}>Back</button>}
       <b>{title}</b>
     </div>
     <div className="scroll"><div className="pad">{children}</div></div>
@@ -34,7 +34,7 @@ export function deferredScreen<T extends ComponentType<any>>(
 ) {
   const Lazy = lazy(load);
   let ready: T | undefined;
-  function DeferredScreen(props: ComponentPropsWithRef<T> & { onBack: () => void }) {
+  function DeferredScreen(props: ComponentPropsWithRef<T> & { onBack?: () => void }) {
     const Screen = useRef(ready ?? Lazy).current;
     return <ScreenError title={title} onBack={props.onBack}>
       <Suspense fallback={<ScreenFrame title={title} onBack={props.onBack}><div className="empty quiet" role="status">Helm is loading.</div></ScreenFrame>}>
@@ -50,12 +50,16 @@ export function deferredScreen<T extends ComponentType<any>>(
 
 /** Keep a failed download inside the waiting panel, so the chat stays usable. */
 export function deferredPanel<T extends ComponentType<any>>(load: () => Promise<{ default: T }>) {
-  const Panel = lazy(load);
-  return function DeferredPanel(props: ComponentPropsWithRef<T>) {
+  const Lazy = lazy(load);
+  let ready: T | undefined;
+  function DeferredPanel(props: ComponentPropsWithRef<T>) {
+    const Panel = useRef(ready ?? Lazy).current;
     return <ScreenError>
       <Suspense fallback={<span role="status">Helm is loading.</span>}>
         {createElement(Panel, props)}
       </Suspense>
     </ScreenError>;
-  };
+  }
+  DeferredPanel.preload = () => load().then(m => { ready = m.default; }, () => {});
+  return DeferredPanel;
 }

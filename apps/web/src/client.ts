@@ -17,6 +17,7 @@ import { HubAuth, browserProofKey, type HubTrust } from './hubAuth';
 import { isLegacyInputReceipt, newMessageId, retryableDelivery } from '@helm/protocol/reliable-input';
 import { txn } from './idb';
 import { loadList, saveList, type HeldList } from './listStore';
+import { keepSent } from './session/photos';
 import { workspaceScope } from './workspaceCache';
 
 export type Status = 'idle' | 'working' | 'blocked' | 'done' | 'shell' | 'exited' | 'unknown';
@@ -615,7 +616,7 @@ const DC_CHUNK_TYPE = 'dc-chunk';
 // the other reads use /api/read.
 // Untracked writes must never acquire replay semantics.
 const HTTP_READ_METHODS = new Set([
-  'session.events', 'session.messages', 'session.visual', 'session.list', 'model.list',
+  'session.events', 'session.messages', 'session.visual', 'session.photo', 'session.list', 'model.list',
   'session.commands', 'env.info', 'session.watch', 'session.unwatch',
   'project.list', 'net.routes', 'session.action-status',
 ]);
@@ -2188,6 +2189,7 @@ export class Client {
     if (checkSaved && messageId) return this.retryDraftInput(env, params, messageId);
     if (params.raw) return this.call(env, 'session.input', params, timeout);
     const actionId = messageId ?? newMessageId();
+    void keepSent(params.attachments);
     const frozen = JSON.parse(JSON.stringify({ ...params, messageId: actionId }));
     const held = this.pendingActions().find(item => item.env === env && item.actionId === actionId);
     // After a reload the held record has only the names and sizes of its files.

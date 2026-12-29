@@ -29,6 +29,19 @@ test('PTY attachment preserves the host snapshot position and supports older hos
 });
 
 
+test('a live picture goes by number only when every open view can load it', t => {
+  const { viewers } = fixture(t);
+  assert.equal(viewers.loadPhotos('chat'), false);
+  viewers.watch('chat', 'phone', { photos: true });
+  assert.equal(viewers.loadPhotos('chat'), true);
+  viewers.watch('chat', 'older app');
+  assert.equal(viewers.loadPhotos('chat'), false);
+  viewers.unwatch('chat', 'older app');
+  assert.equal(viewers.loadPhotos('chat'), true);
+  viewers.unwatch('chat', 'phone');
+  assert.equal(viewers.loadPhotos('chat'), false);
+});
+
 test('native history grows its byte window even when a large tool result hides all older messages', async t => {
   const dir = mkdtempSync(join(tmpdir(), 'helm-native-window-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
@@ -49,4 +62,26 @@ test('native history grows its byte window even when a large tool result hides a
   assert.equal(all.messages.length, 150);
   assert.equal(all.hasMore, false);
   assert.equal(all.messages[0].text, 'Reply 0');
+});
+
+test('a terminal chat names its pictures, and gives one by its number', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'helm-native-photo-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const path = join(dir, 'chat.jsonl');
+  const data = Buffer.from('a picture').toString('base64');
+  writeFileSync(path, JSON.stringify({ type: 'response_item', payload: { type: 'message', role: 'user',
+    content: [{ type: 'input_text', text: 'look' }, { type: 'input_image', image_url: `data:image/png;base64,${data}` }] } }) + '\n');
+  const open = () => {
+    const { viewers, sessions } = fixture(t);
+    Object.assign(sessions.get(), { engine: 'codex', transcript: path });
+    sessions.events.tail = () => [];
+    return viewers;
+  };
+  const viewers = open();
+  assert.equal((await viewers.messages('chat')).messages[0].attachments[0].data, data, 'an older app gets the bytes');
+  const [file] = (await viewers.messages('chat', { photos: false })).messages[0].attachments;
+  assert.equal(file.data, undefined);
+  assert.equal(await viewers.photo('chat', file.ref), data);
+  assert.equal(await open().photo('chat', file.ref), data, 'after a restart too');
+  assert.equal(await viewers.photo('chat', '0'.repeat(32)), null);
 });
