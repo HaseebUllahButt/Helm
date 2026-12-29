@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import './styles.css';
 import { App } from './App';
 import { AppUpdate } from './AppUpdate';
+import { loadAppFont } from './appFont';
 import { AppErrorBoundary } from './AppErrorBoundary';
 import { applyAppearance, watchSystemTheme } from './appearance';
 import { clearRefreshMarker } from './reload';
@@ -17,6 +18,8 @@ if (/iPhone|iPad|iPod/.test(navigator.userAgent) || (/Mac/.test(navigator.userAg
   const viewport = document.querySelector<HTMLMetaElement>('meta[name="viewport"]');
   if (viewport) viewport.content += ', maximum-scale=1';
 }
+
+loadAppFont();
 
 if (location.hash.startsWith('#guest=')) {
   applyAppearance();

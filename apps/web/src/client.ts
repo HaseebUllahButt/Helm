@@ -631,6 +631,8 @@ const BUSY_LINK_MS = 12_000;
 const SLOW_CHARS_PER_MS = 120;
 /** One link speed counts this long. */
 const PACE_MS = 5 * 60_000;
+/** No reply came back faster than this: a weak link, before a large reply can prove it. */
+const FAR_MS = 450;
 /** Pieces of a photo on their way at once: few on a slow link, so small requests pass. */
 const UPLOAD_SLOW = 4, UPLOAD_FAST = 32;
 
@@ -2005,6 +2007,46 @@ export class Client {
       catch { this.deliveryStorageError = 'Cannot save the message state. Keep this chat open.'; }
     }
   }
+  /**
+   * Photos on their way to a chat before its message, by their bytes. The
+   * owner writes for some seconds after a photo is added; on a weak link that
+   * is most of the time the photo needs.
+   */
+  private early = new Map<string, { id: string; ref: Promise<string | null> }>();
+  private earlyTurn: Promise<unknown> = Promise.resolve();
+  private noEarly = new Set<string>();
+  sendPhotoEarly(env: string, chat: string, file: { name: string; mime: string; data: string }) {
+    const key = `${env}:${chat}:${file.data}`;
+    if (file.data.length <= DC_CHUNK_AT || !file.mime.startsWith('image/') || this.early.has(key) || this.noEarly.has(env)
+      || !this.ws || !this.joins.has(this.ws)) return;
+    const id = newMessageId();
+    // One at a time: two photos on one slow link both come late.
+    const ref = this.earlyTurn.then(() => this.early.has(key)
+      ? this.call<{ ref: string }>(env, 'session.photo-put', { id: chat, messageId: id, filename: file.name, mime: file.mime, data: file.data }, 30_000) : null)
+      .then((r) => r?.ref ?? null, (error) => {
+        if (/unknown method|not supported/i.test(error?.message ?? '')) this.noEarly.add(env);
+        this.early.delete(key);
+        return null; // The message brings the photo itself.
+      }).finally(() => this.uploaded.delete(id));
+    this.earlyTurn = ref;
+    this.early.set(key, { id, ref });
+    while (this.early.size > 12) this.early.delete(this.early.keys().next().value!);
+  }
+  /** The same message, with the number of each photo that is there already. Waits for one on its way. */
+  private async namePhotos(env: string, request: any, messageId: string): Promise<any> {
+    const attachments = [];
+    for (const file of request.attachments ?? []) {
+      const sent = file.data && this.early.get(`${env}:${request.id}:${file.data}`);
+      if (sent) this.earlyFor.set(messageId, sent.id);
+      const ref = sent ? await sent.ref : null;
+      const { data: _data, ...name } = file;
+      attachments.push(ref ? { ...name, ref } : file);
+    }
+    this.earlyFor.delete(messageId);
+    return attachments.some((file) => file.ref) ? { ...request, attachments } : request;
+  }
+  /** message -> the early photo it waits for, for the percentage. */
+  private earlyFor = new Map<string, string>();
   /** chat -> the photo on its way there. */
   private uploads = new Map<string, Promise<void>>();
   private deliverAction(action: any, timeout = 120_000, manualCheck = false): Promise<any> {
@@ -2091,18 +2133,28 @@ export class Client {
           catch (error) { finalFailure = true; throw Object.assign(error as Error, { safeToRetry: false, noWrite: true }); }
           // Messages of one chat arrive in the order they were sent. A short
           // one waits for the photo before it.
-          const chat = `${env}:${params.id}`, bulky = (request.attachments ?? []).some((file: any) => (file.data?.length ?? 0) > DC_CHUNK_AT);
+          const chat = `${env}:${params.id}`, large = (r: any) => (r.attachments ?? []).some((file: any) => (file.data?.length ?? 0) > DC_CHUNK_AT);
           for (let ahead; (ahead = this.uploads.get(chat));) {
             await ahead;
             if (signal.aborted) return;
             deadline = Math.max(deadline, Date.now() + 30_000);
           }
-          if (bulky && this.ws && this.joins.has(this.ws)) {
+          let wire = request;
+          if (method === 'session.deliver' && large(request) && this.ws && this.joins.has(this.ws)) {
             // No backup copy beside it: two photos on one slow link both came too late.
             let done = () => {};
             this.uploads.set(chat, new Promise<void>((resolve) => { done = resolve; }));
-            try { delivered = await this.call(env, method, request, 30_000); }
-            finally { this.uploads.delete(chat); this.uploaded.delete(attemptId); done(); }
+            try {
+              wire = await this.namePhotos(env, request, attemptId);
+              if (signal.aborted) return;
+              deadline = Math.max(deadline, Date.now() + 30_000);
+              if (wire !== request) delivered = await this.call(env, method, wire, 30_000).catch((error) => {
+                // The machine no longer has it: this message brings it.
+                if (error?.code !== 'photo_missing') throw error;
+                wire = request;
+              });
+              if (!delivered) delivered = await this.call(env, method, wire, 30_000);
+            } finally { this.uploads.delete(chat); this.uploaded.delete(attemptId); done(); }
           }
           // Both routes use the receiver's saved action ID. Give the web
           // backup a head start after 1.5 s without expiring the live call.
@@ -2112,12 +2164,12 @@ export class Client {
           let result: any;
           try {
             result = delivered ?? (method === 'session.native-message-deliver' ? await this.call(env, method, params, wait) : await Promise.any([
-              this.call(env, method, request, wait),
+              this.call(env, method, wire, wait),
               new Promise((resolve, reject) => {
                 const delay = Math.min(1500, wait / 2);
                 timer = setTimeout(() => {
                   if (signal.aborted) { resolve({ ok: true }); return; }
-                  this.readHttp(env, method, request, wait - delay, backup.signal, '/api/action').then(resolve, reject);
+                  this.readHttp(env, method, wire, wait - delay, backup.signal, '/api/action').then(resolve, reject);
                 }, delay);
               }),
             ]));
@@ -2380,6 +2432,7 @@ export class Client {
     // A recording is the same shape of write: one large frame.
     const imageUpload = (['session.input', 'session.deliver', 'session.queue-edit'].includes(method)
       && params.attachments?.some((image: { data?: string }) => (image.data?.length ?? 0) > DC_CHUNK_AT))
+      || (method === 'session.photo-put' && (params.data?.length ?? 0) > DC_CHUNK_AT)
       || (method === 'voice.transcribe' && (params.audio?.length ?? 0) > DC_CHUNK_AT)
       || (method === 'phone.photo' && (params.data?.length ?? 0) > DC_CHUNK_AT);
     const direct = peer?.ready && peer.channel.readyState === 'open'
@@ -2412,7 +2465,7 @@ export class Client {
       if (!background) (this.asked ||= new Map()).set(asked, this.lastAsked = started);
       const clear = () => { clearTimeout(deadline); clearTimeout(fallback); http?.abort(); this.asked?.delete(asked); };
       this.pending.set(id, {
-        resolve: (value) => { clear(); resolve(value as T); },
+        resolve: (value) => { clear(); if (!imageUpload) this.noteTrip(env, Date.now() - started); resolve(value as T); },
         reject: (error) => { clear(); reject(error); },
         machine: env,
         ...(direct ? { direct: peer, env } : { relay: this.ws! }),
@@ -2830,10 +2883,21 @@ export class Client {
     const known = this.pace?.get(env);
     return known && Date.now() - known.at < PACE_MS ? known.rate : undefined;
   }
+  /** machine -> how long its last replies took, in ms. The fastest one tells about the link, the others about the work. */
+  private trips = new Map<string, number[]>();
+  private noteTrip(env: string, ms: number) {
+    const trips = (this.trips ??= new Map()).get(env) ?? [];
+    trips.push(ms);
+    this.trips.set(env, trips.slice(-6));
+  }
+  private farLink(env: string) {
+    const trips = this.trips?.get(env) ?? [];
+    return trips.length >= 3 && Math.min(...trips) > FAR_MS;
+  }
   /** This machine's replies arrive slowly, or the owner asked apps to save data. */
   slowLink(env: string): boolean {
     const link = this.browserConnection as { saveData?: boolean; effectiveType?: string } | undefined;
-    return link?.saveData === true || /2g$/.test(link?.effectiveType ?? '') || (this.paceOf(env) ?? Infinity) < SLOW_CHARS_PER_MS;
+    return link?.saveData === true || /2g$/.test(link?.effectiveType ?? '') || (this.paceOf(env) ?? (this.farLink(env) ? 0 : Infinity)) < SLOW_CHARS_PER_MS;
   }
   /** A large reply proved that this link is fast. Unknown is not fast. */
   quickLink(env: string): boolean { return !this.slowLink(env) && this.paceOf(env) !== undefined; }
@@ -2851,7 +2915,7 @@ export class Client {
 
   /** message number -> the part of its files that the hub has, from 0 to 1. */
   private uploaded = new Map<string, number>();
-  uploadedPart(messageId: string): number | undefined { return this.uploaded.get(messageId); }
+  uploadedPart(messageId: string): number | undefined { return this.uploaded.get(this.earlyFor.get(messageId) ?? messageId); }
 
   /**
    * One large request in pieces. The hub answers a ping behind each piece.
