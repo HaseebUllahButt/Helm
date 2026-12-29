@@ -18,9 +18,9 @@ function precompress(): Plugin {
       order: 'post',
       async handler(_, bundle) {
         await Promise.all(Object.values(bundle).map(async file => {
-          if (!/^assets\/(index|react|chatScreens)-[\w-]+\.(js|css)$/.test(file.fileName)) return;
+          if (!/^assets\/(index|react|text|chatScreens|highlight)-[\w-]+\.(js|css)$/.test(file.fileName)) return;
           const source = await compress(file.type === 'chunk' ? file.code : file.source, {
-            params: { [constants.BROTLI_PARAM_QUALITY]: 6 },
+            params: { [constants.BROTLI_PARAM_QUALITY]: 11 },
           });
           this.emitFile({ type: 'asset', fileName: file.fileName + '.br', source });
         }));
@@ -46,7 +46,11 @@ export default defineConfig({
     // fonts must stay separate files.
     assetsInlineLimit: (file: string) => (/\.(woff2?|ttf)$/.test(file) ? false : undefined),
     rollupOptions: {
-      output: { manualChunks: { react: ['react', 'react-dom', 'react-dom/client'] } },
+      output: { manualChunks: {
+        react: ['react', 'react-dom', 'react-dom/client'],
+        // These seldom change. Alone, a Helm update does not download them again.
+        text: ['marked', 'dompurify'],
+      } },
     },
   },
 });

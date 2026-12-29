@@ -53,7 +53,12 @@ function startOwnerApp() {
   };
 
   if ('serviceWorker' in navigator && window.isSecureContext) {
-    window.addEventListener('load', refreshWorker);
+    // The first install downloads the app shell again. The chat list goes first.
+    if (navigator.serviceWorker.controller) window.addEventListener('load', refreshWorker);
+    else {
+      const timer = setTimeout(refreshWorker, 20_000);
+      window.addEventListener('helm:list-ready', () => { clearTimeout(timer); refreshWorker(); }, { once: true });
+    }
   }
 
   document.addEventListener('visibilitychange', () => {

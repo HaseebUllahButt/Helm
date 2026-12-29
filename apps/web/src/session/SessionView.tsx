@@ -330,7 +330,7 @@ export function SessionView({ client, env, machines, session, terminals = [], on
     const failures: string[] = [];
     try {
       for (const file of picked) {
-        try { ready.push(await prepareAttachment(file)); }
+        try { ready.push(await prepareAttachment(file, client.slowLink?.(env.id))); }
         catch (e: any) { failures.push(`${file.name}: ${errorMessage(e)}`); }
       }
       let before = 0;

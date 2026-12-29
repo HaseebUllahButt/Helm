@@ -317,7 +317,7 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
     try {
       for (const file of chosen) {
         try {
-          const prepared = await prepareAttachment(file);
+          const prepared = await prepareAttachment(file, client.slowLink?.(env.id));
           if (isImageAttachment(prepared) && !seesImages) failures.push(`${file.name || 'image'}: this model cannot see images`);
           else ready.push(prepared);
         } catch (failure) { failures.push(`${file.name || 'file'}: ${errorMessage(failure, { fallback: 'Helm cannot read the file.' })}`); }

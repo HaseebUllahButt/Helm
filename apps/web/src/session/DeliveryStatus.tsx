@@ -91,6 +91,7 @@ export function DeliveryStatus({ client, env, id, machine, numbered = false }: {
   const messages = pending.filter(action => action.method === 'session.deliver' && typeof action.params.data === 'string');
   const others = pending.filter(action => !messages.includes(action));
   const note = slow ? `${machine ? `${machine}'s` : 'The'} link is slow. Your message waits to send.` : `Sending to ${name}…`;
+  const sentPart = (action: any) => client.uploadedPart?.(action.legacyRetryId ?? action.actionId);
   const checked = (numbered || pending.some(action => action.delivery) || failures.some(action => action.delivery)) && lastCheck
     ? `Last check ${new Date(lastCheck).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}` : '';
   const retryFailed = (action: any) => {
@@ -109,7 +110,8 @@ export function DeliveryStatus({ client, env, id, machine, numbered = false }: {
         {action.params.attachments?.length > 0 && <p>{action.params.attachments.length === 1 ? '1 attached file' : `${action.params.attachments.length} attached files`}</p>}
         <p className="sending-note"><span className="sending-dot" aria-hidden="true" />{
           action.delivery?.reason || (action.delivery?.state === 'sent' ? 'The agent has not confirmed this message.'
-            : action.delivery?.state === 'queued' ? 'Waiting for the agent.' : note)
+            : action.delivery?.state === 'queued' ? 'Waiting for the agent.'
+            : sentPart(action) !== undefined ? `Sending to ${name}… ${Math.floor(sentPart(action)! * 100)}%` : note)
         }</p>
         {checked && <p>{checked}</p>}
       </div>

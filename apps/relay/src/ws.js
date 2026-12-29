@@ -968,7 +968,7 @@ export function createWsLayer() {
     // Protocol/transport errors occur before the JSON message handler. Keep
     // a malformed frame confined to its socket, including normal close cleanup.
     sock.on('error', () => sock.terminate());
-    sock.here = !!auth.local;
+    sock.here = !!auth.local && process.env.BENCH_FAR_PAGES !== '1'; // scripts/bench-app.mjs --wire
     sock.isAlive = true;
     sock.progressBytes = sock._socket?.bytesRead ?? 0;
     sock.on('pong', () => { sock.isAlive = true; });
@@ -1023,8 +1023,10 @@ export function createWsLayer() {
       clients.set(sock, new Set());
       markSeen(sock.sub);
       sock.chunks = asked.get('chunks') === '1';
+      // The app sends a photo in pieces, so small requests pass between them.
+      sock.pieced = asked.get('pieces') === '1';
       send(sock, T.WELCOME, { version: PROTOCOL_VERSION, role: 'client', ...(sock.binaryTunnel ? { binaryTunnel: 1 } : {}),
-        ...(sock.chunks ? { chunks: 1 } : {}), ...(sock.lanes ? { lanes: 1 } : {}) });
+        ...(sock.chunks ? { chunks: 1 } : {}), ...(sock.lanes ? { lanes: 1 } : {}), ...(sock.pieced ? { pieces: 1 } : {}) });
     }
 
     sock.on('message', (raw) => {
@@ -1034,7 +1036,7 @@ export function createWsLayer() {
       // Authenticated traffic is liveness evidence even when a pong is
       // waiting behind file data on a slow connection.
       sock.isAlive = true;
-      if (sock.lanes) {
+      if (sock.lanes || sock.pieced) {
         const whole = (sock.pieces ??= new FramePieces()).take(msg);
         if (whole === null) return;
         if (whole !== undefined) { if (passReply(sock, whole)) return; try { msg = decodeTunnelFrame(whole); } catch { return; } }

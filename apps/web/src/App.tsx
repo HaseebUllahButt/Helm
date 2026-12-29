@@ -1,6 +1,6 @@
 import { errorMessage } from './errors';
 import { groqDirect, keepVoice, keptVoice, toBase64, type DirectVoice } from './session/voice';
-import { useCallback, useEffect, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Confirm } from './Modal';
 import { openScreen, showScreen, screenReady, type ScreenReady } from './screen';
 import { useNow } from './useNow';
@@ -45,6 +45,8 @@ import { engineOf } from './engines';
 import { useViewingReport } from './useViewingReport';
 import { ownTerminal, byRecent } from './screens/common';
 import { Gear } from './screens/icons';
+import { loadHighlighting } from './md';
+import { SEND_NOTE_AFTER_MS } from './session/DeliveryStatus';
 import { whereOf, HomeRow, StatusChip, Fold, NeedCard, PagedRows, SETTLED_FIRST, SETTLED_STEP } from './screens/ThreadRows';
 import { shareHopTarget, clearShareHop, ShareHop } from './screens/ShareHop';
 import { type Auth, Login } from './screens/Login';
@@ -259,6 +261,8 @@ function Shell({ client, conn, onSignOut }: {
       void SessionView.preload();
       void NativeAgentView.preload();
       void StartingChatView.preload();
+      void loadHighlighting();
+      window.dispatchEvent(new Event('helm:list-ready'));
     });
     return () => cancelAnimationFrame(frame);
   }, [listReady]);
@@ -564,11 +568,40 @@ function Shell({ client, conn, onSignOut }: {
     resume();
     return () => { off(); clearInterval(timer); };
   }, [client]);
+  // After the app opens, the machines show as online a moment after the
+  // connection does. A waiting message goes then, not at the next 15 s check.
+  const onlineIds = envs.filter((e) => e.online).map((e) => e.id).join(',');
+  useEffect(() => { if (onlineIds) void client.resumeAllActions?.((env) => onlineNow.current(env)); }, [client, onlineIds]);
 
   useEffect(() => {
     if (conn.online) { setDownSince(null); return; }
     setDownSince((t) => t ?? Date.now());
   }, [conn.online]);
+  // A weak signal drops for a moment many times an hour. Words that come and
+  // go each time say nothing, so only a drop that lasts is shown.
+  const [downShown, setDownShown] = useState(false);
+  useEffect(() => {
+    if (conn.online) { setDownShown(false); return; }
+    const timer = setTimeout(() => setDownShown(true), 800);
+    return () => clearTimeout(timer);
+  }, [conn.online]);
+  const calmConn = useMemo(() => conn.online || downShown ? conn : { online: true, reachable: true }, [conn, downShown]);
+
+  // Chats with a message that this device could not send yet, for their rows.
+  const [unsentIn, setUnsentIn] = useState<ReadonlySet<string>>(() => new Set());
+  useEffect(() => {
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const look = () => {
+      timer = undefined;
+      const now = Date.now(), waiting = (client.pendingActions?.() ?? []).filter((item: any) => item.method === 'session.deliver');
+      const late = new Set<string>(waiting.filter((item: any) => now - (item.savedAt ?? 0) >= SEND_NOTE_AFTER_MS && !item.delivery).map((item: any) => `${item.env}:${item.params.id}`));
+      setUnsentIn((was) => was.size === late.size && [...late].every((key) => was.has(key)) ? was : late);
+      if (waiting.length) timer = setTimeout(look, SEND_NOTE_AFTER_MS);
+    };
+    look();
+    const off = client.on((_env, kind) => { if (kind === 'delivery' || kind === 'connection') timer ??= setTimeout(look, 500); });
+    return () => { off(); clearTimeout(timer); };
+  }, [client]);
 
   useEffect(() => {
     return client.on((e, kind, payload) => {
@@ -1436,7 +1469,7 @@ function Shell({ client, conn, onSignOut }: {
   const isOpen = ({ env: e, s }: { env: Environment; s: Session }) => selected === e.id && view.kind === 'session' && view.session.id === s.id;
   const homeRow = (x: { env: Environment; s: Session }, slim = false) => {
     const calls = rowCallsFor(x.env, x.s);
-    return <HomeRow envId={x.env.id} key={x.s.id} s={x.s} machine={x.env.name} slim={slim} selected={isOpen(x)} onOpen={calls.onOpen} actions={calls.actions} />;
+    return <HomeRow envId={x.env.id} key={x.s.id} s={x.s} machine={x.env.name} slim={slim} note={unsentIn.has(`${x.env.id}:${x.s.id}`) ? 'Not sent yet' : undefined} selected={isOpen(x)} onOpen={calls.onOpen} actions={calls.actions} />;
   };
   // A chat you have open is a chat you have seen, including what it finishes while you watch.
   const openId = view.kind === 'session' ? view.session.id : null;
@@ -1611,7 +1644,7 @@ function Shell({ client, conn, onSignOut }: {
   // HTTP is "reconnecting", quietly; only a long silence from everything
   // deserves red.
   const downFor = downSince ? Date.now() - downSince : 0;
-  const status = conn.online ? 'live' : conn.reachable ? 'reconnecting' : downFor > 12_000 ? 'offline' : 'connecting';
+  const status = calmConn.online ? 'live' : conn.reachable ? 'reconnecting' : downFor > 12_000 ? 'offline' : 'connecting';
 
   const hasOnlineMachine = envs.some((e) => e.online);
   const homeMachines = envs.map((e) => ({ env: e, running: workingThreadsOn(e).length, waiting: e.online ? waitingCountOn(e) : 0 }));
@@ -1619,7 +1652,7 @@ function Shell({ client, conn, onSignOut }: {
   return (
     <div className="shell">
       <aside className={`sidebar${!showMain ? ' showing' : ''}${wide && sidebarCollapsed ? ' collapsed' : ''}`}>
-        <SidebarScene look={header}>
+        <SidebarScene look={header} ready={listReady}>
           <div className="bar side">
             {/* The logo goes home: on a wide screen the machines overview,
                 on a phone this list. Nothing else leaves a machine. */}
@@ -1993,7 +2026,7 @@ function Shell({ client, conn, onSignOut }: {
         ) : (view.session.driver || (sessions[env.id] ?? []).find((s) => s.id === view.session.id)?.driver) ? (
           <DrivenSession
             key={`${env.id}:${view.session.id}`}
-            client={client} env={env} machines={envs} conn={conn} onTranscribe={transcribeVia(env.id)} reviewChildren={view.reviewChildren}
+            client={client} env={env} machines={envs} conn={calmConn} onTranscribe={transcribeVia(env.id)} reviewChildren={view.reviewChildren}
             onSendTask={view.session.quick || view.session.external || view.session.brain || view.session.engine === 'shell'
               ? undefined : () => push({ kind: 'transfer', cwd: view.session.cwd, session: view.session })}
             onSendFolder={view.session.quick || !view.session.cwd ? undefined : () => push({ kind: 'transfer', cwd: view.session.cwd })}

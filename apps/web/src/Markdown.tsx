@@ -12,13 +12,6 @@ import { drawMath } from './math';
  * connection or a missing chunk must never expose raw Markdown to the reader.
  */
 
-/** Warm the chunk while the machine list is being read, not when it is needed. */
-const idle = (fn: () => void) =>
-  ('requestIdleCallback' in globalThis
-    ? (globalThis as any).requestIdleCallback(fn, { timeout: 2000 })
-    : setTimeout(fn, 200));
-idle(loadHighlighting);
-
 function useHighlighting() {
   const [ready, setReady] = useState(hasHighlighting);
   useEffect(() => {

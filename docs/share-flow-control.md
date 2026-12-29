@@ -71,6 +71,20 @@ time: receivers keep at most eight part frames.
   use earlier frames to decode later ones. The viewer can replace a picture
   once it has decoded it.
 
+## A phone on one bar
+
+- The app sends a photo or recording in pieces when the hub's welcome says
+  `pieces: 1`, with a ping behind each piece. The answers keep the socket
+  alive, move the request's time limit and give the percentage. Never send
+  such a request whole: it hides the ping, and the app drops a good link.
+- Do not start a second copy of a slow reply over HTTP while the hub's
+  socket still brings frames. It is the same link, so both come later.
+- A page read before the owner asks stays small until a large reply proves
+  that the link is fast (`quickLink`). Unknown is not fast.
+- A device with no chat list asks for `first` rows, then for the rest as
+  changes. A list with `more` is not whole: do not save it as the machine's
+  list and do not take a missing chat as deleted.
+
 ## Benchmark
 
 Loopback, Laptop, 2026-10-13, 50 MiB to a slow visitor: median 3.37 s before
@@ -86,3 +100,7 @@ HELM_FLOW_REPO=/absolute/path/to/untouched/source \
 The other source needs its dependencies installed; `HELM_FLOW_RUNS` sets
 the repeat count. All Helm paths are temporary; no real daemon, network or
 chat is touched.
+
+For a phone on a slow link, build the web app and run
+`node scripts/bench-app.mjs --wire` (`--down 12 --up 6 --rtt 600`). It lists
+the time and the bytes of each step, and what the bytes were.

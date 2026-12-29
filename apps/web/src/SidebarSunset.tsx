@@ -43,7 +43,17 @@ export function skyAt(date: Date): Sky {
   return 'night';
 }
 
-export function SidebarScene({ look, children }: { look: HeaderStyle; children?: ReactNode }) {
+/**
+ * With `ready` false the painting waits, so on a first visit over a slow link
+ * it does not hold back the chats. A page with a service worker has it saved.
+ */
+export function SidebarScene({ look, ready = true, children }: { look: HeaderStyle; ready?: boolean; children?: ReactNode }) {
+  const [art, setArt] = useState(() => ready || !!navigator.serviceWorker?.controller);
+  useEffect(() => {
+    if (ready) { setArt(true); return; }
+    const timer = setTimeout(() => setArt(true), 15_000);
+    return () => clearTimeout(timer);
+  }, [ready]);
   const [time, setTime] = useState(() => skyAt(new Date()));
   useEffect(() => {
     if (look.light !== 'auto') return;
@@ -60,7 +70,7 @@ export function SidebarScene({ look, children }: { look: HeaderStyle; children?:
       '--scene-accent': accent,
       '--scene-light': sky === 'art' || photo ? 'none' : `linear-gradient(165deg, ${top}, ${mid}, ${low})`,
     } as React.CSSProperties}>
-    {look.scene !== 'plain' && <div className="scene-art" aria-hidden="true">
+    {look.scene !== 'plain' && art && <div className="scene-art" aria-hidden="true">
       <img src={photo ? look.photo : sceneUrl(look.scene)} alt=""
         style={photo ? {objectPosition: `50% ${look.position}%`} : undefined}/>
     </div>}

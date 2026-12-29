@@ -3325,6 +3325,13 @@ button.newchat-twisty:hover { background: var(--hover); color: var(--text); }
 .tri-row:is(.mood-working, .mood-needs, .mood-failed, .mood-unread) .tri-title { color: var(--text); }
 .tri-row:is(.mood-needs, .mood-failed) .tri-title { font-weight: 600; }
 .tri-row.mood-unread .tri-title { font-weight: 500; }
+/* Swipe left to archive: the row moves and shows the word behind it. */
+.tri-row { touch-action: pan-y; }
+.tri-row > .rowmain { transition: transform .18s ease; }
+.tri-row[data-swipe] { position: relative; overflow: hidden; }
+.tri-row[data-swipe] > * { transform: translateX(var(--swipe, 0)); transition: none; }
+.tri-row[data-swipe]::after { content: 'Archive'; position: absolute; inset: 0 0 0 auto; display: flex; align-items: center; padding: 0 18px; font-size: var(--t-body); color: var(--mutedfg); pointer-events: none; }
+.tri-row[data-armed]::after { color: var(--text); font-weight: 600; }
 /* A row with its menu open sits above the rows around it. */
 .row.rowx.tri-row:has(.rowend[aria-expanded="true"]) { z-index: 5; }
 

@@ -28,8 +28,8 @@ before(async()=>{
       token:'helm1.'+btoa(JSON.stringify({net:'send-test',sub:'fixture'}))+'.test',relay:'http://send-shell.test',
       environments:async()=>({environments:[source,target]}),openDirect:async()=>{},route:async()=>null,watchLatency:()=>()=>{},subscribe:()=>{},
       on:fn=>{listeners.add(fn);return()=>listeners.delete(fn)},
-      // Set by the real constructor, which this stub skips: the chat list the device holds.
-      lists:new Map(),
+      // Set by the real constructor, which this stub skips.
+      lists:new Map(),asked:new Map(),uploads:new Map(),
       rpc:async(env,method,params)=>{
         window.calls.push({env,method,params});
         if(method==='send.list')return {jobs:env==='source'?jobs:[]};
@@ -60,7 +60,7 @@ before(async()=>{
     });
     window.visit=(view,selected='source')=>{const state={helm:1,selected,stack:[{kind:'env'},view],depth:1};history.pushState(state,'');dispatchEvent(new PopStateEvent('popstate',{state}));};
     createRoot(document.getElementById('root')).render(<Shell client={client} conn={{online:true,reachable:true}} onSignOut={()=>{}}/>);
-  `,resolveDir:process.cwd(),loader:'tsx'},plugins:[{name:'shell-export',setup(builder){builder.onLoad({filter:/\/App\.tsx$/},async({path})=>({contents:await readFile(path,'utf8')+'\nexport { Shell };',loader:'tsx'}));}}],bundle:true,write:false,format:'iife',jsx:'automatic'})).outputFiles[0].text;
+  `,resolveDir:process.cwd(),loader:'tsx'},plugins:[{name:'shell-export',setup(builder){builder.onLoad({filter:/\.css$/},()=>({contents:'',loader:'empty'}));builder.onLoad({filter:/\/App\.tsx$/},async({path})=>({contents:await readFile(path,'utf8')+'\nexport { Shell };',loader:'tsx'}));}}],bundle:true,write:false,format:'iife',jsx:'automatic'})).outputFiles[0].text;
   browser=await chromium.launch({headless:true,...(process.env.HELM_TEST_CHROMIUM?{executablePath:process.env.HELM_TEST_CHROMIUM}:{})});
 });
 after(async()=>browser?.close());

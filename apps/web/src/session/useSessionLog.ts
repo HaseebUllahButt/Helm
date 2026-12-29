@@ -5,6 +5,8 @@ import { apply, emptyLog, type HelmEvent, type Item, type LogState, type Permiss
 import { loadCached, loadMessages, peekCached, saveCached, savedLast } from './logCache';
 
 export const TAIL = 200;
+/** One page of a chat on a slow link: about 12 KB on the wire. */
+export const SMALL_PAGE = 48_000;
 const CATCH_UP = 1000;
 const CATCH_UP_PAGES = 10;
 const RENEW_MS = 10_000;
@@ -121,8 +123,8 @@ const ahead = new WeakMap<Client, Map<string, Ahead>>();
 let reader: Client | undefined;
 export function readAheadWith(client: Client) { reader = client; }
 const lastPage = (client: Client, env: string, id: string, saved?: Saved | null) =>
-  client.rpc<History>(env, 'session.events', { id, tail: TAIL, deferOutput: true,
-    ...(saved ? { have: haveOf(saved) } : {}) }, 20_000);
+  client.rpc<History>(env, 'session.events', { id, tail: TAIL, deferOutput: true, lean: true,
+    ...(client.slowLink?.(env) ? { pageBytes: SMALL_PAGE } : {}), ...(saved ? { have: haveOf(saved) } : {}) }, 20_000);
 /** Ask at once for a chat this device does not hold; else read the copy first and ask only for the rest. */
 function firstPage(client: Client, env: string, id: string) {
   const saved = peekCached(env, id);
@@ -352,7 +354,7 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
         const events: HelmEvent[] = [];
         for (let page = 0; page < CATCH_UP_PAGES; page++) {
           const since = events.at(-1)?.seq ?? after;
-          const r = await client.rpc<History>(env, 'session.events', { id: sessionId, since, limit: CATCH_UP }, 20_000);
+          const r = await client.rpc<History>(env, 'session.events', { id: sessionId, since, limit: CATCH_UP, lean: true }, 20_000);
           // A joined row stands for the numbers from its `from` to its own.
           const joins = r.last === since ? !r.events.length
             : !!r.events.length && Math.min(...r.events.map(event => event.from ?? event.seq)) <= since + 1;
@@ -571,9 +573,9 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
       pagingBack = true; setLoadingEarlier(true);
       const version = windowVersion, started = Date.now();
       if (started - earlierAt > 10_000) earlierBytes = 0;
-      const pageBytes = quiet ? 1_000_000 : earlierBytes;
+      const pageBytes = quiet ? 1_000_000 : client.slowLink?.(env) ? SMALL_PAGE : earlierBytes;
       try {
-        const r = await client.rpc<History>(env, 'session.events', { id: sessionId, before: first, ...(pageBytes ? { pageBytes } : {}) }, 30_000);
+        const r = await client.rpc<History>(env, 'session.events', { id: sessionId, before: first, lean: true, ...(pageBytes ? { pageBytes } : {}) }, 30_000);
         earlierAt = Date.now();
         earlierBytes = earlierAt - started < 700 ? Math.min(1_000_000, (earlierBytes || 128_000) * 2) : 0;
         if (!visible() || version !== windowVersion) return false;

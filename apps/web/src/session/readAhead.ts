@@ -2,7 +2,7 @@ import type { Client, Environment, Session } from '../client';
 import { listedThread } from '../format';
 import { isUnread, moodOf } from '../threadStatus';
 import { HOT_CHATS, inMemory, loadCached, loadHeads, saveCached, savedLast } from './logCache';
-import { chatOpen, haveOf, joinPage, keptChat, refreshKept, TAIL, type History } from './useSessionLog';
+import { chatOpen, haveOf, joinPage, keptChat, refreshKept, SMALL_PAGE, TAIL, type History } from './useSessionLog';
 
 /**
  * Keep the chats the owner is most likely to open on this device, so that a
@@ -48,6 +48,9 @@ export function startReadAhead(client: Client, state: () => State) {
   if (typeof client.readAhead !== 'function') return { poke() {}, stop() {} };
   const tried = new Map<string, { seq: number; at: number; failed: number }>();
   const nextAt = new Map<string, number>(), reading = new Set<string>(), slow = new Set<string>();
+  // Small pages until a large reply proves the link: the first full page kept
+  // the chat that the owner tapped waiting for seconds on a slow one.
+  const small = (env: string) => slow.has(env) || cellular() || client.quickLink?.(env) === false;
   let timer: ReturnType<typeof setTimeout> | undefined, due = 0;
   let stopped = false, ready = false;
 
@@ -92,8 +95,8 @@ export function startReadAhead(client: Client, state: () => State) {
     try {
       const kept = keptChat(key), saved = kept ?? await loadCached(env, s.id);
       const started = Date.now();
-      const page = await client.readAhead<History>(env, { id: s.id, tail: TAIL, deferOutput: true,
-        ...(saved ? { have: haveOf(saved) } : {}), ...(slow.has(env) || cellular() ? { pageBytes: 48_000 } : {}) });
+      const page = await client.readAhead<History>(env, { id: s.id, tail: TAIL, deferOutput: true, lean: true,
+        ...(saved ? { have: haveOf(saved) } : {}), ...(small(env) ? { pageBytes: SMALL_PAGE } : {}) });
       const took = Date.now() - started;
       const bytes = page.events.length ? JSON.stringify(page.events).length : 0;
       if (bytes > 20_000) { if (bytes / Math.max(1, took) < SLOW_BYTES_PER_MS) slow.add(env); else slow.delete(env); }
