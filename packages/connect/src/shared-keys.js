@@ -6,7 +6,10 @@ import { SharedKeyStore, endedChat, keyHome, keyName, keyNames, readOnlyChat,
   readPrivate, validChat, validToken, writePrivate } from './shared-key-store.js';
 
 const REQUEST = /^keys-([a-f0-9]{32})$/;
-const SILENCE_MS = 90_000;
+/** `helm run --key` asks again every 10 s. After this silence it has stopped. */
+const SILENCE_MS = 45_000;
+/** A command that still waits reads its answer at once. */
+const UNHEARD_MS = 15_000;
 const deny = message => Object.assign(new Error(message), { deliveryNotSent: true });
 
 const sameRequest = (a, b) => JSON.stringify(a) === JSON.stringify(b);
@@ -16,11 +19,12 @@ export class SharedKeys {
   #running = new Map();
   #closing = new Set();
   #granted = new Set();
-  #timers = new Map();
+  /** Requests whose command read the answer. */
+  #heard = new Set();
 
   constructor({ sessions, network, rpc, store = new SharedKeyStore(), directory = join(HELM_DIR, 'shared-keys', 'requests'),
-    now = Date.now, publicKey = () => codeKeyInfo().codePubkey, open = openSharedKeyPacket }) {
-    Object.assign(this, { sessions, network, rpc, store, directory, now, publicKey, open });
+    now = Date.now, tell = null, publicKey = () => codeKeyInfo().codePubkey, open = openSharedKeyPacket }) {
+    Object.assign(this, { sessions, network, rpc, store, directory, now, tell, publicKey, open });
   }
 
   owns(requestId) { return typeof requestId === 'string' && REQUEST.test(requestId); }
@@ -94,18 +98,7 @@ export class SharedKeys {
   }
   #put(id, record, wakeWaiters = true) {
     writePrivate(this.#file(id), record);
-    clearTimeout(this.#timers.get(id));
-    this.#timers.delete(id);
-    if (record.state === 'asking') this.#expire(id, record);
     if (wakeWaiters) for (const wake of this.#waiting.get(id) ?? []) wake();
-  }
-
-  #expire(id, record) {
-    const timer = setTimeout(() => {
-      try { this.cancel(id); } catch { /* A write error must not stop the daemon. */ }
-    }, Math.max(0, record.seen + SILENCE_MS - this.now()));
-    timer.unref();
-    this.#timers.set(id, timer);
   }
 
   async restore() {
@@ -115,16 +108,33 @@ export class SharedKeys {
       const id = file.endsWith('.json') ? file.slice(0, -5) : '';
       if (!validToken(id)) continue;
       const record = this.#get(id);
-      if (record?.state === 'asking') this.#expire(id, record);
+      // The card stays as long as its chat, also when the command stopped.
+      if (record?.state === 'asking' && endedChat(this.#session(record.request.chat))) this.#close(id, record, 'cancelled');
     }
     const { grants } = await this.#home('list');
     return this.#active(grants.filter(grant => grant.machine === this.network().self).map(grant => grant.chat));
   }
 
   stop() {
-    for (const timer of this.#timers.values()) clearTimeout(timer);
     for (const list of this.#waiting.values()) for (const wake of list) wake();
   }
+
+  #session(id) { try { return this.sessions.get(id); } catch { return null; } }
+
+  /** The same request from a command that stopped: its card is still open, or its late Allow is not used yet. */
+  #earlier(request) {
+    let files = [];
+    try { files = readdirSync(this.directory); } catch { return null; }
+    for (const file of files) {
+      const id = file.slice(0, -5);
+      if (!file.endsWith('.json') || !validToken(id)) continue;
+      const record = this.#get(id);
+      if (record && sameRequest(record.request, request) && (record.state === 'asking' && this.#silent(record) || record.state === 'allowed' && record.late)) return { id, record };
+    }
+    return null;
+  }
+
+  #silent(record) { return record.left || this.now() - record.seen > SILENCE_MS; }
 
   #chat(id, callerThreadId) {
     if (!validChat(id)) throw new Error('Use shared keys from a chat on this machine.');
@@ -175,6 +185,17 @@ export class SharedKeys {
       }
       return { state: previous.state };
     }
+    const earlier = request.chat && this.#earlier(request);
+    if (earlier?.record.state === 'asking') {
+      this.#put(earlier.id, { ...earlier.record, left: undefined, seen: this.now() });
+      this.#card(earlier.id, earlier.record);
+      return { state: 'asking', id: earlier.id };
+    }
+    // Allowed after the command that starts the new chat had stopped: one start uses it.
+    if (earlier && request.kind === 'chat') {
+      this.#put(earlier.id, { ...earlier.record, late: undefined });
+      return { state: 'allowed', id: earlier.id };
+    }
     if (request.target !== net.self) {
       try { await this.rpc(request.target, 'keys.support', {}); }
       catch (error) {
@@ -212,11 +233,11 @@ export class SharedKeys {
 
   async wait(id) {
     let record = this.#get(id);
-    if (record?.state !== 'asking') return { state: record?.state ?? 'missing' };
+    if (record?.state !== 'asking') { this.#heard.add(id); return { state: record?.state ?? 'missing' }; }
     this.#chat(record.request.chat, record.request.callerThreadId);
     this.#card(id, record);
     const waiters = this.#waiting.get(id) ?? new Set();
-    this.#put(id, { ...record, seen: this.now() }, false);
+    this.#put(id, { ...record, left: undefined, seen: this.now() }, false);
     this.#waiting.set(id, waiters);
     await new Promise(resolve => {
       const done = () => {
@@ -229,12 +250,20 @@ export class SharedKeys {
       waiters.add(done);
     });
     record = this.#get(id);
+    if (record?.state !== 'asking') this.#heard.add(id);
     return { state: record?.state ?? 'missing' };
   }
 
   #close(id, record, state) {
     this.#put(id, { ...record, state });
     this.sessions.closeHelmAsk(record.request.chat, `keys-${id}`, state === 'allowed' ? 'allow' : state === 'denied' ? 'deny' : 'cancelled');
+  }
+
+  /** The command stops waiting. The card stays, and the chat hears the answer. */
+  leave(id) {
+    const record = this.#get(id);
+    if (record?.state === 'asking') this.#put(id, { ...record, left: true });
+    return { ok: true };
   }
 
   cancel(id) {
@@ -249,15 +278,24 @@ export class SharedKeys {
       this.sessions.closeHelmAsk(chat, requestId, 'cancelled');
       throw deny('This key request is no longer open.');
     }
-    if (decision.option === 'deny') { this.#close(id, record, 'denied'); return { ok: true }; }
+    const late = this.#silent(record), names = record.missing.join(', ');
+    // No command waits for this answer any more, so the chat gets it as a message.
+    const say = (text) => {
+      const send = () => {
+        if (this.#heard.has(id) || !this.tell) return;
+        const saved = this.#get(id);
+        if (saved?.state === 'allowed') this.#put(id, { ...saved, late: true });
+        this.tell(chat, id, `[Helm: ${text}]`).catch((error) => console.error(`[helm] shared keys: could not tell ${chat}: ${error.message}`));
+      };
+      if (late) send(); else setTimeout(send, UNHEARD_MS).unref();
+    };
+    if (decision.option === 'deny') { this.#close(id, record, 'denied'); say(`The owner denied the use of ${names}.`); return { ok: true }; }
     if (decision.option !== 'allow') throw deny('Choose Allow for this chat or Deny.');
-    if (this.now() - record.seen > SILENCE_MS) {
-      this.#close(id, record, 'cancelled');
-      throw deny('The chat stopped waiting. Ask the chat to try again.');
-    }
     try { await this.#issue(id, record, true); }
     catch (error) { throw deny(error.message); }
     this.#close(id, record, 'allowed');
+    say(record.request.kind === 'chat' ? `The owner allowed ${names} for the new chat. Run the same command again to start it.`
+      : `The owner allowed ${names} for this chat. Your command had stopped, so run it again.`);
     return { ok: true };
   }
 
@@ -326,10 +364,10 @@ export class SharedKeys {
       this.#machine(net, caller);
       return method === 'keys.support' ? { ok: true } : this.#active(p.chats);
     }
-    if (method === 'keys.request' || method === 'keys.wait' || method === 'keys.cancel') {
+    if (method === 'keys.request' || ['keys.wait', 'keys.leave', 'keys.cancel'].includes(method)) {
       if (!local) throw new Error('Ask for shared keys from your own machine.');
       if (method === 'keys.request') return this.request(p);
-      return method === 'keys.wait' ? this.wait(p.id) : this.cancel(p.id);
+      return method === 'keys.wait' ? this.wait(p.id) : method === 'keys.leave' ? this.leave(p.id) : this.cancel(p.id);
     }
     if (!local && !owner) throw new Error('Manage shared keys from your machine or the Helm app.');
     if (method === 'keys.public') return this.#home('pub');

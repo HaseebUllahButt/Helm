@@ -117,6 +117,27 @@ test('only the intended machine and chat get each grant, and revocation stops th
   assert.ok(!(await local('keys.list', {})).keys.some(key => key.name === 'B'));
 });
 
+test('a late Allow counts, and the chat is told to run the command again', async t => {
+  const { nodes, state, store, cards } = fixture(t), told = [];
+  store.set('APP_KEY', secret);
+  nodes.bbb.tell = async (...message) => { told.push(message); };
+  const chat = { id: id(), title: 'Late', status: 'idle' };
+  state.bbb.set(chat.id, chat);
+  const rpc = (method, params) => nodes.bbb.dispatch(method, params, 'bbb');
+  const request = { id: token(), names: ['APP_KEY'], target: 'aaa', kind: 'command', chat: chat.id };
+  await rpc('keys.request', request);
+  await rpc('keys.leave', { id: request.id });
+  assert.equal(cards.size, 1);
+  // The same command again goes on with the same card.
+  const again = await rpc('keys.request', { ...request, id: token() });
+  assert.deepEqual(again, { state: 'asking', id: request.id });
+  await rpc('keys.leave', { id: request.id });
+  await nodes.bbb.answer(chat.id, 'keys-' + request.id, { option: 'allow' });
+  assert.equal(told.length, 1);
+  assert.match(told[0][2], /allowed APP_KEY for this chat/);
+  assert.deepEqual(await rpc('keys.request', { ...request, id: token() }), { state: 'allowed' });
+});
+
 test('requests reject unsupported destinations, read-only chats and untrusted callers', async t => {
   const { nodes, store, state } = fixture(t);
   store.set('ONLY', secret);

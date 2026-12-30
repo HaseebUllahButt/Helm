@@ -737,6 +737,7 @@ const DETAILS = {
   One word is a shell line: helm sudo -- "apt update && apt upgrade -y".
   Never run sudo yourself and never ask the owner for the password.
   Allow for 15 min lets this chat run more admin commands with no card.
+  Helm never runs a command after its helm sudo ended.
   If Helm restarts while the command runs, helm sudo says so: check the
   result before you run it again.
   It runs on this machine only; --machine is not supported yet.`,

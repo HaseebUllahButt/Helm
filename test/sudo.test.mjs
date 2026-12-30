@@ -167,12 +167,24 @@ test('after a restart, the same request id shows the card again; a command that 
 
   // Now it runs, and Helm restarts while it does.
   await sessions.answer(session.id, asked.requestId, { option: 'allow' });
+  await runs.wait({ requestId: asked.requestId, from: 0, wait: 0 });
   sessions.helmAsks.stop();
   runs = make();
   const lost = await runs.wait({ requestId: asked.requestId, from: 0, wait: 0 });
   assert.equal(lost.state, 'lost');
   assert.match(lost.message, /Check the result before you run it again/);
   assert.equal((await ask('echo again', { requestId: asked.requestId })).state, 'lost');
+});
+
+test('Allow runs nothing when helm sudo was killed, and the chat says so', async (t) => {
+  const { sessions, session, cards, events, ask, dir } = await setup(t, { confirmMs: 50 });
+  const asked = await ask(`touch ${dir}/never`);
+  await sessions.answer(session.id, asked.requestId, { option: 'allow' });
+  const said = () => events().find((e) => e.type === 'item.done' && e.id === asked.requestId);
+  while (!said()) await new Promise((resolve) => sessions.once('event', resolve));
+  assert.match(said().error, /did not run/);
+  assert.equal(existsSync(join(dir, 'never')), false);
+  assert.equal(cards().length, 0);
 });
 
 test('cancel closes the card, and stops a running command', async (t) => {

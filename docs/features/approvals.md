@@ -51,6 +51,7 @@ Pick **fake-ask** in New chat: every message asks to run `echo hi` first.
   card and the waiting box show "Run as admin"; Allow once prints `hi`.
   Restart the copy while the card waits: the card comes back with the same
   id and `helm sudo` keeps waiting. Ctrl+C closes the card (exit 130).
+  Kill `helm sudo` and allow the card: Helm runs nothing and says so in the chat.
 - **Traps:** an agent runs as the same user as Helm. The AES-256-GCM seal
   (`~/.helm/sudo/`, 0600, left out of backups) and the rule keep the
   password out of sight, but they are not a wall against a hostile agent:
