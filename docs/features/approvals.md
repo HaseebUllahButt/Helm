@@ -116,7 +116,8 @@ Pick **fake-ask** in New chat: every message asks to run `echo hi` first.
 
 ## The waiting box
 - **Rules (owner, 2026-10-28):** every waiting chat except the open one is
-  in one black box at the top centre (`WaitingIsland.tsx`). Closed it is a
+  in one black box at the top centre (`WaitingIsland.tsx`). It has a row of
+  its own above the page, so it never covers a chat's name or buttons. Closed it is a
   pill: the first chat and "+n". A chat that starts waiting opens it for
   12 s without a dimmed screen and without keys. Opened by a click, it dims
   the screen and takes keys: Ctrl+Enter says yes, Ctrl+1..9 or

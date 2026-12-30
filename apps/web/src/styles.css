@@ -1972,8 +1972,12 @@ button.ghost.codex-login { width: auto; margin: 8px auto; min-height: 42px; padd
 @keyframes island-in { from { opacity: 0; transform: translateX(-50%) translateY(-10px) scale(.92); } }
 @media (max-width: 899px) {
   .sidebar.showing ~ .island:not(.open) { width: min(300px, calc(100vw - 168px)); }
-  .main.showing:has(.settings-page):has(~ .island) { padding-top: calc(env(safe-area-inset-top) + 54px); }
 }
+/* It has a row of its own above every page, so it never covers a chat's name
+   or its buttons. The row stays while the box is open: the page does not jump. */
+.main:has(~ .island) { padding-top: calc(env(safe-area-inset-top) + 54px); }
+.main:has(~ .island) > .bar { padding-top: 9px; }
+.main:has(~ .island) > .changes { top: calc(env(safe-area-inset-top) + 54px); }
 /* On a wide screen it sits over the middle of the chat, not of the window. */
 @media (min-width: 900px) {
   .island { left: calc(var(--sidebar-w) + (100vw - var(--sidebar-w)) / 2); width: 300px; }
