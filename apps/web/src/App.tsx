@@ -25,6 +25,8 @@ import { ErrorBar } from './ErrorBar';
 import { SidebarScene } from './SidebarSunset';
 import { useSidebarHeader } from './useSidebarHeader';
 import { WatchHelpers, attentionRows, rowId, type Teams, type AttentionRow } from './WaitingHelpers';
+import { landOn } from './session/chatFind';
+import { searchHeld } from './session/heldSearch';
 import { WaitingIsland, waitingKey, type IslandCall } from './WaitingIsland';
 import { MachineUpdateNotice } from './MachineUpdateNotice';
 import { sameSends, sending, useSendPart, useSendWatch } from './send/store';
@@ -265,10 +267,10 @@ function Shell({ client, conn, onSignOut }: {
     if (!listReady) return;
     const frame = requestAnimationFrame(() => {
       void DrivenSession.preload();
+      void Home.preload();
       void SessionView.preload();
       void NativeAgentView.preload();
       void StartingChatView.preload();
-      void Home.preload();
       for (const part of [NewChat, Palette, ShortcutsHelp, EnvView, Home, Start, SidebarEditor, DotView, BrainView]) void part.preload();
       void import('./md').then((m) => m.loadHighlighting()).catch(() => {});
       window.dispatchEvent(new Event('helm:list-ready'));
@@ -786,12 +788,13 @@ function Shell({ client, conn, onSignOut }: {
    * is marked `same` so the palette shows it once.
    */
   const searchSaid = useCallback(async (query: string, onResults?: (results: PaletteSearchResults) => void): Promise<PaletteSearchResults> => {
-    type Hit = { id: string; title: string; cwd: string; quick: boolean; engine: string; archived: boolean; who: 'you' | 'agent' | 'title'; snippet: string; at: number; updatedAt: number };
+    type Hit = { id: string; title: string; cwd: string; quick: boolean; engine: string; archived: boolean; who: 'you' | 'agent' | 'title'; snippet: string; at: number; updatedAt: number; seq?: number };
     const live = envs.filter((e) => e.online);
+    const away = envs.filter((e) => !e.online && sessionsNow.current[e.id]?.length).map((e) => e.name);
     const found: PaletteItem[] = [];
     const failedMachines: string[] = [];
     const results = (): PaletteSearchResults => ({
-      items: [...found].sort((a, b) => (b.at ?? 0) - (a.at ?? 0)), failedMachines: [...failedMachines],
+      items: [...found].sort((a, b) => (b.at ?? 0) - (a.at ?? 0)), failedMachines: [...failedMachines], away,
     });
     await Promise.all(live.map(async (e) => {
       try {
@@ -803,12 +806,24 @@ function Shell({ client, conn, onSignOut }: {
           return {
             id: `said:${e.id}:${hit.id}`, same: `t:${e.id}:${hit.id}`, group: 'said', title: hit.title || 'Untitled chat', engine: hit.engine, at: hit.at,
             sub: `${hit.snippet ? `${who}${hit.snippet}` : hit.quick ? 'sketch' : hit.cwd} · ${e.name}${hit.archived ? ' · archived' : ''}`,
-            run: () => openSessionRef.current(e.id, session),
+            run: () => { if (hit.seq && hit.who !== 'title') landOn(e.id, hit.id, hit.seq, query); openSessionRef.current(e.id, session); },
           };
         }));
       } catch { failedMachines.push(e.name); }
       onResults?.(results());
     }));
+    // A machine that is away cannot look. This device has the chats it opened.
+    if (away.length) {
+      const known = new Map<string, { e: Environment; s: Session }>(envs.filter((e) => !e.online).flatMap((e) => (sessionsNow.current[e.id] ?? []).map((s) => [`${e.id}:${s.id}`, { e, s }] as [string, { e: Environment; s: Session }])));
+      for (const hit of await searchHeld(known.keys(), query, 12)) {
+        const { e, s } = known.get(hit.key)!;
+        found.push({
+          id: `said:${e.id}:${s.id}`, same: `t:${e.id}:${s.id}`, group: 'said', title: s.title || 'Untitled chat', engine: s.engine, at: hit.at,
+          sub: `${hit.you ? 'You' : 'Agent'}: ${hit.snippet} · ${e.name} · away`,
+          run: () => { landOn(e.id, s.id, hit.seq, query); openSessionRef.current(e.id, s); },
+        });
+      }
+    }
     return results();
   }, [envs, client]);
 
@@ -1897,6 +1912,9 @@ function Shell({ client, conn, onSignOut }: {
           <Home
             needs={blocked.length ? blocked.map(needRow) : null}
             client={client} near={lastMachine.current} onBack={!wide ? back : undefined}
+            place={!wide && view.kind === 'quick' ? view.place : undefined} last={lastFolder}
+            onOtherFolder={(envId) => setNewChat({ envId, pick: true })} onFolder={rememberChatFolder}
+            onDot={dotHost ? () => push({ kind: 'dot' }) : undefined}
             machines={homeMachines}
             onDashboard={() => push({ kind: 'dashboard' })}
             brain={brainRow()}
@@ -1915,9 +1933,6 @@ function Shell({ client, conn, onSignOut }: {
             // network brain happens once, and going back to a form offering
             // to start the thing you just started is nonsense.
             onStarted={(s) => {
-            place={!wide && view.kind === 'quick' ? view.place : undefined} last={lastFolder}
-            onOtherFolder={(envId) => setNewChat({ envId, pick: true })} onFolder={rememberChatFolder}
-            onDot={dotHost ? () => push({ kind: 'dot' }) : undefined}
               rememberBrain(env.id, s);
               loadSessions(env.id);
               restate([{ kind: 'session', session: s }], env.id);
@@ -2170,6 +2185,7 @@ function Shell({ client, conn, onSignOut }: {
           client={client} envs={envs} envId={newChat.envId} initialFolder={newChat.folder} quick={newChat.quick} near={selected} engineOf={engineOf}
           onDot={dotHost ? () => { setNewChat(null); push({ kind: 'dot' }); } : undefined}
           onFolder={rememberChatFolder}
+          onPicked={newChat.pick ? (envId, folder) => { setNewChat(null); restate([{ kind: 'quick', place: { envId, folder } }], null); } : undefined}
           onClose={() => setNewChat(null)}
           onStarting={(info, run) => { const chat = beginChat(client, info, run, newChat.draft, newChat.replaces); navigate([{ kind: 'env' }, { kind: 'starting', startId: chat.id }], info.envId); }}
         />
@@ -2188,4 +2204,3 @@ function Shell({ client, conn, onSignOut }: {
     </div>
   );
 }
-          onPicked={newChat.pick ? (envId, folder) => { setNewChat(null); restate([{ kind: 'quick', place: { envId, folder } }], null); } : undefined}

@@ -81,6 +81,7 @@ import { loadOwner, mergeOwner, ownerHash, editOwner } from '../../protocol/owne
 import { sidebarVersion, syncSidebar, watchSidebar } from '../../protocol/sidebar.js';
 import { OwnerKeeper, ownerWords, askHidden } from './owner-keeper.js';
 import { SearchIndex } from './search-index.js';
+import { ChatFind } from './chat-find.js';
 import { EVENTS_DIR } from './events.js';
 import { saveCompileCache } from './compile-cache.js';
 import { SendEngine } from './send-engine.js';
@@ -659,6 +660,7 @@ export class Daemon {
     // A chat in its own worktree is also told where its work goes back to.
     this.sessions.delegationBrief = (s) => [helmBrief(loadNetwork() ?? this.net, { parentId: s?.delegation?.parentId ?? null, engine: s?.engine ?? null }), filesNote(s), quickChatNote(s), worktreeNote(s)].filter(Boolean).join('\n');
     // What was said in every chat here, for the search box (search-index.js).
+    this.chatFind = new ChatFind();
     this.search = new SearchIndex({ log: (line) => console.log(`[helm] ${line}`) });
     this.keeper = new OwnerKeeper({
       self: () => this.id, name: () => this.name, network: () => loadNetwork() ?? this.net,
@@ -2377,6 +2379,11 @@ export class Daemon {
         const list = await this.sessions.list();
         await this.search.ready(list);
         return { results: this.search.search(String(p.query ?? ''), list, { limit: Math.min(50, Number(p.limit) || 20) }) };
+      }
+      case M.SESSION_FIND: {
+        await this.sessions.prepareHistory(p.id);
+        this.sessions.events.flushDelta(p.id);
+        return { hits: await this.chatFind.find(this.sessions.get(p.id).id, p.query) };
       }
       case M.OWNER_WORDS:
         return ownerWords(await this.sessions.list(), {

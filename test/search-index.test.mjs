@@ -331,3 +331,22 @@ test('upgrading an old index recovers missed history and retains words from trim
   index.close();
   assert.equal(JSON.parse(readFileSync(file, 'utf8')).v, 2);
 });
+
+test('Find in chat reads the whole log, then only what was added, and again after a rewrite', async () => {
+  const { ChatFind } = await import('../packages/connect/src/chat-find.js');
+  const { dir } = freshDir();
+  const file = join(dir, 'aaa111.jsonl');
+  writeLog(dir, 'aaa111', { reply: ['The **le', 'mon** [recipe](https://x.test/lemon) ', 'is a lemon list.'] });
+  const find = new ChatFind({ dir });
+  // Your message counts once with its echo. The link address is not text on screen.
+  assert.deepEqual(await find.find('aaa111', 'LEMON'), [[2, 1], [10, 2]]);
+  assert.deepEqual(await find.find('aaa111', 'lemon  recipe'), [[10, 1]], 'words across Markdown signs');
+  const added = [{ seq: 12, type: 'item.start', id: 'i3', kind: 'text' }, { seq: 13, type: 'item.delta', id: 'i3', text: 'One more lemon' }, { seq: 14, type: 'item.done', id: 'i3' }].map(line).join('');
+  appendFileSync(file, added.slice(0, -5));
+  assert.equal((await find.find('aaa111', 'lemon')).length, 2, 'a line still being written waits');
+  appendFileSync(file, added.slice(-5));
+  assert.deepEqual((await find.find('aaa111', 'lemon')).at(-1), [14, 1]);
+  writeLog(dir, 'aaa111', { you: 'Only plums in this chat', reply: ['No fruit.'] });
+  assert.deepEqual(await find.find('aaa111', 'lemon'), []);
+  assert.deepEqual(await find.find('no-such-chat', 'lemon'), []);
+});

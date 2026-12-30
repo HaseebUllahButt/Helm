@@ -34,6 +34,8 @@ export interface PaletteItem {
 export interface PaletteSearchResults {
   items: PaletteItem[];
   failedMachines: string[];
+  /** Machines that are away: only the chats kept on this device were searched for them. */
+  away?: string[];
 }
 
 const GROUP = { thread: 'Chats', machine: 'Machines', action: 'Actions', said: 'Said in chats' } as const;
@@ -154,6 +156,7 @@ export function Palette({ items, onClose, engineOf, search, heading, initialFocu
         {failedMachines.length > 0 && <div className="banner" role="status">Helm could not search chats on {failedMachines.join(', ')}.{' '}
           <button className="linkish" onClick={() => { setAttempt((value) => value + 1); input.current?.focus(); }}>Try again</button>
         </div>}
+        {said.q === q.trim() && !!said.away?.length && <p className="find-note" role="status">{said.away.join(', ')} {said.away.length === 1 ? 'is' : 'are'} away. Helm searched only the chats on this device for {said.away.length === 1 ? 'it' : 'them'}.</p>}
         <div className="palette-list" ref={list} role="listbox" id={listId} aria-label="Search results">
           {shown.length === 0 && (asking
             ? <div className="empty quiet" role="status">Helm is searching your chats.</div>
@@ -227,6 +230,8 @@ const SHORTCUTS: [string, [string, string][]][] = [
     ['Shift Enter', 'Add a line to a message'],
     ['↑ ↓', 'Show earlier messages in the box'],
     ['Ctrl Shift Space', 'Dictate a message'],
+    ['Ctrl/⌘ .', 'Stop the agent'],
+    ['Ctrl/⌘ F', 'Find words in the chat'],
     ['Ctrl/⌘ Shift P', 'Pin or unpin the chat'],
     ['Shift Tab', 'Select the next permission mode (in the message box)'],
     ['Ctrl/⌘ Shift Y', 'Select the next thinking level'],

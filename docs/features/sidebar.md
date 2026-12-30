@@ -159,6 +159,16 @@ until `text` starts with "helm / Search anything".
 - **Traps:** the agent's reply is indexed when it finishes, not while it
   streams. Helpers, the brain and terminals are never found.
 - **Traps:** a sleeping machine's screen is empty, not its last list.
+- **Landing (2026-12-30):** a result opens the chat at its message (`seq`) and
+  marks the words for 4 s. A message far above the loaded page is read with
+  only the part around it (`reveal` in `useSessionLog.ts`); that part joins
+  the newest messages when the reader scrolls down to them. The index keeps
+  the start of the last 400 messages of a chat; **Find in chat**
+  (Ctrl/Cmd+F, ⋯, Ctrl/Cmd+K) reads the whole log (`chat-find.js`). F3 stays
+  the browser's own find. For a machine that is away, or one with an older
+  Helm, only the messages on this device are searched, and the bar says so.
+- **Actions of the open chat:** the ⋯ menu and Ctrl/Cmd+K show one list
+  (`chatCommands.ts`). Add a chat action there, not in the menu.
 - **Tests:** `test/browser/ui`, `global-keys`, `sidebar`, `palette-search`;
   `test/machine-kind`, `search-index`.
 
