@@ -114,7 +114,7 @@ test('a failed first join keeps the temporary network usable', async () => {
   starter.provisional = true;
   N.saveNetwork(starter);
   const { join: joinNet } = await import('../packages/connect/src/serve.js');
-  await assert.rejects(joinNet({ code: 'NOPE-2345', at: base }), /unknown or expired invite/);
+  await assert.rejects(joinNet({ code: 'NOPE-2345', at: base }), /does not exist or expired/);
   assert.equal(N.loadNetwork().id, starter.id);
   assert.equal(N.loadNetwork().provisional, true);
 });

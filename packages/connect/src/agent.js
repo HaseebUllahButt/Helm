@@ -729,10 +729,12 @@ export class Daemon {
     // reconnect. After a reboot one stuck reconnect held every new chat and
     // every message for 13 minutes; each driver already waits for its own.
     let restored;
+    const startedAt = Date.now();
     const recordsRestored = new Promise((resolve) => { restored = resolve; });
     const resumed = this.sessions.adoptTerminals()
       .catch(() => {})
       .then(() => this.sessions.resume({ onRestored: restored }))
+      .then(() => { if (!this.#stopped) return this.sessions.continueCutOff(startedAt); })
       // Logged here: it can fail after new chats were let through.
       .catch((error) => { console.error(`[helm] session recovery: ${error.message}`); throw Object.assign(error, { logged: true }); });
     this.sessionRecovery = Promise.race([resumed, recordsRestored])

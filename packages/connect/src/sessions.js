@@ -2379,11 +2379,16 @@ export class Sessions extends EventEmitter {
     const text = `[helm The owner ${verb} "${what}" and added this note.]\n\n${note}`;
     const turnId = `approval-note-${asked?.seq ?? 0}-${String(requestId).replace(/[^A-Za-z0-9._:-]/g, '-')}`.slice(0, 120);
     try {
-      await this.input(s.id, text, { turnId });
+      // The number keeps a second try from sending the note twice.
+      await this.input(s.id, text, { turnId }).catch(async (e) => {
+        this.log(`approval note for ${s.id}, first try: ${e.message}`);
+        await new Promise((resolve) => setTimeout(resolve, 1000));
+        return this.input(s.id, text, { turnId });
+      });
       return { note: 'sent' };
     } catch (e) {
       this.log(`approval note for ${s.id}: ${e.message}`);
-      this.events.append(s.id, { type: 'error', message: `Helm could not send your note: ${e.message}` });
+      this.events.append(s.id, { type: 'error', message: 'Helm sent your answer, but not your note. Send the note as a message.' });
       return { note: 'failed' };
     }
   }
@@ -2964,6 +2969,7 @@ export class Sessions extends EventEmitter {
 
   // After a daemon restart (session-resume.js)
   adoptTerminals() { return this.#resumer.adoptTerminals(); }
+  continueCutOff(since) { return this.#resumer.continueCutOff(since); }
   async resume({ onRestored } = {}) {
     this.#worktrees.watch();
     await this.#resumer.resume({ onRestored });
