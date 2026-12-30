@@ -2,10 +2,12 @@ import { errorMessage } from '../errors';
 import { useEffect, useState } from 'react';
 import { accountsFrom, type Account } from '../accounts';
 import { EngineMark } from '../EngineMark';
-import { BackIcon, Icon } from '../Icon';
+import { ErrorBar } from '../ErrorBar';
+import { Icon } from '../Icon';
 import { Client, type Environment, type Session, type ModelList } from '../client';
 import { money } from '../format';
 import { engineOf } from '../engines';
+import { Card, Empty, Group, Page, Row } from '../SettingsParts';
 import { shortPath } from './common';
 import { followModelRefresh } from '../modelRefresh';
 
@@ -79,92 +81,37 @@ export function BrainView({ client, env, brain, onBack, onStarted, onReplaced }:
     finally { setBusy(''); }
   };
 
-  const title = 'Helm brain';
-  const sub = picking ? `on ${env.name}` : `${engineOf(brain!.engine).label} on ${env.name}`;
+  const label = (a: Account) => engineOf(a.engine).label;
 
   return (
-    <>
-      <div className="bar">
-        <button className="iconbtn back" aria-label="Back" onClick={onBack}><BackIcon /></button>
-        <div className="titles"><h1>{title}</h1><span className="sub">{sub}</span></div>
-      </div>
-      <div className="scroll"><div className="pad column">
-        {picking ? (
-          <>
-            <p className="note">
-              Use one chat for all your machines on {env.name}. It knows your projects. It works on any machine you name. It keeps working when your laptop sleeps.
-            </p>
-            {replacing && (
-              <div className="banner warn">
-                A new brain ends the current brain chat. Its saved notes stay.
-              </div>
-            )}
-            <div className="section">Select an account</div>
-            {!accounts && !error && env.online && <div className="empty quiet">Loading accounts from {env.name}…</div>}
-            <div className="rows">
-              {(accounts ?? []).map((a) => (
-                <button key={a.key} className="row tall" disabled={!!busy} onClick={() => start(a)}>
-                  <EngineMark engine={engineOf(a.engine).cls} />
-                  <span className="grow">
-                    <span className="rt"><span className="rt-text">{engineOf(a.engine).label}</span></span>
-                    <span className="rm">{[a.account, a.prefs?.default].filter(Boolean).join(' · ')}</span>
-                  </span>
-                  {busy === a.key ? <span className="chip working"><i />starting</span> : <span className="chev"><Icon name="forward" size={15} /></span>}
-                </button>
-              ))}
-            </div>
-            {accounts && !accounts.length && (
-              <div className="empty quiet">
-                This machine has no agent accounts.
-                <div className="note" style={{ marginTop: 6 }}>Install an agent program that Helm can run in the background.</div>
-              </div>
-            )}
-            {!env.online && <div className="empty quiet">{env.name} is offline.</div>}
-            {replacing && <button className="row" onClick={() => setReplacing(false)}><span className="grow"><span className="rt">Keep this brain</span></span></button>}
-          </>
-        ) : (
-          <>
-            <div className="section">Model</div>
-            <div className="rows">
-              {(models?.models ?? []).map((m) => {
-                const current = (brain!.model ?? models?.default) === m;
-                return (
-                  <button key={m} className={`row${current ? ' active' : ''}`} disabled={!!busy} onClick={() => setModel(m)}>
-                    <span className="grow">
-                      <span className="rt"><span className="rt-text">{models?.labels?.[m] ?? m}</span></span>
-                    </span>
-                    {busy === m ? <span className="chip working"><i />changing</span> : current ? <span className="tag key">current</span> : <span className="chev"><Icon name="forward" size={15} /></span>}
-                  </button>
-                );
-              })}
-              {!models && <div className="empty quiet">{env.online ? 'Loading machine details…' : `${env.name} is offline`}</div>}
-            </div>
-
-            <div className="section">Machine and account</div>
-            <div className="rows">
-              <div className="row">
-                <EngineMark engine={engineOf(brain!.engine).cls} />
-                <span className="grow">
-                  <span className="rt">{engineOf(brain!.engine).label} on {env.name}</span>
-                  <span className="rm">{[brain!.profileId, shortPath(brain!.cwd), money(brain!.costUsd)].filter(Boolean).join(' · ')}</span>
-                </span>
-              </div>
-            </div>
-
-            <div className="section">Other actions</div>
-            <div className="rows">
-              <button className="row destructive" onClick={() => setReplacing(true)}>
-                <span className="grow">
-                  <span className="rt">Start a different brain</span>
-                  <span className="rm">Start a new chat. Saved notes stay.</span>
-                </span>
-                <span className="chev"><Icon name="forward" size={15} /></span>
-              </button>
-            </div>
-          </>
-        )}
-        {error && <div className="error">{error}</div>}
-      </div></div>
-    </>
+    <Page title="Helm brain" sub={picking ? undefined : `${engineOf(brain!.engine).label} on ${env.name}`} onBack={onBack}>
+      <ErrorBar text={error} onClose={() => setError('')} />
+      {picking ? <>
+        <Group title={replacing ? 'Select an account for the new brain' : 'Select an account to start it'}
+          help={<p>The brain is one chat for all your machines. It knows your projects and works on any machine you name. It runs on {env.name}, so it works while your laptop sleeps.</p>}>
+          {(accounts ?? []).map(a => <Row key={a.key} icon={<EngineMark engine={engineOf(a.engine).cls} />} disabled={!!busy} onClick={() => start(a)}
+            name={<>{label(a)}{accounts!.filter(b => b.engine === a.engine).length > 1 && <span className="dim"> {a.account}</span>}</>}
+            value={busy === a.key ? 'Starting…' : undefined} />)}
+          {!env.online ? <Empty>{env.name} is offline.</Empty>
+            : !accounts && !error ? <Empty>Loading accounts…</Empty>
+            : accounts && !accounts.length && <Empty>{env.name} has no accounts. Install a coding tool there first.</Empty>}
+        </Group>
+        {replacing && <Card>
+          <Row name="Keep this brain" plain onClick={() => setReplacing(false)} second="A new brain ends this chat. Its saved notes stay." />
+        </Card>}
+      </> : <>
+        {(!models || models.models.length > 0) && <Group title="Model">
+          {(models?.models ?? []).map(m => <Row key={m} plain name={models?.labels?.[m] ?? m} disabled={!!busy} onClick={() => setModel(m)}
+            value={busy === m ? 'Changing…' : (brain!.model ?? models?.default) === m ? 'In use' : undefined} />)}
+          {!models && <Empty>{env.online ? 'Loading models…' : `${env.name} is offline.`}</Empty>}
+        </Group>}
+        <Card>
+          <Row name="Account" value={brain!.profileId} />
+          <Row name="Folder" value={shortPath(brain!.cwd)} />
+          {!!brain!.costUsd && <Row name="Cost" value={money(brain!.costUsd)} />}
+        </Card>
+        <Card><Row name="Start a different brain" danger onClick={() => setReplacing(true)} /></Card>
+      </>}
+    </Page>
   );
 }

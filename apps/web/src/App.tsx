@@ -1221,7 +1221,7 @@ function Shell({ client, conn, onSignOut }: {
   const openBrain = async (from: MainView[] = []) => {
     if (!brainEnv || brainOpening) return;
     const s = brainOn(brainEnv.id);
-    if (!s) { navigate([...from, { kind: 'brain' }], brainEnv.id); return; }
+    if (!s) { (from.length && besideNow.current ? restate : navigate)([...from, { kind: 'brain' }], brainEnv.id); return; }
     if (!brainEnv.online) { navigate([...from, { kind: 'session', session: s }], brainEnv.id); return; }
     setBrainOpening(true);
     setError('');
@@ -1668,7 +1668,7 @@ function Shell({ client, conn, onSignOut }: {
   // no machine either.
   const showMain = wide || view.kind === 'quick' || !!selected || view.kind === 'usage' || view.kind === 'dashboard' || view.kind === 'dot' || inSettings(view);
   // With room, a page of Settings sits beside the list of all of them.
-  const beside = roomy && stack[0]?.kind === 'app-settings' && (inSettings(view) || view.kind === 'settings' || view.kind === 'models');
+  const beside = roomy && stack[0]?.kind === 'app-settings' && (inSettings(view) || view.kind === 'brain' || view.kind === 'settings' || view.kind === 'models');
   besideNow.current = beside;
   const inFrame = (screen: ReactNode) => !beside ? screen : <div className="set-frame">
     <SettingsNav client={client} envs={envs} brain={brainWord} onBack={back} onOpen={openSetting} onUnpair={() => setUnpairing(true)}
