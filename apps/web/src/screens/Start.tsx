@@ -12,6 +12,7 @@ import { Client, type Environment, type Session } from '../client';
 import { engineOf } from '../engines';
 import { startSummary } from './common';
 import { Sliders } from './icons';
+import { ErrorBar } from '../ErrorBar';
 
 /**
  * One screen, one decision: which account runs here.
@@ -166,7 +167,7 @@ export function Start({ client, env, cwd, quick = false, onBack, onStarted }: {
                 <EngineMark engine={e.cls} />
                 <span className="grow">
                   <span className="rt">{e.label} <span className="dim">· {accountName(a)}</span>{a.token && <span className="tag wide-only">API key</span>}{a.key === preferred && <span className="tag key">default</span>}</span>
-                  {a.key === key && <span className="rm">{startSummary(a)}</span>}
+                  {a.key === key && startSummary(a) && <span className="rm">Starts with {startSummary(a)}</span>}
                 </span>
                 {a.key === key && <span className="check"><Icon name="check" size={16} /></span>}
               </button>
@@ -185,7 +186,7 @@ export function Start({ client, env, cwd, quick = false, onBack, onStarted }: {
           </div>
         )}
 
-        {error && <div className="error" style={{ whiteSpace: 'pre-line' }}>{error}</div>}
+        <ErrorBar text={error} onClose={() => setError('')} />
       </div></div>
       {/* Pinned, because the choice is already made - the last account you
           used is selected - and thirteen rows should not push the only

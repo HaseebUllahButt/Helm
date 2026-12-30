@@ -2,6 +2,7 @@ import { useState } from 'react';
 import type { Session } from '../client';
 import { Icon } from '../Icon';
 import { errorMessage } from '../errors';
+import { ErrorBar } from '../ErrorBar';
 import { plainProblem, type Problem } from './problem';
 
 // A dismissed alert still has a way back to its details and retry controls.
@@ -23,7 +24,9 @@ export function useFailureCard(dismissed: boolean | undefined, offline: boolean,
  * eye already is when a turn ends, not at the top of a long thread. The
  * original failure stays behind Details.
  */
-export function RecoveryCard({ compactAction, recovery, folder, busy, offline, onRetry, onDismiss, onChangeModel, onNewChat, onFolder, autoResume, onAutoResume, numberedDelivery = false, helper = false }: {
+export function RecoveryCard({ compactAction, recovery, folder, busy, offline, onRetry, onDismiss, onChangeModel, onNewChat, onFolder, autoResume, onAutoResume, numberedDelivery = false, helper = false, account, machine }: {
+  /** Named when the account is the problem. */
+  account?: string; machine?: string;
   compactAction?: string;
   recovery: NonNullable<Session['recovery']>;
   folder?: string;
@@ -41,9 +44,8 @@ export function RecoveryCard({ compactAction, recovery, folder, busy, offline, o
   const [details, setDetails] = useState(false);
   const card = useFailureCard(recovery.dismissed, offline, busy, onDismiss);
   if (card.show) return card.show;
-  const p: Problem = recovery.errorCode === 'account_auth_required'
-    ? { title: 'Check this account', action: 'Resume', text: errorMessage(recovery.message), raw: recovery.message }
-    : plainProblem(recovery.kind, recovery.message, numberedDelivery, helper);
+  const p: Problem = plainProblem(recovery.kind, recovery.message, numberedDelivery, helper,
+    { account, machine, signedOut: recovery.errorCode === 'account_auth_required' });
   const retry = (compactAction || p.action) && onRetry;
   const text = compactAction === 'Check status'
     ? 'Check whether the agent received this message. Helm will not send it again.' : p.text;
@@ -59,7 +61,7 @@ export function RecoveryCard({ compactAction, recovery, folder, busy, offline, o
           <b>{p.title}</b>
           <p>{recovery.kind === 'limited' && recovery.resetAt ? `Limit resets ${new Date(recovery.resetAt).toLocaleString()}.${autoResume && !recovery.autoResumeCancelled ? ' Helm continues then.' : ''}` : text}</p>
           {p.newChat === 'folder' && folder && !p.text.includes(folder) && <p className="recovery-folder">{folder}</p>}
-          {recovery.autoResumeError && <p className="error">{errorMessage(recovery.autoResumeError)}</p>}
+          <ErrorBar text={recovery.autoResumeError ? errorMessage(recovery.autoResumeError, { account, machine }) : ''} />
         </div>
         {card.close}
       </div>

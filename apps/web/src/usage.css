@@ -1,0 +1,97 @@
+/* Usage and the Limits part of the Dashboard. The rows and cards are in
+   settings.css. All data is one ink; red is only for a limit that is out or
+   will run out before it comes back. */
+.use-track { display: block; height: 6px; border-radius: 6px; background: var(--set-track); overflow: hidden; }
+.use-track > span { display: block; height: 100%; min-width: 0; border-radius: inherit; background: var(--set-ink); }
+
+.lim-grid { display: grid; gap: 12px; align-items: start; }
+.lim-account { padding: 4px; }
+.lim-head { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; padding: 8px 10px; border-radius: 10px; text-align: left; }
+.lim-head:hover { background: var(--hover); }
+.lim-head .set-second.bad { color: var(--red); }
+.lim-windows { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 14px 14px; padding: 6px 10px 12px; }
+.lim-window { display: grid; grid-template-columns: 1fr auto; align-content: start; align-items: baseline; gap: 6px 8px; min-width: 0; }
+.lim-window .use-track, .lim-reset { grid-column: 1 / -1; }
+.lim-reset { letter-spacing: -0.012em; }
+.lim-name, .lim-reset { color: var(--mutedfg); overflow-wrap: anywhere; }
+.lim-left { font-size: 17px; font-weight: 600; letter-spacing: -0.015em; color: var(--text); white-space: nowrap; }
+.lim-window.bad .lim-left, .lim-left.bad { color: var(--red); }
+.lim-window.bad .use-track > span { background: var(--red); }
+.lim-more { margin: 0 10px; padding: 8px 0 8px; border-top: 1px solid var(--ring-2); }
+.set-text.use-more { display: block; margin: 8px auto 0; }
+
+.use-money { display: grid; gap: 28px; margin-top: 28px; align-items: start; }
+.use-money > .set-group { margin: 0; min-width: 0; }
+.use-spending { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; }
+.use-spending > :is(.set-help, .set-card) { grid-column: 1 / -1; }
+.use-spending > .set-help { order: 1; }
+.use-spending > .set-card { order: 2; }
+.use-spending > .set-choice { margin-bottom: 8px; }
+.use-spending .set-empty { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+
+.use-figure { padding: 10px 10px 12px; font-variant-numeric: tabular-nums; }
+.set-sheet .use-figure { padding: 0; }
+.set select.use-measure, .set-sheet select.use-measure { margin: 0 0 0 -8px; padding: 2px 26px 2px 8px; min-height: 30px; font-weight: 500; background-position: right 7px center; }
+.use-number { display: block; font-size: var(--t-figure); font-weight: 600; line-height: 1.2; letter-spacing: -0.035em; overflow-wrap: anywhere; }
+.use-facts { margin: 4px 0 0; color: var(--text-dim); }
+.use-facts b { color: var(--text); font-weight: 600; }
+.use-status { margin: 0; padding: 6px 10px 12px; color: var(--mutedfg); }
+.use-plot { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; margin-top: 18px; font-size: 13px; color: var(--mutedfg); }
+.use-scale { display: flex; flex-direction: column; justify-content: space-between; text-align: right; line-height: 1; margin-block: -6px; }
+.use-bars { position: relative; display: flex; height: 168px; border-block: 1px solid var(--set-track); }
+.use-bars::before { content: ''; position: absolute; top: 50%; inset-inline: 0; height: 1px; background: var(--set-track); }
+.use-bar { position: relative; flex: 1 1 0; min-width: 0; display: flex; align-items: flex-end; justify-content: center; }
+.use-bar span { width: min(74%, 38px); min-height: 2px; border-radius: 5px 5px 0 0; background: var(--set-ink); transition: background .12s var(--ease); }
+.use-bars.picking .use-bar:not([aria-pressed="true"]) span { background: var(--set-soft); }
+.use-bar:focus-visible { outline: 2px solid var(--primary-q); outline-offset: -2px; border-radius: 6px; }
+.use-axis { grid-column: 2; display: flex; justify-content: space-between; margin-top: 9px; }
+.use-axis.every span { flex: 1 1 0; min-width: 0; text-align: center; white-space: nowrap; }
+
+.use-list ul { list-style: none; margin: 0; padding: 0; }
+.use-share { padding-bottom: 8px; }
+.use-share .set-line, .use-share .set-hit { min-height: 44px; }
+.use-share .set-hit { padding-block: 6px; }
+.use-share > .use-track { height: 4px; margin: 0 10px; }
+.use-share .set-value { display: flex; align-items: baseline; gap: 10px; color: var(--text); flex: none; font-variant-numeric: tabular-nums; }
+.use-share .set-value b { font-size: var(--t-read); font-weight: 600; }
+.use-share .set-chev { order: 3; }
+.use-part { min-width: 36px; color: var(--mutedfg); }
+.use-list > .set-text.use-more { margin: 2px auto 4px; }
+.set input.use-search { display: block; width: calc(100% - 20px); margin: 8px 10px 4px; }
+.use-plan { padding: 12px 10px 6px; }
+
+.set-sheet .set-id { margin: -8px 0 12px; }
+.set-sheet .set-note { padding: 12px 0 0; }
+.set-sheet .modal-head .set-text { margin: 0; }
+.use-tokens { margin: 16px 0 0; }
+.use-tokens > div { display: flex; align-items: center; justify-content: space-between; min-height: 38px; border-top: 1px solid var(--ring-2); }
+.use-tokens dt { color: var(--text-dim); }
+.use-tokens dd { margin: 0; font-variant-numeric: tabular-nums; font-weight: 500; }
+.use-prices { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.modal:has(.set-sheet) { max-height: calc(100dvh - 40px); overflow-y: auto; }
+
+@container (min-width: 700px) {
+  .lim-grid { grid-template-columns: repeat(auto-fit, minmax(310px, 1fr)); gap: 14px; }
+  .use-money { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 20px; }
+}
+@container (max-width: 480px) {
+  .use-spending { grid-template-columns: minmax(0, 1fr); }
+  .use-spending > .set-choice { width: 100%; margin-bottom: 12px; }
+  .set .use-spending > .set-choice button { flex: 1 1 auto; padding-inline: 6px; }
+  .use-bars { height: 140px; }
+}
+@container (max-width: 330px) {
+  .use-number { font-size: 28px; }
+  .use-share .use-part { display: none; }
+}
+
+.set-note.dash-whole { padding: 0 14px 12px; margin-top: -6px; }
+.dash-meters { display: grid; gap: 10px; padding: 2px 10px 14px; }
+.dash-meter { display: grid; grid-template-columns: 64px minmax(0, 1fr) minmax(132px, auto); align-items: center; gap: 12px; }
+.dash-value { text-align: right; font-variant-numeric: tabular-nums; }
+.dash-meter.high .use-track > span { background: var(--amber); }
+.dash-meter.full .use-track > span { background: var(--red); }
+.dash-meter.high .dash-value { color: var(--amber-text); }
+.dash-meter.full .dash-value { color: var(--red); }
+.dash-meters p { margin: 0; }
+.set-value.dash-need { color: var(--need-text); font-weight: 600; }

@@ -1,32 +1,35 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { draftFailure, loadDraft, reportDraftFailure, saveDraft } from './draftStore';
+import { draftKey, holdUnread, loadDraft, saveDraft, unreadDraft } from './draftStore';
+import { keep, useHeld } from './keep';
 
-/** Keep storage errors visible until a later save succeeds. */
+/** The words of one box. `unsaved` says that only this page has them. */
 export function useDraftStorage(env: string, id: string) {
   const [initial] = useState(() => {
-    const held = draftFailure(env, id);
-    try { return { text: held?.text ?? loadDraft(env, id), error: held?.message ?? '', unread: !!held?.unread }; }
-    catch (error) { return { text: held?.text ?? '', error: (error as Error).message, unread: true }; }
+    const held = unreadDraft(env, id);
+    if (held !== undefined) return { text: held, unseen: true };
+    try { return { text: loadDraft(env, id), unseen: false }; }
+    catch { return { text: '', unseen: true }; }
   });
-  const [error, setError] = useState(initial.error);
-  const unseen = useRef(initial.unread);
-  const unsaved = useRef(!!initial.error);
+  const unseen = useRef(initial.unseen);
+  const [hidden, setHidden] = useState(initial.unseen && !!initial.text);
+  const held = useHeld(draftKey(env, id));
   useEffect(() => {
     const onError = (event: Event) => {
       const detail = (event as CustomEvent).detail;
-      if (detail.env === env && detail.session === id) { if (detail.unread) unseen.current = true; unsaved.current = true; setError(detail.message); }
+      if (detail.env === env && detail.session === id) { unseen.current = true; setHidden(!!unreadDraft(env, id)); }
     };
     window.addEventListener('helm:draft-error', onError);
     return () => window.removeEventListener('helm:draft-error', onError);
   }, [env, id]);
   const save = useCallback((text: string, messageId?: string) => {
-    // Do not overwrite words that could not be read on entry.
+    // Do not overwrite words that could not be read on entry, unless the
+    // browser now says that there are none.
     if (unseen.current) {
-      reportDraftFailure(env, id, 'Cannot read the saved draft. Check browser storage and reload.', text, true);
-      return false;
+      try { unseen.current = !!loadDraft(env, id); } catch { /* still closed */ }
+      if (unseen.current) { holdUnread(env, id, text); return false; }
+      setHidden(false);
     }
-    try { saveDraft(env, id, text, messageId); unsaved.current = false; setError(''); return true; }
-    catch (failure) { reportDraftFailure(env, id, (failure as Error).message, text); return false; }
+    return saveDraft(env, id, text, messageId);
   }, [env, id]);
-  return { initial: initial.text, error, save, isSaved: () => !unsaved.current };
+  return { initial: initial.text, unsaved: held || hidden, save, isSaved: () => !unseen.current && !keep.isHeld(draftKey(env, id)) };
 }

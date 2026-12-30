@@ -75,9 +75,10 @@ the same Wi-Fi also find each other and talk directly. You can add a
   from the list.
 - **Running** shows chats you started. **Settled** holds finished chats.
 - **Helpers** shows the helper chats that a chat started.
-- **Usage** shows tokens and cost for every account on every machine.
-- **Settings** holds Updates, Schedules, Connectors and skills, Guest access
-  and the look of the app (dark, navy and light themes).
+- **Usage** shows what is left of each account's limits, and the cost of
+  every account on every machine.
+- **Settings** has a search box. It holds agents, machines, devices, guests,
+  Updates and the look of the app (dark, light and Tokyo Night themes).
 
 Run `helm help` for the full list of terminal commands. The feature notes in
 [docs/features](docs/features/README.md) say how each part works.

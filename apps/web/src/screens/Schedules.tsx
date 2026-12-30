@@ -1,7 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Client, type Environment } from '../client';
 import { errorMessage } from '../errors';
-import { BackIcon } from '../Icon';
+import { ErrorBar } from '../ErrorBar';
+import { Card, Empty, Group, Page, Row } from '../SettingsParts';
+import { waitingSince } from '../useNow';
+import { Offline } from './Settings';
 
 interface Schedule {
   id: string;
@@ -19,12 +22,12 @@ interface Schedule {
   pausedAfterFailures?: boolean;
 }
 interface MachineSchedules { schedules: Schedule[]; error?: string }
-const resultLabel = { running: 'Running', succeeded: 'Succeeded', failed: 'Failed' };
+const resultLabel = { running: 'running now', succeeded: 'succeeded', failed: 'failed' };
 
 function startsOn(task: Schedule) {
   if (task.event) return task.event.label ?? 'Event';
-  if (task.type === 'webhook') return 'Webhook POST';
-  if (task.type === 'fixed_time') return `${task.timeOfDay} · ${task.timeZone}`;
+  if (task.type === 'webhook') return 'On a webhook';
+  if (task.type === 'fixed_time') return `At ${task.timeOfDay}`;
   return `Every ${task.intervalMinutes} min`;
 }
 
@@ -51,38 +54,28 @@ export function SchedulesView({ client, envs, onBack }: { client: Client; envs: 
     return () => { closed = true; clearTimeout(next); };
   }, [client, machineKey]); // A new roster object alone does not change the machines to ask.
 
-  return <>
-    <div className="bar">
-      <button className="iconbtn back" aria-label="Back" onClick={onBack}><BackIcon /></button>
-      <div className="titles"><h1>Schedules</h1></div>
-    </div>
-    <div className="scroll"><div className="pad column">
-      {!envs.length && <div className="empty quiet">No machines available.</div>}
-      {envs.map(env => {
-        const data = byMachine[env.id];
-        return <section key={env.id}>
-          <div className="section">{env.name}</div>
-          {!env.online && <div className="empty quiet">Machine offline.</div>}
-          {env.online && !data && <div className="empty quiet">Loading schedules…</div>}
-          {env.online && data?.error && <p className="note">{data.error}</p>}
-          {env.online && data && !data.error && !data.schedules.length && <div className="empty quiet">No scheduled tasks.</div>}
-          {!!data?.schedules.length && <div className="rows">{data.schedules.map(task => {
-            const start = task.type === 'event' ? 'Last fire' : 'Last run';
-            const date = task.lastRunAt ? new Date(task.lastRunAt).toLocaleString() : 'Never';
-            const result = task.lastResult;
-            return <div className="row" key={task.id}>
-              <div className="grow" style={{ overflowWrap: 'anywhere' }}>
-                <div className="rt">{task.name}</div>
-                <div className="rm">{startsOn(task)}{!task.enabled && ' · Paused'}</div>
-                <div className="rm">{start} · {date}{result && ` · ${resultLabel[result.state]}`}</div>
-                {result?.message && <div className="rm">{result.message}</div>}
-                {task.pausedAfterFailures && <div className="rm">Helm paused this trigger after three failures.</div>}
-                {(task.checkError || task.lastError) && <div className="rm">{task.checkError || task.lastError}</div>}
-              </div>
-            </div>;
-          })}</div>}
-        </section>;
+  const online = envs.filter(env => env.online);
+  const having = online.filter(env => byMachine[env.id]?.schedules.length);
+  const none = online.filter(env => byMachine[env.id] && !byMachine[env.id].schedules.length && !byMachine[env.id].error);
+  return <Page title="Schedules" onBack={onBack}>
+    {having.map(env => <Group key={env.id} title={env.name}>
+      {byMachine[env.id].schedules.map(task => {
+        const result = task.lastResult;
+        const when = task.lastRunAt ? waitingSince(task.lastRunAt) : '';
+        const problem = task.checkError || task.lastError || (result?.state === 'failed' ? result.message : undefined);
+        return <Row key={task.id} name={task.name} value={task.enabled ? startsOn(task) : 'Paused'} title={task.type === 'fixed_time' ? task.timeZone : undefined}
+          second={<>
+            {when ? `Last run ${when === 'just now' ? when : `${when} ago`}` : 'Not run yet'}{result && <> · <span className={result.state === 'failed' ? 'bad' : undefined}>{resultLabel[result.state]}</span></>}
+            {task.pausedAfterFailures && <span className="set-block">Helm paused it after three failures.</span>}
+            {problem && <span className="set-block">{problem}</span>}
+          </>} />;
       })}
-    </div></div>
-  </>;
+    </Group>)}
+    {online.some(env => !byMachine[env.id]) && <Card><Empty>Loading…</Empty></Card>}
+    {!having.length && none.length > 0 && none.length === online.length && <Card><Empty>No schedules. Ask an agent to make one.</Empty></Card>}
+    {having.length > 0 && none.length > 0 && <p className="set-note">No schedules on {none.map(env => env.name).join(', ')}</p>}
+    {!envs.length && <Card><Empty>No machines yet.</Empty></Card>}
+    {online.map(env => <ErrorBar key={env.id} text={byMachine[env.id]?.error} />)}
+    <Offline envs={envs} />
+  </Page>;
 }
