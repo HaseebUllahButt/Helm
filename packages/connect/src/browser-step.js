@@ -35,7 +35,8 @@ export function stepProbe() {
   const names = el => [el.name, el.id, el.placeholder, el.getAttribute('aria-label'), ...[...(el.labels || [])].map(label => label.textContent)].join(' ').slice(0, 400);
   const auto = el => (el.getAttribute('autocomplete') || '').toLowerCase();
   const open = fields.filter(el => !el.disabled && !['hidden', 'checkbox', 'radio'].includes(el.type) && visible(el));
-  const signInPage = /log.?in|sign.?in|auth|sso|account|identifier/i.test(location.hostname + location.pathname);
+  const signInPage = /log.?in|sign.?in|auth|sso|account|identifier/i.test(location.hostname + location.pathname)
+    || /\b(?:log|sign).?in\b/i.test(document.title) || /[?&](?:mode|action|view)=(?:log|sign).?in\b/i.test(location.search);
   const code = el => auto(el).includes('one-time-code')
     || ['text', 'tel', 'number'].includes(el.type) && /\b(?:otp|totp|2fa|mfa|pass ?code|one.?time.{0,12}(?:code|password)|(?:verification|auth\w*|login|sign.?in|sms|6.digit) ?-?_?code)\b/i.test(names(el));
   const login = open.some(el => el.type === 'password' || code(el) || signInPage && (el.type === 'email' || auto(el).includes('username')))

@@ -1984,7 +1984,8 @@ button.sheet-editlink:hover { color: var(--text); text-decoration-color: current
   flex: 1; gap: 9px; min-height: 53px; padding: 7px 4px 7px 8px;
   border-radius: 8px; text-align: left; color: var(--text);
 }
-.need-main:hover, .need.active .need-main { background: var(--select); }
+.need-row { border-radius: 8px; }
+.need-row:hover, .need.active .need-row { background: var(--select); }
 .need-main > svg { flex: none; color: var(--text-dim); }
 .need-recovery .need-main > svg { color: var(--red); }
 .need-info { flex: 1; min-width: 0; line-height: 1.4; }
@@ -2010,7 +2011,7 @@ button.sheet-editlink:hover { color: var(--text); text-decoration-color: current
   flex: none; display: grid; place-items: center; min-height: 34px; padding: 5px 9px;
   border: 1px solid var(--line-2); border-radius: 9px; font-size: var(--t-meta);
 }
-.need-main:hover .need-action { border-color: var(--text-dim); }
+.need-row:hover .need-action { border-color: var(--text-dim); }
 .need-more { flex: none; width: 28px; height: 34px; border-radius: 7px; display: grid; place-items: center; color: var(--mutedfg); }
 .need-more:hover, .need-more[aria-expanded="true"] { background: var(--hover); color: var(--text); }
 .menu .menu-line { border: 0; height: 1px; margin: 4px 6px; background: var(--line); }
@@ -2080,7 +2081,7 @@ button.sheet-editlink:hover { color: var(--text); text-decoration-color: current
 
 /* A tap should answer back. Hover does not exist on a phone, so without this
    a row acknowledges nothing until the next screen has already loaded. */
-.row:active:not(:disabled), .need-main:active, .action:active:not(:disabled),
+.row:active:not(:disabled), .need-row:has(.need-main:active), .action:active:not(:disabled),
 .chip-pick:active, .iconbtn:active:not(:disabled) {
   background: var(--hover); transition-duration: 0s;
 }

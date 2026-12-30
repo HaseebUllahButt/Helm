@@ -31,7 +31,7 @@ async function homes(net, timeout) {
 }
 
 export async function listPhones(print) {
-  for (const { phones } of await homes(requireNetwork(), 2200)) {
+  for (const { phones } of await homes(requireNetwork(), 6000)) {
     for (const { name, device, online } of phones)
       print(`${device.slice(0, 8)}  ${name}  phone control ${online ? 'online' : 'paused or offline'}`);
   }
@@ -53,7 +53,7 @@ export async function androidPhone([verb, name, ...args], print) {
     return print(`${base}/#phone=${code}`);
   }
   const base = matches[0]?.base;
-  if (!base) throw new Error('No such phone. Open Devices on the phone and select Set up phone control.');
+  if (!base) throw new Error('No such phone. Open Devices on the phone and select Phone control.');
   if (verb === 'disconnect') {
     if (args.length) throw new Error('Use helm phone disconnect <name>.');
     await post(net, base, 'disconnect', { name });

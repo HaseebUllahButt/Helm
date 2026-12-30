@@ -3075,7 +3075,12 @@ export class Client {
   }
 
   async downloadPhoneControl() {
-    const { apk } = await this.http<{ apk: string }>('/api/phone-control/installer', { method: 'POST' });
+    // Not every machine keeps the installer. The address Helm was opened from is the other one to ask.
+    const ask = (base: string) => this.httpAt<{ apk: string }>(base, '/api/phone-control/installer', { method: 'POST' });
+    const { apk } = await ask(this.relay).catch(error => {
+      if (this.relay === location.origin) throw error;
+      return ask(location.origin).catch(() => { throw error; });
+    });
     const bytes = Uint8Array.from(atob(apk), c => c.charCodeAt(0));
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob([bytes], { type: 'application/vnd.android.package-archive' }));
