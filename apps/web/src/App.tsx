@@ -1864,7 +1864,7 @@ function Shell({ client, conn, onSignOut }: {
         ) : view.kind === 'dot' ? (
           <DotView client={client} host={dotHost} onBack={back} />
         ) : view.kind === 'dashboard' ? (
-          <DashboardView client={client} envs={envs} machines={homeMachines} onBack={back} onOpenMachine={openEnv} />
+          <DashboardView client={client} envs={envs} machines={homeMachines} onBack={back} onOpenMachine={openEnv} onUsage={() => push({ kind: 'usage' })} />
         ) : view.kind === 'devices' ? (
           <DevicesView client={client} onBack={back} />
         ) : view.kind === 'updates' ? (
