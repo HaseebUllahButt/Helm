@@ -37,7 +37,7 @@ button.set-hit:disabled { opacity: .5; }
 .set-name .dim { color: var(--mutedfg); font-weight: 400; }
 .set-second { color: var(--mutedfg); line-height: 1.45; overflow-wrap: anywhere; }
 .set-value { flex: none; max-width: 60%; color: var(--mutedfg); text-align: right; line-height: 1.4; overflow-wrap: break-word; }
-.set-value.bad, .set-value .bad, .set-second .bad, .set-bad { color: var(--red); }
+.set-value.bad, .set-value .bad, .set-second .bad { color: var(--red); }
 .set-value .warn, .set-warn { color: var(--amber-text); }
 .set-chev { flex: none; color: var(--icon); transition: transform .16s var(--ease); }
 .set-chev.open { transform: rotate(180deg); }
