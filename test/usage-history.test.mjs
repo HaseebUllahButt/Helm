@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, appendFileSync, statSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync, appendFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { History, facts } from '../packages/usage/src/history.js';
@@ -24,4 +24,57 @@ test('restart after a torn gzip append keeps earlier rows and replays the batch 
   const again = await new History(dir, 'a').open();
   again.append([row, next, { ...next, id: 'c', time: next.time + 1 }]);
   assert.deepEqual((await Array.fromAsync(facts(dir))).map(r => r.id), ['a', 'b']);
+});
+
+import { zstdCompressSync } from 'node:zlib';
+import { Scanners } from '../packages/usage/src/scanners.js';
+import { scanHistory } from '../packages/usage/src/history-scan.js';
+import { limitWindows } from '../packages/protocol/limits.js';
+
+test('archiving a rollout, partial lines and restart preserve each call and tool once', async t => {
+  const dir = scratch(t);
+  for (const name of ['sessions', 'archived_sessions', 'events', 'projects']) mkdirSync(join(dir, name));
+  const path = join(dir, 'sessions', 'chat.jsonl');
+  const log = join(dir, 'events', 'c.jsonl');
+  const opts = { dir, profiles: ['codex', 'claude'].map(engine => ({ engine, account: engine, id: engine, home: dir })),
+    windows: limitWindows, resets: () => null };
+  const root = join(dir, 'history');
+  const scan = async () => scanHistory(await new History(root, 'a').open(), opts);
+  const time = Date.UTC(2025, 2), timestamp = new Date(time).toISOString();
+  const line = data => JSON.stringify(data) + '\n';
+  const call = line({ timestamp, type: 'turn_context', payload: { turn_id: 't', cwd: dir } }) +
+    line({ timestamp, payload: { type: 'token_count', info: { last_token_usage: { input_tokens: 8, cached_input_tokens: 5, output_tokens: 1 } } } });
+  const sessions = [{ id: 'c', engineSessionId: 'chat', profileId: 'codex', engine: 'codex' }];
+  writeFileSync(join(dir, 'sessions.json'), JSON.stringify({ sessions }));
+  writeFileSync(path, call.slice(0, -3));
+  writeFileSync(log, line({ type: 'turn.start', turnId: 't', at: time, text: 'PRIVATE' }) +
+    line({ type: 'item.start', id: 'i', kind: 'tool', name: 'Read', at: time + 1, input: 'PRIVATE' }));
+  const claude = output_tokens => line({ timestamp, type: 'assistant', message: { model: 'claude-sonnet-4', id: 'a',
+    usage: { output_tokens, input_tokens: 7 } } });
+  writeFileSync(join(dir, 'projects', 'a.jsonl'), claude(1) + claude(9));
+  await scan();
+  appendFileSync(join(dir, 'projects', 'a.jsonl'), claude(13));
+  appendFileSync(path, call.slice(-3));
+  appendFileSync(log, line({ type: 'item.done', id: 'i', at: time + 6, status: 'ok', output: 'PRIVATE' }) +
+    line({ type: 'turn.done', turnId: 't', at: time + 9, status: 'ok' }));
+  await scan();
+  const scanners = new Scanners();
+  const count = async () => [...(await scanners.scanCodex(dir)).buckets.values()].reduce((n, b) => n + b.total, 0);
+  assert.equal(await count(), 9);
+  writeFileSync(join(dir, 'archived_sessions', 'chat.jsonl.zst'), zstdCompressSync(call +
+    call.replace('"t"', '"new"')));
+  assert.equal(await count(), 18);
+  rmSync(path);
+  assert.equal(await count(), 18);
+  await scan();
+  await scan();
+  const rows = await Array.fromAsync(facts(root));
+  assert.equal(rows.length, 6);
+  assert.equal(rows.find(r => r.kind === 'growth').output, 4);
+  assert.equal(rows.find(r => r.kind === 'turn').toolMs, 5);
+  assert.equal(rows.find(r => r.kind === 'tool').durationMs, 5);
+  assert.equal(rows.find(r => r.engine === 'claude').output, 9);
+  const first = rows.find(r => r.kind === 'call' && r.engine === 'codex');
+  assert.deepEqual([first.chat, first.model, first.input, first.cacheRead, first.usd], ['c', 'unknown', 3, 5, null]);
+  assert.ok(!JSON.stringify(rows).includes('PRIVATE'));
 });

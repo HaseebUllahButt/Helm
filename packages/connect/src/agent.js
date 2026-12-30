@@ -41,6 +41,7 @@ import * as fsApi from './fs.js';
 import { join } from 'node:path';
 import { inventory, inventoryPage, scratchFolder } from './inventory.js';
 import { sameJson, traceJson } from './json-same.js';
+import { startHistory } from './usage-history.js';
 import { UsageReader, foldBuckets } from '@helm/usage';
 import { HELM_DIR, collapse, expand } from './paths.js';
 import { sshInfo, applyPeers } from './ssh.js';
@@ -832,6 +833,7 @@ export class Daemon {
       }, next);
       this.#compactTimer.unref?.();
     };
+    this.stopHistory = startHistory(this.id, this.sessions.limits);
     compact(COMPACT_FIRST_MS);
     this.#brainTimer = setInterval(() => {
       if (this.sessions?.brainSession()) this.refreshSnapshot().catch(() => {});
@@ -1021,6 +1023,7 @@ export class Daemon {
     await this.copyReceiver?.stop();
     this.peers?.stop();
     this.usage?.stop();
+    await this.stopHistory?.();
     // Hosted agents are detached by Sessions.stop() and rebound at boot;
     // local ones are stopped as before. Awaiting this is important during a
     // systemd restart: the daemon must release its side of every session

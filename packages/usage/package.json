@@ -5,6 +5,8 @@
   "type": "module",
   "exports": {
     ".": "./src/index.js",
+    "./history": "./src/history.js",
+    "./history-scan": "./src/history-scan.js",
     "./pricing": "./src/pricing.js",
     "./scan-cache": "./src/scan-cache.js",
     "./recache": "./src/recache.js",

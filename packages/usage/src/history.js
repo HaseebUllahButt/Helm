@@ -32,11 +32,23 @@ export async function* facts(dir, since = 0, until = Infinity) {
   }
 }
 
+// Historical readings can arrive after live readings.
+function position(timeline, time) {
+  let lo = 0, hi = timeline.length;
+  while (lo < hi) {
+    const mid = (lo + hi) >>> 1;
+    if (timeline[mid].time <= time) lo = mid + 1;
+    else hi = mid;
+  }
+  return lo;
+}
+
 // One writer per daemon. Journal one batch before appending it. After a stop,
 // replace only its unfinished suffix, even for a partial gzip member.
 export class History {
   ids = new Set();
   limits = new Map();
+  claude = new Map();
   constructor(dir, machine) {
     this.dir = dir;
     this.machine = machine;
@@ -72,10 +84,17 @@ export class History {
 
   remember(row) {
     this.ids.add(row.id);
+    if (row.engine === 'claude' && ['call', 'growth'].includes(row.kind)) {
+      const id = row.call ?? row.id;
+      const counts = this.claude.get(id) ?? { time: row.time };
+      for (const k of fields) counts[k] = (counts[k] ?? 0) + (row[k] ?? 0);
+      this.claude.set(id, counts);
+    }
     if (row.kind === 'limit') {
       const key = JSON.stringify([row.account, row.window]);
-      const last = this.limits.get(key);
-      if (!last || last.time <= row.time) this.limits.set(key, row);
+      const timeline = this.limits.get(key) ?? [];
+      timeline.splice(position(timeline, row.time), 0, row);
+      this.limits.set(key, timeline);
     }
   }
 
@@ -83,10 +102,22 @@ export class History {
   // and starts at the previous source cursor.
   append(rows) {
     const batches = new Map();
-    for (const row of rows) {
+    for (let row of rows) {
+      // A later Claude line can increase a message after a scan. Keep the
+      // original call and append just the new counts, never a second call.
+      const seen = this.claude.get(row.id);
+      if (seen && row.kind === 'call') {
+        const delta = {};
+        for (const k of fields) delta[k] = Math.max(0, row[k] - seen[k]);
+        delta.total = delta.input + delta.output + delta.cacheRead + delta.cacheWrite;
+        if (!delta.total) continue;
+        row = { ...row, ...delta, time: seen.time, kind: 'growth', call: row.id, id: identity(row.id, fields.map(k => row[k])),
+          usd: priceBucket(row.engine, row.model, delta, new Date(seen.time).toISOString().slice(0, 10))?.total ?? null };
+      }
       if (this.ids.has(row.id) || !Number.isFinite(row.time) || row.time <= 0 || row.time > 253402300799999) continue;
       if (row.kind === 'limit') {
-        const last = this.limits.get(JSON.stringify([row.account, row.window]));
+        const timeline = this.limits.get(JSON.stringify([row.account, row.window])) ?? [];
+        const last = timeline[position(timeline, row.time) - 1];
         if (last && last.time <= row.time && JSON.stringify(row.value) === JSON.stringify(last.value)) continue;
       }
       this.remember(row);
@@ -109,9 +140,11 @@ export class History {
 
 export const label = value => typeof value === 'string' && /^[\w.:/@+-]{1,160}$/.test(value) ? value : 'unknown';
 
+const fields = ['input', 'cacheRead', 'cacheWrite', 'cacheWrite1h', 'output', 'reasoning', 'total'];
+
 export function callFact(context, key, time, model, counts) {
   const tokens = {};
-  for (const field of ['input', 'cacheRead', 'cacheWrite', 'cacheWrite1h', 'output', 'reasoning', 'total']) {
+  for (const field of fields) {
     tokens[field] = Number.isSafeInteger(counts[field]) ? counts[field] : null;
   }
   model = label(model);
