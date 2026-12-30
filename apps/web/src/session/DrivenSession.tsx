@@ -145,6 +145,16 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     storage.save(v, messageId);
     if (v) wakeAgent.current();
   }, [live, storage.save]);
+  const quote = useCallback((words: string) => {
+    setDraft(`${[live.get().trimEnd(), words].filter(Boolean).join('\n\n')}\n\n`);
+    // After the box has the words: the cursor goes under the quote.
+    requestAnimationFrame(() => {
+      const box = document.querySelector<HTMLTextAreaElement>('textarea[data-composer]');
+      box?.focus({ preventScroll: true });
+      box?.setSelectionRange(box.value.length, box.value.length);
+      if (box) box.scrollTop = box.scrollHeight;
+    });
+  }, [live, setDraft]);
   // Its agent went to sleep while the chat stayed open. The first letter wakes
   // it, so the message does not wait for that.
   const wakeAgent = useRef(() => {}), asleep = useRef(false);
@@ -1044,7 +1054,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         turns={partTurns ?? (echoing ? [...transcriptTurns, echo] : transcriptTurns)} status={partTurns ? 'idle' : echoing || waking ? 'working' : status} loaded={log.loaded} numberedDelivery={numberedDelivery}
         readVisual={readVisual} readOutput={readOutput} openAgent={openAgent}
         pending={log.pending} onReviewRequest={reviewRequest} focusItem={focusItem}
-        mark={mark} onLater={part ? loadLater : undefined} onLatest={part ? toLatest : undefined}
+        onQuote={quote} mark={mark} onLater={part ? loadLater : undefined} onLatest={part ? toLatest : undefined}
         earlier={part ? part.earlier : earlier} loadingEarlier={loadingEarlier} onEarlier={loadEarlier}
         onResend={recovery?.errorCode === 'account_auth_required' || isMissingSavedChat(recovery?.message) ? undefined : resend}
         onWithdraw={withdraw}

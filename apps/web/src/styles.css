@@ -3716,6 +3716,14 @@ button.tf-name:hover { color: var(--text); text-decoration: underline; text-unde
 .find-count { flex: none; font-size: var(--t-meta); color: var(--mutedfg); font-variant-numeric: tabular-nums; white-space: nowrap; }
 .find-note { max-width: 820px; margin: 0 auto; padding: 4px 0 4px 24px; font-size: var(--t-meta); color: var(--mutedfg); }
 .palette-box > .find-note { margin: 0; padding: 8px 18px 0; }
+/* Under the words selected in a reply. */
+.quote-button {
+  position: fixed; z-index: 21; display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 5px 12px 5px 10px;
+  background: var(--raised); color: var(--text); border: 1px solid var(--line-2); border-radius: 999px;
+  font-size: var(--t-meta); font-weight: 500; box-shadow: var(--shadow); user-select: none; -webkit-user-select: none;
+}
+.quote-button:hover { background: var(--accent); }
+@media (pointer: coarse) { .quote-button { min-height: 40px; } }
 .jump {
   position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); z-index: 2;
   display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 5px 13px 5px 10px;

@@ -1,5 +1,6 @@
 import type { NativeAgent } from '../client';
 import { paint, rangesIn, unpaint, type Mark } from './chatFind';
+import { QuoteButton } from './QuoteButton';
 import { WindowedRow, useEarlierOnScroll } from './WindowedRow';
 import { useCopySelection } from '../useCopySelection';
 import { createContext, Fragment, useContext, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -1008,7 +1009,7 @@ function drawPlan(turns: Turn[]) {
   return { windowed, eagerTurns, fill };
 }
 
-export function Transcript({ place, turns, status, loaded, empty, earlier, loadingEarlier, onEarlier, onResend, onWithdraw, onBranch, onRewind, pending = [], onReviewRequest, focusItem, mark, onLater, onLatest, readVisual, readOutput, openAgent, numberedDelivery = false }: {
+export function Transcript({ place, turns, status, loaded, empty, earlier, loadingEarlier, onEarlier, onResend, onWithdraw, onBranch, onRewind, pending = [], onReviewRequest, focusItem, mark, onQuote, onLater, onLatest, readVisual, readOutput, openAgent, numberedDelivery = false }: {
   /** Names this chat: leaving and coming back keeps the reader where they were. */
   place?: string;
   turns: Turn[]; status: string; loaded: boolean; empty?: string;
@@ -1027,6 +1028,8 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
   /** Words to show and mark: a search result, or a match of Find in chat. */
   mark?: Mark | null;
   /** These messages are an older part of the chat: more below, and the way to the newest. */
+  /** Put words selected in a reply in the message box, as a quote. */
+  onQuote?: (quote: string) => void;
   onLater?: () => void | Promise<void>; onLatest?: () => void;
   readVisual?: VisualReader;
   readOutput?: (item: Item) => Promise<void>;
@@ -1410,6 +1413,7 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
           <button onClick={() => step(1)} aria-label="Go to your next message" title="next message"><Icon name="down" size={16} /></button>
         </div>
       )}
+      {onQuote && <QuoteButton root={box} onQuote={onQuote} />}
       {zoom && <Lightbox src={zoom.src} alt={zoom.alt} onClose={() => setZoom(null)} />}
     </div>
     </Visuals.Provider>
