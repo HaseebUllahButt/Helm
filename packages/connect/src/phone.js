@@ -153,7 +153,7 @@ export class PhoneRequests {
 
   /** What survives a restart. An answer stays only until the agent reads it. */
   #record(r) {
-    const keep = ['sessionId', 'type', 'question', 'target', 'check', 'choices', 'why', 'site', 'chat', 'at', 'until', 'state', 'endedAt', 'message', 'back'];
+    const keep = ['sessionId', 'type', 'question', 'target', 'check', 'choices', 'why', 'site', 'chat', 'at', 'until', 'state', 'endedAt', 'message'];
     const record = Object.fromEntries(keep.filter((k) => r[k] != null && r[k] !== '').map((k) => [k, r[k]]));
     if (r.answer && !r.readAt) record.answer = r.answer;
     this.#records[r.requestId] = record;
@@ -198,7 +198,7 @@ export class PhoneRequests {
   }
 
   #closeCard(r, decision) {
-    try { this.sessions.closeHelmAsk(r.sessionId, r.requestId, decision, r.back); }
+    try { this.sessions.closeHelmAsk(r.sessionId, r.requestId, decision); }
     catch (error) { this.log(`phone: could not close a card in ${r.sessionId}: ${error.message}`); }
   }
 
@@ -291,7 +291,6 @@ export class PhoneRequests {
       chat: clean(session.title || session.name, 120),
       at: this.now(), until: this.now() + minutes * 60_000,
       state: OPEN, waiters: new Set(), polledAt: this.now(),
-      back: ['working', 'idle'].includes(session.status) ? session.status : 'working',
     };
     this.#requests.set(requestId, r);
     this.#record(r);
@@ -354,7 +353,7 @@ export class PhoneRequests {
   async answer(id, requestId, decision = {}) {
     const r = this.#requests.get(requestId);
     if (!r || r.sessionId !== id || r.state !== OPEN) {
-      try { this.sessions.closeHelmAsk(id, requestId, 'cancelled', r?.back); } catch { /* gone */ }
+      try { this.sessions.closeHelmAsk(id, requestId, 'cancelled'); } catch { /* gone */ }
       throw noLongerOpen();
     }
     if (decision.option === 'deny') { this.#finish(r, 'refused', note(decision.message)); return { ok: true }; }

@@ -111,6 +111,8 @@ export class SessionDelegation {
     });
   }
 
+  #waits(child) { return this.#sessions.events.pending(child.id).length > 0; }
+
   updateTeam(child) {
     if (child.removed) return;
     if (child.delegation?.parentMachine) { this.#pushState(child); return; }
@@ -149,9 +151,10 @@ export class SessionDelegation {
     // the agent's reply tells the owner. On 2026-11-11 eight helpers of a
     // lead on why ran out of free limit; the lead ran the work again on Pi,
     // and the owner still saw "8 helper tasks failed" under "Needs you".
-    const rows = [...children.map((session) => ({ state: session.delegation.status ?? session.status, team: session.team,
+    // An open card counts also when the helper's reply has ended.
+    const rows = [...children.map((session) => ({ state: this.#waits(session) ? 'blocked' : session.delegation.status ?? session.status, team: session.team,
       failed: session.delegation.dismissedFailureAt !== (session.delegation.finishedAt ?? 0) && !resultTold(session.delegation) })),
-    ...remote.map((helper) => ({ state: helper.status, team: helper.team,
+    ...remote.map((helper) => ({ state: helper.waits ? 'blocked' : helper.status, team: helper.team,
       failed: helper.dismissedFailureAt !== (helper.finishedAt ?? 0) && !helper.told && !resultTold(helper) }))];
     parent.team = rows.reduce((team, row) => {
       team.working += Number(row.team?.background || ['working', 'starting'].includes(row.state)) + (row.team?.working ?? 0);
@@ -659,7 +662,7 @@ export class SessionDelegation {
   }
 
   remoteState(child) {
-    return { id: child.id, title: child.title, status: settledHelper(child) ? child.delegation.status : this.delegationResult(child.id).status,
+    return { id: child.id, title: child.title, ...(this.#waits(child) ? { waits: true } : {}), status: settledHelper(child) ? child.delegation.status : this.delegationResult(child.id).status,
       ...(child.team ? { team: child.team } : {}), ...(child.delegation.finishedAt ? { finishedAt: child.delegation.finishedAt } : {}),
       ...(resultTold(child.delegation) ? { told: true } : {}),
       ...(child.archived ? { archived: true } : {}) };

@@ -121,7 +121,7 @@ export class SessionResume {
       this.#sessions.events.append(id, { type: 'turn.done', turnId: e.turnId, status: uncertain ? 'error' : 'interrupted',
         error: exit.memory ? MEMORY_STOP : uncertain ? 'Helm could not confirm delivery. Check the agent\'s work before sending this again.' : 'agent exited' });
     }
-    for (const p of this.#sessions.events.pending(id)) {
+    for (const p of this.#sessions.agentCards(id)) {
       this.#sessions.events.append(id, { type: 'permission.resolved', requestId: p.requestId, decision: 'cancelled' });
     }
     this.#core.settled(id);
@@ -187,7 +187,7 @@ export class SessionResume {
         s.recovery = { kind: 'restart', message: error, at: event.at };
       }
     }
-    for (const p of this.#sessions.events.pending(id)) {
+    for (const p of this.#sessions.agentCards(id)) {
       this.#sessions.events.append(id, { type: 'permission.resolved', requestId: p.requestId, decision: 'cancelled' });
     }
     this.#core.delivery.processExited?.(s, 'The agent stopped before finishing.');

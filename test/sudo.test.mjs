@@ -31,7 +31,6 @@ test('the card shows, and Allow once runs the command as admin', async (t) => {
   assert.deepEqual(card.options.map((o) => [o.id, o.role, o.label]), [
     ['allow', 'allow', 'Allow once'], ['allow-15', 'allow-always', 'Allow for 15 min'], ['deny', 'deny', 'Deny']]);
   assert.equal(card.allowEdit, false);
-  assert.equal(sessions.get(session.id).status, 'blocked');
 
   await sessions.answer(session.id, asked.requestId, { option: 'allow' });
   const result = await finish(runs, asked.requestId);
@@ -40,24 +39,11 @@ test('the card shows, and Allow once runs the command as admin', async (t) => {
   assert.equal(result.out, `hello from ${realpathSync('/tmp')}\n`);
   assert.equal(result.err, 'oops\n');
   assert.equal(cards().length, 0);
-  assert.equal(sessions.get(session.id).status, 'working');
   // The chat says what ran as admin; the password is nowhere in it.
   const start = events().find((e) => e.type === 'item.start' && e.id === asked.requestId);
   assert.equal(start.name, 'sudo');
   assert.equal(events().find((e) => e.type === 'item.done' && e.id === asked.requestId).exitCode, 0);
   assert.equal(JSON.stringify(events()).includes('right horse'), false);
-});
-
-test('the chat keeps waiting while the card is open, in its list and its log', async (t) => {
-  const { sessions, session, driver, ask, events } = await setup(t);
-  const asked = await ask('echo hi');
-  // The agent's tool still runs, and its CLI says "working" again.
-  driver.push('status', { status: 'working' });
-  assert.equal(sessions.get(session.id).status, 'blocked');
-  assert.equal(events().filter((e) => e.type === 'status').at(-1).status, 'blocked');
-  await sessions.answer(session.id, asked.requestId, { option: 'deny' });
-  assert.equal(sessions.get(session.id).status, 'working');
-  assert.equal(events().filter((e) => e.type === 'status').at(-1).status, 'working');
 });
 
 test('Deny with a note: the command does not run, and the note goes to helm sudo, not the chat', async (t) => {

@@ -81,7 +81,7 @@ export function useThreadTeam(client: Client, envId: string, parentId: string, r
             const status = removed ? 'interrupted' : link.status || 'idle';
             return add({ ...link.result?.session, id: link.id, title: link.title || 'Helper', status,
               engine: link.result?.session?.engine || '', cwd: link.result?.session?.cwd || '', profileId: link.result?.session?.profileId || '',
-              offline: !removed && source.offline, removed, team: removed ? undefined : link.team,
+              offline: !removed && source.offline, removed, team: removed ? undefined : link.team, pending: !removed && link.waits ? 1 : 0,
               delegation: { parentId: owner, parentMachine: host, status, task: '', depth: depth + 1 },
             } as Session, link.machine, source);
           }),
@@ -152,6 +152,8 @@ export function useThreadTeam(client: Client, envId: string, parentId: string, r
 }
 
 export const helperState = (session: Session) => {
+  // A card stays open after the helper's reply ends.
+  if ((session.pending ?? 0) > 0) return 'blocked';
   const state = session.delegation?.status ?? session.status;
   if (['done', 'idle'].includes(state) && session.team?.background) return 'working';
   return ['done', 'idle'].includes(state) && !!(session.team?.working || session.team?.blocked)

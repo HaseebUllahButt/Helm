@@ -243,7 +243,7 @@ export class AdminRuns {
     // `helm sudo`; a command that ran is never run again.
     let changed = false;
     for (const [requestId, record] of Object.entries(this.#records)) {
-      if (record.state === 'asking') { this.#closeCard(record.sessionId, requestId, 'cancelled', record.back); }
+      if (record.state === 'asking') { this.#closeCard(record.sessionId, requestId, 'cancelled'); }
       if (record.state === 'running') { record.state = 'lost'; changed = true; }
     }
     if (changed) this.#writeRecords();
@@ -284,7 +284,6 @@ export class AdminRuns {
       ...(r.exitCode != null ? { exitCode: r.exitCode } : {}),
       ...(r.message ? { message: r.message } : {}),
       ...(r.note ? { note: r.note } : {}),
-      ...(r.back ? { back: r.back } : {}),
     };
     this.#writeRecords();
   }
@@ -311,8 +310,8 @@ export class AdminRuns {
     };
   }
 
-  #closeCard(sessionId, requestId, decision, back) {
-    try { this.sessions.closeHelmAsk(sessionId, requestId, decision, back); }
+  #closeCard(sessionId, requestId, decision) {
+    try { this.sessions.closeHelmAsk(sessionId, requestId, decision); }
     catch (error) { this.log(`sudo: could not close a card in ${sessionId}: ${error.message}`); }
   }
 
@@ -424,7 +423,6 @@ export class AdminRuns {
     const r = {
       requestId, sessionId, command, cwd, reason, needs,
       state: 'asking', chunks: [], seq: 0, waiters: new Set(), polledAt: this.now(), at: this.now(),
-      back: ['working', 'idle'].includes(session.status) ? session.status : 'working',
     };
     this.#requests.set(requestId, r);
     const until = !this.#wantsPassword(r) && this.#allowed(sessionId);
@@ -470,7 +468,7 @@ export class AdminRuns {
     if (!r) return this.#fromRecord(p?.requestId) ?? { requestId: p?.requestId, state: 'unknown', output: [], next: 0 };
     if (r.state === 'asking') {
       this.#finish(r, 'cancelled', { message: 'The agent stopped asking.' });
-      this.#closeCard(r.sessionId, r.requestId, 'cancelled', r.back);
+      this.#closeCard(r.sessionId, r.requestId, 'cancelled');
     } else if (r.state === 'running' && r.child) {
       // Ctrl+C asks the command to stop; asked again, it is ended harder.
       const name = ['SIGINT', 'SIGTERM', 'SIGKILL'][Math.min(r.signals ?? 0, 2)];
@@ -489,7 +487,7 @@ export class AdminRuns {
   async answer(id, requestId, decision = {}) {
     const r = this.#requests.get(requestId);
     if (!r || r.sessionId !== id || r.state !== 'asking') {
-      this.#closeCard(id, requestId, 'cancelled', r?.back);
+      this.#closeCard(id, requestId, 'cancelled');
       throw Object.assign(new Error('This request is no longer open.'), { deliveryNotSent: true });
     }
     // A card that asks for the password takes no note: an owner who types
@@ -500,7 +498,7 @@ export class AdminRuns {
     // Nobody waits for the answer any more: do not run an admin command for no one.
     if (option !== 'deny' && this.now() - r.polledAt > GONE_MS) {
       this.#finish(r, 'cancelled', { message: 'The agent stopped asking.' });
-      this.#closeCard(id, requestId, 'cancelled', r.back);
+      this.#closeCard(id, requestId, 'cancelled');
       throw Object.assign(new Error('The agent stopped waiting. Helm did not run the command.'), { deliveryNotSent: true });
     }
     // The card asked for the password. The app saves it with sudo.setup
@@ -509,7 +507,7 @@ export class AdminRuns {
     if (option !== 'deny' && this.#wantsPassword(r)) {
       throw Object.assign(new Error(typePasswordMessage(this.machineName())), { deliveryNotSent: true });
     }
-    this.#closeCard(id, requestId, option, r.back);
+    this.#closeCard(id, requestId, option);
     if (option === 'deny') { this.#finish(r, 'denied'); return { ok: true }; }
     if (option === 'always') {
       r.until = this.now() + ALLOW_MS;
@@ -587,7 +585,7 @@ export class AdminRuns {
     for (const [id, r] of this.#requests) {
       if (r.state === 'asking' && now - r.polledAt > GONE_MS) {
         this.#finish(r, 'cancelled', { message: 'The agent stopped asking.' });
-        this.#closeCard(r.sessionId, id, 'cancelled', r.back);
+        this.#closeCard(r.sessionId, id, 'cancelled');
       }
       if (!['asking', 'running'].includes(r.state) && now - (r.readAt ?? r.endedAt ?? now) > KEEP_RESULT_MS) this.#requests.delete(id);
     }

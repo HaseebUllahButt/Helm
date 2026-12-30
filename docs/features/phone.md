@@ -60,8 +60,11 @@ Test the delivery and revocation rules with `test/http-read.test.mjs`.
   show and close open requests. Exit codes: 0 answered, 1 refused, 2 wrong
   use, 3 no answer in time, 130 closed.
 - **Cards:** Helm's own cards (`phone.js`, `Sessions.showHelmAsk`), like
-  `helm sudo`. So the chat reads as waiting, "Needs you" says what it wants,
-  the waiting box shows the full card (`PhoneSheet` variant `island`), and a
+  `helm sudo`. A card never changes the chat's status, which says only what
+  the agent does. The open cards (`pending` on every chat update) say that
+  the chat waits, also after the reply, the agent or Helm ended. So messages
+  still start a reply, and every list asks `waitsForOwner` (`format.ts`).
+  A helper's card counts on its main chat (`team.blocked`). The waiting box shows the full card (`PhoneSheet` variant `island`), and a
   notification goes to every controller. Each card names the chat that asks
   ("Asked by <chat>") and the why. Every card lets the owner decline.
 - **Answers do not go through `session.answer`:** that one is kept in

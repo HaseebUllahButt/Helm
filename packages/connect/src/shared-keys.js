@@ -186,7 +186,7 @@ export class SharedKeys {
     const session = this.#chat(request.chat, request.callerThreadId);
     const { missing, versions } = await this.#home('missing', { chat: request.chat, names: request.names });
     if (!missing.length) return this.#issue(id, { request, versions }, false);
-    const record = { request, missing, versions, state: 'asking', seen: this.now(), back: session.status };
+    const record = { request, missing, versions, state: 'asking', seen: this.now() };
     this.#put(id, record);
     this.#card(id, record);
     return { state: 'asking' };
@@ -234,8 +234,7 @@ export class SharedKeys {
 
   #close(id, record, state) {
     this.#put(id, { ...record, state });
-    this.sessions.closeHelmAsk(record.request.chat, `keys-${id}`, state === 'allowed' ? 'allow' : state === 'denied' ? 'deny' : 'cancelled',
-      record.back === 'blocked' ? 'working' : record.back);
+    this.sessions.closeHelmAsk(record.request.chat, `keys-${id}`, state === 'allowed' ? 'allow' : state === 'denied' ? 'deny' : 'cancelled');
   }
 
   cancel(id) {

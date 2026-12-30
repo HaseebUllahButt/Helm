@@ -3,7 +3,7 @@ import { StartReceipts } from './start-receipts.js';
 import { assertRestoreReviewed } from './restore-guard.js';
 import { listIntegrations, addMcp, removeMcp, connectMcp, addSkills, removeSkill, changePlugin } from './integrations.js';
 import WebSocket from 'ws';
-import { firstRows } from './session-wire.js';
+import { firstRows, pendingSummary } from './session-wire.js';
 import { encodeTunnelFrame, decodeTunnelFrame, frameCompress, TunnelFrames } from '../../protocol/tunnel-frame.js';
 import { FrameLanes, FramePieces, laneKey } from '../../protocol/frame-lanes.js';
 import { createHash, hash } from 'node:crypto';
@@ -47,7 +47,7 @@ import { sshInfo, applyPeers } from './ssh.js';
 import { PeerHub, directCaller } from './peer.js';
 import { allowDirectSignal } from './direct-auth.js';
 import { LanDiscovery, withHeardAddresses, localSignalRouter } from './lan-discovery.js';
-import { describe as describeAsk, describeDone, describeCaptcha, askPreview } from './notify.js';
+import { describe as describeAsk, describeDone, describeCaptcha } from './notify.js';
 import { listShares, addShare, removeShare, removeChatShares, publicShare, assertShareNameAvailable } from './shares.js';
 import { Forwards, forwardedPorts } from './forwards.js';
 import { LocalModelHost } from './local-model-host.js';
@@ -755,9 +755,12 @@ export class Daemon {
       }).catch(() => {});
     }, WARM_DELAY_MS);
     warm.unref?.();
+    // Every update carries the open cards: they say that a chat waits for the
+    // owner, and its status does not. An app holds the last count it was sent.
+    const row = (session) => ({ ...wire(session), ...pendingSummary(session.deleted ? [] : this.sessions.events.pending(session.id)) });
     this.sessions.on('session', (session) => {
       this.sharedKeys.onSession(session);
-      this.#updates.push({ session: wire(session) });
+      this.#updates.push({ session: row(session) });
       this.browsers.sessionChanged(session);
       if (!session.deleted) this.schedules?.observeChat(session);
       if (session.deleted) {
@@ -774,7 +777,7 @@ export class Daemon {
       void this.agentMessages.reportReceipt(payload.id, payload.delivery).catch(() => {});
     });
     this.sessions.on('status', ({ session, from, to }) => {
-      this.#updates.push({ session: wire(session), transition: { from, to } });
+      this.#updates.push({ session: row(session), transition: { from, to } });
       // The bell rings when the thread settles back to idle, not when it
       // pauses to ask: a completion notification means finished - a thread
       // that is merely blocked has its own notification already. Done,
@@ -793,11 +796,9 @@ export class Daemon {
       }
       if (event?.type === 'permission.request') {
         this.#notify(id, event);
-        // The list only hears "blocked"; this says what about, so the
-        // in-app notice and the Needs-you card can show the question.
         let session = null;
         try { session = this.sessions.get(id); } catch { /* gone already */ }
-        if (session) this.#updates.push({ session: { ...wire(session), ask: { ...askPreview(event), requestId: event.requestId } }, asked: true });
+        if (session) this.#updates.push({ session: row(session), asked: true });
       }
       // The matching "needs you" is stale the moment anyone answers - on
       // this device, another, or the CLI itself. Hubs pass `resolve` through

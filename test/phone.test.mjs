@@ -63,14 +63,12 @@ test('a question shows a card for its chat, and the answer comes back', async (t
   assert.equal(card.tool, 'phone');
   assert.deepEqual(card.phone, { type: 'ask', question: 'Which plan?', choices: ['Small', 'Big'], chat: 'Fix the login', envId: 'machine-1', until: card.phone.until });
   assert.deepEqual(card.options.map((o) => o.role), ['allow', 'deny']);
-  assert.equal(sessions.get(session.id).status, 'blocked');
   assert.deepEqual(phone.list().map((r) => [r.type, r.chat, r.question]), [['ask', 'Fix the login', 'Which plan?']]);
 
   phone.give({ requestId: asked.requestId, text: 'Big' });
   const done = await phone.wait({ requestId: asked.requestId, wait: 0 });
   assert.deepEqual(done, { requestId: asked.requestId, state: 'answered', answer: { text: 'Big', choice: 2 } });
   assert.equal(cards().length, 0);
-  assert.equal(sessions.get(session.id).status, 'working');
   assert.throws(() => phone.give({ requestId: asked.requestId, text: 'Small' }), /no longer open/);
   // Read once: the answer leaves the disk.
   const record = JSON.parse(readFileSync(join(phone.dir, 'requests.json'), 'utf8'))[asked.requestId];
@@ -181,19 +179,19 @@ test('a restart shows the same card, and the waiting helm phone gets its answer'
   assert.deepEqual((await third.wait({ requestId: asked.requestId, wait: 0 })).answer, { code: '555123' });
 });
 
-test('an answer after the turn ended leaves the chat idle, so the next message is sent', async (t) => {
+test('a card stays open after the reply and its agent end, and the chat still takes messages', async (t) => {
   const { sessions, session, phone, ask, driver } = await setup(t);
+  const row = async () => (await sessions.list()).find((s) => s.id === session.id);
   const { requestId } = await ask('ask', { question: 'Is it done?' });
-  // 2026-12-25: the turn ended while `helm phone` still waited, and its card came back.
-  driver().push('permission.resolved', { requestId, decision: 'cancelled' });
   driver().push('turn.done', { turnId: 't1', status: 'ok' });
   driver().push('status', { status: 'idle' });
-  await phone.wait({ requestId, wait: 0 });
-  assert.equal(sessions.get(session.id).status, 'blocked');
-  phone.give({ requestId, text: 'Yes' });
-  assert.equal(sessions.get(session.id).status, 'idle');
+  assert.deepEqual([(await row()).status, (await row()).pending], ['idle', 1]);
   await sessions.input(session.id, 'Go on');
   assert.match(driver().sent.at(-1), /Go on/);
+  driver().push('status', { status: 'exited' });
+  assert.deepEqual([(await row()).status, (await row()).pending], ['idle', 1]);
+  phone.give({ requestId, text: 'Yes' });
+  assert.equal((await row()).pending, 0);
 });
 
 test('deleting or stopping the chat closes its requests', async (t) => {

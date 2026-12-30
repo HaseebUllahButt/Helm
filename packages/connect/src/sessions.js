@@ -1032,7 +1032,7 @@ export class Sessions extends EventEmitter {
     }
     // Anything waiting on a human floats to the top; that is the whole point
     // of watching from a phone.
-    const rank = (x) => (x.status === 'blocked' ? 0 : x.status === 'working' ? 1 : 2);
+    const rank = (x) => (x.status === 'blocked' || x.pending ? 0 : x.status === 'working' ? 1 : 2);
     return rows.sort((a, b) => rank(a) - rank(b) || (b.updatedAt ?? 0) - (a.updatedAt ?? 0));
   }
 
@@ -1042,7 +1042,7 @@ export class Sessions extends EventEmitter {
     const self = id ? this.get(id) : null;
     const folder = self?.cwd || (typeof cwd === 'string' && cwd && realFolder(cwd));
     if (!folder) throw new Error('Choose a chat folder.');
-    const busy = s => ['working', 'blocked', 'starting'].includes(s.status) || this.#deliveryState.isSending(s.id);
+    const busy = s => ['working', 'blocked', 'starting'].includes(s.status) || this.events.pending(s.id).length > 0 || this.#deliveryState.isSending(s.id);
     if (files !== undefined) {
       if (!self || !busy(self) || self.stoppedAt || self.archived) throw new Error('Share file names from a working chat.');
       if (!Array.isArray(files)) throw new Error('Give a list of files.');
@@ -1065,7 +1065,7 @@ export class Sessions extends EventEmitter {
       if (s.cwd !== folder && (!(s.external || s.nativeCli || s.nativeSocket) || realFolder(expand(s.cwd)) !== folder)) continue;
       const contact = !!s.driver && !s.external && !s.nativeChat && !s.nativeCli;
       const editing = s.editFiles ?? [];
-      agents.push({ id: s.id, engine: s.engine, title: s.title, status: s.status, contact,
+      agents.push({ id: s.id, engine: s.engine, title: s.title, status: s.status, waits: this.events.pending(s.id).length > 0, contact,
         files: editing, overlap: editing.filter(file => mine.includes(file)) });
     }
     return { folder, files: mine, agents };
@@ -1776,7 +1776,7 @@ export class Sessions extends EventEmitter {
       claudeCapabilities: s.claudeCapabilities,
       openTurn: () => (s.driver === 'webchat' && this.#resumer.webchatDispatch(s, this.events.tail(s.id, 0))
         || this.events.activeTurn(s.id))?.turnId ?? null,
-      pendingEvents: () => this.events.pending(s.id),
+      pendingEvents: () => this.agentCards(s.id),
       resumeEvents: () => this.events.tail(s.id, 0),
       log: (m) => this.log(`[${s.id}] ${m}`),
     });
@@ -2319,35 +2319,36 @@ export class Sessions extends EventEmitter {
   /**
    * A card Helm asks itself, not the agent (`helm sudo`, sudo.js). It shows
    * and is answered like an agent's card in every chat kind; `answer` hands
-   * it to `helmAsks`. The chat reads as waiting until no card is left.
+   * it to `helmAsks`. It never changes the chat's status, which says only
+   * what the agent does: a blocked chat holds the owner's messages. The open
+   * card itself says that the chat waits (`pendingSummary`).
    */
   showHelmAsk(id, card) {
     const s = this.#index.get(id);
     if (!s) throw new Error(`unknown session: ${id}`);
-    if (!this.events.pending(id).some((p) => p.requestId === card.requestId)) {
-      const event = this.events.append(id, { type: 'permission.request', ...card });
-      s.lastSeq = event.seq;
-      this.emit('event', { id, event });
-    }
-    this.#helmStatus(s, 'blocked');
+    if (this.events.pending(id).some((p) => p.requestId === card.requestId)) return;
+    this.#cardEvent(s, { type: 'permission.request', ...card });
   }
 
-  /** Close a card from showHelmAsk; the chat goes back to `back` when no card is left. */
-  closeHelmAsk(id, requestId, decision, back = 'working') {
+  /** Close a card from showHelmAsk. */
+  closeHelmAsk(id, requestId, decision) {
     const s = this.#index.get(id);
-    if (!s) return;
-    if (this.events.pending(id).some((p) => p.requestId === requestId)) {
-      const event = this.events.append(id, { type: 'permission.resolved', requestId, ...(decision ? { decision } : {}) });
-      s.lastSeq = event.seq;
-      this.emit('event', { id, event });
-    }
-    if (s.status !== 'blocked' || this.events.pending(id).length) return;
-    // The turn can end while the card is open (`helm phone` can outlive it).
-    // The agent knows; "working" with no turn held every later message.
-    const now = this.#drivers.get(id)?.status;
-    this.#helmStatus(s, ['working', 'idle'].includes(now) ? now : back);
-    if (s.status === 'idle') this.#delivery.pump(s);
+    if (!s || !this.events.pending(id).some((p) => p.requestId === requestId)) return;
+    this.#cardEvent(s, { type: 'permission.resolved', requestId, ...(decision ? { decision } : {}) });
   }
+
+  #cardEvent(s, fields) {
+    const event = this.events.append(s.id, fields);
+    s.lastSeq = event.seq;
+    s.updatedAt = Date.now();
+    this.#save();
+    this.emit('event', { id: s.id, event });
+    this.emit('session', s);
+    if (s.delegation) this.#delegation.updateTeam(s);
+  }
+
+  /** Open cards that only an agent process could answer: they end with it. */
+  agentCards(id) { return this.events.pending(id).filter((p) => !this.helmAsks?.owns(p.requestId)); }
 
   #helmStatus(s, status) {
     if (s.status === status) return;
@@ -2359,7 +2360,7 @@ export class Sessions extends EventEmitter {
     s.lastSeq = event.seq;
     this.emit('event', { id: s.id, event });
     this.#save();
-    this.emit('session', { ...wire(s), ...pendingSummary(this.events.pending(s.id)) });
+    this.emit('session', s);
     // Back to idle is not a finished turn: that change would ring "done".
     if (status !== 'idle') this.emit('status', { session: s, from, to: status });
   }
