@@ -1001,7 +1001,7 @@ pre.snippet {
 .md blockquote { border-inline-start: 2px solid var(--edge-2); padding-inline-start: 0.8rem; color: var(--mutedfg); }
 .md hr { border: 0; border-top: 1px solid var(--line); margin: 1rem 0; }
 .md table { border-collapse: collapse; margin: 0.65rem 0; font-size: var(--t-meta); display: block; overflow-x: auto; }
-.md th, .md td { border: 1px solid var(--line-2); padding: 4px 10px; text-align: start; }
+.md th, .md td { border: 1px solid var(--line-2); padding: 4px 10px; text-align: start; word-break: normal; overflow-wrap: break-word; }
 /* Math (math.ts). Before KaTeX loads, a formula shows its TeX as quiet code. */
 .md .math:not([data-tex]), .md .math-source { font-family: var(--mono, monospace); font-size: 0.88em; color: var(--mutedfg); white-space: pre-wrap; }
 .md .math-display { display: block; margin: 0.65rem 0; overflow-x: auto; overflow-y: hidden; }
@@ -2388,8 +2388,8 @@ button.sheet-editlink:hover { color: var(--text); text-decoration-color: current
 /* A wider reading column for a wide screen. */
 :root[data-width="wide"] { --measure: 68rem; }
 /* The chat reads wider than settings pages; "wide" above still widens both. */
-:root:not([data-width="wide"]) :is(.chat-wrap, .composer-wrap) { --measure: 64rem; }
-:root[data-width="wide"] :is(.chat-wrap, .composer-wrap) { --measure: 80rem; }
+:root:not([data-width="wide"]) :is(.chat-wrap, .composer-wrap) { --measure: 48rem; }
+:root[data-width="wide"] :is(.chat-wrap, .composer-wrap) { --measure: 64rem; }
 
 /* Compact lists: the same rows, less air. */
 :root[data-density="compact"] .row.tall { min-height: 44px; padding-block: 5px; }
