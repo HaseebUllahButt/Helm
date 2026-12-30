@@ -1,17 +1,20 @@
 import { useEffect, useRef } from 'react';
 
 /**
- * The keys that change a chat without the mouse. All three carry
+ * The keys that change a chat without the mouse. The first three carry
  * Ctrl/Cmd+Shift: the owner types in the composer most of the time, and a
  * bare letter there is a letter. Thinking is Y: E is the terminal key
  * everywhere in the app (caught first), K the palette, and the owner's
- * desktop takes Ctrl+Shift+L.
+ * desktop takes Ctrl+Shift+L. Stop is Ctrl/Cmd+. : no browser keeps it, and
+ * Cmd+. means stop on a Mac. Find is Ctrl/Cmd+F: most of a long chat is not on
+ * the page, so the browser's own find cannot reach it.
  */
-export type ChatKey = 'effort' | 'model' | 'agents';
+export type ChatKey = 'effort' | 'model' | 'agents' | 'stop' | 'find';
 
 export function chatKey(e: Pick<KeyboardEvent, 'key' | 'ctrlKey' | 'metaKey' | 'shiftKey' | 'altKey'> & { isComposing?: boolean }): ChatKey | null {
-  if (!(e.ctrlKey || e.metaKey) || !e.shiftKey || e.altKey || e.isComposing) return null;
+  if (!(e.ctrlKey || e.metaKey) || e.altKey || e.isComposing) return null;
   const key = e.key.toLowerCase();
+  if (!e.shiftKey) return key === '.' ? 'stop' : key === 'f' ? 'find' : null;
   return key === 'y' ? 'effort' : key === 'm' ? 'model' : key === 'a' ? 'agents' : null;
 }
 
@@ -60,6 +63,8 @@ export function useChatKeys(on: Partial<Record<ChatKey, () => void>>) {
       if (!which || (e.target as HTMLElement | null)?.closest?.('.xterm')) return;
       const run = handlers.current[which];
       if (!run) return;
+      // The canvas shows a document of its own: the browser's find reads that.
+      if (which === 'find' && (e.target as HTMLElement | null)?.closest?.('.canvas')) return;
       // Stops the browser's own use of these (profile menu, tab search).
       e.preventDefault();
       if (e.repeat) return;

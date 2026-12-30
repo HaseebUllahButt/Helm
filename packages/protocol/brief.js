@@ -1,3 +1,5 @@
+import { helmNote } from './helm-note.js';
+
 /**
  * Helm's brief to a CLI with no instructions channel, taken back off the
  * front of a message. It now goes out with the message and is never saved
@@ -39,7 +41,8 @@ export function stripBrief(text) {
   text = text.replace(REMINDER_TAIL, '');
   const tagged = HELM_BRIEF_TAGGED.exec(text);
   if (tagged) return tagged[1]?.replace(REMINDER_TAIL, '') ?? text.slice(tagged[0].length);
-  const old = HELM_BRIEF_OLD.exec(text);
+  // An answer Helm passes on can hold "]" and an empty line too.
+  const old = !helmNote(text) && HELM_BRIEF_OLD.exec(text);
   // Only a whole run of [Helm …] lines: every line of it is one of them, or
   // continues one ("- Run something…").
   if (old && old[0].split('\n').filter(Boolean).every((line) => line.startsWith('[Helm') || !line.startsWith('['))) return text.slice(old[0].length);

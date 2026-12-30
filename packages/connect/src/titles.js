@@ -1,3 +1,5 @@
+import { helmNote } from '@helm/protocol/helm-note';
+
 /** Naming fallbacks for engines that do not generate their own session name. */
 export const GREETING = /^(hi+|hey+|hello+|yo|sup|hiya|howdy|test(ing)?|ping|ok(ay)?|thanks?( you)?|good (morning|afternoon|evening))[.\s!?,]*$/i;
 
@@ -17,6 +19,7 @@ export function bareTitle(title) {
 }
 
 export function informative(text) {
+  if (helmNote(text)) return null;
   const body = bareTitle(text) === '' ? '' : String(text ?? '').replace(/\[(?:Image|Pasted text) #\d+[^\]]*\] ?/g, '').replace(
     /<(environment_context|recommended_plugins|system_reminder|instructions|[\w-]+_instructions)\b[^>]*>[\s\S]*?<\/\1>/gi,
     '',

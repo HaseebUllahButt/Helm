@@ -19,7 +19,7 @@ export async function runMessageCommand(command, args, { rpc, self, findSession,
     write(result.folder);
     if (result.files.length) write(`Your files: ${result.files.join(', ')}`);
     for (const a of result.agents) {
-      write(`${a.id}  ${a.engine}  ${a.status}  ${JSON.stringify(a.title)}`);
+      write(`${a.id}  ${a.engine}  ${a.waits ? 'waits for the owner' : a.status}  ${JSON.stringify(a.title)}`);
       if (a.files.length) write(`  Plans to edit: ${a.files.join(', ')}`);
       if (a.overlap.length) write(`  Both of you plan to edit ${a.overlap.join(', ')}. Agree on the changes first.`);
       write(a.contact ? `  helm say ${a.id} -- "text"` : '  This chat cannot receive agent messages.');

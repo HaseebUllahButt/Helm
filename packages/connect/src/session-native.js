@@ -286,7 +286,7 @@ export class NativeSessions {
           if (!session.nativeSocket || session.profileId !== account || loaded.has(session.engineSessionId)) continue;
           if (!asked.has(session.id) || asked.get(session.id) !== session.lastSeq || sending(session)) { this.nativeLoaded.add(session.engineSessionId); continue; }
           const driver = this.#core.drivers.get(session.id);
-          const pending = this.#sessions.events.pending(session.id);
+          const pending = this.#sessions.agentCards(session.id);
           const open = this.#sessions.events.activeTurn(session.id);
           const turn = open && !String(open.turnId).startsWith('local-') ? open : null;
           const unreachable = this.#core.resumer.unreachable(session);
@@ -328,7 +328,7 @@ export class NativeSessions {
           if (session.delegation) this.#core.delegation.updateTeam(session);
           this.#core.resumer.reconnected(session);
           this.#core.save();
-          this.#sessions.emit('session', { ...wire(session), alive: false, pending: 0, ask: null });
+          this.#sessions.emit('session', { ...wire(session), alive: false });
           // With a daemon to reopen it, what was queued behind the turn goes.
           if (result.value) this.#core.delivery.pump(session);
         }

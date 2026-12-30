@@ -213,7 +213,7 @@ export interface Session {
     parentMachine?: string };
   /** This chat's helpers on other machines, with the state each one last sent. */
   removed?: boolean;
-  remoteHelpers?: { result?: DelegationResult; removed?: boolean; team?: { background?: boolean; working: number; blocked: number; failed: number }; machine: string; id: string; title?: string; status?: string; startedAt?: number; finishedAt?: number; dismissedFailureAt?: number; archived?: boolean }[];
+  remoteHelpers?: { result?: DelegationResult; removed?: boolean; team?: { background?: boolean; working: number; blocked: number; failed: number }; machine: string; id: string; title?: string; status?: string; /** Has an open card. */ waits?: boolean; startedAt?: number; finishedAt?: number; dismissedFailureAt?: number; archived?: boolean }[];
   taskTransfer?: TaskReturnState & { handoffId: string; role: 'source' | 'destination'; machineId: string; machineName: string };
   parent?: { machineId: string; sessionId: string };
   /** Set while Helm moves this chat to another machine with its conversation. */
@@ -390,6 +390,12 @@ export interface UsageReport {
    * Claude folder, so a merge counts each once.
    */
   estimates?: (UsageGroup & { id: string; date: string })[];
+}
+
+/** `first`: how many replies had their first words after 1.1^step milliseconds. */
+export interface WorkReport {
+  days: { date: string; tools: number; failed: number; first: Record<string, number> }[];
+  tools: { tool: string; calls: number }[];
 }
 
 /** The share of input tokens that came back out of the prompt cache. */
@@ -632,7 +638,7 @@ const SAFE_READS = new Set([...HTTP_READ_METHODS,
   'git.account', 'git.accounts', 'git.diff', 'git.file', 'git.files', 'git.graph', 'git.jobs', 'git.pr-detail', 'git.prs', 'git.status',
   'github.find', 'github.repos', 'guest.options', 'integrations.list', 'keys.list', 'machine.stats', 'model.news', 'owner.get',
   'profile.list', 'schedule.list', 'screen.status', 'send.list', 'send.status', 'session.agent-messages', 'session.inventory',
-  'session.search', 'share.list', 'sidebar.get', 'task.status', 'tool.list', 'transfer.preview', 'usage.limits', 'usage.report', 'voice.direct',
+  'session.search', 'share.list', 'sidebar.get', 'task.status', 'tool.list', 'transfer.preview', 'usage.limits', 'usage.report', 'usage.work', 'voice.direct',
 ]);
 for (const live of ['session.watch', 'session.unwatch', 'session.action-status']) SAFE_READS.delete(live);
 /** A Helm update restarts a machine in a few seconds. */
@@ -1655,6 +1661,11 @@ export class Client {
     // Days are cut at this device's midnight, not the machine's or UTC's.
     const tz = -new Date().getTimezoneOffset();
     return this.rpc<UsageReport>(env, 'usage.report', { ...opts, tz }, 120_000);
+  }
+
+  /** What one machine's agents did each day: tool calls, failed tools and the time to first words. */
+  work(env: string, opts: { since?: string; until?: string }) {
+    return this.rpc<WorkReport>(env, 'usage.work', { ...opts, tz: -new Date().getTimezoneOffset() }, 60_000);
   }
 
   /** Pull a machine to the newest helm. It restarts a few seconds after answering. */

@@ -6,11 +6,12 @@ import { forgetLists } from './listStore';
 import { forgetCached } from './session/logCache';
 import { forgetPhotos } from './session/photos';
 import { forgetDraftImages } from './session/useDraftImages';
+import { NOTES_KEY, forgetNotes } from './session/diffNotes';
 import { keepVoice } from './session/voice';
 import { forgetStartingChats } from './startingChats';
 
 /** Where unsent words wait in this browser. */
-const UNSENT = ['helm-draft:', 'helm-draft-send:', 'helm.pending-actions.', 'helm.startingChat.v1:', 'helm.task-send:', 'helm.pastes'];
+const UNSENT = ['helm-draft:', 'helm-draft-send:', 'helm.pending-actions.', 'helm.startingChat.v1:', 'helm.task-send:', 'helm.pastes', NOTES_KEY];
 const UNSENT_FILES = ['draft-images:', 'send-files:'];
 
 function saved(prefix: string): [string, string][] {
@@ -48,6 +49,7 @@ export async function clearSignedOut(unsent: boolean) {
     forgetStartingChats();
     try { for (const prefix of UNSENT) for (const [key] of saved(prefix)) keep.remove(key); } catch { /* storage denied */ }
     forgetDrafts();
+    forgetNotes();
   }
   await Promise.all([forgetCached(), forgetLists(), forgetPhotos()]);
   if (!unsent) return;

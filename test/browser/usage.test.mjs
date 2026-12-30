@@ -25,6 +25,7 @@ const bundle = await appScript({ stdin: { contents: `
       return report(opts.since ? 100 : 200);
     },
     rpc: async () => ({unsupported:0,accounts:[]}),
+    work: async () => ({days:[],tools:[]}),
   };
   createRoot(document.getElementById('root')).render(<UsageView client={client} envs={envs} onBack={() => {}}/>);
 `, resolveDir: process.cwd(), loader: 'tsx' } });

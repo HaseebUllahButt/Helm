@@ -40,7 +40,7 @@ const OWN_NOTES = new Set([
   'externalImported', 'externalSource', 'externalTail', 'externalAfter', 'externalImagesVersion',
   'externalTranscriptDigests', 'externalTranscriptDigestBase', 'externalTranscriptPrefixDigest',
   'externalTranscriptRevision', 'originHandoffId', 'delegationReply', 'taskReturnContext', 'lastLimits',
-  'rewindProcId', 'rewindFailure', 'folderStamp', 'folderKeys', 'finishedLog',
+  'signIn', 'rewindProcId', 'rewindFailure', 'folderStamp', 'folderKeys', 'finishedLog',
 ]);
 
 /** What a card shows of a helper whose machine is off. */

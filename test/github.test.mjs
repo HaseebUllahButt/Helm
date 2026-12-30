@@ -305,6 +305,48 @@ test('real commits handle repo subfolders and renames while preserving unrelated
   assert.equal(git(['diff', '--cached', '--name-only']), 'other.js'); assert.equal(git(['show', 'HEAD:other.js']), 'original');
 });
 
+test('a project without GitHub commits and pushes, and never commits a conflict or on another branch', async t => {
+  const { execFileSync, execFile } = await import('node:child_process');
+  const { promisify } = await import('node:util');
+  const { writeFileSync, mkdirSync, rmSync } = await import('node:fs');
+  const { githubContext, steps, status } = await import('../packages/connect/src/git.js');
+  const { initTestRepo } = await import('./helpers/git.mjs');
+  const box = mkdtempSync(join(tmpdir(), 'helm-plain-repo-')), root = join(box, 'project'), remote = join(box, 'remote.git'); t.after(() => rmSync(box, { recursive: true, force: true }));
+  const git = (...args) => execFileSync('git', ['-C', root, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
+  initTestRepo(root); git('config', 'commit.gpgsign', 'false');
+  const monitor = createGithubMonitor({ context: githubContext, credential: async () => { throw new Error('no GitHub here'); }, command: promisify(execFile) }); t.after(() => monitor.stop());
+  const publish = input => monitor.publish(root, { branch: 'main', ...input });
+  writeFileSync(join(root, 'mine.js'), 'one\n'); writeFileSync(join(root, 'theirs.js'), 'one\n');
+  await publish({ action: 'commit', paths: ['mine.js'], message: 'First' });
+  assert.equal(git('ls-tree', '--name-only', 'HEAD'), 'mine.js', 'only the chosen file, also in a new project');
+  await assert.rejects(publish({ action: 'push' }), /no remote/);
+  assert.equal((await steps(root)).remote, null);
+
+  execFileSync('git', ['init', '-q', '--bare', remote]); git('remote', 'add', 'origin', remote);
+  assert.deepEqual((({ unpushed, published, github }) => ({ unpushed, published, github }))(await steps(root)), { unpushed: 1, published: false, github: false });
+  await publish({ action: 'push' });
+  assert.equal(execFileSync('git', ['-C', remote, 'rev-parse', 'main'], { encoding: 'utf8' }).trim(), git('rev-parse', 'HEAD'));
+  assert.equal((await steps(root)).unpushed, 0);
+
+  mkdirSync(join(root, 'fresh')); writeFileSync(join(root, 'fresh', 'a.js'), 'a'); writeFileSync(join(root, 'fresh', '.env'), 'KEY=1');
+  await publish({ action: 'commit', paths: ['fresh/'], message: 'A new folder' });
+  assert.equal(git('ls-tree', '-r', '--name-only', 'HEAD', 'fresh'), 'fresh/a.js', 'a password file inside a new folder stays out');
+  git('switch', '-qc', 'side'); writeFileSync(join(root, 'mine.js'), 'side\n');
+  await assert.rejects(publish({ action: 'commit', paths: ['mine.js'], message: 'Wrong branch' }), /branch is now side/);
+  await monitor.publish(root, { action: 'commit', branch: 'side', paths: ['mine.js'], message: 'Side' });
+  assert.deepEqual((await steps(root)).commits, ['Side', 'A new folder'], 'what the remote main does not have');
+  git('switch', '-q', 'main'); writeFileSync(join(root, 'mine.js'), 'main\n'); await publish({ action: 'commit', paths: ['mine.js'], message: 'Main' });
+  assert.throws(() => git('merge', 'side'));
+  assert.equal((await status(root)).files.find(f => f.path === 'mine.js').conflict, true);
+  assert.equal((await steps(root)).unfinished, 'merge');
+  await assert.rejects(publish({ action: 'commit', paths: ['mine.js'], message: 'Marks' }), /not finished/);
+  // The same conflict from a stash has no merge to finish.
+  git('merge', '--abort'); writeFileSync(join(root, 'mine.js'), 'kept\n'); git('stash'); writeFileSync(join(root, 'mine.js'), 'newer\n'); await publish({ action: 'commit', paths: ['mine.js'], message: 'Newer' });
+  assert.throws(() => git('stash', 'pop'));
+  await assert.rejects(publish({ action: 'commit', paths: ['mine.js'], message: 'Marks' }), /conflicts/);
+  assert.ok(git('ls-files', '--unmerged'), 'Git still knows about the conflict');
+});
+
 test('explicit PR actions can use reserved quota while hard rate limits still reject them', async t => {
   let limited = false;
   const f = prFixture({ fetch: async (_, init) => new Response(JSON.stringify(limited ? { message: 'rate limit' } : init.method === 'GET' ? [] : { id: 1 }),

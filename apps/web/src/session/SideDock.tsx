@@ -1,7 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 const MIN = 360, CHAT_MIN = 380;
-const WIDE = '(min-width: 1000px)';
+/** Every dock has one width: opening another one does not move the chat. */
+export const DOCK_WIDTH = 'helm.canvas-width';
+/** Room for a chat and a dock beside it. */
+export const WIDE = '(min-width: 1000px)';
 
 export const readLocal = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
 export const writeLocal = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* private mode */ } };
@@ -60,7 +63,15 @@ export function SideDock({ label, widthKey, className, share = 0.45, escapeClose
     const apply = () => main.style.setProperty('--side-dock-w', `${fit(width || main.clientWidth * share, main.clientWidth)}px`);
     apply(); main.classList.add('with-side-dock');
     const observer = new ResizeObserver(apply); observer.observe(main);
-    return () => { observer.disconnect(); main.classList.remove('with-side-dock'); main.style.removeProperty('--side-dock-w'); };
+    return () => {
+      observer.disconnect();
+      // Another dock can take the place in this same step. The room must not
+      // close and open between them: the chat would lose its last line.
+      queueMicrotask(() => {
+        if (main.querySelector(':scope > .side-dock-side')) return;
+        main.classList.remove('with-side-dock'); main.style.removeProperty('--side-dock-w');
+      });
+    };
   }, [wide, width, share]);
   const resize = (next: number) => { const main = box.current?.parentElement; if (!main) return; const w = fit(next, main.clientWidth); main.style.setProperty('--side-dock-w', `${w}px`); return w; };
   const save = (w?: number) => { if (!w) return; setWidth(w); writeLocal(widthKey, String(w)); };

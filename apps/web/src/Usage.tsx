@@ -1,3 +1,5 @@
+import { Bars, Share, percent, periodBars } from './UsageParts';
+import { Work } from './UsageWork';
 import { PriceEditor, readPrices } from './UsagePrices';
 import { cost, count, modelName, money } from './usageFormat';
 import { useEffect, useMemo, useRef, useState } from 'react';
@@ -7,8 +9,8 @@ import { loadUsage, saveUsage, mergeReports, today, daysAgo } from './usageCache
 import { Icon } from './Icon';
 import { EngineMark } from './EngineMark';
 import { engineOf } from './engines';
-import { Limits, accountSpend, limitRows, toolName, useAccountLimits } from './AccountLimits';
-import type { AccountSpend, PlanSpend } from './AccountLimits';
+import { Limits, accountSpend, limitRows, planSpend, toolName, useAccountLimits, useWeekUse } from './AccountLimits';
+import type { AccountSpend } from './AccountLimits';
 import { Sheet } from './Modal';
 import { Card, Choice, Empty, Group, Page, Pick, Row } from './SettingsParts';
 import { waitingSince } from './useNow';
@@ -81,6 +83,8 @@ export function UsageView({ client, envs, initialEnvId, onBack }: {
   const until = today();
   const limits = useAccountLimits(client, targets);
   const { reports, pending, refresh } = useReports(client, targets, win, since, until, prices);
+  // The week orders the accounts for each period. The screen opens on it.
+  const week = useWeekUse(client, targets, win === '7d' ? reports : NONE);
   useEffect(() => { setModel(null); }, [scope, win, until, targets.map(e => e.id).join(',')]);
   const answered = targets.filter(e => reports[e.id]);
   // Give a copied estimate to the same machine regardless of reply order.
@@ -93,11 +97,13 @@ export function UsageView({ client, envs, initialEnvId, onBack }: {
   const missing = targets.filter(e => !reports[e.id] && !pending.has(e.id));
   const saved = answered.filter(e => reports[e.id].stale);
   const busy = pending.size > 0;
-  // One line about reports that are late, old or not there.
-  const status = [
-    busy && answered.length > 0 && `Reading ${targets.filter(e => pending.has(e.id)).map(e => e.name).join(', ')}…`,
-    !busy && saved.length > 0 && `Saved report from ${saved.map(e => `${e.name}, ${savedAge(reports[e.id].at)}`).join(' and ')}`,
-    missing.length > 0 && answered.length > 0 && `No report from ${missing.map(e => e.name).join(', ')}`,
+  // One line at the end about reports that are late, old or not there. It names a machine once.
+  const quiet = targets.filter(e => limits.failed[e.id] && !limits.reports[e.id] && reports[e.id] && !reports[e.id].stale);
+  const status = answered.length > 0 && [
+    busy && `Reading ${targets.filter(e => pending.has(e.id)).map(e => e.name).join(', ')}…`,
+    !busy && saved.length > 0 && `Last report from ${saved.map(e => `${e.name}, ${savedAge(reports[e.id].at)}`).join(' and ')}`,
+    missing.length > 0 && `No report from ${missing.map(e => e.name).join(', ')}`,
+    quiet.length > 0 && `No limits from ${quiet.map(e => e.name).join(', ')}`,
   ].filter(Boolean).join(' · ');
 
   return <>
@@ -109,7 +115,7 @@ export function UsageView({ client, envs, initialEnvId, onBack }: {
       <button className="iconbtn" aria-label="Read usage again" title="Read usage again" disabled={busy || !targets.length}
         onClick={() => refresh(true)}><Icon name="refresh" size={18} /></button>
     </>}>
-      <Limits targets={targets} limits={limits} />
+      <Limits targets={targets} limits={limits} week={week} />
       <div className="use-money">
         <Group id="spending" title="Spending" bare className="use-spending" help={<>
           <p>Cost is an estimate at pay-per-use prices. Your plan can cost less.</p>
@@ -121,7 +127,6 @@ export function UsageView({ client, envs, initialEnvId, onBack }: {
               <Figure totals={totals} daily={merged.daily} since={since} until={until} metric={metric} onMetric={setMetric} />
               {metric === 'costUsd' && unpriced.length > 0 && <Row name={`${unpriced.length} ${unpriced.length === 1 ? 'model has' : 'models have'} no price`}
                 control={<button className="set-btn" onClick={() => setEditing(editable[0])}>Add price</button>} />}
-              {status && <p className="use-status" role="status">{status}</p>}
             </> : <Empty><span>{busy ? 'Reading usage…' : targets.length ? 'No machine sent a usage report.' : 'No machine can report usage.'}</span>
               {!busy && !!targets.length && <button className="set-btn" onClick={() => refresh(false)}>Try again</button>}</Empty>}
           </Card>
@@ -134,7 +139,8 @@ export function UsageView({ client, envs, initialEnvId, onBack }: {
               ? answered.map(e => ({ ...merged.machineTotals.get(e.id)!, machine: e.name, key: e.id })) : groupBy(merged.groups, facet)} />}
         </Group>}
       </div>
-      {/* The place for a longer history (tool calls, reply times, failures): one more Group here, full width. */}
+      <Work client={client} targets={targets} since={since} until={until} />
+      {status && <p className="set-note use-status" role="status">{status}</p>}
     </Page>
     {model !== null && <ModelDetail key={model} client={client} targets={targets} model={model} since={since}
       until={until} metric={metric} prices={prices} onPrice={() => { setModel(null); setEditing(model); }} onClose={() => setModel(null)} />}
@@ -143,6 +149,7 @@ export function UsageView({ client, envs, initialEnvId, onBack }: {
   </>;
 }
 
+const NONE = {};
 const savedAge = (at: number) => {
   const age = waitingSince(at);
   return age === 'just now' ? age : `${age} ago`;
@@ -239,43 +246,19 @@ function ModelDetail({ client, targets, model, since, until, metric, prices, onP
   </Sheet>;
 }
 
-const DAY_MS = 86_400_000;
-const dayLabel = (date: string, long = false) => new Date(`${date}T12:00:00`).toLocaleDateString(undefined,
-  { weekday: long ? 'short' : undefined, month: 'short', day: 'numeric',
-    year: date.slice(0, 4) !== today().slice(0, 4) ? 'numeric' : undefined });
-
 /** The one number of a period, a line that explains it, and its days. */
 function Figure({ totals, daily, since, until, metric, onMetric }: {
   totals: UsageTotals; daily: UsageDay[]; since: string; until: string; metric: Metric; onMetric: (metric: Metric) => void;
 }) {
   const [active, setActive] = useState<string | null>(null);
-  const first = since || daily[0]?.date;
-  const length = first ? (Date.parse(until) - Date.parse(first)) / DAY_MS + 1 : 0;
-  const weekly = length > 62;
-  // Include quiet days. Each bar keeps its date, so an arriving report can
-  // extend the history without changing which day is selected.
-  const bars = useMemo(() => {
-    if (!first || length < 2 || !Number.isFinite(length)) return [];
+  const { length, weekly, bars } = useMemo(() => {
     const byDate = new Map(daily.map(d => [d.date, d]));
-    const out = [];
-    for (let i = 0; i < length; i += weekly ? 7 : 1) {
-      const date = new Date(Date.parse(first) + i * DAY_MS).toISOString().slice(0, 10);
-      let value = 0, unpriced = false, end = date;
-      for (let j = i; j < Math.min(length, i + (weekly ? 7 : 1)); j++) {
-        end = new Date(Date.parse(first) + j * DAY_MS).toISOString().slice(0, 10);
-        const day = byDate.get(end);
-        value += day?.[metric] ?? 0;
-        if (day?.unpriced) unpriced = true;
-      }
-      out.push({
-        date, value,
-        label: weekly ? `${dayLabel(date)} – ${dayLabel(end)}` : dayLabel(date, true),
-        short: length <= 7 ? new Date(date + 'T12:00:00').toLocaleDateString(undefined, { weekday: 'short' }) : dayLabel(date),
-        amount: metric === 'costUsd' ? cost({ costUsd: value, unpriced: unpriced && !value }) : count(value),
-      });
-    }
-    return out;
-  }, [daily, first, length, weekly, metric]);
+    return periodBars(since || daily[0]?.date, until, dates => {
+      const days = dates.map(date => byDate.get(date));
+      const value = days.reduce((sum, day) => sum + (day?.[metric] ?? 0), 0);
+      return { value, amount: metric === 'costUsd' ? cost({ costUsd: value, unpriced: !value && days.some(day => day?.unpriced) }) : count(value) };
+    });
+  }, [daily, since, until, metric]);
   const on = bars.find(b => b.date === active);
   const mean = totals[metric] / length;
   const average = metric === 'costUsd' ? money(mean) : mean < 0.1 ? '<0.1' : count(Math.round(mean * 10) / 10);
@@ -289,87 +272,9 @@ function Figure({ totals, daily, since, until, metric, onMetric }: {
     <Pick className="use-measure" label="Measure" value={metric} onChange={onMetric} options={METRICS} />
     <b className="use-number" title={metric === 'costUsd' ? 'Estimated at pay-per-use prices' : totals[metric].toLocaleString()}>{amount(totals, metric)}</b>
     {(on || facts.length > 0 || !totals.turns) && <p className="use-facts">{on ? <>{on.label} · <b>{on.amount}</b></> : totals.turns || totals.total ? facts.join(' · ') : 'No usage in this period'}</p>}
-    <Bars bars={bars} title={`${metricName(metric)} per ${weekly ? 'week' : 'day'}`} every={length <= 7} money={metric === 'costUsd'}
+    <Bars bars={bars} title={`${metricName(metric)} per ${weekly ? 'week' : 'day'}`} every={length <= 7} unit={metric === 'costUsd' ? '$' : ''}
       active={active} onActive={setActive} />
   </div>;
-}
-
-interface Bar { date: string; value: number; label: string; short: string; amount: string }
-function Bars({ bars, title, every, money: dollars, active, onActive }: {
-  bars: Bar[]; title: string; every: boolean; money: boolean; active: string | null; onActive: (date: string | null) => void;
-}) {
-  const peak = Math.max(0, ...bars.map(b => b.value));
-  if (!peak) return null;
-  const unit = 10 ** Math.floor(Math.log10(peak / 4));
-  const half = Math.ceil(peak / unit) * unit / 2;
-  const step = dollars ? half : Math.ceil(half);
-  const ceiling = step * 2;
-  const tick = (n: number) => (dollars ? '$' : '') + (n < 10 ? +n.toPrecision(3) : count(n));
-  const ticks = every ? bars : [bars[0], bars[Math.floor(bars.length / 2)], bars[bars.length - 1]];
-  return <div className="use-plot">
-    <div className="use-scale" aria-hidden="true"><span>{tick(ceiling)}</span><span>{tick(step)}</span><span>0</span></div>
-    <div className={`use-bars${active ? ' picking' : ''}`} role="group" aria-label={title} onMouseLeave={() => onActive(null)}>
-      {bars.map(b => <button key={b.date} type="button" className="use-bar" aria-pressed={b.date === active}
-        aria-label={`${b.label}, ${b.amount}`} onMouseEnter={() => onActive(b.date)} onFocus={() => onActive(b.date)}
-        onBlur={() => onActive(null)} onClick={() => onActive(b.date)}>
-        {b.value > 0 && <span style={{ height: `${100 * b.value / ceiling}%` }} />}
-      </button>)}
-    </div>
-    <div className={`use-axis${every ? ' every' : ''}`} aria-hidden="true">
-      {ticks.map(b => <span key={b.date}>{b.short}</span>)}
-    </div>
-  </div>;
-}
-
-/**
- * A share that is not exact must never round up to a whole: 99.96% cached is
- * not 100%, and a rounded "100%" would claim a rate the raw counts deny.
- */
-const percent = (rate: number) => {
-  if (rate <= 0) return '0%';
-  if (rate >= 1) return '100%';
-  if (rate < 0.01) return '<1%';
-  return `${Math.min(99, Math.round(rate * 100))}%`;
-};
-
-/**
- * API-equivalent spend per login home, summed across machines that share it.
- * Usage is counted per login home, so several logins sharing one config
- * folder are one line here.
- */
-const PLAN_ENGINES = new Set(['claude', 'codex']);
-/** "/home/me/.claude" and "~/.claude" name the same account. */
-const tilde = (p: string) => p.replace(/^\/(home|Users)\/[^/|]+/, '~');
-
-function planSpend(groups: UsageGroup[], accounts: UsageReport['accounts']): PlanSpend[] {
-  const spend = new Map<string, PlanSpend>();
-  const at = (engine: string, account: string, profileId: string) => {
-    const key = `${engine}|${tilde(account.split('|')[1] ?? '')}`;
-    if (!spend.has(key)) spend.set(key, { key, engine, profileId, costUsd: 0, unpriced: false });
-    return spend.get(key)!;
-  };
-  for (const a of accounts) if (PLAN_ENGINES.has(a.engine)) at(a.engine, a.account, a.profileId);
-  for (const g of groups) {
-    if (!g.account || !g.engine || !PLAN_ENGINES.has(g.engine)) continue;
-    const cur = at(g.engine, g.account, '');
-    cur.costUsd += g.costUsd || 0;
-    if (g.unpriced) cur.unpriced = true;
-  }
-  return [...spend.values()].sort((a, b) => b.costUsd - a.costUsd);
-}
-
-/** A line with its share of the whole under it. */
-function Share({ icon, name, second, value, fraction, title, label, open, onClick, children }: {
-  icon?: React.ReactNode; name: React.ReactNode; second?: string; value: string; fraction: number;
-  title?: string; label?: string; open?: boolean; onClick?: () => void; children?: React.ReactNode;
-}) {
-  const share = fraction ? percent(fraction) : '';
-  return <li className="use-share">
-    <Row icon={icon} name={name} second={second} title={title} label={label} open={open} onClick={onClick}
-      value={<><b>{value}</b>{share && <span className="use-part">{share}</span>}</>} />
-    <span className="use-track" aria-hidden><span style={{ width: `${fraction * 100}%` }} /></span>
-    {children}
-  </li>;
 }
 
 const PLAN_KEY = 'helm.plans.v1';

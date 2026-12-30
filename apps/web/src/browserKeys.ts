@@ -8,8 +8,8 @@
  * that. F1 is here because it opens the browser's help in a new window.
  * Ctrl+N is not dead: the app's own handler turns it into "new chat".
  *
- * Left alone on purpose: copy/paste/undo, Ctrl+F and F3 (finding text in a
- * long chat is useful), Ctrl+R (the way out of a stuck screen), zoom, Ctrl+W/Q
+ * Left alone on purpose: copy/paste/undo, F3 and, outside a chat, Ctrl+F
+ * (the browser's find; in a chat Ctrl+F is Helm's own, session/chatKeys.ts), Ctrl+R (the way out of a stuck screen), zoom, Ctrl+W/Q
  * (closing an app window is what apps do - except in a terminal, where
  * Ctrl+W closes that terminal, session/SessionView.tsx), and devtools.
  */

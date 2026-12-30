@@ -16,7 +16,8 @@ import { dismissError, plainProblem } from './problem';
 import { useNumberedDelivery } from '../useNumberedDelivery';
 import { Controls, trayPrefs, type Kind } from './Controls';
 import { Transcript, splitNote, isCompaction } from './Transcript';
-import { helperMessage, helperMessages } from './agentMessage';
+import { helmNote } from '@helm/protocol/helm-note';
+import { helperMessages } from './agentMessage';
 import { useGitStatus } from './gitStatus';
 import { changesOf } from './stepWords';
 import { expandPastes } from './pasteStore';
@@ -31,14 +32,21 @@ import { recacheCost, recacheWarning } from '@helm/usage/recache';
 import type { Transcribe } from './voice';
 import { messageDelivery } from '@helm/protocol/message-delivery';
 import { newMessageId, retryableDelivery } from '@helm/protocol/reliable-input';
-import { money, busyStatus, shownTitle } from '../format';
+import { canSignIn, money, busyStatus, shownTitle } from '../format';
 import { loadModels, peekModels, saveModels } from '../modelCache';
 import { followModelRefresh } from '../modelRefresh';
 import { useSessionLog } from './useSessionLog';
+import { FindBar } from './FindBar';
+import { useChatCommands, type ChatCommand } from './chatCommands';
+import { landed, messageOf, useLanding, type Hit, type Mark } from './chatFind';
 import { HistoryChoice, historySendLabel, useStaleHistory } from './HistoryChoice';
 import type { Decision, Item, Permission, Turn } from './types';
 import { useThreadTeam } from './TeamSummary';
-import { ThreadDetails, type DetailsTab } from './ThreadDetails';
+import { ThreadDetails } from './ThreadDetails';
+import { GitDock } from './GitDock';
+import { noteStore, readyNotes, withNotes } from './diffNotes';
+import { TerminalDock, type ChatTerminals } from './TerminalDock';
+import { useChatPanels } from './chatPanels';
 import { ExternalSessionNotice } from './ExternalSessionNotice';
 import { QueueEdit } from './QueueEdit';
 import { BackIcon, Icon } from '../Icon';
@@ -92,7 +100,7 @@ function lastEditedDir(turns: Turn[]): string {
   return '';
 }
 
-export function DrivenSession({ client, env, machines, session, conn, onBack, onClosed, onArchived, onSession, onTranscribe, onSettings, onOpenSession, onSendTask, onSendFolder, onMove, onFolder, onNewChat, onOpenMachineSession, onOpenNative, reviewChildren }: {
+export function DrivenSession({ chatTerminals, client, env, machines, session, conn, onBack, onClosed, onArchived, onSession, onTranscribe, onSettings, onOpenSession, onMove, onFolder, onNewChat, onOpenMachineSession, onOpenNative, reviewChildren }: {
   client: Client; env: Environment; session: Session;
   /** Every machine, for settings that belong to the account and so apply on all of them. */
   machines?: Environment[];
@@ -109,17 +117,16 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   onOpenSession?: (s: Session, envId?: string) => void;
   /** Open one of Claude Code's own subagents as a read-only chat. */
   onOpenNative?: (agent: NativeAgent) => void;
-  onSendTask?: () => void;
-  /** Move this chat, with its conversation, to another machine. */
+  /** Ask where this chat, its task or its folder goes. */
   onMove?: () => void;
   onNewChat?: (pickFolder: boolean) => void;
   /** Pick another folder for this chat. Absent where a chat has no folder of its own. */
   onFolder?: () => void;
-  onSendFolder?: () => void;
   onOpenMachineSession?: (machineId: string, session: Session) => void;
+  chatTerminals?: ChatTerminals;
 }) {
   const numberedDelivery = useNumberedDelivery(client, env);
-  const { log, readOutput, error: logError, syncing, earlier, loadingEarlier, loadEarlier, refresh } = useSessionLog(client, env.id, session.id, { numbered: numberedDelivery });
+  const { log, readOutput, error: logError, syncing, earlier, loadingEarlier, loadEarlier, refresh, part, reveal, loadLater, toLatest } = useSessionLog(client, env.id, session.id, { numbered: numberedDelivery });
   // Just up from its placeholder with nothing said: it is empty for certain,
   // so the empty page it already showed stays put while the history loads.
   const [cameUpEmpty] = useState(() => startedEmpty(session.id));
@@ -143,6 +150,16 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     storage.save(v, messageId);
     if (v) wakeAgent.current();
   }, [live, storage.save]);
+  const quote = useCallback((words: string) => {
+    setDraft(`${[live.get().trimEnd(), words].filter(Boolean).join('\n\n')}\n\n`);
+    // After the box has the words: the cursor goes under the quote.
+    requestAnimationFrame(() => {
+      const box = document.querySelector<HTMLTextAreaElement>('textarea[data-composer]');
+      box?.focus({ preventScroll: true });
+      box?.setSelectionRange(box.value.length, box.value.length);
+      if (box) box.scrollTop = box.scrollHeight;
+    });
+  }, [live, setDraft]);
   // Its agent went to sleep while the chat stayed open. The first letter wakes
   // it, so the message does not wait for that.
   const wakeAgent = useRef(() => {}), asleep = useRef(false);
@@ -153,6 +170,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     client.rpc(env.id, 'session.commands', { id: session.id }, 20_000).catch(() => {});
   };
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState('');
   const draftFiles = useDraftImages<Attachment>(env.id, session.id);
   const { images: attachments, setImages: setAttachmentsRaw, loading: loadingImages } = draftFiles;
   const setAttachments = useCallback((next: SetStateAction<Attachment[]>) => {
@@ -168,13 +186,47 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const [sentFirst, setSentFirst] = useState(false);
   const [menu, setMenu] = useState<null | 'more'>(null);
   const [browserTabs, setBrowserTabs] = useState(false);
-  const [details, setDetails] = useState<DetailsTab | null>(reviewChildren ? 'agents' : null);
   const canvas = useCanvas(client, env, session, !session.brain);
+  const panels = useChatPanels(env.id, session.id, canvas, reviewChildren ? 'agents' : null);
+  const { details, setDetails } = panels;
+  const notes = session.brain ? undefined : noteStore(env.id, session.id);
   const canvasVisuals = useMemo(() => session.brain ? undefined : { shown: canvas.open ? canvas.visual?.ref : undefined, show: canvas.showVisual },
     [session.brain, canvas.open, canvas.visual?.ref, canvas.showVisual]);
   useEffect(() => { if (reviewChildren) setDetails('agents'); }, [reviewChildren]);
   const [reviewNative, setReviewNative] = useState(false);
   const [focusItem, setFocusItem] = useState<{ id: string; visit: number }>();
+  // Words shown in the chat: a search result for a moment, or Find in chat.
+  const [mark, setMark] = useState<Mark | null>(null);
+  const [finding, setFinding] = useState(0);
+  const find = useCallback(() => { setMark(null); setFinding(n => n + 1); }, []);
+  const closeFind = useCallback(() => {
+    setFinding(0); setMark(null);
+    if (matchMedia('(hover: hover)').matches) document.querySelector<HTMLElement>('[data-composer]')?.focus({ preventScroll: true });
+  }, []);
+  const landing = useLanding(env.id, session.id);
+  const visit = useRef(0);
+  useEffect(() => {
+    if (!landing || !log.loaded) return;
+    landed(env.id, session.id);
+    setFinding(0);
+    const slow = setTimeout(() => setNotice('Helm is loading the message.'), 400);
+    const lost = () => setError(env.online ? 'Helm cannot find this message. It is no longer in the saved chat.'
+      : `This message is not on this device, and ${env.name} is away.`);
+    reveal(landing.seq).then(({ event, turns }) => {
+      const at = messageOf(turns, event, landing.words);
+      if (at) setMark({ ...at, needles: landing.words, nth: 0, visit: ++visit.current, brief: true });
+      else lost();
+    }, lost).finally(() => { clearTimeout(slow); setNotice(now => now === 'Helm is loading the message.' ? '' : now); });
+  }, [landing, log.loaded]);
+  const goTo = useCallback(async (hit: Hit, nth: number, words: string) => {
+    let at = hit.at ?? null;
+    if (hit.seq !== undefined) {
+      try { const { event, turns } = await reveal(hit.seq); at = messageOf(turns, event, [words]); }
+      catch (e) { setError(errorMessage(e, { machine: env.name })); return false; }
+    }
+    if (at) setMark({ ...at, needles: [words], nth, visit: ++visit.current });
+    return !!at;
+  }, [reveal]);
   const [editingQueue, setEditingQueue] = useState<Turn | null>(null);
   const [references, setReferencesRaw] = useState<{ id: string; title: string }[]>([]);
   const setReferences = useCallback((next: SetStateAction<{ id: string; title: string }[]>) => {
@@ -265,6 +317,8 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     permissionBox.current?.scrollIntoView({ block: 'nearest' });
     permissionBox.current?.querySelector<HTMLElement>('button:not(:disabled), input, textarea')?.focus({ preventScroll: true });
   }, [reviewingRequest, pending?.requestId]);
+  // Helm's own cards never hold a message back.
+  const asks = !pending ? undefined : ['phone', 'sudo', 'keys'].includes(pending.tool ?? '') ? 'card' : pending.kind === 'question' ? 'question' : 'approval';
   const childrenWaiting = team.filter(({ session: child }) => (child.delegation?.status ?? child.status) === 'blocked' || !!child.pending);
   useEffect(() => {
     if (!reviewNative) return;
@@ -289,9 +343,14 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const queueOrder = new Map((session.queueOrder ?? []).map((id, index) => [id, index]));
   const queuedTurns = log.turns.filter((turn) => turn.queued && !turn.done).sort((left, right) => (queueOrder.get(left.id) ?? Infinity) - (queueOrder.get(right.id) ?? Infinity));
   // Other agents' messages wait in the same line but are not the owner's.
-  const helperTurns = queuedTurns.filter((turn) => !turn.delivered && helperMessage(turn.text));
+  const waitingNotes = (text: string) => {
+    const told = helmNote(text);
+    return told ? [{ from: 'Helm', text: told.line }] : helperMessages(text);
+  };
+  const helperTurns = queuedTurns.filter((turn) => !turn.delivered && waitingNotes(turn.text).length);
   const ownQueued = queuedTurns.filter((turn) => !helperTurns.includes(turn));
   const transcriptTurns = log.turns.filter((turn) => !turn.queued);
+  const partTurns = useMemo(() => part?.log.turns.filter((turn) => !turn.queued), [part]);
   // The message just sent, until the machine's own copy arrives. Over a far
   // machine the box emptied and nothing showed for half a second.
   const [echo, setEcho] = useState<Turn | null>(null);
@@ -447,6 +506,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     if (!atts.length) setDraft('');
     if (atts.length) { setSendingImages(true); sent.begin(messageId); }
     if (!atts.length && !body.startsWith('/') && history !== 'compact' && !working && !pending && !preparing && !queuedTurns.length) {
+      toLatest();
       setEcho({ id: `sending-${messageId}`, messageId, text: body, at: Date.now(), items: [], queued: false, references: sentReferences.map(item => item.id) });
       // Later the note above the box says that it is on its way.
       setTimeout(() => setEcho(current => current?.messageId === messageId ? null : current), SEND_NOTE_AFTER_MS);
@@ -525,9 +585,11 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     } finally { retryingSends.current.delete(failed.id); }
   };
   const send = async () => {
-    const body = expandPastes(live.get().trim());
+    let body = expandPastes(live.get().trim());
+    // Notes wait while the words are a command: a command takes no notes.
+    const going = notes && !body.startsWith('/') ? readyNotes(notes.list()) : [];
     if (preparingImages || loadingImages || sendingImages) return;
-    if (!body && !attachments.length) return;
+    if (!body && !attachments.length && !going.length) return;
     // Typing while a question is open answers it; the words are not a new message.
     if (pending?.kind === 'question' && body && !attachments.length && questionHandle.current) {
       if (questionHandle.current.submit(body) === 'sent') setDraft('');
@@ -538,6 +600,12 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     if (/^\/model$/i.test(body) && !attachments.length && controls.show('model')) {
       setDraft('');
       return;
+    }
+    if (going.length) {
+      // The draft holds the notes before their chips go, so no moment loses them.
+      body = withNotes(body, going);
+      setDraft(body);
+      notes!.remove(...going.map((note) => note.id));
     }
     await sendText(body, attachments);
   };
@@ -814,6 +882,8 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     effort: () => controls.step('effort'),
     model: () => controls.step('model'),
     agents: () => setDetails((open) => open === 'agents' ? null : 'agents'),
+    stop: () => { if (working && !stopping) void stop(); },
+    find,
   });
   useDeleteKey(() => { void kill(); });
   const limits = useAccountLimits(client, env.id, session.engine, session.brain ? null : session.profileId, log.limits);
@@ -825,7 +895,6 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   // Everything this chat runs with - the account, model, thinking, permissions
   // and speed - becomes what a new chat on this machine starts with, for
   // every device, until it is changed again.
-  const [notice, setNotice] = useState('');
   const saveAsDefaults = () => call(async () => {
     if (!options) throw new Error('Helm is loading chat settings. Try again soon.');
     // What the model chip shows is what this chat runs with.
@@ -868,6 +937,25 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const canvasCwd = session.quick ? gitCwd : session.cwd;
   const changed = git.status?.repo ? (git.status.files?.length ?? 0) + (git.status.more ?? 0) : 0;
   const changedPaths = useMemo(() => git.status?.files?.map((f) => f.path) ?? [], [git.status]);
+
+  // The ⋯ menu and the search box (Ctrl/Cmd+K) offer the same actions, from this list.
+  const chatActions: ChatCommand[] = [
+    ...(working ? [{ id: 'stop', title: 'Stop the agent', keywords: 'cancel interrupt halt', keys: 'Ctrl/⌘ .', button: true, off: stopping, run: () => { if (!stopping) void stop(); } }] : []),
+    { id: 'find', title: 'Find in chat', keywords: 'search words text', keys: 'Ctrl/⌘ F', run: find },
+    { id: 'rename', title: 'Rename chat', keywords: 'title name', run: () => setAsk('rename') },
+    ...(!session.brain ? [{ id: 'git', title: 'Git changes', keywords: 'diff files commit', button: true, run: () => setDetails('changes') }] : []),
+    { id: 'agents', title: 'Agents', keywords: 'helpers subagents repeats', keys: 'Ctrl/⌘ Shift A', button: true, run: () => setDetails('agents') },
+    ...(!session.brain ? [{ id: 'canvas', title: canvas.open ? 'Close canvas' : 'Open canvas', keywords: 'notes documents', keys: 'Ctrl/⌘ Shift D', button: true, run: () => toggleCanvas() }] : []),
+    ...(onMove ? [{ id: 'move', title: 'Move…', keywords: 'change folder send task another machine project directory copy', run: onMove }] : []),
+    ...(!session.brain ? [{ id: 'defaults', title: 'Use these settings for new chats', keywords: 'default model thinking', run: () => void saveAsDefaults() }] : []),
+    { id: 'browser-tabs', title: 'Browser tabs', keywords: 'web pages hold show close', run: () => setBrowserTabs(true) },
+    { id: 'alerts', title: session.notifyDone ? 'Turn completion alerts off' : 'Turn completion alerts on', keywords: 'notify notification', run: () => void toggleNotify() },
+    ...(parentThread && onOpenSession ? [{ id: 'main-chat', title: 'Open main chat', keywords: 'parent', run: openParent }] : []),
+    ...(!session.brain ? [{ id: 'pin', title: session.pinnedAt ? 'Unpin chat' : 'Pin chat', keywords: 'top sidebar', keys: 'Ctrl/⌘ Shift P', run: () => void pin() }] : []),
+    { id: 'archive', title: session.archived ? 'Restore chat' : 'Archive chat', keywords: 'hide close', run: () => void archive() },
+    { id: 'delete', title: session.nativeCodex ? 'Remove from Helm' : 'Delete chat', keywords: 'remove', danger: true, run: () => void kill() },
+  ];
+  useChatCommands(`${env.id}:${session.id}`, chatActions);
 
   // The clip is only offered when the running model can see images;
   // the daemon enforces the same rule, so this is presentation, not trust.
@@ -940,13 +1028,15 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
             It is always there, Git project or not: hiding it when a folder was
             not one made it vanish more than once. The sheet says why instead. */}
         {!session.brain && (
-          <button className="iconbtn thread-details-launch" aria-label={changed > 0 ? `Git: ${changed} changed files` : 'Git'} title="Git graph and changes"
-            onClick={() => setDetails('changes')}><Icon name="git" size={17} />{changed > 0 && <b className="cbadge">{changed > 99 ? '99+' : changed}</b>}</button>
+          <button className="iconbtn thread-details-launch" aria-label={changed > 0 ? `Git: ${changed} changed files` : 'Git'} title={`${panels.dock === 'git' ? 'Close' : 'Open'} Git`}
+            aria-pressed={panels.dock === 'git'} onClick={() => panels.toggle('git')}><Icon name="git" size={17} />{changed > 0 && <b className="cbadge">{changed > 99 ? '99+' : changed}</b>}</button>
         )}
         <button className="iconbtn thread-details-launch" aria-label="Agents" title="Agents (Ctrl/⌘ Shift A)"
           onClick={() => setDetails('agents')}><Icon name="subagents" size={17} />{agentCount > 0 && <b className="cbadge quiet">{agentCount}</b>}</button>
         {!session.brain && <button className="iconbtn" title={`${canvas.open ? 'Close' : 'Open'} canvas (Ctrl/⌘ Shift D)`} aria-label="Canvas" aria-pressed={canvas.open}
           onClick={toggleCanvas}><Icon name="canvas" size={17} /></button>}
+        {panels.wide && chatTerminals && !session.brain && <button className="iconbtn" aria-label="Terminal here" title={panels.dock === 'terminal' ? 'Close terminal. It keeps running.' : 'Terminal here'} aria-pressed={panels.dock === 'terminal'}
+          onClick={() => panels.toggle('terminal')}><Icon name="terminal" size={17} /></button>}
         {/* The brain has no folder to go back to and no siblings to compare
             it with, so what it is made of has to be reachable from inside it.
             Ordinary threads keep the ⋯ menu alone. */}
@@ -963,27 +1053,15 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         {/* Only what the buttons beside it do not already reach. */}
         {menu === 'more' && (
           <div className="menu" onClick={() => setMenu(null)}>
-            <button onClick={() => { setMenu(null); setAsk('rename'); }}>Rename chat</button>
-            {onSendFolder && <button disabled={!env.online} onClick={onSendFolder}>Send folder</button>}
-            {onMove && <button onClick={onMove}>Move to another machine</button>}
-            {onFolder && <button disabled={!env.online} onClick={onFolder}>Change folder</button>}
-            {!session.brain && onSendTask && !session.external && (
-              <button disabled={!env.online} onClick={onSendTask}>Send to another machine</button>
-            )}
-            {!session.brain && <button onClick={() => { setMenu(null); void saveAsDefaults(); }}>Use these settings for new chats</button>}
-            <button onClick={() => { setMenu(null); setBrowserTabs(true); }}>Browser tabs</button>
-            <button aria-pressed={!!session.notifyDone} onClick={toggleNotify}>
-              {session.notifyDone ? 'Turn completion alerts off' : 'Turn completion alerts on'}
-            </button>
-            {parentThread && onOpenSession && <button onClick={openParent}>Open main chat</button>}
-            {!session.brain && <button onClick={pin}>{session.pinnedAt ? 'Unpin chat' : 'Pin chat'}</button>}
-            <button onClick={archive}>{session.archived ? 'Restore chat' : 'Archive chat'}</button>
-            <button className="destructive" onClick={kill}>{session.nativeCodex ? 'Remove from Helm' : 'Delete chat'}</button>
+            {chatActions.filter(c => !c.button).map(c => (
+              <button key={c.id} disabled={c.off} className={c.danger ? 'destructive' : undefined} onClick={() => { setMenu(null); c.run(); }}>{c.title}</button>
+            ))}
             <p className="menu-facts">{where}</p>
           </div>
         )}
       </div>
 
+      {finding > 0 && <FindBar key={session.id} client={client} env={env} sessionId={session.id} turns={transcriptTurns} partial={earlier} visit={finding} onGo={goTo} onClose={closeFind} />}
       {browserTabs && <BrowserTabs client={client} env={env.id} sessionId={session.id} title={session.title} online={env.online} onClose={() => setBrowserTabs(false)} />}
       <MovedNotice client={client} session={session} onOpenSession={onOpenMachineSession} />
       <TaskReturn client={client} envId={env.id} transfer={session.taskTransfer}
@@ -993,10 +1071,11 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       <span ref={dockAnchor} hidden />
       {firstMessage && <EmptyChat cwd={chatFolder(session)} quick={session.quick} brain={session.brain} machine={env.name} agent={engine} model={options?.labels?.[modelNow] ?? modelNow} still={cameUpEmpty} />}
       <CanvasContext.Provider value={canvasVisuals}><PhotoLoader.Provider value={loadChatPhoto}><Transcript place={`${env.id}:${session.id}`}
-        turns={echoing ? [...transcriptTurns, echo] : transcriptTurns} status={echoing || waking ? 'working' : status} loaded={log.loaded} numberedDelivery={numberedDelivery}
+        turns={partTurns ?? (echoing ? [...transcriptTurns, echo] : transcriptTurns)} status={partTurns ? 'idle' : echoing || waking ? 'working' : status} loaded={log.loaded} numberedDelivery={numberedDelivery}
         readVisual={readVisual} readOutput={readOutput} openAgent={openAgent}
         pending={log.pending} onReviewRequest={reviewRequest} focusItem={focusItem}
-        earlier={earlier} loadingEarlier={loadingEarlier} onEarlier={loadEarlier}
+        onQuote={quote} mark={mark} onLater={part ? loadLater : undefined} onLatest={part ? toLatest : undefined}
+        earlier={part ? part.earlier : earlier} loadingEarlier={loadingEarlier} onEarlier={loadEarlier}
         onResend={recovery?.errorCode === 'account_auth_required' || isMissingSavedChat(recovery?.message) ? undefined : resend}
         onWithdraw={withdraw}
         onRewind={session.rewindSupported && !working && !busy && !pending && !queuedTurns.length ? (turn) => {
@@ -1033,8 +1112,8 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       <LiveComposer
         suggestion={env.online && !syncing && !queuedTurns.length ? log.turns.at(-1)?.suggestion : undefined}
         onTranscribe={onTranscribe}
-        live={live} setDraft={setDraft} onSend={send} onStop={stop} stopping={stopping} working={working}
-        engine={engine} keys={false} waiting={!!pending} ask={pending ? (pending.kind === 'question' ? 'question' : 'approval') : undefined}
+        live={live} setDraft={setDraft} notes={notes} onSend={send} onStop={stop} stopping={stopping} working={working}
+        engine={engine} keys={false} waiting={!!pending} ask={asks}
         shoulder={taskList && <TodoStrip todos={taskList} />}
         banner={pending && <div ref={permissionBox} className="ask-box"><PermissionSheet key={pending.requestId} variant="banner" permission={pending} onAnswer={answer} busy={busy} onHandle={holdQuestion}
           savePassword={(password) => client.rpc(env.id, 'sudo.setup', { do: 'save', password }, 30_000)} /></div>}
@@ -1048,7 +1127,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         referenceOptions={referenceOptions} references={references}
         onReference={(id) => { const item = referenceOptions.find((option) => option.id === id); if (item) { editDraftParts(); setReferences((current) => [...current, item].slice(0, 3)); } }}
         onRemoveReference={(id) => { editDraftParts(); setReferences((current) => current.filter((item) => item.id !== id)); }}
-        helpers={helperTurns.flatMap((turn) => helperMessages(turn.text).map((report, i) => ({ id: i ? `${turn.id}:${i}` : turn.id, ...report })))}
+        helpers={helperTurns.flatMap((turn) => waitingNotes(turn.text).map((report, i) => ({ id: i ? `${turn.id}:${i}` : turn.id, ...report })))}
         queued={ownQueued.map((turn) => ({
           turn, text: splitNote(turn.text).text ?? turn.text,
           attachments: turn.attachments?.length ?? 0, delivered: turn.delivered,
@@ -1060,7 +1139,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         onSendQueued={preparing ? undefined : (turn) => void queueAction(turn, 'session.send-now')}
         pendingLabel={settingUp ? 'After setup finishes' : preparing ? 'When the project is ready' : messageDelivery(session.engine).pending}
         queueBusy={queueBusy}
-        history={log.turns.map((turn) => splitNote(turn.text).text ?? '').filter(Boolean)}
+        history={log.turns.map((turn) => helmNote(turn.text) ? '' : splitNote(turn.text).text ?? '').filter(Boolean)}
       >
         {/* Above the input, not under it: below the composer it landed in
             the home-bar zone and pushed the input up. */}
@@ -1084,6 +1163,8 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
             onChangeModel={controls.hasPicker('model') ? () => controls.show('model') : undefined}
             onNewChat={onNewChat}
             onFolder={onFolder}
+            onSignIn={onOpenSession && canSignIn(session) ? () => void call(async () =>
+              onOpenSession((await client.rpc<{ session: Session }>(env.id, 'session.sign-in', { profileId: session.profileId }, 30_000)).session)) : undefined}
             onAutoResume={(!numberedDelivery || session.driver && !session.external && !session.delegation && !session.nativeChat && !session.nativeCli) ? on => {
               void client.rpc(env.id, 'session.auto-resume', { id: session.id, on }).catch((e: any) => setError(errorMessage(e)));
             } : undefined} />
@@ -1099,10 +1180,14 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         </div>}
       </LiveComposer>
 
-      {canvas.open && !session.brain && <Canvas client={client} env={env} cwd={canvasCwd} changed={canvasCwd === gitCwd ? changedPaths : []} path={canvas.path} onPath={canvas.setPath}
+      {canvas.open && !session.brain && <Canvas client={client} env={env} cwd={canvas.cwd ?? canvasCwd} changed={(canvas.cwd ?? canvasCwd) === gitCwd ? changedPaths : []} path={canvas.path} onPath={canvas.setPath}
           visual={canvas.visual} onVisual={canvas.setVisual} read={readVisual} onClose={() => canvas.setOpen(false)}
           pages={chatPages(log.turns.flatMap((turn) => turn.items.map((item) => item.visual && { visual: item.visual, at: item.startedAt })))} />}
-      {details && <ThreadDetails onNativeAttention={() => { setDetails(null); setReviewNative(true); }} reviewAttention={!!reviewChildren} key={reviewChildren} client={client} env={env} machines={machines} team={team} session={session} tab={details} git={git.status} gitCwd={gitCwd} reloadGit={git.reload} onClose={() => setDetails(null)}
+      {panels.dock === 'git' && !session.brain && <GitDock wide={panels.wide} client={client} env={env} cwd={gitCwd} sessionId={session.id} notes={notes} file={panels.file} onFile={(path) => canvas.openFile(path, gitCwd === canvasCwd ? undefined : gitCwd)} git={git.status} reload={git.reload}
+        title={shownTitle(session.title).text} working={working} onClose={panels.close} onOpen={onOpenSession ? (item) => { if (!panels.wide) panels.close(); onOpenSession(item); } : undefined} />}
+      {panels.dock === 'terminal' && chatTerminals && !session.brain && <TerminalDock client={client} env={env} chat={session.id} cwd={session.quick || !session.cwd ? '~' : session.cwd}
+        pressed={panels.pressed} terminals={chatTerminals} onClose={panels.close} />}
+      {details && <ThreadDetails onNativeAttention={() => { setDetails(null); setReviewNative(true); }} reviewAttention={!!reviewChildren} key={reviewChildren} client={client} env={env} machines={machines} team={team} session={session} onClose={() => setDetails(null)}
         onOpen={onOpenSession ? (item, envId) => { setDetails(null); onOpenSession(item, envId); } : undefined}
         onOpenNative={onOpenNative ? (agent) => { setDetails(null); onOpenNative(agent); } : undefined} />}
       {editingQueue && <QueueEdit turn={editingQueue} busy={!!queueBusy} onCancel={() => setEditingQueue(null)} onSave={async (text, attachments) => {

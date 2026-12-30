@@ -345,16 +345,19 @@ async function open(hash = '') {
   // only when it starts, so every open is a fresh load.
   await page.goto(`${s.url}/#local=${encodeURIComponent(await localKey(s))}`);
   await page.reload();
-  await page.waitForLoadState('networkidle').catch(() => {});
+  await settled(page);
   if (hash) {
     await page.goto(`${s.url}/#${hash.replace(/^#/, '')}`);
     await page.reload();
-    await page.waitForLoadState('networkidle').catch(() => {});
+    await settled(page);
   }
   await sleep(800);
   say(`open: ${page.url().replace(/#local=[^&]*/, '#local=…')} at ${await page.evaluate(() => `${innerWidth}×${innerHeight}`)}`);
   await done();
 }
+
+/** The app keeps one long request open, so the network never goes fully quiet. */
+const settled = (page) => page.waitForLoadState('networkidle', { timeout: 3000 }).catch(() => {});
 
 async function connect(s = state()) {
   if (!s?.browser || !alive(s.browser.pid)) die('no browser; run: node scripts/verify-helm.mjs open');
