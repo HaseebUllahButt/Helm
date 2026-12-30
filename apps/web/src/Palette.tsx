@@ -15,7 +15,7 @@ import { Icon } from './Icon';
 
 export interface PaletteItem {
   id: string;
-  group: 'thread' | 'machine' | 'action' | 'said';
+  group: 'thread' | 'chat' | 'machine' | 'action' | 'said';
   title: string;
   /** Another item's id this one stands for: a chat found by its words is not shown twice when its title matched too. */
   same?: string;
@@ -28,6 +28,8 @@ export interface PaletteItem {
   at?: number;
   /** Shown grey: it cannot be done now; `run` says why. */
   off?: boolean;
+  /** The shortcut that does the same, as the key list writes it. */
+  keys?: string;
   run: () => void;
 }
 
@@ -38,7 +40,7 @@ export interface PaletteSearchResults {
   away?: string[];
 }
 
-const GROUP = { thread: 'Chats', machine: 'Machines', action: 'Actions', said: 'Said in chats' } as const;
+const GROUP = { thread: 'Chats', chat: 'This chat', machine: 'Machines', action: 'Actions', said: 'Said in chats' } as const;
 
 /** Typing pauses this long before the machines are asked what was said. */
 const SAID_AFTER_MS = 250;
@@ -105,7 +107,7 @@ export function Palette({ items, onClose, engineOf, search, heading, initialFocu
       const actions = items.filter((i) => i.group === 'action');
       const machines = items.filter((i) => i.group === 'machine');
       const threads = items.filter((i) => i.group === 'thread').sort((a, b) => (b.at ?? 0) - (a.at ?? 0)).slice(0, 8);
-      return [...threads, ...machines, ...actions];
+      return [...threads, ...items.filter((i) => i.group === 'chat'), ...machines, ...actions];
     }
     const words = q.trim().toLowerCase().split(/\s+/);
     return items
@@ -175,6 +177,7 @@ export function Palette({ items, onClose, engineOf, search, heading, initialFocu
                     <span dir="auto" className="palette-title">{item.title}</span>
                     {item.sub && <span className={`palette-sub${item.group === 'said' ? ' said' : ''}`}>{item.sub}</span>}
                   </span>
+                  {item.keys && <span className="shortcut-keys">{keyCaps(item.keys).map((cap, k) => <kbd key={k}>{cap}</kbd>)}</span>}
                 </button>
               </div>
             );

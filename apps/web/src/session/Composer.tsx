@@ -741,7 +741,7 @@ function ComposerBody({ suggestion, ask, compacting, draft, setDraft, onSend, on
             <ComposerSlot name="beforeSend" />
             {working && onStop && (
               <button className={`stop${stopping ? ' stopping' : ''}`} onClick={onStop} disabled={stopping}
-                title={stopping ? 'Stopping the agent' : 'stop the agent'} aria-label={stopping ? 'Stopping the agent' : 'stop the agent'}>
+                title={stopping ? 'Stopping the agent' : 'Stop the agent (Ctrl/⌘ .)'} aria-label={stopping ? 'Stopping the agent' : 'stop the agent'}>
                 <svg width="12" height="12" viewBox="0 0 12 12"><rect x="1.5" y="1.5" width="9" height="9" rx="2" fill="currentColor" /></svg>
               </button>
             )}

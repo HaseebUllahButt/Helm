@@ -27,6 +27,7 @@ import { useSidebarHeader } from './useSidebarHeader';
 import { WatchHelpers, attentionRows, rowId, type Teams, type AttentionRow } from './WaitingHelpers';
 import { landOn } from './session/chatFind';
 import { searchHeld } from './session/heldSearch';
+import { chatCommands } from './session/chatCommands';
 import { WaitingIsland, waitingKey, type IslandCall } from './WaitingIsland';
 import { MachineUpdateNotice } from './MachineUpdateNotice';
 import { sameSends, sending, useSendPart, useSendWatch } from './send/store';
@@ -772,12 +773,14 @@ function Shell({ client, conn, onSignOut }: {
     }
     items.push({ id: 'a:screen', group: 'action', title: 'Open a screen', sub: 'See and use the desktop of a machine.', keywords: 'remote desktop screen view control rdp vnc', run: () => void askScreen.current() });
     items.push({ id: 'a:keys', group: 'action', title: 'Keyboard shortcuts', keywords: 'keys help', run: () => setHelp(true) });
-    if (viewSession && togglePin) items.push({ id: 'a:pin', group: 'action', title: viewSession.pinnedAt ? 'Unpin chat' : 'Pin chat', sub: viewSession.title, keywords: 'pin unpin pinned top sidebar', run: togglePin });
-    // The open chat's browser tabs: show, hold or close them.
-    if (env && viewSession && hasBrowserTabs(viewSession)) {
+    // What the open chat can do: the same list as its ⋯ menu. A terminal has only Pin.
+    const chatItems = env && viewSession ? chatCommands(`${env.id}:${viewSession.id}`) : [];
+    for (const c of chatItems) items.push({ id: `chat:${c.id}`, group: 'chat', title: c.title, sub: viewSession!.title, keywords: `chat ${c.keywords ?? ''}`, keys: c.keys, off: c.off, run: c.run });
+    if (!chatItems.length && env && viewSession && hasBrowserTabs(viewSession)) {
       const open = { envId: env.id, s: viewSession };
-      items.push({ id: 'a:browser-tabs', group: 'action', title: 'Browser tabs', sub: `The tabs of "${viewSession.title}"`, keywords: 'browser tabs web pages hold show close', run: () => setBrowserTabsOf(open) });
+      items.push({ id: 'a:browser-tabs', group: 'chat', title: 'Browser tabs', sub: viewSession.title, keywords: 'browser tabs web pages hold show close', run: () => setBrowserTabsOf(open) });
     }
+    if (!chatItems.length && viewSession && togglePin) items.push({ id: 'a:pin', group: 'chat', title: viewSession.pinnedAt ? 'Unpin chat' : 'Pin chat', sub: viewSession.title, keywords: 'pin unpin pinned top sidebar', keys: 'Ctrl/⌘ Shift P', run: togglePin });
     return items;
   };
 

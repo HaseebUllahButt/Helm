@@ -35,6 +35,7 @@ import { loadModels, peekModels, saveModels } from '../modelCache';
 import { followModelRefresh } from '../modelRefresh';
 import { useSessionLog } from './useSessionLog';
 import { FindBar } from './FindBar';
+import { useChatCommands, type ChatCommand } from './chatCommands';
 import { landed, messageOf, useLanding, type Hit, type Mark } from './chatFind';
 import { HistoryChoice, historySendLabel, useStaleHistory } from './HistoryChoice';
 import type { Decision, Item, Permission, Turn } from './types';
@@ -906,6 +907,28 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const changed = git.status?.repo ? (git.status.files?.length ?? 0) + (git.status.more ?? 0) : 0;
   const changedPaths = useMemo(() => git.status?.files?.map((f) => f.path) ?? [], [git.status]);
 
+  // The ⋯ menu and the search box (Ctrl/Cmd+K) offer the same actions, from this list.
+  const chatActions: ChatCommand[] = [
+    ...(working ? [{ id: 'stop', title: 'Stop the agent', keywords: 'cancel interrupt halt', keys: 'Ctrl/⌘ .', button: true, off: stopping, run: () => { if (!stopping) void stop(); } }] : []),
+    { id: 'find', title: 'Find in chat', keywords: 'search words text', keys: 'Ctrl/⌘ F', run: find },
+    { id: 'rename', title: 'Rename chat', keywords: 'title name', run: () => setAsk('rename') },
+    ...(!session.brain ? [{ id: 'git', title: 'Git changes', keywords: 'diff files commit', button: true, run: () => setDetails('changes') }] : []),
+    { id: 'agents', title: 'Agents', keywords: 'helpers subagents repeats', keys: 'Ctrl/⌘ Shift A', button: true, run: () => setDetails('agents') },
+    ...(!session.brain ? [{ id: 'canvas', title: canvas.open ? 'Close canvas' : 'Open canvas', keywords: 'notes documents', keys: 'Ctrl/⌘ Shift D', button: true, run: () => toggleCanvas() }] : []),
+    ...(onSendFolder ? [{ id: 'send-folder', title: 'Send folder', keywords: 'copy project', off: !env.online, run: onSendFolder }] : []),
+    ...(onMove ? [{ id: 'move', title: 'Move to another machine', run: onMove }] : []),
+    ...(onFolder ? [{ id: 'folder', title: 'Change folder', keywords: 'project directory', off: !env.online, run: onFolder }] : []),
+    ...(!session.brain && onSendTask && !session.external ? [{ id: 'send-task', title: 'Send to another machine', keywords: 'task', off: !env.online, run: onSendTask }] : []),
+    ...(!session.brain ? [{ id: 'defaults', title: 'Use these settings for new chats', keywords: 'default model thinking', run: () => void saveAsDefaults() }] : []),
+    { id: 'browser-tabs', title: 'Browser tabs', keywords: 'web pages hold show close', run: () => setBrowserTabs(true) },
+    { id: 'alerts', title: session.notifyDone ? 'Turn completion alerts off' : 'Turn completion alerts on', keywords: 'notify notification', run: () => void toggleNotify() },
+    ...(parentThread && onOpenSession ? [{ id: 'main-chat', title: 'Open main chat', keywords: 'parent', run: openParent }] : []),
+    ...(!session.brain ? [{ id: 'pin', title: session.pinnedAt ? 'Unpin chat' : 'Pin chat', keywords: 'top sidebar', keys: 'Ctrl/⌘ Shift P', run: () => void pin() }] : []),
+    { id: 'archive', title: session.archived ? 'Restore chat' : 'Archive chat', keywords: 'hide close', run: () => void archive() },
+    { id: 'delete', title: session.nativeCodex ? 'Remove from Helm' : 'Delete chat', keywords: 'remove', danger: true, run: () => void kill() },
+  ];
+  useChatCommands(`${env.id}:${session.id}`, chatActions);
+
   // The clip is only offered when the running model can see images;
   // the daemon enforces the same rule, so this is presentation, not trust.
   const modelNow = session.model || session.engineModel || options?.default || '';
@@ -1000,23 +1023,9 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         {/* Only what the buttons beside it do not already reach. */}
         {menu === 'more' && (
           <div className="menu" onClick={() => setMenu(null)}>
-            <button onClick={() => { setMenu(null); find(); }}>Find in chat</button>
-            <button onClick={() => { setMenu(null); setAsk('rename'); }}>Rename chat</button>
-            {onSendFolder && <button disabled={!env.online} onClick={onSendFolder}>Send folder</button>}
-            {onMove && <button onClick={onMove}>Move to another machine</button>}
-            {onFolder && <button disabled={!env.online} onClick={onFolder}>Change folder</button>}
-            {!session.brain && onSendTask && !session.external && (
-              <button disabled={!env.online} onClick={onSendTask}>Send to another machine</button>
-            )}
-            {!session.brain && <button onClick={() => { setMenu(null); void saveAsDefaults(); }}>Use these settings for new chats</button>}
-            <button onClick={() => { setMenu(null); setBrowserTabs(true); }}>Browser tabs</button>
-            <button aria-pressed={!!session.notifyDone} onClick={toggleNotify}>
-              {session.notifyDone ? 'Turn completion alerts off' : 'Turn completion alerts on'}
-            </button>
-            {parentThread && onOpenSession && <button onClick={openParent}>Open main chat</button>}
-            {!session.brain && <button onClick={pin}>{session.pinnedAt ? 'Unpin chat' : 'Pin chat'}</button>}
-            <button onClick={archive}>{session.archived ? 'Restore chat' : 'Archive chat'}</button>
-            <button className="destructive" onClick={kill}>{session.nativeCodex ? 'Remove from Helm' : 'Delete chat'}</button>
+            {chatActions.filter(c => !c.button).map(c => (
+              <button key={c.id} disabled={c.off} className={c.danger ? 'destructive' : undefined} onClick={() => { setMenu(null); c.run(); }}>{c.title}</button>
+            ))}
             <p className="menu-facts">{where}</p>
           </div>
         )}
