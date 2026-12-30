@@ -1,7 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from 'react';
 
 const MIN = 360, CHAT_MIN = 380;
-const WIDE = '(min-width: 1000px)';
+/** Every dock has one width: opening another one does not move the chat. */
+export const DOCK_WIDTH = 'helm.canvas-width';
+/** Room for a chat and a dock beside it. */
+export const WIDE = '(min-width: 1000px)';
 
 export const readLocal = (key: string) => { try { return localStorage.getItem(key); } catch { return null; } };
 export const writeLocal = (key: string, value: string) => { try { localStorage.setItem(key, value); } catch { /* private mode */ } };

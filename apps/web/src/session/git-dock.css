@@ -1,0 +1,123 @@
+/* Git in the side dock, and its next-step button (GitDock, GitActions). */
+.side-dock .changes { position: relative; inset: auto; flex: 1; min-height: 0; z-index: auto; animation: none; }
+.side-dock .changes > .scroll { min-height: 0; overflow-x: hidden; overscroll-behavior: contain; }
+.git-dock-note { padding: 14px 16px; }
+
+/* One line says where you are: the branch, then its machine and folder. */
+.git-bar { z-index: 21; }
+.bar.git-bar h1.git-branch { display: flex; align-items: center; gap: 7px; max-width: none; color: var(--text); font: 600 var(--t-body)/1.35 var(--mono); letter-spacing: 0; }
+.git-branch svg { flex: none; color: var(--icon); }
+.git-branch > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.git-branch small { display: inline-flex; gap: 5px; flex: none; color: var(--text-dim); font: 500 var(--t-micro) var(--mono); }
+
+/* The next step, with the other steps behind the arrow. One fill, no line. */
+.git-act { position: relative; display: flex; flex: none; margin-right: 2px; border-radius: var(--radius); background: var(--accent); color: var(--text-80); }
+.git-act > button:not(.menu button) { min-height: 32px; font-size: var(--t-meta); font-weight: 600; white-space: nowrap; }
+.git-act-main { padding: 0 4px 0 13px; border-radius: var(--radius) 0 0 var(--radius); }
+.git-act-more { display: inline-flex; align-items: center; justify-content: center; width: 30px; border-radius: 0 var(--radius) var(--radius) 0; color: var(--icon); }
+.git-act:has(.ready) { background: var(--pill-bg); color: var(--pill-fg); }
+.git-act:has(.ready) .git-act-more { color: inherit; }
+.git-act > button:hover:not(:disabled) { background: color-mix(in srgb, currentColor 9%, transparent); }
+.git-act > button:disabled { opacity: .7; }
+@media (pointer: coarse) { .git-act > button { min-height: 40px; } .git-act-more { width: 36px; } }
+.git-act-menu { right: 0; top: calc(100% + 6px); width: 280px; max-width: calc(100cqi - 24px); }
+.git-act-menu button { white-space: normal; }
+.git-act-menu button .rt { font-weight: 550; }
+.git-act-menu button .rm { margin-top: 2px; line-height: 1.4; }
+.git-act-menu button[aria-disabled="true"] { cursor: default; background: none; }
+.git-act-menu button[aria-disabled="true"] .rt { color: var(--mutedfg); font-weight: 500; }
+
+/* The form of a step, above what it is about. */
+.git-step { margin-bottom: 16px; }
+.git-step .error { white-space: pre-line; }
+.git-step-form { display: flex; flex-direction: column; gap: 12px; padding: 14px; border-radius: var(--radius-xl); background: var(--card); font-size: var(--t-meta); color: var(--text-dim); }
+.git-step-form p { margin: 0; line-height: 1.5; }
+.git-step-form b { color: var(--text); font-weight: 600; }
+.git-step-label { display: grid; gap: 6px; color: var(--mutedfg); }
+.git-step-label :is(textarea, input) { width: 100%; padding: 9px 11px; border-radius: var(--radius); background: var(--bg); color: var(--text); font-size: var(--t-body); line-height: 1.45; }
+.git-step-label textarea { resize: vertical; min-height: 44px; field-sizing: content; max-height: 240px; }
+.git-pick { min-width: 0; margin: 0; padding: 0; border: 0; }
+.git-pick label { display: flex; align-items: center; gap: 10px; min-height: 30px; padding: 0 8px; border-radius: var(--radius-md); cursor: pointer; }
+.git-pick label:hover { background: var(--hover); }
+.git-pick input, .git-step-check input { flex: none; width: 15px; height: 15px; margin: 0; accent-color: var(--pill-bg); }
+.git-pick-head { width: 100%; padding: 0; color: var(--text-dim); }
+.git-pick-list { max-height: 216px; overflow-y: auto; overscroll-behavior: contain; }
+.git-pick-path { display: flex; align-items: baseline; gap: 8px; min-width: 0; flex: 1; font-family: var(--mono); font-size: var(--t-micro); }
+.git-pick-path b { flex: none; max-width: 75%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 500; }
+.git-pick-path small { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: inherit; color: var(--mutedfg); }
+.git-pick em { flex: none; font-style: normal; font-size: var(--t-micro); color: var(--mutedfg); }
+@media (pointer: coarse) { .git-pick label { min-height: 40px; } .git-pick input { width: 18px; height: 18px; } }
+.git-step-note { color: var(--mutedfg); }
+.git-step-check { display: flex; align-items: center; gap: 8px; }
+.git-step-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.git-step-foot button { width: auto; min-height: 36px; margin: 0; padding: 0 14px; font-size: var(--t-meta); }
+.git-step-foot button.ghost { border: 0; color: var(--mutedfg); }
+.git-step-where { margin-left: auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: var(--t-micro); color: var(--mutedfg); }
+.git-step-where b { font-family: var(--mono); font-weight: 500; color: var(--text-dim); }
+.git-step-said { display: flex; align-items: center; gap: 8px; margin: 0; padding: 4px 4px 4px 12px; border-radius: var(--radius); background: var(--card); font-size: var(--t-meta); color: var(--text-dim); }
+.git-step-said > svg { flex: none; color: var(--ok); }
+.git-step-said > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.git-step-said a { color: var(--link); text-decoration: none; }
+.git-step-said a:hover { text-decoration: underline; }
+
+.changes-tool { display: inline-flex; align-items: center; gap: 4px; min-height: 28px; padding: 0 8px; border-radius: var(--radius-md); font-size: var(--t-micro); font-weight: 550; color: var(--mutedfg); }
+.changes-tool:hover { background: var(--hover); color: var(--text); }
+.changes-tool[aria-pressed="true"] { background: var(--accent); color: var(--text); }
+.changes-tour { position: relative; }
+.changes-tour .menu { right: 0; top: calc(100% + 4px); width: max-content; }
+@media (pointer: coarse) { .changes-tool { min-height: 36px; } }
+.git-conflict { font-style: normal; color: var(--red); }
+
+@container git (max-width: 480px) {
+  .changes-meter { display: none; }
+  .changes-sum { column-gap: 6px; }
+  .changes-tool { padding: 0 7px; }
+  .git-act-main { max-width: 128px; overflow: hidden; text-overflow: ellipsis; }
+}
+.changes > .scroll > .pad { padding-top: 12px; }
+.changes-sum { min-height: 32px; }
+.git-step .git-step-foot button { width: auto; min-height: 36px; margin: 0; }
+.git-step-label :is(textarea, input):focus { outline: none; box-shadow: none; background: color-mix(in srgb, var(--bg) 70%, var(--accent)); }
+
+/* Notes on lines. The number is the handle: it lights up under the pointer. */
+.takes-notes .cv-in { outline: none; }
+.takes-notes .cv-n { position: relative; }
+.takes-notes .cv-row.picked { background: color-mix(in srgb, var(--text) 17%, transparent); }
+.takes-notes .cv-row.picked .cv-n { color: var(--text); opacity: 1; }
+@media (hover: hover) {
+  .takes-notes .cv-n { cursor: pointer; }
+  .takes-notes .cv-row:hover .cv-n::after {
+    content: '+'; position: absolute; top: 1px; right: 5px; width: 17px; height: 17px; border-radius: 5px;
+    background: var(--pill-bg); color: var(--pill-fg); font: 600 13px/16px var(--sans); text-align: center;
+  }
+}
+.cv-note, .cv-note-edit { position: sticky; left: 0; box-sizing: border-box; max-width: 640px; margin: 6px 10px; border-radius: var(--radius); background: var(--raised); font: var(--t-meta)/1.5 var(--sans); color: var(--text); }
+.cv-note { display: flex; align-items: flex-start; gap: 2px; padding: 4px 4px 4px 12px; }
+.cv-note p { flex: 1; min-width: 0; margin: 4px 0; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cv-note b { display: block; font-size: var(--t-micro); font-weight: 500; color: var(--mutedfg); }
+.cv-note-edit { padding: 10px 12px; }
+.cv-note-edit label { display: grid; gap: 6px; }
+.cv-note-edit span { font-size: var(--t-micro); color: var(--mutedfg); }
+.cv-note-edit textarea, .slab .note-open textarea { width: 100%; padding: 8px 10px; border-radius: var(--radius-md); background: var(--bg); color: var(--text); font: var(--t-body)/1.45 var(--sans); resize: none; field-sizing: content; max-height: 200px; }
+.cv-note-edit textarea:focus, .slab .note-open textarea:focus { outline: none; box-shadow: none; }
+.cv-note-edit > div { display: flex; gap: 6px; margin-top: 8px; }
+.cv-note-edit > div button { width: auto; min-height: 32px; margin: 0; padding: 0 12px; font-size: var(--t-meta); }
+.cv-note-edit > div button.ghost { border: 0; color: var(--mutedfg); }
+@media (pointer: coarse) { .cv-note-edit > div button { min-height: 40px; } }
+.filediff-hint { margin-left: 10px; font-size: var(--t-micro); color: var(--mutedfg); }
+.git-noted { font-style: normal; color: var(--text-dim); }
+.note-bar { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex: none; padding: 12px 16px max(12px, env(safe-area-inset-bottom)); background: var(--raised); color: var(--text-dim); font-size: var(--t-meta); text-align: left; }
+.note-bar b { color: var(--text); font-weight: 600; }
+
+/* The same notes as chips in the message box. */
+.note-chip { display: inline-flex; align-items: center; max-width: 100%; border-radius: var(--radius-md); background: var(--accent); }
+.note-chip.on { background: var(--select); }
+.thread-reference-chips .note-chip button { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; padding: 0 4px 0 9px; font: 500 var(--t-micro) var(--mono); color: var(--text-dim); }
+.thread-reference-chips .note-chip button:hover { color: var(--text); }
+.thread-reference-chips .note-chip .note-chip-x { flex: none; padding: 0 8px 0 4px; color: var(--icon); }
+.note-open { margin: 8px 12px 0; }
+.note-open p { margin: 0 0 6px; font: var(--t-micro) var(--mono); color: var(--mutedfg); overflow-wrap: anywhere; }
+.note-open pre { margin: 0 0 6px; padding: 8px 10px; max-height: 110px; overflow: auto; border-radius: var(--radius-md); background: var(--code-bg); font: 12px/1.5 var(--mono); color: var(--text-dim); }
+.note-unsaved { margin: 6px 12px 0; font-size: var(--t-micro); color: var(--mutedfg); }
+@media (pointer: coarse) { .thread-reference-chips .note-chip button { min-height: 38px; } }
+.bubble-code { margin: 6px 0; padding: 8px 10px; overflow-x: auto; border-radius: var(--radius-md); background: var(--code-bg); font: 12px/1.55 var(--mono); color: var(--text-dim); white-space: pre; }

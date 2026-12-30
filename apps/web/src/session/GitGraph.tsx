@@ -408,7 +408,7 @@ export function GitGraph({ client, env, cwd, refreshKey, onOpen, wrap = false, o
                                 {fileDiff!.error ? <div className="git-state bad" role="status">{fileDiff!.error}</div>
                                   : fileDiff!.hidden ? <div className="git-state">Helm hides files that can contain passwords or keys.</div>
                                   : fileDiff!.diff === null ? <div className="git-state" role="status">Loading changes…</div>
-                                  : <><DiffView text={fileDiff!.diff ?? ''} path={fileDiff!.path} wrap={wrap} />{fileDiff!.truncated && <div className="git-state">The rest is too long to show here.</div>}</>}
+                                  : <><DiffView text={fileDiff!.diff ?? ''} path={fileDiff!.path} wrap={wrap} commit={d.hash} />{fileDiff!.truncated && <div className="git-state">The rest is too long to show here.</div>}</>}
                               </div>}
                             </div>;
                           })}

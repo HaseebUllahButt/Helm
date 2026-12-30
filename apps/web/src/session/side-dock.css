@@ -10,3 +10,9 @@
 .side-dock-dragging{cursor:col-resize;user-select:none}
 .side-dock.dock-full{position:fixed;inset:0;width:auto;z-index:65;border-left:0;padding:env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left)}
 .dock-full .side-dock-handle{display:none}
+/* A terminal beside the chat fills its dock to the edges. */
+.terminal-dock .terminal-wrap{padding:0;gap:0}
+.terminal-dock .xterm-host{border-radius:0;border:0}
+.terminal-dock-none{padding:16px;color:var(--mutedfg);font-size:var(--t-meta)}
+.terminal-dock-none p{margin:0 0 6px}
+.terminal-dock-none button.ghost{width:auto;border:0;background:var(--accent)}
