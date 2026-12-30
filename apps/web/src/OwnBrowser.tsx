@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState } from 'react';
 import type { Client, Environment } from './client';
 import { useLiveInterval } from './useLiveInterval';
 import { ErrorBar } from './ErrorBar';
+import { Pick, Row } from './SettingsParts';
 
 /** What the machine says about the owner's browser (browser.setup). */
 interface BrowserState {
@@ -24,6 +25,7 @@ export function OwnBrowser({ client, env }: { client: Client; env: Environment }
   const [steps, setSteps] = useState<string[] | null>(null);
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
+  const [open, setOpen] = useState(false);
 
   const load = useCallback(() => {
     client.rpc<BrowserState>(env.id, 'browser.setup', {})
@@ -48,64 +50,37 @@ export function OwnBrowser({ client, env }: { client: Client; env: Environment }
 
   if (!env.online || !info || info.state === 'no-screen') return null;
   const name = info.browser || 'your browser';
+  // What the row says closed, and the sentence that explains it open.
   const text: Record<BrowserState['state'], [string, string]> = {
-    connected: [name, 'Agents use your browser, signed in as you.'],
-    off: ['Helm\'s window', 'Agents use Helm\'s own browser window.'],
-    'next-start': [name, `Agents can use ${name} after it starts again. Until then they use Helm's window.`],
+    connected: [`${name} · connected`, `Agents use ${name}, signed in as you.`],
+    off: ['Helm’s window', 'Agents use Helm’s own browser window.'],
+    'next-start': ['Needs a restart', `Until ${name} starts again, agents use Helm’s window. Your tabs come back.`],
     closed: [name, `Helm starts ${name} when an agent needs it.`],
-    'one-step': [name, `${name} needs one step from you. Until then agents use Helm's window.`],
-    none: ['No browser', 'Helm found no Chromium-based browser on this machine.'],
+    'one-step': ['Needs one step', 'Until then, agents use Helm’s window.'],
+    none: ['No browser found', 'Agents need a Chromium browser on this machine, such as Chrome.'],
     'no-screen': ['', ''],
   };
-  const [title, hint] = text[info.state];
+  const [value, about] = text[info.state];
 
-  return (
-    <div className="own-browser">
-      <div className="section">Your browser</div>
-      {!!info.browsers?.length && (
-        <label className="row">
-          <span style={{ whiteSpace: 'nowrap' }}>Main browser</span>
-          <select style={{ width: '65%', minWidth: 0 }} aria-label="Main browser" disabled={!!busy} value={info.browser || ''}
-            onChange={event => void act('main', { do: 'main', name: event.target.value })}>
-            {info.browsers.map(browser => <option key={browser.name} value={browser.name}>{browser.name}</option>)}
-          </select>
-        </label>
-      )}
-      <div className="rows">
-        <div className="row tall">
-          <span className="grow">
-            <span className="rt">{title}{info.state === 'connected' && <span className="tag key">connected</span>}</span>
-            <span className="rm">{hint}</span>
-          </span>
-          {info.state === 'next-start' && (
-            <button className="ghost" disabled={!!busy} onClick={() => void act('restart', { do: 'restart' })}>
-              {busy === 'restart' ? 'Restarting' : 'Restart now'}
-            </button>
-          )}
-          {info.state === 'one-step' && (
-            <button className="primary" disabled={!!busy} onClick={() => void act('open', { do: 'open' })}>
-              {busy === 'open' ? 'Opening' : steps ? 'Open again' : 'Set up'}
-            </button>
-          )}
-          {info.state === 'off' && (
-            <button className="ghost" disabled={!!busy} onClick={() => void act('mode', { do: 'mode', mode: 'extended' })}>Use my browser</button>
-          )}
-          {info.state === 'connected' && (
-            <button className="ghost" disabled={!!busy} onClick={() => void act('mode', { do: 'mode', mode: 'window' })}>Turn off</button>
-          )}
-        </div>
+  return <Row id="browser" name="Browser for agents" value={value} open={open} onClick={() => setOpen(!open)}>
+    {open && <>
+      <p className="set-plain">{about}</p>
+      {(info.browsers?.length ?? 0) > 1 && <Row name="Main browser" control={<Pick label="Main browser" disabled={!!busy} value={info.browser || ''}
+        onChange={name => void act('main', { do: 'main', name })} options={info.browsers!.map(b => [b.name, b.name] as const)} />} />}
+      {steps && info.state === 'one-step' && <div className="set-steps">
+        {info.opened !== false && `Helm opened the add-ons page in ${name} on ${env.name}. `}
+        {info.copied !== false && 'Helm copied the folder to paste. '}
+        <ol>{steps.map((s) => <li key={s}>{s}</li>)}</ol>
+      </div>}
+      <div className="set-actions">
+        {info.state === 'next-start' && <button className="set-btn" disabled={!!busy} onClick={() => void act('restart', { do: 'restart' })}>
+          {busy === 'restart' ? 'Restarting…' : `Restart ${name} now`}</button>}
+        {info.state === 'one-step' && <button className="set-btn" disabled={!!busy} onClick={() => void act('open', { do: 'open' })}>
+          {busy === 'open' ? 'Opening…' : steps ? 'Open again' : 'Set up'}</button>}
+        {info.state === 'off' && <button className="set-btn" disabled={!!busy} onClick={() => void act('mode', { do: 'mode', mode: 'extended' })}>Use my browser</button>}
+        {info.state === 'connected' && <button className="set-btn" disabled={!!busy} onClick={() => void act('mode', { do: 'mode', mode: 'window' })}>Use Helm’s window instead</button>}
       </div>
-      {info.state === 'next-start' && <p className="note">Restart closes {name} and opens it again. Your tabs come back.</p>}
-      {steps && info.state === 'one-step' && (
-        <div className="note">
-          {info.opened !== false && `Helm opened the add-ons page in ${name} on ${env.name}. `}
-          {info.copied !== false && 'Helm copied the folder to paste. '}
-          Then:
-          <ol>{steps.map((s) => <li key={s}>{s}</li>)}</ol>
-          This row shows connected when it works.
-        </div>
-      )}
       <ErrorBar text={error} onClose={() => setError('')} />
-    </div>
-  );
+    </>}
+  </Row>;
 }

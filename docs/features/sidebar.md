@@ -4,7 +4,7 @@ On a phone the sidebar is the Home screen. To get there, press `click Back`
 until `text` starts with "helm / Search anything".
 
 ## Sidebar header
-- Open Settings and select **Customize sidebar** under Appearance.
+- Open Settings, then Appearance, and select **Sidebar picture**.
   Pick a scene and its lighting. Art keeps the original colours.
   Auto uses the device clock.
   Motion respects the device setting for reduced motion. Plain hides the art.
@@ -22,7 +22,7 @@ until `text` starts with "helm / Search anything".
 - **Rules (owner, 2026-10-27):** the helm logo top left is the way home. A
   wide screen opens on the first machine once; after that no machine is
   picked by itself. Home has a sketch box, one plain row per machine
-  (no cards: chats stay in the sidebar), then the Helm brain row. The box starts on the machine open
+  (no cards: chats stay in the sidebar), then the Helm brain row once the brain is set up. The box starts on the machine open
   before Home and has the message box's chips: machine, agent, model,
   thinking, permissions. Enter starts the sketch at once and sends the
   text when the agent is up (`sendWhenReady`). A chip's list drops under the
@@ -45,7 +45,7 @@ until `text` starts with "helm / Search anything".
 - **Rules (owner, 2026-10-30): the sidebar is an inbox.** Top to bottom (owner, 2026-10-31: Finished above Running):
   Search, Terminal (phone only), +, Pinned, Needs you, Finished, Running. Settled is
   pinned to the foot of the sidebar, folded at first. No machines and no brain: machines are on Home and in
-  search; the brain is on Home and in search ("Helm brain").
+  search; the brain is on Home once it is set up, and always in Settings and search ("Helm brain").
 - **Finished:** a chat that stopped since you last looked (`isUnread`,
   synced through the machine's `seenAt`). The chat you open stays in
   Finished while you read it or prompt it again, and moves to Settled when
@@ -163,9 +163,10 @@ until `text` starts with "helm / Search anything".
   `test/machine-kind`, `search-index`.
 
 ## Helm brain
-- **Reach:** the row under the machines on Home, or "Helm brain" in search.
+- **Reach:** "Helm brain" in Settings or in search. Set up, it also has a row
+  under the machines on Home.
 - **Not yet driven;** starting it with a real account costs money. In the
-  copy its Home row says "verify-<you> · Pick an account".
+  copy its Settings row says "Not set up".
 - **Traps:** it asks permission for every Helm command, reads included. It
   stays on the VM and never moves to a laptop. Deleting it drops what it
   learned.

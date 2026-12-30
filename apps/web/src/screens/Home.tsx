@@ -24,12 +24,12 @@ import { whenPhrase } from '../session/limits';
 
 /** The Helm brain's row on Home, under the machines. */
 export interface HomeBrain {
-  /** "VM · Codex", or why it cannot start. */
+  /** "VM · Codex". */
   where: string;
-  engine?: string;
+  engine: string;
   /** "needs you", "working" or "opening": a word only for news. */
   news?: string;
-  /** No VM to run it on. */
+  /** It is opening. */
   disabled?: boolean;
   onOpen: () => void;
 }
@@ -56,7 +56,8 @@ export function Home({ client, machines, needs, brain, near, onOpenMachine, onDa
   client: Client;
   machines: HomeMachine[];
   needs?: ReactNode;
-  brain: HomeBrain;
+  /** Nothing until the owner sets it up. */
+  brain?: HomeBrain;
   /** The machine open before Home: the box starts there. */
   near: string | null;
   onOpenMachine: (envId: string) => void;
@@ -290,7 +291,7 @@ export function Home({ client, machines, needs, brain, near, onOpenMachine, onDa
         </div>
       )}
 
-      <div className="rows plain home-brain">
+      {brain && <div className="rows plain home-brain">
         <button type="button" className="row tall" disabled={brain.disabled} onClick={brain.onOpen} title="Open the Helm brain">
           <EngineMark engine={brain.engine} />
           <span className="grow">
@@ -300,7 +301,7 @@ export function Home({ client, machines, needs, brain, near, onOpenMachine, onDa
           {brain.news && <span className={brain.news === 'needs you' ? 'tag' : 'rm'}>{brain.news}</span>}
           {!brain.disabled && <span className="chev"><Icon name="forward" size={15} /></span>}
         </button>
-      </div>
+      </div>}
     </div></div>
     </>
   );

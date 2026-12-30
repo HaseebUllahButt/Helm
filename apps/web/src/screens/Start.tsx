@@ -167,7 +167,7 @@ export function Start({ client, env, cwd, quick = false, onBack, onStarted }: {
                 <EngineMark engine={e.cls} />
                 <span className="grow">
                   <span className="rt">{e.label} <span className="dim">· {accountName(a)}</span>{a.token && <span className="tag wide-only">API key</span>}{a.key === preferred && <span className="tag key">default</span>}</span>
-                  {a.key === key && <span className="rm">{startSummary(a)}</span>}
+                  {a.key === key && startSummary(a) && <span className="rm">Starts with {startSummary(a)}</span>}
                 </span>
                 {a.key === key && <span className="check"><Icon name="check" size={16} /></span>}
               </button>

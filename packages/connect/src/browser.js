@@ -317,7 +317,7 @@ export class BrowserManager {
     const browser = this.ownBrowser();
     if (!browser) return ['Helm found no Chromium-based browser on this machine. Your tabs open in Helm\'s window.'];
     // The owner sets it up from Settings, when it suits them: never stop the task for it.
-    if (browser.manual) return [`${browser.name} needs one step from the owner before you can use it. Do the task in Helm's window now. At the end, tell the owner once: in Helm, open Settings, choose this machine, and click Set up under Your browser.`];
+    if (browser.manual) return [`${browser.name} needs one step from the owner before you can use it. Do the task in Helm's window now. At the end, tell the owner once: in Helm, open Settings, open Machines, choose this machine, and click Set up under Browser for agents.`];
     if (!ownBrowserPids(browser.processProgram || browser.program).length) return [`${browser.name} is closed, and Helm could not start it. Your tabs open in Helm's window until ${browser.name} runs. If a site is not signed in, ask the owner to open ${browser.name}.`];
     if (off.length) return [`${browser.name} turned the Helm add-on off in the profile ${off.join(', ')}, because Developer mode is off there. Until the owner turns on Developer mode on the add-ons page (chrome://extensions) or ${browser.name} starts again, your tabs open in Helm's window. Never close or restart ${browser.name} yourself.`];
     // Never interrupt the owner: the browser loads the add-on on its own next start.
