@@ -79,6 +79,8 @@ const sameReadings = (a: Reading[], b: Reading[]) => a.length === b.length
   && a.every(w => b.some(v => v.label === w.label && v.used === w.used && v.resetsAt === w.resetsAt));
 /** The short window first, then the week, then anything model-specific. */
 const windowOrder = (label: string) => label === '5h' ? 0 : label === '7d' ? 1 : 2;
+/** Antigravity reports the week first. Every account shows the short limit first. */
+const inOrder = (windows: Reading[]) => [...windows].sort((a, b) => windowOrder(a.label) - windowOrder(b.label));
 
 /** "7d" as a person says it, and how long it lasts. A label can name a model before the time. */
 function windowOf(label: string): { name: string; ms: number } {
@@ -111,12 +113,12 @@ export function limitRows(targets: Environment[], reports: AccountLimitsState['r
       else twin.machines = twin.machines.map(m => m.env.id === env.id ? { env, at: Math.max(m.at, newest(account.windows)) } : m);
       const merged = new Map(twin.windows.map(w => [w.label, w]));
       for (const w of account.windows) if ((merged.get(w.label)?.at ?? -1) < w.at) merged.set(w.label, w);
-      twin.windows = [...merged.values()].sort((a, b) => windowOrder(a.label) - windowOrder(b.label));
+      twin.windows = inOrder([...merged.values()]);
       if ((account.resetCredits?.at ?? 0) > (twin.resets?.at ?? 0)) twin.resets = account.resetCredits;
       continue;
     }
     rows.push({ key: `${env.id}:${account.account}`, engine: account.engine, account, members: [account],
-      machines: [{ env, at: newest(account.windows) }], windows: account.windows, resets: account.resetCredits });
+      machines: [{ env, at: newest(account.windows) }], windows: inOrder(account.windows), resets: account.resetCredits });
   }
   // The account with the least left first. One with no live reading sinks.
   const live = (r: LimitRow) => liveOf(r, now);
