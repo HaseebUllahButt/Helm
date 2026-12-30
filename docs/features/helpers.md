@@ -209,6 +209,10 @@ and a project copy nobody kept. A helper can run on another machine
   from the chat folder. The command lists overlaps. Agree on changes with
   `helm say`. File plans survive a restart and clear on idle or `--clear`.
   Terminal chats can appear in the list without support for messages.
+- **Machine:** Each message names where it was sent from, as `machine: [name]`.
+  The app names the machine that serves its window. A phone or a window opened
+  through a link has only its device name. Terminal chats, commands that start
+  with `/` and web chats get no name.
   To check, run two fake-slow chats in one folder. Announce the same file
   from each chat. Check the warning, restart Helm and check again.
 - **Rules:**

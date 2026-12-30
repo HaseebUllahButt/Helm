@@ -316,7 +316,10 @@ export class SessionDelegation {
     this.updateTeam(child);
     if (parent) this.#sessions.emit('session', parent);
     // Codex may keep the parent's context. Helm's own history starts here.
-    try { await this.#sessions.input(child.id, task.trim(), attachments?.length ? { attachments } : undefined); }
+    try { await this.#sessions.input(child.id, task.trim(), {
+      ...(attachments?.length ? { attachments } : {}),
+      ...(remoteParent ? { machine: this.#sessions.machineName?.(remoteParent.machine) ?? undefined } : {}),
+    }); }
     catch (error) {
       throw new Error(`subagent ${child.id} could not receive its task: ${error.message}; read it with helm delegate-result ${child.id}`);
     }
@@ -535,7 +538,7 @@ export class SessionDelegation {
 
   #unansweredParent(child, parent, start) {
     // The header AgentMessages.receive puts on every agent message.
-    const sender = /^\[Helm agent message [a-f0-9]{32}\]\nFrom [^\n]*\([^/\s()]+\/([^)\s]+)\)\./.exec(start.text ?? '');
+    const sender = /^\[Helm agent message [a-f0-9]{32}\]\nFrom [^\n]*\([^/\s()]+\/([^)\s,]+)(?:, machine: [^\n]*)?\)\./.exec(start.text ?? '');
     if (sender?.[1] !== parent.id) return false;
     try { return !this.#sessions.sentAgentMessage?.(child.id, parent.id, start.at ?? 0); }
     catch { return true; }

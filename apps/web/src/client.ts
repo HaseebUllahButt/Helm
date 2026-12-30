@@ -1098,6 +1098,8 @@ export class Client {
     // whether or not the list remembers it.
     this.endpoints = [...new Set([...here(), ...endpoints])].slice(0, MAX_ENDPOINTS);
     this.relay = this.endpoints[0];
+    // Known before the first message goes out.
+    void hereMachine();
     if (typeof document !== 'undefined') {
       document.addEventListener('visibilitychange', this.onVisible);
       document.addEventListener('resume', this.onVisible);
@@ -2136,6 +2138,8 @@ export class Client {
             if (signal.aborted) return;
             deadline = Math.max(deadline, Date.now() + 30_000);
           }
+          const machine = method === 'session.deliver' ? knownHere() : null;
+          if (machine) request = { ...request, machine };
           let wire = request;
           if (method === 'session.deliver' && large(request) && this.ws && this.joins.has(this.ws)) {
             // No backup copy beside it: two photos on one slow link both came too late.
@@ -3241,6 +3245,21 @@ export interface Device {
  * that reason (see `/api/auth/local`). Keep the two in step.
  */
 export const LOOPBACK_HOST = /^(127(?:\.\d{1,3}){3}|localhost|\[::1\])$/;
+
+let hereAsked: Promise<string | null> | undefined;
+let hereId: string | null | undefined;
+/** The machine this window runs on, or null on a phone or through a link. */
+export function hereMachine(): Promise<string | null> {
+  if (typeof location === 'undefined' || !LOOPBACK_HOST.test(location.hostname)) return Promise.resolve(null);
+  return hereAsked ??= fetch(`${location.origin}/api/health`, { cache: 'no-store', signal: AbortSignal.timeout(5000) })
+    .then(r => r.json()).then(health => hereId = typeof health.machine === 'string' ? health.machine as string : null)
+    .catch(() => { hereAsked = undefined; return null; });
+}
+/** The same, without a wait: a message never waits for this answer. */
+function knownHere() {
+  if (hereId === undefined) void hereMachine();
+  return hereId;
+}
 
 /**
  * Would a secret sent to this address cross a network in the clear?

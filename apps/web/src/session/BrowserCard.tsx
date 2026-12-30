@@ -1,19 +1,10 @@
 import { useEffect, useRef, useState } from 'react';
-import { LOOPBACK_HOST } from '../client';
+import { hereMachine } from '../client';
 import type { PhoneAsk } from './types';
 import { phoneRpc } from './phoneShare';
 
 type View = { image: string; view: string };
 type Reply = Partial<View> & { pending?: boolean; origin?: string };
-
-let asked: Promise<string | null> | undefined;
-/** The machine this window runs on, or null on a phone or through a link. */
-function hereMachine() {
-  if (!LOOPBACK_HOST.test(location.hostname)) return Promise.resolve(null);
-  return asked ??= fetch(`${location.origin}/api/health`, { cache: 'no-store', signal: AbortSignal.timeout(5000) })
-    .then(r => r.json()).then(health => typeof health.machine === 'string' ? health.machine as string : null)
-    .catch(() => { asked = undefined; return null; });
-}
 
 const REFRESH_MS = 3000;
 /** So many reads in a row with no picture: say where to finish instead. */
