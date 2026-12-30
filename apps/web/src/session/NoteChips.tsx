@@ -1,10 +1,13 @@
 import { useState } from 'react';
 import { Icon } from '../Icon';
+import { useHeld } from '../keep';
+import { UnsavedNote } from '../UnsavedNote';
 import { noteLines, noteName, readyNotes, useNotes, type NoteStore } from './diffNotes';
 
 /** The notes on diff lines that go with the next message. Tap one to read or change it. */
 export function NoteChips({ store }: { store: NoteStore }) {
   const notes = readyNotes(useNotes(store));
+  const unsaved = useHeld(store.key);
   const [open, setOpen] = useState<string | null>(null);
   // While it is open its words can be empty for a moment; it stays until it closes.
   const all = useNotes(store).filter((n) => !n.draft);
@@ -22,6 +25,6 @@ export function NoteChips({ store }: { store: NoteStore }) {
       <textarea aria-label="Note" rows={2} autoFocus value={shown.text} onChange={(e) => store.put({ ...shown, text: e.target.value })}
         onKeyDown={(e) => { if (e.key === 'Escape') { e.preventDefault(); e.stopPropagation(); close(); } }} />
     </div>}
-    {!store.saved() && <p className="note-unsaved" role="status">This browser cannot save these notes. Send them before you close this page.</p>}
+    <UnsavedNote className="in-slab" words={unsaved} />
   </div>;
 }

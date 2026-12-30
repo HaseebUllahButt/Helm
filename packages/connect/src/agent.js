@@ -41,6 +41,7 @@ import * as fsApi from './fs.js';
 import { join } from 'node:path';
 import { inventory, inventoryPage, scratchFolder } from './inventory.js';
 import { sameJson, traceJson } from './json-same.js';
+import { startHistory } from './usage-history.js';
 import { UsageReader, foldBuckets } from '@helm/usage';
 import { HELM_DIR, collapse, expand } from './paths.js';
 import { sshInfo, applyPeers } from './ssh.js';
@@ -729,10 +730,12 @@ export class Daemon {
     // reconnect. After a reboot one stuck reconnect held every new chat and
     // every message for 13 minutes; each driver already waits for its own.
     let restored;
+    const startedAt = Date.now();
     const recordsRestored = new Promise((resolve) => { restored = resolve; });
     const resumed = this.sessions.adoptTerminals()
       .catch(() => {})
       .then(() => this.sessions.resume({ onRestored: restored }))
+      .then(() => { if (!this.#stopped) return this.sessions.continueCutOff(startedAt); })
       // Logged here: it can fail after new chats were let through.
       .catch((error) => { console.error(`[helm] session recovery: ${error.message}`); throw Object.assign(error, { logged: true }); });
     this.sessionRecovery = Promise.race([resumed, recordsRestored])
@@ -832,6 +835,13 @@ export class Daemon {
       }, next);
       this.#compactTimer.unref?.();
     };
+    this.stopHistory = startHistory(this.id, this.sessions, state => {
+      this.broadcastFrame(T.NOTIFY, { payload: {
+        tag: `helm-log-space-${this.id}`, envId: this.id, resolve: state === 'clear',
+        title: `Helm paused log copies on ${this.name}`,
+        body: 'Free at least 10% of the disk. Helm will then copy chat logs again.',
+      } });
+    });
     compact(COMPACT_FIRST_MS);
     this.#brainTimer = setInterval(() => {
       if (this.sessions?.brainSession()) this.refreshSnapshot().catch(() => {});
@@ -1021,6 +1031,7 @@ export class Daemon {
     await this.copyReceiver?.stop();
     this.peers?.stop();
     this.usage?.stop();
+    await this.stopHistory?.();
     // Hosted agents are detached by Sessions.stop() and rebound at boot;
     // local ones are stopped as before. Awaiting this is important during a
     // systemd restart: the daemon must release its side of every session
@@ -1742,6 +1753,8 @@ export class Daemon {
       // button that could not possibly work is never drawn.
       voice: canTranscribe(),
       sync: this.syncNote,
+      // The saved chat list could not be read at a start: { id, text }.
+      chatListNotice: this.sessions.listNotice,
       // Whether a `claude` typed in a terminal here shows up in Helm.
       cliLink: await import('./native-cli.js').then((m) => m.nativeIntegrationStatus()).catch(() => null),
       startedAt: Date.now(),
@@ -2322,6 +2335,7 @@ export class Daemon {
        * every tick, which is the one failure the gossip design is built to
        * avoid.
        */
+      case M.ENV_CLOSE_NOTICE: return this.sessions.closeListNotice(p.id);
       case M.ENV_RENAME: {
         const name = machineName(p.name);
         if (!name) throw new Error(`a machine name is ${NAME_RULE}`);

@@ -14,6 +14,7 @@ import { shortPath, ownTerminal, byRecent, ago } from './common';
 import { Meter, Gear } from './icons';
 import { Fold, StatusChip, ThreadActions } from './ThreadRows';
 import { BrowserTabs, hasBrowserTabs } from '../session/BrowserTabs';
+import { ErrorBar } from '../ErrorBar';
 
 /**
  * A folder's short name, and the path only when it says something extra.
@@ -652,8 +653,8 @@ export function EnvView({ needs, client, env, wide, sessions, remembered, rememb
           <button className="linkish addproject" onClick={onAddProject}><Icon name="plus" size={14} />Add a project shortcut</button>
         )}
 
-        {projectError && <div className="error">{projectError}</div>}
-        {error && <div className="error">{error}</div>}
+        <ErrorBar text={projectError} onClose={() => setProjectError('')} />
+        <ErrorBar text={error} onClose={() => setError('')} />
       </div></div>
 
       {undo && (

@@ -25,6 +25,7 @@ import { Canvas, chatPages, useCanvas } from './Canvas';
 import { isImageAttachment, numbered, prepareAttachment } from './image';
 import { useDraftImages } from './useDraftImages';
 import { useDraftStorage } from '../useDraftStorage';
+import { UnsavedNote } from '../UnsavedNote';
 import { useSentDraft } from './useSentDraft';
 import { newMessageId } from '@helm/protocol/reliable-input';
 import { userMessage } from './userMessage';
@@ -317,7 +318,9 @@ export function SessionView({ chatTerminals, client, env, machines, session, ter
 
   const [sending, setSending] = useState(false);
   const [echo, setEcho] = useState<Message | null>(null);
-  const { images, setImages, loading: loadingImages, saving: savingImages } = useDraftImages<{ name: string; mime: string; data: string; url: string }>(env.id, session.id, setError);
+  const draftFiles = useDraftImages<{ name: string; mime: string; data: string; url: string }>(env.id, session.id);
+  const { images, setImages, loading: loadingImages } = draftFiles;
+  const unsavedNote = <UnsavedNote words={storage.unsaved} files={draftFiles.unsaved} unread={draftFiles.unread} onRetry={draftFiles.retry} />;
   // A photo starts to travel when it is added, not when its message is sent.
   useEffect(() => { for (const file of images) client.sendPhotoEarly?.(env.id, session.id, file); }, [client, env.id, session.id, images]);
   const sent = useSentDraft(client, env.id, session.id, () => { setDraft(''); void setImages([]); });
@@ -357,7 +360,7 @@ export function SessionView({ chatTerminals, client, env, machines, session, ter
     const attachments = images;
     // Notes wait while the words are a command: a command takes no notes.
     const going = notes && !body.trimStart().startsWith('/') ? readyNotes(notes.list()) : [];
-    if ((!body.trim() && !attachments.length && !going.length) || sending || settingBusy || imageBusy.current > 0 || loadingImages || savingImages) return;
+    if ((!body.trim() && !attachments.length && !going.length) || sending || settingBusy || imageBusy.current > 0 || loadingImages) return;
     // While Claude's question is on screen, typing is the answer to it.
     if (questionHandle.current && body.trim() && !attachments.length) {
       if (questionHandle.current.submit(body.trim()) === 'sent') setDraft('');
@@ -545,7 +548,7 @@ export function SessionView({ chatTerminals, client, env, machines, session, ter
       draft={draft} setDraft={setDraft} notes={notes} onSend={send} onKey={key}
       // The phone key row is for typing into a plain terminal; an agent chat
       // has its own controls. A terminal Pi stops on Esc (sessions.interrupt).
-      keys={isShell} preparing={sending || preparingImages || loadingImages || savingImages} shrinking={preparingImages}
+      keys={isShell} preparing={sending || preparingImages || loadingImages} shrinking={preparingImages}
       commands={session.nativeCli ? nativeCommands : undefined}
       foot={session.nativeCli ? nativeControls.chips : undefined}
       statusLine={nativeProfile || limits.length || session.context ? <LimitsLine windows={limits} account={nativeProfile || undefined} context={session.context && <ContextLimit client={client} env={env} machines={machines} session={session} />} /> : undefined}
@@ -570,7 +573,7 @@ export function SessionView({ chatTerminals, client, env, machines, session, ter
         />
       )}
       <ErrorBar className="floating" text={error || (!messages && readError) || ''} onClose={error ? () => setError('') : undefined} />
-      <ErrorBar className="floating" text={storage.error} />
+      {unsavedNote}
     </Composer>
   );
 
@@ -704,7 +707,7 @@ export function SessionView({ chatTerminals, client, env, machines, session, ter
         ? <NativeClaudeApprovals client={client} env={env.id} sessionId={session.id} handle={questionHandle}>{composer}</NativeClaudeApprovals>
         : composer())}
       {raw && !session.nativeCli && <ErrorBar className="floating" text={error} onClose={() => setError('')} />}
-      {raw && !session.nativeCli && <ErrorBar className="floating" text={storage.error} />}
+      {raw && !session.nativeCli && unsavedNote}
     </>
   );
 }

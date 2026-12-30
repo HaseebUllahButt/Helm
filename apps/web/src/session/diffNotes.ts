@@ -1,4 +1,5 @@
 import { createContext, useSyncExternalStore } from 'react';
+import { keep } from '../keep';
 
 /**
  * Notes the owner writes on lines of a change, for the agent. Each is saved on
@@ -24,8 +25,6 @@ export const NOTES_KEY = 'helm.diff-notes:';
 const keyOf = (env: string, session: string) => `${NOTES_KEY}${env}:${session}`;
 const NONE: DiffNote[] = [];
 const held = new Map<string, DiffNote[]>();
-/** Chats whose notes the browser did not save: only this page has them. */
-const unsaved = new Set<string>();
 const listeners = new Set<() => void>();
 const tell = () => { for (const l of listeners) l(); };
 
@@ -34,7 +33,7 @@ const isNote = (n: any): n is DiffNote => !!n && typeof n.id === 'string' && typ
 function read(key: string): DiffNote[] {
   let list = held.get(key);
   if (!list) {
-    try { const v = JSON.parse(localStorage.getItem(key) || '[]'); list = Array.isArray(v) ? v.filter(isNote).filter((n) => n.text.trim()) : NONE; }
+    try { const v = JSON.parse(keep.get(key) || '[]'); list = Array.isArray(v) ? v.filter(isNote).filter((n) => n.text.trim()) : NONE; }
     catch { list = NONE; }
     held.set(key, list);
   }
@@ -44,21 +43,17 @@ function write(key: string, list: DiffNote[]) {
   held.set(key, list);
   // An editor with no words yet is not worth keeping.
   const kept = list.filter((n) => n.text.trim());
-  try {
-    if (kept.length) localStorage.setItem(key, JSON.stringify(kept)); else localStorage.removeItem(key);
-    unsaved.delete(key);
-  } catch { if (kept.length) unsaved.add(key); else unsaved.delete(key); }
+  if (kept.length) keep.set(key, JSON.stringify(kept)); else keep.remove(key);
   tell();
 }
-globalThis.window?.addEventListener('storage', (e) => { if (e.key?.startsWith(NOTES_KEY) && !unsaved.has(e.key)) { held.delete(e.key); tell(); } });
-globalThis.window?.addEventListener('beforeunload', (e) => { if (unsaved.size) e.preventDefault(); });
+globalThis.window?.addEventListener('storage', (e) => { if (e.key?.startsWith(NOTES_KEY) && !keep.isHeld(e.key)) { held.delete(e.key); tell(); } });
 /** Signing out: notes in memory go too. */
-export function forgetNotes() { held.clear(); unsaved.clear(); tell(); }
+export function forgetNotes() { held.clear(); tell(); }
 
 export interface NoteStore {
+  /** Its place in this browser's storage. */
+  key: string;
   list: () => DiffNote[];
-  /** False when only this page has the notes. */
-  saved: () => boolean;
   put: (note: DiffNote) => void;
   remove: (...ids: string[]) => void;
 }
@@ -67,8 +62,8 @@ export function noteStore(env: string, session: string): NoteStore {
   const key = keyOf(env, session);
   let store = stores.get(key);
   if (!store) stores.set(key, store = {
+    key,
     list: () => read(key),
-    saved: () => !unsaved.has(key),
     put: (note) => { const list = read(key); write(key, list.some((n) => n.id === note.id) ? list.map((n) => n.id === note.id ? note : n) : [...list, note]); },
     remove: (...ids) => write(key, read(key).filter((n) => !ids.includes(n.id))),
   });

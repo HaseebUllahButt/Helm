@@ -118,6 +118,7 @@ export const M = {
   MACHINE_WAKE: 'machine.wake',    // on an online sender: { target } -> { sent }
   // Renaming goes to the machine being renamed, never to the hub the phone
   // happened to reach: a machine's roster record has exactly one author.
+  ENV_CLOSE_NOTICE: 'env.close-notice', // { id } -> { ok }  the owner read info.chatListNotice
   ENV_RENAME: 'env.rename',        // { name } -> { id, name }
   // Pull this machine to the newest helm and restart it. Asked of the machine
   // itself: an update is a git reset and a restart, and only it can do either.

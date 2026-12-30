@@ -1,4 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { ErrorBar } from '../ErrorBar';
 import type { Client, Environment } from '../client';
 import { errorMessage } from '../errors';
 import { BackIcon, Icon } from '../Icon';
@@ -145,9 +146,7 @@ export function DotView({ client, host, onBack }: { client: Client; host?: Envir
       </div>
     </div>
     <div className="dot-write dot-column">
-      {error && <div className="banner warn" role="alert"><span>{error}</span>
-        <button className="linkish" onClick={() => reload(n => n + 1)}>Retry</button>
-        <button className="iconbtn" aria-label="Close error" onClick={() => setError('')}><Icon name="close" /></button></div>}
+      <ErrorBar text={error} onClose={() => setError('')} action={{ label: 'Try again', run: () => reload(n => n + 1) }} />
       <form onSubmit={e => { e.preventDefault(); void send(); }}>
         <textarea ref={input} aria-label="Message Dot" placeholder="Message Dot" value={draft} readOnly={sending}
           onChange={e => setDraft(e.target.value)} rows={2} onKeyDown={e => {

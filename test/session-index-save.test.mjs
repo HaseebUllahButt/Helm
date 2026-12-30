@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
-import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, rmSync } from 'node:fs';
+import { chmodSync, mkdtempSync, mkdirSync, writeFileSync, readFileSync, readdirSync, statSync, rmSync, existsSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 const root = mkdtempSync(join(tmpdir(), 'helm-index-save-'));
@@ -9,6 +9,7 @@ for (const [key, name] of Object.entries({ HELM_DIR: 'helm', HELM_DB: 'db.sqlite
 process.env.HELM_NO_SERVICE = '1';
 mkdirSync(process.env.HELM_DIR);
 const { Sessions } = await import('../packages/connect/src/sessions.js');
+const { ChatListFile } = await import('../packages/connect/src/chat-list-file.js');
 test.after(() => rmSync(root, { recursive: true, force: true }));
 
 const file = join(process.env.HELM_DIR, 'sessions.json');
@@ -108,5 +109,84 @@ test('a followed chat that changes while the list looks at another keeps its new
   sessions.on('session', (s) => { if (s.id === 'second') Object.assign(sessions.get('first'), { status: 'working', externalActive: true }); });
   const row = (await sessions.list()).find((s) => s.id === 'first');
   assert.deepEqual([row.status, row.alive, row.externalActive], ['working', true, true]);
+  await sessions.stop();
+});
+
+const chatRow = (id) => ({ id, engine: 'claude', cwd: root, status: 'idle' });
+const damaged = () => readdirSync(process.env.HELM_DIR).filter((name) => name.startsWith('sessions.damaged-')).map((name) => join(process.env.HELM_DIR, name));
+const clean = () => { for (const name of readdirSync(process.env.HELM_DIR)) if (name.startsWith('sessions.')) rmSync(join(process.env.HELM_DIR, name)); };
+
+for (const [how, spoil] of [
+  ['is cut short', () => writeFileSync(file, '{"version":1,"sessions":[{"id":"a"')],
+  ['has no list in it', () => writeFileSync(file, 'null')],
+  ['cannot be opened', () => chmodSync(file, 0)],
+]) test(`a chat list that ${how} is kept, and Helm goes on from the last good copy`, { skip: how === 'cannot be opened' && (process.platform === 'win32' || process.getuid?.() === 0) }, async () => {
+  clean();
+  writeFileSync(file, JSON.stringify({ version: 1, sessions: [chatRow('a'), chatRow('b')] }));
+  const first = open();
+  assert.equal(first.listNotice, null);
+  first.setNotifyDone('a', true);
+  await first.stop();
+  spoil();
+  const { ino } = statSync(file);
+  const second = open();
+  assert.deepEqual([second.get('a').id, second.get('b').id], ['a', 'b']);
+  assert.deepEqual(damaged().map((path) => statSync(path).ino), [ino], 'the original file itself is kept');
+  second.setNotifyDone('b', true);
+  assert.ok(second.flush());
+  assert.deepEqual(saved().map((s) => s.id), ['a', 'b']);
+  assert.match(second.listNotice.text, /last good copy/);
+  await second.stop();
+
+  // The notice waits for the owner through a restart, and closes for good.
+  const third = open();
+  third.closeListNotice(third.listNotice.id);
+  await third.stop();
+  const fourth = open();
+  assert.equal(fourth.listNotice, null);
+  assert.equal(damaged().length, 1);
+  await fourth.stop();
+});
+
+test('a damaged chat list with no good copy starts empty and is still there after a save', async () => {
+  clean();
+  writeFileSync(file, 'not a list');
+  const sessions = open();
+  assert.match(sessions.listNotice.text, /started empty/);
+  assert.ok(sessions.flush());
+  assert.deepEqual(saved(), []);
+  assert.deepEqual(damaged().map((path) => readFileSync(path, 'utf8')), ['not a list']);
+  await sessions.stop();
+});
+
+test('a read that fails for a moment is tried again, and an original that cannot be kept aside blocks saves', async () => {
+  clean();
+  writeFileSync(file, JSON.stringify({ version: 1, sessions: [chatRow('a')] }));
+  let fails = 2;
+  const busy = new ChatListFile(file, { read: (path) => { if (fails-- > 0) throw Object.assign(new Error('busy'), { code: 'EMFILE' }); return readFileSync(path); } });
+  assert.equal(busy.load().sessions[0].id, 'a');
+  assert.equal(busy.notice, null);
+
+  if (process.platform === 'win32' || process.getuid?.() === 0) return;
+  writeFileSync(file, 'not a list');
+  chmodSync(process.env.HELM_DIR, 0o500);
+  try {
+    const list = new ChatListFile(file);
+    assert.equal(list.load().sessions[0].id, 'a');
+    assert.equal(list.ready(), false);
+    chmodSync(process.env.HELM_DIR, 0o700);
+    assert.equal(list.ready(), true);
+    assert.equal(readFileSync(damaged()[0], 'utf8'), 'not a list');
+  } finally { chmodSync(process.env.HELM_DIR, 0o700); }
+});
+
+test('a start removes the part files of a killed Helm, and keeps those of a live one', async () => {
+  clean();
+  writeFileSync(`${file}.999999999-3.tmp`, 'old');
+  writeFileSync(`${file}.${process.pid}-900.tmp`, 'live');
+  const sessions = open();
+  assert.equal(existsSync(`${file}.999999999-3.tmp`), false);
+  assert.equal(existsSync(`${file}.${process.pid}-900.tmp`), true);
+  assert.equal(sessions.listNotice, null, 'no list yet is a fresh start');
   await sessions.stop();
 });

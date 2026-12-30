@@ -4,6 +4,7 @@ import { Sheet } from '../Modal';
 import { Icon } from '../Icon';
 import { IMAGE_ACCEPT, looksLikeImage, prepareImage, pastedFiles } from './image';
 import type { Turn } from './types';
+import { ErrorBar } from '../ErrorBar';
 
 type Image = { filename: string; mime: string; data: string };
 
@@ -83,7 +84,7 @@ export function QueueEdit({ turn, busy, onCancel, onSave }: {
             if (files.length) { event.preventDefault(); void add(files); }
           }} />
         {preparing && <p className="note" role="status">Preparing images…</p>}
-        {error && <div className="error">{error}</div>}
+        <ErrorBar text={error} onClose={() => setError('')} />
         <div className="modal-actions">
           <button type="button" className="ghost queue-edit-add" disabled={busy || preparing} onClick={() => file.current?.click()}>
             <Icon name="image" size={14} /> Add image

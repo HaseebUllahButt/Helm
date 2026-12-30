@@ -1,6 +1,7 @@
 import { errorMessage } from '../errors';
 import { useEffect, useRef, useState } from 'react';
 import type { Client, Environment } from '../client';
+import { ErrorBar } from '../ErrorBar';
 
 interface PR { number: number; title: string; body: string; url: string | null; state: string; draft: boolean; author: string; headSha: string; head: string; base: string; mergeable: string; mergeState: string }
 interface Detail { pr: PR; account: string; truncated: boolean; comments: { id: number; kind: string; author: string; body: string; state?: string; at: string; path?: string; line?: number }[];
@@ -74,6 +75,6 @@ export function PullRequests({ client, env, cwd, account, onChanged }: { client:
         <button className="destructive" disabled={busy || !env.online || !confirmMerge || detail.pr.draft || detail.pr.mergeable === 'CONFLICTING'}>Merge pull request</button>
       </form>}
     </article>}
-    {error && <p className="error" role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
+    <ErrorBar text={error} onClose={() => setError('')} />{notice && <p role="status">{notice}</p>}
   </details>;
 }

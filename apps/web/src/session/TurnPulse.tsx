@@ -17,7 +17,7 @@ export function WorkingLine({ turn, blocked = false }: { turn: Turn; blocked?: b
   return (
     <div className="working">
       <span className="pulse-dot" aria-hidden="true" />
-      {start
+      {turn.retry ? <span className="working-for" role="status">{turn.retry}</span> : start
         ? <span className="working-for">Working for <span className="working-time">{elapsed < 1 ? '0s' : seconds(elapsed * 1000)}</span></span>
         : <span className="working-for">Working</span>}
     </div>

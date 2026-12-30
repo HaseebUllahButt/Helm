@@ -145,7 +145,7 @@ test('an agent that fails to start says why, keeps what you wrote, and can be tr
   const box=page.getByRole('textbox',{name:/^Message /});
   await box.fill('keep me');
   await page.evaluate(()=>window.refuse(new Error('claude is not logged in')));
-  await page.getByRole('alert').filter({hasText:'This account is signed out.'}).waitFor();
+  await page.getByRole('alert').filter({hasText:'is signed out on'}).waitFor();
   assert.equal(await box.inputValue(),'keep me');
   await page.getByRole('button',{name:'Try again'}).click();
   await page.locator('.chip.working').filter({hasText:'starting'}).waitFor();

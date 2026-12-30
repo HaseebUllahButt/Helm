@@ -17,7 +17,7 @@ before(async () => {
       window.calls = [];
       const report = {totals:{},daily:[],groups:[],accounts:[],scan:{},at:Date.now()};
       const client = {token,relay:'http://helm-test',
-        environments:async()=>({environments:envs}), on:()=>()=>{}, subscribe:()=>{}, watchLatency:()=>()=>{},
+        environments:async()=>({environments:envs}), on:()=>()=>{}, subscribe:()=>{}, pendingActions:()=>[], resumeActions:async()=>[], watchLatency:()=>()=>{},
         openDirect:async()=>{}, directStatus:()=>({state:'not requested'}), route:async()=>null, usage:async()=>report,
         rpc:async(env,method,params)=>{
           window.calls.push({env,method,params});

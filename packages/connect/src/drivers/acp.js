@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { Driver, checkVersion, assertFolder, waitForExit, confirmInputWrite } from './index.js';
 import { modeFor, modesFor } from '../modes.js';
 import { HELM_DIR } from '../paths.js';
+import { isUsageLimit } from '../usage-recovery.js';
 
 /**
  * Agent Client Protocol, headless.
@@ -64,6 +65,8 @@ import { HELM_DIR } from '../paths.js';
  * Written against devin 3000.10.21 and opencode 1.18.26, probed live on both.
  */
 
+/** The protocol's error number for "sign in first". */
+const AUTH_REQUIRED = -32000;
 const MAX_OUTPUT = 32_000;
 /** How long a picker change may wait for the agent. Claude's control limit is 15 s too. */
 const OPTION_TIMEOUT_MS = 15_000;
@@ -430,7 +433,7 @@ export class AcpDriver extends Driver {
 
   /** True when the refusal is the agent asking for sign-in, not a failure. */
   #needsAuth(error) {
-    return !!error && (error.code === -32000 || /auth|sign.?in/i.test(error.message ?? ''));
+    return !!error && (error.code === AUTH_REQUIRED || /auth|sign.?in/i.test(error.message ?? ''));
   }
 
   /**
@@ -1219,7 +1222,10 @@ export class AcpDriver extends Driver {
       const data = res.error.data;
       const details = {
         ...(typeof res.error.code === 'number' ? { errorCode: res.error.code } : {}),
-        ...(typeof data?.['cognition.ai/errorKind'] === 'string' ? { errorKind: data['cognition.ai/errorKind'] } : {}),
+        ...(typeof data?.['cognition.ai/errorKind'] === 'string' ? { errorKind: data['cognition.ai/errorKind'] }
+          // The protocol's number for "sign in first". The words alone can be
+          // as short as "Access denied", so the waiting messages went out too.
+          : res.error.code === AUTH_REQUIRED && !isUsageLimit({ error: res.error.message }) ? { errorKind: 'account_auth_required' } : {}),
         ...(typeof data?.['cognition.ai/retryable'] === 'boolean' ? { retryable: data['cognition.ai/retryable'] } : {}),
       };
       this.push('error', { message: res.error.message, kind: 'turn', ...details });
@@ -1577,8 +1583,7 @@ export class AcpDriver extends Driver {
     const name = acp._meta?.['cognition.ai/inferenceToolName'] ?? input.tool ?? acp.name ?? null;
     const isSpawn = SUBAGENT_TOOL.test(name ?? acp.title ?? '');
     const inChild = !isSpawn && !!acp._meta?.['cognition.ai/subagent_context'];
-    const nextChanges = u.content === undefined ? [] : this.#changes(u.content);
-    const changes = nextChanges.length ? nextChanges : (previous?.changes ?? []);
+    const changes = this.#nextChanges(u.content, previous);
     const rawCmd = input.command ?? input.CommandLine ?? input.cmd;
     const kind = isSpawn ? 'subagent' : KIND[acp.kind] ?? (rawCmd ? 'command' : changes.length ? 'edit' : 'tool');
     if (isSpawn) this.#lastSub = id;
@@ -1593,7 +1598,7 @@ export class AcpDriver extends Driver {
       ?? (kind === 'command' ? acp.title : undefined);
     const contentText = this.#contentText(u.content);
     const rawOut = typeof u.rawOutput === 'string' ? u.rawOutput : typeof u.rawOutput?.output === 'string' ? u.rawOutput.output : '';
-    const output = contentText ? clip(contentText) : (rawOut ? clip(rawOut) : (previous?.output ?? ''));
+    const output = contentText ? clip(contentText) : (rawOut ? clip(rawOut) : u.content?.length === 0 ? '' : (previous?.output ?? ''));
     const item = { acp, kind, command, changes, name, output };
     this.#items.set(id, item);
     const fields = {
@@ -1637,6 +1642,12 @@ export class AcpDriver extends Driver {
   }
 
   /** `content` diff entries -> helm's {path, kind, diff} change list. */
+  /** An update with only text keeps the diffs shown before. An empty list clears them. */
+  #nextChanges(content, item) {
+    const next = this.#changes(content ?? []);
+    return next.length || content?.length === 0 ? next : (item?.changes ?? []);
+  }
+
   /**
    * `content` entries -> the file changes worth showing under a tool card.
    *
@@ -1696,8 +1707,7 @@ export class AcpDriver extends Driver {
     const item = (id && this.#items.get(id)) || {};
     // ACP permission requests carry a tool-call update. An agent need not
     // send a tool_call first, and this update can refine an earlier card.
-    const nextChanges = p.toolCall?.content === undefined ? [] : this.#changes(p.toolCall.content);
-    const changes = nextChanges.length ? nextChanges : (item.changes ?? []);
+    const changes = this.#nextChanges(p.toolCall?.content, item);
     const rawCmd = p.toolCall?.rawInput?.command ?? p.toolCall?.rawInput?.CommandLine ?? p.toolCall?.rawInput?.cmd;
     const kind = KIND[p.toolCall?.kind] ?? (item.kind === 'command' || item.kind === 'edit' ? item.kind
       : rawCmd ? 'command' : changes.length ? 'edit' : 'tool');

@@ -8,6 +8,7 @@ import { BackIcon, Icon } from '../Icon';
 const QrCode = lazy(() => import('../QrCode').then((m) => ({ default: m.QrCode })));
 import { Client, isCleartext, CLEARTEXT_NOTE, type Device } from '../client';
 import { AddMachine } from './Login';
+import { ErrorBar } from '../ErrorBar';
 
 /**
  * Every device that holds a key to this network.
@@ -146,6 +147,10 @@ export function DevicesView({ client, onBack }: { client: Client; onBack: () => 
   const msLeft = invite ? invite.expiresAt - Date.now() : 0;
   const minutesLeft = Math.max(1, Math.round(msLeft / 60_000));
   const expired = !!invite && msLeft <= 0;
+  // The owner still looks at the code, so make a new one. After three, nobody does.
+  const renewed = useRef(0);
+  const renews = expired && renewed.current < 3 && !error;
+  useEffect(() => { if (renews && !document.hidden && !busy) { renewed.current += 1; void pair(); } }, [renews, now]);
 
   return (
     <>
@@ -166,7 +171,7 @@ export function DevicesView({ client, onBack }: { client: Client; onBack: () => 
         {invite ? (
           <div className="setup-open">
             {expired ? (
-              <p className="note">This link expired.</p>
+              <p className="note" role="status">{renews || busy ? 'Helm is making a new link.' : 'This link expired.'}</p>
             ) : (<>
               <Suspense fallback={<div className="qr-wait" aria-hidden="true" />}>
                 <QrCode value={invite.link} label="Scan this code with the new phone." />
@@ -265,7 +270,7 @@ export function DevicesView({ client, onBack }: { client: Client; onBack: () => 
             Sign out {others.length === 1 ? 'the other device' : `all ${others.length} other devices`}
           </button>
         )}
-        {error && <div className="error">{error}</div>}
+        <ErrorBar text={error} onClose={() => setError('')} />
       </div></div>
 
       {removing && (
@@ -321,7 +326,7 @@ function DevicePasskey({ client }: { client: Client }) {
             : 'Use your screen lock to sign back in after you reinstall Helm.'}</span>
         </span>
       </button>
-      {error && <div className="error">{error}</div>}
+      <ErrorBar text={error} onClose={() => setError('')} />
       {confirm && <Confirm title="Remove passkey?" confirmLabel="Remove" danger busy={busy}
         body="Helm will stop accepting this passkey. Browsers stay signed in until you remove the device."
         onCancel={() => setConfirm(false)} onConfirm={change} />}

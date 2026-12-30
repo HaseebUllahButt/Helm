@@ -8,6 +8,7 @@ import { hostedProcId } from './hosted-process.js';
 import { expand } from './paths.js';
 import { resultTold } from './session-delegation.js';
 import { breather } from './breather.js';
+import { outsideSource } from './modes.js';
 
 /** How a recovery note says the agent's state could not be checked. */
 const RECONNECT_FAILED = 'Helm did not reconnect to the agent:';
@@ -766,6 +767,28 @@ export class SessionResume {
         if (alive && opened < OPEN_AHEAD) { this.#sessions.events.tail(s.id, 0); opened++; }
         else this.#sessions.events.glance(s.id);
       } catch { /* The pass below meets the same fault, and handles it. */ }
+    }
+  }
+
+  /**
+   * A restart cut these replies off. The owner did not stop them, so they go
+   * on by themselves. Once in six hours: a chat that takes the computer down
+   * must not do it again and again. Helpers report to their lead instead,
+   * and work that an outside message started waits for the owner.
+   */
+  async continueCutOff(since) {
+    const window = 6 * 3600_000;
+    for (const s of [...this.#core.index.values()]) {
+      const r = s.recovery;
+      if (r?.kind !== 'restart' || r.at < since || r.dismissed || r.deliveryUncertain || r.deliveryPending || r.deliveryTurnId
+        || !s.driver || s.delegation || s.archived || s.external || s.nativeSocket || s.stoppedAt || s.queuePaused
+        || Date.now() - (s.continuedAt ?? 0) < window) continue;
+      const cut = this.#sessions.events.tail(s.id, 0).findLast((e) => e.type === 'turn.start');
+      if (!cut || Date.now() - cut.at > window || outsideSource(cut)) continue;
+      s.continuedAt = Date.now();
+      this.#core.save();
+      try { await this.#sessions.recover(s.id, { recoveryAt: r.at }); }
+      catch (error) { this.#sessions.log(`[${s.id}] could not continue after the restart: ${error.message}`); }
     }
   }
 

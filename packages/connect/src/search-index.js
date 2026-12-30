@@ -193,6 +193,7 @@ export class SearchIndex {
         return;
       case 'item.delta': {
         const open = this.#open.get(`${id}:${e.id}`);
+        if (open && e.replace) { open.text = ''; this.#dirty = true; }
         if (open && typeof e.text === 'string' && open.text.length < AGENT_CHARS * 2) { open.text += e.text; this.#dirty = true; }
         return;
       }

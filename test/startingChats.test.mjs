@@ -45,7 +45,7 @@ test('a first-message storage failure restores its text and keeps a newer draft'
   assert.equal(h.events.length, 1);
 });
 
-test('a failed draft read keeps the saved start and reports the failure', async () => {
+test('a failed draft read keeps the saved start and the unseen words', async () => {
   const h = fixture(new Map(), { denyDraftRead: true }); let created;
   const start = new Promise(resolve => { created = resolve; });
   const chat = h.beginChat({ input: async () => { throw new Error('send failed'); } }, { envId: 'pc' }, () => start);
@@ -55,17 +55,16 @@ test('a failed draft read keeps the saved start and reports the failure', async 
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(h.saved.get('helm-draft:pc:chat'), 'unseen words');
   assert.equal(JSON.parse(h.saved.get('helm.startingChat.v1:' + chat.id)).message, 'first message');
-  assert.match(h.events.find(event => event.type === 'helm:draft-error').detail.message, /read.*draft/i);
+  assert.ok(h.events.some(event => event.type === 'helm:draft-error'));
 });
 
-test('a draft that cannot move from a starting chat remains available in the live chat', async () => {
+test('a draft that cannot move from a starting chat keeps its start copy for a reload', async () => {
   const h=fixture(new Map(), {denyDraftWrite:true}); let created;
   const start=new Promise(resolve=>{created=resolve;});
   const chat=h.beginChat({}, {envId:'pc'},()=>start,'unfinished words');
   created({id:'chat'}); await new Promise(resolve=>setImmediate(resolve));
   assert.equal(chat.state,'started');
   assert.equal(JSON.parse(h.saved.get('helm.startingChat.v1:'+chat.id)).draft,'unfinished words');
-  assert.equal(h.events.find(event=>event.type==='helm:draft-error').detail.text,'unfinished words');
 });
 
 test('reload repeats the saved start and queued delivery IDs', async () => {
@@ -90,16 +89,17 @@ test('reload repeats the saved start and queued delivery IDs', async () => {
   assert.equal(sends[0][3], number);
 });
 
-test('a failed save keeps queued text and draft unchanged', () => {
+test('a full browser does not stop a message, and it is saved later', async () => {
   const h=fixture();
   const chat=h.beginChat({}, {envId:'pc'},()=>new Promise(()=>{}),'keep me');
   // Make writes fail after the chat and draft were saved.
   const contextSaved = h.saved.set;
   h.saved.set = () => { throw new Error('disk full'); };
-  assert.throws(()=>h.sendWhenReady(chat.id,'keep me'));
+  h.sendWhenReady(chat.id,'keep me');
+  assert.equal(chat.message,'keep me');
   h.saved.set = contextSaved;
-  assert.equal(chat.draft,'keep me');
-  assert.equal(chat.message,'');
+  h.sendWhenReady(chat.id,'and this');
+  assert.equal(JSON.parse(h.saved.get('helm.startingChat.v1:'+chat.id)).message,'keep me\n\nand this');
 });
 
 test('a pending first delivery keeps its ID across another reload', async () => {
@@ -132,7 +132,7 @@ test('malformed tokens and damaged saved starts report errors without throwing o
   assert.doesNotThrow(()=>h.restoreStartingChats({token:'broken'},['pc']));
   assert.match(h.startingChatsError(),/Sign in/);
   const damaged=fixture(new Map([['helm.startingChat.v1:bad','broken']]));
-  assert.match(damaged.startingChatsError(),/Cannot read saved chats/);
+  assert.match(damaged.startingChatsError(),/cannot read a chat/);
 });
 
 test('a saved failure card owns its text without creating a second draft', async () => {
@@ -203,7 +203,7 @@ test('successful input never restores accepted text when saved-start removal fai
   for(let i=0;i<8;i++) await Promise.resolve();
   assert.equal(chat.draft,'');
   assert.equal(h.events.filter(event => event.type === 'helm:restore-draft').length,0);
-  assert.equal(h.events.filter(event => event.type === 'helm:draft-error').length,1);
+  assert.equal(h.events.length,0);
   assert.equal(h.saved.has('helm-draft:pc:created'),false);
   assert.equal(h.saved.has('helm.startingChat.v1:'+chat.id),true);
 });

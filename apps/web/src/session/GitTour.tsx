@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Client, Environment } from '../client';
 import { errorMessage } from '../errors';
 import { DiffView } from './CodeView';
+import { ErrorBar } from '../ErrorBar';
 
 export type TourTarget = { scope: 'edits' | 'branch' | 'commit'; hash?: string };
 type Stop = { title: string; summary: string; path: string; start: number; end: number; side: string; diff: string; decision: string };
@@ -51,7 +52,7 @@ export function GitTour({ client, env, cwd, sessionId, target, wrap, onClose }: 
       <button className="ghost" onClick={onClose}>Close tour</button>
     </header>
     {tour?.old && <div className="tour-old" role="status">This tour is old. The change or the current commit is different.</div>}
-    {error && <p className="error" role="alert">{error}</p>}
+    <ErrorBar text={error} onClose={() => setError('')} />
     {!tour && !error && <p role="status">Opening tour…</p>}
     {tour?.state === 'writing' && <div className="tour-writing" role="status"><span>The helper is writing the tour…</span>
       <button className="ghost" disabled={busy} onClick={() => void stop()}>{busy ? 'Stopping…' : 'Stop writing'}</button></div>}

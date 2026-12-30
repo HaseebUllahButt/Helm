@@ -190,7 +190,7 @@ export function fold(events = []) {
         const item = items.get(e.id);
         // A tool's arguments stream as deltas too, but `item.update` delivers
         // them parsed - so only text is worth accumulating here.
-        if (item && (item.kind === 'text' || item.kind === 'thinking')) item.text += e.text ?? '';
+        if (item && (item.kind === 'text' || item.kind === 'thinking')) item.text = (e.replace ? '' : item.text) + (e.text ?? '');
         break;
       }
       case 'item.update': {

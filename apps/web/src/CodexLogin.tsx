@@ -51,12 +51,15 @@ function LoginDialog({ client, env, choice, close, onReady }: Omit<Props, 'choic
   // resumes the same attempt. A new attempt never reuses a failed code.
   useEffect(() => {
     if (!attempt) return;
-    let stopped = false, id = '', timer: number | undefined;
+    let stopped = false, renew = false, id = '', timer: number | undefined;
     const call = (action: string) => client.rpc<Reply>(env.id, 'codex.login', { action, profileId: choice.id, id }, 35_000);
     function cancel() {
       if (id) void call('cancel').catch(() => {});
     }
     async function check() {
+      // Nobody reads a new code while Helm is out of sight.
+      if (renew && document.hidden) { timer = window.setTimeout(check, 2000); return; }
+      renew = false;
       try {
         const result = await call(id ? 'status' : 'start');
         if (result.state === 'waiting' && !id) {
@@ -73,8 +76,11 @@ function LoginDialog({ client, env, choice, close, onReady }: Omit<Props, 'choic
           list.current = updated;
           setDone(true);
         } else if (result.state === 'expired' || result.state === 'failed') {
+          // A code lives 15 minutes. Get a new one while the dialog is open.
+          id = '';
           setCode('');
-          setError('This code no longer works. Request a new code.');
+          if (result.state === 'expired') { renew = true; timer = window.setTimeout(check, 1000); }
+          else setError(`OpenAI refused the login on ${env.name}.`);
         } else {
           timer = window.setTimeout(check, 2000);
         }

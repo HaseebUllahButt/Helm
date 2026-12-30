@@ -118,6 +118,5 @@
 .note-open { margin: 8px 12px 0; }
 .note-open p { margin: 0 0 6px; font: var(--t-micro) var(--mono); color: var(--mutedfg); overflow-wrap: anywhere; }
 .note-open pre { margin: 0 0 6px; padding: 8px 10px; max-height: 110px; overflow: auto; border-radius: var(--radius-md); background: var(--code-bg); font: 12px/1.5 var(--mono); color: var(--text-dim); }
-.note-unsaved { margin: 6px 12px 0; font-size: var(--t-micro); color: var(--mutedfg); }
 @media (pointer: coarse) { .thread-reference-chips .note-chip button { min-height: 38px; } }
 .bubble-code { margin: 6px 0; padding: 8px 10px; overflow-x: auto; border-radius: var(--radius-md); background: var(--code-bg); font: 12px/1.55 var(--mono); color: var(--text-dim); white-space: pre; }
