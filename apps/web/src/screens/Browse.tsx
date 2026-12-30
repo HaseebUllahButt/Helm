@@ -1,3 +1,4 @@
+import { ErrorBar } from '../ErrorBar';
 import { errorMessage } from '../errors';
 import { knownInside, listFolder, loadFolders } from '../folderIndex';
 import { useCallback, useEffect, useState } from 'react';
@@ -199,7 +200,7 @@ export function Browse({ client, env, path, title = 'Pick a folder', action = 'S
             </div>
           </>
         )}
-        {error && <><div className="error">{error}</div><button className="linkish" onClick={load}>Retry</button></>}
+        <ErrorBar text={error} onClose={() => setError('')} action={{ label: 'Try again', run: load }} />
       </div></div>
     </>
   );

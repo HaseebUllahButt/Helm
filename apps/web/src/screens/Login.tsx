@@ -245,7 +245,7 @@ export function Login({ notice, onDone }: { notice?: string; onDone: (a: Auth) =
           <button className="primary" disabled={busy || usingPasskey || !endpoint || !secret}>
             {busy ? 'pairing…' : 'Pair this device'}
           </button>
-          {error && <div className="error">{error}</div>}
+          <ErrorBar text={error} onClose={() => setError('')} />
           <p className="note" style={{ marginTop: 14, textAlign: 'center' }}>
             On a paired computer, open <b>Settings → Devices → Pair another device</b> or run <code>helm add controller</code>.
           </p>
@@ -281,6 +281,10 @@ export function AddMachine({ client }: { client: Client }) {
   };
   const command = invite ? `helm join '${invite.link}'` : '';
   const old = !!invite && now >= invite.expiresAt;
+  // The command is still on screen, so make a new one. After three, nobody waits for it.
+  const renewed = useRef(0);
+  const renews = old && renewed.current < 3 && !error;
+  useEffect(() => { if (renews && !document.hidden && !busy) { renewed.current += 1; void makeInvite(); } }, [renews, now]);
   return <div className="set-form">
     <p>Install Helm on the computer. Then run the join command there.</p>
     <select aria-label="Computer kind" value={role} onChange={(e) => { setRole(e.target.value as typeof role); setInvite(null); }}>
@@ -291,7 +295,7 @@ export function AddMachine({ client }: { client: Client }) {
       <pre className="snippet">{command}</pre>
       <p>Use this command once. It expires in 10 minutes.</p>
     </>}
-    {old && <p>This command expired.</p>}
+    {old && <p role="status">{renews || busy ? 'Helm is making a new command.' : 'This command expired.'}</p>}
     <ErrorBar text={error} onClose={() => setError('')} />
     <div className="set-actions">
       {invite && !old ? <button className="set-btn" onClick={async () => {

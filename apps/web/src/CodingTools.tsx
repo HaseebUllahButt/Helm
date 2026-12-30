@@ -105,7 +105,7 @@ export function CodingTools({ client, env, alone }: { client: Client; env: Envir
         return <Row key={t.engine} icon={<EngineMark engine={t.engine} />} name={t.label} value={t.version ?? 'Unknown version'}
           second={note && <span className={note.bad ? 'bad' : undefined}>{note.text}</span>} />;
       })}
-      {others.length > 0 && <Row name={`Update ${new Intl.ListFormat('en').format(others.map((t) => t.label))} yourself`}
+      {others.length > 0 && <Row name={`Update ${others.length > 3 ? `${others.length} tools` : new Intl.ListFormat('en').format(others.map((t) => t.label))} yourself`}
         help={others.map((t) => <p key={t.engine}>{t.label}{t.version ? ` ${t.version}` : ''}: {t.reason ?? 'Helm does not know how it was installed.'}</p>)} />}
       {own.length > 0 && <Row name="Update automatically" control={<Switch label={`Update coding tools automatically on ${env.name}`} on={info!.auto} onChange={() => void setAuto(!info!.auto)} />} />}
       {own.length > 0 && <div className="set-actions set-last"><button className="set-btn" disabled={starting || running} onClick={updateNow}>{running ? 'Updating…' : 'Update now'}</button></div>}

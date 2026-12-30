@@ -150,6 +150,10 @@ export function DevicesView({ client, onBack }: { client: Client; onBack: () => 
   const msLeft = invite ? invite.expiresAt - Date.now() : 0;
   const minutesLeft = Math.max(1, Math.round(msLeft / 60_000));
   const expired = !!invite && msLeft <= 0;
+  // The owner still looks at the code, so make a new one. After three, nobody does.
+  const renewed = useRef(0);
+  const renews = expired && renewed.current < 3 && !error;
+  useEffect(() => { if (renews && !document.hidden && !busy) { renewed.current += 1; void pair(); } }, [renews, now]);
 
   const me = ordered.find((d) => d.self);
   const android = /Android/i.test(navigator.userAgent);
@@ -171,7 +175,7 @@ export function DevicesView({ client, onBack }: { client: Client; onBack: () => 
         )}
         {invite && <Group title="Pair a device">
           <div className="dev-pair">
-            {expired ? <p>This link expired.</p> : <>
+            {expired ? <p role="status">{renews || busy ? 'Helm is making a new link.' : 'This link expired.'}</p> : <>
               <Suspense fallback={<div className="qr-wait" aria-hidden="true" />}>
                 <QrCode value={invite.link} label="Scan this code with the new device." />
               </Suspense>

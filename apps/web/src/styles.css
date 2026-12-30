@@ -795,6 +795,7 @@ button.linkish:hover { color: var(--text); }
   border: 1px solid color-mix(in srgb, var(--red) 32%, transparent);
 }
 .error.floating { margin: 0 14px 10px; }
+.error.in-slab { margin: 0 0 8px; }
 .error.closable { display: flex; align-items: flex-start; gap: 8px; padding-right: 6px; }
 .error.closable > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .error.closable > .error-close {
@@ -1352,7 +1353,8 @@ pre.snippet {
 
 /* Items */
 .act.quiet { color: var(--mutedfg); }
-.act.bad, .aicon.bad, .ameta.bad { color: var(--red); }
+/* A step can fail while the work goes on. Only a failed reply is red. */
+.act.bad, .aicon.bad, .ameta.bad { color: var(--mutedfg); }
 .alabel.wrap { white-space: normal; }
 .ameta { flex: none; font-size: var(--t-micro); color: var(--mutedfg); margin-left: 4px; }
 .ameta i { font-style: normal; }
@@ -1366,7 +1368,6 @@ pre.snippet {
 /* What the agent ran and changed gets a well, a step below the page: code
    reads as code, and the prose around it stays open. */
 .cmd { margin: 6px 0; border-radius: var(--radius); background: var(--code-bg); border: 1px solid var(--line); overflow: hidden; }
-.cmd.bad { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--red) 32%, transparent); }
 .cmd-head { display: flex; align-items: center; gap: 6px; padding: 4px 8px 4px 2px; min-height: 28px; }
 .cmd-line { flex: 1; min-width: 0; font-size: var(--t-meta); color: var(--text); white-space: pre-wrap; word-break: break-all; }
 .cmd-out {
@@ -3200,7 +3201,7 @@ button.newchat-twisty:hover { background: var(--hover); color: var(--text); }
 /* Colour only on small things: a command's glyph is a step brighter than a
    read's, and a command that worked gets a tiny check. Never a background. */
 .cmd .aicon { color: var(--text-dim); }
-.cmd .aicon.bad { color: var(--red); }
+.cmd .aicon.bad { color: var(--mutedfg); }
 .ameta.ok { display: inline-flex; align-items: center; color: var(--ok); opacity: 0.8; margin-left: 2px; }
 .ameta.ok svg { display: block; }
 
@@ -3331,7 +3332,7 @@ button.newchat-twisty:hover { background: var(--hover); color: var(--text); }
 .step-head:not(:disabled):hover { background: color-mix(in srgb, var(--accent) 60%, transparent); color: var(--text-dim); }
 .step-head:focus-visible { outline: 2px solid var(--sky); outline-offset: -1px; }
 .step-head .ameta i { font-style: normal; }
-.step-x { flex: none; display: inline-flex; align-items: center; margin-left: 2px; color: color-mix(in srgb, var(--red) 72%, var(--mutedfg)); }
+.step-x { flex: none; display: inline-flex; align-items: center; margin-left: 2px; color: var(--mutedfg); }
 .step-x svg { display: block; }
 .step-raw { margin: 2px 0 8px 30px; display: flex; flex-direction: column; gap: 4px; min-width: 0; }
 .step-cmd { font-size: var(--t-micro); line-height: 1.5; color: var(--text-dim); white-space: pre-wrap; overflow-wrap: anywhere; }

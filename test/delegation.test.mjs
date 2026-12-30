@@ -441,11 +441,11 @@ test('a slow idle check leaves new prompts free to run and cannot stop their wor
   const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'codex-main' });
   const { session: child } = await sessions.delegate({ id: parent.id, profileId: 'claude-main', task: 'Inspect' });
   const original = drivers.get(child.id);
-  let release, checking;
-  const began = new Promise(resolve => { checking = resolve; });
-  original.canRelease = () => { checking(); return new Promise(resolve => { release = resolve; }); };
+  let release;
+  original.canRelease = () => new Promise(resolve => { release = resolve; });
   original.finish();
-  await began;
+  // The idle timer alone cannot keep the test process open.
+  await until(() => release, 'the idle check');
   t.after(() => release?.(true));
   await sessions.messageDelegation(parent.id, child.id, 'Continue now');
   assert.equal(original.sent, 'Continue now');

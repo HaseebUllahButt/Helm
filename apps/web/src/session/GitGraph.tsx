@@ -1,4 +1,5 @@
 import { errorMessage } from '../errors';
+import { ErrorBar } from '../ErrorBar';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import type { Client, Environment, Session } from '../client';
 import { EngineMark } from '../EngineMark';
@@ -305,7 +306,7 @@ export function GitGraph({ client, env, cwd, refreshKey, onOpen, wrap = false, o
     <div className="git-graph">
       {!env.online && empty('machine', 'This machine is offline.')}
       {error && !data && empty('alert', 'Helm cannot load Git history.', error, true)}
-      {error && data && <div className="error" role="status">{error}</div>}
+      <ErrorBar text={data ? error : ''} action={{ label: 'Try again', run: () => setAttempt((count) => count + 1) }} />
       {!data && !error && env.online && (
         <div className="git-skeleton" role="status" aria-label="Loading Git history">
           {[0, 1, 2, 3, 4, 5].map((placeholder) => <span key={placeholder}><i /><b /></span>)}

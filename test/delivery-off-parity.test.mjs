@@ -93,8 +93,10 @@ test('OFF recovery offers the same actions as main', async () => {
     ['error', 'The folder /work/old does not exist on this machine.'],
     ['error', 'Authentication required'],
   ]) {
-    assert.equal(JSON.stringify(currentProblem(kind, message, false)), JSON.stringify(reference(kind, message)));
-    assert.notEqual(JSON.stringify(currentProblem(kind, message, true)), JSON.stringify(reference(kind, message)));
+    // The words can get better. The title and the buttons stay.
+    const offer = ({ text: _text, ...rest }) => JSON.stringify(rest);
+    assert.equal(offer(currentProblem(kind, message, false)), offer(reference(kind, message)));
+    assert.notEqual(offer(currentProblem(kind, message, true)), offer(reference(kind, message)));
   }
 });
 

@@ -67,7 +67,25 @@
   Pi and OMP can report a price of zero. Keep that price.
   Costs use pay-per-use rates before plan allowances. Devin data can be five
   minutes late. With `up --real` the screen shows the owner's usage.
-- **Tests:** `test/browser/usage`; `test/usage`, `usage-sync`,
+- **Local history:** `helm usage` reads this machine's saved records without
+  refreshing accounts. It uses local dates. It counts measured Claude and
+  Codex calls, including archived and compressed rollouts. Other engines
+  contribute Helm events only. This differs from the screen, which also
+  includes estimates and other engines' bills. Aliases share a home.
+  Prices use the list rate at import for the call date. Missing prices stay
+  unknown. Reasoning is part of output. Hour writes are part of cache writes.
+  Tool totals sum individual durations. Turn records count overlaps once.
+- **Storage:** `helm usage --path` shows the private history folder. Monthly
+  JSON lines use UTC milliseconds. Older months use gzip. Count a Claude
+  `growth` row as extra units for its original call. Never count another call.
+  Helm saves rows before source positions. Keep history separate from the
+  replaceable screen index. Never sync it or send copies to the hub.
+  Copies under `logs` contain private chat text. Helm checks hourly, after
+  five quiet minutes, starting 14 days before Claude cleanup. It reads
+  cleanupPeriodDays from the home settings or uses 30 days. Codex compresses
+  transcripts after seven days. It has no known age for deletion, so the
+  reader uses those files in place. Below 10% free space, copies pause.
+- **Tests:** `test/browser/usage`; `test/usage-history`, `test/usage`, `usage-sync`,
   `usage-estimates`, `cost-accounting`, `devin-usage`.
 
 ## Dashboard and the limit balancer

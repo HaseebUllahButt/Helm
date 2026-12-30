@@ -165,7 +165,6 @@ export function Canvas({ client, env, cwd, changed, path, onPath, visual, onVisu
       .catch((e: any) => {
         if (!live) return;
         if (/not connected|disconnected/i.test(e?.message ?? '')) {
-          setError('Waiting for this machine…');
           retry = setTimeout(() => setReload((n) => n + 1), WATCH_MS);
         } else setError(/not a git/i.test(e?.message ?? '') ? NOT_GIT : errorMessage(e, { machine: env.name, fallback: 'Helm cannot list the files.' }));
       });
