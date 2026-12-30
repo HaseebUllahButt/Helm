@@ -2,12 +2,13 @@ import { errorMessage } from '../errors';
 import { useEffect, useRef, useState } from 'react';
 import type { Account } from '../accounts';
 import { newsLines } from '../session/Controls';
-import { BackIcon, Icon } from '../Icon';
+import { ErrorBar } from '../ErrorBar';
+import { Icon } from '../Icon';
+import { Card, Empty, Group, Page, Pick, Row, Switch } from '../SettingsParts';
 import { Client, type Environment, type ModelList, type ModelNote } from '../client';
 import { loadModels, saveModels } from '../modelCache';
 import { followModelRefresh } from '../modelRefresh';
 import { engineOf } from '../engines';
-import { ErrorBar } from '../ErrorBar';
 
 /** The owner's changes to the list `was`, on the list as it is now. An empty list means "all models", so it is never merged. */
 function withChanges(mine: Set<string>, was: string[], next: string[]) {
@@ -141,98 +142,54 @@ export function ModelPrefsView({ client, env, account, onBack }: {
   const modes = (list?.modes ?? []).filter((m) => m.id !== 'plan');
   if (mode && mode !== 'plan' && !modes.some((m) => m.id === mode)) modes.push({ id: mode, label: mode });
 
-  const row = (m: string, checked: boolean) => (
-    <button key={m} className={`row tall${checked ? ' active' : ''}`} onClick={() => toggle(m)}>
-      <span className="grow">
-        <span className="rt"><span className="rt-text">{list?.labels?.[m] ?? m}</span></span>
-        {(list?.labels?.[m] && list.labels[m] !== m) && <span className="rm">{m}</span>}
-        {!all.includes(m) && <span className="rm">The agent program no longer offers this model.</span>}
-      </span>
-      {checked && <span className="check"><Icon name="check" size={16} /></span>}
-    </button>
-  );
+  const labelOf = (m: string) => list?.labels?.[m] ?? m;
+  const twice = new Set(all.filter((m, i) => all.findIndex((x) => labelOf(x) === labelOf(m)) !== i).map(labelOf));
+  // The id says something only when two names are the same, or when it is what you searched for.
+  const idOf = (m: string) => labelOf(m) !== m && (twice.has(labelOf(m)) || q && !labelOf(m).toLowerCase().includes(q)) ? m : '';
+  const row = (m: string) => <button key={m} type="button" role="checkbox" aria-checked={approved.has(m)} className="set-hit set-check" onClick={() => toggle(m)}>
+    <span className="set-main"><span className="set-name">{labelOf(m)}</span>
+      {idOf(m) && <span className="set-id">{idOf(m)}</span>}
+      {!all.includes(m) && <span className="set-second">No longer offered</span>}</span>
+    <span className={`set-tick${approved.has(m) ? ' on' : ''}`}>{approved.has(m) && <Icon name="check" size={14} />}</span>
+  </button>;
+  const pick = (id: string, name: string, value: string, set: (v: string) => void, options: [string, string][]) =>
+    <Row id={id} name={name} control={<Pick label={name} value={value} onChange={set} options={options} />} />;
+  const base = saved.current;
+  const changed = list !== null && (def !== base.default || auto !== base.auto || mode !== base.mode || speed !== base.speed
+    || (efforts.includes(effort) ? effort : '') !== (efforts.includes(base.effort) ? base.effort : '')
+    || approved.size !== base.approved.length || base.approved.some((m) => !approved.has(m)));
+  const undo = () => {
+    setDef(base.default); setAuto(base.auto); setMode(base.mode); setSpeed(base.speed); setEffort(base.effort);
+    setApproved(new Set(base.approved)); setError('');
+  };
 
-  return (
-    <>
-      <div className="bar">
-        <button className="iconbtn back" aria-label="Back" onClick={onBack}><BackIcon /></button>
-        <div className="titles"><h1>Agent defaults</h1><span className="sub">{eng.label} · {account.account} · {env.name}</span></div>
-      </div>
-      <div className="scroll"><div className="pad column">
-        {list === null && !error && <div className="empty quiet">Loading models…</div>}
-
-        {list !== null && (
-          <>
-            {news.length > 0 && (
-              <div className="model-news" role="status">
-                <span className="grow">{newsLines(news).map((l) => <span key={l}>{l}</span>)}</span>
-                <button onClick={() => {
-                  setNews([]);
-                  client.rpc(env.id, 'model.news', { profileId: account.profile.id }, 15_000).catch(() => { /* shows once more */ });
-                }}>OK</button>
-              </div>
-            )}
-            <div className="section">Start new chats with</div>
-            <select value={def} onChange={(e) => setDef(e.target.value)} disabled={!defaults.length}>
-              <option value="">Agent default</option>
-              {defaults.map((m) => <option key={m} value={m}>{list.labels?.[m] ?? m}</option>)}
-            </select>
-            {efforts.length > 0 && (
-              <label className="field-label">Thinking
-                <select value={effort} onChange={(e) => setEffort(e.target.value)}>
-                  <option value="">Agent default</option>
-                  {efforts.map((x) => <option key={x} value={x}>{x}</option>)}
-                </select>
-              </label>
-            )}
-            {modes.length > 0 && (
-              <label className="field-label">Permissions
-                <select value={mode} onChange={(e) => setMode(e.target.value)}>
-                  <option value="">Allow all actions (default)</option>
-                  {modes.map((x) => <option key={x.id} value={x.id}>{x.label}</option>)}
-                </select>
-              </label>
-            )}
-            {speeds.length > 0 && (
-              <label className="field-label">Speed
-                <select value={speed} onChange={(e) => setSpeed(e.target.value)}>
-                  <option value="">normal</option>
-                  {speeds.map((x) => <option key={x} value={x}>{x}</option>)}
-                </select>
-              </label>
-            )}
-
-            <div className="section">Model list</div>
-            <input
-              value={query} onChange={(e) => setQuery(e.target.value)}
-              placeholder={`Search ${all.length} models`} autoCapitalize="off" autoCorrect="off"
-            />
-            {on.length > 0 && <div className="rows">{on.map((m) => row(m, true))}</div>}
-            {on.length > 0 && off.length > 0 && <div className="section">Other models</div>}
-            <div className="rows">{off.map((m) => row(m, false))}</div>
-            {q && !on.length && !off.length && <div className="empty quiet">Nothing matches.</div>}
-
-            <div className="section">new models</div>
-            <div className="rows">
-              <button className="row tall toggle" role="switch" aria-checked={auto} onClick={() => setAuto(!auto)}>
-                <span className="grow">
-                  <span className="rt">Add new models automatically</span>
-                  <span className="rm wrap">Helm selects new models. It also updates defaults that follow the newest model.</span>
-                </span>
-                <span className={`switch${auto ? ' on' : ''}`}><i /></span>
-              </button>
-            </div>
-
-            <p className="note">
-              Selected models show first. Find other models under More. Clear all selections to show all models.
-            </p>
-            <button className="primary big" disabled={busy} onClick={save}>
-              {busy ? 'saving…' : 'Save'}
-            </button>
-          </>
-        )}
-        <ErrorBar text={error} onClose={() => setError('')} />
-      </div></div>
-    </>
-  );
+  return <Page title={`${eng.label}${account.account === 'default' ? '' : ` ${account.account}`}`} sub={env.name} onBack={onBack}
+    foot={changed && <div className="set-foot" data-unsaved="">
+      <button className="set-btn" disabled={busy} onClick={undo}>Undo</button>
+      <button className="primary" disabled={busy} onClick={save}>{busy ? 'Saving…' : 'Save'}</button>
+    </div>}>
+    {list === null && !error && <Card><Empty>Loading…</Empty></Card>}
+    {news.length > 0 && <Card><Row name={newsLines(news).map((l) => <span className="set-block" key={l}>{l}</span>)}
+      control={<button className="set-btn" onClick={() => {
+        setNews([]);
+        client.rpc(env.id, 'model.news', { profileId: account.profile.id }, 15_000).catch(() => { /* shows once more */ });
+      }}>OK</button>} /></Card>}
+    {list !== null && <>
+      <Group title="New chats start with">
+        {pick('model', 'Model', def, setDef, [['', 'Agent default'], ...defaults.map((m): [string, string] => [m, labelOf(m)])])}
+        {efforts.length > 0 && pick('effort', 'Thinking', effort, setEffort, [['', 'Agent default'], ...efforts.map((x): [string, string] => [x, x.charAt(0).toUpperCase() + x.slice(1)])])}
+        {modes.length > 0 && pick('mode', 'Permissions', mode, setMode, [['', 'Allow all actions'], ...modes.map((x): [string, string] => [x.id, x.label])])}
+        {speeds.length > 0 && pick('speed', 'Speed', speed, setSpeed, [['', 'Normal'], ...speeds.map((x): [string, string] => [x, x.charAt(0).toUpperCase() + x.slice(1)])])}
+      </Group>
+      <Group title="Models in the picker" help={<p>Checked models show first. The others are under More. Check none to show all.</p>}>
+        <Row name="Add new models automatically" help={<p>Helm checks each new model on this list. A default that follows the newest model changes too.</p>}
+          control={<Switch label="Add new models automatically" on={auto} onChange={() => setAuto(!auto)} />} />
+        {all.length > 8 && <input type="search" className="use-search" value={query} onChange={(e) => setQuery(e.target.value)}
+          aria-label="Search models" placeholder={`Search ${all.length} models`} autoCapitalize="off" autoCorrect="off" />}
+        {on.map(row)}{off.map(row)}
+        {q && !on.length && !off.length && <Empty>No model has these words.</Empty>}
+      </Group>
+    </>}
+    <ErrorBar text={error} onClose={() => setError('')} />
+  </Page>;
 }

@@ -17,7 +17,7 @@ const bundle = await build({ stdin: { contents: `
   import React from 'react';
   import { createRoot } from 'react-dom/client';
   import { App, ShareHop, shareHopTarget } from './apps/web/src/App';
-  import { PublicLinks } from './apps/web/src/PublicLinks';
+  import { LinksView } from './apps/web/src/PublicLinks';
   import { Client } from './apps/web/src/client';
   import { browserProofKey } from './apps/web/src/hubAuth';
   const root = createRoot(document.getElementById('root'));
@@ -42,7 +42,7 @@ const bundle = await build({ stdin: { contents: `
         return { action: 'https://secret.home.test/.helm-share/enter', grant: 'PASS-2', next: '/' };
       },
     };
-    root.render(<div className="app"><PublicLinks client={client} env={{ id: 'laptop', name: 'laptop', online: true }} /></div>);
+    root.render(<div className="app"><LinksView client={client} envs={[{ id: 'laptop', name: 'laptop', online: true }]} onBack={() => {}} /></div>);
   };
 `, resolveDir: process.cwd(), loader: 'tsx' },
 plugins: [{ name: 'hop-exports', setup(b) {
@@ -50,7 +50,7 @@ plugins: [{ name: 'hop-exports', setup(b) {
     contents: (await readFile(path, 'utf8')) + '\nexport { ShareHop, shareHopTarget };', loader: 'tsx',
   }));
 } }],
-bundle: true, write: false, format: 'iife', jsx: 'automatic' });
+bundle: true, write: false, format: 'iife', jsx: 'automatic', loader: { '.css': 'empty' } });
 const script = bundle.outputFiles[0].text;
 const css = (await readFile('apps/web/src/styles.css', 'utf8')).replace(/^@import[^;]+;/gm, '');
 
@@ -136,7 +136,7 @@ test('the Public links screen opens a private link with a posted pass, cut off f
   const page = await context.newPage();
   await page.goto('https://home.test/');
   await page.evaluate(() => window.showLinks());
-  await page.getByRole('button', { name: 'Open secret' }).waitFor();
+  await page.getByRole('button', { name: /^secret/ }).click();
 
   // Opening the private one: a new tab, posted the pass, cut off from Helm.
   const [tab] = await Promise.all([
