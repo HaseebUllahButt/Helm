@@ -103,7 +103,7 @@ const checked = (at: number, now: number) => {
   return s < 10 ? 'just now' : s < 60 ? `${s}s ago` : s < 3600 ? `${Math.round(s / 60)}m ago` : `${Math.round(s / 3600)}h ago`;
 };
 
-export function NewChat({ client, envs, envId, initialFolder, quick: startQuick = false, near, onFolder, onPicked, onDot, onClose, onStarting, engineOf }: {
+export function NewChat({ client, envs, envId, initialFolder, quick: startQuick = false, near, onFolder, onDot, onClose, onStarting, engineOf }: {
   client: Client;
   envs: Environment[];
   /** Start on this machine's folder step instead of asking which machine. */
@@ -116,8 +116,6 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
   near?: string | null;
   onDot?: () => void;
   onFolder?: (envId: string, folder: string) => void;
-  /** Only a folder is wanted ('' for none): the screen behind has the rest. */
-  onPicked?: (envId: string, folder: string) => void;
   onClose: () => void;
   /** The chat opens at once; `run` starts its agent in the background. */
   onStarting: (info: StartInfo, run: () => Promise<Session>) => void;
@@ -387,11 +385,9 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
   const pickFolder = (path: string, id: string) => {
     folderSpot.current = { q, id, step: 'folder' }; setFolder(path); setQuick(false); setCloneFrom(null);
     if (machine) onFolder?.(machine.id, path);
-    if (machine && onPicked) { onPicked(machine.id, path); return; }
     go('cli');
   };
   const pickQuick = () => {
-    if (machine && onPicked) { onPicked(machine.id, ''); return; }
     folderSpot.current = { q, id: QUICK_ROW, step: 'folder' }; setFolder(''); setQuick(true); setCloneFrom(null);
     go('cli');
   };
