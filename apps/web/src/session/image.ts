@@ -1,4 +1,6 @@
 const MAX_DIMENSION = 2048;
+/** On a slow link: still sharp enough to read a screen, about a quarter of the bytes. */
+const SLOW_DIMENSION = 1280, SLOW_QUALITY = 0.62;
 const MIN_DIMENSION = 256;
 const MAX_BYTES = 4 * 1024 * 1024;
 const QUALITIES = [0.82, 0.72, 0.62, 0.52, 0.42];
@@ -88,7 +90,7 @@ export async function prepareFile(file: File): Promise<{ name: string; mime: str
 }
 
 /** A picture is compressed for the model; anything else goes as a file. */
-export const prepareAttachment = (file: File) => looksLikeImage(file) ? prepareImage(file) : prepareFile(file);
+export const prepareAttachment = (file: File, slow = false) => looksLikeImage(file) ? prepareImage(file, slow) : prepareFile(file);
 
 export interface PreparedImage {
   name: string;
@@ -185,7 +187,7 @@ function compressedName(name: string): string {
  * Decode and re-encode an image locally. There is deliberately no original
  * file fallback: a caller either gets a compressed JPEG or an error.
  */
-export async function prepareImage(file: File): Promise<PreparedImage> {
+export async function prepareImage(file: File, slow = false): Promise<PreparedImage> {
   if (!looksLikeImage(file)) throw new Error('This file is not an image.');
   if (!file.size) throw new Error('The file is empty.');
 
@@ -193,7 +195,7 @@ export async function prepareImage(file: File): Promise<PreparedImage> {
   const sourceWidth = image.width;
   const sourceHeight = image.height;
   const longest = Math.max(sourceWidth, sourceHeight);
-  let maxDimension = Math.min(MAX_DIMENSION, Math.max(longest, MIN_DIMENSION));
+  let maxDimension = Math.min(slow ? SLOW_DIMENSION : MAX_DIMENSION, Math.max(longest, MIN_DIMENSION));
 
   let blob: Blob | undefined;
   try {
@@ -218,7 +220,7 @@ export async function prepareImage(file: File): Promise<PreparedImage> {
         // model would have looked at anyway.
         context.drawImage(image.source, 0, 0, width, height);
 
-        for (const quality of QUALITIES) {
+        for (const quality of slow ? QUALITIES.filter(q => q <= SLOW_QUALITY) : QUALITIES) {
           const candidate = await encode(canvas, quality);
           if (candidate.size <= MAX_BYTES) {
             blob = candidate;

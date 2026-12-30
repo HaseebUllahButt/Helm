@@ -12,6 +12,9 @@ import { followModelRefresh } from '../modelRefresh';
 import { ChoiceSheet, Controls, trayPrefs, type Kind } from '../session/Controls';
 import type { StartInfo } from '../startingChats';
 import { useDraftStorage } from '../useDraftStorage';
+import { ErrorBar } from '../ErrorBar';
+import { errorMessage } from '../errors';
+import { UnsavedNote } from '../UnsavedNote';
 import { ago } from './common';
 import { useAccountLimits } from '../AccountLimits';
 import { balanced } from '../balancer';
@@ -21,12 +24,12 @@ import { whenPhrase } from '../session/limits';
 
 /** The Helm brain's row on Home, under the machines. */
 export interface HomeBrain {
-  /** "VM · Codex", or why it cannot start. */
+  /** "VM · Codex". */
   where: string;
-  engine?: string;
+  engine: string;
   /** "needs you", "working" or "opening": a word only for news. */
   news?: string;
-  /** No VM to run it on. */
+  /** It is opening. */
   disabled?: boolean;
   onOpen: () => void;
 }
@@ -53,7 +56,8 @@ export function Home({ client, machines, needs, brain, near, onOpenMachine, onDa
   client: Client;
   machines: HomeMachine[];
   needs?: ReactNode;
-  brain: HomeBrain;
+  /** Nothing until the owner sets it up. */
+  brain?: HomeBrain;
   /** The machine open before Home: the box starts there. */
   near: string | null;
   onOpenMachine: (envId: string) => void;
@@ -159,10 +163,10 @@ export function Home({ client, machines, needs, brain, near, onOpenMachine, onDa
       mode: now.mode && now.mode !== 'plan' ? now.mode : undefined, speed: now.speed || undefined,
     };
     try { onStart(
-      { startParams: params, envId: env, title: 'Sketch', folder: null, account: agent.account, profileId: agent.profile.id, engine: agent.engine, agent: engineOf(agent.engine).label },
+      { startParams: params, envId: env, machine: machine.name, title: 'Sketch', folder: null, account: agent.account, profileId: agent.profile.id, engine: agent.engine, agent: engineOf(agent.engine).label },
       () => client.rpc<{ session: Session }>(env, 'session.start', params, 70_000).then((r) => r.session),
       text.trim(),
-    ); setText(''); } catch { setError('Cannot save this chat. Keep your text and try again.'); }
+    ); setText(''); } catch (e) { setError(errorMessage(e, { machine: machine.name })); }
   };
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); start(); }
@@ -244,8 +248,8 @@ export function Home({ client, machines, needs, brain, near, onOpenMachine, onDa
         </form>
       </div>
       {machine && <CodexLogin key={machine.id} client={client} env={machine} choices={logins} onReady={() => setAccount('')} />}
-      {error && <p className="error" role="alert">{error}</p>}
-      {storage.error && <p className="error" role="alert">{storage.error.replace('this chat', 'this screen')}</p>}
+      <ErrorBar text={error} onClose={() => setError('')} />
+      <UnsavedNote className="" words={storage.unsaved && !!text.trim()} />
       {moved?.until !== undefined && <p className="home-balance" role="status">
         {agentName(moved.from ?? moved.account)} is out of limit{moved.until ? `, back ${whenPhrase(moved.until * 1000, limits.now)}` : ''}.
         {moved.from && <> This chat uses {agentName(moved.account)}. <button type="button" className="linkish"
@@ -287,7 +291,7 @@ export function Home({ client, machines, needs, brain, near, onOpenMachine, onDa
         </div>
       )}
 
-      <div className="rows plain home-brain">
+      {brain && <div className="rows plain home-brain">
         <button type="button" className="row tall" disabled={brain.disabled} onClick={brain.onOpen} title="Open the Helm brain">
           <EngineMark engine={brain.engine} />
           <span className="grow">
@@ -297,7 +301,7 @@ export function Home({ client, machines, needs, brain, near, onOpenMachine, onDa
           {brain.news && <span className={brain.news === 'needs you' ? 'tag' : 'rm'}>{brain.news}</span>}
           {!brain.disabled && <span className="chev"><Icon name="forward" size={15} /></span>}
         </button>
-      </div>
+      </div>}
     </div></div>
     </>
   );

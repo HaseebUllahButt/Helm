@@ -71,7 +71,7 @@ export function codexHelperHistory(events) {
   const accepted = events.filter(e => e.type === 'turn.start' ? turns.has(e.turnId) : items.has(e.id));
   const results = new Map();
   for (const event of accepted) {
-    if (event.type === 'item.delta') results.set(event.id, (results.get(event.id) ?? '') + (event.text ?? ''));
+    if (event.type === 'item.delta') results.set(event.id, (event.replace ? '' : results.get(event.id) ?? '') + (event.text ?? ''));
     if (event.output != null) results.set(event.id, String(event.output));
     if (event.changes) results.set(event.id, JSON.stringify(event.changes));
   }
@@ -97,11 +97,13 @@ export async function readCodexHelperHistory(file) {
 }
 
 /** Public capabilities and optional credential metadata, never secret values. */
-export async function agentCatalog(profiles, statuses, { models = true, credentials = false, refresh = false } = {}) {
+export async function agentCatalog(profiles, statuses, { models = true, credentials = false, refresh = false, reasons = null } = {}) {
   return Promise.all(profiles.filter((p) => !p.disabled && ENGINES[p.engine]?.driver).map(async (p) => {
     const auth = statuses.get(p.id) ?? 'unknown';
+    const authReason = reasons?.get(p.id) ?? null;
     const account = createHash('sha256').update(accountKey(p)).digest('hex').slice(0, 16);
     const row = { id: p.id, label: p.label, engine: p.engine, account, auth,
+      ...(authReason ? { authReason } : {}),
       available: auth !== 'unauthenticated', modes: modesFor(p.engine),
       defaults: startPrefs(p), subagentDefaults: subagentPrefs(p),
       defaultMode: startPrefs(p)?.mode === 'plan' ? defaultMode(p.engine) : startPrefs(p)?.mode ?? defaultMode(p.engine) };
@@ -186,7 +188,7 @@ export function delegationNote(engine = null) {
  * Kept to a few lines: it rides along in every session.
  */
 export function agentMessageNote() {
-  return '[Helm agent messages: Before editing, run helm coworkers --edit <files> to share your plan and check for other agents in this folder. Run helm coworkers to check again before you commit. Use helm say <id> -- "text" and helm reply to agree on shared files. Keep other edits intact. The reader has none of your context: name the files, commits and exact ask, and drop your own shorthand. Send only what the reader must act on; never trade acknowledgements or progress notes. Never stop another chat\'s agent process (kill, pkill): it loses that chat\'s work. Ask that chat with helm say, or ask the owner.]';
+  return '[Helm agent messages: Before editing, run helm coworkers --edit <files> to share your plan and check for other agents in this folder. Run helm coworkers to check again before you commit. Use helm say <id> -- "text" and helm reply to agree on shared files. Keep other edits intact. The reader has none of your context: name the files, commits and exact ask, and drop your own shorthand. Send only what the reader must act on; never trade acknowledgements or progress notes. To reach the owner\'s ChatGPT Dot, run helm dot -- "text". Dot is one always-on chat that handles many topics at once: write at any time and do not wait. Use 60 words or fewer: the topic, the ask, and only the facts and links Dot needs. Its replies come to this chat. Never stop another chat\'s agent process (kill, pkill): it loses that chat\'s work. Ask that chat with helm say, or ask the owner.]';
 }
 
 /**
@@ -216,7 +218,7 @@ const ENGINE_READS = {
  * touched: the owner wants no loss of quality.
  */
 export function usageNote(engine = null) {
-  return '[Helm usage: Each step re-reads this whole chat, so a long chat makes every step cost more. Keep the same models and checks; cut only waste. Put independent reads and checks in one step: several tool calls at once, or one command. Give each new job a new helper; never give a finished helper an unrelated job. Keep what you read small in every chat. Search before you open a file, then open only the lines you need, at most 200 at a time. Read in full only instructions (AGENTS.md, SKILL.md) and files that you truly need whole. If a job needs more than 5 files, send a helper to read them and return a short summary with file and line numbers; if you are that helper, read them yourself. Finish one item before you read for the next. ' + (ENGINE_READS[engine] ?? '') + 'As a lead, give builds and test runs to helpers too. Never check a running helper or job again and again (sleep loops, watch, Monitor, ScheduleWakeup, repeated helm delegate-result or tail): each check re-reads this chat. Helm messages you when a helper ends; start your own long run once in the background, and you are told when it ends. To see what another chat did, read it with helm thread; helm say wakes it, and a chat idle for over an hour re-reads its whole history at full price. When the task changes and this chat is very long, tell the owner that a new chat with helm pickup costs less.' + (ENGINE_WAITS[engine] ?? '') + ']';
+  return '[Helm usage: Read saved local totals with helm usage --json. Each step re-reads this whole chat, so a long chat makes every step cost more. Keep the same models and checks; cut only waste. Put independent reads and checks in one step: several tool calls at once, or one command. Give each new job a new helper; never give a finished helper an unrelated job. Keep what you read small in every chat. Search before you open a file, then open only the lines you need, at most 200 at a time. Read in full only instructions (AGENTS.md, SKILL.md) and files that you truly need whole. If a job needs more than 5 files, send a helper to read them and return a short summary with file and line numbers; if you are that helper, read them yourself. Finish one item before you read for the next. ' + (ENGINE_READS[engine] ?? '') + 'As a lead, give builds and test runs to helpers too. Never check a running helper or job again and again (sleep loops, watch, Monitor, ScheduleWakeup, repeated helm delegate-result or tail): each check re-reads this chat. Helm messages you when a helper ends; start your own long run once in the background, and you are told when it ends. To see what another chat did, read it with helm thread; helm say wakes it, and a chat idle for over an hour re-reads its whole history at full price. When the task changes and this chat is very long, tell the owner that a new chat with helm pickup costs less.' + (ENGINE_WAITS[engine] ?? '') + ']';
 }
 
 /**
@@ -267,7 +269,7 @@ export function sudoNote() {
  * what only the owner's phone has (helm phone, phone.js).
  */
 export function toolsNote() {
-  return '[Helm tools: Use helm map NAME for callers and tests. Add --code for source. Search text for gaps. Find tools across machines with helm tools find <words>. Run helm tools run [--machine <name> --wake] <tool> [args]. Use helm when for events. Read helm phone --help first. Use a long timeout for helm phone approve|ask|photo|location|code. When an action needs owner approval, run helm phone approve "<exact action>" --target "<who or what>" [--why "<effect>"]. Include material details. Keep secrets out. Only exit 0 means the owner approved that exact action once. Recheck the target and details before acting. Stop on refusal, expiry or error. Ask again if the action changes. Keep required manual steps and tool restrictions. Use helm devices and helm phone control <phone> for Android.]';
+  return '[Helm tools: Use helm map NAME for callers and tests. Add --code for source. Search text for gaps. Find tools across machines with helm tools find <words>. Run helm tools run [--machine <name> --wake] <tool> [args]. Use helm when for events. Read helm phone --help first. Use a long timeout for helm phone approve|ask|photo|location|code. If the command ends first, the card stays and the answer comes as a message: do not ask again. When an action needs owner approval, run helm phone approve "<exact action>" --target "<who or what>" [--why "<effect>"]. Include material details. Keep secrets out. Only exit 0, or a [Helm: ...] message that names the action, means the owner approved that exact action once. Recheck the target and details before acting. Stop on refusal, expiry or error. Ask again if the action changes. Keep required manual steps and tool restrictions. Use helm devices and helm phone control <phone> for Android.]';
 }
 
 /**

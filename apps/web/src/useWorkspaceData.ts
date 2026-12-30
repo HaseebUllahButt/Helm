@@ -143,18 +143,30 @@ export function useWorkspaceData(client: Client, connected: boolean) {
     sessionRequests.current.add(envId);
     const pushed = new Map<string, Session>();
     pushedDuringList.current[envId] = pushed;
-    client.rpc<{ sessions: Session[] }>(envId, 'session.list', { includeDetected: true }, 15_000)
+    client.rpc<{ sessions: Session[]; more?: boolean }>(envId, 'session.list', { includeDetected: true, part: true }, 15_000)
       .then((result) => {
         if (!active.current) return;
-        const first = !liveListsSeen.current.has(envId);
-        liveListsSeen.current.add(envId);
-        delete listRetries.current[envId];
+        // What arrived live while the list travelled is newer than its row.
         const list = pushed.size
           ? result.sessions.map((session) => {
             const update = pushed.get(session.id);
             return update && !olderSession(update, session) ? { ...session, ...update, recovery: update.recovery } : session;
           })
           : result.sessions;
+        if (result.more) {
+          // The newest chats of a list on its way. Saved rows stay until the
+          // whole list says they are gone.
+          delete listRetries.current[envId];
+          setSessions((current) => {
+            const got = new Set(list.map((session) => session.id));
+            return { ...current, [envId]: keepUnchanged(current[envId], [...list, ...(current[envId] ?? []).filter((session) => !got.has(session.id))]) };
+          });
+          listAgain.current.add(envId);
+          return;
+        }
+        const first = !liveListsSeen.current.has(envId);
+        liveListsSeen.current.add(envId);
+        delete listRetries.current[envId];
         const known = sessionsRef.current[envId];
         const unchanged = !first && !pushed.size && known?.length === list.length && list.every((row, i) => row === known[i]);
         setSessions((current) => {
@@ -219,7 +231,10 @@ export function useWorkspaceData(client: Client, connected: boolean) {
         recordSession(envId, update);
         const known = sessionsRef.current[envId]?.find((session) => session.id === update.id);
         const helper = !!update.delegation?.parentId && !update.unhomed && !update.pinnedAt;
-        const changesList = !liveListsSeen.current.has(envId) || !update.id || !!update.movedTo
+        // An older Helm leaves the open cards out of its updates: ask its list.
+        const cardsUnknown = update.pending === undefined && !!known && (known.status !== update.status || payload.asked)
+          && (!!known.pending || known.status === 'blocked' || update.status === 'blocked' || payload.asked);
+        const changesList = cardsUnknown || !liveListsSeen.current.has(envId) || !update.id || !!update.movedTo
           || update.status === 'exited'
           || (known ? !!known.archived !== !!update.archived || !!known.pinnedAt !== !!update.pinnedAt : !helper);
         if (changesList) scheduleSessionReload(envId, 400);

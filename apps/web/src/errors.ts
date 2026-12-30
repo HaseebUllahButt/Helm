@@ -1,5 +1,5 @@
 /** Show plain messages. Keep technical failures out of the main message. */
-export type ErrorContext = { machine?: string; fallback?: string; numberedDelivery?: boolean };
+export type ErrorContext = { machine?: string; account?: string; fallback?: string; numberedDelivery?: boolean };
 const reportedErrors = new Set<string>();
 
 function readableMessage(message: string): string | undefined {
@@ -23,9 +23,16 @@ export function missingFolderPath(message: string, numberedDelivery = false): st
     ?? (numberedDelivery ? /\bHelm cannot find the chat folder: ([^\r\n]+?)\. Choose a folder on this machine\./i.exec(message) : null))?.[1].trim();
 }
 
+/**
+ * The AI service refused the account itself. A page, a file or a tool can
+ * also say "log in" or "401"; that is not the account.
+ */
+export const isSignedOut = (text: string) => !/\bgh auth\b|github login/i.test(text)
+  && /\b(?:account_sign_in|account_auth_required)\b|\b(?:http|status|code|error|api error)[ :=(]*401\b|^\W*401\b|\b401 unauthori[sz]ed|^\W*unauthori[sz]ed\b|\bnot (?:logged|signed) in\b|\bis signed out\b|\bauthentication (?:is )?(?:required|failed(?! for))|\bauthentication[_ ]error\b|\binvalid (?:authentication|bearer|x-api-key)|\b(?:oauth|access|refresh|auth(?:entication)?) token (?:has |is |was )?(?:expired|revoked|invalid)|\bplease (?:run|use) \S*\/?login\b|^\W*please (?:log|sign) ?in\b/i.test(text);
+
 export const isMissingSavedChat = (message?: string) => /No conversation found with session ID/i.test(message ?? '');
 
-export function errorMessage(error: unknown, { machine, fallback = 'Helm cannot finish this action. Try again.', numberedDelivery = false }: ErrorContext = {}): string {
+export function errorMessage(error: unknown, { machine, account, fallback = 'Helm cannot finish this action. Try again.', numberedDelivery = false }: ErrorContext = {}): string {
   const value = error && typeof error === 'object' ? error as { message?: unknown; code?: unknown; status?: unknown; name?: unknown } : {};
   const message = typeof error === 'string' ? error : typeof value.message === 'string' ? value.message : '';
   const code = typeof value.code === 'string' ? value.code.toLowerCase() : '';
@@ -71,9 +78,11 @@ export function errorMessage(error: unknown, { machine, fallback = 'Helm cannot 
   if (/command not found|spawn .*(?:failed|ENOENT)/i.test(text)) return `Install the agent on ${machine || 'this machine'}. Try again.`;
   if (/unknown_method|delivery_unsupported|unknown method|not supported|no handler/i.test(text)) return `Update Helm on ${machine || 'this machine'}. Try again.`;
   if (/invalid.*key|key.*(invalid|not accept)|does not look like.*key|did not accept.*key/i.test(text)) return 'Check the key. Enter a valid key and try again.';
-  if (/api[_ ]key[_ ]expired|api key has expired/i.test(text)) return 'The account key expired. Replace it in Settings.';
-  if (/missing api key|no api key found/i.test(text)) return `Set the account key on ${machine || 'this machine'}. Try again.`;
-  if (/\b(401|unauthorized|unauthorised)\b|not logged in|sign.?in|log.?in|authentication|credentials|token.*expired/i.test(text)) return `This account is signed out. Sign in again on ${machine || 'this machine'}. Try again.`;
+  if (/api[_ ]key[_ ]expired|api key (?:has )?expired/i.test(text)) return `The key of ${account ?? 'this account'} expired. Replace it on ${machine || 'this machine'}.`;
+  if (/missing api key|no api key found/i.test(text)) return `${account ?? 'This account'} has no key on ${machine || 'this machine'}. Add its key there.`;
+  if (/\bgh auth\b|github login expired/i.test(text)) return `GitHub is signed out on ${machine || 'this machine'}. Run gh auth login there.`;
+  if (/authentication failed for|could not read (?:username|password) for/i.test(text)) return `Git cannot sign in on ${machine || 'this machine'}. Run gh auth login there.`;
+  if (isSignedOut(text)) return `${account ?? /^(\S+) is signed out\b/.exec(message)?.[1] ?? 'This account'} is signed out on ${machine || 'this machine'}. Sign in again.`;
   if (/\b(403|eacces|eperm)\b|permission denied|access denied|not allowed/i.test(text)) return 'Helm does not have access. Check the permissions and try again.';
   // The browser's own storage, on the device in hand. The machine's disk is fine.
   if (/quotaexceedederror/i.test(text)) return 'This browser has no storage left for Helm. Clear some browser data. Try again.';

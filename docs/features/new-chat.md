@@ -1,8 +1,11 @@
 # New chat, accounts and models
 
 ## New chat box
-- **Reach:** "New chat", or Ctrl/⌘+N (Ctrl/⌘+Shift+O in a normal browser
-  tab, which keeps Ctrl+N). CLI: `helm spawn`, `helm chat <account> --quick`.
+- On a phone, tap +. Choose a machine, a folder and an agent in that order.
+  Choose "Chat now" at the folder step to start without a project.
+- On a computer, select "New chat" or press Ctrl/⌘+N.
+  Use Ctrl/⌘+Shift+O in a browser tab that keeps Ctrl+N.
+- CLI: `helm spawn`, `helm chat <account> --quick`.
 - **Prove (driven 2026-10-15):**
   ```sh
   $V key Control+n
@@ -61,7 +64,7 @@
 
 ## First chat setup
 
-- **Reach:** New chat, pick a machine, then “Chat now”.
+- **Reach:** Select “New chat”, choose a machine and select “Chat now”.
   Open “First chat help”. Follow the short question and reply check.
 - **Saved accounts:** discovery keeps saved accounts when a tool or shell alias is missing.
   An installer can briefly remove a binary. Removing an account needs an explicit user action.
@@ -172,3 +175,17 @@
   Start a chat or delegate through the shared account. Restart Helm and
   check the same address. Stop the model and check that the account leaves
   the picker. Run `test/local-models.test.mjs` for the service tests.
+
+## Dot
+
+Press Ctrl+N or Cmd+N. Select Dot in the machine list.
+All machines open the same conversation. The machine with the signed
+`dot-task` tool stores the messages. Sending uses `send --id ID -` with
+text on standard input. Opening the conversation uses `history --limit N`.
+Earlier messages uses `--before ID` to keep the reading position. Imported
+messages have an author and timestamp. They never enter the task queue.
+The Helm service (`dot-relay.js`) types each message into the real Dot chat
+in a signed-in browser, on any machine that is on. It keeps a message until
+Dot has it, also through a restart. A tag in the text ties each reply to its
+message, so many topics run at once. `helm dot` uses the same service, and a
+late reply arrives in the chat that asked. Run `test/dot.test.mjs`.

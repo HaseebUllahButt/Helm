@@ -77,10 +77,14 @@ export const USAGE = `helm - Control your coding agents from anywhere
   helm phone approve "<action>" --target "<who or what>" [--why "<effect>"]
                                   Ask the owner to approve this action once
   helm phone ask "<question>" [--choice <a>]... [--why <text>] [--timeout <min>]
-                                  Ask the owner on the phone and print the answer
+                                  Ask the owner on the phone and print the answer. If the
+                                  command ends first, each card stays open and the
+                                  answer comes as a message in the chat
   helm phone photo | location ["<why>"]
                                   Get a photo (a file path) or the place (latitude longitude)
-  helm phone code ["<site>"]      Get a one-time sign-in code the owner pastes
+  helm phone code ["<site>" | --read <id>]
+                                  Get a one-time sign-in code the owner pastes, or read one
+                                  that came after the command ended
   helm phone list | cancel <id|all>
                                   Show or close open phone requests
   helm phone control <phone> [status | open <app> | look | shot | tap <x> <y>]
@@ -137,6 +141,8 @@ export const USAGE = `helm - Control your coding agents from anywhere
 
   helm brain                       Open the Helm brain on the VM
   helm digest [--json]              Show every machine, folder and running chat
+  helm usage [--by day|model|account|chat|folder|tool] [--since DATE] [--until DATE] [--json]
+  helm usage --path                Show the folder with local usage records
   helm search <words...> [--json]   Find chats with these words on every machine, newest first
   helm thread <id> [-n 40]          Read recent messages from a chat
   helm delete <id>                  Delete a chat
@@ -174,6 +180,10 @@ export const USAGE = `helm - Control your coding agents from anywhere
     --machine <name> [--wake]        Start the helper on another machine
     --key <NAME>                   Give the helper access to a shared key. Repeat for more keys.
   helm delegate-result <id> [--wait] [--json]   Read the helper result or approval request
+  helm dot [--wait <seconds>] -- "message"
+                                    Send a message to the owner's ChatGPT Dot and wait for the reply
+    --tag <tag>                     Send the same message again safely
+  helm dot read <tag> [--wait <seconds>]   Read Dot's replies to a message
   helm webchat add <account> --site gemini|chatgpt|claude --profile <browser profile>
                                     Make a signed-in web chat a Helm account that answers questions
     --model <name>                  Choose this model in the site's model picker
@@ -284,6 +294,7 @@ Chats and agents
   agents           List accounts, sign-in status and model IDs
   profiles         List agent accounts on this machine
   digest           Show every machine, folder and running chat
+  usage            Read local usage totals
   search           Find chats by words on every machine
   thread           Read recent messages from a chat
   pickup           Show where earlier project chats stopped
@@ -292,6 +303,7 @@ Chats and agents
   delegate         Start a helper for this chat
   delegate-result  Read a helper's result
   webchat          Use a signed-in web chat (Gemini, ChatGPT, Claude.ai) as an account
+  dot              Talk to the owner's ChatGPT Dot
   say, reply       Send a message to an agent, or answer one
   map              Find functions, callers and tests
   coworkers        Check who else works in this folder
@@ -314,6 +326,13 @@ Run helm help <command> for its options, or helm help --all for all of them.
 `;
 
 const DETAILS = {
+  usage: `
+  Read saved records on this machine. This command does not refresh accounts.
+  Use local dates such as 2026-12-01. Helm includes both dates.
+  Omit dates to see all records by day. Use commas to combine groups.
+  Example: helm usage --by account,model --since 2026-12-01 --json
+  Prices use published rates in US dollars. No price counts calls without a rate.
+  Group by tool to see calls, failures and time for each tool.`,
   setup: `
   Install Caddy and open TCP ports 80 and 443 on the VM.
   Run helm setup to get a free HTTPS address and a private link.
@@ -667,22 +686,27 @@ const DETAILS = {
                       Use - to read it from input. browser has look, click,
                       type, goto, key, select, scroll, point, evaluate, act,
                       check (gives true or false), captcha (waits for the
-                      owner), handoff(note), open, tab and tabs.
+                      owner), handoff(note, {until}), open, tab and tabs.
                       A step does not read the page: add {look: true}.
                       --timeout <ms> stops the whole script. Example:
                       while (!(await browser.check('Under $50'))) await browser.click('Next')
     point <tab> <el>  show the owner where to click, without clicking
     captcha <tab>     never solve a CAPTCHA. Ask the owner to complete it.
-                      The owner can tap the check in Helm or use the original
-                      browser. Wait up to 10 minutes by default. Use --timeout
-                      <ms> to change this. Also works in read-only chats.
+                      The owner taps it in the tab, or in a live picture on
+                      another device, or skips the site. Wait up to 10 minutes
+                      by default. Use --timeout <ms> to change this. Also
+                      works in read-only chats.
     handoff <tab> --note <what the owner does>
                       give the tab to the owner for a step only they may
                       do: a login, a two-step code or a payment.
-                      The tab comes to the front and agent steps wait. A
-                      card in the chat asks the owner to choose Done. It
-                      waits 30 minutes (--timeout <min> changes it), then
-                      gives the tab back and reads the page.
+                      The tab comes to the front and agent steps wait. Helm
+                      sees in the tab when the step is over, then gives the
+                      tab back and reads the page. If the step is not
+                      finished, hand the tab off again.
+                      --until <address, text or control> names what the page
+                      shows at the end. The command waits 30 minutes
+                      (--timeout <min> changes it). The card stays after
+                      that, and the result comes as a message in the chat.
     screenshot <tab> [<el>] --output <path>
                       only when looks matter. Give an element number or CSS
                       selector for a small, sharp picture of that part.
@@ -725,9 +749,22 @@ const DETAILS = {
   One word is a shell line: helm sudo -- "apt update && apt upgrade -y".
   Never run sudo yourself and never ask the owner for the password.
   Allow for 15 min lets this chat run more admin commands with no card.
+  Helm never runs a command after its helm sudo ended.
   If Helm restarts while the command runs, helm sudo says so: check the
   result before you run it again.
   It runs on this machine only; --machine is not supported yet.`,
+
+  dot: `
+  Dot is the owner's always-on ChatGPT agent. It is one chat that handles
+  many topics at once, so send a message at any time. Do not wait for Dot to
+  finish other work. Use 60 words or fewer: the topic, the ask, and only the
+  facts and links Dot needs. Helm asks Dot to answer in 60 words or fewer.
+  Each message gets a tag. Dot puts the tag in its replies, so each Helm chat
+  finds its own answer. helm dot waits 45 seconds for a reply. Later replies
+  arrive in this chat by themselves for one day. Do not wait for them.
+  Helm types into the real Dot chat in a signed-in browser, on this machine or
+  on another one that is on. If none is on, Helm keeps the message and sends it
+  later. After an error, repeat the message with the --tag that Helm prints.`,
 
   webchat: `
   A web chat account types each question into the site in the owner's
@@ -757,7 +794,7 @@ const DETAILS = {
   Use it only for what the owner must give: never ask for passwords.
 
   Android control uses the visible screen. On Android, open Devices and
-  select Set up phone control. Run helm devices to find a phone by name.
+  select Phone control. Run helm devices to find a phone by name.
   Run helm phone control <phone> followed by one action:
     open <package|whatsapp|business|calculator>   Open an app
     look | shot                   Read words and tap points, or save a picture

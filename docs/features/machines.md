@@ -171,10 +171,10 @@ owner's home or network to bypass this check.
   in a visible browser on a private Wayland compositor.
 
 ## Check installation and connections
-- Open Settings → Connection details → **Check connection**. Each answering machine reports
+- Open Settings → **Connection**. The check starts by itself. Each answering machine reports
   its paths to the others. A failed read identifies the device-to-machine step.
   A route proves a path is present, not that a chat or agent can run.
-- Open **Recent connection changes** for observations from each machine. The
+- Open **Recent changes** for observations from each machine. The
   last 100 changes survive restarts. Samples run every 15 seconds and on checks;
   short failures between samples may be absent. Last seen means a route was
   observed, not that a message was delivered.
@@ -231,7 +231,7 @@ owner's home or network to bypass this check.
   `send-engine`, `send-recovery`, `task-send`; `test/browser/transfers`, `send-v2`.
 
 ## Move a chat to another machine
-- **Reach:** ⋯ on a sidebar row or in the chat → **Move to another machine**.
+- **Reach:** ⋯ on a sidebar row or in the chat → **Move…** → **Another machine**.
   Claude and Codex chats only; not helpers, terminal chats, a working reply or
   a chat that waits for a helper (its result would reach neither copy).
 - **Rules:** the move copies the folder, then the CLI's own conversation
@@ -297,7 +297,7 @@ owner's home or network to bypass this check.
   drops that input, and the caller says so.
 - **Prove:** with the private copy, `$H tools add hi --description "Say hi."
   -- echo hi`, then `$H tools run hi there` prints `hi there`. Open Settings >
-  Tools at phone and computer sizes, press Remove, and see the notice with
+  Tools at phone and computer sizes, open the tool, press Remove, and see the notice with
   the add command to undo it.
 - **Tests:** `test/tools`, `test/execution`.
 

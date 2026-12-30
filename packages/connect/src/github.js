@@ -5,6 +5,7 @@ import { readFileSync, mkdirSync, writeFileSync, renameSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { outsideModeError } from './modes.js';
 import { expand } from './paths.js';
+import { isSecretPath, steps } from './git.js';
 import { notificationContext } from '@helm/protocol/notifications';
 
 const exec = promisify(execFile);
@@ -22,6 +23,18 @@ export const checkState = (checks, incomplete = false) => checks.some(x => x.sta
 class GithubError extends Error {
   constructor(code, message, retryAt = null) { super(message); this.code = code; this.retryAt = retryAt; }
 }
+/** Why Git refused a commit, in words the owner can act on. No push login is in reach of a commit. */
+function gitReason(error) {
+  const said = `${error?.stderr ?? ''}\n${error?.stdout ?? ''}`;
+  if (/tell me who you are|empty ident|auto-detect email/i.test(said)) return 'Git has no name and email on this machine. Set user.name and user.email in Git first.';
+  if (/index\.lock|another git process/i.test(said)) return 'Another program uses Git in this folder now. Try again in a moment.';
+  if (/failed to sign|gpg/i.test(said)) return 'Git could not sign the commit. Unlock the signing key on this machine, then try again.';
+  if (/nothing to commit|no changes added|nothing added/i.test(said)) return 'These files have no changes to commit.';
+  const last = said.replace(/\x1b\[[0-9;]*m/g, '').trim().split('\n').filter(line => line.trim()).slice(-6).join('\n').slice(-500);
+  return last ? `Git did not make the commit. It said:\n${last}` : 'Git command failed. Check this checkout; completed steps were kept.';
+}
+const pushReason = (error, advice) => /\[rejected\]|non-fast-forward|fetch first/i.test(String(error?.stderr ?? ''))
+  ? 'The remote has newer commits on this branch. Get them first, then push.' : `Push failed. ${advice}`;
 const errorInfo = e => ({ code: e.code || 'unavailable', message: e instanceof GithubError ? e.message : 'Could not reach GitHub. Try again.', retryAt: e.retryAt || null });
 
 async function getCredential(host, login = 'auto') {
@@ -364,6 +377,23 @@ export function createGithubMonitor({ context, credential = getCredential, fetch
     return { ok: true, url: safeUrl(result.html_url), merged: !!result.merged };
   }
   const publishing = new Set();
+  /** A commit needs only Git. A push needs a remote. Only a pull request needs GitHub. */
+  async function publishingFrom(cwd, action) {
+    if (action !== 'commit' && !(action === 'push' && !await context(cwd))) return authenticated(cwd);
+    const line = (...args) => command('git', ['-C', cwd, ...args], { timeout: 15000 }).then(r => r.stdout.trim()).catch(() => '');
+    const root = await line('rev-parse', '--show-toplevel');
+    if (!root) throw new Error('not a git repository');
+    const here = await steps(root);
+    if (action === 'push' && !here.remote) throw new GithubError('git', 'This project has no remote. Add one first.');
+    return { root, branch: here.branch, headRemote: here.remote };
+  }
+  /** "git add" on a file with conflict marks tells Git that it is solved. Stop before that. */
+  async function refuseConflicts(root, paths) {
+    const { unfinished } = await steps(root);
+    if (unfinished) throw new GithubError('git', `A ${unfinished} is not finished in this folder. Finish it first.`);
+    const { stdout } = await command('git', ['--literal-pathspecs', '-C', root, 'ls-files', '--unmerged', '-z', '--', ...paths], { timeout: 15000, maxBuffer: 1024 * 1024 });
+    if (stdout) throw new GithubError('git', 'Some of these files have conflicts. Solve them first.');
+  }
   async function publish(cwd, input) {
     if (!['commit', 'push', 'create', 'publish'].includes(input.action)) throw new Error('invalid publishing action');
     cwd = resolve(expand(cwd));
@@ -371,15 +401,18 @@ export function createGithubMonitor({ context, credential = getCredential, fetch
     publishing.add(cwd);
     const completed = [];
     try {
-      const ctx = await authenticated(cwd);
-      const checkout = ctx.root || cwd;
-      if (!ctx.branch || ['main', 'master'].includes(ctx.branch) && input.action === 'publish') throw new Error('choose a feature branch before publishing a PR');
       // Validate every requested step before the first local or remote write.
       let message, title, base;
       if (['commit', 'publish'].includes(input.action)) {
         message = bodyText(input.message, 'Commit message');
         if (!Array.isArray(input.paths) || !input.paths.length || input.paths.length > 1000 || input.paths.some(p => typeof p !== 'string' || !p || p.length > 1000 || p.startsWith('/') || p.split('/').includes('..'))) throw new Error('choose files to commit');
       }
+      const ctx = await publishingFrom(cwd, input.action);
+      const checkout = ctx.root || cwd;
+      if (!ctx.branch) throw new GithubError('git', 'This project is not on a branch. Select a branch first.');
+      if (['main', 'master'].includes(ctx.branch) && input.action === 'publish') throw new Error('choose a feature branch before publishing a PR');
+      // The agent can change the branch while the owner reads. Never put the work on another one.
+      if (input.branch != null && input.branch !== ctx.branch) throw new GithubError('git', `The branch is now ${ctx.branch}, not ${text(input.branch)}. Look at the changes again.`);
       if (['create', 'publish'].includes(input.action)) {
         title = bodyText(input.title, 'PR title'); if (title.length > 256) throw new Error('PR title exceeds 256 characters');
         if (typeof input.body !== 'string' || input.body.length > 32000 || input.draft != null && typeof input.draft !== 'boolean') throw new Error('invalid PR description');
@@ -387,22 +420,45 @@ export function createGithubMonitor({ context, credential = getCredential, fetch
         base = input.base || repo.default_branch;
         if (typeof base !== 'string' || !base || base.length > 200 || base.startsWith('-')) throw new Error('invalid base branch');
       }
-      const runGit = args => command('git', ['--literal-pathspecs', '-C', checkout, ...args], { timeout: 120000, maxBuffer: 1024 * 1024 }).catch(() => { throw new GithubError('git', 'Git command failed. Check this checkout; completed steps were kept.'); });
+      if (message && ctx.root) await refuseConflicts(ctx.root, input.paths);
+      const runGit = args => command('git', ['--literal-pathspecs', '-C', checkout, ...args], { timeout: 120000, maxBuffer: 1024 * 1024 }).catch(error => { throw new GithubError('git', gitReason(error)); });
       if (input.action === 'commit' || input.action === 'publish') {
-        const eligible = (await runGit(['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', ...input.paths])).stdout.split('\0').filter(Boolean);
+        let eligible = (await runGit(['ls-files', '--cached', '--others', '--exclude-standard', '-z', '--', ...input.paths])).stdout.split('\0').filter(Boolean), paths = input.paths;
+        // Git names a new folder, not its files. A password file inside goes only when the owner picks that file.
+        const inFolder = path => paths.some(folder => folder.endsWith('/') && path.startsWith(folder));
+        if (eligible.some(path => isSecretPath(path) && inFolder(path))) {
+          eligible = eligible.filter(path => !isSecretPath(path) || paths.includes(path));
+          paths = [...new Set([...paths.filter(path => !path.endsWith('/')), ...eligible.filter(inFolder)])];
+          if (!paths.length) throw new GithubError('git', 'This folder has only files that can hold passwords.');
+        }
         // A staged deletion/rename source is already absent from the index;
         // git add rejects it, while commit --only correctly includes it from HEAD.
         if (eligible.length) await runGit(['add', '-A', '--', ...new Set(eligible)]);
-        await runGit(['commit', '--only', '-m', message, '--', ...input.paths]); completed.push('commit');
+        await runGit(['commit', '--only', '-m', message, '--', ...paths]); completed.push('commit');
       }
       if (['push', 'publish'].includes(input.action)) {
-        const env = { ...process.env, GH_HOST: ctx.host, GIT_TERMINAL_PROMPT: '0' };
-        for (const key of ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN']) delete env[key];
-        env[ctx.host === 'github.com' ? 'GH_TOKEN' : 'GH_ENTERPRISE_TOKEN'] = ctx.auth.token;
-        // Use the selected credential even when origin is SSH or gh's active
-        // account differs. No token appears in argv, URLs, logs or persisted state.
-        await command('git', ['-C', checkout, '-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', 'push',
-          `https://${ctx.host}/${ctx.headRepository}.git`, `refs/heads/${ctx.branch}:refs/heads/${ctx.branch}`], { env, timeout: 120000, maxBuffer: 1024 * 1024 }).catch(() => { throw new GithubError('git', 'Push failed. Check the branch and selected gh account permissions; completed steps were kept.'); });
+        if (ctx.auth) {
+          const env = { ...process.env, GH_HOST: ctx.host, GIT_TERMINAL_PROMPT: '0' };
+          for (const key of ['GH_TOKEN', 'GITHUB_TOKEN', 'GH_ENTERPRISE_TOKEN', 'GITHUB_ENTERPRISE_TOKEN']) delete env[key];
+          env[ctx.host === 'github.com' ? 'GH_TOKEN' : 'GH_ENTERPRISE_TOKEN'] = ctx.auth.token;
+          // Use the selected credential even when origin is SSH or gh's active
+          // account differs. No token appears in argv, URLs, logs or persisted state.
+          const sha = ctx.headRemote ? (await runGit(['rev-parse', `refs/heads/${ctx.branch}`])).stdout.trim() : '';
+          await command('git', ['-C', checkout, '-c', 'credential.helper=', '-c', 'credential.helper=!gh auth git-credential', 'push',
+            `https://${ctx.host}/${ctx.headRepository}.git`, `${sha || `refs/heads/${ctx.branch}`}:refs/heads/${ctx.branch}`], { env, timeout: 120000, maxBuffer: 1024 * 1024 }).catch(error => { throw new GithubError('git', pushReason(error, 'Check the branch and selected gh account permissions; completed steps were kept.')); });
+          // A push to an address does not tell this folder what the remote has now.
+          if (sha) {
+            await runGit(['update-ref', `refs/remotes/${ctx.headRemote}/${ctx.branch}`, sha]).catch(() => {});
+            await runGit(['config', '--get', `branch.${ctx.branch}.merge`])
+              .catch(() => runGit(['branch', `--set-upstream-to=${ctx.headRemote}/${ctx.branch}`, ctx.branch])).catch(() => {});
+          }
+        } else {
+          // Not on GitHub: this machine's own Git login. Never a password window.
+          const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', SSH_ASKPASS_REQUIRE: 'never' };
+          for (const key of ['GIT_ASKPASS', 'SSH_ASKPASS']) delete env[key];
+          await command('git', ['-C', checkout, 'push', '--set-upstream', ctx.headRemote, `refs/heads/${ctx.branch}:refs/heads/${ctx.branch}`], { env, timeout: 120000, maxBuffer: 1024 * 1024 })
+            .catch(error => { throw new GithubError('git', pushReason(error, 'Check the Git login on this machine.')); });
+        }
         completed.push('push');
       }
       let pr;
@@ -416,7 +472,8 @@ export function createGithubMonitor({ context, credential = getCredential, fetch
     } catch (error) {
       // CLI stderr can contain credentials supplied by a malicious helper.
       // Return only controlled errors and the durable steps that already ran.
-      throw new Error(`${completed.length ? `Completed ${completed.join(', ')}. ` : ''}${error instanceof GithubError || !error.cmd ? error.message : 'Git command failed. Check this checkout and its gh permissions; completed steps were kept.'}`);
+      throw Object.assign(new Error(`${completed.length ? `Completed ${completed.join(', ')}. ` : ''}${error instanceof GithubError || !error.cmd ? error.message : 'Git command failed. Check this checkout and its gh permissions; completed steps were kept.'}`),
+        error instanceof GithubError && error.code === 'git' ? { code: 'git_step' } : {});
     } finally { publishing.delete(cwd); }
   }
   function watch(id, on, options = {}) {

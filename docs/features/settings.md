@@ -2,18 +2,32 @@
 
 ## Settings and appearance
 - **Reach:** Ctrl/⌘+Shift+S from anywhere except a terminal.
+- **Layout (owner, 2026-12-30: "there's too much small text there"):** main
+  text 15.5px, second text 14.5px, and nothing below 13px. A row is a name
+  and its value. An explanation goes behind the "?" of its row. New rows use
+  `SettingsParts.tsx`; styles are in `settings.css`, under `.set`.
+- **Search:** `settingsIndex.ts` lists every setting, for the search box in
+  Settings and for the palette. A new row needs a line there, or nobody
+  finds it. A result opens the page and marks the row.
+- **Wide windows (1160px and more):** the list stays on the left. One page
+  replaces another there, so Back leaves Settings at once.
 - **Prove (driven 2026-10-15):** `$V key Control+Shift+s; $V text`; for a
-  sub-screen `$V click "<name>"`, then `$V click Back`. Theme: `$V click
+  sub-screen `$V click "<name>"`, then `$V click Back`. Theme: `$V click Appearance; $V click
   Dark; $V eval "document.documentElement.dataset.theme"` gives `"dark"`;
   `$V click Auto` after.
 - **Themes (owner, 2026-11-24):** Auto, Dark, Light and Tokyo Night. Navy
   was dropped: a device that saved Navy opens in Tokyo Night. Also in
   search ("Theme:"). The owner tried and rejected a second "New" look
   (Omarchy tiles, then Apple polish); do not bring one back unasked.
+- **Agent steps (owner, 2026-12-30):** a chat shows only its words by default.
+  Commands and thinking stay hidden. A helper is one short line with its name
+  and state, never its instructions (owner: "just the snakes i like"). "Worked
+  for" opens the steps of one reply, and Agent steps in Appearance shows
+  them all. What needs the owner always shows. Each device has its own choice.
 - **Traps:** keep the manifest address and app identity stable. The build
-  updates icon addresses from the official artwork. Android decides when
-  to apply the new icon. **Refresh Helm logo** loads the latest page so
-  the browser can check again. Keep the pairing and drafts.
+  updates icon addresses from the official artwork. The app loads the new
+  page after an update, and the icon comes with it. Android decides when
+  to apply it to the home screen.
   Optional screens load when opened. A failed app file leaves Back and
   Reload Helm in the current pane. Use Reload Helm, then reopen the screen;
   browsers can keep a failed import until the page reloads.
@@ -29,7 +43,7 @@
   (`grep "Helm owner" <copy>/helm/events/*.jsonl`). Keeper: write a rule in a
   fake chat ("Never delete my files without asking, I keep telling you"),
   then `up --real`, `rpc profile.list '{"refresh":true}'` and Run now: the
-  list gains a line and "What the keeper last changed" shows it. With only
+  list gains a line and "Last changes" shows it. With only
   fake accounts Run now says no account has a small model.
 - **Two devices (driven 2026-12-25):** type a line and do not save. Save another
   list with `$V rpc owner.set '{"lines":[…]}'`. Then press Save: both changes
@@ -42,20 +56,57 @@
   `down`/`up`. The keeper runs on one machine (the vm, else the oldest).
 - **Tests:** `test/owner-preferences`, `owner-sync`.
 
-## Usage & cost
+## Usage
+- **Order (owner, 2026-12-30):** limits first (what is left, and when it
+  comes back), then spending with one number and one chart. Red marks only
+  the limit that stops the account. An account at 0% says when it works again.
+- **Which accounts show (owner's 17, 2026-12-30):** those that worked in the
+  last 7 days, most used first, in whole rows; 4 on a phone. One that is in
+  use and is out, or soon will be, always shows. The rest wait behind "Show
+  all". The last week's cost stays on the device (`helm.limits.week`), so
+  cards do not change places while the screen loads.
+- **One account, two machines:** machines name the account when they can.
+  Antigravity names it only in its sign-in file; a login in the system keyring
+  has no name. Then two machines' readings are one account when a limit in
+  use ends at the same moment. An unused limit proves nothing: its reset
+  moves with each reading, for every account alike.
+- **Work:** tool calls, failed tools and the time to first words, from
+  `usage.work`. Each machine reads its own history and keeps the counts of
+  each hour in `usage-work.json`, so a view reads only new lines. That file
+  is a copy: delete it and Helm makes it again. The part does not show without
+  history, and offline machines are not in it.
 - **Prove:** Use `$V key Control+Shift+4`. Select cost, tokens and turns.
   Check that the chart and the sorted list change together. Select a model
   to see its history. Compare the totals with `$V rpc usage.report` for
   the same machine, dates and time zone. Check widths of 390, 960 and 1280.
   Usage and Dashboard share account rows. Check both screens.
-  Today has no chart. All shows weekly totals after 62 days.
-- **Traps:** A plus sign marks a partial cost. Use Add prices to fill missing
-  rates. The browser saves these rates and sends them with each report request.
+  Today has no chart. All shows weekly totals after 62 days. One line at the
+  end names the machines that did not report.
+- **Traps:** A model without a rate shows **No price**, and Usage counts those
+  models under the chart. Use Add price to fill the rate. The browser saves these rates and sends them with each report request.
   Machines and hubs use them only for models with no known price.
   Pi and OMP can report a price of zero. Keep that price.
   Costs use pay-per-use rates before plan allowances. Devin data can be five
   minutes late. With `up --real` the screen shows the owner's usage.
-- **Tests:** `test/browser/usage`; `test/usage`, `usage-sync`,
+- **Local history:** `helm usage` reads this machine's saved records without
+  refreshing accounts. It uses local dates. It counts measured Claude and
+  Codex calls, including archived and compressed rollouts. Other engines
+  contribute Helm events only. This differs from the screen, which also
+  includes estimates and other engines' bills. Aliases share a home.
+  Prices use the list rate at import for the call date. Missing prices stay
+  unknown. Reasoning is part of output. Hour writes are part of cache writes.
+  Tool totals sum individual durations. Turn records count overlaps once.
+- **Storage:** `helm usage --path` shows the private history folder. Monthly
+  JSON lines use UTC milliseconds. Older months use gzip. Count a Claude
+  `growth` row as extra units for its original call. Never count another call.
+  Helm saves rows before source positions. Keep history separate from the
+  replaceable screen index. Never sync it or send copies to the hub.
+  Copies under `logs` contain private chat text. Helm checks hourly, after
+  five quiet minutes, starting 14 days before Claude cleanup. It reads
+  cleanupPeriodDays from the home settings or uses 30 days. Codex compresses
+  transcripts after seven days. It has no known age for deletion, so the
+  reader uses those files in place. Below 10% free space, copies pause.
+- **Tests:** `test/browser/usage`; `test/usage-history`, `test/usage`, `usage-sync`,
   `usage-estimates`, `cost-accounting`, `devin-usage`.
 
 ## Dashboard and the limit balancer

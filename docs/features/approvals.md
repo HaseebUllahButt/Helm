@@ -51,6 +51,7 @@ Pick **fake-ask** in New chat: every message asks to run `echo hi` first.
   card and the waiting box show "Run as admin"; Allow once prints `hi`.
   Restart the copy while the card waits: the card comes back with the same
   id and `helm sudo` keeps waiting. Ctrl+C closes the card (exit 130).
+  Kill `helm sudo` and allow the card: Helm runs nothing and says so in the chat.
 - **Traps:** an agent runs as the same user as Helm. The AES-256-GCM seal
   (`~/.helm/sudo/`, 0600, left out of backups) and the rule keep the
   password out of sight, but they are not a wall against a hostile agent:
@@ -102,6 +103,10 @@ Pick **fake-ask** in New chat: every message asks to run `echo hi` first.
 - **Helper failures (owner, 2026-11-11):** a failed helper asks for the owner
   only while no agent has its result. Once Helm told the parent agent, or
   the agent read it, the agent handles it; the card in the chat still shows it.
+- **Signed-out account:** the card has **Sign in**, in the chat and in the
+  waiting box. It opens the agent's own sign-in in a terminal chat. When it
+  ends well, every chat that stopped for this account goes on by itself,
+  also after a restart (`Sessions.signIn`).
 - **Machine away:** the open box says "Connecting to <machine>…" for 15 s, then
   "<machine> is offline." Its content stays, but cannot be used until then.
 - **Dismiss error:** Use the chat's ⋯ menu, the waiting box or the × on
@@ -116,7 +121,8 @@ Pick **fake-ask** in New chat: every message asks to run `echo hi` first.
 
 ## The waiting box
 - **Rules (owner, 2026-10-28):** every waiting chat except the open one is
-  in one black box at the top centre (`WaitingIsland.tsx`). Closed it is a
+  in one black box at the top centre (`WaitingIsland.tsx`). It has a row of
+  its own above the page, so it never covers a chat's name or buttons. Closed it is a
   pill: the first chat and "+n". A chat that starts waiting opens it for
   12 s without a dimmed screen and without keys. Opened by a click, it dims
   the screen and takes keys: Ctrl+Enter says yes, Ctrl+1..9 or
@@ -124,7 +130,7 @@ Pick **fake-ask** in New chat: every message asks to run `echo hi` first.
   there. Text, choices, grouped questions, changes and phone requests
   use the same cards as the chat. A new alert cannot replace an open
   question. Check the exact request again before sending. After an answer the next chat comes in.
-  Titles lead, scrubbed of links and paths. A system notice may carry a
+  Titles lead (a press opens the chat), scrubbed of links and paths. A system notice may carry a
   question or the first line of a finished reply, never a command, address
   or path.
 - **Prove (driven 2026-10-28):** with two fake-ask chats waiting, click a

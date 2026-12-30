@@ -588,7 +588,7 @@ test('a daemon restart lists a driven session as idle and resumable', async (t) 
   const sessions = new Sessions({ makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
   const s = await sessions.start({ cwd: '/tmp', profileId: 'claudea' });
   const again = new Sessions({ makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
-  again.resume();
+  await again.resume();
   const listed = (await again.list()).find((x) => x.id === s.id);
   assert.equal(listed.alive, false);
   assert.equal(listed.status, 'idle');
@@ -638,7 +638,7 @@ test('a missing Claude conversation id is cleared and resend starts a fresh thre
   writeFileSync(indexPath, JSON.stringify(saved));
 
   const restarted = new Sessions({ events, makeDriver });
-  restarted.resume();
+  await restarted.resume();
   await restarted.input(s.id, 'resend');
   const second = FakeDriver.made.at(-1);
   assert.deepEqual(second.sent, ['resend']);
@@ -846,7 +846,7 @@ test('a restart writes the settle into the log, so the chat stops drawing "worki
     events: new EventLog(dir),
     makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }),
   });
-  again.resume();
+  await again.resume();
   assert.equal(again.get(s.id).status, 'idle');
 
   // The phone draws status from the log, not the record - if the last status
@@ -857,6 +857,43 @@ test('a restart writes the settle into the log, so the chat stops drawing "worki
     .filter((e) => e.type === 'turn.start')
     .filter((e) => !log.some((d) => d.type === 'turn.done' && d.turnId === e.turnId));
   assert.equal(open.length, 0, 'no turn left open');
+});
+
+test('a message that names a photo sent before it becomes the same request as one that brings it', async () => {
+  const { Sessions } = await import('../packages/connect/src/sessions.js');
+  const { EventLog } = await import('../packages/connect/src/events.js');
+  const { fillPhotos } = await import('../packages/connect/src/session-attachments.js');
+  const fill = p => fillPhotos(p, (id, ref) => sessions.events.attachment(id, ref));
+  const sessions = new Sessions({ events: new EventLog(join(process.env.HELM_DIR, 'events-early-photo')),
+    makeDriver: (engine, opts) => new FakeDriver({ engine, ...opts }) });
+  const s = await sessions.start({ cwd: '/tmp', profileId: 'claudea' });
+  const data = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==';
+  const file = { filename: 'a.png', mime: 'image/png' };
+  const { ref } = sessions.putPhoto(s.id, { ...file, data });
+  const whole = { id: s.id, data: 'look', attachments: [{ ...file, data }] };
+  assert.equal(JSON.stringify(fill({ ...whole, attachments: [{ ...file, ref }] })), JSON.stringify(whole));
+  assert.equal(fill(whole), whole);
+  for (const lost of ['0'.repeat(32), '../../secret']) {
+    assert.throws(() => fill({ ...whole, attachments: [{ ...file, ref: lost }] }), { code: 'photo_missing' });
+  }
+  assert.throws(() => sessions.putPhoto(s.id, { ...file, data: 'bm90IGEgcGljdHVyZQ==' }), { code: 'image_type' });
+});
+
+test('a chat that stays open wakes its agent before the first message, and a look does not', async (t) => {
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  const { Sessions } = await import('../packages/connect/src/sessions.js');
+  const { EventLog } = await import('../packages/connect/src/events.js');
+  const woken = [];
+  class Sleeper extends FakeDriver { async wake() { woken.push(this.procId); } }
+  const sessions = new Sessions({ events: new EventLog(join(process.env.HELM_DIR, 'events-wake')),
+    makeDriver: (engine, opts) => new Sleeper({ engine, ...opts }) });
+  const [open, seen] = [await sessions.start({ cwd: project, profileId: 'codex' }), await sessions.start({ cwd: project, profileId: 'codex' })];
+  sessions.watch(open.id, 'phone'); sessions.watch(seen.id, 'phone');
+  await sessions.commands(open.id); await sessions.commands(seen.id);
+  sessions.unwatch(seen.id, 'phone');
+  assert.deepEqual(woken, []);
+  t.mock.timers.tick(1000);
+  assert.deepEqual(woken, [open.id]);
 });
 
 test('queued prompts and attachments are replayed after a daemon restart', async () => {
@@ -909,7 +946,7 @@ test('queued prompts and attachments are replayed after a daemon restart', async
     events: new EventLog(dir), makeDriver, procHost: procHost(),
   });
   const driversBeforeRestart = FakeDriver.made.length;
-  restarted.resume();
+  await restarted.resume();
   const deadline = Date.now() + 2000;
   while (FakeDriver.made.length === driversBeforeRestart && Date.now() < deadline) await new Promise((r) => setTimeout(r, 5));
   const driver = FakeDriver.made.at(-1);
@@ -1265,7 +1302,7 @@ test('a prompt is logged before lazy driver startup yields', async () => {
   const restarted = new Sessions({
     events: new EventLog(dir), makeDriver, procHost: procHost(),
   });
-  restarted.resume();
+  await restarted.resume();
 
   const sending = restarted.input(s.id, 'record before spawn');
   assert.ok(restarted.history(s.id).events.some((e) =>
@@ -1299,7 +1336,7 @@ test('images ride the driver when it implements the verb, else a placeholder', a
   // And the owner is told, rather than the bytes going quietly missing.
   const said = plain.events.since(s1.id, 0).filter((e) => e.type === 'error' && e.kind === 'attachment');
   assert.equal(said.length, 1);
-  assert.match(said[0].message, /cannot receive images/);
+  assert.match(said[0].message, /cannot see images/);
 
   // A driver with the verb gets the bytes.
   class ImageDriver extends FakeDriver {

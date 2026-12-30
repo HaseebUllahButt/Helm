@@ -165,11 +165,7 @@ export class DriverEvents {
       if (e.status === 'exited' && current === d) this.#core.delegation.processGone(s, { code: e.code, signal: e.signal, memory: e.memory === true });
       // A closed process is not a closed conversation: the next message
       // resumes it. Only an explicit kill removes the session.
-      // A card Helm asked itself (helm sudo) still waits: the agent working
-      // on does not answer it, so the chat keeps reading as waiting.
-      const helmCard = e.status === 'working' && this.#sessions.events.pending(s.id).some((p) => this.#sessions.helmAsks?.owns(p.requestId));
-      const status = e.status === 'exited' ? 'idle' : helmCard ? 'blocked' : e.status;
-      if (helmCard) forwarded = { ...forwarded, status };
+      const status = e.status === 'exited' ? 'idle' : e.status;
       if (s.delegation && !s.stoppedAt && ['working', 'blocked'].includes(status)) s.delegation.status = status;
       if (s.delegation) this.#core.delegation.updateTeam(s);
       if (e.status === 'exited' && this.#core.drivers.get(s.id) === d) {
@@ -184,7 +180,8 @@ export class DriverEvents {
       if (status !== s.status && this.#core.index.has(s.id)) {
         const previous = s.status;
         s.status = status;
-        if (s.editFiles && (status === 'idle' || previous === 'idle')) delete s.editFiles;
+        // A chat that waits for the owner goes on with the same files.
+        if (s.editFiles && (previous === 'idle' || status === 'idle' && !this.#sessions.events.pending(s.id).length)) delete s.editFiles;
         s.updatedAt = Date.now();
         this.#core.save();
         this.#sessions.emit('session', s);
@@ -376,6 +373,7 @@ export class DriverEvents {
       s.engineSessionId = d.engineSessionId;
       this.#core.save();
     }
+    if (forwarded.type === 'turn.start' && !forwarded.model) forwarded = { ...forwarded, model: s.model || s.engineModel };
     if (forwarded.type === 'item.delta') {
       this.#sessions.events.appendDelta(s.id, forwarded, (event) => {
         s.lastSeq = event.seq;

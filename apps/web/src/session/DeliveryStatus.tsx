@@ -22,6 +22,7 @@ export function DeliveryStatus({ client, env, id, machine, numbered = false }: {
   const [pending, setPending] = useState<any[]>([]);
   const [failures, setFailures] = useState<any[]>([]);
   const [problem, setProblem] = useState('');
+  const [damaged, setDamaged] = useState(0);
   const [now, setNow] = useState(() => Date.now());
   const [slow, setSlow] = useState(false);
   const retry = useRef((_check?: boolean) => {});
@@ -32,18 +33,13 @@ export function DeliveryStatus({ client, env, id, machine, numbered = false }: {
     let mounted = true;
     let running = false;
     const refresh = () => {
-      try {
-        setPending(client.pendingActions().filter(item => item.env === env && item.params.id === id));
-        setFailures((client.failedActions?.() ?? []).filter(item => item.env === env && item.params.id === id));
-        setProblem(client.deliveryStorageError ?? '');
-        return true;
-      } catch {
-        setProblem('Cannot read saved deliveries. Check this chat before sending again.');
-        return false;
-      }
+      setPending(client.pendingActions().filter(item => item.env === env && item.params.id === id));
+      setFailures((client.failedActions?.() ?? []).filter(item => item.env === env && item.params.id === id));
+      setDamaged(client.damagedDeliveries?.() ?? 0);
     };
     const resume = (check = false) => {
-      if (running || !refresh()) return;
+      if (running) return;
+      refresh();
       running = true;
       setRetrying(true);
       // Keep the original action number. A lost reply must not send twice.
@@ -91,6 +87,7 @@ export function DeliveryStatus({ client, env, id, machine, numbered = false }: {
   const messages = pending.filter(action => action.method === 'session.deliver' && typeof action.params.data === 'string');
   const others = pending.filter(action => !messages.includes(action));
   const note = slow ? `${machine ? `${machine}'s` : 'The'} link is slow. Your message waits to send.` : `Sending to ${name}…`;
+  const sentPart = (action: any) => client.uploadedPart?.(action.legacyRetryId ?? action.actionId);
   const checked = (numbered || pending.some(action => action.delivery) || failures.some(action => action.delivery)) && lastCheck
     ? `Last check ${new Date(lastCheck).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit', second: '2-digit' })}` : '';
   const retryFailed = (action: any) => {
@@ -109,7 +106,8 @@ export function DeliveryStatus({ client, env, id, machine, numbered = false }: {
         {action.params.attachments?.length > 0 && <p>{action.params.attachments.length === 1 ? '1 attached file' : `${action.params.attachments.length} attached files`}</p>}
         <p className="sending-note"><span className="sending-dot" aria-hidden="true" />{
           action.delivery?.reason || (action.delivery?.state === 'sent' ? 'The agent has not confirmed this message.'
-            : action.delivery?.state === 'queued' ? 'Waiting for the agent.' : note)
+            : action.delivery?.state === 'queued' ? 'Waiting for the agent.'
+            : sentPart(action) !== undefined ? `Sending to ${name}… ${Math.floor(sentPart(action)! * 100)}%` : note)
         }</p>
         {checked && <p>{checked}</p>}
       </div>
@@ -119,7 +117,9 @@ export function DeliveryStatus({ client, env, id, machine, numbered = false }: {
       <span>{others.some(action => action.method === 'session.answer-deliver') ? `Sending your answer to ${name}…` : 'Checking delivery…'}{checked && <small> · {checked}</small>}</span>
       <button disabled={retrying} onClick={() => retry.current(true)}>Check again</button>
     </div>}
-    <ErrorBar className="floating" text={problem} />
+    <ErrorBar className="floating" text={problem} onClose={() => setProblem('')} />
+    <ErrorBar className="floating" text={damaged ? `Helm cannot read ${damaged === 1 ? 'an unsent message' : `${damaged} unsent messages`} on this device. Check your last chats before you send again.` : ''}
+      action={{ label: 'Remove', run: () => { client.removeDamagedDeliveries(); setDamaged(0); } }} />
     {failures.map(action => <div key={action.actionId} className="thread-recovery failed-delivery" role="alert">
       <div>
         <strong>{action.method === 'session.deliver' ? 'Send failed' : 'Answer failed'}</strong>
@@ -130,10 +130,7 @@ export function DeliveryStatus({ client, env, id, machine, numbered = false }: {
       <span className="failed-send-actions">
         {action.method === 'session.deliver' && typeof action.params.data === 'string' && action.failure.safeToRetry !== false
           && <button disabled={resending.has(action.actionId)} onClick={() => retryFailed(action)}>{resending.has(action.actionId) ? 'Sending…' : action.failure.code === 'delivery_not_found' ? 'Send' : 'Retry'}</button>}
-        <button disabled={resending.has(action.actionId)} onClick={() => {
-          try { client.dismissFailedAction(action.actionId); }
-          catch { setProblem('Cannot clear saved deliveries. Check this chat before sending again.'); }
-        }}>Dismiss</button>
+        <button disabled={resending.has(action.actionId)} onClick={() => client.dismissFailedAction(action.actionId)}>Dismiss</button>
       </span>
     </div>)}
   </>;

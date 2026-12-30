@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { ErrorBar } from '../ErrorBar';
 import { Markdown } from '../Markdown';
 import { ChangeList, Diff } from './Transcript';
 import { useNow, waitingSince } from '../useNow';
@@ -134,12 +135,10 @@ export function PermissionSheet({ permission: p, onAnswer, busy: answering, vari
       {banner ? (
         // On the card: what kind of ask and how long it has waited, then
         // the title on a line of its own so a phone never cuts it short.
-        // A command's tool tag ("Bash") says nothing the label does not.
         <>
           <div className="sheet-head">
             <i className="sdot blocked" />
             <span className="ask-kind">{p.tool === 'keys' ? 'Shared key approval' : ASK_LABEL[p.kind]}</span>
-            {p.tool && p.kind !== 'plan' && p.kind !== 'command' && p.tool.toLowerCase() !== p.kind && <span className="tag">{p.tool}</span>}
             {p.parentId && <span className="tag">Helper</span>}
             {p.at && <span className="q-wait">{waitingSince(p.at, now)}</span>}
           </div>
@@ -153,9 +152,7 @@ export function PermissionSheet({ permission: p, onAnswer, busy: answering, vari
           <div className="sheet-head">
             <i className="sdot blocked" />
             <b>{p.title}</b>
-            {p.tool && p.kind !== 'plan' && <span className="tag">{p.tool}</span>}
             {p.parentId && <span className="tag">Helper</span>}
-            {p.at && <span className="tag waiting">waiting {waitingSince(p.at, now)}</span>}
           </div>
           {p.reason && <div className="sheet-reason">{p.reason}</div>}
         </>
@@ -182,7 +179,7 @@ export function PermissionSheet({ permission: p, onAnswer, busy: answering, vari
             autoComplete="new-password" placeholder="Type it once, then press Allow"
             onChange={(e) => { setPassword(e.target.value); setPassError(''); }}
           />
-          {passError ? <div className="error" role="alert">{passError}</div>
+          {passError ? <ErrorBar text={passError} onClose={() => setPassError('')} />
             : <p className="note">Helm checks it and keeps it on this machine, encrypted. The agent never sees it.</p>}
         </form>
       )}

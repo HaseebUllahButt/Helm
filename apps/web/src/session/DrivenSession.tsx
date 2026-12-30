@@ -6,20 +6,24 @@ import { Client, chatFolder, type Environment, type Session, type ModelList, typ
 import { useNow, waitingSince } from '../useNow';
 import { LiveComposer, createLiveDraft } from './liveDraft';
 import { isImageAttachment, numbered, prepareAttachment } from './image';
+import { loadPhoto, withPhotos } from './photos';
+import { PhotoLoader } from './TurnPhoto';
 import { PermissionSheet, type QuestionHandle } from './PermissionSheet';
 import { TodoStrip, stripTodos } from './Todos';
-import { DeliveryStatus } from './DeliveryStatus';
+import { DeliveryStatus, SEND_NOTE_AFTER_MS } from './DeliveryStatus';
 import { RecoveryCard } from './RecoveryCard';
 import { dismissError, plainProblem } from './problem';
 import { useNumberedDelivery } from '../useNumberedDelivery';
 import { Controls, trayPrefs, type Kind } from './Controls';
 import { Transcript, splitNote, isCompaction } from './Transcript';
-import { helperMessage, helperMessages } from './agentMessage';
+import { helmNote } from '@helm/protocol/helm-note';
+import { helperMessages } from './agentMessage';
 import { useGitStatus } from './gitStatus';
 import { changesOf } from './stepWords';
 import { expandPastes } from './pasteStore';
 import { Confirm, TextPrompt, Sheet } from '../Modal';
 import { useDraftStorage } from '../useDraftStorage';
+import { UnsavedNote } from '../UnsavedNote';
 import { clearDraftSend, draftSend, loadDraft } from '../draftStore';
 import { useSentDraft } from './useSentDraft';
 import { loadedChat, startedEmpty } from '../startingChats';
@@ -28,14 +32,21 @@ import { recacheCost, recacheWarning } from '@helm/usage/recache';
 import type { Transcribe } from './voice';
 import { messageDelivery } from '@helm/protocol/message-delivery';
 import { newMessageId, retryableDelivery } from '@helm/protocol/reliable-input';
-import { money, busyStatus, shownTitle } from '../format';
+import { canSignIn, money, busyStatus, shownTitle } from '../format';
 import { loadModels, peekModels, saveModels } from '../modelCache';
 import { followModelRefresh } from '../modelRefresh';
 import { useSessionLog } from './useSessionLog';
+import { FindBar } from './FindBar';
+import { useChatCommands, type ChatCommand } from './chatCommands';
+import { landed, messageOf, useLanding, type Hit, type Mark } from './chatFind';
 import { HistoryChoice, historySendLabel, useStaleHistory } from './HistoryChoice';
 import type { Decision, Item, Permission, Turn } from './types';
 import { useThreadTeam } from './TeamSummary';
-import { ThreadDetails, type DetailsTab } from './ThreadDetails';
+import { ThreadDetails } from './ThreadDetails';
+import { GitDock } from './GitDock';
+import { noteStore, readyNotes, withNotes } from './diffNotes';
+import { TerminalDock, type ChatTerminals } from './TerminalDock';
+import { useChatPanels } from './chatPanels';
 import { ExternalSessionNotice } from './ExternalSessionNotice';
 import { QueueEdit } from './QueueEdit';
 import { BackIcon, Icon } from '../Icon';
@@ -89,7 +100,7 @@ function lastEditedDir(turns: Turn[]): string {
   return '';
 }
 
-export function DrivenSession({ client, env, machines, session, conn, onBack, onClosed, onArchived, onSession, onTranscribe, onSettings, onOpenSession, onSendTask, onSendFolder, onMove, onFolder, onNewChat, onOpenMachineSession, onOpenNative, reviewChildren }: {
+export function DrivenSession({ chatTerminals, client, env, machines, session, conn, onBack, onClosed, onArchived, onSession, onTranscribe, onSettings, onOpenSession, onMove, onFolder, onNewChat, onOpenMachineSession, onOpenNative, reviewChildren }: {
   client: Client; env: Environment; session: Session;
   /** Every machine, for settings that belong to the account and so apply on all of them. */
   machines?: Environment[];
@@ -106,17 +117,16 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   onOpenSession?: (s: Session, envId?: string) => void;
   /** Open one of Claude Code's own subagents as a read-only chat. */
   onOpenNative?: (agent: NativeAgent) => void;
-  onSendTask?: () => void;
-  /** Move this chat, with its conversation, to another machine. */
+  /** Ask where this chat, its task or its folder goes. */
   onMove?: () => void;
   onNewChat?: (pickFolder: boolean) => void;
   /** Pick another folder for this chat. Absent where a chat has no folder of its own. */
   onFolder?: () => void;
-  onSendFolder?: () => void;
   onOpenMachineSession?: (machineId: string, session: Session) => void;
+  chatTerminals?: ChatTerminals;
 }) {
   const numberedDelivery = useNumberedDelivery(client, env);
-  const { log, readOutput, error: logError, syncing, earlier, loadingEarlier, loadEarlier, refresh } = useSessionLog(client, env.id, session.id, { numbered: numberedDelivery });
+  const { log, readOutput, error: logError, syncing, earlier, loadingEarlier, loadEarlier, refresh, part, reveal, loadLater, toLatest } = useSessionLog(client, env.id, session.id, { numbered: numberedDelivery });
   // Just up from its placeholder with nothing said: it is empty for certain,
   // so the empty page it already showed stays put while the history loads.
   const [cameUpEmpty] = useState(() => startedEmpty(session.id));
@@ -138,13 +148,37 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     editRevision.current += 1;
     live.set(v);
     storage.save(v, messageId);
+    if (v) wakeAgent.current();
   }, [live, storage.save]);
+  const quote = useCallback((words: string) => {
+    setDraft(`${[live.get().trimEnd(), words].filter(Boolean).join('\n\n')}\n\n`);
+    // After the box has the words: the cursor goes under the quote.
+    requestAnimationFrame(() => {
+      const box = document.querySelector<HTMLTextAreaElement>('textarea[data-composer]');
+      box?.focus({ preventScroll: true });
+      box?.setSelectionRange(box.value.length, box.value.length);
+      if (box) box.scrollTop = box.scrollHeight;
+    });
+  }, [live, setDraft]);
+  // Its agent went to sleep while the chat stayed open. The first letter wakes
+  // it, so the message does not wait for that.
+  const wakeAgent = useRef(() => {}), asleep = useRef(false);
+  wakeAgent.current = () => {
+    if (session.alive !== false) { asleep.current = false; return; }
+    if (asleep.current || !env.online) return;
+    asleep.current = true;
+    client.rpc(env.id, 'session.commands', { id: session.id }, 20_000).catch(() => {});
+  };
   const [error, setError] = useState('');
-  const { images: attachments, setImages: setAttachmentsRaw, loading: loadingImages, saving: savingImages } = useDraftImages<Attachment>(env.id, session.id, setError);
+  const [notice, setNotice] = useState('');
+  const draftFiles = useDraftImages<Attachment>(env.id, session.id);
+  const { images: attachments, setImages: setAttachmentsRaw, loading: loadingImages } = draftFiles;
   const setAttachments = useCallback((next: SetStateAction<Attachment[]>) => {
     editRevision.current += 1;
     return setAttachmentsRaw(next);
   }, [setAttachmentsRaw]);
+  // A photo starts to travel when it is added, not when its message is sent.
+  useEffect(() => { for (const file of attachments) client.sendPhotoEarly?.(env.id, session.id, file); }, [client, env.id, session.id, attachments]);
   const [preparingImages, setPreparingImages] = useState(0);
   const [sendingImages, setSendingImages] = useState(false);
   const [busy, setBusy] = useState(false);
@@ -152,13 +186,47 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const [sentFirst, setSentFirst] = useState(false);
   const [menu, setMenu] = useState<null | 'more'>(null);
   const [browserTabs, setBrowserTabs] = useState(false);
-  const [details, setDetails] = useState<DetailsTab | null>(reviewChildren ? 'agents' : null);
   const canvas = useCanvas(client, env, session, !session.brain);
+  const panels = useChatPanels(env.id, session.id, canvas, reviewChildren ? 'agents' : null);
+  const { details, setDetails } = panels;
+  const notes = session.brain ? undefined : noteStore(env.id, session.id);
   const canvasVisuals = useMemo(() => session.brain ? undefined : { shown: canvas.open ? canvas.visual?.ref : undefined, show: canvas.showVisual },
     [session.brain, canvas.open, canvas.visual?.ref, canvas.showVisual]);
   useEffect(() => { if (reviewChildren) setDetails('agents'); }, [reviewChildren]);
   const [reviewNative, setReviewNative] = useState(false);
   const [focusItem, setFocusItem] = useState<{ id: string; visit: number }>();
+  // Words shown in the chat: a search result for a moment, or Find in chat.
+  const [mark, setMark] = useState<Mark | null>(null);
+  const [finding, setFinding] = useState(0);
+  const find = useCallback(() => { setMark(null); setFinding(n => n + 1); }, []);
+  const closeFind = useCallback(() => {
+    setFinding(0); setMark(null);
+    if (matchMedia('(hover: hover)').matches) document.querySelector<HTMLElement>('[data-composer]')?.focus({ preventScroll: true });
+  }, []);
+  const landing = useLanding(env.id, session.id);
+  const visit = useRef(0);
+  useEffect(() => {
+    if (!landing || !log.loaded) return;
+    landed(env.id, session.id);
+    setFinding(0);
+    const slow = setTimeout(() => setNotice('Helm is loading the message.'), 400);
+    const lost = () => setError(env.online ? 'Helm cannot find this message. It is no longer in the saved chat.'
+      : `This message is not on this device, and ${env.name} is away.`);
+    reveal(landing.seq).then(({ event, turns }) => {
+      const at = messageOf(turns, event, landing.words);
+      if (at) setMark({ ...at, needles: landing.words, nth: 0, visit: ++visit.current, brief: true });
+      else lost();
+    }, lost).finally(() => { clearTimeout(slow); setNotice(now => now === 'Helm is loading the message.' ? '' : now); });
+  }, [landing, log.loaded]);
+  const goTo = useCallback(async (hit: Hit, nth: number, words: string) => {
+    let at = hit.at ?? null;
+    if (hit.seq !== undefined) {
+      try { const { event, turns } = await reveal(hit.seq); at = messageOf(turns, event, [words]); }
+      catch (e) { setError(errorMessage(e, { machine: env.name })); return false; }
+    }
+    if (at) setMark({ ...at, needles: [words], nth, visit: ++visit.current });
+    return !!at;
+  }, [reveal]);
   const [editingQueue, setEditingQueue] = useState<Turn | null>(null);
   const [references, setReferencesRaw] = useState<{ id: string; title: string }[]>([]);
   const setReferences = useCallback((next: SetStateAction<{ id: string; title: string }[]>) => {
@@ -175,8 +243,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const editDraftParts = () => {
     if (!retryDraft.current && !draftSend(env.id, session.id)) return;
     retryDraft.current = null;
-    try { clearDraftSend(env.id, session.id); }
-    catch { setError('Cannot save this draft. Keep this chat open to keep your words.'); }
+    clearDraftSend(env.id, session.id);
   };
   const sent = useSentDraft(client, env.id, session.id, () => {
     retryDraft.current = null;
@@ -206,6 +273,13 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     }).catch(() => {});
     return () => { stale = true; };
   }, [client, env.id, session.id]);
+  const openChild = useRef(onOpenSession);
+  openChild.current = onOpenSession;
+  const canOpenChild = !!onOpenSession;
+  const startedHelpers = useMemo(() => team.filter((member) => !member.depth).map(({ session: child, envId }) => ({
+    key: `${envId}/${child.id}`, title: child.title, state: child.delegation?.status ?? child.status, at: child.createdAt ?? 0,
+    open: canOpenChild && !child.removed ? () => openChild.current?.(child, envId) : undefined,
+  })).sort((a, b) => a.at - b.at), [team, canOpenChild]);
   /** The message a branch was asked for from, while the confirmation is up. */
   const [rewinding, setRewinding] = useState<{ turn: Turn; allowed: boolean; restore: boolean; reason?: string } | null>(null);
   const [branching, setBranching] = useState<Turn | null>(null);
@@ -250,6 +324,8 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     permissionBox.current?.scrollIntoView({ block: 'nearest' });
     permissionBox.current?.querySelector<HTMLElement>('button:not(:disabled), input, textarea')?.focus({ preventScroll: true });
   }, [reviewingRequest, pending?.requestId]);
+  // Helm's own cards never hold a message back.
+  const asks = !pending ? undefined : ['phone', 'sudo', 'keys'].includes(pending.tool ?? '') ? 'card' : pending.kind === 'question' ? 'question' : 'approval';
   const childrenWaiting = team.filter(({ session: child }) => (child.delegation?.status ?? child.status) === 'blocked' || !!child.pending);
   useEffect(() => {
     if (!reviewNative) return;
@@ -274,9 +350,22 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const queueOrder = new Map((session.queueOrder ?? []).map((id, index) => [id, index]));
   const queuedTurns = log.turns.filter((turn) => turn.queued && !turn.done).sort((left, right) => (queueOrder.get(left.id) ?? Infinity) - (queueOrder.get(right.id) ?? Infinity));
   // Other agents' messages wait in the same line but are not the owner's.
-  const helperTurns = queuedTurns.filter((turn) => !turn.delivered && helperMessage(turn.text));
+  const waitingNotes = (text: string) => {
+    const told = helmNote(text);
+    return told ? [{ from: 'Helm', text: told.line }] : helperMessages(text);
+  };
+  const helperTurns = queuedTurns.filter((turn) => !turn.delivered && waitingNotes(turn.text).length);
   const ownQueued = queuedTurns.filter((turn) => !helperTurns.includes(turn));
   const transcriptTurns = log.turns.filter((turn) => !turn.queued);
+  const partTurns = useMemo(() => part?.log.turns.filter((turn) => !turn.queued), [part]);
+  // The message just sent, until the machine's own copy arrives. Over a far
+  // machine the box emptied and nothing showed for half a second.
+  const [echo, setEcho] = useState<Turn | null>(null);
+  const echoing = !!echo && !log.turns.some((turn) => turn.messageId === echo.messageId);
+  // The machine has the message and its agent is still waking up.
+  const newest = transcriptTurns.at(-1);
+  const waking = status === 'idle' && !session.recovery && newest?.queued === false && !newest.done && !newest.local
+    && !newest.items.length && !!newest.text && Date.now() - newest.at < 60_000;
 
   // The catalogue this device last heard, then the machine's answer behind it.
   // Without the first half the model chip reads "default" and the picker is
@@ -374,7 +463,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     try {
       for (const f of chosen) {
         try {
-          next.push(await prepareAttachment(f));
+          next.push(await prepareAttachment(f, client.slowLink?.(env.id)));
         } catch (e: any) {
           failures.push(`${f.name}: ${errorMessage(e, { fallback: 'Helm cannot read the file.' })}`);
         }
@@ -423,6 +512,12 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     setReferences([]);
     if (!atts.length) setDraft('');
     if (atts.length) { setSendingImages(true); sent.begin(messageId); }
+    if (!atts.length && !body.startsWith('/') && history !== 'compact' && !working && !pending && !preparing && !queuedTurns.length) {
+      toLatest();
+      setEcho({ id: `sending-${messageId}`, messageId, text: body, at: Date.now(), items: [], queued: false, references: sentReferences.map(item => item.id) });
+      // Later the note above the box says that it is on its way.
+      setTimeout(() => setEcho(current => current?.messageId === messageId ? null : current), SEND_NOTE_AFTER_MS);
+    }
     const clearedAt = editRevision.current;
     // The owner can open another chat while pictures upload. Then the saved
     // draft says whether these words are still in the box, not this screen.
@@ -442,6 +537,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       await clearSent();
     }
     catch (e: any) {
+      setEcho(current => current?.messageId === messageId ? null : current);
       // Still saved as on its way: the app keeps sending it and the chat
       // shows it with a note. Putting the words back too would invite a
       // second copy.
@@ -496,9 +592,11 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     } finally { retryingSends.current.delete(failed.id); }
   };
   const send = async () => {
-    const body = expandPastes(live.get().trim());
-    if (preparingImages || loadingImages || savingImages || sendingImages) return;
-    if (!body && !attachments.length) return;
+    let body = expandPastes(live.get().trim());
+    // Notes wait while the words are a command: a command takes no notes.
+    const going = notes && !body.startsWith('/') ? readyNotes(notes.list()) : [];
+    if (preparingImages || loadingImages || sendingImages) return;
+    if (!body && !attachments.length && !going.length) return;
     // Typing while a question is open answers it; the words are not a new message.
     if (pending?.kind === 'question' && body && !attachments.length && questionHandle.current) {
       if (questionHandle.current.submit(body) === 'sent') setDraft('');
@@ -510,6 +608,12 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       setDraft('');
       return;
     }
+    if (going.length) {
+      // The draft holds the notes before their chips go, so no moment loses them.
+      body = withNotes(body, going);
+      setDraft(body);
+      notes!.remove(...going.map((note) => note.id));
+    }
     await sendText(body, attachments);
   };
   /**
@@ -518,21 +622,27 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
    * what went in, not a paraphrase typed a second time.
    */
   const referencesFor = (turn: Turn) => (turn.references ?? []).map(id => referenceOptions.find(item => item.id === id) ?? { id, title: id });
-  const attachmentsFor = (turn: Turn) => (turn.attachments ?? []).filter(a => a.data)
+  const loadChatPhoto = useCallback((ref: string) => loadPhoto(client, env.id, session.id, ref), [client, env.id, session.id]);
+  const attachmentsFor = async (turn: Turn) => (await withPhotos(client, env.id, session.id, turn.attachments ?? [])).filter(a => a.data)
     .map(a => ({ name: a.filename, mime: a.mime, data: a.data!, url: `data:${a.mime};base64,${a.data}` }));
+  // The editor sends back every picture it holds, so it opens with all of them.
+  const editQueued = async (turn: Turn) => {
+    try { setEditingQueue({ ...turn, attachments: await withPhotos(client, env.id, session.id, turn.attachments ?? []) }); }
+    catch (e: any) { setError(errorMessage(e)); }
+  };
   const retryHistory = (turn: Turn, messageId: string, atts: Attachment[]) => call(() => client.retryHistoryInput(env.id,
     { id: session.id, data: turn.text.trim(), references: turn.references ?? [],
       attachments: atts.map(a => ({ filename: a.name, mime: a.mime, data: a.data })), ...(turn.delivery ? { delivery: turn.delivery } : {}) }, messageId));
   const resend = async (turn: Turn) => {
     if (!numberedDelivery && !turn.numbered) {
-      if (turn.messageId) return retryHistory(turn, turn.messageId, attachmentsFor(turn));
-      return sendText(turn.text.trim(), attachmentsFor(turn), referencesFor(turn));
+      if (turn.messageId) return retryHistory(turn, turn.messageId, await attachmentsFor(turn));
+      return sendText(turn.text.trim(), await attachmentsFor(turn), referencesFor(turn));
     }
     setConfirmResend(turn);
   };
   const checkResend = async (turn: Turn) => {
     setConfirmResend(null);
-    const atts = attachmentsFor(turn);
+    const atts = await attachmentsFor(turn);
     if (!turn.messageId) {
       setDraft([live.get(), turn.text.trim()].filter(Boolean).join('\n\n'));
       setReferences(current => [...current, ...referencesFor(turn).filter(ref => !current.some(item => item.id === ref.id))].slice(0, 3));
@@ -596,12 +706,14 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     if (queueBusy) return;
     setQueueBusy(turn.id);
     try {
+      // Before the message leaves the machine, and its pictures with it.
+      const files = await attachmentsFor(turn);
       const r: any = await client.rpc(env.id, 'session.dequeue', { id: session.id, turnId: turn.id });
       if (r?.found) {
         const back = splitNote(turn.text).text ?? turn.text;
         setDraft(live.get() ? `${live.get().replace(/\s*$/, '')}\n${back}` : back);
         if (turn.references?.length) setReferences((current) => [...current, ...turn.references!.filter((id) => !current.some((item) => item.id === id)).map((id) => referenceOptions.find((item) => item.id === id) ?? { id, title: id })].slice(0, 3));
-        if (turn.attachments?.length) setAttachments((current) => [...current, ...turn.attachments!.filter((item) => item.data).map((item) => ({ name: item.filename, mime: item.mime, data: item.data!, url: `data:${item.mime};base64,${item.data}` }))]);
+        if (files.length) setAttachments((current) => [...current, ...files]);
       }
     } catch (e: any) { setError(errorMessage(e)); }
     finally { setQueueBusy(''); }
@@ -777,6 +889,8 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     effort: () => controls.step('effort'),
     model: () => controls.step('model'),
     agents: () => setDetails((open) => open === 'agents' ? null : 'agents'),
+    stop: () => { if (working && !stopping) void stop(); },
+    find,
   });
   useDeleteKey(() => { void kill(); });
   const limits = useAccountLimits(client, env.id, session.engine, session.brain ? null : session.profileId, log.limits);
@@ -788,7 +902,6 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   // Everything this chat runs with - the account, model, thinking, permissions
   // and speed - becomes what a new chat on this machine starts with, for
   // every device, until it is changed again.
-  const [notice, setNotice] = useState('');
   const saveAsDefaults = () => call(async () => {
     if (!options) throw new Error('Helm is loading chat settings. Try again soon.');
     // What the model chip shows is what this chat runs with.
@@ -831,6 +944,25 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const canvasCwd = session.quick ? gitCwd : session.cwd;
   const changed = git.status?.repo ? (git.status.files?.length ?? 0) + (git.status.more ?? 0) : 0;
   const changedPaths = useMemo(() => git.status?.files?.map((f) => f.path) ?? [], [git.status]);
+
+  // The ⋯ menu and the search box (Ctrl/Cmd+K) offer the same actions, from this list.
+  const chatActions: ChatCommand[] = [
+    ...(working ? [{ id: 'stop', title: 'Stop the agent', keywords: 'cancel interrupt halt', keys: 'Ctrl/⌘ .', button: true, off: stopping, run: () => { if (!stopping) void stop(); } }] : []),
+    { id: 'find', title: 'Find in chat', keywords: 'search words text', keys: 'Ctrl/⌘ F', run: find },
+    { id: 'rename', title: 'Rename chat', keywords: 'title name', run: () => setAsk('rename') },
+    ...(!session.brain ? [{ id: 'git', title: 'Git changes', keywords: 'diff files commit', button: true, run: () => setDetails('changes') }] : []),
+    { id: 'agents', title: 'Agents', keywords: 'helpers subagents repeats', keys: 'Ctrl/⌘ Shift A', button: true, run: () => setDetails('agents') },
+    ...(!session.brain ? [{ id: 'canvas', title: canvas.open ? 'Close canvas' : 'Open canvas', keywords: 'notes documents', keys: 'Ctrl/⌘ Shift D', button: true, run: () => toggleCanvas() }] : []),
+    ...(onMove ? [{ id: 'move', title: 'Move…', keywords: 'change folder send task another machine project directory copy', run: onMove }] : []),
+    ...(!session.brain ? [{ id: 'defaults', title: 'Use these settings for new chats', keywords: 'default model thinking', run: () => void saveAsDefaults() }] : []),
+    { id: 'browser-tabs', title: 'Browser tabs', keywords: 'web pages hold show close', run: () => setBrowserTabs(true) },
+    { id: 'alerts', title: session.notifyDone ? 'Turn completion alerts off' : 'Turn completion alerts on', keywords: 'notify notification', run: () => void toggleNotify() },
+    ...(parentThread && onOpenSession ? [{ id: 'main-chat', title: 'Open main chat', keywords: 'parent', run: openParent }] : []),
+    ...(!session.brain ? [{ id: 'pin', title: session.pinnedAt ? 'Unpin chat' : 'Pin chat', keywords: 'top sidebar', keys: 'Ctrl/⌘ Shift P', run: () => void pin() }] : []),
+    { id: 'archive', title: session.archived ? 'Restore chat' : 'Archive chat', keywords: 'hide close', run: () => void archive() },
+    { id: 'delete', title: session.nativeCodex ? 'Remove from Helm' : 'Delete chat', keywords: 'remove', danger: true, run: () => void kill() },
+  ];
+  useChatCommands(`${env.id}:${session.id}`, chatActions);
 
   // The clip is only offered when the running model can see images;
   // the daemon enforces the same rule, so this is presentation, not trust.
@@ -903,13 +1035,15 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
             It is always there, Git project or not: hiding it when a folder was
             not one made it vanish more than once. The sheet says why instead. */}
         {!session.brain && (
-          <button className="iconbtn thread-details-launch" aria-label={changed > 0 ? `Git: ${changed} changed files` : 'Git'} title="Git graph and changes"
-            onClick={() => setDetails('changes')}><Icon name="git" size={17} />{changed > 0 && <b className="cbadge">{changed > 99 ? '99+' : changed}</b>}</button>
+          <button className="iconbtn thread-details-launch" aria-label={changed > 0 ? `Git: ${changed} changed files` : 'Git'} title={`${panels.dock === 'git' ? 'Close' : 'Open'} Git`}
+            aria-pressed={panels.dock === 'git'} onClick={() => panels.toggle('git')}><Icon name="git" size={17} />{changed > 0 && <b className="cbadge">{changed > 99 ? '99+' : changed}</b>}</button>
         )}
         <button className="iconbtn thread-details-launch" aria-label="Agents" title="Agents (Ctrl/⌘ Shift A)"
           onClick={() => setDetails('agents')}><Icon name="subagents" size={17} />{agentCount > 0 && <b className="cbadge quiet">{agentCount}</b>}</button>
         {!session.brain && <button className="iconbtn" title={`${canvas.open ? 'Close' : 'Open'} canvas (Ctrl/⌘ Shift D)`} aria-label="Canvas" aria-pressed={canvas.open}
           onClick={toggleCanvas}><Icon name="canvas" size={17} /></button>}
+        {panels.wide && chatTerminals && !session.brain && <button className="iconbtn" aria-label="Terminal here" title={panels.dock === 'terminal' ? 'Close terminal. It keeps running.' : 'Terminal here'} aria-pressed={panels.dock === 'terminal'}
+          onClick={() => panels.toggle('terminal')}><Icon name="terminal" size={17} /></button>}
         {/* The brain has no folder to go back to and no siblings to compare
             it with, so what it is made of has to be reachable from inside it.
             Ordinary threads keep the ⋯ menu alone. */}
@@ -926,27 +1060,15 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         {/* Only what the buttons beside it do not already reach. */}
         {menu === 'more' && (
           <div className="menu" onClick={() => setMenu(null)}>
-            <button onClick={() => { setMenu(null); setAsk('rename'); }}>Rename chat</button>
-            {onSendFolder && <button disabled={!env.online} onClick={onSendFolder}>Send folder</button>}
-            {onMove && <button onClick={onMove}>Move to another machine</button>}
-            {onFolder && <button disabled={!env.online} onClick={onFolder}>Change folder</button>}
-            {!session.brain && onSendTask && !session.external && (
-              <button disabled={!env.online} onClick={onSendTask}>Send to another machine</button>
-            )}
-            {!session.brain && <button onClick={() => { setMenu(null); void saveAsDefaults(); }}>Use these settings for new chats</button>}
-            <button onClick={() => { setMenu(null); setBrowserTabs(true); }}>Browser tabs</button>
-            <button aria-pressed={!!session.notifyDone} onClick={toggleNotify}>
-              {session.notifyDone ? 'Turn completion alerts off' : 'Turn completion alerts on'}
-            </button>
-            {parentThread && onOpenSession && <button onClick={openParent}>Open main chat</button>}
-            {!session.brain && <button onClick={pin}>{session.pinnedAt ? 'Unpin chat' : 'Pin chat'}</button>}
-            <button onClick={archive}>{session.archived ? 'Restore chat' : 'Archive chat'}</button>
-            <button className="destructive" onClick={kill}>{session.nativeCodex ? 'Remove from Helm' : 'Delete chat'}</button>
+            {chatActions.filter(c => !c.button).map(c => (
+              <button key={c.id} disabled={c.off} className={c.danger ? 'destructive' : undefined} onClick={() => { setMenu(null); c.run(); }}>{c.title}</button>
+            ))}
             <p className="menu-facts">{where}</p>
           </div>
         )}
       </div>
 
+      {finding > 0 && <FindBar key={session.id} client={client} env={env} sessionId={session.id} turns={transcriptTurns} partial={earlier} visit={finding} onGo={goTo} onClose={closeFind} />}
       {browserTabs && <BrowserTabs client={client} env={env.id} sessionId={session.id} title={session.title} online={env.online} onClose={() => setBrowserTabs(false)} />}
       <MovedNotice client={client} session={session} onOpenSession={onOpenMachineSession} />
       <TaskReturn client={client} envId={env.id} transfer={session.taskTransfer}
@@ -955,11 +1077,12 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         onTakeOver={(cancel) => client.rpc(env.id, 'session.takeover', { id: session.id, cancel }, 20_000)} />
       <span ref={dockAnchor} hidden />
       {firstMessage && <EmptyChat cwd={chatFolder(session)} quick={session.quick} brain={session.brain} machine={env.name} agent={engine} model={options?.labels?.[modelNow] ?? modelNow} still={cameUpEmpty} />}
-      <CanvasContext.Provider value={canvasVisuals}><Transcript place={`${env.id}:${session.id}`}
-        turns={transcriptTurns} status={status} loaded={log.loaded} numberedDelivery={numberedDelivery}
-        readVisual={readVisual} readOutput={readOutput} openAgent={openAgent}
+      <CanvasContext.Provider value={canvasVisuals}><PhotoLoader.Provider value={loadChatPhoto}><Transcript place={`${env.id}:${session.id}`}
+        turns={partTurns ?? (echoing ? [...transcriptTurns, echo] : transcriptTurns)} status={partTurns ? 'idle' : echoing || waking ? 'working' : status} loaded={log.loaded} numberedDelivery={numberedDelivery}
+        readVisual={readVisual} readOutput={readOutput} openAgent={openAgent} helpers={startedHelpers}
         pending={log.pending} onReviewRequest={reviewRequest} focusItem={focusItem}
-        earlier={earlier} loadingEarlier={loadingEarlier} onEarlier={loadEarlier}
+        onQuote={quote} mark={mark} onLater={part ? loadLater : undefined} onLatest={part ? toLatest : undefined}
+        earlier={part ? part.earlier : earlier} loadingEarlier={loadingEarlier} onEarlier={loadEarlier}
         onResend={recovery?.errorCode === 'account_auth_required' || isMissingSavedChat(recovery?.message) ? undefined : resend}
         onWithdraw={withdraw}
         onRewind={session.rewindSupported && !working && !busy && !pending && !queuedTurns.length ? (turn) => {
@@ -970,7 +1093,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         } : undefined}
         onBranch={session.engine === 'claude' && onOpenSession ? setBranching : undefined}
         empty={preparing ? '' : session.alive === false ? 'Your next message continues this chat.' : sentFirst ? 'Waiting for the agent…' : undefined}
-      /></CanvasContext.Provider>
+      /></PhotoLoader.Provider></CanvasContext.Provider>
 
       {confirmResend && <Confirm
         title="Check the earlier message?"
@@ -982,7 +1105,6 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       />}
 
       <DeliveryStatus client={client} env={env.id} id={session.id} machine={env.name} numbered={numberedDelivery} />
-      <ErrorBar className="floating" text={storage.error} />
       {failedSends.map((failed) => <div key={failed.id} className="thread-recovery failed-send" role="status"><div>
         <strong>Send not confirmed</strong>
         <p className="failed-send-text">{failed.body}</p>
@@ -997,39 +1119,40 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       <LiveComposer
         suggestion={env.online && !syncing && !queuedTurns.length ? log.turns.at(-1)?.suggestion : undefined}
         onTranscribe={onTranscribe}
-        live={live} setDraft={setDraft} onSend={send} onStop={stop} stopping={stopping} working={working}
-        engine={engine} keys={false} waiting={!!pending} ask={pending ? (pending.kind === 'question' ? 'question' : 'approval') : undefined}
+        live={live} setDraft={setDraft} notes={notes} onSend={send} onStop={stop} stopping={stopping} working={working}
+        engine={engine} keys={false} waiting={!!pending} ask={asks}
         shoulder={taskList && <TodoStrip todos={taskList} />}
         banner={pending && <div ref={permissionBox} className="ask-box"><PermissionSheet key={pending.requestId} variant="banner" permission={pending} onAnswer={answer} busy={busy} onHandle={holdQuestion}
           savePassword={(password) => client.rpc(env.id, 'sudo.setup', { do: 'save', password }, 30_000)} /></div>}
         danger={mode?.danger} compacting={compacting || undefined}
         beforeSend={staleHistoryNow && <HistoryChoice stale={staleHistoryNow} keepFull={keepFullHistory} onToggle={() => setKeepFullHistory((v) => !v)} />}
         sendLabel={staleHistoryNow ? historySendLabel(keepFullHistory) : undefined}
-        foot={controls.chips} statusLine={account || limits.length > 0 || session.context ? <LimitsLine windows={limits} account={account} context={session.context && <ContextLimit client={client} env={env} machines={machines} session={session} />} /> : undefined} canAttach={canAttach} preparing={preparingImages > 0 || loadingImages || savingImages || sendingImages} shrinking={preparingImages > 0}
+        foot={controls.chips} statusLine={account || limits.length > 0 || session.context ? <LimitsLine windows={limits} account={account} context={session.context && <ContextLimit client={client} env={env} machines={machines} session={session} />} /> : undefined} canAttach={canAttach} preparing={preparingImages > 0 || loadingImages || sendingImages} shrinking={preparingImages > 0}
         onAttach={onAttach} attachments={attachments} onRemoveAttachment={(i) => { editDraftParts(); return setAttachments(a => a.filter((_, j) => j !== i)); }}
         onAttachUnsupported={() => setError(`${engine} cannot receive images in this chat.`)}
         commands={commands}
         referenceOptions={referenceOptions} references={references}
         onReference={(id) => { const item = referenceOptions.find((option) => option.id === id); if (item) { editDraftParts(); setReferences((current) => [...current, item].slice(0, 3)); } }}
         onRemoveReference={(id) => { editDraftParts(); setReferences((current) => current.filter((item) => item.id !== id)); }}
-        helpers={helperTurns.flatMap((turn) => helperMessages(turn.text).map((report, i) => ({ id: i ? `${turn.id}:${i}` : turn.id, ...report })))}
+        helpers={helperTurns.flatMap((turn) => waitingNotes(turn.text).map((report, i) => ({ id: i ? `${turn.id}:${i}` : turn.id, ...report })))}
         queued={ownQueued.map((turn) => ({
           turn, text: splitNote(turn.text).text ?? turn.text,
           attachments: turn.attachments?.length ?? 0, delivered: turn.delivered,
         }))}
         onWithdrawQueued={withdraw}
-        onEditQueued={setEditingQueue}
+        onEditQueued={editQueued}
         onRemoveQueued={(turn) => void queueAction(turn, 'session.dequeue')}
         onMoveQueued={moveQueued}
         onSendQueued={preparing ? undefined : (turn) => void queueAction(turn, 'session.send-now')}
         pendingLabel={settingUp ? 'After setup finishes' : preparing ? 'When the project is ready' : messageDelivery(session.engine).pending}
         queueBusy={queueBusy}
-        history={log.turns.map((turn) => splitNote(turn.text).text ?? '').filter(Boolean)}
+        history={log.turns.map((turn) => helmNote(turn.text) ? '' : splitNote(turn.text).text ?? '').filter(Boolean)}
       >
         {/* Above the input, not under it: below the composer it landed in
             the home-bar zone and pushed the input up. */}
         <ErrorBar className="floating" text={error || (!log.loaded && logError) || ''} onClose={error ? () => setError('') : undefined} />
-        {numberedDelivery && session.launchNotice && !error && <div className="notice" role="status">{session.launchNotice}</div>}
+        <UnsavedNote words={storage.unsaved} files={draftFiles.unsaved} unread={draftFiles.unread} onRetry={draftFiles.retry} />
+        <ErrorBar calm className="floating" once={`launch:${session.id}`} text={numberedDelivery && !error ? session.launchNotice : ''} />
         {notice && !error && <div className="notice floating" role="status" onClick={() => setNotice('')}><Icon name="check" size={14} />{notice}</div>}
         {controls.sheet}
         {session.clone && session.clone.state !== 'done' && (
@@ -1043,10 +1166,12 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
             onUse={(cwd) => void call(async () => onSession((await client.rpc<{ session: Session }>(env.id, 'session.folder', { id: session.id, cwd }, 30_000)).session))} />
         )}
         {session.recovery && session.recovery.kind !== 'interrupted' && (reconnecting || !working && !pending) && (
-          <RecoveryCard key={session.recovery.at} onDismiss={dismissFailure} recovery={session.recovery} folder={session.cwd} numberedDelivery={numberedDelivery} helper={!!session.delegation} busy={busy} offline={!env.online} onRetry={retry} autoResume={session.autoResumeLimited}
+          <RecoveryCard key={session.recovery.at} account={session.profileId} machine={env.name} onDismiss={dismissFailure} recovery={session.recovery} folder={session.cwd} numberedDelivery={numberedDelivery} helper={!!session.delegation} busy={busy} offline={!env.online} onRetry={retry} autoResume={session.autoResumeLimited}
             onChangeModel={controls.hasPicker('model') ? () => controls.show('model') : undefined}
             onNewChat={onNewChat}
             onFolder={onFolder}
+            onSignIn={onOpenSession && canSignIn(session) ? () => void call(async () =>
+              onOpenSession((await client.rpc<{ session: Session }>(env.id, 'session.sign-in', { profileId: session.profileId }, 30_000)).session)) : undefined}
             onAutoResume={(!numberedDelivery || session.driver && !session.external && !session.delegation && !session.nativeChat && !session.nativeCli) ? on => {
               void client.rpc(env.id, 'session.auto-resume', { id: session.id, on }).catch((e: any) => setError(errorMessage(e)));
             } : undefined} />
@@ -1062,10 +1187,14 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         </div>}
       </LiveComposer>
 
-      {canvas.open && !session.brain && <Canvas client={client} env={env} cwd={canvasCwd} changed={canvasCwd === gitCwd ? changedPaths : []} path={canvas.path} onPath={canvas.setPath}
+      {canvas.open && !session.brain && <Canvas client={client} env={env} cwd={canvas.cwd ?? canvasCwd} changed={(canvas.cwd ?? canvasCwd) === gitCwd ? changedPaths : []} path={canvas.path} onPath={canvas.setPath}
           visual={canvas.visual} onVisual={canvas.setVisual} read={readVisual} onClose={() => canvas.setOpen(false)}
           pages={chatPages(log.turns.flatMap((turn) => turn.items.map((item) => item.visual && { visual: item.visual, at: item.startedAt })))} />}
-      {details && <ThreadDetails onNativeAttention={() => { setDetails(null); setReviewNative(true); }} reviewAttention={!!reviewChildren} key={reviewChildren} client={client} env={env} machines={machines} team={team} session={session} tab={details} git={git.status} gitCwd={gitCwd} reloadGit={git.reload} onClose={() => setDetails(null)}
+      {panels.dock === 'git' && !session.brain && <GitDock wide={panels.wide} client={client} env={env} cwd={gitCwd} sessionId={session.id} notes={notes} file={panels.file} onFile={(path) => canvas.openFile(path, gitCwd === canvasCwd ? undefined : gitCwd)} git={git.status} reload={git.reload}
+        title={shownTitle(session.title).text} working={working} onClose={panels.close} onOpen={onOpenSession ? (item) => { if (!panels.wide) panels.close(); onOpenSession(item); } : undefined} />}
+      {panels.dock === 'terminal' && chatTerminals && !session.brain && <TerminalDock client={client} env={env} chat={session.id} cwd={session.quick || !session.cwd ? '~' : session.cwd}
+        pressed={panels.pressed} terminals={chatTerminals} onClose={panels.close} />}
+      {details && <ThreadDetails onNativeAttention={() => { setDetails(null); setReviewNative(true); }} reviewAttention={!!reviewChildren} key={reviewChildren} client={client} env={env} machines={machines} team={team} session={session} onClose={() => setDetails(null)}
         onOpen={onOpenSession ? (item, envId) => { setDetails(null); onOpenSession(item, envId); } : undefined}
         onOpenNative={onOpenNative ? (agent) => { setDetails(null); onOpenNative(agent); } : undefined} />}
       {editingQueue && <QueueEdit turn={editingQueue} busy={!!queueBusy} onCancel={() => setEditingQueue(null)} onSave={async (text, attachments) => {
@@ -1079,7 +1208,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
           {(live.get().trim() || attachments.length > 0) && <p>This replaces your draft.</p>}
           <label className="rewind-files"><input type="checkbox" checked={rewinding.restore} disabled={!rewinding.allowed || busy} onChange={event => setRewinding({ ...rewinding, restore: event.target.checked })} />Restore files to before this message</label>
           <p>{rewinding.allowed ? 'This includes new files and files selected for commit. Files that Git ignores stay unchanged.' : errorMessage(rewinding.reason, { fallback: 'Helm cannot restore files for this message.' })}</p>
-          {error && <p role="alert" className="error">{error}</p>}
+          <ErrorBar text={error} onClose={() => setError('')} />
         </div>
         <div className="modal-actions">
           <button className="ghost" disabled={busy} onClick={() => setRewinding(null)}>Cancel</button>
@@ -1178,10 +1307,7 @@ function HelperRequestCard({ client, child, machine, name, onOpen }: {
       <span><b>{child.title}</b><small>{state === 'loading' ? 'Loading request…' : `${label}${child.ask?.text ? ` · ${child.ask.text}` : ''}`}</small></span>
       <Icon name="forward" size={14} />
     </button>
-    {state === 'unreachable' && <div className="child-request-error">
-      <p role="alert">Cannot reach {name} now. Try again when it is back online.</p>
-      <button type="button" className="ghost" onClick={() => void open()}>Try again</button>
-    </div>}
+    <ErrorBar text={state === 'unreachable' ? `${name} does not answer now.` : ''} onClose={() => setState('ready')} action={{ label: 'Try again', run: () => void open() }} />
   </div>;
 }
 

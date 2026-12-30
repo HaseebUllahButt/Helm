@@ -571,6 +571,12 @@ export class EventLog {
     return { ...event, attachments };
   }
 
+  /** For a device that loads each picture by its `ref` when it shows it. */
+  #photoNames(id, event) {
+    if (!Array.isArray(event.attachments) || !event.attachments.some((a) => a?.ref && !a.data)) return event;
+    return { ...event, attachments: event.attachments.map((a) => a?.ref && !a.data && !existsSync(join(this.#attDir(id), `${a.ref}.bin`)) ? { ...a, missing: true } : a) };
+  }
+
   /** sessionId -> streamed text not yet saved: { key, event, text, done, timer } */
   #deltas = new Map();
 
@@ -590,7 +596,7 @@ export class EventLog {
     this.flushDelta(id);
     const timer = setTimeout(() => this.flushDelta(id), DELTA_MS);
     timer.unref?.();
-    this.#deltas.set(id, { key, event: rest, text: String(text), done, timer });
+    this.#deltas.set(id, { key, event: { firstAt: Date.now(), ...rest }, text: String(text), done, timer });
   }
 
   /** Save the chat's waiting streamed text now. */
@@ -719,7 +725,7 @@ export class EventLog {
       // Live memory can keep a longer tail than reopening from disk. Only
       // persist pages built from this exact file, never a writer's page.
       const opening = st.size >= 1024 * 1024 && options.tail > 0 && !options.before && !options.since && options.deferOutput;
-      const key = opening && JSON.stringify([stamp, legacy, options.tail, options.maxBytes ?? MAX_PAGE]);
+      const key = opening && JSON.stringify([stamp, legacy, options.tail, options.maxBytes ?? MAX_PAGE, options.photos !== false]);
       let page = key && this.#scans.get(id, key, 'window');
       if (!page) {
         try { page = await this.#readInWorker({ id, stamp, size: st.size, legacy, options }); }
@@ -759,7 +765,7 @@ export class EventLog {
    * they drop items they have no start for - but tolerating it and showing
    * it are different things.
    */
-  window(id, { since = 0, tail = 0, before = 0, maxBytes = MAX_PAGE, deferOutput = false } = {}) {
+  window(id, { since = 0, tail = 0, before = 0, maxBytes = MAX_PAGE, deferOutput = false, photos = true } = {}) {
     this.flushDelta(id);
     const log = this.#open(id);
     const opening = tail > 0 && !before && !since;
@@ -784,7 +790,7 @@ export class EventLog {
     let folded, attachments = false;
     const shaped = (e) => {
       if (e.attachments?.length) attachments = true;
-      const row = forWire(this.#hydrate(id, e));
+      const row = forWire(photos ? this.#hydrate(id, e) : this.#photoNames(id, e));
       if (!deferOutput || !tail || before || since || row.type !== 'item.done' || row.status !== 'ok'
         || row.error || row.exitCode || typeof row.output !== 'string' || row.output.length < 2048) return row;
       if (!folded) {
@@ -1119,16 +1125,33 @@ export class EventLog {
     let joined;
     try { joined = this.compactable(id, { minRemoved }); } catch { return 0; }
     if (!joined) return 0;
-    const { kept, removed } = joined;
-    writeFileSync(`${file}.compact`, kept.map(e => JSON.stringify(e)).join('\n') + '\n', { mode: 0o600 });
-    renameSync(`${file}.compact`, file);
+    const stage = `${file}.compact`;
+    this.#writeCompact(stage, joined);
+    this.#publishCompact(id, stage);
+    return joined.removed;
+  }
+
+  #writeCompact(stage, { kept }) {
+    writeFileSync(stage, kept.map(e => JSON.stringify(e)).join('\n') + '\n', { mode: 0o600 });
+  }
+
+  /** The worker writes only a private copy. Only the owner of the log can publish it. */
+  prepareCompact(id, stage) {
+    let joined;
+    try { joined = this.compactable(id); } catch { return null; }
+    if (!joined) return 0;
+    this.#writeCompact(stage, joined);
+    return joined.removed;
+  }
+
+  #publishCompact(id, stage) {
+    renameSync(stage, this.#file(id));
     this.#logs.delete(id); this.#files.delete(id); this.#pending.delete(id); this.#derived.delete(id); this.#glanced.delete(id);
-    return removed;
   }
 
   /**
-   * Compact every chat nobody wrote to in the last `idleMs`, one at a time. The
-   * worker says which need it, so live chats wait only for a rewrite.
+   * Compact every chat nobody wrote to in the last `idleMs`, one at a time.
+   * Live chats wait only for the final rename.
    */
   async compactAll({ idleMs = 10 * 60_000, stopped = () => false } = {}) {
     let names = [];
@@ -1147,13 +1170,27 @@ export class EventLog {
           // Each start read and parsed every log again, gigabytes on a busy
           // machine. A log found clean stays clean until its file changes.
           if (!before || this.#scans.get(id, before, 'clean')) continue;
-          const work = await checker.#readInWorker({ clean: id });
-          if (stopped()) break;
-          // Written to meanwhile, or about to be: its turn comes after the next start.
-          if (stamp() !== before || this.#deltas.has(id)) continue;
-          if (work === false) { this.#scans.set(id, before, { clean: true }, 'clean'); continue; }
-          const n = this.compact(id);
-          if (n) { removed += n; chats++; }
+          const stage = join(this.dir, `${name}.${randomBytes(8).toString('hex')}.compact`);
+          let discard = true;
+          try {
+            const result = await checker.#readInWorker({ clean: id, stage });
+            if (!result) continue;
+            if (result.error) throw Object.assign(new Error(result.error), { code: result.code });
+            const { count } = result;
+            discard = !!count;
+            if (stopped()) break;
+            // No yield between checking for new messages and replacing the log.
+            if (stamp() !== before || this.#deltas.has(id)) continue;
+            if (count === 0) this.#scans.set(id, before, { clean: true }, 'clean');
+            else if (count > 0) {
+              this.#publishCompact(id, stage);
+              removed += count;
+              chats++;
+              discard = false;
+            }
+          } finally {
+            if (discard) rmSync(stage, { force: true });
+          }
         } catch (error) { if (error.code !== 'ENOENT') throw error; /* removed meanwhile */ }
         finally { await new Promise(resolve => setImmediate(resolve)); }
       }

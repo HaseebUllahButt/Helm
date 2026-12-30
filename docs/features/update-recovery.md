@@ -50,6 +50,9 @@ Private checks:
 - `test/update-recovery.test.mjs`: interrupted updates, compiled reader recovery, and kept packages and app.
 - `test/version-sync.test.mjs`: the `env.newer` notice.
 - `test/release.test.mjs`: prepared files and startup confirmation.
+- **A reply that a restart cut off** goes on by itself (`continueCutOff` in
+  `session-resume.js`), because the owner did not stop it. Once in six hours
+  for each chat. Helpers and work from an outside message still wait.
 - **Agent output during a restart:** the old Helm saves the half line it was
   reading (`TerminalHost.handOff`), and the process host keeps up to 32 MB per
   agent until the new Helm reads it. A running host keeps its old limit until
@@ -59,3 +62,7 @@ Private checks:
   log changed (`finishedLog` in sessions.json, `events.stamp`). Long loops over
   all chats pause with `breather.js`, so messages get an answer. Do not add a
   loop that reads every log at start: 1,626 logs froze Helm for 20 s.
+- **The saved chat list:** only a missing `sessions.json` is a fresh start.
+  `chat-list-file.js` keeps a list it cannot use as `sessions.damaged-*.json`
+  and starts from `sessions.last-good.json`, a real copy made at each start
+  and once an hour. Ask `ready()` before any new code replaces the list.

@@ -33,6 +33,13 @@ async function applyGrokMode(d, id, call) {
     const left = await set({ yoloMode: true });
     if (left.error) return left;
     d.grokAuto = false;
+    const restricted = await set({ yoloMode: false, autoMode: false });
+    if (!restricted.error) return restricted;
+    // Never leave Grok in temporary yoloMode if switching back down fails.
+    const reverted = await set({ yoloMode: false, autoMode: true });
+    if (!reverted.error) d.grokAuto = true;
+    else restricted.error = { ...restricted.error, message: `${restricted.error.message} (Grok could not leave full-access mode; restart this chat)` };
+    return restricted;
   }
   return set({ yoloMode: false, autoMode: false });
 }

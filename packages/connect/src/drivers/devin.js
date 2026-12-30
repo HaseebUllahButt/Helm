@@ -85,6 +85,7 @@ export class DevinDriver extends AcpDriver {
       fallbackCommands: DEVIN_COMMANDS,
       extraCommands: [DEVIN_USAGE],
       normalizeModel: normalizeDevinModel,
+      validateOptions: true,
       adoptOption: (driver) => driver.effort
         ? ['thought_level', driver.effort]
         : driver.model ? ['model', driver.model] : null,

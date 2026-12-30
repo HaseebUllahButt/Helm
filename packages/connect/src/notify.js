@@ -21,7 +21,7 @@ const whoWhere = (session, action) => [`${agentLabel(session?.engine)} ${action}
  * agent's own words and goes under it; a command or a file stays in the chat.
  */
 /** helm phone (phone.js): what the owner's phone is asked for. */
-export const PHONE_ACTIONS = { browserCheck: 'needs a site check', approve: 'needs your approval', ask: 'asks you a question', photo: 'wants a photo', location: 'wants your location', code: 'wants a sign-in code' };
+export const PHONE_ACTIONS = { browserStep: 'needs you in the browser', browserCheck: 'needs a site check', approve: 'needs your approval', ask: 'asks you a question', photo: 'wants a photo', location: 'wants your location', code: 'wants a sign-in code' };
 
 export function describe(session, event) {
   if (event.phone) {
@@ -83,6 +83,14 @@ export function askPreview(event) {
 export function describeCaptcha(session, tag) {
   return {
     title: notificationContext(session), body: [whoWhere(session, 'needs you to solve a CAPTCHA'), 'Look for the pointer in the browser.'].join('\n'),
+    tag, envId: session?.envId ?? null, sessionId: session?.id ?? null,
+  };
+}
+
+/** The owner chose "Remind me there" on the phone: this computer has the tab in front. */
+export function describeReminder(session, tag, note = '') {
+  return {
+    title: notificationContext(session), body: ['Finish this in the browser tab in front.', notificationLine(note)].filter(Boolean).join('\n'),
     tag, envId: session?.envId ?? null, sessionId: session?.id ?? null,
   };
 }

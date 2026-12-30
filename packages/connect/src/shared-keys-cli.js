@@ -8,11 +8,11 @@ const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
 export async function authorizeKeys(names, { rpc, self, target, kind, id = token(),
   chat = process.env.HELM_SESSION_ID || process.env.HELM_NATIVE_SESSION,
   callerThreadId = process.env.CODEX_THREAD_ID, signals = process, warn = console.error } = {}) {
-  const request = { id, target, kind, names: keyNames(names), chat, callerThreadId };
+  const request = { target, kind, names: keyNames(names), chat, callerThreadId };
   let stopped = false;
   const cancel = () => {
     stopped = true;
-    void rpc(self, 'keys.cancel', { id }, 5_000).catch(() => {});
+    void rpc(self, 'keys.leave', { id }, 5_000).catch(() => {});
   };
   const call = async (method, params) => {
     while (!stopped) {
@@ -26,11 +26,13 @@ export async function authorizeKeys(names, { rpc, self, target, kind, id = token
   };
   signals.on('SIGINT', cancel); signals.on('SIGTERM', cancel);
   try {
-    let result = await call('keys.request', request);
+    // The same request can still have a card from a command that stopped.
+    const ask = async () => { const said = await call('keys.request', { ...request, id }); id = said.id ?? id; return said; };
+    let result = await ask();
     if (result.state === 'asking') warn('Allow the shared key request in the Helm app.');
     while (result.state === 'asking' && !stopped) {
       result = await call('keys.wait', { id });
-      if (result.state === 'missing') result = await call('keys.request', request);
+      if (result.state === 'missing') result = await ask();
     }
     if (stopped || result.state === 'cancelled') throw new Error('The shared key request stopped.');
     if (result.state !== 'allowed') throw new Error('The owner denied access to the shared key.');

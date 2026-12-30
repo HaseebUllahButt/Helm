@@ -1,10 +1,14 @@
 import { errorMessage } from '../errors';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Client, Session } from '../client';
-import { apply, emptyLog, type HelmEvent, type Item, type LogState, type Permission } from './types';
+import { apply, emptyLog, type HelmEvent, type Item, type LogState, type Permission, type Turn } from './types';
 import { loadCached, loadMessages, peekCached, saveCached, savedLast } from './logCache';
 
 export const TAIL = 200;
+/** One page of a chat on a slow link: about 12 KB on the wire. */
+export const SMALL_PAGE = 48_000;
+/** About one phone screen: the first answer on a slow link. The rest follows. */
+const FIRST_SCREEN = 16_000;
 const CATCH_UP = 1000;
 const CATCH_UP_PAGES = 10;
 const RENEW_MS = 10_000;
@@ -14,6 +18,8 @@ export type History = {
   /** Only what came after the events this device said it has. */
   resumed?: boolean;
 };
+/** Where a message is: the log event it came from, if it is still there, and the messages around it. */
+export type Revealed = { event?: HelmEvent; turns: Turn[] };
 type Saved = { events: HelmEvent[]; last: number; first: number };
 
 const LANDMARKS = new Set(['turn.start', 'turn.done', 'item.start', 'item.done', 'status', 'permission.request', 'permission.resolved']);
@@ -58,6 +64,8 @@ function mergeEvent(existing: HelmEvent, incoming: HelmEvent): HelmEvent {
   for (const [key, value] of Object.entries(incoming)) {
     if (value === undefined || value === null) continue;
     if (typeof value === 'string' && value === '' && merged[key]) continue;
+    // A page names its pictures. Keep the ones an older copy already holds.
+    if (key === 'attachments' && existing.attachments?.length === (value as unknown[]).length && existing.attachments?.every((file: { data?: string }) => file.data)) continue;
     merged[key] = value;
   }
   if (merged.output != null) delete merged.deferredOutput;
@@ -121,8 +129,8 @@ const ahead = new WeakMap<Client, Map<string, Ahead>>();
 let reader: Client | undefined;
 export function readAheadWith(client: Client) { reader = client; }
 const lastPage = (client: Client, env: string, id: string, saved?: Saved | null) =>
-  client.rpc<History>(env, 'session.events', { id, tail: TAIL, deferOutput: true,
-    ...(saved ? { have: haveOf(saved) } : {}) }, 20_000);
+  client.rpc<History>(env, 'session.events', { id, tail: TAIL, deferOutput: true, lean: true, photos: 'later',
+    ...(client.slowLink?.(env) ? { pageBytes: saved ? SMALL_PAGE : FIRST_SCREEN } : client.quickLink?.(env) === false ? { pageBytes: SMALL_PAGE } : {}), ...(saved ? { have: haveOf(saved) } : {}) }, 20_000);
 /** Ask at once for a chat this device does not hold; else read the copy first and ask only for the rest. */
 function firstPage(client: Client, env: string, id: string) {
   const saved = peekCached(env, id);
@@ -229,7 +237,10 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
   const [syncing, setSyncing] = useState(true);
   const [earlier, setEarlier] = useState(false);
   const [loadingEarlier, setLoadingEarlier] = useState(false);
-  const actions = useRef({ refresh: async () => {}, earlier: async () => {}, output: async (_item: Item) => {} });
+  /** An older part of the chat, apart from the newest part, while the reader is there. */
+  const [part, setPart] = useState<{ log: LogState; earlier: boolean } | null>(null);
+  const actions = useRef({ refresh: async () => {}, earlier: async () => {}, output: async (_item: Item) => {},
+    reveal: async (_seq: number): Promise<Revealed> => ({ turns: [] }), later: async () => {}, latest: () => {} });
 
   useEffect(() => {
     let stopped = false, fetching = false, pagingBack = false, renewing = false, refreshAgain = false;
@@ -263,7 +274,7 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
     const buffered = new Map<number, HelmEvent>();
     const watchId = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
     const visible = () => !stopped && !document.hidden;
-    setState(view ? { ...log, pending: [...log.pending] } : log); setError(''); setSyncing(true); setEarlier(more); setLoadingEarlier(false);
+    setState(view ? { ...log, pending: [...log.pending] } : log); setError(''); setSyncing(true); setEarlier(more); setLoadingEarlier(false); setPart(null);
 
     const publish = () => {
       clearTimeout(paint); paint = undefined; urgentPaint = false;
@@ -276,6 +287,14 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
       dirty = false;
       void saveCached(env, sessionId, log.last, [...raw], first);
     };
+    // Save incoming replies once the burst goes quiet. A continuous reply
+    // still gets checkpoints, and hiding or leaving always flushes it.
+    const saveSoon = () => {
+      dirty = true;
+      clearTimeout(writer);
+      writer = setTimeout(persist, 2000);
+      checkpoint ??= setTimeout(persist, 30_000);
+    };
     const readable = (event: HelmEvent) => {
       if (!event.type.startsWith('item.')) return true;
       if (event.kind === 'text' || event.kind === 'error') return true;
@@ -287,22 +306,18 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
       return false;
     };
     const changed = (events: HelmEvent[]) => {
-      dirty = true; needsPaint = true;
+      needsPaint = true;
       const urgent = events.some(readable);
       // Text can replace a waiting tool redraw. The reducer still sees every
       // event in order; priority changes painting, never conversation order.
       if (urgent && !urgentPaint) { clearTimeout(paint); paint = undefined; urgentPaint = true; }
       paint ??= setTimeout(publish, urgentPaint ? 16 : 150);
-      // Save a burst once it goes quiet. A continuous reply still gets
-      // checkpoints, and hiding or leaving the chat always flushes it.
-      clearTimeout(writer);
-      writer = setTimeout(persist, 2000);
-      checkpoint ??= setTimeout(persist, 30_000);
+      saveSoon();
     };
     const consume = (events: HelmEvent[]) => {
       for (const event of events) {
         if (event.seq <= log.last) continue;
-        if (event.type === 'history.reset') { raw = []; first = event.seq; windowVersion++; setEarlier(false); }
+        if (event.type === 'history.reset') { raw = []; first = event.seq; windowVersion++; setEarlier(false); leaveAway(); }
         raw.push(event); apply(log, event, numbered);
       }
     };
@@ -348,7 +363,7 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
         const events: HelmEvent[] = [];
         for (let page = 0; page < CATCH_UP_PAGES; page++) {
           const since = events.at(-1)?.seq ?? after;
-          const r = await client.rpc<History>(env, 'session.events', { id: sessionId, since, limit: CATCH_UP }, 20_000);
+          const r = await client.rpc<History>(env, 'session.events', { id: sessionId, since, limit: CATCH_UP, lean: true, photos: 'later' }, 20_000);
           // A joined row stands for the numbers from its `from` to its own.
           const joins = r.last === since ? !r.events.length
             : !!r.events.length && Math.min(...r.events.map(event => event.from ?? event.seq)) <= since + 1;
@@ -431,8 +446,13 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
         if (r.session?.status && !(liveAhead && raw.some(e => e.seq > r.last && e.type === 'status'))) log.status = r.session.status;
         noteWindow(r.logFirst); publish();
         stale = false; setError(''); setSyncing(false); retryDelay = 1000;
-        if (!fresh || fresh.length) { dirty = true; persist(); }
-        void fill();
+        // Replacing history must replace the saved copy too. For an append,
+        // let React show the reply before copying the whole chat to storage.
+        if (!fresh) { dirty = true; persist(); }
+        else if (fresh.length) saveSoon();
+        if (wholeChat) void fill();
+        // The page above the first screen, before the reader scrolls to it.
+        else if (more && r.hasMore && !r.resumed && raw.length === r.events.length && client.slowLink?.(env)) void loadEarlier(true, SMALL_PAGE);
       } catch (e: any) {
         failed = true;
         if (visible() && version === visibilityVersion) { setError(errorMessage(e)); scheduleRetry(); }
@@ -455,7 +475,7 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
       renewing = true;
       const version = visibilityVersion;
       try {
-        const r = await client.rpc<{ last: number; status?: string }>(env, 'session.watch', { id: sessionId, watchId }, 10_000);
+        const r = await client.rpc<{ last: number; status?: string }>(env, 'session.watch', { id: sessionId, watchId, photos: true }, 10_000);
         if (!visible()) release();
         else if (version === visibilityVersion) {
           const changed = !log.loaded || r.last !== log.last || (r.status && r.status !== log.status);
@@ -559,14 +579,15 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
     // A reader who scrolls up fast asks for page after page. When the last
     // one came quickly, the next is larger, so the scroll stops less often.
     let earlierAt = 0, earlierBytes = 0;
-    const loadEarlier = async (quiet = false) => {
+    const loadEarlier = async (quiet = false, size = 1_000_000) => {
+      if (away && !quiet) return pageAway(true);
       if (!visible() || pagingBack || !first) return false;
       pagingBack = true; setLoadingEarlier(true);
       const version = windowVersion, started = Date.now();
       if (started - earlierAt > 10_000) earlierBytes = 0;
-      const pageBytes = quiet ? 1_000_000 : earlierBytes;
+      const pageBytes = quiet ? size : client.slowLink?.(env) ? SMALL_PAGE : earlierBytes;
       try {
-        const r = await client.rpc<History>(env, 'session.events', { id: sessionId, before: first, ...(pageBytes ? { pageBytes } : {}) }, 30_000);
+        const r = await client.rpc<History>(env, 'session.events', { id: sessionId, before: first, lean: true, photos: 'later', ...(pageBytes ? { pageBytes } : {}) }, 30_000);
         earlierAt = Date.now();
         earlierBytes = earlierAt - started < 700 ? Math.min(1_000_000, (earlierBytes || 128_000) * 2) : 0;
         if (!visible() || version !== windowVersion) return false;
@@ -586,6 +607,72 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
         return true;
       } catch (e: any) { if (visible() && !quiet) setError(errorMessage(e)); return false; }
       finally { pagingBack = false; if (!stopped) setLoadingEarlier(false); }
+    };
+    // An old message can be thousands of messages above the newest page.
+    // Reading all of them to show one took a long chat many seconds, so the
+    // part around that message is read alone. Scrolling makes it longer, and
+    // it joins the newest page when the two meet.
+    let away: { log: LogState; raw: HelmEvent[]; first: number; last: number } | null = null, moving = false;
+    const pageSize = () => client.slowLink?.(env) ? { pageBytes: SMALL_PAGE } : {};
+    const merge = (a: HelmEvent[], b: HelmEvent[]) => {
+      const bySeq = new Map(a.map(event => [event.seq, event]));
+      for (const event of b) { const old = bySeq.get(event.seq); bySeq.set(event.seq, old ? mergeEvent(old, event) : event); }
+      return [...bySeq.values()].sort((x, y) => x.seq - y.seq);
+    };
+    const leaveAway = () => { if (away) { away = null; setPart(null); } };
+    const setAway = (events: HelmEvent[], front: number, end: number) => {
+      if (end >= first - 1) {
+        raw = merge(events, raw); first = Math.min(first, front);
+        const { loaded, pending, status } = log;
+        rebuild(); Object.assign(log, { loaded, pending, status });
+        noteWindow(); leaveAway(); dirty = true; publish(); persist();
+        return;
+      }
+      const next = emptyLog();
+      for (const event of events) apply(next, event, numbered);
+      next.loaded = true;
+      away = { log: next, raw: events, first: front, last: end };
+      setPart({ log: next, earlier: logFirst < front });
+    };
+    const pageAway = async (up: boolean) => {
+      const from = away;
+      if (!from || moving || !visible()) return false;
+      moving = true; if (up) setLoadingEarlier(true);
+      const version = windowVersion;
+      try {
+        const r = await client.rpc<History>(env, 'session.events', { id: sessionId, lean: true, photos: 'later', ...pageSize(),
+          ...(up ? { before: from.first } : { since: from.last, limit: CATCH_UP }) }, 30_000);
+        if (away !== from || version !== windowVersion || stopped) return false;
+        setError('');
+        if (!r.events.length) { if (up) { logFirst = from.first; setPart({ log: from.log, earlier: false }); } else leaveAway(); return false; }
+        const events = merge(from.raw, r.events);
+        if (up) setAway(events, r.firstSeq ?? r.events[0].seq, from.last);
+        else setAway(events, from.first, r.hasMore ? r.events.at(-1)!.seq : Infinity);
+        return true;
+      } catch (e: any) { if (visible()) setError(errorMessage(e)); return false; }
+      finally { moving = false; if (!stopped) setLoadingEarlier(false); }
+    };
+    const reveal = async (seq: number, tries = 3): Promise<Revealed> => {
+      const here = (events: HelmEvent[], turns: Turn[]) => {
+        const event = events.find(e => e.seq === seq && (e.type === 'turn.start' || e.type === 'item.done'));
+        return event && { event, turns };
+      };
+      const near = here(raw, log.turns);
+      if (near || (first && seq >= first)) { leaveAway(); return near ?? { turns: log.turns }; }
+      const held = away && here(away.raw, away.log.turns);
+      if (held) return held;
+      const version = windowVersion;
+      const ask = (part: object) => client.rpc<History>(env, 'session.events', { id: sessionId, lean: true, photos: 'later', ...pageSize(), ...part }, 30_000);
+      const [back, on] = await Promise.all([ask({ before: seq + 1 }), ask({ since: seq, limit: 300 })]);
+      if (stopped) return { turns: [] };
+      // The newest page arrived meanwhile and took the place of a saved copy.
+      if (version !== windowVersion && tries > 1) return reveal(seq, tries - 1);
+      noteWindow(back.logFirst);
+      if (!back.events.length) return { turns: [] };
+      const events = merge(back.events, on.events);
+      setAway(events, back.firstSeq ?? back.events[0].seq, on.hasMore ? on.events.at(-1)?.seq ?? seq : Infinity);
+      const turns = (away as { log: LogState } | null)?.log.turns ?? log.turns;
+      return here(events, turns) ?? { turns };
     };
     // Page back until the machine has nothing older. One page at a time, so
     // live updates never wait behind history; a failed page stops quietly
@@ -619,7 +706,8 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
       dirty = true;
       writer ??= setTimeout(persist, 2000);
     };
-    actions.current = { refresh, output, earlier: async () => { if (await loadEarlier()) void fill(); } };
+    actions.current = { refresh, output, reveal, later: async () => { await pageAway(false); }, latest: leaveAway,
+      earlier: async () => { if (await loadEarlier()) void fill(); } };
     const timer = setInterval(() => { if (visible()) void renew(); }, RENEW_MS);
     document.addEventListener('visibilitychange', onVisibility);
     window.addEventListener('focus', catchUp);
@@ -644,5 +732,9 @@ export function useSessionLog(client: Client, env: string, sessionId: string, { 
   const refresh = useCallback(() => actions.current.refresh(), []);
   const loadEarlier = useCallback(() => actions.current.earlier(), []);
   const readOutput = useCallback((item: Item) => actions.current.output(item), []);
-  return { readOutput, log: state, error, syncing, earlier, loadingEarlier, loadEarlier, refresh };
+  /** Bring a message on screen, also one this device does not hold. */
+  const reveal = useCallback((seq: number) => actions.current.reveal(seq), []);
+  const loadLater = useCallback(() => actions.current.later(), []);
+  const toLatest = useCallback(() => actions.current.latest(), []);
+  return { readOutput, log: state, error, syncing, earlier, loadingEarlier, loadEarlier, refresh, part, reveal, loadLater, toLatest };
 }

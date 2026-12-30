@@ -1,6 +1,6 @@
 import { useSyncExternalStore } from 'react';
 import { Icon } from './Icon';
-import { busyWord, needsAttention, needsCloneRetry, needsRecovery, runningThread } from './format';
+import { busyWord, needsAttention, needsCloneRetry, needsRecovery, runningThread, waitsForOwner } from './format';
 import { waitingSince } from './useNow';
 
 /**
@@ -10,7 +10,7 @@ import { waitingSince } from './useNow';
  */
 
 type Thread = {
-  id: string; status?: string; compacting?: unknown; updatedAt?: number; turns?: number; hasInput?: boolean; alive?: boolean;
+  id: string; status?: string; pending?: number; compacting?: unknown; updatedAt?: number; turns?: number; hasInput?: boolean; alive?: boolean;
   /** When the owner last looked, on any device - the machine keeps it. */
   seenAt?: number;
   team?: { working?: number; blocked?: number; failed?: number };
@@ -27,8 +27,8 @@ export const failedThread = (s: Thread) =>
   !runningThread(s) && ((needsRecovery(s) && s.recovery?.kind !== 'restart') || !!s.team?.failed || needsCloneRetry(s));
 
 export function moodOf(s: Thread, unread: boolean): ThreadMood {
-  if (s.status === 'blocked') return 'needs';
-  // A thread still working while a helper waits on you is, here, working.
+  // Also while the chat itself still works: its helper cannot go on without you.
+  if (waitsForOwner(s) || s.team?.blocked) return 'needs';
   if (runningThread(s)) return 'working';
   if (failedThread(s)) return 'failed';
   if (needsAttention(s)) return 'needs';

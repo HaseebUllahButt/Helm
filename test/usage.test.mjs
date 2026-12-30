@@ -16,7 +16,7 @@ const { UsageReader, foldBuckets } = await import('../packages/usage/src/index.j
 const { FileRollupCache, foldLinesFrom, bucketKey } =
   await import('../packages/usage/src/scan-cache.js');
 const { claudeParser, codexParser } = await import('../packages/usage/src/scanners.js');
-const { OTHER_PRICING, claudeRatesFor, priceBucket } =
+const { CODEX_PRICING, CODEX_PRICING_PRE_CUT, OTHER_PRICING, priceBucket } =
   await import('../packages/usage/src/pricing.js');
 
 // The usage screen is a bill. Every number on it is derived from files helm
@@ -215,16 +215,12 @@ test('a synthetic turn carries no cost and is skipped', async () => {
 // --------------------------------------------------------------- pricing
 
 test('a rate that moved is applied by the day the tokens were spent', () => {
-  // Sonnet 5 had introductory pricing until 2026-09-01. Pricing the whole
-  // history at today's card would quietly overstate everything before that.
-  const intro = claudeRatesFor('claude-sonnet-5', '2026-08-15');
-  const after = claudeRatesFor('claude-sonnet-5', '2026-09-15');
-  assert.equal(intro.input, 2);
-  assert.equal(after.input, 3);
-
   const tokens = { input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 };
-  assert.equal(priceBucket('claude', 'claude-sonnet-5', tokens, '2026-08-15').total, 2);
-  assert.equal(priceBucket('claude', 'claude-sonnet-5', tokens, '2026-09-15').total, 3);
+  const [model] = Object.keys(CODEX_PRICING_PRE_CUT);
+  const before = priceBucket('codex', model, tokens, '2026-07-01').total;
+  assert.equal(before, CODEX_PRICING_PRE_CUT[model].input);
+  assert.notEqual(before, CODEX_PRICING[model].input);
+  assert.equal(priceBucket('codex', model, tokens, '2026-12-01').total, CODEX_PRICING[model].input);
 });
 
 // ------------------------------------------------------------ the report
@@ -632,54 +628,40 @@ test('Pi usage survives a restart without reading the files again', async () => 
 
 // ------------------------------------------------------- accounts on screen
 
-// The Accounts panel, drawn to markup with no browser.
-const panel = await build({ stdin: { contents: `
-  import { createElement } from 'react';
-  import { renderToStaticMarkup } from 'react-dom/server';
-  import { AccountLimits } from './apps/web/src/AccountLimits';
-  export const draw = (props) => renderToStaticMarkup(createElement(AccountLimits, props));
-`, resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'cjs', platform: 'node', jsx: 'automatic', external: ['react', 'react-dom'] });
+const panel = await build({ stdin: { contents: `export { limitRows, accountSpend, byUse, wholeRows } from './apps/web/src/AccountLimits';`,
+  resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'cjs', platform: 'node', jsx: 'automatic', external: ['react', 'react-dom'] });
 const panelModule = { exports: {} };
 new Function('module', 'exports', 'require', panel.outputFiles[0].text)(panelModule, panelModule.exports, createRequire(import.meta.url));
+const { limitRows, accountSpend, byUse, wholeRows } = panelModule.exports;
 
-/** Each account row of the panel for these machine reports, with its meters by name. */
-function accountRows(reports, spend) {
-  const html = panelModule.exports.draw({ targets: [{ id: 'laptop', name: 'Laptop' }, { id: 'vm', name: 'VM' }],
-    limits: { now: Date.now(), failed: {}, reports }, spend, win: '7d' });
-  const rows = html.split(/<div class="usage-account(?: idle)?">/).slice(1).map(row => ({ html: row,
-    meters: Object.fromEntries([...row.matchAll(/aria-label="([^"]+) remaining"[^>]*aria-valuenow="([^"]+)"/g)].map(m => [m[1], Number(m[2])])) }));
-  return { html, rows };
-}
+/** The rows for these machine reports, each with what is left by window. */
+const accountRows = (reports) => limitRows([{ id: 'laptop', name: 'Laptop' }, { id: 'vm', name: 'VM' }], reports, Date.now())
+  .map(row => ({ ...row, left: Object.fromEntries(row.windows.map(w => [w.label, 100 - w.used])) }));
 const resetsAt = Date.now() / 1000 + 3.5 * 86400;
 const week = (used, at) => [{ label: '7d', used, resetsAt, at }];
 
 test('logins sharing a home keep separate allowances and no borrowed full-week worth', () => {
-  const { html, rows } = accountRows({ vm: { unsupported: 0, accounts: [] }, laptop: { unsupported: 0, accounts: [
+  const rows = accountRows({ vm: { unsupported: 0, accounts: [] }, laptop: { unsupported: 0, accounts: [
     { account: 'claude|~/.claude-personal|TOKEN_A', engine: 'claude', label: 'personal', displayLabel: 'personal (claudea)', aliases: ['claudea'], windows: week(60, Date.now() - 60000) },
-    { account: 'claude|~/.claude-personal|TOKEN_S', engine: 'claude', label: 'personal', displayLabel: 'personal (claudes)', aliases: ['claudes'], windows: week(20, Date.now() - 60000) }] } },
-  [{ key: 'claude|~/.claude-personal', engine: 'claude', profileId: 'claudea', costUsd: 9.9, unpriced: false }]);
-  assert.equal(rows[0].meters['claude personal (claudea) 7d'], 40);
-  assert.equal(rows[1].meters['claude personal (claudes) 7d'], 80);
-  assert.match(html, /Shared by personal \(claudea\), personal \(claudes\)/);
-  assert.doesNotMatch(html, /full week/, "shared spend is not priced against either login's allowance");
+    { account: 'claude|~/.claude-personal|TOKEN_S', engine: 'claude', label: 'personal', displayLabel: 'personal (claudes)', aliases: ['claudes'], windows: week(20, Date.now() - 60000) }] } });
+  const spend = accountSpend(rows, [{ key: 'claude|~/.claude-personal', engine: 'claude', profileId: 'claudea', costUsd: 9.9, unpriced: false }]);
+  assert.deepEqual(rows.map(row => row.left['7d']), [40, 80], 'the account with the least left comes first');
+  assert.deepEqual(spend.map(s => [s.second, s.costUsd]), [['Shared by personal (claudea), personal (claudes)', 9.9]]);
 });
 
 test('one credential read on two machines is one row that keeps both report times', () => {
   const row = at => ({ account: 'claude|~/.claude|TOKEN_A', engine: 'claude', label: 'personal', aliases: ['claudea'], windows: week(30, at) });
-  const { rows } = accountRows({ laptop: { unsupported: 0, accounts: [row(Date.now() - 150000)] },
+  const rows = accountRows({ laptop: { unsupported: 0, accounts: [row(Date.now() - 150000)] },
     vm: { unsupported: 0, accounts: [row(Date.now() - 3.2 * 3600000)] } });
   assert.equal(rows.length, 1);
-  // The row shows the newest report time; each machine's time is in the tooltip.
-  assert.match(rows[0].html, /<small title="Laptop 2m ago · VM 3h ago">2m ago<\/small>/);
-  // Pace is measured from the newer reading: 30% at half the week is 60%.
-  assert.match(rows[0].html, /title="At this pace: 60% used by the reset"/);
+  assert.deepEqual(rows[0].machines.map(m => m.env.name), ['Laptop', 'VM']);
 });
 
 test('the same account on two machines is one row showing the newest reading of each allowance', () => {
   const now = Date.now() / 1000;
   // Different home folders, report times and numbers - but the same account,
   // as both machines' fingerprints say.
-  const { rows } = accountRows({
+  const rows = accountRows({
     vm: { unsupported: 0, accounts: [{ account: 'claude|/home/ubuntu/.claude|TOKEN_A', engine: 'claude', label: 'default', aliases: ['claude'], identity: 'f1',
       windows: [{ label: '5h', used: 70, resetsAt: now + 3600, at: Date.now() - 60000 }, { label: '7d', used: 40, resetsAt: now + 3 * 86400, at: Date.now() - 5 * 3600000 }] }] },
     laptop: { unsupported: 0, accounts: [
@@ -689,7 +671,41 @@ test('the same account on two machines is one row showing the newest reading of 
         windows: [{ label: '7d', used: 10, resetsAt: now + 86400, at: Date.now() - 60000 }] }] },
   });
   assert.equal(rows.length, 2, 'one row per account, not per machine');
-  assert.match(rows[0].html, /title="Laptop [^"]* · VM [^"]*"/);
+  assert.deepEqual(rows[0].machines.map(m => m.env.name).sort(), ['Laptop', 'VM']);
   // 5h from the VM (newer), the week from the laptop (newer).
-  assert.deepEqual(rows[0].meters, { 'claude personal 5h': 30, 'claude personal 7d': 45 });
+  assert.deepEqual(rows[0].left, { '5h': 30, '7d': 45 });
+});
+
+test('unnamed readings of one account merge across machines; two accounts never do', () => {
+  const now = Date.now(), hour = 3600, start = now / 1000;
+  const agy = (at, five, week, extra) => ({ account: 'agy||', engine: 'agy', label: 'default', aliases: ['agy'],
+    windows: [{ label: '7d', used: week[0], resetsAt: week[1], at }, { label: '5h', used: five[0], resetsAt: five[1], at }], ...extra });
+  const count = (a, b) => accountRows({ laptop: { unsupported: 0, accounts: [].concat(a) }, vm: { unsupported: 0, accounts: [].concat(b) } });
+  const old = now - 9 * 60_000, five = start + 2 * hour, week = start + 80 * hour;
+
+  const [row, ...more] = count(agy(old, [16, five], [23, week]), agy(now, [17, five + 40], [26, week - 30]));
+  assert.equal(more.length, 0, 'one account, read minutes apart');
+  assert.deepEqual(row.left, { '5h': 83, '7d': 74 }, 'the newest reading wins');
+  assert.equal(count(agy(old, [0, old / 1000 + 5 * hour], [23, week]), agy(now, [0, start + 5 * hour], [24, week])).length, 1,
+    'the week alone proves it when the short window is unused');
+
+  const unused = at => agy(at, [0, at / 1000 + 5 * hour], [0, at / 1000 + 168 * hour]);
+  assert.equal(count(unused(now), unused(now - 1000)).length, 2, 'an unused window resets at the same moment for every account');
+  assert.equal(count(agy(old, [0, old / 1000 + 5 * hour], [23, week]), agy(now, [0, start + 5 * hour], [23, week + 2 * hour])).length, 2, 'the week ends at another time');
+  assert.equal(count(agy(old, [16, five], [23, week]), agy(now, [60, five], [70, week])).length, 2, 'the use is too far apart');
+  assert.equal(count(agy(old, [16, five], [23, week], { identity: 'a' }), agy(now, [16, five], [23, week], { identity: 'b' })).length, 2, 'the machines name two accounts');
+  assert.equal(count([agy(now, [16, five], [23, week]), { ...agy(now, [16, five], [23, week]), account: 'agy|~/.gemini-2' }], []).length, 2, 'two logins on one machine');
+});
+
+test('accounts that worked this week come first, most used first, in whole rows', () => {
+  const at = Date.now(), limit = (label, used, days) => ({ label, used, resetsAt: at / 1000 + days * 86400, at });
+  const account = (home, windows) => ({ account: `codex|~/${home}`, engine: 'codex', label: home, aliases: [home], windows });
+  const rows = limitRows([{ id: 'laptop', name: 'Laptop' }], { laptop: { unsupported: 0, accounts: [
+    account('rare', [limit('30d', 100, 15)]), account('idle', [limit('7d', 0, 7)]),
+    account('little', [limit('7d', 95, 2)]), account('main', [limit('7d', 12, 3)])] } }, at);
+  const spend = (home, costUsd) => ({ key: `codex|~/${home}`, engine: 'codex', profileId: home, costUsd, unpriced: false });
+  const ordered = byUse(rows, { laptop: [spend('little', 2), spend('main', 300)] }, at);
+  assert.deepEqual(ordered.rows.map(r => r.account.label), ['main', 'little', 'rare', 'idle']);
+  assert.equal(ordered.worked, 2);
+  assert.deepEqual([1, 2, 4, 5, 7, 17].map(n => wholeRows(n, 3)), [[1, 1], [2, 2], [4, 2], [4, 2], [6, 3], [6, 3]]);
 });

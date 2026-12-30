@@ -5,7 +5,7 @@ import { mkdirSync, rmSync, mkdtempSync, writeFileSync, readFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fakeCli, collect } from './helpers.mjs';
-import { ClaudeDriver } from '../packages/connect/src/drivers/claude.js';
+import { ClaudeDriver, taskNotices } from '../packages/connect/src/drivers/claude.js';
 
 const make = (name, opts = {}) => {
   const fake = fakeCli('claude', name);
@@ -491,6 +491,8 @@ test('a task notice the CLI replays is a wake-up, never a message from the owner
   const starts = log.of('turn.start');
   assert.equal(starts.filter((e) => /task-notification/.test(e.text)).length, 0);
   assert.equal(starts[1].wake, true);
+  // The CLI escapes these words only here. Read as they are, one command showed twice.
+  assert.equal(taskNotices('<task-notification><summary>"ship 2&gt;&amp;1" ended</summary></task-notification>')[0].summary, '"ship 2>&1" ended');
   assert.deepEqual(starts[1].cause, [{ summary: 'Background command "Run the lint check" completed (exit code 0)', status: 'completed' }]);
   await driver.kill();
 });
@@ -626,6 +628,32 @@ test('a lost "ended" message does not leave a Claude chat at work: its own list 
   // A lost "started" message: the list still shows the work.
   list('unseen');
   assert.equal(driver.backgroundCommands, true);
+  await driver.suspend();
+});
+
+test('a background helper at work does not make an idle Claude chat busy, and a restart keeps Send now', async () => {
+  let receive;
+  const pipe = { write: () => {}, onData: cb => { receive = cb; }, onExit: () => {}, detach: () => {} };
+  const { driver, log } = make('plain', { procId: 'alive', procHost: { hasProc: () => true, procPipe: () => pipe },
+    openTurn: () => null, claudeCapabilities: ['interrupt_send_now_v1'], resumeEvents: () => [] });
+  await driver.start();
+  assert.equal(driver.steersNow, true);
+  const frame = (m) => receive(JSON.stringify(m) + '\n');
+  const helper = { parent_tool_use_id: 'toolu_spawn' };
+  frame({ type: 'assistant', ...helper, message: { content: [{ type: 'tool_use', id: 'toolu_wait', name: 'Bash', input: { command: 'sleep 400' } }] } });
+  frame({ type: 'system', subtype: 'task_started', task_id: 'wait', tool_use_id: 'toolu_wait', task_type: 'local_bash' });
+  frame({ type: 'system', subtype: 'task_notification', task_id: 'wait', tool_use_id: 'toolu_wait', status: 'completed', summary: 'sleep 400' });
+  frame({ type: 'user', ...helper, message: { content: [{ type: 'tool_result', tool_use_id: 'toolu_wait', content: 'ok' }] } });
+  assert.equal(log.of('item.start').find(e => e.id === 'toolu_wait').parentId, 'toolu_spawn');
+  assert.deepEqual(log.of('turn.start'), []);
+  assert.equal(driver.status, 'idle');
+
+  // The helper's report does wake Claude, and only that is the reason.
+  frame({ type: 'system', subtype: 'task_notification', task_id: 'agent', tool_use_id: 'toolu_spawn', status: 'completed', summary: 'Site is live' });
+  frame({ type: 'assistant', parent_tool_use_id: null, message: { content: [{ type: 'text', text: 'It is live.' }] } });
+  const [wake] = log.of('turn.start');
+  assert.equal(wake.wake, true);
+  assert.deepEqual(wake.cause.map(c => c.summary), ['Site is live']);
   await driver.suspend();
 });
 
@@ -1293,4 +1321,31 @@ test('a finished agent stop leaves no exit deadline keeping Helm alive', async t
   t.after(() => { for (const timer of timers) clear(timer); });
   await driver.kill();
   assert.equal(timers.size, 0);
+});
+
+test('a retry notice shows on the open reply until Claude speaks, and not after a stop', async () => {
+  let receive;
+  const pipe = { write: () => {}, onData: cb => { receive = cb; }, onExit: () => {}, detach: () => {} };
+  const { driver, log } = make('plain', { procId: 'alive', procHost: { hasProc: () => true, procPipe: () => pipe }, openTurn: () => 'open', resumeEvents: () => [] });
+  await driver.start();
+  const frame = (m) => receive(JSON.stringify(m) + '\n');
+  const retry = (attempt) => frame({ type: 'system', subtype: 'api_retry', attempt, max_retries: 10, retry_delay_ms: 8200, error_status: 529, error: 'overloaded' });
+  retry(1);
+  retry(2);
+  frame({ type: 'stream_event', parent_tool_use_id: 'toolu_helper', event: { type: 'message_start', message: { id: 'h' } } });
+  assert.deepEqual(log.of('retry').map(e => [e.turnId, e.text]), [1, 2].map(n => ['open', `Claude is busy. It tries again after 8 seconds (try ${n} of 10).`]));
+  frame({ type: 'stream_event', event: { type: 'message_start', message: { id: 'm' } } });
+  assert.equal(log.of('retry').at(-1).text, undefined);
+  retry(3);
+  void driver.interrupt();
+  retry(4);
+  assert.equal(log.of('retry').at(-1).text, undefined);
+  assert.equal(log.of('retry').length, 5);
+  frame({ type: 'result', subtype: 'error_during_execution', is_error: true });
+  // The service refuses a new message before Claude reports it as read.
+  await driver.send('Next');
+  retry(1);
+  assert.match(log.of('retry').at(-1).text, /Claude is busy/);
+  assert.equal(log.of('retry').at(-1).turnId, undefined);
+  await driver.suspend();
 });

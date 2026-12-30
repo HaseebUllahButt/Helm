@@ -3,6 +3,7 @@ import { open } from 'node:fs/promises';
 import { join } from 'node:path';
 import { HELM_DIR } from './paths.js';
 import { EVENTS_DIR } from './events.js';
+import { helmNote } from '@helm/protocol/helm-note';
 import { ownerText } from './owner-keeper.js';
 import { extractSearchEvents } from './search-native.js';
 
@@ -184,7 +185,7 @@ export class SearchIndex {
     switch (e.type) {
       case 'turn.start': {
         if (e.local || e.wake) return;
-        const said = ownerText(e.text);
+        const said = helmNote(e.text)?.line ?? ownerText(e.text);
         if (said) this.#add(chat, { who: 'you', seq: e.seq, at: e.at, text: clip(said, YOU_CHARS) });
         return;
       }
@@ -193,6 +194,7 @@ export class SearchIndex {
         return;
       case 'item.delta': {
         const open = this.#open.get(`${id}:${e.id}`);
+        if (open && e.replace) { open.text = ''; this.#dirty = true; }
         if (open && typeof e.text === 'string' && open.text.length < AGENT_CHARS * 2) { open.text += e.text; this.#dirty = true; }
         return;
       }

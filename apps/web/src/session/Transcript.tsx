@@ -1,4 +1,6 @@
 import type { NativeAgent } from '../client';
+import { paint, rangesIn, unpaint, type Mark } from './chatFind';
+import { QuoteButton } from './QuoteButton';
 import { WindowedRow, useEarlierOnScroll } from './WindowedRow';
 import { useCopySelection } from '../useCopySelection';
 import { createContext, Fragment, useContext, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -8,6 +10,7 @@ import type { Change, Item, Turn, Permission } from './types';
 import { seconds } from '../format';
 import { Icon, toolKind, type IconName } from '../Icon';
 import { userMessage } from './userMessage';
+import { helmNote } from '@helm/protocol/helm-note';
 import { splitAgentMessage, helperMessages } from './agentMessage';
 import { stripBrief } from '@helm/protocol/brief';
 import { canResendProblem, isUnknownSend, plainError } from './problem';
@@ -20,6 +23,8 @@ import { Reveal, WorkingLine, ChangedFiles, changedFiles, testResult } from './T
 import { stepWords, thoughtBody, thoughtTitle, toolSummary, tryParse, rawCommand, toolChanges, changesOf, changeStats, unifiedDiff, diffCounts } from './stepWords';
 import { money, shownTitle } from '../format';
 import { fadeWhenCut } from '../fadeWhenCut';
+import { TurnPhoto } from './TurnPhoto';
+import { useStepsShown } from '../appearance';
 
 /** The session is still working, so an open compaction is really running. */
 const Busy = createContext(false);
@@ -28,15 +33,6 @@ const Busy = createContext(false);
 export const isCompaction = (it: Item) => it.kind === 'tool' && (it.name === 'compact' || it.name === 'contextCompaction');
 
 /** The line a compaction draws across the conversation, live while it runs. */
-/** A sent picture Helm has since deleted: one quiet line, not a box of text. */
-export function GoneImage({ filename }: { filename?: string }) {
-  return (
-    <span className="turn-image-gone" title={`${filename ? `${filename}: ` : ''}Helm deleted this image to save space.`}>
-      <Icon name="image" size={13} />Image removed
-    </span>
-  );
-}
-
 export function CompactionLine({ live, item }: { live: boolean; item?: Item }) {
   const took = item?.doneAt && item.startedAt ? item.doneAt - item.startedAt : 0;
   const label = live ? 'Summarizing chat…'
@@ -56,7 +52,7 @@ function CompactItem({ item }: { item: Item }) {
   return <CompactionLine live={item.status === 'streaming' && busy} item={item} />;
 }
 
-type ItemFocus = { id: string; visit: number; start?: boolean };
+type ItemFocus = { id: string; visit: number; start?: boolean; /** Open its folds only. The words in it are the target, and the keyboard stays. */ quiet?: boolean };
 /** Opens the chat of the helper a spawn step started, when Helm knows that helper. */
 type AgentLink = (item: Item) => { card: NativeAgent; open: () => void } | null;
 const OpenAgent = createContext<AgentLink | undefined>(undefined);
@@ -205,6 +201,16 @@ function hasDetail(it: Item): boolean {
   return changesOf(it).length > 0 || !!(it.deferredOutput || it.output || it.error);
 }
 
+const ranCommand = (c: { kind?: string; summary: string }) => c.kind === 'command' || c.summary.startsWith('Background command');
+/** Claude's own line about a background command, in plain words. The agent got the same news, so the owner has nothing to do. */
+function wokeLine(summary: string): string {
+  const m = /^Background command (["“].*["”]) (?:(completed)|was stopped|failed with exit code (\d+))/s.exec(summary);
+  if (!m) return summary;
+  if (m[2]) return `${m[1]} finished.`;
+  if (!m[3] || ['137', '143', '144'].includes(m[3])) return `${m[1]} was stopped.`;
+  return m[3] === '124' ? `${m[1]} ran out of time. The agent continues.` : `${m[1]} failed. The agent continues.`;
+}
+
 function commandExitText(code?: number): string | undefined {
   if (code != null && code !== 0) return `Command failed (exit code ${code})`;
 }
@@ -304,12 +310,14 @@ const LIVE_STEPS = 3;
  * for 42s" line and its newest few steps, one plain line each. When it is
  * done the same block becomes one quiet "Worked for 8m 41s" row that opens
  * to everything, in order. One block per turn, so nothing jumps.
+ * With steps hidden, a running turn shows only what the agent said last.
  */
 const Work = memo(function Work({ turn, items, byParent, live, label, blocked }: {
   revisions: string;
   turn: Turn; items: Item[]; byParent: Map<string, Item[]>; live: boolean; label: string; blocked: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const stepsShown = useStepsShown();
   const requests = useContext(Requests);
   const ids = new Set(items.map((item) => item.id));
   const collect = (id: string) => { for (const child of byParent.get(id) ?? []) if (!ids.has(child.id)) { ids.add(child.id); collect(child.id); } };
@@ -317,6 +325,7 @@ const Work = memo(function Work({ turn, items, byParent, live, label, blocked }:
   useEffect(() => { if (requests.focusItem && ids.has(requests.focusItem.id)) setOpen(true); }, [requests.focusItem]);
   const asking = requests.pending.filter((request) => request.parentId && ids.has(request.parentId));
   const helper = items.some((item) => item.kind === 'subagent' && ['running', 'pendingInit', 'working'].includes(item.agent?.status ?? ''));
+  const helpers = !stepsShown && !open && items.filter((item) => item.kind === 'subagent').map((item) => <HelperStep key={item.id} item={item} />);
   const ask = (list: Permission[]) => requests.review && list.map((request) => (
     <button key={request.requestId} className="subagent-request" onClick={() => requests.review?.(request.requestId)}>
       {request.kind === 'question' ? 'Answer question' : 'Review request'} · {request.title}<Icon name="forward" size={13} />
@@ -325,8 +334,9 @@ const Work = memo(function Work({ turn, items, byParent, live, label, blocked }:
 
   if (live) {
     const stepAt = items.flatMap((it, i) => (isTextish(it) ? [] : [i]));
-    const hidden = open ? 0 : Math.max(0, stepAt.length - LIVE_STEPS);
-    const from = hidden ? stepAt[stepAt.length - LIVE_STEPS] : 0;
+    const keep = stepsShown ? LIVE_STEPS : 0;
+    const hidden = open ? 0 : Math.max(0, stepAt.length - keep);
+    const from = !hidden ? 0 : keep ? stepAt[stepAt.length - keep] : items.length;
     const shown = items.slice(from);
     // The last thing it said stays in view while newer steps scroll past.
     let lastSaid = items.length - 1;
@@ -339,12 +349,13 @@ const Work = memo(function Work({ turn, items, byParent, live, label, blocked }:
     return (
       <div className={`work live${open ? ' open' : ''}`}>
         <WorkingLine turn={turn} blocked={blocked} />
-        {hidden > 0 && <button type="button" className="steps-earlier" aria-expanded={false} onClick={() => setOpen(true)}>+{hidden} earlier {hidden === 1 ? 'step' : 'steps'}</button>}
-        {open && stepAt.length > LIVE_STEPS && <button type="button" className="steps-earlier" aria-expanded onClick={() => setOpen(false)}>Show fewer steps</button>}
+        {hidden > 0 && <button type="button" className="steps-earlier" aria-expanded={false} onClick={() => setOpen(true)}>{keep ? `+${hidden} earlier ${hidden === 1 ? 'step' : 'steps'}` : 'Show steps'}</button>}
+        {open && stepAt.length > keep && <button type="button" className="steps-earlier" aria-expanded onClick={() => setOpen(false)}>{keep ? 'Show fewer steps' : 'Hide steps'}</button>}
         <div className="steps-live">
           {said && <div key={said.id} className="live-step"><ItemView item={said} byParent={byParent} plain /></div>}
           {shown.map((it) => <div key={it.id} className="live-step"><ItemView item={it} byParent={byParent} plain /></div>)}
         </div>
+        {helpers}
         {ask(unseen)}
       </div>
     );
@@ -355,6 +366,7 @@ const Work = memo(function Work({ turn, items, byParent, live, label, blocked }:
         <span className={`work-label${helper ? ' shine' : ''}`}>{label}</span>
         <span className={`achev${open ? ' open' : ''}`}><Icon name="forward" size={13} /></span>
       </button>
+      {helpers}
       {!open && ask(asking)}
       {open && <div className="steps-body">{items.map((it) => <ItemView key={it.id} item={it} byParent={byParent} />)}</div>}
     </div>
@@ -583,6 +595,38 @@ function SubagentItem({ item, byParent }: { item: Item; byParent: Map<string, It
 }
 
 /** A to-do update among the steps: one line that opens to the checklist as it stood. */
+/** A helper the agent started: who it is, how it goes and the way in. */
+export interface StartedHelper { key: string; title: string; state: string; at: number; open?: () => void }
+const HelpersByTurn = createContext<Map<string, StartedHelper[]>>(new Map());
+const helperState = (state: string) => ['working', 'starting'].includes(state) ? 'Working' : state === 'blocked' ? 'Needs you'
+  : ['error', 'failed'].includes(state) ? 'Failed' : ['interrupted', 'stopped'].includes(state) ? 'Stopped' : 'Finished';
+
+/** With steps hidden, a helper is one short line. Never its instructions. */
+function HelperLine({ title, state, open }: { title: string; state: string; open?: () => void }) {
+  const word = helperState(state);
+  const line = <>
+    <Icon name="subagents" size={15} />
+    <span className={`helper-one-name${word === 'Working' ? ' shine' : ''}`}>{helperName(title)}</span>
+    <span className="helper-one-state">{word}</span>
+  </>;
+  return open ? <button type="button" className="helper-one" title="Open helper chat" onClick={open}>{line}<Icon name="forward" size={13} /></button>
+    : <div className="helper-one">{line}</div>;
+}
+
+/** The agent's own helper, from the step that started it. */
+function HelperStep({ item }: { item: Item }) {
+  const open = useContext(OpenAgent)?.(item);
+  const input = item.input ?? tryParse(item.inputJson);
+  const live = item.agent?.status ? ['running', 'pendingInit', 'working'].includes(item.agent.status) : item.status === 'streaming';
+  return <HelperLine title={open?.card.title || input?.description || input?.subagent_type || 'Helper'} open={open?.open}
+    state={open?.card.status ?? (live ? 'working' : item.status === 'error' ? 'error' : item.status === 'declined' ? 'interrupted' : 'done')} />;
+}
+
+/** Helm's helpers, under the reply that started them. A command starts them, so no step names them. */
+function TurnHelpers({ turn }: { turn: string }) {
+  return useContext(HelpersByTurn).get(turn)?.map((h) => <HelperLine key={h.key} title={h.title} state={h.state} open={h.open} />) ?? null;
+}
+
 function TodoStep({ item }: { item: Item }) {
   const words = stepWords(item);
   if (!parseTodos(item)) return <div className="act"><span className="aicon"><Icon name="plan" size={15} /></span><span className="alabel">{words.past}</span></div>;
@@ -634,7 +678,8 @@ const ItemBody = memo(function ItemBody({ item, byParent, commandOutput, plain }
       if (parent instanceof HTMLDetailsElement) parent.open = true;
     }
     const details = element.querySelector('details');
-    if (details) details.open = true;
+    if (details && !focusItem.quiet) details.open = true;
+    if (focusItem.quiet) return;
     element.scrollIntoView({ block: focusItem.start ? 'start' : 'center' });
     element.focus({ preventScroll: true });
   }, [focusItem]);
@@ -762,12 +807,16 @@ const TurnView = memo(function TurnView({ turn, items, head = true, tail = true,
   onBranch?: (turn: Turn) => void;
   onRewind?: (turn: Turn) => void;
 }) {
+  const stepsShown = useStepsShown();
+  const causes = stepsShown ? turn.cause : turn.cause?.filter((c) => !ranCommand(c));
   const said = splitNote(turn.text);
   // Helpers that ended together reach the agent as one turn: one card each.
   const reports = helperMessages(turn.text);
   const helper = reports[0];
   const display = userMessage(said.text, turn.attachments);
   said.text = display.text;
+  // What the owner did on a card, which Helm told the agent: one quiet line.
+  const told = helmNote(display.text);
   // A prompt that is itself a command means the turn's text is that
   // command's answer - styled as a quiet result panel rather than prose.
   const commandOutput = /^\/\S+/.test((said.text ?? '').trim());
@@ -868,9 +917,11 @@ const TurnView = memo(function TurnView({ turn, items, head = true, tail = true,
           {/* One quiet line of text: the helper's short name, its words cut
               to fit, the time. A tap shows the whole message. */}
           <summary>
+            {!stepsShown && <Icon name="subagents" size={15} />}
             <span className="helper-name" ref={fadeWhenCut}>{helperName(report.from)}</span>
-            {report.status && report.status !== 'done' && <span className="helper-status">{report.status}</span>}
-            <span className="helper-line">{report.text.trim()}</span>
+            {report.status && report.status !== 'done' ? <span className="helper-status">{report.status}</span>
+              : !stepsShown && <span className="helper-status">Finished</span>}
+            <span className="helper-line">{stepsShown && report.text.trim()}</span>
             <span className="helper-time">{clock(turn.at)}</span>
           </summary>
           <Markdown text={report.text} className="prose" />
@@ -878,14 +929,20 @@ const TurnView = memo(function TurnView({ turn, items, head = true, tail = true,
       ))}
       {/* The agent started again by itself: say what ended, so the new
           work does not seem to come from nowhere. */}
-      {head && !!turn.cause?.length && (
+      {head && !!causes?.length && (
         <div className="turn wake-cause" title="The agent started again after this background work ended.">
-          {turn.cause.map((c, i) => <p key={i} className={c.status === 'failed' ? 'failed' : undefined}>
-            <Icon name={c.status === 'failed' ? 'alert' : 'subagents'} size={13} /><span>{c.summary}</span>
+          {causes.map((c, i) => <p key={i}>
+            <Icon name={ranCommand(c) ? 'terminal' : 'subagents'} size={13} /><span>{wokeLine(c.summary)}</span>
           </p>)}
         </div>
       )}
-      {head && !helper && !display.printed && !!(turn.text || turn.attachments?.length) && (
+      {head && told && (
+        <div className="turn wake-cause helm-told" data-turn-id={turn.id}>
+          <p><Icon name={told.icon} size={13} /><span>{told.line}</span></p>
+          {told.photo && <div className="turn-images"><TurnPhoto photo={{ filename: told.photo, mime: `image/${told.photo.split('.').at(-1)!.replace('jpg', 'jpeg')}`, ref: told.photo }} number={1} /></div>}
+        </div>
+      )}
+      {head && !helper && !told && !display.printed && !!(turn.text || turn.attachments?.length) && (
         <div className={`turn user${queued ? ' queued' : ''}`} data-turn-id={turn.id}><div className="bubble">
           {display.to && <span className="turn-note">To {display.to}</span>}
           {said.note && (said.note.length > 160
@@ -895,12 +952,7 @@ const TurnView = memo(function TurnView({ turn, items, head = true, tail = true,
             : <span className="turn-note">{said.note}</span>)}
           {/* Pictures sit in their own row above the words, never in the
               line of text, where they pushed it around. */}
-          {!!display.attachments?.length && <div className="turn-images">{display.attachments.map((a, i) => (a.data
-            // A blob the log has swept past still has its name, and saying
-            // so beats a browser's broken-image glyph.
-            ? <img key={i} className="turn-image" src={`data:${a.mime};base64,${a.data}`} alt={a.filename} title={`Image #${i + 1}${a.filename ? ` · ${a.filename}` : ''}`} loading="lazy" decoding="async" />
-            : <GoneImage key={i} filename={a.filename} />
-          ))}</div>}
+          {!!display.attachments?.length && <div className="turn-images">{display.attachments.map((a, i) => <TurnPhoto key={i} photo={a} number={i + 1} />)}</div>}
           <MessageText text={said.text ?? ''} />
           <span className="bubble-meta">
             {queued && <span className="tag">waiting</span>}
@@ -931,6 +983,7 @@ const TurnView = memo(function TurnView({ turn, items, head = true, tail = true,
             {outLoud(block.after)}
           </Fragment>
         ))}
+        {tail && !stepsShown && <TurnHelpers turn={turn.id} />}
         {answerNodes}
         {tail && !d && working && work.length === 0 && !turn.items.some((it) => it.status === 'streaming' && (it.kind === 'text' || isCompaction(it))) && (
           <WorkingLine turn={turn} blocked={blocked} />
@@ -1019,7 +1072,7 @@ function drawPlan(turns: Turn[]) {
   return { windowed, eagerTurns, fill };
 }
 
-export function Transcript({ place, turns, status, loaded, empty, earlier, loadingEarlier, onEarlier, onResend, onWithdraw, onBranch, onRewind, pending = [], onReviewRequest, focusItem, readVisual, readOutput, openAgent, numberedDelivery = false }: {
+export function Transcript({ place, turns, status, loaded, empty, earlier, loadingEarlier, onEarlier, onResend, onWithdraw, onBranch, onRewind, pending = [], onReviewRequest, focusItem, mark, onQuote, onLater, onLatest, readVisual, readOutput, openAgent, helpers, numberedDelivery = false }: {
   /** Names this chat: leaving and coming back keeps the reader where they were. */
   place?: string;
   turns: Turn[]; status: string; loaded: boolean; empty?: string;
@@ -1035,10 +1088,18 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
   onBranch?: (turn: Turn) => void;
   onRewind?: (turn: Turn) => void;
   focusItem?: { id: string; visit: number };
+  /** Words to show and mark: a search result, or a match of Find in chat. */
+  mark?: Mark | null;
+  /** These messages are an older part of the chat: more below, and the way to the newest. */
+  /** Put words selected in a reply in the message box, as a quote. */
+  onQuote?: (quote: string) => void;
+  onLater?: () => void | Promise<void>; onLatest?: () => void;
   readVisual?: VisualReader;
   readOutput?: (item: Item) => Promise<void>;
   /** The chat of the helper a spawn step started, if Helm knows it. */
   openAgent?: AgentLink;
+  /** The helpers Helm runs for this chat. */
+  helpers?: StartedHelper[];
 }) {
   const requestKey = pending.map(request => request.requestId).join('\0');
   // Text deltas clone the pending array too. Only changed requests should
@@ -1047,22 +1108,29 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
   // does: same path as focusItem, so folded groups open and it scrolls there.
   const [revealed, setRevealed] = useState<ItemFocus>();
   const reveal = useCallback((id: string) => setRevealed((r) => ({ id, visit: (r?.visit ?? 0) + 1 })), []);
-  useEffect(() => setRevealed(undefined), [focusItem]);
-  const shownItem = revealed ?? focusItem;
+  useEffect(() => setRevealed(undefined), [focusItem, mark]);
+  const markItem = useMemo((): ItemFocus | undefined => mark?.item ? { id: mark.item, visit: mark.visit, quiet: true } : undefined, [mark]);
+  const shownItem = revealed ?? markItem ?? focusItem;
   const requests = useMemo(() => ({ pending, review: onReviewRequest, focusItem: shownItem, readOutput }), [requestKey, onReviewRequest, shownItem, readOutput]);
   const box = useRef<HTMLDivElement>(null);
   useCopySelection(box);
   const stuck = useRef(true);
+  const size = useRef('');
+  const later = useRef(onLater);
+  later.current = onLater;
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
-    // Keep the latest line above the keyboard as the composer grows.
+    // Keep the latest line above the keyboard as the composer grows, and in
+    // view when a dock opens beside the chat.
     const resize = new ResizeObserver(() => {
+      size.current = `${el.clientWidth}x${el.clientHeight}`;
       if (stuck.current && el.clientHeight) el.scrollTop = el.scrollHeight;
     });
     resize.observe(el);
     return () => resize.disconnect();
   }, []);
+  const endJump = useRef<() => void>();
   const cameBack = useRef(place ? places.get(place) : undefined);
   useLayoutEffect(() => {
     const el = box.current;
@@ -1135,7 +1203,13 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
   const onScroll = () => {
     const el = box.current;
     if (!el) return;
-    stuck.current = el.scrollHeight - el.scrollTop - el.clientHeight < 2;
+    // New room moves the words before the observer above runs. That is not
+    // the reader leaving the last line.
+    if (stuck.current && size.current && size.current !== `${el.clientWidth}x${el.clientHeight}`) return;
+    const below = el.scrollHeight - el.scrollTop - el.clientHeight;
+    // The end of an older part is not the end of the chat: read on.
+    if (later.current && below < el.clientHeight) void later.current();
+    stuck.current = below < 2 && !later.current;
     setAway(!stuck.current);
     if (stuck.current) setUnread(false);
     cancelAnimationFrame(holdFrame.current);
@@ -1207,8 +1281,56 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
   }, [turns, revision, status, loaded, earlier, loadingEarlier, shown.length]);
   useEffect(() => () => cancelAnimationFrame(holdFrame.current), []);
 
+  // Bring the marked words on screen. Rows above are drawn on the way and move
+  // them, so aim again until the page is still or the reader takes over.
+  useEffect(() => {
+    const el = box.current;
+    if (!el || !mark) { unpaint(); return; }
+    endJump.current?.();
+    cameBack.current = undefined;
+    const node = () => el.querySelector<HTMLElement>(mark.item ? `[data-item-id="${CSS.escape(mark.item)}"]` : `.turn.user[data-turn-id="${CSS.escape(mark.turn)}"]`)
+      ?? el.querySelector<HTMLElement>(`[data-row-turn="${CSS.escape(mark.turn)}"]`);
+    const colour = () => {
+      const target = node(), own = target ? rangesIn(target, mark.needles) : [];
+      const now = mark.brief ? own : own.slice(Math.min(mark.nth, own.length - 1)).slice(0, 1);
+      const view = el.getBoundingClientRect(), all: Range[] = [];
+      if (!mark.brief) for (const row of el.querySelectorAll('.turn.user .bubble, .turn.assistant [data-item-id]')) {
+        const box = row.getBoundingClientRect();
+        if (box.height && box.bottom > view.top - view.height && box.top < view.bottom + view.height && !row.querySelector('[data-item-id]')) all.push(...rangesIn(row, mark.needles));
+      }
+      paint(all, now);
+      return { target, at: now[0] };
+    };
+    const aim = () => {
+      const { target, at } = colour();
+      if (!target) return;
+      const view = el.getBoundingClientRect(), words = at?.getBoundingClientRect();
+      const spot = words?.height ? words : target.getBoundingClientRect();
+      if (spot.top >= view.top + 48 && spot.bottom <= view.bottom - 72) return;
+      stuck.current = false; hold.current = undefined;
+      el.scrollTop += spot.top - view.top - view.height * .3;
+    };
+    const taken = ['wheel', 'touchstart', 'pointerdown'];
+    const timers = [0, 60, 160, 320, 600, 1000].map(ms => setTimeout(aim, ms));
+    const end = () => {
+      timers.forEach(clearTimeout);
+      el.removeEventListener('rowresize', aim);
+      for (const kind of taken) el.removeEventListener(kind, end);
+      if (endJump.current === end) endJump.current = undefined;
+    };
+    const over = setTimeout(end, 1500);
+    el.addEventListener('rowresize', aim);
+    for (const kind of taken) el.addEventListener(kind, end, { passive: true });
+    endJump.current = end;
+    // Rows drawn by a later scroll have the words too.
+    let recolour: ReturnType<typeof setTimeout> | undefined;
+    const scrolled = () => { recolour ??= setTimeout(() => { recolour = undefined; colour(); }, 80); };
+    if (!mark.brief) el.addEventListener('scroll', scrolled, { passive: true });
+    const gone = mark.brief ? setTimeout(unpaint, 4000) : undefined;
+    return () => { clearTimeout(over); clearTimeout(gone); clearTimeout(recolour); end(); el.removeEventListener('scroll', scrolled); unpaint(); };
+  }, [mark]);
+
   /** Jump to the previous or next thing you asked - the landmarks of a long thread. */
-  const endJump = useRef<() => void>();
   useEffect(() => () => endJump.current?.(), []);
   const step = (dir: -1 | 1) => {
     const el = box.current;
@@ -1240,6 +1362,7 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
 
   const jump = () => {
     const el = box.current;
+    if (onLatest) { onLatest(); stuck.current = true; hold.current = undefined; setUnread(false); setAway(false); return; }
     if (el) {
       el.scrollTop = el.scrollHeight;
       stuck.current = true; setUnread(false); setAway(false);
@@ -1279,6 +1402,7 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
     const eager = eagerTurns.has(t), enabled = windowed;
     const active = t === openTurn;
     const force = active || !!shownItem && t.items.some(item => item.id === shownItem.id)
+      || mark?.turn === t.id
       || !!cameBack.current?.anchors.some(anchor => anchor.includes(CSS.escape(t.id)));
     const branchable = !!onBranch && t !== turns[0];
     const below = saidBelow.has(t.id);
@@ -1306,11 +1430,19 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
     slices.current.set(key, { from: t.items, revision: t.revision, start, end, part });
     return part;
   };
+  // A sent message keeps its row when the machine's copy replaces this
+  // device's, and again when the agent confirms it. A repeat gets its own.
+  const taken = new Set<string>();
+  const rowKey = (t: Turn) => {
+    const key = t.messageId && !taken.has(t.messageId) ? t.messageId : t.id;
+    taken.add(key);
+    return key;
+  };
   const flow: ReactNode[] = [];
   for (const t of shown) {
     if (hostedIds.has(t.id)) continue;
     const hosted = insideByHost.get(t.id)?.sort((a, b) => (a.insideAt ?? 0) - (b.insideAt ?? 0));
-    if (!hosted?.length) { flow.push(view(t)); continue; }
+    if (!hosted?.length) { flow.push(view(t, undefined, true, true, rowKey(t))); continue; }
     let prev = 0;
     hosted.forEach((c, k) => {
       const cut = Math.max(prev, Math.min(c.insideAt ?? t.items.length, t.items.length));
@@ -1321,9 +1453,18 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
     flow.push(view(t, slice(t, `${t.id}#end`, prev), false, true, `${t.id}#end`));
   }
 
+  // A helper belongs to the last turn that began before it did.
+  const owners = helpers?.length ? helpers.map((h) => { let id = ''; for (const t of turns) if (t.at && t.at <= h.at) id = t.id; return id; }) : [];
+  const ownerKey = owners.join();
+  const byTurn = useMemo(() => {
+    const map = new Map<string, StartedHelper[]>();
+    owners.forEach((id, i) => { if (id) map.set(id, [...map.get(id) ?? [], helpers![i]]); });
+    return map;
+  }, [helpers, ownerKey]);
   return (
     <Busy.Provider value={working || status === 'starting'}>
     <OpenAgent.Provider value={openAgent}>
+    <HelpersByTurn.Provider value={byTurn}>
     <Requests.Provider value={requests}>
     <Reveal.Provider value={reveal}>
     <Visuals.Provider value={readVisual}>
@@ -1345,18 +1486,20 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
           {flow}
         </div>
       </div>
-      {away && <button type="button" className={`jump${unread ? ' fresh' : ''}`} onClick={jump} aria-label="Scroll to the latest message"><Icon name="arrow-down" size={14} />Latest</button>}
+      {(away || onLatest) && <button type="button" className={`jump${unread ? ' fresh' : ''}`} onClick={jump} aria-label="Scroll to the latest message"><Icon name="arrow-down" size={14} />Latest</button>}
       {prompts >= 3 && (
         <div className="turnnav" role="group" aria-label="Move between your messages">
           <button onClick={() => step(-1)} aria-label="Go to your previous message" title="previous message"><Icon name="up" size={16} /></button>
           <button onClick={() => step(1)} aria-label="Go to your next message" title="next message"><Icon name="down" size={16} /></button>
         </div>
       )}
+      {onQuote && <QuoteButton root={box} onQuote={onQuote} />}
       {zoom && <Lightbox src={zoom.src} alt={zoom.alt} onClose={() => setZoom(null)} />}
     </div>
     </Visuals.Provider>
     </Reveal.Provider>
     </Requests.Provider>
+    </HelpersByTurn.Provider>
     </OpenAgent.Provider>
     </Busy.Provider>
   );

@@ -1,8 +1,8 @@
 /**
  * What a token costs, per model, on the day it was spent.
  *
- * Rates are published per million tokens and change - Sonnet 5 had
- * introductory pricing until 2026-09-01, Codex re-cut its card on 2026-07-30 -
+ * Rates are published per million tokens and change - Codex re-cut its card on
+ * 2026-07-30 -
  * so every lookup takes the date the tokens were actually spent rather than
  * today's. That is the whole reason the scanners cache raw token counts and
  * price them at read time: a rate corrected here reaches history that will
@@ -26,6 +26,7 @@ export const CLAUDE_PRICING = {
   'claude-mythos-5': { input: 10, output: 50, cacheWrite: 12.5, cacheRead: 1 },
   'claude-mythos-5-1': { input: 10, output: 50, cacheWrite: 12.5, cacheRead: 0.25 },
   'claude-mythos-5-2': { input: 8, output: 40, cacheWrite: 10, cacheRead: 0.2 },
+  'claude-opus-5-6': { input: 4, output: 20, cacheWrite: 5, cacheRead: 0.2 },
   'claude-opus-5-5': { input: 4, output: 20, cacheWrite: 5, cacheRead: 0.2 },
   'claude-opus-5': { input: 5, output: 25, cacheWrite: 6.25, cacheRead: 0.5 },
   'claude-opus-4-8': { input: 5, output: 25, cacheWrite: 6.25, cacheRead: 0.5 },
@@ -34,7 +35,11 @@ export const CLAUDE_PRICING = {
   'claude-opus-4-5': { input: 5, output: 25, cacheWrite: 6.25, cacheRead: 0.5 },
   'claude-opus-4-1': { input: 15, output: 75, cacheWrite: 18.75, cacheRead: 1.5 },
   'claude-opus-4': { input: 15, output: 75, cacheWrite: 18.75, cacheRead: 1.5 },
-  'claude-sonnet-5-5': { input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.2 },
+  // From Sonnet 5.5 on, cache reads cost 0.05x input (checked 2026-12-30).
+  'claude-sonnet-5-6': { input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.1 },
+  'claude-sonnet-5-5': { input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.1 },
+  // The launch price stayed: the rise planned for 2026-09-01 did not happen (checked 2026-12-30).
+  'claude-sonnet-5': { input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.2 },
   'claude-sonnet-4-6': { input: 3, output: 15, cacheWrite: 3.75, cacheRead: 0.3 },
   'claude-sonnet-4-5': { input: 3, output: 15, cacheWrite: 3.75, cacheRead: 0.3 },
   'claude-sonnet-4': { input: 3, output: 15, cacheWrite: 3.75, cacheRead: 0.3 },
@@ -43,12 +48,7 @@ export const CLAUDE_PRICING = {
   'claude-haiku-5-5': { input: 0.1, output: 0.5, cacheWrite: 0.125, cacheRead: 0.01 },
   'claude-haiku-4-5': { input: 1, output: 5, cacheWrite: 1.25, cacheRead: 0.1 },
   'claude-haiku-3-5': { input: 0.8, output: 4, cacheWrite: 1, cacheRead: 0.08 },
-  // Sonnet 5 has time-boxed introductory pricing (through 2026-08-31), resolved in claudeRatesFor().
 };
-
-export const SONNET_5_INTRO_ENDS_UTC = '2026-09-01T00:00:00Z';
-export const SONNET_5_INTRO = { input: 2, output: 10, cacheWrite: 2.5, cacheRead: 0.2 };
-export const SONNET_5_STANDARD = { input: 3, output: 15, cacheWrite: 3.75, cacheRead: 0.3 };
 
 // Model names in ccusage's JSON sometimes carry a dated suffix
 // (claude-haiku-4-5-20251001) — strip it to match the rate table above.
@@ -58,16 +58,13 @@ export function normalizeClaudeModel(modelName) {
   return String(modelName ?? '').replace(/^anthropic\//, '').replace(/-(minimal|low|medium|high|xhigh|max|thinking)$/, '').replace(/-\d{8}$/, '');
 }
 
-export function claudeRatesFor(modelName, asOfDate) {
+export function claudeRatesFor(modelName) {
   const base = normalizeClaudeModel(modelName);
-  if (base === 'claude-sonnet-5') {
-    return new Date(asOfDate) < new Date(SONNET_5_INTRO_ENDS_UTC) ? SONNET_5_INTRO : SONNET_5_STANDARD;
-  }
   return Object.hasOwn(CLAUDE_PRICING, base) ? CLAUDE_PRICING[base] : null;
 }
 
-export function claudeModelCost(modelName, tokens, asOfDate) {
-  const rates = claudeRatesFor(modelName, asOfDate);
+export function claudeModelCost(modelName, tokens) {
+  const rates = claudeRatesFor(modelName);
   const { inputTokens = 0, outputTokens = 0, cacheCreationTokens = 0, cacheCreation1hTokens = 0, cacheReadTokens = 0 } = tokens;
   if (!rates) return null;
   const hour = Math.min(cacheCreation1hTokens, cacheCreationTokens);
@@ -248,7 +245,7 @@ export function cacheRatesFor(modelName, engine, asOfDate) {
   const flat = (r) => (r ? { input: r.input, cacheRead: r.cachedInput, cacheWrite: r.input } : null);
   switch (isClaudeModel(modelName) ? 'claude' : engine) {
     case 'claude': {
-      const r = claudeRatesFor(modelName, asOfDate ?? new Date().toISOString().slice(0, 10));
+      const r = claudeRatesFor(modelName);
       return r ? { input: r.input, cacheRead: r.cacheRead, cacheWrite: r.cacheWrite } : null;
     }
     case 'codex': {
@@ -259,6 +256,7 @@ export function cacheRatesFor(modelName, engine, asOfDate) {
       return flat(codexRatesFor(modelName, asOfDate));
     }
     case 'antigravity':
+    case 'agy':
       return flat(ANTIGRAVITY_PRICING[normalizeAntigravityModelName(modelName)]);
     default: {
       const r = otherRatesFor(modelName, asOfDate);
@@ -285,6 +283,15 @@ export function priceBucket(engine, modelName, tokens, date) {
       cacheReadTokens: tokens.cacheRead || 0,
     }, date);
     return c ? { ...c, total: c.input + c.output + c.cacheWrite + c.cacheRead } : null;
+  }
+  if (engine === 'antigravity' || engine === 'agy') {
+    const r = ANTIGRAVITY_PRICING[normalizeAntigravityModelName(modelName)];
+    if (!r) return null;
+    const input = ((tokens.input || 0) * r.input) / 1e6;
+    const cacheRead = ((tokens.cacheRead || 0) * r.cachedInput) / 1e6;
+    const cacheWrite = ((tokens.cacheWrite || 0) * r.input) / 1e6;
+    const output = ((tokens.output || 0) * r.output) / 1e6;
+    return { input, output, cacheWrite, cacheRead, total: input + output + cacheWrite + cacheRead };
   }
   // Codex and the OpenAI-rate engines: the bucket already holds fresh input
   // separately from cached, so this prices it directly.

@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto';
 import { realpath, readFile, stat } from 'node:fs/promises';
-import { extname, isAbsolute, normalize, relative, resolve, sep } from 'node:path';
+import { dirname, extname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path';
 import { brotliCompress, brotliDecompress, constants, gzip } from 'node:zlib';
 import { promisify } from 'node:util';
+import { makePatch } from './asset-patch.js';
 
 const compressBrotli = promisify(brotliCompress);
 const decompressBrotli = promisify(brotliDecompress);
@@ -26,6 +27,7 @@ const MIME = {
 const MIN_COMPRESS_BYTES = 512;
 const DEFAULT_CACHE_BYTES = 32 * 1024 * 1024;
 const MAX_CACHE_ENTRIES = 256;
+const MAX_PATCHES = 64;
 
 const identity = (info) => `${info.dev}:${info.ino}:${info.size}:${info.mtimeNs}`;
 
@@ -219,6 +221,22 @@ export function createStaticHandler({
     }
   };
 
+  /** `?from=<older file>`: the differences only, for an app that still holds the older one. */
+  const patches = new Map();
+  const patchFor = async (root, file, from) => {
+    if (!/^[\w-][\w.-]*\.(js|css)$/.test(from) || extname(from) !== extname(file)) return null;
+    const older = await realpath(join(dirname(file), from)).catch(() => null);
+    if (!older || older === file || !isWithin(root, older)) return null;
+    const key = `${older}\0${file}`;
+    if (!patches.has(key)) {
+      if (patches.size >= MAX_PATCHES) patches.delete(patches.keys().next().value);
+      patches.set(key, makePatch(older, file).then(async (json) => ({
+        json: Buffer.from(json), br: await compressBrotli(json, { params: { [constants.BROTLI_PARAM_QUALITY]: 9 } }),
+      })));
+    }
+    return patches.get(key).catch(() => { patches.delete(key); return null; });
+  };
+
   return async function serveStatic(req, res) {
     if (req.method !== 'GET' && req.method !== 'HEAD') return false;
 
@@ -277,6 +295,19 @@ export function createStaticHandler({
         ...securityHeaders,
       });
       res.end();
+      return true;
+    }
+
+    const from = routePath.startsWith('/assets/') && url.searchParams.get('from');
+    const patch = from && await patchFor(root, file, from);
+    if (patch) {
+      const packed = encoding === 'br';
+      const body = packed ? patch.br : patch.json;
+      res.writeHead(200, {
+        'content-type': 'application/json', 'content-length': body.length, 'x-helm-patch': '1',
+        'cache-control': cacheControl, ...vary, ...(packed ? { 'content-encoding': 'br' } : {}), ...securityHeaders,
+      });
+      res.end(req.method === 'HEAD' ? undefined : body);
       return true;
     }
 

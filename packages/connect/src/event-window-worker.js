@@ -4,12 +4,15 @@ import { parentPort, workerData } from 'node:worker_threads';
 import { EventLog } from './events.js';
 
 const readers = new Map();
-parentPort.on('message', ({ request, id, stamp, size, legacy, options, clean }) => {
+parentPort.on('message', ({ request, id, stamp, size, legacy, options, clean, stage }) => {
   if (clean) {
-    // Does this log have rows to join? Null: the caller looks for itself.
-    let result = null;
-    try { result = !!new EventLog(workerData.dir).compactable(clean); } catch { /* as above */ }
-    parentPort.postMessage({ request, result });
+    // A failed read must not mark a log clean.
+    try {
+      const count = new EventLog(workerData.dir).prepareCompact(clean, stage);
+      parentPort.postMessage({ request, result: { count } });
+    } catch (error) {
+      parentPort.postMessage({ request, result: { error: error.message, code: error.code } });
+    }
     return;
   }
   try {

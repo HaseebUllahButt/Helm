@@ -98,6 +98,31 @@ test('a replacement script never serves the previous build’s compressed bytes'
   });
 });
 
+test('an app that holds an older file gets only the differences', async () => {
+  const root = await mkdtemp(join(temp, 'patch-'));
+  await mkdir(join(root, 'assets'));
+  const before = Array.from({ length: 4000 }, (_, i) => `const value${i} = ${i * 7919 % 10007};`).join('');
+  const after = before.replace('const value2000 =', 'const added = "é";const value2000 =').slice(40);
+  await writeFile(join(root, 'assets/index-aaaaaaaa.js'), before);
+  await writeFile(join(root, 'assets/index-bbbbbbbb.js'), after);
+  await writeFile(join(root, 'secret.js'), before);
+  await withStaticServer(root, async (url) => {
+    const file = `${url}/assets/index-bbbbbbbb.js`;
+    const res = await collectResponse(`${file}?from=index-aaaaaaaa.js`, { headers: { 'accept-encoding': 'br' } });
+    assert.equal(res.headers['x-helm-patch'], '1');
+    assert.ok(res.body.length < 300, `${res.body.length} bytes`);
+    const { ops } = JSON.parse(brotliDecompressSync(res.body));
+    let made = '', at = 0;
+    for (const op of ops) { if (typeof op === 'string') made += op; else { at += op[0]; made += before.slice(at, at + op[1]); at += op[1]; } }
+    assert.equal(made, after);
+    for (const from of ['index-cccccccc.js', '..%2Fsecret.js', 'index-bbbbbbbb.js']) {
+      const whole = await collectResponse(`${file}?from=${from}`);
+      assert.equal(whole.headers['x-helm-patch'], undefined);
+      assert.equal(whole.body.toString(), after);
+    }
+  });
+});
+
 test('static paths reject malformed encodings and symlinks outside the web root', async () => {
   const root = join(temp, 'contained');
   const outside = join(temp, 'outside.txt');

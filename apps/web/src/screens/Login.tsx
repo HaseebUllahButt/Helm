@@ -1,3 +1,4 @@
+import { ErrorBar } from '../ErrorBar';
 import { canUsePasskeys, signInWithPasskey } from '../passkeys';
 import { browserProofKey } from '../hubAuth';
 import { errorMessage } from '../errors';
@@ -244,7 +245,7 @@ export function Login({ notice, onDone }: { notice?: string; onDone: (a: Auth) =
           <button className="primary" disabled={busy || usingPasskey || !endpoint || !secret}>
             {busy ? 'pairing…' : 'Pair this device'}
           </button>
-          {error && <div className="error">{error}</div>}
+          <ErrorBar text={error} onClose={() => setError('')} />
           <p className="note" style={{ marginTop: 14, textAlign: 'center' }}>
             On a paired computer, open <b>Settings → Devices → Pair another device</b> or run <code>helm add controller</code>.
           </p>
@@ -279,30 +280,29 @@ export function AddMachine({ client }: { client: Client }) {
     finally { setBusy(false); }
   };
   const command = invite ? `helm join '${invite.link}'` : '';
-  return (
-    <>
-      <div className="row">
-        <span className="grow">
-          <span className="rt">Add a computer</span>
-          <span className="rm">Install Helm there. Run the join command.</span>
-        </span>
-      </div>
-      <select aria-label="Computer kind" value={role} onChange={(e) => { setRole(e.target.value as typeof role); setInvite(null); }}>
-        <option value="pc">Laptop or desktop</option>
-        <option value="vm">Server (virtual machine)</option>
-      </select>
-      <button className="row" disabled={busy} onClick={makeInvite}>
-        <span className="grow"><span className="rt">{busy ? 'making a command…' : 'Create join command'}</span></span>
-      </button>
-      {invite && (now >= invite.expiresAt ? <p className="note">This invite expired. Create a new command.</p> : <>
-        <pre className="snippet">{command}</pre>
-        <button className="row" onClick={async () => {
-          try { await navigator.clipboard.writeText(command); setCopied(true); }
-          catch { setError('Helm cannot copy the command. Select the command to copy it.'); }
-        }}><span className="grow"><span className="rt">{copied ? 'copied' : 'Copy join command'}</span></span></button>
-        <p className="note">Use this command once. It expires in 10 minutes.</p>
-      </>)}
-      {error && <div className="error">{error}</div>}
-    </>
-  );
+  const old = !!invite && now >= invite.expiresAt;
+  // The command is still on screen, so make a new one. After three, nobody waits for it.
+  const renewed = useRef(0);
+  const renews = old && renewed.current < 3 && !error;
+  useEffect(() => { if (renews && !document.hidden && !busy) { renewed.current += 1; void makeInvite(); } }, [renews, now]);
+  return <div className="set-form">
+    <p>Install Helm on the computer. Then run the join command there.</p>
+    <select aria-label="Computer kind" value={role} onChange={(e) => { setRole(e.target.value as typeof role); setInvite(null); }}>
+      <option value="pc">Laptop or desktop</option>
+      <option value="vm">Server (virtual machine)</option>
+    </select>
+    {invite && !old && <>
+      <pre className="snippet">{command}</pre>
+      <p>Use this command once. It expires in 10 minutes.</p>
+    </>}
+    {old && <p role="status">{renews || busy ? 'Helm is making a new command.' : 'This command expired.'}</p>}
+    <ErrorBar text={error} onClose={() => setError('')} />
+    <div className="set-actions">
+      {invite && !old ? <button className="set-btn" onClick={async () => {
+        try { await navigator.clipboard.writeText(command); setCopied(true); }
+        catch { setError('Helm cannot copy the command. Select the command to copy it.'); }
+      }}>{copied ? 'Copied' : 'Copy join command'}</button>
+        : <button className="set-btn" disabled={busy} onClick={makeInvite}>{busy ? 'Creating…' : 'Create join command'}</button>}
+    </div>
+  </div>;
 }

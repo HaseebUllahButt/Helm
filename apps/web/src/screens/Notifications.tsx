@@ -1,6 +1,7 @@
 import { errorMessage } from '../errors';
 import { useEffect, useRef, useState } from 'react';
-import { Icon } from '../Icon';
+import { ErrorBar } from '../ErrorBar';
+import { Row, Switch } from '../SettingsParts';
 import { Client } from '../client';
 
 interface InstallPromptEvent extends Event {
@@ -99,26 +100,13 @@ export function Notifications({ client }: { client: Client }) {
   };
 
   if (state === 'unknown' || state === 'unsupported') return null;
-  return (
-    <>
-      {state === 'blocked' ? (
-        <p className="note setup-open">
-          The browser blocks notifications. Allow them in the browser settings, then reload the page.
-        </p>
-      ) : (
-        <button className="row" disabled={busy} onClick={state === 'on' ? disable : enable}>
-          <span className="grow">
-            <span className="rt">Notify this device</span>
-            <span className="rm">Receive alerts when a chat needs you or finishes.</span>
-          </span>
-          <span className={`tag${state === 'on' ? ' key' : ''}`}>
-            {busy ? '\u2026' : state === 'on' ? 'on' : 'off'}
-          </span>
-        </button>
-      )}
-      {error && <p className="note setup-open">{error}</p>}
-    </>
-  );
+  const flip = () => { if (!busy) void (state === 'on' ? disable() : enable()); };
+  return <>
+    {state === 'blocked'
+      ? <Row id="notifications" name="Notifications" value="Blocked" help={<p>Allow notifications for this site in the browser settings. Then reload Helm.</p>} />
+      : <Row id="notifications" name="Notifications" control={<Switch label="Notifications" on={state === 'on'} disabled={busy} onChange={flip} />} />}
+    <ErrorBar text={error} onClose={() => setError('')} />
+  </>;
 }
 
 /**
@@ -202,23 +190,9 @@ export function InstallPwa() {
   }, []);
 
   if (standalone || (!offer && !ios)) return null;
-  return (
-    <>
-      {offer ? (
-        <button className="row" onClick={async () => {
-          await offer.prompt();
-          await offer.userChoice;
-          setOffer(null);
-        }}>
-          <span className="grow">
-            <span className="rt">Install Helm app</span>
-            <span className="rm">Open Helm as an app.</span>
-          </span>
-          <span className="chev"><Icon name="forward" size={15} /></span>
-        </button>
-      ) : (
-        <p className="note install-note setup-open">Tap Share on your iPhone or iPad. Select Add to Home Screen.</p>
-      )}
-    </>
-  );
+  return offer ? <Row name="Install Helm" plain onClick={async () => {
+    await offer.prompt();
+    await offer.userChoice;
+    setOffer(null);
+  }} /> : <Row name="Install Helm" help={<p>Tap Share. Then tap Add to Home Screen.</p>} />;
 }

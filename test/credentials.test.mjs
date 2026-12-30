@@ -121,6 +121,22 @@ test('agy oauth token reports the google expiry and id_token email', () => {
   assert.equal(c.refresh, true);
 });
 
+test('antigravity reads its oauth token from antigravity-acp, not antigravity-cli', () => {
+  const home = tmpHome();
+  write(home, 'antigravity-acp/antigravity-oauth-token', JSON.stringify({
+    token: {
+      access_token: 'ya29.' + 'y'.repeat(80),
+      refresh_token: 'r'.repeat(50),
+      expiry: '2026-10-01T14:22:34Z',
+    },
+    auth_method: 'consumer',
+    id_token: jwt({ email: 'acp@example.com' }),
+  }));
+  const [c] = credentialScan(profile('antigravity', { GEMINI_HOME: home }), { now: NOW, environ: {} });
+  assert.equal(c.account, 'acp@example.com');
+  assert.equal(c.expired, false);
+});
+
 test('env tokens are attributed to resolved profile secrets or daemon', () => {
   const home = tmpHome();
   const viaProfile = credentialScan(

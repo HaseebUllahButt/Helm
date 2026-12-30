@@ -3,10 +3,12 @@ import { useNow } from '../useNow';
 import type { Client, Environment, Session } from '../client';
 import { errorMessage } from '../errors';
 import { ErrorBar } from '../ErrorBar';
+import { useHeld } from '../keep';
+import { UnsavedNote } from '../UnsavedNote';
 import { EngineMark } from '../EngineMark';
 import { BackIcon, Icon } from '../Icon';
 import { Route } from '../Route';
-import { draftChat, onStartingChat, retryChat, sendWhenReady, startingChat, unsendChat } from '../startingChats';
+import { draftChat, onStartingChat, retryChat, sendWhenReady, startingChat, startingChatKey, unsendChat } from '../startingChats';
 import { Composer } from './Composer';
 import { SLOW_LINK_MS } from './DeliveryStatus';
 import { EmptyChat, useDockLift } from './EmptyChat';
@@ -27,10 +29,10 @@ export function StartingChatView({ client, env, startId, onBack, onOpen, onChoos
   onChooseFolder?: () => void;
   onSwitchAccount?: (folder: string | null) => void;
 }) {
-  const [saveError, setSaveError] = useState('');
+  const [error, setError] = useState('');
   const [signingIn, setSigningIn] = useState(false);
   const numbered = useNumberedDelivery(client, env);
-  const safely = (run: () => void) => { try { run(); setSaveError(''); } catch { setSaveError('Cannot save this chat. Keep your text and try again.'); } };
+  const unsaved = useHeld(startingChatKey(startId));
   const [, redraw] = useState(0);
   const chat = startingChat(startId);
   const [draft, setDraftRaw] = useState(() => chat?.draft ?? '');
@@ -66,7 +68,7 @@ export function StartingChatView({ client, env, startId, onBack, onOpen, onChoos
   const failed = chat.state === 'failed';
   const missingFolder = numbered && chat.errorCode === 'chat_folder_missing';
   const waited = Math.floor((now - chat.since) / 1000);
-  const setDraft = (text: string) => { setDraftRaw(text); safely(() => draftChat(startId, text)); };
+  const setDraft = (text: string) => { setDraftRaw(text); draftChat(startId, text); };
 
   return (
     <>
@@ -91,12 +93,12 @@ export function StartingChatView({ client, env, startId, onBack, onOpen, onChoos
           <p><b>The agent did not start.</b> {missingFolder ? 'Helm cannot find the chat folder.' : chat.error}</p>
           {missingFolder && chat.folder && <p className="recovery-folder">{chat.folder}</p>}
           <div className="starting-actions">
-            <button className="primary" onClick={() => numbered ? safely(() => retryChat(client, startId, true)) : retryChat(client, startId)}><Icon name="refresh" size={14} />Try again</button>
+            <button className="primary" onClick={() => retryChat(client, startId, numbered)}><Icon name="refresh" size={14} />Try again</button>
             {numbered && chat.errorCode === 'account_sign_in' && ['claude', 'codex', 'devin', 'pi'].includes(chat.engine) && onOpen &&
               <button className="ghost" disabled={signingIn || !env.online} onClick={() => {
                 setSigningIn(true);
                 void client.rpc<{ session: Session }>(env.id, 'session.sign-in', { profileId: chat.profileId })
-                  .then(({ session }) => onOpen(session)).catch(error => setSaveError(errorMessage(error)))
+                  .then(({ session }) => onOpen(session)).catch(error => setError(errorMessage(error, { machine: env.name })))
                   .finally(() => setSigningIn(false));
               }}>Sign in</button>}
             {numbered && ['account_sign_in', 'account_limit'].includes(chat.errorCode ?? '') && onSwitchAccount &&
@@ -113,14 +115,15 @@ export function StartingChatView({ client, env, startId, onBack, onOpen, onChoos
         <EmptyChat cwd={chat.folder ?? undefined} quick={!chat.folder} machine={env.name} agent={chat.agent}
           note={!failed && <span className="starting-line" role="status"> · <Icon name="think" size={12} />starting…</span>} />
       )}
-      <Transcript turns={turns} status="idle" loaded empty="" onWithdraw={failed || !message || chat.session ? undefined : () => safely(() => unsendChat(startId))} />
+      <Transcript turns={turns} status="idle" loaded empty="" onWithdraw={failed || !message || chat.session ? undefined : () => unsendChat(startId)} />
       {message && !failed && <p className="starting-note" role="status"><Icon name="think" size={12} />{waited >= 3 && (client.latency?.(env.id) ?? 0) >= SLOW_LINK_MS
         ? `${env.name}'s link is slow. Your message waits to send.` : `Sends as soon as ${chat.agent} is ready.`}</p>}
-      <ErrorBar text={saveError} />
+      <ErrorBar className="floating" text={error} onClose={() => setError('')} />
+      <UnsavedNote words={unsaved && !!(draft || message)} />
       <Composer
         draft={draft} setDraft={setDraft} engine={chat.engine} keys={false}
         canAttach={false} statusLine={<LimitsLine windows={limits} account={chat.profileId} />}
-        onSend={() => { if (draft.trim()) safely(() => sendWhenReady(startId, draft)); }}
+        onSend={() => { if (draft.trim()) sendWhenReady(startId, draft); }}
       />
     </>
   );

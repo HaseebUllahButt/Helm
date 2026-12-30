@@ -7,13 +7,14 @@ import { EngineMark } from '../EngineMark';
 import { sendAction } from '../send/store';
 import { BackIcon, Icon } from '../Icon';
 import { Client, chatFolder, type Environment, type Session, type SendJob, type InventorySession, type Project } from '../client';
-import { money, busyWord, needsAttention, runningThread } from '../format';
+import { money, busyWord, needsAttention, runningThread, waitsForOwner } from '../format';
 import { engineOf } from '../engines';
 import { useLiveInterval } from '../useLiveInterval';
 import { shortPath, ownTerminal, byRecent, ago } from './common';
 import { Meter, Gear } from './icons';
 import { Fold, StatusChip, ThreadActions } from './ThreadRows';
 import { BrowserTabs, hasBrowserTabs } from '../session/BrowserTabs';
+import { ErrorBar } from '../ErrorBar';
 
 /**
  * A folder's short name, and the path only when it says something extra.
@@ -625,7 +626,7 @@ export function EnvView({ needs, client, env, wide, sessions, remembered, rememb
                     </span>
                     {runningThread(s) && !attention(s)
                       ? <span className="chip exited">Last status: {busyWord(s.status, s.compacting)}</span>
-                      : <StatusChip status={s.status === 'working' && s.compacting ? 'compacting' : s.status} at={s.updatedAt} />}
+                      : <StatusChip status={waitsForOwner(s) ? 'blocked' : s.status === 'working' && s.compacting ? 'compacting' : s.status} at={s.updatedAt} />}
                   </div>
                 </button>
               ))}
@@ -652,8 +653,8 @@ export function EnvView({ needs, client, env, wide, sessions, remembered, rememb
           <button className="linkish addproject" onClick={onAddProject}><Icon name="plus" size={14} />Add a project shortcut</button>
         )}
 
-        {projectError && <div className="error">{projectError}</div>}
-        {error && <div className="error">{error}</div>}
+        <ErrorBar text={projectError} onClose={() => setProjectError('')} />
+        <ErrorBar text={error} onClose={() => setError('')} />
       </div></div>
 
       {undo && (
@@ -772,7 +773,7 @@ function SessionRow({ s, onOpen, onRename, onPin, onArchive, onDelete, onBrowser
           {(s.pending ?? 0) > 1 && <span className="badge">{s.pending}</span>}
           {busy ? <span className="chip working"><i />opening</span>
             : offline && runningThread(s) && !needsAttention(s) ? <span className="chip exited">Last status: {busyWord(s.status, s.compacting)}</span>
-            : <StatusChip status={runningThread(s) && !needsAttention(s) ? busyWord(s.status, s.compacting) : s.status} at={s.updatedAt} />}
+            : <StatusChip status={runningThread(s) && !needsAttention(s) ? busyWord(s.status, s.compacting) : waitsForOwner(s) ? 'blocked' : s.status} at={s.updatedAt} />}
         </Main>
         {!selecting && managed && <ThreadActions s={s} onRename={onRename} onPin={onPin} onBrowserTabs={onBrowserTabs} onArchive={onArchive} onDelete={onDelete} />}
       </div>

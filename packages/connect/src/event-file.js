@@ -106,6 +106,8 @@ export class EventFile {
         const start = positions[n], end = positions[n + 1], seq = positions[n + 2], kind = positions[n + 3];
         if (kind === 0) {
           const index = this.#position(seq, offset + start, offset + end);
+          // This slot can still hold a parsed row from the previous lap.
+          if (this.#recent) this.#recent[index % this.#recent.length] = undefined;
           const from = joinedFrom(bytes, start, end);
           if (from != null && from < seq) this.froms.set(index, from);
         }
@@ -119,11 +121,6 @@ export class EventFile {
       const last = bytes.lastIndexOf(10);
       if (last >= 0) this.complete = offset + last + 1;
       if (!this.#snapshot) this.#recent = null;
-      if (this.#recent) {
-        for (let n = Math.max(0, this.seqs.length - this.#recent.length); n < this.seqs.length; n++) {
-          this.#recent[n % this.#recent.length] = JSON.parse(bytes.toString('utf8', this.starts[n], this.ends[n]));
-        }
-      }
       return;
     }
     for (let from = 0; from < bytes.length;) {
@@ -168,7 +165,11 @@ export class EventFile {
 
   event(index, cache) {
     if (index < 0 || index >= this.seqs.length) return null;
-    if (this.#recent && index >= this.seqs.length - this.#recent.length) return this.#recent[index % this.#recent.length];
+    if (this.#recent && index >= this.seqs.length - this.#recent.length) {
+      // record() already parsed turns and tool calls. Read other rows on demand.
+      const event = this.#recent[index % this.#recent.length];
+      if (event) return event;
+    }
     try {
       if (this.#snapshot) return JSON.parse(this.#snapshot.toString('utf8', this.starts[index], this.ends[index]));
       if (!cache) return JSON.parse(this.read(this.starts[index], this.ends[index]).toString('utf8'));

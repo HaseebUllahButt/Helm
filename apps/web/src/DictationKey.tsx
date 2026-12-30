@@ -1,7 +1,8 @@
 import { errorMessage } from './errors';
 import { useState, type FormEvent } from 'react';
 import type { Client, Environment } from './client';
-import { Icon } from './Icon';
+import { ErrorBar } from './ErrorBar';
+import { Card, Page, Row } from './SettingsParts';
 import { keepVoice } from './session/voice';
 
 /**
@@ -9,8 +10,8 @@ import { keepVoice } from './session/voice';
  * kept on every machine that is on - so the microphone works whichever of
  * them is awake. A machine without it still dictates through one with it.
  */
-export function DictationKey({ client, envs, onSaved }: {
-  client: Client; envs: Environment[]; onSaved: (envIds: string[]) => void;
+export function VoiceView({ client, envs, onBack, onSaved }: {
+  client: Client; envs: Environment[]; onBack: () => void; onSaved: (envIds: string[]) => void;
 }) {
   const [adding, setAdding] = useState(false);
   const [key, setKey] = useState('');
@@ -20,9 +21,6 @@ export function DictationKey({ client, envs, onSaved }: {
 
   const online = envs.filter((e) => e.online);
   const withKey = envs.filter((e) => e.info.voice);
-  const status = withKey.length
-    ? `Dictation uses ${withKey.map((e) => e.name).join(', ')}.`
-    : 'Add a key to show the microphone.';
 
   const save = async (e: FormEvent) => {
     e.preventDefault();
@@ -59,43 +57,25 @@ export function DictationKey({ client, envs, onSaved }: {
     } finally { setBusy(false); }
   };
 
-  return (
-    <div className="links">
-      <div className="rows">
-        <div className="row tall">
-          <span className="grow">
-            <span className="rt">Dictation key</span>
-            <span className="rm">{status}</span>
-          </span>
-          {!adding && (
-            <button className="ghost" style={{ width: 'auto', margin: 0 }} onClick={() => { setAdding(true); setResult(''); }}>
-              {withKey.length ? 'Change' : 'Add'}
-            </button>
-          )}
-        </div>
-      </div>
-      {adding && (
-        <form className="link-form" onSubmit={save}>
-          <label>Groq key
-            {/* Plain text, not a password field: hidden fields make the
-                browser offer to save a password, which is a web page's question. */}
-            <input className="field" type="text" placeholder="gsk_…" value={key} autoFocus
-                   autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} data-1p-ignore
-                   onChange={(e) => setKey(e.target.value)} />
-          </label>
-          <p className="note" style={{ margin: 0 }}>
-            Get a key at console.groq.com/keys. Your machines save the key. This device does not save it.
-          </p>
-          <div className="link-actions">
-            <button type="button" className="ghost" onClick={() => { setAdding(false); setKey(''); setError(''); }}>Cancel</button>
-            <button className="primary" disabled={busy || !key.trim() || !online.length}>
-              {busy ? 'Helm is checking the key.' : <><Icon name="check" size={14} /> Save</>}
-            </button>
+  return <Page title="Voice typing" onBack={onBack}>
+    <Card>
+      <Row name="Groq key" value={adding ? undefined : withKey.length ? `On ${withKey.map(e => e.name).join(', ')}` : 'Not set'}
+        help={<p>Voice typing uses Groq to turn speech into text. Your machines save the key. This device does not save it.</p>}
+        control={!adding && <button className="set-btn" onClick={() => { setAdding(true); setResult(''); }}>{withKey.length ? 'Change' : 'Add key'}</button>}>
+        {adding && <form className="set-form" onSubmit={save}>
+          {/* Plain text, not a password field: hidden fields make the
+              browser offer to save a password, which is a web page's question. */}
+          <input className="field" type="text" aria-label="Groq key" placeholder="gsk_…" value={key} autoFocus
+            autoComplete="off" autoCapitalize="off" autoCorrect="off" spellCheck={false} data-1p-ignore onChange={(e) => setKey(e.target.value)} />
+          <p>Get a key at console.groq.com/keys.</p>
+          <div className="set-actions">
+            <button type="button" className="set-btn" onClick={() => { setAdding(false); setKey(''); setError(''); }}>Cancel</button>
+            <button className="primary" disabled={busy || !key.trim() || !online.length}>{busy ? 'Checking the key…' : 'Save'}</button>
           </div>
-        </form>
-      )}
-      {result && <p className="note">{result}</p>}
-      {error && <div className="error">{error}</div>}
-    </div>
-  );
+        </form>}
+      </Row>
+    </Card>
+    {result && <p className="set-note" role="status">{result}</p>}
+    <ErrorBar text={error} onClose={() => setError('')} />
+  </Page>;
 }

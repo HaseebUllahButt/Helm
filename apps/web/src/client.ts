@@ -15,8 +15,10 @@ import { HubAuth, browserProofKey, type HubTrust } from './hubAuth';
  */
 
 import { isLegacyInputReceipt, newMessageId, retryableDelivery } from '@helm/protocol/reliable-input';
-import { txn } from './idb';
-import { loadList, saveList } from './listStore';
+import { txn, txnKept } from './idb';
+import { keep } from './keep';
+import { loadList, saveList, type HeldList } from './listStore';
+import { keepSent } from './session/photos';
 import { workspaceScope } from './workspaceCache';
 
 export type Status = 'idle' | 'working' | 'blocked' | 'done' | 'shell' | 'exited' | 'unknown';
@@ -47,6 +49,7 @@ export interface Environment {
     voice?: boolean;
     /** Named agent messages and reply history. */
     agentMessages?: boolean;
+    dotInbox?: boolean;
     /** A new helper task can carry pasted pictures and files. */
     helperAttachments?: boolean;
     /** Runs helpers for chats on other machines (helm delegate --machine). */
@@ -58,6 +61,8 @@ export interface Environment {
     version?: { commit: string; full?: string; time?: number; dirty?: boolean; dir?: string; branch: string; subject: string; updatable: boolean } | null;
     /** This machine and another both have their own saved changes. */
     sync?: { diverged?: boolean; with?: string; reason?: string } | null;
+    /** This machine could not read its saved chat list. The hub's copy can be old: ask the machine. */
+    chatListNotice?: { id: string; text: string } | null;
     /** Whether normal `claude`/`codex` commands typed here show up in Helm. */
     cliLink?: { on: boolean; commands: string[] };
   };
@@ -208,7 +213,7 @@ export interface Session {
     parentMachine?: string };
   /** This chat's helpers on other machines, with the state each one last sent. */
   removed?: boolean;
-  remoteHelpers?: { result?: DelegationResult; removed?: boolean; team?: { background?: boolean; working: number; blocked: number; failed: number }; machine: string; id: string; title?: string; status?: string; startedAt?: number; finishedAt?: number; dismissedFailureAt?: number; archived?: boolean }[];
+  remoteHelpers?: { result?: DelegationResult; removed?: boolean; team?: { background?: boolean; working: number; blocked: number; failed: number }; machine: string; id: string; title?: string; status?: string; /** Has an open card. */ waits?: boolean; startedAt?: number; finishedAt?: number; dismissedFailureAt?: number; archived?: boolean }[];
   taskTransfer?: TaskReturnState & { handoffId: string; role: 'source' | 'destination'; machineId: string; machineName: string };
   parent?: { machineId: string; sessionId: string };
   /** Set while Helm moves this chat to another machine with its conversation. */
@@ -249,6 +254,7 @@ export interface NativeAgentDetail extends NativeAgent {
 export interface CliAgent {
   id: string; label: string; engine: string; account: string;
   auth: 'authenticated' | 'unauthenticated' | 'unknown'; available: boolean;
+  authReason?: 'verification_required' | string;
   models?: string[]; labels?: Record<string, string>; defaultModel?: string | null;
   modes: Mode[];
   defaultMode?: string | null;
@@ -384,6 +390,12 @@ export interface UsageReport {
    * Claude folder, so a merge counts each once.
    */
   estimates?: (UsageGroup & { id: string; date: string })[];
+}
+
+/** `first`: how many replies had their first words after 1.1^step milliseconds. */
+export interface WorkReport {
+  days: { date: string; tools: number; failed: number; first: Record<string, number> }[];
+  tools: { tool: string; calls: number }[];
 }
 
 /** The share of input tokens that came back out of the prompt cache. */
@@ -537,6 +549,10 @@ type Pending = {
   readKey?: string;
   quietAfter?: number;
   payloadAt?: number;
+  /** The machine asked, and the pieces of its reply so far: how fast the link is. */
+  machine?: string; partAt?: number; parts?: number;
+  /** A photo or recording on its way up in pieces. */
+  uploading?: boolean;
   sentAt?: Partial<Record<RpcRoute, number>>;
 };
 type Listener = (env: string, kind: string, payload: any) => void;
@@ -609,19 +625,62 @@ const DC_CHUNK_TYPE = 'dc-chunk';
 // the other reads use /api/read.
 // Untracked writes must never acquire replay semantics.
 const HTTP_READ_METHODS = new Set([
-  'session.events', 'session.messages', 'session.visual', 'session.list', 'model.list',
+  'session.events', 'session.messages', 'session.visual', 'session.photo', 'session.list', 'model.list',
   'session.commands', 'env.info', 'session.watch', 'session.unwatch',
   'project.list', 'net.routes', 'session.action-status',
 ]);
+/**
+ * Questions that change nothing, so asking twice is safe. When the link
+ * drops or Helm restarts, the app waits for the machine and asks once more.
+ */
+const SAFE_READS = new Set([...HTTP_READ_METHODS,
+  'agent.list', 'browser.list', 'chat.move-status', 'cli.versions', 'forward.list', 'fs.index', 'fs.list', 'fs.search',
+  'git.account', 'git.accounts', 'git.diff', 'git.file', 'git.files', 'git.graph', 'git.jobs', 'git.pr-detail', 'git.prs', 'git.status',
+  'github.find', 'github.repos', 'guest.options', 'integrations.list', 'keys.list', 'machine.stats', 'model.news', 'owner.get',
+  'profile.list', 'schedule.list', 'screen.status', 'send.list', 'send.status', 'session.agent-messages', 'session.inventory',
+  'session.search', 'share.list', 'sidebar.get', 'task.status', 'tool.list', 'transfer.preview', 'usage.limits', 'usage.report', 'usage.work', 'voice.direct',
+]);
+for (const live of ['session.watch', 'session.unwatch', 'session.action-status']) SAFE_READS.delete(live);
+/** A Helm update restarts a machine in a few seconds. */
+const LINK_BACK_MS = 8000;
+const lostLink = (error: any) => ['offline', 'disconnected'].includes(error?.code)
+  || /^(?:not connected|disconnected|environment is not connected)$|connection (?:closed|lost)|failed to fetch|network ?error|is restarting/i.test(error?.message ?? '');
+
 /** Reads a chat screen sends beside its first page; they wait for it. */
 const AFTER_FIRST_PAGE = new Set(['session.list', 'session.commands', 'model.list', 'usage.limits', 'git.status']);
 const FIRST_PAGE_WAIT_MS = 4000;
+/** The chats a device with no list asks for first. */
+const FIRST_ROWS = 40;
+/** A reply gets this long on a socket that works before the backup route starts. */
+const BUSY_LINK_MS = 12_000;
+/** Reply text per ms, before compression. Below this a link is slow: about 30 KB/s on the wire. */
+const SLOW_CHARS_PER_MS = 120;
+/** One link speed counts this long. */
+const PACE_MS = 5 * 60_000;
+/** No reply came back faster than this: a weak link, before a large reply can prove it. */
+const FAR_MS = 450;
+/** Pieces of a photo on their way at once: few on a slow link, so small requests pass. */
+const UPLOAD_SLOW = 4, UPLOAD_FAST = 32;
 
 /** A held chat list with a machine's changes applied, or null if they do not fit it. */
 function applyListChanges(held: Session[], r: any): Session[] | null {
   if (typeof r?.digest !== 'string') return null;
   if (r.unchanged) return held;
-  if (!Array.isArray(r.ids) || !Array.isArray(r.changed)) return null;
+  if (!Array.isArray(r.changed)) return null;
+  // Rows that stay keep their order; `at` holds the new place of each changed one.
+  if (Array.isArray(r.gone) && Array.isArray(r.at) && r.at.length === r.changed.length) {
+    const out = new Set<string>([...r.gone, ...r.changed.map((s: Session) => s.id)]);
+    const rows = held.filter((s) => !out.has(s.id));
+    const next: Session[] = [];
+    let row = 0;
+    r.at.forEach((place: number, i: number) => {
+      while (next.length < place && row < rows.length) next.push(rows[row++]);
+      next.push(r.changed[i]);
+    });
+    for (; row < rows.length; row++) next.push(rows[row]);
+    return next;
+  }
+  if (!Array.isArray(r.ids)) return null;
   const byId = new Map(held.map((s) => [s.id, s]));
   for (const s of r.changed) byId.set(s.id, s);
   const rebuilt = r.ids.map((id: string) => byId.get(id));
@@ -810,6 +869,8 @@ function probeInTwoPhases(endpoints: string[], token: string, settleAfter = PROB
 
 export class Client {
   private ws: WebSocket | null = null;
+  /** When the hub's socket last brought anything. */
+  private heardAt = 0;
   private seq = 0;
   private pending = new Map<string, Pending>();
   private listeners = new Set<Listener>();
@@ -875,6 +936,7 @@ export class Client {
     // impossible becomes possible - the phone that just joined the wifi the
     // machine is on. Do not make it wait out a backoff to find that out.
     for (const env of [...this.peers.keys()]) this.dropDirect(env);
+    this.pace.clear();
     this.connectVersion++;
     for (const cleanup of this.socketCleanups) cleanup();
     this.disconnectSocket?.('network changed', false);
@@ -1160,7 +1222,7 @@ export class Client {
     this.socketCleanups.add(cancel);
     const ready = this.auth.protocols(hub).then(protocols => new Promise<WebSocket>((resolve, reject) => {
       if (cancelled) { reject(new Error('connection superseded')); return; }
-      ws = new WebSocket(`${hub.replace(/^http/, 'ws')}/ws?chunks=1`, protocols);
+      ws = new WebSocket(`${hub.replace(/^http/, 'ws')}/ws?chunks=1&pieces=1`, protocols);
       const timer = setTimeout(() => finishSocket?.(new Error('socket connection timed out')), 20_000);
       finishSocket = (error?: Error) => {
         clearTimeout(timer); this.socketCleanups.delete(cancel);
@@ -1281,7 +1343,7 @@ export class Client {
     }
     if (this.closed || version !== this.connectVersion) { prepared?.cancel(); return; }
     await new Promise<void>((resolve, reject) => {
-      const url = `${hub.replace(/^http/, 'ws')}/ws?chunks=1`;
+      const url = `${hub.replace(/^http/, 'ws')}/ws?chunks=1&pieces=1`;
       // Keep credentials out of URLs and access logs.
       const ws = prepared?.ws ?? new WebSocket(url, protocols);
       if (!migrating) this.ws = ws;
@@ -1350,7 +1412,7 @@ export class Client {
           awaiting = true;
           // Measure the grace from the ping, not from the preceding idle gap.
           lastReceived = Date.now();
-          try { ws.send(JSON.stringify({ t: 'ping' })); } catch { stop('connection stopped responding'); }
+          try { this.ping(ws); } catch { stop('connection stopped responding'); }
         }
       };
       const probeSocket = (reset = false) => {
@@ -1419,11 +1481,15 @@ export class Client {
         if (stopped) return;
         const msg = this.accumulate(assembly, ev.data, rid => {
           lastReceived = Date.now(); awaiting = false;
+          if (this.ws === ws) this.heardAt = lastReceived;
           this.notePayload(ws, rid);
         });
         if (!msg) return;
         lastReceived = Date.now(); awaiting = false;
+        if (this.ws === ws) this.heardAt = lastReceived;
         if (msg.t === 'ping') { ws.send(JSON.stringify({ t: 'pong' })); return; }
+        if (msg.t === 'pong') { this.pings.get(ws)?.shift()?.(); return; }
+        if (msg.t === 'welcome') { if (msg.pieces === 1) this.joins.add(ws); return; }
         if (msg.t === 'rpcResult') {
           if (this.pending.get(msg.id)?.relay === ws) this.receiveRpc(msg, 'relay');
           if (this.ws !== ws && !hasPending()) cleanup();
@@ -1499,6 +1565,7 @@ export class Client {
     if (kind === 'connection') {
       this.told = { online: !!payload.online, reachable: payload.reachable ?? !!payload.online, error: payload.error };
     }
+    if (kind === 'presence') { if (payload?.online) this.away.delete(env); else if (!this.away.has(env)) this.away.set(env, Date.now()); }
     for (const l of this.listeners) l(env, kind, payload);
   }
 
@@ -1596,6 +1663,11 @@ export class Client {
     return this.rpc<UsageReport>(env, 'usage.report', { ...opts, tz }, 120_000);
   }
 
+  /** What one machine's agents did each day: tool calls, failed tools and the time to first words. */
+  work(env: string, opts: { since?: string; until?: string }) {
+    return this.rpc<WorkReport>(env, 'usage.work', { ...opts, tz: -new Date().getTimezoneOffset() }, 60_000);
+  }
+
   /** Pull a machine to the newest helm. It restarts a few seconds after answering. */
   updateEnv(env: string) {
     return this.rpc<{ updated: boolean; reason?: string; restarting?: string[]; failed?: string[] }>(
@@ -1638,13 +1710,19 @@ export class Client {
   }
 
   private deliveryKey() { return 'helm.pending-actions.' + this.token; }
+  /** Records of messages that this device can no longer read, by storage key. */
+  private damagedActions: string[] = [];
+  /** How many unsent messages cannot be read. The owner looks once, then removes them. */
+  damagedDeliveries() { this.savedActions(); return this.damagedActions.length; }
+  removeDamagedDeliveries() { this.savedActions(); for (const key of this.damagedActions) keep.remove(key); }
   private savedActions(): any[] {
     const prefix = this.deliveryKey() + '.';
     const saved = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      if (!key?.startsWith(prefix)) continue;
-      const action = JSON.parse(localStorage.getItem(key) || 'null');
+    this.damagedActions = [];
+    for (const key of keep.keys(prefix)) {
+      let action: any;
+      try { action = JSON.parse(keep.get(key) || 'null'); } catch { action = null; }
+      // One record that cannot be read must not stop the others, or every new send.
       if (!/^[a-f0-9]{32}$/.test(action?.actionId ?? '') || typeof action.env !== 'string'
         || !['session.deliver', 'session.answer-deliver', 'session.native-message-deliver'].includes(action.method) || typeof action.params?.id !== 'string'
         || (action.method === 'session.deliver' && typeof action.params.data !== 'string')
@@ -1654,7 +1732,8 @@ export class Client {
         || (action.params.attachments !== undefined && (!Array.isArray(action.params.attachments)
           || action.params.attachments.some((file: any) => typeof file?.filename !== 'string'
             || typeof file?.mime !== 'string' || typeof file?.data !== 'string')))) {
-        throw new Error('Cannot read saved deliveries. Check the chat before sending again.');
+        this.damagedActions.push(key);
+        continue;
       }
       saved.push(this.withFiles(action));
     }
@@ -1673,7 +1752,7 @@ export class Client {
     if (!this.sendFiles.has(action.actionId)) {
       this.sendFiles.set(action.actionId, files);
       // A failed write costs only the resend after a reload, which then says so.
-      txn('kv', 'readwrite', store => store.put(files, FILES_KEY + action.actionId)).catch(() => {});
+      txnKept(store => store.put(files, FILES_KEY + action.actionId)).catch(() => {});
     }
     return { ...action, params: { ...action.params, attachments: files.map(({ data, ...file }) => ({ ...file, data: '', stored: data.length })) } };
   }
@@ -1690,74 +1769,40 @@ export class Client {
     this.sendFiles.set(actionId, files);
     return { ...params, attachments: files };
   }
-  private confirmedActions = new Set<string>();
-  private confirmedNative = new Map<string, any>();
-  private failedDeliveryActions = new Map<string, any>();
-  deliveryStorageError = '';
   pendingActions(): any[] {
-    return this.savedActions().filter(action => action.method !== 'session.native-message-deliver' && !action.failure && !this.confirmedActions.has(action.actionId)
-      && !this.failedDeliveryActions.has(action.actionId));
+    return this.savedActions().filter(action => action.method !== 'session.native-message-deliver' && !action.failure);
   }
   failedActions(): any[] {
-    const failed = new Map(this.savedActions().filter(action => action.method !== 'session.native-message-deliver' && action.failure && !this.confirmedActions.has(action.actionId)).map(action => [action.actionId, action]));
-    for (const [id, action] of this.failedDeliveryActions) failed.set(id, action);
-    return [...failed.values()];
+    return this.savedActions().filter(action => action.method !== 'session.native-message-deliver' && action.failure);
   }
   dismissFailedAction(actionId: string) {
     const action = this.failedActions().find(item => item.actionId === actionId);
-    if (action) {
-      this.saveAction(action, true);
-      this.failedDeliveryActions.delete(actionId);
-      this.emit(action.env, 'delivery', { id: action.params.id });
-    }
+    if (action) this.saveAction(action, true);
   }
   private finishAction(action: any, result?: any) {
-    if (action.method === 'session.native-message-deliver') {
-      const confirmed = { ...action, confirmed: true, result };
-      try { this.saveAction(confirmed); this.confirmedNative.delete(action.actionId); }
-      catch {
-        this.confirmedNative.set(action.actionId, confirmed);
-        this.deliveryStorageError = 'Cannot save the message receipt. Keep this chat open.';
-        this.emit(action.env, 'delivery', { id: action.params.id });
-      }
-      return;
-    }
-    this.failedDeliveryActions.delete(action.actionId);
-    this.confirmedActions.add(action.actionId);
-    try {
-      this.saveAction(action, true);
-      this.confirmedActions.delete(action.actionId);
-    } catch {
-      this.deliveryStorageError = 'Cannot clear saved deliveries. Check this chat before sending again.';
-      this.emit(action.env, 'delivery', { id: action.params.id });
-    }
+    // The helper's box still has the words: the receipt stays until they are gone.
+    if (action.method === 'session.native-message-deliver') this.saveAction({ ...action, confirmed: true, result });
+    else this.saveAction(action, true);
   }
-  private failAction(action: any, error: any) {
+  /** False when only this page has the failure. */
+  private failAction(action: any, error: any): boolean {
     // Keep the complete message until the owner can read and dismiss its failure.
-    const failed = { ...action, failure: { message: String(error.message ?? error), code: error.code,
-      safeToRetry: error.safeToRetry, noWrite: error.noWrite === true } };
-    this.failedDeliveryActions.set(action.actionId, failed);
-    try {
-      this.saveAction(failed);
-      this.failedDeliveryActions.delete(action.actionId);
-      return true;
-    } catch {
-      this.deliveryStorageError = 'Cannot save the failed message. Keep this chat open to keep its words.';
-      this.emit(action.env, 'delivery', { id: action.params.id });
-      return false;
-    }
+    return this.saveAction({ ...action, failure: { message: String(error.message ?? error), code: error.code,
+      safeToRetry: error.safeToRetry, noWrite: error.noWrite === true } });
   }
-  private saveAction(action: any, remove = false) {
+  private saveAction(action: any, remove = false): boolean {
     // Separate records keep simultaneous tabs from replacing each other's work.
     const key = this.deliveryKey() + '.' + action.actionId;
+    let saved: boolean;
     if (remove) {
-      localStorage.removeItem(key);
+      saved = keep.remove(key);
       if (action.params.attachments?.length) {
         this.sendFiles.delete(action.actionId);
         txn('kv', 'readwrite', store => store.delete(FILES_KEY + action.actionId)).catch(() => {});
       }
-    } else localStorage.setItem(key, JSON.stringify(this.withoutFiles(action)));
+    } else saved = keep.set(key, JSON.stringify(this.withoutFiles(action)));
     this.emit(action.env, 'delivery', { id: action.params.id });
+    return saved;
   }
   resumeActions(env: string, id: string, check = false) {
     return Promise.allSettled(this.pendingActions().filter(item => item.env === env && item.params.id === id)
@@ -1803,7 +1848,6 @@ export class Client {
     const { retry: _oldRetry, retryFrom: _oldAttempt, ...original } = held.params;
     const next = { ...held, params: { ...original, ...(retry ? this.inputRetry(status) : {}) } };
     this.saveAction(next);
-    this.failedDeliveryActions.delete(actionId);
     return this.deliverAction(next);
   }
 
@@ -1876,7 +1920,6 @@ export class Client {
     const action = { env, method: 'session.deliver', actionId, params: { ...params, messageId: actionId },
       legacyRetryId: attemptId, savedAt: Date.now() };
     this.saveAction(action);
-    this.failedDeliveryActions.delete(actionId);
     return this.deliverAction(action);
   }
   private draftDelivery(delivery: any, actionId: string, attemptId: string) {
@@ -1898,17 +1941,13 @@ export class Client {
     const actions = new Map(this.savedActions().filter(item => item.method === 'session.native-message-deliver'
       && item.env === env && item.params.id === id && item.params.agentId === agentId && !item.failure)
       .map(item => [item.actionId, item]));
-    for (const [key, item] of this.confirmedNative) {
-      if (item.env === env && item.params.id === id && item.params.agentId === agentId) actions.set(key, item);
-    }
     return [...actions.values()];
   }
   ackNativeMessage(actionId: string) {
-    const action = this.confirmedNative.get(actionId) ?? this.savedActions().find(item => item.actionId === actionId
+    const action = this.savedActions().find(item => item.actionId === actionId
       && item.method === 'session.native-message-deliver' && item.confirmed);
     if (!action?.confirmed) return;
     this.saveAction(action, true);
-    this.confirmedNative.delete(actionId);
   }
   abandonNativeMessage(env: string, id: string, agentId: string, actionId: string) {
     const action = this.nativeMessageActions(env, id, agentId).find(item => item.actionId === actionId);
@@ -1927,8 +1966,7 @@ export class Client {
   confirmDelivered(env: string, id: string, actionId: string) {
     let action;
     try { action = this.savedInput(env, id, actionId); } catch { return; }
-    if (!action || action.legacy || action.numbered || action.delivery || action.failure
-      || this.failedDeliveryActions.has(actionId)) return;
+    if (!action || action.legacy || action.numbered || action.delivery || action.failure) return;
     this.deliveryProof.get(actionId)?.();
     this.finishAction(action);
   }
@@ -1942,7 +1980,7 @@ export class Client {
     if (typeof actionId !== 'string' || !/^[a-f0-9]{32}$/.test(actionId)) return;
     let action: any;
     try {
-      action = JSON.parse(localStorage.getItem(this.deliveryKey() + '.' + actionId) || 'null')
+      action = JSON.parse(keep.get(this.deliveryKey() + '.' + actionId) || 'null')
         ?? this.savedActions().find(item => item.legacyRetryId === actionId && item.env === env && item.params.id === id);
     } catch { return; }
     if (!action || action.env !== env || action.params?.id !== id || (action.legacyRetryId ?? action.actionId) !== actionId
@@ -1953,7 +1991,7 @@ export class Client {
   private storeDelivery(action: any, delivery: any) {
     if (delivery?.messageId !== action.actionId) return;
     let saved: any;
-    try { saved = JSON.parse(localStorage.getItem(this.deliveryKey() + '.' + action.actionId) || 'null'); } catch { return; }
+    try { saved = JSON.parse(keep.get(this.deliveryKey() + '.' + action.actionId) || 'null'); } catch { return; }
     if (!saved || (saved.delivery?.revision ?? 0) > (delivery.revision ?? 0)) return;
     if ((delivery.accepted === true && ['accepted', 'done', 'failed'].includes(delivery.state))
         || (delivery.handledLocally === true && delivery.state === 'done')) {
@@ -1963,10 +2001,51 @@ export class Client {
       this.failAction(saved, { message: delivery.reason ?? 'The agent could not take this message.', code: 'delivery_failed',
         safeToRetry: delivery.safeToRetry, noWrite: delivery.noWrite });
     } else if (JSON.stringify(saved.delivery) !== JSON.stringify(delivery)) {
-      try { this.saveAction({ ...saved, delivery }); }
-      catch { this.deliveryStorageError = 'Cannot save the message state. Keep this chat open.'; }
+      this.saveAction({ ...saved, delivery });
     }
   }
+  /**
+   * Photos on their way to a chat before its message, by their bytes. The
+   * owner writes for some seconds after a photo is added; on a weak link that
+   * is most of the time the photo needs.
+   */
+  private early = new Map<string, { id: string; ref: Promise<string | null> }>();
+  private earlyTurn: Promise<unknown> = Promise.resolve();
+  private noEarly = new Set<string>();
+  sendPhotoEarly(env: string, chat: string, file: { name: string; mime: string; data: string }) {
+    const key = `${env}:${chat}:${file.data}`;
+    if (file.data.length <= DC_CHUNK_AT || !file.mime.startsWith('image/') || this.early.has(key) || this.noEarly.has(env)
+      || !this.ws || !this.joins.has(this.ws)) return;
+    const id = newMessageId();
+    // One at a time: two photos on one slow link both come late.
+    const ref = this.earlyTurn.then(() => this.early.has(key)
+      ? this.call<{ ref: string }>(env, 'session.photo-put', { id: chat, messageId: id, filename: file.name, mime: file.mime, data: file.data }, 30_000) : null)
+      .then((r) => r?.ref ?? null, (error) => {
+        if (/unknown method|not supported/i.test(error?.message ?? '')) this.noEarly.add(env);
+        this.early.delete(key);
+        return null; // The message brings the photo itself.
+      }).finally(() => this.uploaded.delete(id));
+    this.earlyTurn = ref;
+    this.early.set(key, { id, ref });
+    while (this.early.size > 12) this.early.delete(this.early.keys().next().value!);
+  }
+  /** The same message, with the number of each photo that is there already. Waits for one on its way. */
+  private async namePhotos(env: string, request: any, messageId: string): Promise<any> {
+    const attachments = [];
+    for (const file of request.attachments ?? []) {
+      const sent = file.data && this.early.get(`${env}:${request.id}:${file.data}`);
+      if (sent) this.earlyFor.set(messageId, sent.id);
+      const ref = sent ? await sent.ref : null;
+      const { data: _data, ...name } = file;
+      attachments.push(ref ? { ...name, ref } : file);
+    }
+    this.earlyFor.delete(messageId);
+    return attachments.some((file) => file.ref) ? { ...request, attachments } : request;
+  }
+  /** message -> the early photo it waits for, for the percentage. */
+  private earlyFor = new Map<string, string>();
+  /** chat -> the photo on its way there. */
+  private uploads = new Map<string, Promise<void>>();
   private deliverAction(action: any, timeout = 120_000, manualCheck = false): Promise<any> {
     const active = this.delivering.get(action.actionId);
     if (active) return active;
@@ -1993,7 +2072,7 @@ export class Client {
     if (action.legacy) throw Object.assign(new Error('Checking delivery. Check the terminal before sending again.'), { code: 'delivery_pending' });
     let firstAttempt = !manualCheck && !action.started;
     if (firstAttempt) { action.started = true; this.saveAction(action); }
-    const deadline = Date.now() + timeout;
+    let deadline = Date.now() + timeout;
     let finalFailure = false;
     const native = method === 'session.native-message-deliver';
     const helperUncertain = () => Object.assign(new Error('The helper has not confirmed this message. Check again.'), {
@@ -2036,6 +2115,7 @@ export class Client {
           return { ok: true, queued: !delivery.accepted && !delivery.handledLocally, delivery };
         }
         if (status.state === 'missing') {
+          let delivered: any;
           if (manualCheck) {
             if (native) throw helperUncertain();
             finalFailure = true;
@@ -2048,6 +2128,31 @@ export class Client {
           }
           try { request = await this.loadFiles(actionId, request); }
           catch (error) { finalFailure = true; throw Object.assign(error as Error, { safeToRetry: false, noWrite: true }); }
+          // Messages of one chat arrive in the order they were sent. A short
+          // one waits for the photo before it.
+          const chat = `${env}:${params.id}`, large = (r: any) => (r.attachments ?? []).some((file: any) => (file.data?.length ?? 0) > DC_CHUNK_AT);
+          for (let ahead; (ahead = this.uploads.get(chat));) {
+            await ahead;
+            if (signal.aborted) return;
+            deadline = Math.max(deadline, Date.now() + 30_000);
+          }
+          let wire = request;
+          if (method === 'session.deliver' && large(request) && this.ws && this.joins.has(this.ws)) {
+            // No backup copy beside it: two photos on one slow link both came too late.
+            let done = () => {};
+            this.uploads.set(chat, new Promise<void>((resolve) => { done = resolve; }));
+            try {
+              wire = await this.namePhotos(env, request, attemptId);
+              if (signal.aborted) return;
+              deadline = Math.max(deadline, Date.now() + 30_000);
+              if (wire !== request) delivered = await this.call(env, method, wire, 30_000).catch((error) => {
+                // The machine no longer has it: this message brings it.
+                if (error?.code !== 'photo_missing') throw error;
+                wire = request;
+              });
+              if (!delivered) delivered = await this.call(env, method, wire, 30_000);
+            } finally { this.uploads.delete(chat); this.uploaded.delete(attemptId); done(); }
+          }
           // Both routes use the receiver's saved action ID. Give the web
           // backup a head start after 1.5 s without expiring the live call.
           // A backup failure must not discard a slower successful live reply.
@@ -2055,16 +2160,16 @@ export class Client {
           let timer: ReturnType<typeof setTimeout> | undefined;
           let result: any;
           try {
-            result = method === 'session.native-message-deliver' ? await this.call(env, method, params, wait) : await Promise.any([
-              this.call(env, method, request, wait),
+            result = delivered ?? (method === 'session.native-message-deliver' ? await this.call(env, method, params, wait) : await Promise.any([
+              this.call(env, method, wire, wait),
               new Promise((resolve, reject) => {
                 const delay = Math.min(1500, wait / 2);
                 timer = setTimeout(() => {
                   if (signal.aborted) { resolve({ ok: true }); return; }
-                  this.readHttp(env, method, request, wait - delay, backup.signal, '/api/action').then(resolve, reject);
+                  this.readHttp(env, method, wire, wait - delay, backup.signal, '/api/action').then(resolve, reject);
                 }, delay);
               }),
-            ]);
+            ]));
           } catch (error: any) {
             throw error.errors?.find((item: any) => item.code) ?? error.errors?.[0] ?? error;
           } finally { clearTimeout(timer); backup.abort(); }
@@ -2106,8 +2211,7 @@ export class Client {
         }
         if (method === 'session.native-message-deliver'
           && (finalFailure || ['invalid_argument', 'delivery_conflict'].includes(error?.code))) {
-          try { this.saveAction(action, true); }
-          catch { this.failAction(action, error); }
+          this.saveAction(action, true);
           error.deliveryRejected = true;
           throw error;
         }
@@ -2133,6 +2237,7 @@ export class Client {
     if (checkSaved && messageId) return this.retryDraftInput(env, params, messageId);
     if (params.raw) return this.call(env, 'session.input', params, timeout);
     const actionId = messageId ?? newMessageId();
+    void keepSent(params.attachments);
     const frozen = JSON.parse(JSON.stringify({ ...params, messageId: actionId }));
     const held = this.pendingActions().find(item => item.env === env && item.actionId === actionId);
     // After a reload the held record has only the names and sizes of its files.
@@ -2209,7 +2314,35 @@ export class Client {
     return this.call<T>(env, 'session.events', { ...params, ahead: true }, timeout);
   }
 
-  private read<T>(env: string, method: string, params: any, timeout: number): Promise<T> {
+  /** machine -> when it last went offline. */
+  private away = new Map<string, number>();
+  /** Wait for a machine that was here a moment ago. False when it is really away. */
+  private linkBack(env: string): Promise<boolean> {
+    const here = () => (this.connected || this.peers.get(env)?.channel.readyState === 'open') && !this.away.has(env);
+    const left = this.away.get(env);
+    if (this.closed || (left !== undefined && Date.now() - left > LINK_BACK_MS)) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const done = (back: boolean) => { clearTimeout(timer); clearTimeout(soon); off(); resolve(back && !this.closed); };
+      const timer = setTimeout(() => done(false), LINK_BACK_MS);
+      // The machine can drop off a moment after the request did.
+      let soon = setTimeout(() => { if (here()) done(true); }, 700);
+      const off = this.on((machine, kind, payload) => {
+        if ((kind === 'connection' || (kind === 'presence' && machine === env)) && payload?.online) {
+          clearTimeout(soon); soon = setTimeout(() => { if (here()) done(true); }, 50);
+        }
+      });
+    });
+  }
+
+  private async read<T>(env: string, method: string, params: any, timeout: number): Promise<T> {
+    try { return await this.readOnce<T>(env, method, params, timeout); }
+    catch (error) {
+      if (!SAFE_READS.has(method) || !lostLink(error) || !(await this.linkBack(env))) throw error;
+      return this.readOnce<T>(env, method, params, timeout);
+    }
+  }
+
+  private readOnce<T>(env: string, method: string, params: any, timeout: number): Promise<T> {
     if (method === 'session.list' && params?.projects !== true) return this.listSessions(env, params, timeout) as Promise<T>;
     return this.call<T>(env, method, params, timeout);
   }
@@ -2250,37 +2383,42 @@ export class Client {
   sessionsHeld(env: string): Promise<{ sessions: Session[] }> {
     const params = { includeDetected: true };
     const held = this.lists.get(`${env}|${JSON.stringify(params)}`);
-    return held ? Promise.resolve({ sessions: [...held.sessions] }) : this.rpc(env, 'session.list', params);
+    return held && !held.more ? Promise.resolve({ sessions: [...held.sessions] }) : this.rpc(env, 'session.list', params);
   }
 
   /** The last chat list each screen's filter got, by machine. */
-  private lists = new Map<string, { digest: string; sessions: Session[] }>();
+  private lists = new Map<string, HeldList>();
 
   /**
    * A chat list, sent as only its changes when this device holds an earlier
    * one (agent.js #listReply). A machine too old to know `have`, or one that
    * no longer has that list, answers in full as before.
    */
-  private async listSessions(env: string, params: any, timeout: number): Promise<any> {
+  private async listSessions(env: string, { part, ...params }: any = {}, timeout: number): Promise<any> {
     const key = `${env}|${JSON.stringify(params ?? {})}`;
     const saved = params?.includeDetected === true && Object.keys(params).length === 1 ? `${workspaceScope(this.token)}:${key}` : '';
     // The first list after a start continues the one this device saved.
     const held = this.lists.get(key) ?? (saved ? await loadList(saved) : undefined);
-    const keep = (list: { digest: string; sessions: Session[] }) => {
+    const keep = (list: HeldList) => {
       const same = this.lists.get(key)?.digest === list.digest;
       this.lists.set(key, list);
       if (saved && !same && !this.closed) saveList(saved, list);
     };
-    let r = await this.call<any>(env, 'session.list', held ? { ...params, have: held.digest } : params, timeout);
+    // A screen that can show a part gets the newest chats first. On a slow
+    // link the rest follows in a few parts, so an opened chat passes between.
+    const first = !part || held && !held.more ? 0 : !held ? FIRST_ROWS : this.slowLink(env) ? held.sessions.length * 3 : 0;
+    const ask = { ...params, ...(first ? { first } : {}) };
+    let r = await this.call<any>(env, 'session.list', held ? { ...ask, have: held.digest, moves: true } : ask, timeout);
     if (r && typeof r === 'object' && 'base' in r) {
       const rebuilt = held && r.base === held.digest ? applyListChanges(held.sessions, r) : null;
       if (rebuilt) {
-        keep({ digest: r.digest, sessions: rebuilt });
-        return { sessions: [...rebuilt] };
+        const more = r.more ? { more: true } : {};
+        keep({ digest: r.digest, sessions: rebuilt, ...more });
+        return { sessions: [...rebuilt], ...more };
       }
-      r = await this.call<any>(env, 'session.list', params, timeout);
+      r = await this.call<any>(env, 'session.list', ask, timeout);
     }
-    if (typeof r?.digest === 'string' && Array.isArray(r.sessions)) keep({ digest: r.digest, sessions: r.sessions });
+    if (typeof r?.digest === 'string' && Array.isArray(r.sessions)) keep({ digest: r.digest, sessions: r.sessions, ...(r.more ? { more: true } : {}) });
     else this.lists.delete(key);
     return r;
   }
@@ -2318,7 +2456,9 @@ export class Client {
     // A recording is the same shape of write: one large frame.
     const imageUpload = (['session.input', 'session.deliver', 'session.queue-edit'].includes(method)
       && params.attachments?.some((image: { data?: string }) => (image.data?.length ?? 0) > DC_CHUNK_AT))
-      || (method === 'voice.transcribe' && (params.audio?.length ?? 0) > DC_CHUNK_AT);
+      || (method === 'session.photo-put' && (params.data?.length ?? 0) > DC_CHUNK_AT)
+      || (method === 'voice.transcribe' && (params.audio?.length ?? 0) > DC_CHUNK_AT)
+      || (method === 'phone.photo' && (params.data?.length ?? 0) > DC_CHUNK_AT);
     const direct = peer?.ready && peer.channel.readyState === 'open'
       && !(((settingsWrite && !directAnswered) || imageUpload) && this.connected);
     if (!direct && !this.connected) {
@@ -2336,7 +2476,9 @@ export class Client {
     return new Promise<T>((resolve, reject) => {
       const started = Date.now();
       const expires = () => {
-        const progress = this.pending.get(id)?.payloadAt;
+        const waiting = this.pending.get(id), progress = waiting?.payloadAt;
+        // A photo takes as long as it takes, while the hub gets its pieces.
+        if (waiting?.uploading) return progress! + timeout;
         return HTTP_READ_METHODS.has(method) && progress !== undefined
           ? Math.min(started + Math.max(timeout, 120_000), progress + timeout) : started + timeout;
       };
@@ -2347,8 +2489,9 @@ export class Client {
       if (!background) (this.asked ||= new Map()).set(asked, this.lastAsked = started);
       const clear = () => { clearTimeout(deadline); clearTimeout(fallback); http?.abort(); this.asked?.delete(asked); };
       this.pending.set(id, {
-        resolve: (value) => { clear(); resolve(value as T); },
+        resolve: (value) => { clear(); if (!imageUpload) this.noteTrip(env, Date.now() - started); resolve(value as T); },
         reject: (error) => { clear(); reject(error); },
+        machine: env,
         ...(direct ? { direct: peer, env } : { relay: this.ws! }),
         routes: new Set([direct ? 'direct' : 'relay']),
         ...(hedge ? { readKey: this.readKey(env, method, params), quietAfter: hedgeAfter, sentAt: { [direct ? 'direct' : 'relay']: started } } : {}),
@@ -2369,7 +2512,10 @@ export class Client {
           return;
         }
         try {
-          this.ws!.send(frame);
+          if (imageUpload && this.joins.has(this.ws!)) {
+            Object.assign(this.pending.get(id)!, { uploading: true, payloadAt: started });
+            void this.upload(this.ws!, frame, id, env, params);
+          } else this.ws!.send(frame);
         } catch (e: any) {
           this.pending.delete(id); clear();
           reject(e);
@@ -2401,6 +2547,14 @@ export class Client {
           // works. Duplicating a slow reply would consume the same upload.
           const payloadAt = this.pending.get(id)?.payloadAt;
           if (payloadAt !== undefined && Date.now() - payloadAt < hedgeAfter) {
+            fallback = setTimeout(recover, hedgeAfter);
+            return;
+          }
+          // The hub's socket works, so this reply is only slow: other replies
+          // share the link. The web route goes to the same hub over the same
+          // link, and a second copy of a chat list made both twice as late.
+          const relay = this.pending.get(id)?.relay;
+          if (relay && relay === this.ws && this.heardAt > started && Date.now() - started < BUSY_LINK_MS) {
             fallback = setTimeout(recover, hedgeAfter);
             return;
           }
@@ -2509,6 +2663,7 @@ export class Client {
       if (this.readDurations.size > 128) this.readDurations.delete(this.readDurations.keys().next().value!);
     }
     this.pending.delete(msg.id);
+    if (msg.ok && route !== 'http') this.notePace(pending);
     msg.ok ? pending.resolve(msg.result) : pending.reject(Object.assign(new Error(msg.error?.message ?? 'failed'), { code: msg.error?.code }));
     // Retire the unresponsive peer after its fallback succeeds, so the next
     // chat does not pay the same hedge delay again.
@@ -2734,7 +2889,86 @@ export class Client {
   private notePayload(source: Peer | WebSocket, id: unknown) {
     // Only progress for this exact request can postpone its backup.
     const pending = typeof id === 'string' ? this.pending.get(id) : undefined;
-    if (pending && (pending.direct === source || pending.relay === source)) pending.payloadAt = Date.now();
+    if (pending && (pending.direct === source || pending.relay === source)) {
+      pending.payloadAt = Date.now();
+      pending.partAt ??= pending.payloadAt;
+      pending.parts = (pending.parts ?? 0) + 1;
+    }
+  }
+
+  /** machine -> how fast its last large reply arrived here, in characters per ms. */
+  private pace = new Map<string, { rate: number; at: number }>();
+  private notePace(pending: Pending) {
+    if (!pending.machine || !pending.partAt || (pending.parts ?? 0) < 3) return;
+    const at = Date.now();
+    this.pace.set(pending.machine, { rate: (pending.parts! - 1) * DC_CHUNK_AT / Math.max(1, at - pending.partAt), at });
+  }
+  private paceOf(env: string) {
+    const known = this.pace?.get(env);
+    return known && Date.now() - known.at < PACE_MS ? known.rate : undefined;
+  }
+  /** machine -> how long its last replies took, in ms. The fastest one tells about the link, the others about the work. */
+  private trips = new Map<string, number[]>();
+  private noteTrip(env: string, ms: number) {
+    const trips = (this.trips ??= new Map()).get(env) ?? [];
+    trips.push(ms);
+    this.trips.set(env, trips.slice(-6));
+  }
+  private farLink(env: string) {
+    const trips = this.trips?.get(env) ?? [];
+    return trips.length >= 3 && Math.min(...trips) > FAR_MS;
+  }
+  /** This machine's replies arrive slowly, or the owner asked apps to save data. */
+  slowLink(env: string): boolean {
+    const link = this.browserConnection as { saveData?: boolean; effectiveType?: string } | undefined;
+    return link?.saveData === true || /2g$/.test(link?.effectiveType ?? '') || (this.paceOf(env) ?? (this.farLink(env) ? 0 : Infinity)) < SLOW_CHARS_PER_MS;
+  }
+  /** A large reply proved that this link is fast. Unknown is not fast. */
+  quickLink(env: string): boolean { return !this.slowLink(env) && this.paceOf(env) !== undefined; }
+
+  /** Sockets whose hub joins the pieces of one large request. */
+  private joins = new WeakSet<WebSocket>();
+  /** What waits for each answer to a ping, in the order they went out. */
+  private pings = new WeakMap<WebSocket, (() => void)[]>();
+  private ping(ws: WebSocket, answered = () => {}) {
+    const waiting = this.pings.get(ws) ?? [];
+    this.pings.set(ws, waiting);
+    ws.send(JSON.stringify({ t: 'ping' }));
+    waiting.push(answered);
+  }
+
+  /** message number -> the part of its files that the hub has, from 0 to 1. */
+  private uploaded = new Map<string, number>();
+  uploadedPart(messageId: string): number | undefined { return this.uploaded.get(this.earlyFor.get(messageId) ?? messageId); }
+
+  /**
+   * One large request in pieces. The hub answers a ping behind each piece.
+   * Sent whole, a photo filled a slow upload for minutes: nothing else got
+   * out, the link check got no answer, and the app dropped a good link.
+   */
+  private async upload(ws: WebSocket, frame: string, id: string, env: string, params: any) {
+    const gid = `${id}-${Math.random().toString(36).slice(2, 8)}`, n = Math.ceil(frame.length / DC_CHUNK_AT);
+    const name = typeof params?.messageId === 'string' ? params.messageId : '';
+    let sent = 0, there = 0, most = UPLOAD_SLOW, wake = () => {};
+    while (sent < n) {
+      const pending = this.pending.get(id);
+      if (!pending || pending.relay !== ws || ws.readyState !== WebSocket.OPEN) return;
+      if (sent - there >= most) { await new Promise<void>((resolve) => { wake = resolve; }); continue; }
+      const i = sent++, at = Date.now();
+      try {
+        ws.send(JSON.stringify({ t: DC_CHUNK_TYPE, gid, i, n, data: frame.slice(i * DC_CHUNK_AT, (i + 1) * DC_CHUNK_AT) }));
+        this.ping(ws, () => {
+          there = i + 1;
+          most = Date.now() - at < 1500 ? UPLOAD_FAST : UPLOAD_SLOW;
+          const waiting = this.pending.get(id);
+          if (waiting) {
+            waiting.payloadAt = Date.now();
+            if (name) { this.uploaded.set(name, there / n); this.emit(env, 'delivery', { id: params.id }); }
+          }
+          wake();
+        });
+      } catch { return; /* the closing socket ends this request */ }
+    }
   }
 
   private accumulate(peer: Pick<Peer, 'fragments'>, raw: any, onPartial?: (rid: unknown) => void): Record<string, any> | null {
@@ -2841,7 +3075,12 @@ export class Client {
   }
 
   async downloadPhoneControl() {
-    const { apk } = await this.http<{ apk: string }>('/api/phone-control/installer', { method: 'POST' });
+    // Not every machine keeps the installer. The address Helm was opened from is the other one to ask.
+    const ask = (base: string) => this.httpAt<{ apk: string }>(base, '/api/phone-control/installer', { method: 'POST' });
+    const { apk } = await ask(this.relay).catch(error => {
+      if (this.relay === location.origin) throw error;
+      return ask(location.origin).catch(() => { throw error; });
+    });
     const bytes = Uint8Array.from(atob(apk), c => c.charCodeAt(0));
     const link = document.createElement('a');
     link.href = URL.createObjectURL(new Blob([bytes], { type: 'application/vnd.android.package-archive' }));

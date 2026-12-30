@@ -1,0 +1,38 @@
+/* ChatGPT Dot avatar: https://chatgpt.com/cdn/assets/startup-v2/optimized/assets/snow-blossie.8e3ecdb39a.png */
+.dot-mark {
+  flex: none; display: inline-block; width: 30px; height: 30px;
+  object-fit: contain;
+  filter: drop-shadow(0 1px 1px rgb(25 37 75 / 20%));
+}
+.palette-row .dot-mark { width: 28px; height: 28px; margin-inline: -1px; }
+.dot-scroll { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+.dot-column { box-sizing: border-box; width: min(100%, 760px); margin: 0 auto; padding: 16px; }
+.dot-scroll .dot-column { flex: none; }
+.dot-welcome { margin: auto; text-align: center; padding: 24px; max-width: 365px; }
+.dot-welcome .dot-mark { width: 54px; height: 54px; }
+.dot-welcome h2 { margin: 15px 0 6px; font-size: var(--t-h2); }
+.dot-welcome p { color: var(--mutedfg); margin: 0; line-height: 1.5; }
+.dot-column article + article { margin-top: 26px; }
+.dot-question { margin-left: auto; width: fit-content; max-width: 86%; overflow-wrap: anywhere; white-space: pre-wrap;
+  background: var(--accent); border-radius: 18px 18px 4px 18px; padding: 10px 15px; line-height: 1.5; }
+.dot-stamp, .dot-answer time, .dot-note { color: var(--mutedfg); font-size: 12px; }
+.dot-stamp { text-align: right; margin: 5px 4px; }
+.dot-answer { display: flex; align-items: flex-start; gap: 10px; margin-top: 18px; }
+.dot-answer > div { min-width: 0; flex: 1; overflow-wrap: anywhere; }
+.dot-answer time { margin-left: 6px; }
+.dot-write { flex: none; padding-bottom: max(12px, env(safe-area-inset-bottom)); }
+.dot-write form { display: flex; gap: 8px; align-items: flex-end; padding: 10px; border-radius: 22px; background: var(--raised);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--text) 12%, transparent), 0 3px 20px rgb(0 0 0 / 5%); }
+.dot-write form:focus-within { box-shadow: 0 0 0 2px var(--primary); }
+.dot-write textarea { flex: 1; min-width: 0; padding: 6px; color: var(--text); background: none; border: 0; outline: none;
+  resize: none; font: inherit; font-size: max(16px, var(--t-read)); line-height: 1.4; field-sizing: content; max-height: 32vh; }
+.dot-write button[type=submit] { border-radius: 50%; color: var(--bg); background: var(--text); }
+.dot-write button[type=submit]:disabled { opacity: .35; }
+.dot-note { text-align: center; margin-top: 10px; }
+.dot-write .banner { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.dot-write .banner span { flex: 1; }
+.dot-archive { white-space: pre-wrap; line-height: 1.5; overflow-wrap: anywhere; }
+.dot-archive blockquote { margin: 0 0 8px; border-left: 3px solid var(--link); padding-left: 10px; color: var(--mutedfg); }
+.dot-archive a, .dot-file { display: block; margin-top: 6px; font-size: var(--t-body); }
+.dot-archive a { color: var(--link); text-decoration: underline; }
+.dot-file svg { vertical-align: middle; }

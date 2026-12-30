@@ -12,6 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Script } from 'node:vm';
 import { build } from 'esbuild';
 import { collect, fakeCli } from './helpers.mjs';
+import { pictureData } from './support/delivery-baseline.mjs';
 
 const repo = resolve(process.env.HELM_PARITY_REPO || '.');
 const current = resolve('.');
@@ -93,8 +94,10 @@ test('OFF recovery offers the same actions as main', async () => {
     ['error', 'The folder /work/old does not exist on this machine.'],
     ['error', 'Authentication required'],
   ]) {
-    assert.equal(JSON.stringify(currentProblem(kind, message, false)), JSON.stringify(reference(kind, message)));
-    assert.notEqual(JSON.stringify(currentProblem(kind, message, true)), JSON.stringify(reference(kind, message)));
+    // The words can get better. The title and the buttons stay.
+    const offer = ({ text: _text, ...rest }) => JSON.stringify(rest);
+    assert.equal(offer(currentProblem(kind, message, false)), offer(reference(kind, message)));
+    assert.notEqual(offer(currentProblem(kind, message, true)), offer(reference(kind, message)));
   }
 });
 
@@ -496,7 +499,7 @@ function machine(t, write = async () => {}) {
     async input(id, text, { turnId, messageId }) {
       turns.add(turnId);
       log.append(id, { type: 'turn.start', turnId, messageId, text });
-      try { await write(text, () => log.append(id, { type: 'turn.start', turnId: 'provider-turn', inputId: turnId, text })); }
+      try { await write(text, () => log.append(id, { type: 'turn.start', turnId: 'provider-turn', inputId: turnId, text }), turnId); }
       catch (error) {
         log.append(id, { type: 'turn.done', turnId, status: 'error', error: error.message });
         throw error;
@@ -527,6 +530,32 @@ async function browserClient(t, source, rpc, caller) {
   client.call = (_env, method, params) => rpc(caller, method, params);
   return client;
 }
+
+test('the app sends once after a lost reply when the machine cannot report its delivery setting', { skip: !MachineInputDelivery }, async t => {
+  const { rpc, writes, inputDelivery } = machine(t, (_text, _start, ticket) => {
+    const ledger = inputDelivery.numbered;
+    ledger.claim('app', ticket);
+    ledger.sent('app', ticket);
+    ledger.accept('app', ticket, undefined, { complete: true });
+  });
+  inputDelivery.enabled = true;
+  const client = await browserClient(t, current, async (caller, method, params) => {
+    if (method === 'session.delivery-setting') throw Object.assign(new Error('Unknown method'), { code: 'unknown_method' });
+    const result = await rpc(caller, method, params);
+    if (method === 'session.deliver') throw Object.assign(new Error('Reply was lost'), { code: 'disconnected' });
+    return result;
+  }, 'phone');
+  client.readHttp = client.call;
+  await assert.rejects(client.rpc('machine', 'session.delivery-setting'), { code: 'unknown_method' });
+  const messageId = '7'.repeat(32);
+  await client.input('machine', { id: 'app', data: 'Only once' }, 10_000, messageId);
+  const { delivery } = inputDelivery.status(messageId, 'phone', 'app');
+  assert.equal(delivery.messageId, messageId);
+  assert.equal(delivery.state, 'done');
+  assert.equal(delivery.accepted, true);
+  assert.equal(client.pendingActions().length, 0);
+  assert.deepEqual(writes, [{ id: 'app', text: 'Only once' }]);
+});
 
 test('OFF persists a helper reply in main’s format and reads it once', async t => {
   const { rpc, dir, writes } = machine(t);
@@ -571,6 +600,8 @@ for (const { reason, expected, queued, steer, oldReceipt } of [
   const rewindEntered = Promise.withResolvers(), rewindReady = Promise.withResolvers();
   let driver, refusal;
   const writes = [];
+  const pictures = [];
+  const photo = { filename: 'photo.png', mime: 'image/png', data: pictureData };
   class Agent extends Driver {
     async start() { this.engineSessionId ||= 'first-claude'; }
     async kill() {}
@@ -586,6 +617,10 @@ for (const { reason, expected, queued, steer, oldReceipt } of [
       return { engineSessionId: 'rewound-claude', transcript: null };
     }
     async validateRewind() {}
+    async sendWithAttachments(text, attachments, options) {
+      pictures.push({ text, attachments });
+      return this.send(text, options);
+    }
     async send(text, { beforeWrite, inputId } = {}) {
       if (refusal && reason !== 'the write may have reached the agent') throw refusal;
       beforeWrite?.();
@@ -614,7 +649,8 @@ for (const { reason, expected, queued, steer, oldReceipt } of [
   };
   const primary = await browserClient(t, current, rpc, 'tab-one');
   const second = await browserClient(t, current, rpc, 'tab-two');
-  const messageId = '1'.repeat(32), params = { id: chat.id, data: 'Keep the same draft' };
+  let messageId = '1'.repeat(32);
+  const params = { id: chat.id, data: 'Keep the same draft' };
   if (steer) {
     await primary.input('machine', { ...params, data: 'Earlier turn' });
     driver.push('status', { status: 'working' });
@@ -630,7 +666,7 @@ for (const { reason, expected, queued, steer, oldReceipt } of [
   switch (reason) {
     case 'a live rewind':
     case 'a live rewind on an older receiver': {
-      await primary.input('machine', { ...params, data: 'Earlier turn' });
+      await primary.input('machine', { ...params, data: 'Earlier turn', attachments: [photo] });
       const target = sessions.events.tail(chat.id, 0).find(event => event.type === 'turn.start' && event.turnId === 'provider-1');
       rewind = sessions.rewind(chat.id, target.turnId);
       await Promise.race([rewindEntered.promise, rewind]);
@@ -663,12 +699,22 @@ for (const { reason, expected, queued, steer, oldReceipt } of [
     driver.push('status', { status: 'idle' });
     await until(() => sessions.events.tail(chat.id, 0).some(e => e.type === 'turn.done' && expected.test(e.error)));
   } else await assert.rejects(request, expected);
+  if (reason === 'rewind recovery') {
+    // An edit gets a new number. Keep its own words for Retry while recovery still blocks sends.
+    messageId = '2'.repeat(32);
+    params.data = 'Edited draft';
+    await assert.rejects(second.input('machine', params, 10_000, messageId), expected);
+    const kept = second.failedActions().find(item => item.actionId === messageId);
+    assert.equal(kept?.params.data, params.data);
+    assert.match(kept.failure.message, expected);
+    assert.equal(writes.length, before);
+  }
   delete chat.rewindFailure;
   delete chat.moving;
   delete chat.movedAway;
   delete chat.taskTransfer;
   rewindReady.resolve();
-  await rewind;
+  const restoredTurn = await rewind;
   refusal = null;
   const status = await rpc('tab-two', 'session.action-status', { id: chat.id, actionId: messageId, kind: 'input' });
   if (MachineInputDelivery && !oldReceipt) assert.equal(status.error.noWrite, reason !== 'the write may have reached the agent');
@@ -691,6 +737,14 @@ for (const { reason, expected, queued, steer, oldReceipt } of [
     if (!oldReceipt) assert.ok(sessions.events.tail(chat.id, 0).some(e => e.type === 'turn.start' && e.messageId === messageId));
   }
   assert.deepEqual(writes.slice(before), [params.data]);
+  if (restoredTurn) {
+    const { text, attachments } = restoredTurn.draft;
+    await primary.input('machine', { id: chat.id, data: text, attachments });
+    assert.deepEqual(pictures, [
+      { text: 'Earlier turn', attachments: [photo] },
+      { text: 'Earlier turn', attachments: [photo] },
+    ]);
+  }
 });
 
 for (const old of [false, true]) test(`Claude helper sends survive a lost reply on ${old ? 'an older receiver' : 'an OFF receiver'}`, async t => {

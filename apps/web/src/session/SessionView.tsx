@@ -16,18 +16,25 @@ import { LimitsLine } from './LimitsLine';
 import { ContextLimit } from './ContextLimit';
 import { useAccountLimits } from './useAccountLimits';
 import { nativeConversation } from './nativeView';
-import { CompactionLine, GoneImage } from './Transcript';
+import { CompactionLine } from './Transcript';
+import { loadPhoto } from './photos';
+import { PhotoLoader, TurnPhoto } from './TurnPhoto';
 import { CanvasContext, VisualReply, Visuals, type CanvasVisuals, type VisualReader, visualPart } from './VisualReply';
 import { modeKey, useChatKeys, useDeleteKey } from './chatKeys';
 import { Canvas, chatPages, useCanvas } from './Canvas';
 import { isImageAttachment, numbered, prepareAttachment } from './image';
 import { useDraftImages } from './useDraftImages';
 import { useDraftStorage } from '../useDraftStorage';
+import { UnsavedNote } from '../UnsavedNote';
 import { useSentDraft } from './useSentDraft';
 import { newMessageId } from '@helm/protocol/reliable-input';
 import { userMessage } from './userMessage';
 import { useGitStatus } from './gitStatus';
-import { ThreadDetails, type DetailsTab } from './ThreadDetails';
+import { ThreadDetails } from './ThreadDetails';
+import { GitDock } from './GitDock';
+import { noteStore, readyNotes, withNotes } from './diffNotes';
+import { TerminalDock, type ChatTerminals } from './TerminalDock';
+import { useChatPanels } from './chatPanels';
 import { useThreadTeam } from './TeamSummary';
 import { ExternalSessionNotice } from './ExternalSessionNotice';
 import { useSessionLog } from './useSessionLog';
@@ -62,11 +69,12 @@ function keepMessages(key: string, messages: Message[]) {
   while (keptMessages.size > 10) keptMessages.delete(keptMessages.keys().next().value!);
 }
 
-export function SessionView({ client, env, machines, session, terminals = [], onSwitch, onNewTerminal, onBack, onClosed, onArchived, onSession, onTranscribe, onSendTask, onSendFolder, onOpenNative }: {
+export function SessionView({ chatTerminals, client, env, machines, session, terminals = [], onSwitch, onNewTerminal, onBack, onClosed, onArchived, onSession, onTranscribe, onMove, onOpenNative }: {
+  chatTerminals?: ChatTerminals;
   client: Client; env: Environment; session: Session;
   /** Every machine, for settings that belong to the account. */
   machines?: Environment[];
-  onSendTask?: () => void; onSendFolder?: () => void;
+  onMove?: () => void;
   onOpenNative?: (agent: NativeAgent) => void;
   /** This machine's open terminals, for the tabs above one. */
   terminals?: Session[];
@@ -95,10 +103,12 @@ export function SessionView({ client, env, machines, session, terminals = [], on
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [raw, setRaw] = useState(isShell || !!session.nativeCli && !session.nativeChat && !nativeConversation(session.engine));
   // Git and Agents open the same panels a Helm chat has.
-  const [details, setDetails] = useState<DetailsTab | null>(null);
   const team = useThreadTeam(client, env.id, session.id);
   const agentCount = team.length + (session.nativeCards?.length ?? 0);
-  const canvas = useCanvas(client, env, session, !isShell);
+  const canvas = useCanvas(client, env, session);
+  const panels = useChatPanels(env.id, session.id, canvas);
+  const { details, setDetails } = panels;
+  const notes = isShell ? undefined : noteStore(env.id, session.id);
   const canvasVisuals = useMemo(() => isShell ? undefined : { shown: canvas.open ? canvas.visual?.ref : undefined, show: canvas.showVisual },
     [isShell, canvas.open, canvas.visual?.ref, canvas.showVisual]);
   const [status, setStatus] = useState(session.status);
@@ -220,7 +230,7 @@ export function SessionView({ client, env, machines, session, terminals = [], on
       const limit = older ? messageLimit.current : 40;
       const known = shown.current.id === session.id ? shown.current.version : '';
       const r = await client.rpc<{ messages?: Message[]; unchanged?: boolean; version?: string; hasMore?: boolean; status?: Session['status'] }>(
-        env.id, 'session.messages', { id: session.id, limit, ...(older ? { pageBytes: (4 << 20) * Math.ceil(limit / 40) } : {}), ...(known ? { known } : {}) }, 15_000);
+        env.id, 'session.messages', { id: session.id, limit, photos: 'later', ...(older ? { pageBytes: (4 << 20) * Math.ceil(limit / 40) } : {}), ...(known ? { known } : {}) }, 15_000);
       if (!mounted.current) return;
       // Most reads repeat the chat on screen. A new list redrew every
       // message, rewrote the saved copy and, for a reader scrolled up,
@@ -307,7 +317,12 @@ export function SessionView({ client, env, machines, session, terminals = [], on
   useLiveInterval(status === 'exited' ? null : 15_000, refresh, [status, refresh]);
 
   const [sending, setSending] = useState(false);
-  const { images, setImages, loading: loadingImages, saving: savingImages } = useDraftImages<{ name: string; mime: string; data: string; url: string }>(env.id, session.id, setError);
+  const [echo, setEcho] = useState<Message | null>(null);
+  const draftFiles = useDraftImages<{ name: string; mime: string; data: string; url: string }>(env.id, session.id);
+  const { images, setImages, loading: loadingImages } = draftFiles;
+  const unsavedNote = <UnsavedNote words={storage.unsaved} files={draftFiles.unsaved} unread={draftFiles.unread} onRetry={draftFiles.retry} />;
+  // A photo starts to travel when it is added, not when its message is sent.
+  useEffect(() => { for (const file of images) client.sendPhotoEarly?.(env.id, session.id, file); }, [client, env.id, session.id, images]);
   const sent = useSentDraft(client, env.id, session.id, () => { setDraft(''); void setImages([]); });
   useEffect(() => {
     // Retry on the failure card sends the same words: they leave the box.
@@ -330,7 +345,7 @@ export function SessionView({ client, env, machines, session, terminals = [], on
     const failures: string[] = [];
     try {
       for (const file of picked) {
-        try { ready.push(await prepareAttachment(file)); }
+        try { ready.push(await prepareAttachment(file, client.slowLink?.(env.id))); }
         catch (e: any) { failures.push(`${file.name}: ${errorMessage(e)}`); }
       }
       let before = 0;
@@ -341,9 +356,11 @@ export function SessionView({ client, env, machines, session, terminals = [], on
   };
   const questionHandle = useRef<QuestionHandle | null>(null);
   const send = async () => {
-    const body = draft;
+    let body = draft;
     const attachments = images;
-    if ((!body.trim() && !attachments.length) || sending || settingBusy || imageBusy.current > 0 || loadingImages || savingImages) return;
+    // Notes wait while the words are a command: a command takes no notes.
+    const going = notes && !body.trimStart().startsWith('/') ? readyNotes(notes.list()) : [];
+    if ((!body.trim() && !attachments.length && !going.length) || sending || settingBusy || imageBusy.current > 0 || loadingImages) return;
     // While Claude's question is on screen, typing is the answer to it.
     if (questionHandle.current && body.trim() && !attachments.length) {
       if (questionHandle.current.submit(body.trim()) === 'sent') setDraft('');
@@ -354,8 +371,16 @@ export function SessionView({ client, env, machines, session, terminals = [], on
       setDraft('');
       return;
     }
+    if (going.length) {
+      // The draft holds the notes before their chips go, so no moment loses them.
+      body = withNotes(body.trim(), going);
+      setDraft(body);
+      notes!.remove(...going.map((note) => note.id));
+    }
     setSending(true); setError('');
     const messageId = newMessageId();
+    // Shown at the tap, not after the machine answers. A failure takes it away again.
+    if (!attachments.length && !body.trimStart().startsWith('/') && status !== 'working') setEcho({ role: 'user', text: body, tools: [], at: Date.now() });
     sent.begin(messageId);
     const clearSent = async () => {
       // After a chat switch the saved draft can hold the next message.
@@ -381,7 +406,7 @@ export function SessionView({ client, env, machines, session, terminals = [], on
       if (sent.onItsWay(messageId)) await clearSent();
       else setError(errorMessage(e));
     }
-    finally { sent.end(messageId); setSending(false); }
+    finally { sent.end(messageId); setSending(false); setEcho(null); }
   };
 
   const key = async (k: string) => {
@@ -520,10 +545,10 @@ export function SessionView({ client, env, machines, session, terminals = [], on
     <Composer
       {...ask}
       onTranscribe={onTranscribe}
-      draft={draft} setDraft={setDraft} onSend={send} onKey={key}
+      draft={draft} setDraft={setDraft} notes={notes} onSend={send} onKey={key}
       // The phone key row is for typing into a plain terminal; an agent chat
       // has its own controls. A terminal Pi stops on Esc (sessions.interrupt).
-      keys={isShell} preparing={sending || preparingImages || loadingImages || savingImages} shrinking={preparingImages}
+      keys={isShell} preparing={sending || preparingImages || loadingImages} shrinking={preparingImages}
       commands={session.nativeCli ? nativeCommands : undefined}
       foot={session.nativeCli ? nativeControls.chips : undefined}
       statusLine={nativeProfile || limits.length || session.context ? <LimitsLine windows={limits} account={nativeProfile || undefined} context={session.context && <ContextLimit client={client} env={env} machines={machines} session={session} />} /> : undefined}
@@ -548,11 +573,13 @@ export function SessionView({ client, env, machines, session, terminals = [], on
         />
       )}
       <ErrorBar className="floating" text={error || (!messages && readError) || ''} onClose={error ? () => setError('') : undefined} />
-      <ErrorBar className="floating" text={storage.error} />
+      {unsavedNote}
     </Composer>
   );
 
   const toggleCanvas = canvas.toggle;
+  const shownMessages = useMemo(() => echo && messages ? [...messages, echo] : messages, [messages, echo]);
+  const loadChatPhoto = useCallback((ref: string) => loadPhoto(client, env.id, session.id, ref), [client, env.id, session.id]);
   const where = [env.name, session.quick ? 'sketch' : chatFolder(session), eng.label, (session as any).model ?? ''].filter(Boolean).join(' · ');
 
   return (
@@ -569,8 +596,8 @@ export function SessionView({ client, env, machines, session, terminals = [], on
         <StatusChip status={compacting && status === 'working' ? 'compacting' : status} at={statusAt} />
         {/* Git is in every chat's header, as in a Helm chat, terminal or not.
             Hiding it here made it look gone. The sheet says when there is no Git. */}
-        <button className="iconbtn thread-details-launch" aria-label={changed > 0 ? `Git: ${changed} changed files` : 'Git'} title="Git graph and changes"
-          onClick={() => setDetails('changes')}><Icon name="git" size={17} />{changed > 0 && <b className="cbadge">{changed > 99 ? '99+' : changed}</b>}</button>
+        <button className="iconbtn thread-details-launch" aria-label={changed > 0 ? `Git: ${changed} changed files` : 'Git'} title={`${panels.dock === 'git' ? 'Close' : 'Open'} Git`}
+          aria-pressed={panels.dock === 'git'} onClick={() => panels.toggle('git')}><Icon name="git" size={17} />{changed > 0 && <b className="cbadge">{changed > 99 ? '99+' : changed}</b>}</button>
         {!isShell && <button className="iconbtn" title={`${canvas.open ? 'Close' : 'Open'} canvas (Ctrl/⌘ Shift D)`} aria-label="Canvas" aria-pressed={canvas.open}
           onClick={toggleCanvas}><Icon name="canvas" size={17} /></button>}
         {!isShell && !isExternal && (
@@ -594,7 +621,7 @@ export function SessionView({ client, env, machines, session, terminals = [], on
         {menu && (isShell ? (
           <div className="menu" onClick={() => setMenu(false)}>
             <button onClick={() => setNaming(true)}>Rename terminal</button>
-            {onSendFolder && <button disabled={!env.online} onClick={onSendFolder}>Send folder</button>}
+            {onMove && <button onClick={onMove}>Move…</button>}
             <button className="destructive" onClick={() => setKilling(true)}>Close terminal</button>
           </div>
         ) : (
@@ -604,9 +631,9 @@ export function SessionView({ client, env, machines, session, terminals = [], on
               <button disabled={settingBusy || sending || status === 'blocked' || !env.online} onClick={() => void nativeCommand('/permissions')}>Claude permissions</button>
               <button disabled={settingBusy || sending || status === 'blocked' || !env.online} onClick={() => void nativeCommand('/config')}>Claude settings</button>
             </>}
-            {onSendFolder && <button disabled={!env.online} onClick={onSendFolder}>Send folder</button>}
+            {onMove && <button onClick={onMove}>Move…</button>}
             <button onClick={() => setBrowserTabs(true)}>Browser tabs</button>
-            {!isExternal && onSendTask && <button disabled={!env.online} onClick={onSendTask}>Send task to another machine</button>}
+            {panels.wide && chatTerminals && <button onClick={() => panels.toggle('terminal')}>{panels.dock === 'terminal' ? 'Close terminal beside chat' : 'Terminal here'}</button>}
             {pinnable && <button onClick={pin}>{session.pinnedAt ? 'Unpin chat' : 'Pin chat'}</button>}
             <button onClick={archive}>{session.archived ? 'Restore chat' : 'Archive chat'}</button>
             <button className="destructive" onClick={() => setKilling(true)}>{session.nativeCli ? 'Stop chat' : 'Delete chat'}</button>
@@ -615,10 +642,13 @@ export function SessionView({ client, env, machines, session, terminals = [], on
         ))}
       </div>
 
-      {details && <ThreadDetails client={client} env={env} team={team} session={session} tab={details} nativeOnly={!session.nativeChat}
-        git={git.status} gitCwd={session.quick ? '' : session.cwd} reloadGit={git.reload} onClose={() => setDetails(null)}
+      {panels.dock === 'git' && <GitDock wide={panels.wide} client={client} env={env} cwd={session.quick ? '' : session.cwd} sessionId={session.id} notes={notes} file={panels.file} onFile={canvas.openFile} git={git.status} reload={git.reload}
+        title={isShell ? '' : session.title} working={status === 'working'} onClose={panels.close} />}
+      {panels.dock === 'terminal' && chatTerminals && !isShell && <TerminalDock client={client} env={env} chat={session.id} cwd={session.quick || !session.cwd ? '~' : session.cwd}
+        pressed={panels.pressed} terminals={chatTerminals} onClose={panels.close} />}
+      {details && <ThreadDetails client={client} env={env} team={team} session={session} nativeOnly={!session.nativeChat} onClose={() => setDetails(null)}
         onOpenNative={onOpenNative ? (agent) => { setDetails(null); onOpenNative(agent); } : undefined} />}
-      {!isShell && canvas.open && <Canvas client={client} env={env} cwd={session.quick ? '' : session.cwd} changed={changedPaths} path={canvas.path} onPath={canvas.setPath}
+      {canvas.open && <Canvas client={client} env={env} cwd={session.quick ? '' : session.cwd} changed={changedPaths} path={canvas.path} onPath={canvas.setPath}
           visual={canvas.visual} onVisual={canvas.setVisual} read={readVisual} onClose={() => canvas.setOpen(false)}
           pages={chatPages((messages ?? []).map((m) => m.visual && { visual: m.visual, at: typeof m.at === 'number' ? m.at : Date.parse(m.at ?? '') }))} />}
 
@@ -660,7 +690,7 @@ export function SessionView({ client, env, machines, session, terminals = [], on
         ? <Suspense fallback={<div className="xterm-host" />}>
             <Terminal client={client} env={env.id} sessionId={session.id} />
           </Suspense>
-        : <Chat messages={messages} earlier={moreMessages} loadingEarlier={loadingMessages} onEarlier={readEarlierMessages} status={status} compacting={compacting} readVisual={readVisual} canvas={canvasVisuals} />}
+        : <PhotoLoader.Provider value={loadChatPhoto}><Chat messages={shownMessages} earlier={moreMessages} loadingEarlier={loadingMessages} onEarlier={readEarlierMessages} status={status} compacting={compacting} readVisual={readVisual} canvas={canvasVisuals} /></PhotoLoader.Provider>}
 
       {session.nativeChat && raw && !session.nativeCli && <NativeClaudeApprovals client={client} env={env.id} sessionId={session.id} />}
       {session.nativeChat && !raw && nativeNotice && (
@@ -676,7 +706,7 @@ export function SessionView({ client, env, machines, session, terminals = [], on
         ? <NativeClaudeApprovals client={client} env={env.id} sessionId={session.id} handle={questionHandle}>{composer}</NativeClaudeApprovals>
         : composer())}
       {raw && !session.nativeCli && <ErrorBar className="floating" text={error} onClose={() => setError('')} />}
-      {raw && !session.nativeCli && <ErrorBar className="floating" text={storage.error} />}
+      {raw && !session.nativeCli && unsavedNote}
     </>
   );
 }
@@ -808,10 +838,7 @@ const Turn = memo(function Turn({ m }: { m: Message }) {
     const display = userMessage(m.text, m.attachments);
     return (
       <div className="turn user">
-        <div className="bubble">{!!display.attachments?.length && <div className="turn-images">{display.attachments.map((a, i) => a.data
-          ? <img key={i} className="turn-image" src={`data:${a.mime};base64,${a.data}`} alt={a.filename} title={`Image #${i + 1}${a.filename ? ` · ${a.filename}` : ''}`} loading="lazy" decoding="async" />
-          : <GoneImage key={i} filename={a.filename} />
-        )}</div>}<MessageText text={display.text ?? ''} /></div>
+        <div className="bubble">{!!display.attachments?.length && <div className="turn-images">{display.attachments.map((a, i) => <TurnPhoto key={i} photo={a} number={i + 1} />)}</div>}<MessageText text={display.text ?? ''} /></div>
       </div>
     );
   }

@@ -18,9 +18,9 @@ function precompress(): Plugin {
       order: 'post',
       async handler(_, bundle) {
         await Promise.all(Object.values(bundle).map(async file => {
-          if (!/^assets\/(index|react|chatScreens)-[\w-]+\.(js|css)$/.test(file.fileName)) return;
+          if (!/^assets\/(index|react|text|chatScreens|highlight|NewChat|EnvView|Home|Controls|Palette)-[\w-]+\.(js|css)$/.test(file.fileName)) return;
           const source = await compress(file.type === 'chunk' ? file.code : file.source, {
-            params: { [constants.BROTLI_PARAM_QUALITY]: 6 },
+            params: { [constants.BROTLI_PARAM_QUALITY]: 11 },
           });
           this.emitFile({ type: 'asset', fileName: file.fileName + '.br', source });
         }));
@@ -29,10 +29,27 @@ function precompress(): Plugin {
   };
 }
 
+// The files that the app loads right after it starts. The worker (public/sw.js)
+// brings them with a new version, so the first chat opens without a download.
+function nameFiles(): Plugin {
+  return {
+    name: 'helm-name-files',
+    apply: 'build',
+    transformIndexHtml: {
+      order: 'post',
+      handler: (html, { bundle }) => {
+        const names = Object.keys(bundle ?? {}).map(name => name.replace('assets/', ''))
+          .filter(name => /^(text|chatScreens|highlight|NewChat|EnvView|Home|Controls|Palette)-[\w-]+\.(js|css)$/.test(name));
+        return html.replace('</head>', `  <meta name="helm-files" content="${names.join(' ')}" />\n  </head>`);
+      },
+    },
+  };
+}
+
 // Keep React across updates. The chat loads after the first list, including
 // Markdown so a missing highlighter never leaves raw code fences.
 export default defineConfig({
-  plugins: [react(), retainAssets(), stampIcons(), stampBuild(), precompress()],
+  plugins: [react(), retainAssets(), stampIcons(), stampBuild(), nameFiles(), precompress()],
   server: { port: 5273 },
   build: {
     outDir: 'dist',
@@ -46,7 +63,11 @@ export default defineConfig({
     // fonts must stay separate files.
     assetsInlineLimit: (file: string) => (/\.(woff2?|ttf)$/.test(file) ? false : undefined),
     rollupOptions: {
-      output: { manualChunks: { react: ['react', 'react-dom', 'react-dom/client'] } },
+      output: { manualChunks: {
+        react: ['react', 'react-dom', 'react-dom/client'],
+        // These seldom change. Alone, a Helm update does not download them again.
+        text: ['marked', 'dompurify'],
+      } },
     },
   },
 });

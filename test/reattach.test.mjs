@@ -182,6 +182,15 @@ test('a start skips a finished chat until its log changes', async () => {
   sessions.events.append(id, { type: 'turn.start', turnId: 't2', text: 'more' });
   assert.equal(await restart(), true);
   assert.equal(sessions.get(id).recovery?.kind, 'restart');
+  // Nobody stopped it, so it goes on by itself: once, not at every restart.
+  await sessions.continueCutOff(Date.now() - 5000);
+  assert.equal(sessions.get(id).recovery, undefined);
+  assert.match(drivers.get(id).sent.at(-1), /^Continue the previous task/);
+  const sent = drivers.get(id).sent.length;
+  drivers.get(id).finish('t3');
+  sessions.get(id).recovery = { kind: 'restart', message: 'again', at: Date.now() };
+  await sessions.continueCutOff(Date.now() - 5000);
+  assert.equal(drivers.get(id).sent.length, sent);
   await sessions.stop();
 });
 

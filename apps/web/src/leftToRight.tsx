@@ -14,6 +14,14 @@ export const splitPaths = (text: string) =>
   text.split(/(https?:\/\/[^\s<>"]*[\w/]|(?=[\w.~@+\-/]*[A-Za-z])[\w.~@+-]*\/(?:[\w.~@+\-/]*[\w~+\-/])?|(?<![\w-])--?[A-Za-z][\w-]*)/);
 
 /** A message as typed. Text without Arabic letters is drawn exactly as it is. */
-export const MessageText = ({ text }: { text: string }) => readsFromRight(text)
+const Words = ({ text }: { text: string }) => readsFromRight(text)
   ? <span className="urdu">{splitPaths(text).map((part, i) => i % 2 ? <bdi key={i} dir="ltr">{part}</bdi> : part)}</span>
   : <>{text}</>;
+
+/** The lines of a note on a change (withNotes) show as code, not as words between marks. */
+const PIECES = /(?:^|\n)(`{3,})diff\n([\s\S]*?)\n\1(?:\n|$)/;
+export function MessageText({ text }: { text: string }) {
+  const parts = text.split(PIECES);
+  if (parts.length === 1) return <Words text={text} />;
+  return <>{parts.map((part, i) => i % 3 === 0 ? part && <Words key={i} text={part} /> : i % 3 === 2 && <pre key={i} className="bubble-code">{part}</pre>)}</>;
+}

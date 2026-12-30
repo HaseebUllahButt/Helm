@@ -71,10 +71,11 @@ The owner uses the same browser window. Helm has no browser panel.
   the agent may perform. Read the target and details again before acting.
 - **Hand-off (`helm browser handoff <tab> --note`).** For a login, a code,
   a payment or a required manual step, the agent gives the tab to the owner. It comes to
-  the front and is held. The owner answers Done on a `helm phone ask` card
-  in the chat, which brings the notice, the waiting box and restarts for
-  free. The tab goes back to the agent however the wait ends, and the agent
-  gets a page read. The idea comes from ego lite's `handOffTaskSpace`.
+  the front and is held. The machine with the tab watches the page and ends
+  the step itself (`browser-step.js`): the owner never confirms. The card is
+  a phone request, which brings the notice, the waiting box and restarts for
+  free. The card outlives the command. The tab goes back to the agent
+  however the wait ends, and the agent gets a page read. The idea comes from ego lite's `handOffTaskSpace`.
 - **A chat's tabs in the app.** The chat menu, the ⋯ on a chat row (sidebar
   and machine screen) and the palette have Browser tabs. The list asks
   again every 3 s while it is open. Show
@@ -230,7 +231,8 @@ The idea comes from opencode's Browse (MIT).
   can wait forever. The link sends small extra captures to release it.
 - **Main browser.** `helm browser main` lists the installed browsers and marks
   the browser in use. `helm browser main <name>` saves a choice, without regard
-  to letter case. Settings > this machine > Your browser has the same choice.
+  to letter case. Settings > Machines > this machine > Browser
+  for agents has the same choice.
   A saved, installed browser wins over the system default. If it is absent,
   Helm uses the system default, then the first found. Without a saved choice
   or a readable default, `open` asks the agent to ask the owner once, while
@@ -266,7 +268,8 @@ The idea comes from opencode's Browse (MIT).
   and the way back takes out only its own line.
 - **Google Chrome and Edge: one step from the owner.** Since Chrome 137
   they ignore `--load-extension` (malware used it), and Helm must not
-  depend on the Chrome Web Store. Settings > Your browser > Set up opens
+  depend on the Chrome Web Store. Settings > Machines > a machine >
+  Browser for agents > Set up opens
   `chrome://extensions` in the owner's browser and copies the folder; the
   owner turns on Developer mode, clicks Load unpacked and pastes. The
   add-on connects at once, with no restart. Agents never stop a task for

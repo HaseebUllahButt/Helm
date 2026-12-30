@@ -1,4 +1,5 @@
 import { mkdirSync, readFileSync, writeFileSync, renameSync } from 'node:fs';
+import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { join, dirname } from 'node:path';
 import { homedir } from 'node:os';
@@ -7,6 +8,7 @@ import { limitWindows } from '@helm/protocol/limits';
 import { HELM_DIR } from './paths.js';
 import { accountKey } from './settings.js';
 import { materialize } from './profiles.js';
+import { ENGINES } from './engines.js';
 import { readCodexLimits, resetCredits } from './codex-limits.js';
 
 const expand = (p) => p.replace(/^~(?=\/|$)/, homedir());
@@ -22,7 +24,8 @@ const fingerprint = (engine, id) => createHash('sha256').update(`${engine}\0${id
  * - A saved token is already named by a hash of its value (`HELM_SECRET_…`),
  *   identical wherever the same token was added.
  * - A browser login carries the provider's account id: Claude's
- *   `.claude.json` oauthAccount, Codex's auth.json account_id.
+ *   `.claude.json` oauthAccount, Codex's auth.json account_id. Antigravity's
+ *   sign-in file can hold the email.
  *
  * Only a one-way fingerprint leaves the machine. Null when nothing local
  * names the account; those rows stay per machine.
@@ -42,6 +45,12 @@ export function accountIdentity(profile) {
     const id = auth?.tokens?.account_id;
     return typeof id === 'string' && id ? fingerprint('codex', `account:${id}`) : null;
   }
+  // Some machines keep the Antigravity login in the system keyring: no file, no name.
+  if (profile.engine === 'agy') {
+    const { homeEnv, defaultHome } = ENGINES.agy;
+    const id = readJson(join(expand(profile.env?.[homeEnv] ?? defaultHome), 'antigravity-cli/antigravity-oauth-token'))?.id_token_email;
+    return typeof id === 'string' && id ? fingerprint('agy', `email:${id.toLowerCase()}`) : null;
+  }
   return null;
 }
 
@@ -58,24 +67,33 @@ export class AccountLimits {
     this.resets = new Map(resets && typeof resets === 'object' && !Array.isArray(resets) ? Object.entries(resets) : []);
   }
 
-  record(account, event, at = Date.now(), persist = true) {
+  record(account, event, at = Date.now(), persist = true, { replace = false } = {}) {
     if (!Number.isFinite(at) || at <= 0) return;
     let changed = false;
     const windows = limitWindows(event);
     if (windows.length) {
-      const merged = new Map((this.rows.get(account) ?? []).map(w => [w.label, w]));
-      for (const w of windows) {
-        if ((merged.get(w.label)?.at ?? 0) >= at) continue;
-        merged.set(w.label, { ...w, at });
-        changed = true;
+      if (replace) {
+        const latest = Math.max(0, ...(this.rows.get(account) ?? []).map(w => w.at ?? 0));
+        if (latest < at) {
+          this.rows.set(account, windows.map(w => ({ ...w, at })));
+          changed = true;
+        }
+      } else {
+        const merged = new Map((this.rows.get(account) ?? []).map(w => [w.label, w]));
+        for (const w of windows) {
+          if ((merged.get(w.label)?.at ?? 0) >= at) continue;
+          merged.set(w.label, { ...w, at });
+          changed = true;
+        }
+        if (changed) this.rows.set(account, [...merged.values()]);
       }
-      if (changed) this.rows.set(account, [...merged.values()]);
     }
     const resets = resetCredits(event?.codexResets);
     if (resets && (this.resets.get(account)?.at ?? 0) < at) {
       this.resets.set(account, { ...resets, at });
       changed = true;
     }
+    if (changed) this.onReading?.(account, at, windows, resets);
     if (changed && persist) this.save();
   }
 
@@ -172,6 +190,26 @@ export class AccountLimits {
     }));
   }
 
+  /** Ask `agy usage --json` at most every 15 minutes per account, including wrappers. */
+  async refreshAgy(profiles, { read = readAgyLimits, spec = materialize, now = Date.now() } = {}) {
+    const unique = new Map(profiles.filter(p => p.engine === 'agy' && !p.disabled).map(p => [accountKey(p), p]));
+    await Promise.all([...unique].map(async ([key, profile]) => {
+      const pending = this.refreshes.get(key);
+      if (pending && now - pending.at < 15 * 60_000) return pending.work;
+      const recent = (this.rows.get(key) ?? []).filter(w => !w.resetsAt || w.resetsAt * 1000 > now);
+      if (recent.length && recent.every(w => now - w.at < 15 * 60_000)) return;
+      const work = (async () => {
+        const s = spec(profile);
+        const lead = profile.wraps ? s.args : [];
+        const groups = await read(s.cmd || 'agy', lead, s.env);
+        if (!Array.isArray(groups) || !groups.length) return;
+        this.record(key, { agy: { groups } }, now, true, { replace: true });
+      })().catch(() => {}); // Retain the last reading on failure or verification errors.
+      this.refreshes.set(key, { at: now, work });
+      await work;
+    }));
+  }
+
   report(profiles) {
     const accounts = new Map();
     let unsupported = 0;
@@ -181,7 +219,7 @@ export class AccountLimits {
       if (accounts.has(key)) { accounts.get(key).aliases.push(p.id); continue; }
       const home = Object.values(p.env ?? {}).find(v => /^[~/]/.test(v));
       const suffix = (home?.split('/').pop() ?? '').replace(/^\.?(claude|codex)-?/, '');
-      const identity = ['claude', 'codex'].includes(p.engine) ? accountIdentity(p) : null;
+      const identity = accountIdentity(p);
       accounts.set(key, { account: key, engine: p.engine,
         label: suffix || (p.wraps ? p.id : 'default'), aliases: [p.id],
         ...(identity ? { identity } : {}),
@@ -189,7 +227,7 @@ export class AccountLimits {
         windows: this.rows.get(key) ?? [] });
     }
     const supported = [...accounts.values()].filter(a => {
-      if (['claude', 'codex'].includes(a.engine)) return true;
+      if (['claude', 'codex', 'agy'].includes(a.engine)) return true;
       unsupported++;
       return false;
     });
@@ -214,4 +252,21 @@ export function claudeQuota(data) {
     windows[key] = { utilization: window.utilization / 100, resetsAt };
   }
   return { claude: { unifiedWindows: windows } };
+}
+
+/** Run `agy usage --json` and return quota groups, or null on any failure. */
+export function readAgyLimits(cmd, leadArgs = [], env = {}) {
+  return new Promise((resolve) => {
+    execFile(cmd, [...leadArgs, 'usage', '--json'], {
+      timeout: 15_000,
+      maxBuffer: 1 << 20,
+      env: { ...process.env, ...env },
+    }, (error, stdout) => {
+      if (error) return resolve(null);
+      try {
+        const groups = JSON.parse(String(stdout ?? ''))?.command?.data?.groups;
+        resolve(Array.isArray(groups) ? groups : null);
+      } catch { resolve(null); }
+    });
+  });
 }

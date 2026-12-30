@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react';
 import type { Client, Environment } from '../client';
 import { errorMessage } from '../errors';
 import { DiffView } from './CodeView';
+import { ErrorBar } from '../ErrorBar';
 
 export type TourTarget = { scope: 'edits' | 'branch' | 'commit'; hash?: string };
 type Stop = { title: string; summary: string; path: string; start: number; end: number; side: string; diff: string; decision: string };
@@ -51,7 +52,7 @@ export function GitTour({ client, env, cwd, sessionId, target, wrap, onClose }: 
       <button className="ghost" onClick={onClose}>Close tour</button>
     </header>
     {tour?.old && <div className="tour-old" role="status">This tour is old. The change or the current commit is different.</div>}
-    {error && <p className="error" role="alert">{error}</p>}
+    <ErrorBar text={error} onClose={() => setError('')} />
     {!tour && !error && <p role="status">Opening tour…</p>}
     {tour?.state === 'writing' && <div className="tour-writing" role="status"><span>The helper is writing the tour…</span>
       <button className="ghost" disabled={busy} onClick={() => void stop()}>{busy ? 'Stopping…' : 'Stop writing'}</button></div>}
@@ -72,7 +73,7 @@ export function GitTour({ client, env, cwd, sessionId, target, wrap, onClose }: 
           {current && <><h3>{current.title}</h3><p>{current.summary}</p>
             {current.decision && <div className="tour-decision"><b>Needs your decision</b><p>{current.decision}</p></div>}
             <div className="tour-excerpt"><div className="tour-path"><code>{current.path}</code><span>{current.side === 'old' ? 'Old lines' : 'Lines'} {current.start}–{current.end}</span></div>
-              <DiffView text={current.diff} path={current.path} wrap={wrap} /></div>
+              <DiffView text={current.diff} path={current.path} wrap={wrap} commit={target.hash} /></div>
           </>}
         </article>
       </div>}

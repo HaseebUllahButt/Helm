@@ -176,18 +176,48 @@ test('an explicit initial rejection becomes a visible saved failure without a pe
   assert.match(await page.locator('.failed-delivery').innerText(), /Rejected words/);
 });
 
-for (const damaged of ['json', 'shape', 'denied']) test(`saved storage ${damaged} keeps the chat open with a recovery message`, async t => {
-  const { page } = await fixture(t);
+for (const damaged of ['json', 'shape']) test(`a damaged saved message (${damaged}) shows once and does not stop a new one`, async t => {
+  const { page, state } = await fixture(t);
   await page.evaluate(damaged => {
     if (damaged === 'json') localStorage.setItem('helm.pending-actions.phone.broken', '{');
-    else if (damaged === 'shape') window.saveAction({env:'pc', method:'session.deliver', actionId:'a'.repeat(32), params:{id:'chat', data:{broken:true}, attachments:{broken:true}}});
-    else Object.defineProperty(Storage.prototype, 'length', { configurable: true, get() { throw new DOMException('Denied', 'SecurityError'); } });
+    else window.saveAction({env:'pc', method:'session.deliver', actionId:'a'.repeat(32), params:{id:'chat', data:{broken:true}, attachments:{broken:true}}});
     window.mount(true);
   }, damaged);
-  await page.getByText('Cannot read saved deliveries. Check this chat before sending again.', { exact: true }).waitFor();
+  const note = page.getByText('Helm cannot read an unsent message on this device.');
+  await note.waitFor();
   assert.equal(await page.getByText('Chat remains open', { exact: true }).count(), 1);
   assert.equal(await page.getByText('Helm cannot open this screen.', { exact: true }).count(), 0);
   if (damaged === 'json') assert.equal(await page.evaluate(() => localStorage.getItem('helm.pending-actions.phone.broken')), '{');
+  await page.evaluate(() => window.client.input('pc', { id: 'chat', data: 'A new message' }));
+  assert.equal(state.inputs, 1);
+  await page.getByRole('button', { name: 'Remove', exact: true }).click();
+  await note.waitFor({ state: 'detached' });
+  assert.equal(await page.evaluate(() => localStorage.length), 0);
+});
+
+for (const [name, error] of [['blocked', 'SecurityError'], ['full', 'QuotaExceededError']]) test(`a ${name} browser sends words and files once, without an error`, async t => {
+  const { page, state } = await fixture(t);
+  await page.evaluate(([name, error]) => {
+    const refuse = () => { throw new DOMException(name, error); };
+    Storage.prototype.setItem = refuse;
+    if (name === 'blocked') {
+      Storage.prototype.getItem = Storage.prototype.removeItem = refuse;
+      Object.defineProperty(Storage.prototype, 'length', { configurable: true, get: refuse });
+      IDBFactory.prototype.open = refuse;
+    } else IDBObjectStore.prototype.put = refuse;
+    window.mount();
+  }, [name, error]);
+  await page.locator('textarea').fill('Read my notes');
+  await page.locator('input[type=file]').setInputFiles({ name: 'notes.txt', mimeType: 'text/plain', buffer: Buffer.from('notes') });
+  await page.getByText('notes.txt', { exact: true }).waitFor();
+  await page.getByText('This browser cannot save your files.').waitFor();
+  assert.equal(await page.locator('.error:not(.calm)').count(), 0);
+  await page.getByRole('button', { name: 'send', exact: true }).click();
+  await page.waitForFunction(() => window.client.pendingActions().length === 0 && !document.querySelector('.attach-preview'));
+  assert.equal(await page.locator('textarea').inputValue(), '');
+  assert.equal(await page.locator('.error').count(), 0);
+  assert.equal(state.inputs, 1);
+  assert.equal(state.calls.find(call => call.method === 'session.deliver').params.attachments[0].filename, 'notes.txt');
 });
 
 test('a late live turn still reaches the chat when saved receipt cleanup fails', async t => {
@@ -215,7 +245,7 @@ test('a late live turn still reaches the chat when saved receipt cleanup fails',
   assert.equal(await page.evaluate(() => window.received.length), 1);
   assert.equal(await page.evaluate(() => window.client.pendingActions().length), 0);
   assert.equal(await page.evaluate(saved => JSON.parse(localStorage.getItem('helm.pending-actions.phone.' + saved.actionId)).params.data, saved), 'Keep these words');
-  await page.getByText('Cannot clear saved deliveries. Check this chat before sending again.', { exact: true }).waitFor();
+  assert.equal(await page.locator('.error').count(), 0, 'the message arrived');
 });
 
 test('a full browser store keeps a final failure visible and recoverable after reload', async t => {
@@ -234,7 +264,6 @@ test('a full browser store keeps a final failure visible and recoverable after r
   await page.locator('.failed-delivery').waitFor();
   assert.match(await page.locator('.failed-delivery').innerText(), /Keep these words/);
   assert.equal(await page.evaluate(() => window.client.pendingActions().length), 0);
-  await page.getByText('Cannot save the failed message. Keep this chat open to keep its words.', { exact: true }).waitFor();
   await load(); await page.evaluate(() => window.mount(true));
   await page.locator('.failed-delivery').waitFor();
   assert.match(await page.locator('.failed-delivery').innerText(), /Keep these words/);

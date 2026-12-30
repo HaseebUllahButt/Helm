@@ -13,6 +13,7 @@ import { ExtensionRelay } from './browser-relay.js';
 import { EXTENSION_ID, EXTENSION_VERSION, browserRunning, openProfile, profileOfMark, copyText, extensionFolder, linkFile, manualSteps, openExtensionsPage, ownBrowserPids, pasteSteps, readMode, restartOwnBrowser, startOwnBrowser, syncExtension, developerMode, addonOff, writeMode, flagsFile, readChoice, writeMain, manualBrowser, setBrowserExtension } from './browser-extension.js';
 import { discoverBrowsers } from './chromium-find.js';
 import { isReadOnly } from './modes.js';
+import { STEP_TIMES, joinProbes, stepOver, stepProbe, untilSpec } from './browser-step.js';
 
 /**
  * patchright sends some commands to every frame of a page without waiting on
@@ -222,8 +223,12 @@ const captchaState = (seen, answers) => seen.length ? { vendor: seen[0].vendor, 
 const captchaLine = (captcha, tabId) => `A CAPTCHA (${CAPTCHA_NAMES[captcha.vendor]}) shows on this page. Do not solve it yourself. Run helm browser captcha ${tabId}: the owner solves it, then you continue.`;
 // Each chat's tabs in the owner's browser: a tab group named after the chat, in a colour of its own.
 const GROUP_COLORS = ['blue', 'red', 'yellow', 'green', 'pink', 'purple', 'cyan', 'orange'];
-const heldLine = hold => `The owner holds this tab${hold.note ? ` (${hold.note})` : ''}, so this step did not run. Wait and try again, add "timeout" (ms) to wait longer, or ask the owner to give the tab back.`;
-const cleanHold = hold => ({ by: hold?.by === 'handoff' ? 'handoff' : 'owner', ...(typeof hold?.note === 'string' && hold.note.trim() ? { note: hold.note.replace(/\s+/g, ' ').trim().slice(0, 200) } : {}) });
+const heldLine = hold => `The owner holds this tab${hold.note ? ` (${hold.note})` : ''}, so this step did not run. Wait and try again, or add "timeout" (ms) to wait longer.`;
+const cleanHold = hold => ({ by: hold?.by === 'handoff' ? 'handoff' : 'owner', ...(typeof hold?.note === 'string' && hold.note.trim() ? { note: hold.note.replace(/\s+/g, ' ').trim().slice(0, 200) } : {}),
+  ...(/^[a-f0-9]{16}$/.test(hold?.step?.id) ? { step: Object.fromEntries(['id', 'url', 'until', 'login', 'pay'].filter(key => hold.step[key]).map(key => [key, hold.step[key]])) } : {}) });
+/** The size and scroll place of the page on the screen. */
+const PAGE_PLACE = () => [innerWidth, innerHeight, scrollX, scrollY];
+const MAX_VIEW_BYTES = 3 * 1024 * 1024;
 const NO_SCREEN = 'This machine has no screen, so the owner cannot see this page or solve the CAPTCHA. Tell the owner the site asks for a CAPTCHA, or try another way.';
 // Steps that only read the page. Any other step can change it.
 const READS = ['look', 'console', 'network', 'screenshot', 'point', 'check', 'wait'];
@@ -267,7 +272,8 @@ async function keepDrawing(page) {
 }
 
 export class BrowserManager {
-  constructor({ directory = join(HELM_DIR, 'browser'), session = () => null, launch, now = Date.now, idleMs = 10 * 60000, windowIdleMs = 10 * 60000, actionTimeoutMs = CALL_MS, logins = browserLogins, launchWindow = openWindow, canWindow = canOpenWindow, ownerQuietMs = 2500, extensionWaitMs = 4000, browsers = discoverBrowsers, mode = null, setupTools = { copyText, openExtensionsPage }, startOwn = startOwnBrowser, alert = () => {} } = {}) {
+  constructor({ directory = join(HELM_DIR, 'browser'), session = () => null, launch, now = Date.now, idleMs = 10 * 60000, windowIdleMs = 10 * 60000, actionTimeoutMs = CALL_MS, logins = browserLogins, launchWindow = openWindow, canWindow = canOpenWindow, ownerQuietMs = 2500, extensionWaitMs = 4000, browsers = discoverBrowsers, mode = null, setupTools = { copyText, openExtensionsPage }, startOwn = startOwnBrowser, alert = () => {}, stepTimes = STEP_TIMES, checkBoxMs = 2500 } = {}) {
+    this.stepTimes = stepTimes; this.checkBoxMs = checkBoxMs;
     // Tells the owner a chat needs them, and takes the notice away when it does not.
     this.setupTools = setupTools; this.startOwn = startOwn; this.alert = alert;
     // `mode` sets the browser mode for this run only (tests); else the saved choice counts.
@@ -317,7 +323,7 @@ export class BrowserManager {
     const browser = this.ownBrowser();
     if (!browser) return ['Helm found no Chromium-based browser on this machine. Your tabs open in Helm\'s window.'];
     // The owner sets it up from Settings, when it suits them: never stop the task for it.
-    if (browser.manual) return [`${browser.name} needs one step from the owner before you can use it. Do the task in Helm's window now. At the end, tell the owner once: in Helm, open Settings, choose this machine, and click Set up under Your browser.`];
+    if (browser.manual) return [`${browser.name} needs one step from the owner before you can use it. Do the task in Helm's window now. At the end, tell the owner once: in Helm, open Settings, open Machines, choose this machine, and click Set up under Browser for agents.`];
     if (!ownBrowserPids(browser.processProgram || browser.program).length) return [`${browser.name} is closed, and Helm could not start it. Your tabs open in Helm's window until ${browser.name} runs. If a site is not signed in, ask the owner to open ${browser.name}.`];
     if (off.length) return [`${browser.name} turned the Helm add-on off in the profile ${off.join(', ')}, because Developer mode is off there. Until the owner turns on Developer mode on the add-ons page (chrome://extensions) or ${browser.name} starts again, your tabs open in Helm's window. Never close or restart ${browser.name} yourself.`];
     // Never interrupt the owner: the browser loads the add-on on its own next start.
@@ -943,7 +949,7 @@ export class BrowserManager {
     });
     return tab;
   }
-  metadata(tab) { const live = tab.page?.url(); return { id: tab.id, engine: tab.engine, url: tab.problem?.url || tab.pending || (live && live !== 'about:blank' ? live : tab.url || live || 'about:blank'), title: tab.title, viewport: tab.emulated || tab.page?.viewportSize() || tab.windowSize || { width: 1280, height: 800 }, window: !!tab.window, dialog: tab.dialog ? { type: tab.dialog.type(), message: tab.dialog.message().slice(0, 2000) } : null, downloads: tab.downloads.map(({ path, ...d }) => d), problem: tab.problem || null, ...(tab.hold ? { held: tab.hold } : {}) }; }
+  metadata(tab) { const live = tab.page?.url(); return { id: tab.id, engine: tab.engine, url: tab.problem?.url || tab.pending || (live && live !== 'about:blank' ? live : tab.url || live || 'about:blank'), title: tab.title, viewport: tab.emulated || tab.page?.viewportSize() || tab.windowSize || { width: 1280, height: 800 }, window: !!tab.window, dialog: tab.dialog ? { type: tab.dialog.type(), message: tab.dialog.message().slice(0, 2000) } : null, downloads: tab.downloads.map(({ path, ...d }) => d), problem: tab.problem || null, ...(tab.hold ? { held: cleanHold(tab.hold) } : {}) }; }
   savedTab(tab) { return { ...this.metadata(tab), ...(tab.profileMark ? { profileMark: tab.profileMark } : {}) }; }
   discardDownloads(tab) { for (const record of tab.downloads) { record.discarded = true; if (record.path) void rm(record.path, { force: true }).catch(() => {}); } }
   async finishDownload(tab, record) {
@@ -1321,7 +1327,7 @@ export class BrowserManager {
   paintHold(tab) {
     if (!tab.window || tab.page?.isClosed()) return;
     const words = !tab.hold ? null : tab.hold.by === 'handoff'
-      ? `The Helm agent waits for you${tab.hold.note ? `: ${tab.hold.note}` : ''}. Choose Done in the chat when you finish.`
+      ? `The Helm agent waits for you${tab.hold.note ? `: ${tab.hold.note}` : ''}. It goes on by itself when you finish.`
       : 'You hold this tab. The Helm agent waits until you give it back in the chat\'s Browser tabs.';
     void tab.page.evaluate(drawHeld, words).catch(() => {});
   }
@@ -1339,39 +1345,87 @@ export class BrowserManager {
    * The owner holds a tab, or gives it back. While it is held, the agent's
    * steps that change the page wait.
    */
-  async hold(sessionId, tabId, held, { by = 'owner', note } = {}) {
+  async hold(sessionId, tabId, held, { by = 'owner', note, step } = {}) {
     await this.recover(sessionId); const tab = this.get(sessionId, tabId);
     if (held && !tab.window) throw new Error('This tab has no window, so nobody can hold it.');
-    tab.hold = held ? cleanHold({ by, note }) : null; tab.lastUsed = this.now();
+    tab.hold = held ? cleanHold({ by, note, step }) : null; tab.lastUsed = this.now();
     await this.showHold(tab).catch(() => {});
     await this.persistTabs(sessionId);
     return { tab: this.metadata(tab) };
   }
   /** Bring a chat's tab to the front for the owner. Agents use point or handoff for this. */
-  async show(sessionId, tabId) {
+  async show(sessionId, tabId, { remind = false } = {}) {
     await this.recover(sessionId); const tab = this.get(sessionId, tabId);
     if (!tab.window) throw new Error('This tab has no window to show. This machine has no screen.');
     tab.lastUsed = this.now();
     if (this.ownTab(tab)) await this.relay.showTab(await this.targetIdOf(tab));
     else await tab.page.bringToFront();
+    if (tab.captchaWait) await this.pointCaptcha(tab, (await this.captchaNow(tab)).seen).catch(() => {});
+    if (remind) this.alert({ sessionId, tabId, tag: `helm-remind-${tab.id}`, remind: tab.hold?.note || '' });
     return { tab: this.metadata(tab) };
   }
   /**
    * The agent gives the tab to the owner for a step only they may do: a
    * login, a code, a payment. The tab comes to the front and is held, so no
-   * agent step changes it, until the agent takes it back with `release`.
+   * agent step changes it. With `watch`, this machine also says when the step
+   * is over (handoffStep); an older Helm gives the tab back with `release`.
    */
-  async handoff(sessionId, tabId, { note, release = false } = {}) {
+  async handoff(sessionId, tabId, { note, release = false, watch = false, until, stepId } = {}) {
     await this.recover(sessionId); const tab = this.get(sessionId, tabId);
     if (release) {
-      if (tab.hold?.by === 'handoff') await this.hold(sessionId, tabId, false);
+      if (tab.hold?.by === 'handoff' && (!stepId || tab.hold.step?.id === stepId)) await this.hold(sessionId, tabId, false);
       await this.settle(tab).catch(() => {});
       return { tab: this.metadata(tab), ...(await this.snapshot(tab)) };
     }
     if (!tab.window) return { handedOff: false, note: 'This machine has no screen, so the owner cannot use this tab. Tell the owner what you need, or try another way.', tab: this.metadata(tab) };
-    await this.hold(sessionId, tabId, true, { by: 'handoff', note });
+    const want = watch ? untilSpec(until) : null;
+    if (want && await this.holds(tab, want).catch(() => false)) throw new Error('The page already shows what --until waits for. Give something that shows only after the step.');
+    // Handed off again while the owner is still at it: the same step goes on.
+    const open = watch && tab.hold?.step;
+    const step = !watch ? undefined : open ? { ...open, ...(want ? { until: want } : {}) } : { id: id(), url: tab.page.url(), ...(want ? { until: want } : {}) };
+    await this.hold(sessionId, tabId, true, { by: 'handoff', note, step });
     await this.show(sessionId, tabId).catch(() => {});
-    return { handedOff: true, tab: this.metadata(tab) };
+    // From now on the page notes what the owner types.
+    if (step) await this.stepPage(tab).catch(() => {});
+    return { handedOff: true, ...(step ? { stepId: step.id } : {}), tab: this.metadata(tab) };
+  }
+  /** What a tab's page shows about the owner's step, all frames in one read. */
+  async stepPage(tab) {
+    const rows = await this.frames(tab, STEP_MS);
+    const probes = await Promise.all(rows.map(row => row.unknown ? null : frameAnswer(row.frame.evaluate(stepProbe), STEP_MS)));
+    const { captcha } = tab.dialog ? {} : await this.captchaNow(tab);
+    return { ...joinProbes(probes), url: tab.page.url(), title: await tab.page.title().catch(() => ''), dialog: !!tab.dialog, captcha: !!captcha && !captcha.solved,
+      // A page that keeps one request open all the time is not a busy page.
+      fetching: tab.fetching.size > 0 && Date.now() - tab.quietAt < 10_000, ownerAt: tab.ownerAt || 0 };
+  }
+  /**
+   * Wait for the end of a step, at most `wait` ms. The chat's machine asks
+   * again and again (phone.js), so the step does not need the agent's command.
+   */
+  async handoffStep(sessionId, tabId, { stepId, wait = 20_000 } = {}) {
+    if (!this.tabs.has(tabId) && !this.recovered.has(sessionId)) await this.recover(sessionId);
+    const tab = this.tabs.get(tabId), end = Date.now() + integer(wait, 0, CAPTCHA_SLICE_MS), times = this.stepTimes;
+    const over = ended => ({ ended, ...(tab ? { tab: this.metadata(tab) } : {}) });
+    if (!tab || tab.sessionId !== sessionId) return { ended: 'closed' };
+    for (;;) {
+      if (this.tabs.get(tabId) !== tab || tab.page.isClosed()) return { ended: 'closed' };
+      const step = tab.hold?.step;
+      if (step?.id !== stepId) return over(tab.stepEnded?.id === stepId ? tab.stepEnded.reason : 'back');
+      const page = await this.stepPage(tab).catch(() => null), before = !!step.login + !!step.pay;
+      let reason = page && stepOver(step, page, Date.now(), times);
+      // Read twice, and not while the owner types.
+      const shows = step.until && page && !page.dialog && !page.typed && await this.holds(tab, step.until).catch(() => false);
+      if (shows && step.shown) reason = 'until';
+      step.shown = shows === true;
+      if (reason && tab.hold?.step === step) {
+        tab.stepEnded = { id: stepId, reason };
+        await this.hold(sessionId, tabId, false);
+        return over(reason);
+      }
+      if (!!step.login + !!step.pay !== before) this.persistSoon(sessionId);
+      if (Date.now() >= end) return { waiting: true };
+      await pause(Math.min(times.every, Math.max(1, end - Date.now())));
+    }
   }
   /** The CAPTCHA a tab shows now, read cheaply. `unsure` when part of the page did not answer. */
   async captchaNow(tab) {
@@ -1438,7 +1492,7 @@ export class BrowserManager {
       now = await this.captchaNow(tab);
     }
     if (last) return finish(false, `The owner did not solve the CAPTCHA in ${seconds()} s. Ask the owner what to do.`);
-    return { waiting: true, vendor: state.vendor, seconds: seconds(), ...(state.checkId ? { checkId: state.checkId, origin: state.origin } : {}) };
+    return { waiting: true, vendor: state.vendor, seconds: seconds(), ...(state.checkId ? { checkId: state.checkId, origin: state.origin, window: !!tab.window } : {}) };
   }
   // Only the linked owner's app reaches this method. No image, tap or
   // element handle goes through the agent, the chat history or a file.
@@ -1461,6 +1515,13 @@ export class BrowserManager {
       if (tap) {
         if (!view || view.device !== device || tap.view !== view.key || view.url !== tab.page.url() ||
             ![tap.x, tap.y].every(n => Number.isFinite(n) && n >= 0 && n < 1)) throw new Error('Refresh the check before you tap.');
+        if (view.place) {
+          const place = await tab.page.evaluate(PAGE_PLACE);
+          current();
+          if (place.some((n, k) => Math.abs(n - view.place[k]) > 1)) throw new Error('The page moved. Refresh it.');
+          await tab.page.mouse.click(tap.x * place[0], tap.y * place[1]);
+          return { tapped: true };
+        }
         const rect = await view.handle.boundingBox();
         if (!rect || view.frame.url() !== view.frameUrl || ['x', 'y', 'width', 'height'].some(k => Math.abs(rect[k] - view.rect[k]) > 1) ||
             !seen.some(row => row.row.frame === view.frame && row.vendor === view.vendor)) throw new Error('The check moved. Refresh it.');
@@ -1469,38 +1530,56 @@ export class BrowserManager {
         await view.handle.click({ position: { x: tap.x * rect.width, y: tap.y * rect.height }, timeout: STEP_MS, noWaitAfter: true });
         return { tapped: true };
       }
-      if (tab.pointer?.by === 'guide') { tab.pointer = null; await tab.page.evaluate(clearPointer).catch(() => {}); }
-      const handles = [];
-      try {
-        for (const { row, element, vendor } of seen) {
-          const handle = element
-            ? (await row.frame.evaluateHandle(() => window.__helmCaptcha?.isConnected && window.__helmCaptcha !== document.body ? window.__helmCaptcha : null)).asElement()
-            : await row.frame.frameElement();
-          if (!handle) continue;
-          const item = { handle, frame: row.frame, vendor };
-          handles.push(item);
-          item.rect = await handle.boundingBox();
-        }
-        // A picture challenge can open in a larger frame above its checkbox.
-        const area = item => item.rect ? item.rect.width * item.rect.height : 0;
-        const best = handles.sort((a, b) => area(b) - area(a))[0];
-        if (!best?.rect) throw new Error('This check needs the original browser. Complete it there or stop waiting.');
-        const { handle } = best;
-        const frameUrl = best.frame.url(), url = tab.page.url();
-        const image = await handle.screenshot({ type: 'jpeg', quality: 85, scale: 'css', timeout: 5000 });
-        const rect = await handle.boundingBox();
+      // Helm's own pointer must not cover the check in the picture.
+      if (tab.pointer?.by === 'guide') tab.pointer = null;
+      await tab.page.evaluate(() => document.getElementById('__helm_pointer')?.remove()).catch(() => {});
+      const key = randomBytes(16).toString('hex'), url = tab.page.url();
+      const answer = image => ({ image: 'data:image/jpeg;base64,' + image.toString('base64'), view: key, origin });
+      // A check can load late, or sit below the screen. Look again for a while.
+      for (const end = Date.now() + (state.boxless ? 0 : this.checkBoxMs); ; await pause(300)) {
+        const best = await this.checkBox((await this.captchaNow(tab)).seen);
         current();
-        if (!rect || tab.page.url() !== url || best.frame.url() !== frameUrl || image.length > 3 * 1024 * 1024) throw new Error('Cannot show this check. Refresh it or use the original browser.');
-        const key = randomBytes(16).toString('hex');
-        state.view = { ...best, rect, key, device, url, frameUrl };
-        return { image: 'data:image/jpeg;base64,' + image.toString('base64'), view: key, origin };
-      } finally {
-        for (const { handle } of handles) if (handle !== state.view?.handle) await handle.dispose().catch(() => {});
+        if (best) try {
+          await best.handle.scrollIntoViewIfNeeded({ timeout: 1000 }).catch(() => {});
+          const frameUrl = best.frame.url();
+          const image = await best.handle.screenshot({ type: 'jpeg', quality: 85, scale: 'css', timeout: 5000 });
+          const rect = await best.handle.boundingBox();
+          current();
+          if (rect && tab.page.url() === url && best.frame.url() === frameUrl && image.length <= MAX_VIEW_BYTES) {
+            state.boxless = false;
+            state.view = { ...best, rect, key, device, url, frameUrl };
+            return answer(image);
+          }
+        } catch (error) { if (Date.now() >= end) throw error; }
+        finally { if (best.handle !== state.view?.handle) await best.handle.dispose().catch(() => {}); }
+        if (Date.now() >= end) break;
       }
+      // No box to show: the owner sees the page as it is on the screen, and taps that.
+      state.boxless = true;
+      const place = await tab.page.evaluate(PAGE_PLACE);
+      const image = await tab.page.screenshot({ type: 'jpeg', quality: 70, scale: 'css', timeout: 5000 });
+      current();
+      if (tab.page.url() !== url || image.length > MAX_VIEW_BYTES) throw new Error('Cannot show this check now.');
+      state.view = { place, key, device, url };
+      return answer(image);
     } finally {
       state.busy = false;
-      await view?.handle.dispose().catch(() => {});
+      await view?.handle?.dispose().catch(() => {});
     }
+  }
+  /** The biggest part of a check that shows: a picture challenge opens in a larger frame above its checkbox. */
+  async checkBox(seen) {
+    let best = null;
+    for (const { row, element, vendor } of seen) {
+      const handle = element
+        ? (await row.frame.evaluateHandle(() => window.__helmCaptcha?.isConnected && window.__helmCaptcha !== document.body ? window.__helmCaptcha : null).catch(() => null))?.asElement()
+        : await row.frame.frameElement().catch(() => null);
+      if (!handle) continue;
+      const rect = await handle.boundingBox().catch(() => null), area = rect ? rect.width * rect.height : 0;
+      if (area >= 400 && area > (best?.area ?? 0)) { await best?.handle.dispose().catch(() => {}); best = { handle, frame: row.frame, vendor, area }; }
+      else await handle.dispose().catch(() => {});
+    }
+    return best;
   }
   /** Point at the CAPTCHA for the owner: its element, or the frame it shows in. */
   async pointCaptcha(tab, seen) {
@@ -1514,7 +1593,7 @@ export class BrowserManager {
   /** The wait ended: the pointer and the owner's notice go. */
   endCaptcha(tab) {
     const state = tab.captchaWait; if (!state) return; tab.captchaWait = null;
-    state.view?.handle.dispose().catch(() => {});
+    state.view?.handle?.dispose().catch(() => {});
     if (!state.checkId) try { this.alert({ sessionId: tab.sessionId, tabId: tab.id, vendor: state.vendor, tag: state.tag, resolve: true }); } catch { /* already gone */ }
     if (tab.pointer?.by === 'guide') { tab.pointer = null; void tab.page.evaluate(clearPointer).catch(() => {}); }
   }
@@ -1708,7 +1787,7 @@ export class BrowserManager {
           if (field) await target.setInputFiles(files.paths, { timeout: left() });
           else { const [chooser] = await Promise.all([page.waitForEvent('filechooser', { timeout: left() }), target.click({ timeout: left() })]); live(); await chooser.setFiles(files.paths); }
         } finally { if (target?.dispose) await target.dispose(); await files.cleanup(); }
-      } else if (kind === 'evaluate') { live(); const script = text(action.script, 20000), value = await (tab.patched ? page.evaluate(script, undefined, undefined, false) : page.evaluate(script)); await this.settle(tab); return { value, ...(!inBatch && action.look !== false ? await this.look(tab) : {}) }; }
+      } else if (kind === 'evaluate') { live(); const script = text(action.script, 20000), value = await (tab.patched ? page.evaluate(script, undefined, undefined, false) : page.evaluate(script)); if (action.settle !== false) await this.settle(tab); return { value, ...(!inBatch && action.look !== false ? await this.look(tab) : {}) }; }
       else if (kind === 'wait') { if (action.selector) await page.locator(text(action.selector, 2000)).first().waitFor({ state: action.state || 'visible', timeout: left() }); else await page.getByText(text(action.text, 2000)).first().waitFor({ timeout: left() }); }
       else if (kind === 'resize') { live(); await this.resize(tab, action); }
       else if (kind === 'dialog') { if (!tab.dialog) throw new Error('no dialog is open'); const dialog = tab.dialog; tab.dialog = null; action.accept ? await dialog.accept(action.text ?? '') : await dialog.dismiss(); }
@@ -2014,5 +2093,5 @@ export function browserReady({ env = process.env, platform = process.platform, f
 export function browserNote(directory = join(HELM_DIR, 'browser'), { screen = canOpenWindow() } = {}) {
   // Extended mode: the owner's own browser already has their logins. It needs a screen.
   const logins = !screen ? 'This machine has no screen, and sites show its hidden browser more CAPTCHAs. For a site that needs the owner\'s login, add --machine <the owner\'s computer> to each helm browser command: it uses their signed-in browser there.' : readMode(directory) === 'extended' ? 'Your tabs open in the owner\'s own browser, signed in: never ask for logins. For a profile the owner names, add --profile "<name>" to helm browser open. If a tab opens in Helm\'s window, follow the reply\'s note.' : 'When a site needs a login, pick the fitting profile from helm browser profiles and run helm browser logins "<profile>".';
-  return `[Helm browser: Use helm browser on this machine (helm browser --help). localhost reaches your dev servers. With a screen, all chats share one window: close your tabs when done. Use a service's command tool or API key before its website: no login, no CAPTCHA. Read pages with look and act: they give text and numbered controls. Take a screenshot only to check looks, and of one element when you can. Use helm browser script for loops and ifs. For an owner step, point with helm browser point; do not click. For a CAPTCHA, run helm browser captcha <tab>; never solve it. When a send needs permission and the agent may send it, use helm phone approve with the recipient and exact content or a reviewed draft. Check the page again before sending once. For a login, a code, a payment or a step only the owner may take, run helm browser handoff <tab> --note "<what the owner does>". Never ask for passwords. Put long act JSON or scripts in a file and pass the file; braces in a command can stop for approval. ${logins} Never restart the owner's browser or give it a debugging port. Respect the request on signed-in sites.]`;
+  return `[Helm browser: Use helm browser on this machine (helm browser --help). localhost reaches your dev servers. With a screen, all chats share one window: close your tabs when done. Use a service's command tool or API key before its website: no login, no CAPTCHA. Read pages with look and act: they give text and numbered controls. Take a screenshot only to check looks, and of one element when you can. Use helm browser script for loops and ifs. For an owner step, point with helm browser point; do not click. For a CAPTCHA, run helm browser captcha <tab>; never solve it. When a send needs permission and the agent may send it, use helm phone approve with the recipient and exact content or a reviewed draft. Check the page again before sending once. For a login, a code, a payment or a step only the owner may take, run helm browser handoff <tab> --note "<what the owner does>". Helm sees when it is over; if the step is not finished, hand the tab off again. Never ask for passwords. Put long act JSON or scripts in a file and pass the file; braces in a command can stop for approval. ${logins} Never restart the owner's browser or give it a debugging port. Respect the request on signed-in sites.]`;
 }

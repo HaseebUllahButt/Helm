@@ -93,6 +93,8 @@ for(const mode of ['Native','Driven']){
     await p.getByRole('button',{name:'send',exact:true}).click();
     await p.waitForFunction(()=>window.calls.length===1&&!document.querySelector('.attach-preview'));
     if (mode === 'Driven') assert.equal(await p.evaluate(() => window.messageNumbers[0]), failedId);
+    // The pictures leave the screen before the browser has saved that.
+    await p.waitForFunction(()=>!document.querySelector('[data-preparing]'));
     await reload(p,mode);
     assert.equal(await p.locator('.attach-preview').count(),0);
     assert.equal(await p.locator('textarea').inputValue(),'');

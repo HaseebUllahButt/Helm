@@ -27,6 +27,7 @@ const cli = (routes, chat, extra = {}) => async args => {
 };
 
 const prices = { 1: [80, 95], 2: [70, 60], 3: [45, 99] };
+const { stepOver } = await import('../packages/connect/src/browser-step.js');
 async function shop(t, mode = {}) {
   const server = createServer((req, res) => {
     const n = Number(/^\/page\/(\d)$/.exec(req.url)?.[1] || 1);
@@ -128,22 +129,38 @@ export default async function (browser, { log, args }) {
   await assert.rejects(runBrowserCommand(['script', 'first', 'x.js', '--timeout', 'soon'], { env: { HELM_SESSION_ID: 'one' }, self: () => 'local', rpc: async () => ({}) }), /whole number/);
 });
 
-test('a hand-off gives the tab back to the agent however the owner answers', async () => {
-  for (const [answer, done] of [[{ state: 'answered', answer: { text: 'Done' } }, true], [{ state: 'refused' }, false], [null, false]]) {
+test('a hand-off gives the tab back however it ends, and keeps it while the owner is not finished', async () => {
+  for (const [answer, want] of [[{ state: 'answered', answer: { ended: 'signed-in' } }, { ended: 'signed-in' }], [{ state: 'refused' }, { done: false }], [null, { done: false }], [{ state: 'timeout', kept: true }, { waiting: true }]]) {
     const calls = [];
     const rpc = async (env, method, params) => {
       calls.push(method === 'browser.handoff' ? (params.release ? 'release' : 'hand') : method);
-      if (method === 'browser.handoff') return params.release ? { tab: { id: 'tab' }, text: 'page' } : { handedOff: true, tab: { id: 'tab', title: 'Sign in' } };
+      if (method === 'browser.handoff') return params.release ? { tab: { id: 'tab' }, text: 'page' } : { handedOff: true, stepId: 'step', tab: { id: 'tab', title: 'Sign in' } };
       if (method === 'phone.ask') { if (!answer) throw new Error('This chat cannot ask the owner.'); return { state: 'asking' }; }
       if (method === 'phone.wait') return answer;
       return {};
     };
     const result = await runBrowserCommand(['handoff', 'tab', '--note', 'Sign in to GitHub'], { env: { HELM_SESSION_ID: 'one' }, self: () => 'local', print: () => {}, rpc });
-    assert.equal(result.done, done);
-    assert.equal(calls.at(-1), 'release', 'the tab is given back');
-    assert.equal(calls.filter(c => c === 'release').length, 1);
-    if (!done) assert.ok(result.note);
+    for (const [key, value] of Object.entries(want)) assert.equal(result[key], value);
+    assert.equal(calls.filter(c => c === 'release').length, want.waiting ? 0 : 1);
   }
+});
+
+test('a browser step never ends on a form the owner still fills in', () => {
+  const page = { url: 'https://shop.test/pay', title: 'Pay', size: '1', at: 0, login: false, pay: false, typed: false };
+  // [what the page shows, seconds since the page changed and the owner touched it] -> the end
+  const run = (looks, url = 'https://shop.test/pay') => { const step = { url }; let now = 1e6, end = null; for (const [change, wait] of looks) { end = stepOver(step, { ...page, ...change, at: now }, now); now += wait * 1000; end ||= stepOver(step, { ...page, ...change, at: now - wait * 1000 }, now); } return end; };
+  const login = { login: true }, moved = { url: 'https://shop.test/next' };
+  assert.equal(run([[login, 60]]), null, 'the form is open');
+  assert.equal(run([[login, 1], [{ typed: true }, 60]]), null, 'typed text');
+  assert.equal(run([[login, 1], [{ busy: true }, 60]]), null, 'a slow page');
+  assert.equal(run([[login, 1], [{}, 2]]), null, 'the page still changes');
+  assert.equal(run([[login, 1], [{}, 4]]), 'signed-in');
+  assert.equal(run([[login, 1], [{ url: 'https://shop.test/login/check' }, 4]]), null, 'a second sign-in page');
+  assert.equal(run([[{ pay: true }, 1], [{ confirm: true }, 60]]), null, 'the owner must still press Pay');
+  assert.equal(run([[{ pay: true }, 1], [{}, 9]]), 'form-gone');
+  assert.equal(run([[{}, 60]]), null, 'nothing happened');
+  assert.equal(run([[moved, 5]]), null, 'the owner is still there');
+  assert.equal(run([[moved, 9]]), 'moved');
 });
 
 test('only the linked owner can tap the current site check, once, in its original tab', { timeout: 60000 }, async t => {

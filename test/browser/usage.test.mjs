@@ -25,10 +25,11 @@ const bundle = await appScript({ stdin: { contents: `
       return report(opts.since ? 100 : 200);
     },
     rpc: async () => ({unsupported:0,accounts:[]}),
+    work: async () => ({days:[],tools:[]}),
   };
   createRoot(document.getElementById('root')).render(<UsageView client={client} envs={envs} onBack={() => {}}/>);
 `, resolveDir: process.cwd(), loader: 'tsx' } });
-const style = (await readFile('apps/web/src/styles.css', 'utf8')).replace(/^@import[^;]+;/gm, '');
+const style = (await Promise.all(['settings', 'usage', 'styles'].map(name => readFile(`apps/web/src/${name}.css`, 'utf8')))).join('\n').replace(/^@import[^;]+;/gm, '');
 
 async function setup(t, width=390, delay=false) {
   const browser = await chromium.launch({headless:true,...(process.env.HELM_TEST_CHROMIUM ? {executablePath:process.env.HELM_TEST_CHROMIUM} : {})});
@@ -44,13 +45,13 @@ async function setup(t, width=390, delay=false) {
 test('Usage ignores a late response from the previous date range', async t => {
   const page = await setup(t,1280,true);
   await page.getByLabel('Machine').selectOption('vm');
-  await page.getByText('No machine has sent a usage report.',{exact:true}).waitFor();
-  assert.equal(await page.locator('.usage-hero').count(),0, 'missing reports must not appear as zero cost');
+  await page.getByText('No machine sent a usage report.',{exact:true}).waitFor();
+  assert.equal(await page.locator('.use-figure').count(),0, 'missing reports must not appear as zero cost');
   await page.getByRole('button',{name:'All',exact:true}).click();
   await page.getByLabel('Machine').selectOption('laptop');
-  await page.locator('.usage-hero-fig').filter({hasText:'$20.00'}).waitFor();
+  await page.locator('.use-number').filter({hasText:'$20.00'}).waitFor();
   await page.evaluate(() => window.releaseOld());
-  assert.equal(await page.locator('.usage-hero-fig').innerText(),'$20.00');
+  assert.equal(await page.locator('.use-number').innerText(),'$20.00');
 });
 
 test('model detail refuses an unfiltered answer from an older daemon', async t => {
@@ -59,5 +60,5 @@ test('model detail refuses an unfiltered answer from an older daemon', async t =
   await page.getByRole('button',{name:/^claude-opus-5,/}).click();
   const detail = page.getByRole('dialog');
   await detail.getByText('Helm cannot get model history. Check machine connections and updates.',{exact:true}).waitFor();
-  assert.equal(await detail.locator('.usage-hero').count(),0);
+  assert.equal(await detail.locator('.use-figure').count(),0);
 });

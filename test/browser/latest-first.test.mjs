@@ -76,6 +76,29 @@ test('a saved chat opens at the latest reply without replaying missed events', a
   assert.equal(await page.evaluate(() => window.state.earlier), true);
 });
 
+test('a saved chat shows an appended reply before saving it and flushes it on hide', async t => {
+  const page = await device(t);
+  await page.evaluate(async () => {
+    await window.cache.saveCached('machine', 'chat', 3, window.events(1, 'Saved'), 1);
+    const put = IDBObjectStore.prototype.put;
+    IDBObjectStore.prototype.put = function(record, ...args) {
+      if (this.name === 'session-logs' && record.last === 4) {
+        window.shownAtSave = document.querySelector('output')?.textContent;
+      }
+      return put.call(this, record, ...args);
+    };
+    window.latest = { ...window.latest, firstSeq: 4, last: 4,
+      events: [{ seq: 4, at: 4, type: 'item.delta', id: 'answer-1', text: ' and new' }] };
+    window.mount();
+  });
+  await ready(page);
+  assert.equal(await page.locator('output').innerText(), 'Saved and new');
+  await page.evaluate(() => window.visible(false));
+  await page.waitForFunction(() => window.shownAtSave !== undefined);
+  assert.equal(await page.evaluate(() => window.shownAtSave), 'Saved and new');
+  assert.equal(await page.evaluate(async () => (await window.cache.loadCached('machine', 'chat')).last), 4);
+});
+
 test('hidden chats release their stream and recover a history gap with current questions', async t => {
   const page = await device(t);
   await page.evaluate(() => window.mount()); await ready(page);

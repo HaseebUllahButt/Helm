@@ -10,7 +10,8 @@ Remove a key or a chat's access in Settings. The CLI has `remove` and
   to be online to use a shared key. Keys use the same machine encryption
   as code handoffs, including when a command needs a key on another machine.
 - A chat asks the owner the first time it uses a key. It runs a command
-  with `helm run --key API_KEY -- <command>`. Use `helm exec <machine>
+  with `helm run --key API_KEY -- <command>`. The request stays open when
+  that command ends. A late Allow counts, and the chat gets a message. Use `helm exec <machine>
   --key API_KEY -- <command>` to run the command elsewhere.
 - Use `--key API_KEY` on `helm delegate`, `helm spawn` or `helm send-task`
   to give the new chat access. Repeat the option for more keys. A keyed

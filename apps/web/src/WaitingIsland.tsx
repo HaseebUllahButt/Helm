@@ -4,7 +4,7 @@ import { EngineMark } from './EngineMark';
 import { engineOf } from './engines';
 import { Icon } from './Icon';
 import { ErrorBar } from './ErrorBar';
-import { needsCloneRetry, needsRecovery } from './format';
+import { needsCloneRetry, needsRecovery, waitsForOwner } from './format';
 import { WaitingRecovery, useDismissFailure, type Dismissal } from './WaitingRecovery';
 import { WaitingHelpers } from './WaitingHelpers';
 import { errorMessage } from './errors';
@@ -34,10 +34,10 @@ export function askAction(ask: Session['ask']): string {
 
 /** What a waiting chat wants, as a line of its own: "Wants to run a command". */
 export function waitingLine(s: Session): string {
-  if (s.status === 'blocked' && s.ask) { const a = askAction(s.ask); return a[0].toUpperCase() + a.slice(1); }
+  if (waitsForOwner(s) && s.ask) { const a = askAction(s.ask); return a[0].toUpperCase() + a.slice(1); }
   if (needsCloneRetry(s)) return s.clone?.error || 'Could not copy the project.';
   if (s.team?.blocked) return `${s.team.blocked} ${s.team.blocked === 1 ? 'helper needs' : 'helpers need'} approval`;
-  if (s.status !== 'blocked' && needsRecovery(s) && s.recovery) {
+  if (!waitsForOwner(s) && needsRecovery(s) && s.recovery) {
     const p = plainProblem(s.recovery.kind, s.recovery.message, true, !!s.delegation);
     return p.title === 'Task failed' ? p.text : p.title;
   }
@@ -56,7 +56,7 @@ const RECONNECT_MS = 15000;
 const FLASH_MS = 1100;
 
 export function waitingKey({ envId, s }: Waiting) {
-  return JSON.stringify([envId, s.id, s.status === 'blocked' ? ['ask', s.ask?.requestId, s.ask?.kind, s.ask?.text]
+  return JSON.stringify([envId, s.id, waitsForOwner(s) ? ['ask', s.ask?.requestId, s.ask?.kind, s.ask?.text]
     : needsCloneRetry(s) ? ['clone', s.clone, s.updatedAt]
     : needsRecovery(s) && s.recovery ? ['failure', s.recovery.at, s.recovery.kind, s.recovery.message] : ['helpers']]);
 }
@@ -96,7 +96,7 @@ export function WaitingIsland({ client, items, ping, pick, onOpen }: {
   // previous form while both wait. Request checks its ID again before send.
   if (mode === 'open' && target?.s.ask?.requestId) {
     const latest = items.find(w => w.envId === target.envId && w.s.id === target.s.id);
-    if (latest?.s.status === 'blocked' && (latest.s.pending ?? 0) > 1 && latest.s.ask?.requestId !== target.s.ask.requestId) {
+    if (latest && (latest.s.pending ?? 0) > 1 && latest.s.ask?.requestId !== target.s.ask.requestId) {
       list.unshift({ ...target, online: latest.online });
     }
   }
@@ -141,10 +141,10 @@ export function WaitingIsland({ client, items, ping, pick, onOpen }: {
   }, [mode, selected, flash]);
 
   const close = () => { setMode('closed'); setTarget(null); setHeld(false); };
-  // A site check ends from the browser, without a Send button.
+  // A site check or a browser step ends in the browser, without a button here.
   useEffect(() => {
-    if (shown && !w && target?.s.ask?.phone === 'browserCheck') {
-      setFlash('Site check ended');
+    if (shown && !w && ['browserCheck', 'browserStep'].includes(target?.s.ask?.phone ?? '')) {
+      setFlash('The agent goes on');
       close();
     }
   }, [shown, w, target]);
@@ -221,7 +221,8 @@ export function WaitingIsland({ client, items, ping, pick, onOpen }: {
       ) : <>
         <div className="island-pill">
           <span className="island-logo"><EngineMark engine={eng.cls} /></span>
-          <b className="island-title">{shown ? notificationContext(s) : s.ask?.text || want}</b>
+          {shown ? <button className="island-title island-chat" title={s.title} onClick={(e) => { e.stopPropagation(); goToChat(); }}>{notificationContext(s)}</button>
+            : <b className="island-title">{s.ask?.text || want}</b>}
           {!shown && list.length > 1 && <span className="island-more">+{list.length - 1}</span>}
           {shown && list.length > 1 && <span className="island-nav">
             <button aria-label="Previous waiting chat" onClick={(e) => { e.stopPropagation(); step(-1); }}><Icon name="back" size={14} /></button>
@@ -231,17 +232,15 @@ export function WaitingIsland({ client, items, ping, pick, onOpen }: {
           {shown && <button className="island-x" aria-label="Close" onClick={(e) => { e.stopPropagation(); close(); }}><Icon name="close" size={14} /></button>}
         </div>
         {shown && <div className="island-body" key={selected}>
-          <p className="island-where" role="status">{said ? <><Icon name="check" size={12} /> {said}</> : [eng.label, s.delegation && 'Helper', whereOf(s), w.machine].filter(Boolean).join(' · ')}</p>
+          <div className="island-where"><p role="status">{said ? <><Icon name="check" size={12} /> {said}</> : [eng.label, s.delegation && 'Helper', whereOf(s), w.machine].filter(Boolean).join(' · ')}</p>
+            {/* The way to say something else instead of an answer here. */}
+            <button className="island-go" onClick={(e) => { e.stopPropagation(); goToChat(); }}>Open chat<Icon name="forward" size={12} /></button></div>
           {w.online === false && <Away key={w.envId} machine={w.machine} since={awaySince.current.get(w.envId) ?? 0} />}
-          {s.status === 'blocked'
+          {waitsForOwner(s)
             ? <Request client={client} item={w} onDone={moveOn} peek={mode === 'peek'} justAnswered={!!said} />
-            : needsRecovery(s) || needsCloneRetry(s) ? <WaitingRecovery client={client} item={w} onDone={moveOn} />
+            : needsRecovery(s) || needsCloneRetry(s) ? <WaitingRecovery client={client} item={w} onDone={moveOn} onOpen={(env, chat) => { close(); onOpen(env, chat); }} />
             : <WaitingHelpers client={client} item={w} onOpen={(env, chat) => { close(); onOpen(env, chat); }} />}
-          <div className="island-acts">
-            {w.dismissal && s.status !== 'blocked' && <DismissFailure item={w} onDone={moveOn} />}
-            <span className="grow" />
-            <button onClick={goToChat}>Open chat<Icon name="forward" size={14} /></button>
-          </div>
+          {w.dismissal && !waitsForOwner(s) && <div className="island-acts"><DismissFailure item={w} onDone={moveOn} /></div>}
         </div>}
       </>}
     </div>
