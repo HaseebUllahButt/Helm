@@ -5,7 +5,10 @@ import { createHash } from 'node:crypto';
 import { isUtf8 } from 'node:buffer';
 import { existsSync, statSync, readFileSync } from 'node:fs';
 import { join, dirname, basename, resolve, relative } from 'node:path';
+import { isSecretPath } from '@helm/protocol/secret-path';
 import { expand, collapse, COPIES_DIR } from './paths.js';
+
+export { isSecretPath };
 
 /**
  * What a session has done to its folder, as git sees it.
@@ -68,6 +71,7 @@ function* statusFiles(parts) {
       ...(originalPath ? { originalPath } : {}),
       status: x === '?' ? '?' : (renamed ? 'R' : (x === 'D' || y === 'D') ? 'D' : (x === 'A' || y === 'A') ? 'A' : 'M'),
       staged: x !== ' ' && x !== '?',
+      ...(x === 'U' || y === 'U' || (x === y && (x === 'A' || x === 'D')) ? { conflict: true } : {}),
       add: 0, del: 0,
     };
   }
@@ -136,6 +140,48 @@ export async function status(cwd) {
     worktree: !!common && resolve(gitDir) !== resolve(common),
     files: files.slice(0, FILE_LIMIT),
     more: Math.max(0, files.length - FILE_LIMIT),
+  };
+}
+
+/** What stops a commit of chosen files until somebody finishes it. */
+const UNFINISHED = [['MERGE_HEAD', 'merge'], ['rebase-merge', 'rebase'], ['rebase-apply', 'rebase'], ['CHERRY_PICK_HEAD', 'cherry-pick'], ['REVERT_HEAD', 'revert']];
+
+/**
+ * What the next Git step needs to know: where a push goes, what waits to be
+ * pushed, and what a pull request would hold. Read from this folder only: it
+ * never asks the remote, so `behind` is as old as the last fetch.
+ */
+export async function steps(cwd) {
+  const root = await toplevel(await folder(cwd));
+  if (!root) return { repo: false };
+  const line = (...args) => git(root, args).then((s) => s.trim()).catch(() => '');
+  const [branch, names, gitDir, github] = await Promise.all([
+    line('symbolic-ref', '--quiet', '--short', 'HEAD'), line('remote'), line('rev-parse', '--absolute-git-dir'),
+    githubContext(root).catch(() => null),
+  ]);
+  const remotes = names.split('\n').filter(Boolean);
+  const tracked = branch ? await line('config', '--get', `branch.${branch}.remote`) : '';
+  const remote = remotes.includes(tracked) ? tracked : remotes.includes('origin') ? 'origin' : remotes.length === 1 ? remotes[0] : null;
+  const has = (ref) => git(root, ['rev-parse', '--verify', '--quiet', ref]).then(() => true, () => false);
+  const count = async (...args) => Number(await line('rev-list', '--count', ...args, '--')) || 0;
+  const there = `refs/remotes/${remote}/${branch}`;
+  const published = !!(remote && branch) && await has(there);
+  // The branch a pull request goes into, as this folder last saw it.
+  let base = remote ? (await line('symbolic-ref', '--quiet', '--short', `refs/remotes/${remote}/HEAD`)).slice(remote.length + 1) : '', from = '';
+  for (const name of base ? [base] : ['main', 'master']) {
+    for (const ref of [...(remote ? [`refs/remotes/${remote}/${name}`] : []), `refs/heads/${name}`]) {
+      if (!from && await has(ref)) { base = name; from = ref; }
+    }
+  }
+  const [unpushed, behind, subjects] = await Promise.all([
+    remote ? count('HEAD', '--not', `--remotes=${remote}`) : 0,
+    published ? count(there, '--not', 'HEAD') : 0,
+    from && branch !== base ? line('log', '--format=%s', '-n', '50', `${from}..HEAD`, '--') : '',
+  ]);
+  return {
+    repo: true, branch: branch || null, remote, github: !!github, base: base || null, published, unpushed, behind,
+    commits: subjects ? subjects.split('\n') : [],
+    unfinished: UNFINISHED.find(([name]) => existsSync(join(gitDir, name)))?.[1] ?? null,
   };
 }
 
@@ -246,9 +292,6 @@ export async function diff(cwd, path) {
 const TREE_LIMIT = 50_000;
 /** Enough of one file to read on a phone. */
 const TEXT_LIMIT = 400_000;
-/** Files that usually hold passwords or keys: listed, never sent. */
-const SECRET = /(^|\/)(\.env(\..*)?|\.npmrc|\.netrc|\.pgpass|id_(rsa|dsa|ecdsa|ed25519)|credentials(\.json)?|[^/]*\.(pem|key|p12|pfx|keystore|jks))$/i;
-export const isSecretPath = (p) => SECRET.test(p) && !/\.(example|sample|template)$/i.test(p);
 
 /** A path the phone named, checked to stay inside the repo. */
 function inside(path) {
@@ -566,6 +609,7 @@ export async function githubContext(cwd, { resolveHost = async host => {
   if (!base || (base.host !== 'github.com' && !mark)) return null;
   const tracking = branch ? await git(dir, ['config', '--get', `branch.${branch}.remote`]).then(s => s.trim()).catch(() => '') : '';
   const head = refs.get(tracking) || refs.get('origin') || base;
-  return { root, host: base.host, repository: base.repository, headRepository: head.host === base.host ? head.repository : base.repository,
+  const headRemote = [...refs].find(([, ref]) => ref === (head.host === base.host ? head : base))?.[0];
+  return { root, headRemote, host: base.host, repository: base.repository, headRepository: head.host === base.host ? head.repository : base.repository,
     headOwner: head.host === base.host ? head.owner : base.owner, branch, sha };
 }

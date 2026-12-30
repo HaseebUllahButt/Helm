@@ -139,6 +139,7 @@ export const M = {
   // What a session did to its folder, as git sees it.
   GIT_TOUR: 'git.tour',            // { sessionId, cwd, scope: edits|branch|commit, hash?, action: get|start|stop }
   GIT_STATUS: 'git.status',        // { cwd } -> { repo, branch?, ahead?, behind?, files[], worktree?, head? }
+  GIT_STEPS: 'git.steps',          // { cwd } -> { repo, branch, remote, github, base, published, unpushed, behind, commits[], unfinished }  for the next Git step
   GIT_GRAPH: 'git.graph',          // { cwd } -> bounded commit ancestry and live agents by checkout
   GIT_DIFF: 'git.diff',            // { cwd, path } -> { path, diff, truncated } | { path, hidden: true }
   GIT_FILES: 'git.files',          // { cwd } -> { root, start, files[], secret[], truncated }  for the read-only file viewer
@@ -150,7 +151,7 @@ export const M = {
   GIT_PRS: 'git.prs',              // { cwd, state?, page? } -> bounded PR list
   GIT_PR_DETAIL: 'git.pr-detail',  // { cwd, number } -> PR, activity, files, head checks
   GIT_PR_ACTION: 'git.pr-action',  // { cwd, number, action, body?, event?, headSha?, comments?, mergeMethod? }
-  GIT_PUBLISH: 'git.publish',      // { cwd, action: commit|push|create|publish, paths?, message?, title?, body?, base?, draft? }
+  GIT_PUBLISH: 'git.publish',      // { cwd, action: commit|push|create|publish, branch?, paths?, message?, title?, body?, base?, draft? }  branch: refuse when another one is checked out
   GIT_PR: 'git.pr',                // { cwd } -> the branch's pull request, or null
   GIT_MONITOR: 'git.monitor',      // { cwd, force?, sessionId? } -> GitHub checks, PR, workflows, deployments
   GIT_JOBS: 'git.jobs',            // { cwd, runId } -> jobs and failed steps (read-only)

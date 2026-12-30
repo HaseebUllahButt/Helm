@@ -22,6 +22,7 @@
     "./owner-seen": "./owner-seen.js",
     "./connection-report": "./connection-report.js",
     "./frame-chunks": "./frame-chunks.js",
-    "./open-links": "./open-links.js"
+    "./open-links": "./open-links.js",
+    "./secret-path": "./secret-path.js"
   }
 }
