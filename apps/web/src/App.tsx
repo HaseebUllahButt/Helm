@@ -233,7 +233,7 @@ export type MainView =
   | { kind: 'models'; account: Account }
   // Which phones and browsers hold a key to this network: pair another, or
   // stop trusting one.
-  | { kind: 'devices' }
+  | { kind: 'devices'; /** Android found no helper app for phone control. */ noPhoneApp?: boolean }
   // One page for everything that is not the day's work: machine defaults,
   // what it has all cost, and this device's pairing, alerts and install.
   | { kind: 'app-settings' }
@@ -567,6 +567,9 @@ function Shell({ client, conn, onSignOut }: {
     } else if (location.hash === '#devices') {
       devicesScreen();
       history.replaceState(history.state, '', location.pathname + location.search);
+    } else if (location.search === '?no-phone-app') {
+      history.replaceState(history.state, '', location.pathname);
+      navigate([{ kind: 'app-settings' }, { kind: 'devices', noPhoneApp: true }]);
     } else if (location.hash === '#schedules') {
       schedulesScreen();
       history.replaceState(history.state, '', location.pathname + location.search);
@@ -1966,7 +1969,7 @@ function Shell({ client, conn, onSignOut }: {
         ) : view.kind === 'dashboard' ? (
           <DashboardView client={client} envs={envs} machines={homeMachines} onBack={back} onOpenMachine={openEnv} onUsage={() => push({ kind: 'usage' })} />
         ) : view.kind === 'devices' ? (
-          <DevicesView client={client} onBack={back} />
+          <DevicesView client={client} onBack={back} noPhoneApp={view.noPhoneApp} />
         ) : view.kind === 'updates' ? (
           <UpdatesView client={client} envs={envs} onBack={back} onRefresh={loadEnvs} onOpenSession={openSession} />
         ) : view.kind === 'guests' ? (

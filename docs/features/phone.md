@@ -29,7 +29,7 @@ tries again after a lost reply.
 
 ## Android phone control
 
-On the Android phone, open Devices, then Set up phone control. Download
+On the Android phone, open Devices, then Phone control. Download
 and install the signed Helm component. Return to Devices, give the phone
 a name, connect it and open Android setup. Check the Helm address before
 you connect. Turn on Helm phone control under Accessibility. Keep its
