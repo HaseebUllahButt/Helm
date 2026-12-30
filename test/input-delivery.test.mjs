@@ -353,6 +353,24 @@ test('restart before external takeover writes recovers the original numbered pro
   assert.equal(writes, 1);
 });
 
+for (const on of [true, false]) test(`a message keeps the machine it was sent from through a failure, a restart and a retry (${on ? 'numbered' : 'main'} delivery)`, async t => {
+  let refuse = true;
+  const seen = [];
+  const f = setup(t, async (id, text, options) => {
+    seen.push(options.machine);
+    if (refuse) throw Object.assign(new Error('refused'), { deliveryNotSent: true });
+    if (!on) f.turns.set(options.turnId, 'open');
+    return { ok: true };
+  });
+  const open = () => on ? new NumberedInputDelivery(f.sessions, { dir: f.dir }) : new MachineInputDelivery(f.sessions, { dir: f.dir });
+  await assert.rejects(open().deliver({ ...request, machine: 'Laptop' }, 'phone'), /refused/);
+  refuse = false;
+  // The same message, asked again by an app that does not know its machine.
+  await open().deliver({ ...request, retry: true }, 'phone');
+  await open().deliver(request, 'phone');
+  assert.deepEqual(seen, ['Laptop', 'Laptop']);
+});
+
 test('a failed send remains failed on retry', async t => {
   let calls = 0;
   const f = setup(t, async () => { calls++; throw new Error('invalid image'); });

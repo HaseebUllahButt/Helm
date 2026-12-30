@@ -757,7 +757,10 @@ const DETAILS = {
   dot: `
   Dot is the owner's always-on ChatGPT agent. It is one chat that handles
   many topics at once, so send a message at any time. Do not wait for Dot to
-  finish other work. Say what the message is about.
+  finish other work. Use 60 words or fewer: the topic, the ask, and only the
+  facts and links Dot needs. Helm asks Dot to answer in 60 words or fewer.
+  When you need a full or exact text from Dot, say so in the message. Dot can
+  then send all of it, at any length.
   Each message gets a tag. Dot puts the tag in its replies, so each Helm chat
   finds its own answer. helm dot waits 45 seconds for a reply. Later replies
   arrive in this chat by themselves for one day. Do not wait for them.

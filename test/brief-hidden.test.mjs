@@ -59,9 +59,9 @@ test('Helm\'s brief reaches a CLI without an instructions channel, but never sho
   assert.ok(starts.slice(1).every((e) => e.inputId === starts[0].turnId), 'the echo is claimed by the owner\'s message');
 
   // Told once per CLI conversation; the writing reminder rides on every message.
-  await sessions.input(chat.id, 'Now the tests');
+  await sessions.input(chat.id, 'Now the tests', { machine: 'Laptop' });
   await sent(2);
-  assert.equal(d.sent[1], `Now the tests\n\n${WRITING_REMINDER}`);
+  assert.equal(d.sent[1], `Now the tests\n\n<helm_note>Sent from machine: [Laptop]</helm_note>\n\n${WRITING_REMINDER}`);
   assert.equal(stripBrief(d.sent[0]), 'Fix the login form');
   assert.equal(stripBrief(d.sent[1]), 'Now the tests');
   // A conversation the CLI had to start over has not been told.
