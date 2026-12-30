@@ -6,6 +6,7 @@ import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } fr
 import { homedir, loadavg } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { parseLink, startSlowLink } from './slow-link.mjs';
 
 // On a machine with ananicy (why), a program started as `node` and all it
 // starts (sway, the engine, Chromium) get idle CPU priority, and the viewer
@@ -47,6 +48,7 @@ const period = Number(opt.period || 8000);
 const fps = Number(opt.fps || 60);
 const host = opt.host || 'local';
 const route = opt.route || 'direct';
+const link = opt.link ? parseLink(opt.link) : null;
 const warmup = Number(opt.warmup || 4);
 const inputTimeout = Number(opt['input-timeout'] || (route === 'hub' && host !== 'local' ? 8000 : 4000));
 const bucketS = Number(opt.bucket || (seconds >= 900 ? 60 : 10));
@@ -317,6 +319,12 @@ async function main() {
   say(`run ${runId}: ${host}${host !== 'local' ? ` (${route})` : ''}, ${size}, ${seconds} s, fps cap ${fps}`);
   const h = host === 'local' ? await startLocal() : await startRemote(host);
   say(`engine ready: ${h.engine}`);
+  if (link) {
+    const slow = await startSlowLink({ port: Number(new URL(h.url).port), ...link });
+    cleanups.push(async () => slow.close());
+    h.url = `http://127.0.0.1:${slow.port}`;
+    say(`slow link: ${link.mbit} Mbit/s, ${link.rtt} ms round trip, ${link.loss}% loss`);
+  }
   if (opt['check-reset']) {
     const { checkReset } = await import('./reset.mjs');
     await checkReset(h);

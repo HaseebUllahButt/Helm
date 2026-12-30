@@ -24,6 +24,8 @@ Options:
 - `--period ms`: length of one moving phase and one still phase (default 8000).
 - `--host local|<machine>`, `--route direct|hub`. `hub` carries the picture over the hubs only, in the bench process.
 - `--renderer pixman|gles2`: the headless sway renderer. The default is pixman. Use gles2 to test XBGR copies from the GPU renderer.
+- `--link <Mbit/s>,<round trip ms>[,<loss %>]`: put a slow network between the viewer and the engine (`slow-link.mjs`).
+  All connections share the line. A lost packet holds its connection for one more round trip. `8,100,2` is close to weak home Wi-Fi.
 - `--input-timeout ms`, `--bucket s` (time series step), `--warmup s`.
 - `--json`: print the full result as one JSON line. `--out <file>`: write it there. `--save <name>`: also write `baseline/<name>.json`.
 - `--check-reset`: request two new key frames on one private video socket before the timed run. Requires `videoReset: 1`.

@@ -44,6 +44,9 @@ static_assert(vbvBufferKbit(62500, 120, false) == 2);
 static_assert(vbvBufferKbit(62500, 120, true) == 4);
 constexpr float motion_crf = 20;
 constexpr float still_crf = 16;
+/// On a long path, below the first rate the encoder searches harder for smaller pictures; above the second it saves
+/// CPU again. On a short path the search costs more time than it saves, until the rate falls below the start rate.
+constexpr uint64_t compact_below_bps = 4000000, compact_above_bps = 6000000;
 /// Changed macroblocks above which damage conversion is split across worker threads.
 constexpr int parallel_convert_macroblocks = 512;
 using Clock = std::chrono::steady_clock;
@@ -126,6 +129,7 @@ struct Resources {
   int max_kbps = 0, buffer_kbit = 0;
   int max_references = 1, active_references = 1;
   float crf = motion_crf;
+  bool compact = false;
   Resources(int w, int h, CaptureSettings s)
       : width(w), height(h), settings(s),
         mb_info(size_t((w + 15) / 16) * size_t((h + 15) / 16)),
@@ -158,6 +162,11 @@ struct Resources {
     params.rc.i_rc_method = X264_RC_CRF; params.rc.f_rf_constant = motion_crf;
     params.rc.i_lookahead = 0; params.rc.i_vbv_max_bitrate = int(settings.start_bitrate / 1000); params.rc.i_vbv_buffer_size = vbvBufferKbit(settings.start_bitrate, settings.fps, true);
     params.analyse.b_mb_info = 1; params.analyse.b_mb_info_update = 0;
+    // These two are fixed when the encoder opens. Both make text smaller, and
+    // the decoder needs no extra delay for them.
+    params.b_cabac = 1; params.analyse.b_transform_8x8 = 1;
+    compact = false;
+    setEffort(params, compact);
     params.b_annexb = 1; params.b_repeat_headers = 1;
     params.vui.b_fullrange = 0; params.vui.i_colmatrix = 1;
     params.vui.i_colorprim = 1; params.vui.i_transfer = 1;
@@ -169,6 +178,14 @@ struct Resources {
     max_kbps = params.rc.i_vbv_max_bitrate;
     buffer_kbit = params.rc.i_vbv_buffer_size;
     crf = motion_crf;
+  }
+  // A slow link waits on bytes, not on the CPU. Search further for scrolled
+  // text and split blocks, so the same picture needs fewer bytes.
+  static void setEffort(x264_param_t& params, bool compact) {
+    params.analyse.i_me_method = compact ? X264_ME_HEX : X264_ME_DIA;
+    params.analyse.i_subpel_refine = compact ? 2 : 0;
+    params.analyse.intra = compact ? X264_ANALYSE_I4x4 | X264_ANALYSE_I8x8 : 0;
+    params.analyse.inter = compact ? X264_ANALYSE_I4x4 | X264_ANALYSE_I8x8 | X264_ANALYSE_PSUB16x16 : 0;
   }
   // Compare small patches across the screen. Offset their sample positions
   // to avoid repeatedly sampling the same row of a text line or grid.
@@ -197,19 +214,21 @@ struct Resources {
     if (recent_windows.size() > size_t(max_references)) recent_windows.pop_back();
     return found;
   }
-  void setFrameOptions(uint64_t rate, unsigned budgets, bool wide, bool refinement, bool recent_switch) {
+  void setFrameOptions(bool small, uint64_t rate, unsigned budgets, bool wide, bool refinement, bool recent_switch) {
     const int kbps = int(rate * budgets / 1000);
     const int buffer = vbvBufferKbit(rate, settings.fps, wide);
     const float quality = refinement ? still_crf : motion_crf;
     const int refs = recent_switch ? max_references : 1;
-    if (active_references == refs && kbps == max_kbps && buffer == buffer_kbit && quality == crf) return;
+    if (small == compact && active_references == refs && kbps == max_kbps && buffer == buffer_kbit && quality == crf) return;
     x264_param_t params;
     x264_encoder_parameters(codec, &params);
+    setEffort(params, small);
     params.i_frame_reference = refs;
     params.rc.i_vbv_max_bitrate = kbps;
     params.rc.i_vbv_buffer_size = buffer;
     params.rc.f_rf_constant = quality;
     require(x264_encoder_reconfig(codec, &params) == 0, "encoder reconfiguration failed");
+    compact = small;
     active_references = refs;
     max_kbps = kbps;
     buffer_kbit = buffer;
@@ -358,13 +377,14 @@ struct CaptureEncoder::Impl {
       auto retry_after = Clock::time_point::min();
       unsigned remaining_references = 0;
       bool refining_window = false;
+      bool slow_link = false;
       bool previous_large_change = false;
       bool last_was_refinement = true, refining = false;
       while (true) {
         if (source->drainDamage()) dirty = true;
         uint32_t gen, seq;
         uint64_t rev, rate;
-        bool admitted, cursor_active, queue_empty, small_window, refresh_cursor = false;
+        bool admitted, cursor_active, queue_empty, small_window, short_path, refresh_cursor = false;
         {
           std::lock_guard<std::mutex> lock(mutex);
           if (stopping) break;
@@ -376,7 +396,8 @@ struct CaptureEncoder::Impl {
           gen = generation; rev = revision; rate = bitrate;
           cursor_active = gen != 0 && active && bool(publish_cursor);
           queue_empty = sequence == acknowledged;
-          small_window = acknowledged > 0 && window <= 3;
+          short_path = window <= 3;
+          small_window = acknowledged > 0 && short_path;
           admitted = gen != 0 && active && !paused &&
                      (!admit_until_us || uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(
                          Clock::now().time_since_epoch()).count()) < admit_until_us) &&
@@ -384,6 +405,7 @@ struct CaptureEncoder::Impl {
                      sequence < std::numeric_limits<uint32_t>::max();
           seq = sequence + (admitted ? 1 : 0);
         }
+        slow_link = rate < (short_path ? settings.start_bitrate : slow_link ? compact_above_bps : compact_below_bps);
         bool cursor_published = false;
         if (cursor_active) {
           if (auto cursor = source->cursor(refresh_cursor)) {
@@ -474,8 +496,10 @@ struct CaptureEncoder::Impl {
             const unsigned motion_budgets = preview ? 2 : unsigned(std::clamp<int64_t>(earned, 1, burst ? 8 : 4));
             const bool key = force_idr || (!refinement && capture_start - last_key >= std::chrono::minutes(1));
             const uint64_t picture_rate = preview ? std::min<uint64_t>(rate, settings.start_bitrate) : rate;
-            const bool wide_buffer = refinement || key || (burst && familiar);
-            r.setFrameOptions(picture_rate, refinement ? 8 : motion_budgets, wide_buffer, refinement, recent_switch);
+            // On a slow link a click waits behind the sharpening picture. Keep it short.
+            const bool short_refinement = refinement && slow_link;
+            const bool wide_buffer = (refinement && !short_refinement) || key || (burst && familiar);
+            r.setFrameOptions(slow_link, picture_rate, short_refinement ? 5 : refinement ? 8 : motion_budgets, wide_buffer, refinement, recent_switch);
             r.frame.i_pts = last_pts = std::max(last_pts + 1, timestamp);
             r.frame.i_type = key ? X264_TYPE_IDR : X264_TYPE_AUTO;
             r.frame.prop.mb_info = nullptr; r.frame.prop.mb_info_free = nullptr;
