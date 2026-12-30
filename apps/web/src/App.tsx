@@ -47,7 +47,7 @@ import { SEND_NOTE_AFTER_MS } from './session/DeliveryStatus';
 import { whereOf, HomeRow, StatusChip, Fold, NeedCard, PagedRows, SETTLED_FIRST, SETTLED_STEP } from './screens/ThreadRows';
 import { shareHopTarget, clearShareHop, ShareHop } from './screens/ShareHop';
 import { type Auth, Login } from './screens/Login';
-import type { HomeBrain } from './screens/Home';
+import type { HomeBrain, StartPlace } from './screens/Home';
 import { setPhoneRpc } from './session/phoneShare';
 
 // Tests import the model list editor from here, where it used to live.
@@ -184,7 +184,8 @@ export function App() {
 // ------------------------------------------------------------------- shell
 
 export type MainView =
-  | { kind: 'quick' }
+  /** `place` is set on a phone, where this screen is New chat. */
+  | { kind: 'quick'; place?: StartPlace }
   | { kind: 'env' }
   | { kind: 'integrations' }
   // Every machine summed, or one machine's own scope. Same screen, same
@@ -267,6 +268,7 @@ function Shell({ client, conn, onSignOut }: {
       void SessionView.preload();
       void NativeAgentView.preload();
       void StartingChatView.preload();
+      void Home.preload();
       for (const part of [NewChat, Palette, ShortcutsHelp, EnvView, Home, Start, SidebarEditor, DotView, BrainView]) void part.preload();
       void import('./md').then((m) => m.loadHighlighting()).catch(() => {});
       window.dispatchEvent(new Event('helm:list-ready'));
@@ -308,7 +310,7 @@ function Shell({ client, conn, onSignOut }: {
   const [editHeader, setEditHeader] = useState(false);
   const [palette, setPalette] = useState(false);
   /** The keyboard new-chat box; a folder skips straight to the agent picker. */
-  const [newChat, setNewChat] = useState<{ envId?: string; folder?: string; quick?: boolean; draft?: string; replaces?: string } | null>(null);
+  const [newChat, setNewChat] = useState<{ envId?: string; folder?: string; quick?: boolean; draft?: string; replaces?: string; pick?: boolean } | null>(null);
   const [lastFolder, setLastFolder] = useState<{ envId: string; folder: string } | null>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(`helm.last-folder:${scope}`) || 'null');
@@ -694,7 +696,12 @@ function Shell({ client, conn, onSignOut }: {
   const quickChat = () => {
     const box = document.querySelector<HTMLTextAreaElement>('.main.showing .home-ask textarea');
     if (box) box.focus();
-    else navigate([{ kind: 'quick' }], null);
+    else navigate([{ kind: 'quick', place: wide ? undefined : { folder: '' } }], null);
+  };
+  /** New chat. A phone gets one screen, ready to type; a computer asks where first. */
+  const startNew = (envId?: string) => {
+    if (wide) setNewChat({ envId });
+    else navigate([{ kind: 'quick', place: { envId } }], null);
   };
 
   /** Everything the palette can find, built when it opens. */
@@ -724,7 +731,7 @@ function Shell({ client, conn, onSignOut }: {
       if (e.online) {
         items.push({
           id: `new:${e.id}`, group: 'action', title: `New chat on ${e.name}`, keywords: 'start create agent session',
-          run: () => setNewChat({ envId: e.id }),
+          run: () => startNew(e.id),
         });
         items.push({ id: `integrations:${e.id}`, group: 'action', title: `Connectors & skills on ${e.name}`, keywords: 'mcp servers plugins integrations', run: () => navigate([{ kind: 'env' }, { kind: 'integrations' }], e.id) });
         // A screen of the computer you sit at would only show itself.
@@ -735,7 +742,7 @@ function Shell({ client, conn, onSignOut }: {
         });
       }
     }
-    items.push({ id: 'a:new', group: 'action', title: 'New chat', keywords: 'start create agent session', run: () => setNewChat({}) });
+    items.push({ id: 'a:new', group: 'action', title: 'New chat', keywords: 'start create agent session', run: () => startNew() });
     if (brainEnv) items.push({ id: 'a:brain', group: 'action', title: 'Helm brain', keywords: 'brain network agent', run: () => void openBrain() });
     // A chat in no folder, on the machine on screen (or asked, when that one is not there).
     items.push({
@@ -1705,7 +1712,7 @@ function Shell({ client, conn, onSignOut }: {
               </button>
             )}
             <button
-              type="button" className="home-search new" onClick={() => setNewChat({})}
+              type="button" className="home-search new" onClick={() => startNew()}
               disabled={!hasOnlineMachine}
               aria-label="New chat" aria-keyshortcuts="Control+N Meta+N Control+Shift+N Meta+Shift+N Control+Shift+O Meta+Shift+O" title="New chat (Ctrl+N); in current folder (Ctrl+Shift+N)"
             >
@@ -1908,6 +1915,9 @@ function Shell({ client, conn, onSignOut }: {
             // network brain happens once, and going back to a form offering
             // to start the thing you just started is nonsense.
             onStarted={(s) => {
+            place={!wide && view.kind === 'quick' ? view.place : undefined} last={lastFolder}
+            onOtherFolder={(envId) => setNewChat({ envId, pick: true })} onFolder={rememberChatFolder}
+            onDot={dotHost ? () => push({ kind: 'dot' }) : undefined}
               rememberBrain(env.id, s);
               loadSessions(env.id);
               restate([{ kind: 'session', session: s }], env.id);
@@ -1930,7 +1940,7 @@ function Shell({ client, conn, onSignOut }: {
               && !(sessions[env.id] ?? []).some(known => known.id === s.id))}
             rememberedAt={env.online ? undefined : snap?.machines?.[env.id]?.at}
             onResume={(s) => resumeFound(env.id, s)} resuming={resuming}
-            onNewSession={() => setNewChat({ envId: env.id })}
+            onNewSession={() => startNew(env.id)}
             onAddProject={() => push({ kind: 'browse' })}
             onIntegrations={() => push({ kind: 'integrations' })}
             onSendProject={(cwd) => push(cwd ? { kind: 'transfer', cwd } : { kind: 'transfer-browse' })}
@@ -2178,3 +2188,4 @@ function Shell({ client, conn, onSignOut }: {
     </div>
   );
 }
+          onPicked={newChat.pick ? (envId, folder) => { setNewChat(null); restate([{ kind: 'quick', place: { envId, folder } }], null); } : undefined}

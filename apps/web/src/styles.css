@@ -3962,6 +3962,7 @@ button.tf-name:hover { color: var(--text); text-decoration: underline; text-unde
 }
 .newchat-greeting b { font-weight: inherit; text-decoration: underline dotted; text-decoration-color: var(--icon); text-decoration-thickness: 2px; text-underline-offset: 5px; }
 @media (max-width: 899px) { .newchat-greeting { font-size: 20px; margin-inline: 16px; } }
+.home-other { display: block; padding: 10px 12px; min-height: 40px; }
 
 /* A new helper's account, model, thinking and permissions: the message
    box's own chips and sheets, so picking for a helper reads like picking
