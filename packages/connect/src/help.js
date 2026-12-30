@@ -793,7 +793,7 @@ const DETAILS = {
   Use it only for what the owner must give: never ask for passwords.
 
   Android control uses the visible screen. On Android, open Devices and
-  select Set up phone control. Run helm devices to find a phone by name.
+  select Phone control. Run helm devices to find a phone by name.
   Run helm phone control <phone> followed by one action:
     open <package|whatsapp|business|calculator>   Open an app
     look | shot                   Read words and tap points, or save a picture

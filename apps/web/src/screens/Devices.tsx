@@ -11,6 +11,10 @@ const QrCode = lazy(() => import('../QrCode').then((m) => ({ default: m.QrCode }
 import { Client, isCleartext, CLEARTEXT_NOTE, type Device } from '../client';
 import { AddMachine } from './Login';
 
+/** Opens the helper app. It is not in Google Play, so without it Android comes back here, not to "Item not found". */
+const phoneIntent = (link?: string) => `intent://control/#Intent;scheme=helmphone;package=dev.helm.phone;${link ? `S.link=${encodeURIComponent(link)};` : ''}`
+  + `S.browser_fallback_url=${encodeURIComponent(`${location.origin}/?no-phone-app`)};end`;
+
 /**
  * Every device that holds a key to this network.
  *
@@ -21,14 +25,14 @@ import { AddMachine } from './Login';
  * is marked, because "remove the one I am holding" is a question with a
  * different answer than "remove the old tablet".
  */
-export function DevicesView({ client, onBack }: { client: Client; onBack: () => void }) {
+export function DevicesView({ client, onBack, noPhoneApp = false }: { client: Client; onBack: () => void; noPhoneApp?: boolean }) {
   const [devices, setDevices] = useState<Device[] | null>(null);
   const [error, setError] = useState('');
   const [removing, setRemoving] = useState<Device | null>(null);
   const [signingOut, setSigningOut] = useState(false);
   const control = devices?.find(device => device.self)?.control;
   const [phoneName, setPhoneName] = useState('');
-  const [phoneSetup, setPhoneSetup] = useState(false);
+  const [phoneSetup, setPhoneSetup] = useState(noPhoneApp);
   const [phoneLink, setPhoneLink] = useState('');
   const [busy, setBusy] = useState(false);
   const [invite, setInvite] = useState<{ link: string; expiresAt: number } | null>(null);
@@ -205,18 +209,22 @@ export function DevicesView({ client, onBack }: { client: Client; onBack: () => 
                 catch (e) { setError(errorMessage(e)); }
                 finally { setBusy(false); }
               }}>Disconnect</button>
-              <a className="set-btn" href="intent://control/#Intent;scheme=helmphone;package=dev.helm.phone;end">Open</a>
+              <a className="set-btn" href={phoneIntent()}>Open</a>
             </div>
           </Row> : <Row name="Phone control" value={phoneSetup ? undefined : 'Not set up'} open={phoneSetup} onClick={() => { setPhoneSetup(!phoneSetup); setPhoneLink(''); }}>
             {phoneSetup && <div className="set-form">
-              <p>Install the Helm component once. Then come back and name this phone. Agents can see and use its screen while control is on.</p>
-              <button className="set-btn" onClick={() => client.downloadPhoneControl().catch(e => setError(errorMessage(e)))}>Download Helm for Android</button>
+              {noPhoneApp && !phoneLink && <p role="status">The helper app is not on this phone yet. Start with step 1.</p>}
+              <div className="set-steps"><ol>
+                <li>Download the helper app. Open Helm.apk from your downloads and install it. Android asks if you allow apps from this source.</li>
+                <li>Come back here, name this phone and connect it.</li>
+                <li>Open Android setup and turn on Helm phone control under Accessibility.</li>
+              </ol></div>
+              <p>Agents can see and use this screen while control is on. The notification has a Stop button.</p>
+              <button className="set-btn" onClick={() => client.downloadPhoneControl().catch(e => setError(errorMessage(e)))}>Download the helper app</button>
               {phoneLink ? (
-                <a className="set-btn" href={`intent://control/#Intent;scheme=helmphone;package=dev.helm.phone;S.link=${encodeURIComponent(phoneLink)};end`}>
-                  Open Android setup
-                </a>
+                <a className="set-btn" href={phoneIntent(phoneLink)}>Open Android setup</a>
               ) : <>
-                <label>Phone name<input className="field" aria-label="Phone name" maxLength={40}
+                <label>Phone name<input className="field" aria-label="Phone name" maxLength={40} placeholder="Infinix"
                   value={phoneName} onChange={e => setPhoneName(e.target.value)} /></label>
                 <div className="set-actions"><button className="primary" disabled={busy || !phoneName.trim()} onClick={async () => {
                   setBusy(true); setError('');
