@@ -16,6 +16,8 @@ import { waitingSince } from '../useNow';
 
 interface ListProps {
   client: Client; envs: Environment[]; onOpen: (place: SettingsPlace, row?: string) => void; onUnpair: () => void;
+  /** What the Helm brain still needs, in a few words. */
+  brain?: string;
 }
 
 /** The front page of Settings, on a phone or in a narrow window. */
@@ -36,7 +38,7 @@ export function SettingsNav({ onBack, here, ...list }: ListProps & { onBack: () 
   </nav>;
 }
 
-function SettingsList({ client, envs, onOpen, onUnpair, here }: ListProps & { here?: string }) {
+function SettingsList({ client, envs, brain, onOpen, onUnpair, here }: ListProps & { here?: string }) {
   const beside = useContext(BesideList);
   const [query, setQuery] = useState('');
   const box = useRef<HTMLInputElement>(null);
@@ -46,9 +48,9 @@ function SettingsList({ client, envs, onOpen, onUnpair, here }: ListProps & { he
   const update = updateState(envs);
   // Beside a page, the list says only what needs the owner.
   const values: Partial<Record<SettingsPlace, string>> = beside ? {
-    updates: update === 'Needs you' ? update : undefined, connection: client.connected ? undefined : 'Reconnecting',
+    brain, updates: update === 'Needs you' ? update : undefined, connection: client.connected ? undefined : 'Reconnecting',
   } : {
-    voice: envs.some(e => e.info.voice) ? 'On' : 'Off', machines: envs.length ? `${online} online` : undefined,
+    brain, voice: envs.some(e => e.info.voice) ? 'On' : 'Off', machines: envs.length ? `${online} online` : undefined,
     updates: update, connection: client.connected ? 'Connected' : 'Reconnecting',
   };
   return <>
@@ -61,14 +63,15 @@ function SettingsList({ client, envs, onOpen, onUnpair, here }: ListProps & { he
         }} />
     </div>
     {query.trim() ? <Card>
-      {found.map(s => <Row key={`${s.place}:${s.name}`} name={s.name} value={s.row ? PAGE_NAMES[s.place] : undefined} onClick={() => open(s)} />)}
+      {found.map(s => <Row key={`${s.place}:${s.name}`} name={s.name} value={s.row ? PAGE_NAMES[s.place] : s.place === 'brain' ? brain : undefined}
+        disabled={s.place === 'brain' && brain === 'Needs a VM'} onClick={() => open(s)} />)}
       {!found.length && <Empty>No setting has these words.</Empty>}
     </Card> : <>
       {SETTINGS_GROUPS.map(([title, places]) => <Group key={title} title={title} hidden={title === 'Usage'}>
         {title === 'This device' && !beside && <ThemeRow />}
         {title === 'This device' && <Notifications client={client} />}
         {places.map(place => <div key={place} className={here === place ? 'set-row set-here' : undefined}>
-          <Row name={PAGE_NAMES[place]} value={values[place]} onClick={() => onOpen(place)} />
+          <Row name={PAGE_NAMES[place]} value={values[place]} disabled={place === 'brain' && brain === 'Needs a VM'} onClick={() => onOpen(place)} />
         </div>)}
         {title === 'This device' && <InstallPwa />}
       </Group>)}

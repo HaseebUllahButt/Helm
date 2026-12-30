@@ -11,9 +11,9 @@
   search ("Theme:"). The owner tried and rejected a second "New" look
   (Omarchy tiles, then Apple polish); do not bring one back unasked.
 - **Traps:** keep the manifest address and app identity stable. The build
-  updates icon addresses from the official artwork. Android decides when
-  to apply the new icon. **Refresh Helm logo** loads the latest page so
-  the browser can check again. Keep the pairing and drafts.
+  updates icon addresses from the official artwork. The app loads the new
+  page after an update, and the icon comes with it. Android decides when
+  to apply it to the home screen.
   Optional screens load when opened. A failed app file leaves Back and
   Reload Helm in the current pane. Use Reload Helm, then reopen the screen;
   browsers can keep a failed import until the page reloads.

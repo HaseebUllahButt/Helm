@@ -1,6 +1,5 @@
 import { useState } from 'react';
 import { applyAppearance, loadAppearance, saveAppearance, type Appearance } from './appearance';
-import { reloadApp } from './reload';
 import { Card, Choice, Page, Row } from './SettingsParts';
 
 /** How Helm looks on this device. */
@@ -33,10 +32,6 @@ export function AppearanceView({ onBack, onHeader, headerLabel }: { onBack: () =
       <div className="wide-only"><Row id="width" name="Chat width" control={<Choice label="Chat width" value={a.width} onChange={v => set('width', v)}
         options={[['comfortable', 'Normal'], ['wide', 'Wide']]} />} /></div>
       <Row id="sidebar" name="Sidebar picture" value={headerLabel} onClick={onHeader} />
-    </Card>
-    <Card>
-      <Row id="icon" name="Reload the Helm icon" plain onClick={reloadApp} help={<p>Use this when the icon on your home screen is old.</p>}
-        icon={<img width={28} height={28} style={{ borderRadius: 7 }} alt="" src={document.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]')?.href || '/icon.svg'} />} />
     </Card>
   </Page>;
 }

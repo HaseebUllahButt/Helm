@@ -4,13 +4,13 @@ import type { Environment } from './client';
 export type SettingsPage = 'owner' | 'network-settings' | 'tools' | 'schedules' | 'keys' | 'appearance' | 'voice'
   | 'machines' | 'devices' | 'guests' | 'links' | 'updates' | 'connection';
 /** Where a setting is: a page, Usage, the Dashboard, the front page, or the page of a machine. */
-export type SettingsPlace = SettingsPage | 'usage' | 'dashboard' | 'app-settings' | 'machine';
+export type SettingsPlace = SettingsPage | 'usage' | 'dashboard' | 'brain' | 'app-settings' | 'machine';
 
 export const PAGE_NAMES: Record<SettingsPlace, string> = {
   owner: 'Your preferences', 'network-settings': 'Agent defaults', tools: 'Tools', schedules: 'Schedules', keys: 'Shared keys',
   appearance: 'Appearance', voice: 'Voice typing', machines: 'Machines', devices: 'Devices', guests: 'Guest access',
   links: 'Spins', updates: 'Updates', connection: 'Connection', usage: 'Usage', dashboard: 'Dashboard',
-  'app-settings': 'Settings', machine: 'Machine settings',
+  brain: 'Helm brain', 'app-settings': 'Settings', machine: 'Machine settings',
 };
 
 export const SETTINGS_PAGES = new Set<string>(['owner', 'network-settings', 'tools', 'schedules', 'keys', 'appearance', 'voice',
@@ -19,7 +19,7 @@ export const SETTINGS_PAGES = new Set<string>(['owner', 'network-settings', 'too
 /** The front page, group by group. */
 export const SETTINGS_GROUPS: [string, SettingsPlace[]][] = [
   ['Usage', ['usage', 'dashboard']],
-  ['Agents', ['owner', 'network-settings', 'tools', 'schedules', 'keys']],
+  ['Agents', ['owner', 'network-settings', 'tools', 'schedules', 'keys', 'brain']],
   ['This device', ['appearance', 'voice']],
   ['Machines and people', ['machines', 'devices', 'guests', 'links']],
   ['Helm', ['updates', 'connection']],
@@ -40,6 +40,7 @@ export const SETTINGS: Setting[] = [
   { name: 'Sign in to Codex', place: 'network-settings', row: 'codex-login', words: 'log in login openai account' },
   { name: 'Tools', place: 'tools', words: 'commands registry scripts agents helm tools' },
   { name: 'Schedules', place: 'schedules', words: 'trigger event task webhook timer' },
+  { name: 'Helm brain', place: 'brain', words: 'network agent vm set up' },
   { name: 'Shared keys', place: 'keys', words: 'secret api key password access' },
   { name: 'Appearance', place: 'appearance', words: 'look colour color' },
   { name: 'Theme', place: 'appearance', row: 'theme', words: 'dark light tokyo night auto colour color' },
@@ -47,7 +48,6 @@ export const SETTINGS: Setting[] = [
   { name: 'Lists', place: 'appearance', row: 'density', words: 'compact roomy density' },
   { name: 'Chat width', place: 'appearance', row: 'width', words: 'wide normal' },
   { name: 'Sidebar picture', place: 'appearance', row: 'sidebar', words: 'customize header photo artwork logo' },
-  { name: 'Reload the Helm icon', place: 'appearance', row: 'icon', words: 'refresh logo home screen' },
   { name: 'Notifications', place: 'app-settings', row: 'notifications', words: 'alerts push notify this device sound' },
   { name: 'Voice typing', place: 'voice', words: 'speech input dictation microphone groq key' },
   { name: 'Machines', place: 'machines', words: 'computers laptop vm server' },

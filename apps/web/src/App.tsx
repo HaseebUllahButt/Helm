@@ -762,7 +762,7 @@ function Shell({ client, conn, onSignOut }: {
       items.push({ id, group: 'action', title, keywords, run: () => navigate(stack) });
     go('a:settings', 'Settings', 'preferences', [{ kind: 'app-settings' }]);
     // The same list as the search box in Settings. A setting says which page it is on.
-    for (const s of SETTINGS) items.push({ id: `set:${s.place}:${s.row ?? ''}`, group: 'action', title: s.name, keywords: `${s.words} settings`,
+    for (const s of SETTINGS) if (s.place !== 'brain') items.push({ id: `set:${s.place}:${s.row ?? ''}`, group: 'action', title: s.name, keywords: `${s.words} settings`,
       sub: s.row ? `${PAGE_NAMES[s.place]} settings` : undefined, run: () => openSetting(s.place, s.row) });
     for (const [t, name] of [['light', 'Light'], ['dark', 'Dark'], ['tokyo', 'Tokyo Night'], ['system', 'System']] as [Theme, string][]) {
       items.push({
@@ -960,7 +960,8 @@ function Shell({ client, conn, onSignOut }: {
   const openSetting = (place: SettingsPlace, row?: string) => {
     aimAt(row);
     const only = envs.length === 1 ? envs[0].id : undefined;
-    if (place === 'usage' || place === 'dashboard') navigate([{ kind: 'app-settings' }, { kind: place }]);
+    if (place === 'brain') void openBrain([{ kind: 'app-settings' }]);
+    else if (place === 'usage' || place === 'dashboard') navigate([{ kind: 'app-settings' }, { kind: place }]);
     else if (place === 'app-settings') navigate([{ kind: place }]);
     else if (place === 'machine') navigate([{ kind: 'app-settings' }, { kind: 'machines' }, ...(only ? [{ kind: 'settings' } as const] : [])], only);
     // Beside the list, one page replaces another: Back leaves Settings at once.
@@ -1217,11 +1218,11 @@ function Shell({ client, conn, onSignOut }: {
     ?? remembered.find((b) => b.envId === envId)?.session
     ?? null;
 
-  const openBrain = async () => {
+  const openBrain = async (from: MainView[] = []) => {
     if (!brainEnv || brainOpening) return;
     const s = brainOn(brainEnv.id);
-    if (!s) { navigate([{ kind: 'brain' }], brainEnv.id); return; }
-    if (!brainEnv.online) { navigate([{ kind: 'session', session: s }], brainEnv.id); return; }
+    if (!s) { navigate([...from, { kind: 'brain' }], brainEnv.id); return; }
+    if (!brainEnv.online) { navigate([...from, { kind: 'session', session: s }], brainEnv.id); return; }
     setBrainOpening(true);
     setError('');
     const waiting = stillHere();
@@ -1229,23 +1230,25 @@ function Shell({ client, conn, onSignOut }: {
       const r = await client.rpc<{ session: Session }>(brainEnv.id, 'brain.open', {}, 60_000);
       rememberBrain(brainEnv.id, r.session);
       loadSessions(brainEnv.id);
-      if (waiting()) navigate([{ kind: 'session', session: r.session }], brainEnv.id);
+      if (waiting()) navigate([...from, { kind: 'session', session: r.session }], brainEnv.id);
     } catch (e: any) { setError(errorMessage(e, { fallback: 'Helm cannot open its brain. Try again.' })); }
     finally { setBrainOpening(false); }
   };
   /** The brain's row on Home: it left the sidebar, which is only an inbox now. */
-  const brainRow = (): HomeBrain => {
-    if (!brainEnv) return { where: 'Add a VM (a virtual machine) to start it.', disabled: true, onOpen: () => {} };
-    const s = brainOn(brainEnv.id);
+  const brainRow = (): HomeBrain | undefined => {
+    const s = brainEnv && brainOn(brainEnv.id);
+    if (!brainEnv || !s) return;
     const news = brainOpening ? 'opening'
       : s?.status === 'blocked' ? 'needs you'
-      : s && brainEnv.online && runningThread(s) ? busyWord(s.status, s.compacting)
+      : brainEnv.online && runningThread(s) ? busyWord(s.status, s.compacting)
       : !brainEnv.online ? 'offline' : undefined;
     return {
-      where: `${brainEnv.name} · ${s ? engineOf(s.engine).label : 'Pick an account'}`,
-      engine: s ? engineOf(s.engine).cls : undefined, news, disabled: brainOpening, onOpen: () => void openBrain(),
+      where: `${brainEnv.name} · ${engineOf(s.engine).label}`,
+      engine: engineOf(s.engine).cls, news, disabled: brainOpening, onOpen: () => void openBrain(),
     };
   };
+  /** What Settings says about it: nothing once it runs. */
+  const brainWord = !brainEnv ? 'Needs a VM' : brainOn(brainEnv.id) ? undefined : 'Not set up';
   const rememberBrain = (envId: string, s: Session) => {
     saveBrain(envId, s);
     setRemembered((prev) => [...prev.filter((b) => b.envId !== envId), { envId, session: s }]);
@@ -1668,7 +1671,7 @@ function Shell({ client, conn, onSignOut }: {
   const beside = roomy && stack[0]?.kind === 'app-settings' && (inSettings(view) || view.kind === 'settings' || view.kind === 'models');
   besideNow.current = beside;
   const inFrame = (screen: ReactNode) => !beside ? screen : <div className="set-frame">
-    <SettingsNav client={client} envs={envs} onBack={back} onOpen={openSetting} onUnpair={() => setUnpairing(true)}
+    <SettingsNav client={client} envs={envs} brain={brainWord} onBack={back} onOpen={openSetting} onUnpair={() => setUnpairing(true)}
       here={view.kind === 'app-settings' ? 'owner' : view.kind === 'settings' ? 'machines' : view.kind === 'models' ? 'network-settings' : view.kind} />
     <BesideList.Provider value={stack.length <= 2}><div className="set-pane">{screen}</div></BesideList.Provider>
   </div>;
@@ -1878,7 +1881,7 @@ function Shell({ client, conn, onSignOut }: {
         </div>}
         <MachineUpdateNotice envs={envs} onOpen={() => push({ kind: 'updates' })} />
         {inFrame(view.kind === 'app-settings' && !beside ? (
-          <SettingsView client={client} envs={envs} onBack={back} onOpen={openSetting} onUnpair={() => setUnpairing(true)} />
+          <SettingsView client={client} envs={envs} brain={brainWord} onBack={back} onOpen={openSetting} onUnpair={() => setUnpairing(true)} />
         ) : view.kind === 'appearance' ? (
           <AppearanceView onBack={back} onHeader={() => setEditHeader(true)} headerLabel={headerLabel} />
         ) : view.kind === 'keys' ? (
