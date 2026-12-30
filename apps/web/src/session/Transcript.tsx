@@ -1,4 +1,6 @@
 import type { NativeAgent } from '../client';
+import { paint, rangesIn, unpaint, type Mark } from './chatFind';
+import { QuoteButton } from './QuoteButton';
 import { WindowedRow, useEarlierOnScroll } from './WindowedRow';
 import { useCopySelection } from '../useCopySelection';
 import { createContext, Fragment, useContext, memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
@@ -49,7 +51,7 @@ function CompactItem({ item }: { item: Item }) {
   return <CompactionLine live={item.status === 'streaming' && busy} item={item} />;
 }
 
-type ItemFocus = { id: string; visit: number; start?: boolean };
+type ItemFocus = { id: string; visit: number; start?: boolean; /** Open its folds only. The words in it are the target, and the keyboard stays. */ quiet?: boolean };
 /** Opens the chat of the helper a spawn step started, when Helm knows that helper. */
 type AgentLink = (item: Item) => { card: NativeAgent; open: () => void } | null;
 const OpenAgent = createContext<AgentLink | undefined>(undefined);
@@ -627,7 +629,8 @@ const ItemBody = memo(function ItemBody({ item, byParent, commandOutput, plain }
       if (parent instanceof HTMLDetailsElement) parent.open = true;
     }
     const details = element.querySelector('details');
-    if (details) details.open = true;
+    if (details && !focusItem.quiet) details.open = true;
+    if (focusItem.quiet) return;
     element.scrollIntoView({ block: focusItem.start ? 'start' : 'center' });
     element.focus({ preventScroll: true });
   }, [focusItem]);
@@ -1015,7 +1018,7 @@ function drawPlan(turns: Turn[]) {
   return { windowed, eagerTurns, fill };
 }
 
-export function Transcript({ place, turns, status, loaded, empty, earlier, loadingEarlier, onEarlier, onResend, onWithdraw, onBranch, onRewind, pending = [], onReviewRequest, focusItem, readVisual, readOutput, openAgent, numberedDelivery = false }: {
+export function Transcript({ place, turns, status, loaded, empty, earlier, loadingEarlier, onEarlier, onResend, onWithdraw, onBranch, onRewind, pending = [], onReviewRequest, focusItem, mark, onQuote, onLater, onLatest, readVisual, readOutput, openAgent, numberedDelivery = false }: {
   /** Names this chat: leaving and coming back keeps the reader where they were. */
   place?: string;
   turns: Turn[]; status: string; loaded: boolean; empty?: string;
@@ -1031,6 +1034,12 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
   onBranch?: (turn: Turn) => void;
   onRewind?: (turn: Turn) => void;
   focusItem?: { id: string; visit: number };
+  /** Words to show and mark: a search result, or a match of Find in chat. */
+  mark?: Mark | null;
+  /** These messages are an older part of the chat: more below, and the way to the newest. */
+  /** Put words selected in a reply in the message box, as a quote. */
+  onQuote?: (quote: string) => void;
+  onLater?: () => void | Promise<void>; onLatest?: () => void;
   readVisual?: VisualReader;
   readOutput?: (item: Item) => Promise<void>;
   /** The chat of the helper a spawn step started, if Helm knows it. */
@@ -1043,13 +1052,16 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
   // does: same path as focusItem, so folded groups open and it scrolls there.
   const [revealed, setRevealed] = useState<ItemFocus>();
   const reveal = useCallback((id: string) => setRevealed((r) => ({ id, visit: (r?.visit ?? 0) + 1 })), []);
-  useEffect(() => setRevealed(undefined), [focusItem]);
-  const shownItem = revealed ?? focusItem;
+  useEffect(() => setRevealed(undefined), [focusItem, mark]);
+  const markItem = useMemo((): ItemFocus | undefined => mark?.item ? { id: mark.item, visit: mark.visit, quiet: true } : undefined, [mark]);
+  const shownItem = revealed ?? markItem ?? focusItem;
   const requests = useMemo(() => ({ pending, review: onReviewRequest, focusItem: shownItem, readOutput }), [requestKey, onReviewRequest, shownItem, readOutput]);
   const box = useRef<HTMLDivElement>(null);
   useCopySelection(box);
   const stuck = useRef(true);
   const size = useRef('');
+  const later = useRef(onLater);
+  later.current = onLater;
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
@@ -1062,6 +1074,7 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
     resize.observe(el);
     return () => resize.disconnect();
   }, []);
+  const endJump = useRef<() => void>();
   const cameBack = useRef(place ? places.get(place) : undefined);
   useLayoutEffect(() => {
     const el = box.current;
@@ -1137,7 +1150,10 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
     // New room moves the words before the observer above runs. That is not
     // the reader leaving the last line.
     if (stuck.current && size.current && size.current !== `${el.clientWidth}x${el.clientHeight}`) return;
-    stuck.current = el.scrollHeight - el.scrollTop - el.clientHeight < 2;
+    const below = el.scrollHeight - el.scrollTop - el.clientHeight;
+    // The end of an older part is not the end of the chat: read on.
+    if (later.current && below < el.clientHeight) void later.current();
+    stuck.current = below < 2 && !later.current;
     setAway(!stuck.current);
     if (stuck.current) setUnread(false);
     cancelAnimationFrame(holdFrame.current);
@@ -1209,8 +1225,56 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
   }, [turns, revision, status, loaded, earlier, loadingEarlier, shown.length]);
   useEffect(() => () => cancelAnimationFrame(holdFrame.current), []);
 
+  // Bring the marked words on screen. Rows above are drawn on the way and move
+  // them, so aim again until the page is still or the reader takes over.
+  useEffect(() => {
+    const el = box.current;
+    if (!el || !mark) { unpaint(); return; }
+    endJump.current?.();
+    cameBack.current = undefined;
+    const node = () => el.querySelector<HTMLElement>(mark.item ? `[data-item-id="${CSS.escape(mark.item)}"]` : `.turn.user[data-turn-id="${CSS.escape(mark.turn)}"]`)
+      ?? el.querySelector<HTMLElement>(`[data-row-turn="${CSS.escape(mark.turn)}"]`);
+    const colour = () => {
+      const target = node(), own = target ? rangesIn(target, mark.needles) : [];
+      const now = mark.brief ? own : own.slice(Math.min(mark.nth, own.length - 1)).slice(0, 1);
+      const view = el.getBoundingClientRect(), all: Range[] = [];
+      if (!mark.brief) for (const row of el.querySelectorAll('.turn.user .bubble, .turn.assistant [data-item-id]')) {
+        const box = row.getBoundingClientRect();
+        if (box.height && box.bottom > view.top - view.height && box.top < view.bottom + view.height && !row.querySelector('[data-item-id]')) all.push(...rangesIn(row, mark.needles));
+      }
+      paint(all, now);
+      return { target, at: now[0] };
+    };
+    const aim = () => {
+      const { target, at } = colour();
+      if (!target) return;
+      const view = el.getBoundingClientRect(), words = at?.getBoundingClientRect();
+      const spot = words?.height ? words : target.getBoundingClientRect();
+      if (spot.top >= view.top + 48 && spot.bottom <= view.bottom - 72) return;
+      stuck.current = false; hold.current = undefined;
+      el.scrollTop += spot.top - view.top - view.height * .3;
+    };
+    const taken = ['wheel', 'touchstart', 'pointerdown'];
+    const timers = [0, 60, 160, 320, 600, 1000].map(ms => setTimeout(aim, ms));
+    const end = () => {
+      timers.forEach(clearTimeout);
+      el.removeEventListener('rowresize', aim);
+      for (const kind of taken) el.removeEventListener(kind, end);
+      if (endJump.current === end) endJump.current = undefined;
+    };
+    const over = setTimeout(end, 1500);
+    el.addEventListener('rowresize', aim);
+    for (const kind of taken) el.addEventListener(kind, end, { passive: true });
+    endJump.current = end;
+    // Rows drawn by a later scroll have the words too.
+    let recolour: ReturnType<typeof setTimeout> | undefined;
+    const scrolled = () => { recolour ??= setTimeout(() => { recolour = undefined; colour(); }, 80); };
+    if (!mark.brief) el.addEventListener('scroll', scrolled, { passive: true });
+    const gone = mark.brief ? setTimeout(unpaint, 4000) : undefined;
+    return () => { clearTimeout(over); clearTimeout(gone); clearTimeout(recolour); end(); el.removeEventListener('scroll', scrolled); unpaint(); };
+  }, [mark]);
+
   /** Jump to the previous or next thing you asked - the landmarks of a long thread. */
-  const endJump = useRef<() => void>();
   useEffect(() => () => endJump.current?.(), []);
   const step = (dir: -1 | 1) => {
     const el = box.current;
@@ -1242,6 +1306,7 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
 
   const jump = () => {
     const el = box.current;
+    if (onLatest) { onLatest(); stuck.current = true; hold.current = undefined; setUnread(false); setAway(false); return; }
     if (el) {
       el.scrollTop = el.scrollHeight;
       stuck.current = true; setUnread(false); setAway(false);
@@ -1281,6 +1346,7 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
     const eager = eagerTurns.has(t), enabled = windowed;
     const active = t === openTurn;
     const force = active || !!shownItem && t.items.some(item => item.id === shownItem.id)
+      || mark?.turn === t.id
       || !!cameBack.current?.anchors.some(anchor => anchor.includes(CSS.escape(t.id)));
     const branchable = !!onBranch && t !== turns[0];
     const below = saidBelow.has(t.id);
@@ -1355,13 +1421,14 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
           {flow}
         </div>
       </div>
-      {away && <button type="button" className={`jump${unread ? ' fresh' : ''}`} onClick={jump} aria-label="Scroll to the latest message"><Icon name="arrow-down" size={14} />Latest</button>}
+      {(away || onLatest) && <button type="button" className={`jump${unread ? ' fresh' : ''}`} onClick={jump} aria-label="Scroll to the latest message"><Icon name="arrow-down" size={14} />Latest</button>}
       {prompts >= 3 && (
         <div className="turnnav" role="group" aria-label="Move between your messages">
           <button onClick={() => step(-1)} aria-label="Go to your previous message" title="previous message"><Icon name="up" size={16} /></button>
           <button onClick={() => step(1)} aria-label="Go to your next message" title="next message"><Icon name="down" size={16} /></button>
         </div>
       )}
+      {onQuote && <QuoteButton root={box} onQuote={onQuote} />}
       {zoom && <Lightbox src={zoom.src} alt={zoom.alt} onClose={() => setZoom(null)} />}
     </div>
     </Visuals.Provider>

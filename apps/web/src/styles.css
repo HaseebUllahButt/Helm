@@ -1799,8 +1799,12 @@ button.ghost.codex-login { width: auto; margin: 8px auto; min-height: 42px; padd
 @keyframes island-in { from { opacity: 0; transform: translateX(-50%) translateY(-10px) scale(.92); } }
 @media (max-width: 899px) {
   .sidebar.showing ~ .island:not(.open) { width: min(300px, calc(100vw - 168px)); }
-  .main.showing:has(.settings-page):has(~ .island) { padding-top: calc(env(safe-area-inset-top) + 54px); }
 }
+/* It has a row of its own above every page, so it never covers a chat's name
+   or its buttons. The row stays while the box is open: the page does not jump. */
+.main:has(~ .island) { padding-top: calc(env(safe-area-inset-top) + 54px); }
+.main:has(~ .island) > .bar { padding-top: 9px; }
+.main:has(~ .island) > .changes { top: calc(env(safe-area-inset-top) + 54px); }
 /* On a wide screen it sits over the middle of the chat, not of the window. */
 @media (min-width: 900px) {
   .island { left: calc(var(--sidebar-w) + (100vw - var(--sidebar-w)) / 2); width: 300px; }
@@ -3383,6 +3387,24 @@ button.tf-name:hover { color: var(--text); text-decoration: underline; text-unde
 }
 
 /* "Latest": a small pill whenever you have scrolled away from the end. */
+/* Words found in the chat. No page change: the browser colours the letters. */
+::highlight(helm-find) { background-color: color-mix(in srgb, var(--primary-q) 26%, transparent); }
+::highlight(helm-find-now) { background-color: var(--primary-q); color: var(--bg); }
+.find-bar { flex: none; border-bottom: 1px solid var(--line); background: var(--bg); padding: 6px 10px 6px 14px; }
+.find-row { display: flex; align-items: center; gap: 4px; max-width: 820px; margin: 0 auto; color: var(--icon); }
+.find-row input { flex: 1; min-width: 0; height: 36px; padding: 0 8px; border: 0; background: none; font-size: 16px; color: var(--text); }
+.find-row input:focus { outline: none; box-shadow: none; }
+.find-count { flex: none; font-size: var(--t-meta); color: var(--mutedfg); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.find-note { max-width: 820px; margin: 0 auto; padding: 4px 0 4px 24px; font-size: var(--t-meta); color: var(--mutedfg); }
+.palette-box > .find-note { margin: 0; padding: 8px 18px 0; }
+/* Under the words selected in a reply. */
+.quote-button {
+  position: fixed; z-index: 21; display: inline-flex; align-items: center; gap: 6px; min-height: 34px; padding: 5px 12px 5px 10px;
+  background: var(--raised); color: var(--text); border: 1px solid var(--line-2); border-radius: 999px;
+  font-size: var(--t-meta); font-weight: 500; box-shadow: var(--shadow); user-select: none; -webkit-user-select: none;
+}
+.quote-button:hover { background: var(--accent); }
+@media (pointer: coarse) { .quote-button { min-height: 40px; } }
 .jump {
   position: absolute; bottom: 10px; left: 50%; transform: translateX(-50%); z-index: 2;
   display: inline-flex; align-items: center; gap: 5px; min-height: 32px; padding: 5px 13px 5px 10px;
@@ -3621,6 +3643,9 @@ button.tf-name:hover { color: var(--text); text-decoration: underline; text-unde
   box-shadow: var(--shadow); max-height: min(420px, 50vh);
 }
 .home-chips { flex-wrap: wrap; overflow: visible; }
+.move-job:disabled { opacity: .45; }
+.move-job:hover:not(:disabled) { background: var(--select); }
+.home-other { display: block; padding: 10px 12px; min-height: 40px; }
 .home-chip-rest, .home-chip-rest .chips { display: contents; }
 .home-send {
   width: 32px; height: 32px; flex: none; border-radius: 10px;

@@ -113,11 +113,13 @@ for(const size of [{width:390,height:844},{width:1280,height:800}]){
       for(const id of ['managed','external','terminal']){
         await page.evaluate(id=>window.visit({kind:'session',session:window.sessions[id]}),id);
         await page.locator('.main').getByRole('button',{name:'more',exact:true}).click();
-        await page.locator('.main .menu').getByRole('button',{name:'Send folder',exact:true}).click();await confirmed(page);
+        await page.locator('.main .menu').getByRole('button',{name:'Move…',exact:true}).click();
+        await page.getByRole('dialog',{name:'Move'}).getByRole('button',{name:'Send the folder'}).click();await confirmed(page);
       }
       await page.evaluate(()=>window.visit({kind:'session',session:window.sessions.managed}));
       await page.locator('.main').getByRole('button',{name:'more',exact:true}).click();
-      await page.locator('.main .menu').getByRole('button',{name:'Send to another machine',exact:true}).click();
+      await page.locator('.main .menu').getByRole('button',{name:'Move…',exact:true}).click();
+      await page.getByRole('dialog',{name:'Move'}).getByRole('button',{name:'A new chat there gets the task'}).click();
       await page.getByRole('button',{name:'Send task to VM',exact:true}).waitFor();
       await page.getByRole('button',{name:'Send files only',exact:true}).click();await confirmed(page);
       assert.equal(await page.evaluate(()=>window.calls.some(call=>call.method==='task.send'||call.method==='send.start')),false);

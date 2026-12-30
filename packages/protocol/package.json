@@ -24,6 +24,7 @@
     "./connection-report": "./connection-report.js",
     "./frame-chunks": "./frame-chunks.js",
     "./open-links": "./open-links.js",
-    "./secret-path": "./secret-path.js"
+    "./secret-path": "./secret-path.js",
+    "./find": "./find.js"
   }
 }

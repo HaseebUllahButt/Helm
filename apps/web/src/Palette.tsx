@@ -15,7 +15,7 @@ import { Icon } from './Icon';
 
 export interface PaletteItem {
   id: string;
-  group: 'thread' | 'machine' | 'action' | 'said';
+  group: 'thread' | 'chat' | 'machine' | 'action' | 'said';
   title: string;
   /** Another item's id this one stands for: a chat found by its words is not shown twice when its title matched too. */
   same?: string;
@@ -28,15 +28,19 @@ export interface PaletteItem {
   at?: number;
   /** Shown grey: it cannot be done now; `run` says why. */
   off?: boolean;
+  /** The shortcut that does the same, as the key list writes it. */
+  keys?: string;
   run: () => void;
 }
 
 export interface PaletteSearchResults {
   items: PaletteItem[];
   failedMachines: string[];
+  /** Machines that are away: only the chats kept on this device were searched for them. */
+  away?: string[];
 }
 
-const GROUP = { thread: 'Chats', machine: 'Machines', action: 'Actions', said: 'Said in chats' } as const;
+const GROUP = { thread: 'Chats', chat: 'This chat', machine: 'Machines', action: 'Actions', said: 'Said in chats' } as const;
 
 /** Typing pauses this long before the machines are asked what was said. */
 const SAID_AFTER_MS = 250;
@@ -103,7 +107,7 @@ export function Palette({ items, onClose, engineOf, search, heading, initialFocu
       const actions = items.filter((i) => i.group === 'action');
       const machines = items.filter((i) => i.group === 'machine');
       const threads = items.filter((i) => i.group === 'thread').sort((a, b) => (b.at ?? 0) - (a.at ?? 0)).slice(0, 8);
-      return [...threads, ...machines, ...actions];
+      return [...threads, ...items.filter((i) => i.group === 'chat'), ...machines, ...actions];
     }
     const words = q.trim().toLowerCase().split(/\s+/);
     return items
@@ -154,6 +158,7 @@ export function Palette({ items, onClose, engineOf, search, heading, initialFocu
         {failedMachines.length > 0 && <div className="banner" role="status">Helm could not search chats on {failedMachines.join(', ')}.{' '}
           <button className="linkish" onClick={() => { setAttempt((value) => value + 1); input.current?.focus(); }}>Try again</button>
         </div>}
+        {said.q === q.trim() && !!said.away?.length && <p className="find-note" role="status">{said.away.join(', ')} {said.away.length === 1 ? 'is' : 'are'} away. Helm searched only the chats on this device for {said.away.length === 1 ? 'it' : 'them'}.</p>}
         <div className="palette-list" ref={list} role="listbox" id={listId} aria-label="Search results">
           {shown.length === 0 && (asking
             ? <div className="empty quiet" role="status">Helm is searching your chats.</div>
@@ -172,6 +177,7 @@ export function Palette({ items, onClose, engineOf, search, heading, initialFocu
                     <span dir="auto" className="palette-title">{item.title}</span>
                     {item.sub && <span className={`palette-sub${item.group === 'said' ? ' said' : ''}`}>{item.sub}</span>}
                   </span>
+                  {item.keys && <span className="shortcut-keys">{keyCaps(item.keys).map((cap, k) => <kbd key={k}>{cap}</kbd>)}</span>}
                 </button>
               </div>
             );
@@ -227,6 +233,8 @@ const SHORTCUTS: [string, [string, string][]][] = [
     ['Shift Enter', 'Add a line to a message'],
     ['↑ ↓', 'Show earlier messages in the box'],
     ['Ctrl Shift Space', 'Dictate a message'],
+    ['Ctrl/⌘ .', 'Stop the agent'],
+    ['Ctrl/⌘ F', 'Find words in the chat'],
     ['Ctrl/⌘ Shift P', 'Pin or unpin the chat'],
     ['Shift Tab', 'Select the next permission mode (in the message box)'],
     ['Ctrl/⌘ Shift Y', 'Select the next thinking level'],
