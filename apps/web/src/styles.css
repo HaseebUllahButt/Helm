@@ -3891,7 +3891,6 @@ details.fold > :not(summary) { margin-left: 12px; margin-right: 12px; }
 .turn.wake-cause { display: grid; gap: 2px; margin: 10px 0 4px; }
 .wake-cause p { display: flex; align-items: flex-start; gap: 7px; margin: 0; font-size: var(--t-meta); line-height: 1.45; color: var(--mutedfg); }
 .wake-cause p svg { flex: none; margin-top: 2px; color: var(--sky); }
-.wake-cause p.failed, .wake-cause p.failed svg { color: var(--red); }
 .helm-told p span { white-space: pre-wrap; overflow-wrap: anywhere; min-width: 0; }
 .helm-told .turn-images { margin-top: 4px; justify-content: flex-start; }
 .turn.helper-msg { display: block; margin: 4px 0 8px; font-size: var(--t-meta); color: var(--mutedfg); }

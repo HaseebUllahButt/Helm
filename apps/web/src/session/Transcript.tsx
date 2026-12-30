@@ -200,6 +200,15 @@ function hasDetail(it: Item): boolean {
   return changesOf(it).length > 0 || !!(it.deferredOutput || it.output || it.error);
 }
 
+/** Claude's own line about a background command, in plain words. The agent got the same news, so the owner has nothing to do. */
+function wokeLine(summary: string): string {
+  const m = /^Background command (["“].*["”]) (?:(completed)|was stopped|failed with exit code (\d+))/s.exec(summary);
+  if (!m) return summary;
+  if (m[2]) return `${m[1]} finished.`;
+  if (!m[3] || ['137', '143', '144'].includes(m[3])) return `${m[1]} was stopped.`;
+  return m[3] === '124' ? `${m[1]} ran out of time. The agent continues.` : `${m[1]} failed. The agent continues.`;
+}
+
 function commandExitText(code?: number): string | undefined {
   if (code != null && code !== 0) return `Command failed (exit code ${code})`;
 }
@@ -878,8 +887,8 @@ const TurnView = memo(function TurnView({ turn, items, head = true, tail = true,
           work does not seem to come from nowhere. */}
       {head && !!turn.cause?.length && (
         <div className="turn wake-cause" title="The agent started again after this background work ended.">
-          {turn.cause.map((c, i) => <p key={i} className={c.status === 'failed' ? 'failed' : undefined}>
-            <Icon name={c.status === 'failed' ? 'alert' : c.kind === 'command' || c.summary.startsWith('Background command') ? 'terminal' : 'subagents'} size={13} /><span>{c.summary}</span>
+          {turn.cause.map((c, i) => <p key={i}>
+            <Icon name={c.kind === 'command' || c.summary.startsWith('Background command') ? 'terminal' : 'subagents'} size={13} /><span>{wokeLine(c.summary)}</span>
           </p>)}
         </div>
       )}

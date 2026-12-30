@@ -786,7 +786,7 @@ function Shell({ client, conn, onSignOut }: {
       items.push({ id, group: 'action', title, keywords, run: () => navigate(stack) });
     go('a:settings', 'Settings', 'preferences', [{ kind: 'app-settings' }]);
     // The same list as the search box in Settings. A setting says which page it is on.
-    for (const s of SETTINGS) if (s.place !== 'brain') items.push({ id: `set:${s.place}:${s.row ?? ''}`, group: 'action', title: s.name, keywords: `${s.words} settings`,
+    for (const s of SETTINGS) if (s.place !== 'brain') items.push({ id: `set:${s.place}:${s.name}`, group: 'action', title: s.name, keywords: `${s.words} settings`,
       sub: s.row ? `${PAGE_NAMES[s.place]} settings` : undefined, run: () => openSetting(s.place, s.row) });
     for (const [t, name] of [['light', 'Light'], ['dark', 'Dark'], ['tokyo', 'Tokyo Night'], ['system', 'System']] as [Theme, string][]) {
       items.push({
