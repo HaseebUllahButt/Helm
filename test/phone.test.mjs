@@ -32,7 +32,7 @@ class FakeDriver extends EventEmitter {
 let n = 0;
 const newId = () => `phone-test${String(++n).padStart(8, '0')}`;
 
-async function setup(t, { now } = {}) {
+async function setup(t, { now, tell, step } = {}) {
   let driver;
   const sessions = new Sessions({
     events: new EventLog(join(process.env.HELM_DIR, `events-${Math.random().toString(36).slice(2)}`)),
@@ -43,7 +43,7 @@ async function setup(t, { now } = {}) {
   const dir = mkdtempSync(join(process.env.HELM_DIR, 'phone-'));
   const uploads = join(dir, 'uploads');
   const make = () => {
-    const phone = new PhoneRequests({ sessions, dir, uploads, envId: () => 'machine-1', ...(now ? { now } : {}) });
+    const phone = new PhoneRequests({ sessions, dir, uploads, envId: () => 'machine-1', stepRetryMs: 1, ...(now ? { now } : {}), ...(tell ? { tell } : {}), ...(step ? { step } : {}) });
     sessions.helmAsks = joinHelmAsks(phone);
     return phone;
   };
@@ -159,10 +159,6 @@ test('only the owner card approves one unchanged action, even across a restart',
   await again.dispatch('phone.give', { ...reply, requestId: next.requestId }, owner);
   assert.equal((await again.wait({ ...wait, requestId: next.requestId })).state, 'answered');
   assert.equal((await again.wait({ ...wait, requestId: next.requestId })).state, 'cancelled');
-  const late = await ask('approve', scope);
-  now += 60_000;
-  await assert.rejects(again.dispatch('phone.give', { ...reply, requestId: late.requestId }, owner), /no longer open/);
-  assert.equal((await again.wait({ ...wait, requestId: late.requestId })).state, 'timeout');
 });
 
 test('a restart shows the same card, and the waiting helm phone gets its answer', async (t) => {
@@ -210,17 +206,61 @@ test('deleting or stopping the chat closes its requests', async (t) => {
   assert.equal(w.message, 'The chat ended.');
 });
 
-test('the time limit ends a request, and Ctrl+C closes the card', async (t) => {
-  let clock = 1_000_000;
-  const { phone, cards, ask } = await setup(t, { now: () => clock });
-  const asked = await ask('ask', { question: 'Ready?', timeoutMinutes: 1 });
+test('the card outlives its command, and the answer reaches the chat one time', async (t) => {
+  let clock = Date.now();
+  const told = [], fails = [new Error('Helm is restarting.')];
+  const tell = async (id, messageId, text) => { if (fails.length) throw fails.pop(); told.push([id, messageId, text]); };
+  const { session, phone, make, cards, ask } = await setup(t, { now: () => clock, tell });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+  const scope = { question: 'Publish release 3', target: 'Team site', timeoutMinutes: 1 };
+  const late = await ask('approve', scope), wait = { requestId: late.requestId, sessionId: session.id, wait: 0 };
   clock += 61_000;
-  assert.equal((await phone.wait({ requestId: asked.requestId, wait: 0 })).state, 'timeout');
-  assert.equal(cards().length, 0);
-  const two = await ask('photo');
-  phone.cancel({ requestId: two.requestId });
-  assert.equal((await phone.wait({ requestId: two.requestId, wait: 0 })).state, 'cancelled');
-  assert.equal(cards().length, 0);
+  assert.deepEqual(await phone.wait(wait), { requestId: late.requestId, state: 'timeout', kept: true });
+  assert.equal(cards().length, 1);
+  // The same action asked again keeps the card. Another action gets its own.
+  const again = await ask('approve', scope);
+  assert.equal(again.requestId, late.requestId);
+  assert.notEqual((await ask('approve', { ...scope, target: 'Other site' })).requestId, late.requestId);
+  phone.leave({ requestId: late.requestId, sessionId: session.id });
+  // The message fails, and Helm restarts before it tries again.
+  await phone.dispatch('phone.give', { requestId: late.requestId, approved: true, action: scope.question, target: scope.target }, { trusted: true, ownerDevice: true });
+  await settle();
+  assert.equal((await phone.wait(wait)).state, 'cancelled', 'no command can use it too');
+  phone.stop();
+  const next = make();
+  await next.sweep(); await settle(); await next.sweep(); await settle();
+  assert.equal(told.length, 1);
+  assert.match(told[0][2], /approved this exact action, one time[\s\S]*Action: Publish release 3\nTarget: Team site/);
+  assert.equal((await next.wait(wait)).state, 'cancelled');
+
+  // A command that still waits reads the answer itself.
+  const read = await ask('ask', { question: 'Ready?' });
+  next.give({ requestId: read.requestId, text: 'Yes' });
+  assert.equal((await next.wait({ requestId: read.requestId, wait: 0 })).answer.text, 'Yes');
+  clock += 200_000;
+  await next.sweep(); await settle();
+  assert.equal(told.length, 1);
+});
+
+test('a browser step ends from its tab or from a message, and the same step gives no second notice', async (t) => {
+  const calls = [], ends = [];
+  let wake = () => {};
+  const step = (method, where, params) => {
+    calls.push(method);
+    if (method !== 'browser.step') return Promise.resolve({});
+    return new Promise((resolve) => { wake = () => resolve({ ended: ends.shift() }); });
+  };
+  const { sessions, session, cards, ask, phone } = await setup(t, { step, tell: async () => {} });
+  const tab = { env: 'machine-1', id: 'chat', tabId: 'tab', stepId: '0123456789abcdef' };
+  const one = await ask('browserStep', { question: 'Sign in', step: tab });
+  assert.equal(cards()[0].quiet, undefined);
+  ends.push('signed-in'); wake();
+  assert.deepEqual((await phone.wait({ requestId: one.requestId, wait: 1000 })).answer, { ended: 'signed-in' });
+  const two = await ask('browserStep', { question: 'Sign in', step: { ...tab, stepId: 'fedcba9876543210' } });
+  assert.equal(cards()[0].quiet, true);
+  await sessions.input(session.id, 'I am in');
+  assert.deepEqual((await phone.wait({ requestId: two.requestId, wait: 0 })).answer, { ended: 'wrote' });
+  assert.equal(calls.at(-1), 'browser.handoff', 'the agent has the tab again');
 });
 
 test('a request needs a chat, a known kind and a question', async (t) => {

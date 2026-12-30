@@ -54,10 +54,13 @@ export function createBrowserRoutes({ sessions, scanApps = discoverApps, alert, 
       if (method === 'browser.close') return manager.close(p.id, p.tabId);
       if (method === 'browser.captcha') return manager.captcha(p.id, p.tabId, { wait: p.wait, last: !!p.last, phone: p.phone === true, checkId: p.checkId, stop: p.stop === true });
       // The agent gives a tab to the owner for a login, a code or a payment, and takes it back.
-      if (method === 'browser.handoff') return manager.handoff(p.id, p.tabId, { note: p.note, release: !!p.release });
+      if (method === 'browser.handoff') return manager.handoff(p.id, p.tabId, { note: p.note, release: !!p.release, watch: p.watch === true, until: p.until, stepId: p.stepId });
+      if (method === 'browser.step') return manager.handoffStep(p.id, p.tabId, { stepId: p.stepId, wait: p.wait });
       // The owner, from the chat's tab list: hold a tab so the agent waits, or bring it to the front.
       if (method === 'browser.hold') return manager.hold(p.id, p.tabId, !!p.held);
       if (method === 'browser.show') return manager.show(p.id, p.tabId);
+      // The owner reads a card on the phone: the tab waits in front on this computer, with a notice.
+      if (method === 'browser.remind') return manager.show(p.id, p.tabId, { remind: true });
       throw new Error(`unknown browser method: ${method}`);
     },
   };

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from 'react';
 import { useNow, waitingSince } from '../useNow';
 import { errorMessage } from '../errors';
-import { BrowserCheck } from './BrowserCheck';
+import { BrowserCard } from './BrowserCard';
 import { ErrorBar } from '../ErrorBar';
 import type { Permission } from './types';
 import { IMAGE_ACCEPT, prepareImage } from './image';
@@ -13,7 +13,7 @@ const MAX_PHOTO = 20 * 1024 * 1024;
 
 export type PhoneVariant = 'sheet' | 'banner' | 'island';
 
-const KIND_LABEL: Record<string, string> = { browserCheck: 'Site check', approve: 'Approval', ask: 'Question', photo: 'Photo', location: 'Location', code: 'Sign-in code' };
+const KIND_LABEL: Record<string, string> = { browserCheck: 'Site check', browserStep: 'Browser', approve: 'Approval', ask: 'Question', photo: 'Photo', location: 'Location', code: 'Sign-in code' };
 
 /**
  * A helm phone card (phone.js): an agent wants an answer, a photo, the
@@ -73,7 +73,7 @@ export function PhoneSheet({ permission: p, variant = 'sheet', envId, onSent, ch
   };
 
   const approval = phone.type === 'approve';
-  const refuse = () => run(() => call('phone.give', { refuse: true }, phone.check ? 'Stopped waiting' : approval ? 'Declined' : 'Refused'));
+  const refuse = () => run(() => call('phone.give', { refuse: true }, phone.check ? 'Skipped' : approval ? 'Declined' : 'Refused'));
   const sendText = (answer: string) => answer.trim() && run(() => call('phone.give', { text: answer.trim() }, `Answered: ${answer.trim()}`));
   const sendCode = () => {
     const c = findCode(code);
@@ -121,15 +121,15 @@ export function PhoneSheet({ permission: p, variant = 'sheet', envId, onSent, ch
     }
   });
 
-  const title = phone.type === 'ask' ? (phone.question ?? p.title) : p.title;
+  const title = phone.type === 'ask' || phone.type === 'browserStep' ? (phone.question ?? p.title) : p.title;
   const btn = (primary: boolean) => island ? (primary ? 'island-yes' : '') : primary ? 'primary' : 'ghost';
   const refuseButton = <button className={island ? '' : 'ghost deny'} disabled={busy} onClick={() => void refuse()}>Refuse</button>;
 
   let body: JSX.Element | null = null;
-  let actions: JSX.Element;
-  if (phone.type === 'browserCheck') {
-    body = phone.check ? <BrowserCheck key={p.requestId} site={phone.check} check={check} button={btn(true)} /> : null;
-    actions = <button className={btn(false)} disabled={busy} onClick={() => void refuse()}>Stop waiting</button>;
+  let actions: JSX.Element | null;
+  if (phone.check || phone.step) {
+    body = <BrowserCard key={p.requestId} phone={phone} check={check} busy={busy} onSkip={() => void refuse()} island={island} />;
+    actions = null;
   } else if (approval) {
     const approve = () => run(() => call('phone.give', { approved: true, action: phone.question, target: phone.target }, 'Approved once'));
     body = <div className="phone-approval">
@@ -197,7 +197,7 @@ export function PhoneSheet({ permission: p, variant = 'sheet', envId, onSent, ch
       {!approval && p.reason && <p className="island-where">{p.reason}</p>}
       {body}
       {problem}
-      <div className="island-acts phone-acts">{actions}</div>
+      {actions && <div className="island-acts phone-acts">{actions}</div>}
     </div>
   );
   return (
@@ -214,7 +214,7 @@ export function PhoneSheet({ permission: p, variant = 'sheet', envId, onSent, ch
       </div>
       <div className="sheet-body phone-body">{body}</div>
       {problem}
-      <div className="sheet-actions">{actions}</div>
+      {actions && <div className="sheet-actions">{actions}</div>}
     </div>
   );
 }

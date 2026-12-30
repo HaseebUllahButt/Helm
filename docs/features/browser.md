@@ -34,10 +34,10 @@ Design: [`docs/browser-use.md`](../browser-use.md).
 
 - **Reach:** a read names a visible CAPTCHA and tells the agent to run
   `helm browser captcha <tab> [--timeout <ms>]`. The owner gets a notice
-  in the chat. Choose **Open check** on a linked device. Tap the check
-  or use the original browser. Use **Refresh** for a new view or **Stop
-  waiting** to end the wait. The page must show an answer or clear the
-  check twice. The wait lasts 10 minutes by default.
+  and a card: see [Site checks](phone.md#site-checks). When the check has no
+  visible box, Helm waits, scrolls to it and tries again, then shows the
+  whole page. The page must show an answer or clear the check twice. The
+  wait lasts 10 minutes by default.
 - **Prove:** a local page with a fake `.g-recaptcha` and a hidden
   `g-recaptcha-response`: the read reports it, the wait points and alerts,
   other reads still run, and a filled answer ends the wait.
@@ -65,10 +65,20 @@ and recipient. Check both again before sending.
   tabs in the copy: it has a screen and opens a window on the owner's.
   Groups, popups, renames and the held note: the real-Chromium test in
   `test/browser-extension` and a headless script like it.
+- **How a hand-off ends (`browser-step.js`):** the owner gives the tab back,
+  closes it or writes in the chat; `--until` is true; a sign-in or code form
+  is gone and the page is still; or the address changed, the page is still
+  and the owner stopped using it. A form with typed text never ends it. The
+  agent reads the page and may hand the tab off again: no second notice.
+- **Prove a hand-off (driven 2026-12-30):** local pages for a sign-in with a
+  code, a payment with a review page, an app that never changes its address
+  and a slow page. Fill half a form and wait: the card must stay. Stop the
+  command, finish the step: the chat gets a message. Restart Helm in the
+  middle: the command goes on.
 - **Not driven:** the add-on button in a real browser (it hides in the
-  add-on menu until pinned), and the hand-off card on a phone.
+  add-on menu until pinned).
 - **Tests:** `test/browser-queue` (a held tab), `test/browser-script`
-  (the hand-off gives the tab back).
+  (when a step is over), `test/phone` (answers after the command ended).
 
 ## Logins and saved flows
 

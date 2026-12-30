@@ -124,7 +124,7 @@ Pick **fake-ask** in New chat: every message asks to run `echo hi` first.
   there. Text, choices, grouped questions, changes and phone requests
   use the same cards as the chat. A new alert cannot replace an open
   question. Check the exact request again before sending. After an answer the next chat comes in.
-  Titles lead, scrubbed of links and paths. A system notice may carry a
+  Titles lead (a press opens the chat), scrubbed of links and paths. A system notice may carry a
   question or the first line of a finished reply, never a command, address
   or path.
 - **Prove (driven 2026-10-28):** with two fake-ask chats waiting, click a

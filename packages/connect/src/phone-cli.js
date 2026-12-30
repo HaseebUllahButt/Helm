@@ -55,10 +55,10 @@ export async function runPhoneCommand(args, {
     if (options.json) { print(JSON.stringify(requests)); return 0; }
     if (!requests.length) { print('No phone requests are open on this machine.'); return 0; }
     for (const r of requests) {
-      const left = Math.max(0, Math.round((r.until - Date.now()) / 60_000));
+      const since = Math.max(0, Math.round((Date.now() - r.at) / 60_000));
       print(`${r.requestId}  ${r.title}${r.question ? `: ${r.question}` : ''}`);
       if (r.target) print(`  Target: ${r.target}`);
-      print(`  Chat: ${r.chat || r.sessionId}. Closes in ${left} min.${r.why ? ` Why: ${r.why}` : ''}`);
+      print(`  Chat: ${r.chat || r.sessionId}. Asked ${since} min ago.${r.why ? ` Why: ${r.why}` : ''}`);
     }
     return 0;
   }
@@ -95,9 +95,8 @@ export async function runPhoneCommand(args, {
 
   const sessionId = env.HELM_SESSION_ID || env.HELM_NATIVE_SESSION;
   if (!sessionId) { say('Run helm phone in a Helm chat. The owner answers on a card in that chat.'); return 1; }
-  const requestId = `phone-${randomBytes(12).toString('hex')}`;
   const ask = {
-    sessionId, requestId, type, timeoutMinutes: minutes,
+    sessionId, type, timeoutMinutes: minutes,
     ...(type === 'ask' ? { question: text, choices: options.choices } : {}),
     ...(type === 'approve' ? { question: text, target: options.target } : {}),
     ...(type === 'code' ? { site: options.site ?? text } : {}),
@@ -105,7 +104,35 @@ export async function runPhoneCommand(args, {
     ...(options.why ? { why: options.why } : {}),
   };
 
-  let told = false;
+  const state = await askOwner(ask, { rpc, self, signals, retryMs, say, minutes });
+  if (state.quit != null) return state.quit;
+  if (state.state === 'answered') {
+    const answer = state.answer ?? {};
+    if (type === 'approve' && (answer.approved !== true || answer.action !== text || answer.target !== options.target)) {
+      say('No matching approval. Do not proceed.');
+      return EXIT.refused;
+    }
+    return printAnswer(type, answer, { print, json: options.json });
+  }
+  if (state.state === 'refused') { say(state.message ? `The owner refused: ${state.message}` : 'The owner refused.'); return EXIT.refused; }
+  if (state.state === 'timeout') {
+    say(state.kept ? `The owner did not answer in ${minutes} min. The card stays open. The answer comes to this chat as a message, so do not ask again.${type === 'approve' ? ' Do not proceed before that.' : ''}`
+      : type === 'approve' ? 'The approval expired. Do not proceed.' : `The owner did not answer in ${minutes} min.`);
+    return EXIT.timeout;
+  }
+  if (state.state === 'cancelled') { say(state.message || 'The request was closed.'); return EXIT.stopped; }
+  say(`Unexpected answer from Helm: ${state.state}`);
+  return 1;
+}
+
+/**
+ * Put a card in the chat and wait for the owner. The card belongs to the
+ * chat, not to this command: a stop signal only ends the waiting here, and
+ * the answer then goes to the chat as a message (phone.js).
+ */
+export async function askOwner(ask, { rpc, self, signals = process, retryMs = 1000, say = () => {}, minutes }) {
+  const { sessionId } = ask;
+  let requestId = `phone-${randomBytes(12).toString('hex')}`, told = false, quit = null, stopped = false;
   const call = async (method, params, ms) => {
     for (;;) {
       try { return await rpc(self(), method, params, ms); }
@@ -116,35 +143,25 @@ export async function runPhoneCommand(args, {
       }
     }
   };
-
-  let quit = null;
-  const end = (code) => () => { void rpc(self(), 'phone.cancel', { requestId }, 5_000).catch(() => {}).finally(() => quit?.(code)); };
+  const end = (code) => () => { stopped = true; void rpc(self(), 'phone.leave', { requestId, sessionId }, 5_000).catch(() => {}).finally(() => quit?.({ quit: code })); };
   const onInt = end(EXIT.stopped), onTerm = end(143), onHup = end(129);
   signals.on?.('SIGINT', onInt); signals.on?.('SIGTERM', onTerm); signals.on?.('SIGHUP', onHup);
   try {
     return await new Promise((resolve, reject) => {
       quit = resolve;
       (async () => {
-        let state = await call('phone.ask', ask, 30_000);
+        const start = async () => {
+          const state = await call('phone.ask', { ...ask, requestId }, 30_000);
+          // The same request already had a card, from a command that stopped.
+          if (state.requestId) requestId = state.requestId;
+          return state;
+        };
+        let state = await start();
         if (state.state === 'asking') say(`Waiting for the owner to answer on the phone (up to ${minutes} min).`);
         for (;;) {
-          if (state.state === 'answered') {
-            const answer = state.answer ?? {};
-            if (type === 'approve' && (state.requestId !== requestId || answer.approved !== true || answer.action !== text || answer.target !== options.target)) {
-              say('No matching approval. Do not proceed.');
-              return EXIT.refused;
-            }
-            return printAnswer(type, answer, { print, json: options.json });
-          }
-          if (state.state === 'refused') { say(state.message ? `The owner refused: ${state.message}` : 'The owner refused.'); return EXIT.refused; }
-          if (state.state === 'timeout') { say(type === 'approve' ? 'The approval expired. Do not proceed.' : `The owner did not answer in ${minutes} min. Ask again later, or go on without it.`); return EXIT.timeout; }
-          if (state.state === 'cancelled') { say(state.message || 'The request was closed.'); return EXIT.stopped; }
-          if (state.state === 'unknown') {
-            // Helm lost the request (a restart with no record): ask again with the same id.
-            state = await call('phone.ask', ask, 30_000);
-            continue;
-          }
-          if (state.state !== 'asking') { say(`Unexpected answer from Helm: ${state.state}`); return 1; }
+          // Helm lost the request (a restart with no record): ask again with the same id.
+          if (state.state === 'unknown') state = await start();
+          if (stopped || state.state !== 'asking') return state;
           state = await call('phone.wait', { requestId, sessionId, wait: 20_000 }, 60_000);
         }
       })().then(resolve, reject);

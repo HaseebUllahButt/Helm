@@ -2734,6 +2734,8 @@ export class Sessions extends EventEmitter {
     // The conversation lives on the other machine now; a turn here would split it.
     if (s?.movedAway) throw new Error(`This chat moved to ${s.movedAway.machineName}. Continue it there.`);
     if (s?.moving) throw new Error(`Helm is moving this chat to ${s.moving.machineName}. Wait until the move ends.`);
+    // The owner's own words, not an agent's or a schedule's (phone.js).
+    if (!options?.raw && (options?.source ?? 'user') === 'user') this.emit('owner-input', id);
     return this.#delivery.input(id, text, options);
   }
   dequeue(id, turnId, options) { return this.#delivery.dequeue(id, turnId, options); }

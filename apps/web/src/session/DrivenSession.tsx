@@ -264,6 +264,8 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     permissionBox.current?.scrollIntoView({ block: 'nearest' });
     permissionBox.current?.querySelector<HTMLElement>('button:not(:disabled), input, textarea')?.focus({ preventScroll: true });
   }, [reviewingRequest, pending?.requestId]);
+  // Helm's own cards never hold a message back.
+  const asks = !pending || ['phone', 'sudo', 'keys'].includes(pending.tool ?? '') ? undefined : pending.kind === 'question' ? 'question' : 'approval';
   const childrenWaiting = team.filter(({ session: child }) => (child.delegation?.status ?? child.status) === 'blocked' || !!child.pending);
   useEffect(() => {
     if (!reviewNative) return;
@@ -1034,7 +1036,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         suggestion={env.online && !syncing && !queuedTurns.length ? log.turns.at(-1)?.suggestion : undefined}
         onTranscribe={onTranscribe}
         live={live} setDraft={setDraft} onSend={send} onStop={stop} stopping={stopping} working={working}
-        engine={engine} keys={false} waiting={!!pending} ask={pending ? (pending.kind === 'question' ? 'question' : 'approval') : undefined}
+        engine={engine} keys={false} waiting={!!pending} ask={asks}
         shoulder={taskList && <TodoStrip todos={taskList} />}
         banner={pending && <div ref={permissionBox} className="ask-box"><PermissionSheet key={pending.requestId} variant="banner" permission={pending} onAnswer={answer} busy={busy} onHandle={holdQuestion}
           savePassword={(password) => client.rpc(env.id, 'sudo.setup', { do: 'save', password }, 30_000)} /></div>}

@@ -4,10 +4,13 @@ An agent can ask for an approval, an answer, a photo, a location or a sign-in co
 
 ## Site checks
 
-Use `helm browser captcha <tab>` for a site check. The owner selects
-**Open check** to tap it in the original tab from a linked device.
-Only the browser can report that the check cleared. A check that needs
-typing or dragging still needs the original browser.
+`helm browser captcha <tab>` and `helm browser handoff <tab>` share one
+card (`BrowserCard.tsx`). Nobody says "done": Helm sees the end in the tab.
+On the computer with the tab, the main button is **Show the tab**. On
+another device a site check shows as a live picture. One real tap of the
+owner counts for each picture. If no picture comes, the card names the
+computer and offers **Remind me there**. **Skip this site** tells the agent
+to go on without it. See [`browser.md`](browser.md) for how a step ends.
 
 ## Approve one action
 
@@ -17,8 +20,9 @@ once** or **Decline** in the chat or waiting box. Only a linked owner
 device can approve. A generic answer, a typed reply or a local command
 cannot approve the card. An older app must update before it can approve.
 
-Only exit 0 lets the agent continue with the action shown. The command
-reports the decision. The agent checks the target and action again before
+Only exit 0 lets the agent continue with the action shown. If the command
+already ended, the chat gets a message that names the action and the
+target. It covers that action one time. The command reports the decision. The agent checks the target and action again before
 it acts. A change needs a new card. This permission cannot replace a
 step the owner must perform. The agent must check the result before it
 tries again after a lost reply.
@@ -58,7 +62,7 @@ Test the delivery and revocation rules with `test/http-read.test.mjs`.
   `location ["<why>"]`, `code ["<site>"]`; `--why`, `--timeout <min>`
   (default 30, up to 24 h), `--json`. `helm phone list | cancel <id|all>`
   show and close open requests. Exit codes: 0 answered, 1 refused, 2 wrong
-  use, 3 no answer in time, 130 closed.
+  use, 3 no answer in time (the card stays), 130 closed.
 - **Cards:** Helm's own cards (`phone.js`, `Sessions.showHelmAsk`), like
   `helm sudo`. A card never changes the chat's status, which says only what
   the agent does. The open cards (`pending` on every chat update) say that
@@ -86,9 +90,12 @@ Test the delivery and revocation rules with `test/http-read.test.mjs`.
   `phone.js` and `phoneShare.ts`) takes the code out of the message.
 - **Restart:** open requests are in `~/.helm/phone/requests.json`. The card
   comes back, and `helm phone` asks again with the same id. An answer stays
-  on disk only until the agent reads it.
+  on disk only until the agent reads it. An answer that Helm still owes the
+  chat (`owed`) is sent again after a restart, under the same message id.
 - **Endings:** deleting the chat, or Stop after the request began, closes
-  it. A card whose `helm phone` stopped asking for 3 min closes.
+  it. When the waiting command stops or reaches its time limit, the card
+  stays. The answer then goes to the chat as a message (`left`, `tell`).
+  The same request asked again takes over the open card with no new notice.
 
 ## Prove (driven 2026-11-19)
 ```sh

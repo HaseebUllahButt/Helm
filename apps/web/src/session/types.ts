@@ -204,8 +204,13 @@ export interface Question {
 }
 
 export interface PhoneAsk {
-  type: 'ask' | 'approve' | 'photo' | 'location' | 'code' | 'browserCheck';
-  check?: { env: string; id: string; tabId: string; checkId: string; origin: string };
+  type: 'ask' | 'approve' | 'photo' | 'location' | 'code' | 'browserCheck' | 'browserStep';
+  /** A site asks if the owner is human. `window`: the machine has a screen for the tab. */
+  check?: { env: string; id: string; tabId: string; checkId: string; origin: string; window?: boolean; guest?: unknown };
+  /** The owner does a step in a browser tab: a sign-in, a payment. */
+  step?: { env: string; id: string; tabId: string; title?: string; url?: string; window?: boolean; guest?: unknown };
+  /** The name of the machine with that tab. */
+  machine?: string;
   target?: string;
   question?: string;
   choices?: string[];

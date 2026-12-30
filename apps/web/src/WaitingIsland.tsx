@@ -141,10 +141,10 @@ export function WaitingIsland({ client, items, ping, pick, onOpen }: {
   }, [mode, selected, flash]);
 
   const close = () => { setMode('closed'); setTarget(null); setHeld(false); };
-  // A site check ends from the browser, without a Send button.
+  // A site check or a browser step ends in the browser, without a button here.
   useEffect(() => {
-    if (shown && !w && target?.s.ask?.phone === 'browserCheck') {
-      setFlash('Site check ended');
+    if (shown && !w && ['browserCheck', 'browserStep'].includes(target?.s.ask?.phone ?? '')) {
+      setFlash('The agent goes on');
       close();
     }
   }, [shown, w, target]);
@@ -221,7 +221,8 @@ export function WaitingIsland({ client, items, ping, pick, onOpen }: {
       ) : <>
         <div className="island-pill">
           <span className="island-logo"><EngineMark engine={eng.cls} /></span>
-          <b className="island-title">{shown ? notificationContext(s) : s.ask?.text || want}</b>
+          {shown ? <button className="island-title island-chat" title="Open the chat" onClick={(e) => { e.stopPropagation(); goToChat(); }}>{notificationContext(s)}</button>
+            : <b className="island-title">{s.ask?.text || want}</b>}
           {!shown && list.length > 1 && <span className="island-more">+{list.length - 1}</span>}
           {shown && list.length > 1 && <span className="island-nav">
             <button aria-label="Previous waiting chat" onClick={(e) => { e.stopPropagation(); step(-1); }}><Icon name="back" size={14} /></button>

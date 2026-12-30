@@ -67,7 +67,7 @@ export function BrowserTabs({ client, env, sessionId, title, online, onClose }: 
                     {busy === `show-${tab.id}` ? 'Showing…' : 'Show'}
                   </button>
                 )}
-                {!tab.asleep && tab.window && tab.held?.by !== 'handoff' && (
+                {!tab.asleep && tab.window && (
                   <button className="ghost" aria-pressed={!!tab.held} disabled={!!busy}
                     title={tab.held ? 'Give the tab back to the agent' : 'Hold the tab: the agent waits until you give it back'}
                     onClick={() => void act(`hold-${tab.id}`, 'browser.hold', { tabId: tab.id, held: !tab.held }, tab.held ? 'The agent has the tab again.' : 'You hold the tab. The agent waits until you give it back.')}>

@@ -1,6 +1,7 @@
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { appendFileSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { STEP_ENDS } from './browser-step.js';
 import { HELM_DIR } from './paths.js';
 
 /**
@@ -15,9 +16,14 @@ import { HELM_DIR } from './paths.js';
  * they arrive, and a photo or a sign-in code must not be. A Refuse can come
  * either way.
  *
- * Open requests are kept on disk, so a Helm restart shows the same card and
- * the waiting `helm phone` gets the answer. An answer is kept only until the
- * agent reads it. Deleting or stopping the chat closes its requests.
+ * The need outlives the command that asked. When `helm phone` stops or runs
+ * out of time, the card stays, and the answer goes to the chat as a message
+ * (`#tell`). An answer reaches the agent one time: by the command or by the
+ * message, never both. Open requests and unread answers are kept on disk, so
+ * a restart loses none. Deleting or stopping the chat closes its requests.
+ *
+ * A browser step (`helm browser handoff`) is a card too. Its end comes from
+ * the machine that has the tab (`#watchStep`), not from a button.
  * docs/features/phone.md has the rules and the traps.
  */
 
@@ -26,8 +32,12 @@ export const TYPES = ['ask', 'approve', 'photo', 'location', 'code'];
 const REQUEST_ID = /^phone-[A-Za-z0-9_-]{8,64}$/;
 /** One `phone.wait` call, short enough for any RPC on the way. */
 const WAIT_SLICE_MS = 20_000;
-/** A card whose `helm phone` stopped asking is closed: nobody waits for it. */
+/** A `helm phone` that did not ask for this long has stopped. */
 const GONE_MS = 3 * 60_000;
+/** A command that waits reads its answer at once; one that Helm lost in a restart needs longer. */
+const UNREAD_MS = 20_000, RESTART_MS = 100_000;
+/** The same tab handed off again within this time is the same step: no second notice. */
+const SAME_STEP_MS = 5 * 60_000, SAME_NOTE_MS = 60 * 60_000;
 export const DEFAULT_TIMEOUT_MIN = 30;
 export const MAX_TIMEOUT_MIN = 24 * 60;
 /** A finished request stays this long for a late read; its record a day. */
@@ -42,15 +52,34 @@ const clean = (v, max) => typeof v === 'string' ? v.replace(/\s+/g, ' ').trim().
 const sentence = (v) => v && !/[.!?]$/.test(v) ? `${v}.` : v;
 const noLongerOpen = () => Object.assign(new Error('This request is no longer open.'), { deliveryNotSent: true });
 
+const TOLD = 'The answer is in this chat as a message from Helm.';
+
+/** The owner's decision as a message to the chat, when no command waits for it. */
+export function messageFor(r) {
+  const asked = r.question || r.why || r.site;
+  const about = asked ? ` (${JSON.stringify(asked)})` : '';
+  if (r.state === 'refused') return `[Helm: The owner ${r.type === 'approve' ? 'declined this action. Do not do it' : r.step ? 'cannot do this browser step' : 'refused your request'}${about}.${r.step ? ' You have the tab again.' : ''}]${r.message ? `\n${r.message}` : ''}`;
+  const answer = r.answer ?? {};
+  if (r.type === 'approve') return `[Helm: The owner approved this exact action, one time. Check the target again before you act. This approval covers nothing else and does not count again.]\nAction: ${answer.action}\nTarget: ${answer.target}`;
+  if (r.step) return `[Helm: The browser step is over${about}. ${STEP_ENDS[answer.ended] ?? ''}${answer.ended === 'closed' ? '' : ` You have the tab again: helm browser look ${r.step.tabId}${r.step.guest ? ` --machine ${r.step.env}` : ''}. If the step is not finished, hand the tab off again.`}]`;
+  if (r.type === 'photo') return `[Helm: The owner sent the photo you asked for${about}.]\n${answer.path}`;
+  if (r.type === 'location') return `[Helm: The owner sent the location you asked for${about}.]\n${answer.latitude} ${answer.longitude}${answer.accuracy != null ? ` (about ${answer.accuracy} m)` : ''}`;
+  if (r.type === 'code') return `[Helm: The owner sent the sign-in code${about}.]\n${answer.code}`;
+  return `[Helm: The owner answered your question${about}.]\n${answer.text}`;
+}
+
 /** What the card says at the top, for each kind of request. */
 export function cardTitle(type, site = '') {
-  if (type === 'browserCheck') return 'Complete the site check';
+  if (type === 'browserStep') return 'Your turn in the browser';
+  if (type === 'browserCheck') return site ? `${site} asks if you are human` : 'A site asks if you are human';
   if (type === 'approve') return 'Approve this action?';
   if (type === 'photo') return 'Send a photo';
   if (type === 'location') return 'Share your location';
   if (type === 'code') return site ? `Send the sign-in code for ${site}` : 'Send a sign-in code';
   return 'Answer a question';
 }
+
+const siteOf = (origin) => { try { return new URL(origin).host.replace(/^www\./, ''); } catch { return ''; } };
 
 /** Money words that stand next to an amount, never next to a code. */
 const MONEY = '(?:[$€£₹¥]|\\b(?:pkr|rs|inr|usd|eur|gbp|aed|sar|cad|aud)\\b\\.?)';
@@ -99,9 +128,13 @@ export class PhoneRequests {
   #recordFile;
   #sweep;
   #onSession;
+  #onOwner;
+  #stopped = false;
 
-  constructor({ sessions, envId = () => null, dir = PHONE_DIR, uploads = join(HELM_DIR, 'uploads'), log = () => {}, now = Date.now } = {}) {
-    Object.assign(this, { sessions, envId, dir, uploads, log, now });
+  constructor({ sessions, envId = () => null, dir = PHONE_DIR, uploads = join(HELM_DIR, 'uploads'), log = () => {}, now = Date.now, tell = null, step = null, machineName = null, stepRetryMs = 5000 } = {}) {
+    // tell(sessionId, messageId, text): a message to the chat, taken once per id.
+    // step(method, step, params): a browser call on the machine that has the tab.
+    Object.assign(this, { sessions, envId, dir, uploads, log, now, tell, step, machineName, stepRetryMs, startedAt: now() });
     this.#recordFile = join(dir, 'requests.json');
     this.#records = this.#readRecords();
     // The last Helm stopped with these cards open: show them again. The
@@ -112,16 +145,22 @@ export class PhoneRequests {
       if (!this.#chat(r.sessionId)) { this.#finish(r, 'cancelled', { message: 'The chat ended.' }); continue; }
       this.#requests.set(requestId, r);
       this.#show(r);
+      void this.#watchStep(r);
     }
     // Deleting or stopping a chat closes its requests.
     this.#onSession = (s) => { if (s?.id) this.#chatChanged(s); };
     sessions?.on?.('session', this.#onSession);
-    this.#sweep = setInterval(() => this.#clean(), 30_000);
+    // The owner writes in the chat: they are done with the tab, or want something else.
+    this.#onOwner = (id) => { for (const r of this.#requests.values()) if (r.step && r.sessionId === id && r.state === OPEN) this.#endStep(r, 'wrote'); };
+    sessions?.on?.('owner-input', this.#onOwner);
+    this.#sweep = setInterval(() => this.sweep(), 30_000);
     this.#sweep.unref?.();
   }
 
   stop() {
+    this.#stopped = true;
     clearInterval(this.#sweep);
+    this.sessions?.off?.('owner-input', this.#onOwner);
     this.sessions?.off?.('session', this.#onSession);
     for (const r of this.#requests.values()) this.#wake(r);
   }
@@ -140,7 +179,7 @@ export class PhoneRequests {
   #writeRecords() {
     const cutoff = this.now() - KEEP_RECORD_MS;
     for (const [id, record] of Object.entries(this.#records)) {
-      if (record.state !== OPEN && !(record.endedAt > cutoff)) delete this.#records[id];
+      if (record.state !== OPEN && !record.owed && !(record.endedAt > cutoff)) delete this.#records[id];
     }
     try {
       mkdirSync(this.dir, { recursive: true, mode: 0o700 });
@@ -153,7 +192,7 @@ export class PhoneRequests {
 
   /** What survives a restart. An answer stays only until the agent reads it. */
   #record(r) {
-    const keep = ['sessionId', 'type', 'question', 'target', 'check', 'choices', 'why', 'site', 'chat', 'at', 'until', 'state', 'endedAt', 'message'];
+    const keep = ['sessionId', 'type', 'question', 'target', 'check', 'step', 'choices', 'why', 'site', 'chat', 'at', 'until', 'state', 'endedAt', 'message', 'left', 'owed'];
     const record = Object.fromEntries(keep.filter((k) => r[k] != null && r[k] !== '').map((k) => [k, r[k]]));
     if (r.answer && !r.readAt) record.answer = r.answer;
     this.#records[r.requestId] = record;
@@ -170,11 +209,13 @@ export class PhoneRequests {
     const approval = r.type === 'approve';
     return {
       requestId: r.requestId, kind: 'tool', tool: 'phone',
-      title: cardTitle(r.type, r.site),
+      title: cardTitle(r.type, r.check ? siteOf(r.check.origin) : r.site),
       ...(r.why ? { reason: sentence(r.why) } : {}),
       phone: {
         type: r.type,
         ...(r.check ? { check: r.check } : {}),
+        ...(r.step ? { step: r.step } : {}),
+        ...(this.machineName && (r.check ?? r.step) ? { machine: this.machineName((r.check ?? r.step).env) ?? undefined } : {}),
         ...(approval ? { target: r.target } : {}),
         ...(r.question ? { question: r.question } : {}),
         ...(r.choices?.length ? { choices: r.choices } : {}),
@@ -184,11 +225,11 @@ export class PhoneRequests {
         ...(this.envId() ? { envId: this.envId() } : {}),
         until: r.until,
       },
-      options: r.check ? [{ id: 'refuse', role: 'deny', label: 'Stop waiting' }] : [
+      options: r.check || r.step ? [{ id: 'refuse', role: 'deny', label: r.step ? 'I cannot do this' : 'Skip this site' }] : [
         { id: 'send', role: 'allow', label: approval ? 'Approve once' : 'Send' },
         { id: 'refuse', role: 'deny', label: approval ? 'Decline' : 'Refuse' },
       ],
-      defaultTo: approval || r.check ? 'deny' : 'allow', allowEdit: false, ownLabels: true, at: r.at,
+      ...(r.quiet ? { quiet: true } : {}), defaultTo: approval || r.check || r.step ? 'deny' : 'allow', allowEdit: false, ownLabels: true, at: r.at,
     };
   }
 
@@ -206,23 +247,92 @@ export class PhoneRequests {
 
   #wake(r) { for (const done of [...(r.waiters ?? [])]) done(); }
 
-  #finish(r, state, fields = {}) {
+  #finish(r, state, fields = {}, { silent = false } = {}) {
     if (ENDED.includes(r.state)) return;
     Object.assign(r, { state, ...fields, endedAt: this.now() });
     this.#closeCard(r, state === 'answered' ? 'allow' : state === 'refused' ? 'deny' : 'cancelled');
     if (r.partFile) { rmSync(r.partFile, { force: true }); r.partFile = null; }
+    // What the owner decided is owed to the agent until something reads it.
+    r.owed = !!this.tell && !silent && !r.check && ['answered', 'refused'].includes(state);
     this.#record(r);
+    if (r.step && state !== 'answered') void this.step?.('browser.handoff', r.step, { release: true, stepId: r.step.stepId }).catch(() => {});
     this.#wake(r);
+    if (r.owed) setTimeout(() => void this.#tellOwed(r), r.left ? 0 : UNREAD_MS).unref?.();
+  }
+
+  // ------------------------------------------------------------ the answer as a message
+
+  /** The command is gone: give the chat what the owner decided. One time, also across a restart. */
+  async #tellOwed(r) {
+    if (this.#stopped || !r.owed || r.telling || r.readAt) return;
+    r.telling = true;
+    // From here no command can read it too. An approval must not count twice.
+    r.left = true;
+    if (!this.#record(r)) { r.telling = false; return; }
+    try {
+      await this.tell(r.sessionId, createHash('sha256').update(r.requestId).digest('hex').slice(0, 32), messageFor(r));
+      r.owed = false; delete r.answer;
+      this.#record(r);
+    } catch (error) {
+      this.log(`phone: could not give an answer to ${r.sessionId}: ${error.message}`);
+      if (!this.#chat(r.sessionId)) { r.owed = false; delete r.answer; this.#record(r); }
+    } finally { r.telling = false; }
+  }
+
+  /** Answers no command read: from this run, or from before a restart. */
+  #tellAllOwed() {
+    const now = this.now();
+    for (const [requestId, record] of Object.entries(this.#records)) {
+      if (!record.owed) continue;
+      if (!record.left && now - Math.max(record.endedAt, this.startedAt) < (record.endedAt < this.startedAt ? RESTART_MS : UNREAD_MS)) continue;
+      const r = this.#requests.get(requestId) ?? { ...record, requestId };
+      this.#requests.set(requestId, r);
+      void this.#tellOwed(r);
+    }
+  }
+
+  // ------------------------------------------------------------ a step in the browser
+
+  #endStep(r, ended) {
+    // The owner's own message starts the reply: a second one says nothing new.
+    const silent = ended === 'wrote' && r.left;
+    if (ended === 'wrote') void this.step?.('browser.handoff', r.step, { release: true, stepId: r.step.stepId }).catch(() => {});
+    this.#finish(r, 'answered', { answer: { ended } }, { silent });
+  }
+
+  /** Ask the machine that has the tab until the step is over, however long that takes. */
+  async #watchStep(r) {
+    if (!r.step || !this.step) return;
+    const open = () => !this.#stopped && r.state === OPEN;
+    const pause = () => new Promise((resolve) => setTimeout(resolve, this.stepRetryMs).unref?.());
+    while (open()) {
+      let ended = null;
+      try {
+        if (r.step.stepId) ended = (await this.step('browser.step', r.step, { stepId: r.step.stepId, wait: WAIT_SLICE_MS }))?.ended;
+        else {
+          // An older Helm has the tab: it only knows if the tab is still handed off.
+          await pause();
+          const tab = (await this.step('browser.list', r.step, {}))?.tabs?.find((t) => t.id === r.step.tabId);
+          ended = !tab ? 'closed' : tab.held?.by !== 'handoff' ? 'back' : null;
+        }
+      } catch (error) {
+        // The machine is away, or Helm restarts there. The step waits with it.
+        await pause();
+      }
+      if (ended && open()) this.#endStep(r, ended);
+    }
   }
 
   #told(r) {
+    // The chat has it, or gets it now, as a message.
+    if (r.state !== OPEN && r.owed && r.left || r.state === 'answered' && !r.answer && !r.readAt && r.type !== 'approve') return { requestId: r.requestId, state: 'cancelled', message: TOLD };
     // Only one waiter may act on this decision, including across a restart.
     if (r.type === 'approve' && r.state === 'answered') {
       if (!r.answer) return { requestId: r.requestId, state: 'cancelled', message: 'The approval was read already.' };
       const answer = r.answer;
       delete r.answer;
+      r.owed = false;
       if (!this.#record(r)) return { requestId: r.requestId, state: 'cancelled', message: 'Helm could not save this decision. Do not proceed.' };
-      if (this.now() >= r.until) return { requestId: r.requestId, state: 'timeout' };
       return { requestId: r.requestId, state: 'answered', answer };
     }
     return {
@@ -239,6 +349,7 @@ export class PhoneRequests {
     if (!record || record.state === OPEN) return null;
     if ((sessionId || record.type === 'approve') && record.sessionId !== sessionId) throw new Error('This request belongs to another chat.');
     if (record.type === 'approve') return this.#told({ ...record, requestId });
+    if (record.owed) return this.#told(this.#requests.get(requestId) ?? { ...record, requestId });
     if (record.state === 'answered' && !record.answer) return { requestId, state: 'cancelled', message: 'The answer was read already.' };
     return { requestId, state: record.state, ...(record.answer ? { answer: record.answer } : {}), ...(record.message ? { message: record.message } : {}) };
   }
@@ -248,14 +359,18 @@ export class PhoneRequests {
     if (!this.owns(requestId)) throw new Error('A phone request needs a request id.');
     if (typeof sessionId !== 'string' || !sessionId) throw new Error('Run helm phone in a Helm chat.');
     const type = p.type;
-    let check;
+    let check, step;
     if (type === 'browserCheck') {
-      const { env, id, tabId, checkId, origin } = p.check ?? {};
+      const { env, id, tabId, checkId, origin, window, guest } = p.check ?? {};
       if (![env, id, tabId, checkId, origin].every(s => typeof s === 'string' && s.length && s.length <= 500) ||
           !/^[a-f0-9]{32}$/.test(checkId) || !/^https?:\/\//.test(origin) || new URL(origin).origin !== origin) {
         throw new Error('Open the site in the original browser.');
       }
-      check = { env, id, tabId, checkId, origin };
+      check = { env, id, tabId, checkId, origin, ...(window === false ? { window } : {}), ...(guest && typeof guest === 'object' ? { guest } : {}) };
+    } else if (type === 'browserStep') {
+      const { env, id, tabId, stepId, title, url, guest } = p.step ?? {};
+      if (![env, id, tabId].every(s => typeof s === 'string' && s && s.length <= 500)) throw new Error('Choose a browser tab.');
+      step = { env, id, tabId, ...(typeof stepId === 'string' ? { stepId } : {}), title: clean(title, 200), url: String(url ?? '').slice(0, 500), ...(guest && typeof guest === 'object' ? { guest } : {}) };
     } else if (!TYPES.includes(type)) throw new Error(`Ask for one of: ${TYPES.join(', ')}.`);
     const approval = type === 'approve';
     // Never shorten the scope or collapse spaces in the text the owner reviews.
@@ -270,7 +385,11 @@ export class PhoneRequests {
     const choices = Array.isArray(p.choices) ? [...new Set(p.choices.map((c) => clean(c, 120)).filter(Boolean))].slice(0, 9) : [];
     const minutes = Number.isFinite(p.timeoutMinutes) && p.timeoutMinutes > 0 ? Math.min(p.timeoutMinutes, MAX_TIMEOUT_MIN) : DEFAULT_TIMEOUT_MIN;
 
-    const held = this.#requests.get(requestId);
+    // Asked again after its command stopped: the same card goes on.
+    const same = (r) => r.state === OPEN && r.sessionId === sessionId && r.type === type && (step ? r.step.tabId === step.tabId && r.step.env === step.env && r.step.stepId === step.stepId
+      : r.left && (r.question ?? '') === (question ?? '') && r.target === target && r.site === clean(p.site, 120)
+        && r.why === (approval ? p.why : clean(p.why, 500)) && JSON.stringify(r.choices ?? []) === JSON.stringify(choices));
+    const held = this.#requests.get(requestId) ?? (check ? undefined : [...this.#requests.values()].find(same));
     const prior = held || this.#records[requestId];
     if (prior && (approval || prior.type === 'approve') &&
         (prior.type !== type || prior.question !== question || prior.target !== target || (prior.why || '') !== (p.why || ''))) {
@@ -279,7 +398,11 @@ export class PhoneRequests {
     if (held) {
       if (held.sessionId !== sessionId) throw new Error('This request belongs to another chat.');
       held.polledAt = this.now();
-      if (held.state === OPEN) this.#show(held);
+      if (held.state === OPEN) {
+        if (held.requestId !== requestId) held.until = this.now() + minutes * 60_000;
+        this.#wait(held);
+        this.#show(held);
+      }
       return this.#told(held);
     }
     const known = this.#fromRecord(requestId, sessionId);
@@ -287,7 +410,7 @@ export class PhoneRequests {
     const session = this.#chat(sessionId);
     if (!session || session.adopted) throw new Error('Run helm phone in a Helm chat on this machine.');
     const r = {
-      requestId, sessionId, type, question, target, check, choices, why: approval ? p.why : clean(p.why, 500), site: clean(p.site, 120),
+      requestId, sessionId, type, question, target, check, step, quiet: !!step && this.#sameStep(sessionId, step, question), choices, why: approval ? p.why : clean(p.why, 500), site: clean(p.site, 120),
       chat: clean(session.title || session.name, 120),
       at: this.now(), until: this.now() + minutes * 60_000,
       state: OPEN, waiters: new Set(), polledAt: this.now(),
@@ -295,8 +418,20 @@ export class PhoneRequests {
     this.#requests.set(requestId, r);
     this.#record(r);
     this.#show(r);
+    void this.#watchStep(r);
     return this.#told(r);
   }
+
+  /** The owner already had a notice for this step: Helm ended it too early, or it had one more page. */
+  #sameStep(sessionId, step, note) {
+    const now = this.now();
+    return Object.values(this.#records).some((old) => old.step?.tabId === step.tabId && old.sessionId === sessionId && old.state === 'answered'
+      && now - old.endedAt < (old.question === note ? SAME_NOTE_MS : SAME_STEP_MS));
+  }
+
+  /** A command waits for this card (again). */
+  #wait(r) { if (r.left && r.state === OPEN) { r.left = false; this.#record(r); } }
+
 
   async wait(p) {
     const { requestId } = p ?? {};
@@ -306,6 +441,7 @@ export class PhoneRequests {
     if (!r) return this.#fromRecord(requestId, p.sessionId) ?? { requestId, state: 'unknown' };
     if ((p.sessionId || r.type === 'approve') && r.sessionId !== p.sessionId) throw new Error('This request belongs to another chat.');
     r.polledAt = this.now();
+    this.#wait(r);
     // A chat that lost the card (its agent restarted) gets it back.
     if (r.state === OPEN && !this.sessions.events.pending(r.sessionId).some((x) => x.requestId === requestId)) this.#show(r);
     if (r.state === OPEN && slice) {
@@ -315,14 +451,28 @@ export class PhoneRequests {
         r.waiters.add(done);
       });
     }
-    if (r.state === OPEN && this.now() >= r.until) this.#finish(r, 'timeout', { message: 'The owner did not answer in time.' });
     r.polledAt = this.now();
+    if (r.state === OPEN && this.now() >= r.until) {
+      if (r.check) this.#finish(r, 'timeout', { message: 'The owner did not answer in time.' });
+      // The command has waited long enough. The owner has not: the card stays.
+      else { this.leave({ requestId, sessionId: r.sessionId }); return { requestId, state: 'timeout', kept: true }; }
+    }
     const told = this.#told(r);
-    if (r.state !== OPEN && !r.readAt) { r.readAt = this.now(); this.#record(r); }
+    if (r.state !== OPEN && !r.readAt && told.message !== TOLD) { r.readAt = this.now(); r.owed = false; this.#record(r); }
     return told;
   }
 
-  /** The agent stopped waiting (Ctrl+C), or the owner closed it with `helm phone cancel`. */
+  /** The command stops waiting. The card stays, and the answer goes to the chat. */
+  leave(p) {
+    const r = this.#requests.get(p?.requestId);
+    if (!r || r.sessionId !== p.sessionId) return { requestId: p?.requestId, state: 'unknown' };
+    if (r.check) return this.cancel(p);
+    if (r.state === OPEN && !r.left) { r.left = true; this.#record(r); }
+    else if (r.owed) void this.#tellOwed(r);
+    return { requestId: r.requestId, state: r.state };
+  }
+
+  /** `helm phone cancel`: the need is over. */
   cancel(p) {
     const r = this.#requests.get(p?.requestId);
     // A late cancel must not collect a decision meant for the waiting chat.
@@ -369,13 +519,10 @@ export class PhoneRequests {
     const r = this.#open(p.requestId, p.sessionId);
     if (p.refuse) { this.#finish(r, 'refused', note(p.note)); return { ok: true }; }
     if (r.check) throw new Error('Complete the check on the site.');
+    if (r.step) throw new Error('Finish the step in the browser. Helm sees when it is over.');
     let answer;
     if (r.type === 'approve') {
       if (!ownerDevice || p.approved !== true) throw new Error('Approve once on the card in the Helm app.');
-      if (this.now() >= r.until) {
-        this.#finish(r, 'timeout', { message: 'The approval expired.' });
-        throw noLongerOpen();
-      }
       if (p.action !== r.question || p.target !== r.target) throw new Error('The action changed. Open the current card.');
       answer = { approved: true, action: r.question, target: r.target };
     } else if (r.type === 'ask') {
@@ -444,14 +591,16 @@ export class PhoneRequests {
     }
   }
 
-  #clean() {
+  sweep() {
     const now = this.now();
     for (const [id, r] of this.#requests) {
-      if (r.state === OPEN && now >= r.until) this.#finish(r, 'timeout', { message: 'The owner did not answer in time.' });
-      else if (r.state === OPEN && now - r.polledAt > GONE_MS) this.#finish(r, 'cancelled', { message: 'The agent stopped asking.' });
+      if (r.state === OPEN && r.check && now >= r.until) this.#finish(r, 'timeout', { message: 'The owner did not answer in time.' });
+      else if (r.state === OPEN && r.check && now - r.polledAt > GONE_MS) this.#finish(r, 'cancelled', { message: 'The agent stopped asking.' });
+      else if (r.state === OPEN && !r.left && now - r.polledAt > GONE_MS) { r.left = true; this.#record(r); }
       else if (r.state === OPEN && !this.#chat(r.sessionId)) this.#finish(r, 'cancelled', { message: 'The chat ended.' });
-      if (r.state !== OPEN && now - (r.readAt ?? r.endedAt ?? now) > KEEP_RESULT_MS) this.#requests.delete(id);
+      if (r.state !== OPEN && !r.owed && now - (r.readAt ?? r.endedAt ?? now) > KEEP_RESULT_MS) this.#requests.delete(id);
     }
+    this.#tellAllOwed();
   }
 
   /**
@@ -462,6 +611,7 @@ export class PhoneRequests {
     if (!trusted) throw new Error('Only this machine and the owner\'s devices can use phone requests here.');
     if (method === 'phone.ask') return this.ask(p);
     if (method === 'phone.wait') return this.wait(p);
+    if (method === 'phone.leave') return this.leave(p);
     if (method === 'phone.cancel') return this.cancel(p);
     if (method === 'phone.list') return { requests: this.list() };
     if (method === 'phone.give') return this.give(p, ownerDevice);
