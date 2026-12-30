@@ -64,7 +64,14 @@ export function useGitActions({ client, env, cwd, status, steps, pull, title, wo
   </div>;
 
   const cancel = () => { setForm(null); setError(''); };
-  const panel = (form || error || notice) && <section className="git-step" aria-label={form ? { commit: 'Commit', push: 'Push', pr: 'Create pull request' }[form] : 'Git result'}>
+  // Escape goes back one step, not out of the whole dock. Commit words stay
+  // for the next time; a half-written pull request stays open.
+  const escape = (e: KeyboardEvent<HTMLElement>) => {
+    if (e.key !== 'Escape' || !form) return;
+    e.preventDefault(); e.stopPropagation();
+    if (form === 'pr') (e.target as HTMLElement).blur(); else if (!busy) cancel();
+  };
+  const panel = (form || error || notice) && <section className="git-step" onKeyDown={escape} aria-label={form ? { commit: 'Commit', push: 'Push', pr: 'Create pull request' }[form] : 'Git result'}>
     {form === 'commit' && <CommitForm wordsKey={`${env.id}:${status.root ?? cwd}`} files={status.files ?? []} more={status.more ?? 0} title={title} branch={steps?.branch ?? ''} working={working}
       used={[...(steps?.commits ?? []), status.head?.subject ?? '']} busy={!!busy} onCancel={cancel}
       onCommit={(message, chosen) => run('commit', { message, paths: chosen.flatMap((f) => f.originalPath ? [f.path, f.originalPath] : [f.path]) },
