@@ -814,19 +814,6 @@ button.linkish:hover { color: var(--text); }
 .error.calm { color: var(--mutedfg); background: var(--card); border-color: var(--line-2); }
 .note { color: var(--mutedfg); font-size: var(--t-meta); line-height: 1.6; }
 .note.mono { font-family: var(--mono); font-size: var(--t-micro); }
-.own-browser .row { gap: 8px; }
-.own-browser .row .grow { min-width: 0; }
-.own-browser .row .rm { white-space: normal; overflow: visible; }
-.own-browser .row button { flex: none; width: auto; margin: 0; min-height: 34px; padding: 4px 12px; font-size: var(--t-meta); }
-.own-browser .note { margin: 8px 2px 0; }
-.own-browser .note ol { margin: 6px 0; padding-left: 20px; }
-.admin-password .row { gap: 8px; }
-.admin-password .row .grow { min-width: 0; }
-.admin-password .row .rm { white-space: normal; overflow: visible; }
-.admin-password .row button { flex: none; width: auto; margin: 0; min-height: 34px; padding: 4px 12px; font-size: var(--t-meta); }
-.admin-password form { margin-top: 8px; }
-.admin-password .rows + .rows { margin-top: 8px; }
-.admin-password .note { margin: 8px 2px 0; }
 /* An empty state is a sentence and, when there is one, the next step - in
    sentence case whatever the call site wrote, because a lowercase whisper in
    the middle of a dark pane read as a dead end. */
@@ -1606,10 +1593,6 @@ pre.snippet {
 @media (max-width: 359px) { .limits-caption { width: 100%; } }
 .modesheet-note { padding: 0 8px 8px; font-size: var(--t-meta); color: var(--mutedfg); }
 /* A one-time, quiet note that a model joined the account by itself. */
-.model-news { display: flex; align-items: center; gap: 8px; margin: 0 4px 8px; padding: 6px 6px 6px 10px; border-radius: var(--radius-md); background: var(--bg); border: 1px solid var(--line); font-size: var(--t-meta); color: var(--text-dim); }
-.model-news .grow { flex: 1; display: grid; gap: 2px; min-width: 0; }
-.model-news button { flex: none; min-height: 32px; padding: 0 10px; border-radius: var(--radius-md); color: var(--text-dim); background: none; }
-.model-news button:hover { color: var(--text); }
 
 .modesheet {
   position: relative; z-index: 0; margin: 0 6px -17px; padding: 10px 8px 26px;
@@ -2135,8 +2118,6 @@ button.sheet-editlink:hover { color: var(--text); text-decoration-color: current
 .rm.up-done { color: var(--ok); }
 .rm.up-refused { color: var(--amber-text); }
 .rm.up-failed { color: var(--red); }
-/* The per-machine button sits under its list, not against it. */
-.action.coding-update { margin-top: 10px; }
 
 
 /* ===========================================================================
@@ -2247,35 +2228,6 @@ button.sheet-editlink:hover { color: var(--text); text-decoration-color: current
 :root[data-density="compact"] .row.tall.rowx { padding-block: 0; }
 :root[data-density="compact"] .row.rowx .rowmain { padding-block: 5px; }
 :root[data-density="compact"] .row .rm { font-size: var(--t-micro); }
-
-.settings-page .settings-links {
-  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 8px;
-}
-.settings-page .settings-links > :nth-child(2)::before { display: none; }
-.settings-page .settings-links .row { gap: 4px; }
-.settings-page .settings-links .rt { white-space: normal; }
-.settings-page > .section { margin-top: 16px; }
-.settings-page > .rows > .row { min-height: 44px; padding-block: 5px; }
-.settings-page .settings-tools { margin-top: 12px; }
-.settings-tools > details { padding-inline: 10px; overflow-wrap: anywhere; }
-.settings-tools > details[open] { padding-bottom: 10px; }
-.settings-tools > details > summary {
-  cursor: pointer; line-height: 44px; font-weight: 500; font-size: var(--t-body); color: var(--text);
-}
-.settings-tools > details > summary::marker { color: var(--icon); font-size: 11px; }
-.settings-page > .destructive { margin-top: 8px; min-height: 44px; }
-@media (max-width: 370px) {
-  .settings-links .chev { display: none; }
-  .settings-page .row.appearance { flex-wrap: wrap; gap: 4px; }
-  .settings-page .appearance .grow { min-width: max-content; }
-}
-@media (max-width: 440px) {
-  .settings-page .segmented button { padding-inline: 7px; }
-}
-
-/* The appearance controls sit inside a settings row. */
-.row.appearance { align-items: center; height: auto; padding-block: 8px; gap: 10px; }
-.row.appearance .segmented { flex: none; }
 
 
 /* ------------------------------------------------------------------ changes */
@@ -3082,33 +3034,12 @@ button.newchat-twisty:hover { background: var(--hover); color: var(--text); }
 .pad.column > details.note { margin: 6px 4px 2px; }
 
 /* Public links (helm share), in a machine's settings. */
-.links { display: flex; flex-direction: column; gap: 8px; }
-.link-row { gap: 6px; }
-.link-row .rt { font-family: var(--mono); font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.link-row button, .link-row .iconbtn { flex: none; width: auto; margin: 0; min-height: 34px; padding: 4px 10px; font-size: var(--t-meta); }
 .danger-text { color: var(--red); }
-.link-add { align-self: flex-start; width: auto; margin: 0; display: inline-flex; align-items: center; gap: 6px; }
-.tools-list .tool-row { gap: 8px; align-items: center; }
-.tool-row .tool-name { font-family: var(--mono); font-size: 13px; overflow-wrap: anywhere; }
-.tool-row .tool-description { white-space: normal; overflow-wrap: anywhere; }
-.tool-row .tool-command { font-family: var(--mono); font-size: var(--t-micro); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.tool-row button { flex: none; width: auto; margin: 0; min-height: 34px; padding: 4px 10px; font-size: var(--t-meta); }
-.tool-notice { overflow-wrap: anywhere; }
 .link-form { display: grid; gap: 10px; padding: 12px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); }
 .link-form label { display: grid; gap: 4px; font-size: var(--t-micro); color: var(--mutedfg); }
 .link-form .field { margin: 0; }
-.link-form .link-private { margin: 0; padding: 4px 0; width: 100%; text-align: left; background: none; border: 0; }
 .link-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .link-actions button { width: auto; margin: 0; }
-
-/* Your preferences (screens/Owner.tsx): one line each, so lines stay readable on a phone. */
-.owner-list { display: grid; gap: 8px; }
-.owner-lines { resize: vertical; line-height: 1.6; min-height: 120px; }
-.owner-foot { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; }
-.owner-foot .note { flex: 1 1 12em; }
-.owner-learned { display: grid; gap: 4px; padding: 10px 12px; margin-top: 8px; border: 1px solid var(--line); border-radius: 12px; background: var(--card); font-size: var(--t-meta); }
-.owner-added { color: var(--emerald); }
-.owner-removed { color: var(--text-dim); text-decoration: line-through; }
 
 /* Sidebar chats, as T3 Code's inbox does them. A running chat: the title and
    its status on the first line, its folder, machine, branch and agent on the
@@ -4260,6 +4191,4 @@ img.ProseMirror-separator { display: inline !important; border: none !important;
 .guest-page h1 { font-size: 24px; line-height: 1.25; margin: 0; }
 .guest-page textarea.field { font: 16px/1.5 var(--mono); resize: vertical; height: auto; }
 .guest-page pre { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
-.guest-page .link-form, .guest-form, .guest-link { margin: 12px 0; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }
-.guest-form .guest-choice { display: flex; align-items: center; gap: 10px; min-height: 40px; font-size: var(--t-body); color: var(--text); }
-.guest-choice input { width: 18px; height: 18px; accent-color: var(--primary); }
+.guest-page .link-form { margin: 12px 0; grid-template-columns: minmax(0, 1fr); overflow-wrap: anywhere; }

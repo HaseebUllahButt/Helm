@@ -3,7 +3,9 @@ import { errorMessage } from '../errors';
 import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react';
 import { Confirm } from '../Modal';
 import { useNow, waitingSince } from '../useNow';
-import { BackIcon, Icon } from '../Icon';
+import { ErrorBar } from '../ErrorBar';
+import { Icon } from '../Icon';
+import { Card, Empty, Fold, Group, Page, Row } from '../SettingsParts';
 // The QR drawing code is only needed here: it loads with the first invite, not with the app.
 const QrCode = lazy(() => import('../QrCode').then((m) => ({ default: m.QrCode })));
 import { Client, isCleartext, CLEARTEXT_NOTE, type Device } from '../client';
@@ -31,6 +33,8 @@ export function DevicesView({ client, onBack }: { client: Client; onBack: () => 
   const [busy, setBusy] = useState(false);
   const [invite, setInvite] = useState<{ link: string; expiresAt: number } | null>(null);
   const [copied, setCopied] = useState(false);
+  /** The browser would not copy: the link shows as text. */
+  const [uncopied, setUncopied] = useState(false);
   /** Someone used the link: said once. `closed` is whether the hub confirmed it. */
   const [arrived, setArrived] = useState<{ label: string; closed: boolean } | null>(null);
   // Who was already paired when the link was made, so anyone else who shows
@@ -147,126 +151,90 @@ export function DevicesView({ client, onBack }: { client: Client; onBack: () => 
   const minutesLeft = Math.max(1, Math.round(msLeft / 60_000));
   const expired = !!invite && msLeft <= 0;
 
+  const me = ordered.find((d) => d.self);
+  const android = /Android/i.test(navigator.userAgent);
+  const when = (d: Device) => d.online ? 'Online' : d.lastSeen == null ? 'Not seen lately'
+    : now - d.lastSeen > STALE_MS ? 'Over 30 days ago' : ago(d.lastSeen);
+
   return (
     <>
-      <div className="bar">
-        <button className="iconbtn back" aria-label="Back" onClick={onBack}><BackIcon /></button>
-        <div className="titles"><h1>Devices</h1></div>
-      </div>
-      <div className="scroll"><div className="pad column">
+      <Page title="Devices" onBack={onBack}>
         {isCleartext(client.relay) && <div className="banner warn">{CLEARTEXT_NOTE}</div>}
         {arrived && (
           <div className={`banner${arrived.closed ? '' : ' warn'}`}>
-            <b>{arrived.label}</b> paired with your link.{' '}
-            {arrived.closed
-              ? 'The link is closed.'
-              : 'The link still works until it expires. Did you add this device?'}
+            <span><b>{arrived.label}</b> paired with your link.{' '}
+              {arrived.closed
+                ? 'The link is closed.'
+                : 'The link still works until it expires. Did you add this device?'}</span>
+            <button className="iconbtn" aria-label="Close" onClick={() => setArrived(null)}><Icon name="close" size={15} /></button>
           </div>
         )}
-        {invite ? (
-          <div className="setup-open">
-            {expired ? (
-              <p className="note">This link expired.</p>
-            ) : (<>
+        {invite && <Group title="Pair a device">
+          <div className="dev-pair">
+            {expired ? <p>This link expired.</p> : <>
               <Suspense fallback={<div className="qr-wait" aria-hidden="true" />}>
-                <QrCode value={invite.link} label="Scan this code with the new phone." />
+                <QrCode value={invite.link} label="Scan this code with the new device." />
               </Suspense>
-              <p className="note">
-                Scan the code with your phone camera or open the link on the new device.
-                Keep the link secret. It expires in about {minutesLeft} minutes or after one use.
-              </p>
-            </>)}
-            {!expired && <pre className="snippet">{invite.link}</pre>}
-            <div className="rows">
-              {!expired && (
-                <button className="row" onClick={async () => {
-                  try { await navigator.clipboard.writeText(invite.link); setCopied(true); }
-                  catch { setError('Helm cannot copy the link. Press and hold the link to copy it.'); }
-                }}>
-                  <span className="grow"><span className="rt"><span className="rt-text">{copied ? 'copied' : 'Copy link'}</span></span></span>
-                </button>
-              )}
-              <button className="row" onClick={() => { void closeLink(); }}>
-                <span className="grow"><span className="rt">{expired ? 'Done' : 'Close link'}</span></span>
-              </button>
+              <p><b>Scan with the new device.</b> Ends in {minutesLeft} {minutesLeft === 1 ? 'minute' : 'minutes'}.<br />Keep the link secret. It works once.</p>
+              {uncopied && <p className="set-id">{invite.link}</p>}
+            </>}
+            <div className="set-actions">
+              {!expired && <button className="set-btn" onClick={async () => {
+                try { await navigator.clipboard.writeText(invite.link); setCopied(true); }
+                catch { setUncopied(true); }
+              }}>{copied ? 'Copied' : 'Copy link'}</button>}
+              <button className="set-btn" onClick={() => { setUncopied(false); void closeLink(); }}>Close</button>
             </div>
           </div>
-        ) : (
-          <button className="action" disabled={busy} onClick={pair}>
-            <span className="plus"><Icon name="plus" size={15} /></span>{busy ? 'making a link…' : 'Pair another device'}
-          </button>
-        )}
+        </Group>}
 
-        {canUsePasskeys() && <DevicePasskey client={client} />}
-        <div className="rows"><AddMachine client={client} /></div>
-
-        {/Android/i.test(navigator.userAgent) && (control ? (<>
-          <a className="action" href="intent://control/#Intent;scheme=helmphone;package=dev.helm.phone;end">Open phone control</a>
-          <button className="action" disabled={busy} onClick={async () => {
-            setBusy(true);
-            try { await client.unlinkPhone(control.name); setPhoneLink(''); setPhoneSetup(false); load(); }
-            catch (e) { setError(errorMessage(e)); }
-            finally { setBusy(false); }
-          }}>Disconnect phone control</button>
-        </>) : (
-          <div className="column">
-            <button className="action" onClick={() => { setPhoneSetup(!phoneSetup); setPhoneLink(''); }}>
-              {phoneSetup ? 'Close phone setup' : 'Set up phone control'}
-            </button>
-            {phoneSetup && <div className="setup-open">
-              <p className="note">Install the Helm component once. Return here to name this phone. Agents can see and use its screen while control is on.</p>
-              <button className="action" onClick={() => client.downloadPhoneControl().catch(e => setError(errorMessage(e)))}>
-                Download Helm for Android
-              </button>
+        <Group title="This device">
+          {me && <Row icon={<span className="mdot on" />} name={me.label} title={`Paired ${ago(me.addedAt)}`}
+            control={<button className="iconbtn" title={`Remove ${me.label}`} aria-label={`Remove ${me.label}`} onClick={() => setRemoving(me)}><Icon name="close" size={15} /></button>} />}
+          {devices === null && <Empty>{error ? 'The list is not here.' : 'Loading…'}</Empty>}
+          {canUsePasskeys() && <DevicePasskey client={client} />}
+          {android && (control ? <Row name="Phone control" second={control.name} value={control.online ? 'On' : 'Paused or offline'}>
+            <div className="set-actions">
+              <button className="set-btn bad" disabled={busy} onClick={async () => {
+                setBusy(true);
+                try { await client.unlinkPhone(control.name); setPhoneLink(''); setPhoneSetup(false); load(); }
+                catch (e) { setError(errorMessage(e)); }
+                finally { setBusy(false); }
+              }}>Disconnect</button>
+              <a className="set-btn" href="intent://control/#Intent;scheme=helmphone;package=dev.helm.phone;end">Open</a>
+            </div>
+          </Row> : <Row name="Phone control" value={phoneSetup ? undefined : 'Not set up'} open={phoneSetup} onClick={() => { setPhoneSetup(!phoneSetup); setPhoneLink(''); }}>
+            {phoneSetup && <div className="set-form">
+              <p>Install the Helm component once. Then come back and name this phone. Agents can see and use its screen while control is on.</p>
+              <button className="set-btn" onClick={() => client.downloadPhoneControl().catch(e => setError(errorMessage(e)))}>Download Helm for Android</button>
               {phoneLink ? (
-                <a className="action" href={`intent://control/#Intent;scheme=helmphone;package=dev.helm.phone;S.link=${encodeURIComponent(phoneLink)};end`}>
+                <a className="set-btn" href={`intent://control/#Intent;scheme=helmphone;package=dev.helm.phone;S.link=${encodeURIComponent(phoneLink)};end`}>
                   Open Android setup
                 </a>
               ) : <>
-                <input className="field" aria-label="Phone name" placeholder="Phone name" maxLength={40}
-                  value={phoneName} onChange={e => setPhoneName(e.target.value)} />
-                <button className="action" disabled={busy || !phoneName.trim()} onClick={async () => {
+                <label>Phone name<input className="field" aria-label="Phone name" maxLength={40}
+                  value={phoneName} onChange={e => setPhoneName(e.target.value)} /></label>
+                <div className="set-actions"><button className="primary" disabled={busy || !phoneName.trim()} onClick={async () => {
                   setBusy(true); setError('');
                   try { setPhoneLink(await client.linkPhone(phoneName.trim())); }
                   catch (e) { setError(errorMessage(e)); }
                   finally { setBusy(false); }
-                }}>Connect this phone</button>
+                }}>Connect this phone</button></div>
               </>}
             </div>}
-          </div>
-        ))}
-        <div className="section">Paired devices</div>
-        <div className="rows">
-          {devices === null && !error && <div className="empty quiet">Loading devices…</div>}
-          {ordered.map((d) => (
-            <div key={d.id} className="row tall rowx">
-              <div className="rowmain">
-                <span className={`mdot ${d.online || d.self ? 'on' : 'off'}`} />
-                <span className="grow">
-                  <span className="rt">
-                    {d.label}{d.self && <span className="tag">this device</span>}
-                    {!d.online && !d.self && d.lastSeen != null && now - d.lastSeen > STALE_MS
-                      && <span className="tag">Last seen over 30 days ago</span>}
-                  </span>
-                  {d.control && <span className="rm">{d.control.name} · Phone control {d.control.online ? 'online' : 'paused or offline'}</span>}
-                  <span className="rm" title={`paired ${ago(d.addedAt)}`}>
-                    {d.online || d.self ? 'online' : d.lastSeen != null ? `last seen ${ago(d.lastSeen)}` : 'not seen lately'}
-                  </span>
-                </span>
-              </div>
-              <button className="rowend" title={`remove ${d.label}`} aria-label={`remove ${d.label}`}
-                onClick={() => setRemoving(d)}><Icon name="close" size={15} /></button>
-            </div>
-          ))}
-          {devices?.length === 0 && <div className="empty quiet">No devices are paired.</div>}
-        </div>
-        {others.length > 0 && (
-          <button className="action danger" disabled={busy} onClick={() => setSigningOut(true)}>
-            Sign out {others.length === 1 ? 'the other device' : `all ${others.length} other devices`}
-          </button>
-        )}
-        {error && <div className="error">{error}</div>}
-      </div></div>
+          </Row>)}
+        </Group>
+
+        <Group id="pair" title="Other devices" action={!invite && <button className="set-text" disabled={busy} onClick={pair}><Icon name="plus" size={14} /> {busy ? 'Working…' : 'Pair a device'}</button>}>
+          {ordered.filter((d) => !d.self).map((d) => <Row key={d.id} icon={<span className={`mdot ${d.online ? 'on' : 'off'}`} />} name={d.label} title={`Paired ${ago(d.addedAt)}`}
+            second={d.control && `${d.control.name} · phone control ${d.control.online ? 'on' : 'paused or offline'}`} value={when(d)}
+            control={<button className="iconbtn" title={`Remove ${d.label}`} aria-label={`Remove ${d.label}`} onClick={() => setRemoving(d)}><Icon name="close" size={15} /></button>} />)}
+          {devices !== null && !others.length && <Empty>No other device is paired.</Empty>}
+          {others.length > 1 && <Row quiet name="Sign out all other devices" disabled={busy} onClick={() => setSigningOut(true)} />}
+        </Group>
+        <ErrorBar text={error} onClose={() => setError('')} />
+        <Card><Fold id="computer" name="Add a computer"><AddMachine client={client} /></Fold></Card>
+      </Page>
 
       {removing && (
         <Confirm
@@ -311,20 +279,13 @@ function DevicePasskey({ client }: { client: Client }) {
     finally { setBusy(false); setConfirm(false); }
   };
   if (saved === null) return null;
-  return (
-    <div className="rows">
-      <button className="row" disabled={busy} onClick={() => saved ? setConfirm(true) : change()}>
-        <span className="grow">
-          <span className="rt">{saved ? 'Remove passkey' : 'Save a passkey'}</span>
-          <span className="rm wrap">{saved
-            ? 'You can sign back in here with your screen lock. Synced copies use this same device entry.'
-            : 'Use your screen lock to sign back in after you reinstall Helm.'}</span>
-        </span>
-      </button>
-      {error && <div className="error">{error}</div>}
-      {confirm && <Confirm title="Remove passkey?" confirmLabel="Remove" danger busy={busy}
-        body="Helm will stop accepting this passkey. Browsers stay signed in until you remove the device."
-        onCancel={() => setConfirm(false)} onConfirm={change} />}
-    </div>
-  );
+  return <>
+    <Row id="passkey" name="Sign in with screen lock" value={saved ? 'On' : undefined}
+      help={<p>Your screen lock signs you back in after you reinstall Helm. Synced copies use this same device entry.</p>}
+      control={<button className="set-btn" aria-label={saved ? 'Remove passkey' : 'Save a passkey'} disabled={busy} onClick={() => saved ? setConfirm(true) : change()}>{saved ? 'Remove' : 'Set up'}</button>} />
+    <ErrorBar text={error} onClose={() => setError('')} />
+    {confirm && <Confirm title="Remove passkey?" confirmLabel="Remove" danger busy={busy}
+      body="Helm will stop accepting this passkey. Browsers stay signed in until you remove the device."
+      onCancel={() => setConfirm(false)} onConfirm={change} />}
+  </>;
 }
