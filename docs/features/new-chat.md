@@ -1,15 +1,11 @@
 # New chat, accounts and models
 
-## New chat on a phone
-- **Sees:** + opens one screen with the cursor in the box. Chips show the
-  last machine, folder and agent; tap one to change it. "Other folder…"
-  opens the folder step of the New chat box and comes back. One tap, then type.
-- **Prove (driven 2026-12-30):** `$V click "New chat"`, then `$V eval
-  "document.activeElement.tagName"` says TEXTAREA.
-
 ## New chat box
-- **Reach:** "New chat", or Ctrl/⌘+N (Ctrl/⌘+Shift+O in a normal browser
-  tab, which keeps Ctrl+N), on a computer. CLI: `helm spawn`, `helm chat <account> --quick`.
+- On a phone, tap +. Choose a machine, a folder and an agent in that order.
+  Choose "Chat now" at the folder step to start without a project.
+- On a computer, select "New chat" or press Ctrl/⌘+N.
+  Use Ctrl/⌘+Shift+O in a browser tab that keeps Ctrl+N.
+- CLI: `helm spawn`, `helm chat <account> --quick`.
 - **Prove (driven 2026-10-15):**
   ```sh
   $V key Control+n
@@ -68,7 +64,7 @@
 
 ## First chat setup
 
-- **Reach:** New chat, then pick “Chat now” or, on a phone, “No folder”.
+- **Reach:** Select “New chat”, choose a machine and select “Chat now”.
   Open “First chat help”. Follow the short question and reply check.
 - **Saved accounts:** discovery keeps saved accounts when a tool or shell alias is missing.
   An installer can briefly remove a binary. Removing an account needs an explicit user action.
