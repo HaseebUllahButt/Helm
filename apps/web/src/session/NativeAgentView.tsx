@@ -56,6 +56,15 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
   const [uncertain, setUncertain] = useState('');
   const [confirmClear, setConfirmClear] = useState(false);
 
+  /** The message is still on its way: say so in grey. The buttons below check it. */
+  const [checking, setChecking] = useState('');
+  const fail = (failure: any) => {
+    const waiting = ['delivery_pending', 'helper_delivery_uncertain', 'helper_delivery_unconfirmed'].includes(failure?.code);
+    setChecking(waiting ? 'The helper has not confirmed your last message.' : '');
+    setError(waiting ? '' : errorMessage(failure, { machine: env.name }));
+    showUncertain();
+  };
+
   const showUncertain = () => {
     try {
       setUncertain(client.nativeMessageActions(env.id, parent.id, agent.id).find(action => !action.confirmed)?.actionId ?? '');
@@ -71,7 +80,7 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
       && (owner === action.actionId || !owner && action.numbered == null && words.current.trim() === action.params?.data);
     const cleared = unchanged ? editDraft('') : storage.isSaved();
     if (cleared) client.ackNativeMessage(result.actionId);
-    setError(''); setUncertain(''); setSentAt(Date.now());
+    setError(''); setChecking(''); setUncertain(''); setSentAt(Date.now());
   };
 
   useEffect(() => {
@@ -81,10 +90,10 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
       try {
         for (const action of client.nativeMessageActions(env.id, parent.id, agent.id)) {
           if (stopped) return;
-          sendingRef.current = true; setSending(true); setError('Checking the previous message.');
+          sendingRef.current = true; setSending(true); setChecking('Checking the previous message.');
           await resumeSaved(action, false, () => !stopped);
         }
-      } catch (failure) { if (!stopped) { setError(errorMessage(failure)); showUncertain(); } }
+      } catch (failure) { if (!stopped) fail(failure); }
       finally { if (!stopped) { sendingRef.current = false; setSending(false); } }
     };
     void recover();
@@ -132,7 +141,7 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
     if (uncertain) { setError('Check the previous helper message first.'); return; }
     const sentRevision = revision.current;
     sendingRef.current = true;
-    setSending(true); setError('');
+    setSending(true); setError(''); setChecking('');
     try {
       let actionId: string | undefined;
       let marked = false;
@@ -154,7 +163,7 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
       setUncertain('');
       setSentAt(Date.now());
     } catch (failure) {
-      if (mounted.current) { setError(errorMessage(failure)); showUncertain(); }
+      if (mounted.current) fail(failure);
     } finally { if (mounted.current) { sendingRef.current = false; setSending(false); } }
   };
 
@@ -167,7 +176,7 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
       if (action) await resumeSaved(action, true, () => mounted.current);
       else showUncertain();
     } catch (failure) {
-      if (mounted.current) { setError(errorMessage(failure)); showUncertain(); }
+      if (mounted.current) fail(failure);
     } finally {
       if (mounted.current) { sendingRef.current = false; setSending(false); }
     }
@@ -191,6 +200,7 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
         </div>
       </div>
       <ErrorBar className="native-error" text={error} onClose={() => setError('')} />
+      <ErrorBar calm className="native-error" text={checking} />
       <ErrorBar className="native-error" text={loadError} />
       {uncertain && !sending && <button className="ghost native-error" onClick={() => void checkAgain()}>Check again</button>}
       {uncertain && !sending && <button className="ghost native-error" onClick={() => setConfirmClear(true)}>Check the previous message</button>}
