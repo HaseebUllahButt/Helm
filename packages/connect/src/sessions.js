@@ -98,6 +98,8 @@ process.on('exit', flushSessionIndex);
 // resumes the same conversation, so nothing is lost but the warm process.
 const IDLE_REAP_MS = 30 * 60_000;
 const DELEGATION_IDLE_MS = 30_000;
+/** How long Helm looks for the end of a sign-in it opened. */
+const SIGN_IN_WAIT_MS = 30 * 60_000;
 /** How long a chat stays open before its agent wakes. Someone who only looks through chats wakes none. */
 const WAKE_MS = 700;
 
@@ -183,6 +185,7 @@ export class Sessions extends EventEmitter {
     this.makeDriver = makeDriver ?? ((engine, opts) => new DRIVERS[engine](opts));
     this.launchAuth = launchAuth;
     this.launchAuthWaitMs = launchAuthWaitMs;
+    this.signInPollMs = 4_000;
     this.launchModels = launchModels;
     this.findSavedHistory = findSavedHistory;
     this.terminals = terminals;
@@ -1287,8 +1290,42 @@ export class Sessions extends EventEmitter {
     if (!args || profile.disabled || profile.wraps) throw new Error('Open this agent account in a terminal on this machine to sign in.');
     const spec = materialize(profile);
     const quote = word => "'" + String(word).replaceAll("'", "'\"'\"'") + "'";
-    return this.integrationTerminal({ cwd: '~', title: `Sign in to ${profile.id}`, env: spec.env,
-      command: [spec.cmd, ...args].map(quote).join(' ') });
+    // The command leaves a file when it ends well: a CLI can call a login
+    // that its service refused "signed in", before and after.
+    const marker = join(HELM_DIR, 'sign-in', randomBytes(8).toString('hex'));
+    const leave = process.platform === 'win32' ? '' : ` && mkdir -p ${quote(dirname(marker))} && touch ${quote(marker)}`;
+    const before = await this.#signInState(profile) === 'authenticated';
+    const terminal = await this.integrationTerminal({ cwd: '~', title: `Sign in to ${profile.id}`, env: spec.env,
+      command: [spec.cmd, ...args].map(quote).join(' ') + leave });
+    terminal.signIn = { profileId: profile.id, marker, before, at: Date.now() };
+    this.#save();
+    void this.#afterSignIn(terminal, profile);
+    return terminal;
+  }
+
+  async #signInState(profile) {
+    return (await this.launchAuth([profile], { refresh: true }).catch(() => new Map())).get(profile.id) ?? 'unknown';
+  }
+
+  /** The owner signs in: then every chat that stopped for this account goes on by itself. */
+  async #afterSignIn(terminal, profile) {
+    const { marker, before, at } = terminal.signIn;
+    while (this.#index.has(terminal.id) && Date.now() - at < SIGN_IN_WAIT_MS) {
+      await new Promise((resolve) => setTimeout(resolve, this.signInPollMs).unref?.());
+      const ended = existsSync(marker);
+      if (!ended && before) continue;
+      const now = await this.#signInState(profile);
+      // Some CLIs cannot say who is signed in: then the command's own end counts.
+      if (now !== 'authenticated' && !(ended && now !== 'unauthenticated')) continue;
+      for (const s of [...this.#index.values()]) {
+        if (s.profileId !== profile.id || s.recovery?.errorCode !== 'account_auth_required' || s.archived) continue;
+        await this.recover(s.id).catch((error) => this.log(`[${s.id}] could not go on after the sign-in: ${error.message}`));
+      }
+      break;
+    }
+    rmSync(marker, { force: true });
+    delete terminal.signIn;
+    this.#save();
   }
 
   async #startTerminal({ dir, profileId, title, env, parent = null, originHandoffId = null, size = null, reservedSessionId, program, chatWorktree }) {
@@ -2970,6 +3007,10 @@ export class Sessions extends EventEmitter {
   async resume({ onRestored } = {}) {
     this.#worktrees.watch();
     await this.#resumer.resume({ onRestored });
+    // The owner can still be in the middle of a sign-in.
+    for (const s of this.#index.values()) {
+      if (s.signIn) void this.#profileFor(s.signIn.profileId).then((profile) => this.#afterSignIn(s, profile)).catch(() => {});
+    }
     // A setup the restart cut off runs again before the agent gets anything.
     for (const s of this.#index.values()) {
       if (s.chatWorktree?.setup !== 'running') continue;

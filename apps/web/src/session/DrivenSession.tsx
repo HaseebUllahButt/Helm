@@ -30,7 +30,7 @@ import { recacheCost, recacheWarning } from '@helm/usage/recache';
 import type { Transcribe } from './voice';
 import { messageDelivery } from '@helm/protocol/message-delivery';
 import { newMessageId, retryableDelivery } from '@helm/protocol/reliable-input';
-import { money, busyStatus, shownTitle } from '../format';
+import { canSignIn, money, busyStatus, shownTitle } from '../format';
 import { loadModels, peekModels, saveModels } from '../modelCache';
 import { followModelRefresh } from '../modelRefresh';
 import { useSessionLog } from './useSessionLog';
@@ -1085,6 +1085,8 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
             onChangeModel={controls.hasPicker('model') ? () => controls.show('model') : undefined}
             onNewChat={onNewChat}
             onFolder={onFolder}
+            onSignIn={onOpenSession && canSignIn(session) ? () => void call(async () =>
+              onOpenSession((await client.rpc<{ session: Session }>(env.id, 'session.sign-in', { profileId: session.profileId }, 30_000)).session)) : undefined}
             onAutoResume={(!numberedDelivery || session.driver && !session.external && !session.delegation && !session.nativeChat && !session.nativeCli) ? on => {
               void client.rpc(env.id, 'session.auto-resume', { id: session.id, on }).catch((e: any) => setError(errorMessage(e)));
             } : undefined} />

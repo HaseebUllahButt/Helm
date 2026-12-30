@@ -23,7 +23,7 @@ export function useFailureCard(dismissed: boolean | undefined, offline: boolean,
  * eye already is when a turn ends, not at the top of a long thread. The
  * original failure stays behind Details.
  */
-export function RecoveryCard({ compactAction, recovery, folder, busy, offline, onRetry, onDismiss, onChangeModel, onNewChat, onFolder, autoResume, onAutoResume, numberedDelivery = false, helper = false }: {
+export function RecoveryCard({ compactAction, recovery, folder, busy, offline, onRetry, onDismiss, onChangeModel, onNewChat, onFolder, onSignIn, autoResume, onAutoResume, numberedDelivery = false, helper = false }: {
   compactAction?: string;
   recovery: NonNullable<Session['recovery']>;
   folder?: string;
@@ -36,13 +36,16 @@ export function RecoveryCard({ compactAction, recovery, folder, busy, offline, o
   onChangeModel?: () => void;
   onNewChat?: (pickFolder: boolean) => void;
   onFolder?: () => void;
+  /** This account is signed out, and Helm can open its sign-in here. */
+  onSignIn?: () => void;
   autoResume?: boolean; onAutoResume?: (on: boolean) => void;
 }) {
   const [details, setDetails] = useState(false);
   const card = useFailureCard(recovery.dismissed, offline, busy, onDismiss);
   if (card.show) return card.show;
   const p: Problem = recovery.errorCode === 'account_auth_required'
-    ? { title: 'Check this account', action: 'Resume', text: errorMessage(recovery.message), raw: recovery.message }
+    ? onSignIn ? { title: 'This account is signed out', action: 'Resume', text: 'Sign in. The chat then goes on by itself.', raw: recovery.message }
+      : { title: 'Check this account', action: 'Resume', text: errorMessage(recovery.message), raw: recovery.message }
     : plainProblem(recovery.kind, recovery.message, numberedDelivery, helper);
   const retry = (compactAction || p.action) && onRetry;
   const text = compactAction === 'Check status'
@@ -70,7 +73,9 @@ export function RecoveryCard({ compactAction, recovery, folder, busy, offline, o
           {p.raw && <button className="ghost" aria-expanded={details} onClick={() => setDetails(!details)}>{details ? 'Hide details' : 'Details'}</button>}
           {changeModel && <button className="ghost" disabled={busy || offline} onClick={changeModel}>Choose model</button>}
           {next && <button className="ghost" onClick={next}>{newChatLabel}</button>}
-          {retry && <button className="primary" disabled={busy || offline} title={offline ? 'The machine is offline.' : undefined} onClick={retry}>{compactAction || p.action}</button>}
+          {onSignIn && retry && !compactAction && <button className="ghost" disabled={busy || offline} onClick={retry}>{p.action}</button>}
+          {onSignIn && <button className="primary" disabled={busy || offline} title={offline ? 'The machine is offline.' : undefined} onClick={onSignIn}>Sign in</button>}
+          {retry && !onSignIn && <button className="primary" disabled={busy || offline} title={offline ? 'The machine is offline.' : undefined} onClick={retry}>{compactAction || p.action}</button>}
         </div>
       )}
     </div>

@@ -70,6 +70,9 @@ export const busyWord = (status?: string, compacting?: unknown) =>
 
 export const needsRecovery = (s: ThreadState) =>
   !busyStatus(s.status) && !s.recovery?.dismissed && ['error', 'limited', 'restart'].includes(s.recovery?.kind ?? '');
+/** The chat stopped because its account is signed out, and Helm knows how to open that sign-in. */
+export const canSignIn = (s: { engine?: string; profileId?: string; recovery?: { errorCode?: string } | null }) =>
+  s.recovery?.errorCode === 'account_auth_required' && !!s.profileId && ['claude', 'codex', 'devin', 'pi'].includes(s.engine ?? '');
 export const needsCloneRetry = (s: ThreadState) => s.clone?.state === 'failed' && !s.clone.dismissed;
 
 /**

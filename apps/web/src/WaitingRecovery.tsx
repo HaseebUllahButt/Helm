@@ -1,7 +1,7 @@
 import { useState } from 'react';
 import type { Client, Session } from './client';
 import type { Waiting } from './WaitingIsland';
-import { needsCloneRetry, needsRecovery } from './format';
+import { canSignIn, needsCloneRetry, needsRecovery } from './format';
 import { errorMessage } from './errors';
 import { CloneCard } from './session/CloneCard';
 import { RecoveryCard } from './session/RecoveryCard';
@@ -27,6 +27,7 @@ export function recoveryLabel(s: Session): string {
   if (needsCloneRetry(s)) return 'Retry';
   const r = s.recovery;
   if (!r || !needsRecovery(s)) return 'Review';
+  if (canSignIn(s)) return 'Sign in';
   if (r.deliveryPending || r.deliveryUncertain || r.deliveryTurnId || isUnknownSend(r.message)) return 'Check';
   const problem = plainProblem(r.kind, r.message, true, !!s.delegation);
   if (problem.action === 'Check connection') return 'Check';
@@ -34,8 +35,8 @@ export function recoveryLabel(s: Session): string {
   return r.retryTurnId || r.retryHelperTask ? 'Retry' : 'Resume';
 }
 
-export function WaitingRecovery({ client, item, onDone }: {
-  client: Client; item: Waiting; onDone: (said: string) => void;
+export function WaitingRecovery({ client, item, onDone, onOpen }: {
+  client: Client; item: Waiting; onDone: (said: string) => void; onOpen: (envId: string, s: Session) => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [notice, setNotice] = useState('');
@@ -56,6 +57,12 @@ export function WaitingRecovery({ client, item, onDone }: {
   </>;
   if (!recovery) return <p className="island-q">{s.delegation?.summary || 'This failure has changed.'}</p>;
   const action = recoveryLabel(s);
+  const signIn = async () => {
+    setBusy(true); setNotice('');
+    try { onOpen(envId, (await client.rpc<{ session: Session }>(envId, 'session.sign-in', { profileId: s.profileId }, 30_000)).session); }
+    catch (error) { setNotice(errorMessage(error)); }
+    finally { setBusy(false); }
+  };
   const reconnect = plainProblem(recovery.kind, recovery.message, true, !!s.delegation).action === 'Check connection';
   const apply = async () => {
     if (busy || !online) return;
@@ -71,7 +78,7 @@ export function WaitingRecovery({ client, item, onDone }: {
   };
   return <>
     <RecoveryCard recovery={recovery} folder={s.cwd} helper={!!s.delegation} autoResume={s.autoResumeLimited}
-      numberedDelivery busy={busy} offline={!online} onRetry={action === 'Review' ? undefined : apply}
+      numberedDelivery busy={busy} offline={!online} onSignIn={canSignIn(s) ? () => void signIn() : undefined} onRetry={action === 'Review' ? undefined : apply}
       compactAction={action === 'Check' ? reconnect ? 'Check connection' : 'Check status' : action} />
     {notice && <p className="island-q" role="status">{notice}</p>}
   </>;

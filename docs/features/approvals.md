@@ -103,6 +103,10 @@ Pick **fake-ask** in New chat: every message asks to run `echo hi` first.
 - **Helper failures (owner, 2026-11-11):** a failed helper asks for the owner
   only while no agent has its result. Once Helm told the parent agent, or
   the agent read it, the agent handles it; the card in the chat still shows it.
+- **Signed-out account:** the card has **Sign in**, in the chat and in the
+  waiting box. It opens the agent's own sign-in in a terminal chat. When it
+  ends well, every chat that stopped for this account goes on by itself,
+  also after a restart (`Sessions.signIn`).
 - **Machine away:** the open box says "Connecting to <machine>…" for 15 s, then
   "<machine> is offline." Its content stays, but cannot be used until then.
 - **Dismiss error:** Use the chat's ⋯ menu, the waiting box or the × on

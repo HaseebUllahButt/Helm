@@ -236,13 +236,9 @@ export function WaitingIsland({ client, items, ping, pick, onOpen }: {
           {w.online === false && <Away key={w.envId} machine={w.machine} since={awaySince.current.get(w.envId) ?? 0} />}
           {waitsForOwner(s)
             ? <Request client={client} item={w} onDone={moveOn} peek={mode === 'peek'} justAnswered={!!said} />
-            : needsRecovery(s) || needsCloneRetry(s) ? <WaitingRecovery client={client} item={w} onDone={moveOn} />
+            : needsRecovery(s) || needsCloneRetry(s) ? <WaitingRecovery client={client} item={w} onDone={moveOn} onOpen={(env, chat) => { close(); onOpen(env, chat); }} />
             : <WaitingHelpers client={client} item={w} onOpen={(env, chat) => { close(); onOpen(env, chat); }} />}
-          <div className="island-acts">
-            {w.dismissal && !waitsForOwner(s) && <DismissFailure item={w} onDone={moveOn} />}
-            <span className="grow" />
-            <button onClick={goToChat}>Open chat<Icon name="forward" size={14} /></button>
-          </div>
+          {w.dismissal && !waitsForOwner(s) && <div className="island-acts"><DismissFailure item={w} onDone={moveOn} /></div>}
         </div>}
       </>}
     </div>
