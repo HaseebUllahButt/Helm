@@ -116,6 +116,19 @@ export function localCommandRecord(text) {
   return null;
 }
 
+/** Why Claude asks its service again, and how long it waits first. */
+function retryText(m) {
+  const status = Number(m.error_status) || 0;
+  const reason = status === 529 || m.error === 'overloaded' ? 'Claude is busy.'
+    : status === 429 || m.error === 'rate_limit' ? 'Claude gets too many requests now.'
+      : status === 401 || status === 403 ? 'Claude did not accept the sign-in.'
+        : status >= 500 ? 'The Claude service has a problem.'
+          : !status ? 'Claude cannot reach its service.' : 'The Claude service refused the request.';
+  const wait = Math.max(1, Math.round((Number(m.retry_delay_ms) || 0) / 1000));
+  const count = m.attempt > 0 && m.max_retries > 0 ? ` (try ${m.attempt} of ${m.max_retries})` : '';
+  return `${reason} It tries again after ${wait} ${wait === 1 ? 'second' : 'seconds'}${count}.`;
+}
+
 /**
  * Claude's own debug note for a turn that ended in the middle of a step,
  * often because a new message came in. It names no fault and helps nobody.
@@ -733,9 +746,24 @@ export class ClaudeDriver extends Driver {
   /** With `cancel_queued`, a message handed over mid-reply is dropped with the reply. */
   get dropsHandedOnInterrupt() { return this.#capabilities.has('interrupt_cancel_queued_v1'); }
 
+  /** The chat shows that Claude waits before it asks its service again. */
+  #retrying = false;
+
+  /**
+   * Show the wait on the open reply, or clear it without `text`. Claude
+   * reports a new message as read only when its service answers. Until then
+   * there is no turn to name, and the app uses the newest open one.
+   */
+  #retryLine(text) {
+    if (!text && !this.#retrying) return;
+    this.#retrying = !!text;
+    this.push('retry', { ...(this.#inTurn ? { turnId: this.#turnId } : {}), ...(text ? { text } : {}) });
+  }
+
   async interrupt({ background = false } = {}) {
     if (!this.#pipe) return;
     this.#interrupting = true;
+    this.#retryLine();
     // The reply first, the tasks with it: none waits for another to answer.
     const reply = this.#control({ subtype: 'interrupt', cancel_queued: this.dropsHandedOnInterrupt }).then(result => {
       const cancelled = result?.response?.cancelled;
@@ -868,6 +896,7 @@ export class ClaudeDriver extends Driver {
     // that, the chat read "working" and held the owner's messages until the
     // helper ended.
     if (!this.#inTurn && this.#pipe && !m.parent_tool_use_id && WAKE_TYPES.has(m.type) && !(m.type === 'user' && m.isReplay)) this.#wake(m);
+    if (['stream_event', 'assistant', 'result'].includes(m.type) && !m.parent_tool_use_id) this.#retryLine();
     switch (m.type) {
       case 'control_request': return this.#onControlRequest(m);
       case 'control_response': {
@@ -919,6 +948,11 @@ export class ClaudeDriver extends Driver {
         effortKeepsCache: typeof m.per_turn_effort_active === 'boolean' ? m.per_turn_effort_active : null,
         modelSwitchSignal: this.#modelSwitchSignal, claudeCapabilities: [...this.#capabilities] };
       this.emit('init', this.info);
+      return;
+    }
+    // Claude retries by itself. Helm only says so and never sends again.
+    if (m.subtype === 'api_retry') {
+      if (this.status === 'working' && !this.#interrupting && !m.parent_tool_use_id) this.#retryLine(retryText(m));
       return;
     }
     // Claude stopped sending effort per turn (the server refused it): from
