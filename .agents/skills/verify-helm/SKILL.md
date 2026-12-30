@@ -29,7 +29,7 @@ $V down                     # stops only what this copy started, deletes it
 Use `$V restart` to replace only the private daemon while its agents keep running.
 
 Also: `record start|stop`, `compare`, `text`, `key <key>`, `upload <file>...`, `eval <js>`, `size <w> <h>`,
-`open '#open=<machine>/<chat>'` or `open '#devices'`, `open --desktop`
+`open '#open=<machine id>/<chat>'` or `open '#devices'`, `open --desktop`
 (1280x800, mouse and hover; `open --phone` goes back - each starts a fresh
 browser of that kind, `size` alone keeps the phone's touch rules), `logs [n]`, `status`, and `rpc <method> [json]` to set up state
 without clicks (methods are in `packages/protocol/index.js`). Each chat gets

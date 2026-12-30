@@ -273,6 +273,13 @@ export function DrivenSession({ chatTerminals, client, env, machines, session, c
     }).catch(() => {});
     return () => { stale = true; };
   }, [client, env.id, session.id]);
+  const openChild = useRef(onOpenSession);
+  openChild.current = onOpenSession;
+  const canOpenChild = !!onOpenSession;
+  const startedHelpers = useMemo(() => team.filter((member) => !member.depth).map(({ session: child, envId }) => ({
+    key: `${envId}/${child.id}`, title: child.title, state: child.delegation?.status ?? child.status, at: child.createdAt ?? 0,
+    open: canOpenChild && !child.removed ? () => openChild.current?.(child, envId) : undefined,
+  })).sort((a, b) => a.at - b.at), [team, canOpenChild]);
   /** The message a branch was asked for from, while the confirmation is up. */
   const [rewinding, setRewinding] = useState<{ turn: Turn; allowed: boolean; restore: boolean; reason?: string } | null>(null);
   const [branching, setBranching] = useState<Turn | null>(null);
@@ -1072,7 +1079,7 @@ export function DrivenSession({ chatTerminals, client, env, machines, session, c
       {firstMessage && <EmptyChat cwd={chatFolder(session)} quick={session.quick} brain={session.brain} machine={env.name} agent={engine} model={options?.labels?.[modelNow] ?? modelNow} still={cameUpEmpty} />}
       <CanvasContext.Provider value={canvasVisuals}><PhotoLoader.Provider value={loadChatPhoto}><Transcript place={`${env.id}:${session.id}`}
         turns={partTurns ?? (echoing ? [...transcriptTurns, echo] : transcriptTurns)} status={partTurns ? 'idle' : echoing || waking ? 'working' : status} loaded={log.loaded} numberedDelivery={numberedDelivery}
-        readVisual={readVisual} readOutput={readOutput} openAgent={openAgent}
+        readVisual={readVisual} readOutput={readOutput} openAgent={openAgent} helpers={startedHelpers}
         pending={log.pending} onReviewRequest={reviewRequest} focusItem={focusItem}
         onQuote={quote} mark={mark} onLater={part ? loadLater : undefined} onLatest={part ? toLatest : undefined}
         earlier={part ? part.earlier : earlier} loadingEarlier={loadingEarlier} onEarlier={loadEarlier}

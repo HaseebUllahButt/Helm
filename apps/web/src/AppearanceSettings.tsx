@@ -27,6 +27,8 @@ export function AppearanceView({ onBack, onHeader, headerLabel }: { onBack: () =
       <ThemeRow />
       <Row id="diff" name="Diff colours" below control={<Choice label="Diff colours" value={a.diff} onChange={v => set('diff', v)}
         options={[['green', 'Green and red'], ['blue', 'Blue and orange']]} />} />
+      <Row id="steps" name="Agent steps" second="Commands and thinking" control={<Choice label="Agent steps" value={a.steps} onChange={v => set('steps', v)}
+        options={[['hidden', 'Hidden'], ['shown', 'Shown']]} />} />
       <Row id="density" name="Lists" control={<Choice label="Lists" value={a.density} onChange={v => set('density', v)}
         options={[['comfortable', 'Roomy'], ['compact', 'Compact']]} />} />
       <div className="wide-only"><Row id="width" name="Chat width" control={<Choice label="Chat width" value={a.width} onChange={v => set('width', v)}

@@ -68,7 +68,8 @@ const MAX_OUTPUT = 32_000;
 export function taskNotices(text = '') {
   const tag = (block, name) => block.match(new RegExp(`<${name}>([\\s\\S]*?)</${name}>`))?.[1]?.trim() ?? '';
   return [...String(text).matchAll(/<task-notification>([\s\S]*?)<\/task-notification>/g)].flatMap(([, block]) => {
-    const summary = tag(block, 'summary');
+    // The CLI escapes its words here, and not in the event that says the same.
+    const summary = tag(block, 'summary').replace(/&(lt|gt|quot|#39|amp);/g, (_, name) => ({ lt: '<', gt: '>', quot: '"', '#39': "'", amp: '&' })[name]);
     return summary ? [{ summary: summary.length > 200 ? `${summary.slice(0, 199)}…` : summary, status: tag(block, 'status') || 'completed' }] : [];
   });
 }

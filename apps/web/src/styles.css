@@ -3903,6 +3903,13 @@ details.fold > :not(summary) { margin-left: 12px; margin-right: 12px; }
 .helper-line { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .helper-time { flex: none; font-size: var(--t-micro); }
 .turn.helper-msg[open] .helper-line { visibility: hidden; }
+.turn.helper-msg summary > svg { flex: none; align-self: center; color: var(--icon); }
+.helper-one { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 30px; min-width: 0; text-align: left; font-size: var(--t-meta); color: var(--mutedfg); }
+.helper-one > svg { flex: none; }
+.helper-one-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--text-dim); }
+.helper-one-state { flex: none; font-size: var(--t-micro); }
+button.helper-one:hover .helper-one-name { color: var(--text); }
+@media (pointer: coarse) { button.helper-one { min-height: 40px; } }
 .turn.helper-msg > .prose { margin-top: 4px; font-size: var(--t-meta); color: var(--text-dim); }
 /* Helpers' waiting messages: one line, opened to read. */
 .helper-inbox summary { cursor: pointer; list-style: none; justify-content: flex-start; }

@@ -19,6 +19,11 @@
   was dropped: a device that saved Navy opens in Tokyo Night. Also in
   search ("Theme:"). The owner tried and rejected a second "New" look
   (Omarchy tiles, then Apple polish); do not bring one back unasked.
+- **Agent steps (owner, 2026-12-30):** a chat shows only its words by default.
+  Commands and thinking stay hidden. A helper is one short line with its name
+  and state, never its instructions (owner: "just the snakes i like"). "Worked
+  for" opens the steps of one reply, and Agent steps in Appearance shows
+  them all. What needs the owner always shows. Each device has its own choice.
 - **Traps:** keep the manifest address and app identity stable. The build
   updates icon addresses from the official artwork. The app loads the new
   page after an update, and the icon comes with it. Android decides when

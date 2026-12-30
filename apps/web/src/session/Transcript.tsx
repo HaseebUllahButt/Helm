@@ -24,6 +24,7 @@ import { stepWords, thoughtBody, thoughtTitle, toolSummary, tryParse, rawCommand
 import { money, shownTitle } from '../format';
 import { fadeWhenCut } from '../fadeWhenCut';
 import { TurnPhoto } from './TurnPhoto';
+import { useStepsShown } from '../appearance';
 
 /** The session is still working, so an open compaction is really running. */
 const Busy = createContext(false);
@@ -200,6 +201,7 @@ function hasDetail(it: Item): boolean {
   return changesOf(it).length > 0 || !!(it.deferredOutput || it.output || it.error);
 }
 
+const ranCommand = (c: { kind?: string; summary: string }) => c.kind === 'command' || c.summary.startsWith('Background command');
 /** Claude's own line about a background command, in plain words. The agent got the same news, so the owner has nothing to do. */
 function wokeLine(summary: string): string {
   const m = /^Background command (["“].*["”]) (?:(completed)|was stopped|failed with exit code (\d+))/s.exec(summary);
@@ -308,12 +310,14 @@ const LIVE_STEPS = 3;
  * for 42s" line and its newest few steps, one plain line each. When it is
  * done the same block becomes one quiet "Worked for 8m 41s" row that opens
  * to everything, in order. One block per turn, so nothing jumps.
+ * With steps hidden, a running turn shows only what the agent said last.
  */
 const Work = memo(function Work({ turn, items, byParent, live, label, blocked }: {
   revisions: string;
   turn: Turn; items: Item[]; byParent: Map<string, Item[]>; live: boolean; label: string; blocked: boolean;
 }) {
   const [open, setOpen] = useState(false);
+  const stepsShown = useStepsShown();
   const requests = useContext(Requests);
   const ids = new Set(items.map((item) => item.id));
   const collect = (id: string) => { for (const child of byParent.get(id) ?? []) if (!ids.has(child.id)) { ids.add(child.id); collect(child.id); } };
@@ -321,6 +325,7 @@ const Work = memo(function Work({ turn, items, byParent, live, label, blocked }:
   useEffect(() => { if (requests.focusItem && ids.has(requests.focusItem.id)) setOpen(true); }, [requests.focusItem]);
   const asking = requests.pending.filter((request) => request.parentId && ids.has(request.parentId));
   const helper = items.some((item) => item.kind === 'subagent' && ['running', 'pendingInit', 'working'].includes(item.agent?.status ?? ''));
+  const helpers = !stepsShown && !open && items.filter((item) => item.kind === 'subagent').map((item) => <HelperStep key={item.id} item={item} />);
   const ask = (list: Permission[]) => requests.review && list.map((request) => (
     <button key={request.requestId} className="subagent-request" onClick={() => requests.review?.(request.requestId)}>
       {request.kind === 'question' ? 'Answer question' : 'Review request'} · {request.title}<Icon name="forward" size={13} />
@@ -329,8 +334,9 @@ const Work = memo(function Work({ turn, items, byParent, live, label, blocked }:
 
   if (live) {
     const stepAt = items.flatMap((it, i) => (isTextish(it) ? [] : [i]));
-    const hidden = open ? 0 : Math.max(0, stepAt.length - LIVE_STEPS);
-    const from = hidden ? stepAt[stepAt.length - LIVE_STEPS] : 0;
+    const keep = stepsShown ? LIVE_STEPS : 0;
+    const hidden = open ? 0 : Math.max(0, stepAt.length - keep);
+    const from = !hidden ? 0 : keep ? stepAt[stepAt.length - keep] : items.length;
     const shown = items.slice(from);
     // The last thing it said stays in view while newer steps scroll past.
     let lastSaid = items.length - 1;
@@ -343,12 +349,13 @@ const Work = memo(function Work({ turn, items, byParent, live, label, blocked }:
     return (
       <div className={`work live${open ? ' open' : ''}`}>
         <WorkingLine turn={turn} blocked={blocked} />
-        {hidden > 0 && <button type="button" className="steps-earlier" aria-expanded={false} onClick={() => setOpen(true)}>+{hidden} earlier {hidden === 1 ? 'step' : 'steps'}</button>}
-        {open && stepAt.length > LIVE_STEPS && <button type="button" className="steps-earlier" aria-expanded onClick={() => setOpen(false)}>Show fewer steps</button>}
+        {hidden > 0 && <button type="button" className="steps-earlier" aria-expanded={false} onClick={() => setOpen(true)}>{keep ? `+${hidden} earlier ${hidden === 1 ? 'step' : 'steps'}` : 'Show steps'}</button>}
+        {open && stepAt.length > keep && <button type="button" className="steps-earlier" aria-expanded onClick={() => setOpen(false)}>{keep ? 'Show fewer steps' : 'Hide steps'}</button>}
         <div className="steps-live">
           {said && <div key={said.id} className="live-step"><ItemView item={said} byParent={byParent} plain /></div>}
           {shown.map((it) => <div key={it.id} className="live-step"><ItemView item={it} byParent={byParent} plain /></div>)}
         </div>
+        {helpers}
         {ask(unseen)}
       </div>
     );
@@ -359,6 +366,7 @@ const Work = memo(function Work({ turn, items, byParent, live, label, blocked }:
         <span className={`work-label${helper ? ' shine' : ''}`}>{label}</span>
         <span className={`achev${open ? ' open' : ''}`}><Icon name="forward" size={13} /></span>
       </button>
+      {helpers}
       {!open && ask(asking)}
       {open && <div className="steps-body">{items.map((it) => <ItemView key={it.id} item={it} byParent={byParent} />)}</div>}
     </div>
@@ -587,6 +595,38 @@ function SubagentItem({ item, byParent }: { item: Item; byParent: Map<string, It
 }
 
 /** A to-do update among the steps: one line that opens to the checklist as it stood. */
+/** A helper the agent started: who it is, how it goes and the way in. */
+export interface StartedHelper { key: string; title: string; state: string; at: number; open?: () => void }
+const HelpersByTurn = createContext<Map<string, StartedHelper[]>>(new Map());
+const helperState = (state: string) => ['working', 'starting'].includes(state) ? 'Working' : state === 'blocked' ? 'Needs you'
+  : ['error', 'failed'].includes(state) ? 'Failed' : ['interrupted', 'stopped'].includes(state) ? 'Stopped' : 'Finished';
+
+/** With steps hidden, a helper is one short line. Never its instructions. */
+function HelperLine({ title, state, open }: { title: string; state: string; open?: () => void }) {
+  const word = helperState(state);
+  const line = <>
+    <Icon name="subagents" size={15} />
+    <span className={`helper-one-name${word === 'Working' ? ' shine' : ''}`}>{helperName(title)}</span>
+    <span className="helper-one-state">{word}</span>
+  </>;
+  return open ? <button type="button" className="helper-one" title="Open helper chat" onClick={open}>{line}<Icon name="forward" size={13} /></button>
+    : <div className="helper-one">{line}</div>;
+}
+
+/** The agent's own helper, from the step that started it. */
+function HelperStep({ item }: { item: Item }) {
+  const open = useContext(OpenAgent)?.(item);
+  const input = item.input ?? tryParse(item.inputJson);
+  const live = item.agent?.status ? ['running', 'pendingInit', 'working'].includes(item.agent.status) : item.status === 'streaming';
+  return <HelperLine title={open?.card.title || input?.description || input?.subagent_type || 'Helper'} open={open?.open}
+    state={open?.card.status ?? (live ? 'working' : item.status === 'error' ? 'error' : item.status === 'declined' ? 'interrupted' : 'done')} />;
+}
+
+/** Helm's helpers, under the reply that started them. A command starts them, so no step names them. */
+function TurnHelpers({ turn }: { turn: string }) {
+  return useContext(HelpersByTurn).get(turn)?.map((h) => <HelperLine key={h.key} title={h.title} state={h.state} open={h.open} />) ?? null;
+}
+
 function TodoStep({ item }: { item: Item }) {
   const words = stepWords(item);
   if (!parseTodos(item)) return <div className="act"><span className="aicon"><Icon name="plan" size={15} /></span><span className="alabel">{words.past}</span></div>;
@@ -767,6 +807,8 @@ const TurnView = memo(function TurnView({ turn, items, head = true, tail = true,
   onBranch?: (turn: Turn) => void;
   onRewind?: (turn: Turn) => void;
 }) {
+  const stepsShown = useStepsShown();
+  const causes = stepsShown ? turn.cause : turn.cause?.filter((c) => !ranCommand(c));
   const said = splitNote(turn.text);
   // Helpers that ended together reach the agent as one turn: one card each.
   const reports = helperMessages(turn.text);
@@ -875,9 +917,11 @@ const TurnView = memo(function TurnView({ turn, items, head = true, tail = true,
           {/* One quiet line of text: the helper's short name, its words cut
               to fit, the time. A tap shows the whole message. */}
           <summary>
+            {!stepsShown && <Icon name="subagents" size={15} />}
             <span className="helper-name" ref={fadeWhenCut}>{helperName(report.from)}</span>
-            {report.status && report.status !== 'done' && <span className="helper-status">{report.status}</span>}
-            <span className="helper-line">{report.text.trim()}</span>
+            {report.status && report.status !== 'done' ? <span className="helper-status">{report.status}</span>
+              : !stepsShown && <span className="helper-status">Finished</span>}
+            <span className="helper-line">{stepsShown && report.text.trim()}</span>
             <span className="helper-time">{clock(turn.at)}</span>
           </summary>
           <Markdown text={report.text} className="prose" />
@@ -885,10 +929,10 @@ const TurnView = memo(function TurnView({ turn, items, head = true, tail = true,
       ))}
       {/* The agent started again by itself: say what ended, so the new
           work does not seem to come from nowhere. */}
-      {head && !!turn.cause?.length && (
+      {head && !!causes?.length && (
         <div className="turn wake-cause" title="The agent started again after this background work ended.">
-          {turn.cause.map((c, i) => <p key={i}>
-            <Icon name={c.kind === 'command' || c.summary.startsWith('Background command') ? 'terminal' : 'subagents'} size={13} /><span>{wokeLine(c.summary)}</span>
+          {causes.map((c, i) => <p key={i}>
+            <Icon name={ranCommand(c) ? 'terminal' : 'subagents'} size={13} /><span>{wokeLine(c.summary)}</span>
           </p>)}
         </div>
       )}
@@ -939,6 +983,7 @@ const TurnView = memo(function TurnView({ turn, items, head = true, tail = true,
             {outLoud(block.after)}
           </Fragment>
         ))}
+        {tail && !stepsShown && <TurnHelpers turn={turn.id} />}
         {answerNodes}
         {tail && !d && working && work.length === 0 && !turn.items.some((it) => it.status === 'streaming' && (it.kind === 'text' || isCompaction(it))) && (
           <WorkingLine turn={turn} blocked={blocked} />
@@ -1027,7 +1072,7 @@ function drawPlan(turns: Turn[]) {
   return { windowed, eagerTurns, fill };
 }
 
-export function Transcript({ place, turns, status, loaded, empty, earlier, loadingEarlier, onEarlier, onResend, onWithdraw, onBranch, onRewind, pending = [], onReviewRequest, focusItem, mark, onQuote, onLater, onLatest, readVisual, readOutput, openAgent, numberedDelivery = false }: {
+export function Transcript({ place, turns, status, loaded, empty, earlier, loadingEarlier, onEarlier, onResend, onWithdraw, onBranch, onRewind, pending = [], onReviewRequest, focusItem, mark, onQuote, onLater, onLatest, readVisual, readOutput, openAgent, helpers, numberedDelivery = false }: {
   /** Names this chat: leaving and coming back keeps the reader where they were. */
   place?: string;
   turns: Turn[]; status: string; loaded: boolean; empty?: string;
@@ -1053,6 +1098,8 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
   readOutput?: (item: Item) => Promise<void>;
   /** The chat of the helper a spawn step started, if Helm knows it. */
   openAgent?: AgentLink;
+  /** The helpers Helm runs for this chat. */
+  helpers?: StartedHelper[];
 }) {
   const requestKey = pending.map(request => request.requestId).join('\0');
   // Text deltas clone the pending array too. Only changed requests should
@@ -1406,9 +1453,18 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
     flow.push(view(t, slice(t, `${t.id}#end`, prev), false, true, `${t.id}#end`));
   }
 
+  // A helper belongs to the last turn that began before it did.
+  const owners = helpers?.length ? helpers.map((h) => { let id = ''; for (const t of turns) if (t.at && t.at <= h.at) id = t.id; return id; }) : [];
+  const ownerKey = owners.join();
+  const byTurn = useMemo(() => {
+    const map = new Map<string, StartedHelper[]>();
+    owners.forEach((id, i) => { if (id) map.set(id, [...map.get(id) ?? [], helpers![i]]); });
+    return map;
+  }, [helpers, ownerKey]);
   return (
     <Busy.Provider value={working || status === 'starting'}>
     <OpenAgent.Provider value={openAgent}>
+    <HelpersByTurn.Provider value={byTurn}>
     <Requests.Provider value={requests}>
     <Reveal.Provider value={reveal}>
     <Visuals.Provider value={readVisual}>
@@ -1443,6 +1499,7 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
     </Visuals.Provider>
     </Reveal.Provider>
     </Requests.Provider>
+    </HelpersByTurn.Provider>
     </OpenAgent.Provider>
     </Busy.Provider>
   );
