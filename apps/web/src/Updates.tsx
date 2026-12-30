@@ -1,7 +1,9 @@
 import { errorMessage } from './errors';
 import { useEffect, useState } from 'react';
 import type { Client, Environment, Profile, Session } from './client';
-import { BackIcon, Icon } from './Icon';
+import { ErrorBar } from './ErrorBar';
+import { Empty, Group, Page, Row } from './SettingsParts';
+import { updateBlocked, updateState } from './settingsIndex';
 import { Confirm } from './Modal';
 import { CodingTools } from './CodingTools';
 
@@ -40,10 +42,10 @@ export function UpdatesView({ client, envs, onBack, onRefresh, onOpenSession }: 
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
+  const [open, setOpen] = useState('');
   const sorted = [...envs].sort(order);
   const online = sorted.filter((e) => e.online && e.info.version);
   const newest = [...online].sort((a, b) => (b.info.version?.time ?? 0) - (a.info.version?.time ?? 0))[0];
-  const versions = new Set(online.map((e) => e.info.version!.commit));
 
   // A machine that was updated restarts and reconnects on its own; ask again
   // for what it now says it runs.
@@ -86,58 +88,43 @@ export function UpdatesView({ client, envs, onBack, onRefresh, onOpenSession }: 
     finally { setBusy(false); }
   };
 
+  const state = updateState(envs);
   return (
     <>
-      <div className="bar">
-        <button className="iconbtn back" aria-label="Back" onClick={onBack}><BackIcon /></button>
-        <div className="titles">
-          <h1>Updates</h1>
-          <span className="sub">{online.some((e) => e.info.version?.dirty || e.info.sync?.reason || e.info.sync?.diverged)
-            ? 'Review the updates.' : versions.size > 1 ? 'Machines are updating.'
-              : sorted.some((e) => !e.online) ? 'Offline machines will update later.'
-                : 'All machines are up to date.'}</span>
-        </div>
-      </div>
-      <div className="scroll"><div className="pad column">
-        <div className="section">machines</div>
-        <div className="rows plain">
+      <Page title="Updates" onBack={onBack}>
+        <Group title={state === 'Up to date' ? 'Helm is up to date' : state === 'Updating' ? 'Helm is updating' : 'An update needs you'}>
           {sorted.map((env) => {
             const v = env.info.version;
             const o = out[env.id];
-            const note = !env.online ? 'Offline'
+            const behind = !!v && !!newest && v.commit !== newest.info.version?.commit;
+            const problem = o ? (o.state === 'working' ? null : o.text)
+              : !env.online ? null
               : !v ? 'This Helm version does not report its version.'
               : env.info.sync?.diverged ? `This machine and ${env.info.sync.with} have different changes. Ask your agent to combine them.`
               : env.info.sync?.reason ? errorMessage(env.info.sync.reason, { machine: env.name })
-              : v.dirty ? 'This machine has unsaved changes. Helm will share them after you save them.'
-              : newest && v.commit !== newest.info.version?.commit ? `This machine is updating from ${newest.name}.`
-              : null;
-            return (
-              <div key={env.id} className="row tall">
-                <span className={`mdot ${env.online ? 'on' : 'off'}`} />
-                <span className="grow">
-                  <span className="rt"><span className="rt-text">{env.name}</span></span>
-                  <span className="rm">{v ? <><code>{v.commit}</code> · {v.subject}</> : 'Unknown version'}</span>
-                  {(o?.text || note) && <span className={`rm wrap up-${o?.state ?? 'note'}`}>{o?.text ?? note}</span>}
-                </span>
-              </div>
-            );
+              : v.dirty ? 'This machine has unsaved changes. Helm will share them after you save them.' : null;
+            const value = !env.online ? 'Offline' : o?.state === 'working' ? 'Updating' : o?.state === 'failed' || o?.state === 'refused' ? <span className="bad">Not updated</span>
+              : updateBlocked(env) ? 'Needs you' : !v ? 'Unknown' : behind ? 'Updating' : state === 'Up to date' ? undefined : 'Up to date';
+            return <Row key={env.id} icon={<span className={`mdot ${env.online ? 'on' : 'off'}`} />} name={env.name} value={value} second={problem}
+              open={v ? open === env.id : undefined} onClick={v ? () => setOpen(open === env.id ? '' : env.id) : undefined}>
+              {open === env.id && v && <>
+                <p className="set-plain">{v.subject}</p><p className="set-id">{v.commit}{v.time ? ` · ${new Date(v.time < 1e12 ? v.time * 1000 : v.time).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })}` : ''}</p>
+              </>}
+            </Row>;
           })}
-          {!sorted.length && <div className="empty quiet">No machines are paired.</div>}
-        </div>
+          {!sorted.length && <Empty>No machines are paired.</Empty>}
+        </Group>
 
-        {online.map((env) => <CodingTools key={env.id} client={client} env={env} />)}
+        {online.length > 0 && <Group id="coding-tools" title="Coding tools">
+          {online.map((env) => <CodingTools key={env.id} client={client} env={env} alone={online.length === 1} />)}
+        </Group>}
 
-        <div className="section">GitHub</div>
-        <button className="action" disabled={busy || !newest} onClick={() => setAsking(true)}>
-          <span className="plus"><Icon name="arrow-up" size={15} /></span>Ask my agent to update Helm
-        </button>
-        <p className="note">Your agent keeps your changes.</p>
-        <button className="row" disabled={busy || !online.length} onClick={() => setReplacing(true)}>
-          <span className="grow"><span className="rt destructive">Replace with GitHub’s version</span>
-            <span className="rm">This replaces your changes on every machine. Helm saves a backup.</span></span>
-        </button>
-        {error && <div className="error">{error}</div>}
-      </div></div>
+        <Group title="GitHub">
+          <Row name="Ask my agent to update Helm" disabled={busy || !newest} onClick={() => setAsking(true)} />
+          <Row name="Replace with GitHub’s version" danger disabled={busy || !online.length} onClick={() => setReplacing(true)} />
+        </Group>
+        <ErrorBar text={error} onClose={() => setError('')} />
+      </Page>
       {asking && (
         <Confirm title="Ask your agent to update Helm?" confirmLabel="Start"
           body={`An agent on ${newest?.name ?? 'your newest machine'} combines the GitHub version with your changes. The agent saves the result. Your other machines then update.`}

@@ -3,16 +3,17 @@ import { type LoginChoice, watchAccounts } from '../accountsCache';
 import { errorMessage } from '../errors';
 import { useEffect, useState, type FormEvent } from 'react';
 import { accountsFrom, type Account } from '../accounts';
-import { EngineMark } from '../EngineMark';
-import { PublicLinks } from '../PublicLinks';
 import { OwnBrowser } from '../OwnBrowser';
 import { AdminPassword } from '../AdminPassword';
-import { BackIcon, Icon } from '../Icon';
+import { ErrorBar } from '../ErrorBar';
 import { Client, validMachineName, MACHINE_NAME_RULE, type Environment } from '../client';
-import { engineOf } from '../engines';
-import { startSummary } from './common';
+import { bytes, useMachineStats } from '../machineStats';
+import { Card, Choice, Empty, Fact, Fold, Group, Page, Row, Switch } from '../SettingsParts';
+import { AccountRows } from './Settings';
+import { upFor } from './Dashboard';
 
-function MessageDeliverySetting({ client, env }: { client: Client; env: Environment }) {
+/** A test switch: agent receipts for new messages on this machine. */
+function MessageDelivery({ client, env }: { client: Client; env: Environment }) {
   const [on, setOn] = useState<boolean | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
@@ -36,16 +37,8 @@ function MessageDeliverySetting({ client, env }: { client: Client; env: Environm
   }
 
   return <>
-    {on !== null && <div className="rows">
-      <button className="row tall toggle" role="switch" aria-checked={on} disabled={busy || !env.online} onClick={change}>
-        <span className="grow">
-          <span className="rt">New message delivery (test)</span>
-          <span className="rm">Use agent receipts for new messages on this machine.</span>
-        </span>
-        <span className={`switch${on ? ' on' : ''}`} aria-hidden="true"><i /></span>
-      </button>
-    </div>}
-    {error && <div className="error">{error}</div>}
+    {on !== null && <Row name="New message delivery (test)" control={<Switch label="New message delivery (test)" on={on} disabled={busy || !env.online} onChange={() => void change()} />} />}
+    <ErrorBar text={error} onClose={() => setError('')} />
   </>;
 }
 
@@ -64,9 +57,9 @@ function MessageDeliverySetting({ client, env }: { client: Client; env: Environm
 function MachineName({ client, env, onRenamed }: {
   client: Client; env: Environment; onRenamed: () => void;
 }) {
+  const [open, setOpen] = useState(false);
   const [name, setName] = useState(env.name);
   const [busy, setBusy] = useState(false);
-  const [done, setDone] = useState(false);
   const [error, setError] = useState('');
 
   // Renamed from another phone, or by the machine itself: the field follows
@@ -76,15 +69,16 @@ function MachineName({ client, env, onRenamed }: {
   const next = name.trim();
   const changed = next !== env.name;
   const ok = validMachineName(next);
+  const close = () => { setOpen(false); setName(env.name); setError(''); };
 
   const save = async (e: FormEvent) => {
     e.preventDefault();
     if (!changed || !ok || !env.online) return;
-    setBusy(true); setError(''); setDone(false);
+    setBusy(true); setError('');
     try {
       const r = await client.renameMachine(env.id, next);
       setName(r.name);
-      setDone(true);
+      setOpen(false);
       // The machine list, the bar above and every other screen holding this
       // machine's name read from one place; refresh it.
       onRenamed();
@@ -93,39 +87,19 @@ function MachineName({ client, env, onRenamed }: {
     } finally { setBusy(false); }
   };
 
-  return (
-    <form onSubmit={save}>
-      <input
-        className="field" value={name} disabled={!env.online || busy}
-        autoCapitalize="off" autoCorrect="off" autoComplete="off" spellCheck={false}
-        aria-label="machine name"
-        onChange={(e) => { setName(e.target.value); setDone(false); setError(''); }}
-      />
-      <button className="primary big" disabled={!env.online || busy || !changed || !ok}>
-        {busy ? 'renaming…' : 'Rename this machine'}
-      </button>
-      {!env.online && (
-        <div className="banner warn">
-          This machine is offline. Rename it when it connects again.
-        </div>
-      )}
-      <p className="note">
-        {changed && !ok
-          ? `Use ${MACHINE_NAME_RULE} for the name.`
-          // "Renamed" under "this machine is offline" is two answers to the
-          // same question; the banner is the one that matters now.
-          : done && env.online
-            ? `Renamed to ${env.name}.`
-            // A machine that joined under a hostname with a space or an
-            // apostrophe in it keeps that name - nothing rewrites a record
-            // behind its owner's back - but ssh cannot reach it under one.
-            : !validMachineName(env.name)
-              ? `SSH cannot use this name. Use ${MACHINE_NAME_RULE}.`
-              : <>Connect with SSH: <code>ssh {env.name}</code></>}
-      </p>
-      {error && <div className="error">{error}</div>}
-    </form>
-  );
+  return <Row id="name" name="Name" value={env.name} open={open} disabled={!env.online} onClick={() => open ? close() : setOpen(true)}
+    second={!validMachineName(env.name) && !open && `SSH cannot use this name. Use ${MACHINE_NAME_RULE}.`}>
+    {open && <form className="set-form" onSubmit={save}>
+      <input className="field" value={name} disabled={busy} autoFocus autoCapitalize="off" autoCorrect="off" autoComplete="off" spellCheck={false}
+        aria-label="Machine name" onChange={(e) => { setName(e.target.value); setError(''); }} />
+      {changed && !ok && <p role="status">Use {MACHINE_NAME_RULE} for the name.</p>}
+      <ErrorBar text={error} onClose={() => setError('')} />
+      <div className="set-actions">
+        <button type="button" className="set-btn" onClick={close}>Cancel</button>
+        <button className="primary" disabled={busy || !changed || !ok}>{busy ? 'Saving…' : 'Save'}</button>
+      </div>
+    </form>}
+  </Row>;
 }
 
 /**
@@ -141,60 +115,64 @@ function MachineName({ client, env, onRenamed }: {
 function MachineKind({ client, env, onChanged }: {
   client: Client; env: Environment; onChanged: () => void;
 }) {
-  const KINDS = [
-    { id: 'pc' as const, label: 'Computer', hint: 'Runs agents and controls other machines.' },
-    { id: 'vm' as const, label: 'Always-on server', hint: 'Other machines connect here. It has an HTTPS address.' },
-  ];
-  const [busy, setBusy] = useState('');
+  const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
-
   const pick = async (kind: 'pc' | 'vm') => {
     if (kind === env.kind || busy) return;
-    setBusy(kind); setError('');
+    setBusy(true); setError('');
     try {
       await client.setMachineKind(env.id, kind);
       // The machine list reads the roster record the machine just wrote.
       onChanged();
     } catch (e: any) {
       setError(errorMessage(e));
-    } finally { setBusy(''); }
+    } finally { setBusy(false); }
   };
+  return <>
+    <Row id="type" name="Type" help={<p>A server is always on. Other machines connect to it, and it gets an HTTPS address.</p>}
+      control={<Choice label="Machine type" value={env.kind === 'vm' ? 'vm' : env.kind ? 'pc' : undefined} disabled={!env.online || busy} onChange={k => void pick(k)}
+        options={[['pc', 'Computer'], ['vm', 'Server']]} />} />
+    <ErrorBar text={error} onClose={() => setError('')} />
+  </>;
+}
 
-  return (
-    <>
-      <div className="rows">
-        {KINDS.map((k) => (
-          <button key={k.id} className="row tall" disabled={!env.online || !!busy}
-            onClick={() => pick(k.id)}>
-            <span className="grow">
-              <span className="rt">
-                {k.label}{env.kind === k.id && <span className="tag key">current</span>}
-              </span>
-              <span className="rm">{k.hint}</span>
-            </span>
-            {busy === k.id ? <span className="chip working"><i />changing</span> : <span className="chev"><Icon name="forward" size={15} /></span>}
-          </button>
-        ))}
-      </div>
-      {!env.online && (
-        <div className="banner warn">
-          This machine is offline. Change it when it connects again.
-        </div>
-      )}
-      {error && <div className="error">{error}</div>}
-    </>
-  );
+function Details({ client, env }: { client: Client; env: Environment }) {
+  const answer = useMachineStats(client, [env], 10_000)[env.id];
+  const s = typeof answer === 'object' ? answer : null;
+  const [copied, setCopied] = useState(false);
+  const ssh = `ssh ${env.name}`;
+  return <>
+    {validMachineName(env.name) && <Fact name="Terminal"><code>{ssh}</code> <button className="set-text set-tight" onClick={() => {
+      void navigator.clipboard?.writeText(ssh).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1500); });
+    }}>{copied ? 'Copied' : 'Copy'}</button></Fact>}
+    {s && <>
+      <Fact name="Processor">{s.cpu.cores} cores</Fact>
+      {s.load && <Fact name="Load, last minute">{s.load[0].toFixed(1)}</Fact>}
+      {s.disk && <Fact name="Free disk space">{bytes(s.disk.free)} of {bytes(s.disk.total)}</Fact>}
+      {s.uptime > 0 && <Fact name="On for">{upFor(s.uptime)}</Fact>}
+    </>}
+    <MessageDelivery key={env.id} client={client} env={env} />
+  </>;
+}
+
+/** How many Spins this machine has; the list itself is one page for all machines. */
+function SpinsRow({ client, env, onOpen }: { client: Client; env: Environment; onOpen: () => void }) {
+  const [count, setCount] = useState<number>();
+  useEffect(() => {
+    if (env.online) client.rpc<{ shares: unknown[] }>(env.id, 'share.list').then(r => setCount(r.shares.length)).catch(() => { /* an older Helm has none */ });
+  }, [client, env.id, env.online]);
+  return <Row name="Spins" value={count === undefined ? undefined : count || 'None'} onClick={onOpen} />;
 }
 
 /**
- * Per-machine settings: what the machine is called, and for each account on
- * it, which models the picker offers and which one a new session starts with.
- * The prefs live in the machine's ~/.helm/config.json and the name lives in
- * its roster record, so both follow the machine no matter which device asks.
+ * Per-machine settings: what new chats of each account start with, then the
+ * machine itself. The prefs live in the machine's ~/.helm/config.json and the
+ * name lives in its roster record, so both follow the machine no matter which
+ * device asks.
  */
-export function EnvSettings({ client, env, onBack, onEdit, onRenamed }: {
+export function EnvSettings({ client, env, onBack, onEdit, onRenamed, onSpins }: {
   client: Client; env: Environment; onBack: () => void; onEdit: (a: Account) => void;
-  onRenamed: () => void;
+  onRenamed: () => void; onSpins: () => void;
 }) {
   const [logins, setLogins] = useState<LoginChoice[]>([]);
   const [accounts, setAccounts] = useState<Account[] | null>(null);
@@ -208,57 +186,27 @@ export function EnvSettings({ client, env, onBack, onEdit, onRenamed }: {
     setAccounts(accountsFrom(r.profiles));
   }, setError), [client, env.id]);
 
-  return (
-    <>
-      <div className="bar">
-        <button className="iconbtn back" aria-label="Back" onClick={onBack}><BackIcon /></button>
-        <div className="titles"><h1>Settings</h1><span className="sub">{env.name}</span></div>
-      </div>
-      <div className="scroll"><div className="pad column">
-        <div className="section">name</div>
-        <MachineName client={client} env={env} onRenamed={onRenamed} />
-
-        <div className="section">Machine type</div>
-        <MachineKind client={client} env={env} onChanged={onRenamed} />
-
-        <MessageDeliverySetting key={env.id} client={client} env={env} />
-
-        <OwnBrowser client={client} env={env} />
-
-        <AdminPassword client={client} env={env} />
-
-        <div className="section">Spins</div>
-        <PublicLinks client={client} env={env} />
-
-        <div className="section">Agent accounts</div>
-        <CodexLogin key={env.id} client={client} env={env} choices={logins} onReady={r => {
-          setLogins(r.codexSignIns ?? []); setAccounts(accountsFrom(r.profiles));
-        }} />
-        {(!accounts || (!accounts.length && !fresh)) && !error && <div className="empty quiet">Finding agents…</div>}
-        {fresh && accounts?.length === 0 && !logins.length && <div className="empty quiet">{env.name} has no agents.</div>}
-        <div className="rows">
-          {accounts?.map((a) => {
-            const e = engineOf(a.engine);
-            const n = a.prefs?.approved?.length ?? 0;
-            // Approving nothing and setting a default is a real state - the
-            // picker stays whole and new sessions still start somewhere - so
-            // the row has to say the default even when there is no short list.
-            const short = n ? `${n} model${n === 1 ? '' : 's'}` : 'all models';
-            const starts = startSummary(a);
-            return (
-              <button key={a.key} className="row tall" disabled={!fresh} onClick={() => onEdit(a)}>
-                <EngineMark engine={e.cls} />
-                <span className="grow">
-                  <span className="rt">{e.label} <span className="dim">· {a.account}</span></span>
-                  <span className="rm">{[short, starts].filter(Boolean).join(' · ')}</span>
-                </span>
-                <span className="chev"><Icon name="forward" size={15} /></span>
-              </button>
-            );
-          })}
-        </div>
-        {error && <div className="error">{error}</div>}
-      </div></div>
-    </>
-  );
+  return <Page title={env.name} onBack={onBack}>
+    {!env.online && <Card><Row icon={<span className="mdot off" />} name="Offline" second="You can change this machine when it connects again." /></Card>}
+    <Group title="Agent accounts" help={<p>Tap an account to choose what its new chats start with.</p>}>
+      {accounts && <AccountRows accounts={accounts} ready={fresh} onOpen={onEdit} />}
+      {env.online && (!accounts || (!accounts.length && !fresh)) && !error && <Empty>Finding agents…</Empty>}
+      {fresh && accounts?.length === 0 && !logins.length && <Empty>Helm found no agent program here.</Empty>}
+      {!env.online && !accounts?.length && <Empty>No accounts to show.</Empty>}
+      <CodexLogin row key={env.id} client={client} env={env} choices={logins} onReady={r => {
+        setLogins(r.codexSignIns ?? []); setAccounts(accountsFrom(r.profiles));
+      }} />
+    </Group>
+    {env.online && <ErrorBar text={error} />}
+    <Group title="This machine">
+      <MachineName client={client} env={env} onRenamed={onRenamed} />
+      <MachineKind client={client} env={env} onChanged={onRenamed} />
+      <OwnBrowser client={client} env={env} />
+      <AdminPassword client={client} env={env} />
+    </Group>
+    {env.online && <Group title="More" hidden>
+      <SpinsRow client={client} env={env} onOpen={onSpins} />
+      <Fold name="Details"><Details client={client} env={env} /></Fold>
+    </Group>}
+  </Page>;
 }

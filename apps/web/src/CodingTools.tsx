@@ -2,7 +2,8 @@ import { errorMessage } from './errors';
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Client, Environment } from './client';
 import { EngineMark } from './EngineMark';
-import { Icon } from './Icon';
+import { ErrorBar } from './ErrorBar';
+import { Row, Switch } from './SettingsParts';
 import { waitingSince } from './useNow';
 
 /**
@@ -25,18 +26,19 @@ const ago = (ts: number, now: number) => {
   return w === 'just now' ? w : `${w} ago`;
 };
 
-/** One quiet line under the version: what happened last, or why nothing can. */
-export function toolNote(t: Tool, running: boolean, auto: boolean, now: number): { text: string; tone: 'quiet' | 'done' | 'bad' } {
-  if (running) return { text: 'Helm is updating this tool.', tone: 'quiet' };
+/** What a tool says under its name: a failure or a waiting version. A tool that is up to date says nothing. */
+export function toolNote(t: Tool, running: boolean, now: number): { text: string; bad?: boolean } | null {
+  if (running) return { text: 'Updating…' };
   const r = t.lastResult;
-  if (r && !r.ok) return { text: `The update failed ${ago(r.at, now)}.${r.message ? ` - ${errorMessage(r.message)}` : ''}`, tone: 'bad' };
-  if (!t.canUpdate) return { text: `Helm cannot update this tool: ${t.reason ?? 'unknown installation method'}`, tone: 'quiet' };
-  if (r?.changed) return { text: `Helm updated this tool ${ago(r.at, now)}.${r.from && r.to ? ` (${r.from} → ${r.to})` : ''}`, tone: 'done' };
-  if (r) return { text: `The tool is up to date. Helm checked it ${ago(r.at, now)}.`, tone: 'quiet' };
-  return { text: auto ? 'Helm will update this tool automatically.' : 'Helm has not updated this tool yet.', tone: 'quiet' };
+  if (r && !r.ok) return { text: `The update failed ${ago(r.at, now)}.${r.message ? ` ${errorMessage(r.message)}` : ''}`, bad: true };
+  return t.outdated && t.latest ? { text: `${t.latest} is available` } : null;
 }
 
-export function CodingTools({ client, env }: { client: Client; env: Environment }) {
+/** One machine's tools, as a row that opens. A failure opens it by itself. */
+export function CodingTools({ client, env, alone }: { client: Client; env: Environment;
+  /** The only machine: its tools show at once. */
+  alone: boolean }) {
+  const [open, setOpen] = useState<boolean>();
   const [info, setInfo] = useState<Info | null>(null);
   const [error, setError] = useState('');
   const [starting, setStarting] = useState(false);
@@ -88,46 +90,26 @@ export function CodingTools({ client, env }: { client: Client; env: Environment 
     catch (e: any) { setError(errorMessage(e)); setInfo((i) => (i ? { ...i, auto: !on } : i)); }
   };
 
-  const canUpdate = !!info?.tools.some((t) => t.canUpdate);
+  const own = info?.tools.filter((t) => t.canUpdate) ?? [];
+  const others = info?.tools.filter((t) => !t.canUpdate) ?? [];
+  const failed = own.filter((t) => t.lastResult && !t.lastResult.ok).length;
+  const waiting = own.filter((t) => t.outdated).length;
+  const shown = open ?? (alone || failed > 0);
+  const value = error && !info ? 'No answer' : !info ? 'Loading…' : !info.tools.length ? 'No tools' : running ? 'Updating…'
+    : failed ? <span className="bad">{failed} failed</span> : waiting ? `${waiting} ${waiting === 1 ? 'update' : 'updates'}` : own.length ? 'Up to date' : undefined;
 
-  return (
-    <>
-      <div className="section">Coding tools<span className="quiet"> · {env.name}</span></div>
-      <div className="rows plain">
-        {info?.tools.map((t) => {
-          const note = toolNote(t, info.running.includes(t.engine), info.auto, now);
-          return (
-            <div key={t.engine} className="row tall">
-              <span className={`mark ${t.engine}`}><EngineMark engine={t.engine} /></span>
-              <span className="grow">
-                <span className="rt"><span className="rt-text">{t.label}</span></span>
-                <span className="rm">{t.version ? <code>{t.version}</code> : 'Unknown version'}
-                  {t.outdated && t.latest ? ` · ${t.latest} is available` : ''}</span>
-                <span className={`rm wrap${note.tone === 'done' ? ' up-done' : note.tone === 'bad' ? ' up-failed' : ''}`}>{note.text}</span>
-              </span>
-            </div>
-          );
-        })}
-        {info && !info.tools.length && <div className="empty quiet">Helm found no coding tools on {env.name}.</div>}
-        {!info && !error && <div className="empty quiet">Helm is checking {env.name}.</div>}
-        {info && (
-          <div className="row toggle">
-            <span className="grow">
-              <span className="rt">Update automatically</span>
-              <span className="rm wrap">Helm checks every few hours. Running chats continue.</span>
-            </span>
-            <button className={`switch${info.auto ? ' on' : ''}`} role="switch" aria-checked={info.auto}
-              aria-label={`Update coding tools automatically on ${env.name}`} onClick={() => setAuto(!info.auto)}><i /></button>
-          </div>
-        )}
-      </div>
-      {info && (
-        <button className="action coding-update" disabled={starting || running || !canUpdate} onClick={updateNow}>
-          <span className="plus"><Icon name="refresh" size={15} /></span>
-          {running ? `Helm is updating tools on ${env.name}.` : `Update coding tools on ${env.name}`}
-        </button>
-      )}
-      {error && <div className="error">{error}</div>}
-    </>
-  );
+  return <Row name={env.name} value={value} open={shown} onClick={() => setOpen(!shown)}>
+    {shown && <>
+      {own.map((t) => {
+        const note = toolNote(t, info!.running.includes(t.engine), now);
+        return <Row key={t.engine} icon={<EngineMark engine={t.engine} />} name={t.label} value={t.version ?? 'Unknown version'}
+          second={note && <span className={note.bad ? 'bad' : undefined}>{note.text}</span>} />;
+      })}
+      {others.length > 0 && <Row name={`Update ${new Intl.ListFormat('en').format(others.map((t) => t.label))} yourself`}
+        help={others.map((t) => <p key={t.engine}>{t.label}{t.version ? ` ${t.version}` : ''}: {t.reason ?? 'Helm does not know how it was installed.'}</p>)} />}
+      {own.length > 0 && <Row name="Update automatically" control={<Switch label={`Update coding tools automatically on ${env.name}`} on={info!.auto} onChange={() => void setAuto(!info!.auto)} />} />}
+      {own.length > 0 && <div className="set-actions set-last"><button className="set-btn" disabled={starting || running} onClick={updateNow}>{running ? 'Updating…' : 'Update now'}</button></div>}
+      <ErrorBar text={error} onClose={() => setError('')} />
+    </>}
+  </Row>;
 }
