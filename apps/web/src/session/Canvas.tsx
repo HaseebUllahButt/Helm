@@ -4,9 +4,11 @@ import type { Client, Environment, Session } from '../client';
 import { Icon } from '../Icon';
 import { Markdown } from '../Markdown';
 import { ago } from '../screens/common';
+import { openDock } from './chatPanels';
 import { FileView } from './CodeView';
+import { FolderList } from './Files';
 import { keepLineEnds } from './pageText';
-import { SideDock, readLocal, useWide, writeLocal } from './SideDock';
+import { DOCK_WIDTH, SideDock, readLocal, useWide, writeLocal } from './SideDock';
 import { downloadOriginal, liveUrl, readPieces, saveNamed, saveVisual, usePdfPages, useVisualHtml, VisualFrame, type VisualReader } from './VisualReply';
 import type { Visual } from './types';
 
@@ -36,7 +38,6 @@ export function chatPages(found: (CanvasPageItem | null | undefined)[]): CanvasP
   return found.filter((p): p is CanvasPageItem => !!p).reverse().filter((p) => !seen.has(p.visual.ref) && !!seen.add(p.visual.ref));
 }
 
-const WIDTH_KEY = 'helm.canvas-width';
 const openKey = (env: string, session: string) => `helm.canvas.${env}:${session}`;
 const OPEN_EVENT = 'helm:canvas';
 /** How often an open file is checked for the agent's edits. Only a hash travels when nothing changed. */
@@ -70,12 +71,16 @@ export const openInCanvas = (path: string) => window.dispatchEvent(new CustomEve
  * stays closed until the agent asks again. Closing also tells the chat, so
  * other devices and browsers do not open that ask either.
  */
-type CanvasState = { open: boolean; path: string | null; visual: Visual | null; seen?: string };
+type CanvasState = {
+  open: boolean; path: string | null; visual: Visual | null; seen?: string;
+  /** The project of a file opened from Git, when that is not the chat's folder. Kept until the canvas closes. */
+  cwd?: string;
+};
 const isVisual = (v: any): v is Visual => !!v && typeof v.ref === 'string' && typeof v.title === 'string';
 function loadCanvas(key: string): CanvasState {
   try {
     const v = JSON.parse(readLocal(key) || '');
-    return { open: !!v.open, path: typeof v.path === 'string' ? v.path : null, visual: isVisual(v.visual) ? v.visual : null, seen: typeof v.seen === 'string' ? v.seen : undefined };
+    return { open: !!v.open, path: typeof v.path === 'string' ? v.path : null, visual: isVisual(v.visual) ? v.visual : null, seen: typeof v.seen === 'string' ? v.seen : undefined, cwd: typeof v.cwd === 'string' ? v.cwd : undefined };
   } catch { return { open: false, path: null, visual: null }; }
 }
 
@@ -91,6 +96,7 @@ export function useCanvas(client: Client, env: Environment, session: Session, en
   const ask = useRef(request); ask.current = request;
   const set = useCallback((next: CanvasState) => {
     const was = now.current;
+    if (!next.open && next.cwd) next = { ...next, cwd: undefined };
     now.current = next; setStateRaw({ key, ...next }); writeLocal(key, JSON.stringify(next));
     const r = ask.current;
     if (was.open && !next.open && r?.requestId && !r.closed) {
@@ -118,14 +124,16 @@ export function useCanvas(client: Client, env: Environment, session: Session, en
       if (modal && !modal.matches('.side-dock')) return;
       set({ ...now.current, open: !now.current.open });
     };
-    const onOpen = (e: Event) => { const path = (e as CustomEvent).detail?.path; if (typeof path === 'string' && path) set({ ...now.current, open: true, path, visual: null }); };
+    const onOpen = (e: Event) => { const path = (e as CustomEvent).detail?.path; if (typeof path === 'string' && path) set({ ...now.current, open: true, path, visual: null, cwd: undefined }); };
     window.addEventListener('keydown', onKey);
     window.addEventListener(OPEN_EVENT, onOpen);
     return () => { window.removeEventListener('keydown', onKey); window.removeEventListener(OPEN_EVENT, onOpen); };
   }, [enabled, set]);
   const showVisual = useCallback((visual: Visual) => set({ ...now.current, open: true, path: null, visual }), [set]);
   return {
-    open: state.open, path: state.path, visual: state.visual,
+    open: state.open, path: state.path, visual: state.visual, cwd: state.cwd,
+    /** A file from the Git panel. */
+    openFile: (path: string, cwd?: string) => set({ ...now.current, open: true, path, visual: null, cwd }),
     setOpen: (open: boolean) => set({ ...now.current, open }),
     toggle: () => set({ ...now.current, open: !now.current.open }),
     setPath: (path: string | null) => set({ ...now.current, path, visual: null }),
@@ -150,6 +158,8 @@ export function Canvas({ client, env, cwd, changed, path, onPath, visual, onVisu
   const [tree, setTree] = useState<Tree | null>(null);
   const [error, setError] = useState('');
   const [reload, setReload] = useState(0);
+  // Where the owner was in the list, for the way back from a file.
+  const [list, setList] = useState<ListPlace>({ dir: null, query: '' });
   useEffect(() => {
     setTree(null);
     if (!cwd) { setError(NO_FOLDER); return; }
@@ -185,14 +195,14 @@ export function Canvas({ client, env, cwd, changed, path, onPath, visual, onVisu
   useEffect(() => { if (shown && shown !== path) onPath(shown); }, [shown, path, onPath]);
 
   const full = useFullscreen();
-  return <SideDock label="Canvas" widthKey={WIDTH_KEY} className={`canvas${full.on ? ' dock-full' : ''}`} share={0.5} escapeCloses onClose={onClose}>
+  return <SideDock label="Canvas" widthKey={DOCK_WIDTH} className={`canvas${full.on ? ' dock-full' : ''}`} share={0.5} escapeCloses onClose={onClose}>
     <Fullscreen.Provider value={full}>
     {visual ? <CanvasPage key={visual.ref} visual={visual} read={read} onBack={() => onVisual?.(null)} onClose={onClose} />
       : shown === undefined
       ? <div className="canvas-pad"><CanvasHead title="Not in this project" sub={path ?? ''} onBack={() => onPath(null)} onClose={onClose} /><div className="git-state">The canvas cannot open files outside this chat’s project.</div></div>
       : shown
-        ? <CanvasFile key={shown} client={client} env={env} cwd={cwd} path={shown} hidden={!!tree?.secret.includes(shown)} onBack={() => { onPath(null); setReload((n) => n + 1); }} onClose={onClose} />
-        : <CanvasPicker env={env} cwd={cwd} tree={tree} error={error} changed={changed} client={client} pages={pages} onPage={(v) => onVisual?.(v)}
+        ? <CanvasFile key={shown} client={client} env={env} cwd={cwd} path={shown} changed={changed.includes(shown)} hidden={!!tree?.secret.includes(shown)} onBack={() => { onPath(null); setReload((n) => n + 1); }} onClose={onClose} />
+        : <CanvasPicker env={env} cwd={cwd} tree={tree} error={error} changed={changed} client={client} pages={pages} place={list} onPlace={setList} onPage={(v) => onVisual?.(v)}
             onOpen={onPath} onCreated={(p) => { setReload((n) => n + 1); onPath(p); }} onClose={onClose} />}
     </Fullscreen.Provider>
   </SideDock>;
@@ -354,7 +364,7 @@ function PdfPage({ read, visualRef, index, width, height }: { read: VisualReader
   </div>;
 }
 
-function CanvasHead({ title, sub, onBack, onClose, children }: { title: string; sub: string; onBack?: () => void; onClose: () => void; children?: ReactNode }) {
+function CanvasHead({ title, sub, onBack, onClose, children }: { title: string; sub: ReactNode; onBack?: () => void; onClose: () => void; children?: ReactNode }) {
   return <div className="canvas-head">
     {onBack && <button className="iconbtn" aria-label="Back to the canvas list" title="Back" onClick={onBack}><Icon name="back" size={17} /></button>}
     <div className="canvas-titles"><b>{title}</b><small>{sub}</small></div>
@@ -369,12 +379,16 @@ function CanvasHead({ title, sub, onBack, onClose, children }: { title: string; 
 const NO_FOLDER = 'This sketch has no folder, so there are no notes to show.';
 const NOT_GIT = 'Notes and docs show here when the chat’s folder is a Git project.';
 
-function CanvasPicker({ client, env, cwd, tree, error, changed, pages, onPage, onOpen, onCreated, onClose }: {
+/** The open folder of the full file list, null for the notes, and the search words. */
+type ListPlace = { dir: string | null; query: string };
+
+function CanvasPicker({ client, env, cwd, tree, error, changed, pages, place, onPlace, onPage, onOpen, onCreated, onClose }: {
   client: Client; env: Environment; cwd: string; tree: Tree | null; error: string; changed: string[];
   pages: CanvasPageItem[]; onPage: (visual: Visual) => void;
+  place: ListPlace; onPlace: (place: ListPlace) => void;
   onOpen: (path: string) => void; onCreated: (path: string) => void; onClose: () => void;
 }) {
-  const [query, setQuery] = useState('');
+  const { query, dir } = place;
   const [naming, setNaming] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [problem, setProblem] = useState('');
@@ -408,12 +422,12 @@ function CanvasPicker({ client, env, cwd, tree, error, changed, pages, onPage, o
     finally { setBusy(false); }
   };
 
-  const row = (p: string) => {
+  const row = (p: string, showDir = true) => {
     const slash = p.lastIndexOf('/');
     return <button key={p} className="files-row" onClick={() => onOpen(p)} title={p}>
       <span className="files-ic"><Icon name={tree?.secret.includes(p) ? 'lock' : isMarkdown(p) ? 'read' : 'raw'} size={15} /></span>
-      <span className="files-name">{base(p)}{slash > 0 && <small>{p.slice(0, slash)}</small>}</span>
-      {unsaved(p) ? <span className="files-meta canvas-unsaved">unsaved</span> : changedSet.has(p) && <span className="files-dot" aria-label="changed" />}
+      <span className="files-name">{base(p)}{showDir && slash > 0 && <small>{p.slice(0, slash)}</small>}</span>
+      {unsaved(p) ? <span className="files-meta canvas-unsaved">unsaved</span> : tree?.secret.includes(p) ? <span className="files-meta">hidden</span> : changedSet.has(p) && <span className="files-dot" aria-label="changed" />}
     </button>;
   };
   const LIMIT = 300;
@@ -444,25 +458,37 @@ function CanvasPicker({ client, env, cwd, tree, error, changed, pages, onPage, o
         {problem && <div className="git-state bad" role="alert">{problem}</div>}
         <label className="files-search">
           <Icon name="search" size={15} />
-          <input type="search" placeholder="Find any file" aria-label="Find any file" value={query} onChange={(e) => setQuery(e.target.value)} />
+          <input type="search" placeholder="Find any file" aria-label="Find any file" value={query} onChange={(e) => onPlace({ ...place, query: e.target.value })} />
         </label>
-        {pageList}
+        {dir === null && pageList}
         {found ? <div className="files-list">
-          {found.length ? found.map(row) : <div className="git-state">No file matches “{query.trim()}”.</div>}
+          {found.length ? found.map((p) => row(p)) : <div className="git-state">No file matches “{query.trim()}”.</div>}
         </div> : <>
-          <div className="canvas-label">Notes and documents</div>
+          <div className="segmented canvas-lists" role="group" aria-label="Show">
+            <button className={dir === null ? 'on' : ''} aria-pressed={dir === null} onClick={() => onPlace({ ...place, dir: null })}>Notes</button>
+            <button className={dir !== null ? 'on' : ''} aria-pressed={dir !== null} onClick={() => { if (dir === null) onPlace({ ...place, dir: tree.start }); }}>All files</button>
+          </div>
+          {dir !== null ? <>
+            <FolderList root={tree.root} files={tree.files} changed={changedSet} dir={dir} onDir={(to) => onPlace({ ...place, dir: to })} row={(p) => row(p, false)} />
+            {tree.truncated && <div className="note git-tail">Only the first {tree.files.length.toLocaleString()} files are listed.</div>}
+          </> : <>
           <div className="files-list">
-            {docs.length ? docs.slice(0, LIMIT).map(row) : <div className="git-state">This folder has no Markdown text files. Select New to create one.</div>}
+            {docs.length ? docs.slice(0, LIMIT).map((p) => row(p)) : <div className="git-state">This folder has no Markdown text files. Select New to create one.</div>}
           </div>
           {docs.length > LIMIT && <div className="note git-tail">{(docs.length - LIMIT).toLocaleString()} more. Search to find them.</div>}
+          </>}
         </>}
       </>}
   </div>;
 }
 
-function CanvasFile({ client, env, cwd, path, hidden, onBack, onClose }: {
-  client: Client; env: Environment; cwd: string; path: string; hidden: boolean; onBack: () => void; onClose: () => void;
+const sizeWords = (n = 0) => (n < 1024 ? `${n} B` : n < 1024 * 1024 ? `${Math.round(n / 1024)} KB` : `${(n / 1024 / 1024).toFixed(1)} MB`);
+
+function CanvasFile({ client, env, cwd, path, changed, hidden, onBack, onClose }: {
+  client: Client; env: Environment; cwd: string; path: string; changed: boolean; hidden: boolean; onBack: () => void; onClose: () => void;
 }) {
+  const [copied, setCopied] = useState(false);
+  const copyPath = () => { void navigator.clipboard?.writeText(path).then(() => { setCopied(true); setTimeout(() => setCopied(false), 1200); }, () => {}); };
   const dkey = draftKey(env.id, cwd, path);
   const [file, setFile] = useState<FileText | 'loading' | { error: string }>(() => drafts.get(dkey)?.base ?? 'loading');
   const [draft, setDraftRaw] = useState<string | null>(() => drafts.get(dkey)?.text ?? null);
@@ -636,7 +662,9 @@ function CanvasFile({ client, env, cwd, path, hidden, onBack, onClose }: {
 
   return <div className="canvas-file" data-saved={dirty ? undefined : ''}>
     <div className="canvas-pad canvas-top">
-      <CanvasHead title={base(path)} sub={slash > 0 ? path.slice(0, slash) : './'} onBack={onBack} onClose={onClose}>
+      <CanvasHead title={base(path)} onBack={onBack} onClose={onClose}
+        sub={<button className="canvas-path" title={`Copy path: ${path}`} aria-label={`Copy path: ${path}`} onClick={copyPath}>{copied ? 'Copied' : <>{slash > 0 ? path.slice(0, slash) : './'}{loaded?.size != null && ` · ${sizeWords(loaded.size)}`}</>}</button>}>
+        {changed && <button className="iconbtn" aria-label="See changes" title="See changes" onClick={() => openDock('git', path)}><Icon name="git" size={16} /></button>}
         {canEdit && !page && <div className="segmented canvas-mode" role="group" aria-label="Show">
           <button className={!editing ? 'on' : ''} aria-pressed={!editing} onClick={() => setEditing(false)}>View</button>
           <button className={editing ? 'on' : ''} aria-pressed={editing} onClick={startEdit}>Edit</button>
@@ -657,7 +685,7 @@ function CanvasFile({ client, env, cwd, path, hidden, onBack, onClose }: {
     {file === 'loading' ? <div className="git-state" role="status">Opening…</div>
       : 'error' in file ? <div className="git-state bad" role="status">{file.error}</div>
       : file.hidden ? <div className="git-state">Helm hides files that can contain passwords or keys.</div>
-      : file.binary ? <div className="git-state">This is not a text file.</div>
+      : file.binary ? <div className="git-state">This is not a text file{file.size != null && ` (${sizeWords(file.size)})`}.</div>
       // A note is one page: read it and type into it, with no mode to switch.
       : canEdit && page
         ? <Suspense fallback={<div className="canvas-body"><Markdown text={text} className="canvas-md" /></div>}>
