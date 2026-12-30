@@ -50,6 +50,8 @@ export const bytes = (n?: number | null) =>
  */
 export interface ThreadState {
   status?: string;
+  /** Cards open in the chat. */
+  pending?: number;
   team?: { background?: boolean; working?: number; blocked?: number; failed?: number };
   recovery?: { kind?: string; dismissed?: boolean } | null;
   /** Started on a repo still coming down from GitHub; a failed one waits for "Try again". */
@@ -68,11 +70,20 @@ export const busyWord = (status?: string, compacting?: unknown) =>
 
 export const needsRecovery = (s: ThreadState) =>
   !busyStatus(s.status) && !s.recovery?.dismissed && ['error', 'limited', 'restart'].includes(s.recovery?.kind ?? '');
+/** The chat stopped because its account is signed out, and Helm knows how to open that sign-in. */
+export const canSignIn = (s: { engine?: string; profileId?: string; recovery?: { errorCode?: string } | null }) =>
+  s.recovery?.errorCode === 'account_auth_required' && !!s.profileId && ['claude', 'codex', 'devin', 'pi'].includes(s.engine ?? '');
 export const needsCloneRetry = (s: ThreadState) => s.clone?.state === 'failed' && !s.clone.dismissed;
+
+/**
+ * A card is open that only the owner can answer. The status says what the
+ * agent does: a card can stay open after the reply ended.
+ */
+export const waitsForOwner = (s: ThreadState) => s.status === 'blocked' || (s.pending ?? 0) > 0;
 
 /** A question or approval is open, a child is stuck, or a turn failed and is waiting for a decision. */
 export const needsAttention = (s: ThreadState) =>
-  s.status === 'blocked' || !!s.team?.blocked || !!s.team?.failed
+  waitsForOwner(s) || !!s.team?.blocked || !!s.team?.failed
   || needsRecovery(s) || needsCloneRetry(s);
 
 /** Running describes work in progress, not a process waiting for input. */

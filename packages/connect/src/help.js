@@ -77,10 +77,14 @@ export const USAGE = `helm - Control your coding agents from anywhere
   helm phone approve "<action>" --target "<who or what>" [--why "<effect>"]
                                   Ask the owner to approve this action once
   helm phone ask "<question>" [--choice <a>]... [--why <text>] [--timeout <min>]
-                                  Ask the owner on the phone and print the answer
+                                  Ask the owner on the phone and print the answer. If the
+                                  command ends first, each card stays open and the
+                                  answer comes as a message in the chat
   helm phone photo | location ["<why>"]
                                   Get a photo (a file path) or the place (latitude longitude)
-  helm phone code ["<site>"]      Get a one-time sign-in code the owner pastes
+  helm phone code ["<site>" | --read <id>]
+                                  Get a one-time sign-in code the owner pastes, or read one
+                                  that came after the command ended
   helm phone list | cancel <id|all>
                                   Show or close open phone requests
   helm phone control <phone> [status | open <app> | look | shot | tap <x> <y>]
@@ -682,22 +686,27 @@ const DETAILS = {
                       Use - to read it from input. browser has look, click,
                       type, goto, key, select, scroll, point, evaluate, act,
                       check (gives true or false), captcha (waits for the
-                      owner), handoff(note), open, tab and tabs.
+                      owner), handoff(note, {until}), open, tab and tabs.
                       A step does not read the page: add {look: true}.
                       --timeout <ms> stops the whole script. Example:
                       while (!(await browser.check('Under $50'))) await browser.click('Next')
     point <tab> <el>  show the owner where to click, without clicking
     captcha <tab>     never solve a CAPTCHA. Ask the owner to complete it.
-                      The owner can tap the check in Helm or use the original
-                      browser. Wait up to 10 minutes by default. Use --timeout
-                      <ms> to change this. Also works in read-only chats.
+                      The owner taps it in the tab, or in a live picture on
+                      another device, or skips the site. Wait up to 10 minutes
+                      by default. Use --timeout <ms> to change this. Also
+                      works in read-only chats.
     handoff <tab> --note <what the owner does>
                       give the tab to the owner for a step only they may
                       do: a login, a two-step code or a payment.
-                      The tab comes to the front and agent steps wait. A
-                      card in the chat asks the owner to choose Done. It
-                      waits 30 minutes (--timeout <min> changes it), then
-                      gives the tab back and reads the page.
+                      The tab comes to the front and agent steps wait. Helm
+                      sees in the tab when the step is over, then gives the
+                      tab back and reads the page. If the step is not
+                      finished, hand the tab off again.
+                      --until <address, text or control> names what the page
+                      shows at the end. The command waits 30 minutes
+                      (--timeout <min> changes it). The card stays after
+                      that, and the result comes as a message in the chat.
     screenshot <tab> [<el>] --output <path>
                       only when looks matter. Give an element number or CSS
                       selector for a small, sharp picture of that part.
@@ -740,6 +749,7 @@ const DETAILS = {
   One word is a shell line: helm sudo -- "apt update && apt upgrade -y".
   Never run sudo yourself and never ask the owner for the password.
   Allow for 15 min lets this chat run more admin commands with no card.
+  Helm never runs a command after its helm sudo ended.
   If Helm restarts while the command runs, helm sudo says so: check the
   result before you run it again.
   It runs on this machine only; --machine is not supported yet.`,

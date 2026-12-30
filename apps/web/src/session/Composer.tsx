@@ -74,7 +74,8 @@ function ComposerBody({ suggestion, ask, compacting, draft, setDraft, onSend, on
   /** A tab tucked behind the card's top edge, such as the task list. */
   shoulder?: React.ReactNode;
   /** What is waiting on you, so the box can say what typing here would do. */
-  ask?: 'question' | 'approval';
+  /** What the open card holds back. A `card` of Helm's own holds nothing. */
+  ask?: 'question' | 'approval' | 'card';
   onKey?: (k: string) => void; onStop?: () => void;
   /** Stop was pressed and the agent has not stopped yet. */
   stopping?: boolean;
@@ -173,6 +174,7 @@ function ComposerBody({ suggestion, ask, compacting, draft, setDraft, onSend, on
   const canSendWaiting = !!onSendQueued && queued.some((item) => !item.delivered);
   const placeholder = ask === 'question' ? (narrow ? 'Answer above or type an answer' : 'Answer the question above or type an answer')
     : ask === 'approval' ? (narrow ? (canSendWaiting ? 'Replies wait, or use Send now' : 'Replies wait for approval') : `Select an answer above. Replies wait for approval${canSendWaiting ? ', or use Send now.' : '.'}`)
+    : ask === 'card' ? 'Write a message, or use the card above.'
     : waiting ? 'Reply to the agent…'
     : ['Ask anything', ...hints].join(', ');
   const historyAt = useRef<number | null>(null);
@@ -556,7 +558,7 @@ function ComposerBody({ suggestion, ask, compacting, draft, setDraft, onSend, on
           {helpers.length > 0 && (
             <details className="queued-panel helper-inbox">
               <summary className="queued-head">
-                <b>{helpers.length === 1 ? '1 message from a helper' : `${helpers.length} messages from helpers`}</b>
+                <b>{helpers.length === 1 ? `1 message from ${helpers[0].from === 'Helm' ? 'Helm' : 'a helper'}` : `${helpers.length} messages from helpers`}</b>
                 <span className="helper-from">{[...new Set(helpers.map((h) => h.from))].join(', ')}</span>
               </summary>
               {helpers.map((h) => (

@@ -39,7 +39,7 @@ import { loadBrains, saveBrain, forgetBrain, type RememberedBrain } from './brai
 import { brainHost } from '@helm/protocol/brain-host';
 import { Client, LOOPBACK_HOST, chatFolder, type Environment, type Session, type Project, type NativeAgent } from './client';
 import { dismissError } from './session/problem';
-import { busyWord, needsAttention, needsRecovery, needsCloneRetry, runningThread, settledThread, unknownThread, listedThread } from './format';
+import { busyWord, needsAttention, waitsForOwner, needsRecovery, needsCloneRetry, runningThread, settledThread, unknownThread, listedThread } from './format';
 import { saveWorkspace, forgetWorkspace, workspaceScope } from './workspaceCache';
 import { sameSession, useWorkspaceData } from './useWorkspaceData';
 import { engineOf } from './engines';
@@ -1253,7 +1253,7 @@ function Shell({ client, conn, onSignOut }: {
     const s = brainEnv && brainOn(brainEnv.id);
     if (!brainEnv || !s) return;
     const news = brainOpening ? 'opening'
-      : s?.status === 'blocked' ? 'needs you'
+      : waitsForOwner(s) ? 'needs you'
       : brainEnv.online && runningThread(s) ? busyWord(s.status, s.compacting)
       : !brainEnv.online ? 'offline' : undefined;
     return {
@@ -1533,10 +1533,10 @@ function Shell({ client, conn, onSignOut }: {
   type Row = { env: Environment; s: Session };
   const unpinned = (x: Row) => !x.s.pinnedAt;
   const dismissalFor = ({ env, s, lead }: AttentionRow) => {
-    if (s.status !== 'blocked' && !lead && (needsRecovery(s) || needsCloneRetry(s))) {
+    if (!waitsForOwner(s) && !lead && (needsRecovery(s) || needsCloneRetry(s))) {
       return { label: 'Dismiss error', run: () => dismissError(client, env.id, s) };
     }
-    const helper = lead && s.status !== 'blocked';
+    const helper = lead && !waitsForOwner(s);
     if (!helper && !s.team?.failed) return;
     const owner = lead ?? { env, s };
     const label = helper ? 'Dismiss all helper failures in this chat'
@@ -1561,7 +1561,7 @@ function Shell({ client, conn, onSignOut }: {
     return <NeedCard key={rowId(row)} s={s} machine={e.name} selected={isOpen(row)}
       onOpen={() => openSession(e.id, s)} onPick={() => pickNeed(row)}
       onReview={() => openSession(owner.env.id, owner.s, true)}
-      helperFailure={!!lead && s.status !== 'blocked' && !!s.recovery}
+      helperFailure={!!lead && !waitsForOwner(s) && !!s.recovery}
       actions={rowCallsFor(e, s).actions}
       dismissal={dismissalFor(row)} />;
   };
@@ -2131,7 +2131,7 @@ function Shell({ client, conn, onSignOut }: {
       <WaitingIsland
         client={client} ping={islandPing} pick={islandPick}
         items={blocked.map(waiting)}
-        onOpen={(envId, s) => openSession(envId, s, s.status !== 'blocked' && !needsRecovery(s) && !needsCloneRetry(s) && !!(s.team?.blocked || s.team?.failed))}
+        onOpen={(envId, s) => openSession(envId, s, !waitsForOwner(s) && !needsRecovery(s) && !needsCloneRetry(s) && !!(s.team?.blocked || s.team?.failed))}
       />
 
       {browserTabsOf && envs.some((e) => e.id === browserTabsOf.envId) && (

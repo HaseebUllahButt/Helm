@@ -177,7 +177,7 @@ export async function graph(cwd, sessions = []) {
   const roots = await Promise.all(worktrees.map((w) => realpath(w.path).catch(() => null)));
   const live = sessions.filter((s) => !s.archived && !s.brain && s.engine !== 'shell'
     && !['done', 'exited'].includes(s.status)
-    && (s.alive === true || s.externalActive === true || ['working', 'blocked'].includes(s.status)));
+    && (s.alive === true || s.externalActive === true || s.pending > 0 || ['working', 'blocked'].includes(s.status)));
   await Promise.all(live.map(async (s) => {
     if (!s.cwd) return;
     const path = await realpath(resolve(expand(s.cwd))).catch(() => null);
@@ -189,7 +189,7 @@ export async function graph(cwd, sessions = []) {
     const sessionRoot = await toplevel(path);
     if (!sessionRoot || await realpath(sessionRoot).catch(() => null) !== roots[at]) return;
     worktrees[at].agents.push({ id: s.id, title: s.title, engine: s.engine,
-      profileId: s.profileId, status: s.status, cwd: collapse(path) });
+      profileId: s.profileId, status: s.pending > 0 ? 'blocked' : s.status, cwd: collapse(path) });
   }));
   return { repo: true, commits: commits.slice(0, limit), truncated: commits.length > limit, remotes,
     worktrees: worktrees.map((w, i) => ({ ...w, path: collapse(w.path), current: roots[i] === current,

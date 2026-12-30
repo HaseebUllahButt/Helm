@@ -8,6 +8,7 @@ import { ENGINES, isInteractiveProc } from './engines.js';
 import { cliNote, sessionActivity } from './transcript.js';
 import { claudeLiveSessions, claudeLiveStatus } from './external-process.js';
 import { processesWith, processCwd, openFilesOf, fileLocked, lockedInodes } from './procinfo.js';
+import { helmNote } from '@helm/protocol/helm-note';
 import { bareTitle } from './titles.js';
 import { opencodeServiceSessions } from './opencode-service.js';
 
@@ -277,7 +278,7 @@ async function claude(procs, home, account, limit, only) {
       // A chat helm started opens with helm's own notes to the agent; the
       // name belongs to what the owner typed after them.
       const said = text.replace(/^(?:\[helm [^\]\n]*\]\n\n)+/, '').trim();
-      if (said && !cliNote(said)) { title ||= said; break; }
+      if (said && !cliNote(said) && !helmNote(said)) { title ||= said; break; }
     }
     // A sidechain file is a subagent's transcript, not a session you resume.
     if (sidechain || !cwd) continue;
@@ -528,7 +529,7 @@ async function piFamily(procs, engine, home, account, limit, only) {
             const text = Array.isArray(msg.content)
               ? msg.content.find((c) => c?.type === 'text')?.text ?? ''
               : String(msg.content ?? '');
-            if (text.trim()) title = text.trim();
+            if (text.trim() && !helmNote(text)) title = text.trim();
           }
         }
         if (meta?.id && title) break;

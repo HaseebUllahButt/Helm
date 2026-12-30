@@ -8,7 +8,7 @@ import { plainProblem } from '../session/problem';
 import { EngineMark } from '../EngineMark';
 import { Icon } from '../Icon';
 import { chatFolder, type Session } from '../client';
-import { needsCloneRetry, needsRecovery, shownTitle, unknownThread } from '../format';
+import { needsCloneRetry, needsRecovery, shownTitle, unknownThread, waitsForOwner } from '../format';
 import { engineOf } from '../engines';
 import { fadeWhenCut } from '../fadeWhenCut';
 import { warmChat } from '../session/useSessionLog';
@@ -234,10 +234,10 @@ export function NeedCard({ s, machine, helperFailure, selected = false, onOpen, 
   actions?: RowActions;
 }) {
   const clear = useDismissFailure(dismissal);
-  const ask = s.status === 'blocked' ? s.ask : null;
-  const problem = s.status !== 'blocked' && needsRecovery(s) && s.recovery
+  const ask = waitsForOwner(s) ? s.ask : null;
+  const problem = !waitsForOwner(s) && needsRecovery(s) && s.recovery
     ? plainProblem(s.recovery.kind, s.recovery.message, true, !!s.delegation) : null;
-  const cloneError = s.status !== 'blocked' && needsCloneRetry(s) && s.clone
+  const cloneError = !waitsForOwner(s) && needsCloneRetry(s) && s.clone
     ? errorMessage(s.clone.error, { fallback: 'Could not copy the project.' }) : '';
   const line = ask?.text || cloneError || (problem?.title === 'Task failed' ? problem.text : problem?.title)
     || (helperFailure && !ask ? s.delegation?.summary || 'Helper failed' : waitingLine(s));

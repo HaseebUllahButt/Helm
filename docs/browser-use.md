@@ -71,10 +71,11 @@ The owner uses the same browser window. Helm has no browser panel.
   the agent may perform. Read the target and details again before acting.
 - **Hand-off (`helm browser handoff <tab> --note`).** For a login, a code,
   a payment or a required manual step, the agent gives the tab to the owner. It comes to
-  the front and is held. The owner answers Done on a `helm phone ask` card
-  in the chat, which brings the notice, the waiting box and restarts for
-  free. The tab goes back to the agent however the wait ends, and the agent
-  gets a page read. The idea comes from ego lite's `handOffTaskSpace`.
+  the front and is held. The machine with the tab watches the page and ends
+  the step itself (`browser-step.js`): the owner never confirms. The card is
+  a phone request, which brings the notice, the waiting box and restarts for
+  free. The card outlives the command. The tab goes back to the agent
+  however the wait ends, and the agent gets a page read. The idea comes from ego lite's `handOffTaskSpace`.
 - **A chat's tabs in the app.** The chat menu, the ⋯ on a chat row (sidebar
   and machine screen) and the palette have Browser tabs. The list asks
   again every 3 s while it is open. Show

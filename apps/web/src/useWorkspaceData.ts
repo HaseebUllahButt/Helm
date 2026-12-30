@@ -231,7 +231,10 @@ export function useWorkspaceData(client: Client, connected: boolean) {
         recordSession(envId, update);
         const known = sessionsRef.current[envId]?.find((session) => session.id === update.id);
         const helper = !!update.delegation?.parentId && !update.unhomed && !update.pinnedAt;
-        const changesList = !liveListsSeen.current.has(envId) || !update.id || !!update.movedTo
+        // An older Helm leaves the open cards out of its updates: ask its list.
+        const cardsUnknown = update.pending === undefined && !!known && (known.status !== update.status || payload.asked)
+          && (!!known.pending || known.status === 'blocked' || update.status === 'blocked' || payload.asked);
+        const changesList = cardsUnknown || !liveListsSeen.current.has(envId) || !update.id || !!update.movedTo
           || update.status === 'exited'
           || (known ? !!known.archived !== !!update.archived || !!known.pinnedAt !== !!update.pinnedAt : !helper);
         if (changesList) scheduleSessionReload(envId, 400);

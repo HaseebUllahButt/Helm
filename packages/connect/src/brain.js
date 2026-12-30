@@ -291,6 +291,8 @@ export function readThread(events = [], { limit = 40 } = {}) {
   return out.slice(-Math.max(1, limit));
 }
 
+/** A card is open, whatever the agent does now. */
+const waits = (s) => s.status === 'blocked' || s.pending > 0;
 /** A helper that ended more than a day ago has no line in the digest. */
 const oldHelper = (s, now) => !!s.delegation?.parentId && !s.unhomed
   && ['done', 'error', 'interrupted'].includes(s.delegation.status ?? s.status)
@@ -333,7 +335,7 @@ export function localDigest(sessions, events, now = Date.now()) {
     seen.add(c.id);
     return [{
       id: c.id, title: c.title, engine: c.engine, model: c.model ?? null, depth,
-      status: c.delegation.status ?? c.status, updatedAt: c.updatedAt ?? null, last: lineOf(c),
+      status: waits(c) ? 'blocked' : c.delegation.status ?? c.status, updatedAt: c.updatedAt ?? null, last: lineOf(c),
     }, ...helpersOf(c.id, depth + 1, seen)];
   });
   return sessions
@@ -347,7 +349,7 @@ export function localDigest(sessions, events, now = Date.now()) {
         engine: s.engine,
         model: s.model ?? null,
         brain: !!s.brain,
-        status: s.status === 'blocked' || s.team?.blocked ? 'blocked' : s.team?.working || s.team?.background ? 'working' : s.status,
+        status: waits(s) || s.team?.blocked ? 'blocked' : s.team?.working || s.team?.background ? 'working' : s.status,
         adopted: !!s.adopted,
         costUsd: s.costUsd ?? null,
         updatedAt: s.updatedAt ?? null,

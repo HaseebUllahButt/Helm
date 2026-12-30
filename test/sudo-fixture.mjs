@@ -71,7 +71,7 @@ class FakeDriver extends EventEmitter {
 let n = 0;
 export const newId = () => `sudo-test${String(++n).padStart(8, '0')}`;
 
-export async function setup(t, { password = 'right horse', saved = 'right horse', now } = {}) {
+export async function setup(t, { password = 'right horse', saved = 'right horse', now, confirmMs } = {}) {
   setFake(password);
   const { Sessions } = await import('../packages/connect/src/sessions.js');
   const { EventLog } = await import('../packages/connect/src/events.js');
@@ -86,7 +86,7 @@ export async function setup(t, { password = 'right horse', saved = 'right horse'
   await sessions.input(session.id, 'Work');
   if (saved) new AdminPassword(dir).save(Buffer.from(saved));
   const make = () => {
-    const runs = new AdminRuns({ sessions, dir, machineName: () => 'testbox', ...(now ? { now } : {}) });
+    const runs = new AdminRuns({ sessions, dir, machineName: () => 'testbox', ...(confirmMs ? { confirmMs } : {}), ...(now ? { now } : {}) });
     sessions.helmAsks = runs;
     return runs;
   };

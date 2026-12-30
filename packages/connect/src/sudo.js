@@ -27,6 +27,9 @@ const REQUEST_ID = /^sudo-[A-Za-z0-9_-]{8,64}$/;
 const WAIT_SLICE_MS = 20_000;
 /** A card whose `helm sudo` stopped asking is closed: nobody waits for that command. */
 const GONE_MS = 3 * 60_000;
+/** After Allow, `helm sudo` must ask once more within this time. Only then does the command run. */
+const CONFIRM_MS = 15_000;
+const NOT_RUN = 'Helm did not run this admin command, because the agent stopped waiting for it.';
 /** A finished result stays this long in memory for a late read; the record stays a week. */
 const KEEP_RESULT_MS = 10 * 60_000;
 const KEEP_RECORD_MS = 7 * 24 * 3600_000;
@@ -234,8 +237,8 @@ export class AdminRuns {
   #recordFile;
   #sweep;
 
-  constructor({ sessions, machineName = () => hostname(), dir = SUDO_DIR, sudo = 'sudo', log = () => {}, now = Date.now } = {}) {
-    Object.assign(this, { sessions, machineName, dir, sudo, log, now });
+  constructor({ sessions, machineName = () => hostname(), dir = SUDO_DIR, sudo = 'sudo', log = () => {}, now = Date.now, confirmMs = CONFIRM_MS } = {}) {
+    Object.assign(this, { sessions, machineName, dir, sudo, log, now, confirmMs });
     this.password = new AdminPassword(dir);
     this.#recordFile = join(dir, 'requests.json');
     this.#records = this.#readRecords();
@@ -243,7 +246,7 @@ export class AdminRuns {
     // `helm sudo`; a command that ran is never run again.
     let changed = false;
     for (const [requestId, record] of Object.entries(this.#records)) {
-      if (record.state === 'asking') { this.#closeCard(record.sessionId, requestId, 'cancelled', record.back); }
+      if (record.state === 'asking') { this.#closeCard(record.sessionId, requestId, 'cancelled'); }
       if (record.state === 'running') { record.state = 'lost'; changed = true; }
     }
     if (changed) this.#writeRecords();
@@ -284,7 +287,6 @@ export class AdminRuns {
       ...(r.exitCode != null ? { exitCode: r.exitCode } : {}),
       ...(r.message ? { message: r.message } : {}),
       ...(r.note ? { note: r.note } : {}),
-      ...(r.back ? { back: r.back } : {}),
     };
     this.#writeRecords();
   }
@@ -311,20 +313,20 @@ export class AdminRuns {
     };
   }
 
-  #closeCard(sessionId, requestId, decision, back) {
-    try { this.sessions.closeHelmAsk(sessionId, requestId, decision, back); }
+  #closeCard(sessionId, requestId, decision) {
+    try { this.sessions.closeHelmAsk(sessionId, requestId, decision); }
     catch (error) { this.log(`sudo: could not close a card in ${sessionId}: ${error.message}`); }
   }
 
   /** The small line in the chat that says what ran as admin. */
-  #note(r, done) {
+  #note(r, done, error = r.message || 'Stopped.') {
     try {
       if (!done) {
         const turnId = this.sessions.events.activeTurn(r.sessionId)?.turnId;
         this.#append(r.sessionId, { type: 'item.start', id: r.requestId, kind: 'command', name: 'sudo', command: r.command, cwd: r.cwd, ...(turnId ? { turnId } : {}) });
       } else {
         this.#append(r.sessionId, { type: 'item.done', id: r.requestId, status: r.state === 'done' ? 'ok' : 'error',
-          ...(r.exitCode != null ? { exitCode: r.exitCode } : {}), ...(r.state === 'done' ? {} : { error: r.message || 'Stopped.' }) });
+          ...(r.exitCode != null ? { exitCode: r.exitCode } : {}), ...(r.state === 'done' ? {} : { error }) });
       }
     } catch (error) { this.log(`sudo: could not note a run in ${r.sessionId}: ${error.message}`); }
   }
@@ -367,7 +369,7 @@ export class AdminRuns {
     const next = output.at(-1)?.seq ?? from;
     const more = r.seq > next;
     return {
-      requestId: r.requestId, state: more && !['asking', 'running'].includes(r.state) ? 'running' : r.state,
+      requestId: r.requestId, state: r.state === 'allowed' ? 'asking' : more && !['asking', 'running'].includes(r.state) ? 'running' : r.state,
       output, next,
       ...(!more && r.exitCode != null ? { exitCode: r.exitCode } : {}),
       ...(!more && r.message ? { message: r.message } : {}),
@@ -378,7 +380,7 @@ export class AdminRuns {
 
   /** Where a request stands, without its output (`wait` reads that). */
   #told(r) {
-    return { requestId: r.requestId, state: r.state, ...(r.until ? { until: r.until } : {}),
+    return { requestId: r.requestId, state: r.state === 'allowed' ? 'asking' : r.state, ...(r.until ? { until: r.until } : {}),
       ...(['failed', 'cancelled'].includes(r.state) && r.message ? { message: r.message } : {}) };
   }
 
@@ -424,7 +426,6 @@ export class AdminRuns {
     const r = {
       requestId, sessionId, command, cwd, reason, needs,
       state: 'asking', chunks: [], seq: 0, waiters: new Set(), polledAt: this.now(), at: this.now(),
-      back: ['working', 'idle'].includes(session.status) ? session.status : 'working',
     };
     this.#requests.set(requestId, r);
     const until = !this.#wantsPassword(r) && this.#allowed(sessionId);
@@ -446,6 +447,7 @@ export class AdminRuns {
     const r = this.#requests.get(requestId);
     if (!r) return this.#fromRecord(requestId) ?? { requestId, state: 'unknown', output: [], next: from };
     r.polledAt = this.now();
+    if (r.state === 'allowed') this.#run(r);
     r.chunks = r.chunks.filter((c) => c.seq > from);
     // A chat that lost the card (its agent restarted) gets it back.
     if (r.state === 'asking' && !this.sessions.events.pending(r.sessionId).some((x) => x.requestId === requestId)) {
@@ -468,10 +470,8 @@ export class AdminRuns {
   async cancel(p) {
     const r = this.#requests.get(p?.requestId);
     if (!r) return this.#fromRecord(p?.requestId) ?? { requestId: p?.requestId, state: 'unknown', output: [], next: 0 };
-    if (r.state === 'asking') {
-      this.#finish(r, 'cancelled', { message: 'The agent stopped asking.' });
-      this.#closeCard(r.sessionId, r.requestId, 'cancelled', r.back);
-    } else if (r.state === 'running' && r.child) {
+    if (['asking', 'allowed'].includes(r.state)) this.#gone(r);
+    else if (r.state === 'running' && r.child) {
       // Ctrl+C asks the command to stop; asked again, it is ended harder.
       const name = ['SIGINT', 'SIGTERM', 'SIGKILL'][Math.min(r.signals ?? 0, 2)];
       r.signals = (r.signals ?? 0) + 1;
@@ -489,7 +489,7 @@ export class AdminRuns {
   async answer(id, requestId, decision = {}) {
     const r = this.#requests.get(requestId);
     if (!r || r.sessionId !== id || r.state !== 'asking') {
-      this.#closeCard(id, requestId, 'cancelled', r?.back);
+      this.#closeCard(id, requestId, 'cancelled');
       throw Object.assign(new Error('This request is no longer open.'), { deliveryNotSent: true });
     }
     // A card that asks for the password takes no note: an owner who types
@@ -499,8 +499,7 @@ export class AdminRuns {
     const option = decision.option === 'deny' ? 'deny' : decision.option === 'always' ? 'always' : 'allow';
     // Nobody waits for the answer any more: do not run an admin command for no one.
     if (option !== 'deny' && this.now() - r.polledAt > GONE_MS) {
-      this.#finish(r, 'cancelled', { message: 'The agent stopped asking.' });
-      this.#closeCard(id, requestId, 'cancelled', r.back);
+      this.#gone(r);
       throw Object.assign(new Error('The agent stopped waiting. Helm did not run the command.'), { deliveryNotSent: true });
     }
     // The card asked for the password. The app saves it with sudo.setup
@@ -509,14 +508,26 @@ export class AdminRuns {
     if (option !== 'deny' && this.#wantsPassword(r)) {
       throw Object.assign(new Error(typePasswordMessage(this.machineName())), { deliveryNotSent: true });
     }
-    this.#closeCard(id, requestId, option, r.back);
+    this.#closeCard(id, requestId, option);
     if (option === 'deny') { this.#finish(r, 'denied'); return { ok: true }; }
     if (option === 'always') {
       r.until = this.now() + ALLOW_MS;
       this.#allows.set(id, r.until);
     }
-    this.#run(r);
+    // An admin command never runs for a caller that is gone: a killed
+    // `helm sudo` looks alive for a while. Its next call starts the command.
+    r.state = 'allowed';
+    this.#wake(r);
+    setTimeout(() => { if (r.state === 'allowed') this.#gone(r); }, this.confirmMs).unref?.();
     return { ok: true };
+  }
+
+  /** The caller is gone, so the command does not run. The chat says so. */
+  #gone(r) {
+    this.#closeCard(r.sessionId, r.requestId, 'cancelled');
+    this.#finish(r, 'cancelled', { message: 'The agent stopped asking.' });
+    this.#note(r, false);
+    this.#note(r, true, NOT_RUN);
   }
 
   #run(r) {
@@ -586,8 +597,7 @@ export class AdminRuns {
     const now = this.now();
     for (const [id, r] of this.#requests) {
       if (r.state === 'asking' && now - r.polledAt > GONE_MS) {
-        this.#finish(r, 'cancelled', { message: 'The agent stopped asking.' });
-        this.#closeCard(r.sessionId, id, 'cancelled', r.back);
+        this.#gone(r);
       }
       if (!['asking', 'running'].includes(r.state) && now - (r.readAt ?? r.endedAt ?? now) > KEEP_RESULT_MS) this.#requests.delete(id);
     }
