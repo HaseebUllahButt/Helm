@@ -134,7 +134,8 @@ export class DotRelay {
       return;
     }
     for (const m of this.#items.filter((x) => !x.sent)) {
-      const text = `[Helm · ${m.title} · #${m.tag}]\n${m.text}\n\n(Start each reply about this with #${m.tag})`;
+      const short = m.chat ? '. Answer only what I asked, in 60 words or fewer. If I asked nothing, do not reply.' : '';
+      const text = `[Helm · ${m.title} · #${m.tag}]\n${m.text}\n\n(Start each reply about this with #${m.tag}${short})`;
       try {
         for (let at = 0; at < text.length; at += PART) await ask(page, dotText, { tag: m.tag, part: text.slice(at, at + PART), first: !at });
         const done = await ask(page, dotSend, { tag: m.tag });
@@ -146,6 +147,8 @@ export class DotRelay {
     const found = await ask(page, dotReplies, { tags: waiting.map((m) => m.tag) });
     for (const m of waiting) {
       for (const r of found.filter((x) => x.tag === m.tag)) {
+        // Dot can quote our message above its answer. Keep only the answer.
+        r.text = r.text.replace(/^\[Helm · [\s\S]*?\(Start each reply about this with #[^)]*\)\s*(?=\S)/, '');
         if (m.replies.some((x) => x.id === r.id)) continue;
         // Dot writes in pieces: take a reply when its text stops changing.
         const draft = (m.draft ??= {})[r.id];

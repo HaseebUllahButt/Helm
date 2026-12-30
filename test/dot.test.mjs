@@ -20,7 +20,8 @@ const PAGE = `<div id="chat"><article class="message-row"><time datetime="2026-0
   box.addEventListener('input', () => button.setAttribute('aria-disabled', String(!box.innerText.trim())));
   button.onclick = () => { const text = box.innerText.trim(); window.sent.push(text); box.innerText = ''; row(true, text);
     const tag = text.match(/#[0-9a-f]{6}/)[0]; row(false, 'About other work');
-    const answer = row(false, tag + ' first'); setTimeout(() => { answer.innerText = tag + ' first and last'; }, 300); };
+    const quote = text.includes('early') ? text + '\\n\\n' : '';
+    const answer = row(false, quote + tag + ' first'); setTimeout(() => { answer.innerText = quote + tag + ' first and last'; }, 300); };
 </script>`;
 
 test('each message reaches Dot once and each reply returns to its own chat', { timeout: 60_000 }, async (t) => {
@@ -65,6 +66,7 @@ test('each message reaches Dot once and each reply returns to its own chat', { t
   const reply = once(events, 'reply');
   relay = start();
   await reply;
+  // Dot quoted the message above its answer: the chat gets only the answer.
   // The first answer to the send was lost. The retry sent no second copy.
   assert.equal(await sent('aaaaa1'), 1);
   assert.deepEqual(woken, [['one', '#aaaaa1 first and last']]);

@@ -172,7 +172,7 @@ test('readInput takes piped input, and gives up on a pipe that stays silent', as
 
 test('one Dot inbox handles both PCs and never treats message text as arguments', async t => {
   const { stores } = fixture(t);
-  const inbox = { tools: stores.bb22 };
+  const inbox = { tools: stores.bb22, dot: { add() {} } };
   const call = (from, params) => Daemon.prototype.dispatch.call(inbox, 'dot.inbox', params, from);
   const id = '1234567890abcdef';
   await assert.rejects(call('Laptop', { action: 'history' }), /unavailable/);
