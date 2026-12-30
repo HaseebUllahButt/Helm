@@ -1,7 +1,7 @@
 import { CodexLogin } from '../CodexLogin';
 import type { LoginChoice } from '../accountsCache';
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from 'react';
-import { accountsFrom, loadPrefs, recentFolders, rememberFolder, savePrefs, type Account, type PickerPrefs } from '../accounts';
+import { accountsFrom, loadPrefs, savePrefs, type Account, type PickerPrefs } from '../accounts';
 import { watchAccounts } from '../accountsCache';
 import { type Client, type Environment, type ModelList, type Session } from '../client';
 import { EngineMark } from '../EngineMark';
@@ -43,11 +43,6 @@ export interface HomeMachine {
 const PICKED = 'helm:home-machine';
 const savedPick = () => { try { return localStorage.getItem(PICKED); } catch { return null; } };
 
-/** Where the phone's New chat screen starts. `folder` is '' for a chat with no folder. */
-export interface StartPlace { envId?: string; folder?: string }
-const DOT = 'dot:';
-const leaf = (path: string) => path.replace(/\/+$/, '').split('/').pop() || path;
-
 type Picks = { model?: string; effort?: string; mode?: string; speed?: string };
 
 /**
@@ -56,16 +51,8 @@ type Picks = { model?: string; effort?: string; mode?: string; speed?: string };
  * thinking, permissions. Under it, one row per machine opens that machine.
  * Waiting chats also appear here so the owner can answer without leaving Home.
  */
-export function Home({ client, machines, needs, brain, near, place, last, onOtherFolder, onFolder, onDot, onOpenMachine, onDashboard, onStart, onBack }: {
+export function Home({ client, machines, needs, brain, near, onOpenMachine, onDashboard, onStart, onBack }: {
   onBack?: () => void;
-  /** Set on a phone, where this screen is New chat: it also offers the folder. */
-  place?: StartPlace;
-  /** The folder of the last chat, on its machine. */
-  last?: { envId: string; folder: string } | null;
-  /** Look for a folder that is not in the short list. */
-  onOtherFolder?: (envId: string) => void;
-  onFolder?: (envId: string, folder: string) => void;
-  onDot?: () => void;
   client: Client;
   machines: HomeMachine[];
   needs?: ReactNode;
@@ -80,7 +67,7 @@ export function Home({ client, machines, needs, brain, near, place, last, onOthe
 }) {
   const envs = machines.map((m) => m.env);
   const online = envs.filter((env) => env.online);
-  const [picked, setPicked] = useState<string | null>(() => (place ? place.envId ?? last?.envId : null) ?? near ?? savedPick());
+  const [picked, setPicked] = useState<string | null>(() => near ?? savedPick());
   const machine = online.find((e) => e.id === picked) ?? online.find((e) => e.id === savedPick()) ?? online[0] ?? null;
   const [logins, setLogins] = useState<LoginChoice[]>([]);
   const [accounts, setAccounts] = useState<Account[] | null>(null);
@@ -88,12 +75,7 @@ export function Home({ client, machines, needs, brain, near, place, last, onOthe
   const [account, setAccount] = useState('');
   const [catalog, setCatalog] = useState<ModelList | null>(null);
   const [picks, setPicks] = useState<Picks>({});
-  const [sheet, setSheet] = useState<'machine' | 'agent' | 'folder' | null>(null);
-  // The folder of the last chat on this machine, unless one was picked here.
-  const [chosen, setChosen] = useState<StartPlace | null>(place?.folder !== undefined ? place : null);
-  useEffect(() => { if (place?.folder !== undefined) { setChosen(place); if (place.envId) setPicked(place.envId); } }, [place]);
-  const folder = !place || !machine ? '' : chosen && (!chosen.envId || chosen.envId === machine.id) ? chosen.folder ?? ''
-    : last?.envId === machine.id ? last.folder : recentFolders(machine.id)[0] ?? '';
+  const [sheet, setSheet] = useState<'machine' | 'agent' | null>(null);
   // The words outlive this screen, like a chat's.
   const storage = useDraftStorage('home', 'new-chat');
   const [text, setTextNow] = useState(storage.initial);
@@ -176,13 +158,12 @@ export function Home({ client, machines, needs, brain, near, place, last, onOthe
     }
     const env = machine.id;
     const params = {
-      ...(folder ? { cwd: folder } : { quick: true }), profileId: agent.profile.id,
+      quick: true, profileId: agent.profile.id,
       model: picks.model || undefined, effort: now.effort || undefined,
       mode: now.mode && now.mode !== 'plan' ? now.mode : undefined, speed: now.speed || undefined,
     };
-    if (folder) { rememberFolder(env, folder); onFolder?.(env, folder); }
     try { onStart(
-      { startParams: params, envId: env, machine: machine.name, title: folder ? leaf(folder) : 'Sketch', folder: folder || null, account: agent.account, profileId: agent.profile.id, engine: agent.engine, agent: engineOf(agent.engine).label },
+      { startParams: params, envId: env, machine: machine.name, title: 'Sketch', folder: null, account: agent.account, profileId: agent.profile.id, engine: agent.engine, agent: engineOf(agent.engine).label },
       () => client.rpc<{ session: Session }>(env, 'session.start', params, 70_000).then((r) => r.session),
       text.trim(),
     ); setText(''); } catch (e) { setError(errorMessage(e, { machine: machine.name })); }
@@ -190,7 +171,7 @@ export function Home({ client, machines, needs, brain, near, place, last, onOthe
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); start(); }
   };
-  const open = (which: 'machine' | 'agent' | 'folder') => { controls.close(); setSheet((s) => s === which ? null : which); };
+  const open = (which: 'machine' | 'agent') => { controls.close(); setSheet((s) => s === which ? null : which); };
 
   const running = machines.reduce((n, m) => n + m.running, 0);
   const waiting = machines.reduce((n, m) => n + m.waiting, 0);
@@ -207,7 +188,7 @@ export function Home({ client, machines, needs, brain, near, place, last, onOthe
     <>
     {onBack && <div className="bar">
       <button type="button" className="iconbtn back" aria-label="Back" onClick={onBack}><BackIcon /></button>
-      <div className="titles"><h1>New chat</h1></div>
+      <div className="titles"><h1>Chat now</h1></div>
     </div>}
     <div className="scroll"><div className="pad column home">
       <div className="home-hero">
@@ -224,10 +205,8 @@ export function Home({ client, machines, needs, brain, near, place, last, onOthe
         {sheet === 'machine' && machine ? (
           <ChoiceSheet
             title="Machine" current={machine.id}
-            choices={[...online.map((e) => ({ id: e.id, label: e.name, icon: <Icon name="machine" size={14} /> })),
-              ...(place && onDot ? [{ id: DOT, label: 'Dot', hint: 'Message your Dot', icon: <Icon name="chat" size={14} /> }] : [])]}
+            choices={online.map((e) => ({ id: e.id, label: e.name, icon: <Icon name="machine" size={14} /> }))}
             onPick={(id) => {
-              if (id === DOT) { onDot?.(); return; }
               setPicked(id); setSheet(null); setError('');
               try { localStorage.setItem(PICKED, id); } catch { /* this visit only */ }
               box.current?.focus();
@@ -241,21 +220,11 @@ export function Home({ client, machines, needs, brain, near, place, last, onOthe
             onPick={(id) => { setAccount(id); setSheet(null); box.current?.focus(); }}
             onClose={() => setSheet(null)}
           />
-        ) : sheet === 'folder' && machine ? (
-          <ChoiceSheet
-            title={`Folder on ${machine.name}`} current={folder}
-            choices={[{ id: '', label: 'No folder', hint: 'A sketch', icon: <Icon name="chat" size={14} /> },
-              ...[...new Set([folder, last?.envId === machine.id ? last.folder : '', ...recentFolders(machine.id)])].filter(Boolean)
-                .map((path) => ({ id: path, label: leaf(path), hint: path, icon: <Icon name="folder" size={14} /> }))]}
-            onPick={(path) => { setChosen({ envId: machine.id, folder: path }); setSheet(null); box.current?.focus(); }}
-            onClose={() => setSheet(null)}
-            footer={onOtherFolder && <button type="button" className="linkish home-other" onClick={() => { setSheet(null); onOtherFolder(machine.id); }}>Other folder…</button>}
-          />
         ) : controls.sheet}
         <form className="home-ask" onSubmit={(e) => { e.preventDefault(); start(); }}>
           <textarea
             data-saved="" ref={box} rows={2} value={text} autoFocus
-            placeholder={machine ? place ? 'Ask anything…' : 'Name a project or describe the work…' : 'No machine is online.'} aria-label="Ask anything"
+            placeholder={machine ? 'Name a project or describe the work…' : 'No machine is online.'} aria-label="Ask anything"
             disabled={!machine} onChange={(e) => setText(e.target.value)} onKeyDown={onKey}
           />
           <div className="home-ask-bar">
@@ -265,11 +234,6 @@ export function Home({ client, machines, needs, brain, near, place, last, onOthe
                 <i className="cg"><Icon name="machine" size={13} /></i>
                 <span className="chip-label">{machine?.name ?? 'No machine'}</span>
               </button>
-              {place && <button type="button" className={`chip-pick${sheet === 'folder' ? ' on' : ''}`} disabled={!machine}
-                aria-label={`Folder: ${folder || 'none'}`} title="Pick the folder" onClick={() => open('folder')}>
-                <i className="cg"><Icon name="folder" size={13} /></i>
-                <span className="chip-label">{folder ? leaf(folder) : 'No folder'}</span>
-              </button>}
               <button type="button" className={`chip-pick account${sheet === 'agent' ? ' on' : ''}`} disabled={!machine || !shown.length}
                 aria-label={`Agent: ${agent ? agentName(agent) : accounts ? 'none' : 'finding agents'}`} title="Pick the agent" onClick={() => open('agent')}>
                 {agent && <EngineMark engine={engineOf(agent.engine).cls} />}
