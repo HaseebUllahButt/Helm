@@ -144,7 +144,10 @@ owner's home or network to bypass this check.
   network path. A lost packet can hold later pictures until it arrives.
   The engine writes to a loopback socket, so its TCP timings cover only
   that socket. `--behind-tls-proxy` makes the engine pace the stream from
-  the viewer's acknowledgements. The viewer draws as soon as it can and
+  the viewer's acknowledgements. On a long path it measures the line's speed
+  and tells a lost packet (no replies for a moment) from a full line (late
+  replies): only a full line lowers the quality. A slow, long path also gets
+  a tighter video mode, which costs more CPU. The viewer draws as soon as it can and
   keeps one decoded picture while it waits to draw again. To find a slow
   path, compare the engine's write time with the viewer's receive time.
 - **Linux only** for now: X11, or Wayland on niri, sway or Hyprland. GNOME

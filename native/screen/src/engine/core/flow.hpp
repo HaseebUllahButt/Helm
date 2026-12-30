@@ -63,8 +63,15 @@ struct FlowControl {
     bool sent = false;
     uint64_t sent_us = 0;
     bool recent_switch = false;
+    /** Delivery state when the frame left, to measure the speed of the path when its reply comes. */
+    uint64_t delivered = 0, delivered_us = 0, first_sent_us = 0;
   };
   std::deque<Frame> frames;
+  /** Highest delivery speed seen lately. An average would count each gap after a lost packet as a slower line. */
+  WindowExtreme speed{{}, false};
+  uint64_t delivered_bytes = 0, delivered_us = 0, first_sent_us = 0, congested_since_us = 0;
+  /** Last measured speed, and the last time the limits here held a picture back. A quiet desktop sends little, which says nothing about the line. */
+  uint64_t path_speed = 0, limited_us = 0;
   size_t bytes = 0;
   /** Largest frame this generation; capture pauses while the byte budget left could not hold one, since enqueue rejects a frame that does not fit and the server then closes the stream. */
   size_t largest_frame = 0;
@@ -147,6 +154,19 @@ struct FlowControl {
   }
   /** Bitrate decisions without TCP statistics: the standing network queue against the same limit as the pause. */
   Pressure networkPressure(uint64_t now) const { return levelOf(standingNetworkQueueUs(now)); }
+  /** Without TCP statistics, a path longer than two frames is paced by its measured speed. */
+  bool longPath() const { return !transport_available && path_rtt.overall(0) > 2 * frameIntervalUs(); }
+  uint64_t speedWindowUs() const { return std::max<uint64_t>(3000000, 10 * path_rtt.overall(0)); }
+  uint64_t pathSpeed() const {
+    return std::clamp(path_speed ? path_speed : target_bitrate, min_bitrate, max_bitrate);
+  }
+  /** A lost packet stops every reply until it arrives again. A full line only makes the replies late, one after another. */
+  bool replyGap(uint64_t now) const {
+    if (!longPath() || frames.empty() || !frames.front().sent) return false;
+    const auto& oldest = frames.front();
+    const uint64_t expected = std::max(last_progress_us, oldest.sent_us + path_rtt.overall(0));
+    return now > expected + 2 * frameIntervalUs() + uint64_t(oldest.bytes) * 16000000 / pathSpeed();
+  }
   unsigned frameLimit() const {
     const uint64_t count = (timeout_us * frame_rate + 999999) / 1000000;
     return unsigned(std::clamp<uint64_t>(count, 2, max_frames));
@@ -177,16 +197,16 @@ struct FlowControl {
   bool pausedWithTransport(uint64_t now) const {
     return oldestAge(now) >= transportAgeLimitUs() || frames.size() >= window || senderQueueUs() >= 3 * frameIntervalUs();
   }
+  /** Bytes to keep on a long path. A frame count cannot bound a burst of large frames, so allow one measured
+      round trip, with one interval to admit the next frame. The repeat of a lost packet takes one more round trip: fill that too. */
+  uint64_t pathBytes(bool gap) const {
+    const uint64_t rate = path_speed ? pathSpeed() * 6 / 5 : target_bitrate;
+    return rate * (path_rtt.overall(0) * (gap ? 2 : 1) + frameIntervalUs()) / 8000000;
+  }
   bool pausedWithoutTransport(uint64_t now) const {
-    if (levelOf(standingQueueUs(now)) == Pressure::paused) return true;
-    const uint64_t path = path_rtt.overall(0);
-    const uint64_t interval = frameIntervalUs();
-    if (path <= 2 * interval || frames.empty()) return false;
-    // A frame count cannot bound a burst of large frames. Keep one measured
-    // round trip of bytes in flight, with one interval to admit the next frame.
-    const uint64_t delivered = goodput_bps > 0 ? uint64_t(goodput_bps * 1.2) : target_bitrate;
-    const uint64_t rate = std::clamp(delivered, min_bitrate, target_bitrate);
-    return bytes >= rate * (path + interval) / 8000000;
+    const bool gap = replyGap(now);
+    if (!gap && levelOf(standingQueueUs(now)) == Pressure::paused) return true;
+    return longPath() && !frames.empty() && bytes >= pathBytes(gap);
   }
   bool paused(uint64_t now) const {
     return bytes + largest_frame > max_bytes || (transport_available ? pausedWithTransport(now) : pausedWithoutTransport(now));
@@ -207,7 +227,10 @@ struct FlowControl {
     for (auto& frame : frames) {
       if (frame.sent) continue;
       if (frame.sequence != seq) return false;
-      frame.sent = true; frame.sent_us = now; return true;
+      if (&frame == &frames.front()) first_sent_us = delivered_us = now;
+      frame.sent = true; frame.sent_us = now;
+      frame.delivered = delivered_bytes; frame.delivered_us = delivered_us; frame.first_sent_us = first_sent_us;
+      return true;
     }
     return false;
   }
@@ -235,6 +258,11 @@ struct FlowControl {
       previous_sent_us = frame.sent_us;
       sample_bytes += frame.bytes; ++sample_acks;
     }
+    delivered_bytes += frame.bytes; delivered_us = now; first_sent_us = frame.sent_us;
+    const uint64_t took = std::max(frame.sent_us - frame.first_sent_us, now - std::min(now, frame.delivered_us));
+    const uint64_t measured = took ? (delivered_bytes - frame.delivered) * 8000000 / took : 0;
+    if (measured && (limited_us >= frame.sent_us || measured >= path_speed)) speed.push(now, measured, base_window_us);
+    path_speed = speed.over(now, speedWindowUs(), path_speed);
     bytes -= frame.bytes; frames.pop_front(); ++acknowledged; last_progress_us = now;
     update(now);
     return true;
@@ -270,13 +298,13 @@ struct FlowControl {
     }
     update(now);
   }
-  void clearTransport() {
+  void clearTransport(uint64_t now) {
     if (!transport_available) return;
     transport = {}; transport_available = false; delivery_rate_bps = last_transport_update_us = 0;
     delivery_samples.clear();
     sample_start_us = sample_bytes = sample_acks = previous_sent_us = 0;
     goodput_bps = 0;
-    updateWindow();
+    updateWindow(now);
   }
   void windowWithTransport() {
     const uint64_t count = transport.min_rtt_us ?
@@ -284,13 +312,13 @@ struct FlowControl {
         (pause_age_us * frame_rate + 999999) / 1000000;
     window = unsigned(std::clamp<uint64_t>(count, 2, frameLimit()));
   }
-  void windowWithoutTransport() {
+  void windowWithoutTransport(uint64_t now) {
     // Keep the path busy plus one frame to draw. A slow encode or a viewer backlog
     // must not increase the number of older pictures allowed ahead of the next input.
     window = acknowledged ? unsigned(std::clamp(
-        std::ceil(double(path_rtt.overall(0)) * frame_rate / 1000000.0) + 1.0, 2.0, double(frameLimit()))) : 1;
+        std::ceil(double(path_rtt.overall(0)) * (replyGap(now) ? 2 : 1) * frame_rate / 1000000.0) + 1.0, 2.0, double(frameLimit()))) : 1;
   }
-  void updateWindow() { transport_available ? windowWithTransport() : windowWithoutTransport(); }
+  void updateWindow(uint64_t now) { transport_available ? windowWithTransport() : windowWithoutTransport(now); }
   void bitrateWithTransport(uint64_t now) {
     expireDelivery(now);
     const uint64_t elapsed = now - std::min(now, last_transport_update_us);
@@ -322,23 +350,37 @@ struct FlowControl {
     const uint64_t interval = sample_start_us ? now - std::min(now, sample_start_us) : 0;
     if (busy && interval >= 500000) goodput_bps = double(sample_bytes) * 8000000.0 / interval;
     const Pressure state = networkPressure(now);
-    if (frames.size() >= 2 && bytes >= std::min<uint64_t>(target_bitrate / 80, 65536) &&
-        state >= Pressure::congested &&
+    const bool far = longPath(), gap = replyGap(now);
+    if (state < Pressure::congested || gap) congested_since_us = 0;
+    else if (!congested_since_us) congested_since_us = now;
+    // The replies after a gap are late too. Only a queue that stays means a full line.
+    const bool full = congested_since_us && (!far || now - congested_since_us >= 2 * frameIntervalUs());
+    if (full && frames.size() >= 2 && bytes >= std::min<uint64_t>(target_bitrate / 80, 65536) &&
         now - last_decrease_us >= 500000) {
       uint64_t next = target_bitrate * 3 / 4;
-      if (busy && interval >= 500000) next = std::min(next, uint64_t(goodput_bps * 0.9));
+      if (far) next = std::min(next, uint64_t(double(pathSpeed()) * 0.85));
+      else if (busy && interval >= 500000) next = std::min(next, uint64_t(goodput_bps * 0.9));
       target_bitrate = std::max<uint64_t>(min_bitrate, next); last_decrease_us = now;
       last_increase_us = now;
+    } else if (far && !gap && path_speed && limited_us == now && target_bitrate > pathSpeed() &&
+               now - last_decrease_us >= 500000) {
+      // The byte limit keeps the queue short, so no queue shows that the pictures are too large for this line.
+      target_bitrate = std::max(min_bitrate, pathSpeed() * 9 / 10); last_decrease_us = last_increase_us = now;
     } else if (busy && interval >= 1000000 && state == Pressure::clear &&
-               now - last_increase_us >= 1000000 && now - last_decrease_us >= 2000000) {
+               now - last_increase_us >= (far ? 500000 : 1000000) && now - last_decrease_us >= 2000000) {
       // CRF can emit far below its cap; prompt ACKs of sustained demand permit a probe.
-      target_bitrate = std::min<uint64_t>(max_bitrate, target_bitrate + target_bitrate / 10);
+      uint64_t next = target_bitrate + target_bitrate / 10;
+      // The line already carried more than this. Go there in a few steps.
+      if (far) next = std::max(next, std::min(target_bitrate * 3 / 2, pathSpeed() * 17 / 20));
+      target_bitrate = std::min(max_bitrate, next);
       last_increase_us = now;
     }
     if (interval >= 1000000) { sample_start_us = now; sample_bytes = sample_acks = 0; }
   }
   void update(uint64_t now) {
-    updateWindow();
+    updateWindow(now);
+    // Many small frames can fill the frame count while the line is half empty. Only the byte limit shows a full line.
+    if (longPath() && !frames.empty() && bytes >= pathBytes(replyGap(now))) limited_us = now;
     transport_available ? bitrateWithTransport(now) : bitrateWithoutTransport(now);
   }
 };

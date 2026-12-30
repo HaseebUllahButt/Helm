@@ -159,7 +159,7 @@ void Server::updateFlow() {
   { std::lock_guard<std::mutex> lock(mutex);
     const auto now = nowUs();
 #ifdef __linux__
-    if (sample) flow.sampleTransport(*sample, now); else flow.clearTransport();
+    if (sample) flow.sampleTransport(*sample, now); else flow.clearTransport(now);
 #endif
     flow.update(now);
     gen = generation; window = flow.window; bitrate = std::min(flow.frameBitrate(), video_rate_limit); paused = flow.paused(now);
