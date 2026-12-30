@@ -1,5 +1,5 @@
 import type { TaskTransferResult } from './client';
-import { keep } from './keep';
+import { dropCopies, keep } from './keep';
 import { workspaceScope } from './workspaceCache';
 
 export interface TaskSendRequest {
@@ -20,11 +20,9 @@ export const taskSendKey = (token: string | undefined, machine: string, folder: 
   `helm.task-send:${JSON.stringify([workspaceScope(token) || 'local', machine, folder, chat ?? null])}`;
 
 export function readTaskSend(key: string): SavedTaskSend | null {
-  let text: string | null;
-  // A browser that blocks reads holds nothing from before.
-  try { text = keep.get(key); } catch { return null; }
-  if (!text) return null;
   try {
+    const text = keep.get(key);
+    if (!text) return null;
     const value = JSON.parse(text) as SavedTaskSend;
     if (!/^[a-f0-9]{24}$/.test(value?.request?.handoffId) || !value.request.targetMachineId || !value.request.profileId) throw new Error();
     return value;
@@ -36,7 +34,14 @@ export function prepareTaskSend(key: string, request: TaskSendRequest): SavedTas
   const saved = readTaskSend(key);
   if (saved) return saved;
   const record = { request: JSON.parse(JSON.stringify(request)) };
-  keep.set(key, JSON.stringify(record));
+  // Memory is not enough here: after a reload, a second send would start the task twice.
+  if (!keep.set(key, JSON.stringify(record))) {
+    dropCopies();
+    if (!keep.set(key, JSON.stringify(record))) {
+      keep.remove(key);
+      throw new Error('This browser is full or blocks storage. No task was sent. Free some space and try again.');
+    }
+  }
   return record;
 }
 
