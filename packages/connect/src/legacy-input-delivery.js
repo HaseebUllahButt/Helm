@@ -198,7 +198,9 @@ export class LegacyInputDelivery {
     // 'compact' or 'full': what to do with a big history whose cache expired.
     const history = ['compact', 'full'].includes(params.history) ? params.history : undefined;
     const request = { id, data, attachments, references, delivery, ...(source === 'agent' ? { source } : {}), ...(history ? { history } : {}) };
+    // A retry can come from another place. Only the message itself decides if it is the same one.
     const digest = hash(request);
+    if (params.machine) request.machine = params.machine;
     // Bind an ID to both its sender and its original target/content.
     const key = this.#key(messageId, caller, chatScoped ? id : undefined);
     const paths = this.#paths(key);
@@ -210,7 +212,7 @@ export class LegacyInputDelivery {
       if ((previous.id ?? saved?.id ?? id) !== id) throw failure('messageId already belongs to a different message', 'delivery_conflict');
       if (receipt?.error?.noWrite && (params.retryFrom == null || params.retryFrom === (receipt.attempt ?? 0)) && !this.#active.has(key)) {
         const stored = saved ?? request;
-        if (hash(stored) !== (receipt.requestDigest ?? receipt.digest)) throw failure('Helm cannot verify the saved message to retry.', 'delivery_conflict');
+        if ((saved || receipt.requestDigest ? hash(stored) : digest) !== (receipt.requestDigest ?? receipt.digest)) throw failure('Helm cannot verify the saved message to retry.', 'delivery_conflict');
         const queued = this.sessions.events?.applyQueuedInputEdit?.(id, turnOf(key, receipt.attempt), stored) ?? stored;
         const edited = this.#restorePictures(queued);
         const retry = { key, digest: receipt.digest, request: edited, messageId,
@@ -229,7 +231,7 @@ export class LegacyInputDelivery {
       // The record outlives a crash, so the chat it names must as well.
       this.sessions.flush?.();
       for (const folder of ['pending', 'receipts']) mkdirSync(join(this.dir, folder), { recursive: true, mode: 0o700 });
-      const record = { key, digest, request, messageId, generation: session.stopGeneration ?? 0 };
+      const record = { key, digest, request, ...(request.machine ? { requestDigest: hash(request) } : {}), messageId, generation: session.stopGeneration ?? 0 };
       this.#write(paths.pending, record);
       this.#index(record, key);
     }

@@ -335,6 +335,7 @@ export class SessionResume {
           references: e.references ?? [],
           referenceContext: e.referenceContext,
           introduce: e.introduce === true,
+          machine: e.machine,
           stopGeneration: s.stopGeneration ?? 0,
           queued: true,
         });
@@ -525,6 +526,7 @@ export class SessionResume {
           references: e.references ?? [],
           referenceContext: e.referenceContext,
           introduce: e.introduce === true,
+          machine: e.machine,
           stopGeneration: s.stopGeneration ?? 0,
           queued: true,
         });
