@@ -609,7 +609,7 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
             error: 'Too many wrong codes. This link is closed. Run helm add controller to make a new one.',
           });
         }
-        return json(res, 401, { error: 'bad password' });
+        return json(res, 401, { error: 'This code is wrong. Check it and try again.' });
       }
 
       confirmNetwork(net);

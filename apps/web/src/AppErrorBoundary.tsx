@@ -1,5 +1,5 @@
 import { Component, type ReactNode } from 'react';
-import { reloadApp } from './reload';
+import { reloadApp, reloadOnce } from './reload';
 
 /** A failed lazy import must not erase the whole installed app. */
 export class AppErrorBoundary extends Component<{
@@ -10,7 +10,10 @@ export class AppErrorBoundary extends Component<{
 
   static getDerivedStateFromError(error: Error) { return { error }; }
 
-  componentDidCatch(error: Error) { console.warn('Helm screen failed:', error); }
+  componentDidCatch(error: Error) {
+    console.warn('Helm screen failed:', error);
+    if (!this.props.reload) reloadOnce();
+  }
 
   render() {
     const error = this.state.error;

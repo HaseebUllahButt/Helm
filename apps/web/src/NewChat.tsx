@@ -463,7 +463,7 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
     const env = machine.id;
     try {
       onStarting(
-        { startParams: params, envId: env, title: quick ? 'Sketch' : where(folder), folder: quick ? null : folder, account: a.account, profileId: a.profile.id, engine: a.engine, agent: engineOf(a.engine).label },
+        { startParams: params, envId: env, machine: machine.name, title: quick ? 'Sketch' : where(folder), folder: quick ? null : folder, account: a.account, profileId: a.profile.id, engine: a.engine, agent: engineOf(a.engine).label },
         () => client.rpc<{ session: Session }>(env, 'session.start', params, cloneFrom ? 120_000 : 70_000).then((r) => r.session),
       );
       onClose();

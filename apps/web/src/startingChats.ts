@@ -17,6 +17,8 @@ import { keep } from './keep';
 export interface StartInfo {
   startParams?: Record<string, unknown>;
   envId: string;
+  /** The machine's name, for an error. */
+  machine?: string;
   title: string;
   /** Where it runs, as the picker showed it; null for a quick chat. */
   folder: string | null;
@@ -263,7 +265,7 @@ function attempt(client: Client, chat: StartingChat) {
       notify(chat);
     },
   ).catch((e) => {
-    active.delete(chat.id); chat.state = 'failed'; chat.error = errorMessage(e);
+    active.delete(chat.id); chat.state = 'failed'; chat.error = errorMessage(e, { machine: chat.machine, account: chat.profileId });
     chat.errorCode = typeof e?.code === 'string' ? e.code : undefined;
     if (chat.errorCode === 'start_replaced') {
       chat.message = chat.draft = ''; chat.messageId = undefined;

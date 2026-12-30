@@ -1826,7 +1826,7 @@ function Shell({ client, conn, onSignOut }: {
             {/* Setup, spend and pairing are a page of their own now - the
                 gear up top. */}
             <ErrorBar text={error} onClose={() => setError('')} />
-            {envError && <p className="note" role="status">{envs.length ? 'Helm shows saved chats and is reconnecting.' : 'Helm is connecting to your machines.'}</p>}
+            {envError && status !== 'offline' && <p className="note" role="status">{envs.length ? 'Helm shows saved chats and is reconnecting.' : 'Helm is connecting to your machines.'}</p>}
           </div>
           {/* Settled sits at the foot of the sidebar, folded at first: the
               chats you already looked at (owner, 2026-10-30). */}

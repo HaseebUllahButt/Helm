@@ -162,7 +162,7 @@ export function Home({ client, machines, needs, brain, near, onOpenMachine, onDa
       mode: now.mode && now.mode !== 'plan' ? now.mode : undefined, speed: now.speed || undefined,
     };
     try { onStart(
-      { startParams: params, envId: env, title: 'Sketch', folder: null, account: agent.account, profileId: agent.profile.id, engine: agent.engine, agent: engineOf(agent.engine).label },
+      { startParams: params, envId: env, machine: machine.name, title: 'Sketch', folder: null, account: agent.account, profileId: agent.profile.id, engine: agent.engine, agent: engineOf(agent.engine).label },
       () => client.rpc<{ session: Session }>(env, 'session.start', params, 70_000).then((r) => r.session),
       text.trim(),
     ); setText(''); } catch (e) { setError(errorMessage(e, { machine: machine.name })); }
