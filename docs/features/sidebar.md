@@ -4,7 +4,7 @@ On a phone the sidebar is the Home screen. To get there, press `click Back`
 until `text` starts with "helm / Search anything".
 
 ## Sidebar header
-- Open Settings and select **Customize sidebar** under Appearance.
+- Open Settings, then Appearance, and select **Sidebar picture**.
   Pick a scene and its lighting. Art keeps the original colours.
   Auto uses the device clock.
   Motion respects the device setting for reduced motion. Plain hides the art.

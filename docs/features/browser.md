@@ -92,8 +92,9 @@ and recipient. Check both again before sending.
   `helm browser mode extended --restart` only when the owner asks.
   `helm browser main` lists browsers; add a name to save the main browser.
   Settings has the same main browser list. `helm browser mode` shows the state; `helm browser mode window` turns it
-  off. Settings > a machine > Your browser shows the same state, with
-  Restart now, Set up (Google Chrome, Edge), Use my browser and Turn off.
+  off. Settings > Machines > a machine > Browser for agents shows the
+  same state. Its one button is the next step: Restart now, Set up (Google
+  Chrome, Edge), Use my browser, or Use Helm's window instead.
   `helm browser setup` is Set up for an agent, only when the owner asks.
 - **Prove:** a real Chromium with the add-on loaded, driven through
   `BrowserManager`: open, look, type, click, check, screenshot, a Helm
