@@ -134,7 +134,7 @@ export class DotRelay {
       return;
     }
     for (const m of this.#items.filter((x) => !x.sent)) {
-      const short = m.chat ? '. Answer only what I asked, in 60 words or fewer. If I asked nothing, do not reply.' : '';
+      const short = m.chat ? '. Answer only what I asked, in 60 words or fewer. If I asked for a full or exact text, send all of it, at any length. If I asked nothing, do not reply.' : '';
       const text = `[Helm · ${m.title} · #${m.tag}]\n${m.text}\n\n(Start each reply about this with #${m.tag}${short})`;
       try {
         for (let at = 0; at < text.length; at += PART) await ask(page, dotText, { tag: m.tag, part: text.slice(at, at + PART), first: !at });
