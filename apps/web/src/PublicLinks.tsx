@@ -3,6 +3,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import type { Client, Environment } from './client';
 import { Icon } from './Icon';
 import { openPrivateLink } from './privateLink';
+import { ErrorBar } from './ErrorBar';
 
 interface Share { name: string; port: number; password: boolean; private?: boolean; automation?: boolean; url: string | null; createdAt: number; expiresAt?: number }
 
@@ -135,7 +136,7 @@ export function PublicLinks({ client, env }: { client: Client; env: Environment 
       )}
       {shares?.some((s) => !s.url) && <p className="note">No machine has a public address. These Spins do not open outside your network.</p>}
       {notice && <p className="note">{notice}</p>}
-      {error && <div className="error">{error}</div>}
+      <ErrorBar text={error} onClose={() => setError('')} />
     </div>
   );
 }

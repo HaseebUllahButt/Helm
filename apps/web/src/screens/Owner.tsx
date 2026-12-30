@@ -5,6 +5,7 @@ import { BackIcon, Icon } from '../Icon';
 import type { Client, Environment } from '../client';
 import { useLiveInterval } from '../useLiveInterval';
 import { ago } from './common';
+import { ErrorBar } from '../ErrorBar';
 
 /** The owner's preferences as every machine holds them (protocol/owner.js). */
 type OwnerRecord = {
@@ -164,7 +165,7 @@ export function OwnerView({ client, envs, onBack }: { client: Client; envs: Envi
               )}
             </div>
             {note && <p className="note" role="status">{note}</p>}
-            {saveError && <div className="error">{saveError}</div>}
+            <ErrorBar text={saveError} onClose={() => setSaveError('')} />
           </div>
         )}
 
@@ -197,7 +198,7 @@ export function OwnerView({ client, envs, onBack }: { client: Client; envs: Envi
             )}
           </>
         )}
-        {error && <div className="error">{error}</div>}
+        <ErrorBar text={error} onClose={() => setError('')} />
       </div></div>
     </>
   );

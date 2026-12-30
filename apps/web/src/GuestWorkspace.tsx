@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { ErrorBar } from './ErrorBar';
 
 type Session = { expires: number; now: number; targets: { name: string; tool: string; online: boolean }[] };
 type Message = { content: string; role: 'user' | 'assistant' };
@@ -95,7 +96,7 @@ export default function GuestWorkspace() {
           {!python && !!chat.length && <button className="ghost" disabled={busy} onClick={() => setChats({ ...chats, [target]: [] })}>New chat</button>}
         </div>
       </>}
-    {!ended && offline && <p className="error">Helm lost the connection. Helm will try again.</p>}
-    {!ended && error && <p className="error" role="alert">{error}</p>}
+    <ErrorBar calm text={!ended && offline ? 'Helm lost the connection. Helm tries again by itself.' : ''} />
+    <ErrorBar text={ended ? '' : error} onClose={() => setError('')} />
   </div></main>;
 }

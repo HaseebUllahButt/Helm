@@ -1,4 +1,5 @@
 import type { TaskTransferResult } from './client';
+import { dropCopies, keep } from './keep';
 import { workspaceScope } from './workspaceCache';
 
 export interface TaskSendRequest {
@@ -20,7 +21,7 @@ export const taskSendKey = (token: string | undefined, machine: string, folder: 
 
 export function readTaskSend(key: string): SavedTaskSend | null {
   try {
-    const text = localStorage.getItem(key);
+    const text = keep.get(key);
     if (!text) return null;
     const value = JSON.parse(text) as SavedTaskSend;
     if (!/^[a-f0-9]{24}$/.test(value?.request?.handoffId) || !value.request.targetMachineId || !value.request.profileId) throw new Error();
@@ -33,14 +34,20 @@ export function prepareTaskSend(key: string, request: TaskSendRequest): SavedTas
   const saved = readTaskSend(key);
   if (saved) return saved;
   const record = { request: JSON.parse(JSON.stringify(request)) };
-  try { localStorage.setItem(key, JSON.stringify(record)); }
-  catch { throw new Error('Cannot save this task send. No task was sent. Check browser storage and try again.'); }
+  // Memory is not enough here: after a reload, a second send would start the task twice.
+  if (!keep.set(key, JSON.stringify(record))) {
+    dropCopies();
+    if (!keep.set(key, JSON.stringify(record))) {
+      keep.remove(key);
+      throw new Error('This browser is full or blocks storage. No task was sent. Free some space and try again.');
+    }
+  }
   return record;
 }
 
 export function finishTaskSend(key: string, result: TaskTransferResult) {
   const saved = readTaskSend(key);
-  if (saved) localStorage.setItem(key, JSON.stringify({ ...saved, result }));
+  if (saved) keep.set(key, JSON.stringify({ ...saved, result }));
 }
 
-export function forgetTaskSend(key: string) { localStorage.removeItem(key); }
+export function forgetTaskSend(key: string) { keep.remove(key); }

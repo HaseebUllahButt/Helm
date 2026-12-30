@@ -123,7 +123,17 @@ export function useDictation({ transcribe, onText }: {
   onText: (text: string) => void;
 }) {
   const [state, setState] = useState<DictationState>(() => (canRecord() ? 'idle' : 'unsupported'));
-  const [error, setError] = useState('');
+  const [error, setErrorText] = useState('');
+  /** The button that repairs it, when Settings can. */
+  const [fix, setFix] = useState<'voice-key' | undefined>();
+  const setError = (text: string, repair?: 'voice-key') => { setErrorText(text); setFix(repair); };
+  // No speech is not a failure: say it, then leave.
+  const quiet = /^Helm (?:heard no speech|recorded no sound)/.test(error);
+  useEffect(() => {
+    if (!quiet) return;
+    const gone = setTimeout(() => setErrorText(''), 5000);
+    return () => clearTimeout(gone);
+  }, [quiet, error]);
   const [seconds, setSeconds] = useState(0);
   const rec = useRef<MediaRecorder | null>(null);
   const chunks = useRef<Blob[]>([]);
@@ -244,7 +254,7 @@ export function useDictation({ transcribe, onText }: {
           const text = (await transcribe(blob, type)).trim();
           if (current()) { if (text) onText(text); else setError('Helm heard no speech.'); }
         } catch (e: any) {
-          if (current()) setError(errorMessage(e, { fallback: 'Helm cannot convert the speech to text.' }));
+          if (current()) setError(errorMessage(e, { fallback: 'Helm cannot convert the speech to text.' }), e?.fix);
         } finally { if (current()) setState('idle'); }
       } finally { if (current()) busy.current = false; stopTiming?.(); }
     };
@@ -278,5 +288,5 @@ export function useDictation({ transcribe, onText }: {
     };
   }, [release]);
 
-  return { state, error, seconds, meter, start, stop, toggle, clearError: () => setError('') };
+  return { state, error, quiet, fix, seconds, meter, start, stop, toggle, clearError: () => setError('') };
 }

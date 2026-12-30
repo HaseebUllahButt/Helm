@@ -3,6 +3,7 @@ import { useState, type FormEvent } from 'react';
 import type { Client, Environment } from './client';
 import { Icon } from './Icon';
 import { keepVoice } from './session/voice';
+import { ErrorBar } from './ErrorBar';
 
 /**
  * The Groq key dictation runs on. Pasted once here, checked with Groq, and
@@ -95,7 +96,7 @@ export function DictationKey({ client, envs, onSaved }: {
         </form>
       )}
       {result && <p className="note">{result}</p>}
-      {error && <div className="error">{error}</div>}
+      <ErrorBar text={error} onClose={() => setError('')} />
     </div>
   );
 }

@@ -8,6 +8,7 @@ import { money } from '../format';
 import { engineOf } from '../engines';
 import { shortPath } from './common';
 import { followModelRefresh } from '../modelRefresh';
+import { ErrorBar } from '../ErrorBar';
 
 /**
  * What a machine's brain is made of.
@@ -163,7 +164,7 @@ export function BrainView({ client, env, brain, onBack, onStarted, onReplaced }:
             </div>
           </>
         )}
-        {error && <div className="error">{error}</div>}
+        <ErrorBar text={error} onClose={() => setError('')} />
       </div></div>
     </>
   );

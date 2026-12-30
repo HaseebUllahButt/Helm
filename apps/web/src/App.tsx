@@ -17,7 +17,7 @@ import { StartingTerminalView } from './session/StartingTerminalView';
 import { beginTerminal, type StartingTerminal } from './startingTerminals';
 import { beginChat, startingChatsError, restoreStartingChats, forgetChat, onStartingChat, sendWhenReady, startAgain, type StartingChat } from './startingChats';
 import { beginChatRead, readAheadWith } from './session/useSessionLog';
-import { draftFailure, loadDraft } from './draftStore';
+import { loadDraft, unreadDraft } from './draftStore';
 import { holdsDraftImages } from './session/useDraftImages';
 import { EngineMark } from './EngineMark';
 import { clearSignedOut, unsentMessages, unsentWarning } from './signOut';
@@ -380,7 +380,7 @@ function Shell({ client, conn, onSignOut }: {
    * in. A read error keeps the chat too.
    */
   const writtenHere = useCallback((envId: string, id: string) => {
-    try { return !!(client.holdsDelivery?.(envId, id) || draftFailure(envId, id)?.text?.trim() || loadDraft(envId, id).trim()); }
+    try { return !!(client.holdsDelivery?.(envId, id) || unreadDraft(envId, id)?.trim() || loadDraft(envId, id).trim()); }
     catch { return true; }
   }, [client]);
   /**
@@ -549,6 +549,7 @@ function Shell({ client, conn, onSignOut }: {
     const onMessage = (e: MessageEvent) => {
       if (e.data?.type !== 'helm:open') return;
       if (e.data.view === 'devices') devicesScreen();
+      else if (e.data.view === 'voice-key') navigate([{ kind: 'app-settings' }]);
       else if (e.data.view === 'schedules') schedulesScreen();
       else take(e.data.envId, e.data.sessionId);
     };
@@ -1018,10 +1019,13 @@ function Shell({ client, conn, onSignOut }: {
     forgetChat(chat.id);
   };
   useEffect(() => onStartingChat((chat) => chatStarted.current(chat)), []);
+  const toldStarts = useRef('');
   useEffect(() => {
-    if (startingChatsError()) { setError(startingChatsError()); return; }
     const restored = restoreStartingChats(client, envs.filter(e => e.online).map(e => e.id));
-    if (startingChatsError()) { setError(startingChatsError()); return; }
+    // This runs with every change of the machine list. Say a problem once.
+    const problem = startingChatsError();
+    if (problem && problem !== toldStarts.current) setError(problem);
+    toldStarts.current = problem;
     const latest = restored.sort((a, b) => b.since - a.since)[0];
     if (latest && nav.current.stack.at(-1)?.kind === 'env') {
       navigate([{ kind: 'env' }, { kind: 'starting', startId: latest.id }], latest.envId);
@@ -1126,25 +1130,34 @@ function Shell({ client, conn, onSignOut }: {
         || Number(b.id === preferred) - Number(a.id === preferred));
     };
     let asking: Promise<DirectVoice | null> | null = null;
-    const fetchKey = () => asking ??= (async () => {
+    /** The key of the nearest machine that has one other than those Groq refused. */
+    const fetchKey = (refused: string[] = []) => asking ??= (async () => {
       for (const e of byReach()) {
-        try { const v = await client.rpc<DirectVoice>(e.id, 'voice.direct', {}, 20_000); keepVoice(v); return v; }
-        catch { /* an older machine, or no key there */ }
+        try {
+          const v = await client.rpc<DirectVoice>(e.id, 'voice.direct', {}, 20_000);
+          if (refused.includes(v.key)) continue;
+          keepVoice(v);
+          return v;
+        } catch { /* an older machine, or no key there */ }
       }
       return null;
     })().finally(() => { asking = null; });
     const run = async (audio: Blob, mime: string) => {
+      const refused: string[] = [];
       let direct = keptVoice() ?? await fetchKey();
-      if (direct) {
+      while (direct) {
         try { return await groqDirect(direct, audio, mime); }
         catch (err: any) {
-          // A changed key: ask again once. Anything else falls back below.
-          if (err?.status === 401 || err?.status === 403) {
-            keepVoice(null);
-            direct = await fetchKey();
-            if (direct) { try { return await groqDirect(direct, audio, mime); } catch { /* fall back */ } }
-          }
+          if (err?.status !== 401 && err?.status !== 403) break;
+          // Groq refused this key. Another machine can have a good one.
+          refused.push(direct.key);
+          keepVoice(null);
+          direct = await fetchKey(refused);
         }
+      }
+      if (refused.length) {
+        const names = byReach().map((e) => e.name).join(' and ');
+        throw Object.assign(new Error(`Groq refused the dictation key${names ? ` on ${names}` : ''}. Replace it.`), { fix: 'voice-key' });
       }
       const data = toBase64(await audio.arrayBuffer());
       let last = '';
@@ -1748,11 +1761,8 @@ function Shell({ client, conn, onSignOut }: {
                 sends.store.dismiss(job.id);
                 navigate([{ kind: 'env' }, { kind: 'transfer', cwd: job.source.path, jobId: job.id }], job.source.machineId);
               }} />)}
-            {status === 'offline' && (
-              <div className="banner error">
-                No machine answers. Check the VM (virtual machine). Check this device’s internet connection.
-              </div>
-            )}
+            <ErrorBar calm text={status !== 'offline' ? '' : navigator.onLine === false ? 'This device has no internet connection.'
+              : 'Your machines do not answer. Helm tries again by itself.'} />
 
             {envs.map(e => e.online && e.info.chatListNotice && <ChatListNotice key={`${e.id}:${e.info.chatListNotice.id}`} client={client} env={e} />)}
 
@@ -1818,8 +1828,8 @@ function Shell({ client, conn, onSignOut }: {
 
             {/* Setup, spend and pairing are a page of their own now - the
                 gear up top. */}
-            <ErrorBar text={error} />
-            {envError && <p className="note" role="status">{envs.length ? 'Helm shows saved chats and is reconnecting.' : 'Helm is connecting to your machines.'}</p>}
+            <ErrorBar text={error} onClose={() => setError('')} />
+            {envError && status !== 'offline' && <p className="note" role="status">{envs.length ? 'Helm shows saved chats and is reconnecting.' : 'Helm is connecting to your machines.'}</p>}
           </div>
           {/* Settled sits at the foot of the sidebar, folded at first: the
               chats you already looked at (owner, 2026-10-30). */}

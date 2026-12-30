@@ -589,7 +589,7 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
       const expected = currentPassword();
       if (!expected) {
         return json(res, 403, {
-          error: 'the pairing link has expired - run `helm add controller` for a new one',
+          error: 'This pairing link expired. Make a new one: run helm add controller, or open Settings, then Devices.',
         });
       }
       // Constant-time, like every other secret comparison here: the password
@@ -606,10 +606,10 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
         if (failures >= MAX_PASSWORD_ATTEMPTS) {
           q.authExpire.run();
           return json(res, 403, {
-            error: 'too many wrong passwords - that link is dead; run `helm add controller` for a new one',
+            error: 'Too many wrong codes. This link is closed. Run helm add controller to make a new one.',
           });
         }
-        return json(res, 401, { error: 'bad password' });
+        return json(res, 401, { error: 'This code is wrong. Check it and try again.' });
       }
 
       confirmNetwork(net);
@@ -639,9 +639,9 @@ export function makeHttpHandler({ online, kick, connectedDevices = () => new Set
       const code = String(body.code || '').trim().toUpperCase();
       q.inviteSweep.run(now());
       const row = q.inviteGet.get(code);
-      if (!row) return json(res, 404, { error: 'unknown or expired invite' });
-      if (row.used_by) return json(res, 409, { error: 'invite already used' });
-      if (row.expires_at < now()) return json(res, 410, { error: 'invite expired' });
+      if (!row) return json(res, 404, { error: 'This invite does not exist or expired. Make a new command in Settings, then Devices.' });
+      if (row.used_by) return json(res, 409, { error: 'Another computer used this invite. Make a new command in Settings, then Devices.' });
+      if (row.expires_at < now()) return json(res, 410, { error: 'This invite expired. Make a new command in Settings, then Devices.' });
 
       const member = sanitizeRoster({ machines: { [body.self]: {
         id: body.self, name: body.name, codeSignPubkey: body.codeSignPubkey,

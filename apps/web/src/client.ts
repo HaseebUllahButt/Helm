@@ -15,7 +15,8 @@ import { HubAuth, browserProofKey, type HubTrust } from './hubAuth';
  */
 
 import { isLegacyInputReceipt, newMessageId, retryableDelivery } from '@helm/protocol/reliable-input';
-import { txn } from './idb';
+import { txn, txnKept } from './idb';
+import { keep } from './keep';
 import { loadList, saveList, type HeldList } from './listStore';
 import { keepSent } from './session/photos';
 import { workspaceScope } from './workspaceCache';
@@ -622,6 +623,23 @@ const HTTP_READ_METHODS = new Set([
   'session.commands', 'env.info', 'session.watch', 'session.unwatch',
   'project.list', 'net.routes', 'session.action-status',
 ]);
+/**
+ * Questions that change nothing, so asking twice is safe. When the link
+ * drops or Helm restarts, the app waits for the machine and asks once more.
+ */
+const SAFE_READS = new Set([...HTTP_READ_METHODS,
+  'agent.list', 'browser.list', 'chat.move-status', 'cli.versions', 'forward.list', 'fs.index', 'fs.list', 'fs.search',
+  'git.account', 'git.accounts', 'git.diff', 'git.file', 'git.files', 'git.graph', 'git.jobs', 'git.pr-detail', 'git.prs', 'git.status',
+  'github.find', 'github.repos', 'guest.options', 'integrations.list', 'keys.list', 'machine.stats', 'model.news', 'owner.get',
+  'profile.list', 'schedule.list', 'screen.status', 'send.list', 'send.status', 'session.agent-messages', 'session.inventory',
+  'session.search', 'share.list', 'sidebar.get', 'task.status', 'tool.list', 'transfer.preview', 'usage.limits', 'usage.report', 'voice.direct',
+]);
+for (const live of ['session.watch', 'session.unwatch', 'session.action-status']) SAFE_READS.delete(live);
+/** A Helm update restarts a machine in a few seconds. */
+const LINK_BACK_MS = 8000;
+const lostLink = (error: any) => ['offline', 'disconnected'].includes(error?.code)
+  || /^(?:not connected|disconnected|environment is not connected)$|connection (?:closed|lost)|failed to fetch|network ?error|is restarting/i.test(error?.message ?? '');
+
 /** Reads a chat screen sends beside its first page; they wait for it. */
 const AFTER_FIRST_PAGE = new Set(['session.list', 'session.commands', 'model.list', 'usage.limits', 'git.status']);
 const FIRST_PAGE_WAIT_MS = 4000;
@@ -1541,6 +1559,7 @@ export class Client {
     if (kind === 'connection') {
       this.told = { online: !!payload.online, reachable: payload.reachable ?? !!payload.online, error: payload.error };
     }
+    if (kind === 'presence') { if (payload?.online) this.away.delete(env); else if (!this.away.has(env)) this.away.set(env, Date.now()); }
     for (const l of this.listeners) l(env, kind, payload);
   }
 
@@ -1680,13 +1699,19 @@ export class Client {
   }
 
   private deliveryKey() { return 'helm.pending-actions.' + this.token; }
+  /** Records of messages that this device can no longer read, by storage key. */
+  private damagedActions: string[] = [];
+  /** How many unsent messages cannot be read. The owner looks once, then removes them. */
+  damagedDeliveries() { this.savedActions(); return this.damagedActions.length; }
+  removeDamagedDeliveries() { this.savedActions(); for (const key of this.damagedActions) keep.remove(key); }
   private savedActions(): any[] {
     const prefix = this.deliveryKey() + '.';
     const saved = [];
-    for (let i = 0; i < localStorage.length; i++) {
-      const key = localStorage.key(i);
-      if (!key?.startsWith(prefix)) continue;
-      const action = JSON.parse(localStorage.getItem(key) || 'null');
+    this.damagedActions = [];
+    for (const key of keep.keys(prefix)) {
+      let action: any;
+      try { action = JSON.parse(keep.get(key) || 'null'); } catch { action = null; }
+      // One record that cannot be read must not stop the others, or every new send.
       if (!/^[a-f0-9]{32}$/.test(action?.actionId ?? '') || typeof action.env !== 'string'
         || !['session.deliver', 'session.answer-deliver', 'session.native-message-deliver'].includes(action.method) || typeof action.params?.id !== 'string'
         || (action.method === 'session.deliver' && typeof action.params.data !== 'string')
@@ -1696,7 +1721,8 @@ export class Client {
         || (action.params.attachments !== undefined && (!Array.isArray(action.params.attachments)
           || action.params.attachments.some((file: any) => typeof file?.filename !== 'string'
             || typeof file?.mime !== 'string' || typeof file?.data !== 'string')))) {
-        throw new Error('Cannot read saved deliveries. Check the chat before sending again.');
+        this.damagedActions.push(key);
+        continue;
       }
       saved.push(this.withFiles(action));
     }
@@ -1715,7 +1741,7 @@ export class Client {
     if (!this.sendFiles.has(action.actionId)) {
       this.sendFiles.set(action.actionId, files);
       // A failed write costs only the resend after a reload, which then says so.
-      txn('kv', 'readwrite', store => store.put(files, FILES_KEY + action.actionId)).catch(() => {});
+      txnKept(store => store.put(files, FILES_KEY + action.actionId)).catch(() => {});
     }
     return { ...action, params: { ...action.params, attachments: files.map(({ data, ...file }) => ({ ...file, data: '', stored: data.length })) } };
   }
@@ -1732,74 +1758,40 @@ export class Client {
     this.sendFiles.set(actionId, files);
     return { ...params, attachments: files };
   }
-  private confirmedActions = new Set<string>();
-  private confirmedNative = new Map<string, any>();
-  private failedDeliveryActions = new Map<string, any>();
-  deliveryStorageError = '';
   pendingActions(): any[] {
-    return this.savedActions().filter(action => action.method !== 'session.native-message-deliver' && !action.failure && !this.confirmedActions.has(action.actionId)
-      && !this.failedDeliveryActions.has(action.actionId));
+    return this.savedActions().filter(action => action.method !== 'session.native-message-deliver' && !action.failure);
   }
   failedActions(): any[] {
-    const failed = new Map(this.savedActions().filter(action => action.method !== 'session.native-message-deliver' && action.failure && !this.confirmedActions.has(action.actionId)).map(action => [action.actionId, action]));
-    for (const [id, action] of this.failedDeliveryActions) failed.set(id, action);
-    return [...failed.values()];
+    return this.savedActions().filter(action => action.method !== 'session.native-message-deliver' && action.failure);
   }
   dismissFailedAction(actionId: string) {
     const action = this.failedActions().find(item => item.actionId === actionId);
-    if (action) {
-      this.saveAction(action, true);
-      this.failedDeliveryActions.delete(actionId);
-      this.emit(action.env, 'delivery', { id: action.params.id });
-    }
+    if (action) this.saveAction(action, true);
   }
   private finishAction(action: any, result?: any) {
-    if (action.method === 'session.native-message-deliver') {
-      const confirmed = { ...action, confirmed: true, result };
-      try { this.saveAction(confirmed); this.confirmedNative.delete(action.actionId); }
-      catch {
-        this.confirmedNative.set(action.actionId, confirmed);
-        this.deliveryStorageError = 'Cannot save the message receipt. Keep this chat open.';
-        this.emit(action.env, 'delivery', { id: action.params.id });
-      }
-      return;
-    }
-    this.failedDeliveryActions.delete(action.actionId);
-    this.confirmedActions.add(action.actionId);
-    try {
-      this.saveAction(action, true);
-      this.confirmedActions.delete(action.actionId);
-    } catch {
-      this.deliveryStorageError = 'Cannot clear saved deliveries. Check this chat before sending again.';
-      this.emit(action.env, 'delivery', { id: action.params.id });
-    }
+    // The helper's box still has the words: the receipt stays until they are gone.
+    if (action.method === 'session.native-message-deliver') this.saveAction({ ...action, confirmed: true, result });
+    else this.saveAction(action, true);
   }
-  private failAction(action: any, error: any) {
+  /** False when only this page has the failure. */
+  private failAction(action: any, error: any): boolean {
     // Keep the complete message until the owner can read and dismiss its failure.
-    const failed = { ...action, failure: { message: String(error.message ?? error), code: error.code,
-      safeToRetry: error.safeToRetry, noWrite: error.noWrite === true } };
-    this.failedDeliveryActions.set(action.actionId, failed);
-    try {
-      this.saveAction(failed);
-      this.failedDeliveryActions.delete(action.actionId);
-      return true;
-    } catch {
-      this.deliveryStorageError = 'Cannot save the failed message. Keep this chat open to keep its words.';
-      this.emit(action.env, 'delivery', { id: action.params.id });
-      return false;
-    }
+    return this.saveAction({ ...action, failure: { message: String(error.message ?? error), code: error.code,
+      safeToRetry: error.safeToRetry, noWrite: error.noWrite === true } });
   }
-  private saveAction(action: any, remove = false) {
+  private saveAction(action: any, remove = false): boolean {
     // Separate records keep simultaneous tabs from replacing each other's work.
     const key = this.deliveryKey() + '.' + action.actionId;
+    let saved: boolean;
     if (remove) {
-      localStorage.removeItem(key);
+      saved = keep.remove(key);
       if (action.params.attachments?.length) {
         this.sendFiles.delete(action.actionId);
         txn('kv', 'readwrite', store => store.delete(FILES_KEY + action.actionId)).catch(() => {});
       }
-    } else localStorage.setItem(key, JSON.stringify(this.withoutFiles(action)));
+    } else saved = keep.set(key, JSON.stringify(this.withoutFiles(action)));
     this.emit(action.env, 'delivery', { id: action.params.id });
+    return saved;
   }
   resumeActions(env: string, id: string, check = false) {
     return Promise.allSettled(this.pendingActions().filter(item => item.env === env && item.params.id === id)
@@ -1845,7 +1837,6 @@ export class Client {
     const { retry: _oldRetry, retryFrom: _oldAttempt, ...original } = held.params;
     const next = { ...held, params: { ...original, ...(retry ? this.inputRetry(status) : {}) } };
     this.saveAction(next);
-    this.failedDeliveryActions.delete(actionId);
     return this.deliverAction(next);
   }
 
@@ -1918,7 +1909,6 @@ export class Client {
     const action = { env, method: 'session.deliver', actionId, params: { ...params, messageId: actionId },
       legacyRetryId: attemptId, savedAt: Date.now() };
     this.saveAction(action);
-    this.failedDeliveryActions.delete(actionId);
     return this.deliverAction(action);
   }
   private draftDelivery(delivery: any, actionId: string, attemptId: string) {
@@ -1940,17 +1930,13 @@ export class Client {
     const actions = new Map(this.savedActions().filter(item => item.method === 'session.native-message-deliver'
       && item.env === env && item.params.id === id && item.params.agentId === agentId && !item.failure)
       .map(item => [item.actionId, item]));
-    for (const [key, item] of this.confirmedNative) {
-      if (item.env === env && item.params.id === id && item.params.agentId === agentId) actions.set(key, item);
-    }
     return [...actions.values()];
   }
   ackNativeMessage(actionId: string) {
-    const action = this.confirmedNative.get(actionId) ?? this.savedActions().find(item => item.actionId === actionId
+    const action = this.savedActions().find(item => item.actionId === actionId
       && item.method === 'session.native-message-deliver' && item.confirmed);
     if (!action?.confirmed) return;
     this.saveAction(action, true);
-    this.confirmedNative.delete(actionId);
   }
   abandonNativeMessage(env: string, id: string, agentId: string, actionId: string) {
     const action = this.nativeMessageActions(env, id, agentId).find(item => item.actionId === actionId);
@@ -1969,8 +1955,7 @@ export class Client {
   confirmDelivered(env: string, id: string, actionId: string) {
     let action;
     try { action = this.savedInput(env, id, actionId); } catch { return; }
-    if (!action || action.legacy || action.numbered || action.delivery || action.failure
-      || this.failedDeliveryActions.has(actionId)) return;
+    if (!action || action.legacy || action.numbered || action.delivery || action.failure) return;
     this.deliveryProof.get(actionId)?.();
     this.finishAction(action);
   }
@@ -1984,7 +1969,7 @@ export class Client {
     if (typeof actionId !== 'string' || !/^[a-f0-9]{32}$/.test(actionId)) return;
     let action: any;
     try {
-      action = JSON.parse(localStorage.getItem(this.deliveryKey() + '.' + actionId) || 'null')
+      action = JSON.parse(keep.get(this.deliveryKey() + '.' + actionId) || 'null')
         ?? this.savedActions().find(item => item.legacyRetryId === actionId && item.env === env && item.params.id === id);
     } catch { return; }
     if (!action || action.env !== env || action.params?.id !== id || (action.legacyRetryId ?? action.actionId) !== actionId
@@ -1995,7 +1980,7 @@ export class Client {
   private storeDelivery(action: any, delivery: any) {
     if (delivery?.messageId !== action.actionId) return;
     let saved: any;
-    try { saved = JSON.parse(localStorage.getItem(this.deliveryKey() + '.' + action.actionId) || 'null'); } catch { return; }
+    try { saved = JSON.parse(keep.get(this.deliveryKey() + '.' + action.actionId) || 'null'); } catch { return; }
     if (!saved || (saved.delivery?.revision ?? 0) > (delivery.revision ?? 0)) return;
     if ((delivery.accepted === true && ['accepted', 'done', 'failed'].includes(delivery.state))
         || (delivery.handledLocally === true && delivery.state === 'done')) {
@@ -2005,8 +1990,7 @@ export class Client {
       this.failAction(saved, { message: delivery.reason ?? 'The agent could not take this message.', code: 'delivery_failed',
         safeToRetry: delivery.safeToRetry, noWrite: delivery.noWrite });
     } else if (JSON.stringify(saved.delivery) !== JSON.stringify(delivery)) {
-      try { this.saveAction({ ...saved, delivery }); }
-      catch { this.deliveryStorageError = 'Cannot save the message state. Keep this chat open.'; }
+      this.saveAction({ ...saved, delivery });
     }
   }
   /**
@@ -2216,8 +2200,7 @@ export class Client {
         }
         if (method === 'session.native-message-deliver'
           && (finalFailure || ['invalid_argument', 'delivery_conflict'].includes(error?.code))) {
-          try { this.saveAction(action, true); }
-          catch { this.failAction(action, error); }
+          this.saveAction(action, true);
           error.deliveryRejected = true;
           throw error;
         }
@@ -2320,7 +2303,35 @@ export class Client {
     return this.call<T>(env, 'session.events', { ...params, ahead: true }, timeout);
   }
 
-  private read<T>(env: string, method: string, params: any, timeout: number): Promise<T> {
+  /** machine -> when it last went offline. */
+  private away = new Map<string, number>();
+  /** Wait for a machine that was here a moment ago. False when it is really away. */
+  private linkBack(env: string): Promise<boolean> {
+    const here = () => (this.connected || this.peers.get(env)?.channel.readyState === 'open') && !this.away.has(env);
+    const left = this.away.get(env);
+    if (this.closed || (left !== undefined && Date.now() - left > LINK_BACK_MS)) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const done = (back: boolean) => { clearTimeout(timer); clearTimeout(soon); off(); resolve(back && !this.closed); };
+      const timer = setTimeout(() => done(false), LINK_BACK_MS);
+      // The machine can drop off a moment after the request did.
+      let soon = setTimeout(() => { if (here()) done(true); }, 700);
+      const off = this.on((machine, kind, payload) => {
+        if ((kind === 'connection' || (kind === 'presence' && machine === env)) && payload?.online) {
+          clearTimeout(soon); soon = setTimeout(() => { if (here()) done(true); }, 50);
+        }
+      });
+    });
+  }
+
+  private async read<T>(env: string, method: string, params: any, timeout: number): Promise<T> {
+    try { return await this.readOnce<T>(env, method, params, timeout); }
+    catch (error) {
+      if (!SAFE_READS.has(method) || !lostLink(error) || !(await this.linkBack(env))) throw error;
+      return this.readOnce<T>(env, method, params, timeout);
+    }
+  }
+
+  private readOnce<T>(env: string, method: string, params: any, timeout: number): Promise<T> {
     if (method === 'session.list' && params?.projects !== true) return this.listSessions(env, params, timeout) as Promise<T>;
     return this.call<T>(env, method, params, timeout);
   }

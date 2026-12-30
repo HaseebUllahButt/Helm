@@ -1,5 +1,6 @@
 import { useEffect } from 'react';
 import { draftsAtRisk } from './draftStore';
+import { imagesAtRisk } from './session/useDraftImages';
 import { reloadApp } from './reload';
 
 /** How long nobody has typed, tapped or scrolled before a reload is safe. */
@@ -60,7 +61,7 @@ export function AppUpdate({ reload = reloadApp, quietMs = QUIET_MS, justOpenedMs
         if (!el.isConnected || !text) edited.delete(el);
         else if (!el.closest('[data-saved]')) return true;
       }
-      return draftsAtRisk() || !!document.querySelector('[data-unsaved]');
+      return draftsAtRisk() || imagesAtRisk() || !!document.querySelector('[data-unsaved]');
     };
     const typing = () => {
       const el = document.activeElement as HTMLInputElement | HTMLTextAreaElement | null;
