@@ -11,10 +11,10 @@ for websites that cannot run inside a frame.
   ```sh
   $V rpc share.add '{"port":5173,"name":"mytest"}'   # "url": null here
   $V key Control+Shift+s; $V click "Spins"; $V text
-  $V click Stop; $V rpc share.list                    # "shares": []
+  $V click mytest; $V click Stop; $V rpc share.list                    # "shares": []
   ```
-- **Proof:** "mytest · port 5173 · open to anyone with the link · ends in 2h
-  59m", then after Stop "Nothing shared from verify-<you>.".
+- **Proof:** the row "mytest" with the time that is left, then after Stop
+  "No Spins now." One screen shows the links of all machines.
 - **New link:** the first visit makes Caddy get a certificate (6-10 s). The
   command opens the link itself and says "Live" only after an answer; a TLS
   alert or a timeout means wait, not `share setup`. The hub marks its own

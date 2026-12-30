@@ -2,6 +2,7 @@ import { errorMessage } from './errors';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import type { Client, Environment } from './client';
 import { ErrorBar } from './ErrorBar';
+import { Row } from './SettingsParts';
 
 /** What the machine says about its admin password (sudo.setup). Never the password. */
 interface AdminState {
@@ -25,6 +26,7 @@ export function AdminPassword({ client, env }: { client: Client; env: Environmen
   const [busy, setBusy] = useState('');
   const [done, setDone] = useState('');
   const [error, setError] = useState('');
+  const [open, setOpen] = useState(false);
 
   const load = useCallback(() => {
     client.rpc<AdminState>(env.id, 'sudo.setup', { do: 'status' })
@@ -39,64 +41,34 @@ export function AdminPassword({ client, env }: { client: Client; env: Environmen
       const r = await client.rpc<AdminState>(env.id, 'sudo.setup', { do: what, ...params }, 30_000);
       setInfo(r);
       setPassword('');
-      setDone(what === 'save' ? 'Saved. sudo accepted the password.' : what === 'forget' ? 'Forgotten.' : 'Ended.');
+      if (what !== 'stop') setOpen(false);
+      setDone(what === 'save' ? 'Saved and checked' : '');
     } catch (e) { setError(errorMessage(e)); }
     finally { setBusy(''); }
   };
   const save = (e: FormEvent) => { e.preventDefault(); if (password) void act('save', { password }); };
 
   if (!env.online || !info || info.supported === false) return null;
-  const status = info.root ? 'Helm runs as root here. Admin commands need no password.'
-    : info.needsPassword === false ? 'sudo needs no password here.'
-    : info.saved ? 'A password is saved on this machine.'
-    : 'No password is saved. Agents cannot run admin commands here.';
+  const value = info.root || info.needsPassword === false ? 'Not needed here' : done || (info.saved ? 'Saved' : 'Not saved');
 
-  return (
-    <div className="admin-password">
-      <div className="section">Admin password</div>
-      <div className="rows">
-        <div className="row tall">
-          <span className="grow">
-            <span className="rt">{info.saved ? 'Saved' : 'Not saved'}</span>
-            <span className="rm">{status}</span>
-          </span>
-          {info.saved && (
-            <button className="ghost" disabled={!!busy} onClick={() => void act('forget', {})}>
-              {busy === 'forget' ? 'Forgetting' : 'Forget'}
-            </button>
-          )}
+  return <>
+    <Row id="admin" name="Admin password" value={value} open={info.root ? undefined : open} onClick={info.root ? undefined : () => setOpen(!open)}>
+      {open && <form className="set-form" onSubmit={save}>
+        <p>Helm types it when you allow an admin command. Agents never see it.</p>
+        <input className="field" type="password" value={password} disabled={!!busy} autoFocus
+          autoComplete="new-password" aria-label={`Admin password for ${env.name}`}
+          placeholder={info.saved ? 'New password' : `Password of your user on ${env.name}`}
+          onChange={(e) => { setPassword(e.target.value); setError(''); }} />
+        <ErrorBar text={error} onClose={() => setError('')} />
+        <div className="set-actions">
+          {info.saved && <button type="button" className="set-btn bad" disabled={!!busy} onClick={() => void act('forget', {})}>{busy === 'forget' ? 'Forgetting…' : 'Forget'}</button>}
+          <button className="primary" disabled={!!busy || !password}>{busy === 'save' ? 'Checking…' : info.saved ? 'Replace' : 'Save'}</button>
         </div>
-      </div>
-      {!info.root && (
-        <form onSubmit={save}>
-          <input
-            className="field" type="password" value={password} disabled={!!busy}
-            autoComplete="new-password" aria-label={`Admin password for ${env.name}`}
-            placeholder={info.saved ? 'New password' : `Password of your user on ${env.name}`}
-            onChange={(e) => { setPassword(e.target.value); setDone(''); setError(''); }}
-          />
-          <button className="primary big" disabled={!!busy || !password}>
-            {busy === 'save' ? 'Checking' : info.saved ? 'Replace password' : 'Save password'}
-          </button>
-        </form>
-      )}
-      {!!info.allows?.length && (
-        <div className="rows">
-          {info.allows.map((a) => (
-            <div key={a.id} className="row tall">
-              <span className="grow">
-                <span className="rt">{a.title || 'A chat'}</span>
-                <span className="rm">Runs admin commands with no card until {new Date(a.until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}.</span>
-              </span>
-              <button className="ghost" disabled={!!busy} onClick={() => void act('stop', { sessionId: a.id })}>End</button>
-            </div>
-          ))}
-        </div>
-      )}
-      <p className="note">
-        {done || 'Agents ask to run a command as admin. You allow each one on a card. Helm types this password for them; they never see it. It stays on this machine, encrypted.'}
-      </p>
-      <ErrorBar text={error} onClose={() => setError('')} />
-    </div>
-  );
+      </form>}
+    </Row>
+    {info.allows?.map((a) => <Row key={a.id} name={a.title || 'A chat'}
+      second={`Can run admin commands until ${new Date(a.until).toLocaleTimeString([], { hour: 'numeric', minute: '2-digit' })}`}
+      control={<button className="set-btn" disabled={!!busy} onClick={() => void act('stop', { sessionId: a.id })}>End</button>} />)}
+    {!open && <ErrorBar text={error} onClose={() => setError('')} />}
+  </>;
 }

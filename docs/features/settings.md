@@ -2,8 +2,17 @@
 
 ## Settings and appearance
 - **Reach:** Ctrl/⌘+Shift+S from anywhere except a terminal.
+- **Layout (owner, 2026-12-30: "there's too much small text there"):** main
+  text 15.5px, second text 14.5px, and nothing below 13px. A row is a name
+  and its value. An explanation goes behind the "?" of its row. New rows use
+  `SettingsParts.tsx`; styles are in `settings.css`, under `.set`.
+- **Search:** `settingsIndex.ts` lists every setting, for the search box in
+  Settings and for the palette. A new row needs a line there, or nobody
+  finds it. A result opens the page and marks the row.
+- **Wide windows (1160px and more):** the list stays on the left. One page
+  replaces another there, so Back leaves Settings at once.
 - **Prove (driven 2026-10-15):** `$V key Control+Shift+s; $V text`; for a
-  sub-screen `$V click "<name>"`, then `$V click Back`. Theme: `$V click
+  sub-screen `$V click "<name>"`, then `$V click Back`. Theme: `$V click Appearance; $V click
   Dark; $V eval "document.documentElement.dataset.theme"` gives `"dark"`;
   `$V click Auto` after.
 - **Themes (owner, 2026-11-24):** Auto, Dark, Light and Tokyo Night. Navy
@@ -11,9 +20,9 @@
   search ("Theme:"). The owner tried and rejected a second "New" look
   (Omarchy tiles, then Apple polish); do not bring one back unasked.
 - **Traps:** keep the manifest address and app identity stable. The build
-  updates icon addresses from the official artwork. Android decides when
-  to apply the new icon. **Refresh Helm logo** loads the latest page so
-  the browser can check again. Keep the pairing and drafts.
+  updates icon addresses from the official artwork. The app loads the new
+  page after an update, and the icon comes with it. Android decides when
+  to apply it to the home screen.
   Optional screens load when opened. A failed app file leaves Back and
   Reload Helm in the current pane. Use Reload Helm, then reopen the screen;
   browsers can keep a failed import until the page reloads.
@@ -29,7 +38,7 @@
   (`grep "Helm owner" <copy>/helm/events/*.jsonl`). Keeper: write a rule in a
   fake chat ("Never delete my files without asking, I keep telling you"),
   then `up --real`, `rpc profile.list '{"refresh":true}'` and Run now: the
-  list gains a line and "What the keeper last changed" shows it. With only
+  list gains a line and "Last changes" shows it. With only
   fake accounts Run now says no account has a small model.
 - **Two devices (driven 2026-12-25):** type a line and do not save. Save another
   list with `$V rpc owner.set '{"lines":[…]}'`. Then press Save: both changes
@@ -42,15 +51,18 @@
   `down`/`up`. The keeper runs on one machine (the vm, else the oldest).
 - **Tests:** `test/owner-preferences`, `owner-sync`.
 
-## Usage & cost
+## Usage
+- **Order (owner, 2026-12-30):** limits first (what is left, and when it
+  comes back), then spending with one number and one chart. Red marks only
+  the limit that stops the account. An account at 0% says when it works again.
 - **Prove:** Use `$V key Control+Shift+4`. Select cost, tokens and turns.
   Check that the chart and the sorted list change together. Select a model
   to see its history. Compare the totals with `$V rpc usage.report` for
   the same machine, dates and time zone. Check widths of 390, 960 and 1280.
   Usage and Dashboard share account rows. Check both screens.
   Today has no chart. All shows weekly totals after 62 days.
-- **Traps:** A plus sign marks a partial cost. Use Add prices to fill missing
-  rates. The browser saves these rates and sends them with each report request.
+- **Traps:** A model without a rate shows **No price**, and Usage counts those
+  models under the chart. Use Add price to fill the rate. The browser saves these rates and sends them with each report request.
   Machines and hubs use them only for models with no known price.
   Pi and OMP can report a price of zero. Keep that price.
   Costs use pay-per-use rates before plan allowances. Devin data can be five
