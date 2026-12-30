@@ -1,6 +1,7 @@
 import { errorMessage } from '../errors';
 import { useState } from 'react';
 import { type Client, type Session } from '../client';
+import { ErrorBar } from '../ErrorBar';
 
 export function TaskReturn({ client, envId, transfer, original, onOpenSession }: {
   client: Client; envId: string; transfer?: Session['taskTransfer']; original?: Session['parent'];
@@ -58,6 +59,6 @@ export function TaskReturn({ client, envId, transfer, original, onOpenSession }:
     {!source && (returned || conflict) && original && onOpenSession &&
       <button className="linkish" disabled={busy} onClick={openOriginal}>Continue on original machine</button>}
     {transfer.error && <p className="note">{sending ? errorMessage(transfer.error, { machine: transfer.machineName }) : <>Return pending. {errorMessage(transfer.error)} Helm will try again.</>}</p>}
-    {error && <p className="error">{error}</p>}
+    <ErrorBar text={error} onClose={() => setError('')} />
   </div>;
 }

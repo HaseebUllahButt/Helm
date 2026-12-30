@@ -553,8 +553,8 @@ export class SessionDelivery {
           this.#sessions.events.append(s.id, {
             type: 'error', kind: 'attachment',
             message: item.images.length === 1
-              ? `${s.engine} cannot receive images. Helm sent the name of ${item.images[0].filename || 'the image'} without its image.`
-              : `${s.engine} cannot receive images. Helm sent ${item.images.length} attachment names without the images.`,
+              ? `${s.engine} cannot see images. It got only the name of ${item.images[0].filename || 'the image'}.`
+              : `${s.engine} cannot see images. It got only the names of ${item.images.length} images.`,
           });
         }
         echo = this.#expectEcho(s, d, item, msg, lease);

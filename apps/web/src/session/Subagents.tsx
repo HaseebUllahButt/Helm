@@ -1,4 +1,5 @@
 import { errorMessage } from '../errors';
+import { ErrorBar } from '../ErrorBar';
 import { numberedDeliveryEnabled } from '@helm/protocol/reliable-input';
 import { Fragment, useEffect, useRef, useState, type ClipboardEvent, type DragEvent, type KeyboardEvent } from 'react';
 import { Client, type CliAgent, type Environment, type ModelList, type Session, type DelegationResult, type NativeAgent, type NativeAgentDetail, type SubagentDefaults } from '../client';
@@ -414,7 +415,7 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
     if (event.nativeEvent.isComposing || event.key !== 'Enter' || event.shiftKey) return;
     if (!touch || event.metaKey || event.ctrlKey) { event.preventDefault(); submit(); }
   };
-  const errorBox = (at: string) => error?.at === at && <p className="error" role="alert">{error.text}</p>;
+  const errorBox = (at: string) => <ErrorBar text={error?.at === at ? error.text : ''} onClose={() => setError(null)} />;
 
   const detail = (child: Session) => {
     const state = result?.status || stateOf(child);
@@ -459,7 +460,7 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
             {fullOutput ? 'Show less' : 'Show all output'}</button>}
         </>
         : !result.error && !failed && <p className="note">{result.complete ? 'The agent finished without a written reply.' : 'The agent has not replied yet.'}</p>}
-      {!failed && reasonText && <p className="error">{reasonText}</p>}
+      <ErrorBar text={failed ? '' : reasonText} />
       {result?.truncated && fullOutput && <p className="note">Showing the most recent output.</p>}
       {task && <div className="delegation-task-text">
         <h4 className="delegation-label">Task</h4>

@@ -12,6 +12,9 @@ import { followModelRefresh } from '../modelRefresh';
 import { ChoiceSheet, Controls, trayPrefs, type Kind } from '../session/Controls';
 import type { StartInfo } from '../startingChats';
 import { useDraftStorage } from '../useDraftStorage';
+import { ErrorBar } from '../ErrorBar';
+import { errorMessage } from '../errors';
+import { UnsavedNote } from '../UnsavedNote';
 import { ago } from './common';
 import { useAccountLimits } from '../AccountLimits';
 import { balanced } from '../balancer';
@@ -178,10 +181,10 @@ export function Home({ client, machines, needs, brain, near, place, last, onOthe
     };
     if (folder) { rememberFolder(env, folder); onFolder?.(env, folder); }
     try { onStart(
-      { startParams: params, envId: env, title: folder ? leaf(folder) : 'Sketch', folder: folder || null, account: agent.account, profileId: agent.profile.id, engine: agent.engine, agent: engineOf(agent.engine).label },
+      { startParams: params, envId: env, machine: machine.name, title: folder ? leaf(folder) : 'Sketch', folder: folder || null, account: agent.account, profileId: agent.profile.id, engine: agent.engine, agent: engineOf(agent.engine).label },
       () => client.rpc<{ session: Session }>(env, 'session.start', params, 70_000).then((r) => r.session),
       text.trim(),
-    ); setText(''); } catch { setError('Cannot save this chat. Keep your text and try again.'); }
+    ); setText(''); } catch (e) { setError(errorMessage(e, { machine: machine.name })); }
   };
   const onKey = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); start(); }
@@ -280,8 +283,8 @@ export function Home({ client, machines, needs, brain, near, place, last, onOthe
         </form>
       </div>
       {machine && <CodexLogin key={machine.id} client={client} env={machine} choices={logins} onReady={() => setAccount('')} />}
-      {error && <p className="error" role="alert">{error}</p>}
-      {storage.error && <p className="error" role="alert">{storage.error.replace('this chat', 'this screen')}</p>}
+      <ErrorBar text={error} onClose={() => setError('')} />
+      <UnsavedNote className="" words={storage.unsaved && !!text.trim()} />
       {moved?.until !== undefined && <p className="home-balance" role="status">
         {agentName(moved.from ?? moved.account)} is out of limit{moved.until ? `, back ${whenPhrase(moved.until * 1000, limits.now)}` : ''}.
         {moved.from && <> This chat uses {agentName(moved.account)}. <button type="button" className="linkish"

@@ -7,6 +7,7 @@ import { Client, type Environment, type ModelList, type ModelNote } from '../cli
 import { loadModels, saveModels } from '../modelCache';
 import { followModelRefresh } from '../modelRefresh';
 import { engineOf } from '../engines';
+import { ErrorBar } from '../ErrorBar';
 
 /** The owner's changes to the list `was`, on the list as it is now. An empty list means "all models", so it is never merged. */
 function withChanges(mine: Set<string>, was: string[], next: string[]) {
@@ -230,7 +231,7 @@ export function ModelPrefsView({ client, env, account, onBack }: {
             </button>
           </>
         )}
-        {error && <div className="error">{error}</div>}
+        <ErrorBar text={error} onClose={() => setError('')} />
       </div></div>
     </>
   );

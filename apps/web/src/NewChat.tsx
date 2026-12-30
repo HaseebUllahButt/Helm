@@ -13,6 +13,7 @@ import { balanced, windowsOf } from './balancer';
 import { isOut, outUntil } from '@helm/protocol/balance';
 import { fetchFolders, knownInside, listFolder, loadFolders, rememberFolderMade, searchFolders, type FolderIndex } from './folderIndex';
 import type { StartInfo } from './startingChats';
+import { ErrorBar } from './ErrorBar';
 
 /**
  * A new chat without the mouse: machine, then folder, then CLI, in one box.
@@ -466,11 +467,11 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
     const env = machine.id;
     try {
       onStarting(
-        { startParams: params, envId: env, title: quick ? 'Sketch' : where(folder), folder: quick ? null : folder, account: a.account, profileId: a.profile.id, engine: a.engine, agent: engineOf(a.engine).label },
+        { startParams: params, envId: env, machine: machine.name, title: quick ? 'Sketch' : where(folder), folder: quick ? null : folder, account: a.account, profileId: a.profile.id, engine: a.engine, agent: engineOf(a.engine).label },
         () => client.rpc<{ session: Session }>(env, 'session.start', params, cloneFrom ? 120_000 : 70_000).then((r) => r.session),
       );
       onClose();
-    } catch { setError('Cannot save this chat. Keep your text and try again.'); setBusy(false); }
+    } catch (e) { setError(errorMessage(e)); setBusy(false); }
   };
 
   const rows = useMemo((): Row[] => {
@@ -827,7 +828,7 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
               </div>
             );
           })}
-          {error && <div className="error">{error}</div>}
+          <ErrorBar text={error} onClose={() => setError('')} />
         </div>
         {step === 'folder' && machine && (creating ? (
           <form className="newchat-bar creating" onSubmit={(e) => { e.preventDefault(); void makeFolder(creating.parent, creating.name); }}>

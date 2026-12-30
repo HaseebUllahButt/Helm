@@ -37,7 +37,16 @@
   about 5 MB for the whole app. Files over 64 KB go to IndexedDB
   (`withoutFiles` in `client.ts`), so a PDF cannot block the send. Test:
   `test/browser/delivery-recovery`, a file larger than browser storage.
-- **Rule:** show an error in a chat with `ErrorBar`, so it always has a ×.
+- **Rule:** show every error, on every screen, with `ErrorBar`. Red is only
+  for a failure that the owner must act on, with the button that fixes it.
+  `calm` (grey) is for work that Helm still does. Repair first, in silence.
+- **Rule:** write records that exist only on this device through `keep.ts`,
+  not `localStorage`. A blocked or full browser must never stop a send: the
+  record stays in memory, Helm tries again, and one grey line comes after 5
+  seconds. Unsent files work the same way (`useDraftImages.ts`).
+- **Prove:** `open --init <file>` with a script that makes
+  `Storage.prototype.setItem` and `IDBObjectStore.prototype.put` throw. Start
+  a chat, add a file and send it. Proof: it arrives once, with no red error.
 - **Tests:** `test/browser/image-paste`; `test/paste-store`,
   `retain-assets`.
 
@@ -100,7 +109,8 @@
 - **Decision:** the device calls Groq itself. It asks a machine once for the
   key (`voice.direct`), keeps it in the browser (`helm.voice.direct`), and
   posts the recording straight to Groq. A new key saved in Settings drops
-  the kept one; a refused key is fetched again once. Only when the direct
+  the kept one. Groq refuses a key: the app tries the key of each other
+  machine, then shows **Replace the key**. Only when the direct
   call fails does a machine transcribe (`voice.transcribe`, logging
   `voice: <size>, Groq answered in <ms>`). A lost device keeps the key until
   a new one is saved: the owner chose speed over that (2026-10-16).

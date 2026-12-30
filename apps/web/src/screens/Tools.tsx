@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { errorMessage } from '../errors';
 import { BackIcon } from '../Icon';
 import type { Client, Environment } from '../client';
+import { ErrorBar } from '../ErrorBar';
 
 interface Tool { name: string; argv: string[]; description?: string; cwd?: string }
 interface Listed { tools: Tool[]; seen?: Record<string, { tools: Tool[]; at: number }>; at?: number }
@@ -103,7 +104,7 @@ export function ToolsView({ client, envs, onBack }: { client: Client; envs: Envi
           );
         })}
         {notice && <p className="note tool-notice">{notice}</p>}
-        {error && <div className="error">{error}</div>}
+        <ErrorBar text={error} onClose={() => setError('')} />
       </div></div>
     </>
   );

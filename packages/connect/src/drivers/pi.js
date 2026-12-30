@@ -72,6 +72,8 @@ class PiRpcDriver extends Driver {
   #toolArgs = new Map();
   /** contentIndex -> open text/thinking item id */
   #blocks = new Map();
+  /** content index -> item id of every text block of this message, open or ended */
+  #started = new Map();
   /** contentIndex that streamed this message (vs. arrived only in the end snapshot) */
   #seen = new Set();
   /** contentIndex already emitted whole from a snapshot */
@@ -433,6 +435,7 @@ class PiRpcDriver extends Driver {
       const [, of, index] = part(e.id);
       if (!of || of !== message) continue;
       this.#seen.add(Number(index));
+      this.#started.set(Number(index), e.id);
       if (e.open) this.#blocks.set(Number(index), e.id);
     }
   }
@@ -998,6 +1001,7 @@ class PiRpcDriver extends Driver {
         }
         this.#msgSeq += 1;
         this.#blocks = new Map();
+        this.#started = new Map();
         this.#seen = new Set();
         this.#done = new Set();
         // The message at message_start can already carry partial text; only
@@ -1196,23 +1200,36 @@ class PiRpcDriver extends Driver {
     }
   }
 
+  /**
+   * omp answers again from the start when its connection fails in the middle:
+   * a block number comes a second time in the same message. The text of the
+   * failed try goes, from that block on; the new text fills its place.
+   */
+  #startBlock(key, id, kind) {
+    let again = false;
+    for (const [at, old] of this.#started) {
+      if (at < key) continue;
+      this.push('item.delta', { id: old, text: '', replace: true });
+      if (old === id) again = true;
+      else if (this.#blocks.get(at) === old) { this.#blocks.delete(at); this.push('item.done', { id: old, status: 'ok' }); }
+    }
+    this.#started.set(key, id);
+    this.#blocks.set(key, id);
+    this.#seen.add(key);
+    if (!again) this.push('item.start', { id, kind, turnId: this.#turnId });
+  }
+
   /** One streamed content block inside an assistant message. */
   #onDelta(e) {
     if (!e) return;
     const key = e.contentIndex ?? 0;
     switch (e.type) {
       case 'text_start': {
-        const id = `m${this.#tag}-${this.#msgSeq}:${key}`;
-        this.#blocks.set(key, id);
-        this.#seen.add(key);
-        this.push('item.start', { id, kind: 'text', turnId: this.#turnId });
+        this.#startBlock(key, `m${this.#tag}-${this.#msgSeq}:${key}`, 'text');
         return;
       }
       case 'thinking_start': {
-        const id = `k${this.#tag}-${this.#msgSeq}:${key}`;
-        this.#blocks.set(key, id);
-        this.#seen.add(key);
-        this.push('item.start', { id, kind: 'thinking', turnId: this.#turnId });
+        this.#startBlock(key, `k${this.#tag}-${this.#msgSeq}:${key}`, 'thinking');
         return;
       }
       case 'text_delta': case 'thinking_delta': {

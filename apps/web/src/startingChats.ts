@@ -1,7 +1,8 @@
 import { errorMessage } from './errors';
 import type { Client, Session } from './client';
 import { newMessageId, numberedDeliveryEnabled, retryableDelivery } from '@helm/protocol/reliable-input';
-import { loadDraft, reportDraftFailure, saveDraft } from './draftStore';
+import { holdUnread, loadDraft, saveDraft } from './draftStore';
+import { keep } from './keep';
 
 /**
  * New chats whose agent is still starting.
@@ -16,6 +17,8 @@ import { loadDraft, reportDraftFailure, saveDraft } from './draftStore';
 export interface StartInfo {
   startParams?: Record<string, unknown>;
   envId: string;
+  /** The machine's name, for an error. */
+  machine?: string;
   title: string;
   /** Where it runs, as the picker showed it; null for a quick chat. */
   folder: string | null;
@@ -47,6 +50,7 @@ const chats = new Map<string, StartingChat>();
 const runs = new Map<string, () => Promise<Session>>();
 const listeners = new Set<(chat: StartingChat) => void>();
 const storageKey = 'helm.startingChat.v1:';
+export const startingChatKey = (id: string) => storageKey + id;
 const forgotten = new Set<string>();
 /** Signing out: a start still under way must not save its words again. */
 export function forgetStartingChats() {
@@ -55,21 +59,18 @@ export function forgetStartingChats() {
 }
 function persist(chat: StartingChat) {
   if (forgotten.has(chat.id)) return;
-  try { localStorage.setItem(storageKey + chat.id, JSON.stringify(chat)); }
-  catch { throw new Error('Cannot save this chat. Keep your text and try again.'); }
+  keep.set(storageKey + chat.id, JSON.stringify(chat));
 }
-function removeSaved(id: string) { localStorage.removeItem(storageKey + id); }
+function removeSaved(id: string) { keep.remove(storageKey + id); }
 // Read before React restores a history entry that names a starting chat.
 let restoreError = '';
-try {
-  for (let i = 0; i < localStorage.length; i++) {
-    const key = localStorage.key(i);
-    if (!key?.startsWith(storageKey)) continue;
-    const chat = JSON.parse(localStorage.getItem(key) ?? 'null') as StartingChat;
-    if (chat?.id && chat.envId && chat.startParams) chats.set(chat.id, chat);
-    else throw new Error('Invalid saved start');
-  }
-} catch { restoreError = 'Cannot read saved chats. Check browser storage and reload.'; }
+for (const key of keep.keys(storageKey)) {
+  // One damaged record must not hide the other chats.
+  let chat: StartingChat | null = null;
+  try { chat = JSON.parse(keep.get(key) ?? 'null'); } catch { /* damaged */ }
+  if (chat?.id && chat.envId && chat.startParams) chats.set(chat.id, chat);
+  else restoreError = 'Helm cannot read a chat that did not start. Start it again.';
+}
 export const startingChatsError = () => restoreError;
 function owner(client: Client) {
   if (!client.token) return 'local';
@@ -171,8 +172,8 @@ async function launchSaved(client: Client, chat: StartingChat) {
     // The original machine decides whether Retry or this move owns the
     // failed start. Leave the original draft in storage until it agrees.
     await client.rpc(envId, 'session.start-replace', { startId, replacementId: chat.id });
-    const saved = JSON.parse(localStorage.getItem(key) ?? 'null') as StartingChat | null;
-    const stored = JSON.parse(localStorage.getItem(storageKey + chat.id) ?? 'null') as StartingChat | null;
+    const saved = JSON.parse(keep.get(key) ?? 'null') as StartingChat | null;
+    const stored = JSON.parse(keep.get(storageKey + chat.id) ?? 'null') as StartingChat | null;
     const target = stored?.id === chat.id && stored.owner === chat.owner ? stored : null;
     if (target && !target.replacement) {
       Object.assign(chat, target);
@@ -225,11 +226,8 @@ function attempt(client: Client, chat: StartingChat) {
       if (origin) origins.set(session.id, origin);
       // Save the target before delivery. Reloads repeat this exact delivery ID.
       persist(chat);
-      let draftSaved = true;
-      if (chat.draft) {
-        try { saveDraft(chat.envId, session.id, chat.draft); }
-        catch (failure) { draftSaved = false; reportDraftFailure(chat.envId, session.id, errorMessage(failure), chat.draft); }
-      }
+      // Keep the start copy if saving the live draft failed.
+      const draftSaved = !chat.draft || saveDraft(chat.envId, session.id, chat.draft);
       const deliver = async () => {
         if (!chat.message) { if (draftSaved) removeSaved(chat.id); return; }
         try {
@@ -244,20 +242,13 @@ function attempt(client: Client, chat: StartingChat) {
           if (retryableDelivery(error)) return;
           let prior = '';
           try { prior = loadDraft(chat.envId, session.id); }
-          catch (failure) {
-            reportDraftFailure(chat.envId, session.id, errorMessage(failure), chat.message, true);
+          catch {
+            holdUnread(chat.envId, session.id, chat.message);
             window.dispatchEvent(new CustomEvent('helm:restore-draft', { detail: { env: chat.envId, id: session.id, text: chat.message } }));
             return;
           }
           chat.draft = [chat.message, prior].filter(Boolean).join('\n\n');
-          try { saveDraft(chat.envId, session.id, chat.draft); }
-          catch (failure) {
-            reportDraftFailure(chat.envId, session.id, errorMessage(failure), chat.draft);
-            window.dispatchEvent(new CustomEvent('helm:restore-draft', { detail: { env: chat.envId, id: session.id, text: chat.message } }));
-            return;
-          }
-          // Keep the start copy if saving the live draft failed.
-          removeSaved(chat.id);
+          if (saveDraft(chat.envId, session.id, chat.draft)) removeSaved(chat.id);
           window.dispatchEvent(new CustomEvent('helm:restore-draft', {
             detail: { env: chat.envId, id: session.id, text: chat.message },
           }));
@@ -266,9 +257,7 @@ function attempt(client: Client, chat: StartingChat) {
         // A cleanup failure cannot turn accepted words into a fresh draft.
         if (draftSaved) removeSaved(chat.id);
       };
-      void deliver().catch((failure) => {
-        reportDraftFailure(chat.envId, session.id, errorMessage(failure, { fallback: 'Cannot save this draft. Check browser storage.' }));
-      });
+      void deliver();
       active.delete(chat.id);
       chat.state = 'started';
       if (!chat.message) cameUpEmpty.add(session.id);
@@ -276,22 +265,20 @@ function attempt(client: Client, chat: StartingChat) {
       notify(chat);
     },
   ).catch((e) => {
-    active.delete(chat.id); chat.state = 'failed'; chat.error = errorMessage(e);
+    active.delete(chat.id); chat.state = 'failed'; chat.error = errorMessage(e, { machine: chat.machine, account: chat.profileId });
     chat.errorCode = typeof e?.code === 'string' ? e.code : undefined;
-    try {
-      if (chat.errorCode === 'start_replaced') {
-        chat.message = chat.draft = ''; chat.messageId = undefined;
-        // The tab moving the message still needs the saved original until it
-        // has written the replacement draft. Do not delete or overwrite it.
-      } else persist(chat);
-    } catch { /* Keep the last saved copy. */ }
+    if (chat.errorCode === 'start_replaced') {
+      chat.message = chat.draft = ''; chat.messageId = undefined;
+      // The tab moving the message still needs the saved original until it
+      // has written the replacement draft. Do not delete or overwrite it.
+    } else persist(chat);
     notify(chat);
   });
 }
 
 export function retryChat(client: Client, id: string, numbered = false) {
   const chat = chats.get(id);
-  if (chat?.state === 'failed' && (!numbered || !canReplaceStart(chat) || localStorage.getItem(storageKey + id))) attempt(client, chat);
+  if (chat?.state === 'failed' && (!numbered || !canReplaceStart(chat) || keep.get(storageKey + id))) attempt(client, chat);
 }
 
 /** Queue a message for when the agent is ready. */

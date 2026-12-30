@@ -7,6 +7,7 @@ import type { StoredAuth } from '../store';
 import { Client, login, LOOPBACK_HOST, isCleartext, CLEARTEXT_NOTE } from '../client';
 import { shareHopTarget, shareHopHash } from './ShareHop';
 import { InstallPwa } from './Notifications';
+import { ErrorBar } from '../ErrorBar';
 
 export type Auth = StoredAuth;
 
@@ -244,7 +245,7 @@ export function Login({ notice, onDone }: { notice?: string; onDone: (a: Auth) =
           <button className="primary" disabled={busy || usingPasskey || !endpoint || !secret}>
             {busy ? 'pairing…' : 'Pair this device'}
           </button>
-          {error && <div className="error">{error}</div>}
+          <ErrorBar text={error} onClose={() => setError('')} />
           <p className="note" style={{ marginTop: 14, textAlign: 'center' }}>
             On a paired computer, open <b>Settings → Devices → Pair another device</b> or run <code>helm add controller</code>.
           </p>
@@ -278,6 +279,11 @@ export function AddMachine({ client }: { client: Client }) {
     } catch (e: any) { setError(errorMessage(e)); }
     finally { setBusy(false); }
   };
+  // The command is still on screen, so make a new one. After three, nobody waits for it.
+  const renewed = useRef(0);
+  const expired = !!invite && now >= invite.expiresAt;
+  const renews = expired && renewed.current < 3 && !error;
+  useEffect(() => { if (renews && !document.hidden && !busy) { renewed.current += 1; void makeInvite(); } }, [renews, now]);
   const command = invite ? `helm join '${invite.link}'` : '';
   return (
     <>
@@ -294,7 +300,7 @@ export function AddMachine({ client }: { client: Client }) {
       <button className="row" disabled={busy} onClick={makeInvite}>
         <span className="grow"><span className="rt">{busy ? 'making a command…' : 'Create join command'}</span></span>
       </button>
-      {invite && (now >= invite.expiresAt ? <p className="note">This invite expired. Create a new command.</p> : <>
+      {invite && (expired ? <p className="note" role="status">{renews || busy ? 'Helm is making a new command.' : 'This command expired. Create a new command.'}</p> : <>
         <pre className="snippet">{command}</pre>
         <button className="row" onClick={async () => {
           try { await navigator.clipboard.writeText(command); setCopied(true); }
@@ -302,7 +308,7 @@ export function AddMachine({ client }: { client: Client }) {
         }}><span className="grow"><span className="rt">{copied ? 'copied' : 'Copy join command'}</span></span></button>
         <p className="note">Use this command once. It expires in 10 minutes.</p>
       </>)}
-      {error && <div className="error">{error}</div>}
+      <ErrorBar text={error} onClose={() => setError('')} />
     </>
   );
 }

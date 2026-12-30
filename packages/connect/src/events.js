@@ -596,7 +596,7 @@ export class EventLog {
     this.flushDelta(id);
     const timer = setTimeout(() => this.flushDelta(id), DELTA_MS);
     timer.unref?.();
-    this.#deltas.set(id, { key, event: rest, text: String(text), done, timer });
+    this.#deltas.set(id, { key, event: { firstAt: Date.now(), ...rest }, text: String(text), done, timer });
   }
 
   /** Save the chat's waiting streamed text now. */
