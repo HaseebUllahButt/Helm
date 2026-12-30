@@ -68,7 +68,7 @@ test('Ctrl+Enter allows a command once, then the box closes when nothing waits',
   await page.locator('.island').waitFor({ state: 'detached' });
 });
 
-test('The chat name opens the chat and Esc closes the box to its pill', async () => {
+test('Open chat opens the chat and Esc closes the box to its pill', async () => {
   await page.evaluate(() => {
     // A new request in the same chat: the box shows it again.
     window.items = [{ ...window.items[1], s: { ...window.items[1].s, ask: { kind: 'command', text: '', more: 0, requestId: 'r2-c' } } }];
@@ -78,7 +78,7 @@ test('The chat name opens the chat and Esc closes the box to its pill', async ()
   await page.keyboard.press('Escape');
   await page.locator('.island:not(.open)').waitFor();
   await page.locator('.island').click();
-  await page.getByTitle('Open the chat').click();
+  await page.getByRole('button', { name: 'Open chat' }).click();
   assert.equal(await page.evaluate(() => window.opened), 'c');
 });
 

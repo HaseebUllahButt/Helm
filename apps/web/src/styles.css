@@ -1841,7 +1841,11 @@ button.ghost.codex-login { width: auto; margin: 8px auto; min-height: 42px; padd
 .island-nav button:hover, .island-x:hover { background: rgb(255 255 255 / 9%); color: #fff; }
 .island-body { padding: 0 14px 12px; animation: island-swap .32s var(--ease); }
 @keyframes island-swap { from { opacity: 0; transform: translateY(5px); } }
-.island-where { margin: -3px 0 10px 29px; font-size: var(--t-micro); color: var(--mutedfg); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.island-where { display: flex; align-items: center; gap: 10px; margin: -5px -5px 8px 29px; font-size: var(--t-micro); color: var(--mutedfg); }
+.island-where p { flex: 1; min-width: 0; margin: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.island-go { flex: none; display: inline-flex; align-items: center; gap: 3px; min-height: 28px; padding: 3px 7px 3px 10px; border-radius: 8px; background: rgb(255 255 255 / 9%); color: #ededed; font-size: var(--t-meta); font-weight: 550; }
+.island-go:hover { background: rgb(255 255 255 / 16%); color: #fff; }
+@media (pointer: coarse) { .island-go { min-height: 36px; } }
 .island-q { margin: 0 0 10px; font-size: var(--t-read); line-height: 1.45; color: #ededed; white-space: pre-wrap; overflow-wrap: anywhere; font-family: var(--sans); }
 .island-cmd {
   margin: 0; max-height: 30dvh; overflow: auto; padding: 9px 11px; border-radius: 10px;
