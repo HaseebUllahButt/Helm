@@ -23,14 +23,11 @@ export function helperMessages(text?: string): HelperMessage[] {
   const body = stripBrief(text ?? '').replace(/^(?:\[helm [^\]\n]*\]\n\n)+/, '');
   const agent = body.match(/^\[Helm agent message [a-f0-9]{32}\]\nFrom \S+ agent (.+) \([^\n]*\)\.\n(?:Reply to [a-f0-9]{32}\.\n)?This is a message, not a transfer of their conversation\. Keep working in your own context\.\n[^\n]+\n\n([\s\S]*)$/);
   if (agent) return [{ from: agent[1], text: agent[2] }];
+  const dot = body.match(/^\[Helm: Dot answered your message #[^\]\n]*\]\n([\s\S]*)$/);
+  if (dot) return [{ from: 'Dot', text: dot[1] }];
   // A helper on another machine adds its Machine line. The last line tells
   // the parent agent how to read the full output; the owner opens the card.
   const reports = body.split(NEXT_REPORT).map((part) => part.match(TASK_DONE));
   if (reports.some((done) => !done)) return [];
   return reports.map((done) => ({ from: done![1], status: done![2], text: done![3] }));
-}
-
-/** The first of `helperMessages`, or null when the text is the owner's own. */
-export function helperMessage(text?: string): HelperMessage | null {
-  return helperMessages(text)[0] ?? null;
 }

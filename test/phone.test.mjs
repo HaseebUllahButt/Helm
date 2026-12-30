@@ -16,7 +16,9 @@ writeFileSync(join(process.env.HELM_DIR, 'profiles.json'), JSON.stringify({
 
 const { Sessions } = await import('../packages/connect/src/sessions.js');
 const { EventLog } = await import('../packages/connect/src/events.js');
-const { PhoneRequests, findCode } = await import('../packages/connect/src/phone.js');
+const { PhoneRequests, findCode, messageFor } = await import('../packages/connect/src/phone.js');
+const { helmNote } = await import('../packages/protocol/helm-note.js');
+const { stripBrief, withReminder } = await import('../packages/protocol/brief.js');
 const { joinHelmAsks } = await import('../packages/connect/src/helm-asks.js');
 
 class FakeDriver extends EventEmitter {
@@ -240,6 +242,39 @@ test('the card outlives its command, and the answer reaches the chat one time', 
   clock += 200_000;
   await next.sweep(); await settle();
   assert.equal(told.length, 1);
+});
+
+test('a code sent late never enters the chat, and the owner sees one plain line for each answer', async (t) => {
+  let clock = Date.now();
+  const told = [], tell = async (id, messageId, text) => { told.push(text); };
+  const { session, phone, make, ask } = await setup(t, { now: () => clock, tell });
+  const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+  const { requestId } = await ask('code', { site: 'GitHub' });
+  phone.leave({ requestId, sessionId: session.id });
+  await phone.dispatch('phone.give', { requestId, code: '482913' }, { trusted: true });
+  await settle();
+  assert.equal(told.length, 1);
+  assert.ok(!told[0].includes('482913') && told[0].includes(`--read ${requestId}`));
+  assert.equal(helmNote(told[0]).line, 'You sent the sign-in code for GitHub.');
+  // The agent reads it after a restart too, until it is too old to work.
+  phone.stop();
+  const next = make(), read = { requestId, sessionId: session.id, wait: 0 };
+  assert.equal((await next.wait(read)).answer.code, '482913');
+  clock += 61 * 60_000; next.sweep();
+  assert.equal((await next.wait(read)).answer, undefined);
+
+  const note = (r) => helmNote(withReminder(messageFor({ requestId, state: 'answered', ...r })));
+  const step = { tabId: 'x' };
+  assert.equal(note({ type: 'browserStep', step, question: 'Sign in ("now")', answer: { ended: 'signed-in' } }).line, 'You finished the browser step.');
+  assert.equal(note({ type: 'browserStep', step, question: 'Pay', answer: { ended: 'closed' } }).line, 'You closed the tab.');
+  assert.equal(note({ type: 'browserStep', step, question: 'Pay', state: 'refused' }).line, 'You cannot do this step.');
+  assert.equal(note({ type: 'approve', answer: { action: 'Publish', target: 'Team site' } }).line, 'You approved this one time: Publish (Team site)');
+  assert.deepEqual(note({ type: 'photo', why: 'Show it', answer: { path: '/home/me/.helm/uploads/a/phone-photo-1-ab.jpg' } }), { icon: 'image', line: 'You sent a photo.', photo: 'phone-photo-1-ab.jpg' });
+  assert.equal(note({ type: 'location', answer: { latitude: 1, longitude: 2, accuracy: 3 } }).line, 'You sent your location.');
+  const long = messageFor({ requestId, state: 'answered', type: 'ask', question: 'Which?', answer: { text: 'Use [this]\n\nand that' } });
+  assert.equal(stripBrief(long), long, 'the agent\'s copy keeps the whole answer');
+  assert.equal(helmNote(long).line, 'You answered: Use [this]\n\nand that');
+  assert.equal(helmNote('[Helm: The build is broken] Fix it'), null);
 });
 
 test('a browser step ends from its tab or from a message, and the same step gives no second notice', async (t) => {

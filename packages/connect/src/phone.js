@@ -41,7 +41,7 @@ const SAME_STEP_MS = 5 * 60_000, SAME_NOTE_MS = 60 * 60_000;
 export const DEFAULT_TIMEOUT_MIN = 30;
 export const MAX_TIMEOUT_MIN = 24 * 60;
 /** A finished request stays this long for a late read; its record a day. */
-const KEEP_RESULT_MS = 10 * 60_000;
+const KEEP_RESULT_MS = 10 * 60_000, CODE_MS = 60 * 60_000;
 const KEEP_RECORD_MS = 24 * 3600_000;
 export const MAX_PHOTO_BYTES = 20 * 1024 * 1024;
 const PHOTO_TYPES = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'webp', 'image/gif': 'gif', 'image/heic': 'heic', 'image/heif': 'heif' };
@@ -54,7 +54,11 @@ const noLongerOpen = () => Object.assign(new Error('This request is no longer op
 
 const TOLD = 'The answer is in this chat as a message from Helm.';
 
-/** The owner's decision as a message to the chat, when no command waits for it. */
+/**
+ * The owner's decision as a message to the chat, when no command waits for it.
+ * The app shows it as one line: keep `helm-note.js` in step. A sign-in code
+ * never goes in: a message stays in the chat, in search and in a CLI's files.
+ */
 export function messageFor(r) {
   const asked = r.question || r.why || r.site;
   const about = asked ? ` (${JSON.stringify(asked)})` : '';
@@ -64,7 +68,7 @@ export function messageFor(r) {
   if (r.step) return `[Helm: The browser step is over${about}. ${STEP_ENDS[answer.ended] ?? ''}${answer.ended === 'closed' ? '' : ` You have the tab again: helm browser look ${r.step.tabId}${r.step.guest ? ` --machine ${r.step.env}` : ''}. If the step is not finished, hand the tab off again.`}]`;
   if (r.type === 'photo') return `[Helm: The owner sent the photo you asked for${about}.]\n${answer.path}`;
   if (r.type === 'location') return `[Helm: The owner sent the location you asked for${about}.]\n${answer.latitude} ${answer.longitude}${answer.accuracy != null ? ` (about ${answer.accuracy} m)` : ''}`;
-  if (r.type === 'code') return `[Helm: The owner sent the sign-in code${about}.]\n${answer.code}`;
+  if (r.type === 'code') return `[Helm: The owner sent the sign-in code${about}. Read it: helm phone code --read ${r.requestId}]`;
   return `[Helm: The owner answered your question${about}.]\n${answer.text}`;
 }
 
@@ -271,7 +275,9 @@ export class PhoneRequests {
     if (!this.#record(r)) { r.telling = false; return; }
     try {
       await this.tell(r.sessionId, createHash('sha256').update(r.requestId).digest('hex').slice(0, 32), messageFor(r));
-      r.owed = false; delete r.answer;
+      r.owed = false;
+      // The agent still has to read a code (`helm phone code --read`).
+      if (r.type !== 'code') delete r.answer;
       this.#record(r);
     } catch (error) {
       this.log(`phone: could not give an answer to ${r.sessionId}: ${error.message}`);
@@ -599,6 +605,13 @@ export class PhoneRequests {
       else if (r.state === OPEN && !r.left && now - r.polledAt > GONE_MS) { r.left = true; this.#record(r); }
       else if (r.state === OPEN && !this.#chat(r.sessionId)) this.#finish(r, 'cancelled', { message: 'The chat ended.' });
       if (r.state !== OPEN && !r.owed && now - (r.readAt ?? r.endedAt ?? now) > KEEP_RESULT_MS) this.#requests.delete(id);
+    }
+    // A code that no agent read is of no use after this time.
+    for (const [id, record] of Object.entries(this.#records)) {
+      if (record.type !== 'code' || !record.answer || now - record.endedAt < CODE_MS) continue;
+      delete record.answer; record.owed = false;
+      this.#requests.delete(id);
+      this.#writeRecords();
     }
     this.#tellAllOwed();
   }

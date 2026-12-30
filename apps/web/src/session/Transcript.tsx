@@ -8,6 +8,7 @@ import type { Change, Item, Turn, Permission } from './types';
 import { seconds } from '../format';
 import { Icon, toolKind, type IconName } from '../Icon';
 import { userMessage } from './userMessage';
+import { helmNote } from '@helm/protocol/helm-note';
 import { splitAgentMessage, helperMessages } from './agentMessage';
 import { stripBrief } from '@helm/protocol/brief';
 import { canResendProblem, isUnknownSend, plainError } from './problem';
@@ -760,6 +761,8 @@ const TurnView = memo(function TurnView({ turn, items, head = true, tail = true,
   const helper = reports[0];
   const display = userMessage(said.text, turn.attachments);
   said.text = display.text;
+  // What the owner did on a card, which Helm told the agent: one quiet line.
+  const told = helmNote(display.text);
   // A prompt that is itself a command means the turn's text is that
   // command's answer - styled as a quiet result panel rather than prose.
   const commandOutput = /^\/\S+/.test((said.text ?? '').trim());
@@ -877,7 +880,13 @@ const TurnView = memo(function TurnView({ turn, items, head = true, tail = true,
           </p>)}
         </div>
       )}
-      {head && !helper && !display.printed && !!(turn.text || turn.attachments?.length) && (
+      {head && told && (
+        <div className="turn wake-cause helm-told" data-turn-id={turn.id}>
+          <p><Icon name={told.icon} size={13} /><span>{told.line}</span></p>
+          {told.photo && <div className="turn-images"><TurnPhoto photo={{ filename: told.photo, mime: `image/${told.photo.split('.').at(-1)!.replace('jpg', 'jpeg')}`, ref: told.photo }} number={1} /></div>}
+        </div>
+      )}
+      {head && !helper && !told && !display.printed && !!(turn.text || turn.attachments?.length) && (
         <div className={`turn user${queued ? ' queued' : ''}`} data-turn-id={turn.id}><div className="bubble">
           {display.to && <span className="turn-note">To {display.to}</span>}
           {said.note && (said.note.length > 160

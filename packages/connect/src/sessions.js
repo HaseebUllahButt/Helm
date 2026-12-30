@@ -4,7 +4,7 @@ import { BASH_GUARD_MODES } from './pi-settings.js';
 import { nativeAccount } from './native-account.js';
 import { nativeCommands, nativeSettingCommand } from './native-controls.js';
 import { readFileSync, writeFileSync, renameSync, existsSync, mkdirSync, rmdirSync, rmSync } from 'node:fs';
-import { writeFile } from 'node:fs/promises';
+import { readFile, writeFile } from 'node:fs/promises';
 import { basename, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { randomBytes, createHash } from 'node:crypto';
 import { EventEmitter } from 'node:events';
@@ -2165,6 +2165,10 @@ export class Sessions extends EventEmitter {
   /** One picture of a chat, for a device that has only its number. */
   async photo(id, ref) {
     const s = this.get(id);
+    // A photo from a phone request: the message to the agent names its file.
+    if (/^phone-photo-[\w-]+\.\w+$/.test(ref ?? '')) {
+      try { return { data: (await readFile(join(HELM_DIR, 'uploads', s.id, ref))).toString('base64') }; } catch { return { data: null }; }
+    }
     if (!/^[a-f0-9]{32}$/.test(ref ?? '')) throw new Error('invalid picture number');
     return { data: this.events.attachment(s.id, ref) ?? (s.driver ? null : await this.#viewers.photo(s.id, ref)) };
   }

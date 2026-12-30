@@ -16,7 +16,8 @@ import { dismissError, plainProblem } from './problem';
 import { useNumberedDelivery } from '../useNumberedDelivery';
 import { Controls, trayPrefs, type Kind } from './Controls';
 import { Transcript, splitNote, isCompaction } from './Transcript';
-import { helperMessage, helperMessages } from './agentMessage';
+import { helmNote } from '@helm/protocol/helm-note';
+import { helperMessages } from './agentMessage';
 import { useGitStatus } from './gitStatus';
 import { changesOf } from './stepWords';
 import { expandPastes } from './pasteStore';
@@ -266,7 +267,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     permissionBox.current?.querySelector<HTMLElement>('button:not(:disabled), input, textarea')?.focus({ preventScroll: true });
   }, [reviewingRequest, pending?.requestId]);
   // Helm's own cards never hold a message back.
-  const asks = !pending || ['phone', 'sudo', 'keys'].includes(pending.tool ?? '') ? undefined : pending.kind === 'question' ? 'question' : 'approval';
+  const asks = !pending ? undefined : ['phone', 'sudo', 'keys'].includes(pending.tool ?? '') ? 'card' : pending.kind === 'question' ? 'question' : 'approval';
   const childrenWaiting = team.filter(({ session: child }) => (child.delegation?.status ?? child.status) === 'blocked' || !!child.pending);
   useEffect(() => {
     if (!reviewNative) return;
@@ -291,7 +292,11 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const queueOrder = new Map((session.queueOrder ?? []).map((id, index) => [id, index]));
   const queuedTurns = log.turns.filter((turn) => turn.queued && !turn.done).sort((left, right) => (queueOrder.get(left.id) ?? Infinity) - (queueOrder.get(right.id) ?? Infinity));
   // Other agents' messages wait in the same line but are not the owner's.
-  const helperTurns = queuedTurns.filter((turn) => !turn.delivered && helperMessage(turn.text));
+  const waitingNotes = (text: string) => {
+    const told = helmNote(text);
+    return told ? [{ from: 'Helm', text: told.line }] : helperMessages(text);
+  };
+  const helperTurns = queuedTurns.filter((turn) => !turn.delivered && waitingNotes(turn.text).length);
   const ownQueued = queuedTurns.filter((turn) => !helperTurns.includes(turn));
   const transcriptTurns = log.turns.filter((turn) => !turn.queued);
   // The message just sent, until the machine's own copy arrives. Over a far
@@ -1050,7 +1055,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         referenceOptions={referenceOptions} references={references}
         onReference={(id) => { const item = referenceOptions.find((option) => option.id === id); if (item) { editDraftParts(); setReferences((current) => [...current, item].slice(0, 3)); } }}
         onRemoveReference={(id) => { editDraftParts(); setReferences((current) => current.filter((item) => item.id !== id)); }}
-        helpers={helperTurns.flatMap((turn) => helperMessages(turn.text).map((report, i) => ({ id: i ? `${turn.id}:${i}` : turn.id, ...report })))}
+        helpers={helperTurns.flatMap((turn) => waitingNotes(turn.text).map((report, i) => ({ id: i ? `${turn.id}:${i}` : turn.id, ...report })))}
         queued={ownQueued.map((turn) => ({
           turn, text: splitNote(turn.text).text ?? turn.text,
           attachments: turn.attachments?.length ?? 0, delivered: turn.delivered,
@@ -1062,7 +1067,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         onSendQueued={preparing ? undefined : (turn) => void queueAction(turn, 'session.send-now')}
         pendingLabel={settingUp ? 'After setup finishes' : preparing ? 'When the project is ready' : messageDelivery(session.engine).pending}
         queueBusy={queueBusy}
-        history={log.turns.map((turn) => splitNote(turn.text).text ?? '').filter(Boolean)}
+        history={log.turns.map((turn) => helmNote(turn.text) ? '' : splitNote(turn.text).text ?? '').filter(Boolean)}
       >
         {/* Above the input, not under it: below the composer it landed in
             the home-bar zone and pushed the input up. */}

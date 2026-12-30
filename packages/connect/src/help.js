@@ -82,7 +82,9 @@ export const USAGE = `helm - Control your coding agents from anywhere
                                   answer comes as a message in the chat
   helm phone photo | location ["<why>"]
                                   Get a photo (a file path) or the place (latitude longitude)
-  helm phone code ["<site>"]      Get a one-time sign-in code the owner pastes
+  helm phone code ["<site>" | --read <id>]
+                                  Get a one-time sign-in code the owner pastes, or read one
+                                  that came after the command ended
   helm phone list | cancel <id|all>
                                   Show or close open phone requests
   helm phone control <phone> [status | open <app> | look | shot | tap <x> <y>]

@@ -59,7 +59,7 @@ Test the delivery and revocation rules with `test/http-read.test.mjs`.
 
 ## Rules
 - **Commands:** `helm phone ask "<q>" [--choice <a>]...`, `photo ["<why>"]`,
-  `location ["<why>"]`, `code ["<site>"]`; `--why`, `--timeout <min>`
+  `location ["<why>"]`, `code ["<site>" | --read <id>]`; `--why`, `--timeout <min>`
   (default 30, up to 24 h), `--json`. `helm phone list | cancel <id|all>`
   show and close open requests. Exit codes: 0 answered, 1 refused, 2 wrong
   use, 3 no answer in time (the card stays), 130 closed.
@@ -95,6 +95,11 @@ Test the delivery and revocation rules with `test/http-read.test.mjs`.
 - **Endings:** deleting the chat, or Stop after the request began, closes
   it. When the waiting command stops or reaches its time limit, the card
   stays. The answer then goes to the chat as a message (`left`, `tell`).
+  The agent reads all of it. The owner sees one quiet line, such as "You
+  closed the tab." (`helmNote`, read from the words, so saved and terminal
+  chats show it too). Change `messageFor` and `helm-note.js` together.
+  A code never goes in the message: the agent reads it within an hour with
+  `helm phone code --read <id>`.
   The same request asked again takes over the open card with no new notice.
 
 ## Prove (driven 2026-11-19)

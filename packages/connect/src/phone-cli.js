@@ -1,7 +1,7 @@
 import { randomBytes } from 'node:crypto';
 import { DEFAULT_TIMEOUT_MIN, MAX_TIMEOUT_MIN, TYPES } from './phone.js';
 
-export const PHONE_USAGE = 'helm phone approve "<action>" --target "<who or what>" | ask "<question>" [--choice <a>]... | photo ["<why>"] | location ["<why>"] | code ["<site>"] | list | cancel <id|all>';
+export const PHONE_USAGE = 'helm phone approve "<action>" --target "<who or what>" | ask "<question>" [--choice <a>]... | photo ["<why>"] | location ["<why>"] | code ["<site>" | --read <id>] | list | cancel <id|all>';
 
 /** Errors that mean "Helm is restarting or the link dropped": ask again. */
 const LOST = /timed out|timeout|not connected|did not respond|ECONN|socket|closed|offline|unreachable|restarting|starting/i;
@@ -13,7 +13,7 @@ export const EXIT = { answered: 0, refused: 1, usage: 2, timeout: 3, stopped: 13
 /** `--choice` may come many times; every other flag once. */
 export function parsePhoneArgs(args) {
   const options = { choices: [] }, words = [];
-  const values = ['choice', 'why', 'timeout', 'site', 'target'];
+  const values = ['choice', 'why', 'timeout', 'site', 'target', 'read'];
   for (let i = 0; i < args.length; i++) {
     const arg = args[i];
     if (arg === '--') { words.push(...args.slice(i + 1)); break; }
@@ -80,6 +80,7 @@ export async function runPhoneCommand(args, {
   if (rest.length > 1) { say('Put the text in quotes, as one word.'); return EXIT.usage; }
   if (options.choices.length && type !== 'ask') { say('--choice is only for helm phone ask.'); return EXIT.usage; }
   if (options.site && type !== 'code') { say('--site is only for helm phone code.'); return EXIT.usage; }
+  if (options.read != null && type !== 'code') { say('--read is only for helm phone code.'); return EXIT.usage; }
   if (options.target != null && type !== 'approve') { say('--target is only for helm phone approve.'); return EXIT.usage; }
   let minutes = DEFAULT_TIMEOUT_MIN;
   if (options.timeout != null) {
@@ -95,6 +96,13 @@ export async function runPhoneCommand(args, {
 
   const sessionId = env.HELM_SESSION_ID || env.HELM_NATIVE_SESSION;
   if (!sessionId) { say('Run helm phone in a Helm chat. The owner answers on a card in that chat.'); return 1; }
+  if (options.read != null) {
+    // The owner sent it after the command that asked had ended.
+    const { state, answer, message } = await rpc(self(), 'phone.wait', { requestId: options.read, sessionId, wait: 0 });
+    if (state === 'answered' && answer?.code) return printAnswer(type, answer, { print, json: options.json });
+    say(message || 'No code waits under this id.');
+    return 1;
+  }
   const ask = {
     sessionId, type, timeoutMinutes: minutes,
     ...(type === 'ask' ? { question: text, choices: options.choices } : {}),
