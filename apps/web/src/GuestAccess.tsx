@@ -3,6 +3,7 @@ import { brainHost } from '@helm/protocol/brain-host';
 import { BackIcon } from './Icon';
 import type { Client, Environment } from './client';
 import { errorMessage } from './errors';
+import { ErrorBar } from './ErrorBar';
 
 type Target = { machine: string; name: string; tool: string };
 type Link = { id: string; label: string; targets: Target[]; expires: number; seen: number | null };
@@ -107,7 +108,7 @@ export default function GuestAccess({ client, envs, onBack }: { client: Client; 
             </div>
           </section>)}
         </>}
-      {error && <div className="error" role="alert">{error}</div>}
+      <ErrorBar text={error} onClose={() => setError('')} />
     </div></div>
   </>;
 }

@@ -621,6 +621,23 @@ const HTTP_READ_METHODS = new Set([
   'session.commands', 'env.info', 'session.watch', 'session.unwatch',
   'project.list', 'net.routes', 'session.action-status',
 ]);
+/**
+ * Questions that change nothing, so asking twice is safe. When the link
+ * drops or Helm restarts, the app waits for the machine and asks once more.
+ */
+const SAFE_READS = new Set([...HTTP_READ_METHODS,
+  'agent.list', 'browser.list', 'chat.move-status', 'cli.versions', 'forward.list', 'fs.index', 'fs.list', 'fs.search',
+  'git.account', 'git.accounts', 'git.diff', 'git.file', 'git.files', 'git.graph', 'git.jobs', 'git.pr-detail', 'git.prs', 'git.status',
+  'github.find', 'github.repos', 'guest.options', 'integrations.list', 'keys.list', 'machine.stats', 'model.news', 'owner.get',
+  'profile.list', 'schedule.list', 'screen.status', 'send.list', 'send.status', 'session.agent-messages', 'session.inventory',
+  'session.search', 'share.list', 'sidebar.get', 'task.status', 'tool.list', 'transfer.preview', 'usage.limits', 'usage.report', 'voice.direct',
+]);
+for (const live of ['session.watch', 'session.unwatch', 'session.action-status']) SAFE_READS.delete(live);
+/** A Helm update restarts a machine in a few seconds. */
+const LINK_BACK_MS = 8000;
+const lostLink = (error: any) => ['offline', 'disconnected'].includes(error?.code)
+  || /^(?:not connected|disconnected|environment is not connected)$|connection (?:closed|lost)|failed to fetch|network ?error|is restarting/i.test(error?.message ?? '');
+
 /** Reads a chat screen sends beside its first page; they wait for it. */
 const AFTER_FIRST_PAGE = new Set(['session.list', 'session.commands', 'model.list', 'usage.limits', 'git.status']);
 const FIRST_PAGE_WAIT_MS = 4000;
@@ -1540,6 +1557,7 @@ export class Client {
     if (kind === 'connection') {
       this.told = { online: !!payload.online, reachable: payload.reachable ?? !!payload.online, error: payload.error };
     }
+    if (kind === 'presence') { if (payload?.online) this.away.delete(env); else if (!this.away.has(env)) this.away.set(env, Date.now()); }
     for (const l of this.listeners) l(env, kind, payload);
   }
 
@@ -2283,7 +2301,35 @@ export class Client {
     return this.call<T>(env, 'session.events', { ...params, ahead: true }, timeout);
   }
 
-  private read<T>(env: string, method: string, params: any, timeout: number): Promise<T> {
+  /** machine -> when it last went offline. */
+  private away = new Map<string, number>();
+  /** Wait for a machine that was here a moment ago. False when it is really away. */
+  private linkBack(env: string): Promise<boolean> {
+    const here = () => (this.connected || this.peers.get(env)?.channel.readyState === 'open') && !this.away.has(env);
+    const left = this.away.get(env);
+    if (this.closed || (left !== undefined && Date.now() - left > LINK_BACK_MS)) return Promise.resolve(false);
+    return new Promise((resolve) => {
+      const done = (back: boolean) => { clearTimeout(timer); clearTimeout(soon); off(); resolve(back && !this.closed); };
+      const timer = setTimeout(() => done(false), LINK_BACK_MS);
+      // The machine can drop off a moment after the request did.
+      let soon = setTimeout(() => { if (here()) done(true); }, 700);
+      const off = this.on((machine, kind, payload) => {
+        if ((kind === 'connection' || (kind === 'presence' && machine === env)) && payload?.online) {
+          clearTimeout(soon); soon = setTimeout(() => { if (here()) done(true); }, 50);
+        }
+      });
+    });
+  }
+
+  private async read<T>(env: string, method: string, params: any, timeout: number): Promise<T> {
+    try { return await this.readOnce<T>(env, method, params, timeout); }
+    catch (error) {
+      if (!SAFE_READS.has(method) || !lostLink(error) || !(await this.linkBack(env))) throw error;
+      return this.readOnce<T>(env, method, params, timeout);
+    }
+  }
+
+  private readOnce<T>(env: string, method: string, params: any, timeout: number): Promise<T> {
     if (method === 'session.list' && params?.projects !== true) return this.listSessions(env, params, timeout) as Promise<T>;
     return this.call<T>(env, method, params, timeout);
   }

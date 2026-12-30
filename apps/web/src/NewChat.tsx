@@ -13,6 +13,7 @@ import { balanced, windowsOf } from './balancer';
 import { isOut, outUntil } from '@helm/protocol/balance';
 import { fetchFolders, knownInside, listFolder, loadFolders, rememberFolderMade, searchFolders, type FolderIndex } from './folderIndex';
 import type { StartInfo } from './startingChats';
+import { ErrorBar } from './ErrorBar';
 
 /**
  * A new chat without the mouse: machine, then folder, then CLI, in one box.
@@ -823,7 +824,7 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
               </div>
             );
           })}
-          {error && <div className="error">{error}</div>}
+          <ErrorBar text={error} onClose={() => setError('')} />
         </div>
         {step === 'folder' && machine && (creating ? (
           <form className="newchat-bar creating" onSubmit={(e) => { e.preventDefault(); void makeFolder(creating.parent, creating.name); }}>

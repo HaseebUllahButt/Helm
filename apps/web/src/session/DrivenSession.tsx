@@ -1066,7 +1066,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
             the home-bar zone and pushed the input up. */}
         <ErrorBar className="floating" text={error || (!log.loaded && logError) || ''} onClose={error ? () => setError('') : undefined} />
         <UnsavedNote words={storage.unsaved} files={draftFiles.unsaved} unread={draftFiles.unread} onRetry={draftFiles.retry} />
-        {numberedDelivery && session.launchNotice && !error && <div className="notice" role="status">{session.launchNotice}</div>}
+        <ErrorBar calm className="floating" once={`launch:${session.id}`} text={numberedDelivery && !error ? session.launchNotice : ''} />
         {notice && !error && <div className="notice floating" role="status" onClick={() => setNotice('')}><Icon name="check" size={14} />{notice}</div>}
         {controls.sheet}
         {session.clone && session.clone.state !== 'done' && (
@@ -1080,7 +1080,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
             onUse={(cwd) => void call(async () => onSession((await client.rpc<{ session: Session }>(env.id, 'session.folder', { id: session.id, cwd }, 30_000)).session))} />
         )}
         {session.recovery && session.recovery.kind !== 'interrupted' && (reconnecting || !working && !pending) && (
-          <RecoveryCard key={session.recovery.at} onDismiss={dismissFailure} recovery={session.recovery} folder={session.cwd} numberedDelivery={numberedDelivery} helper={!!session.delegation} busy={busy} offline={!env.online} onRetry={retry} autoResume={session.autoResumeLimited}
+          <RecoveryCard key={session.recovery.at} account={session.profileId} machine={env.name} onDismiss={dismissFailure} recovery={session.recovery} folder={session.cwd} numberedDelivery={numberedDelivery} helper={!!session.delegation} busy={busy} offline={!env.online} onRetry={retry} autoResume={session.autoResumeLimited}
             onChangeModel={controls.hasPicker('model') ? () => controls.show('model') : undefined}
             onNewChat={onNewChat}
             onFolder={onFolder}
@@ -1116,7 +1116,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
           {(live.get().trim() || attachments.length > 0) && <p>This replaces your draft.</p>}
           <label className="rewind-files"><input type="checkbox" checked={rewinding.restore} disabled={!rewinding.allowed || busy} onChange={event => setRewinding({ ...rewinding, restore: event.target.checked })} />Restore files to before this message</label>
           <p>{rewinding.allowed ? 'This includes new files and files selected for commit. Files that Git ignores stay unchanged.' : errorMessage(rewinding.reason, { fallback: 'Helm cannot restore files for this message.' })}</p>
-          {error && <p role="alert" className="error">{error}</p>}
+          <ErrorBar text={error} onClose={() => setError('')} />
         </div>
         <div className="modal-actions">
           <button className="ghost" disabled={busy} onClick={() => setRewinding(null)}>Cancel</button>
@@ -1215,10 +1215,7 @@ function HelperRequestCard({ client, child, machine, name, onOpen }: {
       <span><b>{child.title}</b><small>{state === 'loading' ? 'Loading request…' : `${label}${child.ask?.text ? ` · ${child.ask.text}` : ''}`}</small></span>
       <Icon name="forward" size={14} />
     </button>
-    {state === 'unreachable' && <div className="child-request-error">
-      <p role="alert">Cannot reach {name} now. Try again when it is back online.</p>
-      <button type="button" className="ghost" onClick={() => void open()}>Try again</button>
-    </div>}
+    <ErrorBar text={state === 'unreachable' ? `${name} does not answer now.` : ''} onClose={() => setState('ready')} action={{ label: 'Try again', run: () => void open() }} />
   </div>;
 }
 

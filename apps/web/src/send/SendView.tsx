@@ -4,6 +4,7 @@ import type { Client, Environment, SendJob, SendPlan } from '../client';
 import { BackIcon } from '../Icon';
 import { bytes } from '../format';
 import { sendName, sendPercent, sendTime, sending, useSends } from './store';
+import { ErrorBar } from '../ErrorBar';
 
 /** A future device upload adapter can supply its own picker/plan, then reuse SendProgress. */
 export type MachineSendSource = { kind: 'machine'; machine: Environment; path: string };
@@ -161,7 +162,7 @@ export function SendView({ client, source, folder, jobId: initialJobId, onBack, 
           </div>
         </> : <>
           {!job.conflict && <SendProgress job={job} />}
-          {job.error && <p className="error" role="alert">{errorMessage(job.error, { machine: job.target.name })}</p>}
+          <ErrorBar text={job.error ? errorMessage(job.error, { machine: job.target.name }) : ''} />
           {job.phase === 'cancelled' && <p className="note">The send stopped. Select Retry to continue to the same folder.</p>}
           {job.phase === 'interrupted' && <p className="note">The sending machine stopped before the send finished. Select Retry to continue.</p>}
           {sending(job) ? <button className="linkish send-stop" disabled={!!busy} onClick={() => void action('cancel')}>
@@ -204,7 +205,7 @@ export function SendView({ client, source, folder, jobId: initialJobId, onBack, 
             onClick={() => void start()}>{again ? `Send again to ${target?.name ?? 'machine'}` : `Send to ${target?.name ?? 'machine'}`}</button></div>
         </>}
       </>}
-      {error && <div className="error" role="alert">{error}</div>}
+      <ErrorBar text={error} onClose={() => setError('')} />
       {error && !job && !busy && (!plan || uncertain) && <button className={uncertain ? 'linkish' : 'primary big'}
         onClick={() => { if (uncertain) void store.refresh(source.id); else setAttempt(value => value + 1); }}>
         {uncertain ? 'Check status' : 'Retry'}</button>}

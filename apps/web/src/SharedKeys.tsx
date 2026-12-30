@@ -2,6 +2,7 @@ import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import { errorMessage } from './errors';
 import { sharedKeyPacket } from './sharedKeyPacket';
 import { type Client, type Environment } from './client';
+import { ErrorBar } from './ErrorBar';
 
 type SharedKey = { name: string; machines: string[]; lastUse: number | null };
 type Grant = { id: string; name: string; chat: string; title?: string; machine: string };
@@ -102,7 +103,7 @@ export function SharedKeys({ client, envs }: { client: Client; envs: Environment
           </div>
         </>
       )}
-      {error && <p className="error" role="alert">{error}</p>}
+      <ErrorBar text={error} onClose={() => setError('')} />
     </details>
   );
 }

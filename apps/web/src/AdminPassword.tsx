@@ -1,6 +1,7 @@
 import { errorMessage } from './errors';
 import { useCallback, useEffect, useState, type FormEvent } from 'react';
 import type { Client, Environment } from './client';
+import { ErrorBar } from './ErrorBar';
 
 /** What the machine says about its admin password (sudo.setup). Never the password. */
 interface AdminState {
@@ -95,7 +96,7 @@ export function AdminPassword({ client, env }: { client: Client; env: Environmen
       <p className="note">
         {done || 'Agents ask to run a command as admin. You allow each one on a card. Helm types this password for them; they never see it. It stays on this machine, encrypted.'}
       </p>
-      {error && <div className="error">{error}</div>}
+      <ErrorBar text={error} onClose={() => setError('')} />
     </div>
   );
 }

@@ -7,25 +7,43 @@ export interface ErrorAction { label: string; run: () => void; busy?: boolean }
 const bars: { text: string; close: () => void; redraw: () => void }[] = [];
 const redrawAll = () => { for (const bar of bars) bar.redraw(); };
 
+/** When the owner last did something. An error that comes back before that is the same one. */
+let touched = 0;
+if (typeof window !== 'undefined') for (const kind of ['pointerdown', 'keydown']) {
+  window.addEventListener(kind, () => { touched = performance.now(); }, { capture: true, passive: true });
+}
+
+const CLOSED = 'helm.closed-notices';
+function closedForGood(): string[] {
+  try { const saved = JSON.parse(localStorage.getItem(CLOSED) ?? '[]'); return Array.isArray(saved) ? saved : []; } catch { return []; }
+}
+function closeForGood(name: string) {
+  try { localStorage.setItem(CLOSED, JSON.stringify([...closedForGood().filter((item) => item !== name), name].slice(-100))); } catch { /* this visit only */ }
+}
+
 /**
  * The one way to show an error. It always has a close button.
  *
  * - `action`: the button that fixes it (Try again, Sign in, Replace the key).
  * - `calm`: grey, for something Helm still works on. Red is only for a
  *   failure that the owner must act on.
- * - Without `onClose` the bar hides this text itself, until the error clears
- *   or changes. Keep it mounted with an empty text, or it forgets what was
- *   closed.
+ * - Without `onClose` the bar hides this text itself, until the error clears.
+ * - A closed text stays closed when only a background check finds it again.
+ *   It shows again after the owner did something. Keep the bar mounted with
+ *   an empty text, or it forgets what was closed.
  */
-export function ErrorBar({ text, onClose, action, calm = false, className = '' }: {
+export function ErrorBar({ text, onClose, action, calm = false, className = '', once }: {
   text?: string; onClose?: () => void; action?: ErrorAction; calm?: boolean; className?: string;
+  /** A name for a notice that the machine keeps. Closed here, it stays closed on this device. */
+  once?: string;
 }) {
-  const [closed, setClosed] = useState('');
+  const [closed, setClosed] = useState(() => once && closedForGood().includes(once) ? text ?? '' : '');
+  const closedAt = useRef(0);
   const [, redraw] = useState(0);
-  useEffect(() => { if (!text) setClosed(''); }, [text]);
+  useEffect(() => { if (text && touched > closedAt.current) setClosed(''); }, [text]);
   const shown = !!text && text !== closed;
   const close = useRef(() => {});
-  close.current = onClose ?? (() => setClosed(text ?? ''));
+  close.current = () => { closedAt.current = performance.now(); setClosed(text ?? ''); if (once) closeForGood(once); onClose?.(); };
   const own = useRef<(typeof bars)[number] | null>(null);
   useLayoutEffect(() => {
     if (!shown || !text) return;
