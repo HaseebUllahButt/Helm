@@ -1,8 +1,8 @@
-import { join } from 'node:path';
+import { join, sep } from 'node:path';
 import { readdir, stat } from 'node:fs/promises';
 import { DatabaseSync } from 'node:sqlite';
 import { helperUsageDir } from './codex-helpers.js';
-import { FileRollupCache, ResultCache, addStats, blankStats, bucketKey } from './scan-cache.js';
+import { FileRollupCache, ResultCache, blankStats, bucketKey } from './scan-cache.js';
 import { copiedBytes, movedChats } from './moved-chats.js';
 import { offThread } from './off-thread.js';
 import { ClaudeStatsMemory, estimateMissing } from './claude-stats.js';
@@ -105,7 +105,7 @@ export const claudeParser = {
  */
 export const codexParser = {
   version: 2,
-  initState: () => ({ model: null, cwd: null }),
+  initState: () => ({ model: null, cwd: null, ordinal: 0 }),
   wants: (line) => line.includes('"token_count"') || line.includes('"turn_context"') || line.includes('"task_started"'),
   line: (d, state, add) => {
     const p = d.payload || {};
@@ -139,7 +139,7 @@ export const codexParser = {
     const total = Number(u.total_tokens) || (input + cacheRead + output);
     if (!(input || output || cacheRead)) return;
     state.startedAt ??= Date.parse(d.timestamp);
-    const id = state.turn && `${state.turn}:${++state.call}`;
+    const id = state.turn ? `${state.turn}:${++state.call}` : `legacy:${state.source}:${d.timestamp}:${running ?? ++state.ordinal}`;
     add({ date, model: state.model || 'gpt-5.6-luna', project: state.cwd || '' }, {
       input, output, cacheRead, reasoning, total, turns: 1,
     }, id, '');
@@ -190,7 +190,7 @@ export const piParser = {
 // --------------------------------------------------------------- walking
 
 /** Every `.jsonl` under a root, depth-first. */
-async function jsonlUnder(root) {
+async function jsonlUnder(root, compressed = false) {
   const out = [];
   async function walk(dir, depth = 0) {
     if (depth > 8) return;
@@ -199,7 +199,7 @@ async function jsonlUnder(root) {
     for (const e of entries) {
       const full = join(dir, e.name);
       if (e.isDirectory()) await walk(full, depth + 1);
-      else if (e.isFile() && e.name.endsWith('.jsonl')) out.push(full);
+      else if (e.isFile() && (e.name.endsWith('.jsonl') || compressed && e.name.endsWith('.jsonl.zst'))) out.push(full);
     }
   }
   await walk(root);
@@ -401,18 +401,14 @@ export class Scanners {
   }
 
   async scanCodex(home, opts) {
-    const buckets = new Map(), moved = movedChats();
-    let stats = blankStats();
-    for (const root of [join(home, 'sessions'), helperUsageDir(home)]) {
-      const files = await jsonlUnder(root);
-      stats = addStats(stats, await this.codex.scan(files, { ...opts, root, copied: (path) => copiedBytes(moved, path) }));
-      for (const [key, b] of this.codex.fold(files, root)) {
-        const sum = buckets.get(key);
-        if (!sum) buckets.set(key, { ...b });
-        else for (const k of Object.keys(b)) if (typeof b[k] === 'number') sum[k] = (sum[k] ?? 0) + b[k];
-      }
-    }
-    return { buckets, stats };
+    const moved = movedChats();
+    const roots = [join(home, 'sessions'), join(home, 'archived_sessions'), helperUsageDir(home)];
+    // All three trees share call IDs. Keep the deleted entries of the old
+    // sessions tree in the same fold when Codex archives a rollout.
+    const root = roots.map(path => path + sep);
+    const files = (await Promise.all(roots.map(path => jsonlUnder(path, true)))).flat();
+    const stats = await this.codex.scan(files, { ...opts, root, copied: path => copiedBytes(moved, path.replace(/\.zst$/, '')) });
+    return { buckets: this.codex.fold(files, root), stats };
   }
 
   /** Pi and OMP: same layout and records, one cache keyed by file path. */

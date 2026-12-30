@@ -4,6 +4,7 @@ import { mkdtempSync, writeFileSync, readFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { AcpDriver } from '../packages/connect/src/drivers/acp.js';
+import { isAccountAuthError } from '../packages/connect/src/usage-recovery.js';
 import { collect } from './helpers.mjs';
 
 // Run a real child with ACP over stdio. Each case controls the protocol,
@@ -215,6 +216,16 @@ for (const code of [-32603, -32000, -32602]) {
     assert.equal(sent().filter(m => m.method === 'session/new').length, 0);
     assert.equal(sent().filter(m => m.method === 'session/resume').length, 0);
     assert.equal(sent().filter(m => m.method === 'session/prompt').length, 0);
+  });
+}
+
+for (const [message, signedOut] of [['Access denied', true], ['Usage limit reached', false]]) {
+  test(`ACP reads a reply that fails with -32000 and "${message}" as ${signedOut ? 'a lost sign-in' : 'a usage limit'}`, async t => {
+    const { driver, log } = agent(t, { prompt: `return error('${message}', -32000);` });
+    await driver.send('Go on');
+    const done = await log.until(e => e.type === 'turn.done');
+    assert.equal(isAccountAuthError(done), signedOut);
+    assert.deepEqual([done.status, done.error, done.errorCode], ['error', message, -32000]);
   });
 }
 

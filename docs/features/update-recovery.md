@@ -59,3 +59,7 @@ Private checks:
   log changed (`finishedLog` in sessions.json, `events.stamp`). Long loops over
   all chats pause with `breather.js`, so messages get an answer. Do not add a
   loop that reads every log at start: 1,626 logs froze Helm for 20 s.
+- **The saved chat list:** only a missing `sessions.json` is a fresh start.
+  `chat-list-file.js` keeps a list it cannot use as `sessions.damaged-*.json`
+  and starts from `sessions.last-good.json`, a real copy made at each start
+  and once an hour. Ask `ready()` before any new code replaces the list.

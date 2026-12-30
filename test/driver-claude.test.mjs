@@ -1320,3 +1320,30 @@ test('a finished agent stop leaves no exit deadline keeping Helm alive', async t
   await driver.kill();
   assert.equal(timers.size, 0);
 });
+
+test('a retry notice shows on the open reply until Claude speaks, and not after a stop', async () => {
+  let receive;
+  const pipe = { write: () => {}, onData: cb => { receive = cb; }, onExit: () => {}, detach: () => {} };
+  const { driver, log } = make('plain', { procId: 'alive', procHost: { hasProc: () => true, procPipe: () => pipe }, openTurn: () => 'open', resumeEvents: () => [] });
+  await driver.start();
+  const frame = (m) => receive(JSON.stringify(m) + '\n');
+  const retry = (attempt) => frame({ type: 'system', subtype: 'api_retry', attempt, max_retries: 10, retry_delay_ms: 8200, error_status: 529, error: 'overloaded' });
+  retry(1);
+  retry(2);
+  frame({ type: 'stream_event', parent_tool_use_id: 'toolu_helper', event: { type: 'message_start', message: { id: 'h' } } });
+  assert.deepEqual(log.of('retry').map(e => [e.turnId, e.text]), [1, 2].map(n => ['open', `Claude is busy. It tries again after 8 seconds (try ${n} of 10).`]));
+  frame({ type: 'stream_event', event: { type: 'message_start', message: { id: 'm' } } });
+  assert.equal(log.of('retry').at(-1).text, undefined);
+  retry(3);
+  void driver.interrupt();
+  retry(4);
+  assert.equal(log.of('retry').at(-1).text, undefined);
+  assert.equal(log.of('retry').length, 5);
+  frame({ type: 'result', subtype: 'error_during_execution', is_error: true });
+  // The service refuses a new message before Claude reports it as read.
+  await driver.send('Next');
+  retry(1);
+  assert.match(log.of('retry').at(-1).text, /Claude is busy/);
+  assert.equal(log.of('retry').at(-1).turnId, undefined);
+  await driver.suspend();
+});

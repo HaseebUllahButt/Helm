@@ -376,6 +376,7 @@ export class DriverEvents {
       s.engineSessionId = d.engineSessionId;
       this.#core.save();
     }
+    if (forwarded.type === 'turn.start' && !forwarded.model) forwarded = { ...forwarded, model: s.model || s.engineModel };
     if (forwarded.type === 'item.delta') {
       this.#sessions.events.appendDelta(s.id, forwarded, (event) => {
         s.lastSeq = event.seq;

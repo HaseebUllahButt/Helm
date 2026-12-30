@@ -60,6 +60,8 @@ export interface Environment {
     version?: { commit: string; full?: string; time?: number; dirty?: boolean; dir?: string; branch: string; subject: string; updatable: boolean } | null;
     /** This machine and another both have their own saved changes. */
     sync?: { diverged?: boolean; with?: string; reason?: string } | null;
+    /** This machine could not read its saved chat list. The hub's copy can be old: ask the machine. */
+    chatListNotice?: { id: string; text: string } | null;
     /** Whether normal `claude`/`codex` commands typed here show up in Helm. */
     cliLink?: { on: boolean; commands: string[] };
   };
