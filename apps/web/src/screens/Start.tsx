@@ -12,6 +12,7 @@ import { Client, type Environment, type Session } from '../client';
 import { engineOf } from '../engines';
 import { startSummary } from './common';
 import { Sliders } from './icons';
+import { ErrorBar } from '../ErrorBar';
 
 /**
  * One screen, one decision: which account runs here.
@@ -185,7 +186,7 @@ export function Start({ client, env, cwd, quick = false, onBack, onStarted }: {
           </div>
         )}
 
-        {error && <div className="error" style={{ whiteSpace: 'pre-line' }}>{error}</div>}
+        <ErrorBar text={error} onClose={() => setError('')} />
       </div></div>
       {/* Pinned, because the choice is already made - the last account you
           used is selected - and thirteen rows should not push the only

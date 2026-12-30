@@ -1,5 +1,5 @@
 import { Component, lazy, Suspense, createElement, useRef, type ComponentPropsWithRef, type ComponentType, type ReactNode } from 'react';
-import { reloadApp } from './reload';
+import { reloadApp, reloadOnce } from './reload';
 
 function ScreenFrame({ title, onBack, children }: { title: string; onBack?: () => void; children: ReactNode }) {
   return <>
@@ -16,6 +16,7 @@ class ScreenError extends Component<{
 }, { failed: boolean }> {
   state = { failed: false };
   static getDerivedStateFromError() { return { failed: true }; }
+  componentDidCatch(error: Error) { console.warn('Helm screen failed:', error); reloadOnce(); }
   render() {
     if (!this.state.failed) return this.props.children;
     const retry = <>

@@ -4,7 +4,7 @@ import { webcrypto } from 'node:crypto';
 import vm from 'node:vm';
 import { build } from 'esbuild';
 
-const bundle = await build({ entryPoints: ['apps/web/src/session/NativeAgentView.tsx'], bundle: true, write: false, format: 'cjs', external: ['react', 'react/jsx-runtime', './Composer', './Transcript', '../EngineMark', '../Icon', '../Modal', '../ErrorBar'] });
+const bundle = await build({ entryPoints: ['apps/web/src/session/NativeAgentView.tsx'], bundle: true, write: false, format: 'cjs', external: ['react', 'react/jsx-runtime', './Composer', './Transcript', '../EngineMark', '../Icon', '../Modal', '../ErrorBar', './ErrorBar'] });
 function fixture(saved = new Map(), agentId = 'helper', parentId = 'parent', envId = 'pc', actions = [], denyClear = false, controls = {}) {
   const hooks = [], effects = [], cleanups = [];
   let cursor = 0, first = true, resolveSend;
@@ -27,7 +27,7 @@ function fixture(saved = new Map(), agentId = 'helper', parentId = 'parent', env
   const handlers = new Map();
   vm.runInNewContext(bundle.outputFiles[0].text, { module, exports: module.exports, require: name => modules[name] ?? {}, localStorage: storage, crypto: webcrypto,
     window: { addEventListener: (name, fn) => handlers.set(name, fn), removeEventListener: name => handlers.delete(name), dispatchEvent: event => handlers.get(event.type)?.(event) },
-    CustomEvent: class { constructor(type, opts) { this.type=type; this.detail=opts.detail; } }, setTimeout, clearTimeout });
+    CustomEvent: class { constructor(type, opts) { this.type=type; this.detail=opts.detail; } }, setTimeout: (run, ms) => setTimeout(run, ms).unref(), clearTimeout });
   const client = { nativeMessageActions: () => actions, ackNativeMessage: id => { if (actions.some(action => action.actionId===id)) { acknowledged.push(id); actions.splice(0,actions.length); } },
     abandonNativeMessage: (...args) => { abandoned.push(args); actions.splice(0,actions.length); },
     resumeNativeMessage: action => action.fail ? Promise.reject(Object.assign(Error('Checking delivery.'), {code:'delivery_pending'})) : Promise.resolve({ actionId: action.actionId }),

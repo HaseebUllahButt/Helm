@@ -3,6 +3,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import type { Client, Environment } from '../client';
 import { Icon } from '../Icon';
 import { PullRequests } from './PullRequests';
+import { ErrorBar } from '../ErrorBar';
 
 export interface PullRequest {
   number: number; title: string; url: string | null; state: string; draft: boolean; review: string | null;
@@ -148,7 +149,7 @@ export function Pipeline({ client, env, cwd, sessionId, data, error, loading, re
         <button className={`switch${data.agentWatch?.enabled ? ' on' : ''}`} role="switch" aria-label="Wake agent on GitHub changes" aria-checked={!!data.agentWatch?.enabled} disabled={agentBusy || !env.online} onClick={() => void agentWatch(!data.agentWatch?.enabled)}><i /></button></div>}
     </details>}
     {accountError && <div className="pipeline-notice failure" role="status">{accountError}</div>}
-    {agentError && <p className="error" role="alert">{agentError}</p>}
+    <ErrorBar text={agentError} onClose={() => setAgentError('')} />
     {!env.online && <div className="pipeline-notice" role="status">This machine is offline.</div>}
     {error && <div className="pipeline-notice failure" role="status">{error}<button className="linkish" onClick={() => refresh()}>Try again</button></div>}
     {loading && !data && <p className="note" role="status">Reading GitHub…</p>}

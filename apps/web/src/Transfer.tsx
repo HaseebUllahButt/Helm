@@ -12,6 +12,7 @@ import { SendView } from './send/SendView';
 import type { SendJob } from './client';
 import type { TaskReturnState } from './client';
 import { followModelRefresh } from './modelRefresh';
+import { ErrorBar } from './ErrorBar';
 import { taskSendKey, readTaskSend, prepareTaskSend, finishTaskSend, forgetTaskSend } from './taskSend';
 import { Confirm } from './Modal';
 
@@ -19,16 +20,11 @@ const leaf = (p: string) => p.replace(/\/+$/, '').split('/').pop() || p;
 
 function ForgetSavedSend({ savedKey, onDone }: { savedKey: string; onDone: () => void }) {
   const [open, setOpen] = useState(false);
-  const [error, setError] = useState('');
   return <>
     <button className="linkish" onClick={() => setOpen(true)}>Forget saved send</button>
-    {error && <p className="error">{error}</p>}
     {open && <Confirm title="Forget this send on this device?"
       body="This removes the saved screen. The earlier task may still run. Check the target before sending another task."
-      confirmLabel="Forget saved send" onCancel={() => setOpen(false)} onConfirm={() => {
-        try { forgetTaskSend(savedKey); onDone(); }
-        catch { setError('Cannot clear this saved send. Check browser storage and try again.'); setOpen(false); }
-      }} />}
+      confirmLabel="Forget saved send" onCancel={() => setOpen(false)} onConfirm={() => { forgetTaskSend(savedKey); onDone(); }} />}
   </>;
 }
 
@@ -69,7 +65,7 @@ export function TransferView(props: TransferProps) {
     try { return { record: readTaskSend(taskSendKey(props.client.token, props.source.id, props.folder, props.session?.id)), error: '' }; }
     catch (error) { return { record: null, error: errorMessage(error) }; }
   }, [props.client, props.source.id, props.folder, props.session?.id]);
-  if (saved.error) return <><button className="linkish" onClick={props.onBack}>Back</button><p className="error">{saved.error}</p>
+  if (saved.error) return <><button className="linkish" onClick={props.onBack}>Back</button><ErrorBar text={saved.error} />
     <ForgetSavedSend savedKey={taskSendKey(props.client.token, props.source.id, props.folder, props.session?.id)} onDone={props.onBack} /></>;
   return props.session || taskIntent || saved.record ? <TaskTransferView {...props} initialTask
     initialTargetId={taskIntent?.targetMachineId} initialIncludeEnv={taskIntent?.includeEnv} />
@@ -129,8 +125,7 @@ export function TaskTransferView({ client, source, envs, folder, session, onBack
             shown = text; setReturnState(reply.return);
             if (reply.send) {
               if (JSON.stringify(reply.send) !== JSON.stringify(taskResult)) setTaskResult(reply.send);
-              try { finishTaskSend(savedKey, reply.send); }
-              catch { setError('Cannot save the latest task status. Keep this screen open.'); }
+              finishTaskSend(savedKey, reply.send);
             }
           }
           if (reply.return?.status === 'returned' || reply.send?.status === 'failed') { done = true; clearInterval(timer); }
@@ -323,13 +318,12 @@ export function TaskTransferView({ client, source, envs, folder, session, onBack
               error: taskResult.status === 'failed' ? taskResult.error : returnState.error,
               machineId: taskResult.targetMachineId!, machineName: taskResult.targetName! }} />}
             {taskResult.warning && <div className="banner">{taskResult.warning}</div>}
-            {error && <div className="error">{error}</div>}
+            <ErrorBar text={error} onClose={() => setError('')} />
             <div className="transfer-actions">
               {taskResult.receipt && <button className="primary big" disabled={busy} onClick={openTask}>Open task there</button>}
               {(taskResult.status === 'queued' || taskResult.status === 'failed') && <button className="primary big" disabled={busy} onClick={send}>Check or retry delivery</button>}
               <button className="linkish" onClick={() => {
-                try { if (taskResult.status === 'running') forgetTaskSend(savedKey); }
-                catch { setError('Cannot clear this saved send. Check browser storage and try again.'); return; }
+                if (taskResult.status === 'running') forgetTaskSend(savedKey);
                 onBack();
               }}>Done</button>
             </div>
@@ -380,7 +374,7 @@ export function TaskTransferView({ client, source, envs, folder, session, onBack
             <p className="note">
               The files arrived. Helm did not install or start anything.
             </p>
-            {error && <div className="error">{error}</div>}
+            <ErrorBar text={error} onClose={() => setError('')} />
             <div className="transfer-actions">
               <button className="primary big" disabled={busy} onClick={openTerminal}>
                 {busy ? 'Helm is opening the terminal.' : 'Open a terminal there'}
@@ -536,7 +530,7 @@ export function TaskTransferView({ client, source, envs, folder, session, onBack
                 : `Helm keeps existing files on ${target?.name ?? 'the other machine'}. Helm does not run project commands.`}
             </p>
             {busy && <div className="banner">{step || 'Helm is sending the task.'}</div>}
-            {error && <div className="error">{error}</div>}
+            <ErrorBar text={error} onClose={() => setError('')} />
             {task && locked && error && <p className="note" title={handoffId}>Retry continues the same send. Check whether the chat has paused.</p>}
           </>
         )}
@@ -616,7 +610,7 @@ export function VerifyView({ client, env, folder, onBack, onOpenSession }: {
         <p className="note">
           Helm only reads project files. Helm did not install or start anything.
         </p>
-        {error && <div className="error">{error}</div>}
+        <ErrorBar text={error} onClose={() => setError('')} />
         <div className="transfer-actions">
           <button className="primary big" disabled={busy || !env.online} onClick={openTerminal}>
             {busy ? 'Helm is opening the terminal.' : 'Open a terminal here'}

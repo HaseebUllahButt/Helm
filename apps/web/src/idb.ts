@@ -75,19 +75,23 @@ export function idb(): Promise<IDBDatabase | null> {
   });
 }
 
-/** One request against one store. Rejects if the database is unusable. */
+/**
+ * One request against one store. Rejects if the database is unusable.
+ * `patient` is for work that must succeed: it waits for a slow open and a
+ * slow disk.
+ */
 export async function txn<T>(
   store: Store, mode: IDBTransactionMode, fn: (s: IDBObjectStore) => IDBRequest<T>,
-  options: { waitForOpen?: boolean } = {},
+  options: { patient?: boolean } = {},
 ): Promise<T> {
-  const db = await (options.waitForOpen ? openDatabase() : idb());
+  const db = await (options.patient ? openDatabase() : idb());
   if (!db) throw new Error('no indexedDB');
   return new Promise<T>((resolve, reject) => {
     const tx = db.transaction(store, mode);
     const timer = setTimeout(() => {
       try { tx.abort(); } catch { /* it may have just completed */ }
       reject(new Error('indexedDB transaction timed out'));
-    }, 2000);
+    }, options.patient ? 15_000 : 2000);
     let req: IDBRequest<T>;
     try { req = fn(tx.objectStore(store)); }
     catch (error) { clearTimeout(timer); try { tx.abort(); } catch {} reject(error); return; }
@@ -97,4 +101,25 @@ export async function txn<T>(
     tx.onabort = () => { clearTimeout(timer); reject(tx.error ?? new Error('indexedDB transaction aborted')); };
     tx.onerror = () => { clearTimeout(timer); reject(tx.error ?? req.error ?? new Error('indexedDB request failed')); };
   });
+}
+
+/** The browser is full: drop what Helm can load again. Unsent words and files stay. */
+export async function freeStorage() {
+  const all = (prefix: string) => IDBKeyRange.bound(prefix, `${prefix}\uffff`);
+  for (const drop of [
+    () => txn('session-logs', 'readwrite', (s) => s.clear()),
+    ...['chat-photo:', 'chat-list:', 'helm.workspace:'].map((prefix) => () => txn('kv', 'readwrite', (s) => s.delete(all(prefix)))),
+  ]) await drop().catch(() => {});
+}
+
+/** Save something that exists only here. Tries again, and makes room when the browser is full. */
+export async function txnKept<T>(fn: (s: IDBObjectStore) => IDBRequest<T>): Promise<T> {
+  for (let tries = 0; ; tries++) {
+    try { return await txn('kv', 'readwrite', fn, { patient: tries === 3 }); }
+    catch (error) {
+      if (tries >= 3 || typeof indexedDB === 'undefined') throw error;
+      if ((error as DOMException)?.name === 'QuotaExceededError') await freeStorage();
+      await new Promise((resolve) => setTimeout(resolve, 300 * 2 ** tries));
+    }
+  }
 }

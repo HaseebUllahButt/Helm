@@ -4,6 +4,7 @@ import type { Client, Environment, Profile, Session } from './client';
 import { BackIcon, Icon } from './Icon';
 import { Confirm } from './Modal';
 import { CodingTools } from './CodingTools';
+import { ErrorBar } from './ErrorBar';
 
 /**
  * Which Helm each machine runs, and the two ways to bring in GitHub's.
@@ -136,7 +137,7 @@ export function UpdatesView({ client, envs, onBack, onRefresh, onOpenSession }: 
           <span className="grow"><span className="rt destructive">Replace with GitHub’s version</span>
             <span className="rm">This replaces your changes on every machine. Helm saves a backup.</span></span>
         </button>
-        {error && <div className="error">{error}</div>}
+        <ErrorBar text={error} onClose={() => setError('')} />
       </div></div>
       {asking && (
         <Confirm title="Ask your agent to update Helm?" confirmLabel="Start"
