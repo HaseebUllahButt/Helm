@@ -1,11 +1,14 @@
 /**
- * How this device looks: theme, diff colours, chat width, list density.
+ * How this device looks: theme, diff colours, chat width, list density, and
+ * if a chat shows the agent's steps.
  *
  * Per device rather than per network, because the reasons are per device - a
  * phone read outdoors wants light, the laptop at night does not - so it lives
  * in localStorage and is applied to <html> as attributes the stylesheet keys
  * on. `system` follows the OS and keeps following it.
  */
+
+import { useSyncExternalStore } from 'react';
 
 export type Theme = 'system' | 'dark' | 'light' | 'tokyo';
 export interface Appearance {
@@ -14,10 +17,12 @@ export interface Appearance {
   diff: 'green' | 'blue';
   width: 'comfortable' | 'wide';
   density: 'comfortable' | 'compact';
+  /** `hidden`: a chat is its words. Commands and thinking are one tap away. */
+  steps: 'hidden' | 'shown';
 }
 
-const KEY = 'helm.appearance';
-export const DEFAULTS: Appearance = { theme: 'system', diff: 'green', width: 'comfortable', density: 'comfortable' };
+const KEY = 'helm.appearance', CHANGED = 'helm:appearance';
+export const DEFAULTS: Appearance = { theme: 'system', diff: 'green', width: 'comfortable', density: 'comfortable', steps: 'hidden' };
 
 export function loadAppearance(): Appearance {
   try {
@@ -29,6 +34,7 @@ export function loadAppearance(): Appearance {
       diff: v.diff === 'blue' ? 'blue' : 'green',
       width: v.width === 'wide' ? 'wide' : 'comfortable',
       density: v.density === 'compact' ? 'compact' : 'comfortable',
+      steps: v.steps === 'shown' ? 'shown' : 'hidden',
     };
   } catch { return DEFAULTS; }
 }
@@ -44,6 +50,7 @@ export function applyAppearance(a: Appearance = loadAppearance()) {
   root.dataset.diff = a.diff;
   root.dataset.width = a.width;
   root.dataset.density = a.density;
+  root.dataset.steps = a.steps;
   // The browser bar and the installed app's status area take the page's colour.
   document.querySelector('meta[name="theme-color"]')
     ?.setAttribute('content', theme === 'light' ? '#f3f4f7' : theme === 'tokyo' ? '#16161e' : '#0a0a0a');
@@ -52,7 +59,12 @@ export function applyAppearance(a: Appearance = loadAppearance()) {
 export function saveAppearance(a: Appearance) {
   try { localStorage.setItem(KEY, JSON.stringify(a)); } catch { /* storage denied: it applies for this visit */ }
   applyAppearance(a);
+  dispatchEvent(new Event(CHANGED));
 }
+
+/** If chats show the agent's steps. An open chat follows the switch at once. */
+export const useStepsShown = () => useSyncExternalStore(followSteps, () => document.documentElement.dataset.steps === 'shown');
+const followSteps = (tell: () => void) => { addEventListener(CHANGED, tell); return () => removeEventListener(CHANGED, tell); };
 
 /** Follow the OS while the choice is `system`. Called once at start. */
 export function watchSystemTheme() {

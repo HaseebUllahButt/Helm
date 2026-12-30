@@ -5,7 +5,7 @@ import { mkdirSync, rmSync, mkdtempSync, writeFileSync, readFileSync } from 'nod
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fakeCli, collect } from './helpers.mjs';
-import { ClaudeDriver } from '../packages/connect/src/drivers/claude.js';
+import { ClaudeDriver, taskNotices } from '../packages/connect/src/drivers/claude.js';
 
 const make = (name, opts = {}) => {
   const fake = fakeCli('claude', name);
@@ -491,6 +491,8 @@ test('a task notice the CLI replays is a wake-up, never a message from the owner
   const starts = log.of('turn.start');
   assert.equal(starts.filter((e) => /task-notification/.test(e.text)).length, 0);
   assert.equal(starts[1].wake, true);
+  // The CLI escapes these words only here. Read as they are, one command showed twice.
+  assert.equal(taskNotices('<task-notification><summary>"ship 2&gt;&amp;1" ended</summary></task-notification>')[0].summary, '"ship 2>&1" ended');
   assert.deepEqual(starts[1].cause, [{ summary: 'Background command "Run the lint check" completed (exit code 0)', status: 'completed' }]);
   await driver.kill();
 });

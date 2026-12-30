@@ -45,6 +45,7 @@ export const SETTINGS: Setting[] = [
   { name: 'Appearance', place: 'appearance', words: 'look colour color' },
   { name: 'Theme', place: 'appearance', row: 'theme', words: 'dark light tokyo night auto colour color' },
   { name: 'Diff colours', place: 'appearance', row: 'diff', words: 'green red blue orange colors blind' },
+  { name: 'Agent steps', place: 'appearance', row: 'steps', words: 'show hide commands terminal tools helpers thinking simple text' },
   { name: 'Lists', place: 'appearance', row: 'density', words: 'compact roomy density' },
   { name: 'Chat width', place: 'appearance', row: 'width', words: 'wide normal' },
   { name: 'Sidebar picture', place: 'appearance', row: 'sidebar', words: 'customize header photo artwork logo' },
