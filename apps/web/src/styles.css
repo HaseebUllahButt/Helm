@@ -3962,6 +3962,8 @@ button.tf-name:hover { color: var(--text); text-decoration: underline; text-unde
   box-shadow: var(--shadow); max-height: min(420px, 50vh);
 }
 .home-chips { flex-wrap: wrap; overflow: visible; }
+.move-job:disabled { opacity: .45; }
+.move-job:hover:not(:disabled) { background: var(--select); }
 .home-other { display: block; padding: 10px 12px; min-height: 40px; }
 .home-chip-rest, .home-chip-rest .chips { display: contents; }
 .home-send {

@@ -231,7 +231,7 @@ owner's home or network to bypass this check.
   `send-engine`, `send-recovery`, `task-send`; `test/browser/transfers`, `send-v2`.
 
 ## Move a chat to another machine
-- **Reach:** ⋯ on a sidebar row or in the chat → **Move to another machine**.
+- **Reach:** ⋯ on a sidebar row or in the chat → **Move…** → **Another machine**.
   Claude and Codex chats only; not helpers, terminal chats, a working reply or
   a chat that waits for a helper (its result would reach neither copy).
 - **Rules:** the move copies the folder, then the CLI's own conversation

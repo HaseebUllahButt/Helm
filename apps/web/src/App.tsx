@@ -25,6 +25,7 @@ import { ErrorBar } from './ErrorBar';
 import { SidebarScene } from './SidebarSunset';
 import { useSidebarHeader } from './useSidebarHeader';
 import { WatchHelpers, attentionRows, rowId, type Teams, type AttentionRow } from './WaitingHelpers';
+import { MoveMenu, type MoveJob } from './session/MoveMenu';
 import { landOn } from './session/chatFind';
 import { searchHeld } from './session/heldSearch';
 import { chatCommands } from './session/chatCommands';
@@ -332,6 +333,7 @@ function Shell({ client, conn, onSignOut }: {
   /** The chat just archived from Home, for as long as taking it back is one tap. */
   const [archiveUndo, setArchiveUndo] = useState<{ envId: string; s: Session } | null>(null);
   const [moveChat, setMoveChat] = useState<{ envId: string; s: Session } | null>(null);
+  const [moveAsk, setMoveAsk] = useState<{ envId: string; s: Session } | null>(null);
   const [browserTabsOf, setBrowserTabsOf] = useState<{ envId: string; s: Session } | null>(null);
   useEffect(() => {
     if (!archiveUndo) return;
@@ -830,6 +832,23 @@ function Shell({ client, conn, onSignOut }: {
     return results();
   }, [envs, client]);
 
+  /** Every way this chat, its work or its folder can go somewhere else. */
+  const moveJobs = (e: Environment, s: Session): MoveJob[] => {
+    const at = [{ kind: 'env' }, { kind: 'session', session: s }] as MainView[];
+    // Inside the chat, Back returns to the chat. From the sidebar, Back returns to the sidebar.
+    const show = (v: MainView) => (onTop(e.id, s.id) ? push(v) : navigate([...at, v], e.id));
+    const real = !s.quick && !!s.cwd && !s.id.startsWith('found:') && !s.id.startsWith('pane:');
+    const jobs: (MoveJob | false)[] = [
+      canChangeFolder(s) && { id: 'folder', label: 'Another folder', hint: 'The chat works in the folder that you pick.', icon: 'folder', off: !e.online, run: () => show({ kind: 'chat-folder', session: s }) },
+      canMove(e, s) && { id: 'machine', label: 'Another machine', hint: 'The chat goes there with its messages.', icon: 'machine', run: () => setMoveChat({ envId: e.id, s }) },
+      real && !s.external && !s.brain && s.engine !== 'shell' && { id: 'task', label: canMove(e, s) ? 'Send the task to another machine' : 'Another machine',
+        hint: 'A new chat there gets the task.', icon: 'transfer', off: !e.online, run: () => show({ kind: 'transfer', cwd: s.cwd, session: s }) },
+      real && { id: 'send', label: 'Send the folder', hint: 'Copy the files to another machine.', icon: 'folder', off: !e.online, run: () => show({ kind: 'transfer', cwd: s.cwd }) },
+    ];
+    return jobs.filter((job): job is MoveJob => !!job);
+  };
+  const askMove = (e: Environment, s: Session) => moveJobs(e, s).length ? () => setMoveAsk({ envId: e.id, s }) : undefined;
+
   // The sidebar's ⋯: the machine screen's three, plus carrying on. The list
   // is reloaded either way, so a row that would not go stays and says so.
   const threadActions = (e: Environment, s: Session) => {
@@ -851,8 +870,7 @@ function Shell({ client, conn, onSignOut }: {
       // say what happened and leave the way back in reach.
       onArchive: async () => { if (await act('session.archive', { id: s.id, archived: !s.archived }) && !s.archived) setArchiveUndo({ envId: e.id, s }); },
       onDelete: () => act('session.kill', { id: s.id }),
-      onMove: canMove(e, s) ? () => setMoveChat({ envId: e.id, s }) : undefined,
-      onFolder: canChangeFolder(s) ? () => navigate([{ kind: 'env' }, { kind: 'session', session: s }, { kind: 'chat-folder', session: s }], e.id) : undefined,
+      onMove: askMove(e, s),
       onBrowserTabs: hasBrowserTabs(s) ? () => setBrowserTabsOf({ envId: e.id, s }) : undefined,
     };
   };
@@ -2062,10 +2080,7 @@ function Shell({ client, conn, onSignOut }: {
           <DrivenSession
             key={`${env.id}:${view.session.id}`}
             client={client} env={env} machines={envs} conn={calmConn} onTranscribe={transcribeVia(env.id)} reviewChildren={view.reviewChildren}
-            onSendTask={view.session.quick || view.session.external || view.session.brain || view.session.engine === 'shell'
-              ? undefined : () => push({ kind: 'transfer', cwd: view.session.cwd, session: view.session })}
-            onSendFolder={view.session.quick || !view.session.cwd ? undefined : () => push({ kind: 'transfer', cwd: view.session.cwd })}
-            onMove={viewSession && canMove(env, viewSession) ? () => setMoveChat({ envId: env.id, s: viewSession }) : undefined}
+            onMove={viewSession ? askMove(env, viewSession) : undefined}
             onNewChat={pickFolder => setNewChat({ envId: env.id, quick: !pickFolder && view.session.quick,
               folder: pickFolder || view.session.quick ? undefined : chatFolder(view.session) })}
             onFolder={viewSession && canChangeFolder(viewSession) ? () => push({ kind: 'chat-folder', session: viewSession }) : undefined}
@@ -2083,9 +2098,7 @@ function Shell({ client, conn, onSignOut }: {
           <SessionView
             key={`${env.id}:${view.session.id}`}
             client={client} env={env} machines={envs} onTranscribe={transcribeVia(env.id)}
-            onSendTask={view.session.quick || view.session.external || view.session.brain || view.session.engine === 'shell'
-              ? undefined : () => push({ kind: 'transfer', cwd: view.session.cwd, session: view.session })}
-            onSendFolder={view.session.quick || !view.session.cwd ? undefined : () => push({ kind: 'transfer', cwd: view.session.cwd })}
+            onMove={viewSession ? askMove(env, viewSession) : undefined}
             session={(sessions[env.id] ?? []).find((s) => s.id === view.session.id) ?? view.session}
             terminals={(sessions[env.id] ?? []).filter(ownTerminal).sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))}
             onSwitch={(s) => restate([...nav.current.stack.slice(0, -1), { kind: 'session', session: s }])}
@@ -2121,6 +2134,9 @@ function Shell({ client, conn, onSignOut }: {
       {browserTabsOf && envs.some((e) => e.id === browserTabsOf.envId) && (
         <BrowserTabs client={client} env={browserTabsOf.envId} sessionId={browserTabsOf.s.id} title={browserTabsOf.s.title}
           online={!!envs.find((e) => e.id === browserTabsOf.envId)?.online} onClose={() => setBrowserTabsOf(null)} />
+      )}
+      {moveAsk && envs.some((e) => e.id === moveAsk.envId) && (
+        <MoveMenu title={moveAsk.s.title} jobs={moveJobs(envs.find((e) => e.id === moveAsk.envId)!, moveAsk.s)} onClose={() => setMoveAsk(null)} />
       )}
       {moveChat && envs.some((e) => e.id === moveChat.envId) && (
         <MoveChat client={client} source={envs.find((e) => e.id === moveChat.envId)!} machines={envs}

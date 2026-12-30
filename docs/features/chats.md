@@ -10,7 +10,7 @@ Start with a sketch on the Fake agent (see [README](README.md)).
   It checks projects, local folders and Git account folders on this machine.
   The agent checks the match and runs `helm chat-folder --use "path"` or
   `helm chat-folder --new "account folder" "name"`. A new folder stays local.
-  Web chats cannot run commands. Use **Change folder** to pick a folder by hand.
+  Web chats cannot run commands. Use ⋯ → **Move…** → **Another folder** to pick a folder by hand.
 - Only that sketch moves. Its agent uses the printed path for the current
   step. The next message opens the same conversation there. Helm keeps files
   in place. The agent carries over relevant work. A project can give the chat
@@ -200,8 +200,8 @@ Start with a sketch on the Fake agent (see [README](README.md)).
   "The folder ~/a is missing. Helm found it at ~/b, so this chat works there
   now." If Helm cannot find the folder, it starts the agent in a private
   empty folder. The "Folder missing" card offers "Pick folder" and any repo
-  that looks like it. "Change folder" is in the chat's ⋯ menu and the
-  sidebar row's ⋯ menu; agents use `helm chat-folder <id> <folder>`.
+  that looks like it. ⋯ → "Move…" → "Another folder" is in the chat
+  and on the sidebar row; agents use `helm chat-folder <id> <folder>`.
 - **Rules:** the record keeps the real path (symlinks resolved), the folder's
   inode and its git identity (`project-key.js`). Search order: the folder the
   AI recorded, the same inode, then exactly one repo with the same identity;

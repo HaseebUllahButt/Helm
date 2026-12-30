@@ -94,7 +94,7 @@ function lastEditedDir(turns: Turn[]): string {
   return '';
 }
 
-export function DrivenSession({ client, env, machines, session, conn, onBack, onClosed, onArchived, onSession, onTranscribe, onSettings, onOpenSession, onSendTask, onSendFolder, onMove, onFolder, onNewChat, onOpenMachineSession, onOpenNative, reviewChildren }: {
+export function DrivenSession({ client, env, machines, session, conn, onBack, onClosed, onArchived, onSession, onTranscribe, onSettings, onOpenSession, onMove, onFolder, onNewChat, onOpenMachineSession, onOpenNative, reviewChildren }: {
   client: Client; env: Environment; session: Session;
   /** Every machine, for settings that belong to the account and so apply on all of them. */
   machines?: Environment[];
@@ -111,13 +111,11 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   onOpenSession?: (s: Session, envId?: string) => void;
   /** Open one of Claude Code's own subagents as a read-only chat. */
   onOpenNative?: (agent: NativeAgent) => void;
-  onSendTask?: () => void;
-  /** Move this chat, with its conversation, to another machine. */
+  /** Ask where this chat, its task or its folder goes. */
   onMove?: () => void;
   onNewChat?: (pickFolder: boolean) => void;
   /** Pick another folder for this chat. Absent where a chat has no folder of its own. */
   onFolder?: () => void;
-  onSendFolder?: () => void;
   onOpenMachineSession?: (machineId: string, session: Session) => void;
 }) {
   const numberedDelivery = useNumberedDelivery(client, env);
@@ -925,10 +923,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     ...(!session.brain ? [{ id: 'git', title: 'Git changes', keywords: 'diff files commit', button: true, run: () => setDetails('changes') }] : []),
     { id: 'agents', title: 'Agents', keywords: 'helpers subagents repeats', keys: 'Ctrl/⌘ Shift A', button: true, run: () => setDetails('agents') },
     ...(!session.brain ? [{ id: 'canvas', title: canvas.open ? 'Close canvas' : 'Open canvas', keywords: 'notes documents', keys: 'Ctrl/⌘ Shift D', button: true, run: () => toggleCanvas() }] : []),
-    ...(onSendFolder ? [{ id: 'send-folder', title: 'Send folder', keywords: 'copy project', off: !env.online, run: onSendFolder }] : []),
-    ...(onMove ? [{ id: 'move', title: 'Move to another machine', run: onMove }] : []),
-    ...(onFolder ? [{ id: 'folder', title: 'Change folder', keywords: 'project directory', off: !env.online, run: onFolder }] : []),
-    ...(!session.brain && onSendTask && !session.external ? [{ id: 'send-task', title: 'Send to another machine', keywords: 'task', off: !env.online, run: onSendTask }] : []),
+    ...(onMove ? [{ id: 'move', title: 'Move…', keywords: 'change folder send task another machine project directory copy', run: onMove }] : []),
     ...(!session.brain ? [{ id: 'defaults', title: 'Use these settings for new chats', keywords: 'default model thinking', run: () => void saveAsDefaults() }] : []),
     { id: 'browser-tabs', title: 'Browser tabs', keywords: 'web pages hold show close', run: () => setBrowserTabs(true) },
     { id: 'alerts', title: session.notifyDone ? 'Turn completion alerts off' : 'Turn completion alerts on', keywords: 'notify notification', run: () => void toggleNotify() },

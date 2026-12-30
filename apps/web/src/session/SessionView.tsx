@@ -64,11 +64,11 @@ function keepMessages(key: string, messages: Message[]) {
   while (keptMessages.size > 10) keptMessages.delete(keptMessages.keys().next().value!);
 }
 
-export function SessionView({ client, env, machines, session, terminals = [], onSwitch, onNewTerminal, onBack, onClosed, onArchived, onSession, onTranscribe, onSendTask, onSendFolder, onOpenNative }: {
+export function SessionView({ client, env, machines, session, terminals = [], onSwitch, onNewTerminal, onBack, onClosed, onArchived, onSession, onTranscribe, onMove, onOpenNative }: {
   client: Client; env: Environment; session: Session;
   /** Every machine, for settings that belong to the account. */
   machines?: Environment[];
-  onSendTask?: () => void; onSendFolder?: () => void;
+  onMove?: () => void;
   onOpenNative?: (agent: NativeAgent) => void;
   /** This machine's open terminals, for the tabs above one. */
   terminals?: Session[];
@@ -603,7 +603,7 @@ export function SessionView({ client, env, machines, session, terminals = [], on
         {menu && (isShell ? (
           <div className="menu" onClick={() => setMenu(false)}>
             <button onClick={() => setNaming(true)}>Rename terminal</button>
-            {onSendFolder && <button disabled={!env.online} onClick={onSendFolder}>Send folder</button>}
+            {onMove && <button onClick={onMove}>Move…</button>}
             <button className="destructive" onClick={() => setKilling(true)}>Close terminal</button>
           </div>
         ) : (
@@ -613,9 +613,8 @@ export function SessionView({ client, env, machines, session, terminals = [], on
               <button disabled={settingBusy || sending || status === 'blocked' || !env.online} onClick={() => void nativeCommand('/permissions')}>Claude permissions</button>
               <button disabled={settingBusy || sending || status === 'blocked' || !env.online} onClick={() => void nativeCommand('/config')}>Claude settings</button>
             </>}
-            {onSendFolder && <button disabled={!env.online} onClick={onSendFolder}>Send folder</button>}
+            {onMove && <button onClick={onMove}>Move…</button>}
             <button onClick={() => setBrowserTabs(true)}>Browser tabs</button>
-            {!isExternal && onSendTask && <button disabled={!env.online} onClick={onSendTask}>Send task to another machine</button>}
             {pinnable && <button onClick={pin}>{session.pinnedAt ? 'Unpin chat' : 'Pin chat'}</button>}
             <button onClick={archive}>{session.archived ? 'Restore chat' : 'Archive chat'}</button>
             <button className="destructive" onClick={() => setKilling(true)}>{session.nativeCli ? 'Stop chat' : 'Delete chat'}</button>

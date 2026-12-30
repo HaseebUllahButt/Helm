@@ -112,7 +112,7 @@ until `text` starts with "helm / Search anything".
 
 ## Rename, archive, delete
 - **Sees:** each row has a ⋯ button ("actions for <title>") with **Rename
-  thread**, **Move to another machine** (see machines.md), **Archive
+  thread**, **Move…** (another folder, another machine, or send the folder), **Archive
   thread**, **Delete thread**. Delete asks: "Delete
   "<title>"? This ends the agent and permanently removes the thread from
   helm." with **Cancel** / **Delete**. Archived chats fold under

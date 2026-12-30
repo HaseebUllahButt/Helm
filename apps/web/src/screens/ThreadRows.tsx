@@ -123,8 +123,6 @@ export function PagedRows<T extends { s: { id: string } }>({ items, isSelected, 
 /** What the ⋯ on a chat row can do. */
 export type RowActions = {
   onContinue?: () => void; onRename?: (title: string) => void; onPin?: () => void; onArchive?: () => void; onDelete?: () => void; onMove?: () => void;
-  /** Pick another folder for the chat. */
-  onFolder?: () => void;
   /** The chat's tabs in the browser: show, hold or close them. */
   onBrowserTabs?: () => void;
 };
@@ -133,7 +131,7 @@ export type RowActions = {
  * The ⋯ on a thread row: continue, rename, pin, move, archive, delete. One component, so
  * the sidebar's rows and the machine screen's rows offer the same things.
  */
-export function ThreadActions({ s, onContinue, onRename, onPin, onArchive, onDelete, onMove, onFolder, onBrowserTabs, ending: askedToEnd, setEnding: setAskedToEnd, extra = [], buttonClass = 'rowend' }: RowActions & {
+export function ThreadActions({ s, onContinue, onRename, onPin, onArchive, onDelete, onMove, onBrowserTabs, ending: askedToEnd, setEnding: setAskedToEnd, extra = [], buttonClass = 'rowend' }: RowActions & {
   s: Session;
   /** The delete question, when the row asks it (its Delete key). */
   ending?: boolean; setEnding?: (on: boolean) => void;
@@ -172,10 +170,7 @@ export function ThreadActions({ s, onContinue, onRename, onPin, onArchive, onDel
             <button onClick={() => { setMenu(false); onPin(); }}>{s.pinnedAt ? 'Unpin chat' : 'Pin chat'}</button>
           )}
           {onMove && (
-            <button onClick={() => { setMenu(false); onMove(); }}>Move to another machine</button>
-          )}
-          {onFolder && (
-            <button onClick={() => { setMenu(false); onFolder(); }}>Change folder</button>
+            <button onClick={() => { setMenu(false); onMove(); }}>Move…</button>
           )}
           {onBrowserTabs && (
             <button onClick={() => { setMenu(false); onBrowserTabs(); }}>Browser tabs</button>
