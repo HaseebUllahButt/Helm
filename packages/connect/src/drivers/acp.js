@@ -1583,8 +1583,7 @@ export class AcpDriver extends Driver {
     const name = acp._meta?.['cognition.ai/inferenceToolName'] ?? input.tool ?? acp.name ?? null;
     const isSpawn = SUBAGENT_TOOL.test(name ?? acp.title ?? '');
     const inChild = !isSpawn && !!acp._meta?.['cognition.ai/subagent_context'];
-    const nextChanges = u.content === undefined ? [] : this.#changes(u.content);
-    const changes = nextChanges.length ? nextChanges : (previous?.changes ?? []);
+    const changes = this.#nextChanges(u.content, previous);
     const rawCmd = input.command ?? input.CommandLine ?? input.cmd;
     const kind = isSpawn ? 'subagent' : KIND[acp.kind] ?? (rawCmd ? 'command' : changes.length ? 'edit' : 'tool');
     if (isSpawn) this.#lastSub = id;
@@ -1643,6 +1642,12 @@ export class AcpDriver extends Driver {
   }
 
   /** `content` diff entries -> helm's {path, kind, diff} change list. */
+  /** An update with only text keeps the diffs shown before. An empty list clears them. */
+  #nextChanges(content, item) {
+    const next = this.#changes(content ?? []);
+    return next.length || content?.length === 0 ? next : (item?.changes ?? []);
+  }
+
   /**
    * `content` entries -> the file changes worth showing under a tool card.
    *
@@ -1702,8 +1707,7 @@ export class AcpDriver extends Driver {
     const item = (id && this.#items.get(id)) || {};
     // ACP permission requests carry a tool-call update. An agent need not
     // send a tool_call first, and this update can refine an earlier card.
-    const nextChanges = p.toolCall?.content === undefined ? [] : this.#changes(p.toolCall.content);
-    const changes = nextChanges.length ? nextChanges : (item.changes ?? []);
+    const changes = this.#nextChanges(p.toolCall?.content, item);
     const rawCmd = p.toolCall?.rawInput?.command ?? p.toolCall?.rawInput?.CommandLine ?? p.toolCall?.rawInput?.cmd;
     const kind = KIND[p.toolCall?.kind] ?? (item.kind === 'command' || item.kind === 'edit' ? item.kind
       : rawCmd ? 'command' : changes.length ? 'edit' : 'tool');
