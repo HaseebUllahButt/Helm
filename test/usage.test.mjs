@@ -16,7 +16,7 @@ const { UsageReader, foldBuckets } = await import('../packages/usage/src/index.j
 const { FileRollupCache, foldLinesFrom, bucketKey } =
   await import('../packages/usage/src/scan-cache.js');
 const { claudeParser, codexParser } = await import('../packages/usage/src/scanners.js');
-const { OTHER_PRICING, claudeRatesFor, priceBucket } =
+const { CODEX_PRICING, CODEX_PRICING_PRE_CUT, OTHER_PRICING, priceBucket } =
   await import('../packages/usage/src/pricing.js');
 
 // The usage screen is a bill. Every number on it is derived from files helm
@@ -215,16 +215,12 @@ test('a synthetic turn carries no cost and is skipped', async () => {
 // --------------------------------------------------------------- pricing
 
 test('a rate that moved is applied by the day the tokens were spent', () => {
-  // Sonnet 5 had introductory pricing until 2026-09-01. Pricing the whole
-  // history at today's card would quietly overstate everything before that.
-  const intro = claudeRatesFor('claude-sonnet-5', '2026-08-15');
-  const after = claudeRatesFor('claude-sonnet-5', '2026-09-15');
-  assert.equal(intro.input, 2);
-  assert.equal(after.input, 3);
-
   const tokens = { input: 1_000_000, output: 0, cacheRead: 0, cacheWrite: 0 };
-  assert.equal(priceBucket('claude', 'claude-sonnet-5', tokens, '2026-08-15').total, 2);
-  assert.equal(priceBucket('claude', 'claude-sonnet-5', tokens, '2026-09-15').total, 3);
+  const [model] = Object.keys(CODEX_PRICING_PRE_CUT);
+  const before = priceBucket('codex', model, tokens, '2026-07-01').total;
+  assert.equal(before, CODEX_PRICING_PRE_CUT[model].input);
+  assert.notEqual(before, CODEX_PRICING[model].input);
+  assert.equal(priceBucket('codex', model, tokens, '2026-12-01').total, CODEX_PRICING[model].input);
 });
 
 // ------------------------------------------------------------ the report
