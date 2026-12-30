@@ -62,6 +62,7 @@ import { authStatuses } from './auth.js';
 import { checkChatFolder, launchAccount, launchLimitReached, launchModel } from './session-launch.js';
 import { messages as readTranscript, savedChatTranscript } from './transcript.js';
 import { hostedProcId } from './hosted-process.js';
+import { ChatListFile } from './chat-list-file.js';
 
 export { DRIVERS, wire } from './session-wire.js';
 export { driverTakesImages, acceptAttachments, saveUploads, acceptImages } from './session-attachments.js';
@@ -637,10 +638,10 @@ export class Sessions extends EventEmitter {
   #load() {
     // Another Sessions in this process may still hold the newest copy.
     flushSessionIndex();
-    if (!existsSync(INDEX_FILE)) return;
-    try {
-      const raw = JSON.parse(readFileSync(INDEX_FILE, 'utf8'));
-      for (const s of raw.sessions || []) {
+    this.#file = new ChatListFile(INDEX_FILE, { log: (line) => this.log(line) });
+    const raw = this.#file.load();
+    if (raw) {
+      for (const s of raw.sessions) {
         // Saved outside history uses the same chat and tray as live history.
         // This only chooses its view; the provider stays lazy until input.
         if (s.external && !s.driver && ENGINES[s.engine]?.driver) s.driver = s.engine;
@@ -669,7 +670,8 @@ export class Sessions extends EventEmitter {
       for (const [id, state] of Object.entries(raw.external || {})) this.#marks.set(id, state);
       for (const [id, at] of Object.entries(raw.seen || {})) if (Number.isFinite(at)) this.#seen.set(id, at);
       for (const [id, at] of Object.entries(raw.removedAt || {})) this.#removedAt.set(id, at);
-    } catch { /* a corrupt index must not stop the daemon booting */ }
+    }
+    if (this.#file.notice) this.#save();
   }
 
   /**
@@ -716,6 +718,11 @@ export class Sessions extends EventEmitter {
     }
     if (changed) this.#save();
   }
+
+  #file = null;
+  /** The problem with the saved chat list that the owner has not closed yet. */
+  get listNotice() { return this.#file.notice; }
+  closeListNotice(id) { this.#file.closeNotice(id); return { ok: true }; }
 
   #saveTimer = null;
   #flushSave = () => this.flush();
@@ -772,9 +779,13 @@ export class Sessions extends EventEmitter {
     const number = ++this.#saveNumber, next = `${INDEX_FILE}.${process.pid}-${number}.tmp`;
     try {
       mkdirSync(HELM_DIR, { recursive: true });
-      this.#saving = writeFile(next, this.#indexBytes(), { mode: 0o600 });
+      const bytes = this.#indexBytes();
+      this.#saving = writeFile(next, bytes, { mode: 0o600 }).then(() => this.#file.keepIfDue());
       await this.#saving;
-      if (number === this.#saveNumber) renameSync(next, INDEX_FILE);
+      if (number === this.#saveNumber && this.#file.ready()) {
+        renameSync(next, INDEX_FILE);
+        this.#file.saved(bytes.length);
+      }
     } catch (error) {
       // A full disk must not end the daemon. The next change tries again.
       this.log(`could not save the session list: ${error.message}`);
@@ -794,8 +805,11 @@ export class Sessions extends EventEmitter {
     pendingSaves.delete(this.#flushSave);
     try {
       mkdirSync(HELM_DIR, { recursive: true });
-      writeFileSync(`${INDEX_FILE}.tmp`, this.#indexBytes(), { mode: 0o600 });
+      if (!this.#file.ready()) return false;
+      const bytes = this.#indexBytes();
+      writeFileSync(`${INDEX_FILE}.tmp`, bytes, { mode: 0o600 });
       renameSync(`${INDEX_FILE}.tmp`, INDEX_FILE);
+      this.#file.saved(bytes.length);
       return true;
     } catch (error) {
       // Off the caller's stack now, so a full disk must not end the daemon.

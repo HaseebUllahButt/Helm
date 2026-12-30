@@ -85,6 +85,7 @@ export class AccountLimits {
       this.resets.set(account, { ...resets, at });
       changed = true;
     }
+    if (changed) this.onReading?.(account, at, windows, resets);
     if (changed && persist) this.save();
   }
 

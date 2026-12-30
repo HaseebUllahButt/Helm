@@ -22,7 +22,9 @@
 
 import { open, stat, readFile, writeFile, rename } from 'node:fs/promises';
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { basename } from 'node:path';
+import * as zlib from 'node:zlib';
+import { createReadStream, existsSync } from 'node:fs';
 
 /** A file untouched for this long is treated as immutable and not re-stat'ed. */
 export const SEAL_AFTER_MS = 7 * 24 * 60 * 60_000;
@@ -92,9 +94,28 @@ const fingerprint = bytes => createHash('sha256').update(bytes).digest('base64')
  * The partial tail is simply left for the next pass. `onLine` gets each line
  * and the byte where it starts.
  */
-export async function foldLinesFrom(filePath, startByte, onLine, previous) {
+export async function foldLinesFrom(filePath, startByte, onLine, previous, strict = false) {
+  if (filePath.endsWith('.jsonl.zst')) {
+    const decoder = zlib.createZstdDecompress({ chunkSize: CHUNK });
+    const source = createReadStream(filePath);
+    source.on('error', err => decoder.destroy(err));
+    let carry = Buffer.alloc(0), consumed = 0;
+    try {
+      for await (const chunk of source.pipe(decoder)) {
+        const data = carry.length ? Buffer.concat([carry, chunk]) : chunk;
+        let from = 0, nl;
+        while ((nl = data.indexOf(10, from)) !== -1) {
+          if (nl > from) onLine(data.toString('utf8', from, nl), consumed);
+          consumed += nl - from + 1;
+          from = nl + 1;
+        }
+        carry = data.subarray(from);
+      }
+    } finally { source.destroy(); }
+    return { consumed, size: source.bytesRead, read: source.bytesRead };
+  }
   let fh;
-  try { fh = await open(filePath, 'r'); } catch { return { consumed: startByte, size: 0, read: 0 }; }
+  try { fh = await open(filePath, 'r'); } catch (err) { if (strict) throw err; return { consumed: startByte, size: 0, read: 0 }; }
   try {
     const { size } = await fh.stat();
     if (startByte >= size) return { consumed: startByte, size, read: 0 };
@@ -130,7 +151,8 @@ export async function foldLinesFrom(filePath, startByte, onLine, previous) {
     const consumed = pos - carry.length;
     const boundary = tail.length ? fingerprint(tail) : undefined;
     return { consumed, size, read: pos - startByte, boundary };
-  } catch {
+  } catch (err) {
+    if (strict) throw err;
     return { consumed: startByte, size: 0, read: 0 };
   } finally {
     await fh.close().catch(() => {});
@@ -163,6 +185,8 @@ export function addStats(a, b) {
  * every `token_count` after it is that model. Parsing only the tail without
  * carrying that forward would attribute the whole session to the default.
  */
+const inside = (path, root) => Array.isArray(root) ? root.some(prefix => path.startsWith(prefix)) : path.startsWith(root);
+
 export class FileRollupCache {
   constructor({ id, parser, sealAfterMs = SEAL_AFTER_MS }) {
     this.id = id;
@@ -198,7 +222,7 @@ export class FileRollupCache {
     if (!read.some((item) => item.identified.length)) return;
     const owners = new Map();
     for (const [path, entry] of this.entries) {
-      if (root && !path.startsWith(root)) continue;
+      if (root && !inside(path, root)) continue;
       for (const key of messageKeys(entry.ids)) owners.set(key, entry);
     }
     // A restore can put the copy on disk before the original.
@@ -224,6 +248,10 @@ export class FileRollupCache {
    */
   async #read(filePath, entry, startByte, identified) {
     const { parser } = this;
+    if (this.id === 'codex') {
+      entry.state.source = basename(filePath).replace(/\.zst$/, '');
+      entry.state.ordinal ??= 0;
+    }
     let copied = false;
     const add = (dims, tokens, id, hour = dims.date) => {
       if (!dims?.date || !dims?.model) return;
@@ -286,7 +314,7 @@ export class FileRollupCache {
     // replaces it rather than being counted twice.
     for (const [known, entry] of [...this.entries]) {
       if (live.has(known) || entry.gone) continue;
-      if (root && !known.startsWith(root)) continue;
+      if (root && !inside(known, root)) continue;
       let missing = false;
       try { await stat(known); } catch (e) { missing = e?.code === 'ENOENT'; }
       if (missing) {
@@ -338,7 +366,11 @@ export class FileRollupCache {
         if (!result || result.rewritten) {
           entry = { buckets: {}, bytes: 0, state: this.parser.initState(), version: this.parser.version, ...(from ? { copied: from } : {}) };
           identified = [];
-          result = await this.#read(filePath, entry, 0, identified);
+          try { result = await this.#read(filePath, entry, 0, identified); }
+          catch (err) {
+            if (!filePath.endsWith('.jsonl.zst')) throw err;
+            continue; // compressed file still being written, retry on the next scan
+          }
           stats.parsed++;
         } else {
           stats.appended++;
@@ -372,7 +404,7 @@ export class FileRollupCache {
     const out = new Map();
     const pick = files ? files.map((f) => this.entries.get(f)).filter(Boolean) : [...this.entries.values()];
     if (files && root) {
-      for (const [p, e] of this.entries) if (e.gone && p.startsWith(root)) pick.push(e);
+      for (const [p, e] of this.entries) if (e.gone && inside(p, root)) pick.push(e);
     }
     for (const entry of pick) {
       for (const [key, b] of [...Object.entries(entry.buckets), ...(elsewhere ? Object.entries(entry.elsewhere ?? {}) : [])]) {

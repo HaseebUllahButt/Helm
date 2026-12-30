@@ -137,6 +137,8 @@ export const USAGE = `helm - Control your coding agents from anywhere
 
   helm brain                       Open the Helm brain on the VM
   helm digest [--json]              Show every machine, folder and running chat
+  helm usage [--by day|model|account|chat|folder|tool] [--since DATE] [--until DATE] [--json]
+  helm usage --path                Show the folder with local usage records
   helm search <words...> [--json]   Find chats with these words on every machine, newest first
   helm thread <id> [-n 40]          Read recent messages from a chat
   helm delete <id>                  Delete a chat
@@ -288,6 +290,7 @@ Chats and agents
   agents           List accounts, sign-in status and model IDs
   profiles         List agent accounts on this machine
   digest           Show every machine, folder and running chat
+  usage            Read local usage totals
   search           Find chats by words on every machine
   thread           Read recent messages from a chat
   pickup           Show where earlier project chats stopped
@@ -319,6 +322,13 @@ Run helm help <command> for its options, or helm help --all for all of them.
 `;
 
 const DETAILS = {
+  usage: `
+  Read saved records on this machine. This command does not refresh accounts.
+  Use local dates such as 2026-12-01. Helm includes both dates.
+  Omit dates to see all records by day. Use commas to combine groups.
+  Example: helm usage --by account,model --since 2026-12-01 --json
+  Prices use published rates in US dollars. No price counts calls without a rate.
+  Group by tool to see calls, failures and time for each tool.`,
   setup: `
   Install Caddy and open TCP ports 80 and 443 on the VM.
   Run helm setup to get a free HTTPS address and a private link.

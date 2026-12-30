@@ -2632,6 +2632,10 @@ try {
       await printDigest();
       break;
 
+    case 'usage':
+      await (await import('../src/usage-cli.js')).printUsage(rest);
+      break;
+
     case 'search':
       await printSearch();
       break;
