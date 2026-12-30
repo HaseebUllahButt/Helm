@@ -8,6 +8,7 @@ import { limitWindows } from '@helm/protocol/limits';
 import { HELM_DIR } from './paths.js';
 import { accountKey } from './settings.js';
 import { materialize } from './profiles.js';
+import { ENGINES } from './engines.js';
 import { readCodexLimits, resetCredits } from './codex-limits.js';
 
 const expand = (p) => p.replace(/^~(?=\/|$)/, homedir());
@@ -23,7 +24,8 @@ const fingerprint = (engine, id) => createHash('sha256').update(`${engine}\0${id
  * - A saved token is already named by a hash of its value (`HELM_SECRET_…`),
  *   identical wherever the same token was added.
  * - A browser login carries the provider's account id: Claude's
- *   `.claude.json` oauthAccount, Codex's auth.json account_id.
+ *   `.claude.json` oauthAccount, Codex's auth.json account_id. Antigravity's
+ *   sign-in file can hold the email.
  *
  * Only a one-way fingerprint leaves the machine. Null when nothing local
  * names the account; those rows stay per machine.
@@ -42,6 +44,12 @@ export function accountIdentity(profile) {
     const auth = readJson(join(expand(profile.env?.CODEX_HOME ?? '~/.codex'), 'auth.json'));
     const id = auth?.tokens?.account_id;
     return typeof id === 'string' && id ? fingerprint('codex', `account:${id}`) : null;
+  }
+  // Some machines keep the Antigravity login in the system keyring: no file, no name.
+  if (profile.engine === 'agy') {
+    const { homeEnv, defaultHome } = ENGINES.agy;
+    const id = readJson(join(expand(profile.env?.[homeEnv] ?? defaultHome), 'antigravity-cli/antigravity-oauth-token'))?.id_token_email;
+    return typeof id === 'string' && id ? fingerprint('agy', `email:${id.toLowerCase()}`) : null;
   }
   return null;
 }
@@ -211,7 +219,7 @@ export class AccountLimits {
       if (accounts.has(key)) { accounts.get(key).aliases.push(p.id); continue; }
       const home = Object.values(p.env ?? {}).find(v => /^[~/]/.test(v));
       const suffix = (home?.split('/').pop() ?? '').replace(/^\.?(claude|codex)-?/, '');
-      const identity = ['claude', 'codex'].includes(p.engine) ? accountIdentity(p) : null;
+      const identity = accountIdentity(p);
       accounts.set(key, { account: key, engine: p.engine,
         label: suffix || (p.wraps ? p.id : 'default'), aliases: [p.id],
         ...(identity ? { identity } : {}),

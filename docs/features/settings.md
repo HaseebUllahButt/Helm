@@ -55,12 +55,28 @@
 - **Order (owner, 2026-12-30):** limits first (what is left, and when it
   comes back), then spending with one number and one chart. Red marks only
   the limit that stops the account. An account at 0% says when it works again.
+- **Which accounts show (owner's 17, 2026-12-30):** those that worked in the
+  last 7 days, most used first, in whole rows; 4 on a phone. One that is in
+  use and is out, or soon will be, always shows. The rest wait behind "Show
+  all". The last week's cost stays on the device (`helm.limits.week`), so
+  cards do not change places while the screen loads.
+- **One account, two machines:** machines name the account when they can.
+  Antigravity names it only in its sign-in file; a login in the system keyring
+  has no name. Then two machines' readings are one account when a limit in
+  use ends at the same moment. An unused limit proves nothing: its reset
+  moves with each reading, for every account alike.
+- **Work:** tool calls, failed tools and the time to first words, from
+  `usage.work`. Each machine reads its own history and keeps the counts of
+  each hour in `usage-work.json`, so a view reads only new lines. That file
+  is a copy: delete it and Helm makes it again. The part does not show without
+  history, and offline machines are not in it.
 - **Prove:** Use `$V key Control+Shift+4`. Select cost, tokens and turns.
   Check that the chart and the sorted list change together. Select a model
   to see its history. Compare the totals with `$V rpc usage.report` for
   the same machine, dates and time zone. Check widths of 390, 960 and 1280.
   Usage and Dashboard share account rows. Check both screens.
-  Today has no chart. All shows weekly totals after 62 days.
+  Today has no chart. All shows weekly totals after 62 days. One line at the
+  end names the machines that did not report.
 - **Traps:** A model without a rate shows **No price**, and Usage counts those
   models under the chart. Use Add price to fill the rate. The browser saves these rates and sends them with each report request.
   Machines and hubs use them only for models with no known price.

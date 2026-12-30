@@ -8,7 +8,7 @@ import { plainProblem } from '../session/problem';
 import { EngineMark } from '../EngineMark';
 import { Icon } from '../Icon';
 import { chatFolder, type Session } from '../client';
-import { needsCloneRetry, needsRecovery, shownTitle, unknownThread } from '../format';
+import { needsCloneRetry, needsRecovery, shownTitle, unknownThread, waitsForOwner } from '../format';
 import { engineOf } from '../engines';
 import { fadeWhenCut } from '../fadeWhenCut';
 import { warmChat } from '../session/useSessionLog';
@@ -123,8 +123,6 @@ export function PagedRows<T extends { s: { id: string } }>({ items, isSelected, 
 /** What the ⋯ on a chat row can do. */
 export type RowActions = {
   onContinue?: () => void; onRename?: (title: string) => void; onPin?: () => void; onArchive?: () => void; onDelete?: () => void; onMove?: () => void;
-  /** Pick another folder for the chat. */
-  onFolder?: () => void;
   /** The chat's tabs in the browser: show, hold or close them. */
   onBrowserTabs?: () => void;
 };
@@ -133,7 +131,7 @@ export type RowActions = {
  * The ⋯ on a thread row: continue, rename, pin, move, archive, delete. One component, so
  * the sidebar's rows and the machine screen's rows offer the same things.
  */
-export function ThreadActions({ s, onContinue, onRename, onPin, onArchive, onDelete, onMove, onFolder, onBrowserTabs, ending: askedToEnd, setEnding: setAskedToEnd, extra = [], buttonClass = 'rowend' }: RowActions & {
+export function ThreadActions({ s, onContinue, onRename, onPin, onArchive, onDelete, onMove, onBrowserTabs, ending: askedToEnd, setEnding: setAskedToEnd, extra = [], buttonClass = 'rowend' }: RowActions & {
   s: Session;
   /** The delete question, when the row asks it (its Delete key). */
   ending?: boolean; setEnding?: (on: boolean) => void;
@@ -172,10 +170,7 @@ export function ThreadActions({ s, onContinue, onRename, onPin, onArchive, onDel
             <button onClick={() => { setMenu(false); onPin(); }}>{s.pinnedAt ? 'Unpin chat' : 'Pin chat'}</button>
           )}
           {onMove && (
-            <button onClick={() => { setMenu(false); onMove(); }}>Move to another machine</button>
-          )}
-          {onFolder && (
-            <button onClick={() => { setMenu(false); onFolder(); }}>Change folder</button>
+            <button onClick={() => { setMenu(false); onMove(); }}>Move…</button>
           )}
           {onBrowserTabs && (
             <button onClick={() => { setMenu(false); onBrowserTabs(); }}>Browser tabs</button>
@@ -234,10 +229,10 @@ export function NeedCard({ s, machine, helperFailure, selected = false, onOpen, 
   actions?: RowActions;
 }) {
   const clear = useDismissFailure(dismissal);
-  const ask = s.status === 'blocked' ? s.ask : null;
-  const problem = s.status !== 'blocked' && needsRecovery(s) && s.recovery
+  const ask = waitsForOwner(s) ? s.ask : null;
+  const problem = !waitsForOwner(s) && needsRecovery(s) && s.recovery
     ? plainProblem(s.recovery.kind, s.recovery.message, true, !!s.delegation) : null;
-  const cloneError = s.status !== 'blocked' && needsCloneRetry(s) && s.clone
+  const cloneError = !waitsForOwner(s) && needsCloneRetry(s) && s.clone
     ? errorMessage(s.clone.error, { fallback: 'Could not copy the project.' }) : '';
   const line = ask?.text || cloneError || (problem?.title === 'Task failed' ? problem.text : problem?.title)
     || (helperFailure && !ask ? s.delegation?.summary || 'Helper failed' : waitingLine(s));

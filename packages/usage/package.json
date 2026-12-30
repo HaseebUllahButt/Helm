@@ -7,6 +7,7 @@
     ".": "./src/index.js",
     "./log-copies": "./src/log-copies.js",
     "./history": "./src/history.js",
+    "./work": "./src/work.js",
     "./history-scan": "./src/history-scan.js",
     "./pricing": "./src/pricing.js",
     "./scan-cache": "./src/scan-cache.js",

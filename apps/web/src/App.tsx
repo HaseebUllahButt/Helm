@@ -16,6 +16,8 @@ import { BrowserTabs, hasBrowserTabs } from './session/BrowserTabs';
 import { canChangeFolder } from './session/FolderCard';
 import { FirstCodexLogin } from './CodexLogin';
 import { StartingTerminalView } from './session/StartingTerminalView';
+import { openDock } from './session/chatPanels';
+import { WIDE } from './session/SideDock';
 import { beginTerminal, type StartingTerminal } from './startingTerminals';
 import { beginChat, startingChatsError, restoreStartingChats, forgetChat, onStartingChat, sendWhenReady, startAgain, type StartingChat } from './startingChats';
 import { beginChatRead, readAheadWith } from './session/useSessionLog';
@@ -27,6 +29,10 @@ import { ErrorBar } from './ErrorBar';
 import { SidebarScene } from './SidebarSunset';
 import { useSidebarHeader } from './useSidebarHeader';
 import { WatchHelpers, attentionRows, rowId, type Teams, type AttentionRow } from './WaitingHelpers';
+import { MoveMenu, type MoveJob } from './session/MoveMenu';
+import { landOn } from './session/chatFind';
+import { searchHeld } from './session/heldSearch';
+import { chatCommands } from './session/chatCommands';
 import { WaitingIsland, waitingKey, type IslandCall } from './WaitingIsland';
 import { MachineUpdateNotice } from './MachineUpdateNotice';
 import { ChatListNotice } from './ChatListNotice';
@@ -39,7 +45,7 @@ import { loadBrains, saveBrain, forgetBrain, type RememberedBrain } from './brai
 import { brainHost } from '@helm/protocol/brain-host';
 import { Client, LOOPBACK_HOST, chatFolder, type Environment, type Session, type Project, type NativeAgent } from './client';
 import { dismissError } from './session/problem';
-import { busyWord, needsAttention, needsRecovery, needsCloneRetry, runningThread, settledThread, unknownThread, listedThread } from './format';
+import { busyWord, needsAttention, waitsForOwner, needsRecovery, needsCloneRetry, runningThread, settledThread, unknownThread, listedThread } from './format';
 import { saveWorkspace, forgetWorkspace, workspaceScope } from './workspaceCache';
 import { sameSession, useWorkspaceData } from './useWorkspaceData';
 import { engineOf } from './engines';
@@ -50,7 +56,7 @@ import { SEND_NOTE_AFTER_MS } from './session/DeliveryStatus';
 import { whereOf, HomeRow, StatusChip, Fold, NeedCard, PagedRows, SETTLED_FIRST, SETTLED_STEP } from './screens/ThreadRows';
 import { shareHopTarget, clearShareHop, ShareHop } from './screens/ShareHop';
 import { type Auth, Login } from './screens/Login';
-import type { HomeBrain } from './screens/Home';
+import type { HomeBrain, StartPlace } from './screens/Home';
 import { setPhoneRpc } from './session/phoneShare';
 
 // Tests import the model list editor from here, where it used to live.
@@ -193,7 +199,8 @@ export function App() {
 // ------------------------------------------------------------------- shell
 
 export type MainView =
-  | { kind: 'quick' }
+  /** `place` is set on a phone, where this screen is New chat. */
+  | { kind: 'quick'; place?: StartPlace }
   | { kind: 'env' }
   | { kind: 'integrations' }
   // Every machine summed, or one machine's own scope. Same screen, same
@@ -281,6 +288,7 @@ function Shell({ client, conn, onSignOut }: {
     if (!listReady) return;
     const frame = requestAnimationFrame(() => {
       void DrivenSession.preload();
+      void Home.preload();
       void SessionView.preload();
       void NativeAgentView.preload();
       void StartingChatView.preload();
@@ -325,7 +333,7 @@ function Shell({ client, conn, onSignOut }: {
   const [editHeader, setEditHeader] = useState(false);
   const [palette, setPalette] = useState(false);
   /** The keyboard new-chat box; a folder skips straight to the agent picker. */
-  const [newChat, setNewChat] = useState<{ envId?: string; folder?: string; quick?: boolean; draft?: string; replaces?: string } | null>(null);
+  const [newChat, setNewChat] = useState<{ envId?: string; folder?: string; quick?: boolean; draft?: string; replaces?: string; pick?: boolean } | null>(null);
   const [lastFolder, setLastFolder] = useState<{ envId: string; folder: string } | null>(() => {
     try {
       const saved = JSON.parse(localStorage.getItem(`helm.last-folder:${scope}`) || 'null');
@@ -344,6 +352,7 @@ function Shell({ client, conn, onSignOut }: {
   /** The chat just archived from Home, for as long as taking it back is one tap. */
   const [archiveUndo, setArchiveUndo] = useState<{ envId: string; s: Session } | null>(null);
   const [moveChat, setMoveChat] = useState<{ envId: string; s: Session } | null>(null);
+  const [moveAsk, setMoveAsk] = useState<{ envId: string; s: Session } | null>(null);
   const [browserTabsOf, setBrowserTabsOf] = useState<{ envId: string; s: Session } | null>(null);
   useEffect(() => {
     if (!archiveUndo) return;
@@ -712,10 +721,17 @@ function Shell({ client, conn, onSignOut }: {
   const quickChat = () => {
     const box = document.querySelector<HTMLTextAreaElement>('.main.showing .home-ask textarea');
     if (box) box.focus();
-    else navigate([{ kind: 'quick' }], null);
+    else navigate([{ kind: 'quick', place: wide ? undefined : { folder: '' } }], null);
+  };
+  /** New chat. A phone gets one screen, ready to type; a computer asks where first. */
+  const startNew = (envId?: string) => {
+    if (wide) setNewChat({ envId });
+    else navigate([{ kind: 'quick', place: { envId } }], null);
   };
 
   /** Everything the palette can find, built when it opens. */
+  /** Set further down; the search list needs it first. */
+  const openTerminal = useRef<(envId: string, cwd?: string, inFolder?: boolean) => void>(() => {});
   const paletteItems = (): PaletteItem[] => {
     const items: PaletteItem[] = [];
     for (const e of envs) {
@@ -742,7 +758,7 @@ function Shell({ client, conn, onSignOut }: {
       if (e.online) {
         items.push({
           id: `new:${e.id}`, group: 'action', title: `New chat on ${e.name}`, keywords: 'start create agent session',
-          run: () => setNewChat({ envId: e.id }),
+          run: () => startNew(e.id),
         });
         items.push({ id: `integrations:${e.id}`, group: 'action', title: `Connectors & skills on ${e.name}`, keywords: 'mcp servers plugins integrations', run: () => navigate([{ kind: 'env' }, { kind: 'integrations' }], e.id) });
         // A screen of the computer you sit at would only show itself.
@@ -753,18 +769,24 @@ function Shell({ client, conn, onSignOut }: {
         });
       }
     }
-    items.push({ id: 'a:new', group: 'action', title: 'New chat', keywords: 'start create agent session', run: () => setNewChat({}) });
+    items.push({ id: 'a:new', group: 'action', title: 'New chat', keywords: 'start create agent session', run: () => startNew() });
     if (brainEnv) items.push({ id: 'a:brain', group: 'action', title: 'Helm brain', keywords: 'brain network agent', run: () => void openBrain() });
     // A chat in no folder, on the machine on screen (or asked, when that one is not there).
     items.push({
       id: 'a:quick', group: 'action', title: 'Chat now', keywords: 'start new agent question scratch quick chat project sketch no folder',
       run: quickChat,
     });
+    // The folder of the open chat: beside the chat where there is room, else on a screen of its own.
+    if (env && viewSession && !viewSession.brain && viewSession.engine !== 'shell') {
+      const { cwd, quick } = viewSession, id = env.id;
+      items.push({ id: 'a:terminal', group: 'action', title: 'Terminal here', sub: quick || !cwd ? env.name : cwd, keywords: 'shell command line console folder',
+        run: () => { if (matchMedia(WIDE).matches) openDock('terminal'); else openTerminal.current(id, quick || !cwd ? '~' : cwd, !quick && !!cwd); } });
+    }
     const go = (id: string, title: string, keywords: string, stack: MainView[]) =>
       items.push({ id, group: 'action', title, keywords, run: () => navigate(stack) });
     go('a:settings', 'Settings', 'preferences', [{ kind: 'app-settings' }]);
     // The same list as the search box in Settings. A setting says which page it is on.
-    for (const s of SETTINGS) if (s.place !== 'brain') items.push({ id: `set:${s.place}:${s.row ?? ''}`, group: 'action', title: s.name, keywords: `${s.words} settings`,
+    for (const s of SETTINGS) if (s.place !== 'brain') items.push({ id: `set:${s.place}:${s.name}`, group: 'action', title: s.name, keywords: `${s.words} settings`,
       sub: s.row ? `${PAGE_NAMES[s.place]} settings` : undefined, run: () => openSetting(s.place, s.row) });
     for (const [t, name] of [['light', 'Light'], ['dark', 'Dark'], ['tokyo', 'Tokyo Night'], ['system', 'System']] as [Theme, string][]) {
       items.push({
@@ -774,12 +796,14 @@ function Shell({ client, conn, onSignOut }: {
     }
     items.push({ id: 'a:screen', group: 'action', title: 'Open a screen', sub: 'See and use the desktop of a machine.', keywords: 'remote desktop screen view control rdp vnc', run: () => void askScreen.current() });
     items.push({ id: 'a:keys', group: 'action', title: 'Keyboard shortcuts', keywords: 'keys help', run: () => setHelp(true) });
-    if (viewSession && togglePin) items.push({ id: 'a:pin', group: 'action', title: viewSession.pinnedAt ? 'Unpin chat' : 'Pin chat', sub: viewSession.title, keywords: 'pin unpin pinned top sidebar', run: togglePin });
-    // The open chat's browser tabs: show, hold or close them.
-    if (env && viewSession && hasBrowserTabs(viewSession)) {
+    // What the open chat can do: the same list as its ⋯ menu. A terminal has only Pin.
+    const chatItems = env && viewSession ? chatCommands(`${env.id}:${viewSession.id}`) : [];
+    for (const c of chatItems) items.push({ id: `chat:${c.id}`, group: 'chat', title: c.title, sub: viewSession!.title, keywords: `chat ${c.keywords ?? ''}`, keys: c.keys, off: c.off, run: c.run });
+    if (!chatItems.length && env && viewSession && hasBrowserTabs(viewSession)) {
       const open = { envId: env.id, s: viewSession };
-      items.push({ id: 'a:browser-tabs', group: 'action', title: 'Browser tabs', sub: `The tabs of "${viewSession.title}"`, keywords: 'browser tabs web pages hold show close', run: () => setBrowserTabsOf(open) });
+      items.push({ id: 'a:browser-tabs', group: 'chat', title: 'Browser tabs', sub: viewSession.title, keywords: 'browser tabs web pages hold show close', run: () => setBrowserTabsOf(open) });
     }
+    if (!chatItems.length && viewSession && togglePin) items.push({ id: 'a:pin', group: 'chat', title: viewSession.pinnedAt ? 'Unpin chat' : 'Pin chat', sub: viewSession.title, keywords: 'pin unpin pinned top sidebar', keys: 'Ctrl/⌘ Shift P', run: togglePin });
     return items;
   };
 
@@ -790,12 +814,13 @@ function Shell({ client, conn, onSignOut }: {
    * is marked `same` so the palette shows it once.
    */
   const searchSaid = useCallback(async (query: string, onResults?: (results: PaletteSearchResults) => void): Promise<PaletteSearchResults> => {
-    type Hit = { id: string; title: string; cwd: string; quick: boolean; engine: string; archived: boolean; who: 'you' | 'agent' | 'title'; snippet: string; at: number; updatedAt: number };
+    type Hit = { id: string; title: string; cwd: string; quick: boolean; engine: string; archived: boolean; who: 'you' | 'agent' | 'title'; snippet: string; at: number; updatedAt: number; seq?: number };
     const live = envs.filter((e) => e.online);
+    const away = envs.filter((e) => !e.online && sessionsNow.current[e.id]?.length).map((e) => e.name);
     const found: PaletteItem[] = [];
     const failedMachines: string[] = [];
     const results = (): PaletteSearchResults => ({
-      items: [...found].sort((a, b) => (b.at ?? 0) - (a.at ?? 0)), failedMachines: [...failedMachines],
+      items: [...found].sort((a, b) => (b.at ?? 0) - (a.at ?? 0)), failedMachines: [...failedMachines], away,
     });
     await Promise.all(live.map(async (e) => {
       try {
@@ -807,14 +832,43 @@ function Shell({ client, conn, onSignOut }: {
           return {
             id: `said:${e.id}:${hit.id}`, same: `t:${e.id}:${hit.id}`, group: 'said', title: hit.title || 'Untitled chat', engine: hit.engine, at: hit.at,
             sub: `${hit.snippet ? `${who}${hit.snippet}` : hit.quick ? 'sketch' : hit.cwd} · ${e.name}${hit.archived ? ' · archived' : ''}`,
-            run: () => openSessionRef.current(e.id, session),
+            run: () => { if (hit.seq && hit.who !== 'title') landOn(e.id, hit.id, hit.seq, query); openSessionRef.current(e.id, session); },
           };
         }));
       } catch { failedMachines.push(e.name); }
       onResults?.(results());
     }));
+    // A machine that is away cannot look. This device has the chats it opened.
+    if (away.length) {
+      const known = new Map<string, { e: Environment; s: Session }>(envs.filter((e) => !e.online).flatMap((e) => (sessionsNow.current[e.id] ?? []).map((s) => [`${e.id}:${s.id}`, { e, s }] as [string, { e: Environment; s: Session }])));
+      for (const hit of await searchHeld(known.keys(), query, 12)) {
+        const { e, s } = known.get(hit.key)!;
+        found.push({
+          id: `said:${e.id}:${s.id}`, same: `t:${e.id}:${s.id}`, group: 'said', title: s.title || 'Untitled chat', engine: s.engine, at: hit.at,
+          sub: `${hit.you ? 'You' : 'Agent'}: ${hit.snippet} · ${e.name} · away`,
+          run: () => { landOn(e.id, s.id, hit.seq, query); openSessionRef.current(e.id, s); },
+        });
+      }
+    }
     return results();
   }, [envs, client]);
+
+  /** Every way this chat, its work or its folder can go somewhere else. */
+  const moveJobs = (e: Environment, s: Session): MoveJob[] => {
+    const at = [{ kind: 'env' }, { kind: 'session', session: s }] as MainView[];
+    // Inside the chat, Back returns to the chat. From the sidebar, Back returns to the sidebar.
+    const show = (v: MainView) => (onTop(e.id, s.id) ? push(v) : navigate([...at, v], e.id));
+    const real = !s.quick && !!s.cwd && !s.id.startsWith('found:') && !s.id.startsWith('pane:');
+    const jobs: (MoveJob | false)[] = [
+      canChangeFolder(s) && { id: 'folder', label: 'Another folder', hint: 'The chat works in the folder that you pick.', icon: 'folder', off: !e.online, run: () => show({ kind: 'chat-folder', session: s }) },
+      canMove(e, s) && { id: 'machine', label: 'Another machine', hint: 'The chat goes there with its messages.', icon: 'machine', run: () => setMoveChat({ envId: e.id, s }) },
+      real && !s.external && !s.brain && s.engine !== 'shell' && { id: 'task', label: canMove(e, s) ? 'Send the task to another machine' : 'Another machine',
+        hint: 'A new chat there gets the task.', icon: 'transfer', off: !e.online, run: () => show({ kind: 'transfer', cwd: s.cwd, session: s }) },
+      real && { id: 'send', label: 'Send the folder', hint: 'Copy the files to another machine.', icon: 'folder', off: !e.online, run: () => show({ kind: 'transfer', cwd: s.cwd }) },
+    ];
+    return jobs.filter((job): job is MoveJob => !!job);
+  };
+  const askMove = (e: Environment, s: Session) => moveJobs(e, s).length ? () => setMoveAsk({ envId: e.id, s }) : undefined;
 
   // The sidebar's ⋯: the machine screen's three, plus carrying on. The list
   // is reloaded either way, so a row that would not go stays and says so.
@@ -837,8 +891,7 @@ function Shell({ client, conn, onSignOut }: {
       // say what happened and leave the way back in reach.
       onArchive: async () => { if (await act('session.archive', { id: s.id, archived: !s.archived }) && !s.archived) setArchiveUndo({ envId: e.id, s }); },
       onDelete: () => act('session.kill', { id: s.id }),
-      onMove: canMove(e, s) ? () => setMoveChat({ envId: e.id, s }) : undefined,
-      onFolder: canChangeFolder(s) ? () => navigate([{ kind: 'env' }, { kind: 'session', session: s }, { kind: 'chat-folder', session: s }], e.id) : undefined,
+      onMove: askMove(e, s),
       onBrowserTabs: hasBrowserTabs(s) ? () => setBrowserTabsOf({ envId: e.id, s }) : undefined,
     };
   };
@@ -1253,7 +1306,7 @@ function Shell({ client, conn, onSignOut }: {
     const s = brainEnv && brainOn(brainEnv.id);
     if (!brainEnv || !s) return;
     const news = brainOpening ? 'opening'
-      : s?.status === 'blocked' ? 'needs you'
+      : waitsForOwner(s) ? 'needs you'
       : brainEnv.online && runningThread(s) ? busyWord(s.status, s.compacting)
       : !brainEnv.online ? 'offline' : undefined;
     return {
@@ -1320,6 +1373,7 @@ function Shell({ client, conn, onSignOut }: {
     if (reuse) { openSession(envId, reuse); return; }
     newTerminal.current(envId, cwd);
   }, [sessions, openSession]);
+  openTerminal.current = openTerminalOn;
   // The machine this window runs on, when it is one of yours: the laptop's
   // own app window is served by the laptop at a loopback address.
   // Helm restarts on every update, and the window can open from its cache
@@ -1533,10 +1587,10 @@ function Shell({ client, conn, onSignOut }: {
   type Row = { env: Environment; s: Session };
   const unpinned = (x: Row) => !x.s.pinnedAt;
   const dismissalFor = ({ env, s, lead }: AttentionRow) => {
-    if (s.status !== 'blocked' && !lead && (needsRecovery(s) || needsCloneRetry(s))) {
+    if (!waitsForOwner(s) && !lead && (needsRecovery(s) || needsCloneRetry(s))) {
       return { label: 'Dismiss error', run: () => dismissError(client, env.id, s) };
     }
-    const helper = lead && s.status !== 'blocked';
+    const helper = lead && !waitsForOwner(s);
     if (!helper && !s.team?.failed) return;
     const owner = lead ?? { env, s };
     const label = helper ? 'Dismiss all helper failures in this chat'
@@ -1561,7 +1615,7 @@ function Shell({ client, conn, onSignOut }: {
     return <NeedCard key={rowId(row)} s={s} machine={e.name} selected={isOpen(row)}
       onOpen={() => openSession(e.id, s)} onPick={() => pickNeed(row)}
       onReview={() => openSession(owner.env.id, owner.s, true)}
-      helperFailure={!!lead && s.status !== 'blocked' && !!s.recovery}
+      helperFailure={!!lead && !waitsForOwner(s) && !!s.recovery}
       actions={rowCallsFor(e, s).actions}
       dismissal={dismissalFor(row)} />;
   };
@@ -1748,7 +1802,7 @@ function Shell({ client, conn, onSignOut }: {
               </button>
             )}
             <button
-              type="button" className="home-search new" onClick={() => setNewChat({})}
+              type="button" className="home-search new" onClick={() => startNew()}
               disabled={!hasOnlineMachine}
               aria-label="New chat" aria-keyshortcuts="Control+N Meta+N Control+Shift+N Meta+Shift+N Control+Shift+O Meta+Shift+O" title="New chat (Ctrl+N); in current folder (Ctrl+Shift+N)"
             >
@@ -1934,6 +1988,9 @@ function Shell({ client, conn, onSignOut }: {
           <Home
             needs={blocked.length ? blocked.map(needRow) : null}
             client={client} near={lastMachine.current} onBack={!wide ? back : undefined}
+            place={!wide && view.kind === 'quick' ? view.place : undefined} last={lastFolder}
+            onOtherFolder={(envId) => setNewChat({ envId, pick: true })} onFolder={rememberChatFolder}
+            onDot={dotHost ? () => push({ kind: 'dot' }) : undefined}
             machines={homeMachines}
             onDashboard={() => push({ kind: 'dashboard' })}
             brain={brainRow()}
@@ -1974,7 +2031,7 @@ function Shell({ client, conn, onSignOut }: {
               && !(sessions[env.id] ?? []).some(known => known.id === s.id))}
             rememberedAt={env.online ? undefined : snap?.machines?.[env.id]?.at}
             onResume={(s) => resumeFound(env.id, s)} resuming={resuming}
-            onNewSession={() => setNewChat({ envId: env.id })}
+            onNewSession={() => startNew(env.id)}
             onAddProject={() => push({ kind: 'browse' })}
             onIntegrations={() => push({ kind: 'integrations' })}
             onSendProject={(cwd) => push(cwd ? { kind: 'transfer', cwd } : { kind: 'transfer-browse' })}
@@ -2077,11 +2134,9 @@ function Shell({ client, conn, onSignOut }: {
         ) : (view.session.driver || (sessions[env.id] ?? []).find((s) => s.id === view.session.id)?.driver) ? (
           <DrivenSession
             key={`${env.id}:${view.session.id}`}
+            chatTerminals={{ list: sessions[env.id], reload: () => loadSessions(env.id), onFull: (t) => openSession(env.id, t) }}
             client={client} env={env} machines={envs} conn={calmConn} onTranscribe={transcribeVia(env.id)} reviewChildren={view.reviewChildren}
-            onSendTask={view.session.quick || view.session.external || view.session.brain || view.session.engine === 'shell'
-              ? undefined : () => push({ kind: 'transfer', cwd: view.session.cwd, session: view.session })}
-            onSendFolder={view.session.quick || !view.session.cwd ? undefined : () => push({ kind: 'transfer', cwd: view.session.cwd })}
-            onMove={viewSession && canMove(env, viewSession) ? () => setMoveChat({ envId: env.id, s: viewSession }) : undefined}
+            onMove={viewSession ? askMove(env, viewSession) : undefined}
             onNewChat={pickFolder => setNewChat({ envId: env.id, quick: !pickFolder && view.session.quick,
               folder: pickFolder || view.session.quick ? undefined : chatFolder(view.session) })}
             onFolder={viewSession && canChangeFolder(viewSession) ? () => push({ kind: 'chat-folder', session: viewSession }) : undefined}
@@ -2098,10 +2153,9 @@ function Shell({ client, conn, onSignOut }: {
         ) : (
           <SessionView
             key={`${env.id}:${view.session.id}`}
+            chatTerminals={{ list: sessions[env.id], reload: () => loadSessions(env.id), onFull: (t) => openSession(env.id, t) }}
             client={client} env={env} machines={envs} onTranscribe={transcribeVia(env.id)}
-            onSendTask={view.session.quick || view.session.external || view.session.brain || view.session.engine === 'shell'
-              ? undefined : () => push({ kind: 'transfer', cwd: view.session.cwd, session: view.session })}
-            onSendFolder={view.session.quick || !view.session.cwd ? undefined : () => push({ kind: 'transfer', cwd: view.session.cwd })}
+            onMove={viewSession ? askMove(env, viewSession) : undefined}
             session={(sessions[env.id] ?? []).find((s) => s.id === view.session.id) ?? view.session}
             terminals={(sessions[env.id] ?? []).filter(ownTerminal).sort((a, b) => (a.createdAt ?? 0) - (b.createdAt ?? 0))}
             onSwitch={(s) => restate([...nav.current.stack.slice(0, -1), { kind: 'session', session: s }])}
@@ -2131,12 +2185,15 @@ function Shell({ client, conn, onSignOut }: {
       <WaitingIsland
         client={client} ping={islandPing} pick={islandPick}
         items={blocked.map(waiting)}
-        onOpen={(envId, s) => openSession(envId, s, s.status !== 'blocked' && !needsRecovery(s) && !needsCloneRetry(s) && !!(s.team?.blocked || s.team?.failed))}
+        onOpen={(envId, s) => openSession(envId, s, !waitsForOwner(s) && !needsRecovery(s) && !needsCloneRetry(s) && !!(s.team?.blocked || s.team?.failed))}
       />
 
       {browserTabsOf && envs.some((e) => e.id === browserTabsOf.envId) && (
         <BrowserTabs client={client} env={browserTabsOf.envId} sessionId={browserTabsOf.s.id} title={browserTabsOf.s.title}
           online={!!envs.find((e) => e.id === browserTabsOf.envId)?.online} onClose={() => setBrowserTabsOf(null)} />
+      )}
+      {moveAsk && envs.some((e) => e.id === moveAsk.envId) && (
+        <MoveMenu title={moveAsk.s.title} jobs={moveJobs(envs.find((e) => e.id === moveAsk.envId)!, moveAsk.s)} onClose={() => setMoveAsk(null)} />
       )}
       {moveChat && envs.some((e) => e.id === moveChat.envId) && (
         <MoveChat client={client} source={envs.find((e) => e.id === moveChat.envId)!} machines={envs}
@@ -2204,6 +2261,7 @@ function Shell({ client, conn, onSignOut }: {
           client={client} envs={envs} envId={newChat.envId} initialFolder={newChat.folder} quick={newChat.quick} near={selected} engineOf={engineOf}
           onDot={dotHost ? () => { setNewChat(null); push({ kind: 'dot' }); } : undefined}
           onFolder={rememberChatFolder}
+          onPicked={newChat.pick ? (envId, folder) => { setNewChat(null); restate([{ kind: 'quick', place: { envId, folder } }], null); } : undefined}
           onClose={() => setNewChat(null)}
           onStarting={(info, run) => { const chat = beginChat(client, info, run, newChat.draft, newChat.replaces); navigate([{ kind: 'env' }, { kind: 'starting', startId: chat.id }], info.envId); }}
         />

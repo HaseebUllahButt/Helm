@@ -81,10 +81,10 @@ export async function runBrowserScript({ source, file, tabId, args = {}, timeout
       }
     },
     close: () => send('browser.close', id, {}, 'close', 60000),
-    // The owner does a step only they may do (helm browser handoff); this waits until they choose Done.
-    handoff: async (note, { timeout: minutes } = {}) => {
+    // The owner does a step only they may do (helm browser handoff); this waits until the step is over.
+    handoff: async (note, { timeout: minutes, until } = {}) => {
       if (!handoff) throw new Error('handoff works only from helm browser script');
-      return ownerStep(id, 'handoff', () => handoff(id, note, minutes));
+      return ownerStep(id, 'handoff', () => handoff(id, note, minutes, until));
     },
   });
   const browser = {

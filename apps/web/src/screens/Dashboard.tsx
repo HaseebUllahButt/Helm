@@ -1,5 +1,5 @@
 import type { Client, Environment } from '../client';
-import { Limits, useAccountLimits } from '../AccountLimits';
+import { Limits, useAccountLimits, useWeekUse } from '../AccountLimits';
 import { Icon } from '../Icon';
 import { bytes, memoryShare, useMachineStats, type MachineStats, type StatsState } from '../machineStats';
 import { Card, Empty, Group, Page } from '../SettingsParts';
@@ -23,6 +23,7 @@ export function DashboardView({ client, envs, machines, onBack, onOpenMachine, o
 }) {
   const stats = useMachineStats(client, envs, EVERY_MS);
   const limits = useAccountLimits(client, envs);
+  const week = useWeekUse(client, envs);
   const online = envs.filter((e) => e.online);
   const answered = online.map((e) => stats[e.id]).filter((s): s is MachineStats => !!s && typeof s === 'object');
   const cores = answered.reduce((n, s) => n + s.cpu.cores, 0);
@@ -43,7 +44,7 @@ export function DashboardView({ client, envs, machines, onBack, onOpenMachine, o
             stats={stats[m.env.id]} onOpen={() => onOpenMachine(m.env.id)} />)}
         </div> : <Card><Empty>No machines yet. Run <code>helm add pc</code> on a computer in your network.</Empty></Card>}
       </Group>
-      <Limits targets={envs} limits={limits} brief onUsage={onUsage} />
+      <Limits targets={envs} limits={limits} week={week} brief onUsage={onUsage} />
     </Page>
   );
 }

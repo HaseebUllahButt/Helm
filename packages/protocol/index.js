@@ -140,6 +140,7 @@ export const M = {
   // What a session did to its folder, as git sees it.
   GIT_TOUR: 'git.tour',            // { sessionId, cwd, scope: edits|branch|commit, hash?, action: get|start|stop }
   GIT_STATUS: 'git.status',        // { cwd } -> { repo, branch?, ahead?, behind?, files[], worktree?, head? }
+  GIT_STEPS: 'git.steps',          // { cwd } -> { repo, branch, remote, github, base, published, unpushed, behind, commits[], unfinished }  for the next Git step
   GIT_GRAPH: 'git.graph',          // { cwd } -> bounded commit ancestry and live agents by checkout
   GIT_DIFF: 'git.diff',            // { cwd, path } -> { path, diff, truncated } | { path, hidden: true }
   GIT_FILES: 'git.files',          // { cwd } -> { root, start, files[], secret[], truncated }  for the read-only file viewer
@@ -151,7 +152,7 @@ export const M = {
   GIT_PRS: 'git.prs',              // { cwd, state?, page? } -> bounded PR list
   GIT_PR_DETAIL: 'git.pr-detail',  // { cwd, number } -> PR, activity, files, head checks
   GIT_PR_ACTION: 'git.pr-action',  // { cwd, number, action, body?, event?, headSha?, comments?, mergeMethod? }
-  GIT_PUBLISH: 'git.publish',      // { cwd, action: commit|push|create|publish, paths?, message?, title?, body?, base?, draft? }
+  GIT_PUBLISH: 'git.publish',      // { cwd, action: commit|push|create|publish, branch?, paths?, message?, title?, body?, base?, draft? }  branch: refuse when another one is checked out
   GIT_PR: 'git.pr',                // { cwd } -> the branch's pull request, or null
   GIT_MONITOR: 'git.monitor',      // { cwd, force?, sessionId? } -> GitHub checks, PR, workflows, deployments
   GIT_JOBS: 'git.jobs',            // { cwd, runId } -> jobs and failed steps (read-only)
@@ -239,6 +240,7 @@ export const M = {
   SESSION_WATCH: 'session.watch',     // { id } -> { ok, last }   start/renew E.SESSION_EVENT pushes
   SESSION_UNWATCH: 'session.unwatch', // { id }
   SESSION_SEARCH: 'session.search',   // { query, limit? } -> { results[] }  chats here whose words (yours or the agent's) hold every word typed
+  SESSION_FIND: 'session.find',       // { id, query } -> { hits: [[seq, count]] }  every message of one chat that holds these words, oldest first; seq is a turn.start or an item.done
   SESSION_ANSWER: 'session.answer',   // { id, requestId, decision: { option, message?, answers? } }
   SESSION_INTERRUPT: 'session.interrupt', // { id }
   SESSION_DEQUEUE: 'session.dequeue',   // { id, turnId } -> { found, text? }  pull a queued message back
@@ -295,6 +297,7 @@ export const M = {
   USAGE_REPORT: 'usage.report',    // { model?, since?, until?, by?[], rebuild?, prices? } -> { totals, daily[], groups[], accounts[], scan }
   // The same scan as a raw bucket map - what a hub stores so it can still
   // answer usage.report for this machine after it disconnects.
+  USAGE_WORK: 'usage.work',        // { since?, until?, tz? } -> { days: [{ date, tools, failed, first }], tools: [{ tool, calls }] }
   USAGE_BUCKETS: 'usage.buckets',  // { rebuild? } -> { buckets, accounts, scan, at }
 
   // Code-only handoff. The envelope is end-to-end encrypted to the target's

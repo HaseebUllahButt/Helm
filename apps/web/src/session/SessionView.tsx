@@ -30,7 +30,11 @@ import { useSentDraft } from './useSentDraft';
 import { newMessageId } from '@helm/protocol/reliable-input';
 import { userMessage } from './userMessage';
 import { useGitStatus } from './gitStatus';
-import { ThreadDetails, type DetailsTab } from './ThreadDetails';
+import { ThreadDetails } from './ThreadDetails';
+import { GitDock } from './GitDock';
+import { noteStore, readyNotes, withNotes } from './diffNotes';
+import { TerminalDock, type ChatTerminals } from './TerminalDock';
+import { useChatPanels } from './chatPanels';
 import { useThreadTeam } from './TeamSummary';
 import { ExternalSessionNotice } from './ExternalSessionNotice';
 import { useSessionLog } from './useSessionLog';
@@ -65,11 +69,12 @@ function keepMessages(key: string, messages: Message[]) {
   while (keptMessages.size > 10) keptMessages.delete(keptMessages.keys().next().value!);
 }
 
-export function SessionView({ client, env, machines, session, terminals = [], onSwitch, onNewTerminal, onBack, onClosed, onArchived, onSession, onTranscribe, onSendTask, onSendFolder, onOpenNative }: {
+export function SessionView({ chatTerminals, client, env, machines, session, terminals = [], onSwitch, onNewTerminal, onBack, onClosed, onArchived, onSession, onTranscribe, onMove, onOpenNative }: {
+  chatTerminals?: ChatTerminals;
   client: Client; env: Environment; session: Session;
   /** Every machine, for settings that belong to the account. */
   machines?: Environment[];
-  onSendTask?: () => void; onSendFolder?: () => void;
+  onMove?: () => void;
   onOpenNative?: (agent: NativeAgent) => void;
   /** This machine's open terminals, for the tabs above one. */
   terminals?: Session[];
@@ -98,10 +103,12 @@ export function SessionView({ client, env, machines, session, terminals = [], on
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
   const [raw, setRaw] = useState(isShell || !!session.nativeCli && !session.nativeChat && !nativeConversation(session.engine));
   // Git and Agents open the same panels a Helm chat has.
-  const [details, setDetails] = useState<DetailsTab | null>(null);
   const team = useThreadTeam(client, env.id, session.id);
   const agentCount = team.length + (session.nativeCards?.length ?? 0);
-  const canvas = useCanvas(client, env, session, !isShell);
+  const canvas = useCanvas(client, env, session);
+  const panels = useChatPanels(env.id, session.id, canvas);
+  const { details, setDetails } = panels;
+  const notes = isShell ? undefined : noteStore(env.id, session.id);
   const canvasVisuals = useMemo(() => isShell ? undefined : { shown: canvas.open ? canvas.visual?.ref : undefined, show: canvas.showVisual },
     [isShell, canvas.open, canvas.visual?.ref, canvas.showVisual]);
   const [status, setStatus] = useState(session.status);
@@ -349,9 +356,11 @@ export function SessionView({ client, env, machines, session, terminals = [], on
   };
   const questionHandle = useRef<QuestionHandle | null>(null);
   const send = async () => {
-    const body = draft;
+    let body = draft;
     const attachments = images;
-    if ((!body.trim() && !attachments.length) || sending || settingBusy || imageBusy.current > 0 || loadingImages) return;
+    // Notes wait while the words are a command: a command takes no notes.
+    const going = notes && !body.trimStart().startsWith('/') ? readyNotes(notes.list()) : [];
+    if ((!body.trim() && !attachments.length && !going.length) || sending || settingBusy || imageBusy.current > 0 || loadingImages) return;
     // While Claude's question is on screen, typing is the answer to it.
     if (questionHandle.current && body.trim() && !attachments.length) {
       if (questionHandle.current.submit(body.trim()) === 'sent') setDraft('');
@@ -361,6 +370,12 @@ export function SessionView({ client, env, machines, session, terminals = [], on
     if (session.nativeCli && /^\/model$/i.test(body.trim()) && !attachments.length && nativeControls.show('model')) {
       setDraft('');
       return;
+    }
+    if (going.length) {
+      // The draft holds the notes before their chips go, so no moment loses them.
+      body = withNotes(body.trim(), going);
+      setDraft(body);
+      notes!.remove(...going.map((note) => note.id));
     }
     setSending(true); setError('');
     const messageId = newMessageId();
@@ -530,7 +545,7 @@ export function SessionView({ client, env, machines, session, terminals = [], on
     <Composer
       {...ask}
       onTranscribe={onTranscribe}
-      draft={draft} setDraft={setDraft} onSend={send} onKey={key}
+      draft={draft} setDraft={setDraft} notes={notes} onSend={send} onKey={key}
       // The phone key row is for typing into a plain terminal; an agent chat
       // has its own controls. A terminal Pi stops on Esc (sessions.interrupt).
       keys={isShell} preparing={sending || preparingImages || loadingImages} shrinking={preparingImages}
@@ -581,8 +596,8 @@ export function SessionView({ client, env, machines, session, terminals = [], on
         <StatusChip status={compacting && status === 'working' ? 'compacting' : status} at={statusAt} />
         {/* Git is in every chat's header, as in a Helm chat, terminal or not.
             Hiding it here made it look gone. The sheet says when there is no Git. */}
-        <button className="iconbtn thread-details-launch" aria-label={changed > 0 ? `Git: ${changed} changed files` : 'Git'} title="Git graph and changes"
-          onClick={() => setDetails('changes')}><Icon name="git" size={17} />{changed > 0 && <b className="cbadge">{changed > 99 ? '99+' : changed}</b>}</button>
+        <button className="iconbtn thread-details-launch" aria-label={changed > 0 ? `Git: ${changed} changed files` : 'Git'} title={`${panels.dock === 'git' ? 'Close' : 'Open'} Git`}
+          aria-pressed={panels.dock === 'git'} onClick={() => panels.toggle('git')}><Icon name="git" size={17} />{changed > 0 && <b className="cbadge">{changed > 99 ? '99+' : changed}</b>}</button>
         {!isShell && <button className="iconbtn" title={`${canvas.open ? 'Close' : 'Open'} canvas (Ctrl/⌘ Shift D)`} aria-label="Canvas" aria-pressed={canvas.open}
           onClick={toggleCanvas}><Icon name="canvas" size={17} /></button>}
         {!isShell && !isExternal && (
@@ -606,7 +621,7 @@ export function SessionView({ client, env, machines, session, terminals = [], on
         {menu && (isShell ? (
           <div className="menu" onClick={() => setMenu(false)}>
             <button onClick={() => setNaming(true)}>Rename terminal</button>
-            {onSendFolder && <button disabled={!env.online} onClick={onSendFolder}>Send folder</button>}
+            {onMove && <button onClick={onMove}>Move…</button>}
             <button className="destructive" onClick={() => setKilling(true)}>Close terminal</button>
           </div>
         ) : (
@@ -616,9 +631,9 @@ export function SessionView({ client, env, machines, session, terminals = [], on
               <button disabled={settingBusy || sending || status === 'blocked' || !env.online} onClick={() => void nativeCommand('/permissions')}>Claude permissions</button>
               <button disabled={settingBusy || sending || status === 'blocked' || !env.online} onClick={() => void nativeCommand('/config')}>Claude settings</button>
             </>}
-            {onSendFolder && <button disabled={!env.online} onClick={onSendFolder}>Send folder</button>}
+            {onMove && <button onClick={onMove}>Move…</button>}
             <button onClick={() => setBrowserTabs(true)}>Browser tabs</button>
-            {!isExternal && onSendTask && <button disabled={!env.online} onClick={onSendTask}>Send task to another machine</button>}
+            {panels.wide && chatTerminals && <button onClick={() => panels.toggle('terminal')}>{panels.dock === 'terminal' ? 'Close terminal beside chat' : 'Terminal here'}</button>}
             {pinnable && <button onClick={pin}>{session.pinnedAt ? 'Unpin chat' : 'Pin chat'}</button>}
             <button onClick={archive}>{session.archived ? 'Restore chat' : 'Archive chat'}</button>
             <button className="destructive" onClick={() => setKilling(true)}>{session.nativeCli ? 'Stop chat' : 'Delete chat'}</button>
@@ -627,10 +642,13 @@ export function SessionView({ client, env, machines, session, terminals = [], on
         ))}
       </div>
 
-      {details && <ThreadDetails client={client} env={env} team={team} session={session} tab={details} nativeOnly={!session.nativeChat}
-        git={git.status} gitCwd={session.quick ? '' : session.cwd} reloadGit={git.reload} onClose={() => setDetails(null)}
+      {panels.dock === 'git' && <GitDock wide={panels.wide} client={client} env={env} cwd={session.quick ? '' : session.cwd} sessionId={session.id} notes={notes} file={panels.file} onFile={canvas.openFile} git={git.status} reload={git.reload}
+        title={isShell ? '' : session.title} working={status === 'working'} onClose={panels.close} />}
+      {panels.dock === 'terminal' && chatTerminals && !isShell && <TerminalDock client={client} env={env} chat={session.id} cwd={session.quick || !session.cwd ? '~' : session.cwd}
+        pressed={panels.pressed} terminals={chatTerminals} onClose={panels.close} />}
+      {details && <ThreadDetails client={client} env={env} team={team} session={session} nativeOnly={!session.nativeChat} onClose={() => setDetails(null)}
         onOpenNative={onOpenNative ? (agent) => { setDetails(null); onOpenNative(agent); } : undefined} />}
-      {!isShell && canvas.open && <Canvas client={client} env={env} cwd={session.quick ? '' : session.cwd} changed={changedPaths} path={canvas.path} onPath={canvas.setPath}
+      {canvas.open && <Canvas client={client} env={env} cwd={session.quick ? '' : session.cwd} changed={changedPaths} path={canvas.path} onPath={canvas.setPath}
           visual={canvas.visual} onVisual={canvas.setVisual} read={readVisual} onClose={() => canvas.setOpen(false)}
           pages={chatPages((messages ?? []).map((m) => m.visual && { visual: m.visual, at: typeof m.at === 'number' ? m.at : Date.parse(m.at ?? '') }))} />}
 

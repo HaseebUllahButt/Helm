@@ -6,7 +6,7 @@
 
 .lim-grid { display: grid; gap: 12px; align-items: start; }
 .lim-account { padding: 4px; }
-.lim-head { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; padding: 8px 10px; border-radius: 10px; text-align: left; }
+.lim-head { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 60px; padding: 8px 10px; border-radius: 10px; text-align: left; }
 .lim-head:hover { background: var(--hover); }
 .lim-head .set-second.bad { color: var(--red); }
 .lim-windows { display: grid; grid-template-columns: repeat(auto-fit, minmax(130px, 1fr)); gap: 14px 14px; padding: 6px 10px 12px; }
@@ -35,7 +35,7 @@
 .use-number { display: block; font-size: var(--t-figure); font-weight: 600; line-height: 1.2; letter-spacing: -0.035em; overflow-wrap: anywhere; }
 .use-facts { margin: 4px 0 0; color: var(--text-dim); }
 .use-facts b { color: var(--text); font-weight: 600; }
-.use-status { margin: 0; padding: 6px 10px 12px; color: var(--mutedfg); }
+.set-note.use-status { margin: 20px 0 0; }
 .use-plot { display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px; margin-top: 18px; font-size: 13px; color: var(--mutedfg); }
 .use-scale { display: flex; flex-direction: column; justify-content: space-between; text-align: right; line-height: 1; margin-block: -6px; }
 .use-bars { position: relative; display: flex; height: 168px; border-block: 1px solid var(--set-track); }

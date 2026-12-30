@@ -43,8 +43,10 @@ const TERMKEYS: TermKey[] = [
  * The program renders at the viewer’s size. Each update adds output.
  */
 
-export function Terminal({ client, env, sessionId }: {
+export function Terminal({ client, env, sessionId, focus = true }: {
   client: Client; env: string; sessionId: string;
+  /** Take the keyboard when it opens. Not when it only comes back beside a chat. */
+  focus?: boolean;
 }) {
   const host = useRef<HTMLDivElement>(null);
   const term = useRef<Xterm | null>(null);
@@ -291,7 +293,7 @@ export function Terminal({ client, env, sessionId }: {
     window.addEventListener('focus', catchUp);
     window.addEventListener('pageshow', catchUp);
     // On a computer the terminal is what you came for: type straight away.
-    if (window.matchMedia?.('(pointer: fine)').matches) xterm.focus();
+    if (focus && window.matchMedia?.('(pointer: fine)').matches) xterm.focus();
 
     return () => {
       stopped = true;
@@ -313,7 +315,7 @@ export function Terminal({ client, env, sessionId }: {
       client.rpc(env, 'session.detach', { id: sessionId, watcher }, 5_000).catch(() => {});
       xterm.dispose();
     };
-  }, [client, env, sessionId]);
+  }, [client, env, sessionId]); // eslint-disable-line react-hooks/exhaustive-deps
 
   return (
     <div className="terminal-wrap">

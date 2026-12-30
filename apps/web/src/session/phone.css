@@ -31,5 +31,10 @@
 .phone-island .phone-photo { max-height: 28dvh; margin-bottom: 4px; }
 .phone-acts { justify-content: flex-end; }
 .phone-row input + button.ghost, .phone-row input + button { flex: 0 0 auto; }
-.phone-check { grid-template-columns: minmax(0, 1fr); }
-.phone-check img { max-width: 100%; max-height: 45dvh; justify-self: center; cursor: pointer; touch-action: manipulation; }
+/* A step or a site check in the browser (BrowserCard.tsx). */
+.browser-card-view { display: grid; place-items: center; min-height: 84px; }
+.browser-card-view img { max-width: 100%; max-height: 45dvh; border-radius: 10px; cursor: pointer; touch-action: manipulation; }
+.browser-card-view[aria-busy=true] img { opacity: .6; }
+.browser-card-line { overflow-wrap: anywhere; }
+.sheet-actions.browser-card-acts { padding: 0; }
+.phone-island .browser-card-line { color: #ededed; }

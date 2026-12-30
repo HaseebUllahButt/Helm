@@ -115,3 +115,22 @@ test('a sent file is not kept, and one from a full browser survives a visit to a
   recover(); await f.settle();
   assert.equal(f.images().images.length,0); assert.equal(files.length,0);
 });
+
+test('notes on lines outlive a reload, also unfinished and refused ones, and go out whole',async()=>{
+  const code=await build({stdin:{contents:"export * from './apps/web/src/session/diffNotes';",resolveDir:process.cwd(),loader:'ts'},bundle:true,write:false,format:'cjs',external:['react']});
+  const saved=new Map(), timers=[]; let full=false;
+  const localStorage={getItem:k=>saved.get(k)??null,setItem:(k,v)=>{if(full)throw Error();saved.set(k,v);},removeItem:k=>saved.delete(k)};
+  const page=()=>{const module={exports:{}};vm.runInNewContext(code.outputFiles[0].text,{module,exports:module.exports,require:()=>({createContext(){}}),localStorage,setTimeout:fn=>timers.push(fn),clearTimeout(){}});return module.exports;};
+  const note={id:'a',root:'~/app',path:'src/x.ts',from:2,to:3,side:'new',code:'+one\n+```',text:'Rename this.'};
+  let notes=page().noteStore('pc','chat');
+  notes.put(note); notes.put({...note,id:'b',text:'Half a no',draft:true}); notes.put({...note,id:'c',text:'',draft:true});
+  let app=page(); notes=app.noteStore('pc','chat');
+  assert.deepEqual(notes.list().map(n=>n.id).join(),'a,b','an editor without words does not come back');
+  assert.equal(app.noteStore('pc','other').list().length,0);
+  full=true; notes.put({...note,id:'d',text:'Later'}); full=false; for(const fn of timers.splice(0))fn();
+  app=page(); notes=app.noteStore('pc','chat');
+  assert.equal(notes.list().length,3,'a note that the browser refused is saved by a later try');
+  const sent=app.withNotes('Two things.',app.readyNotes(notes.list()));
+  assert.ok(sent.startsWith('Two things.')&&sent.includes('src/x.ts, lines 2–3\n````diff\n+one\n+```\n````\nRename this.')&&sent.includes('Later'));
+  assert.ok(!sent.includes('Half a no'),'an unfinished note stays');
+});

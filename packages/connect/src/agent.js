@@ -3,7 +3,7 @@ import { StartReceipts } from './start-receipts.js';
 import { assertRestoreReviewed } from './restore-guard.js';
 import { listIntegrations, addMcp, removeMcp, connectMcp, addSkills, removeSkill, changePlugin } from './integrations.js';
 import WebSocket from 'ws';
-import { firstRows } from './session-wire.js';
+import { firstRows, pendingSummary } from './session-wire.js';
 import { encodeTunnelFrame, decodeTunnelFrame, frameCompress, TunnelFrames } from '../../protocol/tunnel-frame.js';
 import { FrameLanes, FramePieces, laneKey } from '../../protocol/frame-lanes.js';
 import { createHash, hash } from 'node:crypto';
@@ -43,12 +43,13 @@ import { inventory, inventoryPage, scratchFolder } from './inventory.js';
 import { sameJson, traceJson } from './json-same.js';
 import { startHistory } from './usage-history.js';
 import { UsageReader, foldBuckets } from '@helm/usage';
+import { workReport } from '@helm/usage/work';
 import { HELM_DIR, collapse, expand } from './paths.js';
 import { sshInfo, applyPeers } from './ssh.js';
 import { PeerHub, directCaller } from './peer.js';
 import { allowDirectSignal } from './direct-auth.js';
 import { LanDiscovery, withHeardAddresses, localSignalRouter } from './lan-discovery.js';
-import { describe as describeAsk, describeDone, describeCaptcha, askPreview } from './notify.js';
+import { describe as describeAsk, describeDone, describeCaptcha, describeReminder } from './notify.js';
 import { listShares, addShare, removeShare, removeChatShares, publicShare, assertShareNameAvailable } from './shares.js';
 import { Forwards, forwardedPorts } from './forwards.js';
 import { LocalModelHost } from './local-model-host.js';
@@ -82,6 +83,7 @@ import { loadOwner, mergeOwner, ownerHash, editOwner } from '../../protocol/owne
 import { sidebarVersion, syncSidebar, watchSidebar } from '../../protocol/sidebar.js';
 import { OwnerKeeper, ownerWords, askHidden } from './owner-keeper.js';
 import { SearchIndex } from './search-index.js';
+import { ChatFind } from './chat-find.js';
 import { EVENTS_DIR } from './events.js';
 import { saveCompileCache } from './compile-cache.js';
 import { SendEngine } from './send-engine.js';
@@ -559,12 +561,15 @@ export class Daemon {
     useDesktopScreen(); useOwnerLogins();
     this.browsers = createBrowserRoutes({ sessions: { get: id => this.sessions.get(id), appProcessRoots: id => this.sessions.appProcessRoots(id) },
       // A CAPTCHA waits for the owner: the same notice as a question, taken away when it is solved.
-      alert: ({ sessionId, tag, resolve }) => {
+      alert: ({ sessionId, tag, resolve, remind }) => {
         if (resolve) return this.broadcastFrame(T.NOTIFY, { payload: { tag, envId: this.id, sessionId, resolve: true } });
         // A chat of another machine using this browser: the notice names it.
         let session = this.browsers?.guests.get(sessionId) || null; try { session ||= this.sessions.get(sessionId); } catch { /* gone already */ }
         const where = session?.guest ? { id: session.chat, envId: session.from } : { id: sessionId, envId: this.id };
-        this.broadcastFrame(T.NOTIFY, { payload: describeCaptcha({ ...session, ...where, machine: this.name }, tag) });
+        const about = { ...session, ...where, machine: this.name };
+        // The owner asked for it on the phone: only this computer shows it.
+        if (remind != null) return this.live.find((link) => link.url.includes('127.0.0.1'))?.send(T.NOTIFY, { payload: describeReminder(about, tag, remind) });
+        this.broadcastFrame(T.NOTIFY, { payload: describeCaptcha(about, tag) });
       } });
     this.cliUpdates = new CliUpdater({
       auto: () => cliAutoUpdate(),
@@ -602,9 +607,16 @@ export class Daemon {
     // helm sudo: cards Helm asks itself, answered through Sessions.answer.
     this.sudo = new AdminRuns({ sessions: this.sessions, machineName: () => this.name, log: (m) => console.error(`[helm] ${m}`) });
     // helm phone: the owner's phone gives an agent an answer, a photo, a place or a code.
-    this.phone = new PhoneRequests({ sessions: this.sessions, envId: () => this.id, log: (m) => console.error(`[helm] ${m}`) });
+    // A Helm message to a chat, taken once for each number, also after a restart.
+    const tell = (id, messageId, data) => this.inputDelivery.deliver({ id, messageId, data, source: 'agent' }, this.id);
+    this.phone = new PhoneRequests({ sessions: this.sessions, envId: () => this.id, log: (m) => console.error(`[helm] ${m}`), tell,
+      // A step in a browser tab, on this machine or on the one that has the tab.
+      step: (method, { env, id, tabId, guest }, params) => env === this.id
+        ? this.browsers.dispatch(method, { ...params, id, tabId })
+        : hubRpc(loadNetwork() ?? this.net, env, method, { ...params, id, tabId, ...(guest ? { guest } : {}) }, { timeout: 60_000 }),
+      machineName: (id) => id === this.id ? this.name : this.sessions.machineName(id) });
     // Shared keys (shared-keys.js): the owner allows a chat to use a key on a card.
-    this.sharedKeys = new SharedKeys({ sessions: this.sessions, network: () => loadNetwork() ?? this.net,
+    this.sharedKeys = new SharedKeys({ tell, sessions: this.sessions, network: () => loadNetwork() ?? this.net,
       rpc: (env, method, params, timeout = 25_000) => hubRpc(loadNetwork() ?? this.net, env, method, params, { timeout }) });
     this.sessions.helmAsks = joinHelmAsks(this.sudo, this.phone, this.sharedKeys);
     this.sessions.sharedKeys = this.sharedKeys;
@@ -660,6 +672,7 @@ export class Daemon {
     // A chat in its own worktree is also told where its work goes back to.
     this.sessions.delegationBrief = (s) => [helmBrief(loadNetwork() ?? this.net, { parentId: s?.delegation?.parentId ?? null, engine: s?.engine ?? null }), filesNote(s), quickChatNote(s), worktreeNote(s)].filter(Boolean).join('\n');
     // What was said in every chat here, for the search box (search-index.js).
+    this.chatFind = new ChatFind();
     this.search = new SearchIndex({ log: (line) => console.log(`[helm] ${line}`) });
     this.keeper = new OwnerKeeper({
       self: () => this.id, name: () => this.name, network: () => loadNetwork() ?? this.net,
@@ -758,9 +771,12 @@ export class Daemon {
       }).catch(() => {});
     }, WARM_DELAY_MS);
     warm.unref?.();
+    // Every update carries the open cards: they say that a chat waits for the
+    // owner, and its status does not. An app holds the last count it was sent.
+    const row = (session) => ({ ...wire(session), ...pendingSummary(session.deleted ? [] : this.sessions.events.pending(session.id)) });
     this.sessions.on('session', (session) => {
       this.sharedKeys.onSession(session);
-      this.#updates.push({ session: wire(session) });
+      this.#updates.push({ session: row(session) });
       this.browsers.sessionChanged(session);
       if (!session.deleted) this.schedules?.observeChat(session);
       if (session.deleted) {
@@ -777,7 +793,7 @@ export class Daemon {
       void this.agentMessages.reportReceipt(payload.id, payload.delivery).catch(() => {});
     });
     this.sessions.on('status', ({ session, from, to }) => {
-      this.#updates.push({ session: wire(session), transition: { from, to } });
+      this.#updates.push({ session: row(session), transition: { from, to } });
       // The bell rings when the thread settles back to idle, not when it
       // pauses to ask: a completion notification means finished - a thread
       // that is merely blocked has its own notification already. Done,
@@ -795,12 +811,11 @@ export class Daemon {
         if (session) this.schedules.observeChat(session, event);
       }
       if (event?.type === 'permission.request') {
-        this.#notify(id, event);
-        // The list only hears "blocked"; this says what about, so the
-        // in-app notice and the Needs-you card can show the question.
+        // A browser step handed off again: the owner had the notice already.
+        if (!event.quiet) this.#notify(id, event);
         let session = null;
         try { session = this.sessions.get(id); } catch { /* gone already */ }
-        if (session) this.#updates.push({ session: { ...wire(session), ask: { ...askPreview(event), requestId: event.requestId } }, asked: true });
+        if (session) this.#updates.push({ session: row(session), ...(event.quiet ? {} : { asked: true }) });
       }
       // The matching "needs you" is stale the moment anyone answers - on
       // this device, another, or the CLI itself. Hubs pass `resolve` through
@@ -2262,6 +2277,7 @@ export class Daemon {
 
       case M.GIT_TOUR: return this.gitTours.dispatch(p);
       case M.GIT_STATUS: return gitq.status(p.cwd);
+      case M.GIT_STEPS: return gitq.steps(p.cwd);
       case M.GIT_GRAPH: return gitq.graph(p.cwd, await this.sessions.list());
       case M.GIT_DIFF: return gitq.diff(p.cwd, p.path);
       case M.GIT_FILES: return gitq.files(p.cwd);
@@ -2391,6 +2407,11 @@ export class Daemon {
         const list = await this.sessions.list();
         await this.search.ready(list);
         return { results: this.search.search(String(p.query ?? ''), list, { limit: Math.min(50, Number(p.limit) || 20) }) };
+      }
+      case M.SESSION_FIND: {
+        await this.sessions.prepareHistory(p.id);
+        this.sessions.events.flushDelta(p.id);
+        return { hits: await this.chatFind.find(this.sessions.get(p.id).id, p.query) };
       }
       case M.OWNER_WORDS:
         return ownerWords(await this.sessions.list(), {
@@ -2899,7 +2920,6 @@ export class Daemon {
       case M.SESSION_RECOVERY_ACTION: return this.sessions.recoveryAction(p.id, p.recovery, p.action, p.clone, p.updatedAt);
       case M.SESSION_RECOVER: return this.sessions.recover(p.id, { recoveryAt: p.recoveryAt, reconnect: p.reconnect === true });
       case M.SESSION_SIGN_IN:
-        if (!this.inputDelivery?.enabled) throw new Error(`unknown method: ${method}`);
         return { session: await this.sessions.signIn(p.profileId) };
       case M.SESSION_AUTO_RESUME: return this.sessions.setAutoResumeLimited(p.id, p.on);
       case M.SCHEDULE_LIST:
@@ -3046,6 +3066,15 @@ export class Daemon {
           accounts: rollup.accounts,
           scan: rollup.scan,
         });
+      }
+
+      // What the agents did, from this machine's own history. One reader at a
+      // time: each saves how far it got for the next.
+      case M.USAGE_WORK: {
+        const day = (d) => /^\d{4}-\d\d-\d\d$/.test(d) ? d : null;
+        const options = { since: day(p.since), until: day(p.until), tz: Number(p.tz) || 0 };
+        const next = () => workReport(join(HELM_DIR, 'history'), join(HELM_DIR, 'usage-work.json'), options);
+        return this.working = (this.working ?? Promise.resolve()).then(next, next);
       }
 
       // The rollup itself, un-folded. What a hub stores for us; the app only

@@ -4,7 +4,7 @@ import type { Waiting } from './WaitingIsland';
 import { deferredPanel } from './deferredScreen';
 import { helperState, useThreadTeam, type TeamMember } from './session/TeamSummary';
 import { failureUnseen } from './session/helperFailures';
-import { needsAttention } from './format';
+import { needsAttention, waitsForOwner } from './format';
 
 const Subagents = deferredPanel(() => import('./session/chatScreens').then(m => ({ default: m.Subagents })));
 
@@ -38,7 +38,7 @@ export function attentionRows(roots: AttentionRow[], teams: Teams, machines: Env
       const host = child.delegation?.parentMachine || env.id;
       const parent = team.find(m => m.envId === host && m.session.id === child.delegation?.parentId);
       const lead = parent ? { env: machines.find(m => m.id === host) ?? root.env, s: parent.session } : root;
-      if (blocked > 0 && helperState(child) === 'blocked' && child.status === 'blocked') blocked--;
+      if (blocked > 0 && waitsForOwner(child)) blocked--;
       else if (blocked > 0 && helperState(child) === 'error' && child.recovery && !child.recovery.dismissed && failureUnseen(child, lead.s.remoteHelpers)) failed--;
       else continue;
       const row = { env, s: child, lead, root };
