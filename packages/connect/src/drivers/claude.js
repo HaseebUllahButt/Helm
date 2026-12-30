@@ -1038,7 +1038,7 @@ export class ClaudeDriver extends Driver {
     if (m.subtype === 'task_notification') {
       if (['completed', 'failed', 'stopped'].includes(m.status)) {
         this.#finishTask(m.task_id);
-        if (!this.#inTurn && m.summary && !this.#helperTools.has(this.#tasks.get(m.task_id) ?? m.tool_use_id)) this.#woke.push({ summary: m.summary.length > 200 ? `${m.summary.slice(0, 199)}…` : m.summary, status: m.status });
+        if (!this.#inTurn && m.summary && !this.#helperTools.has(this.#tasks.get(m.task_id) ?? m.tool_use_id)) this.#woke.push({ summary: m.summary.length > 200 ? `${m.summary.slice(0, 199)}…` : m.summary, status: m.status, ...(this.#nonAgentTasks.has(this.#tasks.get(m.task_id) ?? m.tool_use_id) || nonAgentClaudeTask({ type: m.task_type, summary: m.summary }) ? { kind: 'command' } : {}) });
       }
       const id = this.#tasks.get(m.task_id) ?? m.tool_use_id;
       if (!id) return;

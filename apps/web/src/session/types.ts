@@ -178,7 +178,7 @@ export interface Turn {
   /** Answered by helm itself - complete on arrival, never a live turn. */
   local?: boolean;
   /** The agent began it by itself, after this background work ended. */
-  cause?: { summary: string; status: string }[];
+  cause?: { summary: string; status: string; kind?: 'command' }[];
   /**
    * The turn still running when this one landed, and how many of its items
    * existed then: the chat renders this turn at that seam, so the running

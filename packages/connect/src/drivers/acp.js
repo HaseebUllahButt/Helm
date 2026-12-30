@@ -1598,7 +1598,7 @@ export class AcpDriver extends Driver {
       ?? (kind === 'command' ? acp.title : undefined);
     const contentText = this.#contentText(u.content);
     const rawOut = typeof u.rawOutput === 'string' ? u.rawOutput : typeof u.rawOutput?.output === 'string' ? u.rawOutput.output : '';
-    const output = contentText ? clip(contentText) : (rawOut ? clip(rawOut) : (previous?.output ?? ''));
+    const output = contentText ? clip(contentText) : (rawOut ? clip(rawOut) : u.content?.length === 0 ? '' : (previous?.output ?? ''));
     const item = { acp, kind, command, changes, name, output };
     this.#items.set(id, item);
     const fields = {
