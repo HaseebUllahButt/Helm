@@ -227,6 +227,18 @@ async function onMessage(m) {
     return steered?.();
   }
   if (scenario === 'ext-command') return ok(m);
+  if (scenario === 'omp-replay') {
+    ok(m);
+    const part = (type, contentIndex, delta) => out({ type: 'message_update', assistantMessageEvent: { type, contentIndex, delta } });
+    out({ type: 'agent_start' });
+    out({ type: 'message_start', message: { role: 'assistant', content: [] } });
+    part('thinking_start', 0); part('thinking_delta', 0, 'First plan'); part('thinking_end', 0);
+    part('text_start', 1); part('text_delta', 1, 'The wh'); part('text_delta', 1, 'ole');
+    part('thinking_start', 0); part('thinking_delta', 0, 'Second plan'); part('thinking_end', 0);
+    part('text_start', 1); part('text_delta', 1, 'The whole answer'); part('text_end', 1);
+    out({ type: 'message_end', message: { role: 'assistant', content: [{ type: 'thinking', thinking: 'Second plan' }, { type: 'text', text: 'The whole answer' }] } });
+    return out({ type: 'agent_end', messages: [] });
+  }
   if (scenario === 'omp-ext') { ok(m); return out({ type: 'prompt_result', id: m.id, agentInvoked: false }); }
   if (scenario.startsWith('failed-inner-follow-up')) {
     if (m.streamingBehavior === 'followUp') return ok(m);
@@ -384,6 +396,16 @@ test('pi: compaction after agent_end keeps the turn working until agent_settled'
   const types = log.events.map((e) => (e.type === 'item.done' && e.id === compact.id ? 'compact.done' : e.type));
   assert.ok(types.indexOf('compact.done') < types.indexOf('turn.done'));
   assert.deepEqual(log.of('status').map((e) => e.status), ['working', 'idle']);
+});
+
+test('omp: an answer that starts again after a lost connection replaces the failed try', async (t) => {
+  const { driver, log } = livePi(t, 'omp-replay', { cls: OmpDriver });
+  await driver.send('go');
+  await log.until((e) => e.type === 'turn.done');
+  const starts = log.of('item.start').filter((e) => e.kind !== 'tool');
+  assert.deepEqual(starts.map((e) => e.kind), ['thinking', 'text']);
+  const shown = (id) => log.of('item.delta').filter((e) => e.id === id).reduce((text, e) => (e.replace ? '' : text) + e.text, '');
+  assert.deepEqual(starts.map((e) => shown(e.id)), ['Second plan', 'The whole answer']);
 });
 
 test('pi: an overflow compaction and its retry stay inside the one turn', async (t) => {

@@ -71,7 +71,7 @@ export function codexHelperHistory(events) {
   const accepted = events.filter(e => e.type === 'turn.start' ? turns.has(e.turnId) : items.has(e.id));
   const results = new Map();
   for (const event of accepted) {
-    if (event.type === 'item.delta') results.set(event.id, (results.get(event.id) ?? '') + (event.text ?? ''));
+    if (event.type === 'item.delta') results.set(event.id, (event.replace ? '' : results.get(event.id) ?? '') + (event.text ?? ''));
     if (event.output != null) results.set(event.id, String(event.output));
     if (event.changes) results.set(event.id, JSON.stringify(event.changes));
   }

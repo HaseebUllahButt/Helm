@@ -80,7 +80,9 @@ export class Driver extends EventEmitter {
 
   /** Emit one event, merging text deltas per item. */
   push(type, payload) {
-    if (type === 'item.delta') {
+    // The agent starts this text again: what came before it is not its answer.
+    if (type === 'item.delta' && payload.replace) this.#buffer.delete(payload.id);
+    else if (type === 'item.delta') {
       if (!this.#flushTimer && Date.now() - this.#flushedAt >= COALESCE_MS) {
         this.#flushedAt = Date.now();
         this.emit('event', { type, id: payload.id, text: payload.text });
