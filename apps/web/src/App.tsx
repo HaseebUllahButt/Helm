@@ -17,7 +17,7 @@ import { StartingTerminalView } from './session/StartingTerminalView';
 import { beginTerminal, type StartingTerminal } from './startingTerminals';
 import { beginChat, startingChatsError, restoreStartingChats, forgetChat, onStartingChat, sendWhenReady, startAgain, type StartingChat } from './startingChats';
 import { beginChatRead, readAheadWith } from './session/useSessionLog';
-import { draftFailure, loadDraft } from './draftStore';
+import { loadDraft, unreadDraft } from './draftStore';
 import { holdsDraftImages } from './session/useDraftImages';
 import { EngineMark } from './EngineMark';
 import { clearSignedOut, unsentMessages, unsentWarning } from './signOut';
@@ -379,7 +379,7 @@ function Shell({ client, conn, onSignOut }: {
    * in. A read error keeps the chat too.
    */
   const writtenHere = useCallback((envId: string, id: string) => {
-    try { return !!(client.holdsDelivery?.(envId, id) || draftFailure(envId, id)?.text?.trim() || loadDraft(envId, id).trim()); }
+    try { return !!(client.holdsDelivery?.(envId, id) || unreadDraft(envId, id)?.trim() || loadDraft(envId, id).trim()); }
     catch { return true; }
   }, [client]);
   /**
@@ -1017,10 +1017,13 @@ function Shell({ client, conn, onSignOut }: {
     forgetChat(chat.id);
   };
   useEffect(() => onStartingChat((chat) => chatStarted.current(chat)), []);
+  const toldStarts = useRef('');
   useEffect(() => {
-    if (startingChatsError()) { setError(startingChatsError()); return; }
     const restored = restoreStartingChats(client, envs.filter(e => e.online).map(e => e.id));
-    if (startingChatsError()) { setError(startingChatsError()); return; }
+    // This runs with every change of the machine list. Say a problem once.
+    const problem = startingChatsError();
+    if (problem && problem !== toldStarts.current) setError(problem);
+    toldStarts.current = problem;
     const latest = restored.sort((a, b) => b.since - a.since)[0];
     if (latest && nav.current.stack.at(-1)?.kind === 'env') {
       navigate([{ kind: 'env' }, { kind: 'starting', startId: latest.id }], latest.envId);

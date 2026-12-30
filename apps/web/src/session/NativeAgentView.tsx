@@ -6,6 +6,7 @@ import { EngineMark } from '../EngineMark';
 import { BackIcon } from '../Icon';
 import { Confirm } from '../Modal';
 import { useDraftStorage } from '../useDraftStorage';
+import { UnsavedNote } from '../UnsavedNote';
 import { clearDraftSend, draftSend, markDraftSend } from '../draftStore';
 import { Composer } from './Composer';
 import { Transcript } from './Transcript';
@@ -147,8 +148,8 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
       if (!mounted.current) return;
       const unchanged = revision.current === sentRevision && (!actionId || result.actionId === actionId);
       let cleared = storage.isSaved();
-      if (unchanged && (!actionId || marked && draftSend(env.id, draftKey) === actionId)) cleared = editDraft('');
-      else if (unchanged && !marked) setDraft('');
+      // Words that another tab now owns stay saved. All other sent words go, also from memory.
+      if (unchanged && (!marked || draftSend(env.id, draftKey) === actionId)) cleared = editDraft('');
       if (cleared && result.actionId) client.ackNativeMessage(result.actionId);
       setUncertain('');
       setSentAt(Date.now());
@@ -193,7 +194,7 @@ export function NativeAgentView({ client, env, parent, agent, onBack }: {
       <ErrorBar className="native-error" text={loadError} />
       {uncertain && !sending && <button className="ghost native-error" onClick={() => void checkAgain()}>Check again</button>}
       {uncertain && !sending && <button className="ghost native-error" onClick={() => setConfirmClear(true)}>Check the previous message</button>}
-      <ErrorBar className="native-error" text={storage.error} />
+      <UnsavedNote className="native-error" words={storage.unsaved} />
       {confirmClear && <Confirm title="Clear the delivery check?"
         body="The previous message may already have reached the helper. Check the helper first. If you send it again, it may arrive twice."
         confirmLabel="I checked the helper" onCancel={() => setConfirmClear(false)} onConfirm={() => {

@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import type { UsagePrices } from './client';
+import { keep } from './keep';
 import { Sheet } from './Modal';
 
 const KEY = 'helm.usagePrices.v1';
@@ -9,7 +10,7 @@ const fields = [
 
 export function readPrices(): UsagePrices {
   try {
-    const parsed = JSON.parse(localStorage.getItem(KEY) || '{}');
+    const parsed = JSON.parse(keep.get(KEY) || '{}');
     return Object.fromEntries(Object.entries<UsagePrices[string]>(parsed)
       .filter(([, rate]) => fields.every(([key]) => Number.isFinite(rate?.[key]) && rate[key] >= 0)));
   } catch { return {}; }
@@ -20,14 +21,12 @@ export function PriceEditor({ initial, models, prices, onSave, onClose }: {
   onSave: (prices: UsagePrices) => void; onClose: () => void;
 }) {
   const [model, setModel] = useState(initial);
-  const [error, setError] = useState(false);
   const existing = Object.hasOwn(prices, model) ? prices[model] : undefined;
   function save(rate?: UsagePrices[string]) {
     const next = readPrices();
     if (rate) next[model] = rate;
     else delete next[model];
-    try { localStorage.setItem(KEY, JSON.stringify(next)); }
-    catch { setError(true); return; }
+    keep.set(KEY, JSON.stringify(next));
     onSave(next);
   }
   return <Sheet label="Model prices" onClose={onClose}>
@@ -52,7 +51,6 @@ export function PriceEditor({ initial, models, prices, onSave, onClose }: {
               required={!key.startsWith('cache')} placeholder={key.startsWith('cache') ? 'Same as input' : '0.00'} />
           </label>)}
         </div>
-        {error && <p role="alert">Helm could not save the price. Allow this site to store data and try again.</p>}
         <div className="modal-actions">
           {existing && <button className="ghost" type="button" onClick={() => save()}>Remove price</button>}
           <button type="submit" className="primary">Save price</button>

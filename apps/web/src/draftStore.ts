@@ -1,3 +1,5 @@
+import { keep } from './keep';
+
 /**
  * Half-typed prompts, kept per session.
  *
@@ -10,56 +12,41 @@
  * Keys carry env+session so the same thread on two machines and two threads
  * on one never share a draft.
  */
-const KEY = (env: string, session: string) => `helm-draft:${env}:${session}`;
+export const draftKey = (env: string, session: string) => `helm-draft:${env}:${session}`;
 const OWNER = (env: string, session: string) => `helm-draft-send:${env}:${session}`;
-const failures = new Map<string, { message: string; text?: string; unread?: boolean }>();
+/** Words written while the browser hides older saved words: the older ones must not be replaced. */
+const unread = new Map<string, string>();
 
 /** Some words could not be saved: only this page still holds them. */
-export const draftsAtRisk = () => [...failures.values()].some((held) => !!held.text);
-export function draftFailure(env: string, session: string) { return failures.get(KEY(env, session)); }
-export function reportDraftFailure(env: string, session: string, message: string, text?: string, unread = false) {
-  failures.set(KEY(env, session), { message, text, unread });
-  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('helm:draft-error', { detail: { env, session, message, text, unread } }));
+export const draftsAtRisk = () => keep.atRisk() || [...unread.values()].some(Boolean);
+export const unreadDraft = (env: string, session: string) => unread.get(draftKey(env, session));
+export function holdUnread(env: string, session: string, text: string) {
+  unread.set(draftKey(env, session), text);
+  if (typeof window !== 'undefined') window.dispatchEvent(new CustomEvent('helm:draft-error', { detail: { env, session } }));
 }
 
-export function loadDraft(env: string, session: string): string {
-  try { return localStorage.getItem(KEY(env, session)) ?? ''; }
-  catch { throw new Error('Cannot read the saved draft. Check browser storage and reload.'); }
+/** Throws when the browser does not let Helm read. */
+export const loadDraft = (env: string, session: string): string => keep.get(draftKey(env, session)) ?? '';
+
+/** False when only this page has the change. */
+export function saveDraft(env: string, session: string, text: string, messageId?: string): boolean {
+  const key = draftKey(env, session), owner = OWNER(env, session);
+  unread.delete(key);
+  if (!text) return [keep.remove(key), keep.remove(owner)].every(Boolean);
+  if (!messageId && draftSend(env, session) !== null) keep.remove(owner);
+  const saved = keep.set(key, text);
+  if (messageId) keep.set(owner, messageId);
+  return saved;
 }
 
-export function saveDraft(env: string, session: string, text: string, messageId?: string) {
-  try {
-    const owner = OWNER(env, session);
-    if (text) {
-      if (localStorage.getItem(owner) !== null) localStorage.removeItem(owner);
-      localStorage.setItem(KEY(env, session), text);
-      if (messageId) localStorage.setItem(owner, messageId);
-    } else {
-      // Keep the number if storage refuses to clear the draft.
-      localStorage.removeItem(KEY(env, session));
-      localStorage.removeItem(owner);
-    }
-    failures.delete(KEY(env, session));
-  } catch {
-    throw new Error(text
-      ? 'Cannot save this draft. Keep this chat open to keep your words.'
-      : 'Cannot clear the saved draft. Old words may return.');
-  }
-}
-
-export function markDraftSend(env: string, session: string, messageId: string) {
-  try { localStorage.setItem(OWNER(env, session), messageId); }
-  catch { throw new Error('Cannot save the message number. Keep this chat open.'); }
-}
+export const markDraftSend = (env: string, session: string, messageId: string) => { keep.set(OWNER(env, session), messageId); };
 
 export function draftSend(env: string, session: string) {
-  try { return localStorage.getItem(OWNER(env, session)); }
+  try { return keep.get(OWNER(env, session)); }
   catch { return null; }
 }
 
-export function clearDraftSend(env: string, session: string) {
-  localStorage.removeItem(OWNER(env, session));
-}
+export const clearDraftSend = (env: string, session: string) => { keep.remove(OWNER(env, session)); };
 
 /** Signing out: words that could not be saved leave memory too. */
-export function forgetDrafts() { failures.clear(); }
+export function forgetDrafts() { unread.clear(); keep.forget(); }

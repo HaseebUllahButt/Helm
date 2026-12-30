@@ -22,6 +22,7 @@ import { changesOf } from './stepWords';
 import { expandPastes } from './pasteStore';
 import { Confirm, TextPrompt, Sheet } from '../Modal';
 import { useDraftStorage } from '../useDraftStorage';
+import { UnsavedNote } from '../UnsavedNote';
 import { clearDraftSend, draftSend, loadDraft } from '../draftStore';
 import { useSentDraft } from './useSentDraft';
 import { loadedChat, startedEmpty } from '../startingChats';
@@ -152,7 +153,8 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
     client.rpc(env.id, 'session.commands', { id: session.id }, 20_000).catch(() => {});
   };
   const [error, setError] = useState('');
-  const { images: attachments, setImages: setAttachmentsRaw, loading: loadingImages, saving: savingImages } = useDraftImages<Attachment>(env.id, session.id, setError);
+  const draftFiles = useDraftImages<Attachment>(env.id, session.id);
+  const { images: attachments, setImages: setAttachmentsRaw, loading: loadingImages } = draftFiles;
   const setAttachments = useCallback((next: SetStateAction<Attachment[]>) => {
     editRevision.current += 1;
     return setAttachmentsRaw(next);
@@ -189,8 +191,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   const editDraftParts = () => {
     if (!retryDraft.current && !draftSend(env.id, session.id)) return;
     retryDraft.current = null;
-    try { clearDraftSend(env.id, session.id); }
-    catch { setError('Cannot save this draft. Keep this chat open to keep your words.'); }
+    clearDraftSend(env.id, session.id);
   };
   const sent = useSentDraft(client, env.id, session.id, () => {
     retryDraft.current = null;
@@ -525,7 +526,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
   };
   const send = async () => {
     const body = expandPastes(live.get().trim());
-    if (preparingImages || loadingImages || savingImages || sendingImages) return;
+    if (preparingImages || loadingImages || sendingImages) return;
     if (!body && !attachments.length) return;
     // Typing while a question is open answers it; the words are not a new message.
     if (pending?.kind === 'question' && body && !attachments.length && questionHandle.current) {
@@ -1018,7 +1019,6 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
       />}
 
       <DeliveryStatus client={client} env={env.id} id={session.id} machine={env.name} numbered={numberedDelivery} />
-      <ErrorBar className="floating" text={storage.error} />
       {failedSends.map((failed) => <div key={failed.id} className="thread-recovery failed-send" role="status"><div>
         <strong>Send not confirmed</strong>
         <p className="failed-send-text">{failed.body}</p>
@@ -1041,7 +1041,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         danger={mode?.danger} compacting={compacting || undefined}
         beforeSend={staleHistoryNow && <HistoryChoice stale={staleHistoryNow} keepFull={keepFullHistory} onToggle={() => setKeepFullHistory((v) => !v)} />}
         sendLabel={staleHistoryNow ? historySendLabel(keepFullHistory) : undefined}
-        foot={controls.chips} statusLine={account || limits.length > 0 || session.context ? <LimitsLine windows={limits} account={account} context={session.context && <ContextLimit client={client} env={env} machines={machines} session={session} />} /> : undefined} canAttach={canAttach} preparing={preparingImages > 0 || loadingImages || savingImages || sendingImages} shrinking={preparingImages > 0}
+        foot={controls.chips} statusLine={account || limits.length > 0 || session.context ? <LimitsLine windows={limits} account={account} context={session.context && <ContextLimit client={client} env={env} machines={machines} session={session} />} /> : undefined} canAttach={canAttach} preparing={preparingImages > 0 || loadingImages || sendingImages} shrinking={preparingImages > 0}
         onAttach={onAttach} attachments={attachments} onRemoveAttachment={(i) => { editDraftParts(); return setAttachments(a => a.filter((_, j) => j !== i)); }}
         onAttachUnsupported={() => setError(`${engine} cannot receive images in this chat.`)}
         commands={commands}
@@ -1065,6 +1065,7 @@ export function DrivenSession({ client, env, machines, session, conn, onBack, on
         {/* Above the input, not under it: below the composer it landed in
             the home-bar zone and pushed the input up. */}
         <ErrorBar className="floating" text={error || (!log.loaded && logError) || ''} onClose={error ? () => setError('') : undefined} />
+        <UnsavedNote words={storage.unsaved} files={draftFiles.unsaved} unread={draftFiles.unread} onRetry={draftFiles.retry} />
         {numberedDelivery && session.launchNotice && !error && <div className="notice" role="status">{session.launchNotice}</div>}
         {notice && !error && <div className="notice floating" role="status" onClick={() => setNotice('')}><Icon name="check" size={14} />{notice}</div>}
         {controls.sheet}

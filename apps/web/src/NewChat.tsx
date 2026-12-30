@@ -466,7 +466,7 @@ export function NewChat({ client, envs, envId, initialFolder, quick: startQuick 
         () => client.rpc<{ session: Session }>(env, 'session.start', params, cloneFrom ? 120_000 : 70_000).then((r) => r.session),
       );
       onClose();
-    } catch { setError('Cannot save this chat. Keep your text and try again.'); setBusy(false); }
+    } catch (e) { setError(errorMessage(e)); setBusy(false); }
   };
 
   const rows = useMemo((): Row[] => {

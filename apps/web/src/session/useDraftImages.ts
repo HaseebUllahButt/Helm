@@ -1,107 +1,160 @@
 import { useCallback, useEffect, useMemo, useState, type SetStateAction } from 'react';
-import { txn } from '../idb';
+import { freeStorage, txn } from '../idb';
 import { loadDraft } from '../draftStore';
 
 type Image = { name: string; mime: string; data: string; url: string };
 type StoredImage = Omit<Image, 'url'>;
-// A remounted chat waits for its previous mount's writes before reading.
-const writes = new Map<string, Promise<void>>();
+
+/**
+ * The unsent files of one chat. They are in memory from the moment they are
+ * added, so the box shows and sends them without waiting for the browser's
+ * storage. The box saves them behind that, again and again until it works.
+ * It lives outside the screen: files that are not saved yet are still there
+ * when the owner comes back to the chat.
+ */
+interface Box {
+  key: string;
+  images: Image[];
+  /** Changes made before the saved files were read. They run again on top of those. */
+  early: SetStateAction<Image[]>[];
+  loaded: boolean;
+  dirty: boolean;
+  /** Several tries did not work. Helm still tries now and then. */
+  failed: boolean;
+  running?: Promise<void>;
+  later?: ReturnType<typeof setTimeout>;
+  watchers: Set<() => void>;
+}
+const boxes = new Map<string, Box>();
+const RETRY_LATER_MS = 15_000;
 
 const imagesKey = (env: string, session: string) => `draft-images:${env}:${session}`;
+const apply = (images: Image[], change: SetStateAction<Image[]>) => typeof change === 'function' ? change(images) : change;
+const tell = (box: Box) => { for (const watcher of box.watchers) watcher(); };
 
-const readImages = (key: string, waitForOpen = false) =>
-  txn<StoredImage[] | undefined>('kv', 'readonly', store => store.get(key), { waitForOpen });
+const readImages = (key: string, patient = false) =>
+  txn<StoredImage[] | undefined>('kv', 'readonly', store => store.get(key), { patient });
+const writeImages = (key: string, images: Image[], patient: boolean) => {
+  // Store the bytes once; preview URLs are reconstructed on restore.
+  const saved = images.map(({ name, mime, data }) => ({ name, mime, data }));
+  return txn<unknown>('kv', 'readwrite', store => (saved.length ? store.put(saved, key) : store.delete(key)) as IDBRequest<unknown>, { patient });
+};
+
+function openBox(key: string): Box {
+  let box = boxes.get(key);
+  if (!box) boxes.set(key, box = { key, images: [], early: [], loaded: false, dirty: false, failed: false, watchers: new Set() });
+  return box;
+}
+
+/** Read the saved files once, then save every change. The storage misses its time limit on a busy computer, so one miss means nothing. */
+function sync(box: Box): Promise<void> {
+  clearTimeout(box.later);
+  return box.running ??= (async () => {
+    let tries = 0;
+    while (!box.loaded || box.dirty) {
+      try {
+        if (!box.loaded) {
+          // A failed read must never let new files replace unseen ones, so nothing is written before this.
+          const saved = await readImages(box.key, tries === 3);
+          box.images = box.early.reduce(apply, (saved ?? []).map(image => ({ ...image, url: `data:${image.mime};base64,${image.data}` })));
+          box.early = [];
+          box.loaded = true;
+        } else {
+          box.dirty = false;
+          try { await writeImages(box.key, box.images, tries === 3); }
+          catch (error) { box.dirty = true; throw error; }
+        }
+        tries = 0; box.failed = false;
+        tell(box);
+      } catch (error) {
+        if (typeof indexedDB === 'undefined' || ++tries > 3) { box.failed = true; break; }
+        if ((error as DOMException)?.name === 'QuotaExceededError') await freeStorage();
+        await new Promise(resolve => setTimeout(resolve, 300 * 2 ** (tries - 1)));
+      }
+    }
+  })().finally(() => {
+    box.running = undefined;
+    if (box.failed && typeof indexedDB !== 'undefined' && (box.watchers.size || box.images.length)) {
+      box.later = setTimeout(() => void sync(box), RETRY_LATER_MS);
+    }
+    tell(box);
+    release(box);
+  });
+}
+
+/** Forget a box that nobody shows and that holds nothing the storage does not. */
+function release(box: Box) {
+  if (box.watchers.size || box.running || box.images.length && (box.dirty || !box.loaded)) return;
+  clearTimeout(box.later);
+  if (boxes.get(box.key) === box) boxes.delete(box.key);
+}
 
 /** Labels help decide when to warn. Only a successful read can rule out saved files. */
 function wordsNameFiles(env: string, session: string) {
-  try { return /\[(?:Image #\d+|File: )/.test(loadDraft(env, session)); } catch { return true; }
-}
-
-/**
- * The browser's storage misses its time limit on a busy computer, with the
- * pictures still safe in it. Ask again before saying they cannot be restored.
- */
-async function restoreImages(key: string) {
-  for (let tries = 0; ; tries++) {
-    try { return await readImages(key, tries === 3); }
-    catch (error) {
-      if (tries >= 3 || typeof indexedDB === 'undefined') throw error;
-      await new Promise(resolve => setTimeout(resolve, 300 * 2 ** tries));
-    }
-  }
+  try { return /\[(?:Image #\d+|File: )/.test(loadDraft(env, session)); } catch { return false; }
 }
 
 /** Whether the chat still holds unsent images. A failed read says yes: a chat is deleted on this answer. */
 export async function holdsDraftImages(env: string, session: string): Promise<boolean> {
   const key = imagesKey(env, session);
-  await writes.get(key);
+  const box = boxes.get(key);
+  if (box?.images.length) return true;
+  await box?.running;
+  if (box?.loaded) return box.images.length > 0;
   if (typeof indexedDB === 'undefined') return false;
   try { return !!(await readImages(key))?.length; }
   catch { return true; }
 }
 
 /** Unsent images belong to the chat, even when its page or view closes. */
-export function useDraftImages<T extends Image>(env: string, session: string, onError: (message: string) => void) {
-  const scope = useMemo(() => ({
-    key: imagesKey(env, session), images: [] as T[],
-    ready: Promise.resolve(), active: false, loaded: false, pending: 0,
-  }), [env, session]);
-  const [state, setState] = useState({ scope, images: [] as T[], loading: true, saving: false });
-
+export function useDraftImages<T extends Image>(env: string, session: string) {
+  const key = imagesKey(env, session);
+  const box = useMemo(() => openBox(key), [key]);
+  // Files that the words name must show before a send. Without such words the box is ready at once.
+  const named = useMemo(() => wordsNameFiles(env, session), [env, session]);
+  const [, redraw] = useState(0);
   useEffect(() => {
-    let cancelled = false;
-    scope.active = true;
-    const previous = writes.get(scope.key);
-    scope.ready = (async () => {
-      try {
-        await previous;
-        const saved = await restoreImages(scope.key);
-        // A paste queued before leaving still needs the old files for its append.
-        if (cancelled && !scope.pending) return;
-        scope.images = (saved ?? []).map(image => ({ ...image, url: `data:${image.mime};base64,${image.data}` }) as T);
-        scope.loaded = true;
-      } catch {
-        if (!cancelled && wordsNameFiles(env, session)) onError('Helm cannot read your saved files. Check browser storage and reload.');
-      }
-      if (!cancelled) setState({ scope, images: scope.images, loading: false, saving: scope.pending > 0 });
-    })();
-    return () => { cancelled = true; scope.active = false; };
-  }, [scope, env, session, onError]);
+    // A remount can find that the box of this render is already released.
+    const shown = openBox(key);
+    if (shown !== box) { shown.images = box.images; shown.early = box.early; }
+    const watcher = () => redraw(count => count + 1);
+    shown.watchers.add(watcher);
+    void sync(shown);
+    return () => { shown.watchers.delete(watcher); release(shown); };
+  }, [key, box]);
+  const current = () => boxes.get(key) ?? box;
 
   const setImages = useCallback((next: SetStateAction<T[]>): Promise<void> => {
-    scope.pending++;
-    setState(now => now.scope === scope ? { ...now, saving: true } : now);
-    const operation = (writes.get(scope.key) ?? Promise.resolve()).then(async () => {
-      await scope.ready;
-      scope.images = typeof next === 'function' ? next(scope.images) : next;
-      // Show the change now. Waiting for the commit held every pasted
-      // picture back behind the browser's storage, which is slow when it
-      // is also saving a long chat.
-      if (scope.active) setState({ scope, images: scope.images, loading: false, saving: true });
-      try {
-        // A failed read must never let this view overwrite or delete unseen files.
-        if (!scope.loaded) throw new Error('Unread draft files');
-        // Store the bytes once; preview URLs are reconstructed on restore.
-        const saved = scope.images.map(({ name, mime, data }) => ({ name, mime, data }));
-        if (saved.length) await txn('kv', 'readwrite', store => store.put(saved, scope.key));
-        else await txn('kv', 'readwrite', store => store.delete(scope.key));
-      } catch {
-        if (scope.active) onError('Helm cannot save these files. Keep this chat open to keep them.');
-      }
-      scope.pending--;
-      if (scope.active) setState({ scope, images: scope.images, loading: false, saving: scope.pending > 0 });
-    });
-    writes.set(scope.key, operation);
-    void operation.then(() => { if (writes.get(scope.key) === operation) writes.delete(scope.key); });
-    return operation;
-  }, [scope, onError]);
+    const now = openBox(key), change = next as unknown as SetStateAction<Image[]>;
+    now.images = apply(now.images, change);
+    if (!now.loaded) now.early.push(change);
+    now.dirty = true;
+    tell(now);
+    void sync(now);
+    return Promise.resolve();
+  }, [key]);
 
+  const now = current();
   return {
-    images: state.scope === scope ? state.images : [], setImages,
-    loading: state.scope !== scope || state.loading,
-    saving: state.scope === scope && state.saving,
+    images: now.images as T[], setImages,
+    loading: named && !now.loaded && !now.failed,
+    /** Several saves failed: only this page has the files. */
+    unsaved: now.failed && now.images.length > 0,
+    /** The words name files that the browser does not return. */
+    unread: named && now.failed && !now.loaded,
+    retry: () => { void sync(current()); },
   };
 }
 
+/** Files that only this page has: a reload would lose them. */
+export const imagesAtRisk = () => [...boxes.values()].some(box => box.images.length > 0 && (box.dirty || !box.loaded));
+
 /** Wait for pictures still being saved, so a cleanup after them is complete. */
-export const settleDraftImages = () => Promise.allSettled([...writes.values()]);
+export const settleDraftImages = () => Promise.allSettled([...boxes.values()].map(box => box.running));
+/** Signing out: files that are not saved leave memory too. */
+export async function forgetDraftImages() {
+  for (const box of boxes.values()) { clearTimeout(box.later); box.images = []; box.early = [[]]; }
+  await settleDraftImages();
+  for (const box of boxes.values()) clearTimeout(box.later);
+  boxes.clear();
+}
