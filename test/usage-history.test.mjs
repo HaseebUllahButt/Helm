@@ -16,14 +16,16 @@ test('restart after a torn gzip append keeps earlier rows and replays the batch 
   const dir = scratch(t);
   const history = await new History(dir, 'a').open();
   const row = { kind: 'limit', time: Date.UTC(2020, 1), id: 'a', value: 30 };
-  history.append([row]);
+  await history.append([row]);
   const name = '2020-02.jsonl.gz', path = join(dir, name);
   assert.equal(statSync(path).mode & 0o777, 0o600);
   const next = { ...row, id: 'b', value: 40, time: row.time + 1 };
   history.finish = () => appendFileSync(path, 'torn');
-  history.append([next]);
+  await history.append([next]);
+  history.db.close();
   const again = await new History(dir, 'a').open();
-  again.append([row, next, { ...next, id: 'c', time: next.time + 1 }]);
+  await again.append([row, next, { ...next, id: 'c', time: next.time + 1 }]);
+  again.db.close();
   assert.deepEqual((await Array.fromAsync(facts(dir))).map(r => r.id), ['a', 'b']);
 });
 
@@ -40,7 +42,10 @@ test('archiving a rollout, partial lines and restart preserve each call and tool
   const opts = { dir, profiles: ['codex', 'claude'].map(engine => ({ engine, account: engine, id: engine, home: dir })),
     windows: limitWindows, resets: () => null };
   const root = join(dir, 'history');
-  const scan = async () => scanHistory(await new History(root, 'a').open(), opts);
+  const scan = async () => {
+    const history = await new History(root, 'a').open();
+    try { await scanHistory(history, opts); } finally { history.db.close(); }
+  };
   const time = Date.UTC(2025, 2), timestamp = new Date(time).toISOString();
   const line = data => JSON.stringify(data) + '\n';
   const call = line({ timestamp, type: 'turn_context', payload: { turn_id: 't', cwd: dir } }) +
@@ -103,4 +108,20 @@ test('low space pauses copies, then only quiet logs near cleanup get a private c
   assert.equal(statSync(copy).mode & 0o777, 0o600);
   assert.equal(gunzipSync(readFileSync(copy)).toString(), 'private chat\n');
   assert.ok(Math.abs(statSync(path).mtimeMs - time) < 1);
+});
+
+test('a copy with a later date and a Claude update still belong to the original month after restart', async t => {
+  const dir = scratch(t);
+  const call = { kind: 'call', id: 'one', engine: 'claude', model: 'unknown', time: Date.UTC(2024, 0), output: 3 };
+  const first = await new History(dir, 'a').open();
+  await first.append([call]);
+  first.endScan();
+  first.db.close();
+  const second = await new History(dir, 'a').open();
+  const copy = { ...call, time: Date.UTC(2024, 1) };
+  await second.append([copy, { ...copy, output: 5 }]);
+  second.endScan();
+  second.db.close();
+  const rows = await Array.fromAsync(facts(dir));
+  assert.deepEqual(rows.map(r => [r.time, r.kind, r.output]), [[call.time, 'call', 3], [call.time, 'growth', 2]]);
 });

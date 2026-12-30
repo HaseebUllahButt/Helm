@@ -7,7 +7,13 @@ import { HELM_DIR } from './paths.js';
 
 // Send only the fields needed for local history. The profile can also
 // contain credentials, and the internal account key can contain a command.
-export function startHistory(machine, limits, notify) {
+export function startHistory(machine, sessions, notify) {
+  const { limits } = sessions;
+  const changes = new Map();
+  const changed = ({ id, deleted, engineSessionId, engine, model, engineModel, cwd, profileId }) => {
+    changes.set(id, { id, deleted, engineSessionId, engine, model, engineModel, cwd, profileId });
+  };
+  sessions.on('session', changed);
   let worker, timer, stopped = false;
   const accounts = new Map();
   const reading = (key, time, windows, resets) => {
@@ -40,7 +46,8 @@ export function startHistory(machine, limits, notify) {
         });
         worker.unref();
       }
-      worker.postMessage({ profiles });
+      worker.postMessage({ profiles, changes: [...changes.values()] });
+      changes.clear();
     } catch {
       if (!stopped) timer = setTimeout(scan, 60_000).unref();
     }
@@ -49,6 +56,7 @@ export function startHistory(machine, limits, notify) {
   return () => {
     stopped = true;
     clearTimeout(timer);
+    sessions.off('session', changed);
     delete limits.onReading;
     return worker?.terminate();
   };

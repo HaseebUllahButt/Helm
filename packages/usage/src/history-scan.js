@@ -1,7 +1,8 @@
-import { mkdirSync, readFileSync, statSync } from 'node:fs';
+import { mkdirSync, readFileSync, readdirSync, statSync } from 'node:fs';
+import { setTimeout as rest } from 'node:timers/promises';
 import { basename, isAbsolute, join } from 'node:path';
 import { callFact, identity, label, save } from './history.js';
-import { claudeParser, codexParser, jsonlUnder } from './scanners.js';
+import { claudeParser, codexParser } from './scanners.js';
 import { foldLinesFrom } from './scan-cache.js';
 import { helperUsageDir } from './codex-helpers.js';
 import { movedChats, copiedBytes } from './moved-chats.js';
@@ -75,15 +76,65 @@ function event(state, e, ctx, rows) {
   }
 }
 
+// A directory's time changes for additions and removals, but not edits.
+// Still stat every known file. Cache metadata only, never the chat text.
+function* files(cache, dir, compressed = false, depth = 0) {
+  let listing = cache.get(dir);
+  try {
+    const st = statSync(dir);
+    if (listing?.mtime !== st.mtimeMs || listing.ino !== st.ino) {
+      const children = [], paths = [];
+      for (const e of readdirSync(dir, { withFileTypes: true })) {
+        if (e.isDirectory() && depth < 8) children.push(join(dir, e.name));
+        else if (e.isFile() && (e.name.endsWith('.jsonl') || compressed && e.name.endsWith('.jsonl.zst'))) paths.push(join(dir, e.name));
+      }
+      listing = { mtime: st.mtimeMs, ino: st.ino, children, paths };
+      cache.set(dir, listing);
+    }
+  } catch { return; }
+  yield* listing.paths;
+  for (const child of listing.children) yield* files(cache, child, compressed, depth + 1);
+}
+
+// The daemon already announces changed chats. Read the saved list once,
+// then keep only the fields needed to link calls to chats.
+function sessionIndex(cache, path, changes) {
+  const index = cache.sessions ??= { chats: new Map(), native: new Map() };
+  const { chats, native } = index;
+  const st = statSync(path, { throwIfNoEntry: false });
+  const stamp = st && [st.ino, st.size, st.mtimeMs].join(':');
+  if (stamp && stamp !== index.stamp && (!index.stamp || !changes)) {
+    const saved = read(path);
+    if (saved?.sessions) {
+      changes = saved.sessions.concat(changes ?? []);
+      index.stamp = stamp;
+      chats.clear();
+      native.clear();
+    }
+  }
+  for (const { id, deleted, engineSessionId, engine, model, engineModel, cwd, profileId } of changes ?? []) {
+    const previous = chats.get(id)?.engineSessionId;
+    if (previous && native.get(previous) === id) native.delete(previous);
+    if (deleted) { chats.delete(id); continue; }
+    chats.set(id, { engineSessionId, engine, model, engineModel, cwd, profileId });
+    if (engineSessionId) native.set(engineSessionId, id);
+  }
+  return index;
+}
+
 // Only complete lines advance a cursor. Commit rows first: replay after a
 // crash is harmless. A replaced file starts over with a fresh parser.
 async function scanFile(history, path, parser, handle, copied = 0) {
   let st;
   try { st = statSync(path); } catch { return; }
+  const cache = history.scanCache.files;
+  const cached = cache.get(path);
+  if (cached?.size === st.size && cached.mtime === st.mtimeMs && cached.ino === st.ino && cached.copied === copied) return;
+  const stamp = { size: st.size, mtime: st.mtimeMs, ino: st.ino, copied };
   const cursor = join(history.dir, 'sources', identity(path));
   const prior = read(cursor);
   const same = prior?.ino === st.ino && prior.copied === copied;
-  if (same && prior.size === st.size && prior.mtime === st.mtimeMs) return;
+  if (same && prior.size === st.size && prior.mtime === st.mtimeMs) { cache.set(path, stamp); return; }
   const resume = same && prior.boundary && st.size > prior.size;
   let state = resume ? prior.state : parser?.initState() ?? {};
   const line = (raw, at) => {
@@ -95,6 +146,7 @@ async function scanFile(history, path, parser, handle, copied = 0) {
     handle(data, state, at, at < copied);
     if (state.seen?.length > 32) state.seen.shift();
   };
+  const started = performance.now();
   let result;
   try {
     result = resume && await foldLinesFrom(path, prior.offset, line, prior.boundary, true);
@@ -103,18 +155,22 @@ async function scanFile(history, path, parser, handle, copied = 0) {
       result = await foldLinesFrom(path, 0, line, null, true);
     }
   } catch { return; } // disappeared or still being compressed
-  const { size, mtimeMs: mtime, ino } = st;
-  return () => save(cursor, { size, mtime, ino, copied, offset: result.consumed, boundary: result.boundary, state });
+  // Yield processor time between large files during the first import.
+  const elapsed = performance.now() - started;
+  if (elapsed >= 8) await rest(Math.min(100, elapsed));
+  return () => {
+    save(cursor, { ...stamp, offset: result.consumed, boundary: result.boundary, state });
+    cache.set(path, stamp);
+  };
 }
 
-export async function scanHistory(history, { dir, profiles, windows, resets }) {
+export async function scanHistory(history, { dir, profiles, changes, windows, resets }) {
   mkdirSync(join(history.dir, 'sources'), { recursive: true, mode: 0o700 });
-  const sessions = read(join(dir, 'sessions.json'))?.sessions ?? [];
-  const chats = new Map(sessions.map(s => [s.id, s]));
-  const native = new Map(sessions.filter(s => s.engineSessionId).map(s => [s.engineSessionId, s.id]));
+  const cache = history.scanCache ??= { files: new Map(), dirs: new Map() };
+  const { chats, native } = sessionIndex(cache, join(dir, 'sessions.json'), changes);
   const accounts = new Map(profiles.map(p => [p.id, p.account]));
   const limits = [], commits = [];
-  for (const path of await jsonlUnder(join(dir, 'events'))) {
+  for (const path of files(cache.dirs, join(dir, 'events'))) {
     const chat = basename(path, '.jsonl'), s = chats.get(chat);
     const ctx = { chat: label(chat), engine: label(s?.engine), model: label(s?.model ?? s?.engineModel),
       folder: folder(s?.cwd), account: accounts.get(s?.profileId) ?? label(s?.profileId) };
@@ -124,7 +180,7 @@ export async function scanHistory(history, { dir, profiles, windows, resets }) {
       else event(state, e, ctx, rows);
     });
     if (commit) {
-      history.append(rows);
+      await history.append(rows);
       commits.push(commit);
     }
   }
@@ -132,7 +188,7 @@ export async function scanHistory(history, { dir, profiles, windows, resets }) {
     for (const w of p.windows ?? []) limits.push(...limitFacts(p.account, w.at, [w]));
     if (p.resets) limits.push(...limitFacts(p.account, p.resets.at, [], p.resets));
   }
-  history.append(limits.sort((a, b) => a.time - b.time));
+  await history.append(limits.sort((a, b) => a.time - b.time));
   for (const commit of commits) commit();
 
   const moved = movedChats(), homes = new Set();
@@ -142,7 +198,7 @@ export async function scanHistory(history, { dir, profiles, windows, resets }) {
     const claude = engine === 'claude';
     const parser = claude ? claudeParser : codexParser;
     const roots = claude ? [join(home, 'projects')] : [join(home, 'sessions'), join(home, 'archived_sessions'), helperUsageDir(home)];
-    for (const root of roots) for (const path of await jsonlUnder(root, !claude)) {
+    for (const root of roots) for (const path of files(cache.dirs, root, !claude)) {
       const plain = path.replace(/\.zst$/, '');
       const source = basename(plain, '.jsonl');
       const calls = new Map(), tools = [];
@@ -196,9 +252,10 @@ export async function scanHistory(history, { dir, profiles, windows, resets }) {
         });
       }, copiedBytes(moved, plain));
       if (commit) {
-        history.append([...calls.values(), ...tools]);
+        await history.append([...calls.values(), ...tools]);
         commit();
       }
     }
   }
+  history.endScan();
 }

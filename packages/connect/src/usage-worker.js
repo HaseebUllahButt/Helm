@@ -9,9 +9,9 @@ import { resetCredits } from './codex-limits.js';
 const { dir, machine } = workerData;
 const history = await new History(join(dir, 'history'), machine).open();
 let nextCopy = 0;
-parentPort.on('message', async ({ profiles, account, time, windows, resets }) => {
+parentPort.on('message', async ({ profiles, changes, account, time, windows, resets }) => {
   if (!profiles) {
-    history.append(limitFacts(account, time, windows, resets));
+    await history.append(limitFacts(account, time, windows, resets));
     return;
   }
   if (Date.now() >= nextCopy) {
@@ -19,7 +19,7 @@ parentPort.on('message', async ({ profiles, account, time, windows, resets }) =>
       .catch(() => console.warn('[helm] Cannot check chat log copies. Helm will try again.'));
     nextCopy = Date.now() + 60 * 60_000;
   }
-  await scanHistory(history, { dir, profiles, windows: limitWindows, resets: resetCredits });
+  await scanHistory(history, { dir, profiles, changes, windows: limitWindows, resets: resetCredits });
   await history.compress();
   parentPort.postMessage('done');
 });

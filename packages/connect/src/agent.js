@@ -833,7 +833,7 @@ export class Daemon {
       }, next);
       this.#compactTimer.unref?.();
     };
-    this.stopHistory = startHistory(this.id, this.sessions.limits, state => {
+    this.stopHistory = startHistory(this.id, this.sessions, state => {
       this.broadcastFrame(T.NOTIFY, { payload: {
         tag: `helm-log-space-${this.id}`, envId: this.id, resolve: state === 'clear',
         title: `Helm paused log copies on ${this.name}`,
