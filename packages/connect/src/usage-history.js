@@ -7,7 +7,7 @@ import { HELM_DIR } from './paths.js';
 
 // Send only the fields needed for local history. The profile can also
 // contain credentials, and the internal account key can contain a command.
-export function startHistory(machine, limits) {
+export function startHistory(machine, limits, notify) {
   let worker, timer, stopped = false;
   const accounts = new Map();
   const reading = (key, time, windows, resets) => {
@@ -28,7 +28,11 @@ export function startHistory(machine, limits) {
       if (stopped) return;
       if (!worker) {
         worker = new Worker(new URL('./usage-worker.js', import.meta.url), { workerData: { dir: HELM_DIR, machine } });
-        worker.on('message', () => { timer = setTimeout(scan, 60_000).unref(); });
+        worker.on('message', message => {
+          if (stopped) return;
+          if (message === 'done') timer = setTimeout(scan, 60_000).unref();
+          else notify(message);
+        });
         worker.on('error', () => console.warn('[helm] Cannot save usage history. Helm will try again.'));
         worker.on('exit', () => {
           worker = null;

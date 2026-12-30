@@ -1,9 +1,10 @@
+import { copyLogs } from '../packages/usage/src/log-copies.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync, appendFileSync, statSync } from 'node:fs';
+import { utimesSync, existsSync, readdirSync, readFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync, appendFileSync, statSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { History, facts } from '../packages/usage/src/history.js';
+import { History, facts, identity } from '../packages/usage/src/history.js';
 
 function scratch(t) {
   const dir = mkdtempSync(join(tmpdir(), 'history-'));
@@ -26,7 +27,7 @@ test('restart after a torn gzip append keeps earlier rows and replays the batch 
   assert.deepEqual((await Array.fromAsync(facts(dir))).map(r => r.id), ['a', 'b']);
 });
 
-import { zstdCompressSync } from 'node:zlib';
+import { zstdCompressSync, gunzipSync } from 'node:zlib';
 import { Scanners } from '../packages/usage/src/scanners.js';
 import { scanHistory } from '../packages/usage/src/history-scan.js';
 import { limitWindows } from '../packages/protocol/limits.js';
@@ -77,4 +78,29 @@ test('archiving a rollout, partial lines and restart preserve each call and tool
   const first = rows.find(r => r.kind === 'call' && r.engine === 'codex');
   assert.deepEqual([first.chat, first.model, first.input, first.cacheRead, first.usd], ['c', 'unknown', 3, 5, null]);
   assert.ok(!JSON.stringify(rows).includes('PRIVATE'));
+});
+
+test('low space pauses copies, then only quiet logs near cleanup get a private copy', async t => {
+  const dir = scratch(t);
+  const home = join(dir, 'home'), src = join(home, 'projects', 'x');
+  mkdirSync(src, { recursive: true });
+  writeFileSync(join(home, 'settings.json'), '{"cleanupPeriodDays":20}');
+  const path = join(src, 'chat.jsonl');
+  writeFileSync(path, 'private chat\n');
+  writeFileSync(join(src, 'active.jsonl'), 'new');
+  const time = Date.now() - 7 * 86400000;
+  utimesSync(path, new Date(), new Date(time));
+  const notices = [];
+  const run = bavail => copyLogs(dir, [{ engine: 'claude', home }], msg => notices.push(msg), () => ({ bavail, blocks: 100 }));
+  await run(9);
+  await run(9);
+  assert.equal(existsSync(join(dir, 'logs')), false);
+  await run(10);
+  assert.deepEqual(notices, ['low', 'clear']);
+  const target = join(dir, 'logs', 'claude', identity(home), 'projects', 'x');
+  assert.deepEqual(readdirSync(target), ['chat.jsonl.gz']);
+  const copy = join(target, 'chat.jsonl.gz');
+  assert.equal(statSync(copy).mode & 0o777, 0o600);
+  assert.equal(gunzipSync(readFileSync(copy)).toString(), 'private chat\n');
+  assert.ok(Math.abs(statSync(path).mtimeMs - time) < 1);
 });

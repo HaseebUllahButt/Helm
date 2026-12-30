@@ -833,7 +833,13 @@ export class Daemon {
       }, next);
       this.#compactTimer.unref?.();
     };
-    this.stopHistory = startHistory(this.id, this.sessions.limits);
+    this.stopHistory = startHistory(this.id, this.sessions.limits, state => {
+      this.broadcastFrame(T.NOTIFY, { payload: {
+        tag: `helm-log-space-${this.id}`, envId: this.id, resolve: state === 'clear',
+        title: `Helm paused log copies on ${this.name}`,
+        body: 'Free at least 10% of the disk. Helm will then copy chat logs again.',
+      } });
+    });
     compact(COMPACT_FIRST_MS);
     this.#brainTimer = setInterval(() => {
       if (this.sessions?.brainSession()) this.refreshSnapshot().catch(() => {});
