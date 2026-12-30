@@ -88,7 +88,7 @@ function HelpButton({ open, onClick, about }: { open: boolean; onClick: () => vo
  * right. With `onClick` the whole line is the button. `children` open under
  * the line, in the same card.
  */
-export function Row({ id, icon, name, value, second, help, control, below, onClick, open, danger, quiet, disabled, title, label, children }: {
+export function Row({ id, icon, name, value, second, help, control, below, onClick, open, danger, quiet, plain, disabled, title, label, children }: {
   id?: string; icon?: ReactNode; name: ReactNode; value?: ReactNode;
   /** One fact under the name. */
   second?: ReactNode;
@@ -98,6 +98,8 @@ export function Row({ id, icon, name, value, second, help, control, below, onCli
   onClick?: () => void;
   /** This row opens its children: true or false. Without it, a click goes to another page. */
   open?: boolean;
+  /** It does its work here: no arrow. */
+  plain?: boolean;
   danger?: boolean; quiet?: boolean; disabled?: boolean; title?: string;
   /** What a screen reader says for the button, when the name is not enough. */
   label?: string; children?: ReactNode;
@@ -111,7 +113,7 @@ export function Row({ id, icon, name, value, second, help, control, below, onCli
   return <div className={`set-row${danger ? ' set-danger' : ''}${quiet ? ' set-quiet' : ''}`} data-set={id} title={title}>
     <div className={`set-line${below ? ' set-below' : ''}`}>
       {onClick ? <button type="button" className="set-hit" disabled={disabled} aria-expanded={open} aria-label={label} onClick={onClick}>
-        {words}{!danger && !quiet && <Icon name={open === undefined ? 'forward' : 'down'} size={15} className={`set-chev${open ? ' open' : ''}`} />}
+        {words}{!danger && !quiet && !plain && <Icon name={open === undefined ? 'forward' : 'down'} size={15} className={`set-chev${open ? ' open' : ''}`} />}
       </button> : <div className="set-hit">{words}</div>}
       {help && <HelpButton open={helping} onClick={() => setHelping(!helping)} about={typeof name === 'string' ? name : 'this row'} />}
       {control}

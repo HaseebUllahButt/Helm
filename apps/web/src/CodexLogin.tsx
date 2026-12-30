@@ -6,12 +6,15 @@ import { writeSelectionClipboard } from './copySelection';
 import { EngineMark } from './EngineMark';
 import { useDialog } from './useDialog';
 import { errorMessage } from './errors';
+import { Row } from './SettingsParts';
 
 type Props = {
   client: Client;
   env: Environment;
   choices: LoginChoice[];
   onReady?: (list: ProfileList) => void;
+  /** A row of a settings card, not a button of its own. */
+  row?: boolean;
 };
 
 /** The first phone screen has no agent picker until the first chat. */
@@ -21,11 +24,12 @@ export function FirstCodexLogin({ client, env }: Pick<Props, 'client' | 'env'>) 
   return <CodexLogin client={client} env={env} choices={choices} />;
 }
 
-export function CodexLogin({ client, env, choices, onReady }: Props) {
+export function CodexLogin({ client, env, choices, onReady, row }: Props) {
   const [active, setActive] = useState<LoginChoice | null>(null);
   if (!env.online || !choices.length) return null;
   return <>
-    {choices.map(choice => (
+    {choices.map(choice => row ? <Row key={choice.id} id="codex-login" icon={<EngineMark engine="codex" />}
+      name={`Sign in to Codex${choice.id !== 'codex' ? ` · ${choice.label}` : ''}`} onClick={() => setActive(choice)} /> : (
       <button key={choice.id} type="button" className="ghost codex-login" onClick={() => setActive(choice)}>
         <EngineMark engine="codex" /> Log in to Codex{choice.id !== 'codex' && ' · ' + choice.label}
       </button>

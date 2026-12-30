@@ -1,133 +1,105 @@
-import { reloadApp } from '../reload';
 import { CodexLogin } from '../CodexLogin';
 import { type LoginChoice, watchAccounts } from '../accountsCache';
-import { errorMessage } from '../errors';
-import { useEffect, useState, lazy, Suspense } from 'react';
+import { useContext, useEffect, useRef, useState } from 'react';
 import { accountsFrom, type Account } from '../accounts';
 import { EngineMark } from '../EngineMark';
-import { PublicLinks } from '../PublicLinks';
-import { DictationKey } from '../DictationKey';
-import { BackIcon, Icon } from '../Icon';
+import { Icon } from '../Icon';
 import { Client, type Environment } from '../client';
 import { engineOf } from '../engines';
 import { startSummary } from './common';
 import { Notifications, InstallPwa } from './Notifications';
-import type { MainView } from '../App';
-import { ConnectionCheck } from '../ConnectionCheck';
-import { SharedKeys } from '../SharedKeys';
+import { ThemeRow } from '../AppearanceSettings';
+import { BesideList, Card, Empty, Group, Page, Row } from '../SettingsParts';
+import { ErrorBar } from '../ErrorBar';
+import { findSettings, PAGE_NAMES, SETTINGS_GROUPS, updateState, type Setting, type SettingsPlace } from '../settingsIndex';
+import { waitingSince } from '../useNow';
 
-const AppearanceSettings = lazy(() => import('../AppearanceSettings').then((m) => ({ default: m.AppearanceSettings })));
-
-const settingsLinks = [
-  ['owner', 'Your preferences'], ['network-settings', 'Agent defaults'],
-  ['dashboard', 'Dashboard'], ['usage', 'Usage & cost'],
-  ['devices', 'Devices'], ['guests', 'Guest access'],
-  ['tools', 'Tools'], ['schedules', 'Schedules'],
-  ['links', 'Spins'], ['updates', 'Updates'],
-] as const;
-
-export function SettingsView({ client, envs, onHeader, headerLabel, onBack, onVoice, onOpen, onUnpair }: {
-  client: Client; envs: Environment[]; onBack: () => void; onVoice: (envIds: string[]) => void;
-  onHeader: () => void; headerLabel: string; onOpen: (v: MainView) => void; onUnpair: () => void;
-}) {
-  return (
-    <>
-      <div className="bar">
-        <button className="iconbtn back" aria-label="Back" onClick={onBack}><BackIcon /></button>
-        <div className="titles"><h1>Settings</h1></div>
-      </div>
-      <div className="scroll"><div className="pad column settings-page">
-        <nav className="rows settings-links" aria-label="Settings">
-          {settingsLinks.map(([kind, label]) => (
-            <button key={kind} className="row" onClick={() => onOpen({ kind })}>
-              <span className="grow"><span className="rt">{label}</span></span>
-              <span className="chev"><Icon name="forward" size={15} /></span>
-            </button>
-          ))}
-        </nav>
-
-        <div className="section">Appearance</div>
-        <div className="rows">
-          <Suspense fallback={<div className="row appearance"><span className="grow"><span className="rt">Appearance</span></span></div>}>
-            <AppearanceSettings />
-          </Suspense>
-          <button className="row" onClick={reloadApp}>
-            <img width={34} height={34} style={{ borderRadius: 8 }} alt=""
-              src={document.querySelector<HTMLLinkElement>('link[rel="apple-touch-icon"]')?.href || '/icon.svg'} />
-            <span className="grow">
-              <span className="rt">Refresh Helm logo</span>
-              <span className="rm wrap">Reload Helm to check for the latest home screen icon.</span>
-            </span>
-          </button>
-          <button className="row" onClick={onHeader}>
-            <span className="grow"><span className="rt">Customize sidebar</span>
-              <span className="rm" role="status">{headerLabel}</span></span>
-            <span className="chev"><Icon name="forward" size={15} /></span>
-          </button>
-        </div>
-
-        <div className="rows settings-tools">
-          <Notifications client={client} />
-          <InstallPwa />
-          <SharedKeys client={client} envs={envs} />
-          <details>
-            <summary>Speech input</summary>
-            <DictationKey client={client} envs={envs} onSaved={onVoice} />
-          </details>
-          <details>
-            <summary>Connection details</summary>
-            <ConnectionCheck client={client} envs={envs} />
-            <div className="note">
-              <p>App address: {location.origin}</p>
-              <p>App version: {document.querySelector<HTMLScriptElement>('script[type="module"]')?.src.split('/').at(-1) ?? 'development'}</p>
-              <p>Helm home: {client.relay}</p>
-              <p>Connection: {client.connected ? 'connected' : 'reconnecting'}</p>
-              {client.lastError && <p>{errorMessage(client.lastError)}</p>}
-              {envs.map(env => {
-                const direct = client.directStatus(env.id);
-                return direct.state === 'not requested' ? null : <p key={env.id}>
-                  {env.name}: direct link {direct.state}.{direct.reason ? ` ${direct.reason}` : ''}
-                </p>;
-              })}
-            </div>
-          </details>
-        </div>
-        <button className="row destructive" onClick={onUnpair}>
-          <span className="rt">Sign out this device</span>
-        </button>
-      </div></div>
-    </>
-  );
+interface ListProps {
+  client: Client; envs: Environment[]; onOpen: (place: SettingsPlace, row?: string) => void; onUnpair: () => void;
 }
 
-/**
- * Every machine's links in one place. They live on the machine that serves
- * them, so this is each machine's own list, one after another - the same
- * list its own settings show.
- */
-export function LinksView({ client, envs, onBack }: { client: Client; envs: Environment[]; onBack: () => void }) {
-  return (
-    <>
-      <div className="bar">
-        <button className="iconbtn back" aria-label="Back" onClick={onBack}><BackIcon /></button>
-        <div className="titles"><h1>Spins</h1><span className="sub">all machines</span></div>
-      </div>
-      <div className="scroll"><div className="pad column">
-        <p className="note">
-          Spins are public links. They expire after 3 hours unless you keep them. Private links open only on your devices.
-        </p>
-        {envs.map((env) => (
-          <div key={env.id}>
-            <div className="section">{env.name}</div>
-            <PublicLinks client={client} env={env} />
-          </div>
-        ))}
-      </div></div>
-    </>
-  );
+/** The front page of Settings, on a phone or in a narrow window. */
+export function SettingsView({ onBack, ...list }: ListProps & { onBack: () => void }) {
+  return <Page title="Settings" onBack={onBack} className="settings-page"><SettingsList {...list} /></Page>;
 }
 
-/** One place to inspect every machine's account defaults. */
+/** The same list on the left of a page, on a computer. */
+export function SettingsNav({ onBack, here, ...list }: ListProps & { onBack: () => void; here: string }) {
+  return <nav className="set-nav" aria-label="Settings">
+    <div className="bar set-bar">
+      <button className="iconbtn back" aria-label="Back" onClick={onBack}><Icon name="back" size={20} /></button>
+      <div className="titles"><h1>Settings</h1></div>
+    </div>
+    <div className="scroll"><div className="set">
+      <BesideList.Provider value><SettingsList {...list} here={here} /></BesideList.Provider>
+    </div></div>
+  </nav>;
+}
+
+function SettingsList({ client, envs, onOpen, onUnpair, here }: ListProps & { here?: string }) {
+  const beside = useContext(BesideList);
+  const [query, setQuery] = useState('');
+  const box = useRef<HTMLInputElement>(null);
+  const found = findSettings(query);
+  const open = (s: Setting) => { setQuery(''); onOpen(s.place, s.row); };
+  const online = envs.filter(e => e.online).length;
+  const update = updateState(envs);
+  // Beside a page, the list says only what needs the owner.
+  const values: Partial<Record<SettingsPlace, string>> = beside ? {
+    updates: update === 'Needs you' ? update : undefined, connection: client.connected ? undefined : 'Reconnecting',
+  } : {
+    voice: envs.some(e => e.info.voice) ? 'On' : 'Off', machines: envs.length ? `${online} online` : undefined,
+    updates: update, connection: client.connected ? 'Connected' : 'Reconnecting',
+  };
+  return <>
+    <div className="set-search">
+      <Icon name="search" size={17} />
+      <input ref={box} type="search" aria-label="Search settings" placeholder="Search settings" value={query} onChange={e => setQuery(e.target.value)}
+        onKeyDown={e => {
+          if (e.key === 'Escape' && query) { e.stopPropagation(); setQuery(''); }
+          else if (e.key === 'Enter' && found[0]) open(found[0]);
+        }} />
+    </div>
+    {query.trim() ? <Card>
+      {found.map(s => <Row key={`${s.place}:${s.name}`} name={s.name} value={s.row ? PAGE_NAMES[s.place] : undefined} onClick={() => open(s)} />)}
+      {!found.length && <Empty>No setting has these words.</Empty>}
+    </Card> : <>
+      {SETTINGS_GROUPS.map(([title, places]) => <Group key={title} title={title} hidden={title === 'Usage'}>
+        {title === 'This device' && !beside && <ThemeRow />}
+        {title === 'This device' && <Notifications client={client} />}
+        {places.map(place => <div key={place} className={here === place ? 'set-row set-here' : undefined}>
+          <Row name={PAGE_NAMES[place]} value={values[place]} onClick={() => onOpen(place)} />
+        </div>)}
+        {title === 'This device' && <InstallPwa />}
+      </Group>)}
+      <Card><Row name="Sign out this device" quiet onClick={onUnpair} /></Card>
+    </>}
+  </>;
+}
+
+/** Every machine, and the way to its own settings. */
+export function MachinesView({ envs, onBack, onOpen }: { envs: Environment[]; onBack: () => void; onOpen: (envId: string) => void }) {
+  return <Page title="Machines" onBack={onBack}>
+    <Card>
+      {envs.map(env => <Row key={env.id} icon={<span className={`mdot ${env.online ? 'on' : 'off'}`} />} name={env.name}
+        value={env.online ? 'Online' : env.lastSeen ? `Offline for ${waitingSince(env.lastSeen).replace('just now', '1m')}` : 'Offline'} onClick={() => onOpen(env.id)} />)}
+      {!envs.length && <Empty>No machines yet. Run <code>helm add pc</code> on a computer in your network.</Empty>}
+    </Card>
+  </Page>;
+}
+
+/** The accounts of one machine; each opens what its new chats start with. */
+export function AccountRows({ accounts, ready, onOpen }: { accounts: Account[]; ready: boolean; onOpen: (account: Account) => void }) {
+  return <>{accounts.map(a => {
+    // "default" says nothing when the tool has one account.
+    const alone = a.account === 'default' && accounts.filter(b => b.engine === a.engine).length === 1;
+    const value = startSummary(a);
+    return <Row key={a.key} icon={<EngineMark engine={engineOf(a.engine).cls} />} disabled={!ready} onClick={() => onOpen(a)}
+      name={<>{engineOf(a.engine).label}{!alone && <span className="dim"> {a.account}</span>}</>} value={value || undefined} />;
+  })}</>;
+}
+
+/** What new chats start with, for every account on every machine. */
 export function NetworkSettings({ client, envs, onBack, onOpen }: {
   client: Client; envs: Environment[]; onBack: () => void; onOpen: (envId: string, account: Account) => void;
 }) {
@@ -149,45 +121,26 @@ export function NetworkSettings({ client, envs, onBack, onOpen }: {
     return () => { for (const stop of stops) stop(); };
   }, [client, envs.map((e) => `${e.id}:${e.online}`).join(',')]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  return (
-    <>
-      <div className="bar">
-        <button className="iconbtn back" aria-label="Back" onClick={onBack}><BackIcon /></button>
-        <div className="titles"><h1>Agent defaults</h1><span className="sub">all machines</span></div>
-      </div>
-      <div className="scroll"><div className="pad column">
-        {envs.map((env) => {
-          const list = accounts[env.id];
-          return (
-            <div key={env.id}>
-              <div className="section">{env.name}</div>
-              <CodexLogin client={client} env={env} choices={choices[env.id] ?? []} onReady={r => {
-                setChoices(all => ({ ...all, [env.id]: r.codexSignIns ?? [] }));
-                setAccounts(all => ({ ...all, [env.id]: accountsFrom(r.profiles) }));
-              }} />
-              <div className="rows">
-                {!env.online ? (
-                  <div className="empty quiet">offline</div>
-                ) : !list || (!list.length && !fresh[env.id]) ? (
-                  !errors[env.id] && <div className="empty quiet">Finding agents…</div>
-                ) : list.length === 0 && !choices[env.id]?.length ? (
-                  <div className="empty quiet">Helm found no supported agent programs.</div>
-                ) : list.map((a) => (
-                  <button key={a.key} className="row tall" disabled={!fresh[env.id]} onClick={() => onOpen(env.id, a)}>
-                    <EngineMark engine={engineOf(a.engine).cls} />
-                    <span className="grow">
-                      <span className="rt">{engineOf(a.engine).label} <span className="dim">· {a.account}</span></span>
-                      <span className="rm">{startSummary(a)}</span>
-                    </span>
-                    <span className="chev"><Icon name="forward" size={15} /></span>
-                  </button>
-                ))}
-                {env.online && errors[env.id] && <div className="empty quiet">{errors[env.id]}</div>}
-              </div>
-            </div>
-          );
-        })}
-      </div></div>
-    </>
-  );
+  return <Page title="Agent defaults" onBack={onBack}>
+    {envs.filter(env => env.online).map(env => {
+      const list = accounts[env.id];
+      return <Group key={env.id} title={env.name}>
+        {list && <AccountRows accounts={list} ready={!!fresh[env.id]} onOpen={a => onOpen(env.id, a)} />}
+        {!errors[env.id] && (!list || (!list.length && !fresh[env.id])) && <Empty>Finding agents…</Empty>}
+        {fresh[env.id] && !list?.length && !choices[env.id]?.length && <Empty>Helm found no agent program here.</Empty>}
+        <CodexLogin row client={client} env={env} choices={choices[env.id] ?? []} onReady={r => {
+          setChoices(all => ({ ...all, [env.id]: r.codexSignIns ?? [] }));
+          setAccounts(all => ({ ...all, [env.id]: accountsFrom(r.profiles) }));
+        }} />
+        <ErrorBar text={errors[env.id]} />
+      </Group>;
+    })}
+    <Offline envs={envs} />
+  </Page>;
+}
+
+/** The machines that cannot answer now, in one card. */
+export function Offline({ envs }: { envs: Environment[] }) {
+  const off = envs.filter(e => !e.online);
+  return off.length ? <Card>{off.map(e => <Row key={e.id} icon={<span className="mdot off" />} name={e.name} value="Offline" />)}</Card> : null;
 }

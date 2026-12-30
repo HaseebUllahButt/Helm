@@ -1,6 +1,8 @@
 import { errorMessage } from './errors';
 import { groqDirect, keepVoice, keptVoice, toBase64, type DirectVoice } from './session/voice';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { aimAt, PAGE_NAMES, SETTINGS, SETTINGS_PAGES, type SettingsPlace } from './settingsIndex';
+import { BesideList } from './SettingsParts';
 import { Confirm } from './Modal';
 import { openScreen, showScreen, screenReady, type ScreenReady } from './screen';
 import { useNow } from './useNow';
@@ -54,10 +56,10 @@ import { setPhoneRpc } from './session/phoneShare';
 export { ModelPrefsView };
 
 /** Desktop gets both panes at once; a phone shows one at a time. */
-function useWide() {
-  const [wide, setWide] = useState(() => window.innerWidth >= 900);
+function useWide(from = 900) {
+  const [wide, setWide] = useState(() => window.innerWidth >= from);
   useEffect(() => {
-    const mq = window.matchMedia('(min-width: 900px)');
+    const mq = window.matchMedia(`(min-width: ${from}px)`);
     const on = () => setWide(mq.matches);
     mq.addEventListener('change', on);
     return () => mq.removeEventListener('change', on);
@@ -86,12 +88,18 @@ const TransferView = deferredScreen('Send a project', () => import('./Transfer')
 const VerifyView = deferredScreen('Check setup', () => import('./Transfer').then(m => ({ default: m.VerifyView })));
 const DevicesView = deferredScreen('Devices', () => import('./screens/Devices').then(m => ({ default: m.DevicesView })));
 const EnvSettings = deferredScreen('Machine settings', () => import('./screens/MachineSettings').then(m => ({ default: m.EnvSettings })));
+const SettingsNav = deferredPanel(() => import('./screens/Settings').then(m => ({ default: m.SettingsNav })));
+const MachinesView = deferredScreen('Machines', () => import('./screens/Settings').then(m => ({ default: m.MachinesView })));
+const AppearanceView = deferredScreen('Appearance', () => import('./AppearanceSettings').then(m => ({ default: m.AppearanceView })));
+const KeysView = deferredScreen('Shared keys', () => import('./SharedKeys').then(m => ({ default: m.KeysView })));
+const VoiceView = deferredScreen('Voice typing', () => import('./DictationKey').then(m => ({ default: m.VoiceView })));
+const ConnectionView = deferredScreen('Connection', () => import('./ConnectionCheck').then(m => ({ default: m.ConnectionView })));
 const SettingsView = deferredScreen('Settings', () => import('./screens/Settings').then(m => ({ default: m.SettingsView })));
 const GuestAccess = deferredScreen('Guest access', () => import('./GuestAccess'));
-const LinksView = deferredScreen('Links', () => import('./screens/Settings').then(m => ({ default: m.LinksView })));
+const LinksView = deferredScreen('Spins', () => import('./PublicLinks').then(m => ({ default: m.LinksView })));
 const SchedulesView = deferredScreen('Schedules', () => import('./screens/Schedules').then(m => ({ default: m.SchedulesView })));
 const ToolsView = deferredScreen('Tools', () => import('./screens/Tools').then(m => ({ default: m.ToolsView })));
-const NetworkSettings = deferredScreen('Network settings', () => import('./screens/Settings').then(m => ({ default: m.NetworkSettings })));
+const NetworkSettings = deferredScreen('Agent defaults', () => import('./screens/Settings').then(m => ({ default: m.NetworkSettings })));
 const OwnerView = deferredScreen('Your preferences', () => import('./screens/Owner').then(m => ({ default: m.OwnerView })));
 const ModelPrefsView = deferredScreen('Models', () => import('./screens/ModelPrefs').then(m => ({ default: m.ModelPrefsView })));
 const Browse = deferredScreen('Folders', () => import('./screens/Browse').then(m => ({ default: m.Browse })));
@@ -221,6 +229,9 @@ export type MainView =
   // One page for everything that is not the day's work: machine defaults,
   // what it has all cost, and this device's pairing, alerts and install.
   | { kind: 'app-settings' }
+  // Its other pages: this device's look and voice, shared keys, each
+  // machine's settings, and the state of the connection.
+  | { kind: 'appearance' } | { kind: 'keys' } | { kind: 'voice' } | { kind: 'machines' } | { kind: 'connection' }
   | { kind: 'session'; session: Session; reviewChildren?: number }
   // One of Claude Code's own subagents, opened from its chat; read only.
   | { kind: 'native-agent'; parent: Session; agent: NativeAgent }
@@ -229,11 +240,15 @@ export type MainView =
   // A new terminal whose machine has not answered yet; becomes it once it has.
   | { kind: 'terminal-opening'; openId: string };
 
+/** A page of Settings, or its front page: it belongs to no machine. */
+const inSettings = (view: MainView) => view.kind === 'app-settings' || SETTINGS_PAGES.has(view.kind);
+
 const VIEW_KINDS: Record<MainView['kind'], true> = {
   quick: true, env: true, integrations: true, usage: true, dashboard: true, dot: true, brain: true, new: true,
   browse: true, 'transfer-browse': true, 'chat-folder': true, transfer: true, verify: true,
   start: true, settings: true, 'network-settings': true, links: true, guests: true, schedules: true, tools: true,
   updates: true, owner: true, models: true, devices: true, 'app-settings': true,
+  appearance: true, keys: true, voice: true, machines: true, connection: true,
   session: true, 'native-agent': true, starting: true,
   'terminal-opening': true,
 };
@@ -252,6 +267,7 @@ function Shell({ client, conn, onSignOut }: {
   client: Client; conn: { online: boolean; reachable: boolean; error?: string }; onSignOut: () => void;
 }) {
   const wide = useWide();
+  const roomy = useWide(1160);
   const scope = workspaceScope(client.token);
   const {
     cached, envs, sessions, loadEnvs, loadSessions, recordSession, envError,
@@ -745,16 +761,9 @@ function Shell({ client, conn, onSignOut }: {
     const go = (id: string, title: string, keywords: string, stack: MainView[]) =>
       items.push({ id, group: 'action', title, keywords, run: () => navigate(stack) });
     go('a:settings', 'Settings', 'preferences', [{ kind: 'app-settings' }]);
-    go('a:owner', 'Your preferences', 'owner plain english keeper agents', [{ kind: 'app-settings' }, { kind: 'owner' }]);
-    go('a:updates', 'Updates', 'version upgrade machines', [{ kind: 'app-settings' }, { kind: 'updates' }]);
-    go('a:devices', 'Devices & pairing', 'phone key link', [{ kind: 'app-settings' }, { kind: 'devices' }]);
-    go('a:cost', 'Cost', 'usage tokens spend', [{ kind: 'usage' }]);
-    go('a:dashboard', 'Dashboard', 'machines compute cpu memory gpu load limits balancer accounts', [{ kind: 'dashboard' }]);
-    go('a:defaults', 'Agent defaults', 'model thinking permissions', [{ kind: 'app-settings' }, { kind: 'network-settings' }]);
-    go('a:guests', 'Guest access', 'temporary link invite revoke', [{ kind: 'app-settings' }, { kind: 'guests' }]);
-    go('a:links', 'Spins', 'share spin private forward port', [{ kind: 'app-settings' }, { kind: 'links' }]);
-    go('a:schedules', 'Schedules', 'trigger event task webhook', [{ kind: 'app-settings' }, { kind: 'schedules' }]);
-    go('a:tools', 'Tools', 'tools commands registry scripts agents helm tools', [{ kind: 'app-settings' }, { kind: 'tools' }]);
+    // The same list as the search box in Settings. A setting says which page it is on.
+    for (const s of SETTINGS) items.push({ id: `set:${s.place}:${s.row ?? ''}`, group: 'action', title: s.name, keywords: `${s.words} settings`,
+      sub: s.row ? `${PAGE_NAMES[s.place]} settings` : undefined, run: () => openSetting(s.place, s.row) });
     for (const [t, name] of [['light', 'Light'], ['dark', 'Dark'], ['tokyo', 'Tokyo Night'], ['system', 'System']] as [Theme, string][]) {
       items.push({
         id: `theme:${t}`, group: 'action', title: `Theme: ${name}`, keywords: 'appearance colour',
@@ -947,6 +956,17 @@ function Shell({ client, conn, onSignOut }: {
   const reloadEnv = useCallback(() => {
     if (env) loadSessions(env.id);
   }, [loadSessions, env?.id]); // eslint-disable-line react-hooks/exhaustive-deps
+  /** One setting: its page, with its row in sight. With one machine, that machine's page opens at once. */
+  const openSetting = (place: SettingsPlace, row?: string) => {
+    aimAt(row);
+    const only = envs.length === 1 ? envs[0].id : undefined;
+    if (place === 'usage' || place === 'dashboard') navigate([{ kind: 'app-settings' }, { kind: place }]);
+    else if (place === 'app-settings') navigate([{ kind: place }]);
+    else if (place === 'machine') navigate([{ kind: 'app-settings' }, { kind: 'machines' }, ...(only ? [{ kind: 'settings' } as const] : [])], only);
+    // Beside the list, one page replaces another: Back leaves Settings at once.
+    else (besideNow.current ? restate : navigate)([{ kind: 'app-settings' }, { kind: place }]);
+  };
+  const besideNow = useRef(false);
   const openEnv = (id: string) => {
     // The one screen can also be the Dashboard or another page of its own.
     if (id === nav.current.selected && nav.current.stack.length === 1 && nav.current.stack[0].kind === 'env') return;
@@ -1320,7 +1340,7 @@ function Shell({ client, conn, onSignOut }: {
   instantTerminal.current = () => {
     const online = envs.filter((e) => e.online);
     const current = nav.current.stack.at(-1);
-    const global = !current || ['usage', 'dashboard', 'dot', 'brain', 'guests', 'links', 'schedules', 'tools', 'updates', 'owner', 'models', 'devices', 'app-settings', 'network-settings'].includes(current.kind)
+    const global = !current || (inSettings(current) || ['usage', 'dashboard', 'dot', 'brain', 'models'].includes(current.kind))
       && !(current.kind === 'usage' && current.envId);
     const chosen = !global && nav.current.selected !== autoPicked.current ? nav.current.selected : null;
     const lastUsed = (e: Environment) => Math.max(0, ...(sessions[e.id] ?? []).filter(ownTerminal).map((s) => s.updatedAt ?? 0));
@@ -1643,9 +1663,15 @@ function Shell({ client, conn, onSignOut }: {
   // so it has to open the main pane on a phone without one being selected -
   // and what devices hold keys, and the settings they live under, belong to
   // no machine either.
-  const showMain = wide || view.kind === 'quick' || !!selected || view.kind === 'usage' || view.kind === 'dashboard' || view.kind === 'dot' || view.kind === 'devices'
-    || view.kind === 'network-settings' || view.kind === 'app-settings' || view.kind === 'updates'
-    || view.kind === 'guests' || view.kind === 'links' || view.kind === 'schedules' || view.kind === 'tools' || view.kind === 'owner';
+  const showMain = wide || view.kind === 'quick' || !!selected || view.kind === 'usage' || view.kind === 'dashboard' || view.kind === 'dot' || inSettings(view);
+  // With room, a page of Settings sits beside the list of all of them.
+  const beside = roomy && stack[0]?.kind === 'app-settings' && (inSettings(view) || view.kind === 'settings' || view.kind === 'models');
+  besideNow.current = beside;
+  const inFrame = (screen: ReactNode) => !beside ? screen : <div className="set-frame">
+    <SettingsNav client={client} envs={envs} onBack={back} onOpen={openSetting} onUnpair={() => setUnpairing(true)}
+      here={view.kind === 'app-settings' ? 'owner' : view.kind === 'settings' ? 'machines' : view.kind === 'models' ? 'network-settings' : view.kind} />
+    <BesideList.Provider value={stack.length <= 2}><div className="set-pane">{screen}</div></BesideList.Provider>
+  </div>;
 
   // Honest connection words. A dropped socket with a hub that still answers
   // HTTP is "reconnecting", quietly; only a long silence from everything
@@ -1851,14 +1877,18 @@ function Shell({ client, conn, onSignOut }: {
             : `Sending to ${sends.running[0].target.name} · View`}</button>
         </div>}
         <MachineUpdateNotice envs={envs} onOpen={() => push({ kind: 'updates' })} />
-        {view.kind === 'app-settings' ? (
-          <SettingsView
-            onHeader={() => setEditHeader(true)}
-            headerLabel={headerLabel}
-            client={client} envs={envs} onBack={back}
-            onVoice={markVoice}
-            onOpen={(v) => push(v)} onUnpair={() => setUnpairing(true)}
-          />
+        {inFrame(view.kind === 'app-settings' && !beside ? (
+          <SettingsView client={client} envs={envs} onBack={back} onOpen={openSetting} onUnpair={() => setUnpairing(true)} />
+        ) : view.kind === 'appearance' ? (
+          <AppearanceView onBack={back} onHeader={() => setEditHeader(true)} headerLabel={headerLabel} />
+        ) : view.kind === 'keys' ? (
+          <KeysView client={client} envs={envs} onBack={back} />
+        ) : view.kind === 'voice' ? (
+          <VoiceView client={client} envs={envs} onBack={back} onSaved={markVoice} />
+        ) : view.kind === 'connection' ? (
+          <ConnectionView client={client} envs={envs} onBack={back} />
+        ) : view.kind === 'machines' ? (
+          <MachinesView envs={envs} onBack={back} onOpen={id => navigate([{ kind: 'app-settings' }, { kind: 'machines' }, { kind: 'settings' }], id)} />
         ) : view.kind === 'usage' ? (
           <UsageView client={client} envs={envs} initialEnvId={view.envId} onBack={back} />
         ) : view.kind === 'dot' ? (
@@ -1877,14 +1907,12 @@ function Shell({ client, conn, onSignOut }: {
           <SchedulesView client={client} envs={envs} onBack={back} />
         ) : view.kind === 'tools' ? (
           <ToolsView client={client} envs={envs} onBack={back} />
-        ) : view.kind === 'owner' ? (
+        ) : view.kind === 'owner' || view.kind === 'app-settings' ? (
           <OwnerView client={client} envs={envs} onBack={back} />
         ) : view.kind === 'network-settings' ? (
           <NetworkSettings
             client={client} envs={envs} onBack={back}
-            onOpen={(envId, account) => navigate([
-              { kind: 'env' }, { kind: 'settings' }, { kind: 'models', account },
-            ], envId)}
+            onOpen={(envId, account) => navigate([{ kind: 'app-settings' }, { kind: 'network-settings' }, { kind: 'models', account }], envId)}
           />
         ) : !showMain ? null : !env || view.kind === 'quick' ? (
           <Home
@@ -1955,7 +1983,7 @@ function Shell({ client, conn, onSignOut }: {
         ) : view.kind === 'settings' ? (
           <EnvSettings
             client={client} env={env} onBack={back}
-            onRenamed={loadEnvs}
+            onRenamed={loadEnvs} onSpins={() => navigate([{ kind: 'app-settings' }, { kind: 'links' }])}
             onEdit={(account) => push({ kind: 'models', account })}
           />
         ) : view.kind === 'models' ? (
@@ -2079,7 +2107,7 @@ function Shell({ client, conn, onSignOut }: {
             onArchived={() => { loadSessions(env.id); if (onTop(env.id, view.session.id)) back(); }}
             onSession={onSessionChanged(env.id)}
           />
-        )}
+        ))}
       </section>
 
       {roots.filter(({ s }) => s.team?.blocked || s.team?.failed).map(row =>

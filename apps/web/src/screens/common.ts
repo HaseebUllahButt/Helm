@@ -1,4 +1,5 @@
 import type { Account } from '../accounts';
+import { modelName } from '../usageFormat';
 import type { Session } from '../client';
 
 export const shortPath = (p: string) => {
@@ -11,15 +12,16 @@ export const byRecent = (a: Session, b: Session) => (b.updatedAt ?? 0) - (a.upda
 /** A terminal helm opened and still holds - not a shell someone runs at the keyboard. */
 export const ownTerminal = (s: Session) => s.engine === 'shell' && !s.archived && s.alive !== false && !s.adopted;
 
+/** "Opus 5.6 · high", or nothing when the account uses the agent's own defaults. */
 export const startSummary = (a: Account) => {
   const values = [
-    a.prefs?.default?.replace(/^[^/]+\//, ''),
+    a.prefs?.default && modelName(a.prefs.default).replace(/^(Claude |[^/]+\/)/, ''),
     a.defaults?.effort,
     // An old saved value that no chat starts with.
     a.defaults?.mode === 'plan' ? null : a.defaults?.mode,
     a.defaults?.speed,
   ].filter(Boolean);
-  return values.length ? `Starts with ${values.join(' · ')}` : "Uses agent defaults";
+  return values.join(' · ');
 };
 
 export function ago(ts: number | null | undefined) {
