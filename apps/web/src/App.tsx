@@ -27,6 +27,7 @@ import { useSidebarHeader } from './useSidebarHeader';
 import { WatchHelpers, attentionRows, rowId, type Teams, type AttentionRow } from './WaitingHelpers';
 import { WaitingIsland, waitingKey, type IslandCall } from './WaitingIsland';
 import { MachineUpdateNotice } from './MachineUpdateNotice';
+import { ChatListNotice } from './ChatListNotice';
 import { sameSends, sending, useSendPart, useSendWatch } from './send/store';
 import { LiveSendActivity, SendNotice } from './send/SendActivity';
 import { Icon } from './Icon';
@@ -1752,6 +1753,8 @@ function Shell({ client, conn, onSignOut }: {
                 No machine answers. Check the VM (virtual machine). Check this device’s internet connection.
               </div>
             )}
+
+            {envs.map(e => e.online && e.info.chatListNotice && <ChatListNotice key={`${e.id}:${e.info.chatListNotice.id}`} client={client} env={e} />)}
 
             {pinnedNow.length > 0 && (
               <Fold

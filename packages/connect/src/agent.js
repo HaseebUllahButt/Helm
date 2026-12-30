@@ -1742,6 +1742,8 @@ export class Daemon {
       // button that could not possibly work is never drawn.
       voice: canTranscribe(),
       sync: this.syncNote,
+      // The saved chat list could not be read at a start: { id, text }.
+      chatListNotice: this.sessions.listNotice,
       // Whether a `claude` typed in a terminal here shows up in Helm.
       cliLink: await import('./native-cli.js').then((m) => m.nativeIntegrationStatus()).catch(() => null),
       startedAt: Date.now(),
@@ -2321,6 +2323,7 @@ export class Daemon {
        * every tick, which is the one failure the gossip design is built to
        * avoid.
        */
+      case M.ENV_CLOSE_NOTICE: return this.sessions.closeListNotice(p.id);
       case M.ENV_RENAME: {
         const name = machineName(p.name);
         if (!name) throw new Error(`a machine name is ${NAME_RULE}`);
