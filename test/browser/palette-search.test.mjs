@@ -18,7 +18,7 @@ before(async () => {
       const envs = [{id:'laptop',name:'laptop',online:true,info:{}},{id:'vm',name:'vm',online:true,info:{}},{id:'pc',name:'pc',online:false,info:{}}];
       window.calls = [];
       const client = {token,relay:'http://helm-test',
-        environments:async()=>({environments:envs}), on:()=>()=>{}, subscribe:()=>{}, watchLatency:()=>()=>{},
+        environments:async()=>({environments:envs}), on:()=>()=>{}, subscribe:()=>{},pendingActions:()=>[], watchLatency:()=>()=>{},
         openDirect:async()=>{}, route:async()=>null, usage:async()=>({totals:{},daily:[],groups:[],accounts:[],scan:{},at:Date.now()}),
         rpc:async(env,method,params)=>{
           window.calls.push({env,method,params});
