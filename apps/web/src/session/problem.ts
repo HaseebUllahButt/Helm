@@ -1,6 +1,6 @@
 import type { Client, Session } from '../client';
 import { needsCloneRetry } from '../format';
-import { errorMessage, isMissingSavedChat, missingFolderPath, SAFETY_BLOCK } from '../errors';
+import { errorMessage, isMissingSavedChat, isSignedOut, missingFolderPath, SAFETY_BLOCK } from '../errors';
 
 export async function dismissError(client: Client, env: string, s: Session) {
   const failure = needsCloneRetry(s) ? { clone: s.clone, updatedAt: s.updatedAt } : { recovery: s.recovery };
@@ -40,9 +40,17 @@ export function canResendProblem(message: string) {
   return !SAFETY_BLOCK.test(message) && !isUnknownSend(message) && !isMissingSavedChat(message);
 }
 
-export function plainProblem(kind: Kind, message: string, numberedDelivery = false, helper = false): Problem {
+/** Who the failure is about. `signedOut` comes from the machine, not from the words. */
+export interface Who { account?: string; machine?: string; signedOut?: boolean }
+
+export function plainProblem(kind: Kind, message: string, numberedDelivery = false, helper = false, who: Who = {}): Problem {
   const raw = message?.trim() || undefined;
   const error = () => plainError(message ?? '', numberedDelivery);
+  const signedOut = (): Problem => ({
+    title: 'Check this account', action: who.signedOut ? 'Resume' : 'Try again', ...(numberedDelivery && { newChat: 'account' }), raw,
+    text: errorMessage(who.signedOut ? 'account_auth_required' : message, { ...who, numberedDelivery }),
+  });
+  if (who.signedOut) return signedOut();
   if (kind === 'restart') return {
     title: 'Response interrupted', action: 'Continue',
     text: numberedDelivery && /memory/i.test(message) ? error() : 'The agent stopped before this reply finished. Continue from the saved chat.',
@@ -91,9 +99,7 @@ export function plainProblem(kind: Kind, message: string, numberedDelivery = fal
   if (isMissingSavedChat(message)) return {
     title: 'Saved chat missing', ...(numberedDelivery && { newChat: 'chat' }), text: error(), raw,
   };
-  if (/\b401\b|unauthori[sz]ed|authentication required|not logged in|missing api key|no api key found/i.test(message)) return {
-    title: 'Check this account', action: 'Try again', ...(numberedDelivery && { newChat: 'account' }), text: error(), raw,
-  };
+  if (isSignedOut(message ?? '') || /missing api key|no api key found|api[_ ]key[_ ](?:has[_ ])?expired/i.test(message)) return signedOut();
   if (/model.*(?:not supported|not enabled|not available|unavailable|at capacity)|does not offer/i.test(message)) return {
     title: 'Model unavailable', action: 'Try again', changeModel: true, text: error(), raw,
   };

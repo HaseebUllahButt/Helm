@@ -2,6 +2,7 @@ import { createPortal } from 'react-dom';
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { useNow } from '../useNow';
 import { fitTextarea } from '../fitTextarea';
+import { ErrorBar } from '../ErrorBar';
 import { looksLikeImage, pastedFiles, isImageAttachment } from './image';
 import { useDictation, type Transcribe } from './voice';
 import type { Turn } from './types';
@@ -602,6 +603,11 @@ function ComposerBody({ suggestion, ask, compacting, draft, setDraft, onSend, on
               })}
             </div>
           )}
+          <ErrorBar className="in-slab" text={dictation.error} calm={dictation.quiet} onClose={dictation.clearError}
+            action={dictation.fix && { label: 'Replace the key', run: () => {
+              dictation.clearError();
+              window.dispatchEvent(new MessageEvent('helm:open', { data: { type: 'helm:open', view: 'voice-key' } }));
+            } }} />
           {(!!attachments?.length || incoming.length > 0) && (
             <div className="attach-previews">
               {(attachments ?? []).map((a, i, all) => {
@@ -725,9 +731,6 @@ function ComposerBody({ suggestion, ask, compacting, draft, setDraft, onSend, on
                   <path d="M5.5 11a6.5 6.5 0 0013 0M12 17.5V21" />
                 </svg>
               </button>
-            )}
-            {dictation.error && (
-              <button className="attach-status bad" onClick={dictation.clearError} title="Dismiss">{dictation.error}</button>
             )}
             {withKeys && onKey && <button className={`ctl${keys ? ' on' : ''}`} onClick={() => setKeys((v) => !v)}>keys</button>}
             {shrinking && <span className="attach-status">Making images smaller…</span>}

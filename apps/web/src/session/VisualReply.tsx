@@ -141,7 +141,8 @@ export function useVisualHtml(read: VisualReader | undefined, ref: string, activ
     if (!active) return;
     let stale = false;
     setHtml(undefined); setError('');
-    if (!read) { setError('Connect to this chat’s machine to load the image or page.'); return; }
+    // No link to the machine yet: this runs again when `read` comes.
+    if (!read) return;
     read(ref).then(result => { if (!stale) keepPlace(box?.current, () => setHtml(result.html ?? '')); }).catch(err => { if (!stale) setError(errorMessage(err, { fallback: 'Helm cannot load this visual.' })); });
     return () => { stale = true; };
   }, [active, read, ref, retry, box]);
@@ -156,7 +157,7 @@ export function usePdfPages(read: VisualReader | undefined, ref: string) {
   useEffect(() => {
     let stale = false;
     setList(undefined); setError('');
-    if (!read) { setError('Connect to this chat’s machine to load the PDF.'); return; }
+    if (!read) return;
     read(ref).then(result => {
       if (stale) return;
       if (!Array.isArray(result.pages)) { setError('Update Helm on this machine to show PDFs.'); return; }

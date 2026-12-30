@@ -11,6 +11,7 @@ import { BackIcon, Icon } from '../Icon';
 import { Client, validMachineName, MACHINE_NAME_RULE, type Environment } from '../client';
 import { engineOf } from '../engines';
 import { startSummary } from './common';
+import { ErrorBar } from '../ErrorBar';
 
 function MessageDeliverySetting({ client, env }: { client: Client; env: Environment }) {
   const [on, setOn] = useState<boolean | null>(null);
@@ -45,7 +46,7 @@ function MessageDeliverySetting({ client, env }: { client: Client; env: Environm
         <span className={`switch${on ? ' on' : ''}`} aria-hidden="true"><i /></span>
       </button>
     </div>}
-    {error && <div className="error">{error}</div>}
+    <ErrorBar text={error} onClose={() => setError('')} />
   </>;
 }
 
@@ -123,7 +124,7 @@ function MachineName({ client, env, onRenamed }: {
               ? `SSH cannot use this name. Use ${MACHINE_NAME_RULE}.`
               : <>Connect with SSH: <code>ssh {env.name}</code></>}
       </p>
-      {error && <div className="error">{error}</div>}
+      <ErrorBar text={error} onClose={() => setError('')} />
     </form>
   );
 }
@@ -181,7 +182,7 @@ function MachineKind({ client, env, onChanged }: {
           This machine is offline. Change it when it connects again.
         </div>
       )}
-      {error && <div className="error">{error}</div>}
+      <ErrorBar text={error} onClose={() => setError('')} />
     </>
   );
 }
@@ -257,7 +258,7 @@ export function EnvSettings({ client, env, onBack, onEdit, onRenamed }: {
             );
           })}
         </div>
-        {error && <div className="error">{error}</div>}
+        <ErrorBar text={error} onClose={() => setError('')} />
       </div></div>
     </>
   );

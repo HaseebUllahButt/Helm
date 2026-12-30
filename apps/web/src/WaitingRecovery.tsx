@@ -77,7 +77,7 @@ export function WaitingRecovery({ client, item, onDone, onOpen }: {
     finally { setBusy(false); }
   };
   return <>
-    <RecoveryCard recovery={recovery} folder={s.cwd} helper={!!s.delegation} autoResume={s.autoResumeLimited}
+    <RecoveryCard recovery={recovery} account={s.profileId} machine={item.machine} folder={s.cwd} helper={!!s.delegation} autoResume={s.autoResumeLimited}
       numberedDelivery busy={busy} offline={!online} onSignIn={canSignIn(s) ? () => void signIn() : undefined} onRetry={action === 'Review' ? undefined : apply}
       compactAction={action === 'Check' ? reconnect ? 'Check connection' : 'Check status' : action} />
     {notice && <p className="island-q" role="status">{notice}</p>}

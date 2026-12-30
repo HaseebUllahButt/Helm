@@ -3,6 +3,7 @@ import type { Client, Session } from '../client';
 import { errorMessage } from '../errors';
 import { Sheet } from '../Modal';
 import { useLiveInterval } from '../useLiveInterval';
+import { ErrorBar } from '../ErrorBar';
 
 /** One tab of the chat's browser (browser.list). */
 type Tab = { id: string; url: string; title?: string; asleep?: boolean; window?: boolean; held?: { by: 'owner' | 'handoff'; note?: string } };
@@ -83,7 +84,7 @@ export function BrowserTabs({ client, env, sessionId, title, online, onClose }: 
         </div>
       )}
       {said && !error && <div className="modal-body" role="status">{said}</div>}
-      {error && <div className="error" role="alert">{error}</div>}
+      <ErrorBar text={error} onClose={() => setError('')} />
       <div className="modal-actions">
         {!!tabs?.length && <button className="ghost destructive" disabled={!!busy} onClick={() => void closeAll()}>{busy === 'all' ? 'Closing…' : 'Close all'}</button>}
         <button className="primary" onClick={onClose}>Done</button>

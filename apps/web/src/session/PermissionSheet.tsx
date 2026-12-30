@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState } from 'react';
+import { ErrorBar } from '../ErrorBar';
 import { Markdown } from '../Markdown';
 import { ChangeList, Diff } from './Transcript';
 import { useNow, waitingSince } from '../useNow';
@@ -178,7 +179,7 @@ export function PermissionSheet({ permission: p, onAnswer, busy: answering, vari
             autoComplete="new-password" placeholder="Type it once, then press Allow"
             onChange={(e) => { setPassword(e.target.value); setPassError(''); }}
           />
-          {passError ? <div className="error" role="alert">{passError}</div>
+          {passError ? <ErrorBar text={passError} onClose={() => setPassError('')} />
             : <p className="note">Helm checks it and keeps it on this machine, encrypted. The agent never sees it.</p>}
         </form>
       )}

@@ -6,6 +6,7 @@ import { Icon, type IconName } from '../Icon';
 import { modelRing, nextInRing } from './chatKeys';
 import { foldTiers, levelsOf, prettyName, providerOf, shelve, variantFor } from './modelShelf';
 import { fadeWhenCut } from '../fadeWhenCut';
+import { ErrorBar } from '../ErrorBar';
 
 /** One thing you can change while the agent is running. */
 export interface Choice {
@@ -614,7 +615,7 @@ export function ChoiceSheet({ title, note, choices, more = [], current, saved, b
         </button>
       ))}
       {q && !favorites.length && !main.length && !rest.length && <div className="modesheet-note">Nothing matches.</div>}
-      {saveError && <div className="error" role="alert">{saveError}</div>}
+      <ErrorBar text={saveError} onClose={() => setSaveError('')} />
       {footer}
     </div>
   );

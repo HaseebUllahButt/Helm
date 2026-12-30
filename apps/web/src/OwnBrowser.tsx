@@ -2,6 +2,7 @@ import { errorMessage } from './errors';
 import { useCallback, useEffect, useState } from 'react';
 import type { Client, Environment } from './client';
 import { useLiveInterval } from './useLiveInterval';
+import { ErrorBar } from './ErrorBar';
 
 /** What the machine says about the owner's browser (browser.setup). */
 interface BrowserState {
@@ -104,7 +105,7 @@ export function OwnBrowser({ client, env }: { client: Client; env: Environment }
           This row shows connected when it works.
         </div>
       )}
-      {error && <div className="error">{error}</div>}
+      <ErrorBar text={error} onClose={() => setError('')} />
     </div>
   );
 }

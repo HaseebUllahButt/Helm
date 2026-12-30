@@ -178,7 +178,7 @@ export interface Turn {
   /** Answered by helm itself - complete on arrival, never a live turn. */
   local?: boolean;
   /** The agent began it by itself, after this background work ended. */
-  cause?: { summary: string; status: string }[];
+  cause?: { summary: string; status: string; kind?: 'command' }[];
   /**
    * The turn still running when this one landed, and how many of its items
    * existed then: the chat renders this turn at that seam, so the running
@@ -190,6 +190,8 @@ export interface Turn {
     /** The picture's number on its machine; it loads by this when `data` is not here. */
     ref?: string }[];
   items: Item[];
+  /** The agent waits before it asks its service again: the reason and the wait. */
+  retry?: string;
   done?: TurnEnd;
 }
 
@@ -379,6 +381,11 @@ export function apply(state: LogState, e: HelmEvent, numbered = false): void {
       if (turn) { turn.checkpoint = e.checkpoint; turn.revision = e.seq; }
       return;
     }
+    case 'retry': {
+      const turn = e.turnId ? turnFor(state.turns, e.turnId) : hostFor(state.turns);
+      if (turn && !turn.done) { turn.retry = e.text; turn.revision = e.seq; }
+      return;
+    }
     case 'turn.start': {
       const id = e.turnId ?? String(e.seq);
       if (hiddenCopy(state.turns, e, numbered)) { (state.hidden ??= new Set()).add(id); return; }
@@ -448,7 +455,8 @@ export function apply(state: LogState, e: HelmEvent, numbered = false): void {
       // One compaction runs at a time, and no other step runs during one. A
       // restart of helm mid-compaction loses its end, so the next compaction
       // or the next step of the agent's own closes it.
-      if (!e.parentId) closeCompactions(state.turns, e.at, e.seq);
+      // The same goes for the end of a retry.
+      if (!e.parentId) { closeCompactions(state.turns, e.at, e.seq); delete turn.retry; }
       const item: Item = {
         id: e.id, kind: e.kind, turnId: e.turnId, text: '', status: 'streaming', startedAt: e.at,
         name: e.name, input: e.input, command: e.command, actions: e.actions, cwd: e.cwd, changes: e.changes,
@@ -575,6 +583,7 @@ export function apply(state: LogState, e: HelmEvent, numbered = false): void {
       }
       if (turn) {
         turn.revision = e.seq;
+        delete turn.retry;
         indexOfTurns(state.turns).tickets.delete(turn);
         // The turn's error is usually the same sentence an `error` event
         // already put in the transcript ("Not logged in - run /login"), and

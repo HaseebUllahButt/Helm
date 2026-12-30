@@ -2,6 +2,7 @@ import { useEffect, useState } from 'react';
 import type { Client, Environment, Session } from '../client';
 import { Sheet } from '../Modal';
 import { errorMessage } from '../errors';
+import { ErrorBar } from '../ErrorBar';
 
 type Move = { moveId: string; phase: 'copying-project' | 'copying-chat' | 'opening' | 'done' | 'failed';
   error: string | null; newerWork?: boolean; progress: { bytes: number; total: number | null } | null;
@@ -92,7 +93,7 @@ export function MoveChat({ client, source, machines, session, onClose, onOpen }:
       <div className="modal-title">Move chat to another machine</div>
       {move?.phase === 'done' ? <>
         <div className="modal-body">The chat is on {move.targetName} now{move.folder ? `, in ${move.folder}` : ''}. Your next message continues it there. This copy is archived.</div>
-        {error && <div className="banner error" role="alert">{error}</div>}
+        <ErrorBar text={error} onClose={() => setError('')} />
         <div className="modal-actions">
           <button className="ghost" onClick={onClose}>Close</button>
           {move.sessionId && <button className="primary" disabled={busy} onClick={() => {
@@ -123,7 +124,7 @@ export function MoveChat({ client, source, machines, session, onClose, onOpen }:
             onChange={(e) => setFolder(e.target.value)} />
         </label></div>}
         {running && <div className="banner" role="status">{stepText(move!)}</div>}
-        {(error || move?.error) && <div className="banner error" role="alert">{error || move?.error}</div>}
+        <ErrorBar text={error || move?.error || ''} onClose={() => setError('')} />
         <div className="modal-actions">
           <button className="ghost" onClick={onClose}>{running ? 'Hide' : 'Cancel'}</button>
           {move?.newerWork && <button className="ghost" disabled={busy} onClick={() => void start(true, true)}>Replace the work there</button>}

@@ -4,6 +4,7 @@ import type { Client, Environment } from './client';
 import { EngineMark } from './EngineMark';
 import { Icon } from './Icon';
 import { waitingSince } from './useNow';
+import { ErrorBar } from './ErrorBar';
 
 /**
  * The coding tools (Claude Code, Codex, ...) on one machine: which version
@@ -127,7 +128,7 @@ export function CodingTools({ client, env }: { client: Client; env: Environment 
           {running ? `Helm is updating tools on ${env.name}.` : `Update coding tools on ${env.name}`}
         </button>
       )}
-      {error && <div className="error">{error}</div>}
+      <ErrorBar text={error} onClose={() => setError('')} />
     </>
   );
 }
