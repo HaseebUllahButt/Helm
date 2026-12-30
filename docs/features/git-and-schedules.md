@@ -5,9 +5,42 @@ than once when it showed only for chats whose own folder is a Git project;
 keep it unconditional. A chat outside a project shows the project it last
 edited files in; with none, the Git sheet says so.
 
-## Git: graph, changes and files
-- **Rules:** push never forces. Files is read only; secrets (`.env`, keys,
-  `.pem`…) show "hidden" and never leave the machine.
+## The dock beside the chat
+From 1000 px wide, Git, the canvas and the terminal share one place beside the
+chat (`chatPanels.ts`). Only one is open. The open one comes back after a
+reload, and all three share one width. On a phone each is a whole screen, and
+a chat never opens under one by itself. A canvas that the agent opens takes
+the place of the other two.
+
+## The next Git step
+- **Reach:** the button beside the branch name. It says **Commit**, then
+  **Push**, then **Create pull request**. Its arrow shows all three, with the
+  reason when one is not possible.
+- **Rules:** a step runs only from the owner's press. A commit needs only
+  Git. A push without GitHub uses the machine's own Git login. A push to the
+  main branch asks once more. The machine refuses a commit when the branch
+  changed, a merge is not finished or a chosen file has a conflict: `git add`
+  would tell Git that the conflict is solved. Password files start unticked,
+  also inside a new folder. A file that the agent adds after the form opened
+  shows unticked.
+- **Traps:** a push to GitHub goes to an address, not to a remote name, so
+  Helm moves the remote branch mark itself. An older Helm has no `git.steps`:
+  the button then uses the status, and commits only GitHub projects.
+- **Tests:** `test/github`.
+
+## Notes on lines
+- **Reach:** in a diff, click or drag the line numbers, tap a line on a phone,
+  or use the arrow keys, Shift and Enter. The note is a chip in the message
+  box. The next message sends all chips, except when the words are a `/`
+  command or an answer to the agent's question.
+- **Rules:** each letter is saved on the device, per chat. On send, the notes
+  go into the draft before the chips go, so no moment loses them.
+- **Tests:** `test/browser/inline-diff`.
+
+## Git: graph and changes
+- **Rules:** push never forces. Secrets (`.env`, keys,
+  `.pem`…) show "hidden" and never leave the machine. **Open full file** opens
+  the canvas, which holds the one file list (**Notes** and **All files**).
 - **Prove (driven 2026-10-17):** make a throwaway repo in the copy's folder.
   ```sh
   W=/tmp/helm-verify-<you>/work/demo; mkdir -p $W/src && cd $W && git init -q
@@ -17,18 +50,18 @@ edited files in; with none, the Git sheet says so.
   $H say $ID hello                          # an unsent chat does not show
   $V open; $V click verify-<you>; $V click "Devin · …/work/demo"
   $V click "Git: 1 changed files"; $V click x.ts; $V shot /tmp/diff.png
-  $V click "Open whole file"; $V shot /tmp/file.png
-  $V click "Back to the files"; $V click .env; $V text | grep Hidden
+  $V click "Open full file"; $V shot /tmp/file.png    # the canvas
+  $V click "See changes"; $V click .env; $V text | grep passwords
   ```
-- **Proof:** a red "2 −" and green "2 +" row; the file screen says "Read
-  only"; "Hidden: this file may hold passwords or keys."
+- **Proof:** a red "2 −" and green "2 +" row; the whole file in the canvas;
+  "Helm hides files that can contain passwords or keys."
 - **Traps:** commit by path in real repos; other sessions leave edits in the
   same tree.
 - **Tests:** `test/git`, `git-head`; `test/browser/inline-diff`.
 
 ## Optional change tours
-- **Reach:** open a chat's **Git** screen. Choose **Uncommitted edits** or
-  **Branch compared with main**, then press **Tour**. In **Graph**, open a
+- **Reach:** open a chat's **Git** screen. In **Changes**, press **Tour**. Choose
+  **Uncommitted edits** or **Branch compared with main**. In **Graph**, open a
   commit and press **Tour this commit**. Opening Git never starts a helper.
 - **Rules:** the helper uses the chat's account and its small model when one
   is available. The diff is a saved copy, treated as data. The helper has no

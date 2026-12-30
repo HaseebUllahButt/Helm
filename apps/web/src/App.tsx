@@ -16,6 +16,8 @@ import { BrowserTabs, hasBrowserTabs } from './session/BrowserTabs';
 import { canChangeFolder } from './session/FolderCard';
 import { FirstCodexLogin } from './CodexLogin';
 import { StartingTerminalView } from './session/StartingTerminalView';
+import { openDock } from './session/chatPanels';
+import { WIDE } from './session/SideDock';
 import { beginTerminal, type StartingTerminal } from './startingTerminals';
 import { beginChat, startingChatsError, restoreStartingChats, forgetChat, onStartingChat, sendWhenReady, startAgain, type StartingChat } from './startingChats';
 import { beginChatRead, readAheadWith } from './session/useSessionLog';
@@ -716,6 +718,8 @@ function Shell({ client, conn, onSignOut }: {
   };
 
   /** Everything the palette can find, built when it opens. */
+  /** Set further down; the search list needs it first. */
+  const openTerminal = useRef<(envId: string, cwd?: string, inFolder?: boolean) => void>(() => {});
   const paletteItems = (): PaletteItem[] => {
     const items: PaletteItem[] = [];
     for (const e of envs) {
@@ -760,6 +764,12 @@ function Shell({ client, conn, onSignOut }: {
       id: 'a:quick', group: 'action', title: 'Chat now', keywords: 'start new agent question scratch quick chat project sketch no folder',
       run: quickChat,
     });
+    // The folder of the open chat: beside the chat where there is room, else on a screen of its own.
+    if (env && viewSession && !viewSession.brain && viewSession.engine !== 'shell') {
+      const { cwd, quick } = viewSession, id = env.id;
+      items.push({ id: 'a:terminal', group: 'action', title: 'Terminal here', sub: quick || !cwd ? env.name : cwd, keywords: 'shell command line console folder',
+        run: () => { if (matchMedia(WIDE).matches) openDock('terminal'); else openTerminal.current(id, quick || !cwd ? '~' : cwd, !quick && !!cwd); } });
+    }
     const go = (id: string, title: string, keywords: string, stack: MainView[]) =>
       items.push({ id, group: 'action', title, keywords, run: () => navigate(stack) });
     go('a:settings', 'Settings', 'preferences', [{ kind: 'app-settings' }]);
@@ -1320,6 +1330,7 @@ function Shell({ client, conn, onSignOut }: {
     if (reuse) { openSession(envId, reuse); return; }
     newTerminal.current(envId, cwd);
   }, [sessions, openSession]);
+  openTerminal.current = openTerminalOn;
   // The machine this window runs on, when it is one of yours: the laptop's
   // own app window is served by the laptop at a loopback address.
   // Helm restarts on every update, and the window can open from its cache
@@ -2077,6 +2088,7 @@ function Shell({ client, conn, onSignOut }: {
         ) : (view.session.driver || (sessions[env.id] ?? []).find((s) => s.id === view.session.id)?.driver) ? (
           <DrivenSession
             key={`${env.id}:${view.session.id}`}
+            chatTerminals={{ list: sessions[env.id], reload: () => loadSessions(env.id), onFull: (t) => openSession(env.id, t) }}
             client={client} env={env} machines={envs} conn={calmConn} onTranscribe={transcribeVia(env.id)} reviewChildren={view.reviewChildren}
             onSendTask={view.session.quick || view.session.external || view.session.brain || view.session.engine === 'shell'
               ? undefined : () => push({ kind: 'transfer', cwd: view.session.cwd, session: view.session })}
@@ -2098,6 +2110,7 @@ function Shell({ client, conn, onSignOut }: {
         ) : (
           <SessionView
             key={`${env.id}:${view.session.id}`}
+            chatTerminals={{ list: sessions[env.id], reload: () => loadSessions(env.id), onFull: (t) => openSession(env.id, t) }}
             client={client} env={env} machines={envs} onTranscribe={transcribeVia(env.id)}
             onSendTask={view.session.quick || view.session.external || view.session.brain || view.session.engine === 'shell'
               ? undefined : () => push({ kind: 'transfer', cwd: view.session.cwd, session: view.session })}

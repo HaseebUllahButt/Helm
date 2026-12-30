@@ -19,6 +19,13 @@ The terminal host keeps terminals running across Helm restarts. Whoever typed la
 - **Tests:** `test/terminal-browser`, `terminal-host`, `pty`,
   `shared-terminal`, `proc-host`.
 
+## Beside the chat
+From 1000 px wide, **Terminal here** in the chat header and in search opens the
+chat folder's terminal in the side dock. It takes the terminal that is already
+open in that folder. Only a press starts a new one: a reload never does. To
+close the dock leaves the terminal running. On a phone, search opens the
+terminal on its own screen. Ctrl/⌘+Shift+E still opens the full screen.
+
 ## Local app links
 
 - **Prove (private Linux, 2026-10-27):** A terminal running a small web

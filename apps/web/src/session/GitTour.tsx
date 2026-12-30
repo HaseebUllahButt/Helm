@@ -73,7 +73,7 @@ export function GitTour({ client, env, cwd, sessionId, target, wrap, onClose }: 
           {current && <><h3>{current.title}</h3><p>{current.summary}</p>
             {current.decision && <div className="tour-decision"><b>Needs your decision</b><p>{current.decision}</p></div>}
             <div className="tour-excerpt"><div className="tour-path"><code>{current.path}</code><span>{current.side === 'old' ? 'Old lines' : 'Lines'} {current.start}–{current.end}</span></div>
-              <DiffView text={current.diff} path={current.path} wrap={wrap} /></div>
+              <DiffView text={current.diff} path={current.path} wrap={wrap} commit={target.hash} /></div>
           </>}
         </article>
       </div>}

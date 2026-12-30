@@ -1049,11 +1049,14 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
   const box = useRef<HTMLDivElement>(null);
   useCopySelection(box);
   const stuck = useRef(true);
+  const size = useRef('');
   useLayoutEffect(() => {
     const el = box.current;
     if (!el) return;
-    // Keep the latest line above the keyboard as the composer grows.
+    // Keep the latest line above the keyboard as the composer grows, and in
+    // view when a dock opens beside the chat.
     const resize = new ResizeObserver(() => {
+      size.current = `${el.clientWidth}x${el.clientHeight}`;
       if (stuck.current && el.clientHeight) el.scrollTop = el.scrollHeight;
     });
     resize.observe(el);
@@ -1131,6 +1134,9 @@ export function Transcript({ place, turns, status, loaded, empty, earlier, loadi
   const onScroll = () => {
     const el = box.current;
     if (!el) return;
+    // New room moves the words before the observer above runs. That is not
+    // the reader leaving the last line.
+    if (stuck.current && size.current && size.current !== `${el.clientWidth}x${el.clientHeight}`) return;
     stuck.current = el.scrollHeight - el.scrollTop - el.clientHeight < 2;
     setAway(!stuck.current);
     if (stuck.current) setUnread(false);

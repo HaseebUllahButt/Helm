@@ -1,3 +1,5 @@
+import { NoteChips } from './NoteChips';
+import { readyNotes, useNotes, type NoteStore } from './diffNotes';
 import { createPortal } from 'react-dom';
 import { createContext, memo, useContext, useEffect, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react';
 import { useNow } from '../useNow';
@@ -64,7 +66,7 @@ function CompactingBar({ since }: { since?: number }) {
   );
 }
 
-function ComposerBody({ suggestion, ask, compacting, draft, setDraft, onSend, onKey, onStop, stopping, waiting, working, engine, keys: withKeys = true, danger, onAttach, attachments, onRemoveAttachment, canAttach = true, preparing = false, shrinking = false, onAttachUnsupported, commands, history = [], queued = [], helpers = [], onWithdrawQueued, pendingLabel = 'After this response', queueBusy, onTranscribe, onEditQueued, onRemoveQueued, onMoveQueued, onSendQueued, referenceOptions = [], references = [], onReference, onRemoveReference, sendLabel = 'send' }: {
+function ComposerBody({ suggestion, ask, compacting, draft, setDraft, onSend, onKey, onStop, stopping, waiting, working, engine, keys: withKeys = true, danger, onAttach, attachments, onRemoveAttachment, canAttach = true, preparing = false, shrinking = false, onAttachUnsupported, commands, history = [], queued = [], helpers = [], onWithdrawQueued, pendingLabel = 'After this response', queueBusy, onTranscribe, onEditQueued, onRemoveQueued, onMoveQueued, onSendQueued, referenceOptions = [], references = [], notes, onReference, onRemoveReference, sendLabel = 'send' }: {
   suggestion?: string;
   draft: string; setDraft: (v: string) => void; onSend: () => void;
   /** What the send button does, when it does more than send ("Compact and send"). */
@@ -138,6 +140,8 @@ function ComposerBody({ suggestion, ask, compacting, draft, setDraft, onSend, on
   referenceOptions?: { id: string; title: string }[];
   references?: { id: string; title: string }[];
   onReference?: (id: string) => void;
+  /** Notes on diff lines that go with the next message, as chips. */
+  notes?: NoteStore;
   onRemoveReference?: (id: string) => void;
 }) {
   const [keys, setKeys] = useState(false);
@@ -155,6 +159,7 @@ function ComposerBody({ suggestion, ask, compacting, draft, setDraft, onSend, on
   const [dismissed, setDismissed] = useState(false);
   const [allQueued, setAllQueued] = useState(false);
   const [referencePick, setReferencePick] = useState(0);
+  const noted = readyNotes(useNotes(notes)).length > 0;
   const referenceMatch = /(?:^|\s)@([^\n@]{0,80})$/.exec(draft);
   const referenceMatches = !dismissed && onReference && referenceMatch && references.length < 3
     ? referenceOptions.filter((item) => !references.some((ref) => ref.id === item.id) && item.title.toLowerCase().includes(referenceMatch[1].toLowerCase())).slice(0, 8) : [];
@@ -211,7 +216,7 @@ function ComposerBody({ suggestion, ask, compacting, draft, setDraft, onSend, on
   }, [pick, open]);
   const ref = useRef<HTMLTextAreaElement>(null);
   const marksRef = useRef<HTMLDivElement>(null);
-  const completion = !draft && !working && !waiting && !compacting && !preparing && !attachments?.length && !references.length
+  const completion = !draft && !noted && !working && !waiting && !compacting && !preparing && !attachments?.length && !references.length
     ? suggestion : undefined;
   function acceptSuggestion() {
     if (!completion || ref.current?.value) return;
@@ -536,6 +541,7 @@ function ComposerBody({ suggestion, ask, compacting, draft, setDraft, onSend, on
           {!!referenceMatches.length && <div className="palette" role="listbox" aria-label="Attach chat details">
             {referenceMatches.map((item, index) => <button key={item.id} role="option" aria-selected={index === referencePick} onClick={() => addReference(item.id)} onMouseEnter={() => setReferencePick(index)}><span>@{item.title}</span><small>Attach chat details</small></button>)}
           </div>}
+          {notes && <NoteChips store={notes} />}
           {!!references.length && <div className="thread-reference-chips">{references.map((item) => <button key={item.id} onClick={() => onRemoveReference?.(item.id)} aria-label={`Remove chat details: ${item.title}`}>@{item.title}<span aria-hidden="true"> ×</span></button>)}</div>}
           {open && (
             <div className="palette" role="listbox" ref={paletteRef}>
@@ -750,7 +756,7 @@ function ComposerBody({ suggestion, ask, compacting, draft, setDraft, onSend, on
                 <svg width="12" height="12" viewBox="0 0 12 12"><rect x="1.5" y="1.5" width="9" height="9" rx="2" fill="currentColor" /></svg>
               </button>
             )}
-            <button className="send" onClick={submit} disabled={preparing || (!draft.trim() && !attachments?.length)} title={sendLabel} aria-label={sendLabel}>
+            <button className="send" onClick={submit} disabled={preparing || (!draft.trim() && !attachments?.length && !noted)} title={sendLabel} aria-label={sendLabel}>
               <svg width="14" height="14" viewBox="0 0 14 14" fill="none"><path d="M7 11.5V2.5M7 2.5L3 6.5M7 2.5L11 6.5" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" /></svg>
             </button>
           </div>

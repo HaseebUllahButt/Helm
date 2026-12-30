@@ -4,6 +4,7 @@
 @import './usage.css';
 @import '@xterm/xterm/css/xterm.css';
 @import './session/side-dock.css';
+@import './session/git-dock.css';
 @import './session/phone.css';
 @import 'katex/dist/katex.min.css';
 
@@ -1000,7 +1001,7 @@ pre.snippet {
 .md blockquote { border-inline-start: 2px solid var(--edge-2); padding-inline-start: 0.8rem; color: var(--mutedfg); }
 .md hr { border: 0; border-top: 1px solid var(--line); margin: 1rem 0; }
 .md table { border-collapse: collapse; margin: 0.65rem 0; font-size: var(--t-meta); display: block; overflow-x: auto; }
-.md th, .md td { border: 1px solid var(--line-2); padding: 4px 10px; text-align: start; }
+.md th, .md td { border: 1px solid var(--line-2); padding: 4px 10px; text-align: start; word-break: normal; overflow-wrap: break-word; }
 /* Math (math.ts). Before KaTeX loads, a formula shows its TeX as quiet code. */
 .md .math:not([data-tex]), .md .math-source { font-family: var(--mono, monospace); font-size: 0.88em; color: var(--mutedfg); white-space: pre-wrap; }
 .md .math-display { display: block; margin: 0.65rem 0; overflow-x: auto; overflow-y: hidden; }
@@ -2209,8 +2210,8 @@ button.sheet-editlink:hover { color: var(--text); text-decoration-color: current
 /* A wider reading column for a wide screen. */
 :root[data-width="wide"] { --measure: 68rem; }
 /* The chat reads wider than settings pages; "wide" above still widens both. */
-:root:not([data-width="wide"]) :is(.chat-wrap, .composer-wrap) { --measure: 64rem; }
-:root[data-width="wide"] :is(.chat-wrap, .composer-wrap) { --measure: 80rem; }
+:root:not([data-width="wide"]) :is(.chat-wrap, .composer-wrap) { --measure: 48rem; }
+:root[data-width="wide"] :is(.chat-wrap, .composer-wrap) { --measure: 64rem; }
 
 /* Compact lists: the same rows, less air. */
 :root[data-density="compact"] .row.tall { min-height: 44px; padding-block: 5px; }
@@ -2222,16 +2223,9 @@ button.sheet-editlink:hover { color: var(--text); text-decoration-color: current
 /* ------------------------------------------------------------------ changes */
 
 .main { position: relative; }
-.changes { position: absolute; inset: 0; z-index: 40; display: flex; flex-direction: column; background: var(--bg); animation: screen-in 0.16s var(--ease); }
+.changes { container: git / inline-size; position: absolute; inset: 0; z-index: 40; display: flex; flex-direction: column; background: var(--bg); animation: screen-in 0.16s var(--ease); }
 .git-head { border-bottom: 1px solid var(--line); background: var(--bg); }
 .git-toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 16px; max-width: var(--measure); width: 100%; margin: 0 auto; padding: 8px 14px 10px; }
-@media (min-width: 900px) { .git-toolbar { padding: 10px 24px; } }
-.git-context { display: flex; align-items: center; gap: 10px; flex: 1 1 220px; min-width: 0; min-height: 32px; font-size: var(--t-meta); color: var(--mutedfg); }
-.git-branch { display: inline-flex; align-items: center; gap: 6px; min-width: 0; color: var(--icon); }
-.git-branch svg { flex: none; }
-.git-branch b { font: 600 var(--t-meta) var(--mono); color: var(--text); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.git-sync { display: inline-flex; gap: 6px; flex: none; font: 500 var(--t-micro) var(--mono); color: var(--text-dim); }
-.git-wt { flex: none; font-size: var(--t-micro); color: var(--mutedfg); }
 .git-pr {
   display: inline-flex; align-items: center; gap: 8px; flex: 0 1 auto; min-width: 0; min-height: 32px;
   padding: 4px 8px 4px 11px; border: 1px solid var(--line); border-radius: 999px;
@@ -2241,7 +2235,7 @@ button.sheet-editlink:hover { color: var(--text); text-decoration-color: current
 .git-pr svg { flex: none; color: var(--icon); }
 .git-pr-title { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .git-pr-title b { color: var(--text); font-weight: 600; }
-.git-tabs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 2px; flex: 0 1 420px; padding: 2px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); }
+.git-tabs { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 2px; flex: 0 1 340px; padding: 2px; border: 1px solid var(--line); border-radius: var(--radius); background: var(--bg); }
 .git-tabs button {
   display: inline-flex; align-items: center; justify-content: center; gap: 6px; min-height: 34px; padding: 0 6px; white-space: nowrap;
   border-radius: var(--radius-md); color: var(--mutedfg); font-size: var(--t-meta); font-weight: 550;
@@ -2252,10 +2246,8 @@ button.sheet-editlink:hover { color: var(--text); text-decoration-color: current
 :root[data-theme="light"] .git-tabs button[aria-selected="true"] { box-shadow: 0 1px 2px rgb(26 29 36 / 12%), inset 0 0 0 1px var(--line-2); }
 .git-count { min-width: 18px; padding: 0 5px; border-radius: 9px; background: var(--accent); font: 600 var(--t-micro)/18px var(--mono); color: var(--text-dim); text-align: center; }
 .git-tabs button[aria-selected="true"] .git-count { background: color-mix(in srgb, var(--primary-q) 22%, transparent); color: var(--text); }
-@media (max-width: 599px) {
-  .git-tabs { flex-basis: 100%; }
-  .git-tabs button { min-height: 40px; }
-}
+@container git (max-width: 599px) { .git-tabs { flex-basis: 100%; } }
+@media (pointer: coarse) { .git-tabs button { min-height: 40px; } }
 /* Eight line colours for the commit graph, each readable as a line and as
    pill text on both themes. A branch keeps its colour down its whole line. */
 :root {
@@ -2336,7 +2328,7 @@ button.sheet-editlink:hover { color: var(--text); text-decoration-color: current
   border: 0; border-radius: 0; background: transparent; text-align: left; color: inherit; cursor: pointer;
 }
 .git-sha { flex: none; font: var(--t-micro) var(--mono); color: var(--mutedfg); }
-@media (max-width: 599px) { .git-sha { display: none; } }
+@container git (max-width: 599px) { .git-sha { display: none; } }
 .git-line:hover { background: var(--hover); }
 .git-lanes { flex: none; display: block; overflow: visible; }
 .git-lanes path { fill: none; stroke: var(--lc); stroke-width: 2; stroke-linecap: round; }
@@ -2475,9 +2467,8 @@ button.sheet-editlink:hover { color: var(--text); text-decoration-color: current
 @media (max-width: 599px) {
   /* A phone has no width to spare: the open diff runs edge to edge. */
   .changes .filediff { margin: 0 -8px 8px; }
-  .changes .filediff .cv, .files-open .cv { border-radius: 0; border-inline: 0; }
+  .changes .filediff .cv { border-radius: 0; border-inline: 0; }
   .changes .filediff-open { margin-inline: 12px; }
-  .files-open .cv { margin-inline: -16px; }
 }
 
 /* Files: the repo to look at, never to change. */
@@ -2499,14 +2490,8 @@ button.sheet-editlink:hover { color: var(--text); text-decoration-color: current
 .files-name small { display: block; font: var(--t-micro) var(--mono); color: var(--mutedfg); overflow: hidden; text-overflow: ellipsis; }
 .files-meta { flex: none; font-size: var(--t-micro); color: var(--mutedfg); font-variant-numeric: tabular-nums; }
 .files-dot { flex: none; width: 7px; height: 7px; border-radius: 50%; background: var(--diff-add); }
-.files-head { display: flex; align-items: center; gap: 6px; margin: -4px 0 6px -8px; }
-.files-title { display: flex; flex-direction: column; min-width: 0; }
-.files-title b { font-size: var(--t-body); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.files-title small { font: var(--t-micro) var(--mono); color: var(--mutedfg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.files-tools { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 10px; }
 .files-chip { display: inline-flex; align-items: center; gap: 6px; min-height: 30px; padding: 0 10px; border: 1px solid var(--line); border-radius: 999px; background: var(--card); color: var(--text-dim); font-size: var(--t-micro); }
 .files-chip:hover { color: var(--text); background: var(--hover); }
-.files-ro { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; font-size: var(--t-micro); color: var(--mutedfg); }
 
 
 /* ---------------------------------------------------------------- checkboxes */
@@ -2910,26 +2895,24 @@ button.newchat-twisty:hover { background: var(--hover); color: var(--text); }
 .git-details .changes > .scroll { min-height: 0; overflow-x: hidden; overscroll-behavior: contain; }
 .changes .filediff .diff { max-height: none; }
 .changes.wrap-diffs .diff span { white-space: pre-wrap; overflow-wrap: anywhere; }
-.git-wrap { flex: none; min-height: 40px; padding: 0 8px; font-size: var(--t-micro); color: var(--mutedfg); }
-.git-wrap[aria-pressed="true"] { background: var(--select); color: var(--text); }
 @media (max-width: 899px) {
   .thread-details.git-details { width: 100%; height: 100dvh; border: 0; border-radius: 0; }
 }
-@media (max-width: 599px) {
-  .git-context { flex-wrap: wrap; gap: 6px 10px; }
-  .git-branch { max-width: 100%; }
+@container git (max-width: 599px) {
   .git-pr { max-width: 100%; }
+  .changes-meter { width: 32px; }
+  .git-file-row { align-items: flex-start; }
+  .git-file-path { white-space: normal; overflow-wrap: anywhere; }
+@container git (max-width: 460px) {
   .changes-sum .grow { display: none; }
   .changes-seen { margin-left: auto; }
-  .changes-meter { width: 32px; }
   .fileRow .filemain { display: grid; grid-template-columns: 22px minmax(0, 1fr); gap: 4px 8px; padding-left: 8px; }
   .fileRow .filemain .gst { grid-row: 1 / 3; align-self: start; margin-top: 2px; }
   .fileRow .filemain > .grow { grid-column: 2; }
   .fileRow .filemain > .gcount { grid-column: 2; font-size: var(--t-micro); }
   .fileRow .filemain .rt-text { white-space: normal; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; }
   .fileRow .row.tall { gap: 0; }
-  .git-file-row { align-items: flex-start; }
-  .git-file-path { white-space: normal; overflow-wrap: anywhere; }
+}
 }
 /* A note pinned under the header (an outside CLI conversation): one quiet
    line, its button on the right. */
@@ -3919,6 +3902,9 @@ details.fold > :not(summary) { margin-left: 12px; margin-right: 12px; }
 .canvas-titles { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 .canvas-titles b { font-size: var(--t-body); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .canvas-titles small { font: var(--t-micro) var(--mono); color: var(--mutedfg); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.canvas-path { max-width: 100%; padding: 0; color: inherit; font: inherit; text-align: left; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.canvas-path:hover { color: var(--text); }
+.canvas-lists { width: max-content; margin-bottom: 10px; }
 .canvas-label { margin: 4px 2px 6px; font-size: var(--t-micro); color: var(--mutedfg); }
 .canvas-unsaved { color: var(--amber); }
 .canvas-new { display: flex; gap: 8px; margin-bottom: 8px; }
@@ -3980,8 +3966,6 @@ img.ProseMirror-separator { display: inline !important; border: none !important;
 .sidebar .thread-row.active, .sidebar .rowx .rowmain.thread-row.active, button.send { box-shadow: none !important; }
 
 /* Optional tours of Git changes. */
-.tour-launch { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin: 8px 0; }
-.tour-launch select { max-width: 100%; background: var(--bg); color: inherit; border: 1px solid var(--edge); border-radius: 6px; padding: 7px; font: inherit; font-size: 12px; }
 .git-tour { min-width: 0; width: 100%; }
 .tour-header, .tour-step, .tour-writing { display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; }
 .tour-header h2 { margin: 0; font-size: 18px; }
@@ -4005,18 +3989,15 @@ img.ProseMirror-separator { display: inline !important; border: none !important;
 .tour-also { margin-top: 20px; padding: 12px; border: 1px solid var(--edge); border-radius: 8px; font-size: 13px; }
 .tour-also li { padding: 6px 0; }
 .tour-also p { margin: 5px 0; color: var(--mutedfg); }
-@media (max-width: 700px) { .tour-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; } .tour-stops { max-height: 150px; overflow-y: auto; } .tour-launch { width: 100%; } }
-.git-tour button.ghost, .tour-launch button.ghost { width: auto; flex: none; margin: 0; padding: 7px 12px; min-height: 40px; font-size: 13px; }
-.tour-launch label { flex: 1; min-width: 0; max-width: 240px; }
-.tour-launch select { width: 100%; min-height: 40px; margin: 0; background-color: var(--card); }
+@container git (max-width: 700px) { .tour-layout { grid-template-columns: minmax(0, 1fr); gap: 12px; } }
+.git-tour button.ghost { width: auto; flex: none; margin: 0; padding: 7px 12px; min-height: 40px; font-size: 13px; }
 .tour-header > div { min-width: 0; }
 .tour-header p { margin-bottom: 0; }
 .tour-picker { display: none; }
-@media (max-width: 700px) {
+@container git (max-width: 700px) {
   .tour-stops { display: none; }
   .tour-picker { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--mutedfg); }
   .tour-picker select { min-width: 0; width: 100%; margin: 0; min-height: 44px; font-size: 13px; }
-  .tour-launch { margin: 0; }
   .tour-header { flex-wrap: nowrap; }
 }
 

@@ -2275,6 +2275,7 @@ export class Daemon {
 
       case M.GIT_TOUR: return this.gitTours.dispatch(p);
       case M.GIT_STATUS: return gitq.status(p.cwd);
+      case M.GIT_STEPS: return gitq.steps(p.cwd);
       case M.GIT_GRAPH: return gitq.graph(p.cwd, await this.sessions.list());
       case M.GIT_DIFF: return gitq.diff(p.cwd, p.path);
       case M.GIT_FILES: return gitq.files(p.cwd);
