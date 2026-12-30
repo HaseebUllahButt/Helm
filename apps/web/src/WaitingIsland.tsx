@@ -221,7 +221,7 @@ export function WaitingIsland({ client, items, ping, pick, onOpen }: {
       ) : <>
         <div className="island-pill">
           <span className="island-logo"><EngineMark engine={eng.cls} /></span>
-          {shown ? <button className="island-title island-chat" title="Open the chat" onClick={(e) => { e.stopPropagation(); goToChat(); }}>{notificationContext(s)}</button>
+          {shown ? <button className="island-title island-chat" title={s.title} onClick={(e) => { e.stopPropagation(); goToChat(); }}>{notificationContext(s)}</button>
             : <b className="island-title">{s.ask?.text || want}</b>}
           {!shown && list.length > 1 && <span className="island-more">+{list.length - 1}</span>}
           {shown && list.length > 1 && <span className="island-nav">
@@ -232,7 +232,9 @@ export function WaitingIsland({ client, items, ping, pick, onOpen }: {
           {shown && <button className="island-x" aria-label="Close" onClick={(e) => { e.stopPropagation(); close(); }}><Icon name="close" size={14} /></button>}
         </div>
         {shown && <div className="island-body" key={selected}>
-          <p className="island-where" role="status">{said ? <><Icon name="check" size={12} /> {said}</> : [eng.label, s.delegation && 'Helper', whereOf(s), w.machine].filter(Boolean).join(' · ')}</p>
+          <div className="island-where"><p role="status">{said ? <><Icon name="check" size={12} /> {said}</> : [eng.label, s.delegation && 'Helper', whereOf(s), w.machine].filter(Boolean).join(' · ')}</p>
+            {/* The way to say something else instead of an answer here. */}
+            <button className="island-go" onClick={(e) => { e.stopPropagation(); goToChat(); }}>Open chat<Icon name="forward" size={12} /></button></div>
           {w.online === false && <Away key={w.envId} machine={w.machine} since={awaySince.current.get(w.envId) ?? 0} />}
           {waitsForOwner(s)
             ? <Request client={client} item={w} onDone={moveOn} peek={mode === 'peek'} justAnswered={!!said} />

@@ -15,7 +15,7 @@
 .sheet.phone .q-num { display: inline-flex; }
 
 /* The same card in the waiting box, which is always dark. */
-.phone-island .island-where { margin-left: 0; white-space: normal; }
+.phone-island .island-where { display: block; margin: 0 0 10px; white-space: normal; }
 .phone-island .island-opts { margin-bottom: 8px; }
 .phone-island .phone-row { margin-top: 2px; }
 .phone-island .phone-row input {

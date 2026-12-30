@@ -176,9 +176,8 @@ function ComposerBody({ suggestion, ask, compacting, draft, setDraft, onSend, on
   const sameTiming = queued.length > 0 && queued.every((item) => !item.delivered && timing(item.turn) === timing(queued[0].turn))
     ? timing(queued[0].turn).toLowerCase() : '';
   const hints = [onReference && referenceOptions.length ? (narrow ? '@ chats' : '@ to attach a chat') : '', commands?.length ? (narrow ? '/ commands' : '/ for commands') : ''].filter(Boolean);
-  const canSendWaiting = !!onSendQueued && queued.some((item) => !item.delivered);
   const placeholder = ask === 'question' ? (narrow ? 'Answer above or type an answer' : 'Answer the question above or type an answer')
-    : ask === 'approval' ? (narrow ? (canSendWaiting ? 'Replies wait, or use Send now' : 'Replies wait for approval') : `Select an answer above. Replies wait for approval${canSendWaiting ? ', or use Send now.' : '.'}`)
+    : ask === 'approval' ? (narrow ? (onSendQueued ? 'Answer above, or write and Send now' : 'Replies wait for approval') : onSendQueued ? 'Answer above, or write something else and select Send now.' : 'Select an answer above. Replies wait for approval.')
     : ask === 'card' ? 'Write a message, or use the card above.'
     : waiting ? 'Reply to the agent…'
     : ['Ask anything', ...hints].join(', ');
