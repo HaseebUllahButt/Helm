@@ -445,7 +445,9 @@ export class NumberedInputDelivery {
     const source = params.source === 'agent' ? 'agent' : 'user';
     const history = ['compact', 'full'].includes(params.history) ? params.history : undefined;
     const request = { id, data, attachments, references, delivery, ...(source === 'agent' ? { source } : {}), ...(history ? { history } : {}) };
+    // A retry can come from another place. Only the message itself decides if it is the same one.
     const digest = hash(request), key = hash([caller, messageId]);
+    if (params.machine) request.machine = params.machine;
     const own = this.#get(key);
     if (own?.id != null && own.id !== id) throw failure('messageId already belongs to a different message', 'delivery_conflict');
     const known = this.#messages.get(chatMessage(id, messageId))?.key;
@@ -459,12 +461,12 @@ export class NumberedInputDelivery {
       if (row.state === 'failed' && canRetry(row) && (params.retryFrom == null || params.retryFrom === row.revision)
           && !this.#active.has(row.key)) {
         const saved = row.request ?? request;
-        if (hash(saved) !== (row.requestDigest ?? row.digest)) throw failure('Helm cannot verify the saved message to retry.', 'delivery_conflict');
+        if ((row.request || row.requestDigest ? hash(saved) : digest) !== (row.requestDigest ?? row.digest)) throw failure('Helm cannot verify the saved message to retry.', 'delivery_conflict');
         const current = this.sessions.events?.applyQueuedInputEdit?.(id, rowTicket(row), saved) ?? saved;
         const session = this.sessions.get(id);
         if (row.clientId) this.#clients.delete(JSON.stringify([row.id, row.clientId]));
         if (row.providerTurnId) this.#providers.delete(JSON.stringify([row.id, row.providerTurnId]));
-        row = this.#save({ ...row, request: current, requestDigest: current !== saved ? hash(current) : row.requestDigest,
+        row = this.#save({ ...row, request: current, requestDigest: hash(current),
           state: 'queued', attempt: (row.attempt ?? 0) + 1,
           generation: session.stopGeneration ?? 0, reason: undefined, code: undefined, safeToRetry: undefined, failAt: undefined,
           startRefused: undefined, discarded: undefined, writeStarted: undefined, dispatching: undefined, replayable: undefined,
@@ -475,7 +477,7 @@ export class NumberedInputDelivery {
       const session = this.sessions.get(id);
       const terminal = session.nativeChat || session.nativeCli || !session.driver && !session.external;
       this.sessions.flush?.();
-      row = this.#save({ key, id, digest, request, messageId, generation: session.stopGeneration ?? 0, state: 'queued',
+      row = this.#save({ key, id, digest, request, ...(request.machine ? { requestDigest: hash(request) } : {}), messageId, generation: session.stopGeneration ?? 0, state: 'queued',
         ...(terminal ? { terminal: true } : {}), ...(session.nativeChat && session.engine === 'claude' ? { terminalClaude: true } : {}) });
     }
     return this.#apply(row);

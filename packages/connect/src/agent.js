@@ -1532,6 +1532,18 @@ export class Daemon {
     return caller;
   }
 
+  /**
+   * Where a message was typed. The app names the machine that serves its
+   * window. A phone, or a window opened through a link, has only the name
+   * the device got when it was paired. A command names its own machine.
+   */
+  #sentFrom(p, caller) {
+    const net = loadNetwork() ?? this.net;
+    const device = caller && net?.devices?.[caller];
+    const machine = net?.machines?.[device ? p.machine : caller]?.name;
+    return machine ?? device?.label;
+  }
+
   /** What a chat on another machine said about itself when it asked for a helper. */
   #remoteParent(p, caller) {
     const machine = this.#pairedCaller(caller);
@@ -2865,9 +2877,9 @@ export class Daemon {
       case M.SESSION_DELIVER:
         await this.sessionRecovery;
         this.inputDelivery ??= new MachineInputDelivery(this.sessions);
-        return this.inputDelivery.deliver(fillPhotos(p, (id, ref) => this.sessions.events.attachment(id, ref)), caller);
+        return this.inputDelivery.deliver({ ...fillPhotos(p, (id, ref) => this.sessions.events.attachment(id, ref)), machine: this.#sentFrom(p, caller) }, caller);
       case M.SESSION_PHOTO_PUT: return this.sessions.putPhoto(p.id, p);
-      case M.SESSION_INPUT:   return this.sessions.input(p.id, p.data, { raw: p.raw, attachments: p.attachments, delivery: p.delivery, references: p.references });
+      case M.SESSION_INPUT:   return this.sessions.input(p.id, p.data, { raw: p.raw, attachments: p.attachments, delivery: p.delivery, references: p.references, machine: this.#sentFrom(p, caller) });
       case M.SESSION_KEYS:    await this.sessions.keys(p.id, p.keys); return { ok: true };
       case M.SESSION_MESSAGES: return this.sessions.messages(p.id, { limit: p.limit, pageBytes: p.pageBytes, known: typeof p.known === 'string' ? p.known : null, photos: p.photos !== 'later' });
       case M.SESSION_KILL:    return this.sessions.kill(p.id);

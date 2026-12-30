@@ -11,7 +11,7 @@ import { defaultMode, outsideModeError, outsideSource } from './modes.js';
 import { opencodeServiceSessions, opencodeServiceActive } from './opencode-service.js';
 import { hostedProcId } from './hosted-process.js';
 import { messageDelivery } from '@helm/protocol/message-delivery';
-import { MADE_WAY_NOTE, numberTerminalPrompt, stripBrief, withReminder } from '@helm/protocol/brief';
+import { MADE_WAY_NOTE, numberTerminalPrompt, stripBrief, withMachine, withReminder } from '@helm/protocol/brief';
 import { DRIVERS, wire } from './session-wire.js';
 import { staleHistory } from '@helm/usage/idle-history';
 import { acceptAttachments, acceptImages, driverTakesImages, saveUploads } from './session-attachments.js';
@@ -41,7 +41,7 @@ export class SessionDelivery {
    * a bare newline - has to reach the terminal untouched, whereas the chat view
    * wants a whole message handed to the agent as a prompt.
    */
-  async input(id, text, { raw = false, attachments = [], turnId: requestedTurnId = null, messageId, delivery = 'auto', references = [], source = 'user', history, terminalDelivery } = {}) {
+  async input(id, text, { raw = false, attachments = [], turnId: requestedTurnId = null, messageId, delivery = 'auto', references = [], source = 'user', machine, history, terminalDelivery } = {}) {
     this.#core.rewinder.assertRewindUnlocked(id);
     const s = this.#sessions.get(id);
     if (source === 'webhook' || source === 'github-watch') {
@@ -270,7 +270,7 @@ export class SessionDelivery {
       let busy = !sideband && (waiting || s.queuePaused || this.#core.deliveryState.isSending(s.id) || this.#core.deliveryState.hasSettling(s.id) || s.status === 'working' || s.status === 'blocked' || this.#core.preparing(s));
       const commandText = compact != null ? `/compact${compact ? ` ${compact}` : ''}` : clean;
       if (s.stoppedAt || stopGeneration !== (s.stopGeneration ?? 0) || !this.#core.index.has(id)) throw new Error('message cancelled because the thread was stopped');
-      const item = { turnId, messageId, text: commandText, images, compact, delivery, references, referenceContext, stopGeneration, introduce, source, queued: busy };
+      const item = { turnId, messageId, text: commandText, images, compact, delivery, references, referenceContext, stopGeneration, introduce, source, machine, queued: busy };
       // This event is both the optimistic chat bubble and the durable queue
       // ticket. Persist it before starting/resuming a driver, so a daemon
       // restart can recover a message accepted during that await.
@@ -281,6 +281,7 @@ export class SessionDelivery {
         ...(this.#sessions.inputDelivery?.state(id, turnId) ? { numbered: true } : {}),
         delivery, references, referenceContext, ...(['agent', 'webhook', 'github-watch'].includes(source) ? { source } : {}),
         ...(introduce ? { introduce: true } : {}),
+        ...(machine ? { machine } : {}),
         ...(sideband ? { local: true } : {}),
         ...(compact != null ? { compact } : {}),
         attachments: images.map((a) => this.#sessions.events.putAttachment(id, a)),
@@ -692,6 +693,8 @@ export class SessionDelivery {
           text += `\n\n<helm_note>Other agents in this folder: ${ids}. Run helm coworkers --edit <files> before editing. Agree on shared files with helm say.</helm_note>`;
         }
       }
+      // A web chat is an outside site: machine names stay out of it.
+      if (item.machine && s.engine !== 'webchat') text = withMachine(text, item.machine);
       return withReminder(text);
     };
     if (!item.introduce) return remind(said);
