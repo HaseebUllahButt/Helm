@@ -1,8 +1,9 @@
 import { useCallback, useEffect, useState } from 'react';
 import { errorMessage } from '../errors';
-import { BackIcon } from '../Icon';
-import type { Client, Environment } from '../client';
 import { ErrorBar } from '../ErrorBar';
+import { Card, Empty, Group, Page, Row } from '../SettingsParts';
+import { Offline } from './Settings';
+import type { Client, Environment } from '../client';
 
 interface Tool { name: string; argv: string[]; description?: string; cwd?: string }
 interface Listed { tools: Tool[]; seen?: Record<string, { tools: Tool[]; at: number }>; at?: number }
@@ -21,7 +22,9 @@ export function ToolsView({ client, envs, onBack }: { client: Client; envs: Envi
   const [seen, setSeen] = useState<Record<string, { tools: Tool[]; at: number }>>({});
   const [busy, setBusy] = useState('');
   const [error, setError] = useState('');
-  const [notice, setNotice] = useState('');
+  /** The command that brings a removed tool back. */
+  const [undo, setUndo] = useState<{ tool: string; machine: string; command: string }>();
+  const [copied, setCopied] = useState('');
 
   const load = useCallback((env: Environment) => {
     client.rpc<Listed>(env.id, 'tool.list', { seen: true })
@@ -43,69 +46,43 @@ export function ToolsView({ client, envs, onBack }: { client: Client; envs: Envi
   }, [key, load]); // eslint-disable-line react-hooks/exhaustive-deps
 
   const remove = async (env: Environment, tool: Tool) => {
-    setBusy(`${env.id}/${tool.name}`); setError(''); setNotice('');
+    setBusy(`${env.id}/${tool.name}`); setError(''); setUndo(undefined);
     try {
       await client.rpc(env.id, 'tool.remove', { name: tool.name });
       const describe = tool.description ? ` --description ${commandText([tool.description])}` : '';
-      setNotice(`Removed ${tool.name} from ${env.name}. To add it again, run this on ${env.name}: helm tools add ${tool.name}${describe} -- ${commandText(tool.argv)}`);
+      setUndo({ tool: tool.name, machine: env.name, command: `helm tools add ${tool.name}${describe} -- ${commandText(tool.argv)}` });
       load(env);
     }
     catch (e) { setError(errorMessage(e, { machine: env.name })); }
     finally { setBusy(''); }
   };
 
-  return (
-    <>
-      <div className="bar">
-        <button className="iconbtn back" aria-label="Back" onClick={onBack}><BackIcon /></button>
-        <div className="titles"><h1>Tools</h1><span className="sub">all machines</span></div>
-      </div>
-      <div className="scroll"><div className="pad column">
-        <p className="note">
-          Tools are commands you save by name. Every agent can find them with helm tools list and run them with helm tools run.
-          To add one, run helm tools add &lt;name&gt; -- &lt;command&gt; on the machine that has the command.
-        </p>
-        {envs.map((env) => {
-          const row = rows[env.id];
-          const cached = !env.online ? seen[env.id] : undefined;
-          const tools = env.online ? (row?.state === 'ready' ? row.tools : []) : cached?.tools ?? [];
-          return (
-            <div key={env.id}>
-              <div className="section">{env.name}{!env.online && ' · offline'}</div>
-              <div className="rows tools-list">
-                {!env.online && !cached ? (
-                  <div className="empty quiet">{env.name} is offline. Helm does not know its tools.</div>
-                ) : env.online && (!row || row.state === 'loading') ? (
-                  <div className="empty quiet">Helm is loading the tools.</div>
-                ) : row?.state === 'older' && env.online ? (
-                  <div className="empty quiet">{env.name} runs an older Helm with no tools. Update Helm there.</div>
-                ) : row?.state === 'error' && env.online ? (
-                  <div className="empty quiet">{row.message}</div>
-                ) : tools.length === 0 ? (
-                  <div className="empty quiet">{env.name} has no tools.</div>
-                ) : tools.map((t) => (
-                  <div key={t.name} className="row tall tool-row">
-                    <span className="grow">
-                      <span className="rt tool-name">{t.name}</span>
-                      {t.description && <span className="rm tool-description">{t.description}</span>}
-                      <span className="rm tool-command">{commandText(t.argv)}</span>
-                    </span>
-                    {env.online && (
-                      <button className="ghost danger-text" disabled={!!busy} aria-label={`Remove ${t.name} from ${env.name}`}
-                        onClick={() => void remove(env, t)}>
-                        {busy === `${env.id}/${t.name}` ? 'Removing' : 'Remove'}
-                      </button>
-                    )}
-                  </div>
-                ))}
-              </div>
-              {!env.online && cached && <p className="note">Last seen {new Date(cached.at).toLocaleString([], { dateStyle: 'medium', timeStyle: 'short' })}. Remove works when {env.name} is online.</p>}
-            </div>
-          );
-        })}
-        {notice && <p className="note tool-notice">{notice}</p>}
-        <ErrorBar text={error} onClose={() => setError('')} />
-      </div></div>
-    </>
-  );
+  const copy = (text: string) => { void navigator.clipboard?.writeText(text).then(() => { setCopied(text); setTimeout(() => setCopied(''), 1500); }); };
+  const toolsOf = (env: Environment) => { const row = rows[env.id]; return env.online ? row?.state === 'ready' ? row.tools : [] : seen[env.id]?.tools ?? []; };
+  const having = envs.filter((env) => toolsOf(env).length);
+  const online = envs.filter((env) => env.online);
+  const none = online.filter((env) => { const row = rows[env.id]; return row?.state === 'ready' && !row.tools.length; });
+  const older = online.filter((env) => rows[env.id]?.state === 'older');
+  const add = 'helm tools add <name> -- <command>';
+  return <Page title="Tools" onBack={onBack}>
+    <Group title="Saved commands" bare help={<><p>A tool is a command that you save by name. Every agent can run it. To add one, run this on the machine:</p>
+      <p className="set-copy"><code>{add}</code><button className="set-btn" onClick={() => copy(add)}>{copied === add ? 'Copied' : 'Copy'}</button></p></>}>
+      {undo && <Card><Row name={`Helm removed ${undo.tool} from ${undo.machine}`} second={<>To add it again, run this there: <code>{undo.command}</code></>}
+        control={<button className="set-btn" onClick={() => copy(undo.command)}>{copied === undo.command ? 'Copied' : 'Copy'}</button>}>
+        <div className="set-actions"><button className="set-btn" onClick={() => setUndo(undefined)}>Close</button></div>
+      </Row></Card>}
+      {having.map((env) => <div className="set-stack" key={env.id}>
+        {envs.length > 1 && <h3 className="set-sub">{env.name}{!env.online && ', offline'}</h3>}
+        <Card>{toolsOf(env).map((t) => <Row key={t.name} name={t.name}
+          second={<>{t.description && <span className="set-block">{t.description}</span>}<code>{commandText(t.argv)}</code></>}
+          control={env.online && <button className="set-btn" disabled={!!busy} aria-label={`Remove ${t.name} from ${env.name}`}
+            onClick={() => void remove(env, t)}>{busy === `${env.id}/${t.name}` ? 'Removing…' : 'Remove'}</button>} />)}</Card>
+      </div>)}
+      {!having.length && <Card><Empty>{online.some((env) => !rows[env.id]) ? 'Loading…' : 'No tools yet. Ask an agent to save one.'}</Empty></Card>}
+    </Group>
+    {having.length > 0 && none.length > 0 && <p className="set-note">No tools on {none.map((env) => env.name).join(', ')}</p>}
+    {older.length > 0 && <p className="set-note">Update Helm on {older.map((env) => env.name).join(', ')} to use tools there.</p>}
+    <ErrorBar text={error || online.map((env) => { const row = rows[env.id]; return row?.state === 'error' ? row.message : ''; }).find(Boolean)} onClose={error ? () => setError('') : undefined} />
+    <Offline envs={envs.filter((env) => !having.includes(env))} />
+  </Page>;
 }

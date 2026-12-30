@@ -1,6 +1,7 @@
 import { parseArgs } from 'node:util';
 import { join } from 'node:path';
 import { facts } from '@helm/usage/history';
+import { priceBucket } from '@helm/usage/pricing';
 import { HELM_DIR } from './paths.js';
 
 function localDay(date) {
@@ -24,11 +25,13 @@ function blank() {
 
 function add(sum, row) {
   if (row.kind === 'call' || row.kind === 'growth') {
+    // Price it now: a rate that Helm got later or corrected also counts for old calls.
+    const usd = priceBucket(row.engine, row.model, row, new Date(row.time).toISOString().slice(0, 10))?.total ?? row.usd;
     if (row.kind === 'call') {
       sum.calls++;
-      if (row.usd == null) sum.unpriced++;
+      if (usd == null) sum.unpriced++;
     }
-    if (row.usd != null) sum.usd = (sum.usd ?? 0) + row.usd;
+    if (usd != null) sum.usd = (sum.usd ?? 0) + usd;
     for (const k of counts) sum[k] += row[k] ?? 0;
   } else if (row.kind === 'turn') {
     sum.turns++;

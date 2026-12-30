@@ -36,7 +36,7 @@ export async function runBrowserCommand(args, { rpc, self, findSession, machine,
   if (command === 'mode') {
     if (tabId && !['window', 'extended'].includes(tabId)) throw new Error('choose a browser mode: window or extended');
     // Only the owner restarts their browser, from Settings: an agent never does.
-    if (options.restart) throw new Error('Agents never restart the owner\'s browser. The owner can do it in Settings, under Your browser.');
+    if (options.restart) throw new Error('Agents never restart the owner\'s browser. The owner can do it in Settings: open Machines, this machine, then Browser for agents.');
     result = await rpc(target.env, 'browser.mode', { id, ...(tabId ? { mode: tabId } : {}) }, 20000);
   }
   // Only when the owner asks: it opens a page and uses the clipboard on their screen.
