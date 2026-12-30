@@ -628,11 +628,11 @@ test('Pi usage survives a restart without reading the files again', async () => 
 
 // ------------------------------------------------------- accounts on screen
 
-const panel = await build({ stdin: { contents: `export { limitRows, accountSpend } from './apps/web/src/AccountLimits';`,
+const panel = await build({ stdin: { contents: `export { limitRows, accountSpend, byUse, wholeRows } from './apps/web/src/AccountLimits';`,
   resolveDir: process.cwd(), loader: 'tsx' }, bundle: true, write: false, format: 'cjs', platform: 'node', jsx: 'automatic', external: ['react', 'react-dom'] });
 const panelModule = { exports: {} };
 new Function('module', 'exports', 'require', panel.outputFiles[0].text)(panelModule, panelModule.exports, createRequire(import.meta.url));
-const { limitRows, accountSpend } = panelModule.exports;
+const { limitRows, accountSpend, byUse, wholeRows } = panelModule.exports;
 
 /** The rows for these machine reports, each with what is left by window. */
 const accountRows = (reports) => limitRows([{ id: 'laptop', name: 'Laptop' }, { id: 'vm', name: 'VM' }], reports, Date.now())
@@ -674,4 +674,38 @@ test('the same account on two machines is one row showing the newest reading of 
   assert.deepEqual(rows[0].machines.map(m => m.env.name).sort(), ['Laptop', 'VM']);
   // 5h from the VM (newer), the week from the laptop (newer).
   assert.deepEqual(rows[0].left, { '5h': 30, '7d': 45 });
+});
+
+test('unnamed readings of one account merge across machines; two accounts never do', () => {
+  const now = Date.now(), hour = 3600, start = now / 1000;
+  const agy = (at, five, week, extra) => ({ account: 'agy||', engine: 'agy', label: 'default', aliases: ['agy'],
+    windows: [{ label: '7d', used: week[0], resetsAt: week[1], at }, { label: '5h', used: five[0], resetsAt: five[1], at }], ...extra });
+  const count = (a, b) => accountRows({ laptop: { unsupported: 0, accounts: [].concat(a) }, vm: { unsupported: 0, accounts: [].concat(b) } });
+  const old = now - 9 * 60_000, five = start + 2 * hour, week = start + 80 * hour;
+
+  const [row, ...more] = count(agy(old, [16, five], [23, week]), agy(now, [17, five + 40], [26, week - 30]));
+  assert.equal(more.length, 0, 'one account, read minutes apart');
+  assert.deepEqual(row.left, { '5h': 83, '7d': 74 }, 'the newest reading wins');
+  assert.equal(count(agy(old, [0, old / 1000 + 5 * hour], [23, week]), agy(now, [0, start + 5 * hour], [24, week])).length, 1,
+    'the week alone proves it when the short window is unused');
+
+  const unused = at => agy(at, [0, at / 1000 + 5 * hour], [0, at / 1000 + 168 * hour]);
+  assert.equal(count(unused(now), unused(now - 1000)).length, 2, 'an unused window resets at the same moment for every account');
+  assert.equal(count(agy(old, [0, old / 1000 + 5 * hour], [23, week]), agy(now, [0, start + 5 * hour], [23, week + 2 * hour])).length, 2, 'the week ends at another time');
+  assert.equal(count(agy(old, [16, five], [23, week]), agy(now, [60, five], [70, week])).length, 2, 'the use is too far apart');
+  assert.equal(count(agy(old, [16, five], [23, week], { identity: 'a' }), agy(now, [16, five], [23, week], { identity: 'b' })).length, 2, 'the machines name two accounts');
+  assert.equal(count([agy(now, [16, five], [23, week]), { ...agy(now, [16, five], [23, week]), account: 'agy|~/.gemini-2' }], []).length, 2, 'two logins on one machine');
+});
+
+test('accounts that worked this week come first, most used first, in whole rows', () => {
+  const at = Date.now(), limit = (label, used, days) => ({ label, used, resetsAt: at / 1000 + days * 86400, at });
+  const account = (home, windows) => ({ account: `codex|~/${home}`, engine: 'codex', label: home, aliases: [home], windows });
+  const rows = limitRows([{ id: 'laptop', name: 'Laptop' }], { laptop: { unsupported: 0, accounts: [
+    account('rare', [limit('30d', 100, 15)]), account('idle', [limit('7d', 0, 7)]),
+    account('little', [limit('7d', 95, 2)]), account('main', [limit('7d', 12, 3)])] } }, at);
+  const spend = (home, costUsd) => ({ key: `codex|~/${home}`, engine: 'codex', profileId: home, costUsd, unpriced: false });
+  const ordered = byUse(rows, { laptop: [spend('little', 2), spend('main', 300)] }, at);
+  assert.deepEqual(ordered.rows.map(r => r.account.label), ['main', 'little', 'rare', 'idle']);
+  assert.equal(ordered.worked, 2);
+  assert.deepEqual([1, 2, 4, 5, 7, 17].map(n => wholeRows(n, 3)), [[1, 1], [2, 2], [4, 2], [4, 2], [6, 3], [6, 3]]);
 });

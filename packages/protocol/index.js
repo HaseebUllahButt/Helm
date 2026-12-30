@@ -295,6 +295,7 @@ export const M = {
   USAGE_REPORT: 'usage.report',    // { model?, since?, until?, by?[], rebuild?, prices? } -> { totals, daily[], groups[], accounts[], scan }
   // The same scan as a raw bucket map - what a hub stores so it can still
   // answer usage.report for this machine after it disconnects.
+  USAGE_WORK: 'usage.work',        // { since?, until?, tz? } -> { days: [{ date, tools, failed, first }], tools: [{ tool, calls }] }
   USAGE_BUCKETS: 'usage.buckets',  // { rebuild? } -> { buckets, accounts, scan, at }
 
   // Code-only handoff. The envelope is end-to-end encrypted to the target's

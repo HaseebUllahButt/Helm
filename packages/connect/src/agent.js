@@ -43,6 +43,7 @@ import { inventory, inventoryPage, scratchFolder } from './inventory.js';
 import { sameJson, traceJson } from './json-same.js';
 import { startHistory } from './usage-history.js';
 import { UsageReader, foldBuckets } from '@helm/usage';
+import { workReport } from '@helm/usage/work';
 import { HELM_DIR, collapse, expand } from './paths.js';
 import { sshInfo, applyPeers } from './ssh.js';
 import { PeerHub, directCaller } from './peer.js';
@@ -3046,6 +3047,15 @@ export class Daemon {
           accounts: rollup.accounts,
           scan: rollup.scan,
         });
+      }
+
+      // What the agents did, from this machine's own history. One reader at a
+      // time: each saves how far it got for the next.
+      case M.USAGE_WORK: {
+        const day = (d) => /^\d{4}-\d\d-\d\d$/.test(d) ? d : null;
+        const options = { since: day(p.since), until: day(p.until), tz: Number(p.tz) || 0 };
+        const next = () => workReport(join(HELM_DIR, 'history'), join(HELM_DIR, 'usage-work.json'), options);
+        return this.working = (this.working ?? Promise.resolve()).then(next, next);
       }
 
       // The rollup itself, un-folded. What a hub stores for us; the app only

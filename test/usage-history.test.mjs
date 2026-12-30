@@ -5,6 +5,7 @@ import { utimesSync, existsSync, readdirSync, readFileSync, mkdirSync, mkdtempSy
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { History, facts, identity } from '../packages/usage/src/history.js';
+import { readWork } from '../packages/usage/src/work.js';
 
 function scratch(t) {
   const dir = mkdtempSync(join(tmpdir(), 'history-'));
@@ -29,7 +30,7 @@ test('restart after a torn gzip append keeps earlier rows and replays the batch 
   assert.deepEqual((await Array.fromAsync(facts(dir))).map(r => r.id), ['a', 'b']);
 });
 
-import { zstdCompressSync, gunzipSync } from 'node:zlib';
+import { zstdCompressSync, gunzipSync, gzipSync } from 'node:zlib';
 import { Scanners } from '../packages/usage/src/scanners.js';
 import { scanHistory } from '../packages/usage/src/history-scan.js';
 import { limitWindows } from '../packages/protocol/limits.js';
@@ -124,4 +125,25 @@ test('a copy with a later date and a Claude update still belong to the original 
   second.db.close();
   const rows = await Array.fromAsync(facts(dir));
   assert.deepEqual(rows.map(r => [r.time, r.kind, r.output]), [[call.time, 'call', 3], [call.time, 'growth', 2]]);
+});
+
+test('work counts read only new lines, wait for a whole line, and cut days at the asker\'s midnight', async t => {
+  const dir = scratch(t), state = join(dir, 'work-state'), path = join(dir, '2026-11.jsonl');
+  const line = (time, more) => JSON.stringify({ time: Date.parse(time), ...more }) + '\n';
+  const tool = (time, name, ok = true) => line(time, { kind: 'tool', tool: name, ok });
+  const options = { since: '2026-11-02', until: '2026-11-03', tz: 300 };
+  writeFileSync(path, tool('2026-11-01T18:00Z', 'Read') + tool('2026-11-01T19:30Z', 'Bash') + line('2026-11-02T10:00Z', { kind: 'turn', firstMs: 5000 })
+    + line('2026-11-02T10:00Z', { kind: 'turn', firstMs: null }));
+  const torn = tool('2026-11-02T20:00Z', 'Bash', false);
+  appendFileSync(path, torn.slice(0, 30));
+  const read = await readWork(dir, state, options);
+  assert.deepEqual(read.days.map(d => [d.date, d.tools, d.failed, Object.values(d.first)]), [['2026-11-02', 1, 0, [1]]]);
+  appendFileSync(path, torn.slice(30));
+  const next = await readWork(dir, state, options);
+  assert.deepEqual(next.days.map(d => [d.date, d.tools, d.failed]), [['2026-11-02', 1, 0], ['2026-11-03', 1, 1]]);
+  assert.deepEqual(next.tools, [{ tool: 'Bash', calls: 2 }]);
+  // The month closes: the same lines, compressed under a new name, count once.
+  writeFileSync(path + '.gz', gzipSync(readFileSync(path)));
+  rmSync(path);
+  assert.deepEqual(await readWork(dir, state, options), next);
 });

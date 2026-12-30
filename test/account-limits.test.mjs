@@ -70,6 +70,12 @@ test('one account gets the same fingerprint on every machine, whatever its home 
   assert.ok(accountIdentity({ id: 'c', engine: 'codex', env: { CODEX_HOME: codex } }));
   // Nothing local names the account: no fingerprint, the row stays per machine.
   assert.equal(accountIdentity({ id: 'n', engine: 'codex', env: { CODEX_HOME: join(dir, 'missing') } }), null);
+  // Antigravity: the sign-in file names the email. A login in the keyring has no file and no name.
+  const agy = { id: 'g', engine: 'agy', env: { GEMINI_CLI_HOME: join(dir, 'gemini') } };
+  assert.equal(accountIdentity(agy), null);
+  mkdirSync(join(dir, 'gemini', 'antigravity-cli'), { recursive: true });
+  writeFileSync(join(dir, 'gemini', 'antigravity-cli', 'antigravity-oauth-token'), JSON.stringify({ id_token_email: 'Me@example.com' }));
+  assert.match(accountIdentity(agy), /^[0-9a-f]{16}$/);
   const report = new AccountLimits({ file: join(dir, 'limits.json') }).report([laptop]);
   assert.equal(report.accounts[0].identity, accountIdentity(laptop));
 });

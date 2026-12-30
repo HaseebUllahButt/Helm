@@ -1,6 +1,8 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { outUntil, pickRoomiest } from '@helm/protocol/balance';
-import type { Client, Environment } from './client';
+import type { Client, Environment, UsageGroup, UsageReport } from './client';
+import { daysAgo, today } from './usageCache';
+import { keep } from './keep';
 import type { LimitWindow } from './session/limits';
 import { resetPhrase, whenPhrase } from './session/limits';
 import { EngineMark } from './EngineMark';
@@ -60,12 +62,66 @@ export function useAccountLimits(client: Client, targets: Environment[]): Accoun
 /** API-equivalent spend for one login home over the chosen period. */
 export interface PlanSpend { key: string; engine: string; profileId: string; costUsd: number; unpriced: boolean }
 
+const PLAN_ENGINES = new Set(['claude', 'codex']);
+/**
+ * API-equivalent spend per login home, summed across the reports given.
+ * Usage is counted per login home, so several logins sharing one config
+ * folder are one line here.
+ */
+export function planSpend(groups: UsageGroup[], accounts: UsageReport['accounts']): PlanSpend[] {
+  const spend = new Map<string, PlanSpend>();
+  const at = (engine: string, account: string, profileId: string) => {
+    const key = `${engine}|${tilde(account.split('|')[1] ?? '')}`;
+    if (!spend.has(key)) spend.set(key, { key, engine, profileId, costUsd: 0, unpriced: false });
+    return spend.get(key)!;
+  };
+  for (const a of accounts) if (PLAN_ENGINES.has(a.engine)) at(a.engine, a.account, a.profileId);
+  for (const g of groups) {
+    if (!g.account || !g.engine || !PLAN_ENGINES.has(g.engine)) continue;
+    const cur = at(g.engine, g.account, '');
+    cur.costUsd += g.costUsd || 0;
+    if (g.unpriced) cur.unpriced = true;
+  }
+  return [...spend.values()].sort((a, b) => b.costUsd - a.costUsd);
+}
+const spendBy = (a: LimitAccount, s: PlanSpend) => a.engine === s.engine
+  && (tilde(a.account.split('|')[1] ?? '') === s.key.slice(s.engine.length + 1) || a.aliases.includes(s.profileId));
+
+/** What each machine's login homes cost in the last 7 days. It decides which accounts come first. */
+export type WeekUse = Record<string, PlanSpend[]>;
+const WEEK_KEY = 'helm.limits.week';
+/**
+ * `reports`: the 7-day usage that the screen has already. Without it, this
+ * asks each machine. The last answer stays on the device, so the accounts
+ * do not change places while a screen loads.
+ */
+export function useWeekUse(client: Client, targets: Environment[], reports?: Record<string, UsageReport>): WeekUse {
+  const [asked, setAsked] = useState<Record<string, UsageReport>>({});
+  const [saved] = useState<WeekUse>(() => { try { return JSON.parse(keep.get(WEEK_KEY) || '{}') ?? {}; } catch { return {}; } });
+  const seen = useRef(saved);
+  const ask = !reports;
+  useEffect(() => {
+    if (!ask) return;
+    let live = true;
+    for (const { id } of targets) client.usage(id, { since: daysAgo(6), until: today(), by: ['engine', 'account'] })
+      .then(report => { if (live) setAsked(r => ({ ...r, [id]: report })); }).catch(() => { /* the last answer stays */ });
+    return () => { live = false; };
+  }, [client, ask, targets.map(e => e.id).join(',')]);
+  const from = reports ?? asked;
+  const week = { ...seen.current };
+  for (const [id, report] of Object.entries(from)) week[id] = planSpend(report.groups, report.accounts ?? []).filter(s => s.costUsd || s.unpriced);
+  seen.current = week;
+  const text = JSON.stringify(week);
+  useEffect(() => { if (Object.keys(from).length) keep.set(WEEK_KEY, text); }, [text]);
+  return week;
+}
+
 type Reading = LimitAccount['windows'][number];
 /** One account, with the newest reading of each allowance from any machine. */
 export interface LimitRow {
   key: string; engine: string; account: LimitAccount;
   /** Every machine's report this row stands for: one account, read in several places. */
-  members: LimitAccount[];
+  members: (LimitAccount & { env: string })[];
   machines: { env: Environment; at: number }[]; windows: Reading[];
   resets?: BankedResets;
 }
@@ -77,6 +133,24 @@ const tilde = (p: string) => p.replace(/^\/(home|Users)\/[^/|]+/, '~');
 const newest = (windows: Reading[]) => windows.length ? Math.max(...windows.map(w => w.at)) : 0;
 const sameReadings = (a: Reading[], b: Reading[]) => a.length === b.length
   && a.every(w => b.some(v => v.label === w.label && v.used === w.used && v.resetsAt === w.resetsAt));
+/**
+ * Do two machines read one account, minutes apart? Each window in use ends at
+ * the same moment, and its use only grew, by a little. An unused window says
+ * nothing: its reset moves with each reading, for every account alike.
+ */
+function sameAccount(a: Reading[], b: Reading[]) {
+  if (a.length !== b.length || !a.every(w => b.some(v => v.label === w.label))) return false;
+  let proof = false;
+  for (const w of a) {
+    const v = b.find(o => o.label === w.label)!;
+    const [old, late] = w.at <= v.at ? [w, v] : [v, w];
+    // The older reading is about a window that ended before the newer one.
+    if (!old.used || !late.used || !old.resetsAt || !late.resetsAt || old.resetsAt * 1000 <= late.at) continue;
+    if (Math.abs(old.resetsAt - late.resetsAt) > 120 || late.used < old.used - 1 || late.used > old.used + 10) return false;
+    proof = true;
+  }
+  return proof;
+}
 /** The short window first, then the week, then anything model-specific. */
 const windowOrder = (label: string) => label === '5h' ? 0 : label === '7d' ? 1 : 2;
 /** Antigravity reports the week first. Every account shows the short limit first. */
@@ -93,22 +167,21 @@ function windowOf(label: string): { name: string; ms: number } {
 
 /**
  * One row per account. Rows are per machine report: two machines' rows
- * become one only when they name the same account, or the same credential
- * (the last part of the account key) with exactly the same readings. Two
- * logins sharing a home folder never merge.
+ * become one only when they name the same account, or when one of them
+ * cannot name it and the readings show that it is one account. Two logins
+ * on one machine never merge without a name.
  */
 export function limitRows(targets: Environment[], reports: AccountLimitsState['reports'], now: number): LimitRow[] {
   const rows: LimitRow[] = [];
   for (const env of targets) for (const account of reports[env.id]?.accounts ?? []) {
-    // A machine that names who the provider bills says so outright; without
-    // that (an older daemon), only the same credential reading exactly the
-    // same numbers is safe to merge.
     const identity = account.identity ? `${account.engine}|${account.identity}` : '';
     const credential = account.account.split('|')[2];
-    const twin = identity ? rows.find(r => r.members.some(m => m.identity && `${m.engine}|${m.identity}` === identity))
-      : credential ? rows.find(r => r.account.account === account.account && sameReadings(r.windows, account.windows)) : undefined;
+    const twin = (identity && rows.find(r => r.members.some(m => m.identity && `${m.engine}|${m.identity}` === identity)))
+      || rows.find(r => r.engine === account.engine && !r.members.some(m => m.env === env.id || (m.identity && identity))
+        && (sameAccount(r.windows, account.windows)
+          || (!!credential && r.account.account === account.account && sameReadings(r.windows, account.windows))));
     if (twin) {
-      twin.members.push(account);
+      twin.members.push({ ...account, env: env.id });
       if (!twin.machines.some(m => m.env.id === env.id)) twin.machines.push({ env, at: newest(account.windows) });
       else twin.machines = twin.machines.map(m => m.env.id === env.id ? { env, at: Math.max(m.at, newest(account.windows)) } : m);
       const merged = new Map(twin.windows.map(w => [w.label, w]));
@@ -117,7 +190,7 @@ export function limitRows(targets: Environment[], reports: AccountLimitsState['r
       if ((account.resetCredits?.at ?? 0) > (twin.resets?.at ?? 0)) twin.resets = account.resetCredits;
       continue;
     }
-    rows.push({ key: `${env.id}:${account.account}`, engine: account.engine, account, members: [account],
+    rows.push({ key: `${env.id}:${account.account}`, engine: account.engine, account, members: [{ ...account, env: env.id }],
       machines: [{ env, at: newest(account.windows) }], windows: inOrder(account.windows), resets: account.resetCredits });
   }
   // The account with the least left first. One with no live reading sinks.
@@ -162,7 +235,7 @@ function resets(w: Reading, now: number) {
 }
 
 /** The one thing to know about this account, or nothing. `bad`: the allowances that are the reason. */
-function stateOf(row: LimitRow, now: number, next: boolean, brief = false): { text: string; bad?: Reading[] } | null {
+function stateOf(row: LimitRow, now: number, next: boolean): { text: string; bad?: Reading[] } | null {
   const live = liveOf(row, now);
   if (!live.length) return { text: row.windows.length ? 'No report since the last reset' : 'No limit report yet' };
   const empty = live.filter(w => leftOf(w) === 0);
@@ -171,7 +244,7 @@ function stateOf(row: LimitRow, now: number, next: boolean, brief = false): { te
     return { text: back ? `Works again ${clock(back * 1000, now)}` : 'No limit left', bad: empty };
   }
   const first = live.filter(w => runsOut(w) > now).sort((a, b) => runsOut(a) - runsOut(b))[0];
-  if (first) return { text: `${brief ? 'Runs' : 'At this pace, runs'} out ${clock(runsOut(first), now)}`, bad: [first] };
+  if (first) return { text: `Runs out ${clock(runsOut(first), now)}`, bad: [first] };
   const at = newest(row.windows);
   if (now - at > 30 * 60_000) return { text: `Read ${age(at, now)} ago` };
   return next ? { text: 'Next in line' } : null;
@@ -194,42 +267,96 @@ function Name({ row, rows }: { row: LimitRow; rows: LimitRow[] }) {
   return <>{toolName(row.engine)}{!(alone && name === 'default') && <span className="dim"> {name}</span>}</>;
 }
 
-const ABOUT = <p>When an account has no limit left, new work goes to the account of the same tool with the most left. An account that you pick always wins.</p>;
+const ABOUT = <>
+  <p>When an account has no limit left, new work goes to the account of the same tool with the most left. An account that you pick always wins.</p>
+  <p>Helm estimates when a limit runs out from your pace so far.</p>
+</>;
 const SHOWN = 4;
+const WEEK_MS = 7 * 86_400_000;
+
+/**
+ * The accounts that worked in the last 7 days, most used first, then the
+ * rest. `worked`: how many are in the first part. Several logins in one home
+ * share its cost: those whose own limits show use.
+ */
+export function byUse(rows: LimitRow[], week: WeekUse, now: number): { rows: LimitRow[]; worked: number } {
+  const used = (r: LimitRow) => r.windows.some(w => w.used > 0 && now - w.at < WEEK_MS && windowOf(w.label).ms > 0 && windowOf(w.label).ms <= WEEK_MS);
+  const cost = new Map<LimitRow, number>();
+  for (const [env, homes] of Object.entries(week)) for (const home of homes) {
+    const owners = rows.filter(r => r.members.some(m => m.env === env && spendBy(m, home)));
+    const active = owners.filter(used);
+    const share = active.length ? active : owners;
+    for (const r of share) cost.set(r, (cost.get(r) ?? 0) + home.costUsd / share.length);
+  }
+  const worked = rows.filter(r => cost.has(r) || used(r)).sort((a, b) => (cost.get(b) ?? 0) - (cost.get(a) ?? 0));
+  return { rows: [...worked, ...rows.filter(r => !worked.includes(r))], worked: worked.length };
+}
+
+/** The most cards, at most `most`, that fill one or two whole rows, and the columns that they need. */
+export function wholeRows(most: number, columns: number): [count: number, columns: number] {
+  for (let n = Math.min(most, columns * 2); n > columns; n--)
+    for (let k = columns; k >= Math.max(2, n / 2); k--) if (n % k === 0) return [n, k];
+  const n = Math.min(most, columns);
+  return [n, n];
+}
+
+/** The number of cards side by side; it follows the smallest width of a card in usage.css. */
+function useColumns() {
+  const ref = useRef<HTMLDivElement>(null);
+  const [columns, setColumns] = useState(1);
+  useLayoutEffect(() => {
+    const box = ref.current;
+    if (!box) return;
+    const measure = () => setColumns(box.clientWidth < 640 ? 1 : Math.max(1, Math.floor((box.clientWidth + 14) / 324)));
+    measure();
+    const watch = new ResizeObserver(measure);
+    watch.observe(box);
+    return () => watch.disconnect();
+  }, []);
+  return [ref, columns] as const;
+}
 
 /**
  * What each account has left and when it comes back.
  * `brief`: one line for each account, for the Dashboard.
  */
-export function Limits({ targets, limits, brief, onUsage }: {
-  targets: Environment[]; limits: AccountLimitsState; brief?: boolean; onUsage?: () => void;
+export function Limits({ targets, limits, week, brief, onUsage }: {
+  targets: Environment[]; limits: AccountLimitsState; week: WeekUse; brief?: boolean; onUsage?: () => void;
 }) {
   const { reports, failed, now } = limits;
   const [all, setAll] = useState(false);
-  const rows = limitRows(targets, reports, now);
+  const [box, columns] = useColumns();
+  const { rows, worked } = byUse(limitRows(targets, reports, now), week, now);
   const next = nextInLine(rows, now);
-  // An account that is out, or will be, always shows.
-  const need = rows.filter(r => stateOf(r, now, false)?.bad).length;
-  const shown = all ? rows : rows.slice(0, Math.max(SHOWN, need));
+  // Unused accounts wait behind the button. An account in use that is out, or will be, always shows.
+  const active = rows.slice(0, worked || rows.length);
+  const need = new Set(active.slice(0, worked).filter(r => stateOf(r, now, false)?.bad));
+  const single = brief || columns === 1;
+  let [count, wide] = single ? [Math.min(active.length, SHOWN), 1] : wholeRows(active.length, columns);
+  if (need.size > count) [count, wide] = single ? [need.size, 1] : [Math.ceil(need.size / columns) * columns, columns];
+  const others = active.filter(r => !need.has(r)).slice(0, Math.max(0, count - need.size));
+  const few = active.filter(r => need.has(r) || others.includes(r));
+  const shown = all ? rows : [...few, ...rows.filter(r => !few.includes(r)).slice(0, count - few.length)];
   const reading = targets.some(e => !reports[e.id] && !failed[e.id]);
-  const silent = targets.filter(e => !reports[e.id] && failed[e.id]).map(e => e.name);
+  const silent = targets.filter(e => !reports[e.id] && failed[e.id]);
   const several = next.size > 0;
   return <Group id="limits" title="Limits" bare help={several ? ABOUT : undefined}
     action={onUsage && <button className="set-text" onClick={onUsage}>Usage<Icon name="forward" size={14} /></button>}>
     {brief ? rows.length > 0 && <Card>{shown.map(row => <BriefRow key={row.key} row={row} rows={rows} now={now} next={next.has(row.key)} onOpen={onUsage} />)}</Card>
-      : shown.length > 0 && <div className="lim-grid">
+      : <div className="lim-grid" ref={box} style={!all && wide > 1 ? { gridTemplateColumns: `repeat(${wide}, minmax(0, 1fr))` } : undefined}>
         {shown.map(row => <AccountTile key={row.key} row={row} rows={rows} now={now} next={next.has(row.key)} failed={failed} />)}
       </div>}
     {!rows.length && <Card><Empty>{reading ? 'Reading limits…' : silent.length ? 'No machine sent its limits.' : 'No Claude or Codex account is set up.'}</Empty></Card>}
-    {rows.length > shown.length || all && rows.length > SHOWN
+    {rows.length > shown.length || all && rows.length > count
       ? <button className="set-text use-more" aria-expanded={all} onClick={() => setAll(!all)}>{all ? 'Show fewer accounts' : `Show all ${rows.length} accounts`}</button> : null}
-    {rows.length > 0 && silent.length > 0 && <p className="set-note">No report from {silent.join(', ')}</p>}
+    {/* Usage says this at its end. The Dashboard shows above that a machine is offline. */}
+    {brief && rows.length > 0 && silent.some(e => e.online) && <p className="set-note">No report from {silent.filter(e => e.online).map(e => e.name).join(', ')}</p>}
   </Group>;
 }
 
 function BriefRow({ row, rows, now, next, onOpen }: { row: LimitRow; rows: LimitRow[]; now: number; next: boolean; onOpen?: () => void }) {
   const live = liveOf(row, now);
-  const state = stateOf(row, now, next, true);
+  const state = stateOf(row, now, next);
   const tight = live.length ? Math.min(...live.map(leftOf)) : null;
   return <Row icon={<EngineMark engine={row.engine} />} name={<Name row={row} rows={rows} />}
     second={state && <span className={state.bad ? 'bad' : undefined}>{state.text}</span>}
@@ -278,8 +405,7 @@ export function accountSpend(rows: LimitRow[], spend: PlanSpend[]): AccountSpend
   const out: AccountSpend[] = [];
   const byAccount = new Map<string, AccountSpend>();
   for (const s of spend) {
-    const owners = rows.filter(({ members }) => members.some(a => a.engine === s.engine
-      && (tilde(a.account.split('|')[1] ?? '') === s.key.slice(s.engine.length + 1) || a.aliases.includes(s.profileId))));
+    const owners = rows.filter(({ members }) => members.some(a => spendBy(a, s)));
     // The same account read on several machines is still one account.
     const one = owners.length > 0 && owners.every(o => o.account.account === owners[0].account.account);
     const same = one ? byAccount.get(owners[0].key) : undefined;
