@@ -7,6 +7,7 @@ import { randomUUID } from 'node:crypto';
 import { Driver, checkVersion, assertFolder, waitForExit, confirmInputWrite } from './index.js';
 import { modeFor, modesFor } from '../modes.js';
 import { HELM_DIR } from '../paths.js';
+import { isUsageLimit } from '../usage-recovery.js';
 
 /**
  * Agent Client Protocol, headless.
@@ -64,6 +65,8 @@ import { HELM_DIR } from '../paths.js';
  * Written against devin 3000.10.21 and opencode 1.18.26, probed live on both.
  */
 
+/** The protocol's error number for "sign in first". */
+const AUTH_REQUIRED = -32000;
 const MAX_OUTPUT = 32_000;
 /** How long a picker change may wait for the agent. Claude's control limit is 15 s too. */
 const OPTION_TIMEOUT_MS = 15_000;
@@ -430,7 +433,7 @@ export class AcpDriver extends Driver {
 
   /** True when the refusal is the agent asking for sign-in, not a failure. */
   #needsAuth(error) {
-    return !!error && (error.code === -32000 || /auth|sign.?in/i.test(error.message ?? ''));
+    return !!error && (error.code === AUTH_REQUIRED || /auth|sign.?in/i.test(error.message ?? ''));
   }
 
   /**
@@ -1219,7 +1222,10 @@ export class AcpDriver extends Driver {
       const data = res.error.data;
       const details = {
         ...(typeof res.error.code === 'number' ? { errorCode: res.error.code } : {}),
-        ...(typeof data?.['cognition.ai/errorKind'] === 'string' ? { errorKind: data['cognition.ai/errorKind'] } : {}),
+        ...(typeof data?.['cognition.ai/errorKind'] === 'string' ? { errorKind: data['cognition.ai/errorKind'] }
+          // The protocol's number for "sign in first". The words alone can be
+          // as short as "Access denied", so the waiting messages went out too.
+          : res.error.code === AUTH_REQUIRED && !isUsageLimit({ error: res.error.message }) ? { errorKind: 'account_auth_required' } : {}),
         ...(typeof data?.['cognition.ai/retryable'] === 'boolean' ? { retryable: data['cognition.ai/retryable'] } : {}),
       };
       this.push('error', { message: res.error.message, kind: 'turn', ...details });
