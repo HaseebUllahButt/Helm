@@ -131,6 +131,7 @@ export class NativeSessions {
     };
     if (name === 'PermissionRequest') {
       const requestId = `hook-${reply.ask ?? randomBytes(6).toString('hex')}`;
+      if (this.#settledAsk(s, requestId)) return reply(null);
       const card = permissionCard(event.tool_name, event.tool_input ?? {}, { permission_suggestions: event.permission_suggestions });
       this.hookAsks.set(requestId, { id: s.id, reply, raw: card.raw, kind: card.kind });
       // Answered on the terminal instead: Claude ends this hook's wait.
@@ -209,9 +210,7 @@ export class NativeSessions {
       if ([...this.hookAsks.values()].some((a) => a.id === s.id)) continue;
       const home = expand(s.nativeHome);
       if (!homes.has(home)) homes.set(home, claudeLiveSessions(home));
-      // Only this terminal's Claude: another may have resumed the same chat.
-      const owners = (homes.get(home).get(s.engineSessionId) ?? [])
-        .filter((o) => !!s.nativePid && descendsFrom(o.pid, s.nativePid));
+      const owners = this.#claudeOwners(s, homes.get(home));
       const live = claudeLiveStatus(owners);
       if ((live !== 'working' && live !== 'idle') || live === s.status) continue;
       if (!owners.some((o) => o.statusAt > (this.#nativeStatusAt.get(s.id) ?? 0))) continue;
@@ -220,10 +219,36 @@ export class NativeSessions {
     }
   }
 
+  /** This terminal's own Claude in its session files, not another that resumed the same chat. */
+  #claudeOwners(s, live = claudeLiveSessions(expand(s.nativeHome))) {
+    return (live.get(s.engineSessionId) ?? []).filter((o) => !!s.nativePid && descendsFrom(o.pid, s.nativePid));
+  }
+
+  /**
+   * A hook asks again after each Helm restart. Claude does not always end the
+   * hook of a question that was settled without Helm, so an old one can come
+   * back after the chat moved on. It is old when its card was closed before,
+   * or when it had a card and Claude is idle now.
+   */
+  #settledAsk(s, requestId) {
+    const events = this.#sessions.events;
+    if (!events.pending(s.id).some((p) => p.requestId === requestId)) {
+      return events.tail(s.id, 0).some((e) => e.type === 'permission.resolved' && e.requestId === requestId);
+    }
+    if (!s.nativeHome || !s.engineSessionId || claudeLiveStatus(this.#claudeOwners(s)) !== 'idle') return false;
+    const event = events.append(s.id, { type: 'permission.resolved', requestId });
+    this.#sessions.emit('event', { id: s.id, event });
+    s.status = 'idle'; this.#core.save();
+    this.#sessions.emit('session', { ...wire(s), alive: this.#sessions.nativeTerminals.has(s.id), ...pendingSummary(events.pending(s.id)) });
+    return true;
+  }
+
   closeHookAsk(requestId, decision) {
     const ask = this.hookAsks.get(requestId);
     if (!ask) return;
     this.hookAsks.delete(requestId);
+    // Settled without Helm: end the hook's wait, or it asks the next Helm again.
+    ask.reply(null);
     const event = this.#sessions.events.append(ask.id, { type: 'permission.resolved', requestId, ...(decision ? { decision } : {}) });
     this.#sessions.emit('event', { id: ask.id, event });
     const s = this.#core.index.get(ask.id);
