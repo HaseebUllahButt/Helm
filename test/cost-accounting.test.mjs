@@ -6,6 +6,7 @@ import { join } from 'node:path';
 
 // Scratch data dir, so database ledgers on the machine running this stay out.
 process.env.XDG_DATA_HOME = mkdtempSync(join(tmpdir(), 'helm-cost-xdg-'));
+process.env.GEMINI_CLI_HOME = process.env.GEMINI_HOME = join(process.env.XDG_DATA_HOME, 'gemini');
 
 const { UsageReader, foldBuckets } = await import('../packages/usage/src/index.js');
 const { FileRollupCache } = await import('../packages/usage/src/scan-cache.js');

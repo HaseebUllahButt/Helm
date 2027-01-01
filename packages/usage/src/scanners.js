@@ -6,6 +6,7 @@ import { FileRollupCache, ResultCache, blankStats, bucketKey } from './scan-cach
 import { copiedBytes, movedChats } from './moved-chats.js';
 import { offThread } from './off-thread.js';
 import { ClaudeStatsMemory, estimateMissing } from './claude-stats.js';
+import { readAntigravity } from './antigravity.js';
 
 /**
  * Reading what each CLI already wrote about what it spent.
@@ -321,8 +322,9 @@ function databaseBuckets(value) {
   return buckets;
 }
 
-/** One agent database, read whole; what the worker thread runs. */
+/** One agent database, or a list of Antigravity's, read whole; what the worker thread runs. */
 export function readDatabase(kind, dbPath, previous) {
+  if (kind === 'antigravity') return readAntigravity(dbPath);
   return kind === 'devin' ? devinRows(dbPath) : opencodeChats(dbPath, kind, previous);
 }
 
@@ -442,6 +444,34 @@ export class Scanners {
     this.dbs.store(key, sig, fresh);
     stats.dbScans++;
     return { buckets: databaseBuckets(fresh), stats };
+  }
+
+  /** Antigravity keeps a database per chat. Those that changed are read in one go. */
+  async scanAntigravity(dir, opts = {}) {
+    const stats = blankStats(), changed = [], prefix = `antigravity:${dir}${sep}`;
+    for (const name of await readdir(dir)) {
+      if (!name.endsWith('.db')) continue;
+      stats.dbs++;
+      const path = join(dir, name), key = prefix + name;
+      const { hit, sig } = await this.dbs.lookup(key, dbFiles(path), { force: opts.rebuild });
+      if (hit || (!opts.rebuild && Date.now() - (this.dbs.entries.get(key)?.at ?? 0) < DB_FRESH_MS)) stats.dbHits++;
+      else changed.push({ path, key, sig });
+    }
+    const read = changed.length ? await offThread(import.meta.url, 'readDatabase', ['antigravity', changed.map((c) => c.path)]) : [];
+    changed.forEach(({ key, sig }, i) => {
+      if (read[i]) { this.dbs.store(key, sig, read[i]); stats.dbScans++; }
+    });
+    // From the cache, not the folder: a deleted chat was still paid for.
+    const buckets = new Map();
+    for (const [key, { value }] of this.dbs.entries) {
+      if (!key.startsWith(prefix)) continue;
+      for (const [id, b] of Object.entries(value)) {
+        const sum = buckets.get(id);
+        if (!sum) buckets.set(id, { ...b });
+        else for (const k of Object.keys(b)) sum[k] += b[k];
+      }
+    }
+    return { buckets, stats };
   }
 }
 

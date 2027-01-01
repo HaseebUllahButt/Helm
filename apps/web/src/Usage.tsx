@@ -8,6 +8,7 @@ import { hitRate, cacheSaved } from './client';
 import { loadUsage, saveUsage, mergeReports, today, daysAgo } from './usageCache';
 import { Icon } from './Icon';
 import { EngineMark } from './EngineMark';
+import { makerOf } from './makerMarks';
 import { engineOf } from './engines';
 import { Limits, accountSpend, limitRows, planSpend, toolName, useAccountLimits, useWeekUse } from './AccountLimits';
 import type { AccountSpend } from './AccountLimits';
@@ -314,12 +315,8 @@ function Accounts({ spend, win }: { spend: AccountSpend[]; win: WindowId }) {
 
 const SHOWN = 6;
 
-/** A model run from several CLIs has no one engine: its maker's mark stands in. */
-const MAKERS: [RegExp, string][] = [[/^claude-/, 'claude'], [/^(gpt-|o\d)/, 'codex'], [/^grok-/, 'grok'], [/^gemini-/, 'gemini'], [/^kimi-/, 'kimi']];
-function makerOf(model?: string) {
-  const id = (model ?? '').split('/').pop()!.toLowerCase();
-  return MAKERS.find(([re]) => re.test(id))?.[1];
-}
+/** A model carries its maker's logo. One that no maker claims carries the tool that ran it. */
+const markOf = (g: UsageGroup) => makerOf(g.model) ?? g.engine ?? (g.provider === 'OpenCode' ? 'opencode' : g.model);
 
 /** A group to list: a daemon fold, or one machine's whole report. */
 interface ListGroup extends UsageGroup {
@@ -353,7 +350,7 @@ function Breakdown({ groups, metric, facet, onModel }: {
         const details = `${cost(g)}, ${count(g.total)} tokens, ${count(g.turns)} ${g.turns === 1 ? 'turn' : 'turns'}`;
         return <Share key={g.key ?? raw(g)} name={name(g)} value={amount(g, metric)} fraction={fraction}
           title={[raw(g), details].filter(Boolean).join('\n')} label={facet === 'model' ? `${raw(g)}, ${name(g)}, ${details}` : undefined}
-          icon={(facet === 'model' || facet === 'engine') && <EngineMark engine={g.engine ?? makerOf(g.model)} />}
+          icon={(facet === 'model' || facet === 'engine') && <EngineMark engine={facet === 'model' ? markOf(g) : g.engine} />}
           onClick={facet === 'model' ? () => onModel(g.model ?? '') : undefined} />;
       })}
     </ul>

@@ -204,7 +204,10 @@ test('agy-acp: normalizeAgyModel, agyReplyUsage, engines nonInteractiveSub and p
   assert.deepEqual(cacheRatesFor('gemini-3.7-flash', 'agy'), cacheRatesFor('gemini-3.7-flash', 'antigravity'));
   assert.deepEqual(priceBucket('agy', 'gemini-3.7-flash', { input: 1e6, output: 1e6, cacheRead: 0 }),
     priceBucket('antigravity', 'gemini-3.7-flash', { input: 1e6, output: 1e6, cacheRead: 0 }));
-  assert.equal(priceBucket('agy', 'gemini-helium', { input: 1000, output: 100 }), null);
+  assert.equal(priceBucket('agy', 'gemini-helium-xhigh', { input: 1e6, output: 1e6, cacheRead: 1e6 }).total, 9.075);
+  assert.equal(priceBucket('agy', 'gemini-3.8-flash', { input: 1e6 }, '2026-12-31T20:00:00Z').total, 0.75);
+  assert.equal(priceBucket('agy', 'gemini-3.8-flash', { input: 1e6 }, '2027-01-02T00:00:00Z').total, 1.5);
+  assert.equal(priceBucket('agy', 'gemini-5-neon', { input: 1000, output: 100 }), null);
   assert.ok(priceBucket('agy', 'claude-sonnet-4-6', { input: 1000, output: 100 }));
 });
 

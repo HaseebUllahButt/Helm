@@ -27,5 +27,8 @@ export function modelName(id = '') {
   if (old) return `Claude ${word(old[3])} ${old[1]}${old[2] ? `.${old[2]}` : ''}`;
   const other = /^(gpt|gemini|grok)-(\d[\w.]*)((?:-[a-z]+)*)$/.exec(base);
   if (other) return `${other[1] === 'gpt' ? 'GPT-' : `${word(other[1])} `}${other[2]}${other[3].split('-').map(word).join(' ')}`;
+  // Gemini Helium has no number.
+  const named = /^gemini-([a-z]+)$/.exec(base);
+  if (named) return `Gemini ${word(named[1])}`;
   return id;
 }
