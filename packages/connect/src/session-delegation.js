@@ -303,7 +303,7 @@ export class SessionDelegation {
       await this.#sessions.kill(child.id);
       throw new Error('the parent stopped before this task could start');
     }
-    if ((helperCommit && child.profileId !== profileId) || (model && child.model !== model) || (selectedMode && child.mode !== selectedMode)) {
+    if ((helperCommit && child.profileId !== profileId) || (model && !this.#sessions.runsModel(child.id, model)) || (selectedMode && child.mode !== selectedMode)) {
       await this.#sessions.kill(child.id);
       throw new Error('the CLI refused the selected subagent model or permissions; no task was sent');
     }
