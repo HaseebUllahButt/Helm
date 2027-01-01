@@ -713,8 +713,21 @@ export class SessionDelegation {
     this.#core.save();
   }
 
+  /** chat -> the check of its helpers on other machines that runs now. */
+  #reconciling = new Map();
+
   /** Repair saved helper states only after their machine answers a full list. */
-  async reconcileRemoteHelpers(parentId) {
+  reconcileRemoteHelpers(parentId) {
+    // An open app asks every few seconds. One check at a time is enough.
+    let check = this.#reconciling.get(parentId);
+    if (!check) {
+      check = this.#reconcile(parentId).catch(() => {}).finally(() => this.#reconciling.delete(parentId));
+      this.#reconciling.set(parentId, check);
+    }
+    return check;
+  }
+
+  async #reconcile(parentId) {
     const parent = this.#core.index.get(parentId);
     if (!parent || !this.#sessions.remoteRpc) return;
     const links = (parent.remoteHelpers ?? []).filter((h) => !h.removed && !h.archived);

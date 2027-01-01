@@ -7,16 +7,17 @@ import { useNow } from '../useNow';
 /** `envId`: a helper that runs on another machine (helm delegate --machine). */
 export type TeamMember = { session: Session; depth: number; envId?: string };
 
-type TeamRead = { sessions: Session[]; offline: boolean };
+/** `unread`: the machine has not answered yet, so the chat's saved state shows. */
+type TeamRead = { sessions: Session[]; offline: boolean; unread?: boolean };
 
 /** What `useThreadTeam` gives before its first answer: not "no helpers". */
 export const TEAM_UNREAD: TeamMember[] = [];
 
-/** Read the tree by chat ID and machine. Account names and titles are not keys. */
-export function useThreadTeam(client: Client, envId: string, parentId: string, remote: NonNullable<Session['remoteHelpers']> = []) {
+/** Read the tree by chat ID and machine. Account names and titles are not keys. `held`: rows the caller already shows. */
+export function useThreadTeam(client: Client, envId: string, parentId: string, remote: NonNullable<Session['remoteHelpers']> = [], held: TeamMember[] = []) {
   const remoteKey = JSON.stringify(remote);
   const [team, setTeam] = useState<TeamMember[]>(TEAM_UNREAD);
-  const remembered = useRef<TeamMember[]>([]);
+  const remembered = useRef<TeamMember[]>(held);
   const offlineMachines = useRef(new Set<string>()).current;
   useEffect(() => {
     let stale = false;
@@ -58,48 +59,61 @@ export function useThreadTeam(client: Client, envId: string, parentId: string, r
         }
         return reads.get(key)!;
       };
-      const visited = new Set([`${envId}/${parentId}`]);
-      const walk = async (host: string, owner: string, depth: number, list: TeamRead, links: NonNullable<Session['remoteHelpers']>): Promise<TeamMember[]> => {
-        const add = async (session: Session, machine: string, source: TeamRead): Promise<TeamMember[]> => {
-          const key = `${machine}/${session.id}`;
-          if (visited.has(key) || session.archived) return [];
-          visited.add(key); known.add(key);
-          const row = source.offline && !session.removed ? { ...session, offline: true } : session;
-          // Walk saved rows too. A helper farther down can still answer on its own machine.
-          const nested = session.removed ? [] : await walk(machine, session.id, depth + 1, source, session.remoteHelpers ?? []);
-          return [{ session: row, depth, envId: machine }, ...nested];
+      const tree = async (read: (machine: string, id: string) => Promise<TeamRead>) => {
+        const visited = new Set([`${envId}/${parentId}`]);
+        const walk = async (host: string, owner: string, depth: number, list: TeamRead, links: NonNullable<Session['remoteHelpers']>): Promise<TeamMember[]> => {
+          const add = async (session: Session, machine: string, source: TeamRead): Promise<TeamMember[]> => {
+            const key = `${machine}/${session.id}`;
+            if (visited.has(key) || session.archived) return [];
+            visited.add(key); known.add(key);
+            const row = source.offline && !session.removed ? { ...session, offline: true } : session;
+            // Walk saved rows too. A helper farther down can still answer on its own machine.
+            const nested = session.removed ? [] : await walk(machine, session.id, depth + 1, source, session.remoteHelpers ?? []);
+            return [{ session: row, depth, envId: machine }, ...nested];
+          };
+          const children = list.sessions.filter(s => s.delegation?.parentId === owner
+            && (!s.delegation.parentMachine || s.delegation.parentMachine === host));
+          const branches = await Promise.all([
+            ...children.map(child => add(child, host, list)),
+            ...links.filter(link => !link.archived).map(async link => {
+              const source = await read(link.machine, owner);
+              const child = source.sessions.find(s => s.id === link.id && s.delegation?.parentMachine === host);
+              if (child && !(source.offline && link.removed)) return add(child, link.machine, source);
+              const removed = (!source.offline && !source.unread) || !!link.removed;
+              const status = removed ? 'interrupted' : link.status || 'idle';
+              return add({ ...link.result?.session, id: link.id, title: link.title || 'Helper', status,
+                engine: link.result?.session?.engine || '', cwd: link.result?.session?.cwd || '', profileId: link.result?.session?.profileId || '',
+                offline: !removed && source.offline, removed, team: removed ? undefined : link.team, pending: !removed && link.waits ? 1 : 0,
+                delegation: { parentId: owner, parentMachine: host, status, task: '', depth: depth + 1 },
+              } as Session, link.machine, source);
+            }),
+          ]);
+          return branches.flat();
         };
-        const children = list.sessions.filter(s => s.delegation?.parentId === owner
-          && (!s.delegation.parentMachine || s.delegation.parentMachine === host));
-        const branches = await Promise.all([
-          ...children.map(child => add(child, host, list)),
-          ...links.filter(link => !link.archived).map(async link => {
-            const source = await read(link.machine, owner);
-            const child = source.sessions.find(s => s.id === link.id && s.delegation?.parentMachine === host);
-            if (child && !(source.offline && link.removed)) return add(child, link.machine, source);
-            const removed = !source.offline || !!link.removed;
-            const status = removed ? 'interrupted' : link.status || 'idle';
-            return add({ ...link.result?.session, id: link.id, title: link.title || 'Helper', status,
-              engine: link.result?.session?.engine || '', cwd: link.result?.session?.cwd || '', profileId: link.result?.session?.profileId || '',
-              offline: !removed && source.offline, removed, team: removed ? undefined : link.team, pending: !removed && link.waits ? 1 : 0,
-              delegation: { parentId: owner, parentMachine: host, status, task: '', depth: depth + 1 },
-            } as Session, link.machine, source);
-          }),
-        ]);
-        return branches.flat();
+        return walk(envId, parentId, 0, await read(envId, parentId), JSON.parse(remoteKey));
       };
       try {
-        const rows = await walk(envId, parentId, 0, await read(envId, parentId), JSON.parse(remoteKey));
-        if (stale) return;
-        const next = new Map(rows.map(row => [keyOf(row), row]));
-        for (const [key, update] of updates) {
-          if (update.version <= loadVersion) continue;
-          const row = next.get(key);
-          if (row) next.set(key, { ...row, session: update.session });
-          else next.set(key, { session: update.session, envId: key.split('/')[0], depth: Math.max(0, (update.session.delegation?.depth ?? 1) - 1) });
+        const show = (rows: TeamMember[]) => {
+          const next = new Map(rows.map(row => [keyOf(row), row]));
+          for (const [key, update] of updates) {
+            if (update.version <= loadVersion) continue;
+            const row = next.get(key);
+            if (row) next.set(key, { ...row, session: update.session });
+            else next.set(key, { session: update.session, envId: key.split('/')[0], depth: Math.max(0, (update.session.delegation?.depth ?? 1) - 1) });
+          }
+          published = true;
+          publish([...next.values()].filter(m => !m.session.archived));
+        };
+        // The first list does not wait for other machines: one that is off can
+        // take seconds to fail. Their helpers show as this chat last knew them.
+        if (!published && !remembered.current.length && remote.length) {
+          const rows = await tree((machine, id) => machine === envId ? read(machine, id) : Promise.resolve({ sessions: [], offline: false, unread: true }));
+          if (stale) return;
+          show(rows);
         }
-        published = true;
-        publish([...next.values()].filter(m => !m.session.archived));
+        const rows = await tree(read);
+        if (stale) return;
+        show(rows);
       } finally {
         loading = false;
         if (again && !stale) { again = false; void load(); }
