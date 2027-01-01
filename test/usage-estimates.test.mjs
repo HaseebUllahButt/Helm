@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { build } from 'esbuild';
 
 process.env.XDG_DATA_HOME = mkdtempSync(join(tmpdir(), 'helm-usage-xdg-'));
+process.env.GEMINI_CLI_HOME = process.env.GEMINI_HOME = join(process.env.XDG_DATA_HOME, 'gemini');
 const { UsageReader, ESTIMATED_FOLDER } = await import('../packages/usage/src/index.js');
 const bundle = await build({ entryPoints: ['apps/web/src/usageCache.ts'], bundle: true, write: false, format: 'esm', platform: 'browser' });
 const { mergeReports } = await import('data:text/javascript;base64,' + Buffer.from(bundle.outputFiles[0].text).toString('base64'));

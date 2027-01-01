@@ -197,6 +197,50 @@ test('a native approval keeps its one card through Helm restarts and is answered
   } finally { await sessions.stop(); }
 });
 
+test('a question settled without Helm ends its hook, and an old one asked again stays closed', { timeout: 20_000 }, async (t) => {
+  const { spawn } = await import('node:child_process');
+  const { createConnection } = await import('node:net');
+  const { processArgv } = await import('../packages/connect/src/procinfo.js');
+  const { hookSocketPath } = await import('../packages/connect/src/claude-hooks.js');
+  const question = { hook_event_name: 'PermissionRequest', tool_name: 'Bash', tool_input: { command: 'ls' } };
+  /** A hook left over from before a restart asks under the id it already has. */
+  const askAgain = (ask) => new Promise((resolve, reject) => {
+    const socket = createConnection(hookSocketPath());
+    t.after(() => socket.destroy());
+    socket.on('error', reject).on('data', (data) => resolve(JSON.parse(data).output));
+    socket.write(JSON.stringify({ native: 'native-test', event: question, ask }) + '\n');
+  });
+  const home = join(root, 'claude-settled');
+  mkdirSync(join(home, 'sessions'), { recursive: true });
+  const fake = spawn('bash', ['-c', 'exec -a claude sleep 30'], { cwd: root, stdio: 'ignore' });
+  t.after(() => fake.kill());
+  await until(() => processArgv(fake.pid)?.[0] === 'claude');
+  let sessions = create();
+  t.after(() => sessions.stop());
+  await sessions.hooks;
+  const waiting = sendHook('native-test', question);
+  await until(() => sessions.events.pending('native-test').length === 1);
+  const { requestId } = sessions.events.pending('native-test')[0];
+  await sendHook('native-test', { hook_event_name: 'PostToolUse' });
+  assert.equal(await waiting, null, 'the hook does not wait for the next Helm');
+  await sendHook('native-test', { hook_event_name: 'Stop' });
+  assert.equal(await askAgain(requestId.slice('hook-'.length)), null);
+  assert.equal(sessions.get('native-test').status, 'idle');
+
+  // Settled while Helm was away: the card is still open, but Claude is idle.
+  void askAgain('missed').catch(() => {});
+  await until(() => sessions.events.pending('native-test').length === 1);
+  await sessions.stop();
+  sessions = create();
+  await sessions.hooks;
+  Object.assign(sessions.get('native-test'), { nativeHome: home, nativePid: process.pid, engineSessionId: 'conv-settled' });
+  writeFileSync(join(home, 'sessions', `${fake.pid}.json`), JSON.stringify({
+    pid: fake.pid, sessionId: 'conv-settled', cwd: root, kind: 'interactive', status: 'idle', statusUpdatedAt: 1 }));
+  assert.equal(await askAgain('missed'), null);
+  assert.equal(sessions.events.pending('native-test').length, 0);
+  assert.equal(sessions.get('native-test').status, 'idle');
+});
+
 test('a restart clears an orphaned native approval card', async () => {
   const first = create();
   await first.hooks;
@@ -390,6 +434,50 @@ test("a terminal Claude's own busy/idle word fixes what hooks miss, never a newe
     say('busy', Date.now() + 1);
     await until(() => sessions.get('native-test').status === 'working');
   } finally { await sessions.stop(); }
+});
+
+test('a terminal Claude that gets busy by itself is not finished again, and a real turn is', async (t) => {
+  const { spawn } = await import('node:child_process');
+  const { processArgv } = await import('../packages/connect/src/procinfo.js');
+  const home = join(root, 'claude-unasked');
+  mkdirSync(join(home, 'sessions'), { recursive: true });
+  const fake = spawn('bash', ['-c', 'exec -a claude sleep 30'], { cwd: root, stdio: 'ignore' });
+  t.after(() => fake.kill());
+  await until(() => processArgv(fake.pid)?.[0] === 'claude');
+  const say = (status) => writeFileSync(join(home, 'sessions', `${fake.pid}.json`), JSON.stringify({
+    pid: fake.pid, sessionId: 'conv-unasked', cwd: root, kind: 'interactive', status, statusUpdatedAt: Date.now() + 1 }));
+  const sessions = create();
+  t.after(() => sessions.stop());
+  await sessions.hooks;
+  const hook = (hook_event_name, more) => sendHook('native-test', { hook_event_name, ...more });
+  const chat = () => sessions.get('native-test');
+  const turns = (status) => until(() => chat().status === status, 10_000);
+  Object.assign(chat(), { nativeHome: home, nativePid: process.pid, engineSessionId: 'conv-unasked' });
+  await hook('UserPromptSubmit');
+  await hook('Stop');
+  const finished = chat().updatedAt;
+
+  // Busy and idle again, with no turn.
+  say('busy'); await turns('working');
+  say('idle'); await turns('idle');
+  assert.equal(chat().updatedAt, finished);
+  // Compacting an idle chat.
+  await hook('PreCompact', { trigger: 'auto' });
+  assert.equal(chat().status, 'working');
+  await hook('PostCompact');
+  say('idle'); await turns('idle');
+  assert.equal(chat().updatedAt, finished);
+
+  // A turn it starts by itself ends with Stop, even when the file says idle first.
+  say('busy'); await turns('working');
+  say('idle'); await turns('idle');
+  await hook('Stop');
+  const own = chat().updatedAt;
+  assert.ok(own > finished);
+  // A prompt, then an interrupt: no Stop, but a turn.
+  await hook('UserPromptSubmit');
+  say('idle'); await turns('idle');
+  assert.ok(chat().updatedAt > own);
 });
 
 test('a terminal Claude stays blank until the first message', async () => {

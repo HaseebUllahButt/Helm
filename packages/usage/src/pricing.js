@@ -186,9 +186,13 @@ export function otherRatesFor(modelName, date) {
   return undefined;
 }
 
+// Gemini rates: https://aistudio.google.com/docs/pricing (checked 2027-01-01).
 export const ANTIGRAVITY_PRICING = {
+  'gemini-helium': { input: 1.5, cachedInput: 0.075, output: 7.5 },
+  'gemini-4-hydrogen': { input: 1.5, cachedInput: 0.075, output: 7.5 },
+  'gemini-3.8-flash': { input: 1.5, cachedInput: 0.15, output: 7.5 },
   'gemini-3.7-flash': { input: 0.75, cachedInput: 0.1875, output: 3.75 },
-  'gemini-3.6-flash': { input: 0.5, cachedInput: 0.125, output: 3.0 },
+  'gemini-3.6-flash': { input: 1.5, cachedInput: 0.15, output: 7.5 },
   'gemini-3.5-flash': { input: 0.5, cachedInput: 0.125, output: 3.0 },
   'gemini-3.1-pro': { input: 1.25, cachedInput: 0.3125, output: 5.0 },
   'claude-opus-4-6': { input: 15.0, cachedInput: 1.875, output: 75.0 },
@@ -196,11 +200,25 @@ export const ANTIGRAVITY_PRICING = {
   'gpt-oss-120b': { input: 1.0, cachedInput: 0.1, output: 6.0 },
 };
 
+// Half price through 2026-12-31, which ends at midnight Pacific.
+const GEMINI_PROMO_END = '2027-01-01T08';
+const GEMINI_PROMO = { input: 0.75, cachedInput: 0.075, output: 3.75 };
+
+/** An Antigravity model's rates on the day the tokens were spent, or undefined. */
+export function antigravityRatesFor(modelName, date) {
+  const name = normalizeAntigravityModelName(modelName);
+  if (date && date < GEMINI_PROMO_END && /^gemini-3\.[68]-flash$/.test(name)) return GEMINI_PROMO;
+  return Object.hasOwn(ANTIGRAVITY_PRICING, name) ? ANTIGRAVITY_PRICING[name] : undefined;
+}
+
 export function normalizeAntigravityModelName(modelName) {
-  const name = String(modelName || 'unknown').replace(/-\d{4}-\d{2}-\d{2}$/, '');
-  if (/^gemini-3\.7-flash(?:-exp)?(?:-agent)?(?:-a)?$/.test(name)) return 'gemini-3.7-flash';
+  const name = String(modelName || 'unknown').replace(/-\d{4}-\d{2}-\d{2}$/, '').replace(/^(gemini-.*)-(?:minimal|low|medium|high|xhigh|max)$/, '$1');
+  // The chat files say "gemini-4-helium"; Google sells it as Gemini Helium.
+  if (/^gemini-(?:4-)?helium$/.test(name)) return 'gemini-helium';
+  // Test builds of one model: -exp-a, -exp-b, -n.
+  if (/^gemini-3\.[78]-flash(?:-exp)?(?:-agent)?(?:-[a-z])?$/.test(name)) return name.slice(0, 'gemini-3.7-flash'.length);
   if (/^gemini-3\.6-flash(?:-tiered)?$/.test(name)) return 'gemini-3.6-flash';
-  if (/^gemini-3\.5-flash(?:-extra-low|-low)?$/.test(name)) return 'gemini-3.5-flash';
+  if (/^gemini-3\.5-flash(?:-extra)?$/.test(name)) return 'gemini-3.5-flash';
   if (/^gemini-3\.1-pro(?:-low)?$/.test(name)) return 'gemini-3.1-pro';
   if (/^claude-(?:opus|sonnet)-4-6-thinking$/.test(name)) return name.replace(/-thinking$/, '');
   if (name === 'gpt-oss-120b-medium') return 'gpt-oss-120b';
@@ -257,7 +275,7 @@ export function cacheRatesFor(modelName, engine, asOfDate) {
     }
     case 'antigravity':
     case 'agy':
-      return flat(ANTIGRAVITY_PRICING[normalizeAntigravityModelName(modelName)]);
+      return flat(antigravityRatesFor(modelName, asOfDate));
     default: {
       const r = otherRatesFor(modelName, asOfDate);
       return r ? { input: r.input, cacheRead: r.cachedInput, cacheWrite: r.cacheWrite ?? r.input } : null;
@@ -285,7 +303,7 @@ export function priceBucket(engine, modelName, tokens, date) {
     return c ? { ...c, total: c.input + c.output + c.cacheWrite + c.cacheRead } : null;
   }
   if (engine === 'antigravity' || engine === 'agy') {
-    const r = ANTIGRAVITY_PRICING[normalizeAntigravityModelName(modelName)];
+    const r = antigravityRatesFor(modelName, date);
     if (!r) return null;
     const input = ((tokens.input || 0) * r.input) / 1e6;
     const cacheRead = ((tokens.cacheRead || 0) * r.cachedInput) / 1e6;

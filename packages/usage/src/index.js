@@ -1,6 +1,6 @@
 import { join } from 'node:path';
 import { homedir } from 'node:os';
-import { existsSync, readdirSync } from 'node:fs';
+import { existsSync, readdirSync, realpathSync } from 'node:fs';
 import { Scanners } from './scanners.js';
 import { splitKey, blankStats, addStats, loadIndex, saveIndex } from './scan-cache.js';
 import { priceBucket, cacheRatesFor, providerOf } from './pricing.js';
@@ -68,6 +68,28 @@ function devinDatabases() {
 }
 
 /**
+ * The chat folders of the Antigravity CLI (`agy`) or of its ACP agent. A
+ * second account is another home: one a profile names, or one of the Google
+ * profile folders that a wrapper script switches HOME to, which no profile
+ * can show. Those often link to one shared folder, and it counts once.
+ */
+function antigravityChats(engine, profiles) {
+  const cli = engine === 'agy', env = cli ? 'GEMINI_CLI_HOME' : 'GEMINI_HOME';
+  const homes = profiles.filter((p) => p.engine === engine && p.env?.[env]).map((p) => expand(p.env[env]));
+  if (process.env[env]) homes.push(process.env[env]);
+  else {
+    homes.push(expand(cli ? '~/.gemini' : '~/.helm/antigravity'));
+    const others = join(HOME, '.config', 'google-cli-profiles');
+    if (cli && existsSync(others)) homes.push(...readdirSync(others).map((name) => join(others, name, '.gemini')));
+  }
+  const found = new Set();
+  for (const home of homes) {
+    try { found.add(realpathSync(join(home, cli ? 'antigravity-cli' : 'antigravity-acp', 'conversations'))); } catch { /* not used here */ }
+  }
+  return [...found];
+}
+
+/**
  * Database-backed ledgers are global to the data dir, not under an account
  * home a profile names - so they are read whether or not any profile still
  * points at the engine. An opencode install that was removed after spending
@@ -78,6 +100,8 @@ const DB_STORES = {
   opencode: opencodeDatabases,
   opencode2: opencodeDatabases,
   devin: devinDatabases,
+  agy: (profiles) => antigravityChats('agy', profiles),
+  antigravity: (profiles) => antigravityChats('antigravity', profiles),
 };
 
 /**
@@ -183,7 +207,7 @@ export class UsageReader {
     // evidence, not a profile. Reading them unconditionally is what keeps a
     // removed CLI - or an engine with no alias at all - inside the total.
     for (const [engine, find] of Object.entries(DB_STORES)) {
-      const dbs = find();
+      const dbs = find(profiles);
       if (!dbs.length) continue;
       const account = `${engine}|`;
       if (!seen.has(account)) {
@@ -195,7 +219,8 @@ export class UsageReader {
       }
       for (const db of dbs) {
         try {
-          const got = await this.scanners.scanDatabase(engine, db, opts);
+          const got = engine === 'agy' || engine === 'antigravity' ? await this.scanners.scanAntigravity(db, opts)
+            : await this.scanners.scanDatabase(engine, db, opts);
           fold(got.buckets, account, engine);
           stats = addStats(stats, got.stats);
         } catch { /* one unreadable store must not lose the rest */ }

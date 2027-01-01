@@ -928,10 +928,15 @@ export class Sessions extends EventEmitter {
               ...(current.mode ? { mode: current.mode } : {}),
             });
             const owners = claudeOwners?.get(current.id)?.filter((owner) => owned(owner.pid)) ?? [];
-            s.status = claudeLiveStatus(owners) ?? current.status ?? s.status;
+            const status = claudeLiveStatus(owners) ?? current.status ?? s.status;
+            // Its hooks say when a turn ends. The transcript also changes without one.
+            const hooked = s.nativeChat && s.engine === 'claude';
+            const asking = [...this.#natives.hookAsks.values()].some((a) => a.id === s.id);
+            if (!hooked) s.status = status;
+            else if (!asking) this.#natives.claudeStatus(s, status, { why: 'its session file' });
             s.turns = current.turns;
             if (!s.titleBy) s.title = current.title || s.title;
-            s.updatedAt = Math.max(s.updatedAt, current.updatedAt || 0);
+            if (!hooked || s.status !== 'idle') s.updatedAt = Math.max(s.updatedAt, current.updatedAt || 0);
             this.#save();
           }
         }
