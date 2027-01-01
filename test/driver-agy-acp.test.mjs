@@ -97,6 +97,7 @@ test('agy-acp: profile args precede acp --stdio, explicit effort wins, auto stay
   const sets = wire.filter(m => m.method === 'session/set_config_option').map(m => [m.params.configId, m.params.value]);
   assert.deepEqual(sets, [['model', 'gemini-helium'], ['mode', 'auto'], ['thought_level', 'low']]);
   assert.equal(log.of('settings').some(e => e.effort === 'xhigh'), false);
+  assert.equal(driver.splitModel, 'gemini-helium-xhigh');
   assert.equal(driver.mode, 'auto');
   assert.deepEqual(await driver.availableCommands(), [{ name: 'compact', description: 'Compact', source: 'agy' }]);
   await driver.sendWithAttachments('look', [{ mime: 'image/png', data: 'aGVsbG8=' }]);

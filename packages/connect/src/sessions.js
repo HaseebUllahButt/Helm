@@ -2729,6 +2729,11 @@ export class Sessions extends EventEmitter {
     return [...new Set(chats.map((s) => s.model))].slice(0, count);
   }
 
+  /** Whether a chat runs the asked model, also when the CLI splits the name into a model and a thinking level. */
+  runsModel(id, model) {
+    return this.get(id).model === model || this.#drivers.get(id)?.splitModel === model;
+  }
+
   get(id) {
     const s = this.#index.get(id);
     if (!s) throw new Error(`unknown session: ${id}`);

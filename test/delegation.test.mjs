@@ -926,6 +926,24 @@ test('a refused model or permission mode fails before the task is sent', async (
   assert.equal([...drivers.values()].some((d) => d.sent), false);
 });
 
+test('a model name that holds a thinking level starts when the CLI took both parts', async (t) => {
+  let took = true;
+  const { sessions } = setup(t, (opts) => {
+    const d = new FakeDriver(opts);
+    if (opts.env.HELM_ENGINE === 'claude') d.start = async () => {
+      d.splitModel = took ? 'helium-xhigh' : null;
+      d.push('settings', { model: 'helium', effort: took ? 'xhigh' : 'low' });
+    };
+    return d;
+  });
+  const parent = await sessions.start({ cwd: process.env.HELM_DIR, profileId: 'codex-main' });
+  const start = () => sessions.delegate({ id: parent.id, profileId: 'claude-main', model: 'helium-xhigh', task: 'Inspect' });
+  const { session } = await start();
+  assert.equal(session.model, 'helium');
+  took = false;
+  await assert.rejects(start, /refused.*no task was sent/);
+});
+
 test('a read-only parent stays read only across CLIs and cannot request a bypass', async (t) => {
   const { saveSubagentPrefs } = await import('../packages/connect/src/settings.js');
   saveSubagentPrefs(profiles[0], { mode: 'full' });
