@@ -5,6 +5,7 @@ import { mkdtempSync, mkdirSync, writeFileSync, readFileSync, rmSync } from 'nod
 import { join } from 'node:path';
 import { tmpdir } from 'node:os';
 import { externalFixtures } from './helpers/external-fixtures.mjs';
+import { apply, emptyLog } from '../apps/web/src/session/types.ts';
 
 const root = mkdtempSync(join(tmpdir(), 'helm-external-open-'));
 Object.assign(process.env, {
@@ -74,6 +75,28 @@ test('a device that continues a chat also gets the start of an old step that goe
     assert.deepEqual(rest.events.filter(e => e.id === 'long').map(e => e.type), ['item.start', 'item.delta']);
     assert.equal(rest.events[0].type, 'turn.start', 'with the turn that the step belongs to');
     assert.ok(rest.events.every(e => e.seq < 50 || e.seq > mark), 'and nothing that the device holds');
+  } finally { await sessions.stop(); }
+});
+
+test('a larger page on reconnect cannot reopen a sent message from before the saved page', async () => {
+  const sessions = new Sessions({});
+  const id = 'reconnect-queue';
+  try {
+    sessions.get = () => ({ id });
+    const add = e => sessions.events.append(id, e);
+    add({ type: 'turn.start', turnId: 'local-old', queued: true, text: 'done' });
+    add({ type: 'turn.deliver', turnId: 'local-old' });
+    add({ type: 'turn.start', turnId: 'answer', inputId: 'local-old', text: 'done' });
+    add({ type: 'turn.done', turnId: 'answer', status: 'ok' });
+    add({ type: 'turn.start', turnId: 'next', text: 'next' });
+    add({ type: 'turn.done', turnId: 'local-old', status: 'ok' });
+    const { seq, at, type } = add({ type: 'turn.start', turnId: 'local-new', queued: true, text: 'still waiting' });
+    const saved = sessions.history(id, { tail: 1 });
+    const rest = sessions.history(id, { tail: 3, have: { last: seq, seq, at, type, first: saved.firstSeq } });
+    assert.equal(rest.resumed, true);
+    const state = emptyLog();
+    for (const e of [...rest.events, ...saved.events].sort((a, b) => a.seq - b.seq)) apply(state, e);
+    assert.deepEqual(state.turns.filter(t => t.queued && !t.done).map(t => t.id), ['local-new']);
   } finally { await sessions.stop(); }
 });
 

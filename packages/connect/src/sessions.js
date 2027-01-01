@@ -2138,6 +2138,12 @@ export class Sessions extends EventEmitter {
       const ids = new Set(rest.map((e) => e.id).filter(Boolean));
       const starts = events.filter((e) => e.type === 'item.start' && ids.has(e.id));
       const turns = new Set([...rest, ...starts].map((e) => e.turnId).filter(Boolean));
+      // A wider page can put a queue entry before the page and its close
+      // inside it, both older than the device's first saved event. Send
+      // the close too, or reconnecting puts the message back in the queue.
+      for (const e of events) {
+        if (e.seq < w.firstSeq && !holds(e) && e.type === 'turn.start' && e.queued) turns.add(e.turnId);
+      }
       events = events.filter((e) => e.seq > have.last || (!holds(e) && (e.seq < w.firstSeq
         || starts.includes(e) || (e.type.startsWith('turn.') && turns.has(e.turnId)))));
       return { events, resumed: true, pending: pending.map(forWire), last,

@@ -23,7 +23,8 @@ import { idb, txn } from '../idb';
 // Version 1 windows could attach a running turn to a queued steering ticket.
 // Version 2 could hold a sent picture as a bare file reference, shown as
 // "Image removed". Fetch a corrected window instead of continuing from it.
-const SHAPE = 3;
+// Version 3 could keep a sent queue entry without the event that closed it.
+const SHAPE = 4;
 /** How many chats to keep records for: every chat read ahead (readAhead.ts), and as many again opened by hand. */
 const MAX_SESSIONS = 160;
 /** And how many for the much smaller message records. */
@@ -102,7 +103,7 @@ export function loadHeads(): Promise<void> {
     if (!db) return;
     await new Promise<void>((resolve) => {
       const cursor = db.transaction('session-logs', 'readonly').objectStore('session-logs')
-        .index('head').openKeyCursor(IDBKeyRange.bound([SHAPE], [SHAPE, []]));
+        .index('head').openKeyCursor(IDBKeyRange.bound([3], [SHAPE, []]));
       cursor.onerror = () => resolve();
       cursor.onsuccess = () => {
         const at = cursor.result;
@@ -120,12 +121,26 @@ export const inMemory = (env: string, sessionId: string) => hot.has(`${env}:${se
 // A press and the screen it opens can ask for the same saved chat.
 // Share only concurrent reads. Never put an old read over a newer save.
 const reading = new Map<string, Promise<Record | undefined>>();
+// Refresh only affected chats. A start before the saved page is partial
+// history, so only the machine can say if that message is still waiting.
+function needsQueueRefresh({ first, events }: Record) {
+  if (!first || !events) return false;
+  const sent = new Set<string>();
+  for (const e of events) {
+    if (e.seq >= first && !sent.size) break;
+    if (e.type === 'turn.deliver' && !e.requeued && e.seq < first) sent.add(e.turnId);
+    else if (e.type === 'turn.start' && e.inputId && !e.tentative) sent.delete(e.inputId);
+    else if (['turn.done', 'turn.remove', 'turn.accept', 'turn.deliver'].includes(e.type)) sent.delete(e.turnId);
+  }
+  return sent.size > 0;
+}
 function readRecord(key: string) {
   const cached = recall(key);
   if (cached) return Promise.resolve(cached);
   const current = reading.get(key);
   if (current) return current;
   const read = txn<Record | undefined>('session-logs', 'readonly', s => s.get(key)).then(record => {
+    if (record?.shape === 3 && !needsQueueRefresh(record)) record.shape = SHAPE;
     if (reading.get(key) !== read) return record;
     if (record?.shape === SHAPE) { remember(record); if (record.kind !== 'messages') heads.set(key, record.last ?? 0); }
     else heads.delete(key);
