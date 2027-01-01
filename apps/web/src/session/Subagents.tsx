@@ -62,7 +62,7 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
   const [agents, setAgents] = useState<CliAgent[]>([]);
   const seed = (team ?? []).filter((member) => member.depth === 0).map((member) => member.session);
   const [sessions, setSessions] = useState<Session[]>(seed);
-  const liveTeam = useThreadTeam(client, env.id, parent.id, parent.remoteHelpers);
+  const liveTeam = useThreadTeam(client, env.id, parent.id, parent.remoteHelpers, team);
   useEffect(() => { if (liveTeam === TEAM_UNREAD) return; setSessions(liveTeam.map((member) => member.session)); setListed(true); setRevision((n) => n + 1); }, [liveTeam]);
   const [listed, setListed] = useState(seed.length > 0);
   const [account, setAccount] = useState(parent.profileId ?? '');

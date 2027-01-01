@@ -248,6 +248,7 @@ test('chat shows reconnect beside an approval and keeps Stop for offline helpers
       window.calls.push({method,params});
       if (method==='session.delivery-setting') return {on:window.numbered};
       if (method==='session.events') return {session:chat,events:[],pending:params.id==='approval-chat'?[request]:[],last:0};
+      if (method==='session.list' && envId==='away' && window.silent) return new Promise(()=>{});
       if (method==='session.list') return {sessions:envId==='away'?[child]:[]};
       if (method==='session.watch') return {last:0};
       if (method==='model.list') return {models:[],modes:[]};
@@ -282,4 +283,7 @@ test('chat shows reconnect beside an approval and keeps Stop for offline helpers
   assert.deepEqual(call.params, { id: 'approval-chat', recoveryAt: 421, reconnect: true });
   await page.evaluate(() => { window.numbered = false; window.draw(false, false); });
   await page.getByRole('button', { name: 'Stop the agent' }).waitFor();
+  // A machine that does not answer must not hold back the whole list.
+  await page.evaluate(() => { window.silent = true; window.draw(true, true); });
+  await page.getByRole('button', { name: 'Agents' }).getByText('1', { exact: true }).waitFor();
 });

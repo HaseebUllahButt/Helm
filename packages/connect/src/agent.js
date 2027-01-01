@@ -2732,7 +2732,9 @@ export class Daemon {
       }
 
       case M.SESSION_LIST: {
-        if (p.parentId) await this.sessions.reconcileRemoteHelpers(p.parentId);
+        // Not awaited: one machine that is off held back every helper on this
+        // one. A state that changed goes out as the chat's own update.
+        if (p.parentId) void this.sessions.reconcileRemoteHelpers(p.parentId);
         const one = p.includeDelegations === true && !p.parentId && !p.projects && FULL_ID.test(p.find) ? this.sessions.listOne(p.find) : null;
         let sessions = one ?? await this.sessions.list({ parentId: p.parentId, includeDelegations: p.includeDelegations === true, includeDetected: p.includeDetected === true, nested: p.nested === true });
         // `helm thread <id>` and the like look for one chat on every machine.
