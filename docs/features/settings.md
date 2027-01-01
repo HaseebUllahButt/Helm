@@ -82,6 +82,10 @@
   Usage and Dashboard share account rows. Check both screens.
   Today has no chart. All shows weekly totals after 62 days. One line at the
   end names the machines that did not report.
+- **Antigravity:** Helm reads the chat files of `agy` and the ACP agent, also
+  in `~/.config/google-cli-profiles/*`. Linked folders count once.
+- **Logos:** a model shows its maker's logo (`makerMarks.ts`), or the logo of
+  the tool that ran it when no maker is known.
 - **Traps:** A model without a rate shows **No price**, and Usage counts those
   models under the chart. Use Add price to fill the rate. The browser saves these rates and sends them with each report request.
   Machines and hubs use them only for models with no known price.

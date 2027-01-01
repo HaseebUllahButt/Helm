@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync, appendFileSync, mkdirSync, statSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, writeFileSync, appendFileSync, mkdirSync, statSync, readFileSync, symlinkSync } from 'node:fs';
 import { DatabaseSync } from 'node:sqlite';
 import { createRequire } from 'node:module';
 import { tmpdir } from 'node:os';
@@ -11,6 +11,7 @@ import { build } from 'esbuild';
 // profile names them - so point it at scratch space, or the machine this
 // suite happens to run on would leak its own history into every total.
 process.env.XDG_DATA_HOME = mkdtempSync(join(tmpdir(), 'helm-usage-xdg-'));
+process.env.GEMINI_CLI_HOME = process.env.GEMINI_HOME = join(process.env.XDG_DATA_HOME, 'gemini');
 
 const { UsageReader, foldBuckets } = await import('../packages/usage/src/index.js');
 const { FileRollupCache, foldLinesFrom, bucketKey } =
@@ -393,6 +394,40 @@ test('a database ledger counts even with no profile naming it', async () => {
   } finally {
     rmSync(join(process.env.XDG_DATA_HOME, 'devin-test'), { recursive: true, force: true });
   }
+});
+
+/** One protobuf message from [field, value] pairs: numbers, text and nested messages. */
+const proto = (...pairs) => Buffer.concat(pairs.map(([field, value]) => {
+  const varint = (n) => { const out = []; for (; n > 127; n = Math.floor(n / 128)) out.push(n % 128 + 128); return Buffer.from([...out, n]); };
+  if (typeof value === 'number') return Buffer.concat([varint(field * 8), varint(value)]);
+  return Buffer.concat([varint(field * 8 + 2), varint(value.length), Buffer.from(value)]);
+}));
+
+test('Antigravity chats are counted and priced on the day of each call, once per folder, and stay after a delete', async () => {
+  const home = tmp(), linked = tmp(), chats = join(home, 'antigravity-cli', 'conversations');
+  mkdirSync(chats, { recursive: true });
+  symlinkSync(join(home, 'antigravity-cli'), join(linked, 'antigravity-cli'));
+  const db = new DatabaseSync(join(chats, 'a.db'));
+  db.exec('CREATE TABLE gen_metadata (idx INTEGER, data BLOB); CREATE TABLE steps (idx INTEGER, metadata BLOB)');
+  const call = (idx, step, model, ...counts) => db.prepare('INSERT INTO gen_metadata VALUES (?, ?)')
+    .run(idx, proto([1, proto([4, proto([1, 1559], ...counts)], [19, model])], [2, Buffer.from([step])]));
+  const step = (idx, at) => db.prepare('INSERT INTO steps VALUES (?, ?)').run(idx, proto([1, proto([1, Date.parse(at) / 1000])]));
+  step(1, '2026-12-30T10:00:00Z'); step(5, '2027-01-02T10:00:00Z');
+  call(0, 1, 'gemini-4-helium', [2, 1_000_000], [3, 100_000], [9, 60_000]);
+  call(1, 5, 'gemini-4-helium', [2, 1000], [3, 200], [5, 1_000_000]);
+  call(2, 5, 'gemini-4-helium'); // failed: no counts
+  db.close();
+  writeFileSync(join(chats, 'b.db'), 'not a database');
+  try {
+    const profiles = [home, linked].map((dir, i) => ({ id: `g${i}`, engine: 'agy', env: { GEMINI_CLI_HOME: dir } }));
+    const reader = new UsageReader();
+    const r = await reader.report(profiles, {});
+    assert.deepEqual(r.groups.map((g) => [g.engine, g.model, g.turns, g.input, g.output, g.cacheRead, g.reasoning, g.unpriced]),
+      [['agy', 'gemini-helium', 2, 1_001_000, 100_200, 1_000_000, 60_000, false]]);
+    assert.deepEqual(r.daily.map((d) => [d.date, +d.costUsd.toFixed(4)]), [['2026-12-30', 2.25], ['2027-01-02', 0.078]]);
+    rmSync(join(chats, 'a.db'));
+    assert.equal((await reader.report(profiles, {})).totals.turns, 2);
+  } finally { rmSync(home, { recursive: true, force: true }); rmSync(linked, { recursive: true, force: true }); }
 });
 
 const OPENCODE_CHATS = `(id TEXT PRIMARY KEY, model TEXT, cost REAL DEFAULT 0, tokens_input INTEGER DEFAULT 0, tokens_output INTEGER DEFAULT 0,

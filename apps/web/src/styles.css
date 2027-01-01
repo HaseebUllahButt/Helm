@@ -628,6 +628,7 @@ code, pre, kbd { font-family: var(--mono); }
 .mark.omp      { background: color-mix(in srgb, var(--omp) 11%, transparent);      color: var(--omp); }
 .mark.vibe     { background: color-mix(in srgb, var(--vibe) 11%, transparent);     color: var(--vibe); }
 .mark.shell    { background: color-mix(in srgb, var(--emerald) 12%, transparent);  color: var(--emerald); }
+.mark.maker    { background: color-mix(in srgb, var(--maker, var(--mono-mark)) 12%, transparent); color: var(--maker, var(--mono-mark)); }
 
 .mdot { width: 7px; height: 7px; border-radius: 50%; flex: none; margin: 0 4px; }
 .mdot.on { background: var(--ok); box-shadow: var(--ok-glow); }
@@ -2180,7 +2181,7 @@ button.sheet-editlink:hover { color: var(--text); text-decoration-color: current
 /* The marks keep their dark tile and their own colours in every theme. */
 :root[data-theme="light"] .mark { background: #1d2027; }
 /* A letter mark takes its colour from the text token, which is dark here. */
-:root[data-theme="light"] .mark:not(.claude):not(.codex):not(.opencode):not(.opencode2):not(.devin):not(.agy):not(.grok):not(.cursor):not(.pi):not(.muse):not(.gemini):not(.kimi):not(.omp):not(.vibe):not(.shell) { color: #b9bfcb; }
+:root[data-theme="light"] .mark:not(.claude):not(.codex):not(.opencode):not(.opencode2):not(.devin):not(.agy):not(.grok):not(.cursor):not(.pi):not(.muse):not(.gemini):not(.kimi):not(.omp):not(.vibe):not(.shell):not(.maker) { color: #b9bfcb; }
 :root[data-theme="light"] .mark.claude    { background: color-mix(in srgb, #d97757 14%, #14161b); }
 :root[data-theme="light"] .mark.codex,
 :root[data-theme="light"] .mark.opencode,
@@ -2190,6 +2191,7 @@ button.sheet-editlink:hover { color: var(--text); text-decoration-color: current
 :root[data-theme="light"] .mark.cursor,
 :root[data-theme="light"] .mark.pi,
 :root[data-theme="light"] .mark.kimi,
+:root[data-theme="light"] .mark.maker,
 :root[data-theme="light"] .mark.muse      { background: #14161b; }
 :root[data-theme="light"] .mark.agy       { background: color-mix(in srgb, #3186ff 12%, #14161b); }
 :root[data-theme="light"] .mark.gemini    { background: color-mix(in srgb, #9b72cb 12%, #14161b); }
