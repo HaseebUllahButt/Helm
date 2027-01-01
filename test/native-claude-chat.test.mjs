@@ -436,6 +436,50 @@ test("a terminal Claude's own busy/idle word fixes what hooks miss, never a newe
   } finally { await sessions.stop(); }
 });
 
+test('a terminal Claude that gets busy by itself is not finished again, and a real turn is', async (t) => {
+  const { spawn } = await import('node:child_process');
+  const { processArgv } = await import('../packages/connect/src/procinfo.js');
+  const home = join(root, 'claude-unasked');
+  mkdirSync(join(home, 'sessions'), { recursive: true });
+  const fake = spawn('bash', ['-c', 'exec -a claude sleep 30'], { cwd: root, stdio: 'ignore' });
+  t.after(() => fake.kill());
+  await until(() => processArgv(fake.pid)?.[0] === 'claude');
+  const say = (status) => writeFileSync(join(home, 'sessions', `${fake.pid}.json`), JSON.stringify({
+    pid: fake.pid, sessionId: 'conv-unasked', cwd: root, kind: 'interactive', status, statusUpdatedAt: Date.now() + 1 }));
+  const sessions = create();
+  t.after(() => sessions.stop());
+  await sessions.hooks;
+  const hook = (hook_event_name, more) => sendHook('native-test', { hook_event_name, ...more });
+  const chat = () => sessions.get('native-test');
+  const turns = (status) => until(() => chat().status === status, 10_000);
+  Object.assign(chat(), { nativeHome: home, nativePid: process.pid, engineSessionId: 'conv-unasked' });
+  await hook('UserPromptSubmit');
+  await hook('Stop');
+  const finished = chat().updatedAt;
+
+  // Busy and idle again, with no turn.
+  say('busy'); await turns('working');
+  say('idle'); await turns('idle');
+  assert.equal(chat().updatedAt, finished);
+  // Compacting an idle chat.
+  await hook('PreCompact', { trigger: 'auto' });
+  assert.equal(chat().status, 'working');
+  await hook('PostCompact');
+  say('idle'); await turns('idle');
+  assert.equal(chat().updatedAt, finished);
+
+  // A turn it starts by itself ends with Stop, even when the file says idle first.
+  say('busy'); await turns('working');
+  say('idle'); await turns('idle');
+  await hook('Stop');
+  const own = chat().updatedAt;
+  assert.ok(own > finished);
+  // A prompt, then an interrupt: no Stop, but a turn.
+  await hook('UserPromptSubmit');
+  say('idle'); await turns('idle');
+  assert.ok(chat().updatedAt > own);
+});
+
 test('a terminal Claude stays blank until the first message', async () => {
   class FreshHost extends Host { nativeSessions() { return [{ id: 'native-blank', engine: 'claude', nativeChat: true, cwd: root, createdAt: 1 }]; } }
   const sessions = create(new FreshHost());
