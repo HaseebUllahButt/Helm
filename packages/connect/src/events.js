@@ -320,6 +320,11 @@ function retain(tail, older, full = event => event, legacy) {
     context.push(anchor(event));
   }
   if (visuals.size) for (const event of older()) if (event.type === 'item.done' && visuals.has(event.id)) context.push(anchor(event));
+  // A saved reply can name a queued message whose close came *after*
+  // the reply started. Find that message before walking past its close.
+  for (const event of older()) {
+    if (event.inputId && owners.has(event.turnId)) owners.add(event.inputId);
+  }
   for (const event of older()) {
     if (!TURN_CONTEXT.has(event.type)) continue;
     const fallback = implicit && event.type === 'turn.start';
