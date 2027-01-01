@@ -55,6 +55,8 @@ export class NativeSessions {
   #modelSwitches = new Map();
   /** When a hook last said what a terminal Claude is doing. */
   #nativeStatusAt = new Map();
+  /** Chats that turned busy by themselves: chat id -> the finish time to keep if no turn follows. */
+  #unasked = new Map();
   /** Keep each pasted message and its Enter together across app clients. */
   nativeInputs = new Map();
   /** Footer reads waiting for a native Claude to finish drawing its first screen. */
@@ -124,9 +126,13 @@ export class NativeSessions {
     }
     const setStatus = (status) => {
       this.#nativeStatusAt.set(s.id, Date.now());
-      if (s.status === status && (status === 'idle' || !s.blank)) return;
+      // Its session file can say idle just before Stop arrives: that was a turn after all.
+      const late = name === 'Stop' && s.status === 'idle' && this.#unasked.get(s.id)?.ended;
+      if (['UserPromptSubmit', 'PostToolUse', 'PermissionRequest', 'Stop'].includes(name)) this.#unasked.delete(s.id);
+      if (!late && s.status === status && (status === 'idle' || !s.blank)) return;
       if (status !== 'idle') s.blank = false;
-      s.status = status; s.updatedAt = Date.now(); this.#core.save();
+      this.claudeStatus(s, status, { turn: !(name === 'PreCompact' && event.trigger !== 'manual') && name !== 'Notification', why: name });
+      this.#core.save();
       this.#sessions.emit('session', { ...wire(s), alive: this.#sessions.nativeTerminals.has(s.id), ...pendingSummary(this.#sessions.events.pending(s.id)) });
     };
     if (name === 'PermissionRequest') {
@@ -214,9 +220,28 @@ export class NativeSessions {
       const live = claudeLiveStatus(owners);
       if ((live !== 'working' && live !== 'idle') || live === s.status) continue;
       if (!owners.some((o) => o.statusAt > (this.#nativeStatusAt.get(s.id) ?? 0))) continue;
-      s.status = live; s.updatedAt = Date.now(); this.#core.save();
+      this.claudeStatus(s, live, { why: 'its session file' }); this.#core.save();
       this.#sessions.emit('session', { ...wire(s), alive: this.#sessions.nativeTerminals.has(s.id), ...pendingSummary(this.#sessions.events.pending(s.id)) });
     }
+  }
+
+  /**
+   * Move a terminal Claude to a new status. Claude also gets busy by itself
+   * while nobody asked anything, such as compacting an idle chat. Without a
+   * turn there is nothing new to read, so the old finish time comes back and
+   * the chat is not announced as finished again. `turn` marks a real turn.
+   */
+  claudeStatus(s, status, { turn = false, why = '' } = {}) {
+    if (turn) this.#unasked.delete(s.id);
+    else if (s.status === 'idle' && status !== 'idle') this.#unasked.set(s.id, { at: s.updatedAt, why });
+    const was = s.status;
+    s.status = status;
+    if (was === status) { if (turn) s.updatedAt = Date.now(); return; }
+    const unasked = status === 'idle' ? this.#unasked.get(s.id) : null;
+    if (!unasked) { s.updatedAt = Date.now(); return; }
+    unasked.ended = true;
+    s.updatedAt = unasked.at;
+    this.#sessions.log(`[${s.id}] claude was busy without a turn (${unasked.why}); not a new finish`);
   }
 
   /** This terminal's own Claude in its session files, not another that resumed the same chat. */
