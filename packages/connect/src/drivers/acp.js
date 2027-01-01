@@ -680,7 +680,9 @@ export class AcpDriver extends Driver {
     if (requested !== actual && (!this.#live || (!changed.some((o) => o.id === 'model') && !moved))) {
       this.push('settings', { model: actual });
     }
-    if (resolvedEffort) await this.#applyEffort(resolvedEffort, true);
+    const effortSet = resolvedEffort ? await this.#applyEffort(resolvedEffort, true) : true;
+    // One name can hold a model and a thinking level. Remember it only when both took.
+    this.splitModel = normalized && actual === model && effortSet !== false ? requested : null;
     return true;
   }
 

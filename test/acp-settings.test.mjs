@@ -63,8 +63,8 @@ test('devin: a refused model says so, and the record lands on what is running', 
   assert.equal(corrected.model, 'swe-2-high', 'the record names the model actually running');
   assert.equal(driver.model, 'swe-2-high');
   assert.equal(driver.info.model, 'swe-2-high');
-  const modeCall = fake.stdinLines().find((l) => l.method === 'session/set_config_option' && l.params.configId === 'model');
-  assert.equal(modeCall.params.value, 'swe-2-max');
+  const modelCall = fake.stdinLines().find((l) => l.method === 'session/set_config_option' && l.params.configId === 'model');
+  assert.equal(modelCall, undefined, 'a model that is not listed is never asked for');
 
   // The advertised picker is also what catalog() reports - thinking included.
   assert.deepEqual(driver.catalog().models, ['swe-2-high', 'gpt-6-luna-medium', 'gpt-6-sol-medium']);
