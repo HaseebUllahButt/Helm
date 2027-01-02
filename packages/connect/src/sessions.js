@@ -1845,11 +1845,14 @@ export class Sessions extends EventEmitter {
     this.#drivers.set(s.id, d);
     // A CLI can accept input while its command is still running. Keep the
     // command separate from both the input state and the number of helpers.
-    d.on('background', (background, commands) => {
+    d.on('background', (background, commands, listed) => {
       if (this.#drivers.get(s.id) !== d || this.#index.get(s.id) !== s) return;
       this.#stillBusy(s, d);
       if (commands) s.claudeCommands = commands;
-      if (!!s.team?.background !== background) this.#delegation.refreshTeam(s, { background });
+      const rows = this.#commandRows(s, listed ?? (commands ?? []).map(([id, tool]) => ({ id, tool })));
+      const moved = JSON.stringify(rows) !== JSON.stringify(s.backgroundCommands ?? []);
+      s.backgroundCommands = rows;
+      if (moved || !!s.team?.background !== background) this.#delegation.refreshTeam(s, { background });
       else if (!commands) return;
       this.#save();
     });
@@ -2458,6 +2461,34 @@ export class Sessions extends EventEmitter {
       this.events.append(s.id, { type: 'error', message: 'Helm sent your answer, but not your note. Send the note as a message.' });
       return { note: 'failed' };
     }
+  }
+
+  /** What the app shows of each command left running: its words, and when it started. */
+  #commandRows(s, commands) {
+    const known = new Map((s.backgroundCommands ?? []).map((row) => [row.id, row]));
+    return commands.map(({ id, tool, text }) => {
+      const old = known.get(id);
+      if (old?.text) return old;
+      let at, input;
+      for (const e of tool ? this.events.tail(s.id, 0) : []) {
+        if (e.id !== tool) continue;
+        if (e.type === 'item.start') at = e.at;
+        input = { ...input, ...e.input };
+      }
+      const words = input?.description || input?.command || text || old?.text;
+      return { id, ...(typeof words === 'string' && words ? { text: words.slice(0, 200) } : {}), ...(at ? { at } : {}) };
+    });
+  }
+
+  /** Stop one command an agent left running. Its chat, its result and its other work stay. */
+  async stopCommand(id, commandId) {
+    const s = this.get(id);
+    // It can end by itself before the press arrives.
+    if (!s.backgroundCommands?.some((row) => row.id === commandId)) return { ok: true };
+    const d = this.#drivers.get(id);
+    if (!d?.stopCommand) throw new Error('Helm cannot stop one command of this agent.');
+    await d.stopCommand(commandId);
+    return { ok: true };
   }
 
   async interrupt(id, visited = new Set()) {

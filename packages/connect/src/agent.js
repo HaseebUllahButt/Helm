@@ -2927,6 +2927,7 @@ export class Daemon {
       }
       case M.SESSION_ANSWER:  return this.sessions.answer(p.id, p.requestId, p.decision ?? {});
       case M.SESSION_INTERRUPT: return this.sessions.interrupt(p.id);
+      case M.SESSION_STOP_COMMAND: return this.sessions.stopCommand(p.id, p.commandId);
       case M.SESSION_DEQUEUE:  return this.sessions.dequeue(p.id, p.turnId);
       case M.SESSION_SEND_NOW: return this.sessions.sendNow(p.id, p.turnId);
       case M.SESSION_QUEUE_EDIT: return this.sessions.editQueued(p.id, p.turnId, p.text, p.attachments);

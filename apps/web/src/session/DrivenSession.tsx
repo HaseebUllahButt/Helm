@@ -8,6 +8,7 @@ import { LiveComposer, createLiveDraft } from './liveDraft';
 import { isImageAttachment, numbered, prepareAttachment } from './image';
 import { loadPhoto, withPhotos } from './photos';
 import { PhotoLoader } from './TurnPhoto';
+import { LeftCommands, leftCommands } from './LeftCommands';
 import { PermissionSheet, type QuestionHandle } from './PermissionSheet';
 import { TodoStrip, stripTodos } from './Todos';
 import { DeliveryStatus, SEND_NOTE_AFTER_MS } from './DeliveryStatus';
@@ -307,6 +308,7 @@ export function DrivenSession({ chatTerminals, client, env, machines, session, c
   const preparing = (!!session.clone && session.clone.state !== 'done') || settingUp;
   const cloning = session.clone?.state === 'cloning';
   const working = (busyStatus(status) && !preparing) || !!session.team?.background || childrenWorking;
+  const leftovers = busyStatus(status) || preparing ? [] : leftCommands([{ session, envId: env.id }, ...team]);
   const [reviewingRequest, setReviewingRequest] = useState(() => session.ask?.requestId ?? '');
   useEffect(() => { setReviewingRequest(session.ask?.requestId ?? ''); }, [session.id]);
   const pending = log.pending.find(request => request.requestId === reviewingRequest) ?? log.pending[0];
@@ -1029,7 +1031,7 @@ export function DrivenSession({ chatTerminals, client, env, machines, session, c
           {barNotice && <span className="sub">{barNotice}</span>}
         </div>
         {cloning ? <span className="chip working" role="status"><i />Copying project {session.clone!.percent}%</span>
-          : settingUp ? <span className="chip working" role="status"><i />setting up</span> : <WorkingChip status={status} working={working} childrenWorking={childrenWorking} compacting={!!compacting} turn={openTurn} updatedAt={session.updatedAt} />}
+          : settingUp ? <span className="chip working" role="status"><i />setting up</span> : <WorkingChip status={status} working={working} childrenWorking={childrenWorking} commandRuns={!!session.team?.background} compacting={!!compacting} turn={openTurn} updatedAt={session.updatedAt} />}
         {/* Git gets its own button with the count of changed files: it is
             the thing most often checked. The other opens agents and repeats.
             It is always there, Git project or not: hiding it when a folder was
@@ -1176,6 +1178,11 @@ export function DrivenSession({ chatTerminals, client, env, machines, session, c
               void client.rpc(env.id, 'session.auto-resume', { id: session.id, on }).catch((e: any) => setError(errorMessage(e)));
             } : undefined} />
         )}
+        {/* The reply is over and only a command keeps the chat at work: say so. */}
+        {leftovers.length > 0 && <div className="child-requests left-commands" role="group" aria-label="Commands still running">
+          {leftovers.map(({ session: owner, envId = env.id }) => <LeftCommands key={`${envId}/${owner.id}`} client={client} envId={envId} session={owner}
+            name={owner.id === session.id ? undefined : owner.title} />)}
+        </div>}
         {onOpenSession && childrenWaiting.length > 0 && <div className="child-requests" role="group" aria-label="Helpers need your answer">
           {childrenWaiting.map(({ session: child, envId = env.id }) => <HelperRequestCard key={`${envId}/${child.id}`} client={client} child={child}
             machine={envId} name={envId === env.id ? env.name : machines?.find(machine => machine.id === envId)?.name ?? 'the helper’s machine'} onOpen={onOpenSession} />)}
@@ -1313,8 +1320,8 @@ function HelperRequestCard({ client, child, machine, name, onOpen }: {
 
 // Only the status readout listens to its clocks. A second passing must not
 // rebuild the transcript or the composer's actions.
-function WorkingChip({ status: s, working, childrenWorking, compacting, turn, updatedAt }: {
-  status: string; working: boolean; childrenWorking: boolean; compacting: boolean; turn?: Turn; updatedAt?: number;
+function WorkingChip({ status: s, working, childrenWorking, commandRuns, compacting, turn, updatedAt }: {
+  status: string; working: boolean; childrenWorking: boolean; commandRuns: boolean; compacting: boolean; turn?: Turn; updatedAt?: number;
 }) {
   const now = useNow();
   const since = working && turn ? turn.at : updatedAt;
@@ -1330,6 +1337,7 @@ function WorkingChip({ status: s, working, childrenWorking, compacting, turn, up
     // Its own turn is over, but child tasks are not: the sidebar calls
     // this working, so the open chat must not look finished.
     : childrenWorking ? <span className="chip working dot-only" role="img" aria-label="Helpers are still working" title="Helpers are still working"><i /></span>
+    : commandRuns ? <span className="chip working dot-only" role="img" aria-label="A command still runs" title="A command still runs"><i /></span>
     : s === 'unknown' ? <span className="chip exited" title="The machine cannot report if this agent is working.">Status unknown</span>
     : null;
 }

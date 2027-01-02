@@ -126,6 +126,11 @@ Start with a sketch on the Fake agent (see [README](README.md)).
   `thread/backgroundTerminals/clean`). Each one left running woke the agent
   when it ended, and the chat worked again by itself. A stop for the next
   message leaves them running.
+- **Rule:** when the reply is over and only a command still runs, the chat
+  says so above the message box: which chat or helper started it, how long
+  it has run, and "Stop command" (`session.stop-command`). That stops the one
+  command, not the chat. Helm never stops such a command by itself and sets
+  no time limit: a build or test left running is real work.
 - **Rule:** the button turns to a ring at once. It clears when the work
   ends, or 5 s after the machine took the stop, so it can be pressed again.
 - **Prove background work (driven 2026-10-24, real Claude and Codex):** ask

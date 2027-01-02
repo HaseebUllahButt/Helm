@@ -164,6 +164,7 @@ export class SessionDelegation {
     }, { ...(background ? { background: true } : {}), working: native.filter(([, state]) => state === 'working').length + unreported,
       blocked: native.filter(([, state]) => state === 'blocked').length,
       failed: native.filter(([id, state]) => state === 'error' && !parent.dismissedNativeFailures?.[id]).length });
+    if (!background || !parent.backgroundCommands?.length) delete parent.backgroundCommands;
     this.#sessions.emit('session', parent);
     if (parent.delegation) this.updateTeam(parent);
   }
