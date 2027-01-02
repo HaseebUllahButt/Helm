@@ -96,9 +96,10 @@ export class DotRelay {
     const enter = async ({ m, browser, tabs }) => {
       let page = null, opened = false;
       try {
-        const old = tabs.find((t) => t.url?.startsWith(`${new URL(this.home).origin}/dots/`));
-        opened = !old;
-        page = browser.tab((old ?? (await browser.open(this.home)).tab).id);
+        // The newest one: an older tab can be frozen. One that does not answer gets a new tab in its place.
+        const old = tabs.findLast((t) => t.url?.startsWith(`${new URL(this.home).origin}/dots/`));
+        if (old) { page = browser.tab(old.id); await ask(page, dotState).catch(() => { page = null; }); }
+        if (!page) { page = browser.tab((await browser.open(this.home)).tab.id); opened = true; }
         for (const end = this.now() + 25_000; this.now() < end;) {
           const now = await ask(page, dotState);
           if (now.ready) return this.#page = page;

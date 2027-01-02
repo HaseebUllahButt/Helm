@@ -38,7 +38,9 @@ test('each message reaches Dot once and each reply returns to its own chat', { t
   const events = new EventEmitter(), woken = [];
   const rpc = async (env, method, params) => {
     if (env === 'off' || env === 'signed-in' && !on) throw new Error('machine is offline');
-    if (method === 'browser.list') return { tabs: [] };
+    // The old Dot tab is frozen: Helm opens a new one.
+    if (method === 'browser.list') return { tabs: env === 'signed-in' ? [{ id: 'frozen', url: 'https://chatgpt.com/dots/1' }] : [] };
+    if (params.tabId === 'frozen') throw new Error('The browser action timed out.');
     if (method === 'browser.open') return { tab: { id: env, url: params.url } };
     if (method === 'browser.close') return {};
     if (env === 'signed-out') return { value: { ready: false, signedOut: true } };

@@ -94,16 +94,16 @@ test('the link lets in only the add-on with the key, and the driver with the tok
 });
 
 // A stand-in for one profile's copy of the add-on: it proves the key and opens tabs.
-const fakeAddOn = (dir, { profile, userAgent = 'Chrome/150', firstTab = 100, onCdp }) => new Promise((resolve, reject) => {
+const fakeAddOn = (dir, { profile, userAgent = 'Chrome/150', firstTab = 100, tabs = [], onCdp }) => new Promise((resolve, reject) => {
   const { port, key } = JSON.parse(readFileSync(join(dir, 'helm-link.json'), 'utf8'));
   const ws = new WebSocket(`ws://127.0.0.1:${port}/extension`, { origin: `chrome-extension://${ext.EXTENSION_ID}` });
   const addOn = { ws, calls: [], closedWith: null }; let next = firstTab;
   ws.on('message', raw => {
     const message = JSON.parse(raw);
-    if (message.type === 'challenge') { ws.send(JSON.stringify({ type: 'hello', proof: createHmac('sha256', Buffer.from(key, 'hex')).update(`helm-extension:${message.nonce}`).digest('hex'), nonce: 'n1', userAgent, version: ext.EXTENSION_VERSION, profile, tabs: [] })); return; }
+    if (message.type === 'challenge') { ws.send(JSON.stringify({ type: 'hello', proof: createHmac('sha256', Buffer.from(key, 'hex')).update(`helm-extension:${message.nonce}`).digest('hex'), nonce: 'n1', userAgent, version: ext.EXTENSION_VERSION, profile, tabs })); return; }
     if (message.type === 'welcome') { resolve(addOn); return; }
     addOn.calls.push(message.method);
-    if (onCdp && message.method === 'cdp') { onCdp(message.params.method, () => ws.send(JSON.stringify({ id: message.id, result: {} }))); return; }
+    if (onCdp && message.method === 'cdp') { onCdp(message.params.method, () => ws.send(JSON.stringify({ id: message.id, result: {} })), message.params.tabId); return; }
     const tabId = next++;
     ws.send(JSON.stringify({ id: message.id, result: message.method === 'tabs.create' ? { tabId, targetId: `T${tabId}` } : { from: profile } }));
   });
@@ -166,6 +166,29 @@ test('a new tab goes to its address only after its set-up has its answers', asyn
   await relay.command(client, { method: 'Page.enable', sessionId });
   assert.equal(seen.includes('Page.navigate'), false, 'the tab still waits');
   answer(); await setup; await gone;
+});
+
+test('a frozen tab never blocks the driver, and joins when it answers again', async t => {
+  const dir = mkdtempSync(join(process.env.HELM_DIR, 'frozen-'));
+  const relay = await new ExtensionRelay({ linkFile: join(dir, 'helm-link.json'), extensionId: ext.EXTENSION_ID, version: ext.EXTENSION_VERSION, answerMs: 1000 }).start();
+  t.after(() => relay.stop());
+  let thaw;
+  await fakeAddOn(dir, { profile: 'a'.repeat(32), tabs: [{ tabId: 1, targetId: 'frozen' }, { tabId: 2, targetId: 'healthy' }],
+    onCdp: (method, answer, tabId) => { if (tabId === 1) thaw = answer; else answer(); } });
+  const driver = new WebSocket(relay.cdpUrl); await new Promise(resolve => driver.on('open', resolve));
+  t.after(() => driver.close());
+  const announced = []; let replied, joined;
+  const reply = new Promise(resolve => { replied = resolve; }), back = new Promise(resolve => { joined = resolve; });
+  driver.on('message', raw => {
+    const m = JSON.parse(raw);
+    if (m.id === 1) replied();
+    if (m.method === 'Target.attachedToTarget') { announced.push(m.params.targetInfo.targetId); if (announced.length === 2) joined(); }
+  });
+  driver.send(JSON.stringify({ id: 1, method: 'Target.setAutoAttach', params: { autoAttach: true } }));
+  await reply;
+  assert.deepEqual(announced, ['healthy']);
+  thaw(); await back;
+  assert.deepEqual(announced, ['healthy', 'frozen']);
 });
 
 test('a new Helm reloads the add-on only where Developer mode keeps it on, and sees where the browser turned it off', async t => {
