@@ -1,7 +1,8 @@
 /**
  * A step that only the owner may take in a browser tab: a sign-in, a code, a
  * payment. The machine that has the tab watches the page and says when the
- * step is over. Nobody presses "Done". docs/browser-use.md has the rules.
+ * step is over. The owner can also press Done on the card.
+ * docs/browser-use.md has the rules.
  *
  * It must never take a tab away from an owner who is in the middle of
  * something. So a page that still shows a sign-in, code or card field, text
@@ -103,5 +104,6 @@ export const STEP_ENDS = {
   moved: 'The page moved on, and the owner stopped using it.',
   back: 'The owner gave the tab back.',
   closed: 'The owner closed the tab.',
+  done: 'The owner says the step is done. Check the page before you go on.',
   wrote: 'The owner wrote a message in the chat.',
 };

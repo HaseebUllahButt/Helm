@@ -128,7 +128,9 @@ export function PhoneSheet({ permission: p, variant = 'sheet', envId, onSent, ch
   let body: JSX.Element | null = null;
   let actions: JSX.Element | null;
   if (phone.check || phone.step) {
-    body = <BrowserCard key={p.requestId} phone={phone} check={check} busy={busy} onSkip={() => void refuse()} island={island} />;
+    const takesDone = !!phone.step && p.options?.some((o) => o.id === 'done');
+    const done = () => run(() => call('phone.give', { done: true }, 'The agent goes on'));
+    body = <BrowserCard key={p.requestId} phone={phone} check={check} busy={busy} onSkip={() => void refuse()} onDone={takesDone ? () => void done() : undefined} island={island} />;
     actions = null;
   } else if (approval) {
     const approve = () => run(() => call('phone.give', { approved: true, action: phone.question, target: phone.target }, 'Approved once'));

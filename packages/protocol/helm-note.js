@@ -11,6 +11,7 @@ const flat = (text) => String(text ?? '').replace(/\s+/g, ' ').trim();
 const ENDS = [
   [/^The owner closed the tab\./, 'You closed the tab.'],
   [/^The owner gave the tab back\./, 'You gave the tab back.'],
+  [/^The owner says the step is done\./, 'You said the step is done.'],
   [/^The owner wrote a message/, 'Your message ended the browser step.'],
 ];
 const NOTES = [

@@ -65,8 +65,8 @@ and recipient. Check both again before sending.
   tabs in the copy: it has a screen and opens a window on the owner's.
   Groups, popups, renames and the held note: the real-Chromium test in
   `test/browser-extension` and a headless script like it.
-- **How a hand-off ends (`browser-step.js`):** the owner gives the tab back,
-  closes it or writes in the chat; `--until` is true; a sign-in or code form
+- **How a hand-off ends (`browser-step.js`):** the owner presses Done
+  on the card, gives the tab back, closes it or writes in the chat; `--until` is true; a sign-in or code form
   is gone and the page is still; or the address changed, the page is still
   and the owner stopped using it. A form with typed text never ends it. The
   agent reads the page and may hand the tab off again: no second notice.
