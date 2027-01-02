@@ -2336,12 +2336,28 @@ export class CodexDriver extends Driver {
   async setSpeed(speed) { this.speed = speed || 'default'; }
   get #tier() { return ['normal', 'default'].includes(this.speed) ? null : this.speed; }
 
-  async #hasCommands(server, threadId, { allowMissing = false } = {}) {
+  /** The commands still running: a list, false for none, null when Codex cannot say. */
+  async #commandsOf(server, threadId, { allowMissing = false } = {}) {
     const work = await server.call('thread/backgroundTerminals/list', { threadId }, 10_000);
     // Unknown is neither evidence of work nor proof it is safe to stop.
     if (allowMissing && work.error && /thread .*not (?:loaded|found)|no rollout|thread .*does not exist/i.test(work.error.message)) return false;
     if (work.error || !Array.isArray(work.result?.data)) return null;
-    return !!(work.result.data.length || work.result.nextCursor);
+    if (!work.result.data.length && !work.result.nextCursor) return false;
+    return work.result.data.map((t) => ({ id: `${threadId}/${t.processId}`, tool: t.itemId, text: t.command }));
+  }
+
+  /** Stop one command left running. The reply and all other work go on. */
+  async stopCommand(id) {
+    const cut = id.lastIndexOf('/');
+    const threadId = id.slice(0, cut), processId = id.slice(cut + 1);
+    if (!this.#server || (threadId !== this.threadId && !this.#subagentThreads.has(threadId))) throw new Error('Codex is not connected. The command can still run.');
+    const result = await this.#server.call('thread/backgroundTerminals/terminate', { threadId, processId }, 15_000);
+    if (result.error) {
+      throw new Error(result.error.code === -32601 || /unknown (?:variant|method)|experimentalApi/i.test(result.error.message)
+        ? 'This Codex version cannot stop one command. Update Codex.' : `Codex did not stop the command: ${result.error.message}`);
+    }
+    // `terminated: false` is a command that had already ended.
+    await this.refreshBackground();
   }
 
   #backgroundRead;
@@ -2354,15 +2370,16 @@ export class CodexDriver extends Driver {
       // Check the command list, even for a silent process. Ignore an answer
       // from before another turn, a reconnect or a newer check.
       let active = false;
+      const commands = [];
       for (const threadId of [this.threadId, ...this.#subagentThreads.keys()]) {
-        const result = await this.#hasCommands(server, threadId, { allowMissing: true }).catch(() => null);
+        const result = await this.#commandsOf(server, threadId, { allowMissing: true }).catch(() => null);
         // Repeated idle reports can also change the revision. A new turn
         // either made us busy or started its own read when it finished.
         if (server !== this.#server || read !== this.#backgroundRead || this.status !== 'idle') return;
-        if (result) { active = true; break; }
-        if (result === null) active = null;
+        if (result) { active = true; commands.push(...result); }
+        else if (result === null && !active) active = null;
       }
-      if (active !== null) this.emit('background', active);
+      if (active !== null) this.emit('background', active, null, commands);
     } finally {
       if (this.#backgroundRead === read) this.#backgroundRead = null;
     }
@@ -2379,7 +2396,7 @@ export class CodexDriver extends Driver {
         this.log(`Keep the Codex chat running: ${state.error.message}`); return false;
       }
       if (state.result?.thread?.status?.type !== 'idle') return false;
-      const commands = await this.#hasCommands(this.#server, threadId);
+      const commands = await this.#commandsOf(this.#server, threadId);
       if (commands === null) this.log('Keep the Codex chat running. Codex cannot confirm background work.');
       if (commands !== false) return false;
     }

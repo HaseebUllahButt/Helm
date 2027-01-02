@@ -1009,6 +1009,13 @@ test('Stop also stops the commands and watches Claude left running; a stop for t
   }
   const stops = () => writes.filter(w => w.type === 'control_request' && ['interrupt', 'stop_task'].includes(w.request.subtype));
   const answer = () => { for (const w of stops()) send({ type: 'control_response', response: { subtype: 'success', request_id: w.request_id } }); };
+  send({ type: 'system', subtype: 'task_started', task_id: 'bash-0', tool_use_id: 'toolu_bash-0', task_type: 'local_bash' });
+  const one = driver.stopCommand('bash-0');
+  assert.deepEqual(stops().map(w => [w.request.subtype, w.request.task_id]), [['stop_task', 'bash-0']], 'the reply goes on');
+  answer();
+  await one;
+  assert.equal(driver.backgroundTasks, 2, 'the other work goes on');
+  writes.length = 0;
   const stopped = driver.interrupt({ background: true });
   assert.deepEqual(stops().map(w => [w.request.subtype, w.request.task_id]),
     [['interrupt', undefined], ['stop_task', 'bash-1'], ['stop_task', 'watch-1']]);

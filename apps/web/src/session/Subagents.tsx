@@ -15,6 +15,7 @@ import { pastedFiles, isImageAttachment, prepareAttachment } from './image';
 import { AgentMessages } from './AgentMessages';
 import { PermissionSheet } from './PermissionSheet';
 import type { Permission, Decision } from './types';
+import { LeftCommands, leftCommands } from './LeftCommands';
 import { TEAM_UNREAD, useThreadTeam, helperState, type TeamMember } from './TeamSummary';
 
 const STATUS: Record<string, string> = {
@@ -444,6 +445,9 @@ export function Subagents({ client, env, machines = [], parent, onClose, onOpen,
         onAnswer={(decision) => void answer(permission, decision)}
         savePassword={(password) => client.rpc(envOf(selected), 'sudo.setup', { do: 'save', password }, 30_000)} />)}
       {result?.pending && !permissions.length && <p className="note">Needs approval: {result.pending.title || result.pending.kind}</p>}
+      {!offline(child) && leftCommands([{ session: child }]).length > 0 && <div className="left-commands">
+        <LeftCommands client={client} envId={envOf(child.id)} session={child} />
+      </div>}
       {failed && <div className="delegation-actions">
         {canAsk && <button type="button" className="primary" disabled={!!acting} onClick={() => void askLead(child, reasonText || 'no reason given')}
           title="Send this failure to the chat. It reads the helper's output and fixes the cause.">{acting === 'ask' ? 'Sending…' : 'Ask the chat to fix it'}</button>}

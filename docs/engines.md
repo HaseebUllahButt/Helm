@@ -96,6 +96,12 @@ A new tool, or a feature for "every tool", must look at each of these:
   between turns, with `parent_tool_use_id` set. They never start a turn.
   Claude names its abilities only when a reply starts, so Helm saves them
   for the restart.
+- **Commands left running after a reply:** only Claude and Codex report
+  them, so only their chats show as working for one, with "Stop command"
+  (Claude `stop_task`; Codex `thread/backgroundTerminals/terminate`, which an
+  older Codex lacks: the app says to update it). The other tools do not
+  report such a command; their chats show as done. Chats in a terminal and
+  Claude's own subagents have no such button.
 - **Codex helpers:** a helper that shares its lead's context is a temporary
   copy, and Codex saves no file for it. Helm saves its token counts in
   `codex-helper-usage/` for the Usage screen.

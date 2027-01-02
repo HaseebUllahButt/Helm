@@ -841,6 +841,7 @@ export class SessionResume {
       if (this.#finishedBefore(s) && (s.driver === 'codex' || !(procId && this.#sessions.procs.hasProc(procId)))) {
         this.#sessions.events.trustFinished(s.id);
         delete s.claudeCommands;
+        delete s.backgroundCommands;
         unchanged.add(s.id);
         continue;
       }
