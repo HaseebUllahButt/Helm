@@ -38,8 +38,8 @@ export class ExtensionRelay {
    * `linkFile` is helm-link.json in the add-on's folder: the add-on reads the
    * port and key from it on each connection attempt.
    */
-  constructor({ linkFile, extensionId, commandMs = 30000, version = '', canReload = () => true }) {
-    this.linkFile = linkFile; this.extensionId = extensionId; this.commandMs = commandMs; this.version = version; this.canReload = canReload;
+  constructor({ linkFile, extensionId, commandMs = 30000, answerMs = 2000, version = '', canReload = () => true }) {
+    this.linkFile = linkFile; this.extensionId = extensionId; this.commandMs = commandMs; this.answerMs = answerMs; this.version = version; this.canReload = canReload;
     this.key = randomBytes(32).toString('hex'); this.token = randomBytes(18).toString('base64url');
     this.links = new Map(); this.pending = new Map(); this.nextId = 1; this.tabs = new Map(); this.children = new Map(); this.clients = new Set(); this.waiters = new Set();
     this.info = { userAgent: '', version: '' }; this.serial = 0; this.reloaded = new Set(); this.reloads = new Map();
@@ -117,7 +117,7 @@ export class ExtensionRelay {
         // another folder must not reload again and again.
         if (this.version && message.version !== this.version && !this.reloaded.has(profile)) { this.reloaded.add(profile); void this.reload(link); }
         // After Helm restarts the add-on still holds the tabs it opened.
-        for (const tab of Array.isArray(message.tabs) ? message.tabs : []) this.addTab(tab, false, link);
+        for (const tab of Array.isArray(message.tabs) ? message.tabs : []) this.addTab(tab, false, link, true);
         for (const check of [...this.waiters]) check(profile);
         return;
       }
@@ -180,14 +180,14 @@ export class ExtensionRelay {
       link.ws.send(JSON.stringify({ id, method, params }));
     });
   }
-  addTab({ tabId, targetId, url = 'about:blank', title = '', openerTabId, held }, waiting = false, link = null) {
+  addTab({ tabId, targetId, url = 'about:blank', title = '', openerTabId, held }, waiting = false, link = null, old = false) {
     if (!Number.isInteger(tabId) || typeof targetId !== 'string') return null;
     const existing = this.tabs.get(tabId); if (existing) return existing;
     const tab = { tabId, targetId, url, title, link, profile: link?.profile, held: held === true, sessionId: `helm-tab-${tabId}-${++this.serial}`, openerId: openerTabId != null ? this.tabs.get(openerTabId)?.targetId : undefined };
     this.tabs.set(tabId, tab);
     // The owner held this tab before Helm restarted: it stays held.
     if (tab.held) this.onHold?.(tab.targetId, true);
-    for (const client of this.clients) if (client.autoAttach) this.announce(client, tab, waiting);
+    for (const client of this.clients) if (client.autoAttach) { if (old) void this.announceOld(client, tab); else this.announce(client, tab, waiting); }
     for (const client of this.clients) if (client.discover) this.emit(client, 'Target.targetCreated', { targetInfo: this.targetInfo(tab) });
     return tab;
   }
@@ -282,6 +282,22 @@ export class ExtensionRelay {
     client.announced.add(tab.sessionId);
     this.emit(client, 'Target.attachedToTarget', { sessionId: tab.sessionId, targetInfo: this.targetInfo(tab), waitingForDebugger: waiting });
   }
+  /**
+   * The driver's connection waits for every tab it hears of, so one frozen
+   * page would block all chats. A tab that was already open is announced once
+   * it answers. This waits `answerMs` at most; a later answer still counts.
+   */
+  async announceOld(client, tab) {
+    let late = false, timer;
+    const announce = () => { if (client.autoAttach && this.tabs.get(tab.tabId) === tab) this.announce(client, tab, false); };
+    // An early error is an answer too: the driver handles that tab itself.
+    const answer = this.call('cdp', { tabId: tab.tabId, method: 'Runtime.evaluate', params: { expression: '1+1' } }).then(announce, () => { if (!late) announce(); });
+    await Promise.race([answer, new Promise(resolve => { timer = setTimeout(() => {
+      late = true; resolve();
+      if (!tab.leftOut) { tab.leftOut = true; console.warn(`[helm] browser: tab ${tab.tabId} does not answer, so agents go on without it`); }
+    }, this.answerMs); })]);
+    clearTimeout(timer);
+  }
   tabBySession(sessionId) { for (const tab of this.tabs.values()) if (tab.sessionId === sessionId) return tab; return null; }
 
   async command(client, { method, params = {}, sessionId }) {
@@ -358,7 +374,7 @@ export class ExtensionRelay {
         return {};
       case 'Target.setAutoAttach':
         client.autoAttach = !!params.autoAttach;
-        if (client.autoAttach) for (const tab of tabs) this.announce(client, tab, false);
+        if (client.autoAttach) await Promise.all(tabs.map(tab => this.announceOld(client, tab)));
         return {};
       case 'Target.getTargets': return { targetInfos: tabs.map(tab => this.targetInfo(tab)) };
       case 'Target.getBrowserContexts': return { browserContextIds: [] };
