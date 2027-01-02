@@ -189,7 +189,10 @@ The idea comes from opencode's Browse (MIT).
 - **The same driver in both modes.** The add-on drives tabs through
   `chrome.debugger`. `browser-relay.js` makes that look like a Chromium
   debugging port, and Patchright connects to it as to Helm's window. So
-  look, act, point, checks and flows work the same.
+  look, act, point, checks and flows work the same. Patchright waits for
+  every tab when it connects, so the relay leaves out an open tab that does
+  not answer in 2 s, or one frozen page would block every chat. The tab
+  joins when it answers.
 - **Only Helm's tabs.** The add-on attaches only to tabs it opened and to
   popups from them. They open in the background, in a folded tab group
   for each chat: the chat's name (24 letters at most) and a colour from its
