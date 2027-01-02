@@ -778,13 +778,25 @@ export class ClaudeDriver extends Driver {
       }
     });
     const tasks = background ? [...this.#running] : [];
-    await Promise.all([reply, ...tasks.map(async task_id => {
-      const result = await this.#control({ subtype: 'stop_task', task_id });
-      if (result?.subtype === 'success') {
-        this.#finishTask(task_id);
-        this.#endTask(task_id);
-      }
-    })]);
+    await Promise.all([reply, ...tasks.map((id) => this.#stopTask(id))]);
+  }
+
+  async #stopTask(task_id) {
+    const result = await this.#control({ subtype: 'stop_task', task_id });
+    if (result?.subtype === 'success') {
+      this.#finishTask(task_id);
+      this.#endTask(task_id);
+    }
+    return result;
+  }
+
+  /** Stop one command left running. The reply and all other work go on. */
+  async stopCommand(id) {
+    if (!this.#shellTasks.has(id)) return;
+    const result = this.#pipe ? await this.#stopTask(id) : null;
+    // It can also end by itself while Claude answers.
+    if (result?.subtype === 'success' || !this.#shellTasks.has(id)) return;
+    throw new Error(result?.error ? `Claude did not stop the command: ${result.error}` : 'Claude did not answer. The command can still run.');
   }
 
   /**

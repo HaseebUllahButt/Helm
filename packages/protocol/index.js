@@ -243,6 +243,7 @@ export const M = {
   SESSION_FIND: 'session.find',       // { id, query } -> { hits: [[seq, count]] }  every message of one chat that holds these words, oldest first; seq is a turn.start or an item.done
   SESSION_ANSWER: 'session.answer',   // { id, requestId, decision: { option, message?, answers? } }
   SESSION_INTERRUPT: 'session.interrupt', // { id }
+  SESSION_STOP_COMMAND: 'session.stop-command', // { id, commandId } -> { ok }  one row of session.backgroundCommands; the chat goes on
   SESSION_DEQUEUE: 'session.dequeue',   // { id, turnId } -> { found, text? }  pull a queued message back
   SESSION_SEND_NOW: 'session.send-now', // { id, turnId } -> { found, sent }  steer a queued message into the live turn
   SESSION_QUEUE_EDIT: 'session.queue-edit',

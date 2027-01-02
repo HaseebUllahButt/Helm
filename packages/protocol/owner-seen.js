@@ -19,7 +19,7 @@ let last = 0;
 /** Methods only a person sends from the app. */
 export const OWNER_METHODS = new Set([
   'session.start', 'session.input', 'session.deliver', 'session.answer',
-  'session.send-now', 'session.interrupt', 'session.attach',
+  'session.send-now', 'session.interrupt', 'session.stop-command', 'session.attach',
 ]);
 
 export function noteOwnerSeen(now = Date.now()) {

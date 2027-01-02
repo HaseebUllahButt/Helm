@@ -383,15 +383,25 @@ test('an idle child waiting on its own background command is not released until 
   const { session: child } = await sessions.delegate({ id: parent.id, profileId: 'claude-main', task: 'Run the checks' });
   const original = drivers.get(child.id);
   original.backgroundTasks = 1;
-  original.emit('background', true);
+  original.push('item.start', { id: 'tool', kind: 'command', name: 'Bash', input: { command: 'cat build.pipe' } });
+  original.emit('background', true, [['task', 'tool']]);
   original.finish();
+  const [command] = sessions.get(child.id).backgroundCommands;
+  assert.equal(command.text, 'cat build.pipe', 'the app can say what still runs');
+  assert.ok(command.at > 0);
   assert.equal(sessions.get(child.id).team.working, 0, 'a command is not a helper');
   assert.equal(parent.team.working, 1, 'the helper still has a command');
   await new Promise(resolve => setTimeout(resolve, 40));
   assert.equal(original.status, 'idle', 'releasing it would end the command it is waiting on');
-  original.backgroundTasks = 0;
-  original.emit('background', false);
+  original.stopCommand = async (id) => {
+    assert.equal(id, 'task');
+    original.backgroundTasks = 0;
+    original.emit('background', false, []);
+  };
+  await sessions.stopCommand(child.id, command.id);
   assert.equal(parent.team.working, 0);
+  assert.equal(sessions.get(child.id).backgroundCommands, undefined);
+  assert.equal(sessions.get(child.id).delegation.status, 'done', 'the result stays');
   await until(() => original.status === 'exited', 'release');
 });
 
