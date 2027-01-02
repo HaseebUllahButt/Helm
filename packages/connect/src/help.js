@@ -700,8 +700,9 @@ const DETAILS = {
                       give the tab to the owner for a step only they may
                       do: a login, a two-step code or a payment.
                       The tab comes to the front and agent steps wait. Helm
-                      sees in the tab when the step is over, then gives the
-                      tab back and reads the page. If the step is not
+                      sees in the tab when the step is over, or the owner
+                      presses Done. Then Helm gives the tab back and reads
+                      the page. If the step is not
                       finished, hand the tab off again.
                       --until <address, text or control> names what the page
                       shows at the end. The command waits 30 minutes
