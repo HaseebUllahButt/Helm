@@ -72,7 +72,7 @@ The owner uses the same browser window. Helm has no browser panel.
 - **Hand-off (`helm browser handoff <tab> --note`).** For a login, a code,
   a payment or a required manual step, the agent gives the tab to the owner. It comes to
   the front and is held. The machine with the tab watches the page and ends
-  the step itself (`browser-step.js`): the owner never confirms. The card is
+  the step itself (`browser-step.js`). The owner can also press Done. The card is
   a phone request, which brings the notice, the waiting box and restarts for
   free. The card outlives the command. The tab goes back to the agent
   however the wait ends, and the agent gets a page read. The idea comes from ego lite's `handOffTaskSpace`.

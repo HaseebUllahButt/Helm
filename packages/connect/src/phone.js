@@ -23,7 +23,7 @@ import { HELM_DIR } from './paths.js';
  * a restart loses none. Deleting or stopping the chat closes its requests.
  *
  * A browser step (`helm browser handoff`) is a card too. Its end comes from
- * the machine that has the tab (`#watchStep`), not from a button.
+ * the machine that has the tab (`#watchStep`), or from Done on the card.
  * docs/features/phone.md has the rules and the traps.
  */
 
@@ -229,7 +229,11 @@ export class PhoneRequests {
         ...(this.envId() ? { envId: this.envId() } : {}),
         until: r.until,
       },
-      options: r.check || r.step ? [{ id: 'refuse', role: 'deny', label: r.step ? 'I cannot do this' : 'Skip this site' }] : [
+      // `done` also tells the app that this Helm takes it: an older one does not.
+      options: r.check ? [{ id: 'refuse', role: 'deny', label: 'Skip this site' }] : r.step ? [
+        { id: 'done', role: 'allow', label: 'Done' },
+        { id: 'refuse', role: 'deny', label: 'I cannot do this' },
+      ] : [
         { id: 'send', role: 'allow', label: approval ? 'Approve once' : 'Send' },
         { id: 'refuse', role: 'deny', label: approval ? 'Decline' : 'Refuse' },
       ],
@@ -302,7 +306,7 @@ export class PhoneRequests {
   #endStep(r, ended) {
     // The owner's own message starts the reply: a second one says nothing new.
     const silent = ended === 'wrote' && r.left;
-    if (ended === 'wrote') void this.step?.('browser.handoff', r.step, { release: true, stepId: r.step.stepId }).catch(() => {});
+    if (ended === 'wrote' || ended === 'done') void this.step?.('browser.handoff', r.step, { release: true, stepId: r.step.stepId }).catch(() => {});
     this.#finish(r, 'answered', { answer: { ended } }, { silent });
   }
 
@@ -513,6 +517,7 @@ export class PhoneRequests {
       throw noLongerOpen();
     }
     if (decision.option === 'deny') { this.#finish(r, 'refused', note(decision.message)); return { ok: true }; }
+    if (r.step && decision.option === 'allow') return this.give({ requestId, done: true });
     const typed = typeof decision.message === 'string' ? decision.message
       : Object.values(decision.answers ?? {}).find((v) => typeof v === 'string') ?? '';
     if (r.type === 'ask' && typed.trim()) return this.give({ requestId, text: typed });
@@ -520,12 +525,16 @@ export class PhoneRequests {
     throw Object.assign(new Error('Answer this on its card in the chat.'), { deliveryNotSent: true });
   }
 
-  /** The owner's answer from the card: text, a code, a location, or a refusal. */
+  /** The owner's answer from the card: text, a code, a location, a finished browser step, or a refusal. */
   give(p = {}, ownerDevice = false) {
     const r = this.#open(p.requestId, p.sessionId);
     if (p.refuse) { this.#finish(r, 'refused', note(p.note)); return { ok: true }; }
     if (r.check) throw new Error('Complete the check on the site.');
-    if (r.step) throw new Error('Finish the step in the browser. Helm sees when it is over.');
+    if (r.step) {
+      if (p.done !== true) throw new Error('Finish the step in the browser, then press Done.');
+      this.#endStep(r, 'done');
+      return { ok: true };
+    }
     let answer;
     if (r.type === 'approve') {
       if (!ownerDevice || p.approved !== true) throw new Error('Approve once on the card in the Helm app.');

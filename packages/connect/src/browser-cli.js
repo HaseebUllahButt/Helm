@@ -111,8 +111,8 @@ export function browserOutput(result) {
  * The agent gives a tab to the owner for a step only they may do: a login, a
  * two-step code or a payment. The tab comes to the front and is held, so no
  * agent step changes it. A card in the chat says what to do. The machine with
- * the tab sees when the step is over (browser-step.js), and the card belongs
- * to the chat: when this command stops, the end comes as a message there.
+ * the tab sees when the step is over (browser-step.js), or the owner presses
+ * Done. The card belongs to the chat: when this command stops, the end comes as a message there.
  */
 export async function handOff({ rpc, env, id, tabId, note, timeout, until, home, guest, signals, exit = () => {} }) {
   if (!tabId) throw new Error('handoff needs a tab: helm browser handoff <tab> --note "<what the owner does>"');

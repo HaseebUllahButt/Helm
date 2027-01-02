@@ -277,15 +277,15 @@ test('a code sent late never enters the chat, and the owner sees one plain line 
   assert.equal(helmNote('[Helm: The build is broken] Fix it'), null);
 });
 
-test('a browser step ends from its tab or from a message, and the same step gives no second notice', async (t) => {
-  const calls = [], ends = [];
+test('a browser step ends from its tab, from a message or from Done, and the same step gives no second notice', async (t) => {
+  const calls = [], ends = [], told = [];
   let wake = () => {};
   const step = (method, where, params) => {
     calls.push(method);
     if (method !== 'browser.step') return Promise.resolve({});
     return new Promise((resolve) => { wake = () => resolve({ ended: ends.shift() }); });
   };
-  const { sessions, session, cards, ask, phone } = await setup(t, { step, tell: async () => {} });
+  const { sessions, session, cards, ask, phone } = await setup(t, { step, tell: async (id, messageId, text) => { told.push(text); } });
   const tab = { env: 'machine-1', id: 'chat', tabId: 'tab', stepId: '0123456789abcdef' };
   const one = await ask('browserStep', { question: 'Sign in', step: tab });
   assert.equal(cards()[0].quiet, undefined);
@@ -296,6 +296,18 @@ test('a browser step ends from its tab or from a message, and the same step give
   await sessions.input(session.id, 'I am in');
   assert.deepEqual((await phone.wait({ requestId: two.requestId, wait: 0 })).answer, { ended: 'wrote' });
   assert.equal(calls.at(-1), 'browser.handoff', 'the agent has the tab again');
+  const three = await ask('browserStep', { question: 'Sign in', step: { ...tab, stepId: '00112233445566aa' } });
+  calls.length = 0;
+  assert.throws(() => phone.give({ requestId: three.requestId, approved: true }, true), /press Done/);
+  assert.equal(cards().length, 1, 'an unknown answer keeps the card');
+  phone.leave({ requestId: three.requestId, sessionId: session.id });
+  phone.give({ requestId: three.requestId, done: true });
+  assert.equal(calls.at(-1), 'browser.handoff', 'the agent has the tab again');
+  assert.equal(cards().length, 0);
+  await new Promise((resolve) => setTimeout(resolve, 5));
+  assert.equal(told.length, 1);
+  assert.match(told[0], /The owner says the step is done\. Check the page/);
+  assert.equal(helmNote(told[0]).line, 'You said the step is done.');
 });
 
 test('a request needs a chat, a known kind and a question', async (t) => {

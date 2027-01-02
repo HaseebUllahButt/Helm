@@ -5,8 +5,10 @@ An agent can ask for an approval, an answer, a photo, a location or a sign-in co
 ## Site checks
 
 `helm browser captcha <tab>` and `helm browser handoff <tab>` share one
-card (`BrowserCard.tsx`). Nobody says "done": Helm sees the end in the tab.
-On the computer with the tab, the main button is **Show the tab**. On
+card (`BrowserCard.tsx`). Helm sees the end in the tab. On a hand-off the
+main button is **Done**: it ends the step at once, and the agent checks the
+page. **Show the tab** brings the tab to the front. A chat on a machine with
+an older Helm shows no Done. A site check has no Done. On
 another device a site check shows as a live picture. One real tap of the
 owner counts for each picture. If no picture comes, the card names the
 computer and offers **Remind me there**. **Skip this site** tells the agent

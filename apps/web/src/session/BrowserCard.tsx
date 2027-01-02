@@ -12,12 +12,14 @@ const TRIES = 3;
 
 /**
  * A step in a browser tab that only the owner can do: a sign-in, a payment,
- * or a site that asks if they are human. One design for both. Nobody says
- * "done": Helm sees it in the tab. A site check also shows as a live picture
+ * or a site that asks if they are human. One design for both. Helm sees
+ * the end in the tab, and the owner can press Done on a step. A site check also shows as a live picture
  * where the tab itself cannot be: on a phone, or for a machine with no screen.
  */
-export function BrowserCard({ phone, island, busy, onSkip, check }: {
-  phone: PhoneAsk; island: boolean; busy: boolean; onSkip: () => void; check?: () => Promise<void>;
+export function BrowserCard({ phone, island, busy, onSkip, onDone, check }: {
+  phone: PhoneAsk; island: boolean; busy: boolean; onSkip: () => void;
+  /** Not there when the chat's machine has an older Helm, which takes no Done. */
+  onDone?: () => void; check?: () => Promise<void>;
 }) {
   const site = phone.check, tab = (phone.step ?? phone.check)!;
   const machine = phone.machine || 'the computer with the tab';
@@ -41,13 +43,14 @@ export function BrowserCard({ phone, island, busy, onSkip, check }: {
 
   const line = said || (picture
     ? lost ? screen ? `Finish this on ${machine}.` : 'Helm cannot show this check now. It tries again.' : 'Tap the check in the picture.'
-    : `Do it in the tab${here === env ? '' : ` on ${machine}`}. Helm goes on by itself when you finish.`);
+    : `Do it in the tab${here === env ? '' : ` on ${machine}`}${onDone ? ', then press Done.' : '. Helm goes on by itself when you finish.'}`);
   return <>
     {picture && !(lost && said) && <CheckPicture site={site!} check={check} onLost={setLost} hidden={lost} />}
     <p className="phone-note browser-card-line" role="status">{line}</p>
     <div className={island ? 'island-acts phone-acts' : 'sheet-actions browser-card-acts'}>
       <button type="button" className={island ? '' : 'ghost'} disabled={busy} onClick={onSkip}>{site ? 'Skip this site' : 'I cannot do this'}</button>
-      {screen && (!picture || lost) && <button type="button" className={island ? 'island-yes' : 'primary'} disabled={busy || showing} onClick={() => void show(picture)}>{picture ? 'Remind me there' : 'Show the tab'}</button>}
+      {screen && (!picture || lost) && <button type="button" className={onDone ? island ? '' : 'ghost' : island ? 'island-yes' : 'primary'} disabled={busy || showing} onClick={() => void show(picture)}>{picture ? 'Remind me there' : 'Show the tab'}</button>}
+      {onDone && <button type="button" className={island ? 'island-yes' : 'primary'} disabled={busy} onClick={onDone}>Done</button>}
     </div>
   </>;
 }
